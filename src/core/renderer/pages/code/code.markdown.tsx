@@ -7,12 +7,15 @@ import ReactMarkdown from 'react-markdown'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { projectIdFromPath } from '../../../shared/rules'
+import { ContentCaptureButton, getContentCaptureLabel } from '../../components/ContentCaptureButton'
 import { ModalShell } from '../../components/ModalShell'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import { useI18n } from '../../i18n'
+import { useScrollableContentCapture } from '../../hooks/useScrollableContentCapture'
 import { MONO_FONT_STACK } from '../../lib/fonts'
 import { fileNameFromRelativePath, joinProjectPath } from '../../lib/projectPaths'
 import { isSvgImageSrc, pinSvgImageIntrinsicSize } from '../../lib/svgImageIntrinsicSize'
+import { decodeSvgSourceTextFromDataUrl, rasterizeSvgToPngBase64 } from '../../lib/svgRaster'
 import { copyTextToClipboard } from './code.clipboard'
 import { buildYycWorkbenchPreviewUrl } from './code.helpers'
 import { MermaidBlock } from './code.markdownMermaid'
@@ -385,7 +388,29 @@ function AsyncMarkdownImage({ resolvedSrc, projectPath, alt, props }: { resolved
   const [imageRef, isNearViewport] = useMarkdownNearViewport<HTMLElement>(MARKDOWN_CODE_BLOCK_PRELOAD_ROOT_MARGIN)
   const [displaySrc, setDisplaySrc] = useState(() => toProjectWorkbenchImageUrl(resolvedSrc, projectPath) || (isDirectImageSrc(resolvedSrc) ? resolvedSrc : ''))
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
+  const imageCapture = useScrollableContentCapture()
   const isSvgImage = isSvgImageSrc(resolvedSrc) || isSvgImageSrc(displaySrc)
+  const [svgCopyStatus, setSvgCopyStatus] = useState<'idle' | 'running' | 'success' | 'error'>('idle')
+
+  useEffect(() => {
+    if (svgCopyStatus === 'idle' || svgCopyStatus === 'running') return
+    const timer = window.setTimeout(() => setSvgCopyStatus('idle'), svgCopyStatus === 'error' ? 2200 : 1600)
+    return () => window.clearTimeout(timer)
+  }, [svgCopyStatus])
+
+  const copySvgAsImage = useCallback(async () => {
+    setSvgCopyStatus('running')
+    try {
+      const pngBase64 = await rasterizeSvgToPngBase64(displaySrc, decodeSvgSourceTextFromDataUrl(displaySrc))
+      const copied = await window.electronAPI.writeClipboardImagePngBase64(pngBase64)
+      setSvgCopyStatus(copied ? 'success' : 'error')
+    } catch {
+      // Rasterizing can fail when the canvas is tainted (cross-origin svg);
+      // fall back to the screenshot capture path.
+      const captured = await imageCapture.capture()
+      setSvgCopyStatus(captured ? 'success' : 'error')
+    }
+  }, [displaySrc, imageCapture])
 
   useEffect(() => {
     let cancelled = false
@@ -478,12 +503,38 @@ function AsyncMarkdownImage({ resolvedSrc, projectPath, alt, props }: { resolved
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-[color:var(--color-foreground)]">{alt || t('codeMarkdown.imagePreviewTitle')}</p>
             </div>
-            <button type="button" className="quiet-control flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 text-[color:var(--color-muted-foreground)]" onClick={() => setIsPreviewOpen(false)} title={t('common.close')}>
-              <X className="h-4 w-4" />
-            </button>
+            <div className="flex min-w-0 items-center gap-2">
+              {isSvgImage ? (
+                <ContentCaptureButton
+                  label={getContentCaptureLabel(svgCopyStatus, t)}
+                  status={svgCopyStatus}
+                  onCapture={() => {
+                    if (svgCopyStatus !== 'idle') return
+                    void copySvgAsImage()
+                  }}
+                />
+              ) : (
+                <ContentCaptureButton
+                  label={getContentCaptureLabel(imageCapture.status, t)}
+                  status={imageCapture.status}
+                  onCapture={() => {
+                    void imageCapture.capture()
+                  }}
+                />
+              )}
+              <button type="button" className="quiet-control flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 text-[color:var(--color-muted-foreground)]" onClick={() => setIsPreviewOpen(false)} title={t('common.close')}>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
-          <ZoomPanViewport resetKey={displaySrc}>
-            <div className="code-markdown-image-preview-canvas">
+          <ZoomPanViewport captureTargetRef={imageCapture.targetRef} resetKey={displaySrc}>
+            <div
+              ref={(node) => {
+                imageCapture.contentRef.current = node
+              }}
+              data-capture-surface="image-preview"
+              className="code-markdown-image-preview-canvas"
+            >
               <img
                 src={displaySrc}
                 alt={alt}

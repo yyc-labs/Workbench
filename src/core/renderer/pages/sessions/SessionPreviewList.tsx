@@ -2,7 +2,6 @@ import { Bell, Bot, ChevronRight, CircleAlert, FileCode2, ScrollText, Shield, Te
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { AgentHistoryPreviewMessage } from '../../../shared/types/agentHistory'
 import type { AgentHistoryRenderingConfig } from '../../../shared/types/agentHistoryRendering'
 import { ModalShell } from '../../components/ModalShell'
@@ -13,7 +12,7 @@ import { extractFilePathCandidates, inlineMessageFileLinks, resolveCandidateRela
 import { type AgentHistoryMessageSegment, segmentAgentHistoryMessage } from '../../lib/agentHistoryRendering'
 import { middleTruncatePath } from '../../lib/projectDisplay'
 import { createMarkdownComponents, isDirectImageSrc, toProjectWorkbenchImageUrl } from '../code/code.markdown'
-import { remarkBoxDrawingTables } from '../code/code.markdownBoxTables'
+import { MARKDOWN_BASE_REMARK_PLUGINS } from '../code/code.markdownInlineSvg'
 import { toFileUrlFromAbsolutePath, transformMarkdownUrl } from '../code/code.markdownUrls'
 import { SessionFileDrawer, type SessionFileDrawerTarget } from './SessionFileDrawer'
 
@@ -21,7 +20,7 @@ type AgentHistoryTagSegment = Extract<AgentHistoryMessageSegment, { kind: 'tag' 
 
 function MessageMarkdown({ content, components, urlTransform }: { content: string; components: ReturnType<typeof createMarkdownComponents>; urlTransform?: (url: string) => string }) {
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm, remarkBoxDrawingTables]} components={components} urlTransform={urlTransform ?? transformMarkdownUrl}>
+    <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={components} urlTransform={urlTransform ?? transformMarkdownUrl}>
       {content}
     </ReactMarkdown>
   )

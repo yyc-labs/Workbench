@@ -1,7 +1,7 @@
 import { type IpcRendererEvent, ipcRenderer } from 'electron'
 import type { WindowStateEvent } from '../../shared/electronApi'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
-import type { AgentHookEnvelope, BrowserAiTaskProgressEvent, BrowserScreenshotProgress, BrowserScreenshotTargetsChanged, BrowserScreenshotViewerPayload, MarkdownDocumentOpenRequest, TerminalInventoryEvent, TranscriptImportedEvent } from '../../shared/types'
+import type { AgentHookEnvelope, BrowserAiTaskProgressEvent, BrowserScreenshotProgress, BrowserScreenshotTargetsChanged, BrowserScreenshotViewerPayload, MarkdownDocumentOpenRequest, TerminalInventoryEvent, TranscriptFilesChangedEvent, TranscriptImportedEvent } from '../../shared/types'
 import { IPC } from '../main/ipc'
 
 type AiCommitOutputData = { projectId: string; data: string }
@@ -69,6 +69,8 @@ export function createSubscriptionApi() {
     onAgentHookEvent: (cb: (data: AgentHookEnvelope) => void) => subscribeIpcEvent(IPC.AGENT_HOOK_EVENT, cb),
 
     onTranscriptImported: (cb: (data: TranscriptImportedEvent) => void) => subscribeIpcEvent(IPC.TRANSCRIPT_IMPORTED, cb),
+
+    onTranscriptFilesChanged: (cb: (data: TranscriptFilesChangedEvent) => void) => subscribeIpcEvent(IPC.TRANSCRIPT_FILES_CHANGED, cb),
 
     onBrowserAiProgress: (cb: (data: BrowserAiTaskProgressEvent) => void) => subscribeIpcEvent(IPC.BROWSER_AI_PROGRESS, cb),
 

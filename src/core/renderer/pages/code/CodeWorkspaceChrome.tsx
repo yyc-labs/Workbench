@@ -2,6 +2,7 @@ import { Code2, PanelLeftOpen, Save, SquareTerminal, Star, X } from 'lucide-reac
 import { AppHeaderPortal } from '../../app/AppHeaderSlots'
 import { ModalShell } from '../../components/ModalShell'
 import type { ProjectPanePreload } from '../../components/ProjectPaneTabs'
+import { TerminalsQuickCard } from '../../components/terminal-collection/TerminalsQuickCard'
 import type { UrlPopoverItem } from '../../components/UrlPopover'
 import { useI18n } from '../../i18n'
 import { CodeFileQuickCard } from './CodeFileQuickCard'
@@ -26,6 +27,8 @@ type CodeWorkspaceChromeProps = {
   onOpenProjectLinksManager?: () => void
   onOpenRunTasks?: () => void
   runTasksActive?: boolean
+  /** 当前项目 id：终端按钮悬浮快捷卡（单项目模式）的数据源。 */
+  projectId?: string
   /** 唤起终端集合面板（Ctrl+J）并聚焦当前项目。 */
   onRevealTerminalPanel?: () => void
   /** 集合面板可见且正聚焦当前项目（按钮激活态）。 */
@@ -74,6 +77,7 @@ export function CodeWorkspaceChrome({
   onOpenProjectLinksManager,
   onOpenRunTasks,
   runTasksActive = false,
+  projectId,
   onRevealTerminalPanel,
   terminalPanelActive = false,
   terminalRunningCount = 0,
@@ -148,18 +152,20 @@ export function CodeWorkspaceChrome({
             </button>
           )}
           {onRevealTerminalPanel && (
-            <button
-              type="button"
-              className={`quiet-control relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)] transition-colors hover:bg-[color:var(--color-accent)] ${
-                terminalPanelActive ? 'text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'
-              }`}
-              onClick={onRevealTerminalPanel}
-              title={`${t('terminalCollection.title')} (Ctrl+J)`}
-              aria-label={t('terminalCollection.title')}
-            >
-              <SquareTerminal className="h-3.5 w-3.5" />
-              {terminalRunningCount > 0 && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[color:var(--color-success)]" />}
-            </button>
+            <TerminalsQuickCard projectId={projectId}>
+              <button
+                type="button"
+                className={`quiet-control relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)] transition-colors hover:bg-[color:var(--color-accent)] ${
+                  terminalPanelActive ? 'text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'
+                }`}
+                onClick={onRevealTerminalPanel}
+                title={`${t('terminalCollection.title')} (Ctrl+J)`}
+                aria-label={t('terminalCollection.title')}
+              >
+                <SquareTerminal className="h-3.5 w-3.5" />
+                {terminalRunningCount > 0 && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[color:var(--color-success)]" />}
+              </button>
+            </TerminalsQuickCard>
           )}
           <button
             type="button"

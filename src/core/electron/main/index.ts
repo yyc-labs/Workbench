@@ -1,7 +1,7 @@
 import { app, BrowserWindow, nativeTheme, type Rectangle, screen } from 'electron'
 import { buildAgentSkillPrompt } from '../../shared/agentSkillPrompt'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
-import type { BrowserScreenshotViewerPayload, Capability, TranscriptCaptureInitialText, TranscriptImportedEvent } from '../../shared/types'
+import type { BrowserScreenshotViewerPayload, Capability, TranscriptCaptureInitialText, TranscriptFilesChangedEvent, TranscriptImportedEvent } from '../../shared/types'
 import { flushAiCommitRegistry } from './ai-commit-registry'
 import { registerAppLifecycle, runAppCleanupSteps, runAppStartupSteps } from './app-lifecycle'
 import { createAppServices } from './app-services'
@@ -26,6 +26,7 @@ import { RunTaskService } from './run-tasks/run-task-service'
 import { ProcessManager } from './runner'
 import { openTerminalAtPath } from './shell/openers'
 import { TranscriptCaptureController } from './transcript-capture-controller'
+import { TranscriptFilesWatcher } from './transcript/transcriptFilesWatcher'
 import { type AppTrayController, createAppTray } from './tray'
 import { pasteTextToActiveWindow } from './window/activeWindowPaste'
 import { APP_VIEW_WINDOW_TITLES, createAppViewWindow } from './window/createAppViewWindow'
@@ -141,6 +142,18 @@ const runTaskService = new RunTaskService({
   emitRunTaskProgress,
   emitRunTaskConfigChanged,
   startInTerminal: (cwd, command) => openTerminalAtPath(cwd, bootCapability?.wslDistro || 'Ubuntu', command),
+})
+
+// .yworkbench/transcripts/*.md 落盘即重扫（项目文件是转录的权威来源），变化后推事件让列表刷新。
+const transcriptFilesWatcher = new TranscriptFilesWatcher((projectPath) => {
+  void transcriptService
+    .rescanProjectTranscriptFiles(projectPath)
+    .then((summary) => {
+      if (summary?.changed) emitTranscriptFilesChanged({ projectId: summary.projectId, projectPath: summary.projectPath })
+    })
+    .catch(() => {
+      /* best-effort: the next rescan/reload catches up */
+    })
 })
 
 function createMainWindow(): void {
@@ -278,6 +291,20 @@ function emitTranscriptImported(payload: TranscriptImportedEvent): void {
   }
   if (targetWindow.webContents.isLoading()) {
     targetWindow.webContents.once('did-finish-load', send)
+    return
+  }
+  send()
+}
+
+function emitTranscriptFilesChanged(payload: TranscriptFilesChangedEvent): void {
+  const window = mainWindow
+  if (!window || window.isDestroyed()) return
+
+  const send = () => {
+    if (!window.isDestroyed()) window.webContents.send(IPC.TRANSCRIPT_FILES_CHANGED, payload)
+  }
+  if (window.webContents.isLoading()) {
+    window.webContents.once('did-finish-load', send)
     return
   }
   send()
@@ -726,6 +753,7 @@ registerAppLifecycle(app, {
     unregisterGlobalShortcuts()
     quickActionScheduler.stop()
     calendarUpdater.stop()
+    transcriptFilesWatcher.dispose()
   },
   onActivate: () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -833,6 +861,7 @@ app.whenReady().then(async () => {
               learningService,
               skillService,
               transcriptService,
+              transcriptFilesWatcher,
               transcriptShareService,
               markdownDocumentService,
               markdownDocumentOpenRequestStore,
@@ -903,4 +932,16 @@ app.whenReady().then(async () => {
   void calendarUpdater.evaluateOnStartup().catch((error) => {
     console.warn('[calendar-updater] Startup evaluation failed:', error)
   })
+  // 转录文件化摄取：启动先全量扫描 .yworkbench/transcripts，再对项目目录挂 watcher；失败静默（打开转录页时会重扫）。
+  void transcriptService
+    .rescanAllProjectTranscriptFiles()
+    .then((summaries) => {
+      for (const summary of summaries) {
+        transcriptFilesWatcher.ensureWatch(summary.projectPath)
+        if (summary.changed) emitTranscriptFilesChanged({ projectId: summary.projectId, projectPath: summary.projectPath })
+      }
+    })
+    .catch((error) => {
+      console.warn('[transcript-files] Startup scan failed:', error)
+    })
 })

@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron'
 import { IPC } from '../main/ipc'
 import type {
+  TranscriptFileScanSummary,
   TranscriptImportedEvent,
   TranscriptExternalImportPayload,
   TranscriptFileReference,
@@ -16,11 +17,9 @@ import type {
 
 export function createTranscriptInvokeApi() {
   return {
-    importTranscript: (payload: TranscriptImportPayload) =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_IMPORT, payload) as Promise<TranscriptSession>,
+    importTranscript: (payload: TranscriptImportPayload) => ipcRenderer.invoke(IPC.TRANSCRIPT_IMPORT, payload) as Promise<TranscriptSession>,
 
-    importExternalTranscript: (payload: TranscriptExternalImportPayload) =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_IMPORT_EXTERNAL, payload) as Promise<TranscriptImportedEvent>,
+    importExternalTranscript: (payload: TranscriptExternalImportPayload) => ipcRenderer.invoke(IPC.TRANSCRIPT_IMPORT_EXTERNAL, payload) as Promise<TranscriptImportedEvent>,
 
     importTranscriptViaGateway: (payload: TranscriptGatewayImportPayload) =>
       ipcRenderer.invoke(IPC.TRANSCRIPT_IMPORT_VIA_GATEWAY, payload) as Promise<{
@@ -32,33 +31,24 @@ export function createTranscriptInvokeApi() {
         openViewer: boolean
       }>,
 
-    listProjectTranscripts: (projectId: string) =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_LIST, projectId) as Promise<TranscriptSessionSummary[]>,
+    listProjectTranscripts: (projectId: string) => ipcRenderer.invoke(IPC.TRANSCRIPT_LIST, projectId) as Promise<TranscriptSessionSummary[]>,
 
-    listProjectTranscriptFileReferences: (projectId: string, relativePath: string) =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_LIST_FILE_REFERENCES, projectId, relativePath) as Promise<TranscriptFileReference[]>,
+    rescanProjectTranscriptFiles: (projectId?: string) => ipcRenderer.invoke(IPC.TRANSCRIPT_RESCAN_FILES, projectId) as Promise<TranscriptFileScanSummary[]>,
 
-    listAllTranscripts: () =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_LIST_ALL) as Promise<
-        Array<{ projectId: string; summaries: TranscriptSessionSummary[] }>
-      >,
+    listProjectTranscriptFileReferences: (projectId: string, relativePath: string) => ipcRenderer.invoke(IPC.TRANSCRIPT_LIST_FILE_REFERENCES, projectId, relativePath) as Promise<TranscriptFileReference[]>,
 
-    getTranscript: (projectId: string, transcriptId: string) =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_GET, projectId, transcriptId) as Promise<TranscriptSession | null>,
+    listAllTranscripts: () => ipcRenderer.invoke(IPC.TRANSCRIPT_LIST_ALL) as Promise<Array<{ projectId: string; summaries: TranscriptSessionSummary[] }>>,
 
-    updateTranscript: (payload: TranscriptUpdatePayload) =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_UPDATE, payload) as Promise<TranscriptSession>,
+    getTranscript: (projectId: string, transcriptId: string) => ipcRenderer.invoke(IPC.TRANSCRIPT_GET, projectId, transcriptId) as Promise<TranscriptSession | null>,
 
-    deleteTranscript: (projectId: string, transcriptId: string) =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_DELETE, projectId, transcriptId) as Promise<boolean>,
+    updateTranscript: (payload: TranscriptUpdatePayload) => ipcRenderer.invoke(IPC.TRANSCRIPT_UPDATE, payload) as Promise<TranscriptSession>,
 
-    startTranscriptShare: (payload: TranscriptShareStartPayload) =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_SHARE_START, payload) as Promise<TranscriptShareStartResult>,
+    deleteTranscript: (projectId: string, transcriptId: string) => ipcRenderer.invoke(IPC.TRANSCRIPT_DELETE, projectId, transcriptId) as Promise<boolean>,
 
-    stopTranscriptShare: (token: string) =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_SHARE_STOP, token) as Promise<TranscriptShareListResult>,
+    startTranscriptShare: (payload: TranscriptShareStartPayload) => ipcRenderer.invoke(IPC.TRANSCRIPT_SHARE_START, payload) as Promise<TranscriptShareStartResult>,
 
-    listTranscriptShares: () =>
-      ipcRenderer.invoke(IPC.TRANSCRIPT_SHARE_LIST) as Promise<TranscriptShareListResult>,
+    stopTranscriptShare: (token: string) => ipcRenderer.invoke(IPC.TRANSCRIPT_SHARE_STOP, token) as Promise<TranscriptShareListResult>,
+
+    listTranscriptShares: () => ipcRenderer.invoke(IPC.TRANSCRIPT_SHARE_LIST) as Promise<TranscriptShareListResult>,
   }
 }

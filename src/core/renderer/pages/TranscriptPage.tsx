@@ -1,31 +1,24 @@
-import { AlertTriangle, ArrowDownToLine, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, Columns2, Eye, FileText, RefreshCw, Share2, Trash2, X } from 'lucide-react'
+import { AlertTriangle, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import ReactMarkdown from 'react-markdown'
 import { useNavigate, useParams } from 'react-router-dom'
-import remarkGfm from 'remark-gfm'
 import { shallow } from 'zustand/shallow'
 import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
 import { getActiveRunTaskUrls, isPrimaryRunTaskUrlPending } from '../../shared/runTasks'
-import type { AiCommitStatus, AiCommitTaskSnapshot, TranscriptReference, TranscriptShareBindingMode, TranscriptShareEntry, TranscriptShareHost, TranscriptViewerMode } from '../../shared/types'
+import type { AiCommitStatus, TranscriptShareBindingMode, TranscriptShareEntry, TranscriptShareHost, TranscriptViewerMode } from '../../shared/types'
 import { CardContextMenu } from '../components/CardContextMenu'
+import { getContentCaptureLabel } from '../components/ContentCaptureButton'
 import { ModalShell } from '../components/ModalShell'
-import { MonacoTextViewer } from '../components/MonacoTextViewer'
 import { ProjectLinksTrigger } from '../components/ProjectLinksTrigger'
 import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
-import { ProjectPaneTabs } from '../components/ProjectPaneTabs'
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
 import { Button } from '../components/ui/button'
 import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
 import { useScrollableContentCapture } from '../hooks/useScrollableContentCapture'
 import { formatStructuredBlockKind as formatStructuredBlockKindLabel, formatTranscriptSourceType, useI18n, useLocale } from '../i18n'
-import { middleTruncatePath, projectDisplayName } from '../lib/projectDisplay'
-import { preloadProjectPane } from '../lib/projectPagePreload'
+import { projectDisplayName } from '../lib/projectDisplay'
 import { isTmuxRuntimeEntry } from '../lib/runtimePresentation'
 import { useAppStore } from '../stores/appStore'
-import { inferLanguageFromRelativePath } from './code/code.helpers'
 import { createMarkdownComponents, formatCodeLanguageLabel, type MarkdownStructuredBlockClickPayload, shouldDisableMarkdownSyntaxHighlight } from './code/code.markdown'
-import { remarkBoxDrawingTables } from './code/code.markdownBoxTables'
-import { transformMarkdownUrl } from './code/code.markdownUrls'
 import type { CodeWorkspaceNavigationState } from './code/code.navigation'
 import { DetailDocumentationCard } from './detail/DetailDocumentationCard'
 import { useProjectDocLinks } from './detail/useProjectDocLinks'
@@ -117,6 +110,7 @@ export function TranscriptPage() {
     }
   }, shallow)
   const loadProjectTranscripts = useAppStore((s) => s.loadProjectTranscripts)
+  const rescanTranscriptFiles = useAppStore((s) => s.rescanTranscriptFiles)
   const openTranscript = useAppStore((s) => s.openTranscript)
   const importCurrentProcessOutputTranscript = useAppStore((s) => s.importCurrentProcessOutputTranscript)
   const setTranscriptMode = useAppStore((s) => s.setTranscriptMode)
@@ -214,8 +208,9 @@ export function TranscriptPage() {
 
   useEffect(() => {
     if (!projectId) return
+    void rescanTranscriptFiles(projectId)
     void loadProjectTranscripts(projectId)
-  }, [loadProjectTranscripts, projectId])
+  }, [loadProjectTranscripts, rescanTranscriptFiles, projectId])
 
   useEffect(() => {
     // Lazily discover the project's run task config so primaryUrl ordering works.
@@ -443,22 +438,8 @@ export function TranscriptPage() {
     setCodePreview(null)
   }, [])
 
-  const structuredPreviewCaptureLabel =
-    structuredPreviewCapture.status === 'running'
-      ? t('transcript.copyStructuredPreviewImageRunning')
-      : structuredPreviewCapture.status === 'success'
-        ? t('transcript.copyStructuredPreviewImageCopied')
-        : structuredPreviewCapture.status === 'error'
-          ? t('transcript.copyStructuredPreviewImageFailed')
-          : t('transcript.copyStructuredPreviewImage')
-  const codePreviewCaptureLabel =
-    codePreviewCapture.status === 'running'
-      ? t('transcript.copyStructuredPreviewImageRunning')
-      : codePreviewCapture.status === 'success'
-        ? t('transcript.copyStructuredPreviewImageCopied')
-        : codePreviewCapture.status === 'error'
-          ? t('transcript.copyStructuredPreviewImageFailed')
-          : t('transcript.copyStructuredPreviewImage')
+  const structuredPreviewCaptureLabel = getContentCaptureLabel(structuredPreviewCapture.status, t)
+  const codePreviewCaptureLabel = getContentCaptureLabel(codePreviewCapture.status, t)
 
   const handleStructuredBlockClick = useCallback(
     (payload: MarkdownStructuredBlockClickPayload) => {
@@ -841,6 +822,7 @@ export function TranscriptPage() {
                   formatDateTime={formatDateTime}
                   formatTranscriptSourceType={formatTranscriptSourceType}
                   onRefreshList={() => {
+                    void rescanTranscriptFiles(projectId)
                     void loadProjectTranscripts(projectId)
                   }}
                   onSelectTranscript={handleSelectTranscript}

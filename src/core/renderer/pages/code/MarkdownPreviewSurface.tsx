@@ -1,15 +1,14 @@
 import { type ComponentProps, type ComponentType, memo, Profiler, type RefObject, useDeferredValue, useEffect, useMemo } from 'react'
 import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
-import { remarkBoxDrawingTables } from './code.markdownBoxTables'
+import remarkMath from 'remark-math'
+import { MARKDOWN_BASE_REMARK_PLUGINS } from './code.markdownInlineSvg'
 import { transformMarkdownUrl } from './code.markdownUrls'
 import { MarkdownPreviewVisibilityProvider } from './code.markdownVisibility'
 import { isMarkdownPreviewPerformanceDebugEnabled, markMarkdownPreviewPerformance, observeMarkdownPreviewLongTasks, reportMarkdownPreviewCommit } from './markdownPreviewPerformance'
 import 'katex/dist/katex.min.css'
 
-const MARKDOWN_REMARK_PLUGINS = [remarkGfm, remarkBoxDrawingTables, remarkMath]
+const MARKDOWN_REMARK_PLUGINS = [...MARKDOWN_BASE_REMARK_PLUGINS, remarkMath]
 const MARKDOWN_REHYPE_PLUGINS = [rehypeKatex]
 
 type MarkdownPreviewSurfaceProps = {

@@ -1,19 +1,24 @@
 import { statSync } from 'fs'
 import path from 'path'
 import { buildTranscriptSession } from '../../../shared/transcript/transcript.parser'
-import type { TranscriptExternalImportPayload, TranscriptFileReference, TranscriptImportedEvent, TranscriptImportPayload, TranscriptSession, TranscriptSessionSummary, TranscriptSourceType, TranscriptUpdatePayload } from '../../../shared/types'
+import type { TranscriptExternalImportPayload, TranscriptFileScanSummary, TranscriptFileReference, TranscriptImportedEvent, TranscriptImportPayload, TranscriptSession, TranscriptSessionSummary, TranscriptSourceType, TranscriptUpdatePayload } from '../../../shared/types'
 import type { TranscriptRepository } from './transcriptRepository'
+import { scanProjectTranscriptFiles } from './transcriptFileScanner'
 import { normalizeTranscriptProjectPath } from './transcriptPathMatch'
 
 type TranscriptServiceDependencies = {
   repository: TranscriptRepository
   getProjectIdByPath: (projectPath: string) => string | null
   getProjectPathById: (projectId: string) => string | null
+  listProjects: () => Array<{ projectId: string; projectPath: string }>
 }
 
 export interface TranscriptService {
   importTranscript: (payload: TranscriptImportPayload) => Promise<TranscriptSession>
   importExternalTranscript: (payload: TranscriptExternalImportPayload) => Promise<TranscriptImportedEvent>
+  rescanProjectTranscriptFiles: (projectPath: string) => Promise<TranscriptFileScanSummary | null>
+  rescanProjectTranscriptFilesById: (projectId: string) => Promise<TranscriptFileScanSummary[]>
+  rescanAllProjectTranscriptFiles: () => Promise<TranscriptFileScanSummary[]>
   listProjectTranscripts: (projectId: string) => Promise<TranscriptSessionSummary[]>
   listProjectTranscriptFileReferences: (projectId: string, relativePath: string) => Promise<TranscriptFileReference[]>
   listAllTranscripts: () => Promise<Array<{ projectId: string; summaries: TranscriptSessionSummary[] }>>
@@ -73,7 +78,7 @@ function normalizeTimestamp(value: unknown): number {
 }
 
 function isTranscriptSourceType(value: unknown): value is TranscriptSourceType {
-  return value === 'process-output' || value === 'tmux-capture' || value === 'agent-hook' || value === 'manual-markdown' || value === 'imported-file'
+  return value === 'process-output' || value === 'tmux-capture' || value === 'agent-hook' || value === 'manual-markdown' || value === 'imported-file' || value === 'project-file'
 }
 
 function normalizeTitle(payload: TranscriptImportPayload): string {
@@ -92,6 +97,8 @@ function normalizeTitle(payload: TranscriptImportPayload): string {
       return 'Manual Markdown Transcript'
     case 'imported-file':
       return 'Imported Transcript'
+    case 'project-file':
+      return 'Project Transcript'
     default:
       return 'Transcript'
   }
@@ -213,6 +220,35 @@ export function createTranscriptService(deps: TranscriptServiceDependencies): Tr
 
     listProjectTranscripts: async (projectId) => {
       return deps.repository.listSessions(projectId)
+    },
+
+    rescanProjectTranscriptFiles: async (projectPath) => {
+      const normalized = normalizeFilesystemPath(projectPath)
+      const projectId = deps.getProjectIdByPath(normalized)
+      if (!projectId) return null
+      return scanProjectTranscriptFiles(projectId, normalized, deps.repository)
+    },
+
+    rescanProjectTranscriptFilesById: async (projectId) => {
+      const projectPath = deps.getProjectPathById(projectId)
+      if (!projectPath) return []
+      try {
+        return [await scanProjectTranscriptFiles(projectId, projectPath, deps.repository)]
+      } catch {
+        return []
+      }
+    },
+
+    rescanAllProjectTranscriptFiles: async () => {
+      const results: TranscriptFileScanSummary[] = []
+      for (const project of deps.listProjects()) {
+        try {
+          results.push(await scanProjectTranscriptFiles(project.projectId, project.projectPath, deps.repository))
+        } catch {
+          // One project's scan failure must not abort the batch.
+        }
+      }
+      return results
     },
 
     listProjectTranscriptFileReferences: async (projectId, relativePath) => {

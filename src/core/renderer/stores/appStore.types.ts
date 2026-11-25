@@ -355,6 +355,7 @@ export interface AppState {
   importTranscript: (payload: TranscriptImportPayload) => Promise<TranscriptSession | null>
   importCurrentProcessOutputTranscript: (projectId: string, title?: string) => Promise<TranscriptSession | null>
   loadProjectTranscripts: (projectId: string) => Promise<void>
+  rescanTranscriptFiles: (projectId?: string) => Promise<void>
   loadTranscriptSession: (projectId: string, transcriptId: string) => Promise<TranscriptSession | null>
   openTranscript: (request: TranscriptViewerRequest) => Promise<void>
   upsertTranscriptSession: (session: TranscriptSession, options?: { activate?: boolean; initialMode?: TranscriptViewerMode }) => void

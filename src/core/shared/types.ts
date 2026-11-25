@@ -1112,6 +1112,22 @@ export interface TranscriptImportedEvent {
   openViewer?: boolean
 }
 
+/** Result of one project's `.yworkbench/transcripts` directory scan. */
+export interface TranscriptFileScanSummary {
+  projectId: string
+  projectPath: string
+  added: number
+  updated: number
+  removed: number
+  changed: boolean
+}
+
+/** Emitted after a watched project transcript directory changed on disk. */
+export interface TranscriptFilesChangedEvent {
+  projectId: string
+  projectPath: string
+}
+
 export interface TranscriptViewerRequest {
   projectId: string
   transcriptId: string

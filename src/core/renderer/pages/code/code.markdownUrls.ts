@@ -75,6 +75,11 @@ export function transformMarkdownUrl(url: string): string {
     return trimmed
   }
 
+  // remarkInlineSvg 产出的内联 SVG data URL：走 <img> 加载（脚本被浏览器禁用），必须原样透传。
+  if (trimmed.toLowerCase().startsWith('data:image/svg+xml,')) {
+    return trimmed
+  }
+
   const absoluteFileUrl = normalizeAbsoluteMarkdownFileUrl(trimmed)
   if (absoluteFileUrl) {
     return absoluteFileUrl

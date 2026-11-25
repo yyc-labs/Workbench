@@ -2,10 +2,7 @@ import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync } from 'fs'
 import { promises as fs } from 'fs'
 import path from 'path'
-import type {
-  TranscriptSession,
-  TranscriptSessionSummary,
-} from '../../../shared/types'
+import type { TranscriptSession, TranscriptSessionSummary } from '../../../shared/types'
 
 const TRANSCRIPTS_DIR = 'transcripts'
 const INDEX_FILE_NAME = 'index.json'
@@ -84,13 +81,7 @@ function parseSummaryList(value: unknown): TranscriptSessionSummary[] {
     const updatedAt = normalizeTimestamp(candidate.updatedAt)
     const referenceCount = Number(candidate.referenceCount)
     if (!id || !projectId || !title) continue
-    if (
-      sourceType !== 'process-output'
-      && sourceType !== 'tmux-capture'
-      && sourceType !== 'agent-hook'
-      && sourceType !== 'manual-markdown'
-      && sourceType !== 'imported-file'
-    ) {
+    if (sourceType !== 'process-output' && sourceType !== 'tmux-capture' && sourceType !== 'agent-hook' && sourceType !== 'manual-markdown' && sourceType !== 'imported-file' && sourceType !== 'project-file') {
       continue
     }
     result.push({
@@ -148,36 +139,30 @@ function normalizeSession(value: unknown): TranscriptSession | null {
   const createdAt = normalizeTimestamp(session.createdAt)
   const updatedAt = normalizeTimestamp(session.updatedAt)
   if (!id || !projectId || !title || !rawText) return null
-  if (
-    sourceType !== 'process-output'
-    && sourceType !== 'tmux-capture'
-    && sourceType !== 'agent-hook'
-    && sourceType !== 'manual-markdown'
-    && sourceType !== 'imported-file'
-  ) {
+  if (sourceType !== 'process-output' && sourceType !== 'tmux-capture' && sourceType !== 'agent-hook' && sourceType !== 'manual-markdown' && sourceType !== 'imported-file' && sourceType !== 'project-file') {
     return null
   }
 
   const references = Array.isArray(session.references)
     ? session.references
-      .filter((item): item is TranscriptSession['references'][number] => Boolean(item && typeof item === 'object'))
-      .map((item) => ({
-        id: typeof item.id === 'string' ? item.id : '',
-        sessionId: typeof item.sessionId === 'string' ? item.sessionId : '',
-        relativePath: typeof item.relativePath === 'string' ? item.relativePath : '',
-        lineNumber: typeof item.lineNumber === 'number' ? item.lineNumber : undefined,
-        column: typeof item.column === 'number' ? item.column : undefined,
-        label: typeof item.label === 'string' ? item.label : '',
-        rawText: typeof item.rawText === 'string' ? item.rawText : '',
-        href: typeof item.href === 'string' ? item.href : '',
-        messageRange: {
-          startOffset: Number(item.messageRange?.startOffset) || 0,
-          endOffset: Number(item.messageRange?.endOffset) || 0,
-          startLine: Number(item.messageRange?.startLine) || 1,
-          endLine: Number(item.messageRange?.endLine) || 1,
-        },
-      }))
-      .filter((item) => item.id && item.sessionId && item.relativePath && item.label && item.href)
+        .filter((item): item is TranscriptSession['references'][number] => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          id: typeof item.id === 'string' ? item.id : '',
+          sessionId: typeof item.sessionId === 'string' ? item.sessionId : '',
+          relativePath: typeof item.relativePath === 'string' ? item.relativePath : '',
+          lineNumber: typeof item.lineNumber === 'number' ? item.lineNumber : undefined,
+          column: typeof item.column === 'number' ? item.column : undefined,
+          label: typeof item.label === 'string' ? item.label : '',
+          rawText: typeof item.rawText === 'string' ? item.rawText : '',
+          href: typeof item.href === 'string' ? item.href : '',
+          messageRange: {
+            startOffset: Number(item.messageRange?.startOffset) || 0,
+            endOffset: Number(item.messageRange?.endOffset) || 0,
+            startLine: Number(item.messageRange?.startLine) || 1,
+            endLine: Number(item.messageRange?.endLine) || 1,
+          },
+        }))
+        .filter((item) => item.id && item.sessionId && item.relativePath && item.label && item.href)
     : []
 
   return {
@@ -201,15 +186,14 @@ export function createTranscriptRepository(): TranscriptRepository {
       const projectDir = getProjectDirectory(projectId)
       ensureDirectory(projectDir)
 
-      await fs.writeFile(
-        getSessionPath(projectId, sessionId),
-        JSON.stringify(session, null, 2),
-        'utf-8'
-      )
+      await fs.writeFile(getSessionPath(projectId, sessionId), JSON.stringify(session, null, 2), 'utf-8')
 
       const nextSummary = toSummary(session)
       const existing = readSummaryIndex(projectId).filter((item) => item.id !== session.id)
-      await writeSummaryIndex(projectId, [nextSummary, ...existing].sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt))
+      await writeSummaryIndex(
+        projectId,
+        [nextSummary, ...existing].sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt),
+      )
     },
 
     getSession: async (projectId, sessionId) => {

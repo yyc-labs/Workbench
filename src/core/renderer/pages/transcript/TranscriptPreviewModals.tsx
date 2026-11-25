@@ -1,17 +1,17 @@
-import { memo, type CSSProperties, type Ref } from 'react'
+import { X } from 'lucide-react'
+import { type CSSProperties, memo, type Ref } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import { MONO_FONT_STACK } from '../../lib/fonts'
-import { Check, Copy, RefreshCw, X } from 'lucide-react'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
+import { ContentCaptureButton } from '../../components/ContentCaptureButton'
 import { ModalShell } from '../../components/ModalShell'
 import { StructuredPreviewTableWidthControl, useStructuredPreviewTableWidth } from '../../components/StructuredPreviewTableWidth'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import type { InterpolationValues, MessageKey, ResolvedLocale, SettingsSectionMessageKey } from '../../i18n/messages'
-import { type MarkdownCodeBlockExpandPayload, type MarkdownStructuredBlockClickPayload } from '../code/code.markdown'
+import { MONO_FONT_STACK } from '../../lib/fonts'
+import type { MarkdownCodeBlockExpandPayload, MarkdownStructuredBlockClickPayload } from '../code/code.markdown'
+import { MARKDOWN_BASE_REMARK_PLUGINS } from '../code/code.markdownInlineSvg'
 import { transformMarkdownUrl } from '../code/code.markdownUrls'
-import { remarkBoxDrawingTables } from '../code/code.markdownBoxTables'
 import { MarkdownPreviewVisibilityProvider } from '../code/code.markdownVisibility'
 
 export type TranscriptStructuredPreviewState = {
@@ -52,30 +52,13 @@ const StructuredPreviewMarkdown = memo(function StructuredPreviewMarkdown({ cont
   return (
     <article ref={contentRef} className="code-markdown-content code-markdown-content--modal transcript-markdown-content px-5 py-8">
       <MarkdownPreviewVisibilityProvider forceRenderAllBlocks>
-        <ReactMarkdown remarkPlugins={[remarkGfm, remarkBoxDrawingTables]} components={components} urlTransform={transformMarkdownUrl}>
+        <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={components} urlTransform={transformMarkdownUrl}>
           {markdown}
         </ReactMarkdown>
       </MarkdownPreviewVisibilityProvider>
     </article>
   )
 })
-
-function CaptureButton({ label, status, onCapture }: { label: string; status: CaptureState['status']; onCapture: () => void }) {
-  return (
-    <button
-      type="button"
-      className={`quiet-control inline-flex h-8 items-center gap-1.5 rounded-full border-0 px-3 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-        status === 'success' ? 'text-[color:var(--color-success)]' : status === 'error' ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-foreground)]'
-      }`}
-      onClick={onCapture}
-      title={label}
-      disabled={status === 'running'}
-    >
-      {status === 'running' ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : status === 'success' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-      <span>{label}</span>
-    </button>
-  )
-}
 
 export function TranscriptPreviewModals({
   structuredPreview,
@@ -110,7 +93,7 @@ export function TranscriptPreviewModals({
             </div>
             <div className="flex items-center gap-2">
               <StructuredPreviewTableWidthControl value={structuredPreviewTableWidth} onChange={setStructuredPreviewTableWidth} />
-              <CaptureButton
+              <ContentCaptureButton
                 label={structuredPreviewCaptureLabel}
                 status={structuredPreviewCapture.status}
                 onCapture={() => {
@@ -142,7 +125,7 @@ export function TranscriptPreviewModals({
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <CaptureButton
+              <ContentCaptureButton
                 label={codePreviewCaptureLabel}
                 status={codePreviewCapture.status}
                 onCapture={() => {

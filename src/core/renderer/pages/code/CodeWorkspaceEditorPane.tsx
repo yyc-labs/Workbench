@@ -4,8 +4,8 @@ import type { Components } from 'react-markdown'
 import ReactMarkdown from 'react-markdown'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
-import remarkGfm from 'remark-gfm'
 import type { ProjectFileNodeKind, ProjectFilePreviewKind, ProjectFileUnsupportedReason, TranscriptFileReference } from '../../../shared/types'
+import { ContentCaptureButton, getContentCaptureLabel } from '../../components/ContentCaptureButton'
 import { ModalShell } from '../../components/ModalShell'
 import { StructuredPreviewTableWidthControl, useStructuredPreviewTableWidth } from '../../components/StructuredPreviewTableWidth'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
@@ -18,7 +18,7 @@ import { copyTextToClipboard } from './code.clipboard'
 import type { ParsedMarkdownDocument } from './code.frontmatterParser'
 import { buildYycWorkbenchPreviewUrl } from './code.helpers'
 import { formatCodeLanguageLabel } from './code.markdown'
-import { remarkBoxDrawingTables } from './code.markdownBoxTables'
+import { MARKDOWN_BASE_REMARK_PLUGINS } from './code.markdownInlineSvg'
 import { transformMarkdownUrl } from './code.markdownUrls'
 import { MarkdownPreviewVisibilityProvider } from './code.markdownVisibility'
 import type { MarkdownPreviewMode } from './code.workspace.types'
@@ -53,7 +53,7 @@ const StructuredPreviewMarkdown = memo(function StructuredPreviewMarkdown({ cont
   return (
     <MarkdownPreviewVisibilityProvider forceRenderAllBlocks>
       <article ref={contentRef} className="code-markdown-content code-markdown-content--modal transcript-markdown-content px-5 py-8">
-        <ReactMarkdown remarkPlugins={[remarkGfm, remarkBoxDrawingTables]} components={components} urlTransform={transformMarkdownUrl}>
+        <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={components} urlTransform={transformMarkdownUrl}>
           {markdown}
         </ReactMarkdown>
       </article>
@@ -219,22 +219,8 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   // mdc 规则卡片已结构化展示 description/globs/alwaysApply，统一元数据列表不再重复这三个键。
   const frontmatterMetaEntries = parsedMarkdownDoc ? (isMdcFile ? parsedMarkdownDoc.frontmatterEntries.filter((item) => !RULE_FRONTMATTER_KEYS.has(item.key.toLowerCase())) : parsedMarkdownDoc.frontmatterEntries) : []
 
-  const structuredPreviewCaptureLabel =
-    structuredPreviewCapture.status === 'running'
-      ? t('transcript.copyStructuredPreviewImageRunning')
-      : structuredPreviewCapture.status === 'success'
-        ? t('transcript.copyStructuredPreviewImageCopied')
-        : structuredPreviewCapture.status === 'error'
-          ? t('transcript.copyStructuredPreviewImageFailed')
-          : t('transcript.copyStructuredPreviewImage')
-  const codePreviewCaptureLabel =
-    codePreviewCapture.status === 'running'
-      ? t('transcript.copyStructuredPreviewImageRunning')
-      : codePreviewCapture.status === 'success'
-        ? t('transcript.copyStructuredPreviewImageCopied')
-        : codePreviewCapture.status === 'error'
-          ? t('transcript.copyStructuredPreviewImageFailed')
-          : t('transcript.copyStructuredPreviewImage')
+  const structuredPreviewCaptureLabel = getContentCaptureLabel(structuredPreviewCapture.status, t)
+  const codePreviewCaptureLabel = getContentCaptureLabel(codePreviewCapture.status, t)
 
   useEffect(() => {
     if (markdownCopyStatus === 'idle') return
@@ -536,20 +522,13 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
             </div>
             <div className="flex items-center gap-2">
               <StructuredPreviewTableWidthControl value={structuredPreviewTableWidth} onChange={setStructuredPreviewTableWidth} />
-              <button
-                type="button"
-                className={`quiet-control inline-flex h-8 items-center gap-1.5 rounded-full border-0 px-3 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                  structuredPreviewCapture.status === 'success' ? 'text-[color:var(--color-success)]' : structuredPreviewCapture.status === 'error' ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-foreground)]'
-                }`}
-                onClick={() => {
+              <ContentCaptureButton
+                label={structuredPreviewCaptureLabel}
+                status={structuredPreviewCapture.status}
+                onCapture={() => {
                   void structuredPreviewCapture.capture()
                 }}
-                title={structuredPreviewCaptureLabel}
-                disabled={structuredPreviewCapture.status === 'running'}
-              >
-                {structuredPreviewCapture.status === 'running' ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : structuredPreviewCapture.status === 'success' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{structuredPreviewCaptureLabel}</span>
-              </button>
+              />
               <button type="button" className="flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={closeStructuredPreview} title={t('common.close')}>
                 <X className="h-4 w-4" />
               </button>
@@ -575,20 +554,13 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                className={`quiet-control inline-flex h-8 items-center gap-1.5 rounded-full border-0 px-3 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                  codePreviewCapture.status === 'success' ? 'text-[color:var(--color-success)]' : codePreviewCapture.status === 'error' ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-foreground)]'
-                }`}
-                onClick={() => {
+              <ContentCaptureButton
+                label={codePreviewCaptureLabel}
+                status={codePreviewCapture.status}
+                onCapture={() => {
                   void codePreviewCapture.capture()
                 }}
-                title={codePreviewCaptureLabel}
-                disabled={codePreviewCapture.status === 'running'}
-              >
-                {codePreviewCapture.status === 'running' ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : codePreviewCapture.status === 'success' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{codePreviewCaptureLabel}</span>
-              </button>
+              />
               <button type="button" className="flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={closeCodePreview} title={t('common.close')}>
                 <X className="h-4 w-4" />
               </button>

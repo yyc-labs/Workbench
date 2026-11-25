@@ -132,6 +132,8 @@ import type {
   TranscriptCaptureInitialText,
   TranscriptExternalImportPayload,
   TranscriptFileReference,
+  TranscriptFileScanSummary,
+  TranscriptFilesChangedEvent,
   TranscriptGatewayImportPayload,
   TranscriptImportedEvent,
   TranscriptImportPayload,
@@ -348,6 +350,7 @@ export interface TranscriptElectronApi {
   importExternalTranscript: (payload: TranscriptExternalImportPayload) => Promise<TranscriptImportedEvent>
   importTranscriptViaGateway: (payload: TranscriptGatewayImportPayload) => Promise<TranscriptGatewayImportResult>
   listProjectTranscripts: (projectId: string) => Promise<TranscriptSessionSummary[]>
+  rescanProjectTranscriptFiles: (projectId?: string) => Promise<TranscriptFileScanSummary[]>
   listProjectTranscriptFileReferences: (projectId: string, relativePath: string) => Promise<TranscriptFileReference[]>
   listAllTranscripts: () => Promise<Array<{ projectId: string; summaries: TranscriptSessionSummary[] }>>
   getTranscript: (projectId: string, transcriptId: string) => Promise<TranscriptSession | null>
@@ -506,6 +509,7 @@ export interface SubscriptionElectronApi {
   onAiCommitStatus: ElectronApiSubscription<AiCommitStatusEvent>
   onAgentHookEvent: ElectronApiSubscription<AgentHookEnvelope>
   onTranscriptImported: ElectronApiSubscription<TranscriptImportedEvent>
+  onTranscriptFilesChanged: ElectronApiSubscription<TranscriptFilesChangedEvent>
   onBrowserAiProgress: ElectronApiSubscription<import('./types').BrowserAiTaskProgressEvent>
   onBrowserScreenshotProgress: ElectronApiSubscription<BrowserScreenshotProgress>
   onBrowserScreenshotViewerData: ElectronApiSubscription<import('./types').BrowserScreenshotViewerPayload>

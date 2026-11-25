@@ -153,6 +153,7 @@ function RunTaskProgressListener() {
 function TranscriptImportListener() {
   const navigate = useNavigate()
   const upsertTranscriptSession = useAppStore((s) => s.upsertTranscriptSession)
+  const loadProjectTranscripts = useAppStore((s) => s.loadProjectTranscripts)
 
   useEffect(() => {
     return window.electronAPI.onTranscriptImported(({ session, openViewer }) => {
@@ -162,6 +163,14 @@ function TranscriptImportListener() {
       }
     })
   }, [navigate, upsertTranscriptSession])
+
+  // External tools wrote/removed .yworkbench/transcripts files — main already
+  // rescanned; refetch the list so new records appear without a manual refresh.
+  useEffect(() => {
+    return window.electronAPI.onTranscriptFilesChanged(({ projectId }) => {
+      void loadProjectTranscripts(projectId)
+    })
+  }, [loadProjectTranscripts])
 
   return null
 }

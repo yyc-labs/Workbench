@@ -1,7 +1,6 @@
 import { ArrowDownToLine, Check, ChevronDown, ChevronRight, Code2, Columns2, Eye, FileText, Folder, FolderOpen, RefreshCw, Share2, Trash2, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { TranscriptSession, TranscriptSessionSummary, TranscriptViewerMode } from '../../../shared/types'
 import { MonacoTextViewer } from '../../components/MonacoTextViewer'
 import { ProjectRouteHeader } from '../../components/ProjectRouteHeader'
@@ -10,7 +9,7 @@ import type { InterpolationValues, MessageKey, ResolvedLocale, SettingsSectionMe
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { inferLanguageFromRelativePath } from '../code/code.helpers'
-import { remarkBoxDrawingTables } from '../code/code.markdownBoxTables'
+import { MARKDOWN_BASE_REMARK_PLUGINS } from '../code/code.markdownInlineSvg'
 import { transformMarkdownUrl } from '../code/code.markdownUrls'
 import { MarkdownPreviewVisibilityProvider } from '../code/code.markdownVisibility'
 import { TranscriptTreeContextMenu, type TranscriptTreeContextMenuPayload } from './TranscriptTreeContextMenu'
@@ -428,7 +427,7 @@ export function TranscriptMainContent({
                 <div ref={previewScrollRef} className="code-markdown-preview-scroll-root transcript-markdown-preview-scroll-root min-h-0 overflow-y-auto bg-[color:var(--color-card)]">
                   <article className="code-markdown-content code-markdown-content--viewport-scroll transcript-markdown-content px-6 py-6">
                     <MarkdownPreviewVisibilityProvider forceRenderAllBlocks>
-                      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBoxDrawingTables]} components={markdownComponents} urlTransform={transformMarkdownUrl}>
+                      <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={markdownComponents} urlTransform={transformMarkdownUrl}>
                         {displayMarkdownText}
                       </ReactMarkdown>
                     </MarkdownPreviewVisibilityProvider>

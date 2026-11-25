@@ -1,7 +1,6 @@
 import { FileText, PanelLeft, PanelRight, RefreshCw, Save, Settings2 } from 'lucide-react'
 import { type ChangeEvent, type KeyboardEvent, type MouseEvent, type RefObject, type SyntheticEvent, useMemo } from 'react'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { LearningNote } from '../../../../shared/types'
 import { Button, type ButtonProps } from '../../../components/ui/button'
 import { Card } from '../../../components/ui/card'
@@ -10,7 +9,8 @@ import { ScrollArea } from '../../../components/ui/scroll-area'
 import { useEffectiveTheme } from '../../../hooks/useEffectiveTheme'
 import { useI18n } from '../../../i18n'
 import { createMarkdownComponents, shouldDisableMarkdownSyntaxHighlight } from '../../code/code.markdown'
-import { remarkBoxDrawingTables } from '../../code/code.markdownBoxTables'
+import { MARKDOWN_BASE_REMARK_PLUGINS } from '../../code/code.markdownInlineSvg'
+import { transformMarkdownUrl } from '../../code/code.markdownUrls'
 import type { LearningEditorDisplayMode, SaveState } from './learningCenterTypes'
 import { useLearningMarkdownScrollSync } from './useLearningMarkdownScrollSync'
 
@@ -219,7 +219,7 @@ export function LearningEditorPanel({
                 >
                   <div className={editorDisplayMode === 'preview' ? 'learning-preview-reading-frame' : undefined}>
                     <article className={`code-markdown-content code-markdown-content--viewport-scroll learning-markdown-preview-content ${editorDisplayMode === 'preview' ? 'learning-preview-reading-content px-5 py-5 sm:px-6' : 'px-3 py-4 sm:px-4'}`} style={{ margin: 0, minWidth: 0, width: '100%' }}>
-                      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBoxDrawingTables]} components={markdownComponents}>
+                      <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={markdownComponents} urlTransform={transformMarkdownUrl}>
                         {editorContent}
                       </ReactMarkdown>
                     </article>

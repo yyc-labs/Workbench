@@ -1,5 +1,5 @@
 /** Transcript and sharing domain contract. */
-export type TranscriptSourceType = 'process-output' | 'tmux-capture' | 'agent-hook' | 'manual-markdown' | 'imported-file'
+export type TranscriptSourceType = 'process-output' | 'tmux-capture' | 'agent-hook' | 'manual-markdown' | 'imported-file' | 'project-file'
 export type TranscriptCaptureInitialTextSource = 'selection' | 'clipboard' | 'empty'
 
 export interface TranscriptCaptureInitialText {
@@ -48,6 +48,8 @@ export interface TranscriptSession {
 
 export type {
   TranscriptExternalImportPayload,
+  TranscriptFileScanSummary,
+  TranscriptFilesChangedEvent,
   TranscriptGatewayImportPayload,
   TranscriptImportedEvent,
   TranscriptImportPayload,

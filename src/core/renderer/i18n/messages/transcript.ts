@@ -125,6 +125,7 @@ export const transcriptMessages = {
         'agent-hook': 'Agent Hook',
         'manual-markdown': 'Manual Markdown',
         'imported-file': 'Imported File',
+        'project-file': 'Project File',
       },
       structuredBlockKinds: {
         'box-flow': 'Flow',
@@ -303,6 +304,7 @@ export const transcriptMessages = {
         'agent-hook': '代理钩子',
         'manual-markdown': '手动 Markdown',
         'imported-file': '导入文件',
+        'project-file': '项目文件',
       },
       structuredBlockKinds: {
         'box-flow': '流程',

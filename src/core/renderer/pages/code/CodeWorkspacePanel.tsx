@@ -1082,6 +1082,7 @@ export function CodeWorkspacePanel({
         onOpenRunTasks={onOpenRunTasks}
         runTasksActive={runTasksActive}
         onRevealTerminalPanel={() => revealTerminal(projectId)}
+        projectId={projectId}
         terminalPanelActive={terminalPanelActive}
         terminalRunningCount={terminalRunningCount}
         onResolveDiscardUnsavedConfirm={resolveDiscardUnsavedConfirm}

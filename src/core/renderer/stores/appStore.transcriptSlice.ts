@@ -1,34 +1,17 @@
 import type { StateCreator } from 'zustand'
-import type {
-  TranscriptImportPayload,
-  TranscriptSession,
-  TranscriptSessionSummary,
-  TranscriptViewerMode,
-} from '../../shared/types'
+import type { TranscriptImportPayload, TranscriptSession, TranscriptSessionSummary, TranscriptViewerMode } from '../../shared/types'
 import type { AppState } from './appStore.types'
 
 export type TranscriptActionsSlice = Pick<
   AppState,
-  | 'importTranscript'
-  | 'importCurrentProcessOutputTranscript'
-  | 'loadProjectTranscripts'
-  | 'loadTranscriptSession'
-  | 'openTranscript'
-  | 'upsertTranscriptSession'
-  | 'openTranscriptReference'
-  | 'closeTranscriptReference'
-  | 'setTranscriptMode'
-  | 'removeTranscriptSession'
+  'importTranscript' | 'importCurrentProcessOutputTranscript' | 'loadProjectTranscripts' | 'rescanTranscriptFiles' | 'loadTranscriptSession' | 'openTranscript' | 'upsertTranscriptSession' | 'openTranscriptReference' | 'closeTranscriptReference' | 'setTranscriptMode' | 'removeTranscriptSession'
 >
 
 const MAX_CACHED_TRANSCRIPT_SESSIONS = 12
 const pendingProjectTranscriptLoads = new Map<string, Promise<void>>()
 const pendingTranscriptSessionLoads = new Map<string, Promise<TranscriptSession | null>>()
 
-function mergeSummaries(
-  current: TranscriptSessionSummary[],
-  incoming: TranscriptSessionSummary
-): TranscriptSessionSummary[] {
+function mergeSummaries(current: TranscriptSessionSummary[], incoming: TranscriptSessionSummary): TranscriptSessionSummary[] {
   const next = [incoming, ...current.filter((item) => item.id !== incoming.id)]
   return next.sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
 }
@@ -50,18 +33,7 @@ type UpsertTranscriptSessionOptions = {
   initialMode?: TranscriptViewerMode
 }
 
-function buildUpsertTranscriptSessionState(
-  state: AppState,
-  session: TranscriptSession,
-  options?: UpsertTranscriptSessionOptions
-): Pick<
-  AppState,
-  | 'transcriptSessions'
-  | 'transcriptSummariesByProjectId'
-  | 'activeTranscriptIdByProjectId'
-  | 'transcriptModeBySessionId'
-  | 'transcriptListStatusByProjectId'
-> {
+function buildUpsertTranscriptSessionState(state: AppState, session: TranscriptSession, options?: UpsertTranscriptSessionOptions): Pick<AppState, 'transcriptSessions' | 'transcriptSummariesByProjectId' | 'activeTranscriptIdByProjectId' | 'transcriptModeBySessionId' | 'transcriptListStatusByProjectId'> {
   const activate = options?.activate ?? true
   const nextTranscriptSessions = {
     ...state.transcriptSessions,
@@ -69,10 +41,7 @@ function buildUpsertTranscriptSessionState(
   }
   const transcriptSessionIds = Object.keys(nextTranscriptSessions)
   if (transcriptSessionIds.length > MAX_CACHED_TRANSCRIPT_SESSIONS) {
-    const protectedIds = new Set<string>([
-      session.id,
-      ...Object.values(state.activeTranscriptIdByProjectId).filter((value): value is string => Boolean(value)),
-    ])
+    const protectedIds = new Set<string>([session.id, ...Object.values(state.activeTranscriptIdByProjectId).filter((value): value is string => Boolean(value))])
 
     const removableIds = transcriptSessionIds
       .filter((id) => !protectedIds.has(id))
@@ -93,16 +62,13 @@ function buildUpsertTranscriptSessionState(
     transcriptSessions: nextTranscriptSessions,
     transcriptSummariesByProjectId: {
       ...state.transcriptSummariesByProjectId,
-      [session.projectId]: mergeSummaries(
-        state.transcriptSummariesByProjectId[session.projectId] ?? [],
-        toSummary(session)
-      ),
+      [session.projectId]: mergeSummaries(state.transcriptSummariesByProjectId[session.projectId] ?? [], toSummary(session)),
     },
     activeTranscriptIdByProjectId: activate
       ? {
-        ...state.activeTranscriptIdByProjectId,
-        [session.projectId]: session.id,
-      }
+          ...state.activeTranscriptIdByProjectId,
+          [session.projectId]: session.id,
+        }
       : state.activeTranscriptIdByProjectId,
     transcriptModeBySessionId: {
       ...state.transcriptModeBySessionId,
@@ -190,6 +156,17 @@ export const createTranscriptActionsSlice: StateCreator<AppState, [], [], Transc
     return loadPromise
   },
 
+  rescanTranscriptFiles: async (projectId) => {
+    try {
+      const summaries = await window.electronAPI.rescanProjectTranscriptFiles(projectId)
+      const changedProjectIds = summaries.filter((item) => item.changed).map((item) => item.projectId)
+      const uniqueProjectIds = projectId ? [projectId] : Array.from(new Set(changedProjectIds))
+      await Promise.all(uniqueProjectIds.map((id) => get().loadProjectTranscripts(id)))
+    } catch (error) {
+      console.error('[appStore.rescanTranscriptFiles] failed:', error)
+    }
+  },
+
   loadTranscriptSession: async (projectId, transcriptId) => {
     const existing = get().transcriptSessions[transcriptId]
     if (existing && existing.projectId === projectId) {
@@ -274,9 +251,7 @@ export const createTranscriptActionsSlice: StateCreator<AppState, [], [], Transc
       const nextRefs = { ...state.activeTranscriptReferenceIdBySessionId }
       delete nextRefs[transcriptId]
       const nextSummaries = (state.transcriptSummariesByProjectId[projectId] ?? []).filter((item) => item.id !== transcriptId)
-      const nextActiveId = state.activeTranscriptIdByProjectId[projectId] === transcriptId
-        ? nextSummaries[0]?.id
-        : state.activeTranscriptIdByProjectId[projectId]
+      const nextActiveId = state.activeTranscriptIdByProjectId[projectId] === transcriptId ? nextSummaries[0]?.id : state.activeTranscriptIdByProjectId[projectId]
       return {
         transcriptSessions: nextSessions,
         transcriptModeBySessionId: nextModes,

@@ -199,6 +199,8 @@ export const IPC = {
   TRANSCRIPT_GET: 'transcript:get',
   TRANSCRIPT_UPDATE: 'transcript:update',
   TRANSCRIPT_DELETE: 'transcript:delete',
+  TRANSCRIPT_RESCAN_FILES: 'transcript:rescan-files',
+  TRANSCRIPT_FILES_CHANGED: 'transcript:files-changed',
   TRANSCRIPT_IMPORTED: 'transcript:imported',
   TRANSCRIPT_SHARE_START: 'transcript:share-start',
   TRANSCRIPT_SHARE_STOP: 'transcript:share-stop',

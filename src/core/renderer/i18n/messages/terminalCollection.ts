@@ -32,6 +32,8 @@ export const terminalCollectionMessages = {
       emptyTerminalsHint: 'Create a terminal to start an interactive shell for this project.',
       renameHint: 'Double-click to rename',
       runningCount: '{n} running',
+      terminalCount: '{n} terminals',
+      openProjectTerminals: 'Open terminals of {name}',
       scriptOrdinal: 'Script #{n}',
       terminalOrdinal: 'Terminal #{n}',
       kindLabel: {
@@ -76,6 +78,8 @@ export const terminalCollectionMessages = {
       emptyTerminalsHint: '新建一个终端，为该项目启动交互 shell。',
       renameHint: '双击重命名',
       runningCount: '{n} 个运行中',
+      terminalCount: '{n} 个终端',
+      openProjectTerminals: '打开 {name} 的终端',
       scriptOrdinal: '脚本 #{n}',
       terminalOrdinal: '终端 #{n}',
       kindLabel: {

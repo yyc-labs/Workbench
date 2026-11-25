@@ -2,14 +2,13 @@ import { AlertCircle, ExternalLink, LoaderCircle, TriangleAlert, X } from 'lucid
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { TranscriptSession } from '../../../shared/types'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
 import { readMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
 import { useAppStore } from '../../stores/appStore'
 import { createMarkdownComponents, shouldDisableMarkdownSyntaxHighlight } from './code.markdown'
-import { remarkBoxDrawingTables } from './code.markdownBoxTables'
+import { MARKDOWN_BASE_REMARK_PLUGINS } from './code.markdownInlineSvg'
 import { transformMarkdownUrl } from './code.markdownUrls'
 import { MarkdownPreviewVisibilityProvider } from './code.markdownVisibility'
 
@@ -233,7 +232,7 @@ export function TranscriptContentDrawer({ open, target, projectId, projectPath, 
             {status === 'ready' && session && (
               <MarkdownPreviewVisibilityProvider forceRenderAllBlocks>
                 <article ref={scrollContentRef} className="code-markdown-content transcript-markdown-content px-5 py-8" style={{ fontSize: baseFontSize }}>
-                  <ReactMarkdown remarkPlugins={[remarkGfm, remarkBoxDrawingTables]} components={markdownComponents} urlTransform={transformMarkdownUrl}>
+                  <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={markdownComponents} urlTransform={transformMarkdownUrl}>
                     {session.markdownText}
                   </ReactMarkdown>
                 </article>

@@ -29,6 +29,7 @@ import type { PreviewPageCaptureService } from '../screenshot/previewCaptureServ
 import type { BrowserScreenshotService } from '../screenshot/screenshotService'
 import type { SkillService } from '../skill/skillService'
 import type { TranscriptService } from '../transcript/transcriptService'
+import type { TranscriptFilesWatcher } from '../transcript/transcriptFilesWatcher'
 import type { TranscriptShareService } from '../transcript/transcriptShareService'
 
 export type RuntimeStateChangedPayload = {
@@ -66,6 +67,7 @@ export type RegisterIpcHandlersDependencies = {
   learningService: LearningService
   skillService: SkillService
   transcriptService: TranscriptService
+  transcriptFilesWatcher: TranscriptFilesWatcher
   transcriptShareService: TranscriptShareService
   markdownDocumentService: MarkdownDocumentService
   markdownDocumentOpenRequestStore: MarkdownDocumentOpenRequestStore

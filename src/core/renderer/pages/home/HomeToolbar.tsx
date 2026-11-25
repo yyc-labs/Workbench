@@ -4,6 +4,7 @@ import type { AppViewPath } from '../../../shared/types'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
+import { TerminalsQuickCard } from '../../components/terminal-collection/TerminalsQuickCard'
 import { useI18n } from '../../i18n'
 import { HomeQuickActions } from './HomeQuickActions'
 
@@ -124,9 +125,11 @@ function HomeToolbar({ searchQuery, onSearchChange, onAddFolder, onLearningCente
             >
               <FileType2 className="h-4 w-4" strokeWidth={1.8} />
             </HomeHeaderActionButton>
-            <HomeHeaderActionButton title={`${t('terminalCollection.title')} (Ctrl+J)`} onClick={onOpenTerminalPanel}>
-              <SquareTerminal className="h-4 w-4" strokeWidth={1.8} />
-            </HomeHeaderActionButton>
+            <TerminalsQuickCard>
+              <HomeHeaderActionButton title={`${t('terminalCollection.title')} (Ctrl+J)`} onClick={onOpenTerminalPanel}>
+                <SquareTerminal className="h-4 w-4" strokeWidth={1.8} />
+              </HomeHeaderActionButton>
+            </TerminalsQuickCard>
             <HomeHeaderActionButton title={t('common.manageFoldersAndTags')} onClick={onManageWorkspace}>
               <SlidersHorizontal className="h-4 w-4" strokeWidth={1.8} />
             </HomeHeaderActionButton>

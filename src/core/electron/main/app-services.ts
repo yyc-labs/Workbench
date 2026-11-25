@@ -121,6 +121,7 @@ export function createAppServices(options: AppServicesOptions) {
       const project = options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)
       return project?.path ?? null
     },
+    listProjects: () => options.loadConfig().projects.map((item) => ({ projectId: projectIdFromPath(item.path), projectPath: item.path })),
   })
   const feishuNotifier = new FeishuNotifier({
     getConfig: () => options.loadConfig().agentHooks,
