@@ -559,15 +559,6 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
         : aiCommitStatus === 'error'
           ? translateCurrent('detail.gitStatusFailed')
           : translateCurrent('detail.aiStatusIdle')
-  const statusClass = !aiCommitStatusResolved
-    ? 'text-[color:var(--color-muted-foreground)] bg-[color:var(--color-background-sunken)]'
-    : aiCommitStatus === 'running'
-      ? 'text-[color:var(--color-warning)] bg-[color:var(--color-warning-background)]'
-      : aiCommitStatus === 'success'
-        ? 'text-[color:var(--color-success)] bg-[color:var(--color-success-background)]'
-        : aiCommitStatus === 'error'
-          ? 'text-[color:var(--color-destructive)] bg-[color:var(--color-destructive-background)]'
-          : 'text-[color:var(--color-muted-foreground)] border-[color:var(--color-border)]'
 
   const flowFocusedStepKey = getFocusedStepKey(flowSteps, aiCommitStatus)
   const flowNodes = useMemo<AiFlowNode[]>(
@@ -639,7 +630,6 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     runWithQuickConfig,
     saveQuickConfigAsDefault,
     statusText,
-    statusClass,
     flowNodes,
   }
 }

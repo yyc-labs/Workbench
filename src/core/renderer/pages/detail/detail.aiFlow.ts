@@ -103,12 +103,7 @@ function mergeStepStatus(current: AiStepStatus, next: AiStepStatus): AiStepStatu
   return stepRank(next) >= stepRank(current) ? next : current
 }
 
-export function applyStep(
-  steps: AiStepState[],
-  key: AiStepKey,
-  status: AiStepStatus,
-  detail?: string
-): AiStepState[] {
+export function applyStep(steps: AiStepState[], key: AiStepKey, status: AiStepStatus, detail?: string): AiStepState[] {
   return steps.map((step) => {
     if (step.key !== key) return step
     return {
@@ -229,6 +224,37 @@ export function parseFlowStepsFromOutput(output: string): AiStepState[] {
     .filter(Boolean)
   if (lines.length === 0) return BASE_AI_STEPS
   return lines.reduce((steps, line) => parseAiFlowLine(line, steps), BASE_AI_STEPS)
+}
+
+export function resolveAiFlowLineStep(line: string): AiStepKey | null {
+  if (line.includes('[AI Commit] Starting')) return 'start'
+  if (line.includes('git add') || line.includes('staged file count')) return 'stage'
+  if (line.includes('stage: split plan generation') || line.includes('[split-plan]') || line.includes('split plan:') || line.includes('plan generated:')) return 'ai'
+  if (line.includes('stage: AI message generation') || line.includes('Calling AI API')) return 'ai'
+  if (line.includes('stage: apply split plan') || line.includes('[split-apply] batch') || line.includes('[split-apply] Done.')) return 'commit'
+  if (line.includes('[ai] raw response:') || line.includes('[ai] final subject=')) return 'message'
+  if (line.includes('[auto-commit] Commit message:')) return 'message'
+  if (line.includes('[auto-commit] git commit')) return 'commit'
+  if (line.includes('[auto-commit] Done.') || line.includes('[AI Commit] finished with code 0')) return 'done'
+  return null
+}
+
+export function groupAiFlowLogLines(rawText: string): Record<AiStepKey, string[]> {
+  const groups = {} as Record<AiStepKey, string[]>
+  const lines = rawText
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+  let currentKey: AiStepKey = 'start'
+  for (const line of lines) {
+    const matchedKey = resolveAiFlowLineStep(line)
+    if (matchedKey) currentKey = matchedKey
+    ;(groups[currentKey] ??= []).push(line)
+  }
+
+  return groups
 }
 
 export function restoreAiState(snapshot: AiCommitRestoreResult): {

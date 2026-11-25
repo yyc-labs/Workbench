@@ -28,7 +28,6 @@ type DetailAiCommitPanelProps = {
   jumpToAiLogToken: number
   flowNodes: AiFlowNode[]
   aiRawText: string
-  statusClass: string
   statusText: string
   gitSnapshot: DetailGitSnapshot | null
   gitSnapshotLoading: boolean
@@ -73,7 +72,6 @@ function DetailAiCommitPanel({
   jumpToAiLogToken,
   flowNodes,
   aiRawText,
-  statusClass,
   statusText,
   gitSnapshot,
   gitSnapshotLoading,
@@ -877,7 +875,7 @@ function DetailAiCommitPanel({
                   <DetailAiCommitMiddlePanel
                     activeCommitHash={activeCommitHash}
                     aiCommitBlockedReason={aiCommitBlockedReason}
-                    aiCommitStatusClass={statusClass}
+                    aiCommitStatus={aiCommitStatus}
                     aiCommitStatusText={statusText}
                     aiCommitUndoError={aiCommitUndoError}
                     aiCommitUndoGraceActive={aiCommitUndoGraceActive}

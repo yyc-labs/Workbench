@@ -81,7 +81,6 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
     runWithQuickConfig,
     saveQuickConfigAsDefault,
     statusText,
-    statusClass,
     flowNodes,
   } = aiCommitFlow
 
@@ -181,7 +180,6 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
         jumpToAiLogToken={jumpToAiLogToken}
         flowNodes={flowNodes}
         aiRawText={aiRawText}
-        statusClass={statusClass}
         statusText={statusText}
         gitSnapshot={gitSnapshot}
         gitSnapshotLoading={gitSnapshotLoading}

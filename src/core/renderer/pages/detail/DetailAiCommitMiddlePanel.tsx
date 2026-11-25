@@ -1,17 +1,18 @@
-import { GitBranch, GitCommitHorizontal, History, Workflow } from 'lucide-react'
-import type { Dispatch, SetStateAction } from 'react'
+import { CheckCircle2, ChevronRight, Circle, GitBranch, GitCommitHorizontal, History, Loader2, Workflow, XCircle } from 'lucide-react'
+import { type Dispatch, type SetStateAction, useMemo, useState } from 'react'
 import { useI18n } from '../../i18n'
 import type { AiCommitPreflightItem, MiddlePanelMode } from './detail.aiCommitPanel.types'
+import { groupAiFlowLogLines } from './detail.aiFlow'
 import { type CommitHistoryDisplayItem, CommitHistoryItem } from './detail.commitHistory'
 import { formatLogTime, getOperationLabel, getOperationStatusClass, getOperationStatusText } from './detail.gitOperations'
-import type { AiFlowNode, GitOperationResult } from './detail.types'
+import type { AiCommitStatus, AiFlowNode, AiStepStatus, GitOperationResult } from './detail.types'
 import { getGitWorkflowOperationDefinition } from './gitWorkflow.operations'
 import type { GitWorkflowRunState, PersistedGitWorkflowGraph } from './gitWorkflow.types'
 
 type DetailAiCommitMiddlePanelProps = {
   activeCommitHash: string | null
   aiCommitBlockedReason?: string | null
-  aiCommitStatusClass?: string
+  aiCommitStatus: AiCommitStatus
   aiCommitStatusText?: string
   aiCommitUndoError?: string | null
   aiCommitUndoGraceActive?: boolean
@@ -31,25 +32,33 @@ type DetailAiCommitMiddlePanelProps = {
   }
 }
 
-function getStepClass(status: AiFlowNode['data']['status']): string {
-  if (status === 'success') return 'border-[color:var(--color-success)]/30 bg-[color:var(--color-success-background)] text-[color:var(--color-success)]'
-  if (status === 'running') return 'border-[color:var(--color-warning)]/30 bg-[color:var(--color-warning-background)] text-[color:var(--color-warning)]'
-  if (status === 'error') return 'border-[color:var(--color-destructive)]/30 bg-[color:var(--color-destructive-background)] text-[color:var(--color-destructive)]'
-  return 'border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)] text-[color:var(--color-muted-foreground)]'
+function getAiStepStatusText(status: AiStepStatus, t: ReturnType<typeof useI18n>['t']): string {
+  if (status === 'running') return t('detail.middlePanelAiStepRunning')
+  if (status === 'success') return t('detail.middlePanelAiStepSuccess')
+  if (status === 'error') return t('detail.middlePanelAiStepError')
+  return t('detail.middlePanelAiStepPending')
 }
 
-function getStepDotClass(status: AiFlowNode['data']['status']): string {
-  if (status === 'success') return 'bg-[color:var(--color-success)]'
-  if (status === 'running') return 'bg-[color:var(--color-warning)] animate-pulse'
-  if (status === 'error') return 'bg-[color:var(--color-destructive)]'
-  return 'bg-[color:var(--color-muted-foreground)]/45'
+function AiStepStatusIcon({ status }: { status: AiStepStatus }) {
+  const iconClassName = 'h-3.5 w-3.5 shrink-0'
+  if (status === 'success') return <CheckCircle2 className={`${iconClassName} text-[color:var(--color-success)]`} strokeWidth={1.8} />
+  if (status === 'running') return <Loader2 className={`${iconClassName} animate-spin text-[color:var(--color-warning)]`} strokeWidth={1.8} />
+  if (status === 'error') return <XCircle className={`${iconClassName} text-[color:var(--color-destructive)]`} strokeWidth={1.8} />
+  return <Circle className={`${iconClassName} text-[color:var(--color-muted-foreground)]/40`} strokeWidth={1.8} />
 }
 
-const PREFLIGHT_CLASS_BY_TONE: Record<AiCommitPreflightItem['tone'], string> = {
-  success: 'border-[color:var(--color-success)]/30 bg-[color:var(--color-success-background)] text-[color:var(--color-success)]',
-  warning: 'border-[color:var(--color-warning)]/30 bg-[color:var(--color-warning-background)] text-[color:var(--color-warning)]',
-  danger: 'border-[color:var(--color-destructive)]/30 bg-[color:var(--color-destructive-background)] text-[color:var(--color-destructive)]',
-  neutral: 'border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)] text-[color:var(--color-muted-foreground)]',
+const AI_COMMIT_STATUS_TEXT_CLASS: Record<AiCommitStatus, string> = {
+  idle: 'text-[color:var(--color-muted-foreground)]',
+  running: 'text-[color:var(--color-warning)]',
+  success: 'text-[color:var(--color-success)]',
+  error: 'text-[color:var(--color-destructive)]',
+}
+
+const PREFLIGHT_TEXT_CLASS_BY_TONE: Record<AiCommitPreflightItem['tone'], string> = {
+  success: 'text-[color:var(--color-success)]',
+  warning: 'text-[color:var(--color-warning)]',
+  danger: 'text-[color:var(--color-destructive)]',
+  neutral: 'text-[color:var(--color-muted-foreground)]',
 }
 
 type WorkflowFlowStep = {
@@ -159,7 +168,7 @@ function EmptyMiddlePanel({ text }: { text: string }) {
 export function DetailAiCommitMiddlePanel({
   activeCommitHash,
   aiCommitBlockedReason,
-  aiCommitStatusClass,
+  aiCommitStatus,
   aiCommitStatusText,
   aiCommitUndoError,
   aiCommitUndoGraceActive = false,
@@ -176,6 +185,8 @@ export function DetailAiCommitMiddlePanel({
   workflowView,
 }: DetailAiCommitMiddlePanelProps) {
   const { t } = useI18n()
+  const [stepLogOverrides, setStepLogOverrides] = useState<Record<string, boolean>>({})
+  const stepLogLines = useMemo(() => groupAiFlowLogLines(aiRawText), [aiRawText])
   const middlePanelMeta =
     middlePanelMode === 'history'
       ? {
@@ -201,6 +212,7 @@ export function DetailAiCommitMiddlePanel({
               icon: GitBranch,
             }
   const MiddlePanelIcon = middlePanelMeta.icon
+  const hasAiLogContent = aiRawText.trim().length > 0 || flowNodes.some((node) => node.data.status !== 'pending')
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-4" style={{ contain: 'layout paint', isolation: 'isolate' }}>
@@ -262,52 +274,78 @@ export function DetailAiCommitMiddlePanel({
         </>
       )}
 
-      {middlePanelMode === 'ai-log' && (
-        <>
-          <div className="mb-2 shrink-0 rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 px-3 py-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {aiCommitStatusText && <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] ${aiCommitStatusClass ?? ''}`}>{aiCommitStatusText}</span>}
-              {preflightItems.map((item) => (
-                <span key={item.key} className={`inline-flex max-w-[220px] items-center truncate rounded-full border px-2 py-0.5 text-[10.5px] ${PREFLIGHT_CLASS_BY_TONE[item.tone]}`} title={item.title}>
-                  {item.label}
-                </span>
-              ))}
-              {aiCommitUndoGraceActive && (
-                <span className="inline-flex items-center rounded-full border border-[color:var(--color-warning)]/35 bg-[color:var(--color-warning-background)] px-2 py-0.5 text-[10.5px] text-[color:var(--color-warning)]">
-                  {t('detail.aiCommitUndoAuthActive')} {aiCommitUndoGraceRemainingSeconds}s
-                </span>
-              )}
-              {aiCommitUndoError && (
-                <span className="inline-flex max-w-[360px] items-center truncate rounded-full border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive-background)] px-2 py-0.5 text-[10.5px] text-[color:var(--color-destructive)]" title={aiCommitUndoError}>
-                  {aiCommitUndoError}
-                </span>
+      {middlePanelMode === 'ai-log' &&
+        (hasAiLogContent ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60">
+            <div className="min-h-0 flex-1 overflow-auto px-3 py-2.5">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
+                {aiCommitStatusText && (
+                  <span className={`inline-flex items-center gap-1.5 font-medium ${AI_COMMIT_STATUS_TEXT_CLASS[aiCommitStatus]}`}>
+                    <AiStepStatusIcon status={aiCommitStatus === 'idle' ? 'pending' : aiCommitStatus} />
+                    {aiCommitStatusText}
+                  </span>
+                )}
+                {preflightItems.map((item) => (
+                  <span key={item.key} className={`max-w-[220px] truncate ${PREFLIGHT_TEXT_CLASS_BY_TONE[item.tone]}`} title={item.title}>
+                    {item.label}
+                  </span>
+                ))}
+                {aiCommitUndoGraceActive && (
+                  <span className="text-[color:var(--color-warning)]">
+                    {t('detail.aiCommitUndoAuthActive')} {aiCommitUndoGraceRemainingSeconds}s
+                  </span>
+                )}
+                {aiCommitUndoError && (
+                  <span className="max-w-[360px] truncate text-[color:var(--color-destructive)]" title={aiCommitUndoError}>
+                    {aiCommitUndoError}
+                  </span>
+                )}
+              </div>
+              {aiCommitBlockedReason ? (
+                <p className="mt-1.5 text-[11px] text-[color:var(--color-warning)]">{aiCommitBlockedReason}</p>
+              ) : (
+                flowNodes.length > 0 && (
+                  <ul className="mt-1.5 space-y-0.5">
+                    {flowNodes.map((node) => {
+                      const lines = stepLogLines[node.data.key] ?? []
+                      const canExpand = lines.length > 0
+                      const isOpen = canExpand && (stepLogOverrides[node.data.key] ?? node.data.isFocused)
+                      return (
+                        <li key={node.id} className="min-w-0">
+                          <button
+                            type="button"
+                            className="flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left text-[11.5px] leading-5 transition-colors enabled:hover:bg-[color:var(--color-accent)]/60"
+                            disabled={!canExpand}
+                            aria-expanded={canExpand ? isOpen : undefined}
+                            title={canExpand ? node.data.detail || node.data.label : node.data.label}
+                            onClick={() => {
+                              if (!canExpand) return
+                              setStepLogOverrides((prev) => ({ ...prev, [node.data.key]: !(prev[node.data.key] ?? node.data.isFocused) }))
+                            }}
+                          >
+                            <AiStepStatusIcon status={node.data.status} />
+                            <span className={`shrink-0 font-medium ${node.data.status === 'pending' ? 'text-[color:var(--color-muted-foreground)]' : 'text-[color:var(--color-foreground)]'}`}>{node.data.label}</span>
+                            <span className="shrink-0 text-[color:var(--color-muted-foreground)]/80">{getAiStepStatusText(node.data.status, t)}</span>
+                            {!isOpen && node.data.detail && (
+                              <>
+                                <span className="shrink-0 text-[color:var(--color-muted-foreground)]/50">·</span>
+                                <span className="min-w-0 truncate text-[color:var(--color-muted-foreground)]">{node.data.detail}</span>
+                              </>
+                            )}
+                            {canExpand && <ChevronRight className={`ml-auto h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)]/70 transition-transform ${isOpen ? 'rotate-90' : ''}`} strokeWidth={1.8} />}
+                          </button>
+                          {isOpen && <pre className="mb-1 ml-1 whitespace-pre-wrap break-words border-l-2 border-[color:var(--color-border)] pl-2.5 font-mono text-[10.5px] leading-[18px] text-[color:var(--color-muted-foreground)]">{lines.join('\n')}</pre>}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )
               )}
             </div>
-            {aiCommitBlockedReason ? (
-              <p className="mt-1.5 text-[10.5px] text-[color:var(--color-warning)]">{aiCommitBlockedReason}</p>
-            ) : (
-              flowNodes.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  {flowNodes.map((node, index) => (
-                    <span key={node.id} className={`inline-flex max-w-[200px] items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${getStepClass(node.data.status)}`} title={node.data.detail || node.data.label}>
-                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${getStepDotClass(node.data.status)}`} />
-                      <span className="shrink-0 font-mono text-[9.5px] opacity-70">{index + 1}</span>
-                      <span className="truncate">{node.data.label}</span>
-                    </span>
-                  ))}
-                </div>
-              )
-            )}
           </div>
-          {aiRawText.trim() ? (
-            <div className="min-h-0 flex-1 overflow-auto rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 p-3">
-              <pre className="whitespace-pre-wrap break-words text-[11px] leading-5 text-[color:var(--color-foreground)]/88">{aiRawText}</pre>
-            </div>
-          ) : (
-            <EmptyMiddlePanel text={t('detail.middlePanelNoAiLog')} />
-          )}
-        </>
-      )}
+        ) : (
+          <EmptyMiddlePanel text={t('detail.middlePanelNoAiLog')} />
+        ))}
 
       {middlePanelMode === 'workflow' && (
         <>
