@@ -8,6 +8,13 @@ export const FLOW_NODE_START_X = 36
 export const FLOW_NODE_START_Y = Math.round((FLOW_CANVAS_HEIGHT - FLOW_NODE_HEIGHT) / 2)
 export const FLOW_NODE_GAP_X = 278
 
+// 去掉 Git/GitHub CLI 输出里的 ANSI 颜色与控制序列，避免日志与复制内容出现乱码。
+const ANSI_ESCAPE_PATTERN = /\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g
+
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI_ESCAPE_PATTERN, '')
+}
+
 export function createBaseAiSteps(): AiStepState[] {
   const locale = getCurrentLocale()
   const isZh = locale === 'zh-CN'
@@ -127,7 +134,7 @@ export function completePreviousSteps(steps: AiStepState[], untilKey: AiStepKey)
 }
 
 export function parseAiFlowLine(rawLine: string, steps: AiStepState[]): AiStepState[] {
-  const line = rawLine.trim()
+  const line = stripAnsi(rawLine).trim()
   let next = steps
 
   if (!line) return next
@@ -220,7 +227,7 @@ export function parseFlowStepsFromOutput(output: string): AiStepState[] {
   const lines = output
     .replace(/\r/g, '')
     .split('\n')
-    .map((line) => line.trim())
+    .map((line) => stripAnsi(line).trim())
     .filter(Boolean)
   if (lines.length === 0) return BASE_AI_STEPS
   return lines.reduce((steps, line) => parseAiFlowLine(line, steps), BASE_AI_STEPS)
@@ -244,7 +251,7 @@ export function groupAiFlowLogLines(rawText: string): Record<AiStepKey, string[]
   const lines = rawText
     .replace(/\r/g, '')
     .split('\n')
-    .map((line) => line.trim())
+    .map((line) => stripAnsi(line).trim())
     .filter(Boolean)
 
   let currentKey: AiStepKey = 'start'

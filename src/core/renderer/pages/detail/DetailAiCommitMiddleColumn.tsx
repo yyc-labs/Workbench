@@ -1,9 +1,12 @@
-import { GitCommitHorizontal, History, Loader2 } from 'lucide-react'
-import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef } from 'react'
+import { Check, ClipboardCopy, GitCommitHorizontal, History, Loader2, X } from 'lucide-react'
+import { type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
+import { copyTextToClipboard } from '../code/code.clipboard'
 import { AI_COMMIT_STATUS_TEXT_CLASS, AiStepStatusIcon, DetailAiCommitLogFeed } from './DetailAiCommitLogFeed'
 import type { AiCommitLogEntry, AiCommitPreflightItem } from './detail.aiCommitPanel.types'
+import { DetailAiCommitErrorCopyPopover } from './DetailAiCommitErrorCopyPopover'
 import { type CommitHistoryDisplayItem, CommitHistoryItem } from './detail.commitHistory'
+import { buildErrorReportItems, buildErrorReportText, type ErrorReportItem } from './detail.errorReport'
 import type { AiCommitStatus } from './detail.types'
 
 type DetailAiCommitMiddleColumnProps = {
@@ -71,6 +74,32 @@ function HistoryLoadingState() {
 
 function EmptyPane({ text }: { text: string }) {
   return <p className="flex min-h-0 flex-1 items-center justify-center rounded-[16px] border border-dashed border-[color:var(--color-border)] px-3 py-5 text-center text-xs text-[color:var(--color-muted-foreground)]">{text}</p>
+}
+
+type CopyFeedback = 'idle' | 'copied' | 'failed'
+
+/** 复制结果只在按钮内部回显：短暂切换图标与文案，不弹 toast。 */
+function useCopyFeedback(duration = 1400) {
+  const [feedback, setFeedback] = useState<CopyFeedback>('idle')
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    },
+    [],
+  )
+
+  const flash = useCallback(
+    (next: Exclude<CopyFeedback, 'idle'>) => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+      setFeedback(next)
+      timerRef.current = window.setTimeout(() => setFeedback('idle'), duration)
+    },
+    [duration],
+  )
+
+  return [feedback, flash] as const
 }
 
 function HistoryAutoLoad({ enabled, loading, onLoadMore }: { enabled: boolean; loading: boolean; onLoadMore: () => void }) {
@@ -151,6 +180,24 @@ function LogPane({
     </span>
   ) : null
 
+  const [errorPicker, setErrorPicker] = useState<{ x: number; y: number; pickedIds: string[] } | null>(null)
+  const [copyFeedback, flashCopyFeedback] = useCopyFeedback()
+
+  const stateLabels = useMemo(() => preflightItems.map((item) => item.label), [preflightItems])
+  const errorItems = useMemo(() => buildErrorReportItems(t, gitErrors, logEntries), [gitErrors, logEntries, t])
+  const latestError = errorItems[0]
+
+  const copyErrorItems = (items: ErrorReportItem[]): Promise<boolean> => {
+    if (items.length === 0) return Promise.resolve(false)
+    return copyTextToClipboard(buildErrorReportText(t, items, stateLabels))
+  }
+
+  const openErrorPicker = (event: ReactMouseEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setErrorPicker({ x: event.clientX, y: event.clientY, pickedIds: latestError ? [latestError.id] : [] })
+  }
+
   return (
     <section className="flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3.5" style={{ contain: 'layout paint', isolation: 'isolate' }}>
       <PaneHeader icon={GitCommitHorizontal} title={t('detail.middlePanelLogTitle')} description={t('detail.middlePanelLogDescription')} trailing={statusTrailing} />
@@ -164,7 +211,7 @@ function LogPane({
             ))}
           </div>
         )}
-        {(preflightItems.length > 0 || aiCommitUndoGraceActive || aiCommitUndoError || aiCommitBlockedReason) && (
+        {(preflightItems.length > 0 || aiCommitUndoGraceActive || aiCommitUndoError || aiCommitBlockedReason || errorItems.length > 0) && (
           <div className="shrink-0 border-b border-[color:var(--color-border)] px-3 py-1.5">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
               {preflightItems.map((item) => (
@@ -183,11 +230,33 @@ function LogPane({
                 </span>
               )}
               {aiCommitBlockedReason && <span className="text-[color:var(--color-warning)]">{aiCommitBlockedReason}</span>}
+              {errorItems.length > 0 && (
+                <button
+                  type="button"
+                  className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                  onClick={() => {
+                    void copyErrorItems(latestError ? [latestError] : []).then((copied) => flashCopyFeedback(copied ? 'copied' : 'failed'))
+                  }}
+                  onContextMenu={openErrorPicker}
+                  title={t('detail.middlePanelCopyErrorsHint')}
+                >
+                  <span key={`${latestError?.id ?? 'none'}:${errorItems.length}`} className="log-error-copy-nudge inline-flex">
+                    <span key={copyFeedback} className={copyFeedback === 'idle' ? 'inline-flex text-[color:var(--color-destructive)]' : 'log-error-copy-confirm inline-flex'}>
+                      {copyFeedback === 'copied' ? <Check className="h-3 w-3 text-[color:var(--color-success)]" /> : copyFeedback === 'failed' ? <X className="h-3 w-3 text-[color:var(--color-destructive)]" /> : <ClipboardCopy className="h-3 w-3" />}
+                    </span>
+                  </span>
+                  <span className={copyFeedback === 'copied' ? 'text-[color:var(--color-success)]' : copyFeedback === 'failed' ? 'text-[color:var(--color-destructive)]' : undefined}>
+                    {copyFeedback === 'copied' ? t('detail.middlePanelCopyErrorsCopied') : copyFeedback === 'failed' ? t('detail.middlePanelCopyErrorsFailedShort') : t('detail.middlePanelCopyErrors')}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         )}
         <DetailAiCommitLogFeed entries={logEntries} />
       </div>
+
+      {errorPicker && <DetailAiCommitErrorCopyPopover x={errorPicker.x} y={errorPicker.y} items={errorItems} initialPickedIds={errorPicker.pickedIds} onCopy={copyErrorItems} onClose={() => setErrorPicker(null)} />}
     </section>
   )
 }

@@ -2,7 +2,7 @@ import { CheckCircle2, ChevronRight, Circle, Loader2, XCircle } from 'lucide-rea
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
 import type { AiCommitLogEntry } from './detail.aiCommitPanel.types'
-import { groupAiFlowLogLines } from './detail.aiFlow'
+import { groupAiFlowLogLines, stripAnsi } from './detail.aiFlow'
 import { formatLogTime, getOperationLabel, getOperationStatusText } from './detail.gitOperations'
 import type { AiCommitStatus, AiStepStatus } from './detail.types'
 import { getGitWorkflowOperationDefinition } from './gitWorkflow.operations'
@@ -199,7 +199,7 @@ export function DetailAiCommitLogFeed({ entries }: { entries: AiCommitLogEntry[]
                           <span className="shrink-0 text-[color:var(--color-muted-foreground)]/80">{getWorkflowNodeStatusText(status, nodeState?.noOp, t)}</span>
                           {status === 'failed' && nodeState?.reason && (
                             <span className="min-w-0 truncate text-[color:var(--color-destructive)]" title={nodeState.reason}>
-                              {nodeState.reason}
+                              {stripAnsi(nodeState.reason)}
                             </span>
                           )}
                         </li>
@@ -225,8 +225,8 @@ export function DetailAiCommitLogFeed({ entries }: { entries: AiCommitLogEntry[]
               />
               {open && (
                 <div className="mb-1 ml-1 border-l-2 border-[color:var(--color-border)] pl-2.5">
-                  {result.command && <p className="whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[19px] text-[color:var(--color-muted-foreground)]">{result.command}</p>}
-                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[19px] text-[color:var(--color-muted-foreground)]">{result.output}</pre>
+                  {result.command && <p className="whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[19px] text-[color:var(--color-muted-foreground)]">{stripAnsi(result.command)}</p>}
+                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[19px] text-[color:var(--color-muted-foreground)]">{stripAnsi(result.output)}</pre>
                 </div>
               )}
             </li>
