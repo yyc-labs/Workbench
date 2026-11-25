@@ -33,7 +33,6 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
   const [aiCommitStatusResolved, setAiCommitStatusResolved] = useState(false)
   const [flowSteps, setFlowSteps] = useState<AiStepState[]>(createBaseAiSteps())
   const [aiRawText, setAiRawText] = useState('')
-  const [jumpToAiLogToken, setJumpToAiLogToken] = useState(0)
   const [gitSnapshot, setGitSnapshot] = useState<DetailGitSnapshot | null>(null)
   const [gitSnapshotLoading, setGitSnapshotLoading] = useState(false)
   const [gitSnapshotError, setGitSnapshotError] = useState<string | null>(null)
@@ -41,7 +40,7 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
   const [gitRepositoriesLoading, setGitRepositoriesLoading] = useState(false)
   const [gitRepositoriesError, setGitRepositoriesError] = useState<string | null>(null)
   const [selectedGitRepositoryId, setSelectedGitRepositoryId] = useState<string | null>(null)
-  const [activeCommitHash, setActiveCommitHash] = useState<string | null>(null)
+  const [expandedCommitHashes, setExpandedCommitHashes] = useState<Set<string>>(() => new Set())
   const [aiCommitUndo, setAiCommitUndo] = useState<AiCommitUndoState | null>(null)
   const [aiCommitUndoRemainingMs, setAiCommitUndoRemainingMs] = useState(0)
   const [aiCommitUndoEffectiveRemainingMs, setAiCommitUndoEffectiveRemainingMs] = useState(0)
@@ -101,7 +100,7 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     setGitSnapshot(null)
     setGitSnapshotError(null)
     setGitRepositoriesError(null)
-    setActiveCommitHash(null)
+    setExpandedCommitHashes(new Set())
     setAiCommitUndo(null)
     setAiCommitUndoRemainingMs(0)
     setAiCommitUndoEffectiveRemainingMs(0)
@@ -115,7 +114,7 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     gitSnapshotRequestSeqRef.current += 1
     setGitSnapshot(null)
     setGitSnapshotError(null)
-    setActiveCommitHash(null)
+    setExpandedCommitHashes(new Set())
     setAiCommitUndo(null)
     setAiCommitUndoRemainingMs(0)
     setAiCommitUndoEffectiveRemainingMs(0)
@@ -301,11 +300,11 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
   }, [quickConfigOpen])
 
   useEffect(() => {
-    if (!activeCommitHash) return
+    if (expandedCommitHashes.size === 0) return
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setActiveCommitHash(null)
+        setExpandedCommitHashes(new Set())
       }
     }
 
@@ -313,7 +312,7 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     return () => {
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [activeCommitHash])
+  }, [expandedCommitHashes])
 
   const refreshGitRepositories = useCallback(async () => {
     if (!projectPath) {
@@ -322,7 +321,7 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
       setGitSnapshot(null)
       setGitSnapshotError(null)
       setGitRepositoriesError(null)
-      setActiveCommitHash(null)
+      setExpandedCommitHashes(new Set())
       return
     }
 
@@ -361,7 +360,7 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     if (!selectedGitRepository) {
       setGitSnapshot(null)
       setGitSnapshotError(null)
-      setActiveCommitHash(null)
+      setExpandedCommitHashes(new Set())
       return
     }
 
@@ -393,7 +392,11 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
       setGitSnapshot(result)
       // 占位的根仓库条目（未初始化 Git）不展示原始 git 报错，界面已有“非 Git 仓库”状态提示。
       setGitSnapshotError(selectedGitRepository.isGitRepository === false ? null : (result.error ?? null))
-      setActiveCommitHash((prev) => (result.recentCommits.some((item) => item.hash === prev) ? prev : null))
+      setExpandedCommitHashes((prev) => {
+        if (prev.size === 0) return prev
+        const next = new Set([...prev].filter((hash) => result.recentCommits.some((item) => item.hash === hash)))
+        return next.size === prev.size ? prev : next
+      })
     } catch (error) {
       if (requestSeq !== gitSnapshotRequestSeqRef.current) return
       setGitSnapshotError(error instanceof Error ? error.message : String(error))
@@ -432,7 +435,6 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
       }
 
       setAiCommitStatus('running')
-      setJumpToAiLogToken((prev) => prev + 1)
       useAppStore.getState().appendOutput(toolProcessId, `\r\n[AI Commit] trigger: ${isAiEnabled ? 'AI enabled' : 'AI disabled (fallback local message)'}\r\n`)
       if (override) {
         useAppStore.getState().appendOutput(toolProcessId, `[AI Commit] quick override: split=${override.split ? 'on' : 'off'}, maxBatches=${override.splitMaxBatches ?? defaultSplitMaxBatches}, maxBullets=${override.maxBullets ?? defaultMaxBullets}\r\n`)
@@ -580,7 +582,6 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
   return {
     aiCommitStatus,
     aiRawText,
-    jumpToAiLogToken,
     gitSnapshot,
     gitSnapshotLoading,
     gitSnapshotError,
@@ -592,8 +593,8 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     setSelectedGitRepositoryId: selectGitRepository,
     refreshGitRepositories,
     refreshGitSnapshot,
-    activeCommitHash,
-    setActiveCommitHash,
+    expandedCommitHashes,
+    setExpandedCommitHashes,
     aiCommitUndo,
     aiCommitUndoAvailable,
     aiCommitUndoActionAvailable,
@@ -630,6 +631,7 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     runWithQuickConfig,
     saveQuickConfigAsDefault,
     statusText,
+    aiCommitStatusResolved,
     flowNodes,
   }
 }

@@ -1,5 +1,5 @@
 import { ipcRenderer } from 'electron'
-import type { GitConflictFileRequest, GitFileDiffRequest, GitFileDiffSidesRequest, GitOperationRequest, GitResolveConflictRequest, GitSetFileStageRequest, GitStatusOptimizationRequest } from '../../shared/types'
+import type { GitConflictFileRequest, GitFileDiffRequest, GitFileDiffSidesRequest, GitOperationRequest, GitProjectConfigUpdateRequest, GitResolveConflictRequest, GitSetFileStageRequest, GitStashActionRequest, GitStashSaveRequest, GitStatusOptimizationRequest } from '../../shared/types'
 import { IPC } from '../main/ipc'
 
 export function createGitInvokeApi() {
@@ -8,6 +8,8 @@ export function createGitInvokeApi() {
     gitTraceEnabled: process.env.WORKBENCH_GIT_TRACE === '1',
 
     getLatestCommit: (repoRoot: string) => ipcRenderer.invoke(IPC.GIT_GET_LATEST_COMMIT, repoRoot),
+
+    getCommitHistory: (repoRoot: string, skip: number, limit?: number) => ipcRenderer.invoke(IPC.GIT_GET_COMMIT_HISTORY, repoRoot, skip, limit),
 
     listGitRepositories: (workspacePath: string) => ipcRenderer.invoke(IPC.GIT_LIST_REPOSITORIES, workspacePath),
 
@@ -19,9 +21,19 @@ export function createGitInvokeApi() {
 
     setGitStatusOptimization: (request: GitStatusOptimizationRequest) => ipcRenderer.invoke(IPC.GIT_SET_STATUS_OPTIMIZATION, request),
 
+    getGitProjectConfig: (repoRoot: string) => ipcRenderer.invoke(IPC.GIT_GET_PROJECT_CONFIG, repoRoot),
+
+    setGitProjectConfig: (request: GitProjectConfigUpdateRequest) => ipcRenderer.invoke(IPC.GIT_SET_PROJECT_CONFIG, request),
+
     runGitOperation: (request: GitOperationRequest) => ipcRenderer.invoke(IPC.GIT_RUN_OPERATION, request),
 
     getGitStashDetails: (repoRoot: string) => ipcRenderer.invoke(IPC.GIT_GET_STASH_DETAILS, repoRoot),
+
+    listGitStashes: (repoRoot: string) => ipcRenderer.invoke(IPC.GIT_LIST_STASHES, repoRoot),
+
+    runGitStashAction: (request: GitStashActionRequest) => ipcRenderer.invoke(IPC.GIT_STASH_ACTION, request),
+
+    saveGitStash: (request: GitStashSaveRequest) => ipcRenderer.invoke(IPC.GIT_STASH_SAVE, request),
 
     setGitFileStage: (request: GitSetFileStageRequest) => ipcRenderer.invoke(IPC.GIT_SET_FILE_STAGE, request),
 

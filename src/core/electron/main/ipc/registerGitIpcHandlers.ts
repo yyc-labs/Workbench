@@ -1,11 +1,16 @@
 import { ipcMain } from 'electron'
-import type { GitConflictFileRequest, GitFileDiffRequest, GitFileDiffSidesRequest, GitOperationRequest, GitResolveConflictRequest, GitSetFileStageRequest, GitStatusOptimizationRequest } from '../../../shared/types'
+import type { GitConflictFileRequest, GitFileDiffRequest, GitFileDiffSidesRequest, GitOperationRequest, GitProjectConfigUpdateRequest, GitResolveConflictRequest, GitSetFileStageRequest, GitStashActionRequest, GitStashSaveRequest, GitStatusOptimizationRequest } from '../../../shared/types'
 import { IPC } from '../ipc'
 import { normalizeGitRequest, type RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
 export function registerGitIpcHandlers(deps: RegisterIpcHandlersDependencies): void {
   ipcMain.handle(IPC.GIT_GET_LATEST_COMMIT, async (_event, repoRoot: string) => {
     return deps.gitService.readRecentCommits(repoRoot)
+  })
+
+  ipcMain.handle(IPC.GIT_GET_COMMIT_HISTORY, async (_event, repoRoot: string, skip: number, limit: number) => {
+    if (typeof repoRoot !== 'string' || !repoRoot.trim()) return []
+    return deps.gitService.readCommitHistoryPage(repoRoot, skip, limit)
   })
 
   ipcMain.handle(IPC.GIT_LIST_REPOSITORIES, async (_event, workspacePath: string) => {
@@ -28,12 +33,32 @@ export function registerGitIpcHandlers(deps: RegisterIpcHandlersDependencies): v
     return deps.gitService.setGitStatusOptimization(request)
   })
 
+  ipcMain.handle(IPC.GIT_GET_PROJECT_CONFIG, async (_event, repoRoot: string) => {
+    return deps.gitService.getGitProjectConfig(typeof repoRoot === 'string' ? repoRoot : '')
+  })
+
+  ipcMain.handle(IPC.GIT_SET_PROJECT_CONFIG, async (_event, request: GitProjectConfigUpdateRequest) => {
+    return deps.gitService.setGitProjectConfig(request)
+  })
+
   ipcMain.handle(IPC.GIT_RUN_OPERATION, async (_event, request: GitOperationRequest) => {
     return deps.gitService.runGitOperation(normalizeGitRequest(request) as GitOperationRequest)
   })
 
   ipcMain.handle(IPC.GIT_GET_STASH_DETAILS, async (_event, repoRoot: string) => {
     return deps.gitService.getGitStashDetails(repoRoot)
+  })
+
+  ipcMain.handle(IPC.GIT_LIST_STASHES, async (_event, repoRoot: string) => {
+    return deps.gitService.listGitStashes(typeof repoRoot === 'string' ? repoRoot : '')
+  })
+
+  ipcMain.handle(IPC.GIT_STASH_ACTION, async (_event, request: GitStashActionRequest) => {
+    return deps.gitService.runGitStashAction(request)
+  })
+
+  ipcMain.handle(IPC.GIT_STASH_SAVE, async (_event, request: GitStashSaveRequest) => {
+    return deps.gitService.saveGitStash(request)
   })
 
   ipcMain.handle(IPC.GIT_SET_FILE_STAGE, async (_event, request: GitSetFileStageRequest) => {

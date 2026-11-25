@@ -51,21 +51,6 @@ export function getChangeMeta(kind: GitChangedFile['kind']): { label: string; cl
   return { label: translateCurrent(localeKey), className }
 }
 
-const CHANGE_KIND_BY_STATUS_CODE: Record<string, GitChangedFile['kind']> = {
-  A: 'added',
-  C: 'copied',
-  D: 'deleted',
-  M: 'modified',
-  R: 'renamed',
-  T: 'typechanged',
-  U: 'conflicted',
-}
-
-/** git --name-status 首字母转展示元信息，用于 stash 恢复前预览文件清单。 */
-export function getChangeMetaByStatusCode(statusCode: string): { label: string; className: string } {
-  return getChangeMeta(CHANGE_KIND_BY_STATUS_CODE[statusCode.toUpperCase()] ?? 'unknown')
-}
-
 export function getGitOperationItems() {
   return [
     { key: 'fetch', label: translateCurrent('detail.gitOpFetch'), description: translateCurrent('detail.gitOpDescFetch'), icon: CloudDownload },
@@ -121,6 +106,12 @@ export function getOperationLabel(operation: GitOperationKind): string {
       return translateCurrent('detail.gitOpSwitchStash')
     case 'stash-pop':
       return translateCurrent('detail.gitOpStashPop')
+    case 'stash-apply':
+      return translateCurrent('detail.gitOpStashApply')
+    case 'stash-drop':
+      return translateCurrent('detail.gitOpStashDrop')
+    case 'stash-save':
+      return translateCurrent('detail.gitOpStashSave')
     case 'merge':
       return translateCurrent('detail.gitOpMerge')
     case 'commit':

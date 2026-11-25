@@ -1,13 +1,11 @@
 import { type Dispatch, type SetStateAction, useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { Copy, FileCode2 } from 'lucide-react'
+import { Copy } from 'lucide-react'
 import { formatCommitDate } from './detail.aiFlow'
 import { translateCurrent } from '../../i18n'
 import type { DetailGitSnapshot } from './detail.types'
 
 type GitHistoryCommit = DetailGitSnapshot['recentCommits'][number]
 type CopyStatus = 'idle' | 'success' | 'error'
-type ChangedFilesMenuState = { x: number; y: number } | null
 
 export type CommitHistoryDisplayItem = GitHistoryCommit & {
   withinRecentBatch: boolean
@@ -117,12 +115,12 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   return copied
 }
 
-export function CommitHistoryItem({ commit, activeCommitHash, setActiveCommitHash }: { commit: CommitHistoryDisplayItem; activeCommitHash: string | null; setActiveCommitHash: Dispatch<SetStateAction<string | null>> }) {
-  const active = activeCommitHash === commit.hash
+export function CommitHistoryItem({ commit, expandedCommitHashes, setExpandedCommitHashes, isLast = false }: { commit: CommitHistoryDisplayItem; expandedCommitHashes: ReadonlySet<string>; setExpandedCommitHashes: Dispatch<SetStateAction<Set<string>>>; isLast?: boolean }) {
+  const active = expandedCommitHashes.has(commit.hash)
   const [copyStatus, setCopyStatus] = useState<CopyStatus>('idle')
-  const [changedFilesMenu, setChangedFilesMenu] = useState<ChangedFilesMenuState>(null)
   const hashLabel = copyStatus === 'success' ? translateCurrent('detail.commitHistoryCopied') : copyStatus === 'error' ? translateCurrent('detail.commitHistoryCopyFailed') : commit.shortHash
   const showRelationBadge = commit.isLocalHead || commit.isUpstreamHead
+  const dotTone = active || commit.isLocalHead ? 'bg-[color:var(--color-primary)]' : commit.isUpstreamHead ? 'bg-[color:var(--color-success)]' : commit.withinRecentBatch ? 'bg-[color:var(--color-warning)]' : 'bg-[color:var(--color-muted-foreground)]/35'
 
   useEffect(() => {
     if (copyStatus === 'idle') return
@@ -134,56 +132,50 @@ export function CommitHistoryItem({ commit, activeCommitHash, setActiveCommitHas
     }
   }, [copyStatus])
 
-  useEffect(() => {
-    if (!changedFilesMenu) return
-
-    const closeMenu = () => setChangedFilesMenu(null)
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeMenu()
-    }
-    document.addEventListener('mousedown', closeMenu)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', closeMenu)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [changedFilesMenu])
-
   const handleCopyHash = async () => {
     const ok = await copyTextToClipboard(commit.hash)
     setCopyStatus(ok ? 'success' : 'error')
   }
 
+  const toggleCommit = () =>
+    setExpandedCommitHashes((prev) => {
+      const next = new Set(prev)
+      if (next.has(commit.hash)) next.delete(commit.hash)
+      else next.add(commit.hash)
+      return next
+    })
+
   return (
-    <div
-      className={`rounded-[14px] border px-3 py-2.5 transition-all duration-200 ${
-        active
-          ? 'border-[color:var(--color-primary)]/45 bg-[color:var(--color-background)]'
-          : commit.withinRecentBatch
-            ? 'border-[color:var(--color-warning)]/45 bg-[color:var(--color-warning-background)]/45 hover:border-[color:var(--color-warning)]/65 hover:bg-[color:var(--color-warning-background)]/60'
-            : 'border-[color:var(--color-border)] bg-[color:var(--color-card)] hover:border-[color:var(--color-border-hover)] hover:bg-[color:var(--color-background)]/70'
-      }`}
-      onContextMenu={(event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        const width = 360
-        const height = Math.min(420, 112 + Math.max(commit.changedFiles.length, 1) * 30)
-        setChangedFilesMenu({
-          x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
-          y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
-        })
-      }}
-    >
-      <button type="button" className="block w-full min-w-0 text-left" onClick={() => setActiveCommitHash((prev) => (prev === commit.hash ? null : commit.hash))}>
-        <p className="truncate text-[13px] font-semibold tracking-[-0.01em] text-[color:var(--color-foreground)]">{commit.subject}</p>
-        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10.5px] text-[color:var(--color-muted-foreground)]">
-          <span
-            className={`inline-flex cursor-pointer select-none items-center gap-1 rounded-full border px-2 py-0.5 font-mono transition-colors ${
+    <div className="relative pl-5" title={commit.subject}>
+      {!isLast && <span aria-hidden className="absolute bottom-[-14px] left-[5px] top-[22px] w-px bg-[color:var(--color-border)]" />}
+      <span aria-hidden className={`absolute left-[2px] top-[14px] h-2 w-2 rounded-full ${dotTone} ${active ? 'ring-4 ring-[color:var(--color-primary)]/15' : ''}`} />
+      <div
+        role="button"
+        tabIndex={0}
+        className={`flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-2 transition-colors ${active ? 'bg-[color:var(--color-primary)]/10' : 'hover:bg-[color:var(--color-accent)]/50'}`}
+        onClick={toggleCommit}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          toggleCommit()
+        }}
+      >
+        <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium tracking-[-0.01em] text-[color:var(--color-foreground)]">{commit.subject}</span>
+        <span className="flex shrink-0 items-center gap-2 text-[12px] text-[color:var(--color-muted-foreground)]">
+          {commit.isLocalHead && <span className="rounded-full border border-[color:var(--color-primary)]/40 bg-[color:var(--color-primary)]/12 px-1.5 py-px text-[10.5px] font-medium text-[color:var(--color-primary)]">{translateCurrent('detail.commitHistoryLocalHead')}</span>}
+          {commit.isUpstreamHead && <span className="rounded-full border border-[color:var(--color-success)]/45 bg-[color:var(--color-success-background)] px-1.5 py-px text-[10.5px] font-medium text-[color:var(--color-success)]">{translateCurrent('detail.commitHistoryUpstream')}</span>}
+          {showRelationBadge && <span className="hidden 2xl:inline">{commit.relationLabel}</span>}
+          {commit.withinRecentBatch && <span className="hidden text-[color:var(--color-warning)] xl:inline">{translateCurrent('detail.commitHistorySameBatch')}</span>}
+          <span className="hidden md:inline">{formatFilesChangedLabel(commit.filesChanged)}</span>
+          <span className="hidden shrink-0 tabular-nums md:inline">{formatCommitDate(commit.committedAt)}</span>
+          <button
+            type="button"
+            className={`inline-flex shrink-0 cursor-pointer select-none items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] transition-colors ${
               copyStatus === 'success'
-                ? 'border-[color:var(--color-success)]/40 bg-[color:var(--color-success-background)] text-[color:var(--color-success)]'
+                ? 'bg-[color:var(--color-success-background)] text-[color:var(--color-success)]'
                 : copyStatus === 'error'
-                  ? 'border-[color:var(--color-destructive)]/40 bg-[color:var(--color-destructive-background)] text-[color:var(--color-destructive)]'
-                  : 'border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)] text-[color:var(--color-foreground)] hover:bg-[color:var(--color-background)]'
+                  ? 'bg-[color:var(--color-destructive-background)] text-[color:var(--color-destructive)]'
+                  : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'
             }`}
             onClick={(event) => {
               event.stopPropagation()
@@ -193,30 +185,20 @@ export function CommitHistoryItem({ commit, activeCommitHash, setActiveCommitHas
           >
             <Copy className="h-3 w-3" />
             {hashLabel}
-          </span>
-          {showRelationBadge && (
-            <>
-              {commit.isLocalHead && <span className="rounded-full border border-[color:var(--color-primary)]/40 bg-[color:var(--color-primary)]/12 px-2 py-0.5 text-[color:var(--color-primary)]">{translateCurrent('detail.commitHistoryLocalHead')}</span>}
-              {commit.isUpstreamHead && <span className="rounded-full border border-[color:var(--color-success)]/45 bg-[color:var(--color-success-background)] px-2 py-0.5 text-[color:var(--color-success)]">{translateCurrent('detail.commitHistoryUpstream')}</span>}
-              <span className="rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)] px-2 py-0.5 text-[color:var(--color-foreground)]/80">{commit.relationLabel}</span>
-            </>
-          )}
-          <span className="rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)] px-2 py-0.5">{formatFilesChangedLabel(commit.filesChanged)}</span>
-          {commit.withinRecentBatch && <span className="rounded-full border border-[color:var(--color-warning)]/45 bg-[color:var(--color-warning-background)] px-2 py-0.5 text-[color:var(--color-warning)]">{translateCurrent('detail.commitHistorySameBatch')}</span>}
-          <span>{formatCommitDate(commit.committedAt)}</span>
-        </div>
-      </button>
+          </button>
+        </span>
+      </div>
 
       {active && (
-        <div className="mt-2 rounded-[12px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/70 px-3 py-2">
-          <p className="text-[11px] text-[color:var(--color-muted-foreground)]">
+        <div className="ml-1 mt-2 border-l-2 border-[color:var(--color-border)] pb-1 pl-2.5">
+          <p className="text-[11.5px] text-[color:var(--color-muted-foreground)]">
             {commit.authorName || translateCurrent('detail.commitHistoryUnknownAuthor')}
             {commit.refs.length > 0 ? ` · ${commit.refs.join(', ')}` : ''}
           </p>
           {commit.bullets.length > 0 && (
             <div className="mt-2 space-y-1">
               {commit.bullets.map((line, idx) => (
-                <div key={`${commit.hash}-b-${idx}`} className="flex items-start gap-1.5 text-[11.5px] leading-5 text-[color:var(--color-foreground)]">
+                <div key={`${commit.hash}-b-${idx}`} className="flex items-start gap-1.5 text-[12.5px] leading-[21px] text-[color:var(--color-foreground)]">
                   <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-[color:var(--color-muted-foreground)]/70" />
                   <span className="min-w-0 break-words">{line.replace(/^-+\s*/, '')}</span>
                 </div>
@@ -225,46 +207,6 @@ export function CommitHistoryItem({ commit, activeCommitHash, setActiveCommitHas
           )}
         </div>
       )}
-
-      {changedFilesMenu &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            className="fixed z-[300] w-[360px] max-w-[calc(100vw-16px)] rounded-[16px] border border-[color:var(--color-border)] p-3"
-            style={{
-              left: changedFilesMenu.x,
-              top: changedFilesMenu.y,
-              background: 'var(--color-popover)',
-              boxShadow: 'var(--shadow-popover)',
-              backdropFilter: 'saturate(145%) blur(14px)',
-              WebkitBackdropFilter: 'saturate(145%) blur(14px)',
-            }}
-            onMouseDown={(event) => event.stopPropagation()}
-            onContextMenu={(event) => event.preventDefault()}
-          >
-            <div className="mb-2 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium text-[color:var(--color-muted-foreground)]">{translateCurrent('detail.commitHistoryChangedFilesTitle')}</p>
-                <p className="mt-0.5 truncate text-xs font-semibold text-[color:var(--color-foreground)]">{commit.subject}</p>
-              </div>
-              <span className="shrink-0 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)] px-2 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{formatFilesChangedLabel(commit.filesChanged)}</span>
-            </div>
-            {commit.changedFiles.length > 0 ? (
-              <div className="max-h-[290px] space-y-1 overflow-auto rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/65 p-1.5">
-                {commit.changedFiles.map((file) => (
-                  <div key={file} className="flex min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-[11px] text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]">
-                    <FileCode2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" />
-                    <span className="min-w-0 break-all font-mono leading-4">{file}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="rounded-[10px] border border-dashed border-[color:var(--color-border)] px-3 py-4 text-center text-[11px] text-[color:var(--color-muted-foreground)]">{translateCurrent('detail.commitHistoryChangedFilesEmpty')}</p>
-            )}
-            <p className="mt-2 text-[10px] text-[color:var(--color-muted-foreground)]">{translateCurrent('detail.commitHistoryChangedFilesHint')}</p>
-          </div>,
-          document.body,
-        )}
     </div>
   )
 }

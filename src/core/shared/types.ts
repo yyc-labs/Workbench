@@ -1267,7 +1267,7 @@ export interface GitRepositorySnapshot {
   snapshotKind?: GitSnapshotKind
 }
 
-export type GitOperationKind = 'fetch' | 'pull' | 'push' | 'merge' | 'switch' | 'switch-stash' | 'stash-pop' | 'commit' | 'undo-commit' | 'create-remote-branch' | 'create-local-branch' | 'delete-local-branch' | 'set-upstream'
+export type GitOperationKind = 'fetch' | 'pull' | 'push' | 'merge' | 'switch' | 'switch-stash' | 'stash-pop' | 'stash-apply' | 'stash-drop' | 'stash-save' | 'commit' | 'undo-commit' | 'create-remote-branch' | 'create-local-branch' | 'delete-local-branch' | 'set-upstream'
 
 export type GitOperationSkipReason = 'nothing-to-pull' | 'nothing-to-push' | 'missing-upstream' | 'upstream-gone' | 'dirty-worktree' | 'clean-worktree' | 'no-stash' | 'conflicts-present' | 'detached-head' | 'target-required' | 'target-is-current' | 'target-not-found' | 'already-on-target' | 'other'
 
@@ -1291,6 +1291,37 @@ export interface GitStatusOptimizationResult {
   repoRoot: string
   ok: boolean
   state?: GitStatusOptimizationState
+  error?: string
+}
+
+// 项目级 Git 配置：仅读写仓库本地配置（git config --local），未设置时回退全局。
+export type GitProjectConfigKey = 'user.name' | 'user.email' | 'remote.origin.url' | 'core.autocrlf'
+
+export interface GitProjectConfigEntry {
+  key: GitProjectConfigKey
+  /** 当前生效值（local 优先，其次 global/默认） */
+  value: string
+  /** 仓库本地覆盖值；null 表示继承全局或未设置 */
+  localValue: string | null
+}
+
+export interface GitProjectConfigSnapshot {
+  repoRoot: string
+  entries: GitProjectConfigEntry[]
+  error?: string
+}
+
+export interface GitProjectConfigUpdateRequest {
+  repoRoot: string
+  key: GitProjectConfigKey
+  /** 空串或 null 表示移除本地覆盖、回退全局 */
+  value: string | null
+}
+
+export interface GitProjectConfigUpdateResult {
+  repoRoot: string
+  ok: boolean
+  snapshot?: GitProjectConfigSnapshot
   error?: string
 }
 
@@ -1372,6 +1403,62 @@ export interface GitStashDetailsResult {
   files: GitStashFileEntry[]
   truncated?: boolean
   error?: string
+}
+
+export interface GitStashEntry {
+  /** stash@{index} 中的序号，0 为最新 */
+  index: number
+  ref: string
+  subject: string
+  /** committer date（ISO） */
+  date?: string
+}
+
+export interface GitStashListResult {
+  repoRoot: string
+  ok: boolean
+  entries: GitStashEntry[]
+  error?: string
+}
+
+export type GitStashActionKind = 'apply' | 'pop' | 'drop'
+
+export interface GitStashActionRequest {
+  repoRoot: string
+  index: number
+  action: GitStashActionKind
+}
+
+export interface GitStashActionResult {
+  repoRoot: string
+  ok: boolean
+  index: number
+  action: GitStashActionKind
+  output: string
+  error?: string
+  command?: string
+  exitCode?: number | null
+  checkedAt?: number
+}
+
+export interface GitStashSaveRequest {
+  repoRoot: string
+  /** 可选的自定义说明；为空时使用 git 默认 WIP 描述 */
+  message?: string
+  /** 是否一并暂存未跟踪文件（git stash push -u） */
+  includeUntracked?: boolean
+}
+
+export interface GitStashSaveResult {
+  repoRoot: string
+  ok: boolean
+  /** git 判定没有可暂存的改动时为 false（ok 仍为 true） */
+  created: boolean
+  output: string
+  error?: string
+  command?: string
+  exitCode?: number | null
+  checkedAt?: number
 }
 
 export interface GitFileDiffSidesRequest {

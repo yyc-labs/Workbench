@@ -55,15 +55,24 @@ import type {
   GitFileDiffResult,
   GitFileDiffSidesRequest,
   GitFileDiffSidesResult,
+  GitHistoryCommitInfo,
   GitOperationRequest,
   GitOperationResult,
+  GitProjectConfigSnapshot,
+  GitProjectConfigUpdateRequest,
+  GitProjectConfigUpdateResult,
   GitRepositoryListResult,
   GitRepositorySnapshot,
   GitResolveConflictRequest,
   GitResolveConflictResult,
   GitSetFileStageRequest,
   GitSetFileStageResult,
+  GitStashActionRequest,
+  GitStashActionResult,
   GitStashDetailsResult,
+  GitStashListResult,
+  GitStashSaveRequest,
+  GitStashSaveResult,
   GitStatusOptimizationRequest,
   GitStatusOptimizationResult,
   GitStatusOptimizationState,
@@ -263,13 +272,19 @@ export interface AiGatewayElectronApi {
 export interface GitElectronApi {
   gitTraceEnabled: boolean
   getLatestCommit: (repoRoot: string) => Promise<LatestCommitSummary[]>
+  getCommitHistory: (repoRoot: string, skip: number, limit?: number) => Promise<GitHistoryCommitInfo[]>
   listGitRepositories: (workspacePath: string) => Promise<GitRepositoryListResult>
   getGitRepositorySnapshot: (repoRoot: string, changedFilesLimit?: number) => Promise<GitRepositorySnapshot>
   getGitRepositorySnapshotLight: (repoRoot: string, changedFilesLimit?: number) => Promise<GitRepositorySnapshot>
   getGitStatusOptimization: (repoRoot: string) => Promise<GitStatusOptimizationState>
   setGitStatusOptimization: (request: GitStatusOptimizationRequest) => Promise<GitStatusOptimizationResult>
+  getGitProjectConfig: (repoRoot: string) => Promise<GitProjectConfigSnapshot>
+  setGitProjectConfig: (request: GitProjectConfigUpdateRequest) => Promise<GitProjectConfigUpdateResult>
   runGitOperation: (request: GitOperationRequest) => Promise<GitOperationResult>
   getGitStashDetails: (repoRoot: string) => Promise<GitStashDetailsResult>
+  listGitStashes: (repoRoot: string) => Promise<GitStashListResult>
+  runGitStashAction: (request: GitStashActionRequest) => Promise<GitStashActionResult>
+  saveGitStash: (request: GitStashSaveRequest) => Promise<GitStashSaveResult>
   setGitFileStage: (request: GitSetFileStageRequest) => Promise<GitSetFileStageResult>
   getGitFileDiff: (request: GitFileDiffRequest) => Promise<GitFileDiffResult>
   getGitFileDiffSides: (request: GitFileDiffSidesRequest) => Promise<GitFileDiffSidesResult>

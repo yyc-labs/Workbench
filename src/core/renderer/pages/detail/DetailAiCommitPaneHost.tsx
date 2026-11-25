@@ -32,7 +32,6 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
   const {
     aiCommitStatus,
     aiRawText,
-    jumpToAiLogToken,
     gitSnapshot,
     gitSnapshotLoading,
     gitSnapshotError,
@@ -43,8 +42,8 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
     setSelectedGitRepositoryId,
     refreshGitRepositories,
     refreshGitSnapshot,
-    activeCommitHash,
-    setActiveCommitHash,
+    expandedCommitHashes,
+    setExpandedCommitHashes,
     aiCommitUndo,
     aiCommitUndoAuthActive,
     aiCommitUndoAvailable,
@@ -81,6 +80,7 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
     runWithQuickConfig,
     saveQuickConfigAsDefault,
     statusText,
+    aiCommitStatusResolved,
     flowNodes,
   } = aiCommitFlow
 
@@ -177,10 +177,10 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
       <DetailAiCommitPanel
         projectId={projectId}
         activePane={activePane}
-        jumpToAiLogToken={jumpToAiLogToken}
         flowNodes={flowNodes}
         aiRawText={aiRawText}
         statusText={statusText}
+        aiCommitStatusResolved={aiCommitStatusResolved}
         gitSnapshot={gitSnapshot}
         gitSnapshotLoading={gitSnapshotLoading}
         gitSnapshotError={gitSnapshotError}
@@ -191,8 +191,8 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
         onChangeGitRepository={setSelectedGitRepositoryId}
         onRefreshGitRepositories={() => void refreshGitRepositories()}
         onRefreshGitSnapshot={() => void refreshGitSnapshot()}
-        activeCommitHash={activeCommitHash}
-        setActiveCommitHash={setActiveCommitHash}
+        expandedCommitHashes={expandedCommitHashes}
+        setExpandedCommitHashes={setExpandedCommitHashes}
         aiCommitUndo={aiCommitUndo}
         aiCommitUndoAuthActive={aiCommitUndoAuthActive}
         aiCommitUndoAvailable={aiCommitUndoAvailable}

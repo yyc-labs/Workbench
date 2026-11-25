@@ -1,23 +1,29 @@
-import { type Dispatch, type MutableRefObject, type MouseEvent as ReactMouseEvent, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
+import { Loader2, RotateCcw } from 'lucide-react'
+import { type Dispatch, type MutableRefObject, type MouseEvent as ReactMouseEvent, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AiCommitUndoState } from '../../../shared/types'
 import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
-import { DetailAiCommitActionButton } from './DetailAiCommitActionButton'
+import { DetailAiCommitActionRow } from './DetailAiCommitActionRow'
+import { DetailAiCommitBranchCommitCard } from './DetailAiCommitBranchCommitCard'
 import { DetailAiCommitBranchManagerModal } from './DetailAiCommitBranchManagerModal'
-import { DetailAiCommitBranchPanel } from './DetailAiCommitBranchPanel'
 import { DetailAiCommitChrome } from './DetailAiCommitChrome'
 import { DetailAiCommitCommitModal } from './DetailAiCommitCommitModal'
 import { DetailAiCommitFileTreePanel } from './DetailAiCommitFileTreePanel'
 import { DetailAiCommitGitGuideModal } from './DetailAiCommitGitGuideModal'
-import { DetailAiCommitMiddlePanel } from './DetailAiCommitMiddlePanel'
+import { DetailAiCommitMessageModal } from './DetailAiCommitMessageModal'
+import { DetailAiCommitMiddleColumn } from './DetailAiCommitMiddleColumn'
 import { DetailAiCommitOperationConfirmModal } from './DetailAiCommitOperationConfirmModal'
+import { DetailAiCommitStashCard } from './DetailAiCommitStashCard'
 import { DetailGitDiffContent } from './DetailGitDiffContent'
+import { DetailGitProjectConfigCard } from './DetailGitProjectConfigCard'
 import { DetailGitStatusOptimizationModal } from './DetailGitStatusOptimizationModal'
-import type { AiCommitPreflightItem, IndexedBranchCandidate, MiddlePanelMode, OperationConfirmState } from './detail.aiCommitPanel.types'
+import type { AiCommitPreflightItem, IndexedBranchCandidate, OperationConfirmState } from './detail.aiCommitPanel.types'
 import { buildCommitHistoryDisplayItems } from './detail.commitHistory'
 import { computeOperationState, getGitOperationItems, type OperationCardState, type PanelGitOperationKind } from './detail.gitOperations'
 import type { AiCommitStatus, AiFlowNode, DetailGitRepositorySummary, DetailGitSnapshot, GitOperationKind, GitOperationResult, GitSetFileStageResult } from './detail.types'
 import { beginGitTraceTiming, endGitTraceTiming } from './gitTrace'
+import { useAiCommitLogFeed } from './useAiCommitLogFeed'
+import { useCommitHistoryFeed } from './useCommitHistoryFeed'
 import { useDetailBranchManagerState } from './useDetailBranchManagerState'
 import { useDetailGitDiffState } from './useDetailGitDiffState'
 import { useGitWorkflowRunner } from './useGitWorkflowRunner'
@@ -25,7 +31,6 @@ import { useGitWorkflowRunner } from './useGitWorkflowRunner'
 type DetailAiCommitPanelProps = {
   projectId: string
   activePane?: 'code' | 'aicommit'
-  jumpToAiLogToken: number
   flowNodes: AiFlowNode[]
   aiRawText: string
   statusText: string
@@ -39,8 +44,8 @@ type DetailAiCommitPanelProps = {
   onChangeGitRepository: (repoId: string) => void
   onRefreshGitRepositories: () => void
   onRefreshGitSnapshot: () => void
-  activeCommitHash: string | null
-  setActiveCommitHash: Dispatch<SetStateAction<string | null>>
+  expandedCommitHashes: ReadonlySet<string>
+  setExpandedCommitHashes: Dispatch<SetStateAction<Set<string>>>
   aiCommitUndo: AiCommitUndoState | null
   aiCommitUndoAuthActive: boolean
   aiCommitUndoAvailable: boolean
@@ -52,6 +57,7 @@ type DetailAiCommitPanelProps = {
   aiCommitUndoRunning: boolean
   aiCommitUndoError: string | null
   aiCommitStatus: AiCommitStatus
+  aiCommitStatusResolved: boolean
   isAiEnabled: boolean
   aiAutoCommitButtonRef: MutableRefObject<HTMLButtonElement | null>
   onAiAutoCommit: () => void
@@ -69,7 +75,6 @@ const COMMIT_UNDO_WINDOW_MS = 15_000
 function DetailAiCommitPanel({
   projectId,
   activePane = 'aicommit',
-  jumpToAiLogToken,
   flowNodes,
   aiRawText,
   statusText,
@@ -83,8 +88,8 @@ function DetailAiCommitPanel({
   onChangeGitRepository,
   onRefreshGitRepositories,
   onRefreshGitSnapshot,
-  activeCommitHash,
-  setActiveCommitHash,
+  expandedCommitHashes,
+  setExpandedCommitHashes,
   aiCommitUndo,
   aiCommitUndoAuthActive,
   aiCommitUndoAvailable,
@@ -96,6 +101,7 @@ function DetailAiCommitPanel({
   aiCommitUndoRunning,
   aiCommitUndoError,
   aiCommitStatus,
+  aiCommitStatusResolved,
   isAiEnabled,
   aiAutoCommitButtonRef,
   onAiAutoCommit,
@@ -107,14 +113,11 @@ function DetailAiCommitPanel({
 }: DetailAiCommitPanelProps) {
   const { t } = useI18n()
   const gitOperationItems = getGitOperationItems()
-  const [middlePanelMode, setMiddlePanelMode] = useState<MiddlePanelMode>('history')
   const [runningOperation, setRunningOperation] = useState<GitOperationKind | null>(null)
   const [mergeTarget, setMergeTarget] = useState('')
   const [mergeSearchValue, setMergeSearchValue] = useState('')
   const [operationConfirmAck, setOperationConfirmAck] = useState(false)
   const [operationConfirm, setOperationConfirm] = useState<OperationConfirmState>(null)
-  const [stashDetailsLoading, setStashDetailsLoading] = useState(false)
-  const [operationLogs, setOperationLogs] = useState<GitOperationResult[]>([])
   const [stagingFilePath, setStagingFilePath] = useState<string | null>(null)
   const [bulkStageAction, setBulkStageAction] = useState<'stage' | 'unstage' | null>(null)
   const [fileActionError, setFileActionError] = useState<string | null>(null)
@@ -137,18 +140,6 @@ function DetailAiCommitPanel({
     return map
   }, [changedFiles])
   const recentCommits = gitSnapshot?.recentCommits ?? []
-  const commitHistoryItems = useMemo(
-    () =>
-      buildCommitHistoryDisplayItems(recentCommits, {
-        localHead: branch?.oid,
-        upstreamHead: branch?.upstreamOid,
-        hasUpstream: Boolean(branch?.upstream),
-        upstreamGone: branch?.upstreamGone ?? false,
-        branchAhead: branch?.ahead ?? 0,
-        branchBehind: branch?.behind ?? 0,
-      }),
-    [recentCommits, branch?.oid, branch?.upstreamOid, branch?.upstream, branch?.upstreamGone, branch?.ahead, branch?.behind],
-  )
   const currentBranch = branch?.current || t('detail.noBranch')
   const upstreamBranch = branch?.upstream || t('detail.noUpstream')
   const remoteBranches = branch?.remoteBranches ?? []
@@ -160,8 +151,31 @@ function DetailAiCommitPanel({
   const hasStash = gitSnapshot?.hasStash ?? false
   const gitSnapshotPending = gitRepositoriesLoading || (!gitSnapshot && !gitSnapshotError)
   const isGitSnapshotChecking = gitSnapshotLoading || gitSnapshotPending
-  const showBranchRemoteLoading = isGitSnapshotChecking || runningOperation === 'switch' || runningOperation === 'switch-stash'
+  const showBranchRemoteLoading = isGitSnapshotChecking || runningOperation === 'switch'
   const showCommitHistoryLoading = isGitSnapshotChecking
+  const {
+    commits: historyCommits,
+    hasMore: hasMoreCommits,
+    loadingMore: loadingMoreCommits,
+    loadMore: loadMoreCommits,
+  } = useCommitHistoryFeed({
+    repoRoot: gitSnapshot?.repoRoot ?? '',
+    snapshotCommits: recentCommits,
+    snapshotCheckedAt: gitSnapshot?.checkedAt ?? 0,
+    disabled: !gitSnapshot?.isGitRepository || isGitSnapshotChecking,
+  })
+  const commitHistoryItems = useMemo(
+    () =>
+      buildCommitHistoryDisplayItems(historyCommits, {
+        localHead: branch?.oid,
+        upstreamHead: branch?.upstreamOid,
+        hasUpstream: Boolean(branch?.upstream),
+        upstreamGone: branch?.upstreamGone ?? false,
+        branchAhead: branch?.ahead ?? 0,
+        branchBehind: branch?.behind ?? 0,
+      }),
+    [historyCommits, branch?.oid, branch?.upstreamOid, branch?.upstream, branch?.upstreamGone, branch?.ahead, branch?.behind],
+  )
   const branchAhead = branch?.ahead ?? 0
   const branchBehind = branch?.behind ?? 0
   const hasUpstream = Boolean(branch?.upstream)
@@ -183,8 +197,9 @@ function DetailAiCommitPanel({
     const messages = [gitRepositoriesError, gitSnapshotError].filter((value): value is string => Boolean(value))
     return Array.from(new Set(messages))
   }, [gitRepositoriesError, gitSnapshotError])
+  const appendOperationLogRef = useRef<(result: GitOperationResult) => void>(() => {})
   const appendOperationLog = useCallback((result: GitOperationResult) => {
-    setOperationLogs((prev) => [result, ...prev].slice(0, 50))
+    appendOperationLogRef.current(result)
   }, [])
   const {
     branchManagerDangerText,
@@ -260,12 +275,25 @@ function DetailAiCommitPanel({
     },
   })
 
+  const { entries: logEntries, appendGitOpEntry } = useAiCommitLogFeed({
+    projectId,
+    aiCommitStatus,
+    aiCommitStatusResolved,
+    aiRawText,
+    flowNodes,
+    workflowGraph: gitWorkflowRunner.graph,
+    workflowRunState: gitWorkflowRunner.runState,
+  })
+
+  useEffect(() => {
+    appendOperationLogRef.current = appendGitOpEntry
+  }, [appendGitOpEntry])
+
   const handleRunWorkflowFromBranchIcon = useCallback(() => {
-    setMiddlePanelMode('workflow')
     void gitWorkflowRunner.startWorkflow().then((started) => {
       if (!started) toast.warning(t('detail.gitWorkflowRunFromBranchFailed'))
     })
-  }, [gitWorkflowRunner, setMiddlePanelMode, t])
+  }, [gitWorkflowRunner, t])
 
   useEffect(() => {
     setWorkflowConfirmAck(false)
@@ -382,11 +410,6 @@ function DetailAiCommitPanel({
         })),
     [remoteBranches, currentBranch],
   )
-
-  useEffect(() => {
-    if (jumpToAiLogToken <= 0) return
-    setMiddlePanelMode('ai-log')
-  }, [jumpToAiLogToken])
 
   useEffect(() => {
     if (activePane === 'aicommit') return
@@ -512,19 +535,6 @@ function DetailAiCommitPanel({
     }
   }, [hasConflicts, hasWorkingTreeChanges, branchAhead, branchBehind, hasUpstream, upstreamGone, mergeTarget, currentBranch, localBranches, remoteBranches, runningOperation, gitOperationsUnavailable, gitSnapshotLoading, t])
 
-  const stashRestoreState = useMemo<OperationCardState>(() => {
-    if (gitOperationsUnavailable) {
-      return { disabled: true, hint: gitSnapshotLoading ? t('detail.gitSnapshotLoadingHint') : t('detail.gitRepositoryUnavailableHint') }
-    }
-    if (runningOperation && runningOperation !== 'stash-pop') {
-      return { disabled: true, hint: t('detail.gitHintAnotherOperationRunning') }
-    }
-    if (hasConflicts) return { disabled: true, hint: t('detail.gitHintHasConflicts') }
-    if (hasWorkingTreeChanges) return { disabled: true, hint: t('detail.gitHintDirtyBeforeStashPop') }
-    if (!hasStash) return { disabled: true, hint: t('detail.gitHintNoStash') }
-    return { disabled: false, hint: t('detail.gitHintStashRestorable') }
-  }, [gitOperationsUnavailable, gitSnapshotLoading, runningOperation, hasConflicts, hasWorkingTreeChanges, hasStash, t])
-
   const setFileStaged = async (file: GitChangedFile, stage: boolean) => {
     if (!gitSnapshot || stagingFilePath || bulkStageAction) return
     const traceStartedAt = beginGitTraceTiming()
@@ -583,15 +593,9 @@ function DetailAiCommitPanel({
     }
   }
 
-  const requestCommitStagedChanges = () => {
-    if (commitBlockedReason || commitPending) return
-    setCommitError(null)
-    setCommitModalOpen(true)
-  }
-
-  const commitStagedChanges = async () => {
+  const commitStagedChanges = async (): Promise<boolean> => {
     const message = commitMessage.trim()
-    if (!gitSnapshot || commitPending || commitBlockedReason || !message) return
+    if (!gitSnapshot || commitPending || commitBlockedReason || !message) return false
 
     const traceStartedAt = beginGitTraceTiming()
     setCommitError(null)
@@ -606,12 +610,10 @@ function DetailAiCommitPanel({
       if (result.ok) {
         if (result.commitHead) setCommitUndo({ repoRoot: result.repoRoot, expectedHead: result.commitHead, expiresAt: Date.now() + COMMIT_UNDO_WINDOW_MS })
         setCommitMessage('')
-        setCommitModalOpen(false)
-        setMiddlePanelMode('history')
-      } else {
-        setCommitError(result.error || result.output || t('detail.gitCommitFailed'))
-        setMiddlePanelMode('git-log')
+        return true
       }
+      setCommitError(result.error || result.output || t('detail.gitCommitFailed'))
+      return false
     } catch (error) {
       const output = error instanceof Error ? error.message : String(error)
       setCommitError(output)
@@ -626,7 +628,7 @@ function DetailAiCommitPanel({
         error: output,
       }
       appendOperationLog(failedResult)
-      setMiddlePanelMode('git-log')
+      return false
     } finally {
       try {
         // 权威完整刷新（O3）：commitHead 只用于 undo 校验，面板新历史靠这次刷新。
@@ -647,61 +649,30 @@ function DetailAiCommitPanel({
     [changedFilesMap, openDiffViewForFile],
   )
 
-  const requestGitOperation = (operation: PanelGitOperationKind | 'switch-stash') => {
-    // 暂存并切换复用 switch 的目标校验结果。
-    const state = operation === 'switch-stash' ? operationStates.switch : operationStates[operation]
+  const requestGitOperation = (operation: PanelGitOperationKind) => {
+    const state = operationStates[operation]
     if (state.disabled || !gitSnapshot) return
 
     const message =
-      operation === 'switch-stash'
-        ? t('detail.operationConfirmSwitchStashMessage', { targetBranch: mergeTarget })
-        : operation === 'merge'
-          ? t('detail.operationConfirmMergeMessage', { targetBranch: mergeTarget, currentBranch })
-          : operation === 'switch'
-            ? t('detail.operationConfirmSwitchMessage', { targetBranch: mergeTarget })
-            : operation === 'pull'
-              ? t('detail.operationConfirmPullMessage', { currentBranch })
-              : operation === 'push'
-                ? t('detail.operationConfirmPushMessage', { currentBranch })
-                : t('detail.operationConfirmFetchMessage')
+      operation === 'merge'
+        ? t('detail.operationConfirmMergeMessage', { targetBranch: mergeTarget, currentBranch })
+        : operation === 'switch'
+          ? t('detail.operationConfirmSwitchMessage', { targetBranch: mergeTarget })
+          : operation === 'pull'
+            ? t('detail.operationConfirmPullMessage', { currentBranch })
+            : operation === 'push'
+              ? t('detail.operationConfirmPushMessage', { currentBranch })
+              : t('detail.operationConfirmFetchMessage')
 
-    const isSwitchLike = operation === 'switch' || operation === 'switch-stash'
-    const helperText = operation === 'switch-stash' ? t('detail.operationConfirmSwitchStashHelper') : operation === 'switch' && hasWorkingTreeChanges ? t('detail.operationConfirmSwitchDirtyHelper') : undefined
+    const helperText = operation === 'switch' && hasWorkingTreeChanges ? t('detail.operationConfirmSwitchDirtyHelper') : undefined
 
     setOperationConfirm({
       operation,
       message,
-      ...(operation === 'switch-stash' ? { title: t('detail.operationConfirmSwitchStashTitle') } : {}),
       ...(helperText ? { helperText } : {}),
-      riskLevel: isSwitchLike ? 'high' : 'normal',
-      requireExactMatch: isSwitchLike ? mergeTarget : undefined,
+      riskLevel: operation === 'switch' ? 'high' : 'normal',
+      requireExactMatch: operation === 'switch' ? mergeTarget : undefined,
     })
-  }
-
-  const requestRestoreStash = async () => {
-    if (stashRestoreState.disabled || !gitSnapshot || stashDetailsLoading) return
-    setStashDetailsLoading(true)
-    try {
-      // 按需读取 stash 内容，让用户确认到底会迁移哪些文件。
-      const details = await window.electronAPI.getGitStashDetails(gitSnapshot.repoRoot)
-      if (!details.ok) {
-        toast.error(details.error || t('detail.stashDetailsFailed'))
-        return
-      }
-      setOperationConfirm({
-        operation: 'stash-pop',
-        message: t('detail.operationConfirmStashPopMessage'),
-        title: t('detail.operationConfirmStashPopTitle'),
-        helperText: t('detail.operationConfirmStashPopHelper'),
-        riskLevel: 'normal',
-        ...(details.files.length > 0 ? { stashFiles: details.files } : {}),
-        ...(details.subject ? { stashSubject: details.subject } : {}),
-      })
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('detail.stashDetailsFailed'))
-    } finally {
-      setStashDetailsLoading(false)
-    }
   }
 
   const requestUndoCommit = () => {
@@ -725,11 +696,9 @@ function DetailAiCommitPanel({
       const result = await window.electronAPI.runGitOperation({ repoRoot: commitUndo.repoRoot, operation: 'undo-commit', expectedHead: commitUndo.expectedHead })
       appendOperationLog(result)
       if (result.ok) setCommitUndo(null)
-      else setMiddlePanelMode('git-log')
     } catch (error) {
       const output = error instanceof Error ? error.message : String(error)
       appendOperationLog({ repoRoot: commitUndo.repoRoot, operation: 'undo-commit', ok: false, checkedAt: Date.now(), command: '', output, exitCode: null, error: output })
-      setMiddlePanelMode('git-log')
     } finally {
       // 权威完整刷新（O3）：skip/失败也刷新，不得省略。
       await onRefreshGitSnapshot()
@@ -752,8 +721,8 @@ function DetailAiCommitPanel({
     })
   }, [aiCommitUndoActionAvailable, aiCommitUndoAvailable, aiCommitUndoRunning, onBeginUndoAiCommitAuth, t])
 
-  const runGitOperation = async (operation: PanelGitOperationKind | 'switch-stash' | 'stash-pop') => {
-    const state = operation === 'switch-stash' ? operationStates.switch : operation === 'stash-pop' ? stashRestoreState : operationStates[operation]
+  const runGitOperation = async (operation: PanelGitOperationKind) => {
+    const state = operationStates[operation]
     if (state.disabled || !gitSnapshot) return
 
     const traceStartedAt = beginGitTraceTiming()
@@ -762,10 +731,9 @@ function DetailAiCommitPanel({
       const result = await window.electronAPI.runGitOperation({
         repoRoot: gitSnapshot.repoRoot,
         operation,
-        targetBranch: operation === 'merge' || operation === 'switch' || operation === 'switch-stash' ? mergeTarget : undefined,
+        targetBranch: operation === 'merge' || operation === 'switch' ? mergeTarget : undefined,
       })
-      setOperationLogs((prev) => [result, ...prev].slice(0, 50))
-      if (!result.ok && !result.skipped) setMiddlePanelMode('git-log')
+      appendOperationLog(result)
     } catch (error) {
       const failedResult: GitOperationResult = {
         repoRoot: gitSnapshot.repoRoot,
@@ -777,8 +745,7 @@ function DetailAiCommitPanel({
         exitCode: null,
         error: error instanceof Error ? error.message : String(error),
       }
-      setOperationLogs((prev) => [failedResult, ...prev].slice(0, 50))
-      setMiddlePanelMode('git-log')
+      appendOperationLog(failedResult)
     } finally {
       // 权威完整刷新（O3）：skip/失败也刷新，不得省略。
       await onRefreshGitSnapshot()
@@ -792,11 +759,7 @@ function DetailAiCommitPanel({
       ? t('detail.operationConfirmUndoConfirm')
       : operationConfirm.operation === 'undo-commit'
         ? t('detail.operationConfirmUndoCommitConfirm')
-        : operationConfirm.operation === 'stash-pop'
-          ? t('detail.gitOpStashPop')
-          : operationConfirm.operation === 'switch-stash'
-            ? t('detail.gitOpSwitchStash')
-            : (gitOperationItems.find((item) => item.key === operationConfirm.operation)?.label ?? 'Git')
+        : (gitOperationItems.find((item) => item.key === operationConfirm.operation)?.label ?? 'Git')
     : 'Git'
   const pendingOperation = operationConfirm?.operation ?? null
   const pendingOperationMessage = pendingOperation === 'undo-ai-commit' ? (aiCommitUndoGraceActive ? t('detail.operationConfirmUndoMessageGrace', { seconds: aiCommitUndoGraceRemainingSeconds }) : t('detail.operationConfirmUndoMessage')) : (operationConfirm?.message ?? '')
@@ -823,15 +786,9 @@ function DetailAiCommitPanel({
         onOpenGitStatusOptimization={() => setGitStatusOptOpen(true)}
       />
       <div className="relative flex h-full min-h-0 min-w-0 flex-col" style={{ contain: 'layout paint', isolation: 'isolate' }}>
-        <div className="flex h-full min-h-0 flex-col gap-4">
-          {gitErrorMessages.map((message) => (
-            <div key={message} className="shrink-0 rounded-[14px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive-background)] px-3 py-2 text-xs text-[color:var(--color-destructive)]">
-              {message}
-            </div>
-          ))}
-
+        <div className="flex h-full min-h-0 flex-col gap-3">
           <section className="flex min-h-0 flex-1 gap-3 overflow-hidden">
-            <div className="flex min-h-0 w-[min(360px,32%)] min-w-[240px] shrink-0 flex-col">
+            <div className="flex min-h-0 w-[min(320px,25%)] min-w-[240px] shrink-0 flex-col">
               <DetailAiCommitFileTreePanel
                 activeFilePath={diffViewOpen ? activeDiffFilePath : null}
                 bulkStageAction={bulkStageAction}
@@ -870,90 +827,97 @@ function DetailAiCommitPanel({
                 onSaveConflict={handleSaveConflict}
               />
             ) : (
-              <div className="flex min-h-0 min-w-0 flex-1 gap-3">
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                  <DetailAiCommitMiddlePanel
-                    activeCommitHash={activeCommitHash}
+              <DetailAiCommitMiddleColumn
+                expandedCommitHashes={expandedCommitHashes}
+                aiCommitBlockedReason={aiCommitBlockedReason}
+                aiCommitStatus={aiCommitStatus}
+                aiCommitStatusText={statusText}
+                aiCommitUndoError={aiCommitUndoError}
+                aiCommitUndoGraceActive={aiCommitUndoGraceActive}
+                aiCommitUndoGraceRemainingSeconds={aiCommitUndoGraceRemainingSeconds}
+                commitHistoryItems={commitHistoryItems}
+                gitErrors={gitErrorMessages}
+                hasMoreCommits={hasMoreCommits}
+                loadingMoreCommits={loadingMoreCommits}
+                onLoadMoreCommits={loadMoreCommits}
+                logEntries={logEntries}
+                preflightItems={preflightItems}
+                setExpandedCommitHashes={setExpandedCommitHashes}
+                showCommitHistoryLoading={showCommitHistoryLoading}
+              />
+            )}
+
+            <div className="flex h-full min-h-0 w-[min(340px,27%)] min-w-[280px] shrink-0 flex-col gap-3 overflow-y-auto pb-1">
+              <DetailGitProjectConfigCard enabled={Boolean(gitSnapshot?.isGitRepository)} repoRoot={gitSnapshot?.repoRoot ?? ''} />
+              <DetailAiCommitBranchCommitCard
+                actionRow={
+                  <DetailAiCommitActionRow
                     aiCommitBlockedReason={aiCommitBlockedReason}
+                    aiCommitCanceling={aiCommitCanceling}
                     aiCommitStatus={aiCommitStatus}
-                    aiCommitStatusText={statusText}
-                    aiCommitUndoError={aiCommitUndoError}
+                    aiCommitUndo={aiCommitUndo}
+                    aiCommitUndoAuthActive={aiCommitUndoAuthActive}
+                    aiCommitUndoAvailable={aiCommitUndoAvailable}
                     aiCommitUndoGraceActive={aiCommitUndoGraceActive}
                     aiCommitUndoGraceRemainingSeconds={aiCommitUndoGraceRemainingSeconds}
-                    aiRawText={aiRawText}
-                    commitHistoryItems={commitHistoryItems}
-                    flowNodes={flowNodes}
-                    middlePanelMode={middlePanelMode}
-                    onSetMiddlePanelMode={setMiddlePanelMode}
-                    operationLogs={operationLogs}
-                    preflightItems={preflightItems}
-                    setActiveCommitHash={setActiveCommitHash}
-                    showCommitHistoryLoading={showCommitHistoryLoading}
-                    workflowView={{ graph: gitWorkflowRunner.graph, runState: gitWorkflowRunner.runState }}
-                  />
-                </div>
-
-                <div className="flex min-h-0 w-[min(300px,32%)] min-w-[240px] shrink-0 flex-col">
-                  <DetailAiCommitBranchPanel
-                    aiCommitAction={
-                      <DetailAiCommitActionButton
-                        aiCommitBlockedReason={aiCommitBlockedReason}
-                        aiCommitCanceling={aiCommitCanceling}
-                        aiCommitStatus={aiCommitStatus}
-                        aiCommitUndo={aiCommitUndo}
-                        aiCommitUndoAuthActive={aiCommitUndoAuthActive}
-                        aiCommitUndoAvailable={aiCommitUndoAvailable}
-                        aiCommitUndoGraceActive={aiCommitUndoGraceActive}
-                        aiCommitUndoGraceRemainingSeconds={aiCommitUndoGraceRemainingSeconds}
-                        aiCommitUndoRemainingSeconds={aiCommitUndoRemainingSeconds}
-                        aiCommitUndoRunning={aiCommitUndoRunning}
-                        buttonRef={aiAutoCommitButtonRef}
-                        isAiEnabled={isAiEnabled}
-                        onCancel={onCancelAiCommit}
-                        onContextMenu={onAiAutoCommitContextMenu}
-                        onRun={onAiAutoCommit}
-                        onUndo={() => {
-                          void requestUndoAiCommit()
-                        }}
-                      />
-                    }
-                    branchAhead={branchAhead}
-                    branchBehind={branchBehind}
+                    aiCommitUndoRemainingSeconds={aiCommitUndoRemainingSeconds}
+                    aiCommitUndoRunning={aiCommitUndoRunning}
+                    buttonRef={aiAutoCommitButtonRef}
                     commitBlockedReason={commitBlockedReason}
                     commitPending={commitPending}
-                    commitUndoAvailable={Boolean(commitUndo)}
-                    commitUndoRemainingSeconds={Math.ceil(commitUndoRemainingMs / 1000)}
                     commitUndoRunning={commitUndoRunning}
-                    currentBranch={currentBranch}
-                    showStashSwitchTip={hasWorkingTreeChanges && !hasConflicts && !gitOperationsUnavailable}
-                    hasStash={hasStash}
-                    stashRestoreLoading={stashDetailsLoading}
-                    stashRestoreState={stashRestoreState}
-                    onRequestRestoreStash={() => {
-                      void requestRestoreStash()
+                    isAiEnabled={isAiEnabled}
+                    onCancel={onCancelAiCommit}
+                    onContextMenu={onAiAutoCommitContextMenu}
+                    onOpenCommit={() => setCommitModalOpen(true)}
+                    onRun={onAiAutoCommit}
+                    onUndo={() => {
+                      void requestUndoAiCommit()
                     }}
-                    localMergeCandidates={localMergeCandidates}
-                    remoteMergeCandidates={remoteMergeCandidates}
-                    mergeTarget={mergeTarget}
-                    mergeSearchValue={mergeSearchValue}
-                    onChangeMergeSearchValue={setMergeSearchValue}
-                    onOpenCurrentBranchManager={() => setBranchManagerMode('current')}
-                    onOpenGitGuide={() => setGitGuideOpen(true)}
-                    onRunWorkflow={handleRunWorkflowFromBranchIcon}
-                    onOpenUpstreamManager={() => setBranchManagerMode('upstream')}
-                    onRequestCommit={requestCommitStagedChanges}
-                    onRequestUndoCommit={requestUndoCommit}
-                    onRequestGitOperation={requestGitOperation}
-                    onRequestSwitchWithStash={() => requestGitOperation('switch-stash')}
-                    onSelectMergeTarget={setMergeTarget}
-                    operationStates={operationStates}
-                    runningOperation={runningOperation}
-                    showBranchRemoteLoading={showBranchRemoteLoading}
-                    upstreamBranch={upstreamBranch}
+                    stagedFileCount={stagedFileCount}
                   />
-                </div>
-              </div>
-            )}
+                }
+                branchAhead={branchAhead}
+                branchBehind={branchBehind}
+                currentBranch={currentBranch}
+                hasUpstream={hasUpstream}
+                loading={showBranchRemoteLoading}
+                localMergeCandidates={localMergeCandidates}
+                mergeSearchValue={mergeSearchValue}
+                mergeTarget={mergeTarget}
+                onChangeMergeSearchValue={setMergeSearchValue}
+                onOpenCurrentBranchManager={() => setBranchManagerMode('current')}
+                onOpenGitGuide={() => setGitGuideOpen(true)}
+                onOpenUpstreamManager={() => setBranchManagerMode('upstream')}
+                onRequestGitOperation={requestGitOperation}
+                onRunWorkflow={handleRunWorkflowFromBranchIcon}
+                onSelectMergeTarget={setMergeTarget}
+                operationStates={operationStates}
+                remoteMergeCandidates={remoteMergeCandidates}
+                runningOperation={runningOperation}
+                undoBanner={
+                  commitUndo ? (
+                    <div className="flex items-center gap-2 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 px-2.5 py-1">
+                      <span className="min-w-0 flex-1 truncate text-[10.5px] text-[color:var(--color-muted-foreground)]" title={t('detail.gitUndoCommitHint')}>
+                        {t('detail.gitUndoCommitHint')}
+                      </span>
+                      <button
+                        type="button"
+                        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-45"
+                        disabled={commitUndoRunning}
+                        onClick={requestUndoCommit}
+                        title={t('detail.gitUndoCommitHint')}
+                      >
+                        {commitUndoRunning ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+                        {t('detail.gitOpUndoCommit')} {Math.ceil(commitUndoRemainingMs / 1000)}s
+                      </button>
+                    </div>
+                  ) : null
+                }
+                upstreamBranch={upstreamBranch}
+              />
+              <DetailAiCommitStashCard busy={Boolean(runningOperation) || commitPending} enabled={Boolean(gitSnapshot?.isGitRepository)} hasStash={hasStash} onOperationResult={appendGitOpEntry} onRefreshGitSnapshot={onRefreshGitSnapshot} repoRoot={gitSnapshot?.repoRoot ?? ''} />
+            </div>
           </section>
         </div>
       </div>
@@ -980,38 +944,16 @@ function DetailAiCommitPanel({
             void runUndoCommit()
             return
           }
-          setMiddlePanelMode('git-log')
           void runGitOperation(pendingOperation)
         }}
         open={Boolean(operationConfirm)}
         pendingOperationLabel={pendingOperationLabel}
         pendingOperationMessage={pendingOperationMessage}
-        relatedFiles={operationConfirm?.stashFiles}
-        relatedSubject={operationConfirm?.stashSubject}
         riskLevel={operationConfirm?.riskLevel}
         title={pendingOperationTitle}
         confirmLabel={pendingOperationConfirmLabel}
         cancelLabel={pendingOperationCancelLabel}
         helperText={pendingOperationHelperText}
-      />
-      <DetailAiCommitCommitModal
-        aiCommitStatus={aiCommitStatus}
-        blockedReason={commitBlockedReason}
-        commitError={commitError}
-        commitMessage={commitMessage}
-        committing={commitPending}
-        isAiEnabled={isAiEnabled}
-        onChangeCommitMessage={setCommitMessage}
-        onAiCommit={onAiAutoCommit}
-        onClose={() => {
-          if (commitPending) return
-          setCommitModalOpen(false)
-        }}
-        onCommit={() => {
-          void commitStagedChanges()
-        }}
-        open={commitModalOpen}
-        stagedFileCount={stagedFileCount}
       />
       <DetailAiCommitBranchManagerModal
         branchManagerDangerText={branchManagerDangerText}
@@ -1048,6 +990,22 @@ function DetailAiCommitPanel({
       />
       <DetailAiCommitGitGuideModal open={gitGuideOpen} onClose={() => setGitGuideOpen(false)} runner={gitWorkflowRunner} />
       <DetailGitStatusOptimizationModal open={gitStatusOptOpen} onClose={() => setGitStatusOptOpen(false)} repoRoot={gitSnapshot?.repoRoot} />
+      <DetailAiCommitMessageModal
+        blockedReason={commitBlockedReason}
+        commitError={commitError}
+        commitMessage={commitMessage}
+        committing={commitPending}
+        onChangeCommitMessage={setCommitMessage}
+        onClose={() => setCommitModalOpen(false)}
+        onCommit={() => {
+          void (async () => {
+            const ok = await commitStagedChanges()
+            if (ok) setCommitModalOpen(false)
+          })()
+        }}
+        open={commitModalOpen}
+        stagedFileCount={stagedFileCount}
+      />
       <DetailAiCommitOperationConfirmModal
         confirmAckPassed={!gitWorkflowRunner.pendingConfirmation?.exactMatch || workflowConfirmAck}
         confirmExactMatch={gitWorkflowRunner.pendingConfirmation?.exactMatch ?? ''}

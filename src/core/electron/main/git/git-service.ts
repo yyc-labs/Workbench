@@ -1,4 +1,22 @@
-import type { GitOperationRequest, GitOperationResult, GitStashDetailsResult, GitStashFileEntry, GitStatusOptimizationRequest, GitStatusOptimizationResult, GitStatusOptimizationState } from '../../../shared/types'
+import type {
+  GitOperationRequest,
+  GitOperationResult,
+  GitProjectConfigKey,
+  GitProjectConfigSnapshot,
+  GitProjectConfigUpdateRequest,
+  GitProjectConfigUpdateResult,
+  GitStashActionRequest,
+  GitStashActionResult,
+  GitStashDetailsResult,
+  GitStashEntry,
+  GitStashFileEntry,
+  GitStashListResult,
+  GitStashSaveRequest,
+  GitStashSaveResult,
+  GitStatusOptimizationRequest,
+  GitStatusOptimizationResult,
+  GitStatusOptimizationState,
+} from '../../../shared/types'
 import { type MainLocale, translateMain } from '../mainI18n'
 import { createGitCommandRunner, DEFAULT_GIT_OPERATION_TIMEOUT_MS, DEFAULT_GIT_OUTPUT_LIMIT_BYTES, formatGitCommand, normalizeGitOperationOutput } from './git-command'
 import { createGitFileOperations } from './git-file-operations'
@@ -36,11 +54,29 @@ export function parseGitStashNameStatus(raw: string): { files: GitStashFileEntry
   return { files, truncated: false }
 }
 
+// 解析 git stash list --format=%gd%x00%cI%x00%gs：每行一条，字段以 NUL 分隔。
+export function parseGitStashList(raw: string): GitStashEntry[] {
+  const entries: GitStashEntry[] = []
+  for (const line of raw.replace(/\r/g, '').split('\n')) {
+    if (!line) continue
+    const [ref = '', date = '', ...subjectParts] = line.split('\x00')
+    const match = ref.trim().match(/^stash@\{(\d+)\}$/)
+    if (!match) continue
+    entries.push({
+      index: Number(match[1]),
+      ref: `stash@{${match[1]}}`,
+      subject: subjectParts.join('\x00').trim(),
+      ...(date.trim() ? { date: date.trim() } : {}),
+    })
+  }
+  return entries
+}
+
 export function createGitService(deps: GitServiceDependencies) {
   const getDefaultWslDistro = () => deps.getDefaultWslDistro() || 'Ubuntu'
   const gitCommandRunner = createGitCommandRunner({ getDefaultWslDistro })
   const { runGitCommand, runGitCommandSequence } = gitCommandRunner
-  const { readGitRefOid, readRecentCommits, readGitRepositorySnapshot } = createGitSnapshotReader(gitCommandRunner)
+  const { readGitRefOid, readRecentCommits, readCommitHistoryPage, readGitRepositorySnapshot } = createGitSnapshotReader(gitCommandRunner)
   // 快照 in-flight 去重（阶段 3 §4.1）：只读并发共享，mutation 写入口失效；light 与 full 不互享。
   const gitSnapshotDedupe = createGitSnapshotDedupe({ readGitRepositorySnapshot, getDefaultWslDistro })
   const readGitSnapshotDeduped = gitSnapshotDedupe.readGitSnapshot
@@ -361,6 +397,21 @@ export function createGitService(deps: GitServiceDependencies) {
         args = ['branch', `--set-upstream-to=${remoteRef}`, currentBranch]
         break
       }
+      // Stash 操作走独立 stash IPC，仅作为日志条目使用，不进入通用操作执行链路。
+      case 'stash-apply':
+      case 'stash-drop':
+      case 'stash-save': {
+        return {
+          repoRoot: resolvedRepoRoot,
+          operation,
+          ok: false,
+          checkedAt,
+          command: '',
+          output: `Unsupported git operation: ${operation}`,
+          exitCode: null,
+          error: 'Unsupported git operation.',
+        }
+      }
       default: {
         const unreachable: never = operation
         return {
@@ -486,6 +537,63 @@ export function createGitService(deps: GitServiceDependencies) {
     }
   }
 
+  // stash 列表与单条 apply/pop/drop：只读列表随面板刷新调用，动作执行后失效快照缓存。
+  async function listGitStashes(repoRootInput: string): Promise<GitStashListResult> {
+    const repoRoot = (repoRootInput || '').trim()
+    if (!repoRoot) {
+      return { repoRoot, ok: false, entries: [], error: 'Repository root is required.' }
+    }
+    const result = await runGitCommand(repoRoot, ['stash', 'list', '--format=%gd%x00%cI%x00%gs'])
+    if (result.code !== 0) {
+      return { repoRoot, ok: false, entries: [], error: normalizeGitOperationOutput(result.stdout, result.stderr) }
+    }
+    return { repoRoot, ok: true, entries: parseGitStashList(result.stdout) }
+  }
+
+  async function runGitStashAction(request: GitStashActionRequest): Promise<GitStashActionResult> {
+    const repoRoot = (request.repoRoot || '').trim()
+    const index = request.index
+    const action = request.action
+    const base = { repoRoot, index, action }
+    if (!repoRoot) return { ...base, ok: false, output: '', error: 'Repository root is required.' }
+    const validAction = action === 'apply' || action === 'pop' || action === 'drop'
+    if (!validAction || !Number.isInteger(index) || index < 0 || index > 999) {
+      return { ...base, ok: false, output: '', error: 'Invalid stash action request.' }
+    }
+
+    const commandArgs = ['stash', action, `stash@{${index}}`]
+    const execution = await runGitCommand(repoRoot, commandArgs)
+    await gitSnapshotDedupe.invalidateGitSnapshot(repoRoot)
+    const output = normalizeGitOperationOutput(execution.stdout, execution.stderr)
+    const trace = { command: formatGitCommand(commandArgs), exitCode: execution.code, checkedAt: Date.now() }
+    return { ...base, ok: execution.code === 0, output, ...trace, ...(execution.code === 0 ? {} : { error: output }) }
+  }
+
+  // 保存当前工作区改动为新的 stash 记录；includeUntracked 时一并暂存未跟踪文件。
+  async function saveGitStash(request: GitStashSaveRequest): Promise<GitStashSaveResult> {
+    const repoRoot = (request.repoRoot || '').trim()
+    const message = (request.message || '').trim().slice(0, 200)
+    const base = { repoRoot, created: false, output: '' }
+    if (!repoRoot) return { ...base, ok: false, error: 'Repository root is required.' }
+
+    const args = ['stash', 'push']
+    if (request.includeUntracked) args.push('--include-untracked')
+    if (message) args.push('-m', message)
+    const execution = await runGitCommand(repoRoot, args, {
+      stdoutLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
+      stderrLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
+      timeoutMs: DEFAULT_GIT_OPERATION_TIMEOUT_MS,
+    })
+    await gitSnapshotDedupe.invalidateGitSnapshot(repoRoot)
+    const output = normalizeGitOperationOutput(execution.stdout, execution.stderr)
+    const trace = { command: formatGitCommand(args), exitCode: execution.code, checkedAt: Date.now() }
+    if (execution.code !== 0) {
+      return { ...base, ok: false, error: output, output, ...trace }
+    }
+    const created = !/No local changes to save/i.test(output)
+    return { repoRoot, ok: true, created, output, ...trace }
+  }
+
   // 大仓库 status 加速（阶段 6 §7）：opt-in，读写仓库本地 Git 配置。
   // 全部走 --local：仓库外会直接失败，绝不写入全局/系统配置（plan 1.2 红线）。
   // -uall 保持不变（不降级为 -uno）。
@@ -541,14 +649,74 @@ export function createGitService(deps: GitServiceDependencies) {
     return { repoRoot, ok: true, state }
   }
 
+  // 项目级 Git 配置：只用 --local 读写，未设置的项回退全局展示；绝不写全局配置。
+  const PROJECT_CONFIG_KEYS: readonly GitProjectConfigKey[] = ['user.name', 'user.email', 'remote.origin.url', 'core.autocrlf']
+
+  async function readGitLocalConfigMap(repoRoot: string): Promise<Map<string, string>> {
+    const result = await runGitCommand(repoRoot, ['config', '--local', '--list', '-z'])
+    const map = new Map<string, string>()
+    if (result.code !== 0) return map
+    for (const entry of result.stdout.replace(/\r/g, '').split('\x00')) {
+      if (!entry) continue
+      const separator = entry.indexOf('\n')
+      if (separator < 0) map.set(entry, 'true')
+      else map.set(entry.slice(0, separator), entry.slice(separator + 1))
+    }
+    return map
+  }
+
+  async function getGitProjectConfig(repoRootInput: string): Promise<GitProjectConfigSnapshot> {
+    const repoRoot = (repoRootInput || '').trim()
+    if (!repoRoot) return { repoRoot, entries: [], error: 'Repository root is required.' }
+
+    const check = await runGitCommand(repoRoot, ['rev-parse', '--is-inside-work-tree'])
+    if (check.code !== 0) {
+      return { repoRoot, entries: [], error: normalizeGitOperationOutput(check.stdout, check.stderr) }
+    }
+
+    const localEntries = await readGitLocalConfigMap(repoRoot)
+    const entries = await Promise.all(
+      PROJECT_CONFIG_KEYS.map(async (key) => {
+        const effective = await runGitCommand(repoRoot, ['config', '--get', key])
+        const value = effective.code === 0 ? effective.stdout.replace(/\r/g, '').trim() : ''
+        return { key, value, localValue: localEntries.get(key) ?? null }
+      }),
+    )
+    return { repoRoot, entries }
+  }
+
+  async function setGitProjectConfig(request: GitProjectConfigUpdateRequest): Promise<GitProjectConfigUpdateResult> {
+    const repoRoot = (request.repoRoot || '').trim()
+    if (!repoRoot) return { repoRoot, ok: false, error: 'Repository root is required.' }
+    if (!PROJECT_CONFIG_KEYS.includes(request.key)) {
+      return { repoRoot, ok: false, error: `Unsupported git config key: ${String(request.key)}` }
+    }
+
+    const value = (request.value ?? '').trim()
+    const execution = value ? await runGitCommand(repoRoot, ['config', '--local', request.key, value]) : await runGitCommand(repoRoot, ['config', '--local', '--unset-all', request.key])
+    // --unset-all 在键不存在时以 5 退出，视为已回退全局。
+    if (execution.code !== 0 && !(!value && execution.code === 5)) {
+      return { repoRoot, ok: false, error: normalizeGitOperationOutput(execution.stdout, execution.stderr) }
+    }
+
+    const snapshot = await getGitProjectConfig(repoRoot)
+    return { repoRoot, ok: true, snapshot }
+  }
+
   return {
     listGitRepositories,
     readRecentCommits,
+    readCommitHistoryPage,
     readGitRepositorySnapshot: readGitSnapshotDeduped,
     getGitStatusOptimization,
     setGitStatusOptimization,
+    getGitProjectConfig,
+    setGitProjectConfig,
     runGitOperation,
     getGitStashDetails,
+    listGitStashes,
+    runGitStashAction,
+    saveGitStash,
     setGitFileStage,
     getGitFileDiff,
     getGitFileDiffSides,

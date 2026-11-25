@@ -174,10 +174,10 @@ export function parseGitForEachRefBranches(raw: string): { localBranches: string
 export function createGitSnapshotReader(runner: GitCommandRunner) {
   const { runGitCommand } = runner
 
-  async function readGitCommitFilesChangedMap(cwd: string, limit: number, traceActionId?: string): Promise<Map<string, string[]>> {
+  async function readGitCommitFilesChangedMap(cwd: string, limit: number, traceActionId?: string, skip = 0): Promise<Map<string, string[]>> {
     const result = await runGitCommand(
       cwd,
-      ['log', `-${limit}`, '--pretty=format:%H%x00', '--name-only', '-z'],
+      ['log', `--skip=${skip}`, `-${limit}`, '--pretty=format:%H%x00', '--name-only', '-z'],
       {
         stdoutLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
         stderrLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
@@ -210,10 +210,10 @@ export function createGitSnapshotReader(runner: GitCommandRunner) {
     return filesByHash
   }
 
-  async function readGitCommitHistory(cwd: string, limit: number, traceActionId?: string): Promise<GitHistoryCommitInfo[]> {
+  async function readGitCommitHistory(cwd: string, limit: number, traceActionId?: string, skip = 0): Promise<GitHistoryCommitInfo[]> {
     const result = await runGitCommand(
       cwd,
-      ['log', `-${limit}`, '--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%cI%x1f%D%x1f%B%x1e'],
+      ['log', `--skip=${skip}`, `-${limit}`, '--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%cI%x1f%D%x1f%B%x1e'],
       {
         stdoutLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
         stderrLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
@@ -261,7 +261,7 @@ export function createGitSnapshotReader(runner: GitCommandRunner) {
       })
     }
 
-    const filesChangedByHash = await readGitCommitFilesChangedMap(cwd, limit, traceActionId ? `${traceActionId}:log-files` : undefined)
+    const filesChangedByHash = await readGitCommitFilesChangedMap(cwd, limit, traceActionId ? `${traceActionId}:log-files` : undefined, skip)
     for (const commit of commits) {
       const changedFiles = filesChangedByHash.get(commit.hash.toLowerCase()) ?? []
       commit.changedFiles = changedFiles
@@ -287,6 +287,12 @@ export function createGitSnapshotReader(runner: GitCommandRunner) {
     })
 
     return withinOneMinute.length > 0 ? withinOneMinute : [commits[0]]
+  }
+
+  async function readCommitHistoryPage(cwd: string, skip: number, limit: number): Promise<GitHistoryCommitInfo[]> {
+    const safeSkip = Number.isFinite(skip) && skip > 0 ? Math.floor(skip) : 0
+    const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 100) : 20
+    return readGitCommitHistory(cwd, safeLimit, 'commit-history-page', safeSkip)
   }
 
   async function readGitRefOid(cwd: string, ref: string, traceActionId?: string): Promise<string | undefined> {
@@ -393,7 +399,7 @@ export function createGitSnapshotReader(runner: GitCommandRunner) {
         },
         `${traceActionId}:refs`,
       ),
-      lightweight ? Promise.resolve<GitHistoryCommitInfo[]>([]) : readGitCommitHistory(effectiveRepoRoot, 10, `${traceActionId}:history`),
+      lightweight ? Promise.resolve<GitHistoryCommitInfo[]>([]) : readGitCommitHistory(effectiveRepoRoot, 20, `${traceActionId}:history`),
     ])
     const { localBranches, remoteBranches, hasStash } = parseGitForEachRefBranches(refsResult.stdout)
 
@@ -432,6 +438,7 @@ export function createGitSnapshotReader(runner: GitCommandRunner) {
 
   return {
     readRecentCommits,
+    readCommitHistoryPage,
     readGitRepositorySnapshot,
     readGitRefOid,
   }
