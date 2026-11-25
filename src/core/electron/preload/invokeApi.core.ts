@@ -1,5 +1,4 @@
 import { clipboard, ipcRenderer, webUtils } from 'electron'
-import { IPC } from '../main/ipc'
 import type {
   AgentHookEnvelope,
   AgentHookGatewayStatus,
@@ -10,13 +9,14 @@ import type {
   AppViewPath,
   BrowserDataCleanupResult,
   BrowserDataMaintenanceInfo,
-  LegacyUserDataMigrationInfo,
-  LegacyUserDataMigrationResult,
   ClaudeBashrcConfig,
   CodexSettingsInput,
   CodexSettingsSaveResult,
+  LegacyUserDataMigrationInfo,
+  LegacyUserDataMigrationResult,
   TranscriptCaptureInitialText,
 } from '../../shared/types'
+import { IPC } from '../main/ipc'
 
 export function createCoreInvokeApi() {
   return {
@@ -116,6 +116,8 @@ export function createCoreInvokeApi() {
     closeWindow: () => ipcRenderer.invoke(IPC.WINDOW_CLOSE),
 
     isWindowMaximized: () => ipcRenderer.invoke(IPC.WINDOW_IS_MAXIMIZED),
+
+    setWindowPosition: (x: number, y: number) => ipcRenderer.invoke(IPC.WINDOW_SET_POSITION, x, y) as Promise<boolean>,
 
     openAppViewWindow: (viewPath: AppViewPath) => ipcRenderer.invoke(IPC.WINDOW_OPEN_APP_VIEW, viewPath) as Promise<boolean>,
 

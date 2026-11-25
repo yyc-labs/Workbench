@@ -527,6 +527,8 @@ const Combobox = React.forwardRef<HTMLInputElement, ComboboxProps>(function Comb
               role="listbox"
               aria-label={ariaLabel}
               className={cn(dropdownSurfaceClassName, contentClassName)}
+              // 浮层挂在 body 上：拦截 pointerdown，避免宿主（如窗口头部卡片）把点击判定为外部点击后卸载自身。
+              onPointerDown={(event) => event.stopPropagation()}
               style={{
                 ...dropdownSurfaceStyle,
                 top: layout?.top ?? fallbackRect.top,

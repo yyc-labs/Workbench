@@ -1,21 +1,21 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, type IpcMainInvokeEvent, nativeImage, nativeTheme } from 'electron'
-import { detectProject } from '../detector'
-import { loadConfig, updateConfig } from '../config'
-import { getLegacyUserDataMigrationInfo, migrateLegacyUserData } from '../legacy-user-data-migration'
-import { IPC } from '../ipc'
-import { readLocalImageAsDataUrl } from '../local-image-service'
+import { app, BrowserWindow, clipboard, dialog, type IpcMainInvokeEvent, ipcMain, nativeImage, nativeTheme } from 'electron'
+import type { AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoCloseReason, AiCommitUndoResult, AppConfig, CodexSettingsSaveResult } from '../../../shared/types'
+import { cleanupLegacyBrowserCaches, getBrowserDataMaintenanceInfo } from '../browser-data-maintenance'
+import { describeAppCacheLocation, rememberAppCacheLocation } from '../cache-location'
 import { normalizeClaudeBashrcConfig, readClaudeBashrcConfig, writeClaudeBashrcConfig } from '../claude-bashrc'
-import { normalizeCodexConfig, resolveCodexEnvironmentScope, readCodexSettings, writeCodexSettings } from '../codex-config'
-import { applyWindowsUserEnvToCurrentProcess, writeWindowsUserEnv } from '../windows-env'
+import { normalizeCodexConfig, readCodexSettings, resolveCodexEnvironmentScope, writeCodexSettings } from '../codex-config'
+import { loadConfig, updateConfig } from '../config'
+import { detectProject } from '../detector'
 import { deleteDocLinkSecret, getDocLinkSecret, setDocLinkSecret } from '../doc-link-secret-store'
-import { applyWindowBackground } from '../window/createWindow'
-import { openExternalUrlWithBrowserPreflight } from '../shell/browser-preflight'
-import { openFolder, openVsCode } from '../shell/openers'
+import { IPC } from '../ipc'
 import { buildInteractiveRelaunchArgs } from '../launchArgs'
 import { syncWindowsLaunchOnLogin } from '../launchOnLogin'
-import { describeAppCacheLocation, rememberAppCacheLocation } from '../cache-location'
-import { cleanupLegacyBrowserCaches, getBrowserDataMaintenanceInfo } from '../browser-data-maintenance'
-import type { AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoCloseReason, AiCommitUndoResult, AppConfig, CodexSettingsSaveResult } from '../../../shared/types'
+import { getLegacyUserDataMigrationInfo, migrateLegacyUserData } from '../legacy-user-data-migration'
+import { readLocalImageAsDataUrl } from '../local-image-service'
+import { openExternalUrlWithBrowserPreflight } from '../shell/browser-preflight'
+import { openFolder, openVsCode } from '../shell/openers'
+import { applyWindowBackground } from '../window/createWindow'
+import { applyWindowsUserEnvToCurrentProcess, writeWindowsUserEnv } from '../windows-env'
 import { getBootDistro, type RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
 export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): void {
@@ -95,16 +95,16 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
 
   ipcMain.handle(IPC.CONFIG_SET, async (_event, partial: Record<string, unknown>) => {
     const updated = await updateConfig(partial as Partial<AppConfig> & { startupDefaultTagId?: string })
-    if (Object.prototype.hasOwnProperty.call(partial, 'theme')) {
+    if (Object.hasOwn(partial, 'theme')) {
       applyWindowBackground(deps.getMainWindow(), updated.theme, nativeTheme.shouldUseDarkColors)
     }
-    if (Object.prototype.hasOwnProperty.call(partial, 'launchOnLogin') || Object.prototype.hasOwnProperty.call(partial, 'launchOnLoginDisplayMode')) {
+    if (Object.hasOwn(partial, 'launchOnLogin') || Object.hasOwn(partial, 'launchOnLoginDisplayMode')) {
       syncWindowsLaunchOnLogin(updated)
     }
-    if (Object.prototype.hasOwnProperty.call(partial, 'cacheLocation')) {
+    if (Object.hasOwn(partial, 'cacheLocation')) {
       rememberAppCacheLocation(updated.cacheLocation)
     }
-    if (Object.prototype.hasOwnProperty.call(partial, 'agentHooks')) {
+    if (Object.hasOwn(partial, 'agentHooks')) {
       // agentHooks 配置（host/port/token/开关）变更后立即重启网关，无需重启应用。
       deps.agentHookGateway.restart()
     }
@@ -294,6 +294,16 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
 
   ipcMain.handle(IPC.WINDOW_IS_MAXIMIZED, (event) => {
     return resolveSenderWindow(event)?.isMaximized() ?? false
+  })
+
+  // 自定义标题栏改用页面内拖拽（draw 区不派发 hover/pointer 事件），所以由渲染层
+  // 上报屏幕坐标，这里只做边界校验并移动窗口；最大化时交给系统还原逻辑。
+  ipcMain.handle(IPC.WINDOW_SET_POSITION, (event, x: number, y: number) => {
+    const currentWindow = resolveSenderWindow(event)
+    if (!currentWindow || currentWindow.isMaximized()) return false
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false
+    currentWindow.setPosition(Math.round(x), Math.round(y))
+    return true
   })
 
   ipcMain.handle(IPC.DIALOG_SELECT_DIRECTORY, async (_event, defaultPath?: string) => {

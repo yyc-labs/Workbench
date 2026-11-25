@@ -1,6 +1,6 @@
-import { DEFAULT_GIT_OUTPUT_LIMIT_BYTES, emitGitTrace, GIT_TRACE_ENABLED, gitTraceRepoKey, normalizeGitOperationOutput, type GitCommandRunner } from './git-command'
 import { promises as fs } from 'node:fs'
 import type { GitBranchInfo, GitChangedFile, GitChangeKind, GitChangeScope, GitHistoryCommitInfo, GitRepositorySnapshot } from '../../../shared/types'
+import { DEFAULT_GIT_OUTPUT_LIMIT_BYTES, emitGitTrace, GIT_TRACE_ENABLED, type GitCommandRunner, gitTraceRepoKey, normalizeGitOperationOutput } from './git-command'
 
 const GIT_BRANCH_LIST_OUTPUT_LIMIT_BYTES = 256 * 1024
 const MAX_GIT_BRANCH_LIST_ITEMS = 500
@@ -145,7 +145,7 @@ function parseGitStatus(raw: string): { branch: GitBranchInfo; changedFiles: Git
 // 记录以 %1e 结尾、字段以 %00 分隔（分支名不含 NUL，安全）。
 // 目前仅消费 refname；objectname/upstream/HEAD 字段按 plan-detail §5.1 格式保留。
 // 语义与原两条 branch 命令一致：本地/远程各 500 条截断，远程过滤 /HEAD 结尾，按 refname 排序。
-export function parseGitForEachRefBranches(raw: string): { localBranches: string[]; remoteBranches: string[] } {
+export function parseGitForEachRefBranches(raw: string): { localBranches: string[]; remoteBranches: string[]; hasStash: boolean } {
   const records = raw
     .replace(/\r/g, '')
     .split('\x1e')
@@ -153,17 +153,21 @@ export function parseGitForEachRefBranches(raw: string): { localBranches: string
     .filter(Boolean)
   const localBranches: string[] = []
   const remoteBranches: string[] = []
+  let hasStash = false
   for (const record of records) {
     const refname = record.split('\x00')[0]?.trim() ?? ''
     if (refname.startsWith('refs/heads/')) {
       localBranches.push(refname.slice('refs/heads/'.length))
     } else if (refname.startsWith('refs/remotes/')) {
       remoteBranches.push(refname.slice('refs/remotes/'.length))
+    } else if (refname === 'refs/stash') {
+      hasStash = true
     }
   }
   return {
     localBranches: localBranches.slice(0, MAX_GIT_BRANCH_LIST_ITEMS),
     remoteBranches: remoteBranches.slice(0, MAX_GIT_BRANCH_LIST_ITEMS).filter((item) => !/\/HEAD$/.test(item)),
+    hasStash,
   }
 }
 
@@ -320,6 +324,7 @@ export function createGitSnapshotReader(runner: GitCommandRunner) {
         changedFiles: [],
         changedFileCount: 0,
         conflictedFileCount: 0,
+        hasStash: false,
         recentCommits: [],
         checkedAt: Date.now(),
         error: 'Repository root is required.',
@@ -367,6 +372,7 @@ export function createGitSnapshotReader(runner: GitCommandRunner) {
         changedFiles: [],
         changedFileCount: 0,
         conflictedFileCount: 0,
+        hasStash: false,
         recentCommits: [],
         checkedAt: Date.now(),
         error: normalizeGitOperationOutput(statusResult.stdout, statusResult.stderr, {
@@ -380,7 +386,7 @@ export function createGitSnapshotReader(runner: GitCommandRunner) {
       // for-each-ref 合并（阶段 4 §5.1）：单条命令替代原 branch-local + branch-remote 两条
       runGitCommand(
         effectiveRepoRoot,
-        ['for-each-ref', '--sort=refname', '--format=%(refname)%00%(objectname)%00%(upstream)%00%(HEAD)%1e', 'refs/heads', 'refs/remotes'],
+        ['for-each-ref', '--sort=refname', '--format=%(refname)%00%(objectname)%00%(upstream)%00%(HEAD)%1e', 'refs/heads', 'refs/remotes', 'refs/stash'],
         {
           stdoutLimitBytes: GIT_BRANCH_LIST_OUTPUT_LIMIT_BYTES,
           stderrLimitBytes: GIT_BRANCH_LIST_OUTPUT_LIMIT_BYTES,
@@ -389,7 +395,7 @@ export function createGitSnapshotReader(runner: GitCommandRunner) {
       ),
       lightweight ? Promise.resolve<GitHistoryCommitInfo[]>([]) : readGitCommitHistory(effectiveRepoRoot, 10, `${traceActionId}:history`),
     ])
-    const { localBranches, remoteBranches } = parseGitForEachRefBranches(refsResult.stdout)
+    const { localBranches, remoteBranches, hasStash } = parseGitForEachRefBranches(refsResult.stdout)
 
     const parsed = parseGitStatus(statusResult.stdout)
     const changedFileCount = parsed.changedFiles.length
@@ -418,6 +424,7 @@ export function createGitSnapshotReader(runner: GitCommandRunner) {
       changedFileCount,
       conflictedFileCount,
       changedFilesSuppressed,
+      hasStash,
       recentCommits,
       checkedAt: Date.now(),
     }

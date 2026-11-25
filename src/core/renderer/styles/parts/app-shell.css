@@ -487,6 +487,149 @@ body.gesture-active .modal-overlay-backdrop {
   user-select: none;
 }
 
+/* 所有路由都把身份区渲染进窗口头部，保持统一高度；页面操作收进头部下方的
+   悬浮卡，而不是把头部本身撑高。 */
+.window-titlebar--route {
+  height: var(--window-titlebar-height);
+  min-height: var(--window-titlebar-height);
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.window-titlebar__slot {
+  height: 100%;
+  min-width: 0;
+  user-select: none;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+/* 身份区必须能收到 hover 与 pointer 事件（Windows 上系统拖拽区不向页面派发指针
+   事件），因此整块改为 no-drag，窗口拖动由 useWindowDrag 在页面内实现。 */
+.window-titlebar__slot--identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 0 6px;
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.window-titlebar__meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.window-titlebar__meta:empty {
+  display: none;
+}
+
+.window-titlebar__meta:not(:empty) {
+  padding-left: 8px;
+  border-left: 1px solid var(--color-border);
+}
+
+.window-titlebar__meta-file {
+  min-width: 0;
+  max-width: min(36vw, 420px);
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--color-muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 路由操作卡：所有路由共用，紧贴窗口头部下沿展开；中间放居中的常驻内容
+   （如搜索框、视图切换），右端放页面操作，两块是互不相连的独立浮层。 */
+.app-route-card {
+  position: fixed;
+  top: var(--window-titlebar-height);
+  left: 0;
+  right: 0;
+  z-index: 900;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 8px 12px;
+  pointer-events: none;
+  animation: app-route-card-in 140ms var(--spring);
+}
+
+@keyframes app-route-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.app-route-card__panel {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-popover) 96%, transparent);
+  box-shadow: var(--shadow-popover);
+  backdrop-filter: saturate(160%) blur(20px);
+  -webkit-backdrop-filter: saturate(160%) blur(20px);
+  pointer-events: auto;
+}
+
+.app-route-card__panel--end {
+  border-radius: 22px;
+}
+
+/* 中间浮层（如首页搜索框、Markdown 模式切换）：绝对居中，不被右端操作的
+   宽度推挤；与其他浮层同样式，给内部控件留出白底外边距。 */
+.app-route-card__panel--center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border-radius: 22px;
+  transform: translate(-50%, -50%);
+}
+
+/* 居中内容与右端操作将要重叠时，收起按钮文字只留图标（名称保留在 tooltip / aria-label）。 */
+.app-route-card[data-card-overlap="true"] .app-route-card__label {
+  display: none;
+}
+
+/* 测量重叠时临时显示文字，判定始终基于“文字完整”的布局，避免来回抖动。 */
+.app-route-card--measuring .app-route-card__label {
+  display: inline !important;
+}
+
+/* 没有内容的浮层不占位（如只有操作、没有居中内容的路由）。 */
+.app-route-card__panel--center:not(:has(> :not(:empty))),
+.app-route-card__panel--end:not(:has(> :not(:empty))) {
+  display: none;
+}
+
+.app-route-card__slot-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.app-route-card__slot-actions:empty {
+  display: none;
+}
+
+/* Controls inside the drag region must remain clickable. */
+.window-titlebar__slot :is(button, a, input, textarea, select, [role="tablist"], [role="combobox"], [role="switch"], [contenteditable="true"]) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
 .window-titlebar__controls {
   display: flex;
   align-items: stretch;

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AiCommitConfig, AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoResult, AiCommitUndoState } from '../../../shared/types'
-import { useAppStore } from '../../stores/appStore'
-import { BASE_AI_STEPS, applyStep, clampMaxBullets, clampSplitMaxBatches, completePreviousSteps, createBaseAiSteps, getFocusedStepKey, parseAiFlowLine, restoreAiState } from './detail.aiFlow'
 import { translateCurrent } from '../../i18n'
-import { beginGitTraceTiming, endGitTraceTiming } from './gitTrace'
+import { useAppStore } from '../../stores/appStore'
+import { applyStep, BASE_AI_STEPS, clampMaxBullets, clampSplitMaxBatches, completePreviousSteps, createBaseAiSteps, getFocusedStepKey, parseAiFlowLine, restoreAiState } from './detail.aiFlow'
 import type { AiCommitStatus, AiFlowNode, AiStepKey, AiStepState, DetailGitRepositoryList, DetailGitRepositorySummary, DetailGitSnapshot } from './detail.types'
+import { beginGitTraceTiming, endGitTraceTiming } from './gitTrace'
 
 type UseAiCommitFlowOptions = {
   projectId: string | undefined
@@ -40,7 +40,6 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
   const [gitRepositories, setGitRepositories] = useState<DetailGitRepositorySummary[]>([])
   const [gitRepositoriesLoading, setGitRepositoriesLoading] = useState(false)
   const [gitRepositoriesError, setGitRepositoriesError] = useState<string | null>(null)
-  const [gitRepositoriesTruncated, setGitRepositoriesTruncated] = useState(false)
   const [selectedGitRepositoryId, setSelectedGitRepositoryId] = useState<string | null>(null)
   const [activeCommitHash, setActiveCommitHash] = useState<string | null>(null)
   const [aiCommitUndo, setAiCommitUndo] = useState<AiCommitUndoState | null>(null)
@@ -102,7 +101,6 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     setGitSnapshot(null)
     setGitSnapshotError(null)
     setGitRepositoriesError(null)
-    setGitRepositoriesTruncated(false)
     setActiveCommitHash(null)
     setAiCommitUndo(null)
     setAiCommitUndoRemainingMs(0)
@@ -324,7 +322,6 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
       setGitSnapshot(null)
       setGitSnapshotError(null)
       setGitRepositoriesError(null)
-      setGitRepositoriesTruncated(false)
       setActiveCommitHash(null)
       return
     }
@@ -341,7 +338,6 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     try {
       const result = await api.listGitRepositories(projectPath)
       setGitRepositories(result.repositories)
-      setGitRepositoriesTruncated(result.truncated)
       const noRepositoryError = result.repositories.length <= 0 ? translateCurrent('detail.gitNotARepository') : null
       setGitRepositoriesError(result.error ?? noRepositoryError)
       setSelectedGitRepositoryId((prev) => {
@@ -600,7 +596,6 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     gitRepositories,
     gitRepositoriesLoading,
     gitRepositoriesError,
-    gitRepositoriesTruncated,
     selectedGitRepositoryId,
     selectedGitRepository,
     setSelectedGitRepositoryId: selectGitRepository,

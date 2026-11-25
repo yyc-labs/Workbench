@@ -1259,15 +1259,17 @@ export interface GitRepositorySnapshot {
   changedFileCount: number
   conflictedFileCount: number
   changedFilesSuppressed?: boolean
+  /** refs/stash 是否存在；与 for-each-ref 合批读取，不增加 git 进程 */
+  hasStash: boolean
   recentCommits: GitHistoryCommitInfo[]
   checkedAt: number
   error?: string
   snapshotKind?: GitSnapshotKind
 }
 
-export type GitOperationKind = 'fetch' | 'pull' | 'push' | 'merge' | 'switch' | 'commit' | 'undo-commit' | 'create-remote-branch' | 'create-local-branch' | 'delete-local-branch' | 'set-upstream'
+export type GitOperationKind = 'fetch' | 'pull' | 'push' | 'merge' | 'switch' | 'switch-stash' | 'stash-pop' | 'commit' | 'undo-commit' | 'create-remote-branch' | 'create-local-branch' | 'delete-local-branch' | 'set-upstream'
 
-export type GitOperationSkipReason = 'nothing-to-pull' | 'nothing-to-push' | 'missing-upstream' | 'upstream-gone' | 'dirty-worktree' | 'conflicts-present' | 'detached-head' | 'target-required' | 'target-is-current' | 'target-not-found' | 'already-on-target' | 'other'
+export type GitOperationSkipReason = 'nothing-to-pull' | 'nothing-to-push' | 'missing-upstream' | 'upstream-gone' | 'dirty-worktree' | 'clean-worktree' | 'no-stash' | 'conflicts-present' | 'detached-head' | 'target-required' | 'target-is-current' | 'target-not-found' | 'already-on-target' | 'other'
 
 // 大仓库 status 加速（阶段 6 / plan-detail §7）：opt-in，仅写仓库本地配置，绝不触碰全局配置。
 export interface GitStatusOptimizationState {
@@ -1354,6 +1356,47 @@ export interface GitFileDiffResult {
   staged: boolean
   error?: string
   outputLimit?: GitOutputLimitInfo
+}
+
+export interface GitStashFileEntry {
+  path: string
+  /** 取自 git --name-status 的首字母：M/A/D/R/C/T/U */
+  status: string
+}
+
+export interface GitStashDetailsResult {
+  repoRoot: string
+  ok: boolean
+  /** 最近一条 stash 的标题（含 "On <branch>: ..." 前缀） */
+  subject?: string
+  files: GitStashFileEntry[]
+  truncated?: boolean
+  error?: string
+}
+
+export interface GitFileDiffSidesRequest {
+  repoRoot: string
+  filePath: string
+  staged: boolean
+  /** 重命名文件的原路径；缺省时按 filePath 读取原侧内容 */
+  originalPath?: string
+}
+
+export interface GitFileDiffSidesResult {
+  repoRoot: string
+  ok: boolean
+  checkedAt: number
+  filePath: string
+  staged: boolean
+  /** 原侧完整文本（staged：HEAD；unstaged：index；缺失对象返回空串） */
+  original: string
+  /** 新侧完整文本（staged：index；unstaged：工作区；缺失文件返回空串） */
+  modified: string
+  binary: boolean
+  /** 任意一侧超过读取上限时为 true，内容字段为空串，调用方应回退到 patch 视图 */
+  tooLarge?: boolean
+  totalBytes?: number
+  error?: string
 }
 
 export interface GitConflictFileRequest {

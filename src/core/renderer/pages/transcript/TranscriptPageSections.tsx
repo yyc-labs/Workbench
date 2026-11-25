@@ -1,14 +1,13 @@
-import { ArrowDownToLine, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, Columns2, Eye, FileText, Folder, FolderOpen, RefreshCw, Share2, Trash2 } from 'lucide-react'
+import { ArrowDownToLine, Check, ChevronDown, ChevronRight, Code2, Columns2, Eye, FileText, Folder, FolderOpen, RefreshCw, Share2, Trash2, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { ProjectDocTagOption, TranscriptSession, TranscriptSessionSummary, TranscriptViewerMode } from '../../../shared/types'
+import type { TranscriptSession, TranscriptSessionSummary, TranscriptViewerMode } from '../../../shared/types'
 import { MonacoTextViewer } from '../../components/MonacoTextViewer'
-import { ProjectLinksTrigger } from '../../components/ProjectLinksTrigger'
-import { ProjectPaneTabs } from '../../components/ProjectPaneTabs'
+import { ProjectRouteHeader } from '../../components/ProjectRouteHeader'
 import { Button } from '../../components/ui/button'
 import type { InterpolationValues, MessageKey, ResolvedLocale, SettingsSectionMessageKey } from '../../i18n/messages'
-import { middleTruncatePath, projectDisplayName } from '../../lib/projectDisplay'
+import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { inferLanguageFromRelativePath } from '../code/code.helpers'
 import { remarkBoxDrawingTables } from '../code/code.markdownBoxTables'
@@ -38,238 +37,76 @@ type TranscriptPageHeaderProps = {
     name: string
     customName?: string
   }
-  projectId: string
-  projectHeaderCollapsed: boolean
-  setProjectHeaderCollapsed: (value: boolean) => void
-  transcriptCountLabel: string
-  projectDocsCountLabel: string
-  projectLinkItems: Array<{ url: string; label: string; tagId?: string }>
-  docLinkTagOptions: ReadonlyArray<ProjectDocTagOption>
-  session: TranscriptSession | undefined
-  locale: ResolvedLocale
-  formatTranscriptSourceType: (locale: ResolvedLocale, value: string) => string
   navigateToPane: (pane: string) => void
   onOpenManualImport: () => void
   onOpenImportCurrentOutput: () => void
   hasTerminalOutput: boolean
   isImporting: boolean
   renderProjectLinksButton: () => JSX.Element
-  saveStatusText: string
-  saveStatusToneClass: string
+  saveErrorText?: string | null
   saveButtonDisabled: boolean
   isSavingTranscript: boolean
   onSaveTranscript: () => void
   t: (key: MessageKey | SettingsSectionMessageKey, values?: InterpolationValues) => string
   isDevReady: boolean
-  pendingOpenDevUrl: boolean
   isActive: boolean
-  startAndOpenDevUrl: () => Promise<void>
-  onOpenStartupLogs: () => void
-  onRefreshList: () => void
 }
 
-export function TranscriptPageHeader({
-  project,
-  projectId,
-  projectHeaderCollapsed,
-  setProjectHeaderCollapsed,
-  transcriptCountLabel,
-  projectDocsCountLabel,
-  session,
-  locale,
-  formatTranscriptSourceType,
-  navigateToPane,
-  onOpenManualImport,
-  onOpenImportCurrentOutput,
-  hasTerminalOutput,
-  isImporting,
-  renderProjectLinksButton,
-  saveStatusText,
-  saveStatusToneClass,
-  saveButtonDisabled,
-  isSavingTranscript,
-  onSaveTranscript,
-  t,
-  isDevReady,
-  pendingOpenDevUrl,
-  isActive,
-  startAndOpenDevUrl,
-  onOpenStartupLogs,
-  onRefreshList,
-}: TranscriptPageHeaderProps) {
+export function TranscriptPageHeader({ project, navigateToPane, onOpenManualImport, onOpenImportCurrentOutput, hasTerminalOutput, isImporting, renderProjectLinksButton, saveErrorText, saveButtonDisabled, isSavingTranscript, onSaveTranscript, t, isDevReady, isActive }: TranscriptPageHeaderProps) {
   return (
-    <>
-      {!projectHeaderCollapsed && (
-        <header className="app-chrome pointer-events-auto absolute inset-x-0 top-0 z-[85] flex min-h-[84px] items-center justify-between gap-4 px-8 py-4">
-          <div className="flex min-w-0 items-center gap-4">
-            <button className="rounded-full p-2 text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={() => navigateToPane('code')}>
-              <ChevronLeft className="h-5 w-5" strokeWidth={1.8} />
-            </button>
-            <div className="min-w-0">
-              <h1 className="truncate text-xl font-semibold tracking-[-0.03em] text-[color:var(--color-foreground)]">{projectDisplayName(project)}</h1>
-              <p className="mt-0.5 truncate text-xs text-[color:var(--color-muted-foreground)]" title={project.path}>
-                {middleTruncatePath(project.path)}
-              </p>
-              <p className="mt-0.5 text-[11px] text-[color:var(--color-muted-foreground)]/85">{t('transcript.pageTitle')}</p>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-3">
-            <ProjectPaneTabs
-              activePane="transcript"
-              onPreloadPane={preloadProjectPane}
-              onSelectPane={(pane) => {
-                if (pane === 'transcript') return
-                navigateToPane(pane)
-              }}
-            />
-            {renderProjectLinksButton()}
-            <button type="button" className="inline-flex items-center gap-2 rounded-full border border-[color:var(--color-border)] px-4 py-2 text-sm font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]" onClick={onOpenManualImport}>
-              <FileText className="h-4 w-4" />
-              {t('transcript.importPastedContent')}
-            </button>
-            <button
-              type="button"
-              className={`inline-flex h-9 items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium transition-all ${hasTerminalOutput ? 'bg-primary text-white shadow-sm hover:bg-primary-hover' : 'cursor-not-allowed border border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)]'}`}
-              onClick={onOpenImportCurrentOutput}
-              disabled={!hasTerminalOutput || isImporting}
-              title={hasTerminalOutput ? t('transcript.importCurrentOutputHint') : t('transcript.processOutputEmpty')}
-            >
-              {isImporting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <ArrowDownToLine className="h-3.5 w-3.5" />}
-              {t('transcript.importCurrentOutput')}
-            </button>
-            <div className="ml-1 flex items-center gap-2">
-              <span className={`hidden text-xs min-[1480px]:inline ${saveStatusToneClass}`}>{saveStatusText}</span>
-              <Button type="button" className="h-9 rounded-full px-4" onClick={onSaveTranscript} disabled={saveButtonDisabled} title={t('transcript.saveShortcutHint')}>
-                {isSavingTranscript ? <RefreshCw className="animate-spin" /> : <Check className="h-4 w-4" />}
-                {isSavingTranscript ? t('common.saving') : t('common.save')}
-              </Button>
-            </div>
-          </div>
-
+    <ProjectRouteHeader
+      title={projectDisplayName(project)}
+      titleBadge={
+        isActive ? (
+          <span
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 ${isDevReady ? 'bg-[color:var(--color-success-background)] text-[color:var(--color-success)]' : 'bg-[color:var(--color-warning-background)] text-[color:var(--color-warning)]'}`}
+            title={isDevReady ? t('common.running') : t('common.starting')}
+            aria-label={isDevReady ? t('common.running') : t('common.starting')}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${isDevReady ? 'bg-[color:var(--color-success)]' : 'bg-[color:var(--color-warning)]'}`} />
+          </span>
+        ) : null
+      }
+      onBack={() => navigateToPane('code')}
+      activePane="transcript"
+      onPreloadPane={preloadProjectPane}
+      onSelectPane={(pane) => {
+        if (pane === 'transcript') return
+        navigateToPane(pane)
+      }}
+      actions={
+        <>
+          {renderProjectLinksButton()}
           <button
             type="button"
-            aria-label={t('transcript.collapseProjectHeader')}
-            title={t('transcript.collapseProjectHeader')}
-            className="absolute bottom-0 left-1/2 z-[87] inline-flex h-6 w-6 -translate-x-1/2 translate-y-1/2 items-center justify-center rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-card)] text-[color:var(--color-muted-foreground)] shadow-[0_6px_18px_rgba(0,0,0,0.08)] backdrop-blur-md transition-all hover:scale-105 hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-            onClick={() => setProjectHeaderCollapsed(true)}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]"
+            onClick={onOpenManualImport}
+            title={t('transcript.importPastedContent')}
+            aria-label={t('transcript.importPastedContent')}
           >
-            <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <FileText className="h-3.5 w-3.5" />
           </button>
-        </header>
-      )}
-
-      {projectHeaderCollapsed && (
-        <button
-          type="button"
-          aria-label={t('transcript.expandProjectHeader')}
-          className="app-chrome fixed left-1/2 top-[calc(var(--window-titlebar-height)+6px)] z-[86] inline-flex h-6 w-6 -translate-x-1/2 items-center justify-center rounded-full border border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)] shadow-[0_6px_18px_rgba(0,0,0,0.08)] backdrop-blur-md transition-all hover:scale-105 hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-          onClick={() => setProjectHeaderCollapsed(false)}
-          title={t('transcript.expandProjectHeader')}
-        >
-          <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.8} />
-        </button>
-      )}
-
-      <section className="shrink-0 rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/62 px-4 py-2">
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            {projectHeaderCollapsed ? (
-              <div className="flex min-w-0 items-center gap-2.5">
-                <p className="max-w-[140px] truncate text-sm font-medium text-[color:var(--color-foreground)]" title={projectDisplayName(project)}>
-                  {projectDisplayName(project)}
-                </p>
-                <ProjectPaneTabs
-                  activePane="transcript"
-                  onPreloadPane={preloadProjectPane}
-                  onSelectPane={(pane) => {
-                    if (pane === 'transcript') return
-                    navigateToPane(pane)
-                  }}
-                />
-                {renderProjectLinksButton()}
-                {(isDevReady || pendingOpenDevUrl || !isActive) && (
-                  <button
-                    type="button"
-                    className={`quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full border border-[color:var(--color-border)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-60 ${
-                      isDevReady ? 'text-primary hover:text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'
-                    }`}
-                    onClick={() => {
-                      void startAndOpenDevUrl()
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault()
-                      e.stopPropagation()
-                      onOpenStartupLogs()
-                    }}
-                    disabled={pendingOpenDevUrl}
-                    title={isDevReady ? t('project.openDevUrl') : pendingOpenDevUrl ? t('project.waitingForDevUrl') : t('project.startAndOpenDevUrlShort')}
-                    aria-label={isDevReady ? t('project.openDevUrl') : pendingOpenDevUrl ? t('project.waitingForDevUrl') : t('project.startAndOpenDevUrlShort')}
-                  >
-                    {pendingOpenDevUrl ? <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" /> : <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('transcript.listTitle')}</p>
-                <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center rounded-full border border-[color:var(--color-border)] px-2.5 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)]">{transcriptCountLabel}</span>
-                  <span className="inline-flex items-center rounded-full border border-[color:var(--color-border)] px-2.5 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)]">{projectDocsCountLabel}</span>
-                  {session && (
-                    <span className="inline-flex max-w-[280px] items-center truncate rounded-full border border-[color:var(--color-border)] px-2.5 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)]" title={session.title}>
-                      {session.title}
-                    </span>
-                  )}
-                  {session && <span className="inline-flex items-center rounded-full border border-[color:var(--color-border)] px-2.5 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)]">{formatTranscriptSourceType(locale, session.sourceType)}</span>}
-                  {session && <span className="inline-flex items-center rounded-full border border-[color:var(--color-border)] px-2.5 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)]">{t('transcript.refs', { count: session.references.length })}</span>}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="flex min-w-0 shrink-0 items-center justify-end gap-3">
-            {projectHeaderCollapsed ? (
-              <>
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--color-border)] px-3 py-1.5 text-xs font-medium text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-                  onClick={onOpenManualImport}
-                  title={t('transcript.importPastedContent')}
-                >
-                  <FileText className="h-3.5 w-3.5" />
-                  {t('transcript.importPastedContent')}
-                </button>
-                <button
-                  type="button"
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium transition-all ${hasTerminalOutput ? 'bg-primary text-white shadow-sm hover:bg-primary-hover' : 'cursor-not-allowed border border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)]'}`}
-                  onClick={onOpenImportCurrentOutput}
-                  disabled={!hasTerminalOutput || isImporting}
-                  title={hasTerminalOutput ? t('transcript.importCurrentOutputHint') : t('transcript.processOutputEmpty')}
-                >
-                  {isImporting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <ArrowDownToLine className="h-3.5 w-3.5" />}
-                  {t('transcript.importCurrentOutput')}
-                </button>
-                <div className="ml-1 flex items-center gap-2">
-                  <span className={`hidden text-xs min-[1480px]:inline ${saveStatusToneClass}`}>{saveStatusText}</span>
-                  <Button type="button" className="h-9 rounded-full px-4" onClick={onSaveTranscript} disabled={saveButtonDisabled} title={t('transcript.saveShortcutHint')}>
-                    {isSavingTranscript ? <RefreshCw className="animate-spin" /> : <Check className="h-4 w-4" />}
-                    {isSavingTranscript ? t('common.saving') : t('common.save')}
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <>
-                {session && <span className={`hidden text-xs min-[1240px]:inline ${saveStatusToneClass}`}>{saveStatusText}</span>}
-                <button type="button" className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={onRefreshList} title={t('settingsTranscript.refresh')}>
-                  <RefreshCw className="h-4 w-4" />
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      </section>
-    </>
+          <button
+            type="button"
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all ${hasTerminalOutput ? 'bg-primary text-white shadow-sm hover:bg-primary-hover' : 'cursor-not-allowed border border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)]'}`}
+            onClick={onOpenImportCurrentOutput}
+            disabled={!hasTerminalOutput || isImporting}
+            title={hasTerminalOutput ? t('transcript.importCurrentOutputHint') : t('transcript.processOutputEmpty')}
+            aria-label={t('transcript.importCurrentOutput')}
+          >
+            {isImporting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <ArrowDownToLine className="h-3.5 w-3.5" />}
+          </button>
+          {saveErrorText && (
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive-background)] text-[color:var(--color-destructive)]" title={saveErrorText} aria-label={saveErrorText}>
+              <TriangleAlert className="h-3.5 w-3.5" />
+            </span>
+          )}
+          <Button type="button" className="h-8 w-8 shrink-0 rounded-full px-0" onClick={onSaveTranscript} disabled={saveButtonDisabled} title={`${t('common.save')} · ${t('transcript.saveShortcutHint')}`} aria-label={t('common.save')}>
+            {isSavingTranscript ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+          </Button>
+        </>
+      }
+    />
   )
 }
 

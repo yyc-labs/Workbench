@@ -1,6 +1,8 @@
 // 编辑器字号偏好：仅持久化到 localStorage（浏览器存储），不进设置页。
 const FONT_SIZE_STORAGE_KEY = 'workbench.monacoEditorFontSize'
 
+export const MONACO_EDITOR_FONT_SIZE_EVENT = 'workbench:monaco-editor-font-size-changed'
+
 export const MONACO_EDITOR_FONT_SIZE_MIN = 10
 export const MONACO_EDITOR_FONT_SIZE_MAX = 24
 export const MONACO_EDITOR_FONT_SIZE_DEFAULT = 13
@@ -28,6 +30,7 @@ export function writeMonacoEditorFontSizePreference(fontSize: number): void {
   } catch {
     // localStorage 不可用时静默忽略，仅影响持久化，不影响本次会话的字号。
   }
+  window.dispatchEvent(new Event(MONACO_EDITOR_FONT_SIZE_EVENT))
 }
 
 // 与默认 13px/行高 20 的比例保持一致。

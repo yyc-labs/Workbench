@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronUp, Code2, Columns2, Copy, Eye, FileText, RefreshCw, X } from 'lucide-react'
-import { type CSSProperties, memo, type Ref, type RefObject } from 'react'
+import { type CSSProperties, memo, type Ref, type RefObject, useEffect, useState } from 'react'
 import type { Components } from 'react-markdown'
 import ReactMarkdown from 'react-markdown'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
@@ -14,6 +14,7 @@ import { useI18n } from '../../i18n'
 import { MONO_FONT_STACK } from '../../lib/fonts'
 import type { RunAction } from '../../lib/runActions/types'
 import { CodeMarkdownTocButton } from './CodeMarkdownTocButton'
+import { copyTextToClipboard } from './code.clipboard'
 import type { ParsedMarkdownDocument } from './code.frontmatterParser'
 import { buildYycWorkbenchPreviewUrl } from './code.helpers'
 import { formatCodeLanguageLabel } from './code.markdown'
@@ -123,6 +124,8 @@ type CodeWorkspaceEditorPaneProps = {
   onOpenSmartEmptyFile: (relativePath: string) => void
   onOpenTranscriptContentReference: (item: TranscriptFileReference) => void
   onOpenFile?: (relativePath: string) => void
+  /** Ctrl/Cmd+点击导入变量：打开目标文件并定位到符号行。 */
+  onOpenFileAtLine?: (relativePath: string, lineNumber: number, column: number) => void
   onRequestProjectContextMenu?: (x: number, y: number) => void
   parsedMarkdownDoc: ParsedMarkdownDocument | null
   previewRootRef: RefObject<Element | null>
@@ -187,6 +190,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   onOpenSmartEmptyFile,
   onOpenTranscriptContentReference,
   onOpenFile,
+  onOpenFileAtLine,
   onRequestProjectContextMenu,
   parsedMarkdownDoc,
   previewRootRef,
@@ -210,6 +214,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   const structuredPreviewCapture = useScrollableContentCapture()
   const codePreviewCapture = useScrollableContentCapture()
   const [structuredPreviewTableWidth, setStructuredPreviewTableWidth] = useStructuredPreviewTableWidth()
+  const [markdownCopyStatus, setMarkdownCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle')
   const codePreviewLanguageLabel = codePreview ? formatCodeLanguageLabel(codePreview.language, t) : ''
   // mdc 规则卡片已结构化展示 description/globs/alwaysApply，统一元数据列表不再重复这三个键。
   const frontmatterMetaEntries = parsedMarkdownDoc ? (isMdcFile ? parsedMarkdownDoc.frontmatterEntries.filter((item) => !RULE_FRONTMATTER_KEYS.has(item.key.toLowerCase())) : parsedMarkdownDoc.frontmatterEntries) : []
@@ -230,6 +235,17 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
         : codePreviewCapture.status === 'error'
           ? t('transcript.copyStructuredPreviewImageFailed')
           : t('transcript.copyStructuredPreviewImage')
+
+  useEffect(() => {
+    if (markdownCopyStatus === 'idle') return
+    const timer = window.setTimeout(() => setMarkdownCopyStatus('idle'), 1600)
+    return () => window.clearTimeout(timer)
+  }, [markdownCopyStatus])
+
+  const handleCopyMarkdown = async () => {
+    const copied = await copyTextToClipboard(editorValue)
+    setMarkdownCopyStatus(copied ? 'copied' : 'error')
+  }
 
   if (isInitialRestoring) {
     return (
@@ -326,6 +342,10 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
               </button>
             </div>
             <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={effectiveMarkdownPreviewMode} editorRef={editorRef} previewScrollRef={previewScrollRef} />
+            <button type="button" className="code-editor-preview-mode-btn" onClick={() => void handleCopyMarkdown()} title={markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}>
+              {markdownCopyStatus === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {markdownCopyStatus === 'copied' ? t('codeWorkspace.copyMarkdownCopied') : markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}
+            </button>
           </div>
         </div>
       )}
@@ -374,6 +394,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
               transcriptReferences={transcriptReferences}
               onOpenTranscriptReference={onOpenTranscriptContentReference}
               onOpenFile={onOpenFile}
+              onOpenFileAtLine={onOpenFileAtLine}
               onPasteImage={handlePasteImage}
               onRequestProjectContextMenu={onRequestProjectContextMenu}
               onChange={onChangeEditorValue}

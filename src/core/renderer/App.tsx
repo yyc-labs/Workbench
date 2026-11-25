@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Navigate, Route, MemoryRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { AppGlobalEffects } from './app/AppGlobalEffects'
+import { AppHeaderSlotsProvider } from './app/AppHeaderSlots'
 import { AppWindowTitleBar, WindowTitleSync } from './app/AppWindowTitleBar'
 import { TerminalCollectionLayer } from './components/terminal-collection/TerminalCollectionLayer'
 import { useI18n } from './i18n'
@@ -55,26 +56,28 @@ function LearningCenterRoute() {
 export function App() {
   return (
     <Router>
-      <WindowTitleSync />
-      <AppGlobalEffects />
-      <div className="app-shell">
-        <AppWindowTitleBar />
-        <div className="app-content">
-          <Suspense fallback={<AppRouteFallback />}>
-            <Routes>
-              <Route path="/" element={<HomePage />} />
-              <Route path="/learning" element={<LearningCenterRoute />} />
-              <Route path="/markdown" element={<MarkdownDocumentPage />} />
-              <Route path="/project/:projectId" element={<Navigate to="code" replace />} />
-              <Route path="/project/:projectId/transcript" element={<ProjectTranscriptRoute />} />
-              <Route path="/project/:projectId/sessions" element={<ProjectSessionsRoute />} />
-              <Route path="/project/:projectId/:pane" element={<ProjectDetailRoute />} />
-              <Route path="/settings" element={<Navigate to={`/settings/${DEFAULT_SETTINGS_SECTION}`} replace />} />
-              <Route path="/settings/:section" element={<SettingsPage />} />
-            </Routes>
-          </Suspense>
+      <AppHeaderSlotsProvider>
+        <WindowTitleSync />
+        <AppGlobalEffects />
+        <div className="app-shell">
+          <AppWindowTitleBar />
+          <div className="app-content">
+            <Suspense fallback={<AppRouteFallback />}>
+              <Routes>
+                <Route path="/" element={<HomePage />} />
+                <Route path="/learning" element={<LearningCenterRoute />} />
+                <Route path="/markdown" element={<MarkdownDocumentPage />} />
+                <Route path="/project/:projectId" element={<Navigate to="code" replace />} />
+                <Route path="/project/:projectId/transcript" element={<ProjectTranscriptRoute />} />
+                <Route path="/project/:projectId/sessions" element={<ProjectSessionsRoute />} />
+                <Route path="/project/:projectId/:pane" element={<ProjectDetailRoute />} />
+                <Route path="/settings" element={<Navigate to={`/settings/${DEFAULT_SETTINGS_SECTION}`} replace />} />
+                <Route path="/settings/:section" element={<SettingsPage />} />
+              </Routes>
+            </Suspense>
+          </div>
         </div>
-      </div>
+      </AppHeaderSlotsProvider>
       <TerminalCollectionLayer />
     </Router>
   )

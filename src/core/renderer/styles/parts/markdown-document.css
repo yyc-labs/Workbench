@@ -5,60 +5,6 @@
   flex-direction: column;
   background: var(--color-background);
 }
-.markdown-document-header {
-  position: relative;
-  display: flex;
-  min-height: 58px;
-  align-items: center;
-  gap: 12px;
-  padding: 10px clamp(16px, 3vw, 32px);
-}
-.markdown-document-header.is-collapsed {
-  height: 0;
-  min-height: 0;
-  padding-top: 0;
-  padding-bottom: 0;
-  border-bottom: none;
-  overflow: visible;
-  /* app-chrome's backdrop-filter creates a stacking context, so the rail
-     button would be painted under the following .markdown-document-body. */
-  z-index: 5;
-}
-.markdown-document-header.is-collapsed > *:not(.markdown-document-header-rail) {
-  display: none;
-}
-.markdown-document-header.is-collapsed .markdown-document-header-rail {
-  bottom: auto;
-  top: 10px;
-}
-.markdown-document-header-rail {
-  position: absolute;
-  z-index: 4;
-  bottom: -14px;
-  left: 50%;
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--color-popover) 96%, var(--color-background));
-  color: var(--color-muted-foreground);
-  box-shadow: var(--shadow-popover);
-  transform: translateX(-50%);
-  transition:
-    background-color 160ms ease,
-    color 160ms ease,
-    transform 160ms ease;
-}
-.markdown-document-header-rail:hover {
-  background: var(--color-accent);
-  color: var(--color-foreground);
-}
-.markdown-document-header-rail:active {
-  transform: translateX(-50%) scale(0.94);
-}
 .markdown-document-body {
   position: relative;
   display: flex;
@@ -405,16 +351,13 @@
     width: 220px;
     min-width: 180px;
   }
-  .markdown-document-header {
-    padding-inline: 12px;
-  }
   .markdown-document-drawer-toggle {
     display: inline-flex;
   }
   .markdown-document-sidebar {
     position: fixed;
     z-index: 20;
-    inset: 76px auto 12px 12px;
+    inset: 48px auto 12px 12px;
     width: min(320px, calc(100vw - 24px));
     transform: translateX(calc(-100% - 24px));
     transition: transform 160ms ease;

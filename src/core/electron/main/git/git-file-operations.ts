@@ -1,13 +1,29 @@
 import { constants as FsConstants } from 'fs'
-import { access, readFile, writeFile, realpath, stat } from 'fs/promises'
+import { access, readFile, realpath, stat, writeFile } from 'fs/promises'
 import { join } from 'path'
-import { appendGitOutputLimitNotice, DEFAULT_GIT_OUTPUT_LIMIT_BYTES, formatGitCommand, normalizeGitDiffOutput, normalizeGitOperationOutput, type GitCommandExecutionResult, type GitCommandRunner } from './git-command'
-import type { GitChangedFile, GitConflictFileRequest, GitConflictFileResult, GitConflictStageContent, GitFileDiffRequest, GitFileDiffResult, GitRepositorySnapshot, GitResolveConflictRequest, GitResolveConflictResult, GitSetFileStageRequest, GitSetFileStageResult } from '../../../shared/types'
-import { translateMain, type MainLocale } from '../mainI18n'
+import type {
+  GitChangedFile,
+  GitConflictFileRequest,
+  GitConflictFileResult,
+  GitConflictStageContent,
+  GitFileDiffRequest,
+  GitFileDiffResult,
+  GitFileDiffSidesRequest,
+  GitFileDiffSidesResult,
+  GitRepositorySnapshot,
+  GitResolveConflictRequest,
+  GitResolveConflictResult,
+  GitSetFileStageRequest,
+  GitSetFileStageResult,
+} from '../../../shared/types'
+import { type MainLocale, translateMain } from '../mainI18n'
+import { appendGitOutputLimitNotice, DEFAULT_GIT_OUTPUT_LIMIT_BYTES, formatGitCommand, type GitCommandExecutionResult, type GitCommandRunner, normalizeGitDiffOutput, normalizeGitOperationOutput } from './git-command'
 
 const GIT_DIFF_OUTPUT_LIMIT_BYTES = 512 * 1024
 const GIT_CONFLICT_STAGE_OUTPUT_LIMIT_BYTES = 512 * 1024
 const GIT_CONFLICT_WORKTREE_MAX_FILE_BYTES = 1024 * 1024
+// 全文件 diff 两侧内容上限：超过后回退到 patch 视图，避免把超大文件整段送到 renderer。
+const GIT_DIFF_SIDES_MAX_BYTES = 2 * 1024 * 1024
 
 type GitFileOperationDependencies = {
   runner: GitCommandRunner
@@ -128,6 +144,54 @@ export function createGitFileOperations({ runner, getLocale, readGitRepositorySn
       output: missing ? '' : normalizedOutput,
       outputLimit: execution.stdoutLimit,
       error: missing ? undefined : combined || `git show exited with code ${execution.code ?? 'unknown'}`,
+    }
+  }
+
+  type GitDiffSideContent = {
+    exists: boolean
+    output: string
+    tooLarge?: boolean
+    totalBytes?: number
+    error?: string
+  }
+
+  async function readGitBlobSide(repoRoot: string, spec: string): Promise<GitDiffSideContent> {
+    const execution = await runGitCommand(repoRoot, ['show', '--textconv', spec], {
+      stdoutLimitBytes: GIT_DIFF_SIDES_MAX_BYTES,
+      stderrLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
+    })
+    if (execution.code === 0) {
+      return {
+        exists: true,
+        output: execution.stdout.replace(/\r/g, ''),
+        tooLarge: Boolean(execution.stdoutLimit),
+        totalBytes: execution.stdoutLimit?.totalBytes,
+      }
+    }
+    const combined = normalizeGitOperationOutput(execution.stdout, execution.stderr, {
+      stdoutLimit: execution.stdoutLimit,
+      stderrLimit: execution.stderrLimit,
+    })
+    // 新增/删除文件时对应对象本来就不存在，按空内容处理；其余失败显式报错。
+    const missing = /path '.*' (?:does not exist|exists on disk, but not in|is in the index, but not at stage)|fatal: bad object|fatal: invalid object name|fatal: ambiguous argument|unknown revision|did not match any/i.test(combined)
+    if (missing) return { exists: false, output: '' }
+    return { exists: false, output: '', error: combined || `git show exited with code ${execution.code ?? 'unknown'}` }
+  }
+
+  async function readWorkingTreeSide(repoRoot: string, filePath: string): Promise<GitDiffSideContent> {
+    if (!(await fileExistsAtCwd(repoRoot, filePath))) return { exists: false, output: '' }
+    const resolvedPath = await resolveGitFilePath(repoRoot, filePath)
+    if (!resolvedPath) return { exists: false, output: '', error: 'Failed to resolve file path safely.' }
+    try {
+      const fileStat = await stat(resolvedPath)
+      if (!fileStat.isFile()) return { exists: false, output: '' }
+      if (fileStat.size > GIT_DIFF_SIDES_MAX_BYTES) {
+        return { exists: true, output: '', tooLarge: true, totalBytes: fileStat.size }
+      }
+      const content = await readFile(resolvedPath, { encoding: 'utf-8' })
+      return { exists: true, output: content.replace(/\r/g, '') }
+    } catch (error) {
+      return { exists: false, output: '', error: error instanceof Error ? error.message : String(error) }
     }
   }
 
@@ -600,9 +664,70 @@ export function createGitFileOperations({ runner, getLocale, readGitRepositorySn
     }
   }
 
+  async function getGitFileDiffSides(request: GitFileDiffSidesRequest): Promise<GitFileDiffSidesResult> {
+    const checkedAt = Date.now()
+    const repoRoot = request.repoRoot.trim()
+    const filePath = normalizeGitRelativePath(request.filePath)
+    const originalPath = (request.originalPath ? normalizeGitRelativePath(request.originalPath) : filePath) ?? filePath
+    const staged = Boolean(request.staged)
+
+    const failed = (root: string, reason: string, targetPath: string): GitFileDiffSidesResult => ({
+      repoRoot: root,
+      ok: false,
+      checkedAt,
+      filePath: targetPath,
+      staged,
+      original: '',
+      modified: '',
+      binary: false,
+      error: reason,
+    })
+
+    if (!repoRoot) return failed(repoRoot, 'Repository root is required.', request.filePath.trim())
+    if (!filePath) return failed(repoRoot, 'File path is invalid.', request.filePath.trim())
+
+    const snapshot = await readGitRepositorySnapshot(repoRoot, 'file-op', { lightweight: true })
+    if (!snapshot.isGitRepository) {
+      return failed(snapshot.repoRoot || repoRoot, snapshot.error || translateMain(getLocale(), 'git.notARepository'), filePath)
+    }
+    const resolvedRepoRoot = snapshot.repoRoot
+
+    const [originalSide, modifiedSide] = await Promise.all([readGitBlobSide(resolvedRepoRoot, staged ? `HEAD:${originalPath}` : `:${originalPath}`), staged ? readGitBlobSide(resolvedRepoRoot, `:${filePath}`) : readWorkingTreeSide(resolvedRepoRoot, filePath)])
+
+    const error = originalSide.error || modifiedSide.error
+    if (error) return failed(resolvedRepoRoot, error, filePath)
+
+    if (originalSide.tooLarge || modifiedSide.tooLarge) {
+      return {
+        repoRoot: resolvedRepoRoot,
+        ok: true,
+        checkedAt,
+        filePath,
+        staged,
+        original: '',
+        modified: '',
+        binary: false,
+        tooLarge: true,
+        totalBytes: Math.max(originalSide.totalBytes ?? 0, modifiedSide.totalBytes ?? 0),
+      }
+    }
+
+    return {
+      repoRoot: resolvedRepoRoot,
+      ok: true,
+      checkedAt,
+      filePath,
+      staged,
+      original: originalSide.output,
+      modified: modifiedSide.output,
+      binary: originalSide.output.includes('\u0000') || modifiedSide.output.includes('\u0000'),
+    }
+  }
+
   return {
     setGitFileStage,
     getGitFileDiff,
+    getGitFileDiffSides,
     getGitConflictFile,
     resolveGitConflictFile,
   }

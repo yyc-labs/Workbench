@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron'
+import type { GitConflictFileRequest, GitFileDiffRequest, GitFileDiffSidesRequest, GitOperationRequest, GitResolveConflictRequest, GitSetFileStageRequest, GitStatusOptimizationRequest } from '../../../shared/types'
 import { IPC } from '../ipc'
-import type { GitConflictFileRequest, GitFileDiffRequest, GitOperationRequest, GitResolveConflictRequest, GitSetFileStageRequest, GitStatusOptimizationRequest } from '../../../shared/types'
 import { normalizeGitRequest, type RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
 export function registerGitIpcHandlers(deps: RegisterIpcHandlersDependencies): void {
@@ -32,12 +32,20 @@ export function registerGitIpcHandlers(deps: RegisterIpcHandlersDependencies): v
     return deps.gitService.runGitOperation(normalizeGitRequest(request) as GitOperationRequest)
   })
 
+  ipcMain.handle(IPC.GIT_GET_STASH_DETAILS, async (_event, repoRoot: string) => {
+    return deps.gitService.getGitStashDetails(repoRoot)
+  })
+
   ipcMain.handle(IPC.GIT_SET_FILE_STAGE, async (_event, request: GitSetFileStageRequest) => {
     return deps.gitService.setGitFileStage(normalizeGitRequest(request) as GitSetFileStageRequest)
   })
 
   ipcMain.handle(IPC.GIT_GET_FILE_DIFF, async (_event, request: GitFileDiffRequest) => {
     return deps.gitService.getGitFileDiff(normalizeGitRequest(request) as GitFileDiffRequest)
+  })
+
+  ipcMain.handle(IPC.GIT_GET_FILE_DIFF_SIDES, async (_event, request: GitFileDiffSidesRequest) => {
+    return deps.gitService.getGitFileDiffSides(normalizeGitRequest(request) as GitFileDiffSidesRequest)
   })
 
   ipcMain.handle(IPC.GIT_GET_CONFLICT_FILE, async (_event, request: GitConflictFileRequest) => {

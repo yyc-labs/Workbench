@@ -6,10 +6,11 @@ import { getMonacoOverflowWidgetsContainer, installMonacoFindWidgetHoverGuard, t
 import { monacoLineHeightForFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
 import { loadMonacoEditorModule } from '../../lib/monacoPreload'
 import type { RunAction } from '../../lib/runActions/types'
+import { collectRelativeImportBindings, resolveRelativeImportDefinition, type RelativeImportBinding } from './code.definitionFallback'
 import { extractRelativeImportRanges, resolveFilePathFromModelUri, resolveImportCandidatePaths, resolveImportTarget } from './code.importLink'
 import { MonacoCodeEditorFindBar } from './MonacoCodeEditorFindBar'
 import { MonacoEditorContextMenu } from './MonacoEditorContextMenu'
-import { acquireMonacoModelCacheKey, getMonacoViewState, getOrCreateMonacoModel, releaseMonacoModelCacheKey, saveMonacoViewState, toMonacoModelCacheKey } from './monacoModelCache'
+import { acquireMonacoModelCacheKey, createMonacoModelUri, getMonacoViewState, getOrCreateMonacoModel, releaseMonacoModelCacheKey, saveMonacoViewState, toMonacoModelCacheKey } from './monacoModelCache'
 import { TranscriptReferenceHoverCard } from './TranscriptReferenceHoverCard'
 import { ensureTextmateForLanguage, syncTextmateTheme } from './textmate.monaco'
 import { useMonacoRunCodeLens } from './useMonacoRunCodeLens'
@@ -56,6 +57,8 @@ interface MonacoCodeEditorProps {
   isReadOnly?: boolean
   onChange: (value: string) => void
   onOpenFile?: (relativePath: string) => void
+  /** Ctrl/Cmd+点击导入变量时打开目标文件并定位到符号行；内置 TS 无法解析未加载文件时的回退。 */
+  onOpenFileAtLine?: (relativePath: string, lineNumber: number, column: number) => void
   onPasteImage?: (file: File | null, clipboardEvent?: ClipboardEvent) => Promise<string | null>
   onSave: () => void
   onFocusSearch?: () => void
@@ -151,6 +154,102 @@ function ensureImportLinkSupport(monaco: typeof import('monaco-editor')): void {
   })
 }
 
+// Ctrl+点击定义的回退：内置 TS worker 只认识已创建 Model 的文件，冷文件跨文件定义无法解析。
+// 这里不引入全量语言服务，仅对「相对路径 import 的本地标识符」解析目标文件并文本定位声明行。
+const DEFINITION_FALLBACK_LANGUAGES = ['typescript', 'javascript']
+
+let definitionFallbackSupportInstalled = false
+let activeDefinitionProjectPath: string | null = null
+let activeDefinitionOpenHandler: ((relativePath: string, lineNumber: number, column: number) => void) | null = null
+
+const modelImportBindingsCache = new WeakMap<MonacoEditor.ITextModel, { versionId: number; bindings: Map<string, RelativeImportBinding> }>()
+
+function readModelImportBindings(model: MonacoEditor.ITextModel): Map<string, RelativeImportBinding> {
+  const cached = modelImportBindingsCache.get(model)
+  if (cached && cached.versionId === model.getVersionId()) return cached.bindings
+  const bindings = collectRelativeImportBindings(model.getValue())
+  modelImportBindingsCache.set(model, { versionId: model.getVersionId(), bindings })
+  return bindings
+}
+
+function resolveRelativeImportTarget(binding: RelativeImportBinding, projectPath: string, currentFilePath: string) {
+  return resolveRelativeImportDefinition({
+    binding,
+    currentFilePath,
+    statFile: (relativePath) => window.electronAPI.statProjectFile(projectPath, relativePath),
+    readTextFile: async (relativePath) => {
+      const result = await window.electronAPI.readProjectFile(projectPath, relativePath)
+      return result.encoding === 'utf-8' ? result.content : null
+    },
+  })
+}
+
+function ensureDefinitionFallbackSupport(monaco: typeof import('monaco-editor')): void {
+  if (definitionFallbackSupportInstalled) return
+  definitionFallbackSupportInstalled = true
+
+  monaco.languages.registerDefinitionProvider(DEFINITION_FALLBACK_LANGUAGES, {
+    provideDefinition: async (model, position, token) => {
+      const projectPath = activeDefinitionProjectPath
+      if (!projectPath) return null
+      const currentFilePath = resolveFilePathFromModelUri(model.uri, projectPath)
+      if (!currentFilePath) return null
+      const word = model.getWordAtPosition(position)
+      if (!word?.word) return null
+
+      const binding = readModelImportBindings(model).get(word.word)
+      if (!binding) return null
+
+      const target = await resolveRelativeImportTarget(binding, projectPath, currentFilePath)
+      if (!target || token.isCancellationRequested) return null
+
+      // 目标文件已有 Model 时内置 TS worker 能给出精确位置；这里让位，避免重复结果触发 peek 面板。
+      const targetUri = monaco.Uri.parse(createMonacoModelUri(projectPath, target.relativePath))
+      if (monaco.editor.getModel(targetUri)) return null
+
+      const symbolLength = binding.importedName === 'default' || binding.importedName === '*' ? 1 : binding.importedName.length
+      return {
+        uri: targetUri,
+        range: {
+          startLineNumber: target.lineNumber,
+          startColumn: target.column,
+          endLineNumber: target.lineNumber,
+          endColumn: target.column + symbolLength,
+        },
+      }
+    },
+  })
+
+  // 内置 TS worker 与自定义 DefinitionProvider 都通过 editorOpener 打开跨文件位置；
+  // 项目编辑器是单一 Model 实例，默认实现无法切换文件，这里统一交给面板的「打开并定位」。
+  monaco.editor.registerEditorOpener({
+    openCodeEditor: (source, resource, selectionOrPosition) => {
+      if (resource.scheme !== 'file') return false
+      const handler = activeDefinitionOpenHandler
+      const projectPath = activeDefinitionProjectPath
+      if (!handler || !projectPath) return false
+      // 同一 Model 内的跳转交给编辑器默认处理。
+      if (source?.getModel()?.uri.toString() === resource.toString()) return false
+      const relativePath = resolveFilePathFromModelUri(resource, projectPath)
+      if (!relativePath) return false
+
+      let lineNumber = 1
+      let column = 1
+      if (selectionOrPosition) {
+        if ('startLineNumber' in selectionOrPosition) {
+          lineNumber = selectionOrPosition.startLineNumber
+          column = selectionOrPosition.startColumn
+        } else {
+          lineNumber = selectionOrPosition.lineNumber
+          column = selectionOrPosition.column
+        }
+      }
+      handler(relativePath, lineNumber, column)
+      return true
+    },
+  })
+}
+
 interface EditorContextMenuSnapshot {
   x: number
   y: number
@@ -162,7 +261,7 @@ interface EditorContextMenuSnapshot {
 }
 
 export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProps>(function MonacoCodeEditor(
-  { value, language, theme, filePath, projectPath, isReadOnly = false, onChange, onOpenFile, onPasteImage, onSave, onFocusSearch, onQuickMatchJump, onScrollStateChange, onCursorPositionChange, onRequestProjectContextMenu, transcriptReferences, onOpenTranscriptReference, runCodeLens },
+  { value, language, theme, filePath, projectPath, isReadOnly = false, onChange, onOpenFile, onOpenFileAtLine, onPasteImage, onSave, onFocusSearch, onQuickMatchJump, onScrollStateChange, onCursorPositionChange, onRequestProjectContextMenu, transcriptReferences, onOpenTranscriptReference, runCodeLens },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -284,11 +383,15 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
   useEffect(() => {
     activeImportLinkProjectPath = projectPath ?? null
     activeImportLinkOpenHandler = onOpenFile ?? null
+    activeDefinitionProjectPath = projectPath ?? null
+    activeDefinitionOpenHandler = onOpenFileAtLine ?? null
     return () => {
       activeImportLinkProjectPath = null
       activeImportLinkOpenHandler = null
+      activeDefinitionProjectPath = null
+      activeDefinitionOpenHandler = null
     }
-  }, [projectPath, onOpenFile])
+  }, [projectPath, onOpenFile, onOpenFileAtLine])
 
   const revealPositionInEditor = (editor: MonacoEditor.IStandaloneCodeEditor, lineNumber: number, column = 1) => {
     const model = editor.getModel()
@@ -465,6 +568,7 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
 
       monacoRef.current = monaco
       ensureImportLinkSupport(monaco)
+      ensureDefinitionFallbackSupport(monaco)
       await syncTextmateTheme(monaco, activeThemeRef.current)
       await ensureTextmateForLanguage(monaco, language)
       if (disposed) return
@@ -524,6 +628,62 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
         editor.focus()
       }
       flushPendingReveal()
+
+      // Ctrl+点击「相对导入标识符」的冷文件兜底：内置 TS worker 只能跳到已创建 Model 的文件，
+      // 未被加载的目标会让内置定义动作只返回同文件导入声明，从而弹出 peek/无结果弹层却跳不到目标。
+      // 这里在捕获阶段判定「目标文件尚无 Model」后接管：拦下 mousedown 阻止内置定义手势，
+      // 在 mouseup 时直接打开并定位。目标已加载时保持内置定义跳转不变。
+      let pendingColdDefinitionClick: { projectPath: string; currentFilePath: string; binding: RelativeImportBinding } | null = null
+
+      const detectColdDefinitionClick = (event: MouseEvent) => {
+        if (event.button !== 0 || (!event.ctrlKey && !event.metaKey)) return null
+        const projectPath = activeDefinitionProjectPath
+        if (!projectPath) return null
+        const activeModel = editor.getModel()
+        if (!activeModel) return null
+        const position = editor.getTargetAtClientPoint(event.clientX, event.clientY)?.position
+        if (!position) return null
+        const word = activeModel.getWordAtPosition(position)
+        if (!word?.word) return null
+        const currentFilePath = resolveFilePathFromModelUri(activeModel.uri, projectPath)
+        if (!currentFilePath) return null
+        const binding = readModelImportBindings(activeModel).get(word.word)
+        if (!binding) return null
+        // 任一候选路径已有 Model 时，内置 TS worker 可精确跳转，不重复接管。
+        const hasLoadedCandidate = resolveImportCandidatePaths(currentFilePath, binding.importPath).some((candidate) => monaco.editor.getModel(monaco.Uri.parse(createMonacoModelUri(projectPath, candidate))))
+        if (hasLoadedCandidate) return null
+        return { projectPath, currentFilePath, binding }
+      }
+
+      const handleDefinitionMouseDown = (event: MouseEvent) => {
+        const pending = detectColdDefinitionClick(event)
+        if (!pending) return
+        // 阻断 Monaco 自身的定义手势：否则 mouseup 会触发内置定义动作并弹出 peek/无结果提示。
+        event.preventDefault()
+        event.stopPropagation()
+        pendingColdDefinitionClick = pending
+      }
+
+      const handleDefinitionMouseUp = (event: MouseEvent) => {
+        const pending = pendingColdDefinitionClick
+        pendingColdDefinitionClick = null
+        const openHandler = activeDefinitionOpenHandler
+        if (!pending || !openHandler) return
+        if (event.button !== 0 || (!event.ctrlKey && !event.metaKey)) return
+
+        void resolveRelativeImportTarget(pending.binding, pending.projectPath, pending.currentFilePath)
+          .then((target) => {
+            if (!target) return
+            if (monaco.editor.getModel(monaco.Uri.parse(createMonacoModelUri(pending.projectPath, target.relativePath)))) return
+            openHandler(target.relativePath, target.lineNumber, target.column)
+          })
+          .catch(() => {
+            // 兜底失败时保持默认行为，不额外提示。
+          })
+      }
+
+      container.addEventListener('mousedown', handleDefinitionMouseDown, true)
+      container.addEventListener('mouseup', handleDefinitionMouseUp, true)
 
       const handleCaptureKeyDown = (event: KeyboardEvent) => {
         const hasPrimaryModifier = event.ctrlKey || event.metaKey
@@ -779,6 +939,8 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
       return () => {
         container.removeEventListener('keydown', handleCaptureKeyDown, true)
         container.removeEventListener('paste', handleCapturePaste, true)
+        container.removeEventListener('mousedown', handleDefinitionMouseDown, true)
+        container.removeEventListener('mouseup', handleDefinitionMouseUp, true)
         removeFindWidgetHoverGuard()
         removeFontListener?.()
         contextMenuDisposable.dispose()

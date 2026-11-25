@@ -13,21 +13,14 @@ type UseDetailBranchManagerStateArgs = {
   t: TranslateFn
 }
 
-export function useDetailBranchManagerState({
-  activePane,
-  branchUpstream,
-  gitSnapshot,
-  onOperationResult,
-  onRefreshGitSnapshot,
-  t,
-}: UseDetailBranchManagerStateArgs) {
+export function useDetailBranchManagerState({ activePane, branchUpstream, gitSnapshot, onOperationResult, onRefreshGitSnapshot, t }: UseDetailBranchManagerStateArgs) {
   const [branchManagerMode, setBranchManagerMode] = useState<BranchManagerMode | null>(null)
   const [gitGuideOpen, setGitGuideOpen] = useState(false)
   const [currentManagerInput, setCurrentManagerInput] = useState('')
   const [currentManagerDeleteTarget, setCurrentManagerDeleteTarget] = useState('')
   const [upstreamManagerRemoteName, setUpstreamManagerRemoteName] = useState('origin')
   const [upstreamManagerBranchName, setUpstreamManagerBranchName] = useState('')
-  const [upstreamManagerDangerInput, setUpstreamManagerDangerInput] = useState('')
+  const [upstreamManagerDangerAck, setUpstreamManagerDangerAck] = useState(false)
   const [branchManagerLoading, setBranchManagerLoading] = useState(false)
   const [branchManagerError, setBranchManagerError] = useState<string | null>(null)
   const currentBranchInputRef = useRef<HTMLInputElement | null>(null)
@@ -57,7 +50,7 @@ export function useDetailBranchManagerState({
       setUpstreamManagerRemoteName('origin')
       setUpstreamManagerBranchName('')
     }
-    setUpstreamManagerDangerInput('')
+    setUpstreamManagerDangerAck(false)
   }, [branchManagerMode, branchUpstream])
 
   useEffect(() => {
@@ -71,124 +64,104 @@ export function useDetailBranchManagerState({
     }
   }, [branchManagerMode])
 
-  const branchManagerDangerText = `${(upstreamManagerRemoteName.trim() || 'origin')}/${upstreamManagerBranchName.trim()}`
+  const branchManagerDangerText = `${upstreamManagerRemoteName.trim() || 'origin'}/${upstreamManagerBranchName.trim()}`
 
-  const runBranchManagerOperation = useCallback(async (request: {
-    operation: GitOperationKind
-    targetBranch?: string
-    remoteName?: string
-  }): Promise<GitOperationResult> => {
-    if (!gitSnapshot) {
-      return {
-        repoRoot: '',
+  const runBranchManagerOperation = useCallback(
+    async (request: { operation: GitOperationKind; targetBranch?: string; remoteName?: string }): Promise<GitOperationResult> => {
+      if (!gitSnapshot) {
+        return {
+          repoRoot: '',
+          operation: request.operation,
+          ok: false,
+          checkedAt: Date.now(),
+          command: '',
+          output: t('detail.gitSnapshotUnavailable'),
+          exitCode: null,
+          error: t('detail.gitSnapshotUnavailable'),
+        }
+      }
+
+      return window.electronAPI.runGitOperation({
+        repoRoot: gitSnapshot.repoRoot,
         operation: request.operation,
-        ok: false,
-        checkedAt: Date.now(),
-        command: '',
-        output: t('detail.gitSnapshotUnavailable'),
-        exitCode: null,
-        error: t('detail.gitSnapshotUnavailable'),
-      }
-    }
-
-    return window.electronAPI.runGitOperation({
-      repoRoot: gitSnapshot.repoRoot,
-      operation: request.operation,
-      targetBranch: request.targetBranch,
-      remoteName: request.remoteName,
-    })
-  }, [gitSnapshot, t])
-
-  const runManagedOperation = useCallback(async (
-    request: {
-      operation: GitOperationKind
-      targetBranch?: string
-      remoteName?: string
+        targetBranch: request.targetBranch,
+        remoteName: request.remoteName,
+      })
     },
-    onSuccess: () => void,
-    failureKey: string,
-  ) => {
-    setBranchManagerLoading(true)
-    setBranchManagerError(null)
-    try {
-      const result = await runBranchManagerOperation(request)
-      onOperationResult(result)
-      if (!result.ok) {
-        setBranchManagerError(result.error || result.output || t(failureKey))
-        return
+    [gitSnapshot, t],
+  )
+
+  const runManagedOperation = useCallback(
+    async (
+      request: {
+        operation: GitOperationKind
+        targetBranch?: string
+        remoteName?: string
+      },
+      onSuccess: () => void,
+      failureKey: string,
+    ) => {
+      setBranchManagerLoading(true)
+      setBranchManagerError(null)
+      try {
+        const result = await runBranchManagerOperation(request)
+        onOperationResult(result)
+        if (!result.ok) {
+          setBranchManagerError(result.error || result.output || t(failureKey))
+          return
+        }
+        onSuccess()
+      } catch (error) {
+        setBranchManagerError(error instanceof Error ? error.message : String(error))
+      } finally {
+        await onRefreshGitSnapshot()
+        setBranchManagerLoading(false)
       }
-      onSuccess()
-    } catch (error) {
-      setBranchManagerError(error instanceof Error ? error.message : String(error))
-    } finally {
-      await onRefreshGitSnapshot()
-      setBranchManagerLoading(false)
-    }
-  }, [onOperationResult, onRefreshGitSnapshot, runBranchManagerOperation, t])
+    },
+    [onOperationResult, onRefreshGitSnapshot, runBranchManagerOperation, t],
+  )
 
   const handleCreateLocalBranch = useCallback(async () => {
     const branchName = currentManagerInput.trim()
     if (!branchName || branchManagerLoading) return
-    await runManagedOperation(
-      { operation: 'create-local-branch', targetBranch: branchName },
-      () => setCurrentManagerInput(''),
-      'detail.gitBranchCreateLocalFailed',
-    )
+    await runManagedOperation({ operation: 'create-local-branch', targetBranch: branchName }, () => setCurrentManagerInput(''), 'detail.gitBranchCreateLocalFailed')
   }, [branchManagerLoading, currentManagerInput, runManagedOperation])
 
   const handleDeleteLocalBranch = useCallback(async () => {
     const branchName = currentManagerDeleteTarget.trim()
     if (!branchName || branchManagerLoading) return
-    await runManagedOperation(
-      { operation: 'delete-local-branch', targetBranch: branchName },
-      () => setCurrentManagerDeleteTarget(''),
-      'detail.gitBranchDeleteLocalFailed',
-    )
+    await runManagedOperation({ operation: 'delete-local-branch', targetBranch: branchName }, () => setCurrentManagerDeleteTarget(''), 'detail.gitBranchDeleteLocalFailed')
   }, [branchManagerLoading, currentManagerDeleteTarget, runManagedOperation])
 
   const handleSetUpstream = useCallback(async () => {
     const remoteName = upstreamManagerRemoteName.trim() || 'origin'
     const branchName = upstreamManagerBranchName.trim()
     if (!branchName || branchManagerLoading) return
-    if (upstreamManagerDangerInput.trim() !== branchManagerDangerText) return
+    if (!upstreamManagerDangerAck) return
     await runManagedOperation(
       { operation: 'set-upstream', targetBranch: branchName, remoteName },
       () => {
-        setUpstreamManagerDangerInput('')
+        setUpstreamManagerDangerAck(false)
         setBranchManagerMode(null)
       },
       'detail.gitBranchSetUpstreamFailed',
     )
-  }, [
-    branchManagerDangerText,
-    branchManagerLoading,
-    runManagedOperation,
-    upstreamManagerBranchName,
-    upstreamManagerDangerInput,
-    upstreamManagerRemoteName,
-  ])
+  }, [branchManagerLoading, runManagedOperation, upstreamManagerBranchName, upstreamManagerDangerAck, upstreamManagerRemoteName])
 
   const handleCreateRemoteBranchFromUpstream = useCallback(async () => {
     const remoteName = upstreamManagerRemoteName.trim() || 'origin'
     const branchName = upstreamManagerBranchName.trim()
     if (!branchName || branchManagerLoading) return
-    if (upstreamManagerDangerInput.trim() !== branchManagerDangerText) return
+    if (!upstreamManagerDangerAck) return
     await runManagedOperation(
       { operation: 'create-remote-branch', targetBranch: branchName, remoteName },
       () => {
-        setUpstreamManagerDangerInput('')
+        setUpstreamManagerDangerAck(false)
         setBranchManagerMode(null)
       },
       'detail.gitBranchCreateRemoteFailed',
     )
-  }, [
-    branchManagerDangerText,
-    branchManagerLoading,
-    runManagedOperation,
-    upstreamManagerBranchName,
-    upstreamManagerDangerInput,
-    upstreamManagerRemoteName,
-  ])
+  }, [branchManagerLoading, runManagedOperation, upstreamManagerBranchName, upstreamManagerDangerAck, upstreamManagerRemoteName])
 
   return {
     branchManagerDangerText,
@@ -208,11 +181,11 @@ export function useDetailBranchManagerState({
     setCurrentManagerInput,
     setGitGuideOpen,
     setUpstreamManagerBranchName,
-    setUpstreamManagerDangerInput,
+    setUpstreamManagerDangerAck,
     setUpstreamManagerRemoteName,
     upstreamBranchInputRef,
     upstreamManagerBranchName,
-    upstreamManagerDangerInput,
+    upstreamManagerDangerAck,
     upstreamManagerRemoteName,
   }
 }

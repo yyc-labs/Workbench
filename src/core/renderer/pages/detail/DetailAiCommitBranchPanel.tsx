@@ -1,11 +1,13 @@
-import { GitBranch, GitCommitHorizontal, RotateCcw } from 'lucide-react'
-import { useMemo } from 'react'
+import { Archive, ArchiveRestore, GitBranch, GitCommitHorizontal, RotateCcw } from 'lucide-react'
+import { type ReactNode, useMemo } from 'react'
 import { Combobox, type ComboboxGroup } from '../../components/ui/combobox'
 import { useI18n } from '../../i18n'
 import type { IndexedBranchCandidate } from './detail.aiCommitPanel.types'
 import { getGitOperationItems, type OperationCardState, type PanelGitOperationKind } from './detail.gitOperations'
+import type { GitOperationKind } from './detail.types'
 
 type DetailAiCommitBranchPanelProps = {
+  aiCommitAction?: ReactNode
   branchAhead: number
   branchBehind: number
   commitBlockedReason: string | null
@@ -14,6 +16,7 @@ type DetailAiCommitBranchPanelProps = {
   commitUndoRemainingSeconds: number
   commitUndoRunning: boolean
   currentBranch: string
+  hasStash: boolean
   localMergeCandidates: IndexedBranchCandidate[]
   remoteMergeCandidates: IndexedBranchCandidate[]
   mergeTarget: string
@@ -26,10 +29,15 @@ type DetailAiCommitBranchPanelProps = {
   onRunWorkflow: () => void
   onOpenUpstreamManager: () => void
   onRequestGitOperation: (operation: PanelGitOperationKind) => void
+  onRequestRestoreStash: () => void
+  onRequestSwitchWithStash: () => void
   onSelectMergeTarget: (branchName: string) => void
   operationStates: Record<PanelGitOperationKind, OperationCardState>
-  runningOperation: PanelGitOperationKind | null
+  runningOperation: GitOperationKind | null
   showBranchRemoteLoading: boolean
+  showStashSwitchTip: boolean
+  stashRestoreLoading: boolean
+  stashRestoreState: OperationCardState
   upstreamBranch: string
 }
 
@@ -77,6 +85,7 @@ function BranchPanelLoadingState() {
 }
 
 export function DetailAiCommitBranchPanel({
+  aiCommitAction,
   branchAhead,
   branchBehind,
   commitBlockedReason,
@@ -85,6 +94,7 @@ export function DetailAiCommitBranchPanel({
   commitUndoRemainingSeconds,
   commitUndoRunning,
   currentBranch,
+  hasStash,
   localMergeCandidates,
   remoteMergeCandidates,
   mergeTarget,
@@ -97,10 +107,15 @@ export function DetailAiCommitBranchPanel({
   onRunWorkflow,
   onOpenUpstreamManager,
   onRequestGitOperation,
+  onRequestRestoreStash,
+  onRequestSwitchWithStash,
   onSelectMergeTarget,
   operationStates,
   runningOperation,
   showBranchRemoteLoading,
+  showStashSwitchTip,
+  stashRestoreLoading,
+  stashRestoreState,
   upstreamBranch,
 }: DetailAiCommitBranchPanelProps) {
   const { t } = useI18n()
@@ -132,8 +147,11 @@ export function DetailAiCommitBranchPanel({
   const filteredRemoteCount = useMemo(() => remoteMergeCandidates.filter((candidate) => !mergeSearchQuery || candidate.searchText.includes(mergeSearchQuery)).length, [remoteMergeCandidates, mergeSearchQuery])
   const mergeSearchResultCount = filteredLocalCount + filteredRemoteCount
   const mergeTargetLabel = mergeTarget || t('detail.mergeTargetPlaceholder')
+  const switchStashState = operationStates.switch
+  const switchStashRunning = runningOperation === 'switch-stash'
   return (
-    <div className="flex min-h-0 flex-col overflow-auto rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-4">
+    <div className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-auto rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-4">
+      {aiCommitAction && <div className="mb-3 shrink-0">{aiCommitAction}</div>}
       {showBranchRemoteLoading ? (
         <BranchPanelLoadingState />
       ) : (
@@ -272,6 +290,52 @@ export function DetailAiCommitBranchPanel({
               <p className="mt-1 text-[10px] text-[color:var(--color-muted-foreground)]/85">{commitUndoAvailable ? t('detail.gitUndoCommitHint') : commitPending ? t('detail.commitStagedCommitting') : commitBlockedReason || t('detail.commitStagedActionHint')}</p>
             </button>
           </div>
+
+          {hasStash && (
+            <div className="mt-3 shrink-0 rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/62 px-3 py-2.5">
+              <div className="flex items-start gap-2">
+                <ArchiveRestore className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[color:var(--color-primary)]" />
+                <div className="min-w-0">
+                  <p className="text-[11.5px] font-medium text-[color:var(--color-foreground)]">{t('detail.branchPanelStashRestoreTitle')}</p>
+                  <p className="mt-0.5 text-[10.5px] leading-relaxed text-[color:var(--color-muted-foreground)]">{t('detail.branchPanelStashRestoreDescription')}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="quiet-control mt-2 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-full px-3 text-[11px] font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={stashRestoreState.disabled || stashRestoreLoading || runningOperation === 'stash-pop'}
+                title={`${t('detail.gitOpStashPop')} · ${stashRestoreState.hint}`}
+                onClick={onRequestRestoreStash}
+              >
+                <ArchiveRestore className="h-3.5 w-3.5" />
+                {runningOperation === 'stash-pop' ? t('detail.branchPanelStashRestoreRunning') : stashRestoreLoading ? t('detail.branchPanelStashRestorePreparing') : t('detail.branchPanelStashRestore')}
+              </button>
+              {stashRestoreState.disabled && runningOperation !== 'stash-pop' && <p className="mt-1 text-center text-[10px] text-[color:var(--color-muted-foreground)]/85">{stashRestoreState.hint}</p>}
+            </div>
+          )}
+
+          {showStashSwitchTip && (
+            <div className="mt-3 shrink-0 rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/62 px-3 py-2.5">
+              <div className="flex items-start gap-2">
+                <Archive className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[color:var(--color-primary)]" />
+                <div className="min-w-0">
+                  <p className="text-[11.5px] font-medium text-[color:var(--color-foreground)]">{t('detail.branchPanelStashTipTitle')}</p>
+                  <p className="mt-0.5 text-[10.5px] leading-relaxed text-[color:var(--color-muted-foreground)]">{t('detail.branchPanelStashTipDescription')}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="mt-2 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-full bg-primary px-3 text-[11px] font-medium text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={switchStashState.disabled || switchStashRunning}
+                title={`${t('detail.gitOpDescSwitchStash')} · ${switchStashState.hint}`}
+                onClick={onRequestSwitchWithStash}
+              >
+                <Archive className="h-3.5 w-3.5" />
+                {switchStashRunning ? t('detail.branchPanelStashSwitchRunning') : t('detail.branchPanelStashSwitch')}
+              </button>
+              {switchStashState.disabled && !switchStashRunning && <p className="mt-1 text-center text-[10px] text-[color:var(--color-muted-foreground)]/85">{switchStashState.hint}</p>}
+            </div>
+          )}
         </>
       )}
     </div>

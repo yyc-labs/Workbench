@@ -15,7 +15,6 @@ import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
 import { ProjectPaneTabs } from '../components/ProjectPaneTabs'
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
 import { Button } from '../components/ui/button'
-import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
 import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
 import { useScrollableContentCapture } from '../hooks/useScrollableContentCapture'
 import { formatStructuredBlockKind as formatStructuredBlockKindLabel, formatTranscriptSourceType, useI18n, useLocale } from '../i18n'
@@ -189,14 +188,13 @@ export function TranscriptPage() {
   const [runTasksOpen, setRunTasksOpen] = useState(false)
   // Stable callback so memoized RunTasksDialog doesn't re-render with the page.
   const closeRunTasksDialog = useCallback(() => setRunTasksOpen(false), [])
-  const { projectHeaderCollapsed, setProjectHeaderCollapsed, effectiveTheme, isNarrowViewport } = useTranscriptPageChromeState()
+  const { effectiveTheme, isNarrowViewport } = useTranscriptPageChromeState()
   const [isTranscriptListCollapsed, setIsTranscriptListCollapsed] = useState(readTranscriptListSidebarCollapsed)
   const [structuredPreview, setStructuredPreview] = useState<TranscriptStructuredPreviewState | null>(null)
   const [codePreview, setCodePreview] = useState<TranscriptCodePreviewState | null>(null)
   const [editorValue, setEditorValue] = useState('')
   const [isSavingTranscript, setIsSavingTranscript] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [saveSuccessAt, setSaveSuccessAt] = useState<number | null>(null)
   const [shareModalOpen, setShareModalOpen] = useState(false)
   const [shareEntries, setShareEntries] = useState<TranscriptShareEntry[]>([])
   const [shareHosts, setShareHosts] = useState<TranscriptShareHost[]>([])
@@ -339,7 +337,7 @@ export function TranscriptPage() {
       await stopProject(projectId)
     })()
   }, [projectId, stopAllRunTasks, stopProject])
-  const { isDevReady, pendingOpenDevUrl, startAndOpenDevUrl } = useProjectDevUrlLauncher({
+  const { isDevReady } = useProjectDevUrlLauncher({
     projectId: projectId ?? '',
     processStatus,
     processUrls,
@@ -354,32 +352,13 @@ export function TranscriptPage() {
         return result.started
       }),
   })
-  const openProjectTerminal = useOpenProjectTerminal()
   const projectLinkItems = useMemo(() => [...(isDevReady ? processUrls.map((url) => ({ url, label: `Dev: ${url}` })) : []), ...docMenuItems], [docMenuItems, isDevReady, processUrls])
   const firstProjectLinkItem = projectLinkItems[0]
-  const projectDocsCountLabel = t('project.docsCount', { count: docLinks.length })
 
   const enableMarkdownSyntaxHighlight = useMemo(() => !shouldDisableMarkdownSyntaxHighlight(session?.markdownText ?? ''), [session?.markdownText])
   const displayMarkdownText = useMemo(() => normalizeTranscriptDisplayMarkdown(session?.markdownText ?? ''), [session?.markdownText])
   const isDirty = session ? editorValue !== session.rawText : false
   const saveButtonDisabled = !session || effectiveMode === 'preview' || !isDirty || isSavingTranscript
-  const saveStatusText = saveError
-    ? saveError
-    : isSavingTranscript
-      ? t('common.saving')
-      : isDirty
-        ? t('transcript.unsavedChanges')
-        : saveSuccessAt
-          ? t('transcript.savedAt', {
-              value: formatDateTime(saveSuccessAt, {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-                hour12: false,
-              }),
-            })
-          : t('transcript.allChangesSaved')
-  const saveStatusToneClass = saveError ? 'text-[color:var(--color-destructive)]' : isDirty ? 'text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'
   const structuredPreviewMarkdown = structuredPreview?.markdown ?? ''
   const structuredPreviewEnableSyntaxHighlight = useMemo(() => !shouldDisableMarkdownSyntaxHighlight(structuredPreviewMarkdown), [structuredPreviewMarkdown])
 
@@ -592,7 +571,6 @@ export function TranscriptPage() {
         })
         useAppStore.getState().upsertTranscriptSession(updated, { activate: true })
         setEditorValue(updated.rawText)
-        setSaveSuccessAt(Date.now())
       } catch (error) {
         console.error('[TranscriptPage.handleSaveTranscript] failed:', error)
         setSaveError(error instanceof Error ? error.message : t('transcript.saveFailed'))
@@ -755,7 +733,6 @@ export function TranscriptPage() {
   useEffect(() => {
     setEditorValue(session?.rawText ?? '')
     setSaveError(null)
-    setSaveSuccessAt(null)
     setIsSavingTranscript(false)
   }, [session?.id, session?.rawText])
 
@@ -786,7 +763,6 @@ export function TranscriptPage() {
   }
 
   const hasTerminalOutput = terminalOutput.trim().length > 0
-  const contentTopPaddingClass = projectHeaderCollapsed ? 'pt-5' : 'pt-[calc(var(--window-titlebar-height)+84px+8px)]'
   const codePreviewLanguageLabel = codePreview ? formatCodeLanguageLabel(codePreview.language, t) : ''
   const transcriptCountLabel = t('transcript.savedSessions', { count: summaries.length })
   const showTranscriptListSidebar = isNarrowViewport || !isTranscriptListCollapsed
@@ -813,20 +789,10 @@ export function TranscriptPage() {
         setMenuPos({ x: event.clientX, y: event.clientY })
       }}
     >
-      <div className={`min-h-0 flex-1 overflow-x-hidden px-6 pb-6 sm:px-8 ${contentTopPaddingClass}`}>
+      <div className="min-h-0 flex-1 overflow-x-hidden px-6 pb-6 pt-3 sm:px-8">
         <div className="mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1360px] flex-col gap-3">
           <TranscriptPageHeader
             project={project}
-            projectId={projectId}
-            projectHeaderCollapsed={projectHeaderCollapsed}
-            setProjectHeaderCollapsed={setProjectHeaderCollapsed}
-            transcriptCountLabel={transcriptCountLabel}
-            projectDocsCountLabel={projectDocsCountLabel}
-            projectLinkItems={projectLinkItems}
-            docLinkTagOptions={docLinkTagOptionsFromHook}
-            session={session}
-            locale={locale}
-            formatTranscriptSourceType={formatTranscriptSourceType}
             navigateToPane={(pane) => navigate(`/project/${projectId}/${pane}`)}
             onOpenManualImport={() => setManualImportOpen(true)}
             onOpenImportCurrentOutput={() => {
@@ -835,8 +801,7 @@ export function TranscriptPage() {
             hasTerminalOutput={hasTerminalOutput}
             isImporting={isImporting}
             renderProjectLinksButton={renderProjectLinksButton}
-            saveStatusText={saveStatusText}
-            saveStatusToneClass={saveStatusToneClass}
+            saveErrorText={saveError}
             saveButtonDisabled={saveButtonDisabled}
             isSavingTranscript={isSavingTranscript}
             onSaveTranscript={() => {
@@ -844,15 +809,7 @@ export function TranscriptPage() {
             }}
             t={t}
             isDevReady={isDevReady}
-            pendingOpenDevUrl={pendingOpenDevUrl}
             isActive={isActive}
-            startAndOpenDevUrl={startAndOpenDevUrl}
-            onOpenStartupLogs={() => {
-              if (projectId) openProjectTerminal(projectId)
-            }}
-            onRefreshList={() => {
-              void loadProjectTranscripts(projectId)
-            }}
           />
 
           <div className="grid min-h-0 flex-1 gap-4 min-[1080px]:grid-cols-[280px_minmax(0,1fr)]" style={transcriptLayoutGridStyle}>

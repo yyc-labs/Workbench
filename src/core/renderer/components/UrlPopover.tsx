@@ -971,15 +971,15 @@ export function UrlPopover({ urls, items, tagOptions, children, zIndex = 9999, f
     show &&
     (layout.split ? (
       <>
-        <div ref={popoverRef} className="fixed flex flex-col rounded-[20px] px-1.5 py-2" style={{ ...popoverCardStyle, top: layout.top, left: layout.left, width: layout.width }} {...popoverCardHandlers}>
+        <div ref={popoverRef} data-app-route-card-extension className="fixed flex flex-col rounded-[20px] px-1.5 py-2" style={{ ...popoverCardStyle, top: layout.top, left: layout.left, width: layout.width }} {...popoverCardHandlers}>
           {searchHeader}
         </div>
-        <div ref={listCardRef} className="fixed flex flex-col rounded-[20px] px-1.5 py-2" style={{ ...popoverCardStyle, bottom: layout.listBottom, left: layout.left, maxHeight: layout.listMaxHeight, width: layout.width }} {...popoverCardHandlers}>
+        <div ref={listCardRef} data-app-route-card-extension className="fixed flex flex-col rounded-[20px] px-1.5 py-2" style={{ ...popoverCardStyle, bottom: layout.listBottom, left: layout.left, maxHeight: layout.listMaxHeight, width: layout.width }} {...popoverCardHandlers}>
           {linkList}
         </div>
       </>
     ) : (
-      <div ref={popoverRef} className="fixed flex flex-col rounded-[20px] px-1.5 py-2" style={{ ...popoverCardStyle, top: layout.top, left: layout.left, maxHeight: layout.maxHeight, width: layout.width }} {...popoverCardHandlers}>
+      <div ref={popoverRef} data-app-route-card-extension className="fixed flex flex-col rounded-[20px] px-1.5 py-2" style={{ ...popoverCardStyle, top: layout.top, left: layout.left, maxHeight: layout.maxHeight, width: layout.width }} {...popoverCardHandlers}>
         {searchHeader}
         {linkList}
       </div>

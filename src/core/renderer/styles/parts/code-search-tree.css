@@ -836,6 +836,17 @@
   cursor: default;
 }
 
+/* 未保存改动：行尾轻量圆点（保存入口在悬浮头部，用行内提示补充出口感）。 */
+.code-tree-row-dirty-dot {
+  display: block;
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 16%, transparent);
+}
+
 .code-tree-row--excluded {
   color: var(--color-muted-foreground);
   font-style: italic;

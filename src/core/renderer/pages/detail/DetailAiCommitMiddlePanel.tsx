@@ -1,26 +1,55 @@
-import type { Dispatch, SetStateAction } from 'react'
 import { GitBranch, GitCommitHorizontal, History, Workflow } from 'lucide-react'
-import { CommitHistoryItem, type CommitHistoryDisplayItem } from './detail.commitHistory'
+import type { Dispatch, SetStateAction } from 'react'
+import { useI18n } from '../../i18n'
+import type { AiCommitPreflightItem, MiddlePanelMode } from './detail.aiCommitPanel.types'
+import { type CommitHistoryDisplayItem, CommitHistoryItem } from './detail.commitHistory'
 import { formatLogTime, getOperationLabel, getOperationStatusClass, getOperationStatusText } from './detail.gitOperations'
+import type { AiFlowNode, GitOperationResult } from './detail.types'
 import { getGitWorkflowOperationDefinition } from './gitWorkflow.operations'
 import type { GitWorkflowRunState, PersistedGitWorkflowGraph } from './gitWorkflow.types'
-import type { MiddlePanelMode } from './detail.aiCommitPanel.types'
-import type { GitOperationResult } from './detail.types'
-import { useI18n } from '../../i18n'
 
 type DetailAiCommitMiddlePanelProps = {
   activeCommitHash: string | null
+  aiCommitBlockedReason?: string | null
+  aiCommitStatusClass?: string
+  aiCommitStatusText?: string
+  aiCommitUndoError?: string | null
+  aiCommitUndoGraceActive?: boolean
+  aiCommitUndoGraceRemainingSeconds?: number
   aiRawText: string
   commitHistoryItems: CommitHistoryDisplayItem[]
+  flowNodes?: AiFlowNode[]
   middlePanelMode: MiddlePanelMode
   onSetMiddlePanelMode: (mode: MiddlePanelMode) => void
   operationLogs: GitOperationResult[]
+  preflightItems?: AiCommitPreflightItem[]
   setActiveCommitHash: Dispatch<SetStateAction<string | null>>
   showCommitHistoryLoading: boolean
   workflowView?: {
     graph: PersistedGitWorkflowGraph
     runState: GitWorkflowRunState
   }
+}
+
+function getStepClass(status: AiFlowNode['data']['status']): string {
+  if (status === 'success') return 'border-[color:var(--color-success)]/30 bg-[color:var(--color-success-background)] text-[color:var(--color-success)]'
+  if (status === 'running') return 'border-[color:var(--color-warning)]/30 bg-[color:var(--color-warning-background)] text-[color:var(--color-warning)]'
+  if (status === 'error') return 'border-[color:var(--color-destructive)]/30 bg-[color:var(--color-destructive-background)] text-[color:var(--color-destructive)]'
+  return 'border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)] text-[color:var(--color-muted-foreground)]'
+}
+
+function getStepDotClass(status: AiFlowNode['data']['status']): string {
+  if (status === 'success') return 'bg-[color:var(--color-success)]'
+  if (status === 'running') return 'bg-[color:var(--color-warning)] animate-pulse'
+  if (status === 'error') return 'bg-[color:var(--color-destructive)]'
+  return 'bg-[color:var(--color-muted-foreground)]/45'
+}
+
+const PREFLIGHT_CLASS_BY_TONE: Record<AiCommitPreflightItem['tone'], string> = {
+  success: 'border-[color:var(--color-success)]/30 bg-[color:var(--color-success-background)] text-[color:var(--color-success)]',
+  warning: 'border-[color:var(--color-warning)]/30 bg-[color:var(--color-warning-background)] text-[color:var(--color-warning)]',
+  danger: 'border-[color:var(--color-destructive)]/30 bg-[color:var(--color-destructive-background)] text-[color:var(--color-destructive)]',
+  neutral: 'border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)] text-[color:var(--color-muted-foreground)]',
 }
 
 type WorkflowFlowStep = {
@@ -127,7 +156,25 @@ function EmptyMiddlePanel({ text }: { text: string }) {
   return <p className="flex min-h-0 flex-1 items-center justify-center rounded-[16px] border border-dashed border-[color:var(--color-border)] px-3 py-5 text-center text-xs text-[color:var(--color-muted-foreground)]">{text}</p>
 }
 
-export function DetailAiCommitMiddlePanel({ activeCommitHash, aiRawText, commitHistoryItems, middlePanelMode, onSetMiddlePanelMode, operationLogs, setActiveCommitHash, showCommitHistoryLoading, workflowView }: DetailAiCommitMiddlePanelProps) {
+export function DetailAiCommitMiddlePanel({
+  activeCommitHash,
+  aiCommitBlockedReason,
+  aiCommitStatusClass,
+  aiCommitStatusText,
+  aiCommitUndoError,
+  aiCommitUndoGraceActive = false,
+  aiCommitUndoGraceRemainingSeconds = 0,
+  aiRawText,
+  commitHistoryItems,
+  flowNodes = [],
+  middlePanelMode,
+  onSetMiddlePanelMode,
+  operationLogs,
+  preflightItems = [],
+  setActiveCommitHash,
+  showCommitHistoryLoading,
+  workflowView,
+}: DetailAiCommitMiddlePanelProps) {
   const { t } = useI18n()
   const middlePanelMeta =
     middlePanelMode === 'history'
@@ -156,7 +203,7 @@ export function DetailAiCommitMiddlePanel({ activeCommitHash, aiRawText, commitH
   const MiddlePanelIcon = middlePanelMeta.icon
 
   return (
-    <div className="flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-4" style={{ contain: 'layout paint', isolation: 'isolate' }}>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-4" style={{ contain: 'layout paint', isolation: 'isolate' }}>
       <div className="mb-3 flex items-center justify-between gap-3">
         <div className="inline-flex min-w-0 items-center gap-2">
           <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-primary)]/10 text-[color:var(--color-primary)]">
@@ -217,6 +264,41 @@ export function DetailAiCommitMiddlePanel({ activeCommitHash, aiRawText, commitH
 
       {middlePanelMode === 'ai-log' && (
         <>
+          <div className="mb-2 shrink-0 rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {aiCommitStatusText && <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] ${aiCommitStatusClass ?? ''}`}>{aiCommitStatusText}</span>}
+              {preflightItems.map((item) => (
+                <span key={item.key} className={`inline-flex max-w-[220px] items-center truncate rounded-full border px-2 py-0.5 text-[10.5px] ${PREFLIGHT_CLASS_BY_TONE[item.tone]}`} title={item.title}>
+                  {item.label}
+                </span>
+              ))}
+              {aiCommitUndoGraceActive && (
+                <span className="inline-flex items-center rounded-full border border-[color:var(--color-warning)]/35 bg-[color:var(--color-warning-background)] px-2 py-0.5 text-[10.5px] text-[color:var(--color-warning)]">
+                  {t('detail.aiCommitUndoAuthActive')} {aiCommitUndoGraceRemainingSeconds}s
+                </span>
+              )}
+              {aiCommitUndoError && (
+                <span className="inline-flex max-w-[360px] items-center truncate rounded-full border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive-background)] px-2 py-0.5 text-[10.5px] text-[color:var(--color-destructive)]" title={aiCommitUndoError}>
+                  {aiCommitUndoError}
+                </span>
+              )}
+            </div>
+            {aiCommitBlockedReason ? (
+              <p className="mt-1.5 text-[10.5px] text-[color:var(--color-warning)]">{aiCommitBlockedReason}</p>
+            ) : (
+              flowNodes.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {flowNodes.map((node, index) => (
+                    <span key={node.id} className={`inline-flex max-w-[200px] items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${getStepClass(node.data.status)}`} title={node.data.detail || node.data.label}>
+                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${getStepDotClass(node.data.status)}`} />
+                      <span className="shrink-0 font-mono text-[9.5px] opacity-70">{index + 1}</span>
+                      <span className="truncate">{node.data.label}</span>
+                    </span>
+                  ))}
+                </div>
+              )
+            )}
+          </div>
           {aiRawText.trim() ? (
             <div className="min-h-0 flex-1 overflow-auto rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 p-3">
               <pre className="whitespace-pre-wrap break-words text-[11px] leading-5 text-[color:var(--color-foreground)]/88">{aiRawText}</pre>

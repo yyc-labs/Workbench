@@ -112,6 +112,7 @@ export function UrlPopoverItemDetailCard({ position, entry, zIndex = 10001, onCl
   return createPortal(
     <div
       ref={setRef}
+      data-app-route-card-extension
       className="fixed overflow-hidden rounded-[14px]"
       style={{
         top: layout.top,

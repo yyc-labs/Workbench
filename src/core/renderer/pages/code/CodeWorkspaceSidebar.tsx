@@ -1,5 +1,5 @@
 import * as ScrollAreaPrimitive from '@radix-ui/react-scroll-area'
-import { ChevronDown, ChevronUp, FileSearch, FolderSearch, LocateFixed, RefreshCw, Search } from 'lucide-react'
+import { ChevronDown, ChevronUp, FileSearch, Files, FolderSearch, LocateFixed, RefreshCw, Search, TextSearch } from 'lucide-react'
 import type { Dispatch, Ref, SetStateAction } from 'react'
 import { memo, useCallback, useMemo, useState } from 'react'
 import type { ProjectFileContentSearchResponse, ProjectFileNodeKind } from '../../../shared/types'
@@ -23,6 +23,8 @@ type CodeWorkspaceSidebarProps = {
   activeContentSearchScopeKey: string
   activeContentSearchScopeLabel: string
   activeRelativePath: string | null
+  /** 当前活动文件存在未保存修改（文件树行尾圆点提示）。 */
+  activeFileDirty?: boolean
   contentSearchCaseSensitive: boolean
   contentSearchError: string | null
   contentSearchInputRef: Ref<HTMLInputElement>
@@ -78,6 +80,7 @@ type CodeWorkspaceSidebarProps = {
   tree: FileTreeState
   treeNodesForView: FileTreeState['nodes']
   viewMode: 'files' | 'search'
+  onSetViewMode: (mode: 'files' | 'search') => void
   /** 16：选择上下文标识（项目 + 模式 + 解析后查询），变化时树内清空选择。 */
   selectionScopeKey: string
   /** 16：项目根路径，供右键快照与批量复制绝对路径使用。 */
@@ -111,6 +114,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
   activeContentSearchScopeKey,
   activeContentSearchScopeLabel,
   activeRelativePath,
+  activeFileDirty = false,
   contentSearchCaseSensitive,
   contentSearchError,
   contentSearchInputRef,
@@ -163,6 +167,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
   tree,
   treeNodesForView,
   viewMode,
+  onSetViewMode,
   selectionScopeKey,
   projectPath,
   onCopySelectedRelativePaths,
@@ -207,6 +212,15 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
             />
           </div>
           <SelectionCountHint count={selectedCount} />
+          <button
+            type="button"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            onClick={() => onSetViewMode('search')}
+            title={t('codeWorkspace.globalContentSearch')}
+            aria-label={t('codeWorkspace.globalContentSearch')}
+          >
+            <TextSearch className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:opacity-45"
@@ -261,6 +275,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
           <CodeFileTree
             nodes={treeNodesForView}
             activeRelativePath={activeRelativePath}
+            activeFileDirty={activeFileDirty}
             expandedDirectories={expandedDirectories}
             flatFileListMode={hasSearchQuery}
             flatListLineTarget={fileSearchLineTarget}
@@ -311,15 +326,26 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
               <div className="code-search-subtitle">{hasContentSearchScope ? t('codeWorkspace.scopeLabel', { value: activeContentSearchScopeLabel }) : t('codeWorkspace.searchAcrossProject')}</div>
             </div>
           </div>
-          <button
-            type="button"
-            className={`code-search-meta-action ${contentSearchCaseSensitive ? 'is-active' : ''}`}
-            onClick={() => onSetContentSearchCaseSensitive((prev) => !prev)}
-            title={contentSearchCaseSensitive ? t('codeWorkspace.caseSensitiveOn') : t('codeWorkspace.caseSensitiveOff')}
-            aria-pressed={contentSearchCaseSensitive}
-          >
-            Aa
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+              onClick={() => onSetViewMode('files')}
+              title={t('codeWorkspace.fileExplorerAndEditor')}
+              aria-label={t('codeWorkspace.fileExplorerAndEditor')}
+            >
+              <Files className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              className={`code-search-meta-action ${contentSearchCaseSensitive ? 'is-active' : ''}`}
+              onClick={() => onSetContentSearchCaseSensitive((prev) => !prev)}
+              title={contentSearchCaseSensitive ? t('codeWorkspace.caseSensitiveOn') : t('codeWorkspace.caseSensitiveOff')}
+              aria-pressed={contentSearchCaseSensitive}
+            >
+              Aa
+            </button>
+          </div>
         </div>
         <div className="code-search-main-query">
           <DebouncedSearchInput
@@ -407,6 +433,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
         <CodeFileTree
           nodes={contentSearchTreeNodes}
           activeRelativePath={activeRelativePath}
+          activeFileDirty={activeFileDirty}
           onSelectFile={handleSelectContentSearchFile}
           onOpenNodeFolder={onOpenTreeNodeFolder}
           onOpenNodeTerminal={onOpenTreeNodeTerminal}

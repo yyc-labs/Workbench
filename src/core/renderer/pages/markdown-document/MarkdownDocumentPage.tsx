@@ -1,21 +1,23 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileText, FolderOpen, Menu, Save, Search, Trash2 } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
 import type { Editor } from '@milkdown/core'
-import { Button } from '../../components/ui/button'
+import { ChevronLeft, ChevronRight, FileText, FolderOpen, Menu, Save, Search, Trash2 } from 'lucide-react'
+import { type MouseEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { AppHeaderPortal } from '../../app/AppHeaderSlots'
+import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
-import { Input } from '../../components/ui/input'
 import { SidebarGestureHost } from '../../components/SidebarGestureHost'
+import { Button } from '../../components/ui/button'
+import { Input } from '../../components/ui/input'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
-import { MarkdownDocumentRichEditorLazy } from './MarkdownDocumentRichEditor.lazy'
+import { splitMarkdownFrontmatterRaw } from '../code/code.frontmatterParser'
 import { MarkdownDocumentReadOnlyPreview } from './MarkdownDocumentReadOnlyPreview'
+import { MarkdownDocumentRichEditorLazy } from './MarkdownDocumentRichEditor.lazy'
 import { MarkdownDocumentSourceEditor } from './MarkdownDocumentSourceEditor'
 import { MarkdownFormatCascader } from './MarkdownFormatCascader'
 import { MarkdownFrontmatterMetaEditor } from './MarkdownFrontmatterMetaEditor'
 import { getMarkdownDocumentSelectionContext } from './markdownDocumentCommands'
 import type { MarkdownDocumentDisplayMode } from './markdownDocumentTypes'
-import { splitMarkdownFrontmatterRaw } from '../code/code.frontmatterParser'
 import { useMarkdownDocumentScrollSync } from './useMarkdownDocumentScrollSync'
 
 type FormatMenuState = {
@@ -32,7 +34,6 @@ type RichEditorSession = {
 }
 
 const MARKDOWN_LEFT_SIDEBAR_COLLAPSED_STORAGE_KEY = 'app:markdown-left-sidebar-collapsed'
-const MARKDOWN_HEADER_COLLAPSED_STORAGE_KEY = 'app:markdown-header-collapsed'
 
 function modeLabel(mode: MarkdownDocumentDisplayMode, t: ReturnType<typeof useI18n>['t']): string {
   if (mode === 'rich') return t('markdownDocument.rich')
@@ -72,7 +73,6 @@ export function MarkdownDocumentPage() {
   const [query, setQuery] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.localStorage.getItem(MARKDOWN_LEFT_SIDEBAR_COLLAPSED_STORAGE_KEY) === '1')
-  const [headerCollapsed, setHeaderCollapsed] = useState(() => window.localStorage.getItem(MARKDOWN_HEADER_COLLAPSED_STORAGE_KEY) === '1')
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null)
   const [pendingRemovePath, setPendingRemovePath] = useState<string | null>(null)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
@@ -108,10 +108,6 @@ export function MarkdownDocumentPage() {
   useEffect(() => {
     window.localStorage.setItem(MARKDOWN_LEFT_SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed ? '1' : '0')
   }, [sidebarCollapsed])
-
-  useEffect(() => {
-    window.localStorage.setItem(MARKDOWN_HEADER_COLLAPSED_STORAGE_KEY, headerCollapsed ? '1' : '0')
-  }, [headerCollapsed])
 
   useEffect(() => {
     if (restoredHistoryRef.current || active || loading || history.length === 0) return
@@ -179,8 +175,6 @@ export function MarkdownDocumentPage() {
     if (selected) runWithDirtyConfirmation(() => void openDocument(selected, { refreshHistory: true }))
   }
 
-  const toggleHeader = useCallback(() => setHeaderCollapsed((collapsed) => !collapsed), [])
-
   const handleModeChange = useCallback(
     (nextMode: MarkdownDocumentDisplayMode) => {
       if (mode === 'rich' && nextMode !== 'rich' && flushRichEditorRef.current) {
@@ -224,40 +218,60 @@ export function MarkdownDocumentPage() {
 
   return (
     <div ref={pageRootRef} className="markdown-document-workspace">
-      <header className={headerCollapsed ? 'app-chrome markdown-document-header is-collapsed' : 'app-chrome markdown-document-header'}>
-        <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 rounded-full text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]" onClick={handleBack} title={t('common.back')} aria-label={t('common.back')}>
-          <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
-        </Button>
-        <div className="flex min-w-0 items-center gap-3">
-          <FileText className="h-5 w-5 text-[color:var(--color-primary)]" />
-          <span className="font-medium">{t('markdownDocument.title')}</span>
-        </div>
-        <Button size="sm" onClick={() => void handleOpen()}>
-          <FolderOpen className="mr-1.5 h-4 w-4" />
-          {t('markdownDocument.open')}
-        </Button>
-        <button type="button" className="markdown-document-drawer-toggle" onClick={() => setDrawerOpen((open) => !open)} aria-label={t('markdownDocument.drawerOpen')} title={t('markdownDocument.drawerOpen')}>
-          <Menu className="h-4 w-4" />
-        </button>
-        <div className="ml-auto flex items-center gap-1 rounded-full quiet-control p-1">
-          {(['rich', 'source', 'preview', 'split'] as MarkdownDocumentDisplayMode[]).map((item) => (
-            <button key={item} type="button" className={mode === item ? 'markdown-document-mode is-active' : 'markdown-document-mode'} onClick={() => handleModeChange(item)}>
-              {modeLabel(item, t)}
-            </button>
-          ))}
-        </div>
-        <Button size="sm" disabled={!active || !isDirty || saving} onClick={() => void handleSave()}>
-          <Save className="mr-1.5 h-4 w-4" />
-          {saving ? t('common.saving') : t('common.save')}
-        </Button>
-        <Button size="sm" variant="ghost" disabled={!active || saving} onClick={() => setPendingRemovePath(active?.path ?? null)} title={t('markdownDocument.removeHistory')}>
-          <Trash2 className="mr-1.5 h-4 w-4" />
-          {t('markdownDocument.removeHistory')}
-        </Button>
-        <button type="button" className="markdown-document-header-rail" onClick={toggleHeader} aria-label={headerCollapsed ? t('markdownDocument.expandHeader') : t('markdownDocument.collapseHeader')} title={headerCollapsed ? t('markdownDocument.expandHeader') : t('markdownDocument.collapseHeader')}>
-          {headerCollapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
-        </button>
-      </header>
+      <AppRouteHeader
+        title={t('markdownDocument.title')}
+        icon={
+          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px] bg-[color:var(--color-primary)]/12 text-[color:var(--color-primary)]">
+            <FileText className="h-3.5 w-3.5" strokeWidth={1.8} />
+          </span>
+        }
+        onBack={handleBack}
+        cardLabel={t('common.pageActions')}
+        titleBadge={isDirty ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[color:var(--color-primary)]" title={t('markdownDocument.unsaved')} aria-label={t('markdownDocument.unsaved')} /> : null}
+        renderCard={() => ({
+          center: (
+            <div className="quiet-control flex items-center gap-1 rounded-full border border-[color:var(--color-border)] p-1" role="tablist" aria-label={t('markdownDocument.displayMode')}>
+              {(['rich', 'source', 'preview', 'split'] as MarkdownDocumentDisplayMode[]).map((item) => (
+                <button key={item} type="button" role="tab" aria-selected={mode === item} className={mode === item ? 'markdown-document-mode is-active' : 'markdown-document-mode'} onClick={() => handleModeChange(item)}>
+                  {modeLabel(item, t)}
+                </button>
+              ))}
+            </div>
+          ),
+          end: (
+            <div className="flex items-center gap-1.5">
+              <Button size="sm" className="h-8 gap-1.5 rounded-full px-3 text-xs" onClick={() => void handleOpen()} title={t('markdownDocument.open')} aria-label={t('markdownDocument.open')}>
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span className="app-route-card__label">{t('markdownDocument.open')}</span>
+              </Button>
+              <button type="button" className="markdown-document-drawer-toggle h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)]" onClick={() => setDrawerOpen((open) => !open)} aria-label={t('markdownDocument.drawerOpen')} title={t('markdownDocument.drawerOpen')}>
+                <Menu className="h-3.5 w-3.5" />
+              </button>
+              <Button size="sm" className="h-8 gap-1.5 rounded-full px-3 text-xs" disabled={!active || !isDirty || saving} onClick={() => void handleSave()} title={t('common.save')} aria-label={t('common.save')}>
+                <Save className="h-3.5 w-3.5" />
+                <span className="app-route-card__label">{saving ? t('common.saving') : t('common.save')}</span>
+              </Button>
+              <button
+                type="button"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:opacity-50"
+                disabled={!active || saving}
+                onClick={() => setPendingRemovePath(active?.path ?? null)}
+                title={t('markdownDocument.removeHistory')}
+                aria-label={t('markdownDocument.removeHistory')}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ),
+        })}
+      />
+      {active ? (
+        <AppHeaderPortal slot="meta">
+          <span className="window-titlebar__meta-file" title={active.path}>
+            {active.path}
+          </span>
+        </AppHeaderPortal>
+      ) : null}
       <div className={sidebarCollapsed ? 'markdown-document-body is-sidebar-collapsed' : 'markdown-document-body'}>
         {!sidebarCollapsed || drawerOpen ? (
           <aside className={drawerOpen ? 'markdown-document-sidebar surface-card is-open' : 'markdown-document-sidebar surface-card'}>
@@ -379,7 +393,6 @@ export function MarkdownDocumentPage() {
       <SidebarGestureHost
         pageRootRef={pageRootRef}
         onBeforeToggle={() => setFormatMenu(null)}
-        onToggleHeader={toggleHeader}
         onToggleLeftSidebar={() => {
           setDrawerOpen(false)
           setSidebarCollapsed((collapsed) => !collapsed)

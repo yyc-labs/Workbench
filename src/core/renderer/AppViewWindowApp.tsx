@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { MemoryRouter as Router, Navigate, Route, Routes } from 'react-router-dom'
 import { FileType2 } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { Navigate, Route, MemoryRouter as Router, Routes } from 'react-router-dom'
+import { AppHeaderSlotsProvider } from './app/AppHeaderSlots'
 import { AppWindowTitleBar, WindowTitleSync } from './app/AppWindowTitleBar'
 import { resolveTheme } from './app/windowTitle'
 import { useI18n } from './i18n'
@@ -64,21 +65,23 @@ function AppViewWindowBootstrap() {
 function AppViewWindowApp({ viewPath }: { viewPath: '/markdown' | '/learning' }) {
   return (
     <Router initialEntries={[viewPath]}>
-      <AppViewWindowBootstrap />
-      {viewPath === '/markdown' ? <MarkdownWindowDropListener /> : null}
-      <WindowTitleSync />
-      <div className="app-shell">
-        <AppWindowTitleBar />
-        <div className="app-content">
-          <Suspense fallback={<AppViewWindowFallback />}>
-            <Routes>
-              {viewPath === '/markdown' ? <Route path="/markdown" element={<MarkdownDocumentPage />} /> : null}
-              {viewPath === '/learning' ? <Route path="/learning" element={<LearningCenterPage />} /> : null}
-              <Route path="*" element={<Navigate to={viewPath} replace />} />
-            </Routes>
-          </Suspense>
+      <AppHeaderSlotsProvider>
+        <AppViewWindowBootstrap />
+        {viewPath === '/markdown' ? <MarkdownWindowDropListener /> : null}
+        <WindowTitleSync />
+        <div className="app-shell">
+          <AppWindowTitleBar />
+          <div className="app-content">
+            <Suspense fallback={<AppViewWindowFallback />}>
+              <Routes>
+                {viewPath === '/markdown' ? <Route path="/markdown" element={<MarkdownDocumentPage />} /> : null}
+                {viewPath === '/learning' ? <Route path="/learning" element={<LearningCenterPage />} /> : null}
+                <Route path="*" element={<Navigate to={viewPath} replace />} />
+              </Routes>
+            </Suspense>
+          </div>
         </div>
-      </div>
+      </AppHeaderSlotsProvider>
     </Router>
   )
 }

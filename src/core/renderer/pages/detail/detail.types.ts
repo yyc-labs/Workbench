@@ -1,20 +1,23 @@
 import type {
-  AiCommitStatus as SharedAiCommitStatus,
   AiCommitTaskSnapshot,
   GitHistoryCommitInfo,
   GitRepositoryListResult,
+  GitRepositorySnapshot,
   GitRepositorySummary,
-  GitOperationKind as SharedGitOperationKind,
-  GitOperationResult as SharedGitOperationResult,
-  GitSetFileStageRequest as SharedGitSetFileStageRequest,
-  GitSetFileStageResult as SharedGitSetFileStageResult,
-  GitFileDiffRequest as SharedGitFileDiffRequest,
-  GitFileDiffResult as SharedGitFileDiffResult,
+  AiCommitStatus as SharedAiCommitStatus,
   GitConflictFileRequest as SharedGitConflictFileRequest,
   GitConflictFileResult as SharedGitConflictFileResult,
+  GitFileDiffRequest as SharedGitFileDiffRequest,
+  GitFileDiffResult as SharedGitFileDiffResult,
+  GitFileDiffSidesRequest as SharedGitFileDiffSidesRequest,
+  GitFileDiffSidesResult as SharedGitFileDiffSidesResult,
+  GitOperationKind as SharedGitOperationKind,
+  GitOperationResult as SharedGitOperationResult,
   GitResolveConflictRequest as SharedGitResolveConflictRequest,
   GitResolveConflictResult as SharedGitResolveConflictResult,
-  GitRepositorySnapshot,
+  GitSetFileStageRequest as SharedGitSetFileStageRequest,
+  GitSetFileStageResult as SharedGitSetFileStageResult,
+  GitStashFileEntry as SharedGitStashFileEntry,
 } from '../../../shared/types'
 
 export type AiCommitStatus = SharedAiCommitStatus
@@ -38,10 +41,13 @@ export type GitSetFileStageRequest = SharedGitSetFileStageRequest
 export type GitSetFileStageResult = SharedGitSetFileStageResult
 export type GitFileDiffRequest = SharedGitFileDiffRequest
 export type GitFileDiffResult = SharedGitFileDiffResult
+export type GitFileDiffSidesRequest = SharedGitFileDiffSidesRequest
+export type GitFileDiffSidesResult = SharedGitFileDiffSidesResult
 export type GitConflictFileRequest = SharedGitConflictFileRequest
 export type GitConflictFileResult = SharedGitConflictFileResult
 export type GitResolveConflictRequest = SharedGitResolveConflictRequest
 export type GitResolveConflictResult = SharedGitResolveConflictResult
+export type GitStashFileEntry = SharedGitStashFileEntry
 export type GitDiffViewMode = 'unstaged' | 'staged'
 
 export type AiCommitRestoreResult = Pick<AiCommitTaskSnapshot, 'status' | 'output'>

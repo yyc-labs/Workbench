@@ -23,9 +23,16 @@ test('包含空格与非 ASCII 分支名', () => {
 })
 
 test('空输出与非 refs 记录', () => {
-  assert.deepEqual(parseGitForEachRefBranches(''), { localBranches: [], remoteBranches: [] })
-  const raw = [refRecord('refs/tags/v1.0'), refRecord('refs/stash'), refRecord('')].join('')
-  assert.deepEqual(parseGitForEachRefBranches(raw), { localBranches: [], remoteBranches: [] })
+  assert.deepEqual(parseGitForEachRefBranches(''), { localBranches: [], remoteBranches: [], hasStash: false })
+  const raw = [refRecord('refs/tags/v1.0'), refRecord(''), refRecord('not-a-ref')].join('')
+  assert.deepEqual(parseGitForEachRefBranches(raw), { localBranches: [], remoteBranches: [], hasStash: false })
+})
+
+test('refs/stash 反映为 hasStash', () => {
+  const raw = [refRecord('refs/heads/main'), refRecord('refs/stash')].join('')
+  const { localBranches, hasStash } = parseGitForEachRefBranches(raw)
+  assert.deepEqual(localBranches, ['main'])
+  assert.equal(hasStash, true)
 })
 
 test('本地与远程分别 500 条截断，远程在截断后过滤 /HEAD', () => {

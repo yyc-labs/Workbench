@@ -75,10 +75,9 @@ export function HomeQuickActions() {
 
   return (
     <UrlPopover items={items} forcePopover closeOnSelect searchPlaceholder={t('home.quickActions.searchPlaceholder')} triggerClassName="shrink-0">
-      <Button variant="ghost" size="sm" className="h-8 gap-1 rounded-full px-3 text-sm text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]">
+      <Button variant="ghost" size="sm" className="h-8 gap-0.5 rounded-full px-2 text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" title={t('home.quickActions.title')} aria-label={t('home.quickActions.title')}>
         <Zap className="h-4 w-4" strokeWidth={1.8} />
-        {t('home.quickActions.title')}
-        <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.8} />
+        <ChevronDown className="h-3 w-3" strokeWidth={1.8} />
       </Button>
     </UrlPopover>
   )

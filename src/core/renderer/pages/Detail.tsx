@@ -10,12 +10,12 @@ import { ProjectLinksTrigger } from '../components/ProjectLinksTrigger'
 import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../components/ProjectPageShell'
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
+import { RunTasksQuickCard } from '../components/run-tasks/RunTasksQuickCard'
 import { UrlPopover } from '../components/UrlPopover'
 import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
 import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
-import { useI18n, useLocale } from '../i18n'
+import { useI18n } from '../i18n'
 import { projectDisplayName } from '../lib/projectDisplay'
-import { detectProjectEnvironment, projectEnvironmentLabel } from '../lib/projectEnvironment'
 import { loadCodeWorkspacePanelModule, loadDetailAiCommitPaneHostModule, preloadProjectPane } from '../lib/projectPagePreload'
 import { isTmuxRuntimeEntry } from '../lib/runtimePresentation'
 import { useAppStore } from '../stores/appStore'
@@ -41,7 +41,6 @@ function DetailPaneFallback() {
 }
 
 export function DetailPage() {
-  const locale = useLocale()
   const { t } = useI18n()
   const { projectId, pane } = useParams<{ projectId: string; pane?: string }>()
   const navigate = useNavigate()
@@ -130,8 +129,6 @@ export function DetailPage() {
   }, [])
 
   const projectPath = project?.path
-  const environment = projectPath ? detectProjectEnvironment(projectPath) : 'unknown'
-  const environmentLabel = project ? projectEnvironmentLabel(environment, locale) : t('common.unknown')
   const isRunning = processStatus === 'running'
   const isStopping = processStatus === 'stopping'
   const hasActiveRunTasks = Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.state === 'starting' || item.state === 'waiting' || item.state === 'ready' || item.state === 'running' || item.state === 'stopping'))
@@ -171,7 +168,7 @@ export function DetailPage() {
   const isRuntimeActive = isRuntimeAttached || isRuntimeDetached
   const usesTmuxRuntime = isTmuxRuntimeEntry(runtimeEntry, aiEnvironmentMode)
   const [aiCommitStatus, setAiCommitStatus] = useState<AiCommitStatus>('idle')
-  const { firstDevUrl, pendingOpenDevUrl, startAndOpenDevUrl } = useProjectDevUrlLauncher({
+  const { pendingOpenDevUrl, startAndOpenDevUrl } = useProjectDevUrlLauncher({
     projectId: projectId ?? '',
     processStatus,
     processUrls,
@@ -427,34 +424,19 @@ export function DetailPage() {
   return (
     <ProjectPageShell
       title={projectDisplayName(project)}
-      path={resolvedProjectPath}
-      titleMeta={
-        <>
-          <p className="mt-0.5 text-[11px] text-[color:var(--color-muted-foreground)]/85">
-            {t('detail.environment')}: {environmentLabel}
-          </p>
-          {runtimeStartError && (
-            <p className="mt-1 max-w-[460px] truncate rounded-full border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive-background)] px-2 py-1 text-[11px] text-[color:var(--color-destructive)]" title={runtimeStartError}>
-              {runtimeStartError}
-            </p>
-          )}
-        </>
-      }
       titleBadge={
         isActive ? (
           <div
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 ${
               isStopping ? 'bg-[color:var(--color-warning-background)] text-[color:var(--color-warning)]' : isDevReady ? 'bg-[color:var(--color-success-background)] text-[color:var(--color-success)]' : 'bg-[color:var(--color-warning-background)] text-[color:var(--color-warning)]'
             }`}
-            title={hasRunTaskWarning ? t('runTasks.outputErrorHint') : undefined}
+            title={runtimeStartError ?? (hasRunTaskWarning ? t('runTasks.outputErrorHint') : isStopping ? t('common.stopping') : isDevReady ? t('common.running') : t('common.starting'))}
+            aria-label={isStopping ? t('common.stopping') : isDevReady ? t('common.running') : t('common.starting')}
           >
             {isStopping ? <RefreshCw className="h-3 w-3 animate-spin" /> : <span className={`h-1.5 w-1.5 rounded-full ${isDevReady ? 'bg-[color:var(--color-success)]' : 'bg-[color:var(--color-warning)]'}`} />}
             {hasRunTaskWarning && !isStopping && <TriangleAlert className="h-3 w-3 shrink-0" />}
-            {isStopping ? t('common.stopping') : isDevReady ? t('common.running') : t('common.starting')}
           </div>
-        ) : (
-          <span className="shrink-0 text-[11px] font-medium text-[color:var(--color-muted-foreground)]">{t('common.stop')}</span>
-        )
+        ) : null
       }
       onBack={() => navigate('/')}
       activePane={activePane}
@@ -463,25 +445,26 @@ export function DetailPage() {
         if (!projectId || nextPane === activePane) return
         navigate(`/project/${projectId}/${nextPane}`)
       }}
-      headerRight={
+      actions={
         <>
-          <button
-            type="button"
-            className="quiet-control relative inline-flex items-center gap-1.5 rounded-full border-0 px-2.5 py-1.5 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-            onClick={() => setRunTasksOpen(true)}
-            title={t('runTasks.title')}
-            aria-label={t('runTasks.title')}
-          >
-            <ListTree className="h-3.5 w-3.5" />
-            {hasActiveRunTasks && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[color:var(--color-success)]" />}
-          </button>
+          <RunTasksQuickCard project={project} onOpenManager={() => setRunTasksOpen(true)}>
+            <button
+              type="button"
+              className="quiet-control relative inline-flex items-center gap-1.5 rounded-full border-0 px-2.5 py-1.5 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+              title={t('runTasks.title')}
+              aria-label={t('runTasks.title')}
+            >
+              <ListTree className="h-3.5 w-3.5" />
+              {hasActiveRunTasks && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[color:var(--color-success)]" />}
+            </button>
+          </RunTasksQuickCard>
 
           {(isDevReady || pendingOpenDevUrl || !isActive) && (
             <UrlPopover urls={allProcessUrls}>
               <button
-                className={`quiet-control inline-flex items-center gap-1.5 rounded-full border-0 py-1.5 text-xs transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-60 ${
+                className={`quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full border-0 transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-60 ${
                   isDevReady ? 'text-primary hover:text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'
-                } ${firstDevUrl || pendingOpenDevUrl ? 'px-3' : 'px-2.5'}`}
+                }`}
                 onClick={() => {
                   void startAndOpenDevUrl()
                 }}
@@ -494,8 +477,7 @@ export function DetailPage() {
                 title={isDevReady ? t('project.openDevUrl') : pendingOpenDevUrl ? t('project.waitingForDevUrl') : t('project.startAndOpenDevUrlShort')}
                 aria-label={isDevReady ? t('project.openDevUrl') : pendingOpenDevUrl ? t('project.waitingForDevUrl') : t('project.startAndOpenDevUrlShort')}
               >
-                {pendingOpenDevUrl ? <RefreshCw className="h-3 w-3 animate-spin" /> : <ArrowUpRight className="h-3 w-3" />}
-                {(firstDevUrl || pendingOpenDevUrl) && <span className="max-w-[180px] truncate">{firstDevUrl ?? t('project.waitingForDevUrl')}</span>}
+                {pendingOpenDevUrl ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <ArrowUpRight className="h-3.5 w-3.5" />}
               </button>
             </UrlPopover>
           )}
@@ -503,7 +485,7 @@ export function DetailPage() {
           <ProjectLinksTrigger items={docMenuItems} tagOptions={docLinkTagOptionsFromHook} onOpenDefault={defaultDocLink ? () => handleOpenDocLink(defaultDocLink) : undefined} onOpenManager={openProjectLinksManager} size="icon" title={defaultDocLink ? t('common.leftClickOpenFirstLink') : t('detail.docsSettings')} />
 
           <button
-            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium transition-all ${
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-all ${
               isActive
                 ? isStopping
                   ? 'border text-[color:var(--color-warning)] bg-[color:var(--color-warning-background)]'
@@ -521,19 +503,10 @@ export function DetailPage() {
               setRunTasksOpen(true)
             }}
             disabled={isStopping}
-            title={t('common.leftClickRunRightClickConfig')}
+            aria-label={isActive ? (isStopping ? t('common.stopping') : isDevReady ? t('common.stop') : t('common.starting')) : t('common.run')}
+            title={`${isActive ? (isStopping ? t('common.stopping') : isDevReady ? t('common.stop') : t('common.starting')) : t('common.run')} · ${t('common.leftClickRunRightClickConfig')}`}
           >
-            {isActive ? (
-              <>
-                {isStopping ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : isDevReady ? <Square className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                {isStopping ? t('common.stopping') : isDevReady ? t('common.stop') : t('common.starting')}
-              </>
-            ) : (
-              <>
-                <Play className="h-3.5 w-3.5" />
-                {t('common.run')}
-              </>
-            )}
+            {isActive ? isStopping ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : isDevReady ? <Square className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
           </button>
         </>
       }
@@ -644,44 +617,7 @@ export function DetailPage() {
 
       <div ref={aiCommitPaneRef} className={`absolute inset-0 ${activePane === 'aicommit' ? 'overflow-x-auto overflow-y-hidden' : 'overflow-hidden pointer-events-none invisible opacity-0'}`} aria-hidden={activePane !== 'aicommit'}>
         <div className="mx-auto h-full min-h-0 w-full min-w-[1060px] max-w-[1640px] overflow-hidden">
-          <Suspense fallback={<DetailPaneFallback />}>
-            {hasMountedAiCommitPane && (
-              <DetailAiCommitPaneHost
-                key={projectRenderKey}
-                projectId={project.id}
-                projectPath={resolvedProjectPath}
-                projectHeaderCollapsed={projectHeaderCollapsed}
-                projectName={projectDisplayName(project)}
-                projectLinkItems={collapsedProjectLinkItems}
-                hasProjectDocLinks={hasProjectDocLinks}
-                projectLinkTagOptions={docLinkTagOptionsFromHook}
-                projectDevUrlActionVisible={isDevReady || pendingOpenDevUrl || !isActive}
-                projectDevUrlPending={pendingOpenDevUrl}
-                projectDevUrlReady={isDevReady}
-                aiCommitConfig={aiCommitConfig}
-                activePane={activePane}
-                onPreloadPane={preloadProjectPane}
-                onSwitchPane={(nextPane) => {
-                  if (!projectId || nextPane === activePane) return
-                  navigate(`/project/${projectId}/${nextPane}`)
-                }}
-                onStartAndOpenDevUrl={startAndOpenDevUrl}
-                onOpenStartupLogs={() => {
-                  if (projectId) openProjectTerminal(projectId)
-                }}
-                onOpenTranscript={() => {
-                  if (!projectId) return
-                  navigate(`/project/${projectId}/transcript`)
-                }}
-                onOpenSessions={() => {
-                  if (!projectId) return
-                  navigate(`/project/${projectId}/sessions`)
-                }}
-                onOpenProjectLinksManager={openProjectLinksManager}
-                onCloseProjectContextMenu={() => setMenuPos(null)}
-              />
-            )}
-          </Suspense>
+          <Suspense fallback={<DetailPaneFallback />}>{hasMountedAiCommitPane && <DetailAiCommitPaneHost key={projectRenderKey} projectId={project.id} projectPath={resolvedProjectPath} aiCommitConfig={aiCommitConfig} activePane={activePane} onCloseProjectContextMenu={() => setMenuPos(null)} />}</Suspense>
         </div>
       </div>
 

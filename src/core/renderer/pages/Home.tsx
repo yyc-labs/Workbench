@@ -43,6 +43,7 @@ export function HomePage() {
   const navigate = useNavigate()
 
   const searchRef = useRef<HTMLInputElement>(null)
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0)
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false)
   const lastGestureResetAtRef = useRef<number>(0)
 
@@ -50,7 +51,8 @@ export function HomePage() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
-        searchRef.current?.focus()
+        // 搜索框在头部悬浮卡里，先请求展开，再由 HomeToolbar 聚焦。
+        setSearchFocusRequest((count) => count + 1)
       }
     }
     document.addEventListener('keydown', onKeyDown)
@@ -241,21 +243,6 @@ export function HomePage() {
     return <div className="h-full" />
   }
 
-  if (projects.length === 0) {
-    return (
-      <HomeEmptyState
-        onAddFolder={() => {
-          void handleAddFolder()
-        }}
-        onOpenMarkdown={() => {
-          void handleOpenMarkdown()
-        }}
-        onOpenLearningCenter={() => navigate('/learning')}
-        onOpenSettings={() => navigate('/settings')}
-      />
-    )
-  }
-
   return (
     <div className="h-full flex flex-col">
       <HomeToolbar
@@ -279,26 +266,38 @@ export function HomePage() {
         onSettingsClick={() => navigate('/settings')}
         onManageWorkspace={() => setWorkspaceDialogOpen(true)}
         searchRef={searchRef}
+        searchFocusRequest={searchFocusRequest}
       />
 
-      <HomeProjectsContent
-        folders={folders}
-        tags={tags}
-        configStartupDefaultFilter={config.startupDefaultFilter}
-        classifierFilter={classifierFilter}
-        classifierCounts={classifierCounts}
-        setClassifierFilter={setClassifierFilter}
-        reorderFolders={reorderFolders}
-        reorderTags={reorderTags}
-        setStartupDefaultFilter={setStartupDefaultFilter}
-        pinnedProjects={pinnedProjects}
-        recentProjects={recentProjects}
-        groupedRecentProjects={groupedRecentProjects}
-        filteredProjectsCount={filteredProjects.length}
-        runningCount={runningCount}
-        onSelect={handleSelect}
-        searchQuery={searchQuery}
-      />
+      {projects.length === 0 ? (
+        <HomeEmptyState
+          onAddFolder={() => {
+            void handleAddFolder()
+          }}
+          onOpenMarkdown={() => {
+            void handleOpenMarkdown()
+          }}
+        />
+      ) : (
+        <HomeProjectsContent
+          folders={folders}
+          tags={tags}
+          configStartupDefaultFilter={config.startupDefaultFilter}
+          classifierFilter={classifierFilter}
+          classifierCounts={classifierCounts}
+          setClassifierFilter={setClassifierFilter}
+          reorderFolders={reorderFolders}
+          reorderTags={reorderTags}
+          setStartupDefaultFilter={setStartupDefaultFilter}
+          pinnedProjects={pinnedProjects}
+          recentProjects={recentProjects}
+          groupedRecentProjects={groupedRecentProjects}
+          filteredProjectsCount={filteredProjects.length}
+          runningCount={runningCount}
+          onSelect={handleSelect}
+          searchQuery={searchQuery}
+        />
+      )}
 
       <WorkspaceManagerDialog open={workspaceDialogOpen} folders={folders} tags={tags} onClose={() => setWorkspaceDialogOpen(false)} onCreateFolder={createFolder} onRenameFolder={renameFolder} onRemoveFolder={removeFolder} onCreateTag={createTag} onRenameTag={renameTag} onRemoveTag={removeTag} />
     </div>

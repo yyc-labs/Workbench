@@ -238,7 +238,7 @@ export function CodeWorkspacePanel({
     markOpenedFileInExplorerRef.current(result.relativePath)
     setCodeFileDrawerState((prev) => pushRecentCodeFilePath(prev, result.relativePath))
   }, [])
-  const { activeFile, activeKind, binaryDataUrl, editorValue, setEditorValue, activeRelativePath, isReading, saveStatus, discardUnsavedConfirm, resolveDiscardUnsavedConfirm, isDirty, openFile, openExcludedEntry, navigateFileHistory, handleSave, saveText, saveIndicatorText, saveIndicatorToneClass } = useCodeFileState({
+  const { activeFile, activeKind, binaryDataUrl, editorValue, setEditorValue, activeRelativePath, isReading, saveStatus, discardUnsavedConfirm, resolveDiscardUnsavedConfirm, isDirty, openFile, openExcludedEntry, navigateFileHistory, handleSave, saveText } = useCodeFileState({
     projectId,
     projectPath,
     persistedLastCodeFile,
@@ -1056,7 +1056,6 @@ export function CodeWorkspacePanel({
         }}
       />
       <CodeWorkspaceChrome
-        activeLanguage={activeLanguage}
         activeRelativePath={activeRelativePath}
         activePane={activePane}
         discardUnsavedConfirm={discardUnsavedConfirm}
@@ -1093,10 +1092,8 @@ export function CodeWorkspacePanel({
         onQuickOpenFile={openFileFromQuickDrawer}
         onQuickToggleFavorite={toggleFavoriteForPath}
         onQuickRemovePath={removePathFromQuickDrawer}
-        onSetViewMode={setViewMode}
         onSwitchPane={onSwitchPane}
         onToggleFavorite={toggleFavoriteForPath}
-        projectFileSize={activeFileSize}
         projectHeaderCollapsed={projectHeaderCollapsed}
         projectDevUrlActionVisible={projectDevUrlActionVisible}
         projectDevUrlPending={projectDevUrlPending}
@@ -1105,8 +1102,6 @@ export function CodeWorkspacePanel({
         hasProjectDocLinks={hasProjectDocLinks}
         projectLinkTagOptions={projectLinkTagOptions}
         projectName={projectName}
-        saveIndicatorText={saveIndicatorText}
-        saveIndicatorToneClass={saveIndicatorToneClass}
         saveStatus={saveStatus}
         saveText={saveText}
         showEditorSearchActions={isShowingEditor && (activeKind === 'text' || activeKind === 'markdown' || activeKind === 'csv' || activeKind === 'html')}
@@ -1127,6 +1122,7 @@ export function CodeWorkspacePanel({
                 activeContentSearchScopeKey={activeContentSearchScopeKey}
                 activeContentSearchScopeLabel={activeContentSearchScopeLabel}
                 activeRelativePath={activeRelativePath}
+                activeFileDirty={isDirty}
                 contentSearchCaseSensitive={contentSearchCaseSensitive}
                 contentSearchError={contentSearchError}
                 contentSearchInputRef={contentSearchInputRef}
@@ -1186,6 +1182,7 @@ export function CodeWorkspacePanel({
                 tree={tree}
                 treeNodesForView={treeNodesForView}
                 viewMode={viewMode}
+                onSetViewMode={setViewMode}
               />
               {!isNarrowViewport && (
                 <CodeSidebarRailButton
@@ -1249,6 +1246,7 @@ export function CodeWorkspacePanel({
                 onOpenSmartEmptyFile={handleOpenSmartEmptyFile}
                 onOpenTranscriptContentReference={handleOpenTranscriptContentReference}
                 onOpenFile={openFileWithTreeLocate}
+                onOpenFileAtLine={openContentSearchMatch}
                 onRequestProjectContextMenu={onRequestProjectContextMenu}
                 parsedMarkdownDoc={parsedMarkdownDoc}
                 previewRootRef={previewScrollRef}

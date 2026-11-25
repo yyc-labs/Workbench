@@ -1,6 +1,7 @@
 import { AlertTriangle, X } from 'lucide-react'
 import { type MutableRefObject, useMemo } from 'react'
 import { ModalShell } from '../../components/ModalShell'
+import { Checkbox } from '../../components/ui/checkbox'
 import { Combobox, type ComboboxOption } from '../../components/ui/combobox'
 import { useI18n } from '../../i18n'
 import type { BranchManagerMode } from './detail.aiCommitPanel.types'
@@ -18,7 +19,7 @@ type DetailAiCommitBranchManagerModalProps = {
   onChangeCurrentManagerDeleteTarget: (value: string) => void
   onChangeCurrentManagerInput: (value: string) => void
   onChangeUpstreamManagerBranchName: (value: string) => void
-  onChangeUpstreamManagerDangerInput: (value: string) => void
+  onChangeUpstreamManagerDangerAck: (value: boolean) => void
   onChangeUpstreamManagerRemoteName: (value: string) => void
   onClose: () => void
   onCreateLocalBranch: () => void
@@ -27,7 +28,7 @@ type DetailAiCommitBranchManagerModalProps = {
   onSetUpstream: () => void
   upstreamBranchInputRef: MutableRefObject<HTMLInputElement | null>
   upstreamManagerBranchName: string
-  upstreamManagerDangerInput: string
+  upstreamManagerDangerAck: boolean
   upstreamManagerRemoteName: string
 }
 
@@ -93,7 +94,7 @@ export function DetailAiCommitBranchManagerModal({
   onChangeCurrentManagerDeleteTarget,
   onChangeCurrentManagerInput,
   onChangeUpstreamManagerBranchName,
-  onChangeUpstreamManagerDangerInput,
+  onChangeUpstreamManagerDangerAck,
   onChangeUpstreamManagerRemoteName,
   onClose,
   onCreateLocalBranch,
@@ -102,7 +103,7 @@ export function DetailAiCommitBranchManagerModal({
   onSetUpstream,
   upstreamBranchInputRef,
   upstreamManagerBranchName,
-  upstreamManagerDangerInput,
+  upstreamManagerDangerAck,
   upstreamManagerRemoteName,
 }: DetailAiCommitBranchManagerModalProps) {
   const { t } = useI18n()
@@ -204,18 +205,12 @@ export function DetailAiCommitBranchManagerModal({
               />
             </div>
             <div className="rounded-[14px] border border-[color:var(--color-destructive)]/28 bg-[color:var(--color-destructive-background)]/55 px-3 py-2">
-              <p className="text-[10.5px] text-[color:var(--color-destructive)]/92">
-                {t('detail.branchManagerDangerPrompt')}
-                <span className="ml-1 font-mono">{branchManagerDangerText}</span>
-              </p>
-              <input
-                type="text"
-                value={upstreamManagerDangerInput}
-                onChange={(event) => onChangeUpstreamManagerDangerInput(event.target.value)}
-                placeholder={branchManagerDangerText}
-                className="mt-2 h-8 w-full rounded-[10px] border border-[color:var(--color-destructive)]/28 bg-[color:var(--color-background)] px-2 font-mono text-[11.5px] text-[color:var(--color-foreground)] outline-none ring-[color:var(--color-ring)] focus:ring-2"
-                spellCheck={false}
-              />
+              <label className="flex cursor-pointer items-start gap-2 text-[10.5px] text-[color:var(--color-destructive)]/92">
+                <Checkbox className="mt-0.5 h-3.5 w-3.5 accent-[color:var(--color-destructive)]" checked={upstreamManagerDangerAck} onChange={(event) => onChangeUpstreamManagerDangerAck(event.target.checked)} />
+                <span>
+                  {t('detail.branchManagerDangerAck')} <span className="font-mono">{branchManagerDangerText}</span>
+                </span>
+              </label>
             </div>
           </div>
           {branchManagerError && <p className="mt-2 rounded-[12px] border border-[color:var(--color-destructive)]/30 bg-[color:var(--color-destructive-background)] px-3 py-2 text-[11px] text-[color:var(--color-destructive)]">{branchManagerError}</p>}
@@ -223,7 +218,7 @@ export function DetailAiCommitBranchManagerModal({
             <button
               type="button"
               className="inline-flex h-9 items-center justify-center rounded-full bg-primary px-4 text-xs font-medium text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={branchManagerLoading || !upstreamManagerBranchName.trim() || upstreamManagerDangerInput.trim() !== branchManagerDangerText}
+              disabled={branchManagerLoading || !upstreamManagerBranchName.trim() || !upstreamManagerDangerAck}
               onClick={onCreateRemoteBranchFromUpstream}
             >
               {branchManagerLoading ? t('detail.branchManagerCreating') : t('detail.branchManagerCreateRemoteBranch')}
@@ -231,7 +226,7 @@ export function DetailAiCommitBranchManagerModal({
             <button
               type="button"
               className="inline-flex h-9 items-center justify-center rounded-full bg-[color:var(--color-destructive)] px-4 text-xs font-medium text-white transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={branchManagerLoading || !upstreamManagerBranchName.trim() || upstreamManagerDangerInput.trim() !== branchManagerDangerText}
+              disabled={branchManagerLoading || !upstreamManagerBranchName.trim() || !upstreamManagerDangerAck}
               onClick={onSetUpstream}
             >
               {branchManagerLoading ? t('detail.branchManagerCreating') : t('detail.branchManagerBindUpstream')}

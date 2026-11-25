@@ -25,6 +25,8 @@ interface ContentSearchNodeExtras {
 interface CodeFileTreeProps {
   nodes: ProjectFileNode[]
   activeRelativePath: string | null
+  /** 当前活动文件存在未保存修改：行尾显示轻量圆点，弥补保存入口藏在悬浮头部的问题。 */
+  activeFileDirty?: boolean
   /** 外部展开状态（文件视图）；省略 = 内部展开模式：供全局搜索等虚拟树复用，默认全部展开、目录点击切换 arborist 内部展开态。 */
   expandedDirectories?: Set<string>
   onToggleDirectory?: (relativePath: string) => void
@@ -75,6 +77,9 @@ interface CodeFileTreeProps {
 
 interface FileTreeNodeRendererProps extends NodeRendererProps<ProjectFileNode> {
   activeRelativePath: string | null
+  /** 当前活动文件存在未保存修改（保存入口在悬浮头部，行尾圆点作为轻量提示）。 */
+  activeFileDirty: boolean
+  unsavedHint: string
   flatFileListMode: boolean
   /** 行点击统一分发（修饰键矩阵 §6.1），展开/折叠与打开逻辑由 CodeFileTree 持有。 */
   onRowClick: (event: ReactMouseEvent<HTMLElement>, node: ProjectFileNode) => void
@@ -220,7 +225,7 @@ function ensureTreeNodeVisibleInViewport(tree: TreeApi<ProjectFileNode>, relativ
   return true
 }
 
-function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, flatFileListMode, onRowClick, onOpenFileContextMenu, fileHoverCard, locatedFolderPath }: FileTreeNodeRendererProps) {
+function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, activeFileDirty, unsavedHint, flatFileListMode, onRowClick, onOpenFileContextMenu, fileHoverCard, locatedFolderPath }: FileTreeNodeRendererProps) {
   const data = node.data
   if (isPlaceholderNode(data)) {
     // 占位行不是真实节点：吞掉点击，防止漏到 arborist 行层 handleClick 把占位节点选上。
@@ -238,6 +243,7 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, fla
   const isDirectory = !flatFileListMode && data.kind === 'directory' && !isExcluded
   const isExpanded = isDirectory && node.isOpen
   const isActive = data.kind === 'file' && activeRelativePath === data.relativePath
+  const isDirtyRow = isActive && activeFileDirty
   const isSelected = node.isSelected
   const hasChildren = isDirectory && Boolean(data.hasChildren || (data.children?.length ?? 0) > 0)
   const rowLabel = flatFileListMode && isActive ? data.relativePath : data.name
@@ -308,6 +314,11 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, fla
           <span className="block min-w-0 truncate">{rowLabel}</span>
         </Tooltip>
       )}
+      {isDirtyRow && (
+        <Tooltip content={unsavedHint} interactive={false} className="ml-auto shrink-0">
+          <span className="code-tree-row-dirty-dot" role="img" aria-label={unsavedHint} />
+        </Tooltip>
+      )}
     </button>
   )
 
@@ -331,6 +342,7 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, fla
 export const CodeFileTree = memo(function CodeFileTree({
   nodes,
   activeRelativePath,
+  activeFileDirty = false,
   expandedDirectories,
   onToggleDirectory,
   onSelectFile,
@@ -825,7 +837,19 @@ export const CodeFileTree = memo(function CodeFileTree({
             onSelectedCountChange?.(selectedNodes.length)
           }}
         >
-          {(props) => <FileTreeNodeRenderer {...props} activeRelativePath={activeRelativePath} flatFileListMode={flatFileListMode} onRowClick={handleRowClick} onOpenFileContextMenu={handleOpenFileContextMenu} fileHoverCard={fileHoverCard} locatedFolderPath={locatedFolderPath} />}
+          {(props) => (
+            <FileTreeNodeRenderer
+              {...props}
+              activeRelativePath={activeRelativePath}
+              activeFileDirty={activeFileDirty}
+              unsavedHint={t('codeWorkspace.unsavedChanges')}
+              flatFileListMode={flatFileListMode}
+              onRowClick={handleRowClick}
+              onOpenFileContextMenu={handleOpenFileContextMenu}
+              fileHoverCard={fileHoverCard}
+              locatedFolderPath={locatedFolderPath}
+            />
+          )}
         </Tree>
       )}
       {contextMenu && contextMenuSnapshot && (

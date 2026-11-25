@@ -1,8 +1,9 @@
-import { ChevronLeft } from 'lucide-react'
+import { Settings } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { getCodexScopeCacheKey, resolveCodexScopeDescriptor } from '../../shared/codexScope'
 import type { AppCacheLocationConfig, AppCacheLocationInfo, AppLocale, BrowserDataCleanupResult, BrowserDataMaintenanceInfo, CloseWindowBehavior, LaunchOnLoginDisplayMode, LegacyUserDataMigrationInfo, ProjectFileExclusionsConfig } from '../../shared/types'
+import { AppRouteHeader } from '../components/AppRouteHeader'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Input } from '../components/ui/input'
 import { useI18n } from '../i18n'
@@ -360,14 +361,17 @@ export function SettingsPage() {
 
   return (
     <div className="h-full flex flex-col">
-      <header className="app-chrome flex min-h-[84px] items-center gap-4 px-8 py-4 shrink-0">
-        <button className="button-interactive p-2 rounded-full text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)] transition-colors" onClick={() => navigate('/')}>
-          <ChevronLeft className="w-5 h-5" strokeWidth={1.8} />
-        </button>
-        <h1 className="text-xl font-semibold text-[color:var(--color-foreground)] tracking-[-0.03em]">{t('settings.title')}</h1>
-      </header>
+      <AppRouteHeader
+        title={t('settings.title')}
+        icon={
+          <span className="quiet-control inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px]" style={{ color: 'var(--color-muted-foreground)' }}>
+            <Settings className="h-3.5 w-3.5" strokeWidth={1.8} />
+          </span>
+        }
+        onBack={() => navigate('/')}
+      />
 
-      <div className="flex-1 min-h-0 overflow-hidden px-8 pb-10 pt-10">
+      <div className="flex-1 min-h-0 overflow-hidden px-8 pb-10 pt-8">
         <div className="flex h-full min-h-0 min-w-0">
           <SettingsSidebar active={section} onSelect={(nextSection) => navigate(`/settings/${nextSection}`)} />
 

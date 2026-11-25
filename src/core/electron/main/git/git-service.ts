@@ -1,15 +1,39 @@
-import { createGitCommandRunner, DEFAULT_GIT_OUTPUT_LIMIT_BYTES, DEFAULT_GIT_OPERATION_TIMEOUT_MS, formatGitCommand, normalizeGitOperationOutput } from './git-command'
+import type { GitOperationRequest, GitOperationResult, GitStashDetailsResult, GitStashFileEntry, GitStatusOptimizationRequest, GitStatusOptimizationResult, GitStatusOptimizationState } from '../../../shared/types'
+import { type MainLocale, translateMain } from '../mainI18n'
+import { createGitCommandRunner, DEFAULT_GIT_OPERATION_TIMEOUT_MS, DEFAULT_GIT_OUTPUT_LIMIT_BYTES, formatGitCommand, normalizeGitOperationOutput } from './git-command'
 import { createGitFileOperations } from './git-file-operations'
 import { isValidGitBranchName, normalizeGitOperationRequest } from './git-operation-request'
 import { listGitRepositories } from './git-repositories'
-import { createGitSnapshotDedupe } from './git-snapshot-dedupe'
 import { createGitSnapshotReader } from './git-snapshot'
-import type { GitOperationRequest, GitOperationResult, GitStatusOptimizationRequest, GitStatusOptimizationResult, GitStatusOptimizationState } from '../../../shared/types'
-import { translateMain, type MainLocale } from '../mainI18n'
+import { createGitSnapshotDedupe } from './git-snapshot-dedupe'
 
 type GitServiceDependencies = {
   getDefaultWslDistro: () => string
   getLocale: () => MainLocale
+}
+
+const MAX_GIT_STASH_FILES = 200
+
+// 解析 git stash show --name-status -z：token 依次为 状态、路径（R/C 后跟原路径与新路径）。
+export function parseGitStashNameStatus(raw: string): { files: GitStashFileEntry[]; truncated: boolean } {
+  const tokens = raw.replace(/\r/g, '').split('\x00')
+  const files: GitStashFileEntry[] = []
+  let index = 0
+  while (index < tokens.length) {
+    const rawStatus = tokens[index++]?.trim() ?? ''
+    if (!rawStatus) continue
+    const status = rawStatus.charAt(0).toUpperCase()
+    const path = tokens[index++]
+    if (!path) break
+    if (status === 'R' || status === 'C') {
+      const nextPath = tokens[index++]
+      files.push({ path: nextPath || path, status })
+    } else {
+      files.push({ path, status })
+    }
+    if (files.length >= MAX_GIT_STASH_FILES) return { files, truncated: true }
+  }
+  return { files, truncated: false }
 }
 
 export function createGitService(deps: GitServiceDependencies) {
@@ -20,7 +44,7 @@ export function createGitService(deps: GitServiceDependencies) {
   // 快照 in-flight 去重（阶段 3 §4.1）：只读并发共享，mutation 写入口失效；light 与 full 不互享。
   const gitSnapshotDedupe = createGitSnapshotDedupe({ readGitRepositorySnapshot, getDefaultWslDistro })
   const readGitSnapshotDeduped = gitSnapshotDedupe.readGitSnapshot
-  const { getGitConflictFile, getGitFileDiff, resolveGitConflictFile, setGitFileStage } = createGitFileOperations({
+  const { getGitConflictFile, getGitFileDiff, getGitFileDiffSides, resolveGitConflictFile, setGitFileStage } = createGitFileOperations({
     runner: gitCommandRunner,
     getLocale: deps.getLocale,
     readGitRepositorySnapshot: readGitSnapshotDeduped,
@@ -79,6 +103,59 @@ export function createGitService(deps: GitServiceDependencies) {
     const setSkipReason = (code: GitOperationResult['skipReason'], fallback: string) => {
       skipCode = code
       skipReason = fallback
+    }
+
+    // switch / switch-stash 共用的目标解析：返回按顺序执行的 switch 命令列表，失败时已写入 skipReason。
+    const planSwitchCommands = (): string[][] | null => {
+      if (hasConflicts) {
+        setSkipReason('conflicts-present', 'Resolve conflicts before switching branch.')
+        return null
+      }
+      if (!targetBranch) {
+        setSkipReason('target-required', 'Select a branch to switch to.')
+        return null
+      }
+      if (targetBranch === currentBranch) {
+        setSkipReason('already-on-target', 'Already on the selected branch.')
+        return null
+      }
+
+      if (localBranchSet.has(targetBranch)) {
+        return [['switch', targetBranch]]
+      }
+
+      const remoteMatch = targetBranch.match(/^([^/]+)\/(.+)$/)
+      if (!remoteMatch) {
+        setSkipReason('target-not-found', 'Target branch must be a local branch name or a remote-qualified branch like origin/feature/x.')
+        return null
+      }
+
+      const remoteRef = targetBranch
+      const localBranchName = remoteMatch[2]
+      resolvedTargetBranch = localBranchName
+
+      if (!isValidGitBranchName(localBranchName)) {
+        setSkipReason('other', `Invalid local branch name derived from remote ref: ${localBranchName}.`)
+        return null
+      }
+
+      if (!remoteBranchSet.has(remoteRef)) {
+        if (localBranchSet.has(localBranchName)) {
+          setSkipReason('other', `Remote branch ${remoteRef} not found, cannot rebind upstream for existing local branch ${localBranchName}.`)
+          return null
+        }
+        setSkipReason('target-not-found', `Remote branch ${remoteRef} not found.`)
+        return null
+      }
+
+      if (localBranchSet.has(localBranchName)) {
+        return [
+          ['switch', localBranchName],
+          ['branch', `--set-upstream-to=${remoteRef}`, localBranchName],
+        ]
+      }
+
+      return [['switch', '--track', targetBranch]]
     }
 
     switch (operation) {
@@ -147,57 +224,39 @@ export function createGitService(deps: GitServiceDependencies) {
         break
       }
       case 'switch': {
+        const commands = planSwitchCommands()
+        if (!commands) break
+        if (commands.length === 1) {
+          args = commands[0]
+        } else {
+          commandSequence = commands
+        }
+        break
+      }
+      case 'switch-stash': {
+        if (!hasWorkingTreeChanges) {
+          setSkipReason('clean-worktree', 'Working tree is clean, nothing to stash. Use switch instead.')
+          break
+        }
+        const commands = planSwitchCommands()
+        if (!commands) break
+        commandSequence = [['stash', 'push', '--include-untracked', '-m', `ide: stash before switching to ${resolvedTargetBranch}`], ...commands]
+        break
+      }
+      case 'stash-pop': {
         if (hasConflicts) {
-          setSkipReason('conflicts-present', 'Resolve conflicts before switching branch.')
+          setSkipReason('conflicts-present', 'Resolve conflicts before restoring the stash.')
           break
         }
-        if (!targetBranch) {
-          setSkipReason('target-required', 'Select a branch to switch to.')
+        if (hasWorkingTreeChanges) {
+          setSkipReason('dirty-worktree', 'Working tree is not clean. Commit, stash, or discard changes before restoring the stash.')
           break
         }
-        if (targetBranch === currentBranch) {
-          setSkipReason('already-on-target', 'Already on the selected branch.')
+        if (!snapshot.hasStash) {
+          setSkipReason('no-stash', 'No stash entry to restore.')
           break
         }
-
-        if (localBranchSet.has(targetBranch)) {
-          args = ['switch', targetBranch]
-          break
-        }
-
-        const remoteMatch = targetBranch.match(/^([^/]+)\/(.+)$/)
-        if (!remoteMatch) {
-          setSkipReason('target-not-found', 'Target branch must be a local branch name or a remote-qualified branch like origin/feature/x.')
-          break
-        }
-
-        const remoteRef = targetBranch
-        const localBranchName = remoteMatch[2]
-        resolvedTargetBranch = localBranchName
-
-        if (!isValidGitBranchName(localBranchName)) {
-          setSkipReason('other', `Invalid local branch name derived from remote ref: ${localBranchName}.`)
-          break
-        }
-
-        if (!remoteBranchSet.has(remoteRef)) {
-          if (localBranchSet.has(localBranchName)) {
-            setSkipReason('other', `Remote branch ${remoteRef} not found, cannot rebind upstream for existing local branch ${localBranchName}.`)
-            break
-          }
-          setSkipReason('target-not-found', `Remote branch ${remoteRef} not found.`)
-          break
-        }
-
-        if (localBranchSet.has(localBranchName)) {
-          commandSequence = [
-            ['switch', localBranchName],
-            ['branch', `--set-upstream-to=${remoteRef}`, localBranchName],
-          ]
-          break
-        }
-
-        args = ['switch', '--track', targetBranch]
+        args = ['stash', 'pop']
         break
       }
       case 'commit': {
@@ -392,6 +451,41 @@ export function createGitService(deps: GitServiceDependencies) {
     }
   }
 
+  // 恢复暂存前的详情读取（按需调用，不参与快照刷新）：标题 + 将被恢复的文件清单。
+  async function getGitStashDetails(repoRootInput: string): Promise<GitStashDetailsResult> {
+    const repoRoot = (repoRootInput || '').trim()
+    if (!repoRoot) {
+      return { repoRoot, ok: false, files: [], error: 'Repository root is required.' }
+    }
+
+    const stashRef = await runGitCommand(repoRoot, ['rev-parse', '--verify', 'refs/stash'])
+    if (stashRef.code !== 0) {
+      return { repoRoot, ok: true, files: [] }
+    }
+
+    const [subjectResult, includeUntrackedResult] = await Promise.all([runGitCommand(repoRoot, ['stash', 'list', '-1', '--format=%s']), runGitCommand(repoRoot, ['stash', 'show', '--include-untracked', '--name-status', '-z'])])
+    // 旧版 git 不支持 stash show --include-untracked，退化为仅已跟踪文件。
+    const filesResult = includeUntrackedResult.code === 0 ? includeUntrackedResult : await runGitCommand(repoRoot, ['stash', 'show', '--name-status', '-z'])
+    if (filesResult.code !== 0) {
+      return {
+        repoRoot,
+        ok: false,
+        files: [],
+        error: normalizeGitOperationOutput(filesResult.stdout, filesResult.stderr),
+      }
+    }
+
+    const subject = subjectResult.code === 0 ? subjectResult.stdout.replace(/\r/g, '').trim() : ''
+    const { files, truncated } = parseGitStashNameStatus(filesResult.stdout)
+    return {
+      repoRoot,
+      ok: true,
+      files,
+      ...(subject ? { subject } : {}),
+      ...(truncated ? { truncated } : {}),
+    }
+  }
+
   // 大仓库 status 加速（阶段 6 §7）：opt-in，读写仓库本地 Git 配置。
   // 全部走 --local：仓库外会直接失败，绝不写入全局/系统配置（plan 1.2 红线）。
   // -uall 保持不变（不降级为 -uno）。
@@ -454,8 +548,10 @@ export function createGitService(deps: GitServiceDependencies) {
     getGitStatusOptimization,
     setGitStatusOptimization,
     runGitOperation,
+    getGitStashDetails,
     setGitFileStage,
     getGitFileDiff,
+    getGitFileDiffSides,
     getGitConflictFile,
     resolveGitConflictFile,
   }

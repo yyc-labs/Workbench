@@ -1,7 +1,7 @@
 export const learningMessages = {
   'en-US': {
     learning: {
-      header: { subtitle: 'Keep long-term study notes and reusable references in Markdown.', createNote: 'New Note' },
+      header: { createNote: 'New Note' },
       toolbar: { viewLabel: 'Learning view', browserAiPreferences: 'Browser AI preferences', browserScreenshot: 'Capture a long screenshot of the browser page' },
       browserScreenshot: {
         kicker: 'Browser capture',
@@ -436,7 +436,7 @@ export const learningMessages = {
   },
   'zh-CN': {
     learning: {
-      header: { subtitle: '用 Markdown 长期保存和整理你的学习记录', createNote: '新建笔记' },
+      header: { createNote: '新建笔记' },
       toolbar: { viewLabel: '学习中心视图', browserAiPreferences: '浏览器 AI 偏好设置', browserScreenshot: '截取浏览器网页长图' },
       browserScreenshot: {
         kicker: '浏览器截图',

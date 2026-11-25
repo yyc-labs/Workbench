@@ -53,6 +53,8 @@ import type {
   GitConflictFileResult,
   GitFileDiffRequest,
   GitFileDiffResult,
+  GitFileDiffSidesRequest,
+  GitFileDiffSidesResult,
   GitOperationRequest,
   GitOperationResult,
   GitRepositoryListResult,
@@ -61,6 +63,7 @@ import type {
   GitResolveConflictResult,
   GitSetFileStageRequest,
   GitSetFileStageResult,
+  GitStashDetailsResult,
   GitStatusOptimizationRequest,
   GitStatusOptimizationResult,
   GitStatusOptimizationState,
@@ -215,6 +218,7 @@ export interface CoreElectronApi {
   toggleMaximizeWindow: () => Promise<boolean>
   closeWindow: () => Promise<boolean>
   isWindowMaximized: () => Promise<boolean>
+  setWindowPosition: (x: number, y: number) => Promise<boolean>
   openAppViewWindow: (viewPath: AppViewPath) => Promise<boolean>
   hasAppViewWindow: (viewPath: AppViewPath) => Promise<boolean>
   trayPanelShowMainWindow: () => Promise<boolean>
@@ -265,8 +269,10 @@ export interface GitElectronApi {
   getGitStatusOptimization: (repoRoot: string) => Promise<GitStatusOptimizationState>
   setGitStatusOptimization: (request: GitStatusOptimizationRequest) => Promise<GitStatusOptimizationResult>
   runGitOperation: (request: GitOperationRequest) => Promise<GitOperationResult>
+  getGitStashDetails: (repoRoot: string) => Promise<GitStashDetailsResult>
   setGitFileStage: (request: GitSetFileStageRequest) => Promise<GitSetFileStageResult>
   getGitFileDiff: (request: GitFileDiffRequest) => Promise<GitFileDiffResult>
+  getGitFileDiffSides: (request: GitFileDiffSidesRequest) => Promise<GitFileDiffSidesResult>
   getGitConflictFile: (request: GitConflictFileRequest) => Promise<GitConflictFileResult>
   resolveGitConflictFile: (request: GitResolveConflictRequest) => Promise<GitResolveConflictResult>
 }

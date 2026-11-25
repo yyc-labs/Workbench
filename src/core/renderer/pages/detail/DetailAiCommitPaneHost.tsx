@@ -1,58 +1,20 @@
 import { useEffect, useMemo, useRef } from 'react'
 import type { AiCommitConfig } from '../../../shared/types'
-import type { ProjectPanePreload } from '../../components/ProjectPaneTabs'
 import { useI18n } from '../../i18n'
 import { detectProjectEnvironment } from '../../lib/projectEnvironment'
 import { useAppStore } from '../../stores/appStore'
 import { DetailAiCommitPanel } from './DetailAiCommitPanel'
-import type { ProjectLinkItem } from './detail.aiCommitPanel.types'
 import { useAiCommitFlow } from './useAiCommitFlow'
 
 type DetailAiCommitPaneHostProps = {
   projectId: string
   projectPath: string
-  projectHeaderCollapsed: boolean
-  projectName: string
-  projectLinkItems: ProjectLinkItem[]
-  hasProjectDocLinks?: boolean
-  projectLinkTagOptions: ReadonlyArray<{ value: string; label: string }>
-  projectDevUrlActionVisible?: boolean
-  projectDevUrlPending?: boolean
-  projectDevUrlReady?: boolean
   aiCommitConfig: AiCommitConfig | undefined
   activePane: 'code' | 'aicommit'
-  onPreloadPane?: ProjectPanePreload
-  onSwitchPane: (pane: 'code' | 'aicommit') => void
-  onStartAndOpenDevUrl?: () => void | Promise<unknown>
-  onOpenStartupLogs?: () => void
-  onOpenTranscript: () => void
-  onOpenSessions: () => void
-  onOpenProjectLinksManager: () => void
   onCloseProjectContextMenu: () => void
 }
 
-export function DetailAiCommitPaneHost({
-  projectId,
-  projectPath,
-  projectHeaderCollapsed,
-  projectName,
-  projectLinkItems,
-  hasProjectDocLinks = false,
-  projectLinkTagOptions,
-  projectDevUrlActionVisible = false,
-  projectDevUrlPending = false,
-  projectDevUrlReady = false,
-  aiCommitConfig,
-  activePane,
-  onPreloadPane,
-  onSwitchPane,
-  onStartAndOpenDevUrl,
-  onOpenStartupLogs,
-  onOpenTranscript,
-  onOpenSessions,
-  onOpenProjectLinksManager,
-  onCloseProjectContextMenu,
-}: DetailAiCommitPaneHostProps) {
+export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig, activePane, onCloseProjectContextMenu }: DetailAiCommitPaneHostProps) {
   const { t } = useI18n()
   const toolProcessId = useMemo(() => `${projectId}::toolbox`, [projectId])
   const toolProcessStatus = useAppStore((s) => s.processes[toolProcessId]?.status ?? 'stopped')
@@ -77,7 +39,6 @@ export function DetailAiCommitPaneHost({
     gitRepositories,
     gitRepositoriesLoading,
     gitRepositoriesError,
-    gitRepositoriesTruncated,
     selectedGitRepositoryId,
     setSelectedGitRepositoryId,
     refreshGitRepositories,
@@ -216,22 +177,7 @@ export function DetailAiCommitPaneHost({
 
       <DetailAiCommitPanel
         projectId={projectId}
-        projectHeaderCollapsed={projectHeaderCollapsed}
-        projectName={projectName}
-        projectLinkItems={projectLinkItems}
-        hasProjectDocLinks={hasProjectDocLinks}
-        projectLinkTagOptions={projectLinkTagOptions}
-        projectDevUrlActionVisible={projectDevUrlActionVisible}
-        projectDevUrlPending={projectDevUrlPending}
-        projectDevUrlReady={projectDevUrlReady}
         activePane={activePane}
-        onPreloadPane={onPreloadPane}
-        onSwitchPane={onSwitchPane}
-        onStartAndOpenDevUrl={onStartAndOpenDevUrl}
-        onOpenStartupLogs={onOpenStartupLogs}
-        onOpenTranscript={onOpenTranscript}
-        onOpenSessions={onOpenSessions}
-        onOpenProjectLinksManager={onOpenProjectLinksManager}
         jumpToAiLogToken={jumpToAiLogToken}
         flowNodes={flowNodes}
         aiRawText={aiRawText}
@@ -243,7 +189,6 @@ export function DetailAiCommitPaneHost({
         gitRepositories={gitRepositories}
         gitRepositoriesLoading={gitRepositoriesLoading}
         gitRepositoriesError={gitRepositoriesError}
-        gitRepositoriesTruncated={gitRepositoriesTruncated}
         selectedGitRepositoryId={selectedGitRepositoryId}
         onChangeGitRepository={setSelectedGitRepositoryId}
         onRefreshGitRepositories={() => void refreshGitRepositories()}

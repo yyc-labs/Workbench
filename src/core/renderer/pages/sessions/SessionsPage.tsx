@@ -41,8 +41,6 @@ export function SessionsPage() {
   return (
     <ProjectPageShell
       title={project ? projectDisplayName(project) : t('common.workspace')}
-      path={project?.path}
-      titleMeta={<p className="mt-0.5 text-[11px] text-[color:var(--color-muted-foreground)]/85">{t('agentHistory.tab')}</p>}
       onBack={() => navigateToPane('code')}
       activePane="sessions"
       onPreloadPane={preloadProjectPane}
@@ -60,7 +58,7 @@ export function SessionsPage() {
         }}
       >
         {projectId && project ? (
-          <SessionHistoryPanel projectId={projectId} projectPath={project.path} headerCollapsed={projectHeaderCollapsed} projectName={projectDisplayName(project)} headerTabs={<ProjectPaneTabs activePane="sessions" onPreloadPane={preloadProjectPane} onSelectPane={handleSelectPane} />} />
+          <SessionHistoryPanel projectId={projectId} projectPath={project.path} headerCollapsed={false} projectName={projectDisplayName(project)} headerTabs={<ProjectPaneTabs activePane="sessions" onPreloadPane={preloadProjectPane} onSelectPane={handleSelectPane} />} />
         ) : (
           <div className="flex flex-1 items-center justify-center text-sm text-[color:var(--color-muted-foreground)]">{t('common.workspace')}</div>
         )}

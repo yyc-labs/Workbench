@@ -41,6 +41,7 @@ export function ProjectPaneTabs({ activePane, onPreloadPane, onSelectPane }: Pro
         type="button"
         role="tab"
         aria-selected={activePane === 'code'}
+        title={t('codeWorkspace.codeTab')}
         className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors ${activePane === 'code' ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
         onFocus={() => {
           preloadIntent('code')
@@ -53,12 +54,13 @@ export function ProjectPaneTabs({ activePane, onPreloadPane, onSelectPane }: Pro
         onClick={() => selectPane('code')}
       >
         <Code2 className="h-3.5 w-3.5" />
-        {t('codeWorkspace.codeTab')}
+        <span className="app-route-card__label">{t('codeWorkspace.codeTab')}</span>
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={activePane === 'aicommit'}
+        title={t('codeWorkspace.aiCommitTab')}
         className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors ${activePane === 'aicommit' ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
         onFocus={() => {
           preloadIntent('aicommit')
@@ -71,12 +73,13 @@ export function ProjectPaneTabs({ activePane, onPreloadPane, onSelectPane }: Pro
         onClick={() => selectPane('aicommit')}
       >
         <Bot className="h-3.5 w-3.5" />
-        {t('codeWorkspace.aiCommitTab')}
+        <span className="app-route-card__label">{t('codeWorkspace.aiCommitTab')}</span>
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={activePane === 'transcript'}
+        title={t('detail.transcript')}
         className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors ${activePane === 'transcript' ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
         onFocus={() => {
           preloadIntent('transcript')
@@ -89,12 +92,13 @@ export function ProjectPaneTabs({ activePane, onPreloadPane, onSelectPane }: Pro
         onClick={() => selectPane('transcript')}
       >
         <FileText className="h-3.5 w-3.5" />
-        {t('detail.transcript')}
+        <span className="app-route-card__label">{t('detail.transcript')}</span>
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={activePane === 'sessions'}
+        title={t('agentHistory.tab')}
         className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors ${activePane === 'sessions' ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
         onFocus={() => {
           preloadIntent('sessions')
@@ -107,7 +111,7 @@ export function ProjectPaneTabs({ activePane, onPreloadPane, onSelectPane }: Pro
         onClick={() => selectPane('sessions')}
       >
         <History className="h-3.5 w-3.5" />
-        {t('agentHistory.tab')}
+        <span className="app-route-card__label">{t('agentHistory.tab')}</span>
       </button>
     </div>
   )
