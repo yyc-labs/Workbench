@@ -130,6 +130,7 @@ function DetailAiCommitPanel({
   const [commitUndoRemainingMs, setCommitUndoRemainingMs] = useState(0)
   const [commitUndoRunning, setCommitUndoRunning] = useState(false)
   const [workflowConfirmAck, setWorkflowConfirmAck] = useState(false)
+  const [lastDiffFilePath, setLastDiffFilePath] = useState<string | null>(null)
 
   const branch = gitSnapshot?.branch
   const changedFiles = gitSnapshot?.changedFiles ?? []
@@ -430,6 +431,7 @@ function DetailAiCommitPanel({
     if (activePane === 'aicommit') return
     setCommitUndo(null)
     setCommitUndoRemainingMs(0)
+    setLastDiffFilePath(null)
     setMergeSearchValue('')
     setOperationConfirm(null)
     setOperationConfirmAck(false)
@@ -659,10 +661,24 @@ function DetailAiCommitPanel({
     (filePath: string) => {
       if (!changedFilesMap.has(filePath)) return
       setFileActionError(null)
+      setLastDiffFilePath(filePath)
       openDiffViewForFile(filePath)
     },
     [changedFilesMap, openDiffViewForFile],
   )
+
+  // Esc 收起 diff 编辑器；冲突文件（可能有未保存草稿）或弹窗/浮层在消费 Esc 时不响应。
+  useEffect(() => {
+    if (!diffViewOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (activeDiffFile?.scope === 'conflicted') return
+      if (document.querySelector('[role="dialog"]')) return
+      handleDiffViewClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [activeDiffFile, diffViewOpen, handleDiffViewClose])
 
   const requestGitOperation = (operation: PanelGitOperationKind) => {
     const state = operationStates[operation]
@@ -885,6 +901,7 @@ function DetailAiCommitPanel({
                 conflictedCount={conflictedCount}
                 fileActionError={fileActionError}
                 gitSnapshotLoading={isGitSnapshotChecking}
+                lastViewedFilePath={lastDiffFilePath}
                 onRefresh={onRefreshGitSnapshot}
                 onSelectFile={handleOpenDiffForFile}
                 onSetAllFilesStaged={setAllFilesStaged}

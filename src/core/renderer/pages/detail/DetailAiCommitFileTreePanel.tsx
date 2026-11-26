@@ -16,6 +16,7 @@ type DetailAiCommitFileTreePanelProps = {
   conflictedCount: number
   fileActionError: string | null
   gitSnapshotLoading: boolean
+  lastViewedFilePath: string | null
   onRefresh: () => void
   onSelectFile: (filePath: string) => void
   onSetAllFilesStaged: (stage: boolean) => Promise<void> | void
@@ -70,6 +71,7 @@ function FileTreeFileRow({
   bulkStageAction,
   depth,
   file,
+  lastViewed,
   onSelectFile,
   onSetFileStaged,
   stagingFilePath,
@@ -78,6 +80,7 @@ function FileTreeFileRow({
   bulkStageAction: 'stage' | 'unstage' | null
   depth: number
   file: GitChangedFile
+  lastViewed: boolean
   onSelectFile: (filePath: string) => void
   onSetFileStaged: (file: GitChangedFile, stage: boolean) => Promise<void> | void
   stagingFilePath: string | null
@@ -96,6 +99,7 @@ function FileTreeFileRow({
           {CHANGE_LETTER[file.kind]}
         </span>
         <span className={`min-w-0 flex-1 truncate font-mono text-[12px] leading-5 ${active ? 'text-[color:var(--color-primary)]' : 'text-[color:var(--color-foreground)]'}`}>{file.path.split('/').pop() || file.path}</span>
+        {lastViewed && <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-[color:var(--color-primary)]/55" />}
         {isBusy && <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[color:var(--color-muted-foreground)]" />}
       </button>
       <div className={`flex shrink-0 items-center gap-0.5 ${active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'}`}>
@@ -126,7 +130,22 @@ function FileTreeFileRow({
   )
 }
 
-export function DetailAiCommitFileTreePanel({ activeFilePath, bulkStageAction, changedFileCount, changedFiles, changedFilesSuppressed, conflictedCount, fileActionError, gitSnapshotLoading, onRefresh, onSelectFile, onSetAllFilesStaged, onSetFileStaged, stagingFilePath }: DetailAiCommitFileTreePanelProps) {
+export function DetailAiCommitFileTreePanel({
+  activeFilePath,
+  bulkStageAction,
+  changedFileCount,
+  changedFiles,
+  changedFilesSuppressed,
+  conflictedCount,
+  fileActionError,
+  gitSnapshotLoading,
+  lastViewedFilePath,
+  onRefresh,
+  onSelectFile,
+  onSetAllFilesStaged,
+  onSetFileStaged,
+  stagingFilePath,
+}: DetailAiCommitFileTreePanelProps) {
   const { t } = useI18n()
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set())
   const tree = useMemo(() => buildChangedFileTree(changedFiles), [changedFiles])
@@ -149,7 +168,19 @@ export function DetailAiCommitFileTreePanel({ activeFilePath, bulkStageAction, c
   const renderNodes = (nodes: ChangedFileTreeNode[], depth: number): ReactNode =>
     nodes.map((node) => {
       if (node.kind === 'file') {
-        return <FileTreeFileRow key={`f:${node.file.path}`} active={activeFilePath === node.file.path} bulkStageAction={bulkStageAction} depth={depth} file={node.file} onSelectFile={onSelectFile} onSetFileStaged={onSetFileStaged} stagingFilePath={stagingFilePath} />
+        return (
+          <FileTreeFileRow
+            key={`f:${node.file.path}`}
+            active={activeFilePath === node.file.path}
+            bulkStageAction={bulkStageAction}
+            depth={depth}
+            file={node.file}
+            lastViewed={lastViewedFilePath === node.file.path && activeFilePath !== node.file.path}
+            onSelectFile={onSelectFile}
+            onSetFileStaged={onSetFileStaged}
+            stagingFilePath={stagingFilePath}
+          />
+        )
       }
       const collapsed = collapsedDirs.has(node.path)
       return (
