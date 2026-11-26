@@ -1,8 +1,10 @@
 import { Keyboard, MousePointer2, TerminalSquare } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { FLOATING_TERMINAL_TOGGLE_ACCELERATORS, type FloatingTerminalToggleAccelerator, type ShortcutPreferencesConfig } from '../../../shared/types'
 import { Select, type SelectOption } from '../../components/ui/select'
+import { Slider } from '../../components/ui/slider'
 import { useI18n } from '../../i18n'
+import { clampHistoryStepDistance, computeHistorySteps, GESTURE_HISTORY_STEP_DISTANCE, GESTURE_HISTORY_STEP_DISTANCE_MAX, GESTURE_HISTORY_STEP_DISTANCE_MIN, resolveHistoryScrub } from '../../lib/mouseGestureRecognition'
 
 const FLOATING_TERMINAL_ACCELERATOR_OPTION_KEYS: Record<FloatingTerminalToggleAccelerator, string> = {
   'CommandOrControl+J': 'j',
@@ -11,9 +13,21 @@ const FLOATING_TERMINAL_ACCELERATOR_OPTION_KEYS: Record<FloatingTerminalToggleAc
   disabled: 'disabled',
 }
 
+/** 演示条只画这么多格：再多也只是为了让人摸到「一格多远」，不需要复刻 60 格上限。 */
+const DEMO_CAPACITY = 4
+const DEMO_OFFSETS = (() => {
+  const offsets: number[] = []
+  for (let i = -DEMO_CAPACITY; i <= DEMO_CAPACITY; i += 1) {
+    if (i !== 0) offsets.push(i)
+  }
+  return offsets
+})()
+
 type SettingsShortcutsPanelProps = {
   shortcutPreferences?: ShortcutPreferencesConfig
   onSave: (shortcutPreferences: ShortcutPreferencesConfig) => Promise<void> | void
+  gestureHistoryStepDistance?: number
+  onSaveGestureHistoryStepDistance?: (distance: number) => Promise<void> | void
 }
 
 type ShortcutGuideItem = {
@@ -21,6 +35,7 @@ type ShortcutGuideItem = {
   trigger: string
   titleKey: string
   descriptionKey: string
+  detail?: ReactNode
 }
 
 type ShortcutGuideCard = {
@@ -54,6 +69,7 @@ function ShortcutGuideCardView({ card, t }: { card: ShortcutGuideCard; t: (key: 
               <span className="text-sm font-medium text-[color:var(--color-foreground)]">{t(item.titleKey)}</span>
             </div>
             <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t(item.descriptionKey)}</p>
+            {item.detail}
           </div>
         ))}
       </div>
@@ -61,12 +77,130 @@ function ShortcutGuideCardView({ card, t }: { card: ShortcutGuideCard; t: (key: 
   )
 }
 
-function SettingsShortcutsPanel({ shortcutPreferences, onSave }: SettingsShortcutsPanelProps) {
+/**
+ * 每格像素数：滑杆改的是本地草稿，松手才落盘，避免拖动过程中每帧一次 IPC；
+ * 下方演示条复用与手势完全相同的 resolveHistoryScrub + computeHistorySteps，
+ * 所以这里摸到的手感就是实机上的手感。
+ */
+function GestureStepDistanceControl({ distance, busy, onCommit }: { distance: number; busy: boolean; onCommit: (distance: number) => void }) {
+  const { t } = useI18n()
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const [draft, setDraft] = useState(distance)
+  const [anchorX, setAnchorX] = useState<number | null>(null)
+  const [cursorX, setCursorX] = useState(0)
+
+  useEffect(() => setDraft(distance), [distance])
+  useEffect(() => {
+    const stop = () => setAnchorX(null)
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
+    return () => {
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+    }
+  }, [])
+
+  const relativeX = (clientX: number) => {
+    const rect = trackRef.current?.getBoundingClientRect()
+    return rect ? clientX - rect.left : 0
+  }
+
+  const scrub = anchorX === null ? null : resolveHistoryScrub(anchorX, cursorX, 'back')
+  const steps = scrub ? computeHistorySteps(scrub.travel, DEMO_CAPACITY, draft) : 0
+  const settled = scrub !== null && scrub.travel > 0
+
+  return (
+    <div className="gesture-step-control">
+      <div className="gesture-step-control__head">
+        <span className="gesture-step-control__label">{t('settings.shortcuts.gestureStepDistance.label')}</span>
+        <span className="gesture-step-control__value">{draft} px</span>
+        {draft !== GESTURE_HISTORY_STEP_DISTANCE ? (
+          <button type="button" className="gesture-step-control__reset" disabled={busy} onClick={() => onCommit(GESTURE_HISTORY_STEP_DISTANCE)} title={t('settings.shortcuts.gestureStepDistance.resetHint')}>
+            {t('settings.shortcuts.gestureStepDistance.reset')}
+          </button>
+        ) : null}
+      </div>
+
+      <Slider
+        className="gesture-step-control__slider"
+        min={GESTURE_HISTORY_STEP_DISTANCE_MIN}
+        max={GESTURE_HISTORY_STEP_DISTANCE_MAX}
+        step={4}
+        value={draft}
+        disabled={busy}
+        aria-label={t('settings.shortcuts.gestureStepDistance.label')}
+        onValueChange={(value) => setDraft(clampHistoryStepDistance(value))}
+        onValueCommit={(value) => onCommit(clampHistoryStepDistance(value))}
+      />
+
+      <div className="gesture-step-control__scale">
+        <span>{GESTURE_HISTORY_STEP_DISTANCE_MIN} px</span>
+        <span>{t('settings.shortcuts.gestureStepDistance.hint')}</span>
+        <span>{GESTURE_HISTORY_STEP_DISTANCE_MAX} px</span>
+      </div>
+
+      <div
+        ref={trackRef}
+        className="gesture-step-demo"
+        onPointerDown={(event) => {
+          event.currentTarget.setPointerCapture(event.pointerId)
+          const x = relativeX(event.clientX)
+          setAnchorX(x)
+          setCursorX(x)
+        }}
+        onPointerMove={(event) => {
+          if (anchorX === null) return
+          setCursorX(relativeX(event.clientX))
+        }}
+      >
+        {anchorX === null ? (
+          <span className="gesture-step-demo__idle">{t('settings.shortcuts.gestureStepDistance.demoIdle')}</span>
+        ) : (
+          <>
+            {DEMO_OFFSETS.map((offset) => {
+              const active = settled && (offset < 0 ? scrub.direction === 'back' : scrub.direction === 'forward') && steps >= Math.abs(offset)
+              return (
+                <span key={offset} className={`gesture-step-demo__tick${active ? ' is-active' : ''}${offset < 0 ? ' is-back' : ' is-forward'}`} style={{ left: `${anchorX + offset * draft}px` }}>
+                  <i />
+                  <em>{Math.abs(offset)}</em>
+                </span>
+              )
+            })}
+            <span className="gesture-step-demo__anchor" style={{ left: `${anchorX}px` }} />
+            <span className={`gesture-step-demo__cursor${settled ? (scrub.direction === 'back' ? ' is-back' : ' is-forward') : ''}`} style={{ left: `${cursorX}px` }} />
+          </>
+        )}
+        <span className="gesture-step-demo__readout">{steps > 0 ? t(settled && scrub.direction === 'back' ? 'settings.shortcuts.gestureStepDistance.demoBack' : 'settings.shortcuts.gestureStepDistance.demoForward', { count: steps }) : t('settings.shortcuts.gestureStepDistance.demoPending')}</span>
+      </div>
+    </div>
+  )
+}
+
+function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistoryStepDistance, onSaveGestureHistoryStepDistance }: SettingsShortcutsPanelProps) {
   const { t } = useI18n()
   const [openViewer, setOpenViewer] = useState(Boolean(shortcutPreferences?.quickTranscriptCaptureOpenViewer))
   const [floatingTerminalAccelerator, setFloatingTerminalAccelerator] = useState<FloatingTerminalToggleAccelerator>(shortcutPreferences?.floatingTerminalToggleAccelerator ?? 'CommandOrControl+J')
   const [saving, setSaving] = useState(false)
+  const [gestureStepSaving, setGestureStepSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const stepDistanceBusy = saving || gestureStepSaving
+
+  const handleGestureStepDistanceCommit = async (next: number) => {
+    if (!onSaveGestureHistoryStepDistance) return
+    // 滑杆的 pointerup 与随后失焦都会回调同一个值，落盘一次就够。
+    if (next === clampHistoryStepDistance(gestureHistoryStepDistance ?? GESTURE_HISTORY_STEP_DISTANCE)) return
+    setGestureStepSaving(true)
+    setSaveError(null)
+    try {
+      await onSaveGestureHistoryStepDistance(next)
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : t('settings.shortcuts.saveError'))
+    } finally {
+      setGestureStepSaving(false)
+    }
+  }
+
+  const stepDistanceControl = onSaveGestureHistoryStepDistance ? <GestureStepDistanceControl distance={clampHistoryStepDistance(gestureHistoryStepDistance ?? GESTURE_HISTORY_STEP_DISTANCE)} busy={stepDistanceBusy} onCommit={(value) => void handleGestureStepDistanceCommit(value)} /> : null
 
   const keyboardCards: ShortcutGuideCard[] = [
     {
@@ -280,6 +414,13 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave }: SettingsShortcu
           descriptionKey: 'settings.shortcuts.items.gestureBackForward.description',
         },
         {
+          id: 'gesture-history-jump',
+          trigger: t('settings.shortcuts.gestureTriggers.historyJump'),
+          titleKey: 'settings.shortcuts.items.gestureHistoryJump.title',
+          descriptionKey: 'settings.shortcuts.items.gestureHistoryJump.description',
+          detail: stepDistanceControl,
+        },
+        {
           id: 'gesture-recent',
           trigger: t('settings.shortcuts.gestureTriggers.recent'),
           titleKey: 'settings.shortcuts.items.gestureRecent.title',
@@ -290,12 +431,6 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave }: SettingsShortcu
           trigger: t('settings.shortcuts.gestureTriggers.terminalPanel'),
           titleKey: 'settings.shortcuts.items.gestureTerminalPanel.title',
           descriptionKey: 'settings.shortcuts.items.gestureTerminalPanel.description',
-        },
-        {
-          id: 'gesture-home',
-          trigger: t('settings.shortcuts.gestureTriggers.home'),
-          titleKey: 'settings.shortcuts.items.gestureHome.title',
-          descriptionKey: 'settings.shortcuts.items.gestureHome.description',
         },
         {
           id: 'gesture-project-header',

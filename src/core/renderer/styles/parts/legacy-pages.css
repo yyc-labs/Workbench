@@ -223,3 +223,174 @@
 /* .xterm-container {
   background: #343840;
 } */
+
+/* 设置 → 右键手势：历史轨道「每格宽度」滑杆与上手演示条。 */
+.gesture-step-control {
+  margin-top: 12px;
+  padding: 12px 14px 14px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 68%, transparent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--color-background-sunken) 55%, transparent);
+}
+
+.gesture-step-control__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gesture-step-control__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.gesture-step-control__value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-primary);
+}
+
+.gesture-step-control__reset {
+  margin-left: auto;
+  padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 78%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+  cursor: pointer;
+  transition: color 160ms var(--spring), background-color 160ms var(--spring);
+}
+
+.gesture-step-control__reset:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent) 70%, transparent);
+  color: var(--color-foreground);
+}
+
+.gesture-step-control__reset:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.gesture-step-control__slider {
+  margin-top: 6px;
+}
+
+.gesture-step-control__scale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--color-muted-foreground);
+}
+
+.gesture-step-demo {
+  position: relative;
+  height: 84px;
+  margin-top: 10px;
+  overflow: hidden;
+  border: 1px dashed color-mix(in srgb, var(--color-border) 82%, transparent);
+  border-radius: 14px;
+  background: var(--color-card);
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+
+.gesture-step-demo:active {
+  cursor: grabbing;
+}
+
+.gesture-step-demo__idle {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+}
+
+.gesture-step-demo__readout {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted-foreground);
+}
+
+.gesture-step-demo__anchor {
+  position: absolute;
+  top: 26px;
+  bottom: 12px;
+  width: 1px;
+  transform: translateX(-0.5px);
+  background: color-mix(in srgb, var(--color-muted-foreground) 55%, transparent);
+}
+
+.gesture-step-demo__tick {
+  position: absolute;
+  top: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  transform: translate(-50%, -50%);
+}
+
+.gesture-step-demo__tick i {
+  width: 2px;
+  height: 22px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-muted-foreground) 34%, transparent);
+  transition: background-color 140ms var(--spring), transform 140ms var(--spring);
+}
+
+.gesture-step-demo__tick em {
+  font-size: 10px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--color-muted-foreground) 78%, transparent);
+}
+
+.gesture-step-demo__tick.is-active i {
+  transform: scaleY(1.16);
+}
+
+.gesture-step-demo__tick.is-active.is-back i {
+  background: var(--color-warning);
+}
+
+.gesture-step-demo__tick.is-active.is-forward i {
+  background: var(--color-primary);
+}
+
+.gesture-step-demo__tick.is-active em {
+  color: var(--color-foreground);
+}
+
+.gesture-step-demo__cursor {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent);
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: var(--color-foreground);
+}
+
+.gesture-step-demo__cursor.is-back {
+  background: var(--color-warning);
+}
+
+.gesture-step-demo__cursor.is-forward {
+  background: var(--color-primary);
+}

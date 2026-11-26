@@ -6,6 +6,7 @@ import { createDocLinkLibraryActionsSlice } from './appStore.docLinkLibrarySlice
 import { initialThemeMode, loadPersistedProcessUrls } from './appStore.helpers'
 import { createInitActionsSlice } from './appStore.initSlice'
 import { createMarkdownDocumentActionsSlice } from './appStore.markdownDocumentSlice'
+import { createNavigationSlice } from './appStore.navigationSlice'
 import { createProcessActionsSlice } from './appStore.processSlice'
 import { createQuickActionsSlice } from './appStore.quickActionsSlice'
 import { createRunTaskActionsSlice } from './appStore.runTasksSlice'
@@ -83,4 +84,5 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   ...createMarkdownDocumentActionsSlice(...args),
   ...createDocLinkLibraryActionsSlice(...args),
   ...createQuickActionsSlice(...args),
+  ...createNavigationSlice(...args),
 }))

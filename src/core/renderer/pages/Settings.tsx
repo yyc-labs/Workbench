@@ -61,6 +61,7 @@ export function SettingsPage() {
   const setAiRuntimeProfiles = useAppStore((s) => s.setAiRuntimeProfiles)
   const setClaudeRuntimeProfiles = useAppStore((s) => s.setClaudeRuntimeProfiles)
   const setShortcutPreferences = useAppStore((s) => s.setShortcutPreferences)
+  const setGestureHistoryStepDistance = useAppStore((s) => s.setGestureHistoryStepDistance)
   const [theme, setTheme] = useState<ThemeMode>(config.theme)
   const [locale, setLocale] = useState<NonNullable<AppLocale>>(config.locale ?? 'system')
   const [launchOnLogin, setLaunchOnLogin] = useState(config.launchOnLogin ?? false)
@@ -404,7 +405,7 @@ export function SettingsPage() {
                   onFilePreviewLimitsChange={setFilePreviewLimits}
                 />
               )}
-              {section === 'shortcuts' && <SettingsShortcutsPanel shortcutPreferences={config.shortcutPreferences} onSave={setShortcutPreferences} />}
+              {section === 'shortcuts' && <SettingsShortcutsPanel shortcutPreferences={config.shortcutPreferences} onSave={setShortcutPreferences} gestureHistoryStepDistance={config.gestureHistoryStepDistance} onSaveGestureHistoryStepDistance={setGestureHistoryStepDistance} />}
               {section === 'data' && (
                 <SettingsDataCachePanel
                   cacheLocation={cacheLocation}

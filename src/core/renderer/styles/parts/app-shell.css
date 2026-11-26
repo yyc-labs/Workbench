@@ -51,6 +51,214 @@ body.gesture-active .mouse-gesture-hint {
   box-shadow: none !important;
 }
 
+/* 画圈进入历史模式后的全屏舞台：落点放大到屏幕正中，滑一下就知道会落到哪一页。
+   拖动期间逐帧更新，与 .mouse-gesture-hint 同理豁免全屏 backdrop-filter。 */
+.history-gesture-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 20051;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  animation: history-gesture-enter 140ms ease-out;
+}
+
+.history-gesture-stage__scrim {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--color-background) 84%, transparent);
+  backdrop-filter: saturate(150%) blur(22px);
+  -webkit-backdrop-filter: saturate(150%) blur(22px);
+}
+
+body.gesture-active .history-gesture-stage__scrim {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+@keyframes history-gesture-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.history-gesture-stage__panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  max-width: min(940px, calc(100vw - 64px));
+  padding: 0 24px;
+  text-align: center;
+  color: var(--color-foreground);
+}
+
+.history-gesture-stage__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.history-gesture-stage__badge-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.history-gesture-stage__target {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.history-gesture-stage__kicker {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted-foreground);
+}
+
+.history-gesture-stage__icon-ring {
+  display: grid;
+  place-items: center;
+  width: 78px;
+  height: 78px;
+  margin-bottom: 4px;
+  border-radius: 26px;
+  border: 1px solid var(--color-border);
+  background: var(--color-accent);
+  color: var(--color-primary);
+  box-shadow: var(--shadow-popover);
+}
+
+.history-gesture-stage__icon {
+  width: 34px;
+  height: 34px;
+}
+
+.history-gesture-stage__title {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+
+.history-gesture-stage__path {
+  padding: 4px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--color-foreground) 6%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+.history-gesture-stage__caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+/* 还没有落点（死区内 / 该方向见底）时给一句大字说明，而不是空着一块。 */
+.history-gesture-stage__void {
+  padding: 20px 0 8px;
+  font-size: 26px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--color-muted-foreground);
+}
+
+.history-gesture-stage__rail {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.history-gesture-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 13px;
+}
+
+.history-gesture-chip__icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.history-gesture-chip__label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.history-gesture-chip--current {
+  background: color-mix(in srgb, var(--color-foreground) 5%, transparent);
+  color: var(--color-muted-foreground);
+}
+
+.history-gesture-chip--step {
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+.history-gesture-chip--step .history-gesture-chip__icon {
+  width: 12px;
+  height: 12px;
+  opacity: 0.85;
+}
+
+.history-gesture-chip--gap {
+  padding-inline: 2px;
+  color: var(--color-muted-foreground);
+  letter-spacing: 1px;
+}
+
+.history-gesture-chip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.history-gesture-chip__link {
+  width: 14px;
+  height: 1px;
+  background: var(--color-border);
+}
+
+.history-gesture-stage[data-invalid="true"] .history-gesture-stage__badge {
+  background: var(--color-destructive);
+  color: var(--color-destructive-foreground);
+}
+
+.history-gesture-stage[data-invalid="true"] .history-gesture-stage__void {
+  color: var(--color-destructive);
+}
+
 /* 手势轨迹 SVG 每帧重绘时，弹窗遮罩上的全屏 backdrop-filter 会强制整帧
    重算 blur（编辑弹窗打开时是两层叠加）。手势激活期间直接关掉，与上面
    .mouse-gesture-hint 的豁免同理。 */
@@ -1037,6 +1245,72 @@ samp {
 
 [data-theme="dark"] .quiet-control {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+}
+
+/* 统一滑杆（components/ui/slider.tsx）：轨道用 token 分层，进度段由 --app-slider-progress 驱动。 */
+.app-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+}
+
+.app-slider:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.app-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--color-primary) var(--app-slider-progress, 0%), color-mix(in srgb, var(--color-foreground) 18%, transparent) var(--app-slider-progress, 0%));
+}
+
+.app-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  border-radius: 999px;
+  background: var(--color-card);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--color-foreground) 26%, transparent);
+  transition: transform 160ms var(--spring);
+}
+
+.app-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+.app-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-primary) 28%, transparent);
+}
+
+.app-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-foreground) 18%, transparent);
+}
+
+.app-slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-primary);
+}
+
+.app-slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  border-radius: 999px;
+  background: var(--color-card);
 }
 
 .content-breathe {

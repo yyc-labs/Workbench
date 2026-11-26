@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { computeTrajectoryStats, detectCircleGesture, fitCircle, isScribble, isStraightSwipe } = loadTsModule('src/core/renderer/lib/mouseGestureRecognition.ts')
+const { clampHistoryStepDistance, computeHistorySteps, computeTrajectoryStats, detectCircleGesture, fitCircle, GESTURE_HISTORY_STEP_DISTANCE, GESTURE_HISTORY_STEP_DISTANCE_MAX, GESTURE_HISTORY_STEP_DISTANCE_MIN, isScribble, isStraightSwipe, resolveHistoryScrub } =
+  loadTsModule('src/core/renderer/lib/mouseGestureRecognition.ts')
 
 function circlePoints(centerX, centerY, radius, startAngle = 0, endAngle = Math.PI * 2, steps = 36) {
   const points = []
@@ -94,4 +95,33 @@ test('a zigzag scribble fails the straightness check', () => {
 test('a short zigzag path is not classified as a scribble', () => {
   const stats = computeTrajectoryStats(zigzagPoints(6, 4, 4))
   assert.equal(isScribble(stats), false)
+})
+
+test('computeHistorySteps maps travel distance to clamped step counts', () => {
+  assert.equal(computeHistorySteps(110, 8), 2, '按默认 56px 一格，110px 只够两格')
+  assert.equal(computeHistorySteps(140, 8), 3)
+  assert.equal(computeHistorySteps(20, 5), 0, '不到半格就当作没动，别误跳')
+  assert.equal(computeHistorySteps(500, 4), 4, 'must clamp to the steps actually available')
+  assert.equal(computeHistorySteps(300, 0), 0, 'no capacity means no jump')
+  assert.equal(computeHistorySteps(76, 8, 36), 2, '调用方给的步长优先于兜底值')
+})
+
+test('clampHistoryStepDistance keeps the user setting inside the usable band', () => {
+  assert.equal(clampHistoryStepDistance(10), GESTURE_HISTORY_STEP_DISTANCE_MIN)
+  assert.equal(clampHistoryStepDistance(999), GESTURE_HISTORY_STEP_DISTANCE_MAX)
+  assert.equal(clampHistoryStepDistance(57.4), 57, '滑杆按整数像素存')
+  assert.equal(clampHistoryStepDistance(Number.NaN), GESTURE_HISTORY_STEP_DISTANCE)
+})
+
+test('resolveHistoryScrub reads direction and depth off the circle anchor', () => {
+  assert.deepEqual(resolveHistoryScrub(300, 420, 'back'), { direction: 'forward', travel: 120 }, 'a circle closed while moving left must not pin the mode to back')
+  assert.deepEqual(resolveHistoryScrub(300, 180, 'forward'), { direction: 'back', travel: 120 })
+  assert.deepEqual(resolveHistoryScrub(300, 408, 'back'), { direction: 'forward', travel: 108 })
+})
+
+test('a few pixels of jitter around the anchor stay neutral instead of picking steps', () => {
+  assert.deepEqual(resolveHistoryScrub(300, 309, 'forward'), { direction: 'forward', travel: 0 })
+  assert.deepEqual(resolveHistoryScrub(300, 291, 'forward'), { direction: 'forward', travel: 0 }, 'the dead zone keeps the last committed direction until the pointer really commits')
+  assert.deepEqual(resolveHistoryScrub(300, 291, 'back'), { direction: 'back', travel: 0 })
+  assert.deepEqual(resolveHistoryScrub(300, 276, 'forward'), { direction: 'back', travel: 24 })
 })

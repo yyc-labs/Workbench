@@ -59,6 +59,9 @@ const MAX_CODE_TREE_AUTOLOAD_FILE_LIMIT = 20000
 export const DEFAULT_GIT_CHANGED_FILES_LIMIT = 99
 const MIN_GIT_CHANGED_FILES_LIMIT = 10
 const MAX_GIT_CHANGED_FILES_LIMIT = 2000
+export const DEFAULT_GESTURE_HISTORY_STEP_DISTANCE = 56
+const MIN_GESTURE_HISTORY_STEP_DISTANCE = 24
+const MAX_GESTURE_HISTORY_STEP_DISTANCE = 160
 const DEFAULT_AGENT_HOOK_CONFIG: NonNullable<AppConfig['agentHooks']> = {
   enabled: true,
   host: '0.0.0.0',
@@ -155,6 +158,7 @@ const DEFAULT_CONFIG: AppConfig = {
   tags: [],
   docLinkTags: PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS.map((item) => ({ ...item })),
   startupDefaultFilter: undefined,
+  gestureHistoryStepDistance: DEFAULT_GESTURE_HISTORY_STEP_DISTANCE,
   aiEnvironment: undefined,
   aiRuntimeProfiles: defaultAiRuntimeProfiles(),
   activeAiRuntimeProfileId: defaultAiRuntimeProfileIdForCli('claude'),
@@ -779,6 +783,12 @@ function normalizeGitChangedFilesLimit(value: unknown): number {
   return Math.min(MAX_GIT_CHANGED_FILES_LIMIT, Math.max(MIN_GIT_CHANGED_FILES_LIMIT, Math.round(parsed)))
 }
 
+function normalizeGestureHistoryStepDistance(value: unknown): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
+  if (!Number.isFinite(parsed)) return DEFAULT_GESTURE_HISTORY_STEP_DISTANCE
+  return Math.min(MAX_GESTURE_HISTORY_STEP_DISTANCE, Math.max(MIN_GESTURE_HISTORY_STEP_DISTANCE, Math.round(parsed)))
+}
+
 type FilePreviewLimits = Pick<AppConfig, 'imagePreviewLimitMb' | 'pdfPreviewLimitMb' | 'audioPreviewLimitMb' | 'videoPreviewLimitMb' | 'docxPreviewLimitMb'>
 
 /** 归一化四类预览上限；旧版单一 filePreviewLimitMb 不再继承，统一使用约定默认值。 */
@@ -1057,6 +1067,7 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
     codeFileExclusions: Object.prototype.hasOwnProperty.call(partial, 'codeFileExclusions') ? normalizeCodeFileExclusions(partial.codeFileExclusions) : normalizeCodeFileExclusions(current.codeFileExclusions),
     codeTreeAutoLoadFileLimit: Object.prototype.hasOwnProperty.call(partial, 'codeTreeAutoLoadFileLimit') ? normalizeCodeTreeAutoLoadFileLimit(partial.codeTreeAutoLoadFileLimit) : normalizeCodeTreeAutoLoadFileLimit(current.codeTreeAutoLoadFileLimit),
     gitChangedFilesLimit: Object.prototype.hasOwnProperty.call(partial, 'gitChangedFilesLimit') ? normalizeGitChangedFilesLimit(partial.gitChangedFilesLimit) : normalizeGitChangedFilesLimit(current.gitChangedFilesLimit),
+    gestureHistoryStepDistance: Object.prototype.hasOwnProperty.call(partial, 'gestureHistoryStepDistance') ? normalizeGestureHistoryStepDistance(partial.gestureHistoryStepDistance) : normalizeGestureHistoryStepDistance(current.gestureHistoryStepDistance),
     imagePreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'imagePreviewLimitMb') ? partial.imagePreviewLimitMb : current.imagePreviewLimitMb, DEFAULT_IMAGE_PREVIEW_LIMIT_MB),
     pdfPreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'pdfPreviewLimitMb') ? partial.pdfPreviewLimitMb : current.pdfPreviewLimitMb, DEFAULT_PDF_PREVIEW_LIMIT_MB),
     audioPreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'audioPreviewLimitMb') ? partial.audioPreviewLimitMb : current.audioPreviewLimitMb, DEFAULT_AUDIO_PREVIEW_LIMIT_MB),

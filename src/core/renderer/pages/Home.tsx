@@ -40,6 +40,7 @@ export function HomePage() {
   const removeTag = useAppStore((s) => s.removeTag)
   const reorderTags = useAppStore((s) => s.reorderTags)
   const setStartupDefaultFilter = useAppStore((s) => s.setStartupDefaultFilter)
+  const resetHomeToStartupDefault = useAppStore((s) => s.resetHomeToStartupDefault)
   const navigate = useNavigate()
 
   const searchRef = useRef<HTMLInputElement>(null)
@@ -93,29 +94,8 @@ export function HomePage() {
     const marker = (location.state as { gestureResetToStartupDefault?: number } | null)?.gestureResetToStartupDefault
     if (!marker || marker === lastGestureResetAtRef.current) return
     lastGestureResetAtRef.current = marker
-
-    setSearchQuery('')
-
-    const defaultFilter = config.startupDefaultFilter
-    if (!defaultFilter) {
-      setClassifierFilter({ type: 'all' })
-      return
-    }
-
-    if (defaultFilter.type === 'folder') {
-      const exists = folders.some((folder) => folder.id === defaultFilter.folderId)
-      setClassifierFilter(exists ? defaultFilter : { type: 'all' })
-      return
-    }
-
-    if (defaultFilter.type === 'tag') {
-      const exists = tags.some((tag) => tag.id === defaultFilter.tagId)
-      setClassifierFilter(exists ? defaultFilter : { type: 'all' })
-      return
-    }
-
-    setClassifierFilter(defaultFilter)
-  }, [config.startupDefaultFilter, folders, location.state, setClassifierFilter, setSearchQuery, tags])
+    resetHomeToStartupDefault()
+  }, [location.state, resetHomeToStartupDefault])
 
   const filteredProjects = useMemo(() => {
     if (!searchQuery.trim()) return projects

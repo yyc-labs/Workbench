@@ -31,8 +31,10 @@ export type SettingsActionsSlice = Pick<
   | 'setClaudeRuntimeProfiles'
   | 'setDocLinkTags'
   | 'setStartupDefaultFilter'
+  | 'setGestureHistoryStepDistance'
   | 'setSearchQuery'
   | 'setHomeClassifierFilter'
+  | 'resetHomeToStartupDefault'
   | 'markHomeDefaultFilterApplied'
 >
 
@@ -308,6 +310,16 @@ export const createSettingsActionsSlice: StateCreator<AppState, [], [], Settings
     }))
   },
 
+  setGestureHistoryStepDistance: async (distance) => {
+    const updated = await window.electronAPI.setConfig({ gestureHistoryStepDistance: distance })
+    set((state) => ({
+      config: {
+        ...state.config,
+        gestureHistoryStepDistance: updated.gestureHistoryStepDistance,
+      },
+    }))
+  },
+
   setSearchQuery: (query) => {
     set({ searchQuery: query })
   },
@@ -318,5 +330,12 @@ export const createSettingsActionsSlice: StateCreator<AppState, [], [], Settings
 
   markHomeDefaultFilterApplied: () => {
     set({ homeDefaultFilterApplied: true })
+  },
+
+  resetHomeToStartupDefault: () => {
+    const { config, folders, tags } = get()
+    const defaultFilter = config.startupDefaultFilter
+    const stale = (defaultFilter?.type === 'folder' && !folders.some((folder) => folder.id === defaultFilter.folderId)) || (defaultFilter?.type === 'tag' && !tags.some((tag) => tag.id === defaultFilter.tagId))
+    set({ searchQuery: '', homeClassifierFilter: stale ? { type: 'all' } : (defaultFilter ?? { type: 'all' }) })
   },
 })

@@ -482,13 +482,23 @@ export const settingsMessages = {
         gestureGuideDescription: 'Hold the right mouse button and drag. A normal right click still uses the page context menu unless a gesture takes over.',
         gestureTriggers: {
           backForward: 'Right-drag left / right',
+          historyJump: 'Right-draw a circle, then slide left / right',
           recent: 'Right-drag down',
           terminalPanel: 'Right-drag up',
-          home: 'Right-draw a circle',
           projectHeader: 'Ctrl/Cmd + Right-drag down',
           codeSidebar: 'Ctrl/Cmd + Right-drag right',
           learningLeftSidebar: 'Ctrl/Cmd + Right-drag right',
           learningRightSidebar: 'Ctrl/Cmd + Right-drag left',
+        },
+        gestureStepDistance: {
+          label: 'Steps width',
+          hint: 'pixels per step',
+          reset: 'Reset',
+          resetHint: 'Back to the default width',
+          demoIdle: 'Press here and slide sideways to feel the width',
+          demoPending: 'Keep sliding...',
+          demoBack: 'Release to go back {count} step | Release to go back {count} steps',
+          demoForward: 'Release to go forward {count} step | Release to go forward {count} steps',
         },
         groups: {
           global: {
@@ -631,7 +641,12 @@ export const settingsMessages = {
           },
           gestureBackForward: {
             title: 'Back / Forward Navigation',
-            description: 'Right-drag horizontally to go back or forward. On project detail pages, this also switches among Code, AI Commit, and Transcript in order.',
+            description: 'Right-drag horizontally to go back or forward. On project detail pages, this also switches among Code, AI Commit, Transcript, and Sessions in order.',
+          },
+          gestureHistoryJump: {
+            title: 'Multi-Step History Jump',
+            description:
+              'Right-draw a circle to enter history mode; the point where the ring closes becomes the origin for this gesture. From there keep sliding freely: left goes back, right goes forward, and the distance from the origin sets how many steps you jump. While you slide, the whole screen shows where you would land - the page name and its route - so one glance is enough before releasing. Plain sideways drags inside a project still switch panes, and down or up still open the drawer and terminal panel - none of them need a circle first. The list offers real history first; when a direction runs out it continues along the route structure (the project panes, home, Learning, Markdown, Settings), so you land on a page that exists even if you never opened it. Home is the one exception: it never takes a step of its own - Home entries inside your history are skipped - and the deepest backward step is always Home on its default startup tab, unless you are already on Home with that tab open. Landing on Home means returning to the default tab, so if you are on Home with a different tab open, the first step back switches it back to the default and the last step brings you there again.',
           },
           gestureRecent: {
             title: 'Toggle All Projects',
@@ -640,10 +655,6 @@ export const settingsMessages = {
           gestureTerminalPanel: {
             title: 'Terminal Panel',
             description: 'Right-drag upward to open or collapse the Ctrl+J terminal collection panel — the same as the shortcut. Inside a project it focuses that project\u2019s terminals.',
-          },
-          gestureHome: {
-            title: 'Go Home',
-            description: 'Right-draw a circle to return to the Home page.',
           },
           gestureProjectHeader: {
             title: 'Toggle Project Header',
@@ -1535,13 +1546,23 @@ export const settingsMessages = {
         gestureGuideDescription: '按住鼠标右键后拖动即可触发。普通右键点击仍会优先使用页面自己的右键菜单，除非该区域被手势逻辑接管。',
         gestureTriggers: {
           backForward: '右键向左 / 向右拖动',
+          historyJump: '右键画圈，然后向左 / 向右滑',
           recent: '右键向下拖动',
           terminalPanel: '右键向上拖动',
-          home: '右键画圆',
           projectHeader: 'Ctrl/Cmd + 右键向下拖动',
           codeSidebar: 'Ctrl/Cmd + 右键向右拖动',
           learningLeftSidebar: 'Ctrl/Cmd + 右键向右拖动',
           learningRightSidebar: 'Ctrl/Cmd + 右键向左拖动',
+        },
+        gestureStepDistance: {
+          label: '每格宽度',
+          hint: '像素 / 格',
+          reset: '恢复默认',
+          resetHint: '改回默认宽度',
+          demoIdle: '在这里按住并左右滑动，感受一下每格多远',
+          demoPending: '继续滑动…',
+          demoBack: '松开后后退 {count} 步',
+          demoForward: '松开后前进 {count} 步',
         },
         groups: {
           global: {
@@ -1684,7 +1705,12 @@ export const settingsMessages = {
           },
           gestureBackForward: {
             title: '后退 / 前进导航',
-            description: '右键水平拖动可执行后退或前进。在项目详情页里，也会按顺序切换代码、AI Commit、转录这几个面板。',
+            description: '右键水平拖动可执行后退或前进。在项目详情页里，也会按顺序切换代码、AI 提交、转录、会话这几个面板。',
+          },
+          gestureHistoryJump: {
+            title: '多步历史跳转',
+            description:
+              '右键画一个圈即可进入历史模式，圈闭合的那一点就是本次的原点。之后左右随便滑：向左后退、向右前进，离原点越远跳的步数越多；滑动过程中整屏会直接显示落点——页面名加上它的路由，看一眼就知道要去哪儿。项目内的普通左右横滑仍然是切面板，向下/向上仍是抽屉与终端面板，都不需要先画圈。列表先给真实历史，某个方向见底后按路由结构继续补充（项目内的四个面板、首页、学习中心、Markdown、设置），没去过的页面也能直达；预加载只做项目里那四个面板。首页是唯一例外：它不单独占一格，历史里的首页格会被跳过，而后退到底那一格必定是首页的默认启动标签（除非你已经停在那上面）。落到首页就等于回到默认启动标签，所以停在首页但当前标签不是默认时向左滑仍然有得退——第一格把标签切回默认，最远那格再回到默认标签。',
           },
           gestureRecent: {
             title: '开关全部项目抽屉',
@@ -1693,10 +1719,6 @@ export const settingsMessages = {
           gestureTerminalPanel: {
             title: '终端面板',
             description: '右键向上拖动可打开或收起 Ctrl+J 终端集合面板，与快捷键等价；在项目内会定位到该项目的终端。',
-          },
-          gestureHome: {
-            title: '回到首页',
-            description: '右键画圆可直接回到首页。',
           },
           gestureProjectHeader: {
             title: '切换项目栏',

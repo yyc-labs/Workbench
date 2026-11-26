@@ -13,6 +13,13 @@ export type TrajectoryStats = {
   straightness: number
 }
 
+/** 画圈确认后的横向控件读数：方向 + 离锚点的位移。 */
+export type HistoryScrub = {
+  direction: 'back' | 'forward'
+  /** 离圆环锚点的横向像素距离，死区内为 0。 */
+  travel: number
+}
+
 export const GESTURE_ACTIVATE_DISTANCE = 8
 export const GESTURE_SAMPLE_MIN_DISTANCE = 4
 export const GESTURE_MAX_POINTS = 128
@@ -36,6 +43,13 @@ export const CIRCLE_MIN_PATH_RATIO = 0.65
 export const CIRCLE_MAX_PATH_RATIO = 2.25
 
 const CIRCLE_TRIM_FRACTIONS = [0, 0.1, 0.2, 0.3, 0.4]
+
+/** 每格像素数的兜底值：正式取值来自 config.gestureHistoryStepDistance（见设置 → 右键手势）。 */
+export const GESTURE_HISTORY_STEP_DISTANCE = 56
+/** 设置页可调区间，与主进程 config 的钳制范围一致。 */
+export const GESTURE_HISTORY_STEP_DISTANCE_MIN = 24
+export const GESTURE_HISTORY_STEP_DISTANCE_MAX = 160
+export const GESTURE_HISTORY_DEAD_ZONE = 12
 
 /**
  * Kasa algebraic circle fit (least squares). Solves x² + y² = 2a·x + 2b·y + c
@@ -232,4 +246,30 @@ function normalizeDeltaAngle(value: number): number {
   while (result > Math.PI) result -= fullTurn
   while (result < -Math.PI) result += fullTurn
   return result
+}
+
+/**
+ * 横向控件读数：以圆环确认为锚点，锚点右侧为前进、左侧为后退，位移大小决定步数。
+ * 死区内（刚画完圈的手抖）travel 归零并沿用上一个已确认方向，让卡片先停在「待选择」
+ * 而不是在两个方向之间来回翻。
+ */
+export function resolveHistoryScrub(anchorX: number, cursorX: number, fallbackDirection: 'back' | 'forward'): HistoryScrub {
+  const travel = cursorX - anchorX
+  if (Math.abs(travel) < GESTURE_HISTORY_DEAD_ZONE) return { direction: fallbackDirection, travel: 0 }
+  return { direction: travel < 0 ? 'back' : 'forward', travel: Math.abs(travel) }
+}
+
+/**
+ * 位移换算成跳转步数：每 stepDistance 像素一格（默认取用户设置，兜底 GESTURE_HISTORY_STEP_DISTANCE），
+ * 四舍五入后钳制到该方向可用格数。容量为 0 时返回 0，由调用方给出「没有更多历史」的无效态。
+ */
+export function computeHistorySteps(distance: number, capacity: number, stepDistance = GESTURE_HISTORY_STEP_DISTANCE): number {
+  if (capacity <= 0) return 0
+  const raw = Math.round(Math.abs(distance) / Math.max(1, stepDistance))
+  return Math.max(0, Math.min(capacity, raw))
+}
+
+export function clampHistoryStepDistance(value: number): number {
+  if (!Number.isFinite(value)) return GESTURE_HISTORY_STEP_DISTANCE
+  return Math.min(GESTURE_HISTORY_STEP_DISTANCE_MAX, Math.max(GESTURE_HISTORY_STEP_DISTANCE_MIN, Math.round(value)))
 }

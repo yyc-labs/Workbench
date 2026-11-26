@@ -1,19 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
+import { GlobalTitleTooltipBridge } from '../components/GlobalTitleTooltipBridge'
+import { HistoryGestureStage } from '../components/HistoryGestureStage'
 // import { FolderOpen, Map } from 'lucide-react' // 暂时隐藏右下角悬浮入口，恢复按钮时一并恢复
 import { RecentProjectsDrawer, RecentProjectsMetaDialogHost } from '../components/RecentProjectsDrawer'
-import { GlobalTitleTooltipBridge } from '../components/GlobalTitleTooltipBridge'
 import { DockerLaunchPromptDialog } from '../components/run-tasks/DockerLaunchPromptDialog'
 import { ToastViewport } from '../components/ui/toast'
-import { useI18n } from '../i18n'
 import { readEffectiveTheme } from '../hooks/useEffectiveTheme'
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
+import { useI18n } from '../i18n'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
 import { runtimeManager } from '../runtime/RuntimeManager'
 import { useAppStore } from '../stores/appStore'
-import { RouteCatalogDialogHost } from './RouteCatalogDialog'
 import { GlobalProjectDropListener } from './GlobalProjectDropListener'
+import { RouteCatalogDialogHost } from './RouteCatalogDialog'
 import { resolveTheme } from './windowTitle'
 
 function ThemeSync() {
@@ -272,6 +273,26 @@ function SessionPoller() {
   return null
 }
 
+/**
+ * 把每次 location 变更折叠进路由历史栈。组合手势需要随机读「后退 N 步落在哪」，
+ * 而 MemoryRouter 不暴露这份信息，因此由这里作为唯一的写入方维护。
+ */
+function RouteHistoryRecorder() {
+  const location = useLocation()
+  const navigationType = useNavigationType()
+  const recordRoute = useAppStore((s) => s.recordRoute)
+  const lastKeyRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    // StrictMode 会把 effect 跑两遍，一次 location 变更也只能折叠一次，否则 push 会凭空多出一格。
+    if (lastKeyRef.current === location.key) return
+    lastKeyRef.current = location.key
+    recordRoute(location.pathname, navigationType === 'POP' ? 'pop' : navigationType === 'REPLACE' ? 'replace' : 'push')
+  }, [location.key, location.pathname, navigationType, recordRoute])
+
+  return null
+}
+
 function MouseGestureNavigatorOverlay() {
   const hint = useMouseGestureNavigator()
 
@@ -282,26 +303,31 @@ function MouseGestureNavigatorOverlay() {
   const startPoint = pathPoints[0]
   const endPoint = pathPoints[pathPoints.length - 1]
 
-  const strokeColor = hint.status === 'ready' ? (hint.action === 'back' ? 'var(--color-warning)' : hint.action === 'home' ? 'var(--color-primary)' : 'var(--color-success)') : hint.status === 'invalid' ? 'var(--color-destructive)' : 'var(--color-muted-foreground)'
+  const strokeColor = hint.status === 'ready' ? (hint.action === 'back' ? 'var(--color-warning)' : hint.action === 'history' ? 'var(--color-primary)' : 'var(--color-success)') : hint.status === 'invalid' ? 'var(--color-destructive)' : 'var(--color-muted-foreground)'
 
   return (
     <div className="pointer-events-none fixed inset-0 z-[20050]">
+      {/* 历史模式改全屏舞台：放在轨迹之前，让指针轨迹与光标仍然画在遮罩之上。 */}
+      {hint.history ? <HistoryGestureStage preview={hint.history} status={hint.status} /> : null}
       <svg className="h-full w-full">
         {polylinePoints.length > 0 ? <polyline points={polylinePoints} fill="none" stroke={strokeColor} strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.82 }} /> : null}
         {startPoint ? <circle cx={startPoint.x} cy={startPoint.y} r={4} fill={strokeColor} style={{ opacity: 0.75 }} /> : null}
         {endPoint ? <circle cx={endPoint.x} cy={endPoint.y} r={5} fill={strokeColor} /> : null}
       </svg>
-      <div className="fixed left-1/2 top-4 -translate-x-1/2">
-        <div
-          className="mouse-gesture-hint rounded-[14px] px-3 py-2 text-xs text-[color:var(--color-foreground)]"
-          style={{
-            background: 'var(--color-popover)',
-            border: '1px solid var(--color-border)',
-          }}
-        >
-          <div className="whitespace-nowrap">{hint.label}</div>
+      {/* 顶部胶囊只在单步手势时出现；历史模式下全屏舞台已经说明了去向，不再重复一遍。 */}
+      {hint.history ? null : (
+        <div className="fixed left-1/2 top-4 -translate-x-1/2">
+          <div
+            className="mouse-gesture-hint rounded-[14px] px-3 py-2 text-xs text-[color:var(--color-foreground)]"
+            style={{
+              background: 'var(--color-popover)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            <div className="whitespace-nowrap">{hint.label}</div>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }
@@ -391,13 +417,14 @@ function GlobalRecentProjectsDrawerHost() {
 }
 
 function GlobalHomeShortcutListener() {
+  const location = useLocation()
   const navigate = useNavigate()
 
   useEffect(() => {
     return window.electronAPI.onGlobalHomeShortcut(() => {
-      navigateHomeWithStartupDefaultReset(navigate)
+      navigateHomeWithStartupDefaultReset(navigate, location.pathname)
     })
-  }, [navigate])
+  }, [location.pathname, navigate])
 
   return null
 }
@@ -519,6 +546,7 @@ export function AppGlobalEffects() {
       <TranscriptImportListener />
       <RuntimeStateListener />
       <SessionPoller />
+      <RouteHistoryRecorder />
       <MouseGestureNavigatorOverlay />
       <GlobalHomeShortcutListener />
       <AppNavigateListener />

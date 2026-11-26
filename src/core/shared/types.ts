@@ -1827,6 +1827,8 @@ export interface AppConfig {
   docLinkTags?: ProjectDocTagOption[]
   /** Sidebar filter selected by default when Home opens */
   startupDefaultFilter?: StartupDefaultFilter
+  /** 画圈进入历史模式后，横向每格代表多少像素：越大越稳、越小越灵。与 renderer 的 GESTURE_HISTORY_STEP_DISTANCE 同值兜底。 */
+  gestureHistoryStepDistance?: number
   /** AI Runtime / AI Commit execution environment selection */
   aiEnvironment?: AiEnvironmentConfig
   /** User-defined AI Running launch profiles. */

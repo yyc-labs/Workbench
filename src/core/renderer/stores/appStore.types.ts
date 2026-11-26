@@ -126,6 +126,7 @@ import type {
   UpsertSharedDocLinkInput,
 } from '../../shared/types'
 import type { MarkdownDocumentCompatibility, MarkdownDocumentComplexity, MarkdownDocumentDisplayMode } from '../pages/markdown-document/markdownDocumentTypes'
+import type { RouteHistoryStack, RouteNavigationKind } from '../lib/routeHistoryStack'
 
 declare global {
   interface Window {
@@ -319,6 +320,8 @@ export interface AppState {
   sendInput: (projectId: string, data: string) => void
   setSearchQuery: (query: string) => void
   setHomeClassifierFilter: (filter: StartupDefaultFilter) => void
+  /** 把首页标签切回启动默认标签（默认指向的文件夹/标签已删除时退回「全部」），同时清空搜索词。 */
+  resetHomeToStartupDefault: () => void
   markHomeDefaultFilterApplied: () => void
   loadBrowserAi: () => Promise<BrowserAiSnapshot>
   saveBrowserAiConfig: (config: BrowserAiConfig) => Promise<BrowserAiSnapshot>
@@ -377,6 +380,8 @@ export interface AppState {
   setProjectCodeFileDrawerState: (projectId: string, state: ProjectCodeFileDrawerState) => Promise<void>
   clearAllProjectLastCodeFiles: () => Promise<void>
   setStartupDefaultFilter: (filter?: StartupDefaultFilter) => Promise<void>
+  /** 历史轨道每格像素数（画圈进入模式后的横向步长）。 */
+  setGestureHistoryStepDistance: (distance: number) => Promise<void>
   createFolder: (name: string, color?: string) => Promise<void>
   renameFolder: (folderId: string, name: string) => Promise<void>
   removeFolder: (folderId: string) => Promise<void>
@@ -390,4 +395,8 @@ export interface AppState {
   startRuntime: (projectId: string, profileId?: string) => Promise<void>
   stopRuntime: (projectId: string) => Promise<void>
   openTerminal: (projectId: string, statusHint?: string) => Promise<boolean>
+  /** 路由历史栈（组合手势多步跳转预览的唯一权威，见 lib/routeHistoryStack）。 */
+  routeHistory: RouteHistoryStack
+  /** 按路由器的 push / replace / POP 折叠一次 location 变更到历史栈。 */
+  recordRoute: (pathname: string, kind: RouteNavigationKind) => void
 }
