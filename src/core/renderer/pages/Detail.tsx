@@ -1,4 +1,4 @@
-import { ArrowUpRight, ChevronLeft, ListTree, Play, RefreshCw, Square, TriangleAlert } from 'lucide-react'
+import { ChevronLeft, RefreshCw, TriangleAlert } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
@@ -6,12 +6,10 @@ import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLa
 import { getActiveRunTaskUrls, isPrimaryRunTaskUrlPending } from '../../shared/runTasks'
 import type { AiCommitStatus, CliTool } from '../../shared/types'
 import { CardContextMenu } from '../components/CardContextMenu'
-import { ProjectLinksTrigger } from '../components/ProjectLinksTrigger'
+import { ProjectHeaderActions } from '../components/ProjectHeaderActions'
 import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../components/ProjectPageShell'
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
-import { RunTasksQuickCard } from '../components/run-tasks/RunTasksQuickCard'
-import { UrlPopover } from '../components/UrlPopover'
 import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
 import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
 import { useI18n } from '../i18n'
@@ -147,13 +145,6 @@ export function DetailPage() {
   // At least one task logged an error hint — badge the status pill so the
   // user notices a task may be failing without opening the logs.
   const hasRunTaskWarning = Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.warning && (item.state === 'starting' || item.state === 'waiting' || item.state === 'running')))
-  const allProcessUrls = useMemo(() => {
-    const merged = [...processUrls]
-    for (const url of runTaskUrls) {
-      if (!merged.includes(url)) merged.push(url)
-    }
-    return merged
-  }, [processUrls, runTaskUrls])
   const aiRuntimeProfiles = aiRuntimeProfilesConfig.length > 0 ? aiRuntimeProfilesConfig : defaultAiRuntimeProfiles()
   const defaultRuntimeProfile = resolveAiRuntimeProfile(aiRuntimeProfiles, activeAiRuntimeProfileId)
   const defaultRuntimeProfileLabel = getAiRuntimeProfileLabel(defaultRuntimeProfile)
@@ -187,7 +178,6 @@ export function DetailPage() {
   const docLinkState = useProjectDocLinks({ project })
   const {
     docLinks,
-    defaultDocLink,
     docMenuItems,
     linkSettingsOpen,
     setLinkSettingsOpen,
@@ -222,7 +212,6 @@ export function DetailPage() {
   const openProjectLinksManager = useCallback(() => {
     setLinkSettingsOpen(true)
   }, [setLinkSettingsOpen])
-  const collapsedProjectLinkItems = useMemo(() => [...(isDevReady ? allProcessUrls.map((url) => ({ url, label: `Dev: ${url}` })) : []), ...docMenuItems], [docMenuItems, isDevReady, allProcessUrls])
   const hasProjectDocLinks = docMenuItems.length > 0
 
   const handleSelectAiRuntimeProfile = useCallback(
@@ -446,69 +435,14 @@ export function DetailPage() {
         navigate(`/project/${projectId}/${nextPane}`)
       }}
       actions={
-        <>
-          <RunTasksQuickCard project={project} onOpenManager={() => setRunTasksOpen(true)}>
-            <button
-              type="button"
-              className="quiet-control relative inline-flex items-center gap-1.5 rounded-full border-0 px-2.5 py-1.5 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-              title={t('runTasks.title')}
-              aria-label={t('runTasks.title')}
-            >
-              <ListTree className="h-3.5 w-3.5" />
-              {hasActiveRunTasks && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[color:var(--color-success)]" />}
-            </button>
-          </RunTasksQuickCard>
-
-          {(isDevReady || pendingOpenDevUrl || !isActive) && (
-            <UrlPopover urls={allProcessUrls}>
-              <button
-                className={`quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full border-0 transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-60 ${
-                  isDevReady ? 'text-primary hover:text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'
-                }`}
-                onClick={() => {
-                  void startAndOpenDevUrl()
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  if (projectId) openProjectTerminal(projectId)
-                }}
-                disabled={pendingOpenDevUrl}
-                title={isDevReady ? t('project.openDevUrl') : pendingOpenDevUrl ? t('project.waitingForDevUrl') : t('project.startAndOpenDevUrlShort')}
-                aria-label={isDevReady ? t('project.openDevUrl') : pendingOpenDevUrl ? t('project.waitingForDevUrl') : t('project.startAndOpenDevUrlShort')}
-              >
-                {pendingOpenDevUrl ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <ArrowUpRight className="h-3.5 w-3.5" />}
-              </button>
-            </UrlPopover>
-          )}
-
-          <ProjectLinksTrigger items={docMenuItems} tagOptions={docLinkTagOptionsFromHook} onOpenDefault={defaultDocLink ? () => handleOpenDocLink(defaultDocLink) : undefined} onOpenManager={openProjectLinksManager} size="icon" title={defaultDocLink ? t('common.leftClickOpenFirstLink') : t('detail.docsSettings')} />
-
-          <button
-            className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-all ${
-              isActive
-                ? isStopping
-                  ? 'border text-[color:var(--color-warning)] bg-[color:var(--color-warning-background)]'
-                  : isDevReady
-                    ? 'border text-[color:var(--color-destructive)] hover:bg-[color:var(--color-destructive-background)]'
-                    : 'border text-[color:var(--color-warning)] bg-[color:var(--color-warning-background)]'
-                : 'bg-primary text-white shadow-sm hover:bg-primary-hover'
-            }`}
-            style={isActive ? (isStopping ? { borderColor: 'color-mix(in srgb, var(--color-warning) 34%, transparent)' } : isDevReady ? { borderColor: 'color-mix(in srgb, var(--color-destructive) 32%, transparent)' } : { borderColor: 'color-mix(in srgb, var(--color-warning) 32%, transparent)' }) : undefined}
-            onClick={() => (isActive ? (isStopping ? undefined : handleStopProjectTasks()) : handleStartProjectTasks())}
-            onContextMenu={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              setMenuPos(null)
-              setRunTasksOpen(true)
-            }}
-            disabled={isStopping}
-            aria-label={isActive ? (isStopping ? t('common.stopping') : isDevReady ? t('common.stop') : t('common.starting')) : t('common.run')}
-            title={`${isActive ? (isStopping ? t('common.stopping') : isDevReady ? t('common.stop') : t('common.starting')) : t('common.run')} · ${t('common.leftClickRunRightClickConfig')}`}
-          >
-            {isActive ? isStopping ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : isDevReady ? <Square className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-          </button>
-        </>
+        <ProjectHeaderActions
+          projectId={project.id}
+          onOpenRunTasks={() => {
+            setMenuPos(null)
+            setRunTasksOpen(true)
+          }}
+          onOpenLinksManager={openProjectLinksManager}
+        />
       }
       projectHeaderCollapsed={projectHeaderCollapsed}
       onProjectHeaderCollapsedChange={setProjectHeaderCollapsed}
@@ -581,7 +515,7 @@ export function DetailPage() {
                 themeMode={themeMode}
                 projectHeaderCollapsed={projectHeaderCollapsed}
                 projectName={projectDisplayName(project)}
-                projectLinkItems={collapsedProjectLinkItems}
+                projectLinkItems={docMenuItems}
                 hasProjectDocLinks={hasProjectDocLinks}
                 projectLinkTagOptions={docLinkTagOptionsFromHook}
                 projectDevUrlActionVisible={isDevReady || pendingOpenDevUrl || !isActive}

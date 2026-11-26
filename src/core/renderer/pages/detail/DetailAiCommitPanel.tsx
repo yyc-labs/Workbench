@@ -1,4 +1,4 @@
-import { Loader2, RotateCcw } from 'lucide-react'
+import { Archive, GitBranch, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { type Dispatch, type MutableRefObject, type MouseEvent as ReactMouseEvent, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AiCommitUndoState } from '../../../shared/types'
 import { toast } from '../../components/ui/toast'
@@ -13,6 +13,7 @@ import { DetailAiCommitGitGuideModal } from './DetailAiCommitGitGuideModal'
 import { DetailAiCommitMessageModal } from './DetailAiCommitMessageModal'
 import { DetailAiCommitMiddleColumn } from './DetailAiCommitMiddleColumn'
 import { DetailAiCommitOperationConfirmModal } from './DetailAiCommitOperationConfirmModal'
+import { DetailAiCommitRightRail } from './DetailAiCommitRightRail'
 import { DetailAiCommitStashCard } from './DetailAiCommitStashCard'
 import { DetailGitDiffContent } from './DetailGitDiffContent'
 import { DetailGitProjectConfigCard } from './DetailGitProjectConfigCard'
@@ -288,6 +289,20 @@ function DetailAiCommitPanel({
   useEffect(() => {
     appendOperationLogRef.current = appendGitOpEntry
   }, [appendGitOpEntry])
+
+  // 日志流一出现新条目（AI 提交/Git 流程/Git 操作）就自动收起 diff 编辑器；用户焦点在编辑器内或正在处理冲突文件时不打断。
+  const lastLoggedEntryRef = useRef<{ projectId: string; id: string | null } | null>(null)
+  useEffect(() => {
+    const latestId = logEntries.length > 0 ? logEntries[logEntries.length - 1].id : null
+    const baseline = lastLoggedEntryRef.current
+    lastLoggedEntryRef.current = { projectId, id: latestId }
+    if (!baseline || baseline.projectId !== projectId) return
+    if (baseline.id === latestId) return
+    if (!diffViewOpen) return
+    if (activeDiffFile?.scope === 'conflicted') return
+    if (document.activeElement?.closest('[data-git-diff-view]')) return
+    handleDiffViewClose()
+  }, [activeDiffFile, diffViewOpen, handleDiffViewClose, logEntries, projectId])
 
   const handleRunWorkflowFromBranchIcon = useCallback(() => {
     void gitWorkflowRunner.startWorkflow().then((started) => {
@@ -771,6 +786,78 @@ function DetailAiCommitPanel({
   const pendingOperationCancelLabel = pendingOperation === 'undo-ai-commit' ? t('detail.operationConfirmUndoCancel') : operationConfirm?.cancelLabel
   const pendingOperationHelperText = pendingOperation === 'undo-ai-commit' ? (aiCommitUndoGraceActive ? t('detail.operationConfirmUndoHelper') : t('detail.operationConfirmUndoHelperGrace')) : operationConfirm?.helperText
 
+  const projectConfigCard = <DetailGitProjectConfigCard enabled={Boolean(gitSnapshot?.isGitRepository)} repoRoot={gitSnapshot?.repoRoot ?? ''} />
+  const stashCard = <DetailAiCommitStashCard busy={Boolean(runningOperation) || commitPending} enabled={Boolean(gitSnapshot?.isGitRepository)} hasStash={hasStash} onOperationResult={appendGitOpEntry} onRefreshGitSnapshot={onRefreshGitSnapshot} repoRoot={gitSnapshot?.repoRoot ?? ''} />
+  const branchCommitCard = (
+    <DetailAiCommitBranchCommitCard
+      actionRow={
+        <DetailAiCommitActionRow
+          aiCommitBlockedReason={aiCommitBlockedReason}
+          aiCommitCanceling={aiCommitCanceling}
+          aiCommitStatus={aiCommitStatus}
+          aiCommitUndo={aiCommitUndo}
+          aiCommitUndoAuthActive={aiCommitUndoAuthActive}
+          aiCommitUndoAvailable={aiCommitUndoAvailable}
+          aiCommitUndoGraceActive={aiCommitUndoGraceActive}
+          aiCommitUndoGraceRemainingSeconds={aiCommitUndoGraceRemainingSeconds}
+          aiCommitUndoRemainingSeconds={aiCommitUndoRemainingSeconds}
+          aiCommitUndoRunning={aiCommitUndoRunning}
+          buttonRef={aiAutoCommitButtonRef}
+          commitBlockedReason={commitBlockedReason}
+          commitPending={commitPending}
+          commitUndoRunning={commitUndoRunning}
+          isAiEnabled={isAiEnabled}
+          onCancel={onCancelAiCommit}
+          onContextMenu={onAiAutoCommitContextMenu}
+          onOpenCommit={() => setCommitModalOpen(true)}
+          onRun={onAiAutoCommit}
+          onUndo={() => {
+            void requestUndoAiCommit()
+          }}
+          stagedFileCount={stagedFileCount}
+        />
+      }
+      branchAhead={branchAhead}
+      branchBehind={branchBehind}
+      currentBranch={currentBranch}
+      hasUpstream={hasUpstream}
+      loading={showBranchRemoteLoading}
+      localMergeCandidates={localMergeCandidates}
+      mergeSearchValue={mergeSearchValue}
+      mergeTarget={mergeTarget}
+      onChangeMergeSearchValue={setMergeSearchValue}
+      onOpenCurrentBranchManager={() => setBranchManagerMode('current')}
+      onOpenGitGuide={() => setGitGuideOpen(true)}
+      onOpenUpstreamManager={() => setBranchManagerMode('upstream')}
+      onRequestGitOperation={requestGitOperation}
+      onRunWorkflow={handleRunWorkflowFromBranchIcon}
+      onSelectMergeTarget={setMergeTarget}
+      operationStates={operationStates}
+      remoteMergeCandidates={remoteMergeCandidates}
+      runningOperation={runningOperation}
+      undoBanner={
+        commitUndo ? (
+          <div className="flex items-center gap-2 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 px-2.5 py-1">
+            <span className="min-w-0 flex-1 truncate text-[10.5px] text-[color:var(--color-muted-foreground)]" title={t('detail.gitUndoCommitHint')}>
+              {t('detail.gitUndoCommitHint')}
+            </span>
+            <button
+              type="button"
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-45"
+              disabled={commitUndoRunning}
+              onClick={requestUndoCommit}
+              title={t('detail.gitUndoCommitHint')}
+            >
+              {commitUndoRunning ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+              {t('detail.gitOpUndoCommit')} {Math.ceil(commitUndoRemainingMs / 1000)}s
+            </button>
+          </div>
+        ) : null
+      }
+      upstreamBranch={upstreamBranch}
+    />
+  )
+
   return (
     <>
       <DetailAiCommitChrome
@@ -807,117 +894,79 @@ function DetailAiCommitPanel({
             </div>
 
             {diffViewOpen && activeDiffFile ? (
-              <DetailGitDiffContent
-                activeFile={activeDiffFile}
-                canViewStaged={activeDiffSupportsStaged}
-                canViewUnstaged={activeDiffSupportsUnstaged}
-                conflictData={conflictData}
-                conflictError={conflictError}
-                conflictLoading={conflictLoading}
-                conflictSaving={conflictSaving}
-                diffContent={diffContent}
-                diffError={diffError}
-                diffLoading={diffLoading}
-                diffSides={diffSides}
-                diffTruncated={diffTruncated}
-                diffViewMode={diffViewMode}
-                onChangeDiffViewMode={handleDiffViewModeChange}
-                onClose={handleDiffViewClose}
-                onLoadConflict={handleLoadConflict}
-                onSaveConflict={handleSaveConflict}
-              />
+              <>
+                <DetailGitDiffContent
+                  activeFile={activeDiffFile}
+                  canViewStaged={activeDiffSupportsStaged}
+                  canViewUnstaged={activeDiffSupportsUnstaged}
+                  conflictData={conflictData}
+                  conflictError={conflictError}
+                  conflictLoading={conflictLoading}
+                  conflictSaving={conflictSaving}
+                  diffContent={diffContent}
+                  diffError={diffError}
+                  diffLoading={diffLoading}
+                  diffSides={diffSides}
+                  diffTruncated={diffTruncated}
+                  diffViewMode={diffViewMode}
+                  onChangeDiffViewMode={handleDiffViewModeChange}
+                  onClose={handleDiffViewClose}
+                  onLoadConflict={handleLoadConflict}
+                  onSaveConflict={handleSaveConflict}
+                />
+                <DetailAiCommitRightRail
+                  aiCommitBlockedReason={aiCommitBlockedReason}
+                  aiCommitCanceling={aiCommitCanceling}
+                  aiCommitStatus={aiCommitStatus}
+                  aiCommitUndoAuthActive={aiCommitUndoAuthActive}
+                  aiCommitUndoAvailable={aiCommitUndoAvailable}
+                  aiCommitUndoRunning={aiCommitUndoRunning}
+                  buttonRef={aiAutoCommitButtonRef}
+                  commitBlockedReason={commitBlockedReason}
+                  commitPending={commitPending}
+                  commitUndoRunning={commitUndoRunning}
+                  isAiEnabled={isAiEnabled}
+                  onCancel={onCancelAiCommit}
+                  onContextMenu={onAiAutoCommitContextMenu}
+                  onOpenCommit={() => setCommitModalOpen(true)}
+                  onRun={onAiAutoCommit}
+                  onUndo={() => {
+                    void requestUndoAiCommit()
+                  }}
+                  sections={[
+                    { id: 'config', icon: SlidersHorizontal, title: t('detail.gitConfigTitle'), content: projectConfigCard },
+                    { id: 'branch', icon: GitBranch, title: currentBranch, content: branchCommitCard },
+                    { id: 'stash', icon: Archive, title: t('detail.stashListTitle'), content: stashCard },
+                  ]}
+                />
+              </>
             ) : (
-              <DetailAiCommitMiddleColumn
-                expandedCommitHashes={expandedCommitHashes}
-                aiCommitBlockedReason={aiCommitBlockedReason}
-                aiCommitStatus={aiCommitStatus}
-                aiCommitStatusText={statusText}
-                aiCommitUndoError={aiCommitUndoError}
-                aiCommitUndoGraceActive={aiCommitUndoGraceActive}
-                aiCommitUndoGraceRemainingSeconds={aiCommitUndoGraceRemainingSeconds}
-                commitHistoryItems={commitHistoryItems}
-                gitErrors={gitErrorMessages}
-                hasMoreCommits={hasMoreCommits}
-                loadingMoreCommits={loadingMoreCommits}
-                onLoadMoreCommits={loadMoreCommits}
-                logEntries={logEntries}
-                preflightItems={preflightItems}
-                setExpandedCommitHashes={setExpandedCommitHashes}
-                showCommitHistoryLoading={showCommitHistoryLoading}
-              />
+              <>
+                <DetailAiCommitMiddleColumn
+                  expandedCommitHashes={expandedCommitHashes}
+                  aiCommitBlockedReason={aiCommitBlockedReason}
+                  aiCommitStatus={aiCommitStatus}
+                  aiCommitStatusText={statusText}
+                  aiCommitUndoError={aiCommitUndoError}
+                  aiCommitUndoGraceActive={aiCommitUndoGraceActive}
+                  aiCommitUndoGraceRemainingSeconds={aiCommitUndoGraceRemainingSeconds}
+                  commitHistoryItems={commitHistoryItems}
+                  gitErrors={gitErrorMessages}
+                  hasMoreCommits={hasMoreCommits}
+                  loadingMoreCommits={loadingMoreCommits}
+                  onLoadMoreCommits={loadMoreCommits}
+                  logEntries={logEntries}
+                  preflightItems={preflightItems}
+                  setExpandedCommitHashes={setExpandedCommitHashes}
+                  showCommitHistoryLoading={showCommitHistoryLoading}
+                />
+                <div className="flex h-full min-h-0 w-[min(340px,27%)] min-w-[280px] shrink-0 flex-col gap-3 overflow-y-auto pb-1">
+                  {projectConfigCard}
+                  {branchCommitCard}
+                  {stashCard}
+                </div>
+              </>
             )}
-
-            <div className="flex h-full min-h-0 w-[min(340px,27%)] min-w-[280px] shrink-0 flex-col gap-3 overflow-y-auto pb-1">
-              <DetailGitProjectConfigCard enabled={Boolean(gitSnapshot?.isGitRepository)} repoRoot={gitSnapshot?.repoRoot ?? ''} />
-              <DetailAiCommitBranchCommitCard
-                actionRow={
-                  <DetailAiCommitActionRow
-                    aiCommitBlockedReason={aiCommitBlockedReason}
-                    aiCommitCanceling={aiCommitCanceling}
-                    aiCommitStatus={aiCommitStatus}
-                    aiCommitUndo={aiCommitUndo}
-                    aiCommitUndoAuthActive={aiCommitUndoAuthActive}
-                    aiCommitUndoAvailable={aiCommitUndoAvailable}
-                    aiCommitUndoGraceActive={aiCommitUndoGraceActive}
-                    aiCommitUndoGraceRemainingSeconds={aiCommitUndoGraceRemainingSeconds}
-                    aiCommitUndoRemainingSeconds={aiCommitUndoRemainingSeconds}
-                    aiCommitUndoRunning={aiCommitUndoRunning}
-                    buttonRef={aiAutoCommitButtonRef}
-                    commitBlockedReason={commitBlockedReason}
-                    commitPending={commitPending}
-                    commitUndoRunning={commitUndoRunning}
-                    isAiEnabled={isAiEnabled}
-                    onCancel={onCancelAiCommit}
-                    onContextMenu={onAiAutoCommitContextMenu}
-                    onOpenCommit={() => setCommitModalOpen(true)}
-                    onRun={onAiAutoCommit}
-                    onUndo={() => {
-                      void requestUndoAiCommit()
-                    }}
-                    stagedFileCount={stagedFileCount}
-                  />
-                }
-                branchAhead={branchAhead}
-                branchBehind={branchBehind}
-                currentBranch={currentBranch}
-                hasUpstream={hasUpstream}
-                loading={showBranchRemoteLoading}
-                localMergeCandidates={localMergeCandidates}
-                mergeSearchValue={mergeSearchValue}
-                mergeTarget={mergeTarget}
-                onChangeMergeSearchValue={setMergeSearchValue}
-                onOpenCurrentBranchManager={() => setBranchManagerMode('current')}
-                onOpenGitGuide={() => setGitGuideOpen(true)}
-                onOpenUpstreamManager={() => setBranchManagerMode('upstream')}
-                onRequestGitOperation={requestGitOperation}
-                onRunWorkflow={handleRunWorkflowFromBranchIcon}
-                onSelectMergeTarget={setMergeTarget}
-                operationStates={operationStates}
-                remoteMergeCandidates={remoteMergeCandidates}
-                runningOperation={runningOperation}
-                undoBanner={
-                  commitUndo ? (
-                    <div className="flex items-center gap-2 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 px-2.5 py-1">
-                      <span className="min-w-0 flex-1 truncate text-[10.5px] text-[color:var(--color-muted-foreground)]" title={t('detail.gitUndoCommitHint')}>
-                        {t('detail.gitUndoCommitHint')}
-                      </span>
-                      <button
-                        type="button"
-                        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-45"
-                        disabled={commitUndoRunning}
-                        onClick={requestUndoCommit}
-                        title={t('detail.gitUndoCommitHint')}
-                      >
-                        {commitUndoRunning ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
-                        {t('detail.gitOpUndoCommit')} {Math.ceil(commitUndoRemainingMs / 1000)}s
-                      </button>
-                    </div>
-                  ) : null
-                }
-                upstreamBranch={upstreamBranch}
-              />
-              <DetailAiCommitStashCard busy={Boolean(runningOperation) || commitPending} enabled={Boolean(gitSnapshot?.isGitRepository)} hasStash={hasStash} onOperationResult={appendGitOpEntry} onRefreshGitSnapshot={onRefreshGitSnapshot} repoRoot={gitSnapshot?.repoRoot ?? ''} />
-            </div>
           </section>
         </div>
       </div>

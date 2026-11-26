@@ -20,10 +20,10 @@ test('用例 14：normalizeRememberedDirectories 基础规则', () => {
   assert.deepEqual(normalizeRememberedDirectories([]), undefined)
   // 非字符串条目跳过
   assert.deepEqual(normalizeRememberedDirectories(['src', 42, null, {}]), ['src'])
-  // 上限 200
-  const many = Array.from({ length: 250 }, (_unused, index) => `d${index}`)
+  // 上限 1000
+  const many = Array.from({ length: 1200 }, (_unused, index) => `d${index}`)
   assert.equal(normalizeRememberedDirectories(many)?.length, MAX_REMEMBERED_DIRECTORIES)
-  assert.equal(MAX_REMEMBERED_DIRECTORIES, 200)
+  assert.equal(MAX_REMEMBERED_DIRECTORIES, 1000)
 })
 
 test('用例 20：绝对路径三形态拒绝（D28 校验顺序）', () => {

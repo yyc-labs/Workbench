@@ -10,6 +10,7 @@ export const projectMessages = {
       startAndOpenDevUrlShort: 'Run and open',
       startAndOpenDevUrl: 'Start project and open the first development URL',
       waitingForDevUrl: 'Waiting for development URL...',
+      devUrlDefaultTerminal: 'Default terminal',
     },
     projectMeta: {
       title: 'Project Metadata',
@@ -42,6 +43,7 @@ export const projectMessages = {
       startAndOpenDevUrlShort: '启动并打开',
       startAndOpenDevUrl: '启动项目并打开首个开发服务 URL',
       waitingForDevUrl: '等待开发服务 URL...',
+      devUrlDefaultTerminal: '默认终端',
     },
     projectMeta: {
       title: '项目元数据',

@@ -157,18 +157,20 @@ export function getPrimaryRunTaskUrl(config: RunTaskConfigFile | null | undefine
 }
 
 /**
- * URLs published by tasks that are currently ready/running. Ordering: the
- * primary link of the primaryUrl task first, then that task's remaining URLs,
- * then URLs of other tasks. Stale URLs from tasks that already settled
- * (stopped/failed) or are still ramping are excluded, so consumers never open
- * a dead link.
+ * URLs published by tasks that are currently ready/running, each tagged with the
+ * id of the task that produced it. Ordering: the primary link of the primaryUrl
+ * task first, then that task's remaining URLs, then URLs of other tasks. Stale
+ * URLs from tasks that already settled (stopped/failed) or are still ramping are
+ * excluded, so consumers never open a dead link.
  */
-export function getActiveRunTaskUrls(config: RunTaskConfigFile | null | undefined, states: RunTaskProgressEvent['tasks'] | undefined): string[] {
+export function getActiveRunTaskLinks(config: RunTaskConfigFile | null | undefined, states: RunTaskProgressEvent['tasks'] | undefined): Array<{ url: string; taskId: string }> {
   if (!states) return []
   const primary = config?.tasks.find((task) => task.primaryUrl === true)
-  const urls: string[] = []
-  const pushUnique = (url: string | undefined) => {
-    if (url && !urls.includes(url)) urls.push(url)
+  const links: Array<{ url: string; taskId: string }> = []
+  const pushUnique = (url: string | undefined, taskId: string) => {
+    if (!url) return
+    if (links.some((link) => link.url === url)) return
+    links.push({ url, taskId })
   }
   if (primary) {
     const state = states[primary.id]
@@ -178,15 +180,23 @@ export function getActiveRunTaskUrls(config: RunTaskConfigFile | null | undefine
       // URL collected from the task output (primaryUrlPattern may have
       // picked a later one).
       const ordered = state.url ? [state.url, ...taskUrls.filter((url) => url !== state.url)] : taskUrls
-      for (const url of ordered) pushUnique(url)
+      for (const url of ordered) pushUnique(url, primary.id)
     }
   }
   for (const [taskId, state] of Object.entries(states)) {
     if (taskId === primary?.id) continue
     if (state.state !== 'ready' && state.state !== 'running') continue
-    for (const url of getRunTaskStateUrls(state)) pushUnique(url)
+    for (const url of getRunTaskStateUrls(state)) pushUnique(url, taskId)
   }
-  return urls
+  return links
+}
+
+/**
+ * URLs of tasks that are currently ready/running. Ordering and staleness rules
+ * are those of `getActiveRunTaskLinks`.
+ */
+export function getActiveRunTaskUrls(config: RunTaskConfigFile | null | undefined, states: RunTaskProgressEvent['tasks'] | undefined): string[] {
+  return getActiveRunTaskLinks(config, states).map((link) => link.url)
 }
 
 /**

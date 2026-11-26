@@ -17,6 +17,8 @@ export type ContentSearchScopePreset = {
 }
 
 const CONTENT_SEARCH_ROOT_SCOPE_CANDIDATES = ['src', 'app', 'packages', 'docs', 'test', 'tests', 'spec', 'scripts']
+// 恢复链目录加载并发上限（全局闸，同一 hook 实例的所有恢复分支共用）。
+const RESTORE_LOAD_CONCURRENCY = 8
 // 文件搜索行号后缀：`path:2032` 或 `path:2032-2087`，冒号前必须有非空路径。
 const FILE_SEARCH_LINE_TARGET_RE = /^(.+):(\d+)(?:-(\d+))?$/
 
@@ -219,6 +221,7 @@ export function useCodeWorkspaceExplorerState({ activePane, activeRelativePath, 
   const directoryLoadGenerationRef = useRef(0)
   const directoryLoadPromisesRef = useRef<Map<string, Promise<boolean>>>(new Map())
   const directoryLoadedAtMsRef = useRef<Map<string, number>>(new Map())
+  const restoreLoadSlotsRef = useRef<{ active: number; waiters: Array<() => void> }>({ active: 0, waiters: [] })
 
   treeStateRef.current = tree
 
@@ -361,9 +364,29 @@ export function useCodeWorkspaceExplorerState({ activePane, activeRelativePath, 
     [projectPath],
   )
 
+  // 恢复链并发闸：达到上限时排队；释放时槽位直接移交队首等待者（active 不变），
+  // 避免唤醒与新到者在微任务间隙双重占用。
+  const withRestoreLoadSlot = useCallback(async <T>(task: () => Promise<T>): Promise<T> => {
+    const pool = restoreLoadSlotsRef.current
+    if (pool.active >= RESTORE_LOAD_CONCURRENCY) {
+      await new Promise<void>((resolve) => pool.waiters.push(resolve))
+    } else {
+      pool.active += 1
+    }
+    try {
+      return await task()
+    } finally {
+      const next = pool.waiters.shift()
+      if (next) next()
+      else pool.active -= 1
+    }
+  }, [])
+
   /**
    * 逐级恢复（D20/D26/D31）：从 parentPath 的 remembered 直接子出发，
-   * 代次匹配 + 父仍 active + 子在 remembered 三者皆真才展开并加载，加载完成再递归下一级。
+   * 代次匹配 + 父仍 active + 子在 remembered 三者皆真才展开并加载，加载完成再恢复下一级。
+   * 同层兄弟并发：先批量提交全部可恢复子的展开，再并行加载（withRestoreLoadSlot 全局限流），
+   * 每个子加载成功后各自递归；代次/父 active 在入槽前复查，语义与原逐项判定一致。
    * 代次过期（项目切换/手动刷新 bump）或父被用户折叠 → 停该分支；
    * 目录不存在/被排除 → loadDirectory(suppressError) 静默跳过，不写回清理（D23）。
    */
@@ -376,24 +399,32 @@ export function useCodeWorkspaceExplorerState({ activePane, activeRelativePath, 
       const restorableSet = new Set(collectRestorableExpanded(rememberedDirectoriesRef.current))
       const patchedAncestors = new Set(Array.from(restorableSet).filter((path) => !rememberedDirectoriesRef.current.has(path)))
       const children = Array.from(new Set([...collectRememberedChildrenOf(parentPath, rememberedDirectoriesRef.current), ...collectRememberedChildrenOf(parentPath, patchedAncestors)])).sort((left, right) => left.localeCompare(right))
-      for (const childPath of children) {
-        const decision = canRestoreChild({
+      const restorableChildren = children.filter((childPath) =>
+        canRestoreChild({
           generationMatch: directoryLoadGenerationRef.current === generation,
           parentActive: isRestoreParentActive(parentPath, expandedDirectoriesRef.current),
           childInRemembered: rememberedDirectoriesRef.current.has(childPath) || patchedAncestors.has(childPath),
-        })
-        if (!decision) {
-          if (directoryLoadGenerationRef.current !== generation) return
-          if (!isRestoreParentActive(parentPath, expandedDirectoriesRef.current)) return
-          continue
-        }
-        commitExpandedDirectories(new Set(expandedDirectoriesRef.current).add(childPath))
-        const loaded = await loadDirectory(childPath, { suppressError: true })
-        if (!loaded) continue
-        await restoreReachableChildren(childPath)
-      }
+        }),
+      )
+      if (restorableChildren.length === 0) return
+
+      const batchedExpanded = new Set(expandedDirectoriesRef.current)
+      for (const childPath of restorableChildren) batchedExpanded.add(childPath)
+      commitExpandedDirectories(batchedExpanded)
+
+      await Promise.all(
+        restorableChildren.map(async (childPath) => {
+          const loaded = await withRestoreLoadSlot(() => {
+            if (directoryLoadGenerationRef.current !== generation) return Promise.resolve(false)
+            if (!isRestoreParentActive(parentPath, expandedDirectoriesRef.current)) return Promise.resolve(false)
+            return loadDirectory(childPath, { suppressError: true })
+          })
+          if (!loaded) return
+          await restoreReachableChildren(childPath)
+        }),
+      )
     },
-    [commitExpandedDirectories, loadDirectory],
+    [commitExpandedDirectories, loadDirectory, withRestoreLoadSlot],
   )
 
   /**
@@ -493,7 +524,7 @@ export function useCodeWorkspaceExplorerState({ activePane, activeRelativePath, 
       }
       if (isManualRefresh) {
         // 方案 A（D29）：刷新 = active 重置为 remembered 有效展开，
-        // 由下方 pendingExpandedDirectoryRefreshRef 重放链路逐级加载。
+        // 由下方 pendingExpandedDirectoryRefreshRef 重放链路并发加载。
         commitExpandedDirectories(new Set(collectRestorableExpanded(rememberedDirectoriesRef.current)))
       }
       setFileSearchError(null)
@@ -574,26 +605,33 @@ export function useCodeWorkspaceExplorerState({ activePane, activeRelativePath, 
     if (directoriesToRefresh.length <= 0) return
 
     let cancelled = false
-    void (async () => {
-      for (const directoryRelativePath of directoriesToRefresh) {
+    // 与恢复链同一并发闸：全量并行 force 加载（乱序挂载由 replaceDirectoryNodes 的
+    // upsertDirectoryBranch 兜底），全部结束后再清理待重放集合。
+    void Promise.all(
+      directoriesToRefresh.map(async (directoryRelativePath) => {
         if (cancelled) return
-        if (!expandedDirectoriesRef.current.has(directoryRelativePath)) continue
-        await loadDirectory(directoryRelativePath, {
-          force: true,
-          reason: 'manual-refresh',
-          suppressError: true,
+        if (!expandedDirectoriesRef.current.has(directoryRelativePath)) return
+        await withRestoreLoadSlot(() => {
+          // 排队等待槽位期间状态可能已变：出队后按原逐项判定复查再加载。
+          if (cancelled) return Promise.resolve(false)
+          if (!expandedDirectoriesRef.current.has(directoryRelativePath)) return Promise.resolve(false)
+          return loadDirectory(directoryRelativePath, {
+            force: true,
+            reason: 'manual-refresh',
+            suppressError: true,
+          })
         })
-      }
-
+      }),
+    ).then(() => {
       if (!cancelled && pendingExpandedDirectoryRefreshRef.current === directoriesToRefresh) {
         pendingExpandedDirectoryRefreshRef.current = []
       }
-    })()
+    })
 
     return () => {
       cancelled = true
     }
-  }, [expandedDirectoryRefreshRequest, loadDirectory, tree.isRefreshingRoot, tree.status])
+  }, [expandedDirectoryRefreshRequest, loadDirectory, tree.isRefreshingRoot, tree.status, withRestoreLoadSlot])
 
   const refreshRootIfStale = useCallback(() => {
     if (

@@ -8,6 +8,7 @@ import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
 import { useResolvedProjectDocLinks } from '../hooks/useResolvedProjectDocLinks'
 import { useI18n } from '../i18n'
 import { middleTruncatePath, projectDisplayName, projectDisplayType } from '../lib/projectDisplay'
+import { buildDevUrlLinkItems } from '../lib/devUrlLinks'
 import { normalizeProjectDocLinkTag, projectDocLinkCopyValue, projectDocLinkTagLabel, projectDocLinkTarget } from '../lib/projectDocLinks'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { isTmuxRuntimeEntry } from '../lib/runtimePresentation'
@@ -19,6 +20,7 @@ import { ProjectLinksTrigger } from './ProjectLinksTrigger'
 import { ProjectMetaDialog } from './ProjectMetaDialog'
 import type { ProjectPanePreloadHandle } from './ProjectPaneTabs'
 import { RunTasksDialog } from './run-tasks/RunTasksDialog'
+import { UrlPopover } from './UrlPopover'
 import { Select, type SelectOption } from './ui/select'
 
 interface ProjectCardProps {
@@ -198,12 +200,11 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   }, [project.id, runTasksActive, stopAllRunTasks, stopProject])
   const docLinks = useResolvedProjectDocLinks(project)
   const defaultDocLink = docLinks[0]
-  // Dev links surfaced on the card: legacy bare-process URLs plus URLs
-  // published by run tasks (primary task/link first), deduped.
-  const devLinkUrls = useMemo(() => [...new Set([...(isDevReady ? devUrls : []), ...runTaskUrls])], [devUrls, isDevReady, runTaskUrls])
+  // Dev links surfaced on the card: run-task URLs (primary task/link first)
+  // plus legacy bare-process URLs, each labelled with its source terminal.
+  const devUrlLinkItems = useMemo(() => buildDevUrlLinkItems({ processUrls: isDevReady ? devUrls : [], processLabel: t('project.devUrlDefaultTerminal'), runTaskConfig, runTaskStates }), [devUrls, isDevReady, runTaskConfig, runTaskStates, t])
   const linkMenuItems = useMemo(
     () => [
-      ...devLinkUrls.map((url) => ({ url, label: `Dev: ${url}` })),
       ...docLinks.map((link) => {
         const normalizedTag = normalizeProjectDocLinkTag(link.tag, docLinkTagOptions)
         const isSsh = (link.kind ?? 'url') === 'ssh'
@@ -244,7 +245,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
         }
       }),
     ],
-    [devLinkUrls, docLinkTagOptions, docLinks, handleCopyDocLinkAccount, handleCopyDocLinkSecret, handleOpenDocLink, t],
+    [docLinkTagOptions, docLinks, handleCopyDocLinkAccount, handleCopyDocLinkSecret, handleOpenDocLink, t],
   )
   const hoverDocLabel = defaultDocLink ? `${t('project.runtimeDocsPrefix')} ${defaultDocLink.title}` : docLinks.length > 0 ? t('project.docsCount', { count: docLinks.length }) : null
 
@@ -343,13 +344,9 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   const openProjectTerminal = useOpenProjectTerminal()
 
   const handleOpenFirstLink = useCallback(async () => {
-    if (defaultDocLink) {
-      await handleOpenDocLink(defaultDocLink)
-      return
-    }
-    const firstUrl = devLinkUrls[0]
-    if (firstUrl) await window.electronAPI.openExternal(firstUrl)
-  }, [defaultDocLink, devLinkUrls, handleOpenDocLink])
+    if (!defaultDocLink) return
+    await handleOpenDocLink(defaultDocLink)
+  }, [defaultDocLink, handleOpenDocLink])
 
   const cancelPreloadDefaultProjectPane = useCallback(() => {
     projectPanePreloadHandleRef.current?.cancel()
@@ -563,25 +560,27 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
         </div>
         <ProjectLinksTrigger items={linkMenuItems} tagOptions={docLinkTagOptions} onOpenDefault={handleOpenFirstLink} onOpenManager={() => setDocLinksDialogOpen(true)} size="icon" splitWhenShort />
         {(isDevReady || pendingOpenDevUrl || (!isDevRunning && !isDevStopping)) && (
-          <button
-            className={`quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full border-0 transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-60 ${
-              isDevReady ? 'text-primary hover:text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'
-            }`}
-            onClick={(e) => {
-              e.stopPropagation()
-              void startAndOpenDevUrl()
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              openProjectTerminal(project.id)
-            }}
-            title={isDevReady ? t('project.openDevUrl') : pendingOpenDevUrl ? t('project.waitingForDevUrl') : t('project.startAndOpenDevUrlShort')}
-            aria-label={isDevReady ? t('project.openDevUrl') : pendingOpenDevUrl ? t('project.waitingForDevUrl') : t('project.startAndOpenDevUrlShort')}
-            disabled={pendingOpenDevUrl}
-          >
-            {pendingOpenDevUrl ? <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" /> : <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />}
-          </button>
+          <UrlPopover items={devUrlLinkItems}>
+            <button
+              className={`quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full border-0 transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-60 ${
+                isDevReady ? 'text-primary hover:text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'
+              }`}
+              onClick={(e) => {
+                e.stopPropagation()
+                void startAndOpenDevUrl()
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                openProjectTerminal(project.id)
+              }}
+              title={isDevReady ? t('project.openDevUrl') : pendingOpenDevUrl ? t('project.waitingForDevUrl') : t('project.startAndOpenDevUrlShort')}
+              aria-label={isDevReady ? t('project.openDevUrl') : pendingOpenDevUrl ? t('project.waitingForDevUrl') : t('project.startAndOpenDevUrlShort')}
+              disabled={pendingOpenDevUrl}
+            >
+              {pendingOpenDevUrl ? <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" /> : <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />}
+            </button>
+          </UrlPopover>
         )}
         {isDevRunning || isDevStopping || runTasksActive ? (
           <button

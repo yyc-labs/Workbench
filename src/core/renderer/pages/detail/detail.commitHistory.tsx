@@ -1,7 +1,8 @@
-import { type Dispatch, type SetStateAction, useEffect, useState } from 'react'
+import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from 'react'
 import { Copy } from 'lucide-react'
 import { formatCommitDate } from './detail.aiFlow'
 import { translateCurrent } from '../../i18n'
+import { Tooltip } from '../../components/ui/tooltip'
 import type { DetailGitSnapshot } from './detail.types'
 
 type GitHistoryCommit = DetailGitSnapshot['recentCommits'][number]
@@ -121,6 +122,18 @@ export function CommitHistoryItem({ commit, expandedCommitHashes, setExpandedCom
   const hashLabel = copyStatus === 'success' ? translateCurrent('detail.commitHistoryCopied') : copyStatus === 'error' ? translateCurrent('detail.commitHistoryCopyFailed') : commit.shortHash
   const showRelationBadge = commit.isLocalHead || commit.isUpstreamHead
   const dotTone = active || commit.isLocalHead ? 'bg-[color:var(--color-primary)]' : commit.isUpstreamHead ? 'bg-[color:var(--color-success)]' : commit.withinRecentBatch ? 'bg-[color:var(--color-warning)]' : 'bg-[color:var(--color-muted-foreground)]/35'
+  const subjectRef = useRef<HTMLSpanElement | null>(null)
+  const [subjectTruncated, setSubjectTruncated] = useState(false)
+
+  useEffect(() => {
+    const el = subjectRef.current
+    if (!el) return
+    const measure = () => setSubjectTruncated(el.scrollWidth > el.clientWidth + 1)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [commit.subject])
 
   useEffect(() => {
     if (copyStatus === 'idle') return
@@ -146,7 +159,7 @@ export function CommitHistoryItem({ commit, expandedCommitHashes, setExpandedCom
     })
 
   return (
-    <div className="relative pl-5" title={commit.subject}>
+    <div className="relative pl-5">
       {!isLast && <span aria-hidden className="absolute bottom-[-14px] left-[5px] top-[22px] w-px bg-[color:var(--color-border)]" />}
       <span aria-hidden className={`absolute left-[2px] top-[14px] h-2 w-2 rounded-full ${dotTone} ${active ? 'ring-4 ring-[color:var(--color-primary)]/15' : ''}`} />
       <div
@@ -160,7 +173,11 @@ export function CommitHistoryItem({ commit, expandedCommitHashes, setExpandedCom
           toggleCommit()
         }}
       >
-        <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium tracking-[-0.01em] text-[color:var(--color-foreground)]">{commit.subject}</span>
+        <Tooltip content={commit.subject} disabled={!subjectTruncated} className="min-w-0 flex-1">
+          <span ref={subjectRef} className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-[color:var(--color-foreground)]">
+            {commit.subject}
+          </span>
+        </Tooltip>
         <span className="flex shrink-0 items-center gap-2 text-[12px] text-[color:var(--color-muted-foreground)]">
           {commit.isLocalHead && <span className="rounded-full border border-[color:var(--color-primary)]/40 bg-[color:var(--color-primary)]/12 px-1.5 py-px text-[10.5px] font-medium text-[color:var(--color-primary)]">{translateCurrent('detail.commitHistoryLocalHead')}</span>}
           {commit.isUpstreamHead && <span className="rounded-full border border-[color:var(--color-success)]/45 bg-[color:var(--color-success-background)] px-1.5 py-px text-[10.5px] font-medium text-[color:var(--color-success)]">{translateCurrent('detail.commitHistoryUpstream')}</span>}

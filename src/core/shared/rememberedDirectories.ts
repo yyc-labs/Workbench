@@ -6,7 +6,7 @@
  */
 
 /** remembered 集合上限（与 MAX_CODE_SESSION_TABS / MAX_CODE_SESSION_CURSOR_ENTRIES 同风格） */
-export const MAX_REMEMBERED_DIRECTORIES = 200
+export const MAX_REMEMBERED_DIRECTORIES = 1000
 
 function directoryDepth(path: string): number {
   return path.split('/').length

@@ -3,16 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
-import { getActiveRunTaskUrls, isPrimaryRunTaskUrlPending } from '../../shared/runTasks'
 import type { AiCommitStatus, TranscriptShareBindingMode, TranscriptShareEntry, TranscriptShareHost, TranscriptViewerMode } from '../../shared/types'
 import { CardContextMenu } from '../components/CardContextMenu'
 import { getContentCaptureLabel } from '../components/ContentCaptureButton'
 import { ModalShell } from '../components/ModalShell'
-import { ProjectLinksTrigger } from '../components/ProjectLinksTrigger'
+import { ProjectHeaderActions } from '../components/ProjectHeaderActions'
 import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
 import { Button } from '../components/ui/button'
-import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
 import { useScrollableContentCapture } from '../hooks/useScrollableContentCapture'
 import { formatStructuredBlockKind as formatStructuredBlockKindLabel, formatTranscriptSourceType, useI18n, useLocale } from '../i18n'
 import { projectDisplayName } from '../lib/projectDisplay'
@@ -119,7 +117,6 @@ export function TranscriptPage() {
   const removeTranscriptSession = useAppStore((s) => s.removeTranscriptSession)
   const setProjectLastCodeFile = useAppStore((s) => s.setProjectLastCodeFile)
   const setProjectCodeSession = useAppStore((s) => s.setProjectCodeSession)
-  const startProject = useAppStore((s) => s.startProject)
   const stopProject = useAppStore((s) => s.stopProject)
   const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
   const stopAllRunTasks = useAppStore((s) => s.stopAllRunTasks)
@@ -136,7 +133,6 @@ export function TranscriptPage() {
   const docLinkState = useProjectDocLinks({ project })
   const {
     docLinks,
-    docMenuItems,
     linkSettingsOpen,
     setLinkSettingsOpen,
     docTitleInput,
@@ -167,7 +163,6 @@ export function TranscriptPage() {
     handleGetDocLinkSecret,
     handleOpenDocLink,
   } = docLinkState
-  const defaultDocLink = docLinks[0]
   const [isImporting, setIsImporting] = useState(false)
   const [isImportingManual, setIsImportingManual] = useState(false)
   const [manualImportOpen, setManualImportOpen] = useState(false)
@@ -272,8 +267,6 @@ export function TranscriptPage() {
   const usesTmuxRuntime = isTmuxRuntimeEntry(runtimeEntry, aiEnvironmentMode)
   const isDevRunning = processStatus === 'running'
   const isDevStopping = processStatus === 'stopping'
-  const runTaskUrls = useMemo(() => getActiveRunTaskUrls(runTaskConfig, runTaskStates), [runTaskConfig, runTaskStates])
-  const primaryUrlPending = useMemo(() => isPrimaryRunTaskUrlPending(runTaskConfig, runTaskStates), [runTaskConfig, runTaskStates])
   const hasActiveRunTasks = Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.state === 'starting' || item.state === 'waiting' || item.state === 'ready' || item.state === 'running' || item.state === 'stopping'))
   const hasStartingRunTasks = Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.state === 'starting' || item.state === 'waiting'))
   const isAnyRunTaskStopping = Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.state === 'stopping'))
@@ -332,23 +325,8 @@ export function TranscriptPage() {
       await stopProject(projectId)
     })()
   }, [projectId, stopAllRunTasks, stopProject])
-  const { isDevReady } = useProjectDevUrlLauncher({
-    projectId: projectId ?? '',
-    processStatus,
-    processUrls,
-    runStartupMode: project?.runStartupMode,
-    startProject,
-    extraUrls: runTaskUrls,
-    primaryUrlPending,
-    isStartPending: hasStartingRunTasks,
-    start: () =>
-      startAllRunTasks(projectId ?? '', project?.path ?? '').then((result) => {
-        if (!result.started && result.error) console.warn('[TranscriptPage] start all run tasks failed:', result.error)
-        return result.started
-      }),
-  })
-  const projectLinkItems = useMemo(() => [...(isDevReady ? processUrls.map((url) => ({ url, label: `Dev: ${url}` })) : []), ...docMenuItems], [docMenuItems, isDevReady, processUrls])
-  const firstProjectLinkItem = projectLinkItems[0]
+  // 就绪判据与 Detail 一致：旧式裸进程有 URL，或 run-task 已就绪且不再 ramping。
+  const isDevReady = (isDevRunning && processUrls.length > 0) || (hasActiveRunTasks && !hasStartingRunTasks)
 
   const enableMarkdownSyntaxHighlight = useMemo(() => !shouldDisableMarkdownSyntaxHighlight(session?.markdownText ?? ''), [session?.markdownText])
   const displayMarkdownText = useMemo(() => normalizeTranscriptDisplayMarkdown(session?.markdownText ?? ''), [session?.markdownText])
@@ -749,16 +727,7 @@ export function TranscriptPage() {
   const showTranscriptListSidebar = isNarrowViewport || !isTranscriptListCollapsed
   const transcriptLayoutGridStyle = !isNarrowViewport && isTranscriptListCollapsed ? { gridTemplateColumns: '44px minmax(0,1fr)' } : undefined
   const renderProjectLinksButton = () => {
-    return (
-      <ProjectLinksTrigger
-        items={projectLinkItems}
-        tagOptions={docLinkTagOptionsFromHook}
-        onOpenDefault={defaultDocLink ? () => handleOpenDocLink(defaultDocLink) : undefined}
-        onOpenManager={openProjectLinksManager}
-        size="icon"
-        title={firstProjectLinkItem ? t('common.leftClickOpenFirstLink') : t('detail.docsSettings')}
-      />
-    )
+    return <ProjectHeaderActions projectId={projectId} onOpenRunTasks={() => setRunTasksOpen(true)} onOpenLinksManager={openProjectLinksManager} onOpenTerminal={() => void handleOpenTerminal()} />
   }
 
   return (

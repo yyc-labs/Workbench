@@ -80,9 +80,9 @@ export function useProjectDocLinks({ project, initialSettingsOpen = false }: Use
       }),
     [docLinkTagOptions, project?.docLinks],
   )
-  // 默认链接只从私有取（语义不变）；合并列表供展示与弹层使用。
-  const defaultDocLink = privateDocLinks[0]
+  // 默认链接取合并列表首项：私有排在前，仅有共享订阅时也能左键直开，与首页卡片、转录页一致。
   const docLinks = useResolvedProjectDocLinks(project)
+  const defaultDocLink = docLinks[0]
 
   const normalizeDocTagOptions = useCallback((input: ProjectDocTagOption[]): ProjectDocTagOption[] => {
     const deduped: ProjectDocTagOption[] = []

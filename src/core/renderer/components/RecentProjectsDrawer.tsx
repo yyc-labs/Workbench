@@ -119,8 +119,6 @@ const RecentProjectDrawerCard = memo(function RecentProjectDrawerCard({ project,
   )
 })
 
-const EMPTY_URLS: string[] = []
-
 const RecentProjectsContextMenu = memo(function RecentProjectsContextMenu({ contextMenu, project, onClose, onRequestCloseDrawer, onEditMetadata, onOpenRunConfig }: RecentProjectsContextMenuProps) {
   const stopProject = useAppStore((s) => s.stopProject)
   const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
@@ -132,7 +130,6 @@ const RecentProjectsContextMenu = memo(function RecentProjectsContextMenu({ cont
   const setProjectAiRuntimeProfile = useAppStore((s) => s.setProjectAiRuntimeProfile)
   const togglePin = useAppStore((s) => s.togglePin)
   const devStatus = useAppStore((s) => s.processes[project.id]?.status ?? 'stopped')
-  const devUrls = useAppStore((s) => s.processUrls[project.id] ?? EMPTY_URLS)
   const runTaskStates = useAppStore((s) => s.runTaskStates[project.id])
   const session = useAppStore((s) => s.sessions[project.id])
   const runtimeEntry = useAppStore((s) => s.runtimeEntries[project.id])
@@ -166,21 +163,11 @@ const RecentProjectsContextMenu = memo(function RecentProjectsContextMenu({ cont
   const usesTmuxRuntime = isTmuxRuntimeEntry(runtimeEntry, aiEnvironmentMode)
   const aiCommitStatus: AiCommitStatus = 'idle'
   const { docMenuItems, docLinkTagOptions, defaultDocLink, handleOpenDocMenuItem } = useProjectDocLinks({ project })
-  const isDevReady = isDevRunning && devUrls.length > 0
   const info: CardContextMenuInfo = {
-    items: [
-      ...(isDevReady
-        ? devUrls.map((url) => ({
-            url,
-            label: `Dev: ${url}`,
-            onOpen: () => handleActionAndCloseDrawer(() => window.electronAPI.openExternal(url)),
-          }))
-        : []),
-      ...docMenuItems.map((item) => ({
-        ...item,
-        onOpen: () => handleActionAndCloseDrawer(() => handleOpenDocMenuItem(item.linkId ?? '')),
-      })),
-    ],
+    items: docMenuItems.map((item) => ({
+      ...item,
+      onOpen: () => handleActionAndCloseDrawer(() => handleOpenDocMenuItem(item.linkId ?? '')),
+    })),
     tagOptions: docLinkTagOptions,
     onOpenDefault: defaultDocLink ? () => handleActionAndCloseDrawer(() => handleOpenDocMenuItem(defaultDocLink.id)) : undefined,
   }
