@@ -1,9 +1,9 @@
 /** Agent history (local AI CLI sessions) domain contract: a read-only view over raw session files.
  *  See docs/todo/19-项目会话Tab智能体会话历史-plan.md for the design (§2.1 core contracts). */
 
-export type AgentHistoryAgent = 'claude' | 'codebuddy' | 'codex'
+export type AgentHistoryAgent = 'claude' | 'codebuddy' | 'codex' | 'qodercli' | 'qodercli-cn' | 'grok'
 
-export const AGENT_HISTORY_AGENTS = ['claude', 'codebuddy', 'codex'] as const satisfies readonly AgentHistoryAgent[]
+export const AGENT_HISTORY_AGENTS = ['claude', 'codebuddy', 'codex', 'qodercli', 'qodercli-cn', 'grok'] as const satisfies readonly AgentHistoryAgent[]
 
 export type AgentHistoryExecutionEnvironment = 'windows' | 'wsl' | 'ssh'
 

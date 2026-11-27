@@ -1,0 +1,168 @@
+/**
+ * Grok CLI session provider.
+ *
+ * Discovery (verified on a real corpus): ~/.grok/sessions/<encodeURIComponent(cwd)>/<uuid>/chat_history.jsonl.
+ * Unlike claude buckets the directory name is reversible, so cwd is decoded
+ * back from the path. Parsing: top-level type=user rows carry content block
+ * arrays, assistant rows carry a plain string; system/reasoning rows skip.
+ * The session id is the containing directory name (no id field inside rows).
+ * Resume + incremental read stay off until verified against the real CLI.
+ */
+import { AGENT_HISTORY_LIMITS, type AgentHistoryProjectContext, type AgentHistorySession } from '../../../../../shared/types/agentHistory'
+import type { AgentHistoryDataSource } from '../../datasource/types'
+import { joinLogicPath, listJsonlSessionFiles } from '../../file-discovery'
+import { readSessionMessagePage } from '../../fulltext/extract'
+import { identityForNamespace } from '../../path-normalizer'
+import { createSessionKey } from '../../session-identity'
+import { createSessionAccumulator, parseJsonLine, readJsonlLines } from '../shared/jsonl-parser'
+import { AgentHistoryFileError, type AgentHistoryProvider, type DiscoverResult, type ParseSessionOptions, type SessionCandidate } from '../types'
+
+export const GROK_PARSER_VERSION = 1
+
+const TITLE_MAX_LENGTH = 120
+const SESSION_FILE_NAME = 'chat_history.jsonl'
+
+interface GrokRow {
+  type?: string
+  timestamp?: string | number
+  content?: unknown
+}
+
+/** `<user_info>`/`<system-reminder>` preambles are injected, not the human prompt. */
+function isBoilerplate(text: string): boolean {
+  return text.startsWith('<user_info>') || text.startsWith('<system-reminder>') || text.startsWith('<command-name>')
+}
+
+function titleText(text: string): string | null {
+  if (isBoilerplate(text)) return null
+  const query = /<user_query>([\s\S]*?)<\/user_query>/.exec(text)
+  const resolved = (query ? query[1] : text).trim()
+  if (!resolved || isBoilerplate(resolved)) return null
+  return resolved.length > TITLE_MAX_LENGTH ? `${resolved.slice(0, TITLE_MAX_LENGTH)}…` : resolved
+}
+
+function textFromContent(content: unknown): string {
+  if (typeof content === 'string') return content.trim()
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((block) => (block as { type?: unknown } | null)?.type === 'text')
+    .map((block) => String((block as { text?: unknown }).text ?? ''))
+    .join('\n')
+    .trim()
+}
+
+function pathSegments(filePath: string): string[] {
+  return filePath.split(/[\\/]+/)
+}
+
+/** Bucket (encoded cwd) is two levels up from the session dir; uuid one level up. */
+function decodeCwdFromPath(filePath: string): string | null {
+  const segments = pathSegments(filePath)
+  const bucket = segments[segments.length - 3]
+  if (!bucket) return null
+  try {
+    return decodeURIComponent(bucket)
+  } catch {
+    return null
+  }
+}
+
+function sessionIdFromPath(filePath: string): string | null {
+  const segments = pathSegments(filePath)
+  const dir = segments[segments.length - 2]
+  return dir && /^[A-Za-z0-9._-]{1,128}$/.test(dir) ? dir : null
+}
+
+export function createGrokAgentHistoryProvider(deps: { getHomeDir: () => string }): AgentHistoryProvider {
+  return {
+    id: 'grok',
+    capabilities: { preview: true, fullTranscript: true, incrementalRead: false, nativeResume: false },
+    parserVersion: GROK_PARSER_VERSION,
+    readMessages: (candidate, dataSource, before, limit) => readSessionMessagePage(dataSource, 'grok', candidate.filePath, before, limit),
+
+    async discover(context: AgentHistoryProjectContext, dataSource: AgentHistoryDataSource, signal?: AbortSignal): Promise<DiscoverResult> {
+      const base = await resolveHomeBase(dataSource, deps.getHomeDir)
+      const sessionsRoot = joinLogicPath(base, '.grok', 'sessions')
+      if (!(await dataSource.stat(sessionsRoot, signal))) {
+        throw new AgentHistoryFileError('SOURCE_UNAVAILABLE', 'grok sessions root not found')
+      }
+      const bucketDir = joinLogicPath(sessionsRoot, encodeURIComponent(context.posixPath ?? context.nativePath))
+      const listing = await listJsonlSessionFiles(dataSource, bucketDir, {
+        maxFiles: AGENT_HISTORY_LIMITS.maxCandidateFiles,
+        recursive: true,
+        signal,
+        fileFilter: (name) => name === SESSION_FILE_NAME,
+      })
+      return { candidates: listing.files.map(toCandidate), truncated: listing.truncated }
+    },
+
+    async getRootDir(context: AgentHistoryProjectContext, dataSource: AgentHistoryDataSource): Promise<string | null> {
+      if (dataSource.homeDir) {
+        const home = await dataSource.homeDir()
+        return home === null ? null : home + '/.grok/sessions'
+      }
+      return deps.getHomeDir() + '/.grok/sessions'
+    },
+
+    async parseSession(candidate: SessionCandidate, dataSource: AgentHistoryDataSource, options?: ParseSessionOptions): Promise<AgentHistorySession> {
+      const accumulator = createSessionAccumulator({
+        previewMessageCount: AGENT_HISTORY_LIMITS.previewMessageCount,
+        previewTextMaxLength: AGENT_HISTORY_LIMITS.previewTextMaxLength,
+      })
+      let title: string | null = null
+
+      for await (const line of readJsonlLines(dataSource, candidate.filePath, options?.signal)) {
+        const row = parseJsonLine<GrokRow>(line)
+        if (!row || typeof row.type !== 'string') continue
+        if (row.type === 'user') {
+          accumulator.touch(row.timestamp)
+          const text = textFromContent(row.content)
+          if (text) {
+            accumulator.addMessage({ role: 'user', text, timestamp: row.timestamp })
+            if (title === null) title = titleText(text)
+          }
+        } else if (row.type === 'assistant') {
+          accumulator.touch(row.timestamp)
+          const text = textFromContent(row.content)
+          if (text) accumulator.addMessage({ role: 'assistant', text, timestamp: row.timestamp })
+        }
+        // Other row types (system prompt, reasoning, …) are skipped by whitelist.
+      }
+
+      const summary = accumulator.summary()
+      const sessionId = sessionIdFromPath(candidate.filePath)
+      return {
+        sessionKey: createSessionKey({ agent: 'grok', namespaceId: dataSource.namespaceId, filePath: identityForNamespace(dataSource.namespaceId, candidate.filePath), nativeSessionId: sessionId }),
+        agent: 'grok',
+        updatedAt: summary.updatedAt ?? new Date(candidate.mtimeMs).toISOString(),
+        sessionId,
+        title,
+        cwd: decodeCwdFromPath(candidate.filePath),
+        branch: null,
+        model: null,
+        createdAt: summary.createdAt,
+        messageCount: summary.messageCount,
+        previewMessages: summary.previewMessages,
+        source: {
+          filePath: candidate.filePath,
+          mtimeMs: candidate.mtimeMs,
+          sizeBytes: candidate.sizeBytes,
+          parserVersion: GROK_PARSER_VERSION,
+        },
+      }
+    },
+  }
+}
+
+async function resolveHomeBase(dataSource: AgentHistoryDataSource, fallbackGetHomeDir: () => string): Promise<string> {
+  if (dataSource.homeDir) {
+    const home = await dataSource.homeDir()
+    if (home === null) throw new AgentHistoryFileError('SOURCE_UNAVAILABLE', 'grok sessions root not found: wsl home unresolvable')
+    return home
+  }
+  return fallbackGetHomeDir()
+}
+
+function toCandidate(file: { filePath: string; mtimeMs: number; sizeBytes: number }): SessionCandidate {
+  return { agent: 'grok', filePath: file.filePath, mtimeMs: file.mtimeMs, sizeBytes: file.sizeBytes }
+}

@@ -4,7 +4,7 @@ import type { RuntimeDiagnostics } from '../../../../shared/types'
 import { normalizeWindowsHostPath } from '../../host-path'
 import { preferredWindowsShellForDiagnostics, resolveWindowsPowerShell } from '../../shell/windows-shell'
 import type { AiExecutionProvider } from '../provider-types'
-import { buildProfileAwareSessionName, buildProfileCommandLine, buildRuntimeProfileEnv, quoteWindowsShellArg } from '../runtime-profile-launch'
+import { buildProfileAwareSessionName, buildProfileCommandLine, buildRuntimeProfileEnv, quotePowerShellShellArg } from '../runtime-profile-launch'
 
 function normalizeRuntimeCli(cli?: 'claude' | 'codex' | 'codebuddy'): 'claude' | 'codex' | 'codebuddy' {
   if (cli === 'codebuddy') return 'codebuddy'
@@ -46,7 +46,7 @@ export const windowsNativeProvider: AiExecutionProvider = {
   async resolveRuntimeLaunch(context, input) {
     const hostProjectPath = normalizeWindowsHostPath(input.projectPath, context.capability.wslDistro)
     const sessionName = buildProfileAwareSessionName(input.projectPath, input.profile, input.cli, buildRuntimeSessionName, hostProjectPath)
-    const runtimeCommand = buildProfileCommandLine(input.profile, input.cli, hostProjectPath, quoteWindowsShellArg)
+    const runtimeCommand = buildProfileCommandLine(input.profile, input.cli, hostProjectPath, quotePowerShellShellArg)
     const title = input.profile?.name?.trim() ? `${input.profile.name.trim()} Runtime` : input.cli === 'codex' ? 'Codex Runtime' : 'Claude Runtime'
     const launchEnv = buildRuntimeProfileEnv({
       profile: input.profile,

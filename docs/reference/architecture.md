@@ -36,6 +36,10 @@ Agent Hooks 提供本地 AI 工具事件接入能力。Claude Code 和 Codex CLI
 
 Transcript 模块负责导入、解析、持久化和浏览 AI 会话记录。外部脚本也可以通过 [Transcript Import API](./hooks/transcript-import-api.md) 将 Markdown、日志、诊断结果或代码审查结果归档到指定项目。
 
+### 需求池与 Agent 派发
+
+需求池把「怕忘的事」记成项目内的 Markdown 文件（`.yworkbench/requirements/`，目录自带 `.gitignore`，默认不进版本库），按 `待办 → 已排期 → 已派发 → 待验收 → 完成` 流转，并可一条一条派发给 AI Agent：主进程复用 agent-history handoff 的 Runtime 注入链，把指向需求文件的 prompt 作为 agent 的首轮输入；WSL 等无法自动拉起的目标降级为「复制 prompt 手动粘贴」。详见 [需求池](./requirement-pool.md)。
+
 ### Markdown 工作区
 
 Markdown 工作区支持 GFM、代码高亮、表格和 Mermaid 图表渲染，并逐步加强与项目文件及系统文件的关联。它既可以作为代码工作区中的预览能力，也可以作为独立的文档沉淀空间。

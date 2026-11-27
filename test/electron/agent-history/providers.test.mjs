@@ -363,3 +363,104 @@ test('AgentHistoryFileError carries issue code', () => {
 })
 
 assert.ok(existsSync(tmpdir()))
+
+// ---------- qoder (claude 形状复用) + grok provider ----------
+
+const qoderMod = loadTsModule('src/core/electron/main/agent-history/providers/qoder/provider.ts')
+const grokMod = loadTsModule('src/core/electron/main/agent-history/providers/grok/provider.ts')
+const registryMod = loadTsModule('src/core/electron/main/agent-history/provider-registry.ts')
+
+test('registry ships six builtin providers aligned with the dispatch catalog', () => {
+  const registry = registryMod.createAgentHistoryProviderRegistry({ getHomeDir: () => 'C:\home', getCodexHome: () => 'C:\home\.codex' })
+  assert.deepEqual(
+    registry.all().map((provider) => provider.id),
+    ['claude', 'codebuddy', 'codex', 'qodercli', 'qodercli-cn', 'grok'],
+  )
+})
+
+test('qodercli reuses the claude row shape under ~/.qoder/projects without resume', async () => {
+  const root = makeTempRoot()
+  const projectPath = join(root, 'work', 'app')
+  const bucket = normalizerMod.encodeClaudeBucketName(projectPath)
+  mkdirSync(join(root, '.qoder', 'projects', bucket), { recursive: true })
+  writeClaudeFixture(join(root, '.qoder', 'projects', bucket, 's-9.jsonl'))
+
+  const provider = qoderMod.createQoderAgentHistoryProvider('qodercli', { getHomeDir: () => root })
+  const result = await provider.discover(contextOf(projectPath), localFs)
+  assert.equal(result.candidates.length, 1)
+  assert.equal(result.candidates[0].agent, 'qodercli')
+
+  const session = await provider.parseSession(result.candidates[0], localFs)
+  assert.equal(session.agent, 'qodercli')
+  assert.equal(session.sessionId, 's-1')
+  assert.equal(session.title, '帮我修 bug')
+  assert.equal(provider.capabilities.nativeResume, false)
+  // claude 保持已验证的 resume
+  assert.equal(claudeMod.createClaudeAgentHistoryProvider({ getHomeDir: () => root }).capabilities.nativeResume, true)
+})
+
+test('qodercli-cn reads ~/.qoder-cn/projects, never the qodercli bucket', async () => {
+  const root = makeTempRoot()
+  const projectPath = join(root, 'work', 'app')
+  const bucket = normalizerMod.encodeClaudeBucketName(projectPath)
+  mkdirSync(join(root, '.qoder', 'projects', bucket), { recursive: true })
+  writeFileSync(join(root, '.qoder', 'projects', bucket, 'wrong.jsonl'), '{}\n')
+
+  const provider = qoderMod.createQoderAgentHistoryProvider('qodercli-cn', { getHomeDir: () => root })
+  await assert.rejects(provider.discover(contextOf(projectPath), localFs), (error) => error.code === 'SOURCE_UNAVAILABLE')
+  mkdirSync(join(root, '.qoder-cn', 'projects', bucket), { recursive: true })
+  writeFileSync(join(root, '.qoder-cn', 'projects', bucket, 'cn.jsonl'), '{}\n')
+  const result = await provider.discover(contextOf(projectPath), localFs)
+  assert.equal(result.candidates.length, 1)
+  assert.ok(result.candidates[0].filePath.endsWith('cn.jsonl'))
+})
+
+function writeGrokCorpus(root, projectPath, sessionDirName) {
+  const sessionDir = join(root, '.grok', 'sessions', encodeURIComponent(projectPath), sessionDirName)
+  mkdirSync(sessionDir, { recursive: true })
+  const lines = [
+    JSON.stringify({ type: 'system', content: 'You are Grok released by xAI.' }),
+    JSON.stringify({ type: 'user', content: [{ type: 'text', text: '<user_info>\nOS Version: windows' }] }),
+    JSON.stringify({ type: 'user', content: [{ type: 'text', text: '<system-reminder>\nskills\n</system-reminder>' }] }),
+    JSON.stringify({ type: 'user', content: [{ type: 'text', text: '<user_query>\n修复登录页白屏\n</user_query>' }] }),
+    JSON.stringify({ type: 'reasoning', content: 'thinking noise' }),
+    JSON.stringify({ type: 'assistant', content: '好的，我来处理' }),
+  ]
+  writeFileSync(join(sessionDir, 'chat_history.jsonl'), lines.join('\n') + '\n')
+  writeFileSync(join(sessionDir, 'events.jsonl'), '{"type":"tick"}\n')
+  return sessionDir
+}
+
+test('grok provider discovers chat_history files per bucket and parses id/title/cwd', async () => {
+  const root = makeTempRoot()
+  const projectPath = join(root, 'work', 'app')
+  writeGrokCorpus(root, projectPath, '019f9-session-uuid')
+  // 别的项目目录不串
+  writeGrokCorpus(root, join(root, 'work', 'application'), '019f9-other-uuid')
+
+  const provider = grokMod.createGrokAgentHistoryProvider({ getHomeDir: () => root })
+  const result = await provider.discover(contextOf(projectPath), localFs)
+  assert.equal(result.candidates.length, 1)
+  assert.ok(result.candidates[0].filePath.endsWith('chat_history.jsonl'))
+
+  const session = await provider.parseSession(result.candidates[0], localFs)
+  assert.equal(session.agent, 'grok')
+  assert.equal(session.sessionId, '019f9-session-uuid')
+  assert.equal(session.cwd, projectPath)
+  assert.equal(session.title, '修复登录页白屏')
+  // system/reasoning 不进消息，user 3 条 + assistant 1 条
+  assert.equal(session.messageCount, 4)
+  assert.equal(session.previewMessages.filter((m) => m.role === 'assistant').length, 1)
+})
+
+test('grok fulltext page extraction matches the provider whitelist', () => {
+  const extractMod = loadTsModule('src/core/electron/main/agent-history/fulltext/extract.ts')
+  const user = extractMod.extractRowMessage('grok', { type: 'user', content: [{ type: 'text', text: 'hi' }] })
+  assert.deepEqual(user, { role: 'user', text: 'hi' })
+  const assistant = extractMod.extractRowMessage('grok', { type: 'assistant', content: 'ok' })
+  assert.deepEqual(assistant, { role: 'assistant', text: 'ok' })
+  assert.equal(extractMod.extractRowMessage('grok', { type: 'system', content: 'noise' }), null)
+  // qoder 行走 claude 分支
+  const qoderRow = extractMod.extractRowMessage('qodercli', { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } })
+  assert.deepEqual(qoderRow, { role: 'assistant', text: 'done' })
+})

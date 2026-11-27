@@ -65,6 +65,12 @@ test('normalizeProjectFileLinks unwraps project file links but keeps web links a
   assert.match(output, /\[src\/app\.ts:12\]\(src\/app\.ts\)\n```/)
 })
 
+test('normalizeProjectFileLinks unwraps links whose target carries :line (no nested re-link)', () => {
+  const input = ['career 走 [load_context](src/app.ts:214)，见 [L249](src/app.ts:249)。', 'Keep [x](docs/guide.md:23) too.'].join('\n')
+  const output = normalizeProjectFileLinks(input, resolver)
+  assert.equal(output, 'career 走 src/app.ts:214，见 src/app.ts:249。\nKeep docs/guide.md:23 too.')
+})
+
 test('project file documents produce sessions with transcript-ref links, no nesting', () => {
   const parsed = parseProjectTranscriptFile(['---', 'title: Chat refactor', 'source: external-tool', '---', '', 'Review [src/utils/math.ts:5](src/utils/math.ts) end.'].join('\n'))
   const markdown = normalizeProjectFileLinks(parsed.markdown, (target) => (target === 'src/utils/math.ts' ? target : null))

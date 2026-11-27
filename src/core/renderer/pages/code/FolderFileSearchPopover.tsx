@@ -14,6 +14,8 @@ const POPOVER_PADDING = 8
 interface FolderFileSearchPopoverProps {
   x: number
   y: number
+  /** 传入时改为「下沿贴住这个视口 y」定位：内容变高时向上生长，不会盖住下方的触发按钮。 */
+  bottomY?: number
   folderRelativePath: string
   folderName: string
   projectPath: string
@@ -30,7 +32,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /** 文件夹内按名称搜索弹层（13.5 文件 / 17 文件夹共用）。z-index 9997：右键结果项时 CodeTreeContextMenu(9998) 浮于其上。 */
-function FolderFileSearchPopoverInner({ x, y, folderRelativePath, folderName, projectPath, searchKind, onSelectResult, onContextMenu, onClose }: FolderFileSearchPopoverProps) {
+function FolderFileSearchPopoverInner({ x, y, bottomY, folderRelativePath, folderName, projectPath, searchKind, onSelectResult, onContextMenu, onClose }: FolderFileSearchPopoverProps) {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<ProjectFileNode[]>([])
@@ -49,6 +51,8 @@ function FolderFileSearchPopoverInner({ x, y, folderRelativePath, folderName, pr
 
   const left = clamp(x, POPOVER_PADDING, Math.max(POPOVER_PADDING, window.innerWidth - POPOVER_WIDTH - POPOVER_PADDING))
   const top = clamp(y, POPOVER_PADDING, Math.max(POPOVER_PADDING, window.innerHeight - POPOVER_MAX_HEIGHT - POPOVER_PADDING))
+  // 上沿贴按钮模式：保证整块弹层仍在视口内（空间不足时由调用方改走 y 定位）。
+  const bottom = bottomY === undefined ? null : window.innerHeight - clamp(bottomY, POPOVER_MAX_HEIGHT + POPOVER_PADDING, window.innerHeight - POPOVER_PADDING)
 
   // 右键菜单（ContextCascader，z-9999/9998）打开期间忽略 Escape 与外部点击，菜单自身关闭时不连带关闭本弹层。
   const isContextMenuActive = useCallback(() => Boolean(document.querySelector('[data-context-cascader-overlay]')), [])
@@ -184,7 +188,7 @@ function FolderFileSearchPopoverInner({ x, y, folderRelativePath, folderName, pr
     <div
       ref={panelRef}
       className="fixed z-[9997] flex flex-col overflow-hidden rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)] p-1.5 shadow-[var(--shadow-popover)]"
-      style={{ top, left, width: POPOVER_WIDTH, maxHeight: POPOVER_MAX_HEIGHT }}
+      style={{ top: bottom === null ? top : undefined, bottom: bottom ?? undefined, left, width: POPOVER_WIDTH, maxHeight: POPOVER_MAX_HEIGHT }}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}

@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ArrowUpFromLine, CloudCog, CloudDownload, GitBranch, GitBranchPlus } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpFromLine, Cloud, CloudCog, CloudDownload, GitBranch, GitBranchPlus } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useI18n } from '../../i18n'
 import type { IndexedBranchCandidate } from './detail.aiCommitPanel.types'
@@ -11,6 +11,7 @@ type DetailAiCommitBranchCommitCardProps = {
   branchAhead: number
   branchBehind: number
   currentBranch: string
+  detached: boolean
   hasUpstream: boolean
   localMergeCandidates: IndexedBranchCandidate[]
   loading: boolean
@@ -28,6 +29,7 @@ type DetailAiCommitBranchCommitCardProps = {
   runningOperation: GitOperationKind | null
   undoBanner?: ReactNode
   upstreamBranch: string
+  upstreamGone: boolean
 }
 
 const QUICK_OPERATIONS: { key: 'fetch' | 'pull' | 'push'; icon: typeof CloudDownload }[] = [
@@ -43,66 +45,89 @@ export function DetailAiCommitBranchCommitCard(props: DetailAiCommitBranchCommit
     pull: t('detail.gitOpPull'),
     push: t('detail.gitOpPush'),
   }
+  const hasDiff = props.branchAhead > 0 || props.branchBehind > 0
+  const syncStatusPills = props.detached ? (
+    <span className="rounded-full bg-[color:var(--color-warning-background)] px-2 py-px text-[10px] font-medium text-[color:var(--color-warning)]">{t('detail.branchDetached')}</span>
+  ) : props.hasUpstream ? (
+    props.upstreamGone ? (
+      <span className="rounded-full bg-[color:var(--color-warning-background)] px-2 py-px text-[10px] font-medium text-[color:var(--color-warning)]">{t('detail.branchUpstreamGone')}</span>
+    ) : hasDiff ? (
+      <>
+        <span className="rounded-full bg-[color:var(--color-success-background)] px-1.5 py-px text-[10px] font-medium text-[color:var(--color-success)]">↑ {props.branchAhead}</span>
+        <span className="rounded-full bg-[color:var(--color-warning-background)] px-1.5 py-px text-[10px] font-medium text-[color:var(--color-warning)]">↓ {props.branchBehind}</span>
+      </>
+    ) : (
+      <span className="rounded-full bg-[color:var(--color-success-background)] px-2 py-px text-[10px] font-medium text-[color:var(--color-success)]">{t('detail.branchSynced')}</span>
+    )
+  ) : null
 
   return (
     <section className="shrink-0 rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3">
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-primary)]/10 text-[color:var(--color-primary)] transition-colors hover:bg-[color:var(--color-primary)]/18"
-          onClick={props.onOpenGitGuide}
-          onContextMenu={(event) => {
-            event.preventDefault()
-            props.onRunWorkflow()
-          }}
-          title={t('detail.branchPanelOpenGuide')}
-        >
-          <GitBranch className="h-3.5 w-3.5" />
-        </button>
+      <div className="mb-1.5 flex items-center justify-between">
+        <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]/85">{t('detail.branchSectionTitle')}</p>
+        {!props.loading && syncStatusPills ? <span className="flex items-center gap-1">{syncStatusPills}</span> : null}
+      </div>
 
+      <div className="rounded-[12px] border border-[color:var(--color-border)]/70 bg-[color:var(--color-background-sunken)]/55 p-2.5">
         {props.loading ? (
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <div className="git-panel-skeleton h-4 w-24 rounded-md" />
-            <div className="git-panel-skeleton h-4 w-16 rounded-full" />
+          <div className="flex flex-col gap-1.5">
+            <div className="git-panel-skeleton h-4.5 w-36 rounded-md" />
+            <div className="git-panel-skeleton h-3.5 w-28 rounded-md" />
           </div>
         ) : (
-          <div className="min-w-0 flex-1">
-            <p className="truncate font-mono text-[12.5px] font-medium text-[color:var(--color-foreground)]" title={props.currentBranch}>
+          <div className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5">
+            <button
+              type="button"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-primary)]/12 text-[color:var(--color-primary)] transition-colors hover:bg-[color:var(--color-primary)]/20"
+              onClick={props.onOpenGitGuide}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                props.onRunWorkflow()
+              }}
+              title={t('detail.branchPanelOpenGuide')}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+            </button>
+            <span className="text-[10px] font-medium text-[color:var(--color-muted-foreground)]/85">{t('detail.branchLabelLocal')}</span>
+            <p className="min-w-0 break-all font-mono text-[14px] font-semibold leading-snug text-[color:var(--color-foreground)]" title={props.currentBranch}>
               {props.currentBranch}
             </p>
-            <p className="mt-0.5 flex min-w-0 items-center gap-1 truncate text-[10.5px] text-[color:var(--color-muted-foreground)]">
-              <span aria-hidden>→</span>
-              <span className="truncate">{props.hasUpstream ? props.upstreamBranch : t('detail.noUpstream')}</span>
-            </p>
+            <button
+              type="button"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+              onClick={props.onOpenCurrentBranchManager}
+              title={t('detail.branchPanelManageCurrent')}
+              aria-label={t('detail.branchPanelManageCurrent')}
+            >
+              <GitBranchPlus className="h-3.5 w-3.5" />
+            </button>
+
+            {!props.detached && (
+              <>
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center text-[color:var(--color-muted-foreground)]/80" aria-hidden>
+                  <Cloud className="h-3.5 w-3.5" />
+                </span>
+                <span className="text-[10px] font-medium text-[color:var(--color-muted-foreground)]/85">{t('detail.branchLabelRemote')}</span>
+                {props.hasUpstream ? (
+                  <p className="min-w-0 break-all font-mono text-[13px] leading-snug text-[color:var(--color-foreground)]/80" title={props.upstreamBranch}>
+                    {props.upstreamBranch}
+                  </p>
+                ) : (
+                  <p className="min-w-0 truncate text-[12px] leading-snug text-[color:var(--color-muted-foreground)]">{t('detail.noUpstream')}</p>
+                )}
+                <button
+                  type="button"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                  onClick={props.onOpenUpstreamManager}
+                  title={t('detail.branchPanelManageUpstream')}
+                  aria-label={t('detail.branchPanelManageUpstream')}
+                >
+                  <CloudCog className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
           </div>
         )}
-
-        <div className="flex shrink-0 items-center gap-1">
-          {!props.loading && (props.branchAhead > 0 || props.branchBehind > 0) && (
-            <>
-              <span className="rounded-full bg-[color:var(--color-success-background)] px-1.5 py-px text-[10px] font-medium text-[color:var(--color-success)]">↑ {props.branchAhead}</span>
-              <span className="rounded-full bg-[color:var(--color-warning-background)] px-1.5 py-px text-[10px] font-medium text-[color:var(--color-warning)]">↓ {props.branchBehind}</span>
-            </>
-          )}
-          <button
-            type="button"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-            onClick={props.onOpenCurrentBranchManager}
-            title={t('detail.branchPanelManageCurrent')}
-            aria-label={t('detail.branchPanelManageCurrent')}
-          >
-            <GitBranchPlus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-            onClick={props.onOpenUpstreamManager}
-            title={t('detail.branchPanelManageUpstream')}
-            aria-label={t('detail.branchPanelManageUpstream')}
-          >
-            <CloudCog className="h-3.5 w-3.5" />
-          </button>
-        </div>
       </div>
 
       <div className="mt-2 flex items-center gap-1">

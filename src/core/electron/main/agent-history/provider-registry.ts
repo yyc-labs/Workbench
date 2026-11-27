@@ -9,6 +9,8 @@ import { AGENT_HISTORY_AGENTS } from '../../../shared/types/agentHistory'
 import { createClaudeAgentHistoryProvider } from './providers/claude/provider'
 import { createCodebuddyAgentHistoryProvider } from './providers/codebuddy/provider'
 import { createCodexAgentHistoryProvider } from './providers/codex/provider'
+import { createGrokAgentHistoryProvider } from './providers/grok/provider'
+import { createQoderAgentHistoryProvider } from './providers/qoder/provider'
 import type { AgentHistoryProvider } from './providers/types'
 
 export interface AgentHistoryProviderDeps {
@@ -30,11 +32,19 @@ export interface AgentHistoryProviderRegistry {
   /** Stage 8: dynamically loaded declarative providers (id = branded string). */
   dynamicProviders(): readonly AgentHistoryProvider[]
   registerDynamic(provider: AgentHistoryProvider): boolean
+  unregisterDynamic(agent: string): void
 }
 
 export function createAgentHistoryProviderRegistry(deps: AgentHistoryProviderDeps = createDefaultProviderDeps()): AgentHistoryProviderRegistry {
   const codexProvider = createCodexAgentHistoryProvider({ getCodexHome: deps.getCodexHome })
-  const providers: readonly AgentHistoryProvider[] = [createClaudeAgentHistoryProvider({ getHomeDir: deps.getHomeDir }), createCodebuddyAgentHistoryProvider({ getHomeDir: deps.getHomeDir }), codexProvider]
+  const providers: readonly AgentHistoryProvider[] = [
+    createClaudeAgentHistoryProvider({ getHomeDir: deps.getHomeDir }),
+    createCodebuddyAgentHistoryProvider({ getHomeDir: deps.getHomeDir }),
+    codexProvider,
+    createQoderAgentHistoryProvider('qodercli', { getHomeDir: deps.getHomeDir }),
+    createQoderAgentHistoryProvider('qodercli-cn', { getHomeDir: deps.getHomeDir }),
+    createGrokAgentHistoryProvider({ getHomeDir: deps.getHomeDir }),
+  ]
   const dynamic: AgentHistoryProvider[] = []
   return {
     all: () => [...providers, ...dynamic],
@@ -46,6 +56,10 @@ export function createAgentHistoryProviderRegistry(deps: AgentHistoryProviderDep
       if (dynamic.some((existing) => existing.id === provider.id)) return false
       dynamic.push(provider)
       return true
+    },
+    unregisterDynamic(agent) {
+      const index = dynamic.findIndex((provider) => provider.id === agent)
+      if (index >= 0) dynamic.splice(index, 1)
     },
   }
 }

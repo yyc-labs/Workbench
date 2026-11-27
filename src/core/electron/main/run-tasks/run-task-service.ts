@@ -87,6 +87,11 @@ export class RunTaskService {
     return this.scheduler.stopTask(projectId, taskId)
   }
 
+  /** 「一次性终端打开」：外部终端窗口执行，不产生会话与状态，也不影响内置终端。 */
+  async openOnceInExternalTerminal(projectPath: string, task: RunTask): Promise<boolean> {
+    return this.scheduler.openOnceInExternalTerminal(projectPath, task)
+  }
+
   async stopAll(projectId: string): Promise<boolean> {
     return this.scheduler.stopAll(projectId)
   }

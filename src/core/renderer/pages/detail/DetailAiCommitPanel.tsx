@@ -1,6 +1,9 @@
 import { Archive, GitBranch, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { type Dispatch, type MutableRefObject, type MouseEvent as ReactMouseEvent, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AiCommitUndoState } from '../../../shared/types'
+import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
+import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
+import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
 import { DetailAiCommitActionRow } from './DetailAiCommitActionRow'
@@ -8,7 +11,7 @@ import { DetailAiCommitBranchCommitCard } from './DetailAiCommitBranchCommitCard
 import { DetailAiCommitBranchManagerModal } from './DetailAiCommitBranchManagerModal'
 import { DetailAiCommitChrome } from './DetailAiCommitChrome'
 import { DetailAiCommitCommitModal } from './DetailAiCommitCommitModal'
-import { DetailAiCommitFileTreePanel } from './DetailAiCommitFileTreePanel'
+import { CHANGE_CLASS, CHANGE_LETTER, DetailAiCommitFileTreePanel } from './DetailAiCommitFileTreePanel'
 import { DetailAiCommitGitGuideModal } from './DetailAiCommitGitGuideModal'
 import { DetailAiCommitMessageModal } from './DetailAiCommitMessageModal'
 import { DetailAiCommitMiddleColumn } from './DetailAiCommitMiddleColumn'
@@ -131,6 +134,18 @@ function DetailAiCommitPanel({
   const [commitUndoRunning, setCommitUndoRunning] = useState(false)
   const [workflowConfirmAck, setWorkflowConfirmAck] = useState(false)
   const [lastDiffFilePath, setLastDiffFilePath] = useState<string | null>(null)
+  const commitTreeColRef = useRef<HTMLDivElement | null>(null)
+  const { collapsed: isCommitTreeCollapsed, setCollapsed: setIsCommitTreeCollapsed, width: commitTreeWidth, isResizing: isCommitTreeResizing, railWidth, startResize } = useProjectSidebar({ pane: 'aicommit', defaultWidth: 300, minWidth: 240, maxWidth: 520, minRestWidth: 700 })
+  const startCommitTreeResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const el = commitTreeColRef.current
+    if (!el) return
+    startResize(event, {
+      measure: () => el.getBoundingClientRect().width,
+      apply: (width) => {
+        el.style.width = `${width}px`
+      },
+    })
+  }
 
   const branch = gitSnapshot?.branch
   const changedFiles = gitSnapshot?.changedFiles ?? []
@@ -836,6 +851,7 @@ function DetailAiCommitPanel({
       branchAhead={branchAhead}
       branchBehind={branchBehind}
       currentBranch={currentBranch}
+      detached={branch?.detached ?? false}
       hasUpstream={hasUpstream}
       loading={showBranchRemoteLoading}
       localMergeCandidates={localMergeCandidates}
@@ -871,6 +887,7 @@ function DetailAiCommitPanel({
         ) : null
       }
       upstreamBranch={upstreamBranch}
+      upstreamGone={branch?.upstreamGone ?? false}
     />
   )
 
@@ -891,24 +908,53 @@ function DetailAiCommitPanel({
       <div className="relative flex h-full min-h-0 min-w-0 flex-col" style={{ contain: 'layout paint', isolation: 'isolate' }}>
         <div className="flex h-full min-h-0 flex-col gap-3">
           <section className="flex min-h-0 flex-1 gap-3 overflow-hidden">
-            <div className="flex min-h-0 w-[min(320px,25%)] min-w-[240px] shrink-0 flex-col">
-              <DetailAiCommitFileTreePanel
-                activeFilePath={diffViewOpen ? activeDiffFilePath : null}
-                bulkStageAction={bulkStageAction}
-                changedFileCount={changedFileCount}
-                changedFiles={changedFiles}
-                changedFilesSuppressed={changedFilesSuppressed}
-                conflictedCount={conflictedCount}
-                fileActionError={fileActionError}
-                gitSnapshotLoading={isGitSnapshotChecking}
-                lastViewedFilePath={lastDiffFilePath}
-                onRefresh={onRefreshGitSnapshot}
-                onSelectFile={handleOpenDiffForFile}
-                onSetAllFilesStaged={setAllFilesStaged}
-                onSetFileStaged={setFileStaged}
-                stagingFilePath={stagingFilePath}
-              />
-            </div>
+            {isCommitTreeCollapsed ? (
+              <CollapsedSidebarRail className="w-11 shrink-0" expandLabel={t('sidebar.expand')} onExpand={() => setIsCommitTreeCollapsed(false)}>
+                {changedFiles.slice(0, 10).map((file) => (
+                  <SidebarRailItem
+                    key={file.path}
+                    label={`${CHANGE_LETTER[file.kind]} ${file.path}`}
+                    active={diffViewOpen && activeDiffFilePath === file.path}
+                    onClick={() => {
+                      setIsCommitTreeCollapsed(false)
+                      handleOpenDiffForFile(file.path)
+                    }}
+                    className={CHANGE_CLASS[file.kind]}
+                  >
+                    {CHANGE_LETTER[file.kind]}
+                  </SidebarRailItem>
+                ))}
+              </CollapsedSidebarRail>
+            ) : (
+              <div ref={commitTreeColRef} className="relative flex min-h-0 w-[min(320px,25%)] min-w-[240px] shrink-0 flex-col" style={commitTreeWidth ? { width: commitTreeWidth } : undefined}>
+                <DetailAiCommitFileTreePanel
+                  activeFilePath={diffViewOpen ? activeDiffFilePath : null}
+                  bulkStageAction={bulkStageAction}
+                  changedFileCount={changedFileCount}
+                  changedFiles={changedFiles}
+                  changedFilesSuppressed={changedFilesSuppressed}
+                  conflictedCount={conflictedCount}
+                  fileActionError={fileActionError}
+                  gitSnapshotLoading={isGitSnapshotChecking}
+                  lastViewedFilePath={lastDiffFilePath}
+                  onRefresh={onRefreshGitSnapshot}
+                  onSelectFile={handleOpenDiffForFile}
+                  onSetAllFilesStaged={setAllFilesStaged}
+                  onSetFileStaged={setFileStaged}
+                  stagingFilePath={stagingFilePath}
+                />
+                <SidebarRailButton
+                  side="left"
+                  collapsed={false}
+                  onClick={() => setIsCommitTreeCollapsed(true)}
+                  onLongPress={startCommitTreeResize}
+                  resizing={isCommitTreeResizing}
+                  longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                  className="absolute -right-3.5 top-1/2 z-20 -translate-y-1/2"
+                  ariaLabel={t('sidebar.collapse')}
+                />
+              </div>
+            )}
 
             {diffViewOpen && activeDiffFile ? (
               <>

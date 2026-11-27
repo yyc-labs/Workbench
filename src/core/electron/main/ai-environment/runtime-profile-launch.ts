@@ -1,12 +1,7 @@
 import { createHash } from 'crypto'
 import { basename } from 'path'
 import type { AiRuntimeProfile, CliTool } from '../../../shared/types'
-import {
-  getAiRuntimeProfileCli,
-  getAiRuntimeProfileCommand,
-  isDefaultAiRuntimeCliProfile,
-  slugAiRuntimeProfileName,
-} from '../../../shared/aiRuntimeProfiles'
+import { getAiRuntimeProfileCli, getAiRuntimeProfileCommand, isDefaultAiRuntimeCliProfile, slugAiRuntimeProfileName } from '../../../shared/aiRuntimeProfiles'
 
 export function quoteBashSingle(input: string): string {
   return input.replace(/'/g, "'\\''")
@@ -16,23 +11,23 @@ export function quoteShellArg(input: string): string {
   return `'${quoteBashSingle(input)}'`
 }
 
+// cmd.exe 语义：空白/特殊字符才引号，双引号包裹（cmd 把整段交给程序按 argv 重解析）。
 export function quoteWindowsShellArg(input: string): string {
   if (!/[\s"'`&|<>^]/.test(input)) return input
   return `"${input.replace(/"/g, '\\"')}"`
 }
 
-function normalizeProfileArgs(profile?: AiRuntimeProfile | null): string[] {
-  return (profile?.args ?? [])
-    .map((item) => item.trim())
-    .filter(Boolean)
+// 命令串是交给 pwsh -Command 解析的：PS 不认 `\"` 转义，双引号串会被内容里的引号提前闭合，
+// 裸 token（如 [x](y)）再被当成类型字面量报 ParserError。PS 单引号串内全为字面量，`'` 双写即可，且必须始终加引号。
+export function quotePowerShellShellArg(input: string): string {
+  return `'${input.replace(/'/g, "''")}'`
 }
 
-export function buildProfileCommandLine(
-  profile: AiRuntimeProfile | undefined,
-  fallbackCli: CliTool,
-  resolvedProjectPath?: string,
-  quoteArg: (input: string) => string = quoteShellArg,
-): string {
+function normalizeProfileArgs(profile?: AiRuntimeProfile | null): string[] {
+  return (profile?.args ?? []).map((item) => item.trim()).filter(Boolean)
+}
+
+export function buildProfileCommandLine(profile: AiRuntimeProfile | undefined, fallbackCli: CliTool, resolvedProjectPath?: string, quoteArg: (input: string) => string = quoteShellArg): string {
   const command = getAiRuntimeProfileCommand(profile, fallbackCli)
   const args = normalizeProfileArgs(profile)
   if (profile?.kind === 'custom' && profile.passProjectPath && resolvedProjectPath) {
@@ -42,14 +37,7 @@ export function buildProfileCommandLine(
   return [command, ...args.map(quoteArg)].join(' ')
 }
 
-export function buildRuntimeProfileEnv(input: {
-  profile?: AiRuntimeProfile
-  fallbackCli: CliTool
-  projectPath: string
-  resolvedProjectPath: string
-  sessionName: string
-  commandLine: string
-}): Record<string, string> {
+export function buildRuntimeProfileEnv(input: { profile?: AiRuntimeProfile; fallbackCli: CliTool; projectPath: string; resolvedProjectPath: string; sessionName: string; commandLine: string }): Record<string, string> {
   const profile = input.profile
   const cli = getAiRuntimeProfileCli(profile, input.fallbackCli)
   return {
@@ -80,22 +68,13 @@ export function buildEnvPrefix(env: Record<string, string>): string {
     .join(' ')
 }
 
-export function buildProfileAwareSessionName(
-  projectPath: string,
-  profile: AiRuntimeProfile | undefined,
-  fallbackCli: CliTool,
-  legacyBuilder: (projectPath: string, cli?: CliTool) => string,
-  hashPath: string = projectPath,
-): string {
+export function buildProfileAwareSessionName(projectPath: string, profile: AiRuntimeProfile | undefined, fallbackCli: CliTool, legacyBuilder: (projectPath: string, cli?: CliTool) => string, hashPath: string = projectPath): string {
   const cli = getAiRuntimeProfileCli(profile, fallbackCli)
   if (!profile || isDefaultAiRuntimeCliProfile(profile)) {
     return legacyBuilder(projectPath, cli)
   }
 
   const profileSlug = slugAiRuntimeProfileName(profile.name || profile.id)
-  const hash = createHash('md5')
-    .update(`${profile.id}:${hashPath}`)
-    .digest('hex')
-    .slice(0, 6)
+  const hash = createHash('md5').update(`${profile.id}:${hashPath}`).digest('hex').slice(0, 6)
   return `${basename(projectPath)}-${profileSlug}-${hash}`
 }

@@ -1,9 +1,10 @@
-import { useCallback, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useCallback, useMemo, useState } from 'react'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
 import { ProjectPaneTabs } from '../../components/ProjectPaneTabs'
+import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
 import { useI18n } from '../../i18n'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
@@ -15,6 +16,8 @@ export function SessionsPage() {
   const { t } = useI18n()
   const { projectId } = useParams<{ projectId: string }>()
   const navigate = useNavigate()
+  const location = useLocation()
+  const focusSessionKey = (location.state as { focusSessionKey?: string } | null)?.focusSessionKey ?? null
   const [projectHeaderCollapsed, setProjectHeaderCollapsed] = useProjectHeaderCollapsed()
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null)
   const project = useAppStore((s) => {
@@ -22,9 +25,18 @@ export function SessionsPage() {
     if (!found) return undefined
     return { id: found.id, path: found.path, name: found.name, customName: found.customName, pinned: found.pinned, aiRuntimeProfileId: found.aiRuntimeProfileId, cli: found.cli }
   }, shallow)
+  const projectNames = useAppStore((s) => s.projects, shallow)
+  const projectNameMap = useMemo(() => new Map(projectNames.map((item) => [item.id, projectDisplayName(item)])), [projectNames])
+
+  const handleOpenProjectSession = useCallback(
+    (targetProjectId: string, sessionKey: string) => {
+      navigate(`/project/${targetProjectId}/sessions`, { state: { focusSessionKey: sessionKey } })
+    },
+    [navigate],
+  )
 
   const navigateToPane = useCallback(
-    (pane: 'code' | 'aicommit' | 'transcript' | 'sessions') => {
+    (pane: ProjectPaneTab) => {
       if (!projectId) return
       navigate(`/project/${projectId}/${pane}`)
     },
@@ -32,7 +44,7 @@ export function SessionsPage() {
   )
 
   const handleSelectPane = useCallback(
-    (pane: 'code' | 'aicommit' | 'transcript' | 'sessions') => {
+    (pane: ProjectPaneTab) => {
       if (pane === 'sessions') return
       navigateToPane(pane)
     },
@@ -60,7 +72,16 @@ export function SessionsPage() {
         }}
       >
         {projectId && project ? (
-          <SessionHistoryPanel projectId={projectId} projectPath={project.path} headerCollapsed={false} projectName={projectDisplayName(project)} headerTabs={<ProjectPaneTabs activePane="sessions" onPreloadPane={preloadProjectPane} onSelectPane={handleSelectPane} />} />
+          <SessionHistoryPanel
+            projectId={projectId}
+            projectPath={project.path}
+            headerCollapsed={false}
+            projectName={projectDisplayName(project)}
+            headerTabs={<ProjectPaneTabs activePane="sessions" onPreloadPane={preloadProjectPane} onSelectPane={handleSelectPane} />}
+            focusSessionKey={focusSessionKey}
+            projectNames={projectNameMap}
+            onOpenProjectSession={handleOpenProjectSession}
+          />
         ) : (
           <div className="flex flex-1 items-center justify-center text-sm text-[color:var(--color-muted-foreground)]">{t('common.workspace')}</div>
         )}

@@ -214,7 +214,15 @@ export function isPrimaryRunTaskUrlPending(config: RunTaskConfigFile | null | un
   const primary = config?.tasks.find((task) => task.primaryUrl === true)
   if (!primary) return false
   const state = states?.[primary.id]
-  if (!state) return true
+  if (!state) {
+    // No session yet → keep waiting for the primary link. A session that is
+    // already running without this task means it never dispatched (disabled,
+    // or renamed out of the running config) and the scheduler does not publish
+    // 'idle' entries, so it will never serve a URL: hold only while some other
+    // task is still ramping, then release instead of spinning forever.
+    if (!states) return true
+    return Object.values(states).some((item) => item.state === 'waiting' || item.state === 'starting')
+  }
   if (state.url) return false
   if (state.state === 'idle' || state.state === 'waiting' || state.state === 'starting') return true
   if (state.state === 'running') {

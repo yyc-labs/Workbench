@@ -1,6 +1,5 @@
 import { ArrowUpRight, ListTree, Play, RefreshCw, Square } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { getActiveRunTaskUrls, isPrimaryRunTaskUrlPending } from '../../shared/runTasks'
 import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
 import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
 import { useI18n } from '../i18n'
@@ -37,7 +36,6 @@ export function ProjectHeaderActions({ projectId, onOpenRunTasks, onOpenLinksMan
   const runTaskStates = useAppStore((s) => s.runTaskStates[projectId])
   const runTaskConfig = useAppStore((s) => s.runTaskConfigs[projectId])
   const loadRunTaskConfig = useAppStore((s) => s.loadRunTaskConfig)
-  const startProject = useAppStore((s) => s.startProject)
   const stopProject = useAppStore((s) => s.stopProject)
   const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
   const stopAllRunTasks = useAppStore((s) => s.stopAllRunTasks)
@@ -53,8 +51,6 @@ export function ProjectHeaderActions({ projectId, onOpenRunTasks, onOpenLinksMan
   // Starting always goes through the run-task pipeline, so task activity counts as project activity.
   const isActive = isRunning || isStopping || hasActiveRunTasks
   const isDevReady = (isRunning && processUrls.length > 0) || (hasActiveRunTasks && !hasStartingRunTasks)
-  const runTaskUrls = useMemo(() => getActiveRunTaskUrls(runTaskConfig, runTaskStates), [runTaskConfig, runTaskStates])
-  const primaryUrlPending = useMemo(() => isPrimaryRunTaskUrlPending(runTaskConfig, runTaskStates), [runTaskConfig, runTaskStates])
   const devUrlLinkItems = useMemo(() => buildDevUrlLinkItems({ processUrls, processLabel: t('project.devUrlDefaultTerminal'), runTaskConfig, runTaskStates }), [processUrls, runTaskConfig, runTaskStates, t])
 
   useEffect(() => {
@@ -62,21 +58,7 @@ export function ProjectHeaderActions({ projectId, onOpenRunTasks, onOpenLinksMan
     void loadRunTaskConfig(projectId, projectPath)
   }, [loadRunTaskConfig, project, projectId, projectPath, runTaskConfig])
 
-  const { pendingOpenDevUrl, startAndOpenDevUrl } = useProjectDevUrlLauncher({
-    projectId,
-    processStatus,
-    processUrls,
-    runStartupMode: project?.runStartupMode,
-    startProject,
-    extraUrls: runTaskUrls,
-    primaryUrlPending,
-    isStartPending: hasStartingRunTasks,
-    start: () =>
-      startAllRunTasks(projectId, projectPath).then((result) => {
-        if (!result.started && result.error) console.warn('[ProjectHeaderActions] start all run tasks failed:', result.error)
-        return result.started
-      }),
-  })
+  const { pendingOpenDevUrl, startAndOpenDevUrl } = useProjectDevUrlLauncher({ projectId })
 
   const { docMenuItems, docLinkTagOptions, defaultDocLink, handleOpenDocLink } = useProjectDocLinks({ project })
 
@@ -127,7 +109,7 @@ export function ProjectHeaderActions({ projectId, onOpenRunTasks, onOpenLinksMan
       </RunTasksQuickCard>
 
       {(isDevReady || pendingOpenDevUrl || !isActive) && (
-        <UrlPopover items={devUrlLinkItems}>
+        <UrlPopover items={devUrlLinkItems} groupByLabel>
           <button
             type="button"
             className={`quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full border-0 transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-60 ${

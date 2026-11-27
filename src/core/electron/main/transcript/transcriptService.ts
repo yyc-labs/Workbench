@@ -11,6 +11,8 @@ type TranscriptServiceDependencies = {
   getProjectIdByPath: (projectPath: string) => string | null
   getProjectPathById: (projectId: string) => string | null
   listProjects: () => Array<{ projectId: string; projectPath: string }>
+  /** 扫描落盘一份 project-file 转录后回调（代码引用快照据此登记待抓引用，不在扫描里同步抓文件）。 */
+  onProjectFileSession?: (session: TranscriptSession) => void
 }
 
 export interface TranscriptService {
@@ -226,14 +228,14 @@ export function createTranscriptService(deps: TranscriptServiceDependencies): Tr
       const normalized = normalizeFilesystemPath(projectPath)
       const projectId = deps.getProjectIdByPath(normalized)
       if (!projectId) return null
-      return scanProjectTranscriptFiles(projectId, normalized, deps.repository)
+      return scanProjectTranscriptFiles(projectId, normalized, deps.repository, deps.onProjectFileSession)
     },
 
     rescanProjectTranscriptFilesById: async (projectId) => {
       const projectPath = deps.getProjectPathById(projectId)
       if (!projectPath) return []
       try {
-        return [await scanProjectTranscriptFiles(projectId, projectPath, deps.repository)]
+        return [await scanProjectTranscriptFiles(projectId, projectPath, deps.repository, deps.onProjectFileSession)]
       } catch {
         return []
       }
@@ -243,7 +245,7 @@ export function createTranscriptService(deps: TranscriptServiceDependencies): Tr
       const results: TranscriptFileScanSummary[] = []
       for (const project of deps.listProjects()) {
         try {
-          results.push(await scanProjectTranscriptFiles(project.projectId, project.projectPath, deps.repository))
+          results.push(await scanProjectTranscriptFiles(project.projectId, project.projectPath, deps.repository, deps.onProjectFileSession))
         } catch {
           // One project's scan failure must not abort the batch.
         }
@@ -273,6 +275,7 @@ export function createTranscriptService(deps: TranscriptServiceDependencies): Tr
               lineNumber: reference.lineNumber,
               column: reference.column,
               label: reference.label,
+              refKey: reference.refKey,
             },
           })
         }

@@ -2,6 +2,7 @@ import { createWithEqualityFn } from 'zustand/traditional'
 import { defaultAiRuntimeProfileIdForCli, defaultAiRuntimeProfiles } from '../../shared/aiRuntimeProfiles'
 import { PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS } from '../../shared/projectDocLinks'
 import { createBrowserAiActionsSlice } from './appStore.browserAiSlice'
+import { createCodeSnapshotActionsSlice } from './appStore.codeSnapshotSlice'
 import { createDocLinkLibraryActionsSlice } from './appStore.docLinkLibrarySlice'
 import { initialThemeMode, loadPersistedProcessUrls } from './appStore.helpers'
 import { createInitActionsSlice } from './appStore.initSlice'
@@ -9,6 +10,7 @@ import { createMarkdownDocumentActionsSlice } from './appStore.markdownDocumentS
 import { createNavigationSlice } from './appStore.navigationSlice'
 import { createProcessActionsSlice } from './appStore.processSlice'
 import { createQuickActionsSlice } from './appStore.quickActionsSlice'
+import { createRequirementActionsSlice } from './appStore.requirementSlice'
 import { createRunTaskActionsSlice } from './appStore.runTasksSlice'
 import { createRuntimeActionsSlice } from './appStore.runtimeSlice'
 import { createSettingsActionsSlice } from './appStore.settingsSlice'
@@ -79,6 +81,8 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   ...createRunTaskActionsSlice(...args),
   ...createRuntimeActionsSlice(...args),
   ...createTranscriptActionsSlice(...args),
+  ...createCodeSnapshotActionsSlice(...args),
+  ...createRequirementActionsSlice(...args),
   ...createBrowserAiActionsSlice(...args),
   ...createSkillActionsSlice(...args),
   ...createMarkdownDocumentActionsSlice(...args),

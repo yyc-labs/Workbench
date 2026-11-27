@@ -1,5 +1,5 @@
-import { Check, ChevronDown, Copy, Ellipsis, ExternalLink, KeyRound, Link2, RefreshCw, UserRound } from 'lucide-react'
-import { type MutableRefObject, type MouseEvent as ReactMouseEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { Check, ChevronDown, Copy, Ellipsis, ExternalLink, KeyRound, Link2, RefreshCw, Terminal, UserRound } from 'lucide-react'
+import { Fragment, type MutableRefObject, type MouseEvent as ReactMouseEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useI18n } from '../i18n'
 import { copyTextToClipboard } from '../pages/code/code.clipboard'
@@ -24,6 +24,8 @@ interface UrlPopoverProps {
   onOpenManager?: () => void
   /** 触发下方可用高度不足（<200px）时拆成两张卡：搜索栏留在 trigger 下方，链接列表移到 trigger 上方（仅首页项目卡片开启）。 */
   splitWhenShort?: boolean
+  /** 按 label 分组渲染：同名条目收成一组，组头是来源标签，条目行只显示 URL（用于一键启动的运行链接）。 */
+  groupByLabel?: boolean
 }
 
 export type UrlPopoverItem = {
@@ -471,7 +473,7 @@ export async function openUrlPopoverItem(entry: UrlPopoverItem): Promise<void> {
   await window.electronAPI.openExternal(entry.url)
 }
 
-export function UrlPopover({ urls, items, tagOptions, children, zIndex = 9999, forcePopover = false, triggerClassName, closeOnSelect = false, searchPlaceholder, onOpenManager, splitWhenShort = false }: UrlPopoverProps) {
+export function UrlPopover({ urls, items, tagOptions, children, zIndex = 9999, forcePopover = false, triggerClassName, closeOnSelect = false, searchPlaceholder, onOpenManager, splitWhenShort = false, groupByLabel = false }: UrlPopoverProps) {
   const { t } = useI18n()
   const [show, setShow] = useState(false)
   const [layout, setLayout] = useState({ top: 0, left: 0, maxHeight: 320, width: 300, split: false, listMaxHeight: 320, listBottom: 0 })
@@ -561,6 +563,23 @@ export function UrlPopover({ urls, items, tagOptions, children, zIndex = 9999, f
       return isFuzzySubsequence(deferredQuery, entry.normalizedLabel) || isFuzzySubsequence(deferredQuery, entry.normalizedUrl) || isFuzzySubsequence(deferredQuery, entry.normalizedDescription) || isFuzzySubsequence(deferredQuery, entry.normalizedTag) || isFuzzySubsequence(deferredQuery, entry.normalizedTagLabel)
     })
   }, [deferredQuery, categoryFilteredEntries])
+  // 分组模式：连续同 label 的条目归为一组，组头只在首次出现处渲染，并统计组内条数。
+  // 必须在 `if (!hasPopover) return` 之前，否则条目数跨过阈值时会改变 hook 数量。
+  const groupedEntries = useMemo(
+    () =>
+      filteredEntries.map((entry, index) => {
+        const previous = filteredEntries[index - 1]
+        const isGroupStart = !previous || previous.label !== entry.label
+        let groupSize = 1
+        if (isGroupStart) {
+          for (let next = index + 1; next < filteredEntries.length && filteredEntries[next].label === entry.label; next += 1) {
+            groupSize += 1
+          }
+        }
+        return { entry, index, isGroupStart, groupSize }
+      }),
+    [filteredEntries],
+  )
   const activeEntryIndexResolved = filteredEntries.length === 0 ? -1 : Math.min(Math.max(activeEntryIndex, 0), filteredEntries.length - 1)
   const activeEntry = activeEntryIndexResolved >= 0 ? filteredEntries[activeEntryIndexResolved] : null
 
@@ -880,87 +899,97 @@ export function UrlPopover({ urls, items, tagOptions, children, zIndex = 9999, f
       {filteredEntries.length === 0 ? (
         <div className="px-3 py-3 text-xs text-[color:var(--color-muted-foreground)]">{t('common.noMatches')}</div>
       ) : (
-        filteredEntries.map((entry, index) => {
+        groupedEntries.map(({ entry, index, isGroupStart, groupSize }) => {
           const isCopied = copiedKey === entry.key
           const isOpening = openingEntryKey === entry.key
           const isActive = index === activeEntryIndexResolved
           return (
-            <div
-              key={entry.key}
-              id={`url-popover-entry-${index}`}
-              ref={(node) => {
-                entryRefs.current[index] = node
-              }}
-              className={`group/item flex items-center gap-1.5 rounded-[14px] px-2.5 py-2 ${isActive ? 'bg-[color:var(--color-accent)]/80' : 'hover:bg-[color:var(--color-accent)]/70'} ${isOpening ? 'cursor-progress' : 'cursor-pointer'}`}
-              role="button"
-              tabIndex={0}
-              aria-busy={isOpening || undefined}
-              aria-disabled={isOpening || undefined}
-              aria-current={isActive || undefined}
-              onClick={() => {
-                void handleOpenEntry(entry)
-              }}
-              onContextMenu={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                setDetailCard({ x: event.clientX, y: event.clientY, entry })
-              }}
-              onKeyDown={(e) => {
-                if (isOpening) return
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  void handleOpenEntry(entry)
-                }
-              }}
-              aria-label={entry.label}
-              onMouseEnter={() => {
-                setActiveEntryIndex(index)
-              }}
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left text-xs text-[color:var(--color-foreground)]/88 transition-colors hover:text-[color:var(--color-foreground)]">
-                {entry.kind === 'ssh' ? <Link2 className="h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)]" /> : <ExternalLink className="h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)]" />}
-                <div className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1">
-                    <span className="truncate">{entry.label}</span>
-                    {entry.source === 'shared' && <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t('documentation.sharedBadge')}</span>}
-                  </span>
-                  {entry.description && <span className="block truncate text-[11px] text-[color:var(--color-muted-foreground)]">{entry.description}</span>}
+            <Fragment key={entry.key}>
+              {groupByLabel && isGroupStart && (
+                <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[11px] font-medium text-[color:var(--color-muted-foreground)]">
+                  <Terminal className="h-3 w-3 shrink-0" />
+                  <span className="min-w-0 truncate">{entry.label}</span>
+                  {groupSize > 1 && <span className="shrink-0 tabular-nums opacity-70">{groupSize}</span>}
                 </div>
+              )}
+              <div
+                id={`url-popover-entry-${index}`}
+                ref={(node) => {
+                  entryRefs.current[index] = node
+                }}
+                className={`group/item flex items-center gap-1.5 py-2 pr-2.5 ${
+                  groupByLabel ? 'ml-[13px] rounded-r-[14px] border-l border-[color:var(--color-border)] pl-2' : 'rounded-[14px] px-2.5'
+                } ${isActive ? 'bg-[color:var(--color-accent)]/80' : 'hover:bg-[color:var(--color-accent)]/70'} ${isOpening ? 'cursor-progress' : 'cursor-pointer'}`}
+                role="button"
+                tabIndex={0}
+                aria-busy={isOpening || undefined}
+                aria-disabled={isOpening || undefined}
+                aria-current={isActive || undefined}
+                onClick={() => {
+                  void handleOpenEntry(entry)
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setDetailCard({ x: event.clientX, y: event.clientY, entry })
+                }}
+                onKeyDown={(e) => {
+                  if (isOpening) return
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    void handleOpenEntry(entry)
+                  }
+                }}
+                aria-label={entry.label}
+                onMouseEnter={() => {
+                  setActiveEntryIndex(index)
+                }}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left text-xs text-[color:var(--color-foreground)]/88 transition-colors hover:text-[color:var(--color-foreground)]">
+                  {entry.kind === 'ssh' ? <Link2 className="h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)]" /> : <ExternalLink className="h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)]" />}
+                  <div className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1">
+                      <span className="truncate">{groupByLabel ? (entry.description ?? entry.url) : entry.label}</span>
+                      {entry.source === 'shared' && <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t('documentation.sharedBadge')}</span>}
+                    </span>
+                    {!groupByLabel && entry.description && <span className="block truncate text-[11px] text-[color:var(--color-muted-foreground)]">{entry.description}</span>}
+                  </div>
+                </div>
+                {entry.credentialActions && entry.credentialActions.length > 0 && (
+                  <UrlPopoverItemActionsMenu
+                    entryKey={entry.key}
+                    actions={entry.credentialActions}
+                    copiedActionKey={copiedCredentialKey}
+                    onCopyAction={(entryKey, action) => {
+                      void handleCopyCredentialAction(entryKey, action)
+                    }}
+                    floatingMenuRef={itemActionsMenuRef}
+                    onOpenChange={setCredentialMenuOpen}
+                    zIndex={zIndex + 1}
+                  />
+                )}
+                {isOpening ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[color:var(--color-accent)] px-2 py-0.5 text-[11px] text-[color:var(--color-foreground)]" aria-live="polite">
+                    <RefreshCw className="h-3 w-3 animate-spin" />
+                    {t('common.opening')}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-all duration-300 cursor-pointer active:scale-95 ${
+                      isCopied ? 'scale-105 bg-[color:var(--color-success-background)] text-[color:var(--color-success)] opacity-100' : 'opacity-0 text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] group-hover/item:opacity-100'
+                    }`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void handleCopy(entry)
+                    }}
+                  >
+                    {isCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    {isCopied ? t('common.copied') : (entry.copyLabel ?? t('common.copy'))}
+                  </button>
+                )}
               </div>
-              {entry.credentialActions && entry.credentialActions.length > 0 && (
-                <UrlPopoverItemActionsMenu
-                  entryKey={entry.key}
-                  actions={entry.credentialActions}
-                  copiedActionKey={copiedCredentialKey}
-                  onCopyAction={(entryKey, action) => {
-                    void handleCopyCredentialAction(entryKey, action)
-                  }}
-                  floatingMenuRef={itemActionsMenuRef}
-                  onOpenChange={setCredentialMenuOpen}
-                  zIndex={zIndex + 1}
-                />
-              )}
-              {isOpening ? (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[color:var(--color-accent)] px-2 py-0.5 text-[11px] text-[color:var(--color-foreground)]" aria-live="polite">
-                  <RefreshCw className="h-3 w-3 animate-spin" />
-                  {t('common.opening')}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-all duration-300 cursor-pointer active:scale-95 ${
-                    isCopied ? 'scale-105 bg-[color:var(--color-success-background)] text-[color:var(--color-success)] opacity-100' : 'opacity-0 text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] group-hover/item:opacity-100'
-                  }`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    void handleCopy(entry)
-                  }}
-                >
-                  {isCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                  {isCopied ? t('common.copied') : (entry.copyLabel ?? t('common.copy'))}
-                </button>
-              )}
-            </div>
+            </Fragment>
           )
         })
       )}

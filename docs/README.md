@@ -34,6 +34,7 @@ docs/
 ### 技术参考
 
 - [模块与架构说明](./reference/architecture.md)：产品模块、Electron 分层、AI 工作流和 Windows/WSL 边界。
+- [需求池](./reference/requirement-pool.md)：`.yworkbench/requirements` 文件格式、状态机与 agent 派发链路。
 - [Agent Hook Gateway](./reference/hooks/agent-hook-gateway.md)：Agent 生命周期 Hook Gateway 说明。
 - [Transcript Import API](./reference/hooks/transcript-import-api.md)：Transcript 导入接口说明。
 

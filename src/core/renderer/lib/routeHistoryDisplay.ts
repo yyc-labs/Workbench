@@ -3,9 +3,10 @@ import type { Section } from '../pages/settings/settings.types'
 import { isSettingsSection } from '../pages/settings/settings.types'
 import type { ProjectInfo } from '../../shared/types'
 import { projectDisplayName } from './projectDisplay'
+import { type ProjectPane, isProjectPane } from './projectPaneNavigation'
 import { getProjectIdFromPath } from './routeProjectContext'
 
-export type RouteHistoryIcon = 'home' | 'learning' | 'markdown' | 'project' | 'code' | 'ai' | 'transcript' | 'sessions' | 'settings' | 'route'
+export type RouteHistoryIcon = 'home' | 'learning' | 'markdown' | 'project' | 'code' | 'ai' | 'transcript' | 'sessions' | 'requirements' | 'settings' | 'route'
 
 export type RouteHistoryEntry = {
   path: string
@@ -13,12 +14,14 @@ export type RouteHistoryEntry = {
   icon: RouteHistoryIcon
 }
 
-const paneLabelKeyBySegment: Record<string, { key: MessageKey; icon: RouteHistoryIcon }> = {
+/** 以 ProjectPane 全量约束：新增面板忘记配标签/图标时 typecheck 直接报错。 */
+const paneMetaBySegment: Record<ProjectPane | 'git', { key: MessageKey; icon: RouteHistoryIcon }> = {
   code: { key: 'common.routeCatalog.routes.projectCodeLabel', icon: 'code' },
   aicommit: { key: 'common.routeCatalog.routes.projectAiCommitLabel', icon: 'ai' },
   git: { key: 'common.routeCatalog.routes.projectAiCommitLabel', icon: 'ai' },
   transcript: { key: 'common.routeCatalog.routes.projectTranscriptLabel', icon: 'transcript' },
   sessions: { key: 'common.routeCatalog.routes.projectSessionsLabel', icon: 'sessions' },
+  requirements: { key: 'common.routeCatalog.routes.projectRequirementsLabel', icon: 'requirements' },
 }
 
 function toFallbackLabel(pathname: string): string {
@@ -59,7 +62,8 @@ export function describeRouteHistoryPath(pathname: string, options: { projects: 
   if (projectId) {
     const project = options.projects.find((item) => item.id === projectId)
     const projectLabel = project ? projectDisplayName(project) : projectId.slice(0, 8)
-    const pane = segments[2] ? paneLabelKeyBySegment[segments[2]] : undefined
+    const segment = segments[2]
+    const pane = segment && (segment === 'git' || isProjectPane(segment)) ? paneMetaBySegment[segment] : undefined
     if (pane) return { path: pathname, label: `${projectLabel} · ${options.t(pane.key)}`, icon: pane.icon }
     return { path: pathname, label: projectLabel, icon: 'project' }
   }

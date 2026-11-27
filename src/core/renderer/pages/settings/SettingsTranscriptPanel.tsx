@@ -1,16 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  FileText,
-  Loader2,
-  RefreshCw,
-  Trash2,
-  X,
-} from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, ExternalLink, FileText, Loader2, RefreshCw, Trash2, X } from 'lucide-react'
 import type { RemovedProjectSnapshot, TranscriptSessionSummary } from '../../../shared/types'
 import { ModalShell } from '../../components/ModalShell'
 import { Button } from '../../components/ui/button'
@@ -20,6 +10,7 @@ import { middleTruncatePath, projectDisplayName } from '../../lib/projectDisplay
 import { projectIdFromPath } from '../../../shared/rules'
 import { useAppStore } from '../../stores/appStore'
 import { ManualTranscriptImportModal } from '../transcript/ManualTranscriptImportModal'
+import { SettingsCodeSnapshotPanel } from './SettingsCodeSnapshotPanel'
 
 type ProjectListItem = {
   id: string
@@ -111,12 +102,8 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
       const nextRecords = await window.electronAPI.listAllTranscripts()
       setRecords(nextRecords)
       setSelectedItems((current) => {
-        const validKeys = new Set(
-          nextRecords.flatMap((record) => record.summaries.map((item) => makeSelectionKey(record.projectId, item.id)))
-        )
-        return Object.fromEntries(
-          Object.entries(current).filter(([key]) => validKeys.has(key))
-        )
+        const validKeys = new Set(nextRecords.flatMap((record) => record.summaries.map((item) => makeSelectionKey(record.projectId, item.id))))
+        return Object.fromEntries(Object.entries(current).filter(([key]) => validKeys.has(key)))
       })
       await Promise.all(nextRecords.map((item) => loadProjectTranscripts(item.projectId)))
     } catch (error) {
@@ -148,20 +135,10 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
       })
       .map((group) => {
         if (!filteredQuery) return group
-        const projectMatches = [
-          group.projectName,
-          group.projectPath,
-          group.projectId,
-        ].some((value) => value.toLowerCase().includes(filteredQuery))
+        const projectMatches = [group.projectName, group.projectPath, group.projectId].some((value) => value.toLowerCase().includes(filteredQuery))
         return {
           ...group,
-          summaries: projectMatches
-            ? group.summaries
-            : group.summaries.filter((item) => (
-              item.title.toLowerCase().includes(filteredQuery)
-              || item.id.toLowerCase().includes(filteredQuery)
-              || formatTranscriptSourceType(locale, item.sourceType).toLowerCase().includes(filteredQuery)
-            )),
+          summaries: projectMatches ? group.summaries : group.summaries.filter((item) => item.title.toLowerCase().includes(filteredQuery) || item.id.toLowerCase().includes(filteredQuery) || formatTranscriptSourceType(locale, item.sourceType).toLowerCase().includes(filteredQuery)),
         }
       })
       .filter((group) => group.summaries.length > 0)
@@ -172,25 +149,16 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
       })
   }, [filteredQuery, locale, projects, records, removedProjects])
 
-  const totalCount = useMemo(
-    () => groups.reduce((sum, group) => sum + group.summaries.length, 0),
-    [groups]
-  )
+  const totalCount = useMemo(() => groups.reduce((sum, group) => sum + group.summaries.length, 0), [groups])
 
-  const visibleSelectionKeys = useMemo(
-    () => groups.flatMap((group) => group.summaries.map((item) => makeSelectionKey(group.projectId, item.id))),
-    [groups]
-  )
+  const visibleSelectionKeys = useMemo(() => groups.flatMap((group) => group.summaries.map((item) => makeSelectionKey(group.projectId, item.id))), [groups])
 
   const selectedCount = Object.keys(selectedItems).length
 
   const allVisibleSelected = visibleSelectionKeys.length > 0 && visibleSelectionKeys.every((key) => Boolean(selectedItems[key]))
   const someVisibleSelected = visibleSelectionKeys.some((key) => Boolean(selectedItems[key]))
 
-  const selectionSummary = useMemo(
-    () => Object.values(selectedItems),
-    [selectedItems]
-  )
+  const selectionSummary = useMemo(() => Object.values(selectedItems), [selectedItems])
 
   const isProjectExpanded = (projectId: string): boolean => {
     if (filteredQuery) return true
@@ -204,12 +172,7 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
     }))
   }
 
-  const handleToggleSelect = (
-    projectId: string,
-    transcriptId: string,
-    title: string,
-    projectName: string
-  ) => {
+  const handleToggleSelect = (projectId: string, transcriptId: string, title: string, projectName: string) => {
     const key = makeSelectionKey(projectId, transcriptId)
     setSelectedItems((current) => {
       if (current[key]) {
@@ -277,7 +240,7 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
       await openTranscript({ projectId, transcriptId, initialMode: 'preview' })
       navigate(`/project/${projectId}/transcript`)
     } finally {
-      setOpeningTranscriptKey((current) => current === nextKey ? null : current)
+      setOpeningTranscriptKey((current) => (current === nextKey ? null : current))
     }
   }
 
@@ -285,16 +248,16 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
     if (selectionSummary.length === 0 || isDeletingSelection) return
     setIsDeletingSelection(true)
     try {
-      await Promise.all(
-        selectionSummary.map((item) => removeTranscriptSession(item.projectId, item.transcriptId))
-      )
+      await Promise.all(selectionSummary.map((item) => removeTranscriptSession(item.projectId, item.transcriptId)))
       const selectedKeys = new Set(selectionSummary.map((item) => makeSelectionKey(item.projectId, item.transcriptId)))
-      setRecords((current) => current
-        .map((record) => ({
-          ...record,
-          summaries: record.summaries.filter((item) => !selectedKeys.has(makeSelectionKey(record.projectId, item.id))),
-        }))
-        .filter((record) => record.summaries.length > 0))
+      setRecords((current) =>
+        current
+          .map((record) => ({
+            ...record,
+            summaries: record.summaries.filter((item) => !selectedKeys.has(makeSelectionKey(record.projectId, item.id))),
+          }))
+          .filter((record) => record.summaries.length > 0),
+      )
       setSelectedItems({})
       setConfirmDeleteOpen(false)
     } finally {
@@ -302,15 +265,7 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
     }
   }
 
-  const handleManualImport = async ({
-    projectId,
-    rawText,
-    title,
-  }: {
-    projectId: string
-    rawText: string
-    title?: string
-  }) => {
+  const handleManualImport = async ({ projectId, rawText, title }: { projectId: string; rawText: string; title?: string }) => {
     setIsImportingManual(true)
     try {
       await window.electronAPI.importTranscriptViaGateway({
@@ -334,31 +289,16 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
       <div>
         <p className="section-label mb-3">{t('settingsTranscript.libraryTitle')}</p>
         <h2 className="text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">{t('settingsTranscript.manageTitle')}</h2>
-        <p className="mt-2 mb-6 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
-          {t('settingsTranscript.description')}
-        </p>
+        <p className="mt-2 mb-6 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settingsTranscript.description')}</p>
       </div>
 
-      <section
-        className="surface-card rounded-[24px] border px-5 py-5"
-        style={{ borderColor: 'var(--color-border)' }}
-      >
-        <div
-          className="mb-5 flex flex-col gap-3 rounded-[20px] border px-4 py-4 md:flex-row md:items-center md:justify-between"
-          style={{ borderColor: 'var(--color-border)' }}
-        >
+      <section className="surface-card rounded-[24px] border px-5 py-5" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="mb-5 flex flex-col gap-3 rounded-[20px] border px-4 py-4 md:flex-row md:items-center md:justify-between" style={{ borderColor: 'var(--color-border)' }}>
           <div className="min-w-0">
             <p className="text-sm font-medium text-[color:var(--color-foreground)]">{t('settingsTranscript.manualImportTitle')}</p>
-            <p className="mt-1 text-xs text-[color:var(--color-muted-foreground)]">
-              {t('settingsTranscript.manualImportDescription')}
-            </p>
+            <p className="mt-1 text-xs text-[color:var(--color-muted-foreground)]">{t('settingsTranscript.manualImportDescription')}</p>
           </div>
-          <Button
-            type="button"
-            className="h-11 px-4"
-            onClick={() => setManualImportOpen(true)}
-            disabled={projects.length <= 0}
-          >
+          <Button type="button" className="h-11 px-4" onClick={() => setManualImportOpen(true)} disabled={projects.length <= 0}>
             <FileText className="h-4 w-4" />
             {t('transcript.importPastedContent')}
           </Button>
@@ -374,18 +314,11 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
           </div>
           <div className="flex flex-col gap-3 md:flex-row md:items-center">
             <div className="relative min-w-0 md:w-[360px]">
-              <Input
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder={t('settingsTranscript.searchPlaceholder')}
-                className="h-11 min-w-0 pr-10"
-              />
+              <Input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={t('settingsTranscript.searchPlaceholder')} className="h-11 min-w-0 pr-10" />
               <button
                 type="button"
                 className={`button-interactive absolute right-3 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-opacity ${
-                  searchQuery
-                    ? 'hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'
-                    : 'pointer-events-none opacity-0'
+                  searchQuery ? 'hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]' : 'pointer-events-none opacity-0'
                 }`}
                 onClick={() => setSearchQuery('')}
                 aria-label={t('common.clearSearch')}
@@ -395,13 +328,7 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11 px-4"
-              onClick={() => void refresh()}
-              disabled={isLoading}
-            >
+            <Button type="button" variant="outline" className="h-11 px-4" onClick={() => void refresh()} disabled={isLoading}>
               <RefreshCw className={isLoading ? 'animate-spin' : ''} />
               {isLoading ? t('settingsTranscript.refreshing') : t('settingsTranscript.refresh')}
             </Button>
@@ -422,10 +349,7 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
         ) : null}
 
         {!loadError && totalCount > 0 ? (
-          <div
-            className="mt-5 flex flex-col gap-3 rounded-[20px] border px-4 py-4 md:flex-row md:items-center md:justify-between"
-            style={{ borderColor: 'var(--color-border)' }}
-          >
+          <div className="mt-5 flex flex-col gap-3 rounded-[20px] border px-4 py-4 md:flex-row md:items-center md:justify-between" style={{ borderColor: 'var(--color-border)' }}>
             <label className="flex items-center gap-3 text-sm text-[color:var(--color-foreground)]">
               <input
                 type="checkbox"
@@ -439,22 +363,10 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
               {t('settingsTranscript.selectAllVisible')}
             </label>
             <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className="h-9 px-3.5"
-                onClick={() => setSelectedItems({})}
-                disabled={selectedCount === 0}
-              >
+              <Button type="button" variant="outline" className="h-9 px-3.5" onClick={() => setSelectedItems({})} disabled={selectedCount === 0}>
                 {t('common.clear')}
               </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                className="h-9 px-3.5"
-                onClick={() => setConfirmDeleteOpen(true)}
-                disabled={selectedCount === 0}
-              >
+              <Button type="button" variant="destructive" className="h-9 px-3.5" onClick={() => setConfirmDeleteOpen(true)} disabled={selectedCount === 0}>
                 <Trash2 className="h-4 w-4" />
                 {t('settingsTranscript.deleteSelected')}
               </Button>
@@ -463,17 +375,12 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
         ) : null}
 
         {!loadError && totalCount === 0 && !isLoading ? (
-          <div
-            className="mt-5 rounded-[20px] border px-5 py-10 text-center"
-            style={{ borderColor: 'var(--color-border)' }}
-          >
+          <div className="mt-5 rounded-[20px] border px-5 py-10 text-center" style={{ borderColor: 'var(--color-border)' }}>
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[color:var(--color-accent)] text-[color:var(--color-muted-foreground)]">
               <FileText className="h-5 w-5" strokeWidth={1.8} />
             </div>
             <p className="mt-4 text-sm font-medium text-[color:var(--color-foreground)]">{t('settingsTranscript.noTranscriptsYet')}</p>
-            <p className="mt-2 text-sm text-[color:var(--color-muted-foreground)]">
-              {t('settingsTranscript.noTranscriptsHint')}
-            </p>
+            <p className="mt-2 text-sm text-[color:var(--color-muted-foreground)]">{t('settingsTranscript.noTranscriptsHint')}</p>
           </div>
         ) : null}
 
@@ -485,11 +392,7 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
               const allGroupSelected = groupKeys.length > 0 && groupKeys.every((key) => Boolean(selectedItems[key]))
               const someGroupSelected = groupKeys.some((key) => Boolean(selectedItems[key]))
               return (
-                <section
-                  key={group.projectId}
-                  className="rounded-[22px] border"
-                  style={{ borderColor: 'var(--color-border)' }}
-                >
+                <section key={group.projectId} className="rounded-[22px] border" style={{ borderColor: 'var(--color-border)' }}>
                   <div className="flex flex-col gap-3 px-4 py-4 md:flex-row md:items-start md:justify-between">
                     <div className="flex min-w-0 items-start gap-3">
                       <input
@@ -501,19 +404,11 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
                         }}
                         onChange={() => handleToggleProjectSelect(group)}
                       />
-                      <button
-                        type="button"
-                        className="button-interactive flex min-w-0 flex-1 items-start gap-3 text-left rounded-[16px]"
-                        onClick={() => toggleProjectExpanded(group.projectId)}
-                      >
-                        <span className="mt-0.5 text-[color:var(--color-muted-foreground)]">
-                          {expanded ? <ChevronDown className="h-4 w-4" strokeWidth={1.8} /> : <ChevronRight className="h-4 w-4" strokeWidth={1.8} />}
-                        </span>
+                      <button type="button" className="button-interactive flex min-w-0 flex-1 items-start gap-3 text-left rounded-[16px]" onClick={() => toggleProjectExpanded(group.projectId)}>
+                        <span className="mt-0.5 text-[color:var(--color-muted-foreground)]">{expanded ? <ChevronDown className="h-4 w-4" strokeWidth={1.8} /> : <ChevronRight className="h-4 w-4" strokeWidth={1.8} />}</span>
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-base font-medium text-[color:var(--color-foreground)]">
-                              {group.projectName}
-                            </h3>
+                            <h3 className="text-base font-medium text-[color:var(--color-foreground)]">{group.projectName}</h3>
                             {group.isArchivedProject ? (
                               <span
                                 className="inline-flex items-center rounded-full px-2.5 py-1 text-[11px]"
@@ -526,18 +421,13 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
                               </span>
                             ) : null}
                           </div>
-                          <p
-                            className="mt-1 truncate text-xs text-[color:var(--color-muted-foreground)]"
-                            title={group.projectPath || group.projectId}
-                          >
+                          <p className="mt-1 truncate text-xs text-[color:var(--color-muted-foreground)]" title={group.projectPath || group.projectId}>
                             {group.projectPath ? middleTruncatePath(group.projectPath, 34, 28) : group.projectId}
                           </p>
                         </div>
                       </button>
                     </div>
-                    <p className="shrink-0 text-xs text-[color:var(--color-muted-foreground)]">
-                      {t('settingsTranscript.recordsCount', { count: group.summaries.length })}
-                    </p>
+                    <p className="shrink-0 text-xs text-[color:var(--color-muted-foreground)]">{t('settingsTranscript.recordsCount', { count: group.summaries.length })}</p>
                   </div>
 
                   {expanded ? (
@@ -546,72 +436,54 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
                         const selectionKey = makeSelectionKey(group.projectId, item.id)
                         const isSelected = Boolean(selectedItems[selectionKey])
                         return (
-                          <article
-                            key={item.id}
-                            className="rounded-[18px] border px-4 py-4"
-                            style={{ borderColor: 'var(--color-border)' }}
-                          >
+                          <article key={item.id} className="rounded-[18px] border px-4 py-4" style={{ borderColor: 'var(--color-border)' }}>
                             <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                               <div className="flex min-w-0 flex-1 items-start gap-3">
-                                <input
-                                  type="checkbox"
-                                  className="checkbox mt-0.5"
-                                  checked={isSelected}
-                                  onChange={() => handleToggleSelect(group.projectId, item.id, item.title, group.projectName)}
-                                />
+                                <input type="checkbox" className="checkbox mt-0.5" checked={isSelected} onChange={() => handleToggleSelect(group.projectId, item.id, item.title, group.projectName)} />
                                 <div className="min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <p className="text-sm font-medium text-[color:var(--color-foreground)]">
-                                      {item.title}
-                                    </p>
-                                    <span className="rounded-full bg-[color:var(--color-accent)] px-2.5 py-1 text-[11px] text-[color:var(--color-muted-foreground)]">
-                                      {formatTranscriptSourceType(locale, item.sourceType)}
-                                    </span>
-                                    <span className="rounded-full bg-[color:var(--color-accent)] px-2.5 py-1 text-[11px] text-[color:var(--color-muted-foreground)]">
-                                      {t('transcript.refs', { count: item.referenceCount })}
-                                    </span>
+                                    <p className="text-sm font-medium text-[color:var(--color-foreground)]">{item.title}</p>
+                                    <span className="rounded-full bg-[color:var(--color-accent)] px-2.5 py-1 text-[11px] text-[color:var(--color-muted-foreground)]">{formatTranscriptSourceType(locale, item.sourceType)}</span>
+                                    <span className="rounded-full bg-[color:var(--color-accent)] px-2.5 py-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('transcript.refs', { count: item.referenceCount })}</span>
                                   </div>
                                   <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[color:var(--color-muted-foreground)]">
-                                    <span>{t('transcript.updatedAt', { value: formatDateTime(item.updatedAt, {
-                                      year: 'numeric',
-                                      month: '2-digit',
-                                      day: '2-digit',
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                      hour12: false,
-                                    }) })}</span>
-                                    <span>{t('transcript.createdAt', { value: formatDateTime(item.createdAt, {
-                                      year: 'numeric',
-                                      month: '2-digit',
-                                      day: '2-digit',
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                      hour12: false,
-                                    }) })}</span>
+                                    <span>
+                                      {t('transcript.updatedAt', {
+                                        value: formatDateTime(item.updatedAt, {
+                                          year: 'numeric',
+                                          month: '2-digit',
+                                          day: '2-digit',
+                                          hour: '2-digit',
+                                          minute: '2-digit',
+                                          hour12: false,
+                                        }),
+                                      })}
+                                    </span>
+                                    <span>
+                                      {t('transcript.createdAt', {
+                                        value: formatDateTime(item.createdAt, {
+                                          year: 'numeric',
+                                          month: '2-digit',
+                                          day: '2-digit',
+                                          hour: '2-digit',
+                                          minute: '2-digit',
+                                          hour12: false,
+                                        }),
+                                      })}
+                                    </span>
                                     <span title={item.id}>{t('settingsTranscript.idLabel', { value: item.id })}</span>
                                   </div>
                                 </div>
                               </div>
 
                               <div className="flex shrink-0 flex-wrap items-center gap-2">
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  className="h-9 px-3.5"
-                                  onClick={() => void handleOpenTranscript(group.projectId, item.id)}
-                                  disabled={group.isArchivedProject || openingTranscriptKey !== null}
-                                  loading={openingTranscriptKey === selectionKey}
-                                >
+                                <Button type="button" variant="outline" className="h-9 px-3.5" onClick={() => void handleOpenTranscript(group.projectId, item.id)} disabled={group.isArchivedProject || openingTranscriptKey !== null} loading={openingTranscriptKey === selectionKey}>
                                   {openingTranscriptKey === selectionKey ? <Loader2 className="h-4 w-4 animate-spin" /> : <ExternalLink className="h-4 w-4" />}
                                   {t('settingsTranscript.open')}
                                 </Button>
                               </div>
                             </div>
-                            {group.isArchivedProject ? (
-                              <p className="mt-3 text-xs text-[color:var(--color-muted-foreground)]">
-                                {t('settingsTranscript.archivedHint')}
-                              </p>
-                            ) : null}
+                            {group.isArchivedProject ? <p className="mt-3 text-xs text-[color:var(--color-muted-foreground)]">{t('settingsTranscript.archivedHint')}</p> : null}
                           </article>
                         )
                       })}
@@ -623,6 +495,8 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
           </div>
         ) : null}
       </section>
+
+      <SettingsCodeSnapshotPanel projects={projects} />
 
       <ModalShell
         open={confirmDeleteOpen}
@@ -645,19 +519,12 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
               <AlertTriangle className="h-5 w-5" strokeWidth={1.8} />
             </div>
             <div className="min-w-0">
-              <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">
-                {t('settingsTranscript.deleteConfirm')}
-              </h3>
-              <p className="mt-1 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
-                {t('settingsTranscript.deleteConfirmHint', { count: selectedCount })}
-              </p>
+              <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settingsTranscript.deleteConfirm')}</h3>
+              <p className="mt-1 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settingsTranscript.deleteConfirmHint', { count: selectedCount })}</p>
             </div>
           </div>
 
-          <div
-            className="max-h-64 overflow-y-auto rounded-[18px] border px-4 py-3"
-            style={{ borderColor: 'var(--color-border)' }}
-          >
+          <div className="max-h-64 overflow-y-auto rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
             <div className="space-y-2">
               {selectionSummary.map((item) => (
                 <div key={makeSelectionKey(item.projectId, item.transcriptId)} className="text-sm">
@@ -669,22 +536,10 @@ function SettingsTranscriptPanel({ projects, removedProjects }: TranscriptPanelP
           </div>
 
           <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              className="h-10 px-4"
-              onClick={() => setConfirmDeleteOpen(false)}
-              disabled={isDeletingSelection}
-            >
+            <Button type="button" variant="outline" className="h-10 px-4" onClick={() => setConfirmDeleteOpen(false)} disabled={isDeletingSelection}>
               {t('common.cancel')}
             </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              className="h-10 px-4"
-              onClick={() => void handleDeleteSelection()}
-              disabled={isDeletingSelection || selectedCount === 0}
-            >
+            <Button type="button" variant="destructive" className="h-10 px-4" onClick={() => void handleDeleteSelection()} disabled={isDeletingSelection || selectedCount === 0}>
               {isDeletingSelection ? t('transcript.deleting') : t('common.delete')}
             </Button>
           </div>

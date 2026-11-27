@@ -5,6 +5,7 @@ import { registerAiGatewayIpcHandlers } from './registerAiGatewayIpcHandlers'
 import { registerBrowserAiIpcHandlers } from './registerBrowserAiIpcHandlers'
 import { registerBrowserScreenshotIpcHandlers } from './registerBrowserScreenshotIpcHandlers'
 import { registerCalendarIpcHandlers } from './registerCalendarIpcHandlers'
+import { registerCodeSnapshotIpcHandlers } from './registerCodeSnapshotIpcHandlers'
 import { registerCoreIpcHandlers } from './registerCoreIpcHandlers'
 import { registerDocLinkLibraryIpcHandlers } from './registerDocLinkLibraryIpcHandlers'
 import { registerGitIpcHandlers } from './registerGitIpcHandlers'
@@ -14,6 +15,7 @@ import { registerMarkdownDocumentIpcHandlers } from './registerMarkdownDocumentI
 import { registerProcessPortsIpcHandlers } from './registerProcessPortsIpcHandlers'
 import { registerProjectFileIpcHandlers } from './registerProjectFileIpcHandlers'
 import { registerQuickActionIpcHandlers } from './registerQuickActionIpcHandlers'
+import { registerRequirementIpcHandlers } from './registerRequirementIpcHandlers'
 import { registerRunTaskIpcHandlers } from './registerRunTaskIpcHandlers'
 import { registerRuntimeIpcHandlers } from './registerRuntimeIpcHandlers'
 import { registerSkillIpcHandlers } from './registerSkillIpcHandlers'
@@ -33,8 +35,10 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDependencies): void
   registerCoreIpcHandlers(deps)
   registerAgentLogsIpcHandlers(deps)
   registerGitIpcHandlers(deps)
-  registerProjectFileIpcHandlers()
+  registerProjectFileIpcHandlers(deps.projectTreeWatcher)
   registerTranscriptIpcHandlers(deps)
+  registerRequirementIpcHandlers(deps)
+  registerCodeSnapshotIpcHandlers(deps)
   registerLearningIpcHandlers(deps)
   registerSkillIpcHandlers(deps)
   registerRuntimeIpcHandlers(deps)

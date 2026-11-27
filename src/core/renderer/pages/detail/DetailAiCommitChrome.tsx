@@ -1,6 +1,6 @@
 import { AppHeaderPortal } from '../../app/AppHeaderSlots'
 import { useI18n } from '../../i18n'
-import { DetailGitRepositorySelector } from './DetailGitRepositorySelector'
+import { DetailGitRepositorySelector, repositoryLabel } from './DetailGitRepositorySelector'
 import { GitStatusOptimizationTrigger } from './DetailGitStatusOptimizationModal'
 import type { DetailGitRepositorySummary, DetailGitSnapshot } from './detail.types'
 
@@ -26,7 +26,10 @@ export function DetailAiCommitChrome({ activePane, changedFileCount, changedFile
   if (activePane !== 'aicommit') return null
 
   const changesLabel = t('detail.repositorySelectorChanges', { count: changedFileCount })
-  const changesTitle = changedFilesSuppressed ? t('detail.gitSnapshotSuppressed') : changesLabel
+  const selectedRepo = gitRepositories.find((repo) => repo.id === selectedGitRepositoryId) ?? gitRepositories[0] ?? null
+  const repoDisplayName = selectedRepo ? (selectedRepo.relativePath === '.' ? selectedRepo.name : selectedRepo.relativePath) : null
+  const chipLabel = repoDisplayName ? `${repoDisplayName} · ${changesLabel}` : changesLabel
+  const changesTitle = changedFilesSuppressed ? t('detail.gitSnapshotSuppressed') : selectedRepo ? `${repositoryLabel(selectedRepo, t)} · ${selectedRepo.repoRoot}` : changesLabel
 
   return (
     <>
@@ -38,7 +41,7 @@ export function DetailAiCommitChrome({ activePane, changedFileCount, changedFile
             }`}
             title={changesTitle}
           >
-            {changesLabel}
+            {chipLabel}
           </span>
         </AppHeaderPortal>
       )}

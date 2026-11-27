@@ -11,6 +11,7 @@ import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '.
 import { useI18n } from '../i18n'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
+import { installWheelAxisScroll } from '../lib/wheelAxisScroll'
 import { runtimeManager } from '../runtime/RuntimeManager'
 import { useAppStore } from '../stores/appStore'
 import { GlobalProjectDropListener } from './GlobalProjectDropListener'
@@ -277,6 +278,13 @@ function SessionPoller() {
  * 把每次 location 变更折叠进路由历史栈。组合手势需要随机读「后退 N 步落在哪」，
  * 而 MemoryRouter 不暴露这份信息，因此由这里作为唯一的写入方维护。
  */
+/** 全局「优先垂直，其次水平」的滚轮轴向适配，横向滚动的标签栏/胶囊行都免写代码。 */
+function WheelAxisScroll() {
+  useEffect(() => installWheelAxisScroll(), [])
+
+  return null
+}
+
 function RouteHistoryRecorder() {
   const location = useLocation()
   const navigationType = useNavigationType()
@@ -547,6 +555,7 @@ export function AppGlobalEffects() {
       <RuntimeStateListener />
       <SessionPoller />
       <RouteHistoryRecorder />
+      <WheelAxisScroll />
       <MouseGestureNavigatorOverlay />
       <GlobalHomeShortcutListener />
       <AppNavigateListener />

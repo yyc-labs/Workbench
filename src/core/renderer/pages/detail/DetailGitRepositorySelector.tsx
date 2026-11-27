@@ -16,7 +16,7 @@ function repositoryRootLabel(repo: DetailGitRepositorySummary, t: (key: string, 
   return repo.isGitRepository === false ? t('detail.repositorySelectorRootNotGit') : t('detail.repositorySelectorRoot')
 }
 
-function repositoryLabel(repo: DetailGitRepositorySummary, t: (key: string, values?: Record<string, number | string>) => string): string {
+export function repositoryLabel(repo: DetailGitRepositorySummary, t: (key: string, values?: Record<string, number | string>) => string): string {
   return repo.relativePath === '.' ? `${repo.name} · ${repositoryRootLabel(repo, t)}` : `${repo.relativePath} · ${repo.isNested ? t('detail.repositorySelectorNested') : t('detail.repositorySelectorRepository')}`
 }
 

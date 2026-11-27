@@ -24,16 +24,16 @@ test('a project pane continues through its siblings, then the top-level pages', 
   assert.deepEqual(marks(plan.back), ['/:push:0'])
   assert.deepEqual(
     plan.forward.map((target) => target.path),
-    ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/learning', '/markdown', '/settings/general'],
+    ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/learning', '/markdown', '/settings/general'],
   )
   assert.deepEqual(
     plan.forward.map((target) => target.action),
-    ['replace', 'replace', 'replace', 'push', 'push', 'push'],
+    ['replace', 'replace', 'replace', 'replace', 'push', 'push', 'push'],
     'pane switches replace, other pages push as new history',
   )
   assert.deepEqual(
     plan.forward.map((target) => target.pane),
-    ['aicommit', 'transcript', 'sessions', null, null, null],
+    ['aicommit', 'transcript', 'sessions', 'requirements', null, null, null],
   )
 })
 
@@ -45,7 +45,7 @@ test('panes before the current one read as the backward direction', () => {
   )
   assert.deepEqual(
     plan.forward.map((target) => target.path),
-    ['/learning', '/markdown', '/settings/general'],
+    ['/project/p1/requirements', '/learning', '/markdown', '/settings/general'],
   )
 })
 
@@ -63,7 +63,7 @@ test('the git alias sits on the aicommit slot instead of offering itself as a ta
   )
   assert.deepEqual(
     plan.forward.map((target) => target.pane),
-    ['transcript', 'sessions', null, null, null],
+    ['transcript', 'sessions', 'requirements', null, null, null],
   )
 })
 
@@ -76,7 +76,7 @@ test('pages already in history are not duplicated as structure targets', () => {
   )
   assert.deepEqual(
     plan.forward.map((target) => target.path),
-    ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/learning', '/settings/general'],
+    ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/learning', '/settings/general'],
   )
 })
 
@@ -102,7 +102,8 @@ test('the trail lists the pages crossed between the current one and the target',
   const plan = planHistoryJumps(stack(['/project/p1/code']), '/project/p1/code')
   assert.deepEqual(selectHistoryTrail(plan, 'forward', 1), [], 'a single step crosses nothing')
   assert.deepEqual(selectHistoryTrail(plan, 'forward', 3), ['/project/p1/aicommit', '/project/p1/transcript'], 'ordered outward from the current page')
-  assert.deepEqual(selectHistoryTrail(plan, 'forward', 6), ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/learning', '/markdown'])
+  assert.deepEqual(selectHistoryTrail(plan, 'forward', 6), ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/learning'])
+  assert.deepEqual(selectHistoryTrail(plan, 'forward', 7), ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/learning', '/markdown'])
   assert.deepEqual(selectHistoryTrail(plan, 'back', 2), [], 'the backward direction only has one page, so nothing sits between')
 })
 

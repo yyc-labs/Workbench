@@ -38,6 +38,10 @@ export function registerRunTaskIpcHandlers(deps: RegisterIpcHandlersDependencies
     return service.stopAll(projectId)
   })
 
+  ipcMain.handle(IPC.RUN_TASK_OPEN_EXTERNAL_TERMINAL, (_event, projectPath: string, task: RunTask) => {
+    return service.openOnceInExternalTerminal(projectPath, task)
+  })
+
   ipcMain.handle(IPC.RUN_TASK_GET_STATE, (_event, projectId: string) => {
     return service.getState(projectId)
   })

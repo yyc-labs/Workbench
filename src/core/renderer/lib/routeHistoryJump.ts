@@ -1,6 +1,6 @@
 import type { StartupDefaultFilter } from '../../shared/types'
 import { DEFAULT_SETTINGS_SECTION } from '../pages/settings/settings.types'
-import { PROJECT_DETAIL_GESTURE_PANE_ORDER } from './projectPaneNavigation'
+import { PROJECT_PANES, type ProjectPane, isProjectPane } from './projectPaneNavigation'
 import type { RouteHistoryStack } from './routeHistoryStack'
 import { getProjectIdFromPath } from './routeProjectContext'
 
@@ -24,9 +24,9 @@ export type HistoryJumpPlan = {
   forward: HistoryJumpTarget[]
 }
 
-function normalizePaneSegment(segment: string | undefined): string | null {
+function normalizePaneSegment(segment: string | undefined): ProjectPane | null {
   if (segment === 'git') return 'aicommit'
-  return segment && (PROJECT_DETAIL_GESTURE_PANE_ORDER as readonly string[]).includes(segment) ? segment : null
+  return isProjectPane(segment) ? segment : null
 }
 
 function paneOf(pathname: string): string | null {
@@ -35,13 +35,13 @@ function paneOf(pathname: string): string | null {
 }
 
 /**
- * 路由结构轴：首页 → 当前项目的四个面板 → 学习中心 → Markdown 文档 → 设置。
+ * 路由结构轴：首页 → 当前项目的各个面板（PROJECT_PANES） → 学习中心 → Markdown 文档 → 设置。
  * 历史用完之后，轨道沿这条轴继续补目标，用户往任一方向滑都能落到一个真实存在的页面。
  */
 function structureAxis(currentPath: string): string[] {
   const projectId = getProjectIdFromPath(currentPath)
   const pane = paneOf(currentPath)
-  const panes = projectId && pane ? PROJECT_DETAIL_GESTURE_PANE_ORDER.map((item) => `/project/${projectId}/${item}`) : []
+  const panes = projectId && pane ? PROJECT_PANES.map((item) => `/project/${projectId}/${item}`) : []
   return ['/', ...panes, '/learning', '/markdown', `/settings/${DEFAULT_SETTINGS_SECTION}`]
 }
 

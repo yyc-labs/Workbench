@@ -26,7 +26,8 @@ interface CodeTreeContextMenuProps {
   nodeKind: ProjectFileNodeKind
   onOpenFolder: ContextMenuAction
   onOpenTerminal: ContextMenuAction
-  onSearchInFolder: ContextMenuAction
+  /** 省略时不渲染该项：供没有搜索视图的复用页（需求页文件树）裁掉。 */
+  onSearchInFolder?: ContextMenuAction
   onCopyName: ContextMenuAction
   onCopyRelativePath: ContextMenuAction
   onCopyRelativePathWithoutSlashes: ContextMenuAction
@@ -208,14 +209,15 @@ export function CodeTreeContextMenu({
   }
   sections.push({ id: 'open', label: t('codeFileTree.sectionOpen'), items: openItems })
 
-  const searchItems: ContextCascaderSection['items'] = [
-    {
+  const searchItems: ContextCascaderSection['items'] = []
+  if (onSearchInFolder) {
+    searchItems.push({
       id: 'search-in-folder',
       label: nodeKind === 'directory' ? t('codeFileTree.searchDirectory') : t('codeFileTree.searchCurrentFolder'),
       icon: actionIcon(Search, 'muted'),
       onSelect: onSearchInFolder,
-    },
-  ]
+    })
+  }
   if (nodeKind === 'directory' && onFindFilesByName) {
     searchItems.push({ id: 'find-files-by-name', label: t('codeFileTree.searchFilesByName'), icon: actionIcon(FileSearch, 'muted'), onSelect: onFindFilesByName })
   }
@@ -223,7 +225,7 @@ export function CodeTreeContextMenu({
   if (nodeKind === 'directory' && onSearchFoldersInFolder) {
     searchItems.push({ id: 'search-folders-in-folder', label: t('codeFileTree.searchFoldersInFolder'), icon: actionIcon(FolderSearch, 'muted'), onSelect: onSearchFoldersInFolder })
   }
-  sections.push({ id: 'search', label: t('codeFileTree.sectionSearch'), items: searchItems })
+  if (searchItems.length > 0) sections.push({ id: 'search', label: t('codeFileTree.sectionSearch'), items: searchItems })
 
   const copyItems: ContextCascaderSection['items'] = [
     { id: 'copy-name', label: nodeKind === 'directory' ? t('codeFileTree.copyDirectoryName') : t('codeFileTree.copyFileName'), icon: actionIcon(Copy, 'muted'), onSelect: onCopyName },

@@ -11,7 +11,6 @@ import { StructuredPreviewTableWidthControl, useStructuredPreviewTableWidth } fr
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import { useScrollableContentCapture } from '../../hooks/useScrollableContentCapture'
 import { useI18n } from '../../i18n'
-import { MONO_FONT_STACK } from '../../lib/fonts'
 import type { RunAction } from '../../lib/runActions/types'
 import { CodeMarkdownTocButton } from './CodeMarkdownTocButton'
 import { copyTextToClipboard } from './code.clipboard'
@@ -570,18 +569,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
           <div ref={codePreviewCapture.targetRef} className="min-h-0 flex-1 overflow-auto rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-background-subtle)]">
             <article ref={codePreviewCapture.contentRef} className="code-markdown-content code-markdown-content--modal code-markdown-code-preview-content px-5 py-6">
               {codePreview ? (
-                <SyntaxHighlighter
-                  language={codePreview.language}
-                  style={monacoTheme === 'vs-dark' ? oneDark : oneLight}
-                  PreTag="div"
-                  className="code-markdown-syntax-block code-markdown-syntax-block--modal"
-                  customStyle={{ margin: 0, borderRadius: 16, paddingTop: 16 }}
-                  codeTagProps={{
-                    style: {
-                      fontFamily: MONO_FONT_STACK,
-                    },
-                  }}
-                >
+                <SyntaxHighlighter language={codePreview.language} style={monacoTheme === 'vs-dark' ? oneDark : oneLight} PreTag="div" className="code-markdown-syntax-block code-markdown-syntax-block--modal" customStyle={{ margin: 0, borderRadius: 16, paddingTop: 16 }}>
                   {codePreview.codeText}
                 </SyntaxHighlighter>
               ) : null}

@@ -27,17 +27,24 @@ capturedAt: 2026-11-25T10:00:00Z   # 或 epoch 毫秒
 
 - frontmatter 仅识别三个标量键：`title`（缺省回退正文首个 `#` 标题，再回退 slug）、`source`（来源标注）、`capturedAt`（保留兼容，不再要求工具书写）。
 - 记录时间由应用按文件系统时间派生（新建取 birthtime，回退 mtime），外部工具无需生成时间字段。
-- 引用用标准 `[path:line](path)` 链接；内嵌 `<svg>` 由 md 预览的 remarkInlineSvg 渲染。
+- 引用用标准 `[path:line](path)` 链接（行号也允许直接写在链接目标尾部，如 `[orchestrator.py:122](runs/orchestrator.py:122)`，解析时从路径剥掉）；内嵌 `<svg>` 由 md 预览的 remarkInlineSvg 渲染；` ```svg ` 围栏块默认渲染成画面，右键在「渲染 ⇄ 源码」间切换（`code.markdown.tsx` 的 MarkdownSvgCodeBlock）。
 - 首次扫描（启动或页面重扫）会自动创建目录并落盘 `README.md`（`buildTranscriptReadmeContent`），就近向外部工具说明本约定；`README.md` 本身不会被导入为转录记录。
 
 ## 解析链路
 
-1. `shared/transcript/transcript.projectFiles.ts`：frontmatter 拆分；`normalizeProjectFileLinks` 把指向项目内真实文件的链接解包为 `path:line` 纯文本（跳过代码围栏、图片、外链），避免与 `transcript-ref://` 重写产生嵌套坏链。
+0. **统一契约** `shared/markdownFileLinkRef.ts`：链接书写变体的唯一解析入口——行号优先级（label 尾 `:行号[:列]` → target `#L行号` 片段 → target 路径尾 `:行号[:列]` → 第 1 行）、`splitFileLinkTarget`（剥 query/片段/行号后缀）、`extractTranscriptRefHref`（存量嵌套链接救援）、`containsLinkSyntax`（嵌套残留串识别）。摄取层与渲染层都从这里取结果，**以后新增书写变体只改这一个文件**。
+1. `shared/transcript/transcript.projectFiles.ts`：frontmatter 拆分；`normalizeProjectFileLinks` 把指向项目内真实文件的链接解包为 `path:line` 纯文本（跳过代码围栏、图片、外链；target 带 `:行号` 的也会剥离后命中并解包），避免与 `transcript-ref://` 重写产生嵌套坏链。
 2. `main/transcript/transcriptFileScanner.ts`：先确保目录存在并落盘 `README.md` 约定说明；逐文件解析 → 现有 `buildTranscriptSession` 生成 `sourceType: 'project-file'` 会话 → 写入 userData 索引；内容未变跳过写盘；文件消失删除记录。
 3. `main/transcript/transcriptFilesWatcher.ts`：仿 `RunTaskConfigWatcher`，监听 `.yworkbench/transcripts`（不存在则退级监听 `.yworkbench`），500ms 去抖触发单项目重扫。
 4. IPC：启动全量扫描 + 打开转录页/点刷新调用 `transcript:rescan-files`（可带 projectId 限定范围）；变化后主进程推送 `transcript:files-changed` → 渲染层重拉列表。
+5. 渲染层（`renderer/lib/markdownProjectFileLink.ts` + `code.markdown.tsx` 的 `a` 组件）：转录页与 md 预览在显示时把句中 `path[:line]` 纯文本（含被第 1 步拍平的存量内容）经 `statProjectFile` 校验后转成 `transcript-ref://inline/<path>/<line>` 可点引用；转录页点击打开转录引用抽屉定位行，代码页 md 预览点击直接在编辑器打开并 reveal 到行。行号/路径变体与嵌套救援均走第 0 步的统一契约，入库数据不变。
+6. **代码引用快照**（`main/code-snapshot/`）：扫描落盘一条 `project-file` 会话后，`onProjectFileSession → seedSession` 只把未抓过的引用登记成 pending，真正读盘由后台队列完成（全局并发闸 8、单趟 500、防抖 250ms、跨重启续跑）。快照按内容寻址存 `userData/code-snapshots/objects/`，元数据存同目录 `snapshots.db`，关联键是 `refKey = FNV-1a(sessionId + 相对路径 + 行锚点 + 同锚点序号)`——**正文里不写任何快照 ID**。git 项目走「HEAD 基线对象 + 文本 patch」，patch 重放校验不过或反而更大就退化成整文件对象；非 git 项目直接整文件对象。
 
 ## 已知边界
 
 - 单文件解析失败只跳过该文件；某项目扫描异常不阻断其他项目。
 - watcher 是尽力而为（网络盘/WSL UNC 可能失效），兜底为页面打开与刷新时的主动重扫。
+- 打开引用时优先读快照；快照缺失/损坏/未抓则回退工作区实时文件，并在抽屉里标出来源（快照 · 日期 / 实时文件 / 待抓取 / 不参与快照 / 快照不可读）。抽屉只在「该有快照却没有」（未抓 / 待抓 / 抓取失败 / 对象已丢）时提供「立即补抓」，已定格的快照没有覆盖入口 —— 要重来只能在设置页清空该项目快照后重扫。
+- 快照目录整体可删：删掉 `userData/code-snapshots` 后转录与引用照常打开（全部走实时回退），不会报错。
+- 图片/PDF/音视频/docx、`.yworkbench/run-tasks` 自身、超大与非文本文件不参与快照（`skipReason` 记原因）；跨设备迁移需在「设置 · 转录库 · 代码引用快照」手动导出/导入，快照不随仓库走。
+- 抓取与读取全程只跑 `git rev-parse` / `git cat-file` 等只读命令，绝不 `add`/`commit`/`checkout`/`apply`/`stash`，不碰用户工作区与暂存区。

@@ -202,6 +202,16 @@ export class RunTaskScheduler {
   }
 
   /**
+   * 一次性外部终端启动：不建会话、不发进度、不占用 `${projectId}::run::${taskId}`
+   * 进程 key，因此任务已经在内置终端里跑着也照样能再开一个外部终端窗口。
+   */
+  async openOnceInExternalTerminal(projectPath: string, task: RunTask): Promise<boolean> {
+    if (!this.startInTerminal) return false
+    const cwd = this.resolveTaskCwd(projectPath, task)
+    return await this.startInTerminal(cwd, task.command).catch(() => false)
+  }
+
+  /**
    * 快捷操作启动语义 = 重启：先停掉该任务 key 上的旧实例（交互 shell 保活后，
    * 死掉 dev server 的空壳终端也占着 key，会让普通 start 把任务误判为已在
    * 运行而拒绝 spawn），等进程 key 与监听端口都释放后再全新启动。没有旧实例

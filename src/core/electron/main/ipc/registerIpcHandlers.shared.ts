@@ -12,6 +12,7 @@ import type { AiGatewayService } from '../ai-gateway/gateway-service'
 import type { BrowserAiService } from '../browser-ai/browserAiService'
 import type { CalendarService } from '../calendar/calendar-service'
 import type { CalendarUpdater } from '../calendar/calendar-updater'
+import type { CodeSnapshotService } from '../code-snapshot/codeSnapshotService'
 import { loadConfig } from '../config'
 import type { DocLinkLibraryService } from '../doc-link-library/docLinkLibraryService'
 import type { GitService } from '../git/git-service'
@@ -21,7 +22,10 @@ import type { MarkdownDocumentOpenRequestStore } from '../markdown-document/mark
 import type { MarkdownDocumentService } from '../markdown-document/markdownDocumentService'
 import type { ProcessPortService } from '../process-ports/process-port-service'
 import { toProjectFileServiceErrorMessage } from '../project-file-service'
+import type { ProjectTreeWatcher } from '../project-file/tree-watcher'
 import type { QuickActionService } from '../quick-actions/quickActionService'
+import type { RequirementFilesWatcher } from '../requirement/requirementFilesWatcher'
+import type { RequirementService } from '../requirement/requirementService'
 import type { RunTaskService } from '../run-tasks/run-task-service'
 import type { ProcessManager } from '../runner'
 import type { RuntimeService } from '../runtime/runtime-service'
@@ -67,7 +71,11 @@ export type RegisterIpcHandlersDependencies = {
   learningService: LearningService
   skillService: SkillService
   transcriptService: TranscriptService
+  requirementService: RequirementService
+  requirementFilesWatcher: RequirementFilesWatcher
+  codeSnapshotService: CodeSnapshotService
   transcriptFilesWatcher: TranscriptFilesWatcher
+  projectTreeWatcher: ProjectTreeWatcher
   transcriptShareService: TranscriptShareService
   markdownDocumentService: MarkdownDocumentService
   markdownDocumentOpenRequestStore: MarkdownDocumentOpenRequestStore
@@ -84,6 +92,12 @@ export type RegisterIpcHandlersDependencies = {
     create(args: import('../../../shared/types/agentHistoryHandoff').AgentHistoryHandoffCreateArgs): Promise<{ ok: true; record: import('../../../shared/types/agentHistoryHandoff').AgentHistoryHandoffRecord } | { ok: false; reason: string }>
     list(): import('../../../shared/types/agentHistoryHandoff').AgentHistoryHandoffRecord[]
     confirm(id: string, loaded: boolean): import('../../../shared/types/agentHistoryHandoff').AgentHistoryHandoffRecord | null
+  }
+  agentHistoryProviders: {
+    list(): import('../../../shared/types/agentHistoryProviders').AgentHistoryProviderInfo[]
+    setEnabled(id: string, enabled: boolean): import('../../../shared/types/agentHistoryProviders').AgentHistoryProviderAdminResult
+    remove(id: string): import('../../../shared/types/agentHistoryProviders').AgentHistoryProviderAdminResult
+    getDir(): string
   }
 }
 

@@ -357,15 +357,14 @@ const RunTaskListItem = memo(function RunTaskListItem({ task, taskState, project
               <CircleStop className="h-3.5 w-3.5" />
             </button>
           ) : (
-            <>
-              <button type="button" className="quiet-control rounded-full p-1.5 text-[color:var(--color-success)]" onClick={() => void startRunTask(projectId, projectPath, task)} title={t('common.run')}>
-                <Play className="h-3.5 w-3.5" />
-              </button>
-              <button type="button" className="quiet-control rounded-full p-1.5 text-[color:var(--color-muted-foreground)]" onClick={() => void startRunTask(projectId, projectPath, { ...task, startupMode: 'terminal' })} title={t('runTasks.startInTerminal')}>
-                <SquareTerminal className="h-3.5 w-3.5" />
-              </button>
-            </>
+            <button type="button" className="quiet-control rounded-full p-1.5 text-[color:var(--color-success)]" onClick={() => void startRunTask(projectId, projectPath, task)} title={t('common.run')}>
+              <Play className="h-3.5 w-3.5" />
+            </button>
           )}
+          {/* 一次性外部终端：主进程直接 spawn，不建会话也不看内置终端的脸色。 */}
+          <button type="button" className="quiet-control rounded-full p-1.5 text-[color:var(--color-muted-foreground)]" onClick={() => void window.electronAPI.openRunTaskOnceInExternalTerminal(projectPath, task)} title={t('runTasks.startInTerminal')}>
+            <SquareTerminal className="h-3.5 w-3.5" />
+          </button>
           <button type="button" className="quiet-control rounded-full p-1.5 text-[color:var(--color-muted-foreground)]" onClick={() => openProjectTerminal(projectId, runTaskProcessKey(projectId, task.id))} title={t('runTasks.openLogs')}>
             <RefreshCw className="h-3.5 w-3.5" />
           </button>

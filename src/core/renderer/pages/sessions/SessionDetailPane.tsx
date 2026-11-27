@@ -1,26 +1,32 @@
 import { ArrowLeft, Check, Copy, Cpu, FolderOpen, GitBranch, Play, SendHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentHistorySessionView } from '../../../shared/types/agentHistory'
-import { AGENT_HISTORY_AGENTS } from '../../../shared/types/agentHistory'
+import type { AgentHistoryProviderInfo } from '../../../shared/types/agentHistoryProviders'
 import type { AgentHistoryRenderingConfig } from '../../../shared/types/agentHistoryRendering'
 import { useI18n } from '../../i18n'
-import { Select } from '../../components/ui/select'
+import { Tooltip } from '../../components/ui/tooltip'
+import { HandoffDialog } from './HandoffDialog'
 import { SessionPreviewList } from './SessionPreviewList'
+import { sessionAgentIcon } from './sessionAgentMeta'
 
 interface SessionDetailPaneProps {
   projectId: string
   projectPath: string
   renderingConfig: AgentHistoryRenderingConfig
   session: AgentHistorySessionView
+  providers: AgentHistoryProviderInfo[]
   onBack: () => void
+  onHandoffCreated: () => void
 }
 
-export function SessionDetailPane({ projectId, projectPath, renderingConfig, session, onBack }: SessionDetailPaneProps) {
+type ResumeState = 'idle' | 'starting' | 'started' | 'failed'
+
+export function SessionDetailPane({ projectId, projectPath, renderingConfig, session, providers, onBack, onHandoffCreated }: SessionDetailPaneProps) {
   const { t, formatDateTime } = useI18n()
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const [resumeState, setResumeState] = useState<'idle' | 'starting' | 'started' | 'failed'>('idle')
-  const [handoffTarget, setHandoffTarget] = useState<string>('codex')
-  const [handoffState, setHandoffState] = useState<'idle' | 'working' | 'created' | 'failed'>('idle')
+  const [resumeState, setResumeState] = useState<ResumeState>('idle')
+  const [resumeReason, setResumeReason] = useState<string | null>(null)
+  const [handoffOpen, setHandoffOpen] = useState(false)
   const [messages, setMessages] = useState<AgentHistorySessionView['previewMessages']>([])
   const [messageCursor, setMessageCursor] = useState(session.messageCount)
   const [messagesLoading, setMessagesLoading] = useState(false)
@@ -42,12 +48,17 @@ export function SessionDetailPane({ projectId, projectPath, renderingConfig, ses
             if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
           })
       } catch {
-        // Keep the already loaded conversation visible when a page read fails.
+        // Providers without full-transcript reading (or a failed page read)
+        // fall back to the preview messages carried by the session row.
+        if (initial) {
+          setMessages(session.previewMessages)
+          setMessageCursor(0)
+        }
       } finally {
         setMessagesLoading(false)
       }
     },
-    [messageCursor, messagesLoading, projectId, session.agent, session.messageCount, session.sessionKey],
+    [messageCursor, messagesLoading, projectId, session.agent, session.messageCount, session.previewMessages, session.sessionKey],
   )
 
   useEffect(() => {
@@ -56,6 +67,7 @@ export function SessionDetailPane({ projectId, projectPath, renderingConfig, ses
       setMessages([])
       setMessageCursor(0)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.sessionKey])
 
   useEffect(() => {
@@ -65,37 +77,29 @@ export function SessionDetailPane({ projectId, projectPath, renderingConfig, ses
     preserveScrollRef.current = null
   }, [messages])
 
-  // Stage 6: capability-driven resume — the button starts the CLI via the AI
-  // Runtime chain; fork semantics (claude) mean the continued conversation
-  // appears as a NEW session (UI notice below).
-  const handleHandoff = async () => {
-    if (handoffState === 'working' || handoffTarget === session.agent) return
-    setHandoffState('working')
-    try {
-      const result = await window.electronAPI.createAgentHistoryHandoff({
-        sourceProjectId: projectId,
-        sourceSessionKey: session.sessionKey,
-        targetAgent: handoffTarget,
-        targetProjectId: projectId,
-        mode: 'focused',
-      })
-      setHandoffState(result.ok ? 'created' : 'failed')
-    } catch {
-      setHandoffState('failed')
-    }
-    setTimeout(() => setHandoffState('idle'), 4000)
-  }
-
+  // Capability-driven resume — the button starts the CLI via the AI Runtime
+  // chain; fork semantics (claude) mean the continued conversation appears as
+  // a NEW session (notice below).
   const handleResume = async () => {
     if (resumeState === 'starting') return
     setResumeState('starting')
+    setResumeReason(null)
     try {
       const result = await window.electronAPI.resumeAgentHistory({ projectId, sessionKey: session.sessionKey })
-      setResumeState(result.ok ? 'started' : 'failed')
+      if (result.ok) {
+        setResumeState('started')
+      } else {
+        setResumeState('failed')
+        setResumeReason(result.reason)
+      }
     } catch {
       setResumeState('failed')
+      setResumeReason('LAUNCH_FAILED')
     }
-    setTimeout(() => setResumeState('idle'), 4000)
+    setTimeout(() => {
+      setResumeState('idle')
+      setResumeReason(null)
+    }, 5000)
   }
 
   const resolveSessionPath = async (sessionKey: string) => {
@@ -134,6 +138,9 @@ export function SessionDetailPane({ projectId, projectPath, renderingConfig, ses
   }
 
   const title = session.title ?? session.sessionId ?? t('agentHistory.untitled')
+  const AgentIcon = sessionAgentIcon(session.agent, providers)
+  const canResume = Boolean(session.sessionId)
+  const resumeLabel = resumeState === 'starting' ? t('agentHistory.resumeStarting') : resumeState === 'started' ? t('agentHistory.resumeStarted') : resumeState === 'failed' ? (resumeReason ? t(`agentHistory.resumeReasons.${resumeReason}` as never) : t('agentHistory.resumeFailed')) : t('agentHistory.resume')
   const previewMessages = messages.map((message, index) => {
     if (index !== 0 || message.role !== 'user') return message
     const heading = message.text.match(/^\s{0,3}#{1,6}\s+(.+?)(?:\r?\n|$)/)
@@ -154,76 +161,72 @@ export function SessionDetailPane({ projectId, projectPath, renderingConfig, ses
 
   return (
     <>
-      <header className="flex items-start gap-3 border-b border-[color:var(--color-border)]/70 bg-[color:var(--color-card)]/80 px-5 py-4 backdrop-blur-xl">
-        <button type="button" aria-label={t('common.back')} className="quiet-control mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)] lg:hidden" onClick={onBack}>
-          <ArrowLeft className="h-3.5 w-3.5" />
-        </button>
-        <div className="min-w-0 flex-1">
-          <h3 className="line-clamp-2 text-[15px] font-medium leading-snug text-[color:var(--color-foreground)]" title={title}>
-            {title}
-          </h3>
-          <p className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[color:var(--color-muted-foreground)]">
-            <span className="font-medium">{session.agent}</span>
-            <span className="rounded-full bg-[color:var(--color-accent)] px-2 py-0.5">{formatDateTime(session.updatedAt)}</span>
-            <span className="rounded-full bg-[color:var(--color-accent)] px-2 py-0.5">{t('agentHistory.messageCount', { count: session.messageCount })}</span>
-            <button type="button" onClick={handleResume} disabled={resumeState === 'starting'} className="quiet-control inline-flex items-center gap-1 rounded-full px-2 py-0.5">
-              <Play className="h-3 w-3 shrink-0" />
-              {resumeState === 'starting' ? t('agentHistory.resumeStarting') : resumeState === 'started' ? t('agentHistory.resumeStarted') : resumeState === 'failed' ? t('agentHistory.resumeFailed') : t('agentHistory.resume')}
-            </button>
-            <Select
-              ariaLabel={t('agentHistory.handoffTarget')}
-              value={handoffTarget}
-              textSize={11}
-              className="w-[104px]"
-              triggerClassName="h-6 rounded-full px-2.5"
-              options={AGENT_HISTORY_AGENTS.filter((candidate) => candidate !== session.agent).map((candidate) => ({ value: candidate, label: candidate }))}
-              onChange={setHandoffTarget}
-              renderValue={(option) => (
-                <span className="flex min-w-0 items-center gap-1">
-                  <SendHorizontal className="h-3 w-3 shrink-0" />
-                  {option?.label}
+      <header className="shrink-0 border-b border-[color:var(--color-border)]/70 bg-[color:var(--color-card)]/80 px-5 py-4 backdrop-blur-xl">
+        <div className="flex items-start gap-3">
+          <button type="button" aria-label={t('common.back')} className="quiet-control mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)] lg:hidden" onClick={onBack}>
+            <ArrowLeft className="h-3.5 w-3.5" />
+          </button>
+          <div className="min-w-0 flex-1">
+            <h3 className="line-clamp-2 text-[15px] font-medium leading-snug text-[color:var(--color-foreground)]" title={title}>
+              {title}
+            </h3>
+            <p className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[color:var(--color-muted-foreground)]">
+              <span className="inline-flex items-center gap-1 font-medium">
+                <AgentIcon className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+                {session.agent}
+              </span>
+              <span className="rounded-full bg-[color:var(--color-accent)] px-2 py-0.5">{formatDateTime(session.updatedAt)}</span>
+              <span className="rounded-full bg-[color:var(--color-accent)] px-2 py-0.5">{t('agentHistory.messageCount', { count: session.messageCount })}</span>
+              {session.model && (
+                <span className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-full bg-[color:var(--color-accent)] px-2 py-0.5">
+                  <Cpu className="h-3 w-3 shrink-0" />
+                  {session.model}
                 </span>
               )}
-            />
-            <button type="button" onClick={handleHandoff} disabled={handoffState === 'working' || handoffTarget === session.agent} className="quiet-control inline-flex items-center gap-1 rounded-full px-2 py-0.5">
-              {handoffState === 'working' ? t('agentHistory.handoffWorking') : handoffState === 'created' ? t('agentHistory.handoffCreated') : handoffState === 'failed' ? t('agentHistory.handoffFailed') : t('agentHistory.handoff')}
+              {session.branch && (
+                <span className="inline-flex max-w-[140px] items-center gap-1 truncate rounded-full bg-[color:var(--color-accent)] px-2 py-0.5">
+                  <GitBranch className="h-3 w-3 shrink-0" />
+                  {session.branch}
+                </span>
+              )}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Tooltip content={!canResume ? t('agentHistory.resumeReasons.NO_SESSION_ID') : t('agentHistory.resumeForkNotice')}>
+              <button type="button" onClick={() => void handleResume()} disabled={!canResume || resumeState === 'starting'} className="inline-flex items-center gap-1.5 rounded-full bg-[color:var(--color-primary)] px-3.5 py-1.5 text-xs text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-45">
+                <Play className="h-3.5 w-3.5 shrink-0" />
+                {resumeLabel}
+              </button>
+            </Tooltip>
+            <button type="button" onClick={() => setHandoffOpen(true)} className="quiet-control inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]">
+              <SendHorizontal className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+              {t('agentHistory.handoff')}
             </button>
-            {session.model && (
-              <span className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-full bg-[color:var(--color-accent)] px-2 py-0.5">
-                <Cpu className="h-3 w-3 shrink-0" />
-                {session.model}
-              </span>
-            )}
-            {session.branch && (
-              <span className="inline-flex max-w-[140px] items-center gap-1 truncate rounded-full bg-[color:var(--color-accent)] px-2 py-0.5">
-                <GitBranch className="h-3 w-3 shrink-0" />
-                {session.branch}
-              </span>
-            )}
-          </p>
+            <Tooltip content={copyState === 'copied' ? t('agentHistory.copied') : copyState === 'failed' ? t('agentHistory.copyFailed') : t('agentHistory.copyPath')}>
+              <button
+                type="button"
+                className="quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
+                onClick={() => {
+                  void handleCopyPath()
+                }}
+              >
+                {copyState === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              </button>
+            </Tooltip>
+            <Tooltip content={t('agentHistory.openFolder')}>
+              <button
+                type="button"
+                className="quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
+                onClick={() => {
+                  void handleOpenFolder()
+                }}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+          </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            className="quiet-control inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
-            onClick={() => {
-              void handleCopyPath()
-            }}
-          >
-            {copyState === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-            {copyState === 'copied' ? t('agentHistory.copied') : copyState === 'failed' ? t('agentHistory.copyFailed') : t('agentHistory.copyPath')}
-          </button>
-          <button
-            type="button"
-            className="quiet-control inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
-            onClick={() => {
-              void handleOpenFolder()
-            }}
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-            {t('agentHistory.openFolder')}
-          </button>
-        </div>
+        {resumeState === 'started' && <p className="mt-2.5 rounded-[12px] bg-[color:var(--color-accent)]/70 px-3 py-1.5 text-[11px] text-[color:var(--color-foreground)]">{t('agentHistory.resumeForkNotice')}</p>}
       </header>
       <div
         ref={scrollRef}
@@ -235,6 +238,18 @@ export function SessionDetailPane({ projectId, projectPath, renderingConfig, ses
         {messagesLoading && <p className="mb-3 text-center text-xs text-[color:var(--color-muted-foreground)]">{t('agentHistory.loadingMore')}</p>}
         <SessionPreviewList messages={previewMessages} projectPath={projectPath} renderingConfig={renderingConfig} />
       </div>
+
+      {handoffOpen && (
+        <HandoffDialog
+          open
+          onClose={() => setHandoffOpen(false)}
+          sourceAgent={session.agent}
+          sourceSessionKey={session.sessionKey}
+          projectId={projectId}
+          targetOptions={providers.filter((provider) => !provider.invalidReason).map((provider) => ({ id: provider.id, name: provider.name }))}
+          onCreated={() => onHandoffCreated()}
+        />
+      )}
     </>
   )
 }

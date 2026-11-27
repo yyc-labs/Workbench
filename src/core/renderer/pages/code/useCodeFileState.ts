@@ -7,7 +7,11 @@ import type { SaveStatus } from './code.types'
 import { markMarkdownPreviewPerformance } from './markdownPreviewPerformance'
 
 const SAVE_STATUS_RESET_DELAY_MS = 1600
-const FILE_EXTERNAL_CHANGE_POLL_MS = 1200
+/**
+ * 外部变更兜底轮询间隔。主链路已是事件驱动（主进程 watcher 推送聚焦文件的内容变更），
+ * 这里只兜 fs.watch 挂不上的环境（WSL 9P、权限受限）与宽限期断档，故取分钟级。
+ */
+const FILE_EXTERNAL_CHANGE_FALLBACK_POLL_MS = 60_000
 const DIRTY_CHECK_DEBOUNCE_MS = 180
 const MAX_FILE_NAVIGATION_HISTORY = 100
 
@@ -93,6 +97,10 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
   const discardUnsavedResolverRef = useRef<((proceed: boolean) => void) | null>(null)
   const openRequestSeqRef = useRef(0)
   const mountedRef = useRef(true)
+  // 当前编辑缓冲区的即时快照（文件路径 + 内容）。
+  // 用于识别「已确认丢弃、但磁盘读取仍在飞」这段窗口里用户又继续输入的情况——
+  // 那段新输入没经过任何确认，不能被读取结果静默覆盖。
+  const latestBufferRef = useRef<{ path: string | null; value: string }>({ path: null, value: '' })
 
   const isDirty = hasUnsavedChanges
 
@@ -100,6 +108,11 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
     setHasUnsavedChanges(true)
     setEditorValueState(value)
   }, [])
+
+  // 镜像最新缓冲区，供 openFile 的异步窗口做「是否又有人输入过」判定。
+  useEffect(() => {
+    latestBufferRef.current = { path: activeRelativePath, value: editorValue }
+  }, [activeRelativePath, editorValue])
 
   const resolveDiscardUnsavedConfirm = useCallback((proceed: boolean) => {
     const resolve = discardUnsavedResolverRef.current
@@ -139,6 +152,9 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
       }
 
       onBeforeOpenFile?.()
+      // 确认丢弃后、读取返回前仍可能在原文件里继续输入，先记下此刻的缓冲区。
+      const outgoingPath = activeRelativePath
+      const outgoingBuffer = latestBufferRef.current
       const requestSeq = openRequestSeqRef.current + 1
       openRequestSeqRef.current = requestSeq
 
@@ -152,6 +168,13 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
       try {
         const result = await window.electronAPI.readProjectFile(projectPath, relativePath)
         if (!mountedRef.current || openRequestSeqRef.current !== requestSeq) return false
+
+        // 读取在飞期间原文件又被编辑：这段输入未经确认，放弃本次切换，
+        // 保持原文件内容与未保存状态不变，避免静默丢失。
+        const settledBuffer = latestBufferRef.current
+        if (outgoingPath && outgoingPath !== relativePath && settledBuffer.path === outgoingPath && settledBuffer.value !== outgoingBuffer.value) {
+          return false
+        }
 
         const isBinaryKind = result.kind === 'image' || result.kind === 'pdf' || result.kind === 'video' || result.kind === 'audio'
         // docx 高保真预览在主进程内部转换（docx-preview-service），读取链路只返回 kind，
@@ -300,6 +323,8 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
   const externalChangeToastIdRef = useRef<number | null>(null)
   // 已针对某个磁盘 mtime 弹过外部变更通知；通知被关闭后同一 mtime 不再重复弹，避免轮询轰炸。
   const lastNotifiedExternalMtimeRef = useRef<number | null>(null)
+  // 同一时刻只允许一次磁盘核对在飞，避免事件与兜底轮询重叠触发。
+  const externalChangeInFlightRef = useRef(false)
 
   useEffect(() => {
     return () => {
@@ -426,62 +451,86 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
     }
   }, [editorValue, hasUnsavedChanges, savedContentFingerprint, savedContentLength])
 
+  // 外部变更核对：比较磁盘 mtime 与内存基线，再按 dirty 分流（提示 / 自动重载）。
+  const checkExternalChange = useCallback(async () => {
+    if (!activeRelativePath || !activeFile) return
+    // 被排除条目解释视图没有真实文件内容，不参与外部变更核对。
+    if (activeFile.kind === 'excluded') return
+    if (externalChangeInFlightRef.current) return
+    externalChangeInFlightRef.current = true
+    try {
+      const stat = await window.electronAPI.statProjectFile(projectPath, activeRelativePath)
+      if (Math.abs(stat.mtimeMs - activeFile.mtimeMs) <= 0.001) {
+        lastNotifiedExternalMtimeRef.current = null
+        return
+      }
+
+      if (isDirty) {
+        // 同一磁盘 mtime 只提醒一次；通知被关闭后不再重复弹，直到用户保存/重载或文件再次变化。
+        if (lastNotifiedExternalMtimeRef.current !== stat.mtimeMs) {
+          lastNotifiedExternalMtimeRef.current = stat.mtimeMs
+          setHasExternalChange(true)
+        }
+        return
+      }
+
+      setIsReloadingFromDisk(true)
+      await openFile(activeRelativePath, true)
+    } catch {
+      // 忽略 stat/read 的瞬时错误（文件正被移动、权限抖动），下一次触发再试。
+    } finally {
+      externalChangeInFlightRef.current = false
+      setIsReloadingFromDisk(false)
+    }
+  }, [activeFile, activeRelativePath, isDirty, openFile, projectPath])
+
+  // 订阅与定时器通过 ref 调用最新实现，避免因 isDirty 每次输入抖动而重建监听。
+  const latestCheckExternalChangeRef = useRef(checkExternalChange)
+  useEffect(() => {
+    latestCheckExternalChangeRef.current = checkExternalChange
+  }, [checkExternalChange])
+
+  // 无文件 / 排除项：清掉可能残留的外部变更提示。
   useEffect(() => {
     if (!activeRelativePath || !activeFile) {
       setHasExternalChange(false)
       return
     }
-    // 被排除条目解释视图没有真实文件内容，不参与外部变更轮询。
     if (activeFile.kind === 'excluded') {
       setHasExternalChange(false)
-      return
     }
+  }, [activeFile, activeRelativePath])
 
-    let cancelled = false
-    let inFlight = false
+  // 把当前打开的文件注册为主进程 watcher 的聚焦目标，并订阅其外部变更推送。
+  // 依赖只到「文件切换」粒度：切文件才重挂，编辑过程中不重建。
+  useEffect(() => {
+    if (!projectPath) return
+    const relativePath = activeFile?.kind === 'excluded' ? null : activeRelativePath
+    void window.electronAPI.focusProjectFile(projectPath, relativePath)
+    const unsubscribe = window.electronAPI.onProjectFileExternalChange((event) => {
+      if (event.projectPath !== projectPath) return
+      if (!relativePath || event.relativePath !== relativePath) return
+      void latestCheckExternalChangeRef.current()
+    })
+    return unsubscribe
+  }, [activeFile?.kind, activeRelativePath, projectPath])
 
-    const checkOnce = async () => {
-      if (cancelled || inFlight) return
-      inFlight = true
-      try {
-        const stat = await window.electronAPI.statProjectFile(projectPath, activeRelativePath)
-        if (cancelled) return
-        if (Math.abs(stat.mtimeMs - activeFile.mtimeMs) <= 0.001) {
-          lastNotifiedExternalMtimeRef.current = null
-          return
-        }
+  // 打开/切换文件后先核对一次，覆盖「读取完成到聚焦生效之间已发生变更」的窗口。
+  useEffect(() => {
+    if (!activeRelativePath) return
+    void latestCheckExternalChangeRef.current()
+  }, [activeRelativePath])
 
-        if (isDirty) {
-          // 同一磁盘 mtime 只提醒一次；通知被关闭后不再重复弹，直到用户保存/重载或文件再次变化。
-          if (lastNotifiedExternalMtimeRef.current !== stat.mtimeMs) {
-            lastNotifiedExternalMtimeRef.current = stat.mtimeMs
-            setHasExternalChange(true)
-          }
-          return
-        }
-
-        setIsReloadingFromDisk(true)
-        await openFile(activeRelativePath, true)
-      } catch {
-        // ignore transient stat/read errors during polling
-      } finally {
-        inFlight = false
-        if (!cancelled) {
-          setIsReloadingFromDisk(false)
-        }
-      }
-    }
-
+  // 低频兜底：事件主链路失效（watcher 挂不上、宽限期断档）时仍能发现外部变更。
+  useEffect(() => {
+    if (!activeRelativePath || !activeFile || activeFile.kind === 'excluded') return
     const timer = window.setInterval(() => {
-      void checkOnce()
-    }, FILE_EXTERNAL_CHANGE_POLL_MS)
-    void checkOnce()
-
+      void latestCheckExternalChangeRef.current()
+    }, FILE_EXTERNAL_CHANGE_FALLBACK_POLL_MS)
     return () => {
-      cancelled = true
       window.clearInterval(timer)
     }
-  }, [activeFile, activeRelativePath, isDirty, openFile, projectPath])
+  }, [activeFile, activeRelativePath])
 
   const saveText = saveStatus === 'saving' ? translateCurrent('common.saving') : saveStatus === 'saved' ? translateCurrent('codeWorkspace.saved') : translateCurrent('codeWorkspace.save')
   const saveIndicatorText = !activeRelativePath

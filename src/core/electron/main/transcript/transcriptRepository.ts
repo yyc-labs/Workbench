@@ -2,6 +2,7 @@ import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync } from 'fs'
 import { promises as fs } from 'fs'
 import path from 'path'
+import { withReferenceRefKeys } from '../../../shared/codeSnapshot/objectKey'
 import type { TranscriptSession, TranscriptSessionSummary } from '../../../shared/types'
 
 const TRANSCRIPTS_DIR = 'transcripts'
@@ -13,6 +14,14 @@ export interface TranscriptRepository {
   listSessions: (projectId: string) => Promise<TranscriptSessionSummary[]>
   listAllSessions: () => Promise<Array<{ projectId: string; summaries: TranscriptSessionSummary[] }>>
   deleteSession: (projectId: string, sessionId: string) => Promise<boolean>
+}
+
+/**
+ * 仓储钩子：转录记录真正从库里移除后通知外部（代码快照据此回收孤立对象）。
+ * 不带钩子时行为与原来完全一致；删除项目不在这里挂钩 —— 由用户自己决定何时清理。
+ */
+export type TranscriptRepositoryHooks = {
+  onSessionDeleted?: (projectId: string, sessionId: string) => void
 }
 
 function assertSafePathSegment(value: string, label: string): string {
@@ -143,27 +152,30 @@ function normalizeSession(value: unknown): TranscriptSession | null {
     return null
   }
 
-  const references = Array.isArray(session.references)
-    ? session.references
-        .filter((item): item is TranscriptSession['references'][number] => Boolean(item && typeof item === 'object'))
-        .map((item) => ({
-          id: typeof item.id === 'string' ? item.id : '',
-          sessionId: typeof item.sessionId === 'string' ? item.sessionId : '',
-          relativePath: typeof item.relativePath === 'string' ? item.relativePath : '',
-          lineNumber: typeof item.lineNumber === 'number' ? item.lineNumber : undefined,
-          column: typeof item.column === 'number' ? item.column : undefined,
-          label: typeof item.label === 'string' ? item.label : '',
-          rawText: typeof item.rawText === 'string' ? item.rawText : '',
-          href: typeof item.href === 'string' ? item.href : '',
-          messageRange: {
-            startOffset: Number(item.messageRange?.startOffset) || 0,
-            endOffset: Number(item.messageRange?.endOffset) || 0,
-            startLine: Number(item.messageRange?.startLine) || 1,
-            endLine: Number(item.messageRange?.endLine) || 1,
-          },
-        }))
-        .filter((item) => item.id && item.sessionId && item.relativePath && item.label && item.href)
-    : []
+  // refKey 不信任落盘值：按当前数组顺序（解析时即文档顺序）重算，历史缓存缺键也不会错。
+  const references = withReferenceRefKeys(
+    Array.isArray(session.references)
+      ? session.references
+          .filter((item): item is TranscriptSession['references'][number] => Boolean(item && typeof item === 'object'))
+          .map((item) => ({
+            id: typeof item.id === 'string' ? item.id : '',
+            sessionId: typeof item.sessionId === 'string' ? item.sessionId : '',
+            relativePath: typeof item.relativePath === 'string' ? item.relativePath : '',
+            lineNumber: typeof item.lineNumber === 'number' ? item.lineNumber : undefined,
+            column: typeof item.column === 'number' ? item.column : undefined,
+            label: typeof item.label === 'string' ? item.label : '',
+            rawText: typeof item.rawText === 'string' ? item.rawText : '',
+            href: typeof item.href === 'string' ? item.href : '',
+            messageRange: {
+              startOffset: Number(item.messageRange?.startOffset) || 0,
+              endOffset: Number(item.messageRange?.endOffset) || 0,
+              startLine: Number(item.messageRange?.startLine) || 1,
+              endLine: Number(item.messageRange?.endLine) || 1,
+            },
+          }))
+          .filter((item) => item.id && item.sessionId && item.relativePath && item.label && item.href)
+      : [],
+  )
 
   return {
     id,
@@ -178,7 +190,7 @@ function normalizeSession(value: unknown): TranscriptSession | null {
   }
 }
 
-export function createTranscriptRepository(): TranscriptRepository {
+export function createTranscriptRepository(hooks: TranscriptRepositoryHooks = {}): TranscriptRepository {
   return {
     saveSession: async (session) => {
       const projectId = assertSafePathSegment(session.projectId, 'project id')
@@ -227,6 +239,7 @@ export function createTranscriptRepository(): TranscriptRepository {
       }
       const nextSummaries = readSummaryIndex(projectId).filter((item) => item.id !== sessionId)
       await writeSummaryIndex(projectId, nextSummaries)
+      hooks.onSessionDeleted?.(projectId, sessionId)
       return true
     },
   }

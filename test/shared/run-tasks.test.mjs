@@ -310,6 +310,24 @@ test('isPrimaryRunTaskUrlPending holds while the primary task is alive without a
   assert.equal(isPrimaryRunTaskUrlPending({ version: 1, tasks: [{ id: 'a', name: 'A', command: 'a' }] }, undefined), false)
 })
 
+test('isPrimaryRunTaskUrlPending releases a primary task that is absent from a settled session', () => {
+  const config = {
+    version: 1,
+    tasks: [
+      { id: 'web', name: 'Web', command: 'pnpm run dev', primaryUrl: true },
+      { id: 'api', name: 'API', command: 'npm run dev' },
+    ],
+  }
+
+  // The scheduler does not publish 'idle' entries, so a disabled/renamed primary
+  // task shows up as missing. Once nothing ramps it will never publish a URL.
+  assert.equal(isPrimaryRunTaskUrlPending(config, { api: { state: 'running', url: 'http://localhost:4000', startedAt: 1 } }), false)
+  assert.equal(isPrimaryRunTaskUrlPending(config, { api: { state: 'ready', url: 'http://localhost:4000' } }), false)
+  // While other tasks are still ramping the primary may yet be dispatched — hold.
+  assert.equal(isPrimaryRunTaskUrlPending(config, { api: { state: 'starting' } }), true)
+  assert.equal(isPrimaryRunTaskUrlPending(config, { api: { state: 'waiting' } }), true)
+})
+
 test('isPrimaryRunTaskUrlPending releases the hold when a running task exceeds the grace window', () => {
   const config = {
     version: 1,

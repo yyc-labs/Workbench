@@ -6,6 +6,7 @@
 @import "./parts/code-file-viewers.css";
 @import "./parts/learning-center.css";
 @import "./parts/markdown-document.css";
+@import "./parts/requirements-page.css";
 
 .button-interactive {
   transition:

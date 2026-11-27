@@ -26,12 +26,14 @@ export interface TranscriptReference {
   rawText: string
   href: string
   messageRange: TranscriptMessageRange
+  /** 快照查找键（shared/codeSnapshot/objectKey 派生，与位置式 id 无关）。 */
+  refKey: string
 }
 
 export interface TranscriptFileReference {
   transcriptId: string
   transcriptTitle: string
-  reference: Pick<TranscriptReference, 'id' | 'relativePath' | 'lineNumber' | 'column' | 'label'>
+  reference: Pick<TranscriptReference, 'id' | 'relativePath' | 'lineNumber' | 'column' | 'label' | 'refKey'>
 }
 
 export interface TranscriptSession {

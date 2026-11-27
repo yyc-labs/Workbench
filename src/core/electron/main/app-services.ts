@@ -4,11 +4,13 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path, { dirname, join } from 'node:path'
 import { app, BrowserWindow, dialog, Notification, shell } from 'electron'
+import { buildRequirementDispatchProfile, resolveRequirementDispatchProvider } from '../../shared/requirement/requirementDispatchProviders'
 import { projectIdFromPath } from '../../shared/rules'
 import type { AiRuntimeProfile, AppConfig, BrowserScreenshotViewerPayload, Capability, CliTool, TranscriptImportedEvent } from '../../shared/types'
 import { createFulltextSearchService } from './agent-history/fulltext/search-service'
 import { createAgentHistoryHandoffService } from './agent-history/handoff/handoff-service'
 import { createAgentHistoryServiceBundle, createAgentHistoryWatchServiceFor } from './agent-history/index'
+import { createAgentHistoryProviderAdmin } from './agent-history/provider-admin'
 import { loadDynamicProviders } from './agent-history/providers/dynamic/loader'
 import { createAgentHistoryResumeService } from './agent-history/resume-service'
 import type { AgentHistoryScanService } from './agent-history/scan-service'
@@ -22,6 +24,8 @@ import { resolveAppResourcePath } from './app-resource-path'
 import { createBrowserAiService, createDefaultBrowserAiRepository } from './browser-ai/browserAiService'
 import { createCalendarService, readBuiltinYearCalendar } from './calendar/calendar-service'
 import { createCalendarUpdater } from './calendar/calendar-updater'
+import { createCodeSnapshotService } from './code-snapshot/codeSnapshotService'
+import { createGitBaselineReader } from './code-snapshot/git-baseline'
 import { createGitService } from './git/git-service'
 import { AgentHookGateway } from './hooks/agent-hook-gateway'
 import { FeishuNotifier } from './hooks/feishu-notifier'
@@ -34,6 +38,8 @@ import { createProcessPortService } from './process-ports/process-port-service'
 import { createQuickActionDesktopShortcuts } from './quick-actions/quickActionDesktopShortcuts'
 import { createQuickActionScheduler, type QuickActionScheduleNotifyEvent } from './quick-actions/quickActionScheduler'
 import { createQuickActionService } from './quick-actions/quickActionService'
+import { createRequirementRepository } from './requirement/requirementRepository'
+import { createRequirementService } from './requirement/requirementService'
 import type { RunTaskService } from './run-tasks/run-task-service'
 import type { ProcessManager } from './runner'
 import { createRuntimeService } from './runtime/runtime-service'
@@ -110,24 +116,70 @@ export function createAppServices(options: AppServicesOptions) {
     getLocale: options.getLocale,
   })
   const aiConnectionService = createAiConnectionService()
+  const getProjectPathById = (projectId: string): string | null => {
+    const project = options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)
+    return project?.path ?? null
+  }
+  // 代码引用快照：转录引用定格用的对象库 + 后台回填队列（数据落在 userData，不进用户仓库）。
+  const codeSnapshotService = createCodeSnapshotService({
+    getProjectPathById,
+    gitBaseline: createGitBaselineReader({ getDefaultWslDistro: () => options.getCapability()?.wslDistro || 'Ubuntu' }),
+  })
   const transcriptService = createTranscriptService({
-    repository: createTranscriptRepository(),
+    repository: createTranscriptRepository({
+      // 转录删掉后引用就没主人了：回收该会话的记录与随之孤立的对象（删除项目不挂这里，留给用户决定）。
+      onSessionDeleted: (projectId, sessionId) => {
+        void codeSnapshotService.pruneSession(projectId, sessionId).catch(() => undefined)
+      },
+    }),
     getProjectIdByPath: (projectPath) => {
       const normalizedTarget = normalizeTranscriptProjectPath(path.resolve(projectPath))
       const project = options.loadConfig().projects.find((item) => normalizeTranscriptProjectPath(path.resolve(item.path)) === normalizedTarget)
       return project ? projectIdFromPath(project.path) : null
     },
-    getProjectPathById: (projectId) => {
-      const project = options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)
-      return project?.path ?? null
-    },
+    getProjectPathById,
     listProjects: () => options.loadConfig().projects.map((item) => ({ projectId: projectIdFromPath(item.path), projectPath: item.path })),
+    onProjectFileSession: (session) => {
+      // 扫描只登记待抓引用，真正读盘在后台队列里发生（不同步抓、不阻塞扫描）。
+      codeSnapshotService.seedSession({ projectId: session.projectId, sessionId: session.id, sourceType: session.sourceType, references: session.references })
+    },
   })
   const feishuNotifier = new FeishuNotifier({
     getConfig: () => options.loadConfig().agentHooks,
     getLocale: () => options.loadConfig().locale,
   })
   const transcriptShareService = createTranscriptShareService()
+  const requirementService = createRequirementService({
+    repository: createRequirementRepository(),
+    getProjectPathById,
+    listProjects: () => options.loadConfig().projects.map((item) => ({ projectId: projectIdFromPath(item.path), projectPath: item.path })),
+    loadConfig: () => options.loadConfig(),
+    // Same delivery chain as the agent-history handoff: the requirement file is
+    // the context package, so the prompt only has to point the agent at it.
+    startTargetRuntime: async (input) => {
+      const target = options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === input.projectId)
+      if (!target) return false
+      // 命中内置 provider 目录就用固定模板拉起；带 flag 的长命令等自定义值维持旧链路原样执行。
+      const provider = resolveRequirementDispatchProvider(input.agent)
+      const profile: AiRuntimeProfile = provider
+        ? buildRequirementDispatchProfile(provider, input.initialPrompt)
+        : {
+            id: 'requirement-dispatch',
+            name: 'Requirement Dispatch',
+            kind: 'native',
+            mode: 'inherit',
+            cli: input.agent as CliTool,
+            command: input.agent,
+            args: [input.initialPrompt],
+            env: {},
+            passProjectPath: false,
+          }
+      return runtimeService.startRuntime(input.projectId, target.path, profile, (provider?.binary ?? input.agent) as CliTool)
+    },
+    emitFilesChanged: (projectId) => {
+      options.getMainWindow()?.webContents.send(IPC.REQUIREMENT_FILES_CHANGED, { projectId })
+    },
+  })
   const learningService = createLearningService({
     repository: createLearningRepository(),
     getLocale: () => options.resolveLocale(options.loadConfig().locale),
@@ -356,6 +408,8 @@ export function createAppServices(options: AppServicesOptions) {
     aiCommitService,
     aiConnectionService,
     transcriptService,
+    requirementService,
+    codeSnapshotService,
     feishuNotifier,
     transcriptShareService,
     learningService,
@@ -451,6 +505,14 @@ export function createAppServices(options: AppServicesOptions) {
         for (const window of BrowserWindow.getAllWindows()) {
           window.webContents.send(IPC.AGENT_HISTORY_CHANGED, hint)
         }
+      },
+    }),
+    agentHistoryProviders: createAgentHistoryProviderAdmin({
+      storageDir: () => app.getPath('userData'),
+      registry: agentHistoryServiceRef.providers,
+      loaderDeps: {
+        getHomeDir: () => homedir(),
+        getWslHomeDir: async () => null,
       },
     }),
   }

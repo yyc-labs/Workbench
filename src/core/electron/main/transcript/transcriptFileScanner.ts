@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import path from 'path'
 import { buildTranscriptReadmeContent, normalizeProjectFileLinks, parseProjectTranscriptFile, projectFileSessionId, projectTranscriptsDirPath, slugFromProjectFileSessionId, TRANSCRIPT_DIR_README_NAME, transcriptSlugFromFileName } from '../../../shared/transcript/transcript.projectFiles'
 import { buildTranscriptSession } from '../../../shared/transcript/transcript.parser'
-import type { TranscriptFileScanSummary } from '../../../shared/types'
+import type { TranscriptFileScanSummary, TranscriptSession } from '../../../shared/types'
 import type { TranscriptRepository } from './transcriptRepository'
 
 const FIRST_HEADING_PATTERN = /^#\s+(.+)$/m
@@ -56,7 +56,7 @@ function ensureTranscriptDirWithReadme(dirPath: string, projectPath: string): vo
  * and drop records whose file disappeared. The project files are authoritative;
  * userData storage keeps only the parsed cache.
  */
-export async function scanProjectTranscriptFiles(projectId: string, projectPath: string, repository: TranscriptRepository): Promise<TranscriptFileScanSummary> {
+export async function scanProjectTranscriptFiles(projectId: string, projectPath: string, repository: TranscriptRepository, onSessionSaved?: (session: TranscriptSession) => void): Promise<TranscriptFileScanSummary> {
   const dirPath = projectTranscriptsDirPath(projectPath)
   const presentSlugs = new Set<string>()
   let added = 0
@@ -121,6 +121,11 @@ export async function scanProjectTranscriptFiles(projectId: string, projectPath:
       )
 
       await repository.saveSession(session)
+      try {
+        onSessionSaved?.(session)
+      } catch {
+        // 快照登记失败不影响转录扫描本身（下次扫描会再登记）。
+      }
       if (existing) updated += 1
       else added += 1
     }

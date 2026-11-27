@@ -1,7 +1,7 @@
 import type { Element as HastElement } from 'hast'
 import { Check, Copy, Maximize2, X } from 'lucide-react'
-import type { ReactNode } from 'react'
-import { Children, createElement, isValidElement, useCallback, useEffect, useState } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import { Children, createElement, isValidElement, useCallback, useEffect, useMemo, useState } from 'react'
 import type { Components, ExtraProps } from 'react-markdown'
 import ReactMarkdown from 'react-markdown'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
@@ -10,9 +10,11 @@ import { projectIdFromPath } from '../../../shared/rules'
 import { ContentCaptureButton, getContentCaptureLabel } from '../../components/ContentCaptureButton'
 import { ModalShell } from '../../components/ModalShell'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
-import { useI18n } from '../../i18n'
 import { useScrollableContentCapture } from '../../hooks/useScrollableContentCapture'
-import { MONO_FONT_STACK } from '../../lib/fonts'
+import { useI18n } from '../../i18n'
+import { resolveCandidateRelativePath } from '../../lib/agentHistoryFileLinks'
+import { localAbsolutePathFromFileUrl, parseMarkdownLinkRefLine } from '../../lib/markdownProjectFileLink'
+import { containsLinkSyntax, extractTranscriptRefHref, splitFileLinkTarget } from '../../../shared/markdownFileLinkRef'
 import { fileNameFromRelativePath, joinProjectPath } from '../../lib/projectPaths'
 import { isSvgImageSrc, pinSvgImageIntrinsicSize } from '../../lib/svgImageIntrinsicSize'
 import { decodeSvgSourceTextFromDataUrl, rasterizeSvgToPngBase64 } from '../../lib/svgRaster'
@@ -472,6 +474,7 @@ function AsyncMarkdownImage({ resolvedSrc, projectPath, alt, props }: { resolved
         {...props}
         src={displaySrc}
         alt={alt}
+        draggable={false}
         loading="lazy"
         className={[props.className, 'code-markdown-previewable-image'].filter(Boolean).join(' ')}
         role="button"
@@ -556,6 +559,7 @@ function AsyncMarkdownImage({ resolvedSrc, projectPath, alt, props }: { resolved
 type MarkdownCodeBlockProps = {
   codeText: string
   language: string
+  projectPath?: string
   themeMode: 'light' | 'dark'
   enableSyntaxHighlight: boolean
   enableMermaidInlineZoom: boolean
@@ -564,7 +568,7 @@ type MarkdownCodeBlockProps = {
   sourceLineProps?: SourceLineDataProps
 }
 
-function StandardMarkdownCodeBlock({ codeText, language, themeMode, enableSyntaxHighlight, onCodeBlockExpand, sourceLineProps }: MarkdownCodeBlockProps) {
+function StandardMarkdownCodeBlock({ codeText, language, themeMode, enableSyntaxHighlight, onCodeBlockExpand, onContextMenu, sourceLineProps, toolbarNote }: MarkdownCodeBlockProps & { onContextMenu?: (event: ReactMouseEvent<HTMLDivElement>) => void; toolbarNote?: string }) {
   const { t } = useI18n()
   const [copyStatus, setCopyStatus] = useState<'idle' | 'success' | 'error'>('idle')
   // Regular code blocks render their tokenized DOM immediately. The per-block
@@ -595,11 +599,12 @@ function StandardMarkdownCodeBlock({ codeText, language, themeMode, enableSyntax
   const codeLanguageLabel = formatCodeLanguageLabel(language, t)
 
   return (
-    <div className="code-markdown-syntax-wrap" {...sourceLineProps}>
+    <div className="code-markdown-syntax-wrap" onContextMenu={onContextMenu} {...sourceLineProps}>
       <div className="code-markdown-code-toolbar">
         <span className="code-markdown-code-language" title={codeLanguageLabel}>
           {codeLanguageLabel}
         </span>
+        {toolbarNote && <span className="min-w-0 truncate text-[11px] text-[color:var(--color-muted-foreground)]">{toolbarNote}</span>}
         <div className="code-markdown-code-actions">
           {canExpand && (
             <button type="button" className="code-markdown-code-action-btn" onClick={handleExpand} title={expandLabel} aria-label={expandLabel}>
@@ -621,18 +626,7 @@ function StandardMarkdownCodeBlock({ codeText, language, themeMode, enableSyntax
       </div>
 
       {shouldRenderSyntax ? (
-        <SyntaxHighlighter
-          language={language}
-          style={themeMode === 'dark' ? oneDark : oneLight}
-          PreTag="div"
-          className="code-markdown-syntax-block"
-          customStyle={{ margin: 0, borderRadius: 10, paddingTop: 44 }}
-          codeTagProps={{
-            style: {
-              fontFamily: MONO_FONT_STACK,
-            },
-          }}
-        >
+        <SyntaxHighlighter language={language} style={themeMode === 'dark' ? oneDark : oneLight} PreTag="div" className="code-markdown-syntax-block" customStyle={{ margin: 0, borderRadius: 10, paddingTop: 44 }}>
           {codeText}
         </SyntaxHighlighter>
       ) : (
@@ -644,9 +638,62 @@ function StandardMarkdownCodeBlock({ codeText, language, themeMode, enableSyntax
   )
 }
 
+const MARKDOWN_SVG_RENDER_MAX_CHARS = 40_000
+
+function isRenderableSvgSource(codeText: string): boolean {
+  const trimmed = codeText.trimStart().toLowerCase()
+  if (!trimmed.startsWith('<svg') && !trimmed.startsWith('<?xml')) return false
+  if (codeText.length > MARKDOWN_SVG_RENDER_MAX_CHARS) return false
+  try {
+    const parsed = new DOMParser().parseFromString(codeText, 'image/svg+xml')
+    return !parsed.querySelector('parsererror') && Boolean(parsed.documentElement && parsed.documentElement.tagName.toLowerCase() === 'svg')
+  } catch {
+    return false
+  }
+}
+
+/** ```svg 围栏默认渲染成画面；右键在「渲染 ⇄ 源码」间切换，非法 SVG 直接按源码显示。 */
+function MarkdownSvgCodeBlock(props: MarkdownCodeBlockProps) {
+  const { t } = useI18n()
+  const { codeText, projectPath = '', sourceLineProps } = props
+  const canRender = useMemo(() => isRenderableSvgSource(codeText), [codeText])
+  const [showSource, setShowSource] = useState(!canRender)
+  const svgDataUrl = useMemo(() => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(codeText)}`, [codeText])
+  const handleContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (!canRender) return
+      event.preventDefault()
+      // Without stopPropagation the Detail page's project context menu card
+      // still opens on top of the render/source toggle.
+      event.stopPropagation()
+      setShowSource((value) => !value)
+    },
+    [canRender],
+  )
+
+  if (!canRender || showSource) {
+    return <StandardMarkdownCodeBlock {...props} onContextMenu={handleContextMenu} toolbarNote={canRender ? t('codeMarkdown.svgToggleHint') : t('codeMarkdown.svgRenderFailedFallback')} />
+  }
+
+  return (
+    <div className="code-markdown-syntax-wrap code-markdown-svg-block" onContextMenu={handleContextMenu} title={t('codeMarkdown.svgToggleHint')} {...sourceLineProps}>
+      <div className="code-markdown-code-toolbar">
+        <span className="code-markdown-code-language">SVG</span>
+        <span className="code-markdown-code-actions text-[11px] text-[color:var(--color-muted-foreground)]">{t('codeMarkdown.svgToggleHint')}</span>
+      </div>
+      <div className="code-markdown-svg-block-body">
+        <AsyncMarkdownImage resolvedSrc={svgDataUrl} projectPath={projectPath} alt="SVG" props={{}} />
+      </div>
+    </div>
+  )
+}
+
 function MarkdownCodeBlock(props: MarkdownCodeBlockProps) {
   if (props.language === 'mermaid') {
     return <MermaidBlock codeText={props.codeText} themeMode={props.themeMode} enableInlineZoom={props.enableMermaidInlineZoom} onStructuredBlockClick={props.onStructuredBlockClick} sourceLineProps={props.sourceLineProps} />
+  }
+  if (props.language === 'svg') {
+    return <MarkdownSvgCodeBlock {...props} />
   }
 
   return <StandardMarkdownCodeBlock {...props} />
@@ -661,7 +708,7 @@ type CreateMarkdownComponentsOptions = {
   lineOffset?: number
   onCodeBlockExpand?: (payload: MarkdownCodeBlockExpandPayload) => void
   onInternalLinkClick?: (href: string) => void
-  onProjectFileLinkClick?: (relativePath: string, rootRelativeFallback?: string | null) => void
+  onProjectFileLinkClick?: (relativePath: string, rootRelativeFallback?: string | null, line?: number) => void
   onStructuredBlockClick?: (payload: MarkdownStructuredBlockClickPayload) => void
   projectPath: string
   themeMode: 'light' | 'dark'
@@ -689,8 +736,14 @@ type ProjectRelativeMarkdownLinkCandidates = {
 
 function resolveProjectRelativeMarkdownLinkCandidates(href: string, activeRelativePath: string | null): ProjectRelativeMarkdownLinkCandidates {
   const encodedPath = href.trim().split(/[?#]/, 1)[0]?.replace(/\\/g, '/') ?? ''
-  const path = decodeMarkdownUrlPathSafely(encodedPath)
-  if (!path || path.startsWith('/') || path.startsWith('//') || isWindowsAbsolutePath(path) || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(path)) {
+  const rawPath = decodeMarkdownUrlPathSafely(encodedPath)
+  if (!rawPath || rawPath.startsWith('/') || rawPath.startsWith('//') || isWindowsAbsolutePath(rawPath) || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(rawPath)) {
+    return { primary: null, rootRelativeFallback: null }
+  }
+  // 行号/片段变体（`#L行号`、路径尾 `:行号[:列]`）由 shared/markdownFileLinkRef 统一剥离；
+  // 仍含链接语法的串是存量嵌套链接残留，不是真实文件路径。
+  const path = splitFileLinkTarget(rawPath).path
+  if (!path || containsLinkSyntax(path)) {
     return { primary: null, rootRelativeFallback: null }
   }
 
@@ -761,6 +814,7 @@ export function createMarkdownComponents({
         <MarkdownCodeBlock
           codeText={codeBlock.codeText}
           language={codeBlock.language}
+          projectPath={projectPath}
           themeMode={themeMode}
           enableSyntaxHighlight={enableMarkdownSyntaxHighlight}
           enableMermaidInlineZoom={enableMermaidInlineZoom}
@@ -778,11 +832,24 @@ export function createMarkdownComponents({
       }
       return <AsyncMarkdownImage resolvedSrc={resolvedSrc} projectPath={projectPath} alt={alt || ''} props={props} />
     },
-    a({ href, children, className, ...props }) {
-      const link = typeof href === 'string' ? href.trim() : ''
+    a({ href, children, className, node: anchorNode, ...props }) {
+      let link = typeof href === 'string' ? href.trim() : ''
+      // 存量嵌套链接（如 `[label]([p:1](transcript-ref://id))`）救援：提取内层 transcript-ref href，
+      // 变体规则统一在 shared/markdownFileLinkRef。
+      if (link && !isTranscriptReferenceHref(link)) {
+        const nested = extractTranscriptRefHref(link)
+        if (nested) link = nested
+      }
       const internal = Boolean(link) && isTranscriptReferenceHref(link)
       const canConsumeInternal = internal && typeof onInternalLinkClick === 'function'
-      const projectLink = onProjectFileLinkClick ? resolveProjectRelativeMarkdownLinkCandidates(link, activeRelativePath) : null
+      let projectLink = onProjectFileLinkClick ? resolveProjectRelativeMarkdownLinkCandidates(link, activeRelativePath) : null
+      // transformMarkdownUrl 会把项目内绝对路径转成 file:// URL，这里还原为项目相对后同样走引用跳转。
+      if (onProjectFileLinkClick && !projectLink?.primary) {
+        const absolutePath = localAbsolutePathFromFileUrl(link)
+        const projectRelative = absolutePath ? resolveCandidateRelativePath(projectPath, absolutePath) : null
+        if (projectRelative) projectLink = { primary: projectRelative, rootRelativeFallback: null }
+      }
+      const linkRef = projectLink?.primary ? parseMarkdownLinkRefLine(extractHastText(anchorNode as HastElement | undefined) || extractPlainTextFromReactNode(children), link) : null
       const external = Boolean(link) && shouldOpenInSystemBrowser(link)
       const resolvedClassName = [className, internal ? 'code-markdown-transcript-ref rounded-[8px] px-1.5 py-0.5 transition-all duration-150' : '', internal && activeInternalHref === link ? 'is-active bg-[color:var(--color-warning-background)] text-[color:var(--color-foreground)]' : ''].filter(Boolean).join(' ')
 
@@ -817,7 +884,7 @@ export function createMarkdownComponents({
             }
             if (projectLink?.primary) {
               event.preventDefault()
-              onProjectFileLinkClick?.(projectLink.primary, projectLink.rootRelativeFallback)
+              onProjectFileLinkClick?.(projectLink.primary, projectLink.rootRelativeFallback, linkRef?.line ?? undefined)
               return
             }
             if (!external) return

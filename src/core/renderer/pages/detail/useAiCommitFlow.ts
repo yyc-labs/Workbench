@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AiCommitConfig, AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoResult, AiCommitUndoState } from '../../../shared/types'
 import { translateCurrent } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
-import { applyStep, BASE_AI_STEPS, clampMaxBullets, clampSplitMaxBatches, completePreviousSteps, createBaseAiSteps, getFocusedStepKey, parseAiFlowLine, restoreAiState } from './detail.aiFlow'
+import { applyStep, BASE_AI_STEPS, clampMaxBullets, clampSplitMaxBatches, createBaseAiSteps, finalizeFlowAsSuccess, getFocusedStepKey, parseAiFlowLine, restoreAiState } from './detail.aiFlow'
 import type { AiCommitStatus, AiFlowNode, AiStepKey, AiStepState, DetailGitRepositoryList, DetailGitRepositorySummary, DetailGitSnapshot } from './detail.types'
 import { beginGitTraceTiming, endGitTraceTiming } from './gitTrace'
 
@@ -15,10 +15,31 @@ type UseAiCommitFlowOptions = {
 
 const pendingUndoCloseTimers = new Map<string, number>()
 const MAX_AI_COMMIT_LOG_CHARS = 120_000
+const AI_COMMIT_REPO_STORAGE_PREFIX = 'app:ai-commit-repo:'
+
+function readRememberedGitRepositoryId(projectPath: string | undefined): string | null {
+  if (!projectPath) return null
+  try {
+    return localStorage.getItem(`${AI_COMMIT_REPO_STORAGE_PREFIX}${projectPath}`)
+  } catch {
+    return null
+  }
+}
 
 function trimAiCommitLog(text: string): string {
   if (text.length <= MAX_AI_COMMIT_LOG_CHARS) return text
   return text.slice(text.length - MAX_AI_COMMIT_LOG_CHARS)
+}
+
+// 非首屏数据（full 快照）等主线程空闲再开始拉取，避免与首帧渲染和交互抢线程；无 idle 回调时退回短定时。
+function waitUntilIdle(timeoutMs = 1200): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(() => resolve(), { timeout: timeoutMs })
+      return
+    }
+    window.setTimeout(resolve, 300)
+  })
 }
 
 function getUndoEffectiveExpiresAt(undo: AiCommitUndoState): number {
@@ -75,9 +96,19 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     return gitRepositories.find((repo) => repo.id === selectedGitRepositoryId) ?? gitRepositories[0]
   }, [gitRepositories, selectedGitRepositoryId])
   const activeRepoRoot = selectedGitRepository?.repoRoot || (gitSnapshot?.isGitRepository ? gitSnapshot.repoRoot : undefined)
-  const selectGitRepository = useCallback((repoId: string) => {
-    setSelectedGitRepositoryId(repoId || null)
-  }, [])
+  const selectGitRepository = useCallback(
+    (repoId: string) => {
+      setSelectedGitRepositoryId(repoId || null)
+      if (!projectPath) return
+      try {
+        if (repoId) localStorage.setItem(`${AI_COMMIT_REPO_STORAGE_PREFIX}${projectPath}`, repoId)
+        else localStorage.removeItem(`${AI_COMMIT_REPO_STORAGE_PREFIX}${projectPath}`)
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [projectPath],
+  )
 
   const applyUndoState = useCallback((undo: AiCommitUndoState | null | undefined) => {
     const availableUndo = undo && undo.status === 'available' ? undo : null
@@ -160,7 +191,7 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
       } else {
         setAiCommitCanceling(false)
         if (status === 'success') {
-          setFlowSteps((prev) => applyStep(completePreviousSteps(prev, 'done'), 'done', 'success'))
+          setFlowSteps((prev) => finalizeFlowAsSuccess(prev))
           if (typeof api.getAiCommitState === 'function') {
             void api
               .getAiCommitState(projectId)
@@ -341,6 +372,8 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
       setGitRepositoriesError(result.error ?? noRepositoryError)
       setSelectedGitRepositoryId((prev) => {
         if (prev && result.repositories.some((repo) => repo.id === prev)) return prev
+        const remembered = readRememberedGitRepositoryId(projectPath)
+        if (remembered && result.repositories.some((repo) => repo.id === remembered)) return remembered
         return result.repositories[0]?.id ?? null
       })
       setGitSnapshotError(result.error ?? noRepositoryError)
@@ -377,26 +410,34 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     gitSnapshotRequestSeqRef.current = requestSeq
     const traceStartedAt = beginGitTraceTiming()
     try {
-      // 分层加载（阶段 3 §4.2）：先 light 快照更新状态区（省两条 log），
-      // 再完整快照更新历史区；历史区沿用现有形态，light 到达时保留旧历史避免闪烁。
+      // 分层加载（阶段 3 §4.2）：先 light 快照更新状态区（省两条 log），到达即结束骨架；
+      // full 快照推迟到主线程空闲再拉，历史区沿用旧数据避免闪烁。
+      // 两份快照的重渲染都包进 startTransition：大列表渲染可被鼠标/手势等输入打断。
       if (typeof api.getGitRepositorySnapshotLight === 'function') {
         const light = await api.getGitRepositorySnapshotLight(selectedGitRepository.repoRoot, gitChangedFilesLimit)
         endGitTraceTiming('ui-refresh-light', traceStartedAt)
         if (requestSeq !== gitSnapshotRequestSeqRef.current) return
-        setGitSnapshot((prev) => (prev && prev.repoRoot === light.repoRoot && prev.snapshotKind !== 'light' ? { ...light, recentCommits: prev.recentCommits } : light))
+        startTransition(() => {
+          setGitSnapshot((prev) => (prev && prev.repoRoot === light.repoRoot && prev.snapshotKind !== 'light' ? { ...light, recentCommits: prev.recentCommits } : light))
+        })
         // 占位的根仓库条目（未初始化 Git）不展示原始 git 报错，界面已有“非 Git 仓库”状态提示。
         setGitSnapshotError(selectedGitRepository.isGitRepository === false ? null : (light.error ?? null))
+        setGitSnapshotLoading(false)
       }
+      await waitUntilIdle()
+      if (requestSeq !== gitSnapshotRequestSeqRef.current) return
       const result = await api.getGitRepositorySnapshot(selectedGitRepository.repoRoot, gitChangedFilesLimit)
       if (requestSeq !== gitSnapshotRequestSeqRef.current) return
-      setGitSnapshot(result)
+      startTransition(() => {
+        setGitSnapshot(result)
+        setExpandedCommitHashes((prev) => {
+          if (prev.size === 0) return prev
+          const next = new Set([...prev].filter((hash) => result.recentCommits.some((item) => item.hash === hash)))
+          return next.size === prev.size ? prev : next
+        })
+      })
       // 占位的根仓库条目（未初始化 Git）不展示原始 git 报错，界面已有“非 Git 仓库”状态提示。
       setGitSnapshotError(selectedGitRepository.isGitRepository === false ? null : (result.error ?? null))
-      setExpandedCommitHashes((prev) => {
-        if (prev.size === 0) return prev
-        const next = new Set([...prev].filter((hash) => result.recentCommits.some((item) => item.hash === hash)))
-        return next.size === prev.size ? prev : next
-      })
     } catch (error) {
       if (requestSeq !== gitSnapshotRequestSeqRef.current) return
       setGitSnapshotError(error instanceof Error ? error.message : String(error))

@@ -1,18 +1,22 @@
-import { AlertTriangle, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { AlertTriangle, ChevronLeft, FileText, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
-import type { AiCommitStatus, TranscriptShareBindingMode, TranscriptShareEntry, TranscriptShareHost, TranscriptViewerMode } from '../../shared/types'
+import { buildLineAnchor, buildRefKey } from '../../shared/codeSnapshot/objectKey'
+import type { AiCommitStatus, TranscriptReference, TranscriptShareBindingMode, TranscriptShareEntry, TranscriptShareHost, TranscriptViewerMode } from '../../shared/types'
 import { CardContextMenu } from '../components/CardContextMenu'
 import { getContentCaptureLabel } from '../components/ContentCaptureButton'
 import { ModalShell } from '../components/ModalShell'
+import { CollapsedSidebarRail, SidebarRailItem } from '../components/project-sidebar/CollapsedSidebarRail'
+import { SidebarRailButton } from '../components/project-sidebar/SidebarRailButton'
+import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../components/project-sidebar/useProjectSidebar'
 import { ProjectHeaderActions } from '../components/ProjectHeaderActions'
 import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
-import { Button } from '../components/ui/button'
 import { useScrollableContentCapture } from '../hooks/useScrollableContentCapture'
 import { formatStructuredBlockKind as formatStructuredBlockKindLabel, formatTranscriptSourceType, useI18n, useLocale } from '../i18n'
+import { buildProjectFileRefHref, inlineProjectFileLinkTokens, parseProjectFileRefHref, useVerifiedInlineFileLinks } from '../lib/markdownProjectFileLink'
 import { projectDisplayName } from '../lib/projectDisplay'
 import { isTmuxRuntimeEntry } from '../lib/runtimePresentation'
 import { useAppStore } from '../stores/appStore'
@@ -25,9 +29,12 @@ import { TranscriptListSidebar, TranscriptMainContent, TranscriptPageHeader } fr
 import { type TranscriptCodePreviewState, TranscriptPreviewModals, type TranscriptStructuredPreviewState } from './transcript/TranscriptPreviewModals'
 import { TranscriptReferenceDrawer } from './transcript/TranscriptReferenceDrawer'
 import { TranscriptShareModal } from './transcript/TranscriptShareModal'
-import { normalizeTranscriptDisplayMarkdown, readTranscriptListSidebarCollapsed, shouldSkipProjectPageContextMenu, sliceMarkdownLines, TRANSCRIPT_LIST_SIDEBAR_COLLAPSED_STORAGE_KEY } from './transcript/transcriptPage.utils'
+import { normalizeTranscriptDisplayMarkdown, shouldSkipProjectPageContextMenu, sliceMarkdownLines } from './transcript/transcriptPage.utils'
 import { buildTranscriptShareSnapshot } from './transcript/transcriptShareSnapshot'
 import { useTranscriptPageChromeState } from './transcript/useTranscriptPageChromeState'
+
+/** 转录列表侧栏默认宽度（px），与栅格 CSS 280px 保持一致。 */
+const TRANSCRIPT_LIST_DEFAULT_WIDTH = 280
 
 function filterPreferredShareHosts(hosts: TranscriptShareHost[]): TranscriptShareHost[] {
   const preferred = hosts.filter((item) => item.host.startsWith('192.'))
@@ -178,7 +185,7 @@ export function TranscriptPage() {
   // Stable callback so memoized RunTasksDialog doesn't re-render with the page.
   const closeRunTasksDialog = useCallback(() => setRunTasksOpen(false), [])
   const { effectiveTheme, isNarrowViewport } = useTranscriptPageChromeState()
-  const [isTranscriptListCollapsed, setIsTranscriptListCollapsed] = useState(readTranscriptListSidebarCollapsed)
+  const { collapsed: isTranscriptListCollapsed, setCollapsed: setIsTranscriptListCollapsed, width: transcriptListWidth, isResizing: isTranscriptListResizing, railWidth, startResize } = useProjectSidebar({ pane: 'transcript', defaultWidth: TRANSCRIPT_LIST_DEFAULT_WIDTH, minWidth: 220, maxWidth: 520, minRestWidth: 420 })
   const [structuredPreview, setStructuredPreview] = useState<TranscriptStructuredPreviewState | null>(null)
   const [codePreview, setCodePreview] = useState<TranscriptCodePreviewState | null>(null)
   const [editorValue, setEditorValue] = useState('')
@@ -193,6 +200,7 @@ export function TranscriptPage() {
   const [shareError, setShareError] = useState<string | null>(null)
   const previewScrollRef = useRef<HTMLDivElement | null>(null)
   const previewScrollPositionRef = useRef({ top: 0, left: 0 })
+  const transcriptGridRef = useRef<HTMLDivElement | null>(null)
   const structuredPreviewCapture = useScrollableContentCapture()
   const codePreviewCapture = useScrollableContentCapture()
 
@@ -213,14 +221,6 @@ export function TranscriptPage() {
       void loadRunTaskConfig(projectId, project.path)
     }
   }, [projectId, runTaskConfig, project?.path, loadRunTaskConfig])
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(TRANSCRIPT_LIST_SIDEBAR_COLLAPSED_STORAGE_KEY, isTranscriptListCollapsed ? '1' : '0')
-    } catch {
-      // localStorage can be unavailable in restricted WebViews.
-    }
-  }, [isTranscriptListCollapsed])
 
   useEffect(() => {
     if (!projectId) return
@@ -261,6 +261,8 @@ export function TranscriptPage() {
     if (!session || !activeReferenceId) return null
     return session.references.find((item) => item.id === activeReferenceId) ?? null
   }, [activeReferenceId, session])
+  // 渲染层内联引用（句中 path:line / 标准链接）合成的引用对象，与整行 transcript-ref 引用互不干扰。
+  const [inlineReference, setInlineReference] = useState<TranscriptReference | null>(null)
   const isRuntimeAttached = runtimeSession?.status === 'attached'
   const isRuntimeDetached = runtimeSession?.status === 'detached'
   const isRuntimeActive = isRuntimeAttached || isRuntimeDetached
@@ -330,10 +332,49 @@ export function TranscriptPage() {
 
   const enableMarkdownSyntaxHighlight = useMemo(() => !shouldDisableMarkdownSyntaxHighlight(session?.markdownText ?? ''), [session?.markdownText])
   const displayMarkdownText = useMemo(() => normalizeTranscriptDisplayMarkdown(session?.markdownText ?? ''), [session?.markdownText])
+  const verifiedInlineFileLinks = useVerifiedInlineFileLinks(project?.path ?? '', displayMarkdownText)
+  // 句中 `path:line` 纯文本（含摄取时被拍平的存量引用）转成可点内联引用；替换只发生在行内，行数不变，结构化切片仍对齐。
+  const previewMarkdownText = useMemo(() => inlineProjectFileLinkTokens(displayMarkdownText, verifiedInlineFileLinks), [displayMarkdownText, verifiedInlineFileLinks])
   const isDirty = session ? editorValue !== session.rawText : false
   const saveButtonDisabled = !session || effectiveMode === 'preview' || !isDirty || isSavingTranscript
   const structuredPreviewMarkdown = structuredPreview?.markdown ?? ''
   const structuredPreviewEnableSyntaxHighlight = useMemo(() => !shouldDisableMarkdownSyntaxHighlight(structuredPreviewMarkdown), [structuredPreviewMarkdown])
+
+  const openInlineFileReference = useCallback(
+    (relativePath: string, line?: number | null) => {
+      if (!session || !project) return
+      const previewScroller = previewScrollRef.current
+      if (previewScroller) {
+        previewScrollPositionRef.current = {
+          top: previewScroller.scrollTop,
+          left: previewScroller.scrollLeft,
+        }
+      }
+      const href = buildProjectFileRefHref(relativePath, line ?? null)
+      // 优先复用解析结果里的键（含同锚点重复序号），保证内联打开与快照记录指向同一条。
+      const parsed = session.references.find((item) => item.href === href)
+      setInlineReference((current) =>
+        current?.href === href
+          ? current
+          : {
+              id: href,
+              sessionId: session.id,
+              relativePath,
+              lineNumber: line ?? 1,
+              label: `${relativePath}:${line ?? 1}`,
+              rawText: relativePath,
+              href,
+              refKey: parsed?.refKey ?? buildRefKey({ sessionId: session.id, relativePath, lineAnchor: buildLineAnchor(line ?? 1), occurrence: 0 }),
+              messageRange: { startOffset: 0, endOffset: 0, startLine: 1, endLine: 1 },
+            },
+      )
+    },
+    [project, session],
+  )
+
+  useEffect(() => {
+    setInlineReference(null)
+  }, [resolvedActiveTranscriptId])
 
   const handleInternalLinkClick = useCallback(
     (href: string) => {
@@ -346,10 +387,14 @@ export function TranscriptPage() {
         }
       }
       const reference = session.references.find((item) => item.href === href)
-      if (!reference) return
-      openTranscriptReference(session.id, reference.id)
+      if (reference) {
+        openTranscriptReference(session.id, reference.id)
+        return
+      }
+      const inline = parseProjectFileRefHref(href)
+      if (inline) openInlineFileReference(inline.relativePath, inline.line)
     },
-    [openTranscriptReference, session],
+    [openInlineFileReference, openTranscriptReference, session],
   )
 
   const openProjectLinksManager = useCallback(() => {
@@ -421,31 +466,32 @@ export function TranscriptPage() {
 
   const handleStructuredBlockClick = useCallback(
     (payload: MarkdownStructuredBlockClickPayload) => {
-      const markdown = sliceMarkdownLines(displayMarkdownText, payload.startLine, payload.endLine)
+      const markdown = sliceMarkdownLines(previewMarkdownText, payload.startLine, payload.endLine)
       if (!markdown) return
       setStructuredPreview({
         ...payload,
         markdown,
       })
     },
-    [displayMarkdownText],
+    [previewMarkdownText],
   )
 
   const markdownComponents = useMemo(() => {
     if (!project) return {}
     return createMarkdownComponents({
       activeRelativePath: null,
-      activeInternalHref: activeReference?.href ?? null,
+      activeInternalHref: activeReference?.href ?? inlineReference?.href ?? null,
       enableMarkdownSyntaxHighlight,
       onCodeBlockExpand: (payload) => {
         setCodePreview(payload)
       },
       onInternalLinkClick: handleInternalLinkClick,
+      onProjectFileLinkClick: (relativePath, _fallback, line) => openInlineFileReference(relativePath, line),
       onStructuredBlockClick: handleStructuredBlockClick,
       projectPath: project.path,
       themeMode: effectiveTheme,
     })
-  }, [activeReference?.href, effectiveTheme, enableMarkdownSyntaxHighlight, handleInternalLinkClick, handleStructuredBlockClick, project])
+  }, [activeReference?.href, effectiveTheme, enableMarkdownSyntaxHighlight, handleInternalLinkClick, handleStructuredBlockClick, inlineReference?.href, openInlineFileReference, project])
 
   const structuredPreviewComponents = useMemo(() => {
     if (!project) return {}
@@ -462,10 +508,14 @@ export function TranscriptPage() {
         setStructuredPreview(null)
         handleInternalLinkClick(href)
       },
+      onProjectFileLinkClick: (relativePath, _fallback, line) => {
+        setStructuredPreview(null)
+        openInlineFileReference(relativePath, line)
+      },
       projectPath: project.path,
       themeMode: effectiveTheme,
     })
-  }, [effectiveTheme, handleInternalLinkClick, project, structuredPreview?.startLine, structuredPreviewEnableSyntaxHighlight])
+  }, [effectiveTheme, handleInternalLinkClick, openInlineFileReference, project, structuredPreview?.startLine, structuredPreviewEnableSyntaxHighlight])
 
   const handleImportCurrentOutput = useCallback(async () => {
     if (!projectId || isImporting) return
@@ -725,7 +775,21 @@ export function TranscriptPage() {
   const codePreviewLanguageLabel = codePreview ? formatCodeLanguageLabel(codePreview.language, t) : ''
   const transcriptCountLabel = t('transcript.savedSessions', { count: summaries.length })
   const showTranscriptListSidebar = isNarrowViewport || !isTranscriptListCollapsed
-  const transcriptLayoutGridStyle = !isNarrowViewport && isTranscriptListCollapsed ? { gridTemplateColumns: '44px minmax(0,1fr)' } : undefined
+  const transcriptLayoutGridStyle = isNarrowViewport ? undefined : isTranscriptListCollapsed ? { gridTemplateColumns: `${railWidth}px minmax(0,1fr)` } : transcriptListWidth ? { gridTemplateColumns: `${transcriptListWidth}px minmax(0,1fr)` } : undefined
+  const startTranscriptResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const grid = transcriptGridRef.current
+    if (!grid) return
+    startResize(event, {
+      measure: () => {
+        const track = window.getComputedStyle(grid).gridTemplateColumns.split(' ')[0]
+        const parsed = Number.parseFloat(track)
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+      },
+      apply: (width) => {
+        grid.style.gridTemplateColumns = `${width}px minmax(0,1fr)`
+      },
+    })
+  }
   const renderProjectLinksButton = () => {
     return <ProjectHeaderActions projectId={projectId} onOpenRunTasks={() => setRunTasksOpen(true)} onOpenLinksManager={openProjectLinksManager} onOpenTerminal={() => void handleOpenTerminal()} />
   }
@@ -740,7 +804,7 @@ export function TranscriptPage() {
       }}
     >
       <div className="min-h-0 flex-1 overflow-x-hidden px-6 pb-6 pt-3 sm:px-8">
-        <div className="mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1360px] flex-col gap-3">
+        <div className={`mx-auto flex h-full min-h-0 w-full min-w-0 flex-col gap-3${isNarrowViewport || isTranscriptListCollapsed ? '' : ' max-w-[1360px]'}`}>
           <TranscriptPageHeader
             project={project}
             navigateToPane={(pane) => navigate(`/project/${projectId}/${pane}`)}
@@ -762,21 +826,23 @@ export function TranscriptPage() {
             isActive={isActive}
           />
 
-          <div className="grid min-h-0 flex-1 gap-4 min-[1080px]:grid-cols-[280px_minmax(0,1fr)]" style={transcriptLayoutGridStyle}>
+          <div ref={transcriptGridRef} className="grid min-h-0 flex-1 gap-4 min-[1080px]:grid-cols-[280px_minmax(0,1fr)]" style={transcriptLayoutGridStyle}>
             {!isNarrowViewport && isTranscriptListCollapsed && (
-              <div className="relative flex h-full min-h-0 items-center justify-center">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  className="z-20 h-8 w-8 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-card)]/96 shadow-[0_8px_20px_rgba(15,23,42,0.10)] backdrop-blur-md"
-                  onClick={() => setIsTranscriptListCollapsed(false)}
-                  aria-label={t('transcript.expandListSidebar')}
-                  title={t('transcript.expandListSidebar')}
-                >
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </Button>
-              </div>
+              <CollapsedSidebarRail expandLabel={t('transcript.expandListSidebar')} onExpand={() => setIsTranscriptListCollapsed(false)}>
+                {summaries.slice(0, 8).map((item) => (
+                  <SidebarRailItem
+                    key={item.id}
+                    label={item.title}
+                    active={item.id === resolvedActiveTranscriptId}
+                    onClick={() => {
+                      setIsTranscriptListCollapsed(false)
+                      handleSelectTranscript(item.id)
+                    }}
+                  >
+                    <FileText className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  </SidebarRailItem>
+                ))}
+              </CollapsedSidebarRail>
             )}
 
             {showTranscriptListSidebar && (
@@ -804,17 +870,16 @@ export function TranscriptPage() {
                   t={t}
                 />
                 {!isNarrowViewport && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    className="absolute -right-4 top-1/2 z-20 h-8 w-8 -translate-y-1/2 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-card)]/96 shadow-[0_8px_20px_rgba(15,23,42,0.10)] backdrop-blur-md"
+                  <SidebarRailButton
+                    side="left"
+                    collapsed={false}
                     onClick={() => setIsTranscriptListCollapsed(true)}
-                    aria-label={t('transcript.collapseListSidebar')}
-                    title={t('transcript.collapseListSidebar')}
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                  </Button>
+                    onLongPress={startTranscriptResize}
+                    resizing={isTranscriptListResizing}
+                    longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                    className="absolute -right-4 top-1/2 z-20 -translate-y-1/2"
+                    ariaLabel={t('transcript.collapseListSidebar')}
+                  />
                 )}
               </div>
             )}
@@ -824,9 +889,10 @@ export function TranscriptPage() {
               session={session}
               effectiveMode={effectiveMode}
               isNarrowViewport={isNarrowViewport}
+              listSidebarCollapsed={!isNarrowViewport && isTranscriptListCollapsed}
               locale={locale}
               markdownComponents={markdownComponents}
-              displayMarkdownText={displayMarkdownText}
+              displayMarkdownText={previewMarkdownText}
               previewScrollRef={previewScrollRef}
               editorValue={editorValue}
               setEditorValue={setEditorValue}
@@ -894,13 +960,15 @@ export function TranscriptPage() {
       {runTasksOpen && <RunTasksDialog project={project} open onClose={closeRunTasksDialog} />}
 
       <TranscriptReferenceDrawer
-        open={Boolean(session && activeReference)}
+        open={Boolean(session && (activeReference || inlineReference))}
         baseZIndex={structuredPreview ? 1190 : 1150}
+        projectId={project.id}
         projectPath={project.path}
         projectName={projectDisplayName(project)}
-        reference={activeReference}
+        reference={activeReference ?? inlineReference}
         currentCodeSession={project.codeSession}
         onClose={() => {
+          setInlineReference(null)
           if (!session) return
           closeTranscriptReference(session.id)
         }}

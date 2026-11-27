@@ -4,20 +4,28 @@
  * (non-alphanumeric → '-', case preserved; WSL projects encode the posix cwd).
  * Parsing: standard Claude Code JSONL with type=user/assistant rows; every
  * other row type is skipped. All IO goes through the routed data source.
+ *
+ * Qoder CLIs (qodercli / qodercli-cn) write the same JSONL shape under
+ * ~/.qoder(.cn)/projects with the same bucket encoding, so this module is a
+ * parameterized claude-style factory and qoder is a thin wrapper on it.
  */
+import type { AgentHistoryAgent } from '../../../../../shared/types/agentHistory'
 import { AGENT_HISTORY_LIMITS, type AgentHistoryProjectContext, type AgentHistorySession } from '../../../../../shared/types/agentHistory'
 import type { AgentHistoryDataSource } from '../../datasource/types'
 import { type DiscoveryListing, joinLogicPath, listJsonlSessionFiles } from '../../file-discovery'
+import { readSessionMessagePage } from '../../fulltext/extract'
 import { encodeClaudeBucketName, identityForNamespace } from '../../path-normalizer'
 import { createSessionKey } from '../../session-identity'
 import { createResumableAccumulator, hashBuffer, type ResumableBaseline, splitCompleteLines } from '../shared/incremental-parser'
 import { createSessionAccumulator, parseJsonLine, readJsonlLines } from '../shared/jsonl-parser'
-import { readSessionMessagePage } from '../../fulltext/extract'
 import { AgentHistoryFileError, type AgentHistoryProvider, type DiscoverResult, type ParseSessionOptions, type SessionCandidate } from '../types'
 
 export const CLAUDE_PARSER_VERSION = 1
 
 const TITLE_MAX_LENGTH = 120
+
+/** Agents whose session JSONL follows the Claude Code row shape. */
+export type ClaudeStyleAgent = Extract<AgentHistoryAgent, 'claude' | 'qodercli' | 'qodercli-cn'>
 
 interface ClaudeRow {
   type?: string
@@ -35,18 +43,22 @@ interface ClaudeRow {
 }
 
 export function createClaudeAgentHistoryProvider(deps: { getHomeDir: () => string }): AgentHistoryProvider {
+  return createClaudeStyleAgentHistoryProvider('claude', '.claude', deps)
+}
+
+export function createClaudeStyleAgentHistoryProvider(agent: ClaudeStyleAgent, homeDirName: string, deps: { getHomeDir: () => string }): AgentHistoryProvider {
   return {
-    id: 'claude',
-    // Stage 0/6: resume verified against the real CLI (--resume / -r / resume).
-    capabilities: { preview: true, fullTranscript: true, incrementalRead: true, nativeResume: true },
+    id: agent,
+    // Stage 0/6: resume verified against the real CLI (--resume / -r / resume). Only claude is verified; wrappers keep it off.
+    capabilities: { preview: true, fullTranscript: true, incrementalRead: true, nativeResume: agent === 'claude' },
     parserVersion: CLAUDE_PARSER_VERSION,
-    readMessages: (candidate, dataSource, before, limit) => readSessionMessagePage(dataSource, 'claude', candidate.filePath, before, limit),
+    readMessages: (candidate, dataSource, before, limit) => readSessionMessagePage(dataSource, agent, candidate.filePath, before, limit),
 
     async discover(context: AgentHistoryProjectContext, dataSource: AgentHistoryDataSource, signal?: AbortSignal): Promise<DiscoverResult> {
-      const base = await resolveHomeBase(dataSource, deps.getHomeDir)
-      const projectsRoot = joinLogicPath(base, '.claude', 'projects')
+      const base = await resolveHomeBase(dataSource, deps.getHomeDir, agent, homeDirName)
+      const projectsRoot = joinLogicPath(base, homeDirName, 'projects')
       if (!(await dataSource.stat(projectsRoot, signal))) {
-        throw new AgentHistoryFileError('SOURCE_UNAVAILABLE', 'claude projects root not found')
+        throw new AgentHistoryFileError('SOURCE_UNAVAILABLE', `${agent} projects root not found`)
       }
       // WSL projects encode the cwd as seen inside the distro, not the UNC path.
       const bucketDir = joinLogicPath(projectsRoot, encodeClaudeBucketName(context.posixPath ?? context.nativePath))
@@ -58,19 +70,19 @@ export function createClaudeAgentHistoryProvider(deps: { getHomeDir: () => strin
         recursive: true,
         signal,
       })
-      return { candidates: listing.files.map(toCandidate), truncated: listing.truncated }
+      return { candidates: listing.files.map((file) => toCandidate(agent, file)), truncated: listing.truncated }
     },
 
     async getRootDir(context: AgentHistoryProjectContext, dataSource: AgentHistoryDataSource): Promise<string | null> {
       if (dataSource.homeDir) {
         const home = await dataSource.homeDir()
-        return home === null ? null : home + '/.claude/projects'
+        return home === null ? null : home + `/${homeDirName}/projects`
       }
-      return deps.getHomeDir() + '/.claude/projects'
+      return deps.getHomeDir() + `/${homeDirName}/projects`
     },
 
     async parseIncremental(candidate: SessionCandidate, dataSource: AgentHistoryDataSource, baseline: ResumableBaseline, options?: ParseSessionOptions) {
-      return parseIncrementalClaude(candidate, dataSource, baseline, options)
+      return parseIncrementalClaude(agent, candidate, dataSource, baseline, options)
     },
 
     async parseSession(candidate: SessionCandidate, dataSource: AgentHistoryDataSource, options?: ParseSessionOptions): Promise<AgentHistorySession> {
@@ -109,8 +121,8 @@ export function createClaudeAgentHistoryProvider(deps: { getHomeDir: () => strin
 
       const summary = accumulator.summary()
       return {
-        sessionKey: createSessionKey({ agent: 'claude', namespaceId: dataSource.namespaceId, filePath: identityForNamespace(dataSource.namespaceId, candidate.filePath), nativeSessionId: sessionId }),
-        agent: 'claude',
+        sessionKey: createSessionKey({ agent, namespaceId: dataSource.namespaceId, filePath: identityForNamespace(dataSource.namespaceId, candidate.filePath), nativeSessionId: sessionId }),
+        agent,
         updatedAt: summary.updatedAt ?? new Date(candidate.mtimeMs).toISOString(),
         sessionId,
         title,
@@ -132,17 +144,17 @@ export function createClaudeAgentHistoryProvider(deps: { getHomeDir: () => strin
 }
 
 /** WSL sources resolve the distro default-user home; local falls back to the injected Windows home. */
-async function resolveHomeBase(dataSource: AgentHistoryDataSource, fallbackGetHomeDir: () => string): Promise<string> {
+async function resolveHomeBase(dataSource: AgentHistoryDataSource, fallbackGetHomeDir: () => string, agent: string, homeDirName: string): Promise<string> {
   if (dataSource.homeDir) {
     const home = await dataSource.homeDir()
-    if (home === null) throw new AgentHistoryFileError('SOURCE_UNAVAILABLE', 'claude projects root not found: wsl home unresolvable')
+    if (home === null) throw new AgentHistoryFileError('SOURCE_UNAVAILABLE', `${agent} projects root not found: wsl home unresolvable (${homeDirName})`)
     return home
   }
   return fallbackGetHomeDir()
 }
 
-function toCandidate(file: { filePath: string; mtimeMs: number; sizeBytes: number }): SessionCandidate {
-  return { agent: 'claude', filePath: file.filePath, mtimeMs: file.mtimeMs, sizeBytes: file.sizeBytes }
+function toCandidate(agent: ClaudeStyleAgent, file: { filePath: string; mtimeMs: number; sizeBytes: number }): SessionCandidate {
+  return { agent, filePath: file.filePath, mtimeMs: file.mtimeMs, sizeBytes: file.sizeBytes }
 }
 
 function extractUserText(row: ClaudeRow): string {
@@ -167,13 +179,13 @@ function extractAssistantText(row: ClaudeRow): string {
 }
 
 /**
- * Verified incremental continuation for claude JSONL. Correctness guards (D8):
+ * Verified incremental continuation for claude-family JSONL. Correctness guards (D8):
  * shrunk file / offset not on a record boundary / committed-prefix hash
  * mismatch → null (full re-parse). Derived fields follow full-parse rules:
  * title keeps the baseline (first user prompt already consumed), while
  * cwd/branch/model/sessionId re-apply last-value-wins on new rows.
  */
-async function parseIncrementalClaude(candidate: SessionCandidate, dataSource: AgentHistoryDataSource, baseline: ResumableBaseline, options?: ParseSessionOptions) {
+async function parseIncrementalClaude(agent: ClaudeStyleAgent, candidate: SessionCandidate, dataSource: AgentHistoryDataSource, baseline: ResumableBaseline, options?: ParseSessionOptions) {
   try {
     if (candidate.sizeBytes < baseline.byteOffset || baseline.byteOffset <= 0) return null
     const committed = await dataSource.readRange(candidate.filePath, 0, baseline.byteOffset, options?.signal)
@@ -215,7 +227,7 @@ async function parseIncrementalClaude(candidate: SessionCandidate, dataSource: A
     const summary = accumulator.summary()
     const session: AgentHistorySession = {
       sessionKey: baseline.session.sessionKey,
-      agent: 'claude',
+      agent,
       updatedAt: summary.updatedAt ?? new Date(candidate.mtimeMs).toISOString(),
       sessionId,
       title: baseline.session.title,

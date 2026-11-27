@@ -20,6 +20,7 @@ import { SettingsBrowserAiPanel } from './settings/SettingsBrowserAiPanel'
 import { SettingsDataCachePanel } from './settings/SettingsDataCachePanel'
 import { SettingsGeneralPanel } from './settings/SettingsGeneralPanel'
 import { SettingsQuickActionsPanel } from './settings/SettingsQuickActionsPanel'
+import { SettingsSessionProvidersPanel } from './settings/SettingsSessionProvidersPanel'
 import { SettingsRulesPanel } from './settings/SettingsRulesPanel'
 import { SettingsRuntimePanel } from './settings/SettingsRuntimePanel'
 import { SettingsSharedDocLinkLibraryPanel } from './settings/SettingsSharedDocLinkLibraryPanel'
@@ -473,6 +474,7 @@ export function SettingsPage() {
               {section === 'rules' && <SettingsRulesPanel />}
               {section === 'doc-link-library' && <SettingsSharedDocLinkLibraryPanel />}
               {section === 'quick-actions' && <SettingsQuickActionsPanel />}
+              {section === 'session-providers' && <SettingsSessionProvidersPanel />}
               {section === 'about' && <SettingsAboutPanel />}
             </div>
           </main>

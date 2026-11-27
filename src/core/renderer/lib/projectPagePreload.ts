@@ -1,4 +1,5 @@
 import type { ProjectPanePreloadHandle, ProjectPanePreloadOptions, ProjectPaneTab } from '../components/ProjectPaneTabs'
+import { isProjectPane } from './projectPaneNavigation'
 
 type HomePageModule = typeof import('../pages/Home')
 type DetailPageModule = typeof import('../pages/Detail')
@@ -9,6 +10,7 @@ type MarkdownDocumentPageModule = typeof import('../pages/markdown-document/Mark
 type CodeWorkspacePanelModule = typeof import('../pages/code/CodeWorkspacePanel')
 type DetailAiCommitPaneHostModule = typeof import('../pages/detail/DetailAiCommitPaneHost')
 type SessionsPageModule = typeof import('../pages/sessions/SessionsPage')
+type RequirementsPageModule = typeof import('../pages/RequirementsPage')
 type MonacoPreloadModule = typeof import('./monacoPreload')
 
 const NOOP_PRELOAD_HANDLE: ProjectPanePreloadHandle = { cancel() {} }
@@ -23,6 +25,7 @@ let settingsPageModulePromise: Promise<SettingsPageModule> | null = null
 let learningCenterPageModulePromise: Promise<LearningCenterPageModule> | null = null
 let markdownDocumentPageModulePromise: Promise<MarkdownDocumentPageModule> | null = null
 let sessionsPageModulePromise: Promise<SessionsPageModule> | null = null
+let requirementsPageModulePromise: Promise<RequirementsPageModule> | null = null
 let codeWorkspacePanelModulePromise: Promise<CodeWorkspacePanelModule> | null = null
 let detailAiCommitPaneHostModulePromise: Promise<DetailAiCommitPaneHostModule> | null = null
 let monacoPreloadModulePromise: Promise<MonacoPreloadModule> | null = null
@@ -64,6 +67,11 @@ export function loadSessionsPageModule(): Promise<SessionsPageModule> {
   return sessionsPageModulePromise
 }
 
+export function loadRequirementsPageModule(): Promise<RequirementsPageModule> {
+  requirementsPageModulePromise ??= import('../pages/RequirementsPage')
+  return requirementsPageModulePromise
+}
+
 export function loadCodeWorkspacePanelModule(): Promise<CodeWorkspacePanelModule> {
   codeWorkspacePanelModulePromise ??= import('../pages/code/CodeWorkspacePanel').then((module) => {
     // code 工作区是默认页：加载完成后趁空闲预热其余项目页路由模块，
@@ -85,6 +93,7 @@ function scheduleSecondaryProjectPageWarmup(): void {
   const run = () => {
     void loadTranscriptPageModule()
     void loadSessionsPageModule()
+    void loadRequirementsPageModule()
   }
 
   if (typeof window === 'undefined') {
@@ -178,9 +187,8 @@ function scheduleMonacoEditorPreload(): void {
 }
 
 function normalizeProjectPane(pane: string | undefined): ProjectPaneTab {
-  if (pane === 'aicommit' || pane === 'git') return 'aicommit'
-  if (pane === 'transcript') return 'transcript'
-  if (pane === 'sessions') return 'sessions'
+  if (pane === 'git') return 'aicommit'
+  if (isProjectPane(pane)) return pane
   return 'code'
 }
 
@@ -192,6 +200,11 @@ function preloadProjectPaneNow(activePane: ProjectPaneTab): void {
 
   if (activePane === 'sessions') {
     void loadSessionsPageModule()
+    return
+  }
+
+  if (activePane === 'requirements') {
+    void loadRequirementsPageModule()
     return
   }
 

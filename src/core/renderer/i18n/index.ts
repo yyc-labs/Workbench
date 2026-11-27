@@ -22,6 +22,7 @@ const settingsSectionKeyBySection: Record<Section, SettingsSectionMessageKey> = 
   rules: 'settings.sections.rules',
   'doc-link-library': 'settings.sections.docLinkLibrary',
   'quick-actions': 'settings.sections.quickActions',
+  'session-providers': 'settings.sections.sessionProviders',
   about: 'settings.sections.about',
 }
 

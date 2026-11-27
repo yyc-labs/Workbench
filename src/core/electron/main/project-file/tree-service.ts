@@ -40,7 +40,7 @@ interface ProjectFileListCacheEntry {
 
 const projectFileListCache = new Map<string, ProjectFileListCacheEntry>()
 
-function getProjectFileExclusions(): ProjectFileExclusions {
+export function getProjectFileExclusions(): ProjectFileExclusions {
   const configured = loadConfig().codeFileExclusions
   return {
     directories: new Set(configured?.directories ?? []),
@@ -74,7 +74,7 @@ function setProjectFileListCache(rootRealPath: string, exclusions: ProjectFileEx
   })
 }
 
-function invalidateProjectFileListCache(rootRealPath: string): void {
+export function invalidateProjectFileListCache(rootRealPath: string): void {
   for (const key of projectFileListCache.keys()) {
     if (key.startsWith(`${rootRealPath}\0`)) projectFileListCache.delete(key)
   }

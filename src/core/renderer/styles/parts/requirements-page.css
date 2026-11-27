@@ -1,0 +1,185 @@
+/* 需求页正文复用 code 页 Markdown 排版，默认按窄栏收紧尺寸。 */
+.requirements-markdown-body .code-markdown-content {
+  max-width: none;
+  margin: 0;
+  padding: 10px 12px 12px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.requirements-markdown-body .code-markdown-content > :first-child {
+  margin-top: 0;
+}
+
+.requirements-markdown-body .code-markdown-content > :last-child {
+  margin-bottom: 0;
+}
+
+.requirements-markdown-body .code-markdown-content h1 {
+  font-size: 1.4em;
+}
+
+.requirements-markdown-body .code-markdown-content h2 {
+  font-size: 1.22em;
+}
+
+.requirements-markdown-body .code-markdown-content h3,
+.requirements-markdown-body .code-markdown-content h4,
+.requirements-markdown-body .code-markdown-content h5,
+.requirements-markdown-body .code-markdown-content h6 {
+  font-size: 1.08em;
+}
+
+.requirements-markdown-body .code-markdown-content h1,
+.requirements-markdown-body .code-markdown-content h2,
+.requirements-markdown-body .code-markdown-content h3 {
+  margin: 1em 0 0.45em;
+}
+
+/* 粘贴进来的截图在卡片里等比缩小，点开大图仍走输入框同款查看链路。 */
+.requirements-markdown-body .code-markdown-content img {
+  max-width: 100%;
+  max-height: 240px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  object-fit: contain;
+}
+
+.requirements-markdown-body .code-markdown-content pre {
+  font-size: 11.5px;
+}
+
+/* 中间查看区铺满整栏，正文与截图按宽栏放大。 */
+.requirements-markdown-body--roomy .code-markdown-content {
+  padding: 14px 18px 18px;
+  font-size: 13.5px;
+}
+
+.requirements-markdown-body--roomy .code-markdown-content img {
+  max-height: 480px;
+}
+
+/* 输入框是 contenteditable：正文 = 文字节点 + 胶囊节点，不再需要镜像层对齐宽度。 */
+.requirement-composer-field {
+  position: relative;
+}
+
+.requirement-composer-input {
+  outline: none;
+  overflow-wrap: break-word;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  cursor: text;
+}
+
+/* 落盘图片时锁住输入，用透明度交代「现在打不进字」。 */
+.requirement-composer-input[contenteditable="false"] {
+  opacity: 0.6;
+}
+
+/* 空正文时的占位文案走伪元素，省一层 DOM，也不会被序列化进正文。 */
+.requirement-composer-input.is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--color-muted-foreground);
+  pointer-events: none;
+}
+
+/* lucide 图标模板：只为让命令式建的胶囊能 clone 到同一份图标，不参与排版。 */
+.requirement-composer-icon-template {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+/* 标识底色：色号 → 三层（tint / 底 / 描边）。:root 先给一份中性兜底，
+   背景和描边里的 var 引用在计算期取本元素最终的 tint，所以具体色号只需覆盖 tint。 */
+:root,
+[data-ref-color] {
+  --color-ref-tint: var(--color-ref-slate);
+  --color-ref-bg: color-mix(in oklab, var(--color-ref-tint) 12%, transparent);
+  --color-ref-border: color-mix(in oklab, var(--color-ref-tint) 34%, transparent);
+}
+
+[data-ref-color="azure"] {
+  --color-ref-tint: var(--color-ref-azure);
+}
+
+[data-ref-color="teal"] {
+  --color-ref-tint: var(--color-ref-teal);
+}
+
+[data-ref-color="amber"] {
+  --color-ref-tint: var(--color-ref-amber);
+}
+
+[data-ref-color="violet"] {
+  --color-ref-tint: var(--color-ref-violet);
+}
+
+[data-ref-color="slate"] {
+  --color-ref-tint: var(--color-ref-slate);
+}
+
+/* 正文里的引用标识本身就是一枚胶囊节点：宽度只等于「图标 + 末段名 + 后缀」，
+   原始 Markdown 存在节点自己的 data-ref-md 上，序列化时写回正文，屏幕上不铺开。 */
+.requirement-composer-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  margin: 0 1px;
+  padding: 1px 6px;
+  border-radius: 7px;
+  background: var(--color-ref-bg);
+  box-shadow: inset 0 0 0 1px var(--color-ref-border);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-foreground);
+  vertical-align: middle;
+  user-select: none;
+  cursor: grab;
+}
+
+/* 图标是从隐藏模板 clone 的一份 lucide svg，尺寸与上色在这里定。 */
+.requirement-composer-ref > svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--color-ref-tint);
+}
+
+.requirement-composer-ref-suffix {
+  flex: none;
+  color: var(--color-ref-tint);
+}
+
+.requirement-composer-ref-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.requirement-composer-ref.is-dragging {
+  opacity: 0.35;
+  cursor: grabbing;
+}
+
+/* 光标只认指针命中的那个元素，胶囊才几十像素，一滑出输入框就变回箭头，所以拖拽期间在根节点全局锁住 grabbing。
+   带 html 前缀是为了 specificity 压过沿途组件自带的 cursor（按钮 pointer、输入框 text）。 */
+html.requirement-composer-ref-dragging,
+html.requirement-composer-ref-dragging * {
+  cursor: grabbing;
+}
+
+.requirement-composer-drop-caret {
+  position: absolute;
+  z-index: 2;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--color-primary);
+  pointer-events: none;
+}

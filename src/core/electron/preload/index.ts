@@ -7,6 +7,7 @@ import { createAiGatewayInvokeApi } from './invokeApi.aiGateway'
 import { createBrowserAiInvokeApi } from './invokeApi.browserAi'
 import { createBrowserScreenshotInvokeApi } from './invokeApi.browserScreenshot'
 import { createCalendarInvokeApi } from './invokeApi.calendar'
+import { createCodeSnapshotInvokeApi } from './invokeApi.codeSnapshot'
 import { createCoreInvokeApi } from './invokeApi.core'
 import { createDocLinkLibraryInvokeApi } from './invokeApi.docLinkLibrary'
 import { createGitInvokeApi } from './invokeApi.git'
@@ -15,6 +16,7 @@ import { createMarkdownDocumentInvokeApi } from './invokeApi.markdownDocument'
 import { createProcessPortsInvokeApi } from './invokeApi.processPorts'
 import { createProjectFileInvokeApi } from './invokeApi.projectFiles'
 import { createQuickActionsInvokeApi } from './invokeApi.quickActions'
+import { createRequirementInvokeApi } from './invokeApi.requirement'
 import { createRunTaskInvokeApi } from './invokeApi.runTasks'
 import { createRuntimeInvokeApi } from './invokeApi.runtime'
 import { createSkillInvokeApi } from './invokeApi.skill'
@@ -36,6 +38,8 @@ const api = {
   ...createProcessPortsInvokeApi(),
   ...createRunTaskInvokeApi(),
   ...createTranscriptInvokeApi(),
+  ...createCodeSnapshotInvokeApi(),
+  ...createRequirementInvokeApi(),
   ...createLearningInvokeApi(),
   ...createSkillInvokeApi(),
   ...createRuntimeInvokeApi(),

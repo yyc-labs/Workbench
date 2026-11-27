@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron'
 import type { AgentHistoryListArgs, AgentHistoryListResult, AgentHistoryMessagesArgs, AgentHistoryMessagesResult, AgentHistoryResolveSessionPathArgs, AgentHistoryResolveSessionPathResult, AgentHistoryResumeResult, AgentHistorySearchArgs, AgentHistorySearchResult } from '../../shared/types/agentHistory'
 import type { AgentHistoryHandoffCreateArgs, AgentHistoryHandoffRecord } from '../../shared/types/agentHistoryHandoff'
+import type { AgentHistoryProviderAdminResult, AgentHistoryProviderInfo } from '../../shared/types/agentHistoryProviders'
 import { IPC } from '../main/ipc'
 
 export function createAgentHistoryInvokeApi() {
@@ -20,5 +21,10 @@ export function createAgentHistoryInvokeApi() {
 
     watchAgentHistory: (args: AgentHistoryResolveSessionPathArgs) => ipcRenderer.invoke(IPC.AGENT_HISTORY_WATCH, args) as Promise<{ ok: true }>,
     unwatchAgentHistory: (args: AgentHistoryResolveSessionPathArgs) => ipcRenderer.invoke(IPC.AGENT_HISTORY_UNWATCH, args) as Promise<{ ok: true }>,
+
+    listAgentHistoryProviders: () => ipcRenderer.invoke(IPC.AGENT_HISTORY_PROVIDERS_LIST) as Promise<AgentHistoryProviderInfo[]>,
+    setAgentHistoryProviderEnabled: (args: { id: string; enabled: boolean }) => ipcRenderer.invoke(IPC.AGENT_HISTORY_PROVIDERS_SET_ENABLED, args) as Promise<AgentHistoryProviderAdminResult>,
+    removeAgentHistoryProvider: (args: { id: string }) => ipcRenderer.invoke(IPC.AGENT_HISTORY_PROVIDERS_REMOVE, args) as Promise<AgentHistoryProviderAdminResult>,
+    openAgentHistoryProvidersDir: () => ipcRenderer.invoke(IPC.AGENT_HISTORY_PROVIDERS_OPEN_DIR) as Promise<{ ok: boolean }>,
   }
 }

@@ -17,7 +17,8 @@ type DevUrlLinkItemsOptions = {
  * 与 `useProjectDevUrlLauncher` 首选打开的那条保持一致。
  */
 export function buildDevUrlLinkItems({ processUrls, processLabel, runTaskConfig, runTaskStates }: DevUrlLinkItemsOptions): UrlPopoverItem[] {
-  const taskNameById = new Map((runTaskConfig?.tasks ?? []).map((task) => [task.id, task.name.trim() || task.id]))
+  const tasks = runTaskConfig?.tasks ?? []
+  const taskNameById = new Map(tasks.map((task) => [task.id, task.name.trim() || task.id]))
   const items: UrlPopoverItem[] = []
   const seen = new Set<string>()
   const push = (url: string, label: string) => {
@@ -26,7 +27,8 @@ export function buildDevUrlLinkItems({ processUrls, processLabel, runTaskConfig,
     items.push({ url, label, description: url, copyValue: url, kind: 'url' })
   }
   for (const link of getActiveRunTaskLinks(runTaskConfig, runTaskStates)) {
-    push(link.url, taskNameById.get(link.taskId) ?? link.taskId)
+    // 没有配置文件时任务列表是旧式单命令合成的 default 任务，来源即项目默认终端。
+    push(link.url, taskNameById.get(link.taskId) ?? (tasks.length === 0 ? processLabel : link.taskId))
   }
   for (const url of processUrls) {
     push(url, processLabel)

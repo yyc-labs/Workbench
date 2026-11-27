@@ -66,6 +66,7 @@ const settingsDescriptionKeyBySection: Record<Section, string> = {
   rules: 'common.routeCatalog.settingsDescriptions.rules',
   'doc-link-library': 'common.routeCatalog.settingsDescriptions.docLinkLibrary',
   'quick-actions': 'common.routeCatalog.settingsDescriptions.quickActions',
+  'session-providers': 'common.routeCatalog.settingsDescriptions.sessionProviders',
   about: 'common.routeCatalog.settingsDescriptions.about',
 }
 

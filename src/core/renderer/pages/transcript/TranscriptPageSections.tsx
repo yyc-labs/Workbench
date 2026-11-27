@@ -347,6 +347,7 @@ type TranscriptMainContentProps = {
   session?: TranscriptSession
   effectiveMode: TranscriptViewerMode
   isNarrowViewport: boolean
+  listSidebarCollapsed: boolean
   locale: ResolvedLocale
   markdownComponents: Components
   displayMarkdownText: string
@@ -365,6 +366,7 @@ export function TranscriptMainContent({
   session,
   effectiveMode,
   isNarrowViewport,
+  listSidebarCollapsed,
   locale,
   markdownComponents,
   displayMarkdownText,
@@ -424,7 +426,7 @@ export function TranscriptMainContent({
           <div className="min-h-0 flex-1 overflow-hidden p-4">
             <div className={`grid h-full min-h-0 overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-background-subtle)] ${effectiveMode === 'split' ? 'min-[960px]:grid-cols-2' : 'grid-cols-1'}`}>
               {(effectiveMode === 'preview' || effectiveMode === 'split') && (
-                <div ref={previewScrollRef} className="code-markdown-preview-scroll-root transcript-markdown-preview-scroll-root min-h-0 overflow-y-auto bg-[color:var(--color-card)]">
+                <div ref={previewScrollRef} className={`code-markdown-preview-scroll-root transcript-markdown-preview-scroll-root min-h-0 overflow-y-auto bg-[color:var(--color-card)]${listSidebarCollapsed ? ' transcript-list-collapsed' : ''}`}>
                   <article className="code-markdown-content code-markdown-content--viewport-scroll transcript-markdown-content px-6 py-6">
                     <MarkdownPreviewVisibilityProvider forceRenderAllBlocks>
                       <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={markdownComponents} urlTransform={transformMarkdownUrl}>

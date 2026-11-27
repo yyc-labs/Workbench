@@ -1,8 +1,8 @@
 import { useRef } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Button } from '../../components/ui/button'
+import { Button } from '../ui/button'
 
-type CodeSidebarRailButtonProps = {
+type SidebarRailButtonProps = {
   side: 'left' | 'right'
   collapsed: boolean
   onClick: () => void
@@ -19,7 +19,7 @@ const DEFAULT_LONG_PRESS_MS = 380
 /** 位移小于该距离时不视为拖拽，松开后仍触发点击 */
 const DRAG_THRESHOLD_PX = 12
 
-export function CodeSidebarRailButton({ side, collapsed, onClick, className, ariaLabel, resizing = false, onLongPress, longPressMs = DEFAULT_LONG_PRESS_MS }: CodeSidebarRailButtonProps) {
+export function SidebarRailButton({ side, collapsed, onClick, className, ariaLabel, resizing = false, onLongPress, longPressMs = DEFAULT_LONG_PRESS_MS }: SidebarRailButtonProps) {
   const Icon = side === 'left' ? (collapsed ? ChevronRight : ChevronLeft) : collapsed ? ChevronLeft : ChevronRight
 
   const longPressTimerRef = useRef<number | null>(null)

@@ -8,7 +8,9 @@ import { SidebarGestureHost } from '../../components/SidebarGestureHost'
 import { openUrlPopoverItem, type UrlPopoverItem } from '../../components/UrlPopover'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
-import { CodeSidebarRailButton } from './CodeSidebarRailButton'
+import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
+import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
+import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { CodeTreeContextMenu } from './CodeTreeContextMenu'
 import { CodeWorkspaceChrome } from './CodeWorkspaceChrome'
 import { CodeWorkspaceEditorPane } from './CodeWorkspaceEditorPane'
@@ -37,30 +39,18 @@ import { useTranscriptFileReferences } from './useTranscriptFileReferences'
 
 const NARROW_VIEWPORT_QUERY = '(max-width: 960px)'
 const TRANSCRIPT_SUMMARY_LOAD_DELAY_MS = 160
-const CODE_LEFT_SIDEBAR_COLLAPSED_STORAGE_KEY = 'app:code-left-sidebar-collapsed'
-const CODE_LEFT_SIDEBAR_WIDTH_STORAGE_KEY = 'app:code-left-sidebar-width'
 // 文件树宽度约束（px）：保留最小树宽与最小编辑器可用宽度，避免拖拽到不可用比例
 const CODE_TREE_MIN_WIDTH = 200
 const CODE_TREE_MAX_WIDTH = 560
 const CODE_TREE_MIN_EDITOR_WIDTH = 360
 const CODE_TREE_DEFAULT_WIDTH = 280
-const CODE_TREE_RESIZE_LONG_PRESS_MS = 48
 
-function readPersistedTreeWidth(): number | null {
-  try {
-    const raw = window.localStorage.getItem(CODE_LEFT_SIDEBAR_WIDTH_STORAGE_KEY)
-    if (!raw) return null
-    const value = Number(raw)
-    if (!Number.isFinite(value) || value <= 0) return null
-    return Math.min(CODE_TREE_MAX_WIDTH, Math.max(CODE_TREE_MIN_WIDTH, value))
-  } catch {
-    return null
-  }
-}
-
-function clampTreeWidth(width: number): number {
-  const maxWidth = Math.min(CODE_TREE_MAX_WIDTH, window.innerWidth - CODE_TREE_MIN_EDITOR_WIDTH)
-  return Math.min(maxWidth, Math.max(CODE_TREE_MIN_WIDTH, width))
+/** 折叠轨上的文件状态位：用扩展名缩写代替图标，无需按后缀映射图标表。 */
+function fileExtLabel(relativePath: string): string {
+  const name = relativePath.split('/').pop() ?? relativePath
+  const dot = name.lastIndexOf('.')
+  const ext = dot > 0 ? name.slice(dot + 1) : name
+  return ext.slice(0, 3).toUpperCase()
 }
 const SMART_EMPTY_FILE_CANDIDATES = ['README.md', 'readme.md', 'AGENTS.md', 'AGENT.md', 'package.json', 'src/main.tsx', 'src/main.ts', 'src/index.tsx', 'src/index.ts', 'src/App.tsx', 'src/App.ts', 'app/page.tsx', 'pages/index.tsx', 'main.py']
 type CodeWorkspacePanelProps = {
@@ -194,12 +184,14 @@ export function CodeWorkspacePanel({
   }, [projectId, loadProjectTranscripts, loadTranscriptSession])
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(NARROW_VIEWPORT_QUERY).matches)
   const [isExplorerOpen, setIsExplorerOpen] = useState(() => !window.matchMedia(NARROW_VIEWPORT_QUERY).matches)
-  const [isLeftSidebarCollapsed, setIsLeftSidebarCollapsed] = useState(() => {
-    if (typeof window === 'undefined') return false
-    return window.localStorage.getItem(CODE_LEFT_SIDEBAR_COLLAPSED_STORAGE_KEY) === '1'
-  })
-  const [leftSidebarWidth, setLeftSidebarWidth] = useState<number | null>(() => readPersistedTreeWidth())
-  const [isResizingTree, setIsResizingTree] = useState(false)
+  const {
+    collapsed: isLeftSidebarCollapsed,
+    setCollapsed: setIsLeftSidebarCollapsed,
+    width: leftSidebarWidth,
+    isResizing: isResizingTree,
+    railWidth,
+    startResize,
+  } = useProjectSidebar({ pane: 'code', defaultWidth: CODE_TREE_DEFAULT_WIDTH, minWidth: CODE_TREE_MIN_WIDTH, maxWidth: CODE_TREE_MAX_WIDTH, minRestWidth: CODE_TREE_MIN_EDITOR_WIDTH })
   const [viewMode, setViewMode] = useState<CodeViewMode>('files')
   const [contentSearchScopeInput, setContentSearchScopeInput] = useState(() => persistedProjectCodeSession?.contentSearchScope ?? '')
   const [activeContentSearchLocation, setActiveContentSearchLocation] = useState<{
@@ -216,13 +208,12 @@ export function CodeWorkspacePanel({
   const fileSearchInputRef = useRef<HTMLInputElement | null>(null)
   const contentSearchInputRef = useRef<HTMLInputElement | null>(null)
   const layoutGridRef = useRef<HTMLDivElement | null>(null)
-  // 拖拽过程中的临时状态，全部走 ref，避免 pointermove 触发的 React 重渲染
-  const treeResizeRef = useRef<{ startX: number; startWidth: number; rafId: number | null; latestX: number } | null>(null)
   const captureCurrentModeScrollRef = useRef<() => void>(() => {})
   const markOpenedFileInExplorerRef = useRef<(relativePath: string) => void>(() => {})
   const handleOpenedCodeFileRef = useRef<(relativePath: string) => void>(() => {})
   const resetScrollSyncStateRef = useRef<() => void>(() => {})
   const pendingLocateAfterTreeReloadRef = useRef<string | null>(null)
+  const openFileAtLineRef = useRef<((relativePath: string, lineNumber: number, column: number) => Promise<void> | void) | null>(null)
   const pendingSearchInputFocusModeRef = useRef<CodeViewMode | null>(null)
   const handleBeforeOpenCodeFile = useCallback(() => {
     captureCurrentModeScrollRef.current()
@@ -315,14 +306,18 @@ export function CodeWorkspacePanel({
   // md 链接跳转：文件 → 打开；目录（无 README/index 入口）→ 文件树定位并展开高亮；目标不存在 → 静默，
   // 不再回退 openFile 触发 ENOENT 报错。根相对兜底覆盖按项目根意图书写的 `../../src/...` 误链。
   const handleMarkdownProjectFileLinkClick = useCallback(
-    (relativePath: string, rootRelativeFallback?: string | null) => {
+    (relativePath: string, rootRelativeFallback?: string | null, line?: number) => {
       if (!projectPath) {
         void openFile(relativePath)
         return
       }
       void resolveMarkdownLinkTargetWithRootFallback(projectPath, relativePath, rootRelativeFallback).then((target) => {
         if (target.kind === 'file') {
-          void openFile(target.relativePath)
+          if (line && openFileAtLineRef.current) {
+            void openFileAtLineRef.current(target.relativePath, line, 1)
+          } else {
+            void openFile(target.relativePath)
+          }
           return
         }
         if (target.kind === 'directory') {
@@ -490,6 +485,7 @@ export function CodeWorkspacePanel({
   captureCurrentModeScrollRef.current = captureCurrentModeScroll
   markOpenedFileInExplorerRef.current = markFilePathKnown
   handleOpenedCodeFileRef.current = handleOpenedCodeFile
+  openFileAtLineRef.current = openContentSearchMatch
   resetScrollSyncStateRef.current = resetScrollSyncState
   const quickDrawerFavorites = useMemo(() => codeFileDrawerState.favorites.filter((path) => allProjectFilePathSet.has(path)).slice(0, CODE_FILE_DRAWER_SECTION_LIMIT), [allProjectFilePathSet, codeFileDrawerState.favorites])
   const quickDrawerRecents = useMemo(() => codeFileDrawerState.recents.filter((path) => allProjectFilePathSet.has(path)).slice(0, CODE_FILE_DRAWER_SECTION_LIMIT), [allProjectFilePathSet, codeFileDrawerState.recents])
@@ -551,78 +547,25 @@ export function CodeWorkspacePanel({
     refreshRootIfStale()
   }, [refreshRootIfStale])
 
-  // 文件树宽度拖拽：长按折叠按钮进入，松手时一次性写入 state 与 localStorage。
-  // 拖拽过程中只通过 rAF 直写 grid 的 inline style，不触发 React 重渲染。
-  const applyTreeWidthStyle = useCallback((width: number) => {
-    const grid = layoutGridRef.current
-    if (grid) grid.style.gridTemplateColumns = `${width}px minmax(0, 1fr)`
-  }, [])
-
-  const handleTreeResizeMove = useCallback(
-    (event: PointerEvent) => {
-      const state = treeResizeRef.current
-      if (!state) return
-      state.latestX = event.clientX
-      if (state.rafId === null) {
-        state.rafId = window.requestAnimationFrame(() => {
-          const current = treeResizeRef.current
-          if (!current) return
-          current.rafId = null
-          applyTreeWidthStyle(clampTreeWidth(current.startWidth + (current.latestX - current.startX)))
-        })
-      }
-    },
-    [applyTreeWidthStyle],
-  )
-
-  const endTreeResize = useCallback(() => {
-    const state = treeResizeRef.current
-    window.removeEventListener('pointermove', handleTreeResizeMove)
-    window.removeEventListener('pointerup', endTreeResize)
-    window.removeEventListener('pointercancel', endTreeResize)
-    document.body.style.cursor = ''
-    document.body.style.userSelect = ''
-    setIsResizingTree(false)
-    if (!state) return
-    if (state.rafId !== null) window.cancelAnimationFrame(state.rafId)
-    const finalWidth = clampTreeWidth(state.startWidth + (state.latestX - state.startX))
-    treeResizeRef.current = null
-    applyTreeWidthStyle(finalWidth)
-    setLeftSidebarWidth(finalWidth)
-    try {
-      window.localStorage.setItem(CODE_LEFT_SIDEBAR_WIDTH_STORAGE_KEY, String(finalWidth))
-    } catch {
-      // 隐私模式等场景下 localStorage 不可写，忽略即可
-    }
-  }, [applyTreeWidthStyle, handleTreeResizeMove])
-
+  // 文件树宽度拖拽：公共层 useProjectSidebar 负责钳制/rAF/持久化，本页只做 grid 模板映射。
   const startTreeResize = useCallback(
     (event: React.PointerEvent<HTMLButtonElement>) => {
       const grid = layoutGridRef.current
       if (!grid) return
-      // 读取 grid 实际解析后的第一列像素宽度（文件树列），而非容器总宽；
-      // 否则未存宽度时 startWidth 会取到整个内容区宽度，被 clamp 直接顶到上限。
-      let startWidth = CODE_TREE_DEFAULT_WIDTH
-      if (leftSidebarWidth) {
-        startWidth = leftSidebarWidth
-      } else {
-        const trackWidths = window
-          .getComputedStyle(grid)
-          .gridTemplateColumns.split(' ')
-          .map((value) => Number.parseFloat(value))
-        if (trackWidths.length > 0 && Number.isFinite(trackWidths[0]) && trackWidths[0] > 0) {
-          startWidth = trackWidths[0]
-        }
-      }
-      treeResizeRef.current = { startX: event.clientX, startWidth, rafId: null, latestX: event.clientX }
-      document.body.style.cursor = 'col-resize'
-      document.body.style.userSelect = 'none'
-      window.addEventListener('pointermove', handleTreeResizeMove)
-      window.addEventListener('pointerup', endTreeResize)
-      window.addEventListener('pointercancel', endTreeResize)
-      setIsResizingTree(true)
+      startResize(event, {
+        // 读取 grid 实际解析后的第一列像素宽度（文件树列），而非容器总宽；
+        // 否则未存宽度时起点会取到整个内容区宽度，被 clamp 直接顶到上限。
+        measure: () => {
+          const track = window.getComputedStyle(grid).gridTemplateColumns.split(' ')[0]
+          const parsed = Number.parseFloat(track)
+          return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+        },
+        apply: (width) => {
+          grid.style.gridTemplateColumns = `${width}px minmax(0, 1fr)`
+        },
+      })
     },
-    [applyTreeWidthStyle, endTreeResize, handleTreeResizeMove, leftSidebarWidth],
+    [startResize],
   )
   const isActiveFileFavorite = Boolean(activeRelativePath && codeFileDrawerState.favorites.includes(activeRelativePath))
   // #11-2：全局搜索历史（localStorage，上限 20），交互模型复刻 useMonacoSearchWidget 的内存态历史。
@@ -694,10 +637,6 @@ export function CodeWorkspacePanel({
     },
     [contentSearchInputRef, isExplorerOpen, isNarrowViewport, viewMode],
   )
-
-  useEffect(() => {
-    window.localStorage.setItem(CODE_LEFT_SIDEBAR_COLLAPSED_STORAGE_KEY, isLeftSidebarCollapsed ? '1' : '0')
-  }, [isLeftSidebarCollapsed])
 
   const focusSearchInputByMode = useCallback(
     (mode: CodeViewMode = viewMode) => {
@@ -866,7 +805,7 @@ export function CodeWorkspacePanel({
   const showEditorPanel = !isNarrowViewport || !isExplorerOpen
   const showExplorerPanelForMode = viewMode === 'files' ? showExplorerPanel : isNarrowViewport ? true : !isLeftSidebarCollapsed
   const showEditorPanelForMode = viewMode === 'files' ? showEditorPanel : true
-  const layoutGridStyle = isNarrowViewport ? { gridTemplateColumns: 'minmax(0, 1fr)' } : isLeftSidebarCollapsed ? { gridTemplateColumns: '44px minmax(0, 1fr)' } : leftSidebarWidth ? { gridTemplateColumns: `${leftSidebarWidth}px minmax(0, 1fr)` } : undefined
+  const layoutGridStyle = isNarrowViewport ? { gridTemplateColumns: 'minmax(0, 1fr)' } : isLeftSidebarCollapsed ? { gridTemplateColumns: `${railWidth}px minmax(0, 1fr)` } : leftSidebarWidth ? { gridTemplateColumns: `${leftSidebarWidth}px minmax(0, 1fr)` } : undefined
   const handleToggleTreeDirectory = useCallback(
     (relativePath: string) => {
       if (hasSearchQuery) return
@@ -1112,9 +1051,13 @@ export function CodeWorkspacePanel({
       <div className="min-h-0 flex-1">
         <div ref={layoutGridRef} className={`code-layout-grid h-full${isResizingTree ? ' is-resizing-tree' : ''}`} style={layoutGridStyle}>
           {!isNarrowViewport && isLeftSidebarCollapsed ? (
-            <div className="relative flex h-full min-h-0 items-center justify-center">
-              <CodeSidebarRailButton side="left" collapsed onClick={handleExpandSidebar} className="z-20" ariaLabel={t('codeWorkspace.expandSidebar')} />
-            </div>
+            <CollapsedSidebarRail expandLabel={t('codeWorkspace.expandSidebar')} onExpand={handleExpandSidebar}>
+              {activeRelativePath ? (
+                <SidebarRailItem label={activeRelativePath} onClick={handleExpandSidebar} className={isDirty ? 'text-[color:var(--color-warning)]' : undefined}>
+                  {fileExtLabel(activeRelativePath)}
+                </SidebarRailItem>
+              ) : null}
+            </CollapsedSidebarRail>
           ) : null}
           {showExplorerPanelForMode && (
             <div className="relative flex h-full min-h-0">
@@ -1186,13 +1129,13 @@ export function CodeWorkspacePanel({
                 onSetViewMode={setViewMode}
               />
               {!isNarrowViewport && (
-                <CodeSidebarRailButton
+                <SidebarRailButton
                   side="left"
                   collapsed={false}
                   onClick={() => setIsLeftSidebarCollapsed(true)}
                   onLongPress={startTreeResize}
                   resizing={isResizingTree}
-                  longPressMs={CODE_TREE_RESIZE_LONG_PRESS_MS}
+                  longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
                   className="absolute -right-4 top-1/2 z-20 -translate-y-1/2"
                   ariaLabel={t('codeWorkspace.collapseSidebar')}
                 />

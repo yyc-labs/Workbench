@@ -1,7 +1,20 @@
 import { type IpcRendererEvent, ipcRenderer } from 'electron'
 import type { WindowStateEvent } from '../../shared/electronApi'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
-import type { AgentHookEnvelope, BrowserAiTaskProgressEvent, BrowserScreenshotProgress, BrowserScreenshotTargetsChanged, BrowserScreenshotViewerPayload, MarkdownDocumentOpenRequest, TerminalInventoryEvent, TranscriptFilesChangedEvent, TranscriptImportedEvent } from '../../shared/types'
+import type {
+  AgentHookEnvelope,
+  BrowserAiTaskProgressEvent,
+  BrowserScreenshotProgress,
+  BrowserScreenshotTargetsChanged,
+  BrowserScreenshotViewerPayload,
+  MarkdownDocumentOpenRequest,
+  ProjectFileExternalChangeEvent,
+  ProjectTreeChangedEvent,
+  RequirementFilesChangedEvent,
+  TerminalInventoryEvent,
+  TranscriptFilesChangedEvent,
+  TranscriptImportedEvent,
+} from '../../shared/types'
 import { IPC } from '../main/ipc'
 
 type AiCommitOutputData = { projectId: string; data: string }
@@ -71,6 +84,12 @@ export function createSubscriptionApi() {
     onTranscriptImported: (cb: (data: TranscriptImportedEvent) => void) => subscribeIpcEvent(IPC.TRANSCRIPT_IMPORTED, cb),
 
     onTranscriptFilesChanged: (cb: (data: TranscriptFilesChangedEvent) => void) => subscribeIpcEvent(IPC.TRANSCRIPT_FILES_CHANGED, cb),
+
+    onRequirementFilesChanged: (cb: (data: RequirementFilesChangedEvent) => void) => subscribeIpcEvent(IPC.REQUIREMENT_FILES_CHANGED, cb),
+
+    onProjectTreeChanged: (cb: (data: ProjectTreeChangedEvent) => void) => subscribeIpcEvent(IPC.PROJECT_FILE_TREE_CHANGED, cb),
+
+    onProjectFileExternalChange: (cb: (data: ProjectFileExternalChangeEvent) => void) => subscribeIpcEvent(IPC.PROJECT_FILE_EXTERNAL_CHANGE, cb),
 
     onBrowserAiProgress: (cb: (data: BrowserAiTaskProgressEvent) => void) => subscribeIpcEvent(IPC.BROWSER_AI_PROGRESS, cb),
 

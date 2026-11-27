@@ -381,8 +381,44 @@ export function useMouseGestureNavigator(): MouseGestureHint {
       state.preloadedPane = null
     }
 
+    const resetTrackingState = () => {
+      const state = stateRef.current
+      setGestureActive(false)
+      state.tracking = false
+      state.activated = false
+      state.moved = false
+      state.startLocked = false
+      state.isHeaderGesture = false
+      state.ignoreRecentInThisGesture = false
+      state.isDetailRouteAtStart = false
+      state.recentDrawerOpenAtStart = false
+      state.historyAnchor = null
+      state.historyDirection = 'back'
+      cancelPanePreload()
+      state.points = []
+    }
+
+    // 页面数据加载占满主线程时，buttons=0 的 mousemove 会被排队处理，而 mouseup 其实已经在队列里；
+    // 立即放弃会把手势整个丢掉。延迟兜底放弃：宽限期内收到 mouseup 就正常完成，收不到再清理。
+    const RELEASE_GRACE_MS = 250
+    let releaseGraceTimer: number | null = null
+    const clearReleaseGrace = () => {
+      if (releaseGraceTimer !== null) {
+        window.clearTimeout(releaseGraceTimer)
+        releaseGraceTimer = null
+      }
+    }
+    const scheduleReleaseGraceAbort = () => {
+      if (releaseGraceTimer !== null) return
+      releaseGraceTimer = window.setTimeout(() => {
+        releaseGraceTimer = null
+        resetTrackingState()
+        clearHint()
+      }, RELEASE_GRACE_MS)
+    }
+
     /**
-     * 舞台上正亮着没访问过的项目面板（四个之一）时，趁拖动先把那个面板的模块拉起来
+     * 舞台上正亮着没访问过的项目面板（见 PROJECT_PANES）时，趁拖动先把那个面板的模块拉起来
      * （intent 走 220ms 防抖），松手时多半已经就绪；换目标或手势结束由 cancelPanePreload 收尾。
      * 学习中心/Markdown/设置这些结构补页不在预热范围内：它们本来就已在首屏路由里，预热没有收益。
      */
@@ -397,6 +433,7 @@ export function useMouseGestureNavigator(): MouseGestureHint {
 
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 2) return
+      clearReleaseGrace()
       const isHeaderGesture = e.ctrlKey || e.metaKey
       // Ctrl/Cmd + right-drag toggles the project header. Pages mounting a
       // SidebarGestureHost capture this sequence in the capture phase and own
@@ -427,42 +464,22 @@ export function useMouseGestureNavigator(): MouseGestureHint {
       stateRef.current.points = []
     }
 
-    const onMouseMove = (e: MouseEvent) => {
+    const advanceTrajectory = (x: number, y: number) => {
       const state = stateRef.current
-      if (!state.tracking) return
-      const allowRecentGesture = !state.ignoreRecentInThisGesture
-
-      if ((e.buttons & 2) === 0) {
-        setGestureActive(false)
-        state.tracking = false
-        state.activated = false
-        state.moved = false
-        state.startLocked = false
-        state.isHeaderGesture = false
-        state.ignoreRecentInThisGesture = false
-        state.isDetailRouteAtStart = false
-        state.recentDrawerOpenAtStart = false
-        state.historyAnchor = null
-        state.historyDirection = 'back'
-        cancelPanePreload()
-        state.points = []
-        clearHint()
-        return
-      }
 
       if (!state.activated && !state.startLocked) {
-        const pressDrift = Math.hypot(e.clientX - state.rawStartX, e.clientY - state.rawStartY)
+        const pressDrift = Math.hypot(x - state.rawStartX, y - state.rawStartY)
         if (pressDrift >= GESTURE_JITTER_LOCK_DISTANCE) {
-          state.startX = e.clientX
-          state.startY = e.clientY
+          state.startX = x
+          state.startY = y
           state.startLocked = true
-          state.lastSampleX = e.clientX
-          state.lastSampleY = e.clientY
+          state.lastSampleX = x
+          state.lastSampleY = y
         }
       }
 
-      state.lastDx = e.clientX - state.startX
-      state.lastDy = e.clientY - state.startY
+      state.lastDx = x - state.startX
+      state.lastDy = y - state.startY
       const movedDistance = Math.hypot(state.lastDx, state.lastDy)
 
       if (!state.activated) {
@@ -471,21 +488,39 @@ export function useMouseGestureNavigator(): MouseGestureHint {
         state.moved = true
         state.points = [
           { x: state.startX, y: state.startY },
-          { x: e.clientX, y: e.clientY },
+          { x, y },
         ]
-        state.lastSampleX = e.clientX
-        state.lastSampleY = e.clientY
+        state.lastSampleX = x
+        state.lastSampleY = y
       } else {
-        const deltaSinceSample = Math.hypot(e.clientX - state.lastSampleX, e.clientY - state.lastSampleY)
+        const deltaSinceSample = Math.hypot(x - state.lastSampleX, y - state.lastSampleY)
         if (deltaSinceSample >= SAMPLE_MIN_DISTANCE) {
-          state.points.push({ x: e.clientX, y: e.clientY })
+          state.points.push({ x, y })
           if (state.points.length > MAX_POINTS) {
             state.points.splice(0, state.points.length - MAX_POINTS)
           }
-          state.lastSampleX = e.clientX
-          state.lastSampleY = e.clientY
+          state.lastSampleX = x
+          state.lastSampleY = y
         }
       }
+    }
+
+    const onMouseMove = (e: MouseEvent) => {
+      const state = stateRef.current
+      if (!state.tracking) return
+      const allowRecentGesture = !state.ignoreRecentInThisGesture
+
+      if ((e.buttons & 2) === 0) {
+        scheduleReleaseGraceAbort()
+        return
+      }
+      clearReleaseGrace()
+
+      // 主线程被数据加载占满时浏览器会把多次 mousemove 合并成最后一个事件，
+      // 中间轨迹要靠 getCoalescedEvents 回放，否则画圈只剩一两个采样点、圆环识别必然失败。
+      const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : []
+      for (const event of coalesced) advanceTrajectory(event.clientX, event.clientY)
+      advanceTrajectory(e.clientX, e.clientY)
 
       if (!state.activated) return
       const cursor = { x: e.clientX, y: e.clientY }
@@ -520,6 +555,7 @@ export function useMouseGestureNavigator(): MouseGestureHint {
 
     const onMouseUp = (e: MouseEvent) => {
       if (e.button !== 2) return
+      clearReleaseGrace()
       const state = stateRef.current
       if (!state.tracking) return
       setGestureActive(false)
@@ -643,19 +679,8 @@ export function useMouseGestureNavigator(): MouseGestureHint {
     }
 
     const onWindowBlur = () => {
-      setGestureActive(false)
-      cancelPanePreload()
-      stateRef.current.tracking = false
-      stateRef.current.activated = false
-      stateRef.current.moved = false
-      stateRef.current.startLocked = false
-      stateRef.current.isHeaderGesture = false
-      stateRef.current.ignoreRecentInThisGesture = false
-      stateRef.current.isDetailRouteAtStart = false
-      stateRef.current.recentDrawerOpenAtStart = false
-      stateRef.current.historyAnchor = null
-      stateRef.current.historyDirection = 'back'
-      stateRef.current.points = []
+      clearReleaseGrace()
+      resetTrackingState()
       hideHintImmediately()
     }
 
@@ -676,6 +701,7 @@ export function useMouseGestureNavigator(): MouseGestureHint {
         frameRef.current = null
       }
       nextHintRef.current = EMPTY_HINT
+      clearReleaseGrace()
       setGestureActive(false)
       cancelPanePreload()
       clearSuppressTimer()

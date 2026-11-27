@@ -1,9 +1,12 @@
 import { ChevronRight, Files, Loader2, Minus, Plus, RefreshCw } from 'lucide-react'
-import { type ReactNode, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
 import { buildChangedFileTree, type ChangedFileTreeNode } from './detail.changedFileTree'
 import { formatGitBadgeCount, getChangeMeta } from './detail.gitOperations'
 import type { DetailGitSnapshot } from './detail.types'
+
+/** 文件树首屏渲染行数：超过部分等滚动接近底部再续渲，避免快照到达时一次长任务卡住输入。 */
+const FILE_TREE_CHUNK_SIZE = 200
 
 type GitChangedFile = DetailGitSnapshot['changedFiles'][number]
 
@@ -24,7 +27,7 @@ type DetailAiCommitFileTreePanelProps = {
   stagingFilePath: string | null
 }
 
-const CHANGE_LETTER: Record<GitChangedFile['kind'], string> = {
+export const CHANGE_LETTER: Record<GitChangedFile['kind'], string> = {
   added: 'A',
   modified: 'M',
   deleted: 'D',
@@ -36,7 +39,7 @@ const CHANGE_LETTER: Record<GitChangedFile['kind'], string> = {
   unknown: '?',
 }
 
-const CHANGE_CLASS: Record<GitChangedFile['kind'], string> = {
+export const CHANGE_CLASS: Record<GitChangedFile['kind'], string> = {
   added: 'text-[color:var(--color-success)]',
   untracked: 'text-[color:var(--color-success)]',
   deleted: 'text-[color:var(--color-destructive)]',
@@ -74,6 +77,7 @@ function FileTreeFileRow({
   lastViewed,
   onSelectFile,
   onSetFileStaged,
+  rowRef,
   stagingFilePath,
 }: {
   active: boolean
@@ -83,6 +87,7 @@ function FileTreeFileRow({
   lastViewed: boolean
   onSelectFile: (filePath: string) => void
   onSetFileStaged: (file: GitChangedFile, stage: boolean) => Promise<void> | void
+  rowRef: (element: HTMLDivElement | null) => void
   stagingFilePath: string | null
 }) {
   const { t } = useI18n()
@@ -93,13 +98,15 @@ function FileTreeFileRow({
   const actionsLocked = Boolean(stagingFilePath) || Boolean(bulkStageAction)
 
   return (
-    <div className={`group flex min-w-0 items-center gap-0.5 rounded-[8px] pr-0.5 transition-colors ${active ? 'bg-[color:var(--color-primary)]/10 text-[color:var(--color-primary)]' : 'hover:bg-[color:var(--color-accent)]'}`}>
+    <div
+      ref={rowRef}
+      className={`group flex min-w-0 items-center gap-0.5 rounded-[8px] pr-0.5 transition-colors ${active ? 'bg-[color:var(--color-primary)]/10 text-[color:var(--color-primary)]' : lastViewed ? 'bg-[color:var(--color-primary)]/5 hover:bg-[color:var(--color-primary)]/10' : 'hover:bg-[color:var(--color-accent)]'}`}
+    >
       <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 py-[5px] text-left" style={{ paddingLeft: depth * 12 + 6 }} onClick={() => onSelectFile(file.path)} title={file.originalPath ? `${file.path} ← ${file.originalPath}` : file.path}>
         <span className={`w-[13px] shrink-0 text-center font-mono text-[10.5px] font-semibold leading-5 ${CHANGE_CLASS[file.kind]}`} title={meta.label}>
           {CHANGE_LETTER[file.kind]}
         </span>
-        <span className={`min-w-0 flex-1 truncate font-mono text-[12px] leading-5 ${active ? 'text-[color:var(--color-primary)]' : 'text-[color:var(--color-foreground)]'}`}>{file.path.split('/').pop() || file.path}</span>
-        {lastViewed && <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-[color:var(--color-primary)]/55" />}
+        <span className={`min-w-0 flex-1 truncate font-mono text-[12px] leading-5 ${active || lastViewed ? 'text-[color:var(--color-primary)]' : 'text-[color:var(--color-foreground)]'}`}>{file.path.split('/').pop() || file.path}</span>
         {isBusy && <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[color:var(--color-muted-foreground)]" />}
       </button>
       <div className={`flex shrink-0 items-center gap-0.5 ${active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'}`}>
@@ -149,6 +156,42 @@ export function DetailAiCommitFileTreePanel({
   const { t } = useI18n()
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set())
   const tree = useMemo(() => buildChangedFileTree(changedFiles), [changedFiles])
+  // 扁平化可见行（跳过折叠目录子树），配合 visibleCount 分块渲染，把快照到达时的单次长任务切碎。
+  const rows = useMemo(() => {
+    const out: { depth: number; node: ChangedFileTreeNode }[] = []
+    const walk = (nodes: ChangedFileTreeNode[], depth: number) => {
+      for (const node of nodes) {
+        out.push({ depth, node })
+        if (node.kind === 'dir' && !collapsedDirs.has(node.path)) walk(node.children, depth + 1)
+      }
+    }
+    walk(tree, 0)
+    return out
+  }, [tree, collapsedDirs])
+  const [visibleCount, setVisibleCount] = useState(FILE_TREE_CHUNK_SIZE)
+  // 选中文件可能在轨上/树外被点选（如折叠状态位），需要把它滚回树的视口里。
+  const treeScrollRef = useRef<HTMLDivElement | null>(null)
+  const rowRefsRef = useRef(new Map<string, HTMLDivElement>())
+  const sentinelRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    setVisibleCount(FILE_TREE_CHUNK_SIZE)
+  }, [rows])
+  const activeRowIndex = activeFilePath ? rows.findIndex((row) => row.node.kind === 'file' && row.node.file.path === activeFilePath) : -1
+  useEffect(() => {
+    if (activeRowIndex >= visibleCount) setVisibleCount(activeRowIndex + FILE_TREE_CHUNK_SIZE)
+  }, [activeRowIndex, visibleCount])
+  useEffect(() => {
+    if (!activeFilePath) return
+    const row = rowRefsRef.current.get(activeFilePath)
+    if (!row) return
+    const scroller = treeScrollRef.current
+    if (!scroller) return
+    const rowBox = row.getBoundingClientRect()
+    const scrollerBox = scroller.getBoundingClientRect()
+    if (rowBox.top < scrollerBox.top || rowBox.bottom > scrollerBox.bottom) {
+      scroller.scrollTop += rowBox.top - scrollerBox.top - (scrollerBox.height - rowBox.height) / 2
+    }
+  }, [activeFilePath, rows, visibleCount])
   const stagedCount = changedFiles.filter((file) => file.staged).length
   const unstagedCount = changedFiles.filter((file) => file.unstaged).length
   const untrackedCount = changedFiles.filter((file) => file.scope === 'untracked').length
@@ -165,35 +208,53 @@ export function DetailAiCommitFileTreePanel({
     })
   }
 
-  const renderNodes = (nodes: ChangedFileTreeNode[], depth: number): ReactNode =>
-    nodes.map((node) => {
-      if (node.kind === 'file') {
-        return (
-          <FileTreeFileRow
-            key={`f:${node.file.path}`}
-            active={activeFilePath === node.file.path}
-            bulkStageAction={bulkStageAction}
-            depth={depth}
-            file={node.file}
-            lastViewed={lastViewedFilePath === node.file.path && activeFilePath !== node.file.path}
-            onSelectFile={onSelectFile}
-            onSetFileStaged={onSetFileStaged}
-            stagingFilePath={stagingFilePath}
-          />
-        )
-      }
-      const collapsed = collapsedDirs.has(node.path)
+  const hasMoreRows = rows.length > visibleCount
+  useEffect(() => {
+    if (!hasMoreRows) return
+    const node = sentinelRef.current
+    const root = treeScrollRef.current
+    if (!node || !root) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setVisibleCount((prev) => prev + FILE_TREE_CHUNK_SIZE)
+      },
+      { root, rootMargin: '200px' },
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [hasMoreRows, rows])
+
+  const renderRow = ({ depth, node }: { depth: number; node: ChangedFileTreeNode }) => {
+    if (node.kind === 'file') {
       return (
-        <div key={`d:${node.path}`}>
-          <button type="button" className="flex w-full min-w-0 items-center gap-1 rounded-[8px] py-[4px] pr-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]" style={{ paddingLeft: depth * 12 + 6 }} onClick={() => toggleDir(node.path)} aria-expanded={!collapsed} title={node.path}>
-            <ChevronRight className={`h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)] transition-transform ${collapsed ? '' : 'rotate-90'}`} />
-            <span className="min-w-0 flex-1 truncate text-[12px] font-medium leading-5 text-[color:var(--color-foreground)]">{node.name}</span>
-            <span className="shrink-0 font-mono text-[9.5px] text-[color:var(--color-muted-foreground)]">{node.fileCount}</span>
-          </button>
-          {!collapsed && renderNodes(node.children, depth + 1)}
-        </div>
+        <FileTreeFileRow
+          key={`f:${node.file.path}`}
+          active={activeFilePath === node.file.path}
+          bulkStageAction={bulkStageAction}
+          depth={depth}
+          file={node.file}
+          lastViewed={lastViewedFilePath === node.file.path && activeFilePath !== node.file.path}
+          onSelectFile={onSelectFile}
+          onSetFileStaged={onSetFileStaged}
+          rowRef={(element) => {
+            if (element) rowRefsRef.current.set(node.file.path, element)
+            else rowRefsRef.current.delete(node.file.path)
+          }}
+          stagingFilePath={stagingFilePath}
+        />
       )
-    })
+    }
+    const collapsed = collapsedDirs.has(node.path)
+    return (
+      <div key={`d:${node.path}`}>
+        <button type="button" className="flex w-full min-w-0 items-center gap-1 rounded-[8px] py-[4px] pr-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]" style={{ paddingLeft: depth * 12 + 6 }} onClick={() => toggleDir(node.path)} aria-expanded={!collapsed} title={node.path}>
+          <ChevronRight className={`h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)] transition-transform ${collapsed ? '' : 'rotate-90'}`} />
+          <span className="min-w-0 flex-1 truncate text-[12px] font-medium leading-5 text-[color:var(--color-foreground)]">{node.name}</span>
+          <span className="shrink-0 font-mono text-[9.5px] text-[color:var(--color-muted-foreground)]">{node.fileCount}</span>
+        </button>
+      </div>
+    )
+  }
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
@@ -254,7 +315,7 @@ export function DetailAiCommitFileTreePanel({
       )}
       {fileActionError && <div className="mx-4 mb-2 shrink-0 rounded-[10px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive-background)] px-2.5 py-1.5 text-[10.5px] text-[color:var(--color-destructive)]">{fileActionError}</div>}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
+      <div ref={treeScrollRef} className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
         {gitSnapshotLoading ? (
           <div className="git-panel-loading-surface flex flex-col gap-1 px-1.5 pt-1">
             <div className="git-panel-skeleton h-3 w-24 rounded" />
@@ -270,8 +331,11 @@ export function DetailAiCommitFileTreePanel({
               <p className="mt-1 text-[10.5px] leading-4 text-[color:var(--color-muted-foreground)]">{t('detail.workingTreeSuppressedDescription')}</p>
             </div>
           </div>
-        ) : changedFiles.length > 0 ? (
-          renderNodes(tree, 0)
+        ) : rows.length > 0 ? (
+          <>
+            {rows.slice(0, visibleCount).map(renderRow)}
+            {hasMoreRows ? <div ref={sentinelRef} aria-hidden className="h-1" /> : null}
+          </>
         ) : (
           <div className="flex h-full items-center justify-center px-3 text-center">
             <div>

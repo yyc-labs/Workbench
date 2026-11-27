@@ -5,11 +5,11 @@ import { basename } from 'path'
 import { isLikelyWslEntrypointPath, shouldUseWslForRuntimeEntrypoint } from '../../../../shared/runtimeEntrypoint'
 import type { AiEnvironmentConfig, AiExecutionMode, AiRuntimeProfile, RuntimeDiagnostics, RuntimeSessionInfo } from '../../../../shared/types'
 import { normalizeWindowsHostPath } from '../../host-path'
-import { buildWindowsTerminalShellLaunch } from '../../shell/windows-shell'
+import { buildWindowsTerminalShellLaunch, resolveWindowsTerminalShell } from '../../shell/windows-shell'
 import { tmuxManager } from '../../tmux-manager'
 import { wslBridge } from '../../wsl-bridge'
 import type { AiExecutionProvider } from '../provider-types'
-import { buildEnvPrefix, buildProfileAwareSessionName, buildProfileCommandLine, buildRuntimeProfileEnv, quoteWindowsShellArg } from '../runtime-profile-launch'
+import { buildEnvPrefix, buildProfileAwareSessionName, buildProfileCommandLine, buildRuntimeProfileEnv, quotePowerShellShellArg, quoteWindowsShellArg } from '../runtime-profile-launch'
 
 function quoteBashSingle(input: string): string {
   return input.replace(/'/g, "'\\''")
@@ -323,7 +323,9 @@ export const customScriptProvider: AiExecutionProvider = {
     const targetEnvironment: 'host' | 'wsl' = context.capability.hostPlatform === 'windows' && (profileCommand ? isLikelyWslEntrypointPath(entrypoint) : shouldUseWslForConfigEntrypoint(context.config)) ? 'wsl' : 'host'
     const resolvedProjectPath = resolveProjectPathArg(input.projectPath, context.capability.hostPlatform, targetEnvironment, context.config.wslDistro || context.capability.wslDistro)
     const startArgs = profileCommand ? [] : buildRuntimeScriptArgs(input, resolvedProjectPath, Boolean(context.config.runtimePassProjectPath))
-    const commandLine = profileCommand ? buildProfileCommandLine(input.profile, input.cli, resolvedProjectPath, context.capability.hostPlatform === 'windows' && targetEnvironment === 'host' ? quoteWindowsShellArg : undefined) : buildBashWrappedExec(entrypoint, startArgs)
+    // 宿主终端可能是 cmd（双引号语义）也可能是 pwsh（不认 \" 转义，必须单引号字面量），按实际解析出的 shell 选引号函数。
+    const hostQuoteArg = context.capability.hostPlatform === 'windows' && targetEnvironment === 'host' ? (resolveWindowsTerminalShell(context.config.shell).kind === 'cmd' ? quoteWindowsShellArg : quotePowerShellShellArg) : undefined
+    const commandLine = profileCommand ? buildProfileCommandLine(input.profile, input.cli, resolvedProjectPath, hostQuoteArg) : buildBashWrappedExec(entrypoint, startArgs)
     const sessionHint = buildProfileAwareSessionName(input.projectPath, input.profile, input.cli, buildSessionHint, resolvedProjectPath)
     const launchEnv = profileCommand
       ? buildRuntimeProfileEnv({

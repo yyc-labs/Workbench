@@ -133,6 +133,15 @@ export function completePreviousSteps(steps: AiStepState[], untilKey: AiStepKey)
   })
 }
 
+export function finalizeFlowAsSuccess(steps: AiStepState[]): AiStepState[] {
+  return steps.map((step) => ({ ...step, status: 'success' }))
+}
+
+function isBenignWarningLine(line: string): boolean {
+  const lower = line.toLowerCase()
+  return lower.includes('warning:') || lower.includes('lf will be replaced by crlf') || lower.includes('crlf will be replaced by lf')
+}
+
 export function parseAiFlowLine(rawLine: string, steps: AiStepState[]): AiStepState[] {
   const line = stripAnsi(rawLine).trim()
   let next = steps
@@ -185,9 +194,9 @@ export function parseAiFlowLine(rawLine: string, steps: AiStepState[]): AiStepSt
     next = applyStep(next, 'done', 'success', line)
   }
   if (line.includes('[AI Commit] finished with code 0')) {
-    next = applyStep(next, 'done', 'success', line)
+    next = finalizeFlowAsSuccess(next)
   }
-  if (line.includes('failed') || line.includes('error') || line.includes('Error:') || line.includes('Exception')) {
+  if (!isBenignWarningLine(line) && (line.includes('failed') || line.includes('error') || line.includes('Error:') || line.includes('Exception'))) {
     const runningStep = [...next].reverse().find((s) => s.status === 'running')
     if (runningStep) {
       next = applyStep(next, runningStep.key, 'error', line)
@@ -272,7 +281,7 @@ export function restoreAiState(snapshot: AiCommitRestoreResult): {
   const rawText = snapshot.output || ''
   let steps = parseFlowStepsFromOutput(rawText)
   if (snapshot.status === 'success') {
-    steps = applyStep(completePreviousSteps(steps, 'done'), 'done', 'success')
+    steps = finalizeFlowAsSuccess(steps)
   } else if (snapshot.status === 'error') {
     const running = [...steps].reverse().find((s) => s.status === 'running')
     steps = running ? applyStep(steps, running.key, 'error') : applyStep(steps, 'done', 'error')

@@ -15,6 +15,12 @@ export function createProjectFileInvokeApi() {
 
     listProjectDirectoryFiles: (projectPath: string, directoryRelativePath: string | null) => ipcRenderer.invoke(IPC.PROJECT_FILE_TREE_DIRECTORY, projectPath, directoryRelativePath),
 
+    watchProjectTree: (projectPath: string) => ipcRenderer.invoke(IPC.PROJECT_FILE_TREE_WATCH_START, projectPath),
+
+    unwatchProjectTree: (projectPath: string) => ipcRenderer.invoke(IPC.PROJECT_FILE_TREE_WATCH_STOP, projectPath),
+
+    focusProjectFile: (projectPath: string, relativePath: string | null) => ipcRenderer.invoke(IPC.PROJECT_FILE_FOCUS, projectPath, relativePath),
+
     searchProjectFiles: (projectPath: string, query: string, folderRelativePath?: string) => ipcRenderer.invoke(IPC.PROJECT_FILE_SEARCH, projectPath, query, folderRelativePath),
 
     searchProjectDirectories: (projectPath: string, query: string, folderRelativePath?: string) => ipcRenderer.invoke(IPC.PROJECT_FILE_SEARCH_DIRECTORIES, projectPath, query, folderRelativePath) as Promise<ProjectFileNode[]>,

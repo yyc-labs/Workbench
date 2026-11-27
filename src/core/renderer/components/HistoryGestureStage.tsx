@@ -1,4 +1,4 @@
-import { Bot, Code2, FileText, FileType2, FolderOpen, GraduationCap, Home, type LucideIcon, MessagesSquare, MoveLeft, MoveRight, Route as RouteIcon, Settings } from 'lucide-react'
+import { Bot, Code2, FileText, FileType2, FolderOpen, GraduationCap, Home, ListChecks, type LucideIcon, MessagesSquare, MoveLeft, MoveRight, Route as RouteIcon, Settings } from 'lucide-react'
 import { type ReactNode, useMemo } from 'react'
 import type { HistoryGesturePreview } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
@@ -14,6 +14,7 @@ const iconMap: Record<RouteHistoryIcon, LucideIcon> = {
   ai: Bot,
   transcript: FileText,
   sessions: MessagesSquare,
+  requirements: ListChecks,
   settings: Settings,
   route: RouteIcon,
 }

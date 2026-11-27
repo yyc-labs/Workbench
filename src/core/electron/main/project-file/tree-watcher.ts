@@ -1,0 +1,276 @@
+import * as fs from 'node:fs'
+import type { ProjectFileExternalChangeEvent, ProjectTreeChangedEvent } from '../../../shared/types'
+import { isExcludedDirectory, resolveRoot, toPosixRelativePath } from './shared'
+import { getProjectFileExclusions, invalidateProjectFileListCache } from './tree-service'
+
+/** 外部批量写入（git checkout、资源管理器拷贝）会连发事件，聚合成一个平稳窗口再通知 renderer。 */
+const TREE_WATCH_DEBOUNCE_MS = 700
+
+/**
+ * 聚焦文件外部变更的防抖窗口：比结构刷新更短，让「文件在别处被改了」的提示更及时；
+ * 同时足以把 git checkout、格式化器等连发合并成一次通知。
+ */
+const FOCUS_CHANGE_DEBOUNCE_MS = 300
+
+/**
+ * 自身保存的抑制窗口：renderer 经 writeProjectFile 落盘后，fs.watch 会回吐一个 change 事件。
+ * 该窗口内命中同一文件的事件视为自写，不外发，避免「自己改的文件把自己提示一遍/清撤销栈」。
+ */
+const SELF_WRITE_SUPPRESS_MS = 1500
+
+/**
+ * renderer 卸载（路由离开 code 页）后监听器继续存活的宽限期，与代码树内存快照 TTL（5 分钟）对齐：
+ * 窗口内重新 watch 复用句柄并补交攒下的变更；超时才真正关闭。
+ */
+const TREE_WATCH_GRACE_MS = 5 * 60_000
+
+interface WatchEntry {
+  watcher: fs.FSWatcher
+  /** 防抖聚合窗口定时器。 */
+  timer: NodeJS.Timeout | null
+  /** refCount 归零后的宽限期定时器。 */
+  graceTimer: NodeJS.Timeout | null
+  directories: Set<string>
+  rootChanged: boolean
+  /** refCount 为 0（无 renderer 订阅者）期间累积的结构变更，下次 watch 时补交。 */
+  pendingDirectories: Set<string>
+  pendingRootChanged: boolean
+  refCount: number
+  /**
+   * 当前编辑器聚焦的文件（posix 相对路径）；null 表示无聚焦文件。
+   * 只在该文件被外部改动时发内容变更事件，避免构建产物/日志写入形成噪音。
+   */
+  focusRelativePath: string | null
+  /** 聚焦文件变更的防抖定时器。 */
+  focusTimer: NodeJS.Timeout | null
+  /** 近期由本应用 writeProjectFile 写入的文件 → 写入时刻，用于抑制自写回吐的事件。 */
+  selfWrites: Map<string, number>
+}
+
+/** 与 renderer 传参口径一致：trim + 反斜杠转正斜杠 + 去掉冗余前导 ./ 与 /。 */
+function normalizeFocusRelativePath(value: string | null | undefined): string | null {
+  const normalized = toPosixRelativePath((value ?? '').trim())
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/^\/+/, '')
+  return normalized || null
+}
+
+/**
+ * 项目文件监听的轻量实现：每个项目一个递归 fs.watch（Windows/macOS 原生支持，
+ * 单目录句柄），采集两类信号——
+ * 1. rename（增删/重命名）折算成受影响的父目录集合，防抖后通知 renderer 做增量刷新；
+ * 2. 聚焦文件（renderer 声明的当前打开文件）的 change 事件，防抖后单独通知，
+ *    供 renderer 做外部变更提示/重载，替代 renderer 侧的 mtime 轮询。
+ * 失败（WSL 9P、权限）静默降级，由 renderer 现有低频轮询兜底。
+ */
+export class ProjectTreeWatcher {
+  private readonly entries = new Map<string, WatchEntry>()
+
+  constructor(
+    private readonly onChanged: (event: ProjectTreeChangedEvent) => void,
+    private readonly onExternalFileChange: (event: ProjectFileExternalChangeEvent) => void = () => {},
+  ) {}
+
+  /** 幂等挂监听，同路径重复调用只增引用计数；宽限期内复用句柄并补交断档期间的变更。 */
+  watch(projectPath: string): void {
+    const key = projectPath.trim()
+    if (!key) return
+    // 全局至多一个活跃 watcher：单窗口同一时刻只有一个项目页在被看，
+    // 旧项目（含宽限期内的）句柄即刻释放，性能占用钉死在 1；跨项目空窗由挂载陈旧检查兜底。
+    for (const otherKey of Array.from(this.entries.keys())) {
+      if (otherKey !== key) this.release(otherKey)
+    }
+    const existing = this.entries.get(key)
+    if (existing) {
+      existing.refCount += 1
+      if (existing.graceTimer) {
+        clearTimeout(existing.graceTimer)
+        existing.graceTimer = null
+      }
+      this.deliverPending(key, existing)
+      return
+    }
+    try {
+      const watcher = fs.watch(key, { recursive: true }, (eventType, filename) => {
+        this.handleEvent(key, eventType, filename)
+      })
+      watcher.on('error', () => this.release(key))
+      this.entries.set(key, { watcher, timer: null, graceTimer: null, directories: new Set(), rootChanged: false, pendingDirectories: new Set(), pendingRootChanged: false, refCount: 1, focusRelativePath: null, focusTimer: null, selfWrites: new Map() })
+    } catch (error) {
+      // 监听是 best-effort：失败时保持现状（TTL 兜底），不影响树的其他链路。留日志便于排查「没监听上」。
+      console.warn(`[project-tree] fs.watch failed for ${key}:`, error)
+    }
+  }
+
+  unwatch(projectPath: string): void {
+    const key = projectPath.trim()
+    const entry = this.entries.get(key)
+    if (!entry) return
+    entry.refCount -= 1
+    if (entry.refCount > 0) return
+    // 宽限期：路由往返（如需求页）不应断监听；窗口内重新 watch 复用句柄并补交变更，超时才释放。
+    if (entry.graceTimer) clearTimeout(entry.graceTimer)
+    entry.graceTimer = setTimeout(() => this.release(key), TREE_WATCH_GRACE_MS)
+  }
+
+  stopAll(): void {
+    for (const key of Array.from(this.entries.keys())) this.release(key)
+  }
+
+  /**
+   * 登记/清除当前编辑器聚焦的文件。传 null 清除。
+   * 聚焦切换不重置已有 watcher，只改 entry 上的匹配目标与待触发定时器。
+   */
+  setFocus(projectPath: string, relativePath: string | null): void {
+    const key = projectPath.trim()
+    if (!key) return
+    const entry = this.entries.get(key)
+    if (!entry) return
+    const next = normalizeFocusRelativePath(relativePath)
+    if (entry.focusRelativePath === next) return
+    entry.focusRelativePath = next
+    // 切文件时丢弃上一文件攒下的待触发通知，避免延迟到定时器里的旧事件落到新文件上。
+    if (entry.focusTimer) {
+      clearTimeout(entry.focusTimer)
+      entry.focusTimer = null
+    }
+  }
+
+  /**
+   * 标记一次「本应用自己写入」：随后的 fs.watch 回吐事件在抑制窗口内命中同文件时不外发，
+   * 避免保存动作触发外部变更提示或以基线重置的名义清空撤销栈。
+   */
+  noteSelfWrite(projectPath: string, relativePath: string | null): void {
+    const key = projectPath.trim()
+    if (!key) return
+    const entry = this.entries.get(key)
+    if (!entry) return
+    const normalized = normalizeFocusRelativePath(relativePath)
+    if (!normalized) return
+    const now = Date.now()
+    entry.selfWrites.set(normalized, now)
+    // 顺带清理过期记录，Map 只保留抑制窗口内的条目。
+    for (const [path, at] of entry.selfWrites) {
+      if (now - at > SELF_WRITE_SUPPRESS_MS) entry.selfWrites.delete(path)
+    }
+  }
+
+  private isSelfWrite(entry: WatchEntry, relativePath: string): boolean {
+    const at = entry.selfWrites.get(relativePath)
+    if (at === undefined) return false
+    if (Date.now() - at > SELF_WRITE_SUPPRESS_MS) {
+      entry.selfWrites.delete(relativePath)
+      return false
+    }
+    return true
+  }
+
+  private scheduleFocusNotify(key: string, entry: WatchEntry, relativePath: string): void {
+    // 无订阅者（宽限期）时不发事件：renderer 重挂时会主动核对一次，无需欠账。
+    if (entry.refCount <= 0) return
+    if (entry.focusTimer) clearTimeout(entry.focusTimer)
+    entry.focusTimer = setTimeout(() => {
+      entry.focusTimer = null
+      const current = this.entries.get(key)
+      // 定时器到点时聚焦可能已切走；只在仍指向同一文件时才通知。
+      if (!current || current !== entry || current.focusRelativePath !== relativePath) return
+      // 抑制判定放在防抖到点时：自写标记已过窗的后续变更（如保存后格式化器接着改）仍能通知。
+      if (this.isSelfWrite(current, relativePath)) return
+      try {
+        this.onExternalFileChange({ projectPath: key, relativePath })
+      } catch {
+        /* listener failure must not break the watcher */
+      }
+    }, FOCUS_CHANGE_DEBOUNCE_MS)
+  }
+
+  private release(key: string): void {
+    const entry = this.entries.get(key)
+    if (!entry) return
+    if (entry.timer) clearTimeout(entry.timer)
+    if (entry.focusTimer) clearTimeout(entry.focusTimer)
+    if (entry.graceTimer) clearTimeout(entry.graceTimer)
+    try {
+      entry.watcher.close()
+    } catch {
+      /* already gone */
+    }
+    this.entries.delete(key)
+  }
+
+  private handleEvent(key: string, eventType: string, filename: string | null): void {
+    const entry = this.entries.get(key)
+    if (!entry) return
+    if (!filename) {
+      entry.rootChanged = true
+      this.scheduleNotify(key)
+      return
+    }
+    const segments = toPosixRelativePath(filename).split('/').filter(Boolean)
+    if (segments.length === 0) return
+    const exclusions = getProjectFileExclusions()
+    if (segments.some((segment) => isExcludedDirectory(segment, exclusions))) return
+
+    // 聚焦文件的内容改写：不参与目录结构刷新，但单独走外部变更通知链路。
+    // rename 命中聚焦文件（被删除/改名）同样通知，由 renderer 侧 stat 比对判定后果。
+    const relativePath = segments.join('/')
+    if (entry.focusRelativePath === relativePath && (eventType === 'change' || eventType === 'rename')) {
+      this.scheduleFocusNotify(key, entry, relativePath)
+    }
+
+    // 树只关心形状变化；非 rename 的内容改写不改变目录结构。
+    if (eventType !== 'rename') return
+    if (segments.length === 1) entry.rootChanged = true
+    else entry.directories.add(segments.slice(0, -1).join('/'))
+    this.scheduleNotify(key)
+  }
+
+  private scheduleNotify(key: string): void {
+    const entry = this.entries.get(key)
+    if (!entry) return
+    if (entry.timer) clearTimeout(entry.timer)
+    entry.timer = setTimeout(() => {
+      entry.timer = null
+      this.flush(key, entry)
+    }, TREE_WATCH_DEBOUNCE_MS)
+  }
+
+  private flush(key: string, entry: WatchEntry): void {
+    if (!this.entries.has(key)) return
+    const rootChanged = entry.rootChanged
+    const directories = Array.from(entry.directories)
+    entry.rootChanged = false
+    entry.directories.clear()
+    if (!rootChanged && directories.length === 0) return
+    // 结构已变，主进程文件清单缓存过期：让文件/目录搜索下次重新扫描。
+    void resolveRoot(key)
+      .then((rootRealPath) => invalidateProjectFileListCache(rootRealPath))
+      .catch(() => {
+        /* 路径已不可用：缓存会随 TTL 自然过期 */
+      })
+    if (entry.refCount > 0) {
+      this.notify(key, rootChanged, directories)
+      return
+    }
+    // 无订阅者（宽限期）：先欠着，watch 时补交。
+    entry.pendingRootChanged ||= rootChanged
+    for (const directoryRelativePath of directories) entry.pendingDirectories.add(directoryRelativePath)
+  }
+
+  private deliverPending(key: string, entry: WatchEntry): void {
+    const rootChanged = entry.pendingRootChanged
+    const directories = Array.from(entry.pendingDirectories)
+    entry.pendingRootChanged = false
+    entry.pendingDirectories.clear()
+    if (!rootChanged && directories.length === 0) return
+    this.notify(key, rootChanged, directories)
+  }
+
+  private notify(key: string, rootChanged: boolean, directories: string[]): void {
+    try {
+      this.onChanged({ projectPath: key, rootChanged, directories })
+    } catch {
+      /* listener failure must not break the watcher */
+    }
+  }
+}

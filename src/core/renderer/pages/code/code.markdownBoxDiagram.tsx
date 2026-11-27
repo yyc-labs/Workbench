@@ -1,7 +1,5 @@
 import type { CSSProperties, ComponentPropsWithoutRef, SVGProps } from 'react'
-import { MONO_FONT_STACK } from '../../lib/fonts'
 
-const BOX_DIAGRAM_FONT_STACK = MONO_FONT_STACK
 const BOX_DIAGRAM_BASE_CELL_WIDTH = 18
 const BOX_DIAGRAM_BASE_ROW_HEIGHT = 28
 const BOX_DIAGRAM_TEXT_BASELINE_RATIO = 0.7
@@ -348,5 +346,3 @@ export function BoxDiagramBlock({ className, lines, children: _children, ...prop
     </div>
   )
 }
-
-export const BOX_DIAGRAM_FONT_FAMILY = BOX_DIAGRAM_FONT_STACK

@@ -1,8 +1,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { IDisposable, editor as MonacoEditor } from 'monaco-editor'
 import { useEffectiveTheme } from '../hooks/useEffectiveTheme'
+import { useMonacoEditorFontSize } from '../hooks/useMonacoEditorFontSize'
 import { MONO_FONT_STACK } from '../lib/fonts'
 import { installMonacoFindWidgetHoverGuard, getMonacoOverflowWidgetsContainer, syncMonacoOverflowWidgetsTheme, type MonacoThemeName } from '../lib/monacoEnvironment'
+import { monacoLineHeightForFontSize } from '../lib/monacoFontPreference'
 import { loadMonacoEditorModule } from '../lib/monacoPreload'
 
 export type MonacoTextViewerHiddenLineRange = {
@@ -68,9 +70,13 @@ function createMonacoModelUri(modelNamespace: string, filePath: string): string 
 }
 
 export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextViewerProps>(function MonacoTextViewer(
-  { value, filePath, language, readOnly, modelNamespace, onChange, onSave, prepareMonaco, fontFamily = MONO_FONT_STACK, fontSize = 12.5, lineHeight = 20, padding = { top: 10, bottom: 10 }, stickyScroll = false, focusOnReveal = true, contentWidget = null, hiddenLineRanges = [] },
+  { value, filePath, language, readOnly, modelNamespace, onChange, onSave, prepareMonaco, fontFamily = MONO_FONT_STACK, fontSize: fontSizeOverride, lineHeight: lineHeightOverride, padding = { top: 10, bottom: 10 }, stickyScroll = false, focusOnReveal = true, contentWidget = null, hiddenLineRanges = [] },
   ref,
 ) {
+  // 与 diff 编辑器同源：调用方不指定字号时跟随「编辑器字号」偏好，避免抽屉与对比视图两套尺寸。
+  const preferenceFontSize = useMonacoEditorFontSize()
+  const fontSize = fontSizeOverride ?? preferenceFontSize
+  const lineHeight = lineHeightOverride ?? monacoLineHeightForFontSize(fontSize)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRuntimeRef = useRef({
     editor: null as MonacoEditor.IStandaloneCodeEditor | null,
@@ -434,6 +440,10 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
     const model = runtime.model
     if (!model) return
     if (model.getValue() === value) return
+    // EOL 归一比较：避免因行尾符差异误触 setValue 清空撤销栈
+    const normalizedModel = model.getValue().replace(/\r\n/g, '\n')
+    const normalizedValue = value.replace(/\r\n/g, '\n')
+    if (normalizedModel === normalizedValue) return
     runtime.syncGuard = true
     model.setValue(value)
     runtime.syncGuard = false

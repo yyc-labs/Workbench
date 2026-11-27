@@ -29,6 +29,7 @@ import type {
   FloatingTerminalToggleAccelerator,
   LaunchOnLoginDisplayMode,
   ProjectFileExclusionsConfig,
+  RequirementDispatchConfig,
   SavedProject,
   ShortcutPreferencesConfig,
 } from '../../shared/types'
@@ -811,6 +812,17 @@ function normalizeShortcutPreferences(value: AppConfig['shortcutPreferences'] | 
   }
 }
 
+/** 需求池偏好：只保留非空字符串的默认 Agent 名与合法通道值，其余回落为未设置。 */
+function normalizeRequirementDispatchConfig(value: AppConfig['requirementDispatch'] | unknown): RequirementDispatchConfig {
+  const raw = value && typeof value === 'object' ? (value as Partial<RequirementDispatchConfig>) : {}
+  const defaultAgent = typeof raw.defaultAgent === 'string' ? raw.defaultAgent.trim() : ''
+  const composerSource = raw.composerSource === 'model' || raw.composerSource === 'cli' ? raw.composerSource : undefined
+  const normalized: RequirementDispatchConfig = {}
+  if (defaultAgent) normalized.defaultAgent = defaultAgent
+  if (composerSource) normalized.composerSource = composerSource
+  return normalized
+}
+
 /** 终端集合面板几何归一化：sizeRatio clamp [0.2,0.8]、旧 free 停靠迁移为 bottom；旧实例数组整体丢弃。 */
 function normalizeFloatingPanel(value: unknown): FloatingTerminalPanelState | undefined {
   if (value === undefined) return undefined
@@ -952,6 +964,7 @@ export function loadConfig(): AppConfig {
       aiGateway: normalizeAiGatewayConfig(parsed.aiGateway),
       browserAi: normalizeBrowserAiConfig(parsed.browserAi),
       shortcutPreferences: normalizeShortcutPreferences(parsed.shortcutPreferences),
+      requirementDispatch: normalizeRequirementDispatchConfig(parsed.requirementDispatch),
       quickActions: normalizeQuickActions(parsed.quickActions),
       cacheLocation: normalizeCacheLocationConfig(parsed.cacheLocation),
       codeFileExclusions: normalizeCodeFileExclusions(parsed.codeFileExclusions),
@@ -1007,6 +1020,7 @@ export function loadConfig(): AppConfig {
       aiGateway: normalizeAiGatewayConfig(DEFAULT_CONFIG.aiGateway),
       browserAi: normalizeBrowserAiConfig(DEFAULT_CONFIG.browserAi),
       shortcutPreferences: normalizeShortcutPreferences(DEFAULT_CONFIG.shortcutPreferences),
+      requirementDispatch: normalizeRequirementDispatchConfig(DEFAULT_CONFIG.requirementDispatch),
       quickActions: normalizeQuickActions(DEFAULT_CONFIG.quickActions),
       cacheLocation: normalizeCacheLocationConfig(DEFAULT_CONFIG.cacheLocation),
       codeFileExclusions: normalizeCodeFileExclusions(DEFAULT_CONFIG.codeFileExclusions),
@@ -1061,6 +1075,7 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
     aiGateway: Object.prototype.hasOwnProperty.call(partial, 'aiGateway') ? normalizeAiGatewayConfig(partial.aiGateway) : normalizeAiGatewayConfig(current.aiGateway),
     browserAi: Object.prototype.hasOwnProperty.call(partial, 'browserAi') ? normalizeBrowserAiConfig(partial.browserAi) : normalizeBrowserAiConfig(current.browserAi),
     shortcutPreferences: Object.prototype.hasOwnProperty.call(partial, 'shortcutPreferences') ? normalizeShortcutPreferences(partial.shortcutPreferences) : normalizeShortcutPreferences(current.shortcutPreferences),
+    requirementDispatch: Object.prototype.hasOwnProperty.call(partial, 'requirementDispatch') ? normalizeRequirementDispatchConfig(partial.requirementDispatch) : normalizeRequirementDispatchConfig(current.requirementDispatch),
     quickActions: Object.prototype.hasOwnProperty.call(partial, 'quickActions') ? normalizeQuickActions(partial.quickActions) : normalizeQuickActions(current.quickActions),
     floatingPanel: Object.prototype.hasOwnProperty.call(partial, 'floatingPanel') ? normalizeFloatingPanel(partial.floatingPanel) : current.floatingPanel,
     cacheLocation: Object.prototype.hasOwnProperty.call(partial, 'cacheLocation') ? normalizeCacheLocationConfig(partial.cacheLocation) : normalizeCacheLocationConfig(current.cacheLocation),

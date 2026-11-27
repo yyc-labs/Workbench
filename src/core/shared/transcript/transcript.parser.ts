@@ -1,8 +1,5 @@
-import type {
-  TranscriptImportPayload,
-  TranscriptReference,
-  TranscriptSession,
-} from '../types'
+import type { TranscriptImportPayload, TranscriptReference, TranscriptSession } from '../types'
+import { withReferenceRefKeys } from '../codeSnapshot/objectKey'
 
 type BuildTranscriptSessionOptions = {
   sessionId: string
@@ -14,37 +11,27 @@ type BuildTranscriptSessionOptions = {
 }
 
 const ANSI_ESCAPE_PATTERN = /\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g
-const ABSOLUTE_POSIX_REFERENCE_PATTERN =
-  /(?<![\w./-])(\/[^\s`"'()[\]{}:]+(?:\/[^\s`"'()[\]{}:]+)*)\:(\d+)(?:\:(\d+))?/g
-const ABSOLUTE_WINDOWS_REFERENCE_PATTERN =
-  /(?<![\w./-])((?:\/)?[A-Za-z]:[\\/][^\s`"'()[\]{}:]+(?:[\\/][^\s`"'()[\]{}:]+)*)\:(\d+)(?:\:(\d+))?/g
-const RELATIVE_REFERENCE_PATTERN =
-  /(?<![\w/.-])((?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.[A-Za-z0-9_-]+)\:(\d+)(?:\:(\d+))?/g
-const ABSOLUTE_POSIX_PATH_REFERENCE_PATTERN =
-  /(?<![\w./:-])(\/[^\s`"'()[\]{}:]+(?:\/[^\s`"'()[\]{}:]+)*)(?!:\d)(?![\w./-])/g
-const ABSOLUTE_WINDOWS_PATH_REFERENCE_PATTERN =
-  /(?<![\w./:-])((?:\/)?[A-Za-z]:[\\/][^\s`"'()[\]{}:]+(?:[\\/][^\s`"'()[\]{}:]+)*)(?!:\d)(?![\w./-])/g
-const RELATIVE_PATH_REFERENCE_PATTERN =
-  /(?<![\w/.-])((?:\.\/)?(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9_-]+)(?!:\d)(?![\w/.-])/g
+const ABSOLUTE_POSIX_REFERENCE_PATTERN = /(?<![\w./-])(\/[^\s`"'()[\]{}:]+(?:\/[^\s`"'()[\]{}:]+)*)\:(\d+)(?:\:(\d+))?/g
+const ABSOLUTE_WINDOWS_REFERENCE_PATTERN = /(?<![\w./-])((?:\/)?[A-Za-z]:[\\/][^\s`"'()[\]{}:]+(?:[\\/][^\s`"'()[\]{}:]+)*)\:(\d+)(?:\:(\d+))?/g
+const RELATIVE_REFERENCE_PATTERN = /(?<![\w/.-])((?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.[A-Za-z0-9_-]+)\:(\d+)(?:\:(\d+))?/g
+const ABSOLUTE_POSIX_PATH_REFERENCE_PATTERN = /(?<![\w./:-])(\/[^\s`"'()[\]{}:]+(?:\/[^\s`"'()[\]{}:]+)*)(?!:\d)(?![\w./-])/g
+const ABSOLUTE_WINDOWS_PATH_REFERENCE_PATTERN = /(?<![\w./:-])((?:\/)?[A-Za-z]:[\\/][^\s`"'()[\]{}:]+(?:[\\/][^\s`"'()[\]{}:]+)*)(?!:\d)(?![\w./-])/g
+const RELATIVE_PATH_REFERENCE_PATTERN = /(?<![\w/.-])((?:\.\/)?(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9_-]+)(?!:\d)(?![\w/.-])/g
 const ABSOLUTE_POSIX_REFERENCE_EXACT_PATTERN = new RegExp(`^${ABSOLUTE_POSIX_REFERENCE_PATTERN.source}$`)
 const ABSOLUTE_WINDOWS_REFERENCE_EXACT_PATTERN = new RegExp(`^${ABSOLUTE_WINDOWS_REFERENCE_PATTERN.source}$`)
 const RELATIVE_REFERENCE_EXACT_PATTERN = new RegExp(`^${RELATIVE_REFERENCE_PATTERN.source}$`)
 const ABSOLUTE_POSIX_PATH_LINE_EXACT_PATTERN = /^\/[^\s`"'()[\]{}:]+(?:\/[^\s`"'()[\]{}:]+)*$/
 const ABSOLUTE_WINDOWS_PATH_LINE_EXACT_PATTERN = /^\/?[A-Za-z]:[\\/][^\s`"'()[\]{}:]+(?:[\\/][^\s`"'()[\]{}:]+)*$/
 const RELATIVE_PATH_LINE_EXACT_PATTERN = /^(?:\.\/)?(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9_-]+$/
-const WRAPPED_REFERENCE_LINE_SUFFIX_PATTERN =
-  /:(?:[ \t]*\n[ \t]*)?(\d+)(?:(?:[ \t]*\n[ \t]*)?\:(?:[ \t]*\n[ \t]*)?(\d+))?/g
+const WRAPPED_REFERENCE_LINE_SUFFIX_PATTERN = /:(?:[ \t]*\n[ \t]*)?(\d+)(?:(?:[ \t]*\n[ \t]*)?\:(?:[ \t]*\n[ \t]*)?(\d+))?/g
 const RELATIVE_PATH_PREFIX_TOKEN_PATTERN = /(?:\.\/)?(?:[\w.-]+\/)+/g
 const MARKDOWN_FENCE_LINE_PATTERN = /^[ \t]{0,3}([`~]{3,})/
 const STRUCTURED_DATA_BRACKET_LINE_PATTERN = /^[\[\]{}]+,?$/
 const STRUCTURED_DATA_QUOTED_KEY_VALUE_PATTERN = /^["'][^"'\n]+["']\s*:\s*.+$/
 const STRUCTURED_DATA_ASSIGNMENT_PATTERN = /^(?:const|let|var\s+)?[A-Za-z_][\w-]*\s*=\s*[{\[]\s*,?$/
-const IMPLICIT_PYTHON_CODE_KEYWORD_PATTERN =
-  /^(?:async\s+def\b.+|def\b.+|class\b.+|if\s+.+:|elif\s+.+:|else:|for\s+.+:|while\s+.+:|try:|except\b.*:|finally:|with\s+.+:|match\s+.+:|case\s+.+:)$/
-const IMPLICIT_JAVASCRIPT_CODE_KEYWORD_PATTERN =
-  /^(?:const\s+.+|let\s+.+|var\s+.+|function\s+.+|async\s+function\s+.+|export\s+.+|import\s+.+\s+from\s+.+|if\s*\(.+|else\b.*|for\s*\(.+|while\s*\(.+|switch\s*\(.+|case\s+.+:)$/
-const IMPLICIT_CODE_ASSIGNMENT_PATTERN =
-  /^(?:[A-Za-z_][\w.\[\]"']*|self\.[A-Za-z_][\w]*)\s*=\s*.+$/
+const IMPLICIT_PYTHON_CODE_KEYWORD_PATTERN = /^(?:async\s+def\b.+|def\b.+|class\b.+|if\s+.+:|elif\s+.+:|else:|for\s+.+:|while\s+.+:|try:|except\b.*:|finally:|with\s+.+:|match\s+.+:|case\s+.+:)$/
+const IMPLICIT_JAVASCRIPT_CODE_KEYWORD_PATTERN = /^(?:const\s+.+|let\s+.+|var\s+.+|function\s+.+|async\s+function\s+.+|export\s+.+|import\s+.+\s+from\s+.+|if\s*\(.+|else\b.*|for\s*\(.+|while\s*\(.+|switch\s*\(.+|case\s+.+:)$/
+const IMPLICIT_CODE_ASSIGNMENT_PATTERN = /^(?:[A-Za-z_][\w.\[\]"']*|self\.[A-Za-z_][\w]*)\s*=\s*.+$/
 const IMPLICIT_CODE_CALL_PATTERN = /^(?:(?:await|return)\s+)?(?:[A-Za-z_][\w]*|self\.[A-Za-z_][\w.]*|[A-Za-z_][\w.]*)\s*\(/
 const IMPLICIT_CODE_CLOSING_LINE_PATTERN = /^[)\]}],?$/
 const IMPLICIT_CODE_ELLIPSIS_LINE_PATTERN = /^(?:\.{3}|pass|break|continue)$/
@@ -56,9 +43,7 @@ function isReferenceTokenChar(value: string): boolean {
 }
 
 function isWindowsDriveSeparatorAt(text: string, index: number): boolean {
-  return text[index] === ':'
-    && /[A-Za-z]/.test(text[index - 1] ?? '')
-    && /[\\/]/.test(text[index + 1] ?? '')
+  return text[index] === ':' && /[A-Za-z]/.test(text[index - 1] ?? '') && /[\\/]/.test(text[index + 1] ?? '')
 }
 
 function isWindowsDriveAbsolutePath(value: string): boolean {
@@ -79,11 +64,18 @@ function stripAnsi(input: string): string {
 }
 
 function normalizeRelativePath(value: string): string {
-  return value.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/{2,}/g, '/').trim()
+  return value
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/\/{2,}/g, '/')
+    .trim()
 }
 
 function normalizeAbsolutePath(value: string): string {
-  let normalized = value.replace(/\\/g, '/').replace(/\/{2,}/g, '/').trim()
+  let normalized = value
+    .replace(/\\/g, '/')
+    .replace(/\/{2,}/g, '/')
+    .trim()
   if (/^\/[A-Za-z]:\//.test(normalized)) {
     normalized = normalized.slice(1)
   }
@@ -95,10 +87,7 @@ function escapeMarkdownLabel(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]')
 }
 
-function isMarkdownFenceBoundary(
-  line: string,
-  activeFence: { marker: string; length: number } | null
-): { marker: string; length: number } | null {
+function isMarkdownFenceBoundary(line: string, activeFence: { marker: string; length: number } | null): { marker: string; length: number } | null {
   const match = MARKDOWN_FENCE_LINE_PATTERN.exec(line)
   if (!match) return null
   const marker = match[1]?.[0]
@@ -115,9 +104,7 @@ function isMarkdownFenceBoundary(
 
 function isStructuredDataLine(trimmedLine: string): boolean {
   if (!trimmedLine) return false
-  return STRUCTURED_DATA_BRACKET_LINE_PATTERN.test(trimmedLine)
-    || STRUCTURED_DATA_QUOTED_KEY_VALUE_PATTERN.test(trimmedLine)
-    || STRUCTURED_DATA_ASSIGNMENT_PATTERN.test(trimmedLine)
+  return STRUCTURED_DATA_BRACKET_LINE_PATTERN.test(trimmedLine) || STRUCTURED_DATA_QUOTED_KEY_VALUE_PATTERN.test(trimmedLine) || STRUCTURED_DATA_ASSIGNMENT_PATTERN.test(trimmedLine)
 }
 
 function countLeadingIndent(line: string): number {
@@ -130,10 +117,7 @@ function countLeadingIndent(line: string): number {
   return count
 }
 
-function updateQuoteState(
-  line: string,
-  state: { inDoubleQuote: boolean; inSingleQuote: boolean }
-): { inDoubleQuote: boolean; inSingleQuote: boolean } {
+function updateQuoteState(line: string, state: { inDoubleQuote: boolean; inSingleQuote: boolean }): { inDoubleQuote: boolean; inSingleQuote: boolean } {
   let escaped = false
   let inDoubleQuote = state.inDoubleQuote
   let inSingleQuote = state.inSingleQuote
@@ -155,7 +139,7 @@ function updateQuoteState(
       continue
     }
 
-    if (char === '\'' && !inDoubleQuote) {
+    if (char === "'" && !inDoubleQuote) {
       inSingleQuote = !inSingleQuote
     }
   }
@@ -165,10 +149,7 @@ function updateQuoteState(
 
 function isStrongImplicitCodeLine(trimmedLine: string): boolean {
   if (!trimmedLine) return false
-  return IMPLICIT_PYTHON_CODE_KEYWORD_PATTERN.test(trimmedLine)
-    || IMPLICIT_JAVASCRIPT_CODE_KEYWORD_PATTERN.test(trimmedLine)
-    || IMPLICIT_CODE_ASSIGNMENT_PATTERN.test(trimmedLine)
-    || IMPLICIT_CODE_CALL_PATTERN.test(trimmedLine)
+  return IMPLICIT_PYTHON_CODE_KEYWORD_PATTERN.test(trimmedLine) || IMPLICIT_JAVASCRIPT_CODE_KEYWORD_PATTERN.test(trimmedLine) || IMPLICIT_CODE_ASSIGNMENT_PATTERN.test(trimmedLine) || IMPLICIT_CODE_CALL_PATTERN.test(trimmedLine)
 }
 
 function isImplicitIndentedContinuation(previousLine: string | null, line: string): boolean {
@@ -178,8 +159,7 @@ function isImplicitIndentedContinuation(previousLine: string | null, line: strin
 
   const previousTrimmed = previousLine?.trim() ?? ''
   if (!previousTrimmed) return false
-  return previousTrimmed.endsWith(':')
-    || /[([{,\\]$/.test(previousTrimmed)
+  return previousTrimmed.endsWith(':') || /[([{,\\]$/.test(previousTrimmed)
 }
 
 function isImplicitCodeBodyLine(line: string, previousLine: string | null = null): boolean {
@@ -211,10 +191,7 @@ function mergeBrokenStructuredStringLines(lines: string[]): string[] {
     let currentLine = lines[index] ?? ''
     let currentState = updateQuoteState(currentLine, quoteState)
 
-    while (
-      index + 1 < lines.length
-      && (currentState.inDoubleQuote || currentState.inSingleQuote)
-    ) {
+    while (index + 1 < lines.length && (currentState.inDoubleQuote || currentState.inSingleQuote)) {
       const nextLine = lines[index + 1] ?? ''
       const nextTrimmed = nextLine.trim()
       if (!nextTrimmed) break
@@ -234,10 +211,7 @@ function mergeBrokenStructuredStringLines(lines: string[]): string[] {
   return merged
 }
 
-function collectStructuredDataBlock(
-  lines: string[],
-  startIndex: number
-): { endIndex: number; language: string } | null {
+function collectStructuredDataBlock(lines: string[], startIndex: number): { endIndex: number; language: string } | null {
   if (!isStructuredDataLine(lines[startIndex]?.trim() ?? '')) return null
 
   let endIndex = startIndex
@@ -248,11 +222,7 @@ function collectStructuredDataBlock(
   while (endIndex < lines.length) {
     const line = lines[endIndex] ?? ''
     const trimmedLine = line.trim()
-    const isContinuationLine = (
-      (quoteState.inDoubleQuote || quoteState.inSingleQuote)
-      && countLeadingIndent(line) > 0
-      && trimmedLine.length > 0
-    )
+    const isContinuationLine = (quoteState.inDoubleQuote || quoteState.inSingleQuote) && countLeadingIndent(line) > 0 && trimmedLine.length > 0
 
     if (!trimmedLine || (!isStructuredDataLine(trimmedLine) && !isContinuationLine)) break
     if (STRUCTURED_DATA_QUOTED_KEY_VALUE_PATTERN.test(trimmedLine)) {
@@ -279,8 +249,8 @@ function collectStructuredDataBlock(
 function inferImplicitCodeLanguage(lines: string[]): string {
   const blockText = lines.join('\n')
   if (
-    /\b(?:elif|await|async\s+def|self\.|None|True|False)\b/.test(blockText)
-    || lines.some((line, index) => {
+    /\b(?:elif|await|async\s+def|self\.|None|True|False)\b/.test(blockText) ||
+    lines.some((line, index) => {
       const trimmed = line.trim()
       if (!trimmed.endsWith(':')) return false
       const nextLine = lines[index + 1]
@@ -290,20 +260,14 @@ function inferImplicitCodeLanguage(lines: string[]): string {
     return 'python'
   }
 
-  if (
-    /\b(?:const|let|var|function|=>|===|!==|import\s.+from|export)\b/.test(blockText)
-    || /;\s*$/.test(blockText)
-  ) {
+  if (/\b(?:const|let|var|function|=>|===|!==|import\s.+from|export)\b/.test(blockText) || /;\s*$/.test(blockText)) {
     return 'typescript'
   }
 
   return ''
 }
 
-function collectImplicitCodeBlock(
-  lines: string[],
-  startIndex: number
-): { endIndex: number; language: string } | null {
+function collectImplicitCodeBlock(lines: string[], startIndex: number): { endIndex: number; language: string } | null {
   if (!isStrongImplicitCodeLine(lines[startIndex]?.trim() ?? '')) return null
 
   let endIndex = startIndex
@@ -382,9 +346,7 @@ function normalizeImplicitMarkdownBlocks(markdownText: string): string {
 
     const structuredBlock = collectStructuredDataBlock(lines, index)
     if (structuredBlock) {
-      const structuredLines = mergeBrokenStructuredStringLines(
-        lines.slice(index, structuredBlock.endIndex + 1)
-      )
+      const structuredLines = mergeBrokenStructuredStringLines(lines.slice(index, structuredBlock.endIndex + 1))
       if (result.length > 0 && result[result.length - 1]?.trim()) {
         result.push('')
       }
@@ -487,7 +449,7 @@ function inferContextualRelativePathPrefix(
   candidate: {
     rawPath: string
     startOffset: number
-  }
+  },
 ): string | null {
   if (!candidate.rawPath || isAbsolutePathLike(candidate.rawPath)) return null
   if (candidate.rawPath.startsWith('./')) return null
@@ -522,7 +484,7 @@ function applyContextualRelativePathPrefix(
   candidate: {
     rawPath: string
     startOffset: number
-  }
+  },
 ): string {
   const inferredPrefix = inferContextualRelativePathPrefix(text, lineStarts, candidate)
   if (!inferredPrefix || candidate.rawPath.startsWith(inferredPrefix)) {
@@ -552,8 +514,7 @@ function countNonEmptyWrappedReferenceLines(rawText: string): number {
   return rawText
     .split('\n')
     .map((line) => line.trim())
-    .filter(Boolean)
-    .length
+    .filter(Boolean).length
 }
 
 function findWrappedReferenceStart(text: string, suffixStartOffset: number): number | null {
@@ -594,16 +555,12 @@ function findWrappedReferenceStart(text: string, suffixStartOffset: number): num
   return index + 1
 }
 
-function parseNormalizedReferenceCandidate(
-  candidate: string
-): {
+function parseNormalizedReferenceCandidate(candidate: string): {
   rawPath: string
   lineNumber: number
   column?: number
 } | null {
-  const exactMatch = ABSOLUTE_POSIX_REFERENCE_EXACT_PATTERN.exec(candidate)
-    ?? ABSOLUTE_WINDOWS_REFERENCE_EXACT_PATTERN.exec(candidate)
-    ?? RELATIVE_REFERENCE_EXACT_PATTERN.exec(candidate)
+  const exactMatch = ABSOLUTE_POSIX_REFERENCE_EXACT_PATTERN.exec(candidate) ?? ABSOLUTE_WINDOWS_REFERENCE_EXACT_PATTERN.exec(candidate) ?? RELATIVE_REFERENCE_EXACT_PATTERN.exec(candidate)
   if (!exactMatch) return null
 
   const rawPath = exactMatch[1] || ''
@@ -618,18 +575,12 @@ function parseNormalizedReferenceCandidate(
   }
 }
 
-function parseStandalonePathLineCandidate(
-  candidate: string
-): {
+function parseStandalonePathLineCandidate(candidate: string): {
   rawPath: string
   lineNumber: number
 } | null {
   if (!candidate) return null
-  if (
-    !ABSOLUTE_POSIX_PATH_LINE_EXACT_PATTERN.test(candidate)
-    && !ABSOLUTE_WINDOWS_PATH_LINE_EXACT_PATTERN.test(candidate)
-    && !RELATIVE_PATH_LINE_EXACT_PATTERN.test(candidate)
-  ) {
+  if (!ABSOLUTE_POSIX_PATH_LINE_EXACT_PATTERN.test(candidate) && !ABSOLUTE_WINDOWS_PATH_LINE_EXACT_PATTERN.test(candidate) && !RELATIVE_PATH_LINE_EXACT_PATTERN.test(candidate)) {
     return null
   }
 
@@ -639,10 +590,7 @@ function parseStandalonePathLineCandidate(
   }
 }
 
-function createMarkdownText(
-  cleanedText: string,
-  references: TranscriptReference[]
-): string {
+function createMarkdownText(cleanedText: string, references: TranscriptReference[]): string {
   if (references.length === 0) return normalizeImplicitMarkdownBlocks(cleanedText)
 
   const sorted = [...references].sort((a, b) => {
@@ -667,12 +615,7 @@ function createMarkdownText(
   return normalizeImplicitMarkdownBlocks(result)
 }
 
-function collectReferences(
-  sessionId: string,
-  cleanedText: string,
-  projectPath: string,
-  isProjectFilePath: (relativePath: string) => boolean
-): TranscriptReference[] {
+function collectReferences(sessionId: string, cleanedText: string, projectPath: string, isProjectFilePath: (relativePath: string) => boolean): TranscriptReference[] {
   const lineStarts = buildLineStarts(cleanedText)
   const candidates: Array<{
     rawText: string
@@ -786,7 +729,7 @@ function collectReferences(
     })
   }
 
-  const deduped: TranscriptReference[] = []
+  const deduped: Array<Omit<TranscriptReference, 'refKey'>> = []
   const occupiedRanges: Array<{ start: number; end: number }> = []
 
   for (const candidate of candidates.sort((a, b) => {
@@ -829,22 +772,14 @@ function collectReferences(
     occupiedRanges.push({ start: candidate.startOffset, end: candidate.endOffset })
   }
 
-  return deduped
+  return withReferenceRefKeys(deduped)
 }
 
-export function buildTranscriptSession(
-  payload: TranscriptImportPayload,
-  options: BuildTranscriptSessionOptions
-): TranscriptSession {
+export function buildTranscriptSession(payload: TranscriptImportPayload, options: BuildTranscriptSessionOptions): TranscriptSession {
   const rawText = payload.rawText ?? ''
   const normalizedRawText = normalizeLineEndings(rawText)
   const cleanedText = stripAnsi(normalizedRawText)
-  const references = collectReferences(
-    options.sessionId,
-    cleanedText,
-    options.projectPath,
-    options.isProjectFilePath
-  )
+  const references = collectReferences(options.sessionId, cleanedText, options.projectPath, options.isProjectFilePath)
   const markdownText = createMarkdownText(cleanedText, references)
 
   return {

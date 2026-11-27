@@ -155,6 +155,10 @@ export const commonMessages = {
         invalidTooShort: 'Invalid gesture: distance too short',
         invalidScribble: 'Invalid gesture: release to cancel',
       },
+      sidebar: {
+        collapse: 'Collapse sidebar',
+        expand: 'Expand sidebar',
+      },
       routeCatalog: {
         title: 'Route Catalog',
         subtitle: 'Browse every app route, understand what each page does, and jump directly to the target page.',
@@ -193,6 +197,7 @@ export const commonMessages = {
           projectTranscriptLabel: 'Transcript Viewer',
           projectTranscriptDescription: 'View imported transcripts, session snapshots, and transcript sharing state for the selected project.',
           projectSessionsLabel: 'Sessions',
+          projectRequirementsLabel: 'Requirements',
           settingsDefaultLabel: 'Settings Default Entry',
           settingsDefaultDescription: 'Settings landing route. It redirects to the default General section.',
           settingsAiRuntimeAliasLabel: 'AI Runtime Alias',
@@ -218,6 +223,7 @@ export const commonMessages = {
           rules: 'Workspace rules that guide project analysis and AI behavior.',
           docLinkLibrary: 'Manage doc links shared across projects',
           quickActions: 'One-click actions for opening projects, starting run tasks, or launching links.',
+          sessionProviders: 'Manage AI CLI session providers shown on the Sessions page.',
           about: 'Application version and project information.',
         },
       },
@@ -394,6 +400,10 @@ export const commonMessages = {
         invalidTooShort: '无效手势：距离不足',
         invalidScribble: '无效手势：松开取消',
       },
+      sidebar: {
+        collapse: '收起侧栏',
+        expand: '展开侧栏',
+      },
       routeCatalog: {
         title: '路由目录',
         subtitle: '查看应用里的所有路由，了解每个页面用途，并直接跳转到对应页面。',
@@ -432,6 +442,7 @@ export const commonMessages = {
           projectTranscriptLabel: '转录查看器',
           projectTranscriptDescription: '查看所选项目的导入转录、会话快照和分享状态。',
           projectSessionsLabel: '会话',
+          projectRequirementsLabel: '需求',
           settingsDefaultLabel: '设置默认入口',
           settingsDefaultDescription: '设置落地路由，会跳转到默认的通用设置页面。',
           settingsAiRuntimeAliasLabel: 'AI Runtime 别名',
@@ -457,6 +468,7 @@ export const commonMessages = {
           rules: '用于指导项目分析和 AI 行为的工作区规则。',
           docLinkLibrary: '管理跨项目共享的文档链接',
           quickActions: '一键打开项目、启动运行任务或打开链接的快捷操作。',
+          sessionProviders: '管理会话页展示的 AI CLI 会话 Provider。',
           about: '应用版本和项目信息。',
         },
       },

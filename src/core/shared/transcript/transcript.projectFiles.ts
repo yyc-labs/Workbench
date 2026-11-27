@@ -1,4 +1,5 @@
 import { RUN_TASK_CONFIG_DIR_NAME } from '../runTasks'
+import { parseLabelLineSuffix, splitFileLinkTarget } from '../markdownFileLinkRef'
 
 /**
  * Project-file transcript convention: external tools drop plain Markdown
@@ -97,8 +98,6 @@ export function parseProjectTranscriptFile(raw: string): ParsedProjectTranscript
 }
 
 const INLINE_LINK_PATTERN = /(?<!!)\[([^\]\n]*)\]\(\s*([^)\s]+)(?:\s+[^)]*)?\)/g
-const LABEL_LINE_SUFFIX_PATTERN = /^(.*?)(?::(\d{1,7}))(?::(\d{1,7}))?$/
-const FRAGMENT_LINE_PATTERN = /#L?(\d{1,7})$/
 const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:/
 const MARKDOWN_FENCE_LINE_PATTERN = /^[ \t]{0,3}([`~]{3,})/
 
@@ -115,14 +114,6 @@ function tryDecodeUriComponent(value: string): string {
   } catch {
     return value
   }
-}
-
-function splitTargetAndFragment(target: string): { path: string; fragmentLine: number | null } {
-  const hashIndex = target.indexOf('#')
-  const path = hashIndex >= 0 ? target.slice(0, hashIndex) : target
-  const fragment = hashIndex >= 0 ? target.slice(hashIndex) : ''
-  const fragmentMatch = FRAGMENT_LINE_PATTERN.exec(fragment)
-  return { path, fragmentLine: fragmentMatch ? Number(fragmentMatch[1]) : null }
 }
 
 /**
@@ -150,19 +141,20 @@ export function normalizeProjectFileLinks(markdown: string, resolveProjectRelati
     lines[index] = line.replace(INLINE_LINK_PATTERN, (full, label: string, rawTarget: string) => {
       const withoutFragment = tryDecodeUriComponent(rawTarget)
       if (!looksLikeProjectPath(withoutFragment)) return full
-      const { path, fragmentLine } = splitTargetAndFragment(withoutFragment)
+      // 行号书写变体（`#L行号` 片段、路径尾 `:行号[:列]`）由 shared/markdownFileLinkRef 统一解析，
+      // 剥掉后缀后的纯路径才能被 stat 命中，避免残留链接被 parser 二次链回成嵌套链接。
+      const { path, fragmentLine, line: targetLine } = splitFileLinkTarget(withoutFragment)
       const resolved = resolveProjectRelativePath(path)
       if (!resolved) return full
 
       const labelTrimmed = label.trim()
-      const labelMatch = LABEL_LINE_SUFFIX_PATTERN.exec(labelTrimmed)
-      const labelLine = labelMatch ? Number(labelMatch[2]) : null
-      const labelPath = labelMatch ? resolveProjectRelativePath(labelMatch[1]) : null
-      if (labelPath && labelPath === resolved && labelLine !== null) {
+      const labelRef = parseLabelLineSuffix(labelTrimmed)
+      const labelPath = labelRef ? resolveProjectRelativePath(labelRef.base) : null
+      if (labelPath && labelPath === resolved && labelRef) {
         // Label already reads `path:line` for the same file — keep it verbatim.
         return labelTrimmed
       }
-      const lineValue = labelLine ?? fragmentLine
+      const lineValue = labelRef?.line ?? fragmentLine ?? targetLine
       return lineValue ? `${resolved}:${lineValue}` : resolved
     })
   }
@@ -222,6 +214,7 @@ source: claude-code
 
 - 应用启动、进入或刷新转录页时全量重扫本目录；文件变动后约半秒内自动同步。
 - 外部工具随时可以写入，无需等待应用运行。
+- 代码引用带**版本快照**：本目录文档里的引用在首次解析时抓取当时的文件内容，之后源文件怎么改，引用打开的仍是那一刻的版本。快照存放在应用数据目录 \`code-snapshots/\`（不随仓库走、不进 Git），正文里不写任何快照标记；引用抽屉提供只读的「对比当前工作区」，快照一旦抓取就不再覆盖，只有缺失或读不出来时才提供「立即补抓」。
 
 路径约定：\`${dirPath}\`
 `

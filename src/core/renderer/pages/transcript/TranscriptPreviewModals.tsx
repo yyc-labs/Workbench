@@ -8,7 +8,6 @@ import { ModalShell } from '../../components/ModalShell'
 import { StructuredPreviewTableWidthControl, useStructuredPreviewTableWidth } from '../../components/StructuredPreviewTableWidth'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import type { InterpolationValues, MessageKey, ResolvedLocale, SettingsSectionMessageKey } from '../../i18n/messages'
-import { MONO_FONT_STACK } from '../../lib/fonts'
 import type { MarkdownCodeBlockExpandPayload, MarkdownStructuredBlockClickPayload } from '../code/code.markdown'
 import { MARKDOWN_BASE_REMARK_PLUGINS } from '../code/code.markdownInlineSvg'
 import { transformMarkdownUrl } from '../code/code.markdownUrls'
@@ -141,18 +140,7 @@ export function TranscriptPreviewModals({
           <div ref={codePreviewCapture.targetRef} className="min-h-0 flex-1 overflow-auto rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-background-subtle)]">
             <article ref={codePreviewCapture.contentRef} className="code-markdown-content code-markdown-content--modal code-markdown-code-preview-content px-5 py-6">
               {codePreview ? (
-                <SyntaxHighlighter
-                  language={codePreview.language}
-                  style={effectiveTheme === 'dark' ? oneDark : oneLight}
-                  PreTag="div"
-                  className="code-markdown-syntax-block code-markdown-syntax-block--modal"
-                  customStyle={{ margin: 0, borderRadius: 16, paddingTop: 16 }}
-                  codeTagProps={{
-                    style: {
-                      fontFamily: MONO_FONT_STACK,
-                    },
-                  }}
-                >
+                <SyntaxHighlighter language={codePreview.language} style={effectiveTheme === 'dark' ? oneDark : oneLight} PreTag="div" className="code-markdown-syntax-block code-markdown-syntax-block--modal" customStyle={{ margin: 0, borderRadius: 16, paddingTop: 16 }}>
                   {codePreview.codeText}
                 </SyntaxHighlighter>
               ) : null}

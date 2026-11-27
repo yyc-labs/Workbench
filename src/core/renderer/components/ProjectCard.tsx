@@ -1,7 +1,6 @@
 import { ArrowUpRight, BookOpen, Folder, MoreHorizontal, Play, RefreshCw, Sparkles, Square, Terminal, TriangleAlert } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
-import { getActiveRunTaskUrls, isPrimaryRunTaskUrlPending } from '../../shared/runTasks'
 import type { AiCommitTaskSnapshot, CliTool, ProjectFolder, ProjectInfo, ProjectTag } from '../../shared/types'
 import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
 import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
@@ -43,7 +42,6 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   const runTaskStates = useAppStore((s) => s.runTaskStates[project.id])
   const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
   const stopAllRunTasks = useAppStore((s) => s.stopAllRunTasks)
-  const startProject = useAppStore((s) => s.startProject)
   const stopProject = useAppStore((s) => s.stopProject)
   const startRuntime = useAppStore((s) => s.startRuntime)
   const stopRuntime = useAppStore((s) => s.stopRuntime)
@@ -174,8 +172,6 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   // At least one task logged an error hint — badge the status button so the
   // user notices a task may be failing without opening the logs.
   const hasRunTaskWarning = useMemo(() => Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.warning && (item.state === 'starting' || item.state === 'waiting' || item.state === 'running'))), [runTaskStates])
-  const runTaskUrls = useMemo(() => getActiveRunTaskUrls(runTaskConfig, runTaskStates), [runTaskConfig, runTaskStates])
-  const primaryUrlPending = useMemo(() => isPrimaryRunTaskUrlPending(runTaskConfig, runTaskStates), [runTaskConfig, runTaskStates])
   // Ready = bare process with a URL, or any run task that reached steady state.
   const isDevReady = (isDevRunning && devUrls.length > 0) || hasSteadyRunTasks
   // Still ramping: at least one task is starting/waiting, so keep the "starting" UI.
@@ -326,21 +322,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
     }
   }, [aiCommitStatus, project.id, project.path])
 
-  const { pendingOpenDevUrl, startAndOpenDevUrl } = useProjectDevUrlLauncher({
-    projectId: project.id,
-    processStatus: devStatus,
-    processUrls: devUrls,
-    runStartupMode: project.runStartupMode,
-    startProject,
-    extraUrls: runTaskUrls,
-    primaryUrlPending,
-    isStartPending: hasStartingRunTasks,
-    start: () =>
-      startAllRunTasks(project.id, project.path).then((result) => {
-        if (!result.started && result.error) console.warn('[ProjectCard] start all run tasks failed:', result.error)
-        return result.started
-      }),
-  })
+  const { pendingOpenDevUrl, startAndOpenDevUrl } = useProjectDevUrlLauncher({ projectId: project.id })
   const openProjectTerminal = useOpenProjectTerminal()
 
   const handleOpenFirstLink = useCallback(async () => {
@@ -560,7 +542,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
         </div>
         <ProjectLinksTrigger items={linkMenuItems} tagOptions={docLinkTagOptions} onOpenDefault={handleOpenFirstLink} onOpenManager={() => setDocLinksDialogOpen(true)} size="icon" splitWhenShort />
         {(isDevReady || pendingOpenDevUrl || (!isDevRunning && !isDevStopping)) && (
-          <UrlPopover items={devUrlLinkItems}>
+          <UrlPopover items={devUrlLinkItems} groupByLabel splitWhenShort>
             <button
               className={`quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full border-0 transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-60 ${
                 isDevReady ? 'text-primary hover:text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'

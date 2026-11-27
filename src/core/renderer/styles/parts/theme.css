@@ -42,6 +42,13 @@
   --color-destructive-background: rgba(191, 80, 74, 0.1);
   --color-destructive-foreground: #ffffff;
 
+  /* 引用标识配色：色号由 inlineRefColorKeys 按路径固定分配，只用于区分相邻标识，不承载语义。 */
+  --color-ref-azure: #3d7fd1;
+  --color-ref-teal: #2b8c82;
+  --color-ref-amber: #a56a21;
+  --color-ref-violet: #7053b8;
+  --color-ref-slate: #6e6e73;
+
   /* Borders */
   --color-border: rgba(29, 29, 31, 0.08);
   --color-border-hover: rgba(29, 29, 31, 0.14);
@@ -118,6 +125,13 @@
   --color-destructive: #ff8a85;
   --color-destructive-background: rgba(255, 138, 133, 0.13);
   --color-destructive-foreground: #ffffff;
+
+  /* 引用标识配色（深色提亮，保证在 sunken 底上仍分得清） */
+  --color-ref-azure: #7ab4ff;
+  --color-ref-teal: #57cfc0;
+  --color-ref-amber: #e0b169;
+  --color-ref-violet: #b3a1ff;
+  --color-ref-slate: #9c9ca4;
 
   /* Borders */
   --color-border: rgba(245, 245, 247, 0.1);

@@ -9,6 +9,7 @@ import { learningMessages } from './messages/learning'
 import { markdownDocumentMessages } from './messages/markdownDocument'
 import { projectMessages } from './messages/project'
 import { quickActionsMessages } from './messages/quickActions'
+import { requirementMessages } from './messages/requirement'
 import { settingsMessages } from './messages/settings'
 import { terminalCollectionMessages } from './messages/terminalCollection'
 import { transcriptMessages } from './messages/transcript'
@@ -37,6 +38,7 @@ function mergeLocaleMessages(locale: ResolvedLocale) {
     { documentation: docsAndCommandsMessages[locale].documentation },
     {
       settingsTranscript: transcriptMessages[locale].settingsTranscript,
+      settingsSnapshot: transcriptMessages[locale].settingsSnapshot,
       referenceDrawer: transcriptMessages[locale].referenceDrawer,
     },
     { runCommand: docsAndCommandsMessages[locale].runCommand },
@@ -55,6 +57,7 @@ function mergeLocaleMessages(locale: ResolvedLocale) {
       settingsRules: aiAndRuntimeMessages[locale].settingsRules,
     },
     { quickActions: quickActionsMessages[locale].quickActions },
+    { requirement: requirementMessages[locale].requirement },
     { terminalCollection: terminalCollectionMessages[locale].terminalCollection },
     { agentHistory: agentHistoryMessages[locale].agentHistory },
   )

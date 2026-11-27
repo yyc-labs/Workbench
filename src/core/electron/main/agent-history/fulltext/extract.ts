@@ -84,9 +84,9 @@ function roleOf(value: unknown): string {
   return value === 'assistant' ? 'assistant' : 'user'
 }
 
-/** Row → message for the three known rollout formats (mirrors each provider's parser whitelist). */
+/** Row → message for the known rollout formats (mirrors each provider's parser whitelist). */
 export function extractRowMessage(agent: AgentHistoryAgent, row: RowLike): IndexedMessage | null {
-  if (agent === 'claude') {
+  if (agent === 'claude' || agent === 'qodercli' || agent === 'qodercli-cn') {
     if (row.type !== 'user' && row.type !== 'assistant') return null
     if (row.type === 'user' && row.isSidechain === true) return null
     const content = row.message?.content
@@ -94,6 +94,12 @@ export function extractRowMessage(agent: AgentHistoryAgent, row: RowLike): Index
     const text = textFromContent(content)
     if (!text) return null
     return { role: roleOf(row.message?.role), text }
+  }
+  if (agent === 'grok') {
+    if (row.type !== 'user' && row.type !== 'assistant') return null
+    const text = textFromContent(row.content)
+    if (!text) return null
+    return { role: roleOf(row.type), text }
   }
   if (agent === 'codebuddy') {
     if (row.type !== 'message') return null

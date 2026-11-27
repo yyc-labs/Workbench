@@ -19,6 +19,8 @@ export function createRunTaskInvokeApi() {
 
     stopAllRunTasks: (projectId: string) => ipcRenderer.invoke(IPC.RUN_TASK_STOP_ALL, projectId) as Promise<boolean>,
 
+    openRunTaskOnceInExternalTerminal: (projectPath: string, task: RunTask) => ipcRenderer.invoke(IPC.RUN_TASK_OPEN_EXTERNAL_TERMINAL, projectPath, task) as Promise<boolean>,
+
     getRunTaskState: (projectId: string) => ipcRenderer.invoke(IPC.RUN_TASK_GET_STATE, projectId) as Promise<RunTaskProgressEvent | null>,
 
     checkRunTaskDocker: (projectPath: string, tasks: RunTask[]) => ipcRenderer.invoke(IPC.RUN_TASK_CHECK_DOCKER, projectPath, tasks) as Promise<{ required: boolean; running: boolean }>,

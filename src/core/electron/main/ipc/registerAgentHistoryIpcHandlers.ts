@@ -3,19 +3,24 @@
  * sessionKey only — never disk paths. Scope checks happen here and inside the
  * scan service against trusted project config.
  */
-import { ipcMain } from 'electron'
+import { ipcMain, shell } from 'electron'
 import { AGENT_HISTORY_AGENTS, AGENT_HISTORY_LIMITS, type AgentHistoryListArgs, type AgentHistorySearchArgs } from '../../../shared/types/agentHistory'
 import type { AgentHistoryHandoffCreateArgs } from '../../../shared/types/agentHistoryHandoff'
 import { IPC } from '../ipc'
 import type { RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
+const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,31}$/
+
+/** Built-in literal ids plus dynamic provider ids (plan 20 stage 8). */
+function isAgentProviderId(value: unknown): boolean {
+  return typeof value === 'string' && ((AGENT_HISTORY_AGENTS as readonly string[]).includes(value) || PROVIDER_ID_PATTERN.test(value))
+}
+
 function parseListArgs(payload: unknown): AgentHistoryListArgs {
   if (!payload || typeof payload !== 'object') throw new Error('Invalid agent history list payload.')
   const request = payload as { projectId?: unknown; agent?: unknown; limit?: unknown; cursor?: unknown }
   if (typeof request.projectId !== 'string' || !request.projectId) throw new Error('Invalid agent history projectId.')
-  if (request.agent !== undefined && (typeof request.agent !== 'string' || !(AGENT_HISTORY_AGENTS as readonly string[]).includes(request.agent))) {
-    throw new Error('Invalid agent history agent filter.')
-  }
+  if (request.agent !== undefined && !isAgentProviderId(request.agent)) throw new Error('Invalid agent history agent filter.')
   if (request.limit !== undefined && (typeof request.limit !== 'number' || !Number.isInteger(request.limit) || request.limit < 1 || request.limit > AGENT_HISTORY_LIMITS.maxPageSize)) {
     throw new Error('Invalid agent history limit.')
   }
@@ -52,7 +57,7 @@ function parseSearchArgs(payload: unknown): AgentHistorySearchArgs {
   const request = payload as { projectId?: unknown; query?: unknown; agent?: unknown; limit?: unknown; cursor?: unknown }
   if (typeof request.query !== 'string' || !request.query.trim()) throw new Error('Invalid agent history search query.')
   if (request.projectId !== undefined && (typeof request.projectId !== 'string' || !request.projectId)) throw new Error('Invalid agent history search projectId.')
-  if (request.agent !== undefined && (typeof request.agent !== 'string' || !(AGENT_HISTORY_AGENTS as readonly string[]).includes(request.agent))) {
+  if (request.agent !== undefined && !isAgentProviderId(request.agent)) {
     throw new Error('Invalid agent history search agent filter.')
   }
   if (request.limit !== undefined && (typeof request.limit !== 'number' || !Number.isInteger(request.limit) || request.limit < 1)) {
@@ -78,7 +83,7 @@ export function registerAgentHistoryIpcHandlers(deps: RegisterIpcHandlersDepende
   ipcMain.handle(IPC.AGENT_HISTORY_READ_MESSAGES, (_event, payload: unknown) => {
     if (!payload || typeof payload !== 'object') throw new Error('Invalid agent history messages payload.')
     const value = payload as { projectId?: unknown; sessionKey?: unknown; agent?: unknown; before?: unknown; limit?: unknown }
-    if (typeof value.projectId !== 'string' || !value.projectId || typeof value.sessionKey !== 'string' || !value.sessionKey || typeof value.agent !== 'string' || !(AGENT_HISTORY_AGENTS as readonly string[]).includes(value.agent)) throw new Error('Invalid agent history messages identity.')
+    if (typeof value.projectId !== 'string' || !value.projectId || typeof value.sessionKey !== 'string' || !value.sessionKey || !isAgentProviderId(value.agent)) throw new Error('Invalid agent history messages identity.')
     if (typeof value.before !== 'number' || !Number.isInteger(value.before) || value.before < 0 || (value.limit !== undefined && (typeof value.limit !== 'number' || !Number.isInteger(value.limit) || value.limit < 1 || value.limit > 100))) throw new Error('Invalid agent history message page.')
     return deps.agentHistoryService.readMessages({ projectId: value.projectId, sessionKey: value.sessionKey, agent: value.agent as AgentHistoryListArgs['agent'] & string, before: value.before, limit: value.limit as number | undefined })
   })
@@ -125,5 +130,29 @@ export function registerAgentHistoryIpcHandlers(deps: RegisterIpcHandlersDepende
     watchSenders.delete(args.projectId)
     deps.agentHistoryWatch.unwatch(args.projectId)
     return { ok: true }
+  })
+
+  // Stage 8 admin UI: provider JSON lives in userData; the renderer only ever
+  // passes a provider id — file paths stay in the main process.
+  ipcMain.handle(IPC.AGENT_HISTORY_PROVIDERS_LIST, () => deps.agentHistoryProviders.list())
+
+  ipcMain.handle(IPC.AGENT_HISTORY_PROVIDERS_SET_ENABLED, (_event, payload: unknown) => {
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid provider toggle payload.')
+    const request = payload as { id?: unknown; enabled?: unknown }
+    if (typeof request.id !== 'string' || !PROVIDER_ID_PATTERN.test(request.id)) throw new Error('Invalid provider id.')
+    if (typeof request.enabled !== 'boolean') throw new Error('Invalid provider enabled flag.')
+    return deps.agentHistoryProviders.setEnabled(request.id, request.enabled)
+  })
+
+  ipcMain.handle(IPC.AGENT_HISTORY_PROVIDERS_REMOVE, (_event, payload: unknown) => {
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid provider remove payload.')
+    const request = payload as { id?: unknown }
+    if (typeof request.id !== 'string' || !PROVIDER_ID_PATTERN.test(request.id)) throw new Error('Invalid provider id.')
+    return deps.agentHistoryProviders.remove(request.id)
+  })
+
+  ipcMain.handle(IPC.AGENT_HISTORY_PROVIDERS_OPEN_DIR, async () => {
+    const failure = await shell.openPath(deps.agentHistoryProviders.getDir())
+    return failure ? { ok: false } : { ok: true }
   })
 }

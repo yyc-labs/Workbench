@@ -283,6 +283,10 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
   const revealHighlightDecorationsRef = useRef<string[]>([])
   const revealHighlightClearTimerRef = useRef<number | null>(null)
   const syncGuardRef = useRef(false)
+  // 记录本组件通过 onChange 上报给父级的最新内容。
+  // value effect 利用此 ref 判断"父级回传的值是否只是自身编辑的往返"，
+  // 避免在 React 批处理延迟窗口内误触 setValue 清撤销栈。
+  const lastSelfEmittedValueRef = useRef<string>(value)
   const onSaveRef = useRef(onSave)
   const onPasteImageRef = useRef(onPasteImage)
   const onRequestProjectContextMenuRef = useRef(onRequestProjectContextMenu)
@@ -783,7 +787,9 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
 
       editor.onDidChangeModelContent(() => {
         if (syncGuardRef.current) return
-        onChange(editor.getValue())
+        const latest = editor.getValue()
+        lastSelfEmittedValueRef.current = latest
+        onChange(latest)
       })
 
       editor.onDidScrollChange(() => {
@@ -807,6 +813,16 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
 
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
         onSaveRef.current()
+      })
+
+      // 显式注册撤销/重做，确保在 setModel、焦点切换等场景下快捷键不丢失。
+      // Monaco 内置绑定依赖 keybinding context，editor 实例切换 model 后 context 可能重置。
+      editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyZ, () => {
+        editor.trigger('keyboard', 'undo', null)
+      })
+
+      editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyZ, () => {
+        editor.trigger('keyboard', 'redo', null)
       })
 
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyF, () => {
@@ -1033,11 +1049,41 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
     }
     acquireModelCacheKey(nextKey)
 
-    if (currentModel !== nextModel) {
+    if (currentModel !== nextModel && previousKey !== nextKey) {
       // 切换前先存档旧 key 的视图状态（此时 editor 仍绑定旧 model）。
-      if (previousKey !== nextKey) {
-        saveMonacoViewState(previousKey, editor.saveViewState())
+      saveMonacoViewState(previousKey, editor.saveViewState())
+    }
+
+    // 内容基线对账必须在 setModel 之前完成：
+    // 切回一个缓存中仍留着「已确认丢弃的编辑」的 Model 时，先把它对齐到父级下发的权威磁盘内容
+    // 再绑定，避免出现「被丢弃的编辑闪现一帧、随即又被覆盖」，也避免绑定后两侧真相不一致。
+    const isSameBuffer = currentModel === nextModel
+    if (nextModel.getValue() !== value) {
+      // 撤销栈保护只适用于「同一个 buffer 的自身往返」：
+      // 1) value 是本组件 onChange 上报后父级回传的同一内容（React 批处理延迟的往返）；
+      // 2) 差异仅为行尾符（Windows CRLF ↔ Monaco 内部 LF），属无实质变更。
+      // 跨 key 切换时父级 value 就是磁盘权威，必须无条件对齐——否则缓存里的陈旧编辑
+      // 会被当成当前内容，且与 editorValue / isDirty 口径背离。
+      const isSelfEmitted = isSameBuffer && value === lastSelfEmittedValueRef.current
+      const modelText = nextModel.getValue()
+      const eolEquivalent = isSameBuffer && modelText.replace(/\r\n/g, '\n') === value.replace(/\r\n/g, '\n')
+      if (!isSelfEmitted && !eolEquivalent) {
+        // 真正的磁盘重载/会话恢复/切回已丢弃编辑的文件：以传入内容为新基线。
+        // setValue 走 ModelRawFlush 并清空 model 撤销栈（textModel.js _commandManager.clear()），
+        // 基线已换，旧撤销项指向不存在的内容，清零是正确语义。
+        const liveViewState = isSameBuffer ? editor.saveViewState() : null
+        syncGuardRef.current = true
+        nextModel.setValue(value)
+        syncGuardRef.current = false
+        if (liveViewState) {
+          editor.restoreViewState(liveViewState)
+        }
       }
+    }
+    // 绑定前对账完毕：以最终内容作为「自身上报值」基准，供后续同 buffer 往返判定。
+    lastSelfEmittedValueRef.current = nextModel.getValue()
+
+    if (!isSameBuffer) {
       modelRef.current = nextModel
       editor.setModel(nextModel)
     }
@@ -1045,20 +1091,6 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
     if (nextModel.getLanguageId() !== language) {
       void ensureTextmateForLanguage(monaco, language)
       monaco.editor.setModelLanguage(nextModel, language)
-    }
-
-    if (nextModel.getValue() !== value) {
-      // 内容不一致只可能来自 openFile 重载/会话恢复（用户输入经 onChange 回写保持同步，见 §1.2）。
-      // setValue 走 ModelRawFlush 并清空 model 撤销栈（textModel.js _commandManager.clear()），
-      // 语义 = 以传入内容为新基线；同步编辑本身不再入栈成为 Ctrl+Z 的第一个撤销项。
-      // 同 model 在线时先存当前视口，setValue 后恢复，避免基线重置把滚动/光标冲掉。
-      const liveViewState = currentModel === nextModel ? editor.saveViewState() : null
-      syncGuardRef.current = true
-      nextModel.setValue(value)
-      syncGuardRef.current = false
-      if (liveViewState) {
-        editor.restoreViewState(liveViewState)
-      }
     }
 
     if (currentModel !== nextModel) {

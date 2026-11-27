@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron'
 import type { ProjectFileArchiveEntry, ProjectFileContentSearchOptions, ProjectFileTreeOptions } from '../../../shared/types'
 import { IPC } from '../ipc'
+import type { ProjectTreeWatcher } from '../project-file/tree-watcher'
 import {
   cancelDocxPreview,
   copyProjectEntriesToClipboard,
@@ -25,7 +26,20 @@ import {
 } from '../project-file-service'
 import { withProjectFileErrors } from './registerIpcHandlers.shared'
 
-export function registerProjectFileIpcHandlers(): void {
+export function registerProjectFileIpcHandlers(projectTreeWatcher: ProjectTreeWatcher): void {
+  ipcMain.handle(IPC.PROJECT_FILE_TREE_WATCH_START, (_event, projectPath: string) => {
+    projectTreeWatcher.watch(projectPath)
+  })
+
+  ipcMain.handle(IPC.PROJECT_FILE_TREE_WATCH_STOP, (_event, projectPath: string) => {
+    projectTreeWatcher.unwatch(projectPath)
+  })
+
+  // 登记编辑器当前聚焦的文件：主进程只在该文件被外部改动时推事件，替代 renderer mtime 轮询。
+  ipcMain.handle(IPC.PROJECT_FILE_FOCUS, (_event, projectPath: string, relativePath: string | null) => {
+    projectTreeWatcher.setFocus(projectPath, relativePath)
+  })
+
   ipcMain.handle(IPC.PROJECT_FILE_AUTOLOAD_DECISION, async (_event, projectPath: string) => {
     return withProjectFileErrors(() => getProjectFileAutoLoadDecision(projectPath))
   })
@@ -59,6 +73,8 @@ export function registerProjectFileIpcHandlers(): void {
   })
 
   ipcMain.handle(IPC.PROJECT_FILE_WRITE, async (_event, projectPath: string, relativePath: string, content: string, expectedMtimeMs?: number) => {
+    // 先登记自写再落盘：随后 fs.watch 回吐的 change 事件落在抑制窗口内，不会被当成外部变更。
+    projectTreeWatcher.noteSelfWrite(projectPath, relativePath)
     return withProjectFileErrors(() => writeProjectFile(projectPath, relativePath, content, expectedMtimeMs))
   })
 

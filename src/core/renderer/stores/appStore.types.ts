@@ -1,3 +1,4 @@
+import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from '../../shared/runTasks'
 import type {
@@ -125,6 +126,19 @@ import type {
   TranscriptViewerRequest,
   UpsertSharedDocLinkInput,
 } from '../../shared/types'
+import type {
+  Requirement,
+  RequirementCreatePayload,
+  RequirementDispatchPayload,
+  RequirementDispatchResult,
+  RequirementGenerateMetaRequest,
+  RequirementGenerateMetaResult,
+  RequirementGenerationSource,
+  RequirementScheduleMode,
+  RequirementStatus,
+  RequirementSummary,
+  RequirementUpdatePayload,
+} from '../../shared/types/requirement'
 import type { MarkdownDocumentCompatibility, MarkdownDocumentComplexity, MarkdownDocumentDisplayMode } from '../pages/markdown-document/markdownDocumentTypes'
 import type { RouteHistoryStack, RouteNavigationKind } from '../lib/routeHistoryStack'
 
@@ -157,6 +171,16 @@ export interface AppState {
   transcriptModeBySessionId: Record<string, TranscriptViewerMode | undefined>
   activeTranscriptReferenceIdBySessionId: Record<string, string | undefined>
   transcriptListStatusByProjectId: Record<string, 'idle' | 'loading' | 'ready' | 'error'>
+  /** 代码引用快照正文缓存（按 refKey），见 pages/transcript/TranscriptReferenceDrawer.tsx。 */
+  snapshotContentByKey: Record<string, CodeSnapshotContentResult>
+  snapshotStatusByKey: Record<string, 'loading' | 'ready' | 'error'>
+  snapshotCompareByKey: Record<string, CodeSnapshotCompareResult | undefined>
+  requirementSummariesByProjectId: Record<string, RequirementSummary[]>
+  requirementListStatusByProjectId: Record<string, 'idle' | 'loading' | 'ready' | 'error'>
+  requirementDetails: Record<string, Requirement>
+  activeRequirementIdByProjectId: Record<string, string | undefined>
+  requirementError: string | null
+  requirementBusyId: string | null
   browserAi: BrowserAiSnapshot | null
   browserAiProgress: BrowserAiTaskProgressEvent | null
   browserAiSteps: BrowserAiTaskStep[]
@@ -235,6 +259,7 @@ export interface AppState {
   setAgentLogConfig: (agentLogs: NonNullable<AppConfig['agentLogs']>) => Promise<void>
   setAgentHookConfig: (agentHooks: NonNullable<AppConfig['agentHooks']>) => Promise<void>
   setShortcutPreferences: (shortcutPreferences: NonNullable<AppConfig['shortcutPreferences']>) => Promise<void>
+  setRequirementDispatchDefaultAgent: (agent: string) => Promise<void>
   setClaudeRuntimeProfiles: (profiles: ClaudeRuntimeProfile[], activeProfileId: string) => Promise<void>
   setDocLinkTags: (tags: ProjectDocTagOption[]) => Promise<void>
   initApp: () => Promise<void>
@@ -366,6 +391,23 @@ export interface AppState {
   closeTranscriptReference: (sessionId: string) => void
   setTranscriptMode: (sessionId: string, mode: TranscriptViewerMode) => void
   removeTranscriptSession: (projectId: string, transcriptId: string) => Promise<void>
+  loadSnapshotContent: (refKey: string, fallback?: CodeSnapshotReadFallback) => Promise<CodeSnapshotContentResult | null>
+  refreshSnapshotContent: (refKey: string, fallback?: CodeSnapshotReadFallback) => Promise<CodeSnapshotContentResult | null>
+  compareSnapshotWithLive: (refKey: string, fallback?: CodeSnapshotReadFallback) => Promise<CodeSnapshotCompareResult | null>
+  closeSnapshotCompare: (refKey: string) => void
+  backfillSnapshot: (request: CaptureCodeSnapshotRequest) => Promise<CaptureCodeSnapshotResult | null>
+  loadProjectRequirements: (projectId: string) => Promise<void>
+  openRequirement: (projectId: string, id: string) => Promise<Requirement | null>
+  closeRequirement: (projectId: string) => void
+  createRequirement: (payload: RequirementCreatePayload) => Promise<Requirement | null>
+  updateRequirement: (payload: RequirementUpdatePayload) => Promise<Requirement | null>
+  removeRequirement: (projectId: string, id: string) => Promise<boolean>
+  setRequirementStatus: (projectId: string, id: string, status: RequirementStatus) => Promise<Requirement | null>
+  scheduleRequirement: (projectId: string, id: string, mode: RequirementScheduleMode) => Promise<Requirement | null>
+  dispatchRequirement: (payload: RequirementDispatchPayload) => Promise<RequirementDispatchResult | null>
+  applyRequirementFilesChanged: (projectId: string) => Promise<void>
+  setRequirementComposerSource: (source: RequirementGenerationSource) => Promise<void>
+  generateRequirementMeta: (request: RequirementGenerateMetaRequest) => Promise<RequirementGenerateMetaResult>
   setProjectCli: (projectId: string, cli: 'claude' | 'codex') => Promise<void>
   setProjectAiRuntimeProfile: (projectId: string, profileId: string) => Promise<void>
   setProjectCustomName: (projectId: string, customName?: string) => Promise<void>

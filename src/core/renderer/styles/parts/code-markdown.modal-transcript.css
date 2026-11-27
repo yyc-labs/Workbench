@@ -383,6 +383,12 @@
   color: color-mix(in srgb, var(--color-foreground) 94%, var(--color-muted-foreground));
 }
 
+/* 列表侧栏折叠后整页变宽，正文块解除 860px 限宽、随容器伸展。 */
+.transcript-markdown-preview-scroll-root.transcript-list-collapsed .transcript-markdown-content.code-markdown-content--viewport-scroll > :not(pre):not(table):not(.code-markdown-box-flow):not(.code-markdown-vertical-flow):not(.code-markdown-box-diagram):not(.code-markdown-mermaid-wrap) {
+  inline-size: min(100%, var(--code-markdown-block-max-inline-size, 100%));
+  max-inline-size: var(--code-markdown-block-max-inline-size, 100%);
+}
+
 .transcript-markdown-preview-scroll-root .transcript-markdown-content h1,
 .transcript-markdown-preview-scroll-root .transcript-markdown-content h2,
 .transcript-markdown-preview-scroll-root .transcript-markdown-content h3,

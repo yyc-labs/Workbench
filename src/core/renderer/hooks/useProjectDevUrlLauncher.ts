@@ -1,122 +1,145 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { RunStartupMode } from '../../shared/types'
-import type { AppState } from '../stores/appStore.types'
+import { useCallback, useSyncExternalStore } from 'react'
+import { getActiveRunTaskUrls, isPrimaryRunTaskUrlPending } from '../../shared/runTasks'
+import { useAppStore } from '../stores/appStore'
 
 const OPEN_DEV_URL_TIMEOUT_MS = 30_000
 
-interface UseProjectDevUrlLauncherOptions {
-  projectId: string
-  processStatus: AppState['processes'][string]['status']
-  processUrls: string[]
-  runStartupMode?: RunStartupMode
-  startProject: AppState['startProject']
-  /** URLs published by run-task scheduler states (ready tasks). */
-  extraUrls?: string[]
-  /**
-   * True when the config declares a primaryUrl task that has not published
-   * its URL yet. While pending, no fallback URL is opened — the launcher
-   * keeps waiting for the primary task instead of opening whichever task
-   * became ready first.
-   */
-  primaryUrlPending?: boolean
-  /**
-   * True when run tasks are already ramping (starting/waiting). The open
-   * wait continues but `start` is not invoked again, so a re-click does not
-   * restart an in-flight session.
-   */
-  isStartPending?: boolean
-  /**
-   * Unified starter that goes through the run-task pipeline (start-all tasks,
-   * legacy command synthesized as a default task). When provided it wins over
-   * the legacy `startProject` call.
-   */
-  start?: () => Promise<boolean>
+/**
+ * 「启动并等链接出来再打开浏览器」的等待状态放在模块级，不放组件里：
+ * 头部悬浮卡（以及项目页任何入口）随时可能卸载，卸载不能取消这次等待，
+ * 否则点完一键启动切去看内置终端就永远不会打开浏览器。
+ */
+type DevUrlWaiter = {
+  /** 旧式裸进程已经 running 过：随后 stopped/error 视为启动失败，不再干等。 */
+  sawRunning: boolean
+  timeoutId: ReturnType<typeof setTimeout>
 }
 
-export function useProjectDevUrlLauncher({ projectId, processStatus, processUrls, runStartupMode, startProject, extraUrls = [], primaryUrlPending = false, isStartPending = false, start }: UseProjectDevUrlLauncherOptions) {
-  const [pendingOpenDevUrl, setPendingOpenDevUrl] = useState(false)
-  const sawRunningWhilePendingRef = useRef(false)
+const waiters = new Map<string, DevUrlWaiter>()
+const listeners = new Set<() => void>()
+let storeUnsubscribe: (() => void) | null = null
 
-  const isDevRunning = processStatus === 'running'
-  const isDevStopping = processStatus === 'stopping'
-  const isDevReady = isDevRunning && processUrls.length > 0
-  // While the primary task has not published its URL yet, hold back every
-  // fallback (legacy process URLs included) so the primary link is the one
-  // that gets opened. Run-task URLs are primary-first already, so they win
-  // over the legacy bare-process URLs.
-  const firstDevUrl = primaryUrlPending ? null : (extraUrls[0] ?? (isDevReady ? processUrls[0] : null))
+function notify(): void {
+  for (const listener of listeners) listener()
+}
 
-  useEffect(() => {
-    if (!pendingOpenDevUrl) {
-      sawRunningWhilePendingRef.current = false
-      return
+function processStatus(projectId: string): 'running' | 'stopping' | 'stopped' | 'error' {
+  return useAppStore.getState().processes[projectId]?.status ?? 'stopped'
+}
+
+function hasRampingRunTasks(projectId: string): boolean {
+  const states = useAppStore.getState().runTaskStates[projectId]
+  return Boolean(states && Object.values(states).some((item) => item.state === 'starting' || item.state === 'waiting'))
+}
+
+/** 首选开发链接：主链接任务未就绪时不给兜底，避免开成先起来的那个任务。 */
+function resolveFirstDevUrl(projectId: string): string | null {
+  const state = useAppStore.getState()
+  const runTaskConfig = state.runTaskConfigs[projectId]
+  const runTaskStates = state.runTaskStates[projectId]
+  if (isPrimaryRunTaskUrlPending(runTaskConfig, runTaskStates)) return null
+  const runTaskUrls = getActiveRunTaskUrls(runTaskConfig, runTaskStates)
+  if (runTaskUrls.length > 0) return runTaskUrls[0]
+  const urls = state.processUrls[projectId] ?? []
+  return state.processes[projectId]?.status === 'running' && urls.length > 0 ? urls[0] : null
+}
+
+function openDevUrl(url: string): void {
+  window.electronAPI.openExternal(url).catch((error) => {
+    console.warn('[devUrlLauncher] openExternal failed:', url, error)
+  })
+}
+
+function releaseWaiter(projectId: string): void {
+  const waiter = waiters.get(projectId)
+  if (!waiter) return
+  clearTimeout(waiter.timeoutId)
+  waiters.delete(projectId)
+  if (waiters.size === 0 && storeUnsubscribe) {
+    storeUnsubscribe()
+    storeUnsubscribe = null
+  }
+  notify()
+}
+
+function evaluateWaiters(): void {
+  for (const [projectId, waiter] of [...waiters]) {
+    const status = processStatus(projectId)
+    if (status === 'stopping') {
+      releaseWaiter(projectId)
+      continue
     }
-
-    if (processStatus === 'running') {
-      sawRunningWhilePendingRef.current = true
-      return
+    if (status === 'running') waiter.sawRunning = true
+    const url = resolveFirstDevUrl(projectId)
+    if (url) {
+      releaseWaiter(projectId)
+      openDevUrl(url)
+      continue
     }
+    // 进程起过又挂掉，或任务链接永远等不到（超时兜底在 setTimeout 里）。
+    if (waiter.sawRunning && (status === 'stopped' || status === 'error')) releaseWaiter(projectId)
+  }
+}
 
-    if (processStatus === 'stopping') {
-      setPendingOpenDevUrl(false)
-      return
+export function isDevUrlOpenPending(projectId: string): boolean {
+  return waiters.has(projectId)
+}
+
+export function subscribeDevUrlOpenPending(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+/** 立即打开现成链接，否则启动任务并挂起等待（同一项目重复点击不会重复启动）。 */
+export async function requestDevUrlOpen(projectId: string): Promise<void> {
+  const readyUrl = resolveFirstDevUrl(projectId)
+  if (readyUrl) {
+    openDevUrl(readyUrl)
+    return
+  }
+  if (isDevUrlOpenPending(projectId) || processStatus(projectId) === 'stopping') return
+
+  const state = useAppStore.getState()
+  const project = state.projects.find((item) => item.id === projectId)
+  if (!project) return
+
+  const status = processStatus(projectId)
+  waiters.set(projectId, {
+    sawRunning: status === 'running',
+    timeoutId: setTimeout(() => releaseWaiter(projectId), OPEN_DEV_URL_TIMEOUT_MS),
+  })
+  if (!storeUnsubscribe) storeUnsubscribe = useAppStore.subscribe(evaluateWaiters)
+  notify()
+
+  // 任务已经在跑（或已在 ramping）时只等链接，不再重复下发启动。
+  if (status === 'running' || hasRampingRunTasks(projectId)) return
+
+  try {
+    const result = await state.startAllRunTasks(projectId, project.path)
+    if (!result.started) {
+      if (result.error) console.warn('[devUrlLauncher] start all run tasks failed:', result.error)
+      releaseWaiter(projectId)
     }
+  } catch (error) {
+    console.warn('[devUrlLauncher] start all run tasks failed:', error)
+    releaseWaiter(projectId)
+  }
+}
 
-    if (sawRunningWhilePendingRef.current && (processStatus === 'stopped' || processStatus === 'error')) {
-      setPendingOpenDevUrl(false)
-    }
-  }, [pendingOpenDevUrl, processStatus])
+interface UseProjectDevUrlLauncherOptions {
+  projectId: string
+}
 
-  useEffect(() => {
-    if (!pendingOpenDevUrl || !firstDevUrl) return
+/**
+ * 一键启动入口的薄封装：链接判据与启动编排都在模块级协调器里（读 store 派生），
+ * 组件只拿「是否在等待」用于转圈，卸载不再影响这次等待。
+ */
+export function useProjectDevUrlLauncher({ projectId }: UseProjectDevUrlLauncherOptions) {
+  const pendingOpenDevUrl = useSyncExternalStore(subscribeDevUrlOpenPending, () => isDevUrlOpenPending(projectId))
 
-    window.electronAPI.openExternal(firstDevUrl).catch((error) => {
-      console.warn('[devUrlLauncher] openExternal failed:', firstDevUrl, error)
-    })
-    setPendingOpenDevUrl(false)
-  }, [firstDevUrl, pendingOpenDevUrl])
-
-  useEffect(() => {
-    if (!pendingOpenDevUrl) return
-
-    const timer = window.setTimeout(() => {
-      setPendingOpenDevUrl(false)
-    }, OPEN_DEV_URL_TIMEOUT_MS)
-
-    return () => window.clearTimeout(timer)
-  }, [pendingOpenDevUrl])
-
-  const startAndOpenDevUrl = useCallback(async () => {
-    if (firstDevUrl) {
-      try {
-        await window.electronAPI.openExternal(firstDevUrl)
-      } catch (error) {
-        console.warn('[devUrlLauncher] openExternal failed:', firstDevUrl, error)
-      }
-      return
-    }
-
-    if (isDevStopping || pendingOpenDevUrl) return
-
-    setPendingOpenDevUrl(true)
-
-    // Tasks already ramping — just wait for the URL, don't restart the session.
-    if (isDevRunning || isStartPending) return
-
-    try {
-      const started = start ? await start() : await startProject(projectId, undefined, undefined, undefined, undefined, runStartupMode === 'terminal' ? 'silent' : undefined)
-      if (!started) {
-        setPendingOpenDevUrl(false)
-      }
-    } catch (error) {
-      setPendingOpenDevUrl(false)
-      throw error
-    }
-  }, [firstDevUrl, isDevRunning, isDevStopping, isStartPending, pendingOpenDevUrl, projectId, runStartupMode, start, startProject])
+  const startAndOpenDevUrl = useCallback(() => void requestDevUrlOpen(projectId), [projectId])
 
   return {
-    firstDevUrl,
-    isDevReady,
     pendingOpenDevUrl,
     startAndOpenDevUrl,
   }

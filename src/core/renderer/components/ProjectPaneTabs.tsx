@@ -1,8 +1,9 @@
-import { Bot, Code2, FileText, History } from 'lucide-react'
+import { Bot, Code2, FileText, History, ListChecks } from 'lucide-react'
 import { useRef } from 'react'
 import { useI18n } from '../i18n'
+import type { ProjectPane } from '../lib/projectPaneNavigation'
 
-export type ProjectPaneTab = 'code' | 'aicommit' | 'transcript' | 'sessions'
+export type ProjectPaneTab = ProjectPane
 export type ProjectPanePreloadIntent = 'intent' | 'navigate'
 export type ProjectPanePreloadOptions = {
   intent?: ProjectPanePreloadIntent
@@ -112,6 +113,25 @@ export function ProjectPaneTabs({ activePane, onPreloadPane, onSelectPane }: Pro
       >
         <History className="h-3.5 w-3.5" />
         <span className="app-route-card__label">{t('agentHistory.tab')}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activePane === 'requirements'}
+        title={t('requirement.tab')}
+        className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors ${activePane === 'requirements' ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
+        onFocus={() => {
+          preloadIntent('requirements')
+        }}
+        onMouseEnter={() => {
+          preloadIntent('requirements')
+        }}
+        onMouseLeave={cancelPreloadIntent}
+        onBlur={cancelPreloadIntent}
+        onClick={() => selectPane('requirements')}
+      >
+        <ListChecks className="h-3.5 w-3.5" />
+        <span className="app-route-card__label">{t('requirement.tab')}</span>
       </button>
     </div>
   )

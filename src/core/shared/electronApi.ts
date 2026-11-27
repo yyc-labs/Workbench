@@ -1,4 +1,5 @@
 import type { CalendarCheckResult, CalendarDay, DayInfo } from './calendar'
+import type { BackfillCodeSnapshotResult, CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotExportResult, CodeSnapshotGcResult, CodeSnapshotReadFallback, CodeSnapshotSummary, ProjectSnapshotStats } from './codeSnapshot/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from './runTasks'
 import type {
   AgentHookEnvelope,
@@ -99,6 +100,7 @@ import type {
   ProjectFileAutoLoadDecision,
   ProjectFileContentSearchOptions,
   ProjectFileContentSearchResponse,
+  ProjectFileExternalChangeEvent,
   ProjectFileNode,
   ProjectFileReadResult,
   ProjectFileStatResult,
@@ -108,12 +110,24 @@ import type {
   ProjectFileWriteResult,
   ProjectFileZipResult,
   ProjectInfo,
+  ProjectTreeChangedEvent,
   QuickAction,
   QuickActionCreateInput,
   QuickActionResult,
   QuickActionSpec,
   QuickActionUpdateInput,
   QuickActionView,
+  Requirement,
+  RequirementCreatePayload,
+  RequirementDispatchPayload,
+  RequirementDispatchResult,
+  RequirementFilesChangedEvent,
+  RequirementGenerateMetaRequest,
+  RequirementGenerateMetaResult,
+  RequirementScheduleMode,
+  RequirementStatus,
+  RequirementSummary,
+  RequirementUpdatePayload,
   RuntimeDiagnostics,
   RuntimeEntry,
   RuntimeSessionInfo,
@@ -298,6 +312,15 @@ export interface ProjectFileElectronApi {
   getProjectFileAutoLoadDecision: (projectPath: string) => Promise<ProjectFileAutoLoadDecision>
   listProjectFiles: (projectPath: string, options?: ProjectFileTreeOptions) => Promise<ProjectFileTreeResult>
   listProjectDirectoryFiles: (projectPath: string, directoryRelativePath: string | null) => Promise<ProjectFileTreeResult>
+  /** 挂载/释放当前项目的文件树结构监听（幂等，主进程按 projectPath 引用计数）。 */
+  watchProjectTree: (projectPath: string) => Promise<void>
+  unwatchProjectTree: (projectPath: string) => Promise<void>
+  /**
+   * 声明当前编辑器聚焦的文件：主进程在该文件被外部改动时推送
+   * onProjectFileExternalChange，替代 renderer 侧 mtime 轮询。
+   * 传 null 清除聚焦；传空串等同清除。
+   */
+  focusProjectFile: (projectPath: string, relativePath: string | null) => Promise<void>
   searchProjectFiles: (projectPath: string, query: string, folderRelativePath?: string) => Promise<ProjectFileNode[]>
   searchProjectDirectories: (projectPath: string, query: string, folderRelativePath?: string) => Promise<ProjectFileNode[]>
   searchProjectContent: (projectPath: string, query: string, options?: ProjectFileContentSearchOptions) => Promise<ProjectFileContentSearchResponse>
@@ -359,6 +382,38 @@ export interface TranscriptElectronApi {
   startTranscriptShare: (payload: TranscriptShareStartPayload) => Promise<TranscriptShareStartResult>
   stopTranscriptShare: (token: string) => Promise<TranscriptShareListResult>
   listTranscriptShares: () => Promise<TranscriptShareListResult>
+}
+
+/** 代码引用快照（存于应用 userData，不进用户仓库）：引用打开走快照，快照不可用回退实时文件。 */
+export interface CodeSnapshotElectronApi {
+  captureCodeSnapshot: (request: CaptureCodeSnapshotRequest) => Promise<CaptureCodeSnapshotResult>
+  getCodeSnapshot: (refKey: string, fallback?: CodeSnapshotReadFallback) => Promise<CodeSnapshotContentResult>
+  compareCodeSnapshot: (refKey: string, fallback?: CodeSnapshotReadFallback) => Promise<CodeSnapshotCompareResult>
+  listSessionCodeSnapshots: (projectId: string, sessionId: string) => Promise<CodeSnapshotSummary[]>
+  getCodeSnapshotStats: (projectId: string) => Promise<ProjectSnapshotStats>
+  getCodeSnapshotStatsAll: () => Promise<ProjectSnapshotStats[]>
+  pruneCodeSnapshots: (projectId?: string) => Promise<CodeSnapshotGcResult>
+  clearCodeSnapshots: (projectId: string) => Promise<CodeSnapshotGcResult>
+  exportCodeSnapshots: (projectId: string, filePath?: string) => Promise<CodeSnapshotExportResult>
+  importCodeSnapshots: (projectId: string, filePath: string) => Promise<CodeSnapshotExportResult>
+  backfillCodeSnapshots: (projectId: string) => Promise<BackfillCodeSnapshotResult>
+}
+
+export interface RequirementElectronApi {
+  listProjectRequirements: (projectId: string) => Promise<RequirementSummary[]>
+  listAllRequirements: () => Promise<Array<{ projectId: string; summaries: RequirementSummary[] }>>
+  getRequirement: (projectId: string, requirementId: string) => Promise<Requirement | null>
+  createRequirement: (payload: RequirementCreatePayload) => Promise<Requirement>
+  updateRequirement: (payload: RequirementUpdatePayload) => Promise<Requirement>
+  deleteRequirement: (projectId: string, requirementId: string) => Promise<boolean>
+  setRequirementStatus: (args: { projectId: string; id: string; status: RequirementStatus }) => Promise<Requirement>
+  scheduleRequirement: (args: { projectId: string; id: string; mode: RequirementScheduleMode }) => Promise<Requirement>
+  previewRequirementPrompt: (projectId: string, id: string) => Promise<string>
+  dispatchRequirement: (payload: RequirementDispatchPayload) => Promise<RequirementDispatchResult>
+  detectRequirementProviders: (projectId: string) => Promise<Array<{ id: string; available: boolean }>>
+  getRequirementsDirPath: (projectId: string) => Promise<string>
+  generateRequirementMeta: (request: RequirementGenerateMetaRequest) => Promise<RequirementGenerateMetaResult>
+  cancelRequirementGenerate: (requestId: string) => Promise<boolean>
 }
 
 export interface LearningElectronApi {
@@ -451,6 +506,8 @@ export interface RunTaskElectronApi {
   startAllRunTasks: (projectId: string, projectPath: string, tasks?: RunTask[], initialSize?: { cols: number; rows: number }) => Promise<{ started: boolean; error?: string }>
   stopRunTask: (projectId: string, taskId: string) => Promise<boolean>
   stopAllRunTasks: (projectId: string) => Promise<boolean>
+  /** 一次性外部终端启动：不建会话、不写状态，内置终端已在跑也不受影响。 */
+  openRunTaskOnceInExternalTerminal: (projectPath: string, task: RunTask) => Promise<boolean>
   getRunTaskState: (projectId: string) => Promise<RunTaskProgressEvent | null>
   checkRunTaskDocker: (projectPath: string, tasks: RunTask[]) => Promise<{ required: boolean; running: boolean }>
   startDockerDaemon: (projectPath: string, tasks: RunTask[]) => Promise<{ ready: boolean; error?: string }>
@@ -494,6 +551,10 @@ export interface AgentHistoryElectronApi {
   listAgentHistoryHandoffs: () => Promise<AgentHistoryHandoffRecord[]>
   confirmAgentHistoryHandoff: (args: { id: string; loaded: boolean }) => Promise<AgentHistoryHandoffRecord | null>
   unwatchAgentHistory: (args: AgentHistoryResolveSessionPathArgs) => Promise<{ ok: true }>
+  listAgentHistoryProviders: () => Promise<import('./types/agentHistoryProviders').AgentHistoryProviderInfo[]>
+  setAgentHistoryProviderEnabled: (args: { id: string; enabled: boolean }) => Promise<import('./types/agentHistoryProviders').AgentHistoryProviderAdminResult>
+  removeAgentHistoryProvider: (args: { id: string }) => Promise<import('./types/agentHistoryProviders').AgentHistoryProviderAdminResult>
+  openAgentHistoryProvidersDir: () => Promise<{ ok: boolean }>
 }
 
 export interface SubscriptionElectronApi {
@@ -510,6 +571,10 @@ export interface SubscriptionElectronApi {
   onAgentHookEvent: ElectronApiSubscription<AgentHookEnvelope>
   onTranscriptImported: ElectronApiSubscription<TranscriptImportedEvent>
   onTranscriptFilesChanged: ElectronApiSubscription<TranscriptFilesChangedEvent>
+  onRequirementFilesChanged: ElectronApiSubscription<RequirementFilesChangedEvent>
+  onProjectTreeChanged: ElectronApiSubscription<ProjectTreeChangedEvent>
+  /** 聚焦文件被编辑器外部改动时推送；renderer 据此触发一次重载/提示，替代 mtime 轮询。 */
+  onProjectFileExternalChange: ElectronApiSubscription<ProjectFileExternalChangeEvent>
   onBrowserAiProgress: ElectronApiSubscription<import('./types').BrowserAiTaskProgressEvent>
   onBrowserScreenshotProgress: ElectronApiSubscription<BrowserScreenshotProgress>
   onBrowserScreenshotViewerData: ElectronApiSubscription<import('./types').BrowserScreenshotViewerPayload>
@@ -531,6 +596,8 @@ export type ElectronApi = CoreElectronApi &
   MarkdownDocumentElectronApi &
   DocLinkLibraryElectronApi &
   TranscriptElectronApi &
+  CodeSnapshotElectronApi &
+  RequirementElectronApi &
   LearningElectronApi &
   SkillElectronApi &
   BrowserAiElectronApi &

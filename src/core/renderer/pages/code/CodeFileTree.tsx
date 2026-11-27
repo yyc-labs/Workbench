@@ -1,12 +1,14 @@
 import { ChevronDown, ChevronRight, FileText, FileX2, Folder, FolderOpen, FolderX } from 'lucide-react'
-import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { NodeRendererProps, TreeApi } from 'react-arborist'
 import { Tree } from 'react-arborist'
 import type { ProjectFileContentMatch, ProjectFileNode, ProjectFileNodeKind } from '../../../shared/types'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { CodeTreeContextMenu, type CodeTreeContextMenuPayload } from './CodeTreeContextMenu'
+import { getSharedDndManager } from './code.dndManager'
 import { defaultSelectedZipName } from './code.pathActions'
+import { writeProjectPathsToDataTransfer } from './code.treeDrag'
 import { buildContextMenuSnapshot, buildNodeLookup, buildValidIdSet, type CodeTreeContextMenuSnapshot, collectFlatResultIds, collectNodeIdsInTreeOrder, getVisibleRangeIds, planActiveSync, toggleSelectionId } from './code.treeSelection'
 import type { FileSearchLineTarget } from './code.types'
 
@@ -34,7 +36,8 @@ interface CodeFileTreeProps {
   onSelectExcluded?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void
   onOpenNodeFolder: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onOpenNodeTerminal: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
-  onSearchInFolder: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
+  /** 省略时右键菜单不渲染「在文件夹中搜索」：供没有搜索视图的复用页（需求页）裁掉该项。 */
+  onSearchInFolder?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onCopyNodeName: (nodeName: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onCopyNodeRelativePath: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onCopyNodeRelativePathWithoutSlashes: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
@@ -65,6 +68,13 @@ interface CodeFileTreeProps {
   projectPath?: string
   /** 只读选择数量通知（onSelect 驱动，不回写树；§4.2）。 */
   onSelectedCountChange?: (count: number) => void
+  /** 行可拖出（文件与目录）：多选时拖走整个选中集合，否则拖走当前行；载荷是项目相对路径，目录带尾斜杠（见 code.treeDrag）。 */
+  draggableNodes?: boolean
+  /**
+   * 外部指定的选中集合（数组引用变化时写一次树，之后不再回写）：
+   * 供没有树内交互入口的复用页把「引用胶囊」映射成行高亮。null/undefined = 不干预。
+   */
+  selectedRelativePaths?: string[] | null
   /** 批量复制三项（接收已按当前 nodes 复核的快照；§4.4）。 */
   onCopySelectedRelativePaths?: (snapshot: CodeTreeContextMenuSnapshot) => void | Promise<void>
   onCopySelectedAbsolutePaths?: (snapshot: CodeTreeContextMenuSnapshot) => void | Promise<void>
@@ -88,6 +98,10 @@ interface FileTreeNodeRendererProps extends NodeRendererProps<ProjectFileNode> {
   fileHoverCard?: CodeFileTreeProps['fileHoverCard']
   /** 17 定位闪烁高亮的目录路径（动画自动淡出，null = 无）。 */
   locatedFolderPath?: string | null
+  /** 行可拖出：拖走当前行或多选集合（排除置灰项）。 */
+  draggableNodes: boolean
+  /** id → 节点，用于给拖拽载荷里的目录补尾斜杠。 */
+  nodeLookup: Map<string, ProjectFileNode>
 }
 
 interface TreeSize {
@@ -165,6 +179,17 @@ function isPlaceholderNode(node: ProjectFileNode): boolean {
   return node.relativePath.endsWith(DIRECTORY_PLACEHOLDER_SUFFIX)
 }
 
+/**
+ * 拖拽载荷里的目录带尾斜杠：落点（如需求输入框）需要区分「文件夹引用」与「文件引用」，
+ * 而 dataTransfer 只剩字符串列表，就地约定比另开一条 kind 数组更省事。
+ */
+function toDragPathEntries(nodeLookup: Map<string, ProjectFileNode>, relativePaths: readonly string[]): string[] {
+  return relativePaths.map((relativePath) => {
+    const node = nodeLookup.get(relativePath)
+    return node?.kind === 'directory' && !relativePath.endsWith('/') ? `${relativePath}/` : relativePath
+  })
+}
+
 function getTreeChildren(item: ProjectFileNode): ProjectFileNode[] | null {
   if (item.kind !== 'directory') return null
   if (item.children && item.children.length > 0) return item.children
@@ -225,7 +250,7 @@ function ensureTreeNodeVisibleInViewport(tree: TreeApi<ProjectFileNode>, relativ
   return true
 }
 
-function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, activeFileDirty, unsavedHint, flatFileListMode, onRowClick, onOpenFileContextMenu, fileHoverCard, locatedFolderPath }: FileTreeNodeRendererProps) {
+function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, activeFileDirty, unsavedHint, flatFileListMode, onRowClick, onOpenFileContextMenu, fileHoverCard, locatedFolderPath, draggableNodes, nodeLookup }: FileTreeNodeRendererProps) {
   const data = node.data
   if (isPlaceholderNode(data)) {
     // 占位行不是真实节点：吞掉点击，防止漏到 arborist 行层 handleClick 把占位节点选上。
@@ -270,9 +295,17 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, act
       nodeKind: data.kind,
     })
   }
+  // 拖出走「选中集合」而不是单行：Ctrl/Shift 多选后整批拖进需求输入框才符合手感。
+  const handleRowDragStart = (event: ReactDragEvent<HTMLElement>) => {
+    const selected = [...(node.tree.selectedIds ?? [])].filter((id): id is string => typeof id === 'string' && !id.endsWith(DIRECTORY_PLACEHOLDER_SUFFIX))
+    const paths = isSelected && selected.length > 1 ? selected : [data.relativePath]
+    if (writeProjectPathsToDataTransfer(event.dataTransfer, toDragPathEntries(nodeLookup, paths)) === 0) event.preventDefault()
+  }
   const rowButton = (
     <button
       type="button"
+      draggable={draggableNodes && !isExcluded}
+      onDragStart={handleRowDragStart}
       className={`code-tree-row ${isActive ? 'code-tree-row--active' : ''} ${isSelected ? 'code-tree-row--selected' : ''} ${isExcluded ? 'code-tree-row--excluded' : ''} ${locatedFolderPath === data.relativePath ? 'code-tree-row--located' : ''}`}
       style={{ paddingLeft: 10 }}
       onClick={handleRowAreaClick}
@@ -371,6 +404,8 @@ export const CodeFileTree = memo(function CodeFileTree({
   selectionScopeKey = '',
   projectPath = '',
   onSelectedCountChange,
+  draggableNodes = false,
+  selectedRelativePaths = null,
   onCopySelectedRelativePaths,
   onCopySelectedAbsolutePaths,
   onCopySelectedNames,
@@ -387,6 +422,8 @@ export const CodeFileTree = memo(function CodeFileTree({
   const lastScopeKeyRef = useRef(selectionScopeKey)
   // 本 effect 实例是否已完成一次 selection 同步（帧重试期间不重复写树，避免覆盖用户多选）。
   const selectionSyncedRef = useRef(false)
+  // 已应用过的外部选中数组（按引用比较）：同一批只写一次树，nodes 后续变化不再回写。
+  const appliedExternalSelectionRef = useRef<string[] | null>(null)
   // 展开快照只记录「目录节点已存在于 nodes 且在 expandedDirectories 中」的路径：
   // markFilePathKnown/expandTreePath 可能在目录节点就绪前提前写入 expandedDirectories，
   // 若快照照抄 expandedDirectories，节点到达时 diff 会误判“已展开”而不调用 tree.open()。
@@ -786,6 +823,22 @@ export const CodeFileTree = memo(function CodeFileTree({
     previousExpandedDirectoriesRef.current = nextSnapshot
   }, [directoryPaths, expandedDirectories, flatFileListMode])
 
+  // 外部指定的选中集合（需求页引用胶囊点击）：数组引用变化时写一次树，之后交给用户自己的 Ctrl/Shift。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: nodes 只作懒加载触发信号——目标行还没渲染（indexOf 为 null）时先不写，等新节点到位后补，避免整批高亮丢失。
+  useEffect(() => {
+    if (!selectedRelativePaths) {
+      appliedExternalSelectionRef.current = null
+      return
+    }
+    if (appliedExternalSelectionRef.current === selectedRelativePaths) return
+    const tree = treeRef.current
+    if (!tree) return
+    const ids = selectedRelativePaths.filter((id) => tree.indexOf(id) !== null)
+    if (ids.length === 0) return
+    appliedExternalSelectionRef.current = selectedRelativePaths
+    tree.setSelection({ ids, anchor: ids[ids.length - 1] ?? null, mostRecent: ids[ids.length - 1] ?? null })
+  }, [nodes, selectedRelativePaths])
+
   useEffect(() => {
     return () => {
       if (suppressFollowScrollTimerRef.current != null) {
@@ -826,6 +879,7 @@ export const CodeFileTree = memo(function CodeFileTree({
           indent={14}
           overscanCount={10}
           className="code-tree-virtual-list"
+          dndManager={getSharedDndManager()}
           initialOpenState={initialOpenState}
           openByDefault={expandedDirectories === undefined}
           disableDrag
@@ -848,6 +902,8 @@ export const CodeFileTree = memo(function CodeFileTree({
               onOpenFileContextMenu={handleOpenFileContextMenu}
               fileHoverCard={fileHoverCard}
               locatedFolderPath={locatedFolderPath}
+              draggableNodes={draggableNodes}
+              nodeLookup={nodeLookup}
             />
           )}
         </Tree>
@@ -861,7 +917,7 @@ export const CodeFileTree = memo(function CodeFileTree({
           nodeKind={contextMenu.nodeKind}
           onOpenFolder={() => onOpenNodeFolder(contextMenu.relativePath, contextMenu.nodeKind)}
           onOpenTerminal={() => onOpenNodeTerminal(contextMenu.relativePath, contextMenu.nodeKind)}
-          onSearchInFolder={() => onSearchInFolder(contextMenu.relativePath, contextMenu.nodeKind)}
+          onSearchInFolder={onSearchInFolder ? () => onSearchInFolder(contextMenu.relativePath, contextMenu.nodeKind) : undefined}
           onFindFilesByName={onFindNodeFilesByName ? () => onFindNodeFilesByName(contextMenu) : undefined}
           onLocateNodeFolder={onLocateNodeFolder ? () => onLocateNodeFolder(contextMenu.relativePath) : undefined}
           onSearchFoldersInFolder={onSearchFoldersInFolder ? () => onSearchFoldersInFolder(contextMenu) : undefined}

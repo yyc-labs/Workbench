@@ -3,7 +3,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
-import { getActiveRunTaskUrls, isPrimaryRunTaskUrlPending } from '../../shared/runTasks'
 import type { AiCommitStatus, CliTool } from '../../shared/types'
 import { CardContextMenu } from '../components/CardContextMenu'
 import { ProjectHeaderActions } from '../components/ProjectHeaderActions'
@@ -11,7 +10,6 @@ import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../components/ProjectPageShell'
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
 import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
-import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
 import { useI18n } from '../i18n'
 import { projectDisplayName } from '../lib/projectDisplay'
 import { loadCodeWorkspacePanelModule, loadDetailAiCommitPaneHostModule, preloadProjectPane } from '../lib/projectPagePreload'
@@ -73,8 +71,6 @@ export function DetailPage() {
   const runTaskStates = projectId ? useAppStore((s) => s.runTaskStates[projectId]) : undefined
   const runTaskConfig = projectId ? useAppStore((s) => s.runTaskConfigs[projectId]) : undefined
   const loadRunTaskConfig = useAppStore((s) => s.loadRunTaskConfig)
-  const runTaskUrls = useMemo(() => getActiveRunTaskUrls(runTaskConfig, runTaskStates), [runTaskConfig, runTaskStates])
-  const primaryUrlPending = useMemo(() => isPrimaryRunTaskUrlPending(runTaskConfig, runTaskStates), [runTaskConfig, runTaskStates])
   const session = projectId ? useAppStore((s) => s.sessions[projectId]) : undefined
   const runtimeEntry = projectId ? useAppStore((s) => s.runtimeEntries[projectId]) : undefined
   const aiCommitConfig = useAppStore((s) => s.config.aiCommit)
@@ -82,7 +78,6 @@ export function DetailPage() {
   const aiEnvironmentMode = useAppStore((s) => s.config.aiEnvironment?.mode)
   const aiRuntimeProfilesConfig = useAppStore((s) => s.config.aiRuntimeProfiles ?? [])
   const activeAiRuntimeProfileId = useAppStore((s) => s.config.activeAiRuntimeProfileId)
-  const startProject = useAppStore((s) => s.startProject)
   const stopProject = useAppStore((s) => s.stopProject)
   const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
   const stopAllRunTasks = useAppStore((s) => s.stopAllRunTasks)
@@ -159,21 +154,6 @@ export function DetailPage() {
   const isRuntimeActive = isRuntimeAttached || isRuntimeDetached
   const usesTmuxRuntime = isTmuxRuntimeEntry(runtimeEntry, aiEnvironmentMode)
   const [aiCommitStatus, setAiCommitStatus] = useState<AiCommitStatus>('idle')
-  const { pendingOpenDevUrl, startAndOpenDevUrl } = useProjectDevUrlLauncher({
-    projectId: projectId ?? '',
-    processStatus,
-    processUrls,
-    runStartupMode: project?.runStartupMode,
-    startProject,
-    extraUrls: runTaskUrls,
-    primaryUrlPending,
-    isStartPending: hasStartingRunTasks,
-    start: () =>
-      startAllRunTasks(projectId ?? '', projectPath ?? '').then((result) => {
-        if (!result.started && result.error) console.warn('[Detail] start all run tasks failed:', result.error)
-        return result.started
-      }),
-  })
   const openProjectTerminal = useOpenProjectTerminal()
   const docLinkState = useProjectDocLinks({ project })
   const {
@@ -518,12 +498,9 @@ export function DetailPage() {
                 projectLinkItems={docMenuItems}
                 hasProjectDocLinks={hasProjectDocLinks}
                 projectLinkTagOptions={docLinkTagOptionsFromHook}
-                projectDevUrlActionVisible={isDevReady || pendingOpenDevUrl || !isActive}
-                projectDevUrlPending={pendingOpenDevUrl}
                 projectDevUrlReady={isDevReady}
                 activePane={activePane}
                 onPreloadPane={preloadProjectPane}
-                onStartAndOpenDevUrl={startAndOpenDevUrl}
                 onOpenStartupLogs={() => {
                   if (projectId) openProjectTerminal(projectId)
                 }}

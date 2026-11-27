@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Components } from 'react-markdown'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
+import { parseMarkdownDocument } from './code.frontmatterParser'
 import {
   createMarkdownComponents,
   dirnameFromRelativePath,
@@ -14,7 +15,6 @@ import {
   sanitizeMarkdownImageAlt,
   shouldDisableMarkdownSyntaxHighlight,
 } from './code.markdown'
-import { parseMarkdownDocument } from './code.frontmatterParser'
 import type { MarkdownPreviewMode } from './code.workspace.types'
 import { markMarkdownPreviewPerformance, measureMarkdownPreviewSync } from './markdownPreviewPerformance'
 
@@ -27,7 +27,7 @@ type UseMarkdownPreviewModeStateOptions = {
   persistedLastMarkdownPreviewMode: string | undefined
   projectId: string
   projectPath: string
-  onProjectFileLinkClick: (relativePath: string, rootRelativeFallback?: string | null) => void
+  onProjectFileLinkClick: (relativePath: string, rootRelativeFallback?: string | null, line?: number) => void
   setProjectLastMarkdownPreviewMode: (projectId: string, mode: MarkdownPreviewMode) => Promise<void>
   themeMode: 'system' | 'light' | 'dark'
 }
@@ -180,9 +180,9 @@ export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, i
         activeRelativePath,
         enableMermaidInlineZoom: false,
         enableMarkdownSyntaxHighlight,
-        onProjectFileLinkClick: (relativePath, rootRelativeFallback) => {
+        onProjectFileLinkClick: (relativePath, rootRelativeFallback, line) => {
           setStructuredPreview(null)
-          onProjectFileLinkClick(relativePath, rootRelativeFallback)
+          onProjectFileLinkClick(relativePath, rootRelativeFallback, line)
         },
         projectPath,
         themeMode: effectiveTheme,

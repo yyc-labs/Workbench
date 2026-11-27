@@ -1,7 +1,9 @@
 import { app, BrowserWindow, nativeTheme, type Rectangle, screen } from 'electron'
 import { buildAgentSkillPrompt } from '../../shared/agentSkillPrompt'
+import { projectIdFromPath } from '../../shared/rules'
+import type { RequirementFilesChangedEvent } from '../../shared/types/requirement'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
-import type { BrowserScreenshotViewerPayload, Capability, TranscriptCaptureInitialText, TranscriptFilesChangedEvent, TranscriptImportedEvent } from '../../shared/types'
+import type { BrowserScreenshotViewerPayload, Capability, ProjectFileExternalChangeEvent, ProjectTreeChangedEvent, TranscriptCaptureInitialText, TranscriptFilesChangedEvent, TranscriptImportedEvent } from '../../shared/types'
 import { flushAiCommitRegistry } from './ai-commit-registry'
 import { registerAppLifecycle, runAppCleanupSteps, runAppStartupSteps } from './app-lifecycle'
 import { createAppServices } from './app-services'
@@ -21,11 +23,13 @@ import { MarkdownDocumentRepository } from './markdown-document/markdownDocument
 import { MarkdownDocumentService } from './markdown-document/markdownDocumentService'
 import { registerYycWorkbenchHandler, registerYycWorkbenchScheme } from './project-file/project-file-protocol'
 import { prewarmClipboardWorker } from './project-file-service'
+import { ProjectTreeWatcher } from './project-file/tree-watcher'
 import { createQuickActionLaunchRouter } from './quick-actions/quickActionLaunchRouter'
 import { RunTaskService } from './run-tasks/run-task-service'
 import { ProcessManager } from './runner'
 import { openTerminalAtPath } from './shell/openers'
 import { TranscriptCaptureController } from './transcript-capture-controller'
+import { RequirementFilesWatcher } from './requirement/requirementFilesWatcher'
 import { TranscriptFilesWatcher } from './transcript/transcriptFilesWatcher'
 import { type AppTrayController, createAppTray } from './tray'
 import { pasteTextToActiveWindow } from './window/activeWindowPaste'
@@ -116,6 +120,7 @@ const {
   aiCommitService,
   aiConnectionService,
   transcriptService,
+  codeSnapshotService,
   transcriptShareService,
   learningService,
   skillService,
@@ -135,6 +140,8 @@ const {
   agentHistoryFulltext,
   agentHistoryResume,
   agentHistoryHandoff,
+  agentHistoryProviders,
+  requirementService,
 } = services
 
 const runTaskService = new RunTaskService({
@@ -155,6 +162,23 @@ const transcriptFilesWatcher = new TranscriptFilesWatcher((projectPath) => {
       /* best-effort: the next rescan/reload catches up */
     })
 })
+
+// 需求池以 .yworkbench/requirements/*.md 为唯一真相：外部或 agent 改文件后只推刷新事件。
+const requirementFilesWatcher = new RequirementFilesWatcher((projectPath) => {
+  emitRequirementFilesChanged({ projectId: projectIdFromPath(projectPath) })
+})
+
+// code 文件树轻量监听：renderer 打开项目页时挂 watch，结构变更（增删/重命名）防抖后推事件，
+// 由 renderer 对受影响目录做增量刷新；监听失败静默降级为现有 TTL 刷新。
+// 第二个回调：renderer 声明聚焦文件后，该文件被外部改动时防抖推事件，替代 mtime 轮询。
+const projectTreeWatcher = new ProjectTreeWatcher(
+  (event) => {
+    emitProjectTreeChanged(event)
+  },
+  (event) => {
+    emitProjectFileExternalChange(event)
+  },
+)
 
 function createMainWindow(): void {
   const config = loadConfig()
@@ -302,6 +326,48 @@ function emitTranscriptFilesChanged(payload: TranscriptFilesChangedEvent): void 
 
   const send = () => {
     if (!window.isDestroyed()) window.webContents.send(IPC.TRANSCRIPT_FILES_CHANGED, payload)
+  }
+  if (window.webContents.isLoading()) {
+    window.webContents.once('did-finish-load', send)
+    return
+  }
+  send()
+}
+
+function emitRequirementFilesChanged(payload: RequirementFilesChangedEvent): void {
+  const window = mainWindow
+  if (!window || window.isDestroyed()) return
+
+  const send = () => {
+    if (!window.isDestroyed()) window.webContents.send(IPC.REQUIREMENT_FILES_CHANGED, payload)
+  }
+  if (window.webContents.isLoading()) {
+    window.webContents.once('did-finish-load', send)
+    return
+  }
+  send()
+}
+
+function emitProjectTreeChanged(payload: ProjectTreeChangedEvent): void {
+  const window = mainWindow
+  if (!window || window.isDestroyed()) return
+
+  const send = () => {
+    if (!window.isDestroyed()) window.webContents.send(IPC.PROJECT_FILE_TREE_CHANGED, payload)
+  }
+  if (window.webContents.isLoading()) {
+    window.webContents.once('did-finish-load', send)
+    return
+  }
+  send()
+}
+
+function emitProjectFileExternalChange(payload: ProjectFileExternalChangeEvent): void {
+  const window = mainWindow
+  if (!window || window.isDestroyed()) return
+
+  const send = () => {
+    if (!window.isDestroyed()) window.webContents.send(IPC.PROJECT_FILE_EXTERNAL_CHANGE, payload)
   }
   if (window.webContents.isLoading()) {
     window.webContents.once('did-finish-load', send)
@@ -754,6 +820,10 @@ registerAppLifecycle(app, {
     quickActionScheduler.stop()
     calendarUpdater.stop()
     transcriptFilesWatcher.dispose()
+    requirementFilesWatcher.dispose()
+    // 回填队列的定时器和 SQLite 句柄随进程退出一起收掉，避免 WAL 残留半截写。
+    codeSnapshotService.dispose()
+    projectTreeWatcher.stopAll()
   },
   onActivate: () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -861,7 +931,9 @@ app.whenReady().then(async () => {
               learningService,
               skillService,
               transcriptService,
+              codeSnapshotService,
               transcriptFilesWatcher,
+              projectTreeWatcher,
               transcriptShareService,
               markdownDocumentService,
               markdownDocumentOpenRequestStore,
@@ -875,6 +947,9 @@ app.whenReady().then(async () => {
               agentHistoryFulltext,
               agentHistoryResume,
               agentHistoryHandoff,
+              agentHistoryProviders,
+              requirementService,
+              requirementFilesWatcher,
             })
           },
         },
@@ -940,6 +1015,8 @@ app.whenReady().then(async () => {
         transcriptFilesWatcher.ensureWatch(summary.projectPath)
         if (summary.changed) emitTranscriptFilesChanged({ projectId: summary.projectId, projectPath: summary.projectPath })
       }
+      // 扫描已把未抓引用登记成 pending，这里续跑上次没抓完的（低并发后台队列，不阻塞启动）。
+      void codeSnapshotService.resumeBackfill().catch(() => undefined)
     })
     .catch((error) => {
       console.warn('[transcript-files] Startup scan failed:', error)

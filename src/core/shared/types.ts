@@ -2,6 +2,7 @@ export type { ConfigRecoveryInfo, ConfigRecoveryReason } from './configSchema'
 
 import type { AiGatewayConfig, AiGatewayLogLevel, AiGatewayLogRoute, AiGatewayProtocolConversionKind, AiGatewayProviderCapabilities, AiGatewayStatus } from './types/gateway'
 import type { ProjectType } from './types/project'
+import type { RequirementGenerationSource } from './types/requirement'
 import type { RuntimeSessionInfo, TmuxSessionInfo } from './types/runtime'
 import type { TranscriptSession, TranscriptSourceType, TranscriptViewerMode } from './types/transcript'
 
@@ -40,6 +41,26 @@ export type {
   MarkdownDocumentWriteResult,
 } from './types/markdownDocument'
 export type { ProjectType } from './types/project'
+export type {
+  Requirement,
+  RequirementCreatePayload,
+  RequirementDispatch,
+  RequirementDispatchMechanism,
+  RequirementDispatchPayload,
+  RequirementDispatchResult,
+  RequirementFilesChangedEvent,
+  RequirementGenerateMetaRequest,
+  RequirementGenerateMetaResult,
+  RequirementGenerationSource,
+  RequirementLink,
+  RequirementPriority,
+  RequirementScheduleMode,
+  RequirementSchedulePayload,
+  RequirementSource,
+  RequirementStatus,
+  RequirementSummary,
+  RequirementUpdatePayload,
+} from './types/requirement'
 export type {
   Capability,
   RecoveredSession,
@@ -1784,6 +1805,14 @@ export interface ProcessPortInventory {
   error?: string
 }
 
+/** 需求池派发与录入偏好：默认 Agent、生成元信息所用通道都固定下来，弹窗/输入框里仍可临时改。 */
+export interface RequirementDispatchConfig {
+  /** 取自 AiRuntimeProfile.command / cli 的默认 Agent 名称；空值回落到首个可用 profile。 */
+  defaultAgent?: string
+  /** 中栏输入框生成标题等元信息时优先走的通道。 */
+  composerSource?: RequirementGenerationSource
+}
+
 export interface AppConfig {
   /** Schema version used by the main-process config migration chain. */
   configVersion?: number
@@ -1829,6 +1858,8 @@ export interface AppConfig {
   startupDefaultFilter?: StartupDefaultFilter
   /** 画圈进入历史模式后，横向每格代表多少像素：越大越稳、越小越灵。与 renderer 的 GESTURE_HISTORY_STEP_DISTANCE 同值兜底。 */
   gestureHistoryStepDistance?: number
+  /** 需求池派发的全局默认偏好：常用 Agent 固定时不必每次重选。 */
+  requirementDispatch?: RequirementDispatchConfig
   /** AI Runtime / AI Commit execution environment selection */
   aiEnvironment?: AiEnvironmentConfig
   /** User-defined AI Running launch profiles. */
@@ -1951,6 +1982,28 @@ export interface ProjectFileTreeResult {
 
 export interface ProjectFileTreeOptions {
   invalidateCache?: boolean
+}
+
+/** 主进程文件树 watcher 的防抖结构变更通知（仅 rename 类事件，内容修改不上报） */
+export interface ProjectTreeChangedEvent {
+  /** watch 注册时传入的 projectPath 原样回填，供 renderer 匹配当前项目 */
+  projectPath: string
+  /** 顶层或根目录本身发生变化，需要刷新根列表 */
+  rootChanged: boolean
+  /** 直接受结构变更影响的目录 posix 相对路径（含顶层目录；事件条目本身位于根时归入 rootChanged） */
+  directories: string[]
+}
+
+/**
+ * 聚焦文件的外部内容变更通知：renderer 声明「当前打开的是哪个文件」后，
+ * 主进程 watcher 只在该文件被编辑器之外的写入改动时推送，替代 renderer 侧的 mtime 轮询。
+ * 自身保存不产生事件（写入前已在主进程登记 mtime 基线）。
+ */
+export interface ProjectFileExternalChangeEvent {
+  /** focus 注册时传入的 projectPath 原样回填，供 renderer 匹配当前项目 */
+  projectPath: string
+  /** 变更文件的 posix 相对路径，与 focus 注册值一致 */
+  relativePath: string
 }
 
 export interface ProjectFileExclusionsConfig {

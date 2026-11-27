@@ -34,7 +34,6 @@ function RunTasksQuickCardInner({ project, onOpenManager, children }: RunTasksQu
   const [show, setShow] = useState(false)
   const [loading, setLoading] = useState(false)
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null)
-  const [terminalPendingTaskId, setTerminalPendingTaskId] = useState<string | null>(null)
   const [bulkPending, setBulkPending] = useState<'start' | 'stop' | null>(null)
   const [layout, setLayout] = useState({ top: 0, left: 0, width: CARD_WIDTH, maxHeight: CARD_MAX_HEIGHT })
   const triggerRef = useRef<HTMLDivElement | null>(null)
@@ -118,15 +117,9 @@ function RunTasksQuickCardInner({ project, onOpenManager, children }: RunTasksQu
     }
   }
 
-  const handleStartInTerminal = async (task: RunTask) => {
-    if (pendingTaskId || terminalPendingTaskId || bulkPending) return
-    setTerminalPendingTaskId(task.id)
-    try {
-      // 一次性在外部终端启动：临时覆盖 startupMode，不写回任务配置。
-      await startRunTask(project.id, project.path, { ...task, startupMode: 'terminal' })
-    } finally {
-      setTerminalPendingTaskId(null)
-    }
+  const handleStartInTerminal = (task: RunTask) => {
+    // 一次性外部终端：主进程直接 spawn，不建会话、不写任务状态，内置终端已在跑也不影响。
+    void window.electronAPI.openRunTaskOnceInExternalTerminal(project.path, task)
   }
 
   const handleStartAll = async () => {
@@ -252,8 +245,7 @@ function RunTasksQuickCardInner({ project, onOpenManager, children }: RunTasksQu
                       const state = taskStates?.[task.id]?.state
                       const active = isRunTaskActive(state)
                       const busy = pendingTaskId === task.id
-                      const terminalBusy = terminalPendingTaskId === task.id
-                      const disabled = busy || terminalBusy || state === 'stopping' || Boolean(bulkPending)
+                      const disabled = busy || state === 'stopping' || Boolean(bulkPending)
                       return (
                         <div key={task.id} className="flex w-full min-w-0 items-center gap-1 rounded-[12px] px-2 py-1.5 transition-colors hover:bg-[color:var(--color-accent)]">
                           <button
@@ -281,14 +273,11 @@ function RunTasksQuickCardInner({ project, onOpenManager, children }: RunTasksQu
                           </button>
                           <button
                             type="button"
-                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-background)] hover:text-[color:var(--color-foreground)] disabled:cursor-default disabled:opacity-60"
-                            disabled={terminalBusy || active || Boolean(pendingTaskId) || Boolean(bulkPending)}
-                            onClick={() => {
-                              void handleStartInTerminal(task)
-                            }}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-background)] hover:text-[color:var(--color-foreground)]"
+                            onClick={() => handleStartInTerminal(task)}
                             title={t('runTasks.startInTerminal')}
                           >
-                            {terminalBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <SquareTerminal className="h-3.5 w-3.5" />}
+                            <SquareTerminal className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       )
