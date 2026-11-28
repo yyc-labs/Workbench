@@ -59,7 +59,10 @@ export function ToolbarPopover({ open, onClose, anchorRef, width = 360, maxHeigh
     <div
       className="fixed inset-0 overflow-hidden"
       style={{ zIndex: POPOVER_Z_INDEX }}
+      // 锚点在头部悬浮卡里：面板是卡片的延伸，拦截 pointerdown 避免宿主卡片把这次点击判成外部点击后卸载。
+      data-app-route-card-extension=""
       onPointerDown={(event) => {
+        event.stopPropagation()
         if (panelRef.current?.contains(event.target as Node) || anchorRef.current?.contains(event.target as Node)) return
         onClose()
       }}

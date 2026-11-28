@@ -14,15 +14,23 @@
  * State lives in a SEPARATE handoff.db (P0-2): workflow records cannot be
  * rebuilt from CLI source files, so cache recovery never touches them.
  */
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { AgentHistoryHandoffCreateArgs, AgentHistoryHandoffMechanism, AgentHistoryHandoffRecord, AgentHistoryHandoffStatus } from '../../../../shared/types/agentHistoryHandoff'
+import { AGENT_DISPATCH_ID_PATTERN, agentDispatchMarker } from '../../../../shared/agentHistory/dispatchMarker'
+import type { AgentHistoryAgent } from '../../../../shared/types/agentHistory'
+import type { AgentHistoryHandoffCreateArgs, AgentHistoryHandoffMechanism, AgentHistoryHandoffPackageResult, AgentHistoryHandoffRecord, AgentHistoryHandoffStatus } from '../../../../shared/types/agentHistoryHandoff'
 import type { AgentHistoryCache } from '../cache/db'
 import type { AgentHistoryLoadConfig } from '../scan-service'
 
+/** 近期对话摘要预算（原始诉求另算，不与它抢）。 */
 const FOCUSED_MAX_BYTES = 8 * 1024
+const OPENING_MAX_CHARS = 6000
+const PACKAGE_MAX_CHARS = 16 * 1024
+/** 读包上限：按构造远小于此，留一道闸防手改过的包把渲染层撑爆。 */
+const PACKAGE_READ_MAX_BYTES = 1024 * 1024
 
 export interface AgentHistoryHandoffDeps {
   loadConfig: AgentHistoryLoadConfig
@@ -32,11 +40,16 @@ export interface AgentHistoryHandoffDeps {
   /** Detect whether the TARGET environment can read a given path (full-mode reachability). */
   canTargetRead: (targetProjectId: string, filePath: string) => boolean
   /**
+   * 读源会话的第一条用户消息（原始诉求）。走 scan-service 的全文读取链路；
+   * provider 不支持或文件读不到时返回 null，摘要层再降级到预览并写明。
+   */
+  readOpeningUserMessage?: (input: { projectId: string; sessionKey: string; agent: AgentHistoryAgent }) => Promise<string | null>
+  /**
    * Prompt-injection delivery: start the target CLI in the target project with
    * an initial prompt that references the package file. Implemented through
    * the AI Runtime chain (args array; WSL targets degrade to manual).
    */
-  startTargetRuntime?: (input: { projectId: string; agent: string; initialPrompt: string }) => Promise<boolean>
+  startTargetRuntime?: (input: { projectId: string; agent: string; initialPrompt: string; autoApprove: boolean }) => Promise<boolean>
 }
 
 interface HandoffDb {
@@ -62,9 +75,18 @@ function openHandoffDb(dbPath: string): HandoffDb {
       mode TEXT NOT NULL,
       mechanism TEXT NOT NULL,
       status TEXT NOT NULL,
-      package_path TEXT
+      package_path TEXT,
+      auto_approve INTEGER NOT NULL DEFAULT 0,
+      note TEXT
     );
   `)
+  // auto_approve / note 是后加的列：老库缺就补，否则历史记录读出来字段为空。
+  const ensureColumn = (name: string, declaration: string) => {
+    const columns = db.prepare('PRAGMA table_info(handoffs)').all() as { name: string }[]
+    if (!columns.some((column) => column.name === name)) db.exec(`ALTER TABLE handoffs ADD COLUMN ${name} ${declaration}`)
+  }
+  ensureColumn('auto_approve', 'INTEGER NOT NULL DEFAULT 0')
+  ensureColumn('note', 'TEXT')
   const toRecord = (row: Record<string, unknown>): AgentHistoryHandoffRecord => ({
     id: String(row.id),
     createdAt: String(row.created_at),
@@ -78,11 +100,28 @@ function openHandoffDb(dbPath: string): HandoffDb {
     mechanism: String(row.mechanism) as AgentHistoryHandoffRecord['mechanism'],
     status: String(row.status) as AgentHistoryHandoffRecord['status'],
     packagePath: row.package_path === null ? null : String(row.package_path),
+    autoApprove: Number(row.auto_approve ?? 0) === 1,
+    note: row.note === null || row.note === undefined ? undefined : String(row.note),
   })
   return {
     create(record) {
-      db.prepare(`INSERT INTO handoffs (id, created_at, source_project_id, source_session_key, source_agent, source_title, target_agent, target_project_id, mode, mechanism, status, package_path)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(record.id, record.createdAt, record.sourceProjectId, record.sourceSessionKey, record.sourceAgent, record.sourceTitle, record.targetAgent, record.targetProjectId, record.mode, record.mechanism, record.status, record.packagePath)
+      db.prepare(`INSERT INTO handoffs (id, created_at, source_project_id, source_session_key, source_agent, source_title, target_agent, target_project_id, mode, mechanism, status, package_path, auto_approve, note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        record.id,
+        record.createdAt,
+        record.sourceProjectId,
+        record.sourceSessionKey,
+        record.sourceAgent,
+        record.sourceTitle,
+        record.targetAgent,
+        record.targetProjectId,
+        record.mode,
+        record.mechanism,
+        record.status,
+        record.packagePath,
+        record.autoApprove ? 1 : 0,
+        record.note ?? null,
+      )
     },
     get(id) {
       const row = db.prepare('SELECT * FROM handoffs WHERE id = ?').get(id)
@@ -98,22 +137,64 @@ function openHandoffDb(dbPath: string): HandoffDb {
 }
 
 /** Source-session context builder: digest from the cached view (never raw file dumps). */
-function buildFocusedPackage(view: { title?: string | null; agent?: string; updatedAt?: string; previewMessages?: { role: string; text: string }[] }, note?: string): string {
+function buildFocusedPackage(view: { title?: string | null; agent?: string; sessionId?: string | null; cwd?: string | null; branch?: string | null; updatedAt?: string; previewMessages?: { role: string; text: string }[] }, note?: string, openingMessage?: string | null): string {
+  const preview = view.previewMessages ?? []
+  // 原始诉求优先：真读到的首条 > 预览里最早的一条 user 消息（可能不完整，须写明）。
+  const fallbackOpening = preview.find((message) => message.role === 'user')?.text?.trim() ?? ''
+  const opening = openingMessage?.trim() || fallbackOpening
+  const openingIsExact = Boolean(openingMessage?.trim())
   const lines: string[] = []
   lines.push('# Handoff context (focused)')
   lines.push('')
   lines.push('- Source agent: ' + (view.agent ?? 'unknown'))
+  // 可溯源三件套：会话 id 让目标环境能自己 resume/引用来源，项目与分支说明活原来在哪干的。
+  if (view.sessionId) lines.push('- Source session id: ' + view.sessionId)
+  if (view.cwd) lines.push('- Source project: ' + view.cwd)
+  if (view.branch) lines.push('- Source branch: ' + view.branch)
   lines.push('- Last activity: ' + (view.updatedAt ?? 'unknown'))
   if (view.title) lines.push('- Session title: ' + view.title)
   if (note?.trim()) lines.push('- Operator note: ' + note.trim())
   lines.push('')
-  lines.push('## Recent conversation digest')
-  for (const message of view.previewMessages ?? []) {
-    const text = message.text.length > 400 ? message.text.slice(0, 400) + '…' : message.text
-    lines.push('- [' + message.role + '] ' + text.replace(/\n/g, ' '))
+  if (opening) {
+    lines.push('## Original request (first user message)')
+    if (!openingIsExact) lines.push('_Taken from the session preview — the source file was not readable, so this may not be the very first message._')
+    lines.push('')
+    lines.push(clipOpening(opening))
+    lines.push('')
   }
+  lines.push('## Recent conversation digest')
+  const digest = buildDigestLines(preview, openingIsExact ? opening : null)
+  lines.push(...digest.lines)
+  if (digest.dropped > 0) lines.push(`- … ${digest.dropped} earlier preview messages omitted to keep the package focused`)
   const body = lines.join('\n')
-  return body.length > FOCUSED_MAX_BYTES ? body.slice(0, FOCUSED_MAX_BYTES) + '\n… (truncated)' : body
+  return body.length > PACKAGE_MAX_CHARS ? body.slice(0, PACKAGE_MAX_CHARS) + '\n… (truncated)' : body
+}
+
+/** 首条消息独立预算，且过长时保头尾——中间过程可以省，原始诉求不行。 */
+function clipOpening(text: string): string {
+  if (text.length <= OPENING_MAX_CHARS) return text
+  const tailChars = 1200
+  return `${text.slice(0, OPENING_MAX_CHARS - tailChars)}\n… (原始诉求过长，中间省略) …\n${text.slice(-tailChars)}`
+}
+
+/** 摘要预算从最早的预览开始丢：接着干活要看的是收尾状态，不是开场。 */
+function buildDigestLines(preview: { role: string; text: string }[], skipText: string | null): { lines: string[]; dropped: number } {
+  const kept: string[] = []
+  let used = 0
+  let dropped = 0
+  for (let index = preview.length - 1; index >= 0; index -= 1) {
+    const message = preview[index]
+    if (skipText && message.text.trim() === skipText) break
+    const text = message.text.length > 400 ? message.text.slice(0, 400) + '…' : message.text
+    const line = '- [' + message.role + '] ' + text.replace(/\n/g, ' ')
+    if (used + line.length > FOCUSED_MAX_BYTES) {
+      dropped = index + 1
+      break
+    }
+    kept.unshift(line)
+    used += line.length
+  }
+  return { lines: kept, dropped }
 }
 
 export function createAgentHistoryHandoffService(deps: AgentHistoryHandoffDeps) {
@@ -127,7 +208,7 @@ export function createAgentHistoryHandoffService(deps: AgentHistoryHandoffDeps) 
     async create(args: AgentHistoryHandoffCreateArgs): Promise<{ ok: true; record: AgentHistoryHandoffRecord } | { ok: false; reason: 'SESSION_NOT_FOUND' | 'PACKAGE_FAILED' | 'TARGET_UNREACHABLE' }> {
       const row = deps.cache?.listByProject(args.sourceProjectId).find((item) => item.sessionKey === args.sourceSessionKey)
       if (!row) return { ok: false, reason: 'SESSION_NOT_FOUND' }
-      const view = JSON.parse(row.dataJson) as { title?: string | null; agent?: string; updatedAt?: string; previewMessages?: { role: string; text: string }[] }
+      const view = JSON.parse(row.dataJson) as { title?: string | null; agent?: string; sessionId?: string | null; cwd?: string | null; branch?: string | null; updatedAt?: string; previewMessages?: { role: string; text: string }[] }
 
       // Full mode: the source file must be reachable by the TARGET environment.
       let fullReachable = true
@@ -141,14 +222,20 @@ export function createAgentHistoryHandoffService(deps: AgentHistoryHandoffDeps) 
 
       const intendedMechanism: AgentHistoryHandoffMechanism = args.mode === 'full' && fullReachable ? 'startup-file' : 'prompt-injection'
       const packageDir = join(deps.getStorageDir(), 'agent-history', 'handoff')
-      const body = buildFocusedPackage(view, args.note)
+      const sourceAgent = (view.agent ?? row.providerId) as AgentHistoryAgent
+      // 原始诉求必须进包：预览窗口只留最后 20 条，长会话的首条消息早就不在里面了。
+      const openingMessage = await deps.readOpeningUserMessage?.({ projectId: args.sourceProjectId, sessionKey: args.sourceSessionKey, agent: sourceAgent })
+      const body = buildFocusedPackage(view, args.note, openingMessage)
       const bodyWithTranscript = args.mode === 'full' && fullReachable ? body + '\n\n## Full transcript\n' + row.filePath + '\n' : body
 
       // Idempotency (review fix): the record id is a hash over
       // (source, target, mode, package content). Re-clicking with unchanged
       // content resolves to the SAME id → return the existing record without
       // rewriting the file or re-launching the target. Changed content → new id.
-      const contentHash = createHash('sha256').update([args.sourceProjectId, args.sourceSessionKey, args.targetAgent, args.targetProjectId, args.mode, body].join('\n')).digest('hex').slice(0, 16)
+      const contentHash = createHash('sha256')
+        .update([args.sourceProjectId, args.sourceSessionKey, args.targetAgent, args.targetProjectId, args.mode, args.autoApprove ? 'auto-approve' : 'ask', body].join('\n'))
+        .digest('hex')
+        .slice(0, 16)
       const id = 'hnd-' + contentHash
       const existing = db.get(id)
       if (existing && existing.status !== 'failed') {
@@ -170,9 +257,9 @@ export function createAgentHistoryHandoffService(deps: AgentHistoryHandoffDeps) 
       let status: AgentHistoryHandoffStatus = 'delivered'
       let effectiveMechanism: AgentHistoryHandoffMechanism = intendedMechanism
       if (deps.startTargetRuntime) {
-        const loadPrompt = `请先完整阅读并加载这份转交上下文文件：${packagePath}。其中包含前一智能体的会话摘要与任务背景，读完后再继续任务。`
+        const loadPrompt = `${agentDispatchMarker(id)} 请先完整阅读并加载这份转交上下文文件：${packagePath}。其中包含前一智能体的会话摘要与任务背景，读完后再继续任务。`
         try {
-          const launched = await deps.startTargetRuntime({ projectId: args.targetProjectId, agent: args.targetAgent, initialPrompt: loadPrompt })
+          const launched = await deps.startTargetRuntime({ projectId: args.targetProjectId, agent: args.targetAgent, initialPrompt: loadPrompt, autoApprove: Boolean(args.autoApprove) })
           if (!launched) {
             effectiveMechanism = 'manual'
             status = 'pending'
@@ -198,12 +285,33 @@ export function createAgentHistoryHandoffService(deps: AgentHistoryHandoffDeps) 
         mechanism: effectiveMechanism,
         status,
         packagePath,
+        autoApprove: Boolean(args.autoApprove),
+        ...(args.note?.trim() ? { note: args.note.trim() } : {}),
       }
       db.create(record)
       return { ok: true, record }
     },
 
-    /** Explicit user confirmation    /** Explicit user confirmation (manual mechanism) or hook-verified load. */
+    /**
+     * 按记录 id 读回上下文包：路径只从记录里取，调用方给不了任意路径。
+     * 包文件可能被清理（userData 不在版本库里），所以 FILE_NOT_FOUND 是正常状态而非异常。
+     */
+    async readPackage(id: string): Promise<AgentHistoryHandoffPackageResult> {
+      if (!AGENT_DISPATCH_ID_PATTERN.test(id)) return { ok: false, reason: 'INVALID_ID' }
+      const record = db.get(id)
+      if (!record) return { ok: false, reason: 'RECORD_NOT_FOUND' }
+      if (!record.packagePath) return { ok: false, reason: 'FILE_NOT_FOUND' }
+      try {
+        const info = await stat(record.packagePath)
+        if (info.size > PACKAGE_READ_MAX_BYTES) return { ok: false, reason: 'READ_FAILED' }
+        return { ok: true, path: record.packagePath, content: await readFile(record.packagePath, 'utf8') }
+      } catch (error) {
+        if ((error as { code?: string }).code === 'ENOENT') return { ok: false, reason: 'FILE_NOT_FOUND' }
+        return { ok: false, reason: 'READ_FAILED' }
+      }
+    },
+
+    /** Explicit user confirmation (manual mechanism) or hook-verified load. */
     confirm(id: string, loaded: boolean): AgentHistoryHandoffRecord | null {
       const record = db.list().find((item) => item.id === id)
       if (!record) return null

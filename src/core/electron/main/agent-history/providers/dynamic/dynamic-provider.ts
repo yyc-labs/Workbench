@@ -2,13 +2,16 @@
  * Declarative dynamic provider (plan 20 stage 8, D6).
  *
  * SECURITY BOUNDARY (P0-3, four hard rules — each enforced here and re-asserted
- * by tests): ① executableId can only reference an allow-listed registered CLI;
- * ② dynamic providers gain NO custom-command capability; ③ launch goes through
- * the Runtime chain's args array with shell:false (this file never builds shell
- * strings); ④ sessionId is format-checked before injection. Provider JSON that
- * fails validation is rejected wholesale; nothing third-party is ever executed.
+ * by tests): ① resume.executableId can only reference an allow-listed registered
+ * CLI; ② a launch declaration is a command name plus an argv array over a
+ * restricted charset — no shell metacharacters, and it is never assembled into a
+ * shell string; ③ launch goes through the Runtime chain's args array with
+ * shell:false (this file never builds shell strings); ④ sessionId is
+ * format-checked before injection. Provider JSON that fails validation is
+ * rejected wholesale.
  */
 
+import { AGENT_LAUNCH_PROMPT_PLACEHOLDER, AGENT_LAUNCH_SESSION_ID_PLACEHOLDER, type AgentLaunchTemplate } from '../../../../../shared/agentHistory/agentLaunch'
 import type { AgentHistoryExecutionEnvironment, AgentHistoryProviderRef } from '../../../../../shared/types/agentHistory'
 import { AGENT_HISTORY_LIMITS, type AgentHistoryProjectContext, type AgentHistorySession } from '../../../../../shared/types/agentHistory'
 import type { AgentHistoryDataSource } from '../../datasource/types'
@@ -46,12 +49,28 @@ export interface DynamicProviderConfig {
     textBlockTypes?: string[]
   }
   resume: { executableId: string; args: string[]; sessionIdArg?: { index: number; prefix?: string } } | null
+  /** 自定义拉起方式；缺省时由 resolveAgentLaunchTemplate 回落内置模板表。 */
+  launch: AgentLaunchTemplate | null
   capabilities: { preview: boolean; fullTranscript: boolean; nativeResume: boolean }
 }
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,31}$/
 const FIELD_PATTERN = /^[A-Za-z0-9_./-]{1,64}$/
 const PATTERN_MAX_LENGTH = 64
+/** 拉起命令体：允许路径、盘符与空格，排除 `$ ; | & < > \`'"` 等一切 shell 语义字符。 */
+const LAUNCH_BINARY_PATTERN = /^[A-Za-z0-9._\- :/\\]{1,128}$/
+const LAUNCH_ARG_MAX_LENGTH = 256
+/** 参数段同样排除 shell 语义字符：Windows 原生链路最终会拼成带引号的命令行，多一道拒绝更省心。 */
+const LAUNCH_ARG_UNSAFE_PATTERN = /[$;|&<>`]/
+
+/** argv 段里不接受控制字符（换行、NUL 等）：模板只描述参数形状，不承载跨行内容。 */
+function hasControlChar(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
 
 export type DynamicConfigValidation = { ok: true; config: DynamicProviderConfig } | { ok: false; reason: string }
 
@@ -59,7 +78,7 @@ export type DynamicConfigValidation = { ok: true; config: DynamicProviderConfig 
 export function validateDynamicProviderConfig(input: unknown): DynamicConfigValidation {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, reason: 'config must be an object' }
   const raw = input as Record<string, unknown>
-  const allowed = new Set(['id', 'name', 'datasource', 'homeRelativeDir', 'filePattern', 'recursive', 'lineMapping', 'resume', 'capabilities'])
+  const allowed = new Set(['id', 'name', 'datasource', 'homeRelativeDir', 'filePattern', 'recursive', 'lineMapping', 'resume', 'launch', 'capabilities'])
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) return { ok: false, reason: 'unknown field: ' + key }
   }
@@ -106,6 +125,42 @@ export function validateDynamicProviderConfig(input: unknown): DynamicConfigVali
       if (typeof arg.index !== 'number' || !Number.isInteger(arg.index) || arg.index < 0) return { ok: false, reason: 'resume.sessionIdArg.index invalid' }
     }
   }
+  // P0-3 ②（已放宽，但仍受限）：provider 可自带拉起方式——只接受「命令名 + argv 数组」，
+  // 字符集排除 shell 元字符，占位符只认 {prompt} / {sessionId} 且各最多出现一次。
+  let launch: AgentLaunchTemplate | null = null
+  if (raw.launch !== undefined && raw.launch !== null) {
+    if (typeof raw.launch !== 'object' || Array.isArray(raw.launch)) return { ok: false, reason: 'launch must be an object' }
+    const launchRaw = raw.launch as Record<string, unknown>
+    for (const key of Object.keys(launchRaw)) {
+      if (!['binary', 'args', 'autoApproveArgs', 'resumeArgs'].includes(key)) return { ok: false, reason: 'unknown field: launch.' + key }
+    }
+    if (typeof launchRaw.binary !== 'string' || !LAUNCH_BINARY_PATTERN.test(launchRaw.binary.trim())) return { ok: false, reason: 'launch.binary outside the safe charset' }
+    const readArgs = (value: unknown, placeholder: string): string[] | null => {
+      if (value === undefined) return []
+      if (!Array.isArray(value) || !value.every((item) => typeof item === 'string' && item.length <= LAUNCH_ARG_MAX_LENGTH)) return null
+      const list = value as string[]
+      for (const item of list) {
+        // 控制字符（含换行）不进 argv；花括号只允许出现在占位符里。
+        if (hasControlChar(item) || LAUNCH_ARG_UNSAFE_PATTERN.test(item)) return null
+        if ((item.includes('{') || item.includes('}')) && item !== placeholder && item !== AGENT_LAUNCH_SESSION_ID_PLACEHOLDER && item !== AGENT_LAUNCH_PROMPT_PLACEHOLDER) return null
+      }
+      if (list.filter((item) => item === placeholder).length > 1) return null
+      return list
+    }
+    const args = readArgs(launchRaw.args, AGENT_LAUNCH_PROMPT_PLACEHOLDER)
+    if (args === null) return { ok: false, reason: 'launch.args invalid' }
+    if (!args.includes(AGENT_LAUNCH_PROMPT_PLACEHOLDER)) return { ok: false, reason: 'launch.args must reference ' + AGENT_LAUNCH_PROMPT_PLACEHOLDER }
+    const autoApproveArgs = readArgs(launchRaw.autoApproveArgs, '')
+    if (autoApproveArgs === null) return { ok: false, reason: 'launch.autoApproveArgs invalid' }
+    const resumeArgs = readArgs(launchRaw.resumeArgs, AGENT_LAUNCH_SESSION_ID_PLACEHOLDER)
+    if (resumeArgs === null) return { ok: false, reason: 'launch.resumeArgs invalid' }
+    launch = {
+      binary: launchRaw.binary.trim(),
+      args,
+      ...(autoApproveArgs.length > 0 ? { autoApproveArgs } : {}),
+      ...(resumeArgs.length > 0 ? { resumeArgs } : {}),
+    }
+  }
   const capabilities = raw.capabilities as Record<string, unknown> | undefined
   if (capabilities !== undefined) {
     if (typeof capabilities !== 'object' || Array.isArray(capabilities)) return { ok: false, reason: 'capabilities must be an object' }
@@ -136,6 +191,7 @@ export function validateDynamicProviderConfig(input: unknown): DynamicConfigVali
     // Dynamic resume: structured config only; the resume service composes the
     // final argv through the Runtime chain (args array + shell:false).
     resume: (raw.resume as DynamicProviderConfig['resume']) ?? null,
+    launch,
     capabilities: {
       preview: capabilities?.preview === undefined ? true : Boolean(capabilities.preview),
       fullTranscript: capabilities?.fullTranscript === undefined ? true : Boolean(capabilities.fullTranscript),
@@ -169,6 +225,7 @@ export function createDynamicAgentHistoryProvider(config: DynamicProviderConfig,
       incrementalRead: false,
       nativeResume: config.capabilities.nativeResume && config.resume !== null,
     },
+    launch: config.launch ?? undefined,
 
     async discover(context: AgentHistoryProjectContext, dataSource: AgentHistoryDataSource, signal?: AbortSignal): Promise<DiscoverResult> {
       const base = await resolveHome(dataSource, deps)

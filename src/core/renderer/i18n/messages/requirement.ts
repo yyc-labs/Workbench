@@ -50,9 +50,6 @@ export const requirementMessages = {
         error: 'The file tree could not be read.',
         retry: 'Try again',
         loading: 'Loading files…',
-        largeProjectHint: 'This project is too large to scan the whole tree automatically.',
-        largeProjectCount: '{count} files in total',
-        largeProjectAction: 'Load the file tree anyway',
       },
       viewer: {
         empty: 'Nothing open yet',
@@ -186,7 +183,9 @@ export const requirementMessages = {
         ok: 'Agent launched. The requirement is now marked dispatched.',
         failed: 'Could not launch automatically. Copy the prompt and paste it into the agent.',
         manualHint: 'Launched manually: copy the prompt into the target agent.',
-        openSessions: 'Open sessions',
+        openSessions: 'Open the dispatched session',
+        locatingSession: 'Scanning sessions…',
+        sessionMiss: 'No scanned session carries this dispatch yet — retry in a moment',
         mechanism: {
           'startup-file': 'Startup prompt',
           'prompt-injection': 'Prompt injection',
@@ -250,9 +249,6 @@ export const requirementMessages = {
         error: '文件树读取失败。',
         retry: '重试',
         loading: '文件加载中…',
-        largeProjectHint: '项目文件太多，这里不自动扫描整棵树。',
-        largeProjectCount: '共 {count} 个文件',
-        largeProjectAction: '仍要加载文件树',
       },
       viewer: {
         empty: '还没有打开内容',
@@ -391,7 +387,9 @@ export const requirementMessages = {
         ok: '已拉起 agent，这条需求记为已派发。',
         failed: '没能自动拉起，请复制 prompt 手动贴给 agent。',
         manualHint: '需手动粘贴：把 prompt 贴到目标 agent 里。',
-        openSessions: '查看会话',
+        openSessions: '打开派发的会话',
+        locatingSession: '正在扫描会话…',
+        sessionMiss: '还没扫到这次派发对应的会话，稍后再点一次',
         mechanism: {
           'startup-file': '启动即注入',
           'prompt-injection': 'Prompt 注入',

@@ -159,8 +159,19 @@ import type {
   TranscriptUpdatePayload,
   UpsertSharedDocLinkInput,
 } from './types'
-import type { AgentHistoryListArgs, AgentHistoryListResult, AgentHistoryMessagesArgs, AgentHistoryMessagesResult, AgentHistoryResolveSessionPathArgs, AgentHistoryResolveSessionPathResult, AgentHistoryResumeResult, AgentHistorySearchArgs, AgentHistorySearchResult } from './types/agentHistory'
-import type { AgentHistoryHandoffCreateArgs, AgentHistoryHandoffRecord } from './types/agentHistoryHandoff'
+import type {
+  AgentHistoryDispatchMatchResult,
+  AgentHistoryListArgs,
+  AgentHistoryListResult,
+  AgentHistoryMessagesArgs,
+  AgentHistoryMessagesResult,
+  AgentHistoryResolveSessionPathArgs,
+  AgentHistoryResolveSessionPathResult,
+  AgentHistoryResumeResult,
+  AgentHistorySearchArgs,
+  AgentHistorySearchResult,
+} from './types/agentHistory'
+import type { AgentHistoryHandoffCreateArgs, AgentHistoryHandoffPackageResult, AgentHistoryHandoffRecord } from './types/agentHistoryHandoff'
 
 export type ElectronApiSubscription<T> = (cb: (data: T) => void) => () => void
 export type ElectronApiSignalSubscription = (cb: () => void) => () => void
@@ -550,6 +561,10 @@ export interface AgentHistoryElectronApi {
   createAgentHistoryHandoff: (args: AgentHistoryHandoffCreateArgs) => Promise<{ ok: true; record: AgentHistoryHandoffRecord } | { ok: false; reason: string }>
   listAgentHistoryHandoffs: () => Promise<AgentHistoryHandoffRecord[]>
   confirmAgentHistoryHandoff: (args: { id: string; loaded: boolean }) => Promise<AgentHistoryHandoffRecord | null>
+  /** 按转交记录 id 读回上下文包正文（路径由主进程从记录里取，包被清理即 FILE_NOT_FOUND）。 */
+  readAgentHistoryHandoffPackage: (args: { id: string }) => Promise<AgentHistoryHandoffPackageResult>
+  /** 按需把派发记录对上扫描出的会话（不落库，认不出即 NO_MATCH）。 */
+  matchAgentHistoryDispatch: (args: { projectId: string; dispatchId: string }) => Promise<AgentHistoryDispatchMatchResult>
   unwatchAgentHistory: (args: AgentHistoryResolveSessionPathArgs) => Promise<{ ok: true }>
   listAgentHistoryProviders: () => Promise<import('./types/agentHistoryProviders').AgentHistoryProviderInfo[]>
   setAgentHistoryProviderEnabled: (args: { id: string; enabled: boolean }) => Promise<import('./types/agentHistoryProviders').AgentHistoryProviderAdminResult>

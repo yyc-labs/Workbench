@@ -167,6 +167,7 @@ function MessageSegment({
   urlTransform,
   renderTagLabel,
   plainText,
+  onOpenHandoffPackage,
 }: {
   segment: AgentHistoryMessageSegment
   components: ReturnType<typeof createMarkdownComponents>
@@ -174,9 +175,13 @@ function MessageSegment({
   urlTransform?: (url: string) => string
   renderTagLabel: (segment: AgentHistoryTagSegment) => string
   plainText: boolean
+  onOpenHandoffPackage?: (dispatchId: string) => void
 }) {
   const { t } = useI18n()
-  if (segment.kind === 'text') return plainText ? <span className="whitespace-pre-wrap">{segment.text}</span> : <MessageMarkdown content={segment.text} components={components} urlTransform={urlTransform} />
+  if (segment.kind === 'text') {
+    if (!plainText) return <MessageMarkdown content={segment.text} components={components} urlTransform={urlTransform} />
+    return onOpenHandoffPackage ? <HandoffPathText text={segment.text} onOpen={onOpenHandoffPackage} /> : <span className="whitespace-pre-wrap">{segment.text}</span>
+  }
   if (segment.mode === 'hidden') return null
   if (segment.mode === 'image') {
     const rawSource = segment.attributes.path ?? segment.attributes.src ?? segment.content.trim()
@@ -235,6 +240,25 @@ function SessionFileLinkChip({ label, onOpen }: { label: string; onOpen: () => v
 
 const EMPTY_FILE_LINKS: ReadonlyMap<string, string> = new Map()
 
+/** 转交包文件名 = 记录 id（`hnd-<16hex>.md`），路径整段不吃空白；捕获组即 id。 */
+const HANDOFF_PACKAGE_PATH_PATTERN = /[^\s'"<>`]*(hnd-[0-9a-f]{16})\.md/g
+
+/** 用户消息是纯文本渲染的，这里把包路径那一段换成可点 chip，其余原样保留。 */
+function HandoffPathText({ text, onOpen }: { text: string; onOpen: (dispatchId: string) => void }) {
+  const parts: React.ReactNode[] = []
+  let cursor = 0
+  for (const matched of text.matchAll(HANDOFF_PACKAGE_PATH_PATTERN)) {
+    const start = matched.index ?? 0
+    const dispatchId = matched[1]
+    if (start > cursor) parts.push(text.slice(cursor, start))
+    parts.push(<SessionFileLinkChip key={`pkg-${start}`} label={middleTruncatePath(matched[0])} onOpen={() => onOpen(dispatchId)} />)
+    cursor = start + matched[0].length
+  }
+  if (cursor === 0) return <span className="whitespace-pre-wrap">{text}</span>
+  if (cursor < text.length) parts.push(text.slice(cursor))
+  return <span className="whitespace-pre-wrap">{parts}</span>
+}
+
 /** 对助手消息中的路径候选做项目内存在性校验，返回 token → 项目相对路径。 */
 function useVerifiedProjectFileLinks(projectPath: string, messages: AgentHistoryPreviewMessage[]): ReadonlyMap<string, string> {
   const [resolved, setResolved] = useState<ReadonlyMap<string, string>>(EMPTY_FILE_LINKS)
@@ -277,7 +301,7 @@ function useVerifiedProjectFileLinks(projectPath: string, messages: AgentHistory
   return resolved
 }
 
-export function SessionPreviewList({ messages, projectPath, renderingConfig }: { messages: AgentHistoryPreviewMessage[]; projectPath: string; renderingConfig: AgentHistoryRenderingConfig }) {
+export function SessionPreviewList({ messages, projectPath, renderingConfig, onOpenHandoffPackage }: { messages: AgentHistoryPreviewMessage[]; projectPath: string; renderingConfig: AgentHistoryRenderingConfig; onOpenHandoffPackage?: (dispatchId: string) => void }) {
   const { t } = useI18n()
   const effectiveTheme = useEffectiveTheme()
   const verifiedFileLinks = useVerifiedProjectFileLinks(projectPath, messages)
@@ -336,6 +360,7 @@ export function SessionPreviewList({ messages, projectPath, renderingConfig }: {
                       projectPath={projectPath}
                       urlTransform={message.role === 'user' ? undefined : allowSessionFileUrlTransform}
                       plainText={message.role === 'user'}
+                      onOpenHandoffPackage={message.role === 'user' ? onOpenHandoffPackage : undefined}
                       renderTagLabel={(tagSegment) => {
                         const meta = commandChipMeta[tagSegment.tagName]
                         if (meta?.labelKey) return t(meta.labelKey)

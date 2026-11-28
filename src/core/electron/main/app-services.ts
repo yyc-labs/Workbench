@@ -4,9 +4,13 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path, { dirname, join } from 'node:path'
 import { app, BrowserWindow, dialog, Notification, shell } from 'electron'
-import { buildRequirementDispatchProfile, resolveRequirementDispatchProvider } from '../../shared/requirement/requirementDispatchProviders'
+import { agentLaunchCli, buildAgentLaunchProfile } from '../../shared/agentHistory/agentLaunch'
+import { isCliTool } from '../../shared/aiRuntimeProfiles'
 import { projectIdFromPath } from '../../shared/rules'
-import type { AiRuntimeProfile, AppConfig, BrowserScreenshotViewerPayload, Capability, CliTool, TranscriptImportedEvent } from '../../shared/types'
+import type { AiRuntimeProfile, AppConfig, BrowserScreenshotViewerPayload, Capability, TranscriptImportedEvent } from '../../shared/types'
+import { agentHistoryAgentLabel } from '../../shared/types/agentHistory'
+import { resolveAgentLaunchTemplate } from './agent-history/agent-launch'
+import { createAgentHistoryDispatchMatchService } from './agent-history/dispatch-match'
 import { createFulltextSearchService } from './agent-history/fulltext/search-service'
 import { createAgentHistoryHandoffService } from './agent-history/handoff/handoff-service'
 import { createAgentHistoryServiceBundle, createAgentHistoryWatchServiceFor } from './agent-history/index'
@@ -159,22 +163,24 @@ export function createAppServices(options: AppServicesOptions) {
     startTargetRuntime: async (input) => {
       const target = options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === input.projectId)
       if (!target) return false
-      // 命中内置 provider 目录就用固定模板拉起；带 flag 的长命令等自定义值维持旧链路原样执行。
-      const provider = resolveRequirementDispatchProvider(input.agent)
-      const profile: AiRuntimeProfile = provider
-        ? buildRequirementDispatchProfile(provider, input.initialPrompt)
+      // 命中拉起模板就按模板组装（含既有的自动授权参数）；带 flag 的长命令等自定义值维持旧链路原样执行。
+      const template = resolveAgentLaunchTemplate(input.agent, agentHistoryServiceRef.providers)
+      // 只有三家内置 CLI 属于 CliTool；其余 provider 省略 cli，避免在 runtime 侧被归一成 claude。
+      const cli = template ? agentLaunchCli(template) : isCliTool(input.agent) ? input.agent : undefined
+      const profile: AiRuntimeProfile = template
+        ? buildAgentLaunchProfile(template, { prompt: input.initialPrompt, autoApprove: true }, { id: 'requirement-dispatch', name: 'Requirement Dispatch' })
         : {
             id: 'requirement-dispatch',
             name: 'Requirement Dispatch',
             kind: 'native',
             mode: 'inherit',
-            cli: input.agent as CliTool,
+            ...(cli ? { cli } : {}),
             command: input.agent,
             args: [input.initialPrompt],
             env: {},
             passProjectPath: false,
           }
-      return runtimeService.startRuntime(input.projectId, target.path, profile, (provider?.binary ?? input.agent) as CliTool)
+      return runtimeService.startRuntime(input.projectId, target.path, profile, cli)
     },
     emitFilesChanged: (projectId) => {
       options.getMainWindow()?.webContents.send(IPC.REQUIREMENT_FILES_CHANGED, { projectId })
@@ -447,40 +453,46 @@ export function createAppServices(options: AppServicesOptions) {
     agentHistoryHandoff: createAgentHistoryHandoffService({
       loadConfig: options.loadConfig,
       cache: agentHistoryServiceRef.cache,
+      // 原始诉求（源会话第一条用户消息）从全文读取链路拿，provider 不支持时返回 null 由摘要层降级。
+      readOpeningUserMessage: (input) => agentHistoryServiceRef.service.readOpeningUserMessage(input),
       getStorageDir: () => app.getPath('userData'),
       startTargetRuntime: async (input) => {
         // Prompt-injection: structured args array (position prompt), through
         // the same AI Runtime chain as resume — WSL targets degrade upstream.
         const target = options.loadConfig().projects.find((candidate) => {
           try {
-            return require('../../shared/rules').projectIdFromPath(candidate.path) === input.projectId
+            return projectIdFromPath(candidate.path) === input.projectId
           } catch {
             return false
           }
         })
         if (!target) return false
-        const profile: AiRuntimeProfile = {
-          id: 'agent-history-handoff-' + input.agent,
-          name: input.agent === 'codex' ? 'Codex Handoff' : input.agent === 'codebuddy' ? 'CodeBuddy Handoff' : 'Claude Handoff',
-          kind: 'native',
-          mode: 'inherit',
-          cli: input.agent as CliTool,
-          command: input.agent,
-          args: [input.initialPrompt],
-          env: {},
-          passProjectPath: false,
-        }
-        return runtimeService.startRuntime(input.projectId, target.path, profile, input.agent as CliTool)
+        const meta = { id: 'agent-history-handoff-' + input.agent, name: `${agentHistoryAgentLabel(input.agent)} Handoff` }
+        // provider 自带的拉起模板优先（动态 provider 也能声明），免确认参数仅在勾选时注入；
+        // 没有模板才退回「agent 名即命令」，三家内置 CLI 仍回填 cli。
+        const template = resolveAgentLaunchTemplate(input.agent, agentHistoryServiceRef.providers)
+        const cli = template ? agentLaunchCli(template) : isCliTool(input.agent) ? input.agent : undefined
+        const profile: AiRuntimeProfile = template
+          ? buildAgentLaunchProfile(template, { prompt: input.initialPrompt, autoApprove: input.autoApprove }, meta)
+          : {
+              ...meta,
+              kind: 'native',
+              mode: 'inherit',
+              ...(cli ? { cli } : {}),
+              command: input.agent,
+              args: [input.initialPrompt],
+              env: {},
+              passProjectPath: false,
+            }
+        return runtimeService.startRuntime(input.projectId, target.path, profile, cli)
       },
       canTargetRead: (targetProjectId, filePath) => {
         // WSL targets reach Windows paths through /mnt/<drive>; Windows targets
         // reach \\wsl$ UNC. v1 conservatively allows same-namespace only.
-        const target = options.loadConfig().projects.find((candidate) => candidate.path && true)
-        void target
         const targetPath =
           options.loadConfig().projects.find((candidate) => {
             try {
-              return require('./shared/rules').projectIdFromPath(candidate.path) === targetProjectId
+              return projectIdFromPath(candidate.path) === targetProjectId
             } catch {
               return false
             }
@@ -495,6 +507,12 @@ export function createAppServices(options: AppServicesOptions) {
       cache: agentHistoryServiceRef.cache,
       providers: agentHistoryServiceRef.providers,
       runtimeService: { startRuntime: (projectId, projectPath, profile, cli, resumeSessionId) => runtimeService.startRuntime(projectId, projectPath, profile, cli, resumeSessionId) },
+    }),
+    agentHistoryDispatch: createAgentHistoryDispatchMatchService({
+      loadConfig: options.loadConfig,
+      cache: agentHistoryServiceRef.cache,
+      // 刚派发完的会话通常还没进缓存，未命中时由匹配服务强制扫一次。
+      refresh: (projectId) => agentHistoryServiceRef.service.refresh(projectId),
     }),
     agentHistoryWatch: createAgentHistoryWatchServiceFor({
       loadConfig: options.loadConfig,

@@ -58,6 +58,38 @@ test('extract: three-format row mapping + head/tail truncation', async () => {
   assert.equal(big.truncated, true)
 })
 
+test('extract: readFirstUserMessage 取真正的首条用户消息（codex 环境说明不算）', async () => {
+  const { readFirstUserMessage } = extractMod
+  const root = mkdtempSync(join(tmpdir(), 'agent-history-first-'))
+  const claudeFile = join(root, 'c.jsonl')
+  writeFileSync(
+    claudeFile,
+    [
+      JSON.stringify({ type: 'summary', summary: '无关行' }),
+      JSON.stringify({ type: 'user', isSidechain: true, message: { role: 'user', content: '子 agent 的消息' } }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: '最初的诉求：把登录页改成手机号验证码' } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '好的' }] } }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: '后面的消息' } }),
+    ].join('\n'),
+  )
+  assert.equal(await readFirstUserMessage(localFs, 'claude', claudeFile), '最初的诉求：把登录页改成手机号验证码')
+
+  const cxFile = join(root, 'cx.jsonl')
+  writeFileSync(
+    cxFile,
+    [
+      JSON.stringify({ type: 'session_meta' }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>沙箱说明</environment_context>' }] } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '真正的第一条' }] } }),
+    ].join('\n'),
+  )
+  assert.equal(await readFirstUserMessage(localFs, 'codex', cxFile), '真正的第一条')
+
+  const silentFile = join(root, 'silent.jsonl')
+  writeFileSync(silentFile, JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '只有回复' }] } }))
+  assert.equal(await readFirstUserMessage(localFs, 'claude', silentFile), null)
+})
+
 function makeSearchEnv(files) {
   const projectPath = mkdtempSync(join(tmpdir(), 'agent-history-search-'))
   for (const [name, body] of Object.entries(files)) writeFileSync(join(projectPath, name), body)

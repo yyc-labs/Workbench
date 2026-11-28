@@ -12,14 +12,32 @@ type ModalShellProps = {
   ariaLabel?: string
   overlayClassName?: string
   panelClassName?: string
+  /** 进行中的弹窗（正在拉起 agent 等）关掉它等于把结果丢在半路：置 false 屏蔽 Esc 与点遮罩，只留显式按钮出口。 */
+  dismissible?: boolean
 }
+
+const MODAL_SHELL_BASE_Z_INDEX = 10040
 
 const modalStack: number[] = []
 let nextModalId = 1
+/** 打开中的弹窗层级栈：弹窗内的浮层（下拉等）必须高于最上层面板才点得到。 */
+const modalLayers: { id: number; baseZIndex: number }[] = []
 
-function ModalShell({ open, onClose, children, widthClassName = 'max-w-[760px]', baseZIndex = 10040, ariaLabel, overlayClassName = '', panelClassName = '' }: ModalShellProps) {
+/** 最上层弹窗的面板 z-index；没有弹窗时返回 null（浮层用默认下拉层级）。 */
+export function getModalPanelZIndex(): number | null {
+  const top = modalLayers[modalLayers.length - 1]
+  return top ? top.baseZIndex + 1 : null
+}
+
+function ModalShell({ open, onClose, children, widthClassName = 'max-w-[760px]', baseZIndex = MODAL_SHELL_BASE_Z_INDEX, ariaLabel, overlayClassName = '', panelClassName = '', dismissible = true }: ModalShellProps) {
   const { t } = useI18n()
   const modalIdRef = useRef<number>(0)
+  // 用 ref 读，避免 dismissible 翻转时重跑注册 effect（那会把弹窗从 Esc 栈里弹出再压回，改变嵌套弹窗的关闭顺序）。
+  const dismissibleRef = useRef(dismissible)
+
+  useEffect(() => {
+    dismissibleRef.current = dismissible
+  }, [dismissible])
 
   if (modalIdRef.current === 0) {
     modalIdRef.current = nextModalId
@@ -31,10 +49,12 @@ function ModalShell({ open, onClose, children, widthClassName = 'max-w-[760px]',
 
     const modalId = modalIdRef.current
     modalStack.push(modalId)
+    modalLayers.push({ id: modalId, baseZIndex })
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       if (modalStack[modalStack.length - 1] !== modalId) return
+      if (!dismissibleRef.current) return
       event.preventDefault()
       onClose()
     }
@@ -47,8 +67,12 @@ function ModalShell({ open, onClose, children, widthClassName = 'max-w-[760px]',
       if (index >= 0) {
         modalStack.splice(index, 1)
       }
+      const layerIndex = modalLayers.map((layer) => layer.id).lastIndexOf(modalId)
+      if (layerIndex >= 0) {
+        modalLayers.splice(layerIndex, 1)
+      }
     }
-  }, [onClose, open])
+  }, [baseZIndex, onClose, open])
 
   if (!open) return null
 
@@ -63,6 +87,7 @@ function ModalShell({ open, onClose, children, widthClassName = 'max-w-[760px]',
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.stopPropagation()
+          if (!dismissible) return
           onClose()
         }}
         aria-label={t('common.closeDialog')}

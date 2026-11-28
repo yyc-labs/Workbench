@@ -1,3 +1,4 @@
+import { agentDispatchMarker } from '../agentHistory/dispatchMarker'
 import { RUN_TASK_CONFIG_DIR_NAME } from '../runTasks'
 import type { Requirement, RequirementScheduleMode, RequirementStatus } from '../types/requirement'
 
@@ -170,7 +171,7 @@ export function isRequirementOverdue(requirement: Pick<Requirement, 'status' | '
  */
 export function buildRequirementPrompt(requirement: Requirement, requirementsDirPath: string): string {
   const fileName = requirementFileName(requirement.id)
-  const lines = [`请处理下面这条项目需求，先读需求文件再动手：${requirementsDirPath}/${fileName}`, '', `# ${requirement.title}`, '', requirement.contentMd.trim() || '（需求正文为空，请先补充验收标准。）']
+  const lines = [`${agentDispatchMarker(requirement.id)} 请处理下面这条项目需求，先读需求文件再动手：${requirementsDirPath}/${fileName}`, '', `# ${requirement.title}`, '', requirement.contentMd.trim() || '（需求正文为空，请先补充验收标准。）']
   if (requirement.links.length > 0) {
     lines.push('', '## 相关引用')
     for (const link of requirement.links) lines.push(`- [${link.label}](${link.href})`)

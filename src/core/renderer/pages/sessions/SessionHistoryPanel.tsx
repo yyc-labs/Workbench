@@ -1,5 +1,5 @@
-import { ArrowLeftRight, ChevronDown, Globe, RefreshCw, Search, SlidersHorizontal } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, RefreshCw, Search } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentHistorySearchResult } from '../../../shared/types/agentHistory'
 import { AGENT_HISTORY_AGENTS, type AgentHistoryAgent, type AgentHistoryIssue, type AgentHistorySearchHit, type AgentHistorySessionView } from '../../../shared/types/agentHistory'
 import type { AgentHistoryProviderInfo } from '../../../shared/types/agentHistoryProviders'
@@ -7,7 +7,6 @@ import type { AgentHistoryRenderMode } from '../../../shared/types/agentHistoryR
 import { DEFAULT_AGENT_HISTORY_TAG_RULES } from '../../../shared/types/agentHistoryRendering'
 import { Input } from '../../components/ui/input'
 import { Select } from '../../components/ui/select'
-import { Tooltip } from '../../components/ui/tooltip'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
@@ -15,7 +14,9 @@ import { useI18n } from '../../i18n'
 import { createCustomAgentHistoryRule, loadAgentHistoryRenderingConfig, saveAgentHistoryRenderingConfig } from '../../lib/agentHistoryRendering'
 import { GlobalSearchCard } from './GlobalSearchCard'
 import { HandoffRecordsCard } from './HandoffRecordsCard'
+import { SessionAgentFilterRail } from './SessionAgentFilterRail'
 import { SessionDetailPane } from './SessionDetailPane'
+import { type SessionToolbarPanel, SessionHeaderControls } from './SessionHeaderControls'
 import { SessionRow } from './SessionRow'
 import { ToolbarPopover } from './ToolbarPopover'
 import { sessionAgentIcon } from './sessionAgentMeta'
@@ -25,15 +26,44 @@ const PAGE_SIZE = 200
 const SESSIONS_LIST_DEFAULT_WIDTH = 400
 const SESSIONS_SPLIT_QUERY = '(max-width: 1023px)'
 
+/** 每个项目记住「最后看的那条会话」的键前缀；存 sessionKey（缓存主键，跨扫描稳定；sessionId 可能为 null）。 */
+const LAST_SESSION_KEY_PREFIX = 'app:sessions-last-session-'
+/** 按需补页的闸：深分页项目也别一次拉穿。 */
+const STALE_LOAD_MAX_PAGES = 5
+
+function lastSessionKey(projectId: string): string {
+  return `${LAST_SESSION_KEY_PREFIX}${projectId}`
+}
+
+function readLastSessionKey(projectId: string): string | null {
+  try {
+    return window.localStorage.getItem(lastSessionKey(projectId))
+  } catch {
+    return null
+  }
+}
+
+function writeLastSessionKey(projectId: string, sessionKey: string) {
+  try {
+    window.localStorage.setItem(lastSessionKey(projectId), sessionKey)
+  } catch {
+    // 隐私模式等场景下 localStorage 不可写，忽略即可
+  }
+}
+
+function clearLastSessionKey(projectId: string) {
+  try {
+    window.localStorage.removeItem(lastSessionKey(projectId))
+  } catch {
+    // 隐私模式等场景下不可写，记忆失效是可接受的降级
+  }
+}
+
 type AgentFilter = 'all' | string
-type ToolbarPanel = 'rendering' | 'handoffs' | 'global' | null
 
 interface SessionHistoryPanelProps {
   projectId: string
   projectPath: string
-  headerCollapsed?: boolean
-  projectName?: string
-  headerTabs?: ReactNode
   /** Cross-project jump target from global search: select once loaded. */
   focusSessionKey?: string | null
   /** Enabled providers map for cross-project hit labels. */
@@ -41,8 +71,8 @@ interface SessionHistoryPanelProps {
   onOpenProjectSession?: (projectId: string, sessionKey: string) => void
 }
 
-export function SessionHistoryPanel({ projectId, projectPath, headerCollapsed = false, projectName, headerTabs, focusSessionKey, projectNames, onOpenProjectSession }: SessionHistoryPanelProps) {
-  const { t, locale, formatDateTime } = useI18n()
+export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, projectNames, onOpenProjectSession }: SessionHistoryPanelProps) {
+  const { t, locale } = useI18n()
   const [agentFilter, setAgentFilter] = useState<AgentFilter>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
@@ -61,15 +91,21 @@ export function SessionHistoryPanel({ projectId, projectPath, headerCollapsed = 
   const [fulltextHits, setFulltextHits] = useState<AgentHistorySearchHit[] | null>(null)
   const [fulltextDegraded, setFulltextDegraded] = useState(false)
   const [fulltextCoverage, setFulltextCoverage] = useState<AgentHistorySearchResult['coverage'] | null>(null)
-  const [activePanel, setActivePanel] = useState<ToolbarPanel>(null)
+  const [activePanel, setActivePanel] = useState<SessionToolbarPanel | null>(null)
   const [renderingConfig, setRenderingConfig] = useState(loadAgentHistoryRenderingConfig)
   const [customTagName, setCustomTagName] = useState('')
   const [customTagMode, setCustomTagMode] = useState<AgentHistoryRenderMode>('collapsible')
   const requestSeqRef = useRef(0)
+  // 首屏没命中的「最后看的会话」：留在横幅里等用户点，而不是自动翻整页列表。
+  const [staleLastKey, setStaleLastKey] = useState<string | null>(null)
+  const [staleLoading, setStaleLoading] = useState(false)
+  const restoreTriedForRef = useRef<string | null>(null)
+  const listScrollRef = useRef<HTMLDivElement | null>(null)
   const renderingAnchorRef = useRef<HTMLButtonElement | null>(null)
   const handoffsAnchorRef = useRef<HTMLButtonElement | null>(null)
   const globalAnchorRef = useRef<HTMLButtonElement | null>(null)
   const listGridRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(SESSIONS_SPLIT_QUERY).matches)
   const { collapsed: isListCollapsed, setCollapsed: setIsListCollapsed, width: listWidth, isResizing: isListResizing, railWidth, startResize } = useProjectSidebar({ pane: 'sessions', defaultWidth: SESSIONS_LIST_DEFAULT_WIDTH, minWidth: 300, maxWidth: 560, minRestWidth: 480 })
 
@@ -233,6 +269,70 @@ export function SessionHistoryPanel({ projectId, projectPath, headerCollapsed = 
     }
   }, [focusSessionKey, sessions])
 
+  // 记忆写入跟着选中走：点行、跳转、恢复三条路都覆盖到。
+  useEffect(() => {
+    if (selectedKey) writeLastSessionKey(projectId, selectedKey)
+  }, [projectId, selectedKey])
+
+  // 首屏恢复只做一次（按项目）：URL 带跳转目标时让路，筛选项不参与恢复。窄屏是单列覆盖式详情，自动选中等于把列表藏起来，所以不等宽了再恢复。
+  useEffect(() => {
+    if (status !== 'ready' || isNarrowViewport || restoreTriedForRef.current === projectId) return
+    restoreTriedForRef.current = projectId
+    if (focusSessionKey || selectedKey) return
+    const lastKey = readLastSessionKey(projectId)
+    if (!lastKey) return
+    if (sessions.some((session) => session.sessionKey === lastKey)) setSelectedKey(lastKey)
+    else setStaleLastKey(lastKey)
+  }, [focusSessionKey, isNarrowViewport, projectId, selectedKey, sessions, status])
+
+  // 用户自己翻到了那条，提示就该消失，而不是继续催。
+  useEffect(() => {
+    if (staleLastKey && sessions.some((session) => session.sessionKey === staleLastKey)) setStaleLastKey(null)
+  }, [sessions, staleLastKey])
+
+  // 选中项跟着列表走：滚动容器只在展开时挂着；行已在视口内时 nearest 不动它，不抢手动滚动的位置。
+  useEffect(() => {
+    if (isListCollapsed || !selectedKey || filteredSessions.length === 0) return
+    const container = listScrollRef.current
+    if (!container) return
+    const frame = requestAnimationFrame(() => {
+      container.querySelector('[aria-current="true"]')?.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [filteredSessions, isListCollapsed, selectedKey])
+
+  // 点提示才补页：按 cursor 往后翻，命中即选中；翻到底或超上限仍没有，视为已删，清掉过期记忆。
+  const openStaleLastSession = async () => {
+    if (!staleLastKey || staleLoading) return
+    const seq = requestSeqRef.current
+    setStaleLoading(true)
+    try {
+      const accumulated = [...sessions]
+      let cursor = nextCursor
+      let pages = 0
+      while (!accumulated.some((session) => session.sessionKey === staleLastKey) && cursor && pages < STALE_LOAD_MAX_PAGES) {
+        const result = await window.electronAPI.listAgentHistorySessions({ projectId, limit: PAGE_SIZE, ...(agent ? { agent: agent as AgentHistoryAgent } : {}), cursor })
+        if (seq !== requestSeqRef.current) return
+        accumulated.push(...result.sessions)
+        cursor = result.nextCursor
+        setHasMore(result.hasMore)
+        setNextCursor(result.nextCursor)
+        setIsPartial(result.isPartial)
+        pages += 1
+      }
+      const found = accumulated.some((session) => session.sessionKey === staleLastKey)
+      if (found) setSessions(accumulated)
+      else clearLastSessionKey(projectId)
+      setStaleLastKey(null)
+      if (found) setSelectedKey(staleLastKey)
+    } catch {
+      clearLastSessionKey(projectId)
+      setStaleLastKey(null)
+    } finally {
+      setStaleLoading(false)
+    }
+  }
+
   const dateGroups = useMemo(() => {
     const startOfToday = new Date()
     startOfToday.setHours(0, 0, 0, 0)
@@ -293,8 +393,21 @@ export function SessionHistoryPanel({ projectId, projectPath, headerCollapsed = 
 
   const agentOptions = [{ value: 'all', label: t('agentHistory.filterAll') }, ...AGENT_HISTORY_AGENTS.map((agentId) => ({ value: agentId, label: agentId })), ...providers.filter((provider) => !provider.builtin).map((provider) => ({ value: provider.id, label: provider.name }))]
 
-  const toolbarButtonClass = (active: boolean) =>
-    `quiet-control relative inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)] ${active ? 'bg-[color:var(--color-accent)] text-[color:var(--color-foreground)]' : ''}`
+  const togglePanel = useCallback((panel: SessionToolbarPanel) => {
+    setActivePanel((prev) => (prev === panel ? null : panel))
+  }, [])
+
+  const handleRefresh = useCallback(() => {
+    void loadFirstPage()
+    void loadHandoffBadge()
+  }, [loadFirstPage, loadHandoffBadge])
+
+  // 悬浮卡收起时按钮随之卸载，浮层若还挂在旧锚点位置会悬空。
+  const handleHeaderCardClose = useCallback(() => {
+    setActivePanel(null)
+  }, [])
+
+  const isFiltering = searchQuery.trim().length > 0 || agentFilter !== 'all'
 
   const listGridStyle = isNarrowViewport ? undefined : isListCollapsed ? { gridTemplateColumns: `${railWidth}px minmax(0,1fr)` } : listWidth ? { gridTemplateColumns: `${listWidth}px minmax(0,1fr)` } : undefined
   const startListResize = (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -314,51 +427,22 @@ export function SessionHistoryPanel({ projectId, projectPath, headerCollapsed = 
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2 rounded-[18px] border border-[color:var(--color-border)]/70 bg-[color:var(--color-card)]/55 p-2 shadow-[0_8px_30px_rgb(15_23_42/0.035)]">
-        {headerCollapsed && (
-          <div className="flex min-w-0 items-center gap-2.5">
-            <p className="max-w-[140px] truncate text-sm font-medium text-[color:var(--color-foreground)]" title={projectName ?? projectPath}>
-              {projectName ?? projectPath}
-            </p>
-            {headerTabs}
-          </div>
-        )}
-        <div className="relative min-w-[200px] flex-1 sm:max-w-[320px]">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
-          <Input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={t('agentHistory.searchPlaceholder')} textSize="xs" className="quiet-control h-8 rounded-full border-0 pl-9 pr-3 text-[color:var(--color-foreground)] placeholder:text-[color:var(--color-muted-foreground)]" />
-        </div>
-        <Select ariaLabel={t('agentHistory.filterAll')} value={agentFilter} textSize="xs" className="min-w-[112px]" triggerClassName="quiet-control h-8 rounded-full px-3" options={agentOptions} onChange={(value) => setAgentFilter(value as AgentFilter)} />
-        <div className="flex-1" />
-        <Tooltip content={t('agentHistory.globalSearch.title')}>
-          <button ref={globalAnchorRef} type="button" className={toolbarButtonClass(activePanel === 'global')} onClick={() => setActivePanel((panel) => (panel === 'global' ? null : 'global'))} aria-expanded={activePanel === 'global'}>
-            <Globe className="h-4 w-4" strokeWidth={1.8} />
-          </button>
-        </Tooltip>
-        <Tooltip content={t('agentHistory.handoffRecords.title')}>
-          <button ref={handoffsAnchorRef} type="button" className={toolbarButtonClass(activePanel === 'handoffs')} onClick={() => setActivePanel((panel) => (panel === 'handoffs' ? null : 'handoffs'))} aria-expanded={activePanel === 'handoffs'}>
-            <ArrowLeftRight className="h-4 w-4" strokeWidth={1.8} />
-            {awaitingHandoffs > 0 && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-primary" />}
-          </button>
-        </Tooltip>
-        <Tooltip content={t('agentHistory.rendering.configure')}>
-          <button ref={renderingAnchorRef} type="button" className={toolbarButtonClass(activePanel === 'rendering')} onClick={() => setActivePanel((panel) => (panel === 'rendering' ? null : 'rendering'))} aria-expanded={activePanel === 'rendering'}>
-            <SlidersHorizontal className="h-4 w-4" strokeWidth={1.8} />
-          </button>
-        </Tooltip>
-        <Tooltip content={hasRemoteUpdate ? t('agentHistory.remoteUpdate') : scannedAt ? t('agentHistory.lastScan', { time: formatDateTime(scannedAt) }) : undefined}>
-          <button
-            type="button"
-            className="quiet-control inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
-            onClick={() => {
-              void loadFirstPage()
-              void loadHandoffBadge()
-            }}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${status === 'loading' ? 'animate-spin' : ''}`} />
-            {hasRemoteUpdate ? <span className="text-[color:var(--color-foreground)]">{t('agentHistory.remoteUpdate')}</span> : status === 'loading' ? t('agentHistory.refreshing') : t('agentHistory.refresh')}
-          </button>
-        </Tooltip>
-      </div>
+      <SessionHeaderControls
+        searchQuery={searchQuery}
+        onSearchQueryChange={setSearchQuery}
+        activePanel={activePanel}
+        onTogglePanel={togglePanel}
+        globalAnchorRef={globalAnchorRef}
+        handoffsAnchorRef={handoffsAnchorRef}
+        searchInputRef={searchInputRef}
+        renderingAnchorRef={renderingAnchorRef}
+        awaitingHandoffs={awaitingHandoffs}
+        status={status}
+        hasRemoteUpdate={hasRemoteUpdate}
+        scannedAt={scannedAt}
+        onRefresh={handleRefresh}
+        onCardClose={handleHeaderCardClose}
+      />
 
       {((searchQuery.trim().length >= 3 && fulltextCoverage?.status === 'partial') || (searchQuery.trim().length >= 3 && fulltextDegraded)) && (
         <p className="px-1 text-[11px] text-[color:var(--color-muted-foreground)]/75">
@@ -412,9 +496,32 @@ export function SessionHistoryPanel({ projectId, projectPath, headerCollapsed = 
             <section className="flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)]/75 bg-[color:var(--color-muted)]/25">
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--color-border)]/60 px-4 py-2.5">
                 <p className="text-[13px] font-semibold text-[color:var(--color-foreground)]">{t('agentHistory.tab')}</p>
-                <p className="min-w-0 truncate text-[11px] text-[color:var(--color-muted-foreground)]/80">{filteredSessions.length !== sessions.length ? `${filteredSessions.length}/${sessions.length}` : sessions.length}</p>
+                <div className="flex min-w-0 items-center gap-2">
+                  <p className="min-w-0 truncate text-[11px] text-[color:var(--color-muted-foreground)]/80">{filteredSessions.length !== sessions.length ? `${filteredSessions.length}/${sessions.length}` : sessions.length}</p>
+                  {/* 搜索词在头部卡片收起后仍然生效，这里给出可见的清除入口。 */}
+                  {isFiltering && (
+                    <button
+                      type="button"
+                      className="quiet-control shrink-0 rounded-full px-2 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
+                      onClick={() => {
+                        setSearchQuery('')
+                        setAgentFilter('all')
+                      }}
+                    >
+                      {t('agentHistory.clearFilter')}
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto py-1">
+              <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto scroll-pt-8 py-1">
+                {staleLastKey && !searchQuery.trim() && (
+                  <div className="mx-2 mb-1.5 flex items-center justify-between gap-3 rounded-[15px] bg-[color:var(--color-background-sunken)]/70 px-3 py-2">
+                    <span className="min-w-0 flex-1 truncate text-[11px] text-[color:var(--color-muted-foreground)]">{t('agentHistory.staleLastSession')}</span>
+                    <button type="button" className="quiet-control shrink-0 rounded-full px-2.5 py-1 text-[11px] text-[color:var(--color-foreground)] disabled:opacity-60" disabled={staleLoading} onClick={() => void openStaleLastSession()}>
+                      {staleLoading ? t('agentHistory.loadingMore') : t('agentHistory.staleLastSessionAction')}
+                    </button>
+                  </div>
+                )}
                 {status === 'loading' && (
                   <div className="flex h-32 items-center justify-center gap-2 text-sm text-[color:var(--color-muted-foreground)]">
                     <RefreshCw className="h-4 w-4 animate-spin" />
@@ -480,6 +587,8 @@ export function SessionHistoryPanel({ projectId, projectPath, headerCollapsed = 
             </div>
           )}
         </section>
+
+        <SessionAgentFilterRail agentFilter={agentFilter} agentOptions={agentOptions} providers={providers} onAgentFilterChange={(value) => setAgentFilter(value as AgentFilter)} />
       </div>
 
       <ToolbarPopover open={activePanel === 'rendering'} onClose={() => setActivePanel(null)} anchorRef={renderingAnchorRef} width={400} align="end">

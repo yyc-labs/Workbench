@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom'
 
 import { cn } from '@/lib/utils'
 import { type ControlTextSize, resolveControlFontSize } from './controlTextSize'
-import { type DropdownAlign, dropdownSurfaceClassName, dropdownSurfaceStyle, resolveDropdownFallbackRect, useDropdownLayer } from './dropdown'
+import { type DropdownAlign, dropdownSurfaceClassName, dropdownSurfaceStyle, resolveDropdownFallbackRect, resolveDropdownZIndex, useDropdownLayer } from './dropdown'
 
 export type ComboboxOption = {
   value: string
@@ -397,6 +397,8 @@ const Combobox = React.forwardRef<HTMLInputElement, ComboboxProps>(function Comb
   }
 
   const fallbackRect = resolveDropdownFallbackRect(triggerRef)
+  // 弹窗内的下拉默认层级（z-[10010]）会被面板压住，选项看得见却点不到，故跟随最上层弹窗。
+  const surfaceZIndex = resolveDropdownZIndex()
   const scrollAreaMaxHeight = Math.max(0, (layout?.maxHeight ?? maxHeight) - 12)
   const resolvedFontSize = resolveControlFontSize(textSize)
 
@@ -531,6 +533,7 @@ const Combobox = React.forwardRef<HTMLInputElement, ComboboxProps>(function Comb
               onPointerDown={(event) => event.stopPropagation()}
               style={{
                 ...dropdownSurfaceStyle,
+                ...(surfaceZIndex !== undefined ? { zIndex: surfaceZIndex } : {}),
                 top: layout?.top ?? fallbackRect.top,
                 left: layout?.left ?? fallbackRect.left,
                 width: layout?.width ?? fallbackRect.width,

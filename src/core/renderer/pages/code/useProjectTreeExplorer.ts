@@ -835,11 +835,11 @@ export function useProjectTreeExplorer({ projectPath, loadPaused = false, autoLo
     if (tree.status !== 'ready' || tree.autoLoadBlocked || tree.nodes.length <= 0) return
     saveTreeSnapshot(projectPath, {
       nodes: tree.nodes,
-      rememberedDirectories: new Set(rememberedDirectoriesRef.current),
+      rememberedDirectories: new Set(rememberedDirectories),
       lastRootLoadedAtMs: tree.lastRootLoadedAtMs,
       savedAtMs: Date.now(),
     })
-  }, [projectPath, tree.autoLoadBlocked, tree.lastRootLoadedAtMs, tree.nodes, tree.status, rememberedDirectories])
+  }, [projectPath, rememberedDirectories, tree.autoLoadBlocked, tree.lastRootLoadedAtMs, tree.nodes, tree.status])
 
   const topLevelDirectorySet = useMemo(() => collectTopLevelDirectories(tree.nodes), [tree.nodes])
 

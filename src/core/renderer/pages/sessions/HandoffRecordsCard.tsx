@@ -1,6 +1,8 @@
-import { ArrowLeftRight, Check, RefreshCw } from 'lucide-react'
+import { ArrowLeftRight, Check, ExternalLink, FileText, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import type { AgentHistoryHandoffRecord } from '../../../shared/types/agentHistoryHandoff'
+import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 
 const STATUS_STYLE: Record<string, string> = {
@@ -18,9 +20,11 @@ interface HandoffRecordsCardProps {
 /** 转交记录浮层：delivered ≠ loaded ≠ confirmed，manual 机制的记录需人工确认加载。 */
 export function HandoffRecordsCard({ projectId }: HandoffRecordsCardProps) {
   const { t, formatDateTime } = useI18n()
+  const navigate = useNavigate()
   const [records, setRecords] = useState<AgentHistoryHandoffRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [targetMissId, setTargetMissId] = useState<string | null>(null)
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -43,6 +47,28 @@ export function HandoffRecordsCard({ projectId }: HandoffRecordsCardProps) {
     try {
       const updated = await window.electronAPI.confirmAgentHistoryHandoff({ id, loaded: true })
       if (updated) setRecords((current) => current.map((record) => (record.id === id ? updated : record)))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const openSourceSession = (record: AgentHistoryHandoffRecord) => {
+    navigate(`/project/${record.sourceProjectId}/sessions`, { state: { focusSessionKey: record.sourceSessionKey } })
+  }
+
+  // 目标侧只记录了「启动过」，会话 id 要现扫现认；认不出就原地说明，不把人丢到列表页自己找。
+  const openTargetSession = async (record: AgentHistoryHandoffRecord) => {
+    setBusyId(record.id)
+    setTargetMissId(null)
+    try {
+      const match = await window.electronAPI.matchAgentHistoryDispatch({ projectId: record.targetProjectId, dispatchId: record.id })
+      if (!match.ok) {
+        setTargetMissId(record.id)
+        return
+      }
+      navigate(`/project/${record.targetProjectId}/sessions`, { state: { focusSessionKey: match.sessionKey } })
+    } catch {
+      setTargetMissId(record.id)
     } finally {
       setBusyId(null)
     }
@@ -74,6 +100,7 @@ export function HandoffRecordsCard({ projectId }: HandoffRecordsCardProps) {
                 </span>
                 <span>{t(`agentHistory.handoffRecords.mode.${record.mode}` as never)}</span>
                 <span>{t(`agentHistory.handoffRecords.mechanism.${record.mechanism}` as never)}</span>
+                {record.autoApprove && <span className="text-[color:var(--color-primary)]">{t('agentHistory.handoffRecords.autoApprove')}</span>}
                 <span>{formatDateTime(record.createdAt)}</span>
                 {record.note && (
                   <span className="w-full truncate text-[color:var(--color-muted-foreground)]/80" title={record.note}>
@@ -81,12 +108,32 @@ export function HandoffRecordsCard({ projectId }: HandoffRecordsCardProps) {
                   </span>
                 )}
               </div>
-              {(record.status === 'delivered' || record.status === 'loaded') && (
-                <button type="button" className="quiet-control mt-1.5 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-[color:var(--color-foreground)]" disabled={busyId === record.id} onClick={() => void confirm(record.id)}>
-                  <Check className="h-3 w-3" />
-                  {t('agentHistory.handoffRecords.confirm')}
-                </button>
-              )}
+              <div className="mt-1.5 flex items-center gap-1">
+                {(record.status === 'delivered' || record.status === 'loaded') && (
+                  <button type="button" className="quiet-control inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-[color:var(--color-foreground)]" disabled={busyId === record.id} onClick={() => void confirm(record.id)}>
+                    <Check className="h-3 w-3" />
+                    {t('agentHistory.handoffRecords.confirm')}
+                  </button>
+                )}
+                <Tooltip content={t('agentHistory.handoffRecords.openSource')}>
+                  <button type="button" className="quiet-control inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]" onClick={() => openSourceSession(record)}>
+                    <FileText className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
+                {record.mechanism !== 'manual' && (
+                  <Tooltip content={t('agentHistory.handoffRecords.openTarget')}>
+                    <button
+                      type="button"
+                      className={`quiet-control inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${targetMissId === record.id ? 'text-[color:var(--color-warning)]' : 'text-[color:var(--color-primary)]'}`}
+                      disabled={busyId === record.id}
+                      onClick={() => void openTargetSession(record)}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                  </Tooltip>
+                )}
+                {targetMissId === record.id && <span className="truncate text-[11px] text-[color:var(--color-muted-foreground)]/80">{t('agentHistory.handoffRecords.targetSessionMiss')}</span>}
+              </div>
             </li>
           ))}
         </ul>

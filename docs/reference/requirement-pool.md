@@ -103,13 +103,13 @@ dispatchedAt: 1764072000000
 
 `RequirementDispatchDialog` → `requirement:dispatch` → `requirementService.dispatch()` → `startTargetRuntime()` → `runtimeService.startRuntime()`，与 agent-history handoff 同一条注入链。
 
-- **Agent 走内置 provider 目录**（`shared/requirement/requirementDispatchProviders.ts`）：每个 provider 记好二进制、提示词注入位与免确认 flag（从各家 `--help` 推导，交互 TUI 优先），弹窗里选中 id 即命中模板（`buildRequirementDispatchProfile`），不再把整条手填命令当拉起方式。`bl` 不是编码 agent，已剔除。带 flag 的长命令等自定义值仍走旧链路 `AiRuntimeProfile{command:agent, args:[prompt]}` 原样执行，作为「自定义配置档」兜底组显示；command 恰好等于 provider 名的配置档不在兜底组重复出现。
+- **Agent 走拉起模板表**（`shared/agentHistory/agentLaunch.ts`）：每家记好命令体、提示词注入位与免确认 flag（从各家 `--help` 推导，交互 TUI 优先），弹窗里选中 id 即命中模板（`buildAgentLaunchProfile`），不把整条手填命令当拉起方式。`bl` 不是编码 agent，已剔除。带 flag 的长命令等自定义值仍走旧链路 `AiRuntimeProfile{command:agent, args:[prompt]}` 原样执行，作为「自定义配置档」兜底组显示；command 恰好等于模板名的配置档不在兜底组重复出现。
 - **可用性探测**：弹窗打开时 `requirement:providers-detect` 按项目落点环境探测（WSL 路径用 `wslBridge.execBashInteractiveLogin('command -v …')`，与 tmux 会话同款 PATH 口径；其余 `where.exe`），未检测到的 provider 置灰标「未检测到」；探测未回前不置灰。
-- prompt 正文首行指向需求文件本身（`<dir>/<id>.md`），agent 有项目读写权即可自行展开上下文，因此 v1 不需要单独的打包/传输层。
-- **会话源与派发目录对齐**：agent-history 内置 6 家 provider（`claude/codebuddy/codex/qodercli/qodercli-cn/grok`，见 `agent-history/provider-registry.ts`）。qoder 两家复用 claude 同款 JSONL 解析（工厂参数化根目录 `~/.qoder(.cn)/projects`，resume 未验证故关闭）；grok 扫 `~/.grok/sessions/<encodeURIComponent(cwd)>/<uuid>/chat_history.jsonl`，会话 id 取目录名、cwd 由目录名反解。opencode 的会话在 SQLite（`~/.local/share/opencode/opencode.db`），文件型 provider 契约暂不适配，未纳入。
+- prompt 正文首行是 `[#<需求 id>] ` 锚点 + 需求文件路径（`<dir>/<id>.md`），agent 有项目读写权即可自行展开上下文，因此 v1 不需要单独的打包/传输层。锚点的作用见下一条。
+- **会话源与拉起模板同一处声明**：agent-history 内置 6 家 provider（`claude/codebuddy/codex/qodercli/qodercli-cn/grok`，见 `agent-history/provider-registry.ts`），provider 契约带 `launch` 字段并引用 `BUILTIN_AGENT_LAUNCH_TEMPLATES`，转交 / 派发 / 续聊三条链都读它（`agent-history/agent-launch.ts` 的 `resolveAgentLaunchTemplate`，provider 自带优先、内置表兜底）。qoder 两家复用 claude 同款 JSONL 解析（工厂参数化根目录 `~/.qoder(.cn)/projects`，resume 未验证故模板里不写 `resumeArgs`）；grok 扫 `~/.grok/sessions/<encodeURIComponent(cwd)>/<uuid>/chat_history.jsonl`，会话 id 取目录名、cwd 由目录名反解。opencode 的会话在 SQLite（`~/.local/share/opencode/opencode.db`），文件型 provider 契约暂不适配，未纳入会话源，只保留派发模板。
 - 拉起成功：`status=dispatched`、`mechanism=prompt-injection`、`launched=true`。
 - 拉起失败或 **WSL 目标**（上游降级为 manual）：状态不变，返回 `mechanism=manual` + 完整 prompt，弹窗里复制后手动粘贴；`dispatch.launched=false` 会在查看区标出「需手动粘贴」。
-- 派发记录里的「查看会话」跳 `/project/:id/sessions`，与 handoff 的回收入口一致。
+- **派发记录 → 会话是「按需认锚点」，不落库**：拉起链是 fire-and-forget（`runtimeService.startRuntime` 只回 boolean，spawn 用 `stdio: 'ignore'`，CLI 跑在自己的终端窗口里），应用侧永远拿不到 CLI 的会话 id，id 只在扫描后的缓存行里。于是两条派发链都在 prompt 行首写 `[#<记录 id>]`（`shared/agentHistory/dispatchMarker.ts`，需求用需求 id、handoff 用 `hnd-*` 记录 id），它成为会话首条 user 消息的一部分；点「打开派发的会话」时走 `agent-history:match-dispatch` → `agent-history/dispatch-match.ts`，按 `cache.listByProject(targetProjectId)` 的 `title`/`previewMessages` 命中锚点，未命中先强制扫一次再认。命中才 `navigate(/project/:targetProjectId/sessions, { state: { focusSessionKey } })`，认不出就在原地提示重试——不做「先跳过去自己找」。限制：各家把 title 截到 120 字（行首标记因此永远可见），但长会话的 preview 只保留最后 N 条，首条消息滚出后可能认不出。
 
 ## 分层落点
 

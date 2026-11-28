@@ -13,7 +13,7 @@ type UseRequirementFileTreeOptions = {
  */
 export function useRequirementFileTree({ projectPath }: UseRequirementFileTreeOptions) {
   const explorer = useProjectTreeExplorer({ projectPath })
-  const { blockTreeAutoLoad, ensureTreePathLoaded, expandedDirectories, loadTree, toggleDirectory, tree } = explorer
+  const { ensureTreePathLoaded, expandedDirectories, loadTree, toggleDirectory, tree } = explorer
 
   /**
    * 外部（输入框引用胶囊）点选后要把这组路径在树里高亮：只在数组引用变化时写一次树，
@@ -24,26 +24,14 @@ export function useRequirementFileTree({ projectPath }: UseRequirementFileTreeOp
   const expandedDirectoriesRef = useRef(expandedDirectories)
   expandedDirectoriesRef.current = expandedDirectories
 
-  // 大项目保护：与代码页同一份主进程决策，超限不整树扫描，改由用户按需加载。
-  // 决策请求本身只发一次（StrictMode 双挂载 / 重渲染都命中同一标记）。
-  const autoLoadDecisionSentRef = useRef(false)
+  // 根加载只读顶层目录（懒加载子目录），不需要代码页那套「大项目先问能不能整树扫描」的决策——
+  // 那个决策会跑全量 rg 扫描，从还在扫描的 code 页跳过来时会跟着排队，界面长时间停在占位。
   useEffect(() => {
     if (!projectPath) return
     if (tree.status !== 'idle') return
     if (tree.autoLoadBlocked) return
-    if (autoLoadDecisionSentRef.current) return
-    autoLoadDecisionSentRef.current = true
-
-    void window.electronAPI
-      .getProjectFileAutoLoadDecision(projectPath)
-      .then((decision) => {
-        if (decision.shouldAutoLoad) void loadTree()
-        else blockTreeAutoLoad(decision.fileCountSample, decision.limit)
-      })
-      .catch(() => {
-        void loadTree()
-      })
-  }, [blockTreeAutoLoad, loadTree, projectPath, tree.autoLoadBlocked, tree.status])
+    void loadTree()
+  }, [loadTree, projectPath, tree.autoLoadBlocked, tree.status])
 
   // 换项目同时清掉外部高亮请求，避免上一项目的路径继续写进新树。
   // biome-ignore lint/correctness/useExhaustiveDependencies: projectPath 是触发条件而不是读取值
@@ -78,8 +66,5 @@ export function useRequirementFileTree({ projectPath }: UseRequirementFileTreeOp
     setSelectedPaths,
     status: tree.status,
     toggleDirectory,
-    treeAutoLoadBlocked: tree.autoLoadBlocked,
-    treeAutoLoadFileCountSample: tree.autoLoadFileCountSample,
-    treeAutoLoadLimit: tree.autoLoadLimit,
   }
 }

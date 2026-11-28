@@ -48,6 +48,8 @@ export const IPC = {
   AGENT_HISTORY_HANDOFF_CREATE: 'agent-history:handoff-create',
   AGENT_HISTORY_HANDOFF_LIST: 'agent-history:handoff-list',
   AGENT_HISTORY_HANDOFF_CONFIRM: 'agent-history:handoff-confirm',
+  AGENT_HISTORY_HANDOFF_READ_PACKAGE: 'agent-history:handoff-read-package',
+  AGENT_HISTORY_MATCH_DISPATCH: 'agent-history:match-dispatch',
   AGENT_HISTORY_PROVIDERS_LIST: 'agent-history:providers-list',
   AGENT_HISTORY_PROVIDERS_SET_ENABLED: 'agent-history:providers-set-enabled',
   AGENT_HISTORY_PROVIDERS_REMOVE: 'agent-history:providers-remove',

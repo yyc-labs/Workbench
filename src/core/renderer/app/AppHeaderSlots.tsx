@@ -1,20 +1,20 @@
 import { createContext, type ReactNode, useCallback, useContext, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-export type AppHeaderSlotName = 'identity' | 'meta' | 'actions'
+export type AppHeaderSlotName = 'identity' | 'meta' | 'start' | 'actions'
 
 type AppHeaderSlotElements = Record<AppHeaderSlotName, HTMLDivElement | null>
 type AppHeaderSlotRegistrar = (slot: AppHeaderSlotName, element: HTMLDivElement | null) => void
 
 const SlotRegistrarContext = createContext<AppHeaderSlotRegistrar | null>(null)
-const SlotElementsContext = createContext<AppHeaderSlotElements>({ identity: null, meta: null, actions: null })
+const SlotElementsContext = createContext<AppHeaderSlotElements>({ identity: null, meta: null, start: null, actions: null })
 
 /**
  * Lets project routes render their header content inside the app window chrome
  * instead of stacking a second header row over the page content.
  */
 export function AppHeaderSlotsProvider({ children }: { children: ReactNode }) {
-  const [elements, setElements] = useState<AppHeaderSlotElements>({ identity: null, meta: null, actions: null })
+  const [elements, setElements] = useState<AppHeaderSlotElements>({ identity: null, meta: null, start: null, actions: null })
   const register = useCallback<AppHeaderSlotRegistrar>((slot, element) => {
     setElements((prev) => (prev[slot] === element ? prev : { ...prev, [slot]: element }))
   }, [])

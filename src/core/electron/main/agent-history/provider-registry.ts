@@ -29,6 +29,8 @@ export function createDefaultProviderDeps(): AgentHistoryProviderDeps {
 export interface AgentHistoryProviderRegistry {
   all(): readonly AgentHistoryProvider[]
   get(agent: AgentHistoryAgent): AgentHistoryProvider | null
+  /** 按任意 agent 串查找（内置 + 动态同一张表），免去调用方做类型强转。 */
+  find(agent: string): AgentHistoryProvider | null
   /** Stage 8: dynamically loaded declarative providers (id = branded string). */
   dynamicProviders(): readonly AgentHistoryProvider[]
   registerDynamic(provider: AgentHistoryProvider): boolean
@@ -50,6 +52,9 @@ export function createAgentHistoryProviderRegistry(deps: AgentHistoryProviderDep
     all: () => [...providers, ...dynamic],
     dynamicProviders: () => dynamic,
     get(agent) {
+      return providers.find((provider) => provider.id === agent) ?? dynamic.find((provider) => provider.id === agent) ?? null
+    },
+    find(agent) {
       return providers.find((provider) => provider.id === agent) ?? dynamic.find((provider) => provider.id === agent) ?? null
     },
     registerDynamic(provider) {

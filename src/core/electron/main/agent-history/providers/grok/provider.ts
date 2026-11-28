@@ -8,6 +8,7 @@
  * The session id is the containing directory name (no id field inside rows).
  * Resume + incremental read stay off until verified against the real CLI.
  */
+import { builtinAgentLaunchTemplate } from '../../../../../shared/agentHistory/agentLaunch'
 import { AGENT_HISTORY_LIMITS, type AgentHistoryProjectContext, type AgentHistorySession } from '../../../../../shared/types/agentHistory'
 import type { AgentHistoryDataSource } from '../../datasource/types'
 import { joinLogicPath, listJsonlSessionFiles } from '../../file-discovery'
@@ -77,6 +78,7 @@ export function createGrokAgentHistoryProvider(deps: { getHomeDir: () => string 
   return {
     id: 'grok',
     capabilities: { preview: true, fullTranscript: true, incrementalRead: false, nativeResume: false },
+    launch: builtinAgentLaunchTemplate('grok'),
     parserVersion: GROK_PARSER_VERSION,
     readMessages: (candidate, dataSource, before, limit) => readSessionMessagePage(dataSource, 'grok', candidate.filePath, before, limit),
 

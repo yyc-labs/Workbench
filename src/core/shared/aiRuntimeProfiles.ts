@@ -65,6 +65,15 @@ export function getAiRuntimeProfileCommand(profile?: AiRuntimeProfile | null, fa
   return cli === 'codex' ? 'codex' : 'claude'
 }
 
+/** 实际执行的可执行名（AI_CLI 口径）：命令可能是整串带 flag、带目录或 .exe，取首段并剥掉路径与后缀。 */
+export function getAiRuntimeProfileCliName(profile?: AiRuntimeProfile | null, fallbackCli: CliTool = 'claude'): string {
+  const command = getAiRuntimeProfileCommand(profile, fallbackCli)
+  const quoted = /^\s*["']([^"']+)["']/.exec(command)
+  const executable = quoted ? quoted[1] : (command.trim().split(/\s+/)[0] ?? '')
+  const base = executable.split(/[\\/]/).filter(Boolean).pop() ?? executable
+  return base.replace(/\.(exe|cmd|bat)$/i, '') || executable
+}
+
 export function getAiRuntimeProfileLabel(profile?: AiRuntimeProfile | null, fallbackCli: CliTool = 'claude'): string {
   const name = profile?.name?.trim()
   if (name) return name

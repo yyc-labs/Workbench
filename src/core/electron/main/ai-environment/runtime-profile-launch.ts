@@ -1,7 +1,7 @@
 import { createHash } from 'crypto'
 import { basename } from 'path'
 import type { AiRuntimeProfile, CliTool } from '../../../shared/types'
-import { getAiRuntimeProfileCli, getAiRuntimeProfileCommand, isDefaultAiRuntimeCliProfile, slugAiRuntimeProfileName } from '../../../shared/aiRuntimeProfiles'
+import { getAiRuntimeProfileCli, getAiRuntimeProfileCliName, getAiRuntimeProfileCommand, isDefaultAiRuntimeCliProfile, slugAiRuntimeProfileName } from '../../../shared/aiRuntimeProfiles'
 
 export function quoteBashSingle(input: string): string {
   return input.replace(/'/g, "'\\''")
@@ -40,11 +40,13 @@ export function buildProfileCommandLine(profile: AiRuntimeProfile | undefined, f
 export function buildRuntimeProfileEnv(input: { profile?: AiRuntimeProfile; fallbackCli: CliTool; projectPath: string; resolvedProjectPath: string; sessionName: string; commandLine: string }): Record<string, string> {
   const profile = input.profile
   const cli = getAiRuntimeProfileCli(profile, input.fallbackCli)
+  // AI_CLI 报实际拉起的可执行名（与 AI_RUNTIME_COMMAND 同源），非三家内置 CLI 时不再被归一成 claude。
+  const cliName = getAiRuntimeProfileCliName(profile, cli)
   return {
     ...(profile?.env ?? {}),
-    AI_CLI: cli,
-    AI_RUNTIME_CLI: cli,
-    YYC_AI_RUNTIME_CLI: cli,
+    AI_CLI: cliName,
+    AI_RUNTIME_CLI: cliName,
+    YYC_AI_RUNTIME_CLI: cliName,
     AI_RUNTIME_PROFILE_ID: profile?.id ?? `legacy-${cli}`,
     YYC_AI_RUNTIME_PROFILE_ID: profile?.id ?? `legacy-${cli}`,
     AI_RUNTIME_PROFILE_NAME: profile?.name ?? cli,

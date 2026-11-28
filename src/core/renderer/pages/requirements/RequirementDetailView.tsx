@@ -33,6 +33,8 @@ type RequirementDetailViewProps = {
   onDispatch: () => void
   onCopyPrompt: () => void
   onOpenSessions: () => void
+  /** 跳转会话要现扫现认，把「扫描中 / 没认出来」如实反馈给这条链接，而不是默默跳到列表页。 */
+  dispatchSessionState: 'idle' | 'busy' | 'miss'
   onRevealDir: () => void
   t: (key: string, values?: InterpolationValues) => string
   formatDateTime: (value: number) => string
@@ -63,7 +65,7 @@ function Chip({ active, label, onClick, disabled }: { active: boolean; label: st
 }
 
 /** 中间查看区的需求视图：头部信息条承载状态/排期/优先级流转，正文按 Markdown 铺满剩余高度。 */
-export function RequirementDetailView({ requirement, busy, projectPath, onPreviewFile, onRevealPath, onEdit, onDelete, onStatusChange, onPriorityChange, onSchedule, onDispatch, onCopyPrompt, onOpenSessions, onRevealDir, t, formatDateTime }: RequirementDetailViewProps) {
+export function RequirementDetailView({ requirement, busy, projectPath, onPreviewFile, onRevealPath, onEdit, onDelete, onStatusChange, onPriorityChange, onSchedule, onDispatch, onCopyPrompt, onOpenSessions, dispatchSessionState, onRevealDir, t, formatDateTime }: RequirementDetailViewProps) {
   const effectiveTheme = useEffectiveTheme()
   const previewRootRef = useRef<HTMLDivElement | null>(null)
   // 正文里的图片引用相对需求文件目录写（.attachments/xxx.png），渲染时需要告知「当前文件」。
@@ -165,9 +167,12 @@ export function RequirementDetailView({ requirement, busy, projectPath, onPrevie
             </p>
             {!requirement.dispatch.launched && <p className="mt-1 text-[color:var(--color-warning)]">{t('requirement.dispatch.manualHint')}</p>}
             {requirement.dispatch.launched && (
-              <button type="button" onClick={onOpenSessions} className="mt-1.5 inline-flex items-center gap-1 text-[color:var(--color-primary)] hover:underline">
-                {t('requirement.dispatch.openSessions')}
-              </button>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <button type="button" onClick={onOpenSessions} disabled={dispatchSessionState === 'busy'} className="inline-flex items-center gap-1 text-[color:var(--color-primary)] hover:underline disabled:cursor-progress disabled:opacity-60">
+                  {t(dispatchSessionState === 'busy' ? 'requirement.dispatch.locatingSession' : 'requirement.dispatch.openSessions')}
+                </button>
+                {dispatchSessionState === 'miss' && <span className="text-[color:var(--color-muted-foreground)]/80">{t('requirement.dispatch.sessionMiss')}</span>}
+              </div>
             )}
           </div>
         ) : null}

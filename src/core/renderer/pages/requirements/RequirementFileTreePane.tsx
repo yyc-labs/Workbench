@@ -1,4 +1,4 @@
-import { FolderOpen, FolderSearch, RefreshCw, X } from 'lucide-react'
+import { FolderOpen, RefreshCw, X } from 'lucide-react'
 import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
 import { joinProjectPath } from '../../lib/projectPaths'
@@ -37,11 +37,10 @@ export function RequirementFileTreePane({ projectId, projectPath, tree, locateRe
 
   // 已有内容时不打扰：只有「树是空的」才铺状态层，后台刷新保持原样继续可见。
   const hasTreeContent = tree.nodes.length > 0
-  const showBlocked = tree.treeAutoLoadBlocked
-  const showLoading = !showBlocked && !hasTreeContent && (tree.status === 'loading' || tree.status === 'idle')
-  const showError = !showBlocked && !hasTreeContent && tree.status === 'error'
-  const showEmpty = !showBlocked && !hasTreeContent && tree.status === 'ready'
-  const showOverlay = showBlocked || showLoading || showError || showEmpty
+  const showLoading = !hasTreeContent && (tree.status === 'loading' || tree.status === 'idle')
+  const showError = !hasTreeContent && tree.status === 'error'
+  const showEmpty = !hasTreeContent && tree.status === 'ready'
+  const showOverlay = showLoading || showError || showEmpty
 
   return (
     <section className="surface-card flex h-full min-h-0 flex-col overflow-hidden rounded-[20px]">
@@ -94,17 +93,7 @@ export function RequirementFileTreePane({ projectId, projectPath, tree, locateRe
 
         {showOverlay ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[color:var(--color-background-sunken)]/54 px-4 text-center backdrop-blur-[5px]">
-            {showBlocked ? (
-              <>
-                <FolderSearch className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />
-                <p className="text-xs leading-relaxed text-[color:var(--color-muted-foreground)]">{t('requirement.tree.largeProjectHint')}</p>
-                <p className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('requirement.tree.largeProjectCount', { count: tree.treeAutoLoadFileCountSample || tree.treeAutoLoadLimit })}</p>
-                <button type="button" onClick={() => void tree.refreshTree()} className="mt-1 inline-flex items-center gap-1 rounded-full border border-[color:var(--color-border)] px-2.5 py-1 text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]">
-                  <RefreshCw className="h-3 w-3" />
-                  {t('requirement.tree.largeProjectAction')}
-                </button>
-              </>
-            ) : showLoading ? (
+            {showLoading ? (
               <>
                 <RefreshCw className="h-4 w-4 animate-spin text-[color:var(--color-muted-foreground)]" />
                 <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('requirement.tree.loading')}</p>

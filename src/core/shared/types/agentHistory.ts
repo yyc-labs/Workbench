@@ -5,6 +5,20 @@ export type AgentHistoryAgent = 'claude' | 'codebuddy' | 'codex' | 'qodercli' | 
 
 export const AGENT_HISTORY_AGENTS = ['claude', 'codebuddy', 'codex', 'qodercli', 'qodercli-cn', 'grok'] as const satisfies readonly AgentHistoryAgent[]
 
+/** 内置智能体展示名（动态 provider 名单点来源）：新增 AGENT_HISTORY_AGENTS 项时在此补标签。 */
+export const AGENT_HISTORY_AGENT_LABELS: Record<AgentHistoryAgent, string> = {
+  claude: 'Claude Code',
+  codebuddy: 'CodeBuddy',
+  codex: 'Codex',
+  qodercli: 'Qoder CLI',
+  'qodercli-cn': 'Qoder CLI CN',
+  grok: 'Grok CLI',
+}
+
+export function agentHistoryAgentLabel(agent: string): string {
+  return AGENT_HISTORY_AGENT_LABELS[agent as AgentHistoryAgent] ?? agent
+}
+
 export type AgentHistoryExecutionEnvironment = 'windows' | 'wsl' | 'ssh'
 
 /** Project context resolved on the main process from trusted config — never accepted from the renderer. */
@@ -212,3 +226,6 @@ export interface AgentHistorySearchResult {
 // —— Stage 6: resume (plan 20 §3.2; capability-driven, structured launch) ——
 
 export type AgentHistoryResumeResult = { ok: true; provider: string; executionEnvironment: AgentHistoryExecutionEnvironment } | { ok: false; reason: 'SESSION_NOT_FOUND' | 'RESUME_UNSUPPORTED' | 'NO_SESSION_ID' | 'LAUNCH_FAILED' }
+
+/** 派发记录 ↔ 扫描出的会话：按需匹配的结果，调用方据此决定跳转还是提示「还没扫到」。 */
+export type AgentHistoryDispatchMatchResult = { ok: true; sessionKey: string; agent: AgentHistoryAgent } | { ok: false; reason: 'PROJECT_NOT_FOUND' | 'INVALID_DISPATCH_ID' | 'NO_MATCH' }

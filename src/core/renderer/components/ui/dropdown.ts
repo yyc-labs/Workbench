@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { getModalPanelZIndex } from '../ModalShell'
 
 export type DropdownAlign = 'start' | 'end'
 
@@ -45,6 +46,13 @@ export function resolveDropdownFallbackRect(triggerRef: React.RefObject<HTMLElem
 }
 
 export const dropdownSurfaceClassName = 'app-no-drag fixed z-[10010] overflow-hidden rounded-[18px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)]/96 p-1.5 text-[color:var(--color-popover-foreground)] shadow-[var(--shadow-popover)] backdrop-blur-[22px]'
+
+/** 浮层默认层级：弹窗内必须高于面板，否则选项看得见却点不到；无弹窗时返回 undefined，沿用 class 的 z-[10010]。 */
+export function resolveDropdownZIndex(explicit?: number): number | undefined {
+  if (explicit !== undefined) return explicit
+  const panelZIndex = getModalPanelZIndex()
+  return panelZIndex === null ? undefined : panelZIndex + 1
+}
 
 export const dropdownSurfaceStyle = {
   WebkitBackdropFilter: 'saturate(170%) blur(22px)',

@@ -3,7 +3,6 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
-import { ProjectPaneTabs } from '../../components/ProjectPaneTabs'
 import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
 import { useI18n } from '../../i18n'
 import { projectDisplayName } from '../../lib/projectDisplay'
@@ -72,16 +71,7 @@ export function SessionsPage() {
         }}
       >
         {projectId && project ? (
-          <SessionHistoryPanel
-            projectId={projectId}
-            projectPath={project.path}
-            headerCollapsed={false}
-            projectName={projectDisplayName(project)}
-            headerTabs={<ProjectPaneTabs activePane="sessions" onPreloadPane={preloadProjectPane} onSelectPane={handleSelectPane} />}
-            focusSessionKey={focusSessionKey}
-            projectNames={projectNameMap}
-            onOpenProjectSession={handleOpenProjectSession}
-          />
+          <SessionHistoryPanel projectId={projectId} projectPath={project.path} focusSessionKey={focusSessionKey} projectNames={projectNameMap} onOpenProjectSession={handleOpenProjectSession} />
         ) : (
           <div className="flex flex-1 items-center justify-center text-sm text-[color:var(--color-muted-foreground)]">{t('common.workspace')}</div>
         )}

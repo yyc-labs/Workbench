@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectFileContentSearchResponse, ProjectFileNode } from '../../../shared/types'
 import { contentSearchScopeKey, parseContentSearchScopeGlobs } from './code.contentSearchScope'
-import { collectTopLevelDirectories } from './code.tree'
 import type { FileSearchLineTarget } from './code.types'
 import { useProjectTreeExplorer } from './useProjectTreeExplorer'
 
@@ -120,7 +119,7 @@ export function useCodeWorkspaceExplorerState({ activePane, activeRelativePath, 
   const { blockTreeAutoLoad, ensureTreePathLoaded, loadTree, topLevelDirectorySet, tree } = explorer
 
   useEffect(() => {
-    const { lineTarget, searchQuery } = parseFileSearchLineTarget(fileSearchQuery)
+    const { searchQuery } = parseFileSearchLineTarget(fileSearchQuery)
     const normalizedQuery = searchQuery
     if (!normalizedQuery) {
       setIsSearchingFiles(false)

@@ -9,6 +9,7 @@
  */
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { builtinAgentLaunchTemplate } from '../../../../../shared/agentHistory/agentLaunch'
 import { AGENT_HISTORY_LIMITS, type AgentHistoryProjectContext, type AgentHistorySession } from '../../../../../shared/types/agentHistory'
 import type { AgentHistoryDataSource } from '../../datasource/types'
 import { joinLogicPath, listJsonlSessionFiles } from '../../file-discovery'
@@ -106,6 +107,7 @@ export function createCodexAgentHistoryProvider(deps: { getCodexHome: () => stri
     id: 'codex',
     // Stage 0/6: resume verified against the real CLI (--resume / -r / resume).
     capabilities: { preview: true, fullTranscript: true, incrementalRead: true, nativeResume: true },
+    launch: builtinAgentLaunchTemplate('codex'),
     parserVersion: CODEX_PARSER_VERSION,
     readMessages: (candidate, dataSource, before, limit) => readSessionMessagePage(dataSource, 'codex', candidate.filePath, before, limit),
 

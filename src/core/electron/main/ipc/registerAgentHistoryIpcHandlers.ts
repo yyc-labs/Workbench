@@ -107,6 +107,23 @@ export function registerAgentHistoryIpcHandlers(deps: RegisterIpcHandlersDepende
     return deps.agentHistoryHandoff.confirm(args.id, args.loaded)
   })
 
+  // 读转交上下文包：渲染层只给记录 id，路径由主进程从记录里取（会话文本里那串路径不可信）。
+  ipcMain.handle(IPC.AGENT_HISTORY_HANDOFF_READ_PACKAGE, (_event, payload: unknown) => {
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid handoff package payload.')
+    const request = payload as { id?: unknown }
+    if (typeof request.id !== 'string' || !request.id) throw new Error('Invalid handoff package id.')
+    return deps.agentHistoryHandoff.readPackage(request.id)
+  })
+
+  // 派发记录跳回会话：渲染层只给 projectId + 记录 id，锚点匹配在主进程做。
+  ipcMain.handle(IPC.AGENT_HISTORY_MATCH_DISPATCH, (_event, payload: unknown) => {
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid agent history dispatch match payload.')
+    const request = payload as { projectId?: unknown; dispatchId?: unknown }
+    if (typeof request.projectId !== 'string' || !request.projectId) throw new Error('Invalid agent history projectId.')
+    if (typeof request.dispatchId !== 'string' || !request.dispatchId) throw new Error('Invalid dispatch record id.')
+    return deps.agentHistoryDispatch.match({ projectId: request.projectId, dispatchId: request.dispatchId })
+  })
+
   ipcMain.handle(IPC.AGENT_HISTORY_SEARCH, (_event, payload: unknown) => {
     return deps.agentHistoryFulltext.search(parseSearchArgs(payload))
   })

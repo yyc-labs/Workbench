@@ -1,6 +1,6 @@
 import { ChevronDown, ClipboardCopy, RefreshCw, Send } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { REQUIREMENT_DISPATCH_PROVIDERS, resolveRequirementDispatchProvider } from '../../../shared/requirement/requirementDispatchProviders'
+import { BUILTIN_AGENT_LAUNCH_IDS, builtinAgentLaunchTemplate } from '../../../shared/agentHistory/agentLaunch'
 import type { AiRuntimeProfile } from '../../../shared/types'
 import type { Requirement, RequirementDispatchResult } from '../../../shared/types/requirement'
 import { ModalShell } from '../../components/ModalShell'
@@ -32,7 +32,7 @@ type RequirementDispatchDialogProps = {
 
 /**
  * 派发弹窗：prompt 默认只读（避免误改），可复制；确认才真正拉起 agent。
- * Agent 优先走内置 provider 目录（help 推导的固定拉起方式，选中即命中模板）；
+ * Agent 优先走内置拉起模板（help 推导的固定拉起方式，选中即命中模板）；
  * 自定义配置档里非 provider 的命令保留为兜底组。
  * 常用 Agent 可以固化成全局默认，弹窗里仍可临时改选。
  */
@@ -41,12 +41,12 @@ export function RequirementDispatchDialog({ open, requirement, prompt, loadingPr
   const [targetProjectId, setTargetProjectId] = useState(defaultProjectId)
   const [customExpanded, setCustomExpanded] = useState(false)
 
-  // 整串命中 provider 的配置档不再重复出现在自定义组（如 command 恰好是 'claude'）。
-  const customNames = [...new Set(profiles.map((profile) => profile.command || profile.cli || 'claude'))].filter((name) => !resolveRequirementDispatchProvider(name))
+  // 整串命中内置拉起模板的配置档不再重复出现在自定义组（如 command 恰好是 'claude'）。
+  const customNames = [...new Set(profiles.map((profile) => profile.command || profile.cli || 'claude'))].filter((name) => !builtinAgentLaunchTemplate(name))
   const projectOptions: ComboboxOption[] = projects.length > 1 ? projects.map((project) => ({ value: project.id, label: project.name })) : []
   const isAvailable = (id: string) => providerAvailability[id] !== false
-  const knownOptions = [...REQUIREMENT_DISPATCH_PROVIDERS.map((provider) => provider.id), ...customNames]
-  const firstAvailableProvider = REQUIREMENT_DISPATCH_PROVIDERS.find((provider) => isAvailable(provider.id))?.id
+  const knownOptions = [...BUILTIN_AGENT_LAUNCH_IDS, ...customNames]
+  const firstAvailableProvider = BUILTIN_AGENT_LAUNCH_IDS.find((id) => isAvailable(id))
   const preferredDefaultAgent = configuredDefaultAgent && knownOptions.includes(configuredDefaultAgent) ? configuredDefaultAgent : (firstAvailableProvider ?? defaultAgent)
 
   useEffect(() => {
@@ -95,7 +95,7 @@ export function RequirementDispatchDialog({ open, requirement, prompt, loadingPr
             <h4 className="text-[11px] font-medium uppercase tracking-wide text-[color:var(--color-muted-foreground)]">{t('requirement.dispatch.agent')}</h4>
             <span className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('requirement.dispatch.defaultHint')}</span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">{REQUIREMENT_DISPATCH_PROVIDERS.map((provider) => renderPill(provider.id, isAvailable(provider.id) ? undefined : { disabled: true, disabledHint: t('requirement.dispatch.unavailable') }))}</div>
+          <div className="flex flex-wrap items-center gap-1.5">{BUILTIN_AGENT_LAUNCH_IDS.map((id) => renderPill(id, isAvailable(id) ? undefined : { disabled: true, disabledHint: t('requirement.dispatch.unavailable') }))}</div>
           {customNames.length > 0 && (
             <div className="space-y-1.5 pt-1">
               <div className="flex items-center justify-between gap-2">

@@ -24,18 +24,7 @@ export interface ExtractResult {
 }
 
 export async function readSessionMessagePage(dataSource: AgentHistoryDataSource, agent: AgentHistoryAgent, filePath: string, before: number, limit: number): Promise<{ messages: { role: 'user' | 'assistant' | 'system'; text: string; timestamp: string | null }[]; total: number }> {
-  const getMessage = (line: string) => {
-    const row = parseJsonLine<RowLike>(line)
-    if (!row || (agent === 'codex' && row.payload?.role !== 'user' && row.payload?.role !== 'assistant' && row.payload?.role !== 'developer')) return null
-    const parsed = extractRowMessage(agent, row)
-    const attachments = agent === 'codebuddy' ? appendConfiguredAgentHistoryAttachments(row) : ''
-    if (!parsed?.text && !attachments) return null
-    if (agent === 'codex' && parsed?.role === 'user' && (parsed.text.startsWith('<user_instructions>') || parsed.text.startsWith('<environment_context>') || parsed.text.startsWith('<ENVIRONMENT_CONTEXT>'))) return null
-    const timestamp = typeof row.timestamp === 'number' ? new Date(row.timestamp).toISOString() : typeof row.timestamp === 'string' ? row.timestamp : null
-    const role: 'user' | 'assistant' | 'system' = agent === 'codex' && row.payload?.role === 'developer' ? 'system' : ((parsed?.role ?? 'user') as 'user' | 'assistant')
-    const text = attachments + (parsed?.text ?? '')
-    return { role, text, timestamp }
-  }
+  const getMessage = (line: string) => readRowMessage(agent, line)
   let total = 0
   for await (const line of readJsonlLines(dataSource, filePath)) if (getMessage(line)) total += 1
   const end = Math.max(0, Math.min(before, total))
@@ -51,6 +40,32 @@ export async function readSessionMessagePage(dataSource: AgentHistoryDataSource,
     }
   }
   return { messages, total }
+}
+
+/** 行 → 消息：与分页读取共用同一套过滤（codex 的环境说明不算用户诉求）。 */
+function readRowMessage(agent: AgentHistoryAgent, line: string): { role: 'user' | 'assistant' | 'system'; text: string; timestamp: string | null } | null {
+  const row = parseJsonLine<RowLike>(line)
+  if (!row || (agent === 'codex' && row.payload?.role !== 'user' && row.payload?.role !== 'assistant' && row.payload?.role !== 'developer')) return null
+  const parsed = extractRowMessage(agent, row)
+  const attachments = agent === 'codebuddy' ? appendConfiguredAgentHistoryAttachments(row) : ''
+  if (!parsed?.text && !attachments) return null
+  if (agent === 'codex' && parsed?.role === 'user' && (parsed.text.startsWith('<user_instructions>') || parsed.text.startsWith('<environment_context>') || parsed.text.startsWith('<ENVIRONMENT_CONTEXT>'))) return null
+  const timestamp = typeof row.timestamp === 'number' ? new Date(row.timestamp).toISOString() : typeof row.timestamp === 'string' ? row.timestamp : null
+  const role: 'user' | 'assistant' | 'system' = agent === 'codex' && row.payload?.role === 'developer' ? 'system' : ((parsed?.role ?? 'user') as 'user' | 'assistant')
+  const text = attachments + (parsed?.text ?? '')
+  return { role, text, timestamp }
+}
+
+/**
+ * 源会话的第一条用户消息（原始诉求）。流式扫到即停，不像 readSessionMessagePage
+ * 那样先数总量——为取第一条把整文件读两趟不值。
+ */
+export async function readFirstUserMessage(dataSource: AgentHistoryDataSource, agent: AgentHistoryAgent, filePath: string, signal?: AbortSignal): Promise<string | null> {
+  for await (const line of readJsonlLines(dataSource, filePath, signal)) {
+    const message = readRowMessage(agent, line)
+    if (message?.role === 'user' && message.text.trim()) return message.text.trim()
+  }
+  return null
 }
 
 const INDEX_HEAD_BYTES = 64 * 1024

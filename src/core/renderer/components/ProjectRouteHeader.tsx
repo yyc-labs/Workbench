@@ -32,6 +32,7 @@ export function ProjectRouteHeader({ title, titleBadge, onBack, backLabel, activ
       backLabel={backLabel}
       cardLabel={t('common.projectActions')}
       renderCard={(close) => ({
+        start: <AppHeaderSlotTarget slot="start" className="app-route-card__slot-start" />,
         center: (
           <ProjectPaneTabs
             activePane={activePane}

@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import { cn } from '@/lib/utils'
 
 import { type ControlTextSize, resolveControlFontSize } from './controlTextSize'
-import { type DropdownAlign, dropdownSurfaceClassName, dropdownSurfaceStyle, resolveDropdownFallbackRect, useDropdownLayer } from './dropdown'
+import { type DropdownAlign, dropdownSurfaceClassName, dropdownSurfaceStyle, resolveDropdownFallbackRect, resolveDropdownZIndex, useDropdownLayer } from './dropdown'
 
 export type SelectOption = {
   value: string
@@ -38,7 +38,7 @@ export interface SelectProps {
   className?: string
   triggerClassName?: string
   contentClassName?: string
-  /** Portal 层级;在 ModalShell 等高层级容器内使用时需高于面板 z-index(默认下拉层 z-[10010] 只适用于基础层)。 */
+  /** 覆写 Portal 层级；默认自动高于当前最上层弹窗（ModalShell），无需调用方派生。 */
   contentZIndex?: number
   optionClassName?: string
   /**
@@ -219,6 +219,8 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(function Select(
   }
 
   const fallbackRect = resolveDropdownFallbackRect(triggerRef)
+  // 弹窗内的下拉默认层级（z-[10010]）会被面板压住，选项看得见却点不到，故跟随最上层弹窗。
+  const resolvedContentZIndex = resolveDropdownZIndex(contentZIndex)
   const scrollAreaMaxHeight = Math.max(0, (layout?.maxHeight ?? maxHeight) - 12)
   const resolvedFontSize = resolveControlFontSize(textSize)
 
@@ -275,11 +277,13 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(function Select(
               role="listbox"
               aria-label={ariaLabel}
               tabIndex={-1}
+              // 浮层挂在 body 上：拦截 pointerdown，避免宿主（如窗口头部卡片）把点击判定为外部点击后卸载自身。
+              onPointerDown={(event) => event.stopPropagation()}
               onKeyDown={handleMenuKeyDown}
               className={cn(dropdownSurfaceClassName, contentClassName)}
               style={{
                 ...dropdownSurfaceStyle,
-                ...(contentZIndex !== undefined ? { zIndex: contentZIndex } : {}),
+                ...(resolvedContentZIndex !== undefined ? { zIndex: resolvedContentZIndex } : {}),
                 top: layout?.top ?? fallbackRect.top,
                 left: layout?.left ?? fallbackRect.left,
                 width: layout?.width ?? fallbackRect.width,

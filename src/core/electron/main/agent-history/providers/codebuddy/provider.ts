@@ -4,6 +4,7 @@
  * encoding. Parsing: type='message' rows with epoch-ms timestamps; type='summary'
  * rows are a title source when present. All IO goes through the routed data source.
  */
+import { builtinAgentLaunchTemplate } from '../../../../../shared/agentHistory/agentLaunch'
 import { AGENT_HISTORY_LIMITS, type AgentHistoryProjectContext, type AgentHistorySession } from '../../../../../shared/types/agentHistory'
 import type { AgentHistoryDataSource } from '../../datasource/types'
 import { type DiscoveryListing, joinLogicPath, listJsonlSessionFiles } from '../../file-discovery'
@@ -35,6 +36,7 @@ export function createCodebuddyAgentHistoryProvider(deps: { getHomeDir: () => st
     id: 'codebuddy',
     // Stage 0/6: resume verified against the real CLI (--resume / -r / resume).
     capabilities: { preview: true, fullTranscript: true, incrementalRead: true, nativeResume: true },
+    launch: builtinAgentLaunchTemplate('codebuddy'),
     parserVersion: CODEBUDDY_PARSER_VERSION,
     readMessages: (candidate, dataSource, before, limit) => readSessionMessagePage(dataSource, 'codebuddy', candidate.filePath, before, limit),
 

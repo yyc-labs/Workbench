@@ -6,7 +6,7 @@ export const PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS = 48
 /** 折叠后左栏保留的窄轨宽度（与 code/transcript 既有 44px 轨一致）。 */
 export const PROJECT_SIDEBAR_RAIL_WIDTH = 44
 
-export type ProjectSidebarPane = 'aicommit' | 'code' | 'requirements' | 'requirements-list' | 'sessions' | 'transcript'
+export type ProjectSidebarPane = 'aicommit' | 'code' | 'handoff-package' | 'requirements' | 'requirements-list' | 'sessions' | 'transcript'
 
 /** code 页历史键，接入公共层后继续沿用，避免丢用户已有偏好。 */
 const LEGACY_KEYS: Partial<Record<ProjectSidebarPane, { collapsed: string; width: string }>> = {

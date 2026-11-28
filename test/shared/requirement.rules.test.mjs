@@ -122,6 +122,8 @@ test('prompt points at the requirement file and lists collected links', () => {
     links: [{ label: 'src/a.ts', href: 'src/a.ts' }],
   })
   const prompt = rules.buildRequirementPrompt(requirement, '/repo/.yworkbench/requirements')
+  // 行首锚点（各家 CLI 把首条 user 消息截到 120 字当标题，标记必须在最前才不会被截掉）。
+  assert.ok(prompt.startsWith('[#req-1] '))
   assert.match(prompt, /\/repo\/\.yworkbench\/requirements\/req-1\.md/)
   assert.match(prompt, /## 相关引用\n- \[src\/a\.ts\]\(src\/a\.ts\)/)
   assert.match(prompt, /## 要求/)

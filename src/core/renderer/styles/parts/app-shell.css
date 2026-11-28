@@ -750,8 +750,8 @@ body.gesture-active .modal-overlay-backdrop {
   white-space: nowrap;
 }
 
-/* 路由操作卡：所有路由共用，紧贴窗口头部下沿展开；中间放居中的常驻内容
-   （如搜索框、视图切换），右端放页面操作，两块是互不相连的独立浮层。 */
+/* 路由操作卡：所有路由共用，紧贴窗口头部下沿展开；左端放页面常驻输入
+   （如搜索框），中间放居中的导航/切换，右端放页面操作，三块是互不相连的独立浮层。 */
 .app-route-card {
   position: fixed;
   top: var(--window-titlebar-height);
@@ -795,6 +795,12 @@ body.gesture-active .modal-overlay-backdrop {
   border-radius: 22px;
 }
 
+/* 左侧浮层（如会话页搜索框）：贴左展开，右端浮层仍保持贴右。 */
+.app-route-card__panel--start {
+  margin-right: auto;
+  border-radius: 22px;
+}
+
 /* 中间浮层（如首页搜索框、Markdown 模式切换）：绝对居中，不被右端操作的
    宽度推挤；与其他浮层同样式，给内部控件留出白底外边距。 */
 .app-route-card__panel--center {
@@ -816,8 +822,20 @@ body.gesture-active .modal-overlay-backdrop {
 }
 
 /* 没有内容的浮层不占位（如只有操作、没有居中内容的路由）。 */
+.app-route-card__panel--start:not(:has(> :not(:empty))),
 .app-route-card__panel--center:not(:has(> :not(:empty))),
 .app-route-card__panel--end:not(:has(> :not(:empty))) {
+  display: none;
+}
+
+.app-route-card__slot-start {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.app-route-card__slot-start:empty {
   display: none;
 }
 

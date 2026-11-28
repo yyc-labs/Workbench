@@ -9,6 +9,7 @@
  * ~/.qoder(.cn)/projects with the same bucket encoding, so this module is a
  * parameterized claude-style factory and qoder is a thin wrapper on it.
  */
+import { builtinAgentLaunchTemplate } from '../../../../../shared/agentHistory/agentLaunch'
 import type { AgentHistoryAgent } from '../../../../../shared/types/agentHistory'
 import { AGENT_HISTORY_LIMITS, type AgentHistoryProjectContext, type AgentHistorySession } from '../../../../../shared/types/agentHistory'
 import type { AgentHistoryDataSource } from '../../datasource/types'
@@ -51,6 +52,8 @@ export function createClaudeStyleAgentHistoryProvider(agent: ClaudeStyleAgent, h
     id: agent,
     // Stage 0/6: resume verified against the real CLI (--resume / -r / resume). Only claude is verified; wrappers keep it off.
     capabilities: { preview: true, fullTranscript: true, incrementalRead: true, nativeResume: agent === 'claude' },
+    // 三家共用 claude 的 argv 形态，但续聊只对验证过的 claude 开放（模板里没写 resumeArgs 即不支持）。
+    launch: builtinAgentLaunchTemplate(agent),
     parserVersion: CLAUDE_PARSER_VERSION,
     readMessages: (candidate, dataSource, before, limit) => readSessionMessagePage(dataSource, agent, candidate.filePath, before, limit),
 

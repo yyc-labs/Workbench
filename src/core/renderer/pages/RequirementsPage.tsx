@@ -586,6 +586,27 @@ export function RequirementsPage() {
     [copyText, projectId],
   )
 
+  // 派发记录 → 会话：跳之前先现扫现认，扫出来才跳，扫不出来就地说明，不做「跳过去自己找」。
+  const [dispatchSessionJump, setDispatchSessionJump] = useState<{ requirementId: string; state: 'idle' | 'busy' | 'miss' } | null>(null)
+  const handleOpenDispatchedSession = useCallback(async () => {
+    const dispatch = viewedRequirement?.dispatch
+    if (!viewedRequirement || !dispatch?.launched) return
+    const targetProjectId = dispatch.targetProjectId || projectId
+    if (!targetProjectId) return
+    setDispatchSessionJump({ requirementId: viewedRequirement.id, state: 'busy' })
+    try {
+      const match = await window.electronAPI.matchAgentHistoryDispatch({ projectId: targetProjectId, dispatchId: viewedRequirement.id })
+      if (!match.ok) {
+        setDispatchSessionJump({ requirementId: viewedRequirement.id, state: 'miss' })
+        return
+      }
+      setDispatchSessionJump(null)
+      navigate(`/project/${targetProjectId}/sessions`, { state: { focusSessionKey: match.sessionKey } })
+    } catch {
+      setDispatchSessionJump({ requirementId: viewedRequirement.id, state: 'miss' })
+    }
+  }, [navigate, projectId, viewedRequirement])
+
   const handleConfirmDispatch = useCallback(
     async ({ agent, targetProjectId }: { agent: string; targetProjectId: string }) => {
       if (!projectId || !dispatch.requirement) return
@@ -794,7 +815,8 @@ export function RequirementsPage() {
                       onSchedule={handleSchedule}
                       onDispatch={() => viewRequirementId && void handleOpenDispatch(viewRequirementId)}
                       onCopyPrompt={() => viewRequirementId && void handleCopyPrompt(viewRequirementId)}
-                      onOpenSessions={() => navigate(`/project/${projectId}/sessions`)}
+                      onOpenSessions={() => void handleOpenDispatchedSession()}
+                      dispatchSessionState={dispatchSessionJump?.requirementId === viewedRequirement?.id ? dispatchSessionJump.state : 'idle'}
                       onRevealDir={() => void handleOpenDir()}
                       t={t}
                       formatDateTime={formatDateTime}

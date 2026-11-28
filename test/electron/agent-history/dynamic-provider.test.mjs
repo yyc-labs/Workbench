@@ -45,6 +45,13 @@ test('schema validation: matrix of invalid configs rejected', () => {
     [{ ...validConfig, resume: { executableId: 'claude', args: 'string' } }, 'args'],
     [{ ...validConfig, extraField: 'smuggled' }, 'unknown field'],
     [{ ...validConfig, capabilities: { nativeResume: 'yes' } }, 'nativeResume'],
+    [{ ...validConfig, launch: { binary: 'claude; rm -rf /', args: ['{prompt}'] } }, 'launch.binary'],
+    [{ ...validConfig, launch: { binary: 'my-cli', args: ['$(evil)', '{prompt}'] } }, 'launch.args'],
+    [{ ...validConfig, launch: { binary: 'my-cli', args: ['{prompt}', '{prompt}'] } }, 'launch.args'],
+    [{ ...validConfig, launch: { binary: 'my-cli', args: ['--headless'] } }, 'launch.args'],
+    [{ ...validConfig, launch: { binary: 'my-cli', args: ['{prompt}', 'line\nbreak'] } }, 'launch.args'],
+    [{ ...validConfig, launch: { binary: 'my-cli', args: ['{prompt}'], resumeArgs: ['--resume', 'literal-id', '{sessionId}', '{sessionId}'] } }, 'launch.resumeArgs'],
+    [{ ...validConfig, launch: { binary: 'my-cli', args: ['{prompt}'], extra: true } }, 'unknown field: launch'],
   ]
   for (const [config, reasonPart] of cases) {
     const result = mod.validateDynamicProviderConfig(config)
@@ -59,6 +66,28 @@ test('security assertion: provider JSON cannot carry a shell channel', () => {
   const sneaky = { ...validConfig, command: 'cmd.exe /c evil', shell: 'sh -c evil', resume: { executableId: 'claude', args: ['&&', 'evil'] } }
   const result = mod.validateDynamicProviderConfig(sneaky)
   assert.equal(result.ok, false, 'unknown fields (command/shell) must be rejected outright')
+})
+
+test('launch section: a declared launch shape survives validation and reaches the provider', () => {
+  const withLaunch = {
+    ...validConfig,
+    launch: {
+      binary: 'gemini',
+      args: ['--prompt', '{prompt}'],
+      autoApproveArgs: ['--yolo'],
+      resumeArgs: ['--resume', '{sessionId}'],
+    },
+  }
+  const result = mod.validateDynamicProviderConfig(withLaunch)
+  assert.ok(result.ok, result.reason)
+  const provider = mod.createDynamicAgentHistoryProvider(result.config, { getHomeDir: () => tmpdir(), getWslHomeDir: async () => null })
+  assert.equal(provider.launch.binary, 'gemini')
+  assert.deepEqual([...provider.launch.args], ['--prompt', '{prompt}'])
+  assert.deepEqual([...provider.launch.autoApproveArgs], ['--yolo'])
+  assert.deepEqual([...provider.launch.resumeArgs], ['--resume', '{sessionId}'])
+  // 路径与空格是合法命令体（绝对路径拉起），只要不含 shell 语义字符。
+  const absolute = mod.validateDynamicProviderConfig({ ...validConfig, launch: { binary: 'C:\\Program Files\\gemini cli\\gemini.exe', args: ['{prompt}'] } })
+  assert.ok(absolute.ok, absolute.reason)
 })
 
 test('dynamic provider: discovery + parsing through line mapping', async () => {

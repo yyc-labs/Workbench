@@ -9,6 +9,8 @@ import { useI18n } from '../i18n'
 const CARD_PANEL_GAP = 8
 
 export type AppRouteCardContent = {
+  /** 卡片左侧面板：页面常驻输入（如搜索）。 */
+  start?: ReactNode
   /** 卡片中间面板：常驻输入等居中内容（绝对居中）。 */
   center?: ReactNode
   /** 卡片右面板：页面操作。 */
@@ -57,7 +59,7 @@ export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, car
   const { onPointerDown: onHeaderPointerDown, onDoubleClick: onHeaderDoubleClick } = useWindowDrag()
   const closeCard = useCallback(() => setOpen(false), [setOpen])
   const card = renderCard?.(closeCard) ?? null
-  const hasCard = Boolean(card?.center || card?.end)
+  const hasCard = Boolean(card?.start || card?.center || card?.end)
 
   // 悬浮只负责展开；指针离开不收起，只有点击卡片以外的区域才关闭。
   // 卡片内动作弹出的浮层（链接列表、文件快取等）用 portal 挂在 body 上，且只拦截
@@ -130,7 +132,7 @@ export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, car
     }
   }, [open, setOpen])
 
-  // 居中内容与右端操作将要重叠时收起按钮文字（图标与 tooltip 保留）。
+  // 居中内容与左右两端浮层将要重叠时收起按钮文字（图标与 tooltip 保留）。
   // 测量时先临时显示文字再比较，避免“隐藏文字后不再重叠、又显示回去”的抖动。
   useLayoutEffect(() => {
     if (!open) return
@@ -139,13 +141,13 @@ export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, car
 
     const measure = () => {
       const center = root.querySelector<HTMLElement>('[data-card-panel="center"]')
-      const end = root.querySelector<HTMLElement>('[data-card-panel="end"]')
-      if (!center || !end) return
+      if (!center) return
       root.classList.add('app-route-card--measuring')
       const centerRect = center.getBoundingClientRect()
-      const endRect = end.getBoundingClientRect()
+      const startRect = root.querySelector<HTMLElement>('[data-card-panel="start"]')?.getBoundingClientRect()
+      const endRect = root.querySelector<HTMLElement>('[data-card-panel="end"]')?.getBoundingClientRect()
       root.classList.remove('app-route-card--measuring')
-      const overlaps = centerRect.width > 0 && endRect.width > 0 && centerRect.right + CARD_PANEL_GAP > endRect.left
+      const overlaps = centerRect.width > 0 && ((startRect !== undefined && startRect.width > 0 && startRect.right + CARD_PANEL_GAP > centerRect.left) || (endRect !== undefined && endRect.width > 0 && centerRect.right + CARD_PANEL_GAP > endRect.left))
       root.dataset.cardOverlap = overlaps ? 'true' : 'false'
     }
 
@@ -204,6 +206,9 @@ export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, car
         open &&
         createPortal(
           <div id={cardId} ref={cardRef} role="region" aria-label={resolvedCardLabel} className="app-route-card">
+            <div className="app-route-card__panel app-route-card__panel--start" data-card-panel="start">
+              {card?.start}
+            </div>
             <div className="app-route-card__panel app-route-card__panel--center" data-card-panel="center">
               {card?.center}
             </div>

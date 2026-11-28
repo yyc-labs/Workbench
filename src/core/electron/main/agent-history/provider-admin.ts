@@ -7,19 +7,14 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { AGENT_HISTORY_AGENTS } from '../../../shared/types/agentHistory'
+import { builtinAgentLaunchTemplate } from '../../../shared/agentHistory/agentLaunch'
+import { AGENT_HISTORY_AGENTS, agentHistoryAgentLabel } from '../../../shared/types/agentHistory'
 import type { AgentHistoryProviderAdminResult, AgentHistoryProviderInfo } from '../../../shared/types/agentHistoryProviders'
-import { createDynamicAgentHistoryProvider, validateDynamicProviderConfig, type DynamicProviderConfig } from './providers/dynamic/dynamic-provider'
 import type { AgentHistoryProviderRegistry } from './provider-registry'
+import { createDynamicAgentHistoryProvider, type DynamicProviderConfig, validateDynamicProviderConfig } from './providers/dynamic/dynamic-provider'
 
 const SUFFIX = '.provider.json'
 const DISABLED_SUFFIX = '.provider.json.disabled'
-
-const BUILTIN_LABELS: Record<string, string> = {
-  claude: 'Claude Code',
-  codebuddy: 'CodeBuddy',
-  codex: 'Codex',
-}
 
 interface DynamicFileEntry {
   file: string
@@ -61,6 +56,7 @@ export function createAgentHistoryProviderAdmin(deps: { storageDir: () => string
   }
 
   function infoFrom(entry: DynamicFileEntry): AgentHistoryProviderInfo {
+    const launch = entry.config?.launch
     return {
       id: entry.config?.id ?? entry.fileName,
       name: entry.config?.name ?? entry.fileName,
@@ -68,7 +64,9 @@ export function createAgentHistoryProviderAdmin(deps: { storageDir: () => string
       enabled: entry.enabled && entry.config !== null,
       file: entry.fileName,
       invalidReason: entry.invalidReason,
-      resumeSupported: entry.config ? entry.config.capabilities.nativeResume && entry.config.resume !== null : false,
+      // 续聊要能力已声明且知道续聊参数；沿用旧的 resume 段作为等价的续聊声明。
+      resumeSupported: Boolean(entry.config?.capabilities.nativeResume && (launch?.resumeArgs ?? entry.config.resume)),
+      autoApproveSupported: Boolean(launch?.autoApproveArgs),
     }
   }
 
@@ -85,15 +83,19 @@ export function createAgentHistoryProviderAdmin(deps: { storageDir: () => string
       }
       return info
     })
-    const builtins: AgentHistoryProviderInfo[] = (AGENT_HISTORY_AGENTS as readonly string[]).map((agent) => ({
-      id: agent,
-      name: BUILTIN_LABELS[agent] ?? agent,
-      builtin: true,
-      enabled: true,
-      file: null,
-      invalidReason: null,
-      resumeSupported: true,
-    }))
+    const builtins: AgentHistoryProviderInfo[] = (AGENT_HISTORY_AGENTS as readonly string[]).map((agent) => {
+      const launch = deps.registry.find(agent)?.launch ?? builtinAgentLaunchTemplate(agent)
+      return {
+        id: agent,
+        name: agentHistoryAgentLabel(agent),
+        builtin: true,
+        enabled: true,
+        file: null,
+        invalidReason: null,
+        resumeSupported: Boolean(launch?.resumeArgs),
+        autoApproveSupported: Boolean(launch?.autoApproveArgs),
+      }
+    })
     return [...builtins, ...dynamic]
   }
 

@@ -7,10 +7,13 @@
  * stay consistent; the resume args are injected as a structured profile
  * (P0-3 ③④: args array, no shell string, sessionId format-checked upstream).
  */
+
+import { agentLaunchCli, buildAgentLaunchProfile, builtinAgentLaunchTemplate, isSafeAgentLaunchSessionId } from '../../../shared/agentHistory/agentLaunch'
 import { detectProjectEnvironment } from '../../../shared/projectEnvironment'
 import { projectIdFromPath } from '../../../shared/rules'
 import type { AiRuntimeProfile, CliTool } from '../../../shared/types'
 import type { AgentHistoryExecutionEnvironment, AgentHistoryResumeResult } from '../../../shared/types/agentHistory'
+import { agentHistoryAgentLabel } from '../../../shared/types/agentHistory'
 import type { AgentHistoryCache } from './cache/db'
 import type { AgentHistoryProviderRegistry } from './provider-registry'
 import type { AgentHistoryLoadConfig } from './scan-service'
@@ -24,16 +27,8 @@ export interface AgentHistoryResumeDeps {
   }
 }
 
-/** P0-3 ④: sessionId must survive this whitelist before it touches an argv. */
-export function isSafeResumeSessionId(sessionId: string): boolean {
-  return /^[A-Za-z0-9._-]{1,128}$/.test(sessionId)
-}
-
-/** Per-CLI resume arg shapes (stage 0 measurements; codebuddy defaults to reusing the session id). */
-export function resumeArgsFor(cli: string, sessionId: string): string[] {
-  if (cli === 'codex') return ['resume', sessionId]
-  return ['--resume', sessionId]
-}
+/** P0-3 ④: sessionId must survive this whitelist before it touches an argv（与拉起模板共用同一条正则）。 */
+export const isSafeResumeSessionId = isSafeAgentLaunchSessionId
 
 export function createAgentHistoryResumeService(deps: AgentHistoryResumeDeps) {
   const { loadConfig, cache, providers, runtimeService } = deps
@@ -45,26 +40,17 @@ export function createAgentHistoryResumeService(deps: AgentHistoryResumeDeps) {
       if (!row) return { ok: false, reason: 'SESSION_NOT_FOUND' }
       const view = JSON.parse(row.dataJson) as { sessionId?: string | null; agent?: string }
       const agent = view.agent ?? row.providerId
-      const provider = providers.get(agent as 'claude' | 'codex' | 'codebuddy')
-      if (!provider || provider.capabilities.nativeResume !== true) return { ok: false, reason: 'RESUME_UNSUPPORTED' }
+      // 续聊 = 能力已验证（provider 声明）+ 模板知道续聊参数（provider 自带 launch 或内置表）。
+      const provider = providers.find(agent)
+      const template = provider?.launch ?? builtinAgentLaunchTemplate(agent)
+      if (provider?.capabilities.nativeResume !== true || !template?.resumeArgs) return { ok: false, reason: 'RESUME_UNSUPPORTED' }
       if (!view.sessionId || !isSafeResumeSessionId(view.sessionId)) return { ok: false, reason: 'NO_SESSION_ID' }
 
-      const profile: AiRuntimeProfile = {
-        id: 'agent-history-resume-' + agent,
-        name: agent === 'codex' ? 'Codex Resume' : agent === 'codebuddy' ? 'CodeBuddy Resume' : 'Claude Resume',
-        kind: 'native',
-        mode: 'inherit',
-        cli: agent as CliTool,
-        command: agent,
-        // Runtime service injects the provider-specific resume arguments from
-        // resumeSessionId; keeping them here would append the session twice.
-        args: [],
-        env: {},
-        passProjectPath: false,
-      }
+      // 续聊参数由模板组装进 args，因此不再向 startRuntime 传 resumeSessionId（否则会话参数追加两次）。
+      const profile = buildAgentLaunchProfile(template, { sessionId: view.sessionId }, { id: 'agent-history-resume-' + agent, name: `${agentHistoryAgentLabel(agent)} Resume` })
       const executionEnvironment: AgentHistoryExecutionEnvironment = detectProjectEnvironment(project.path) === 'ubuntu' ? 'wsl' : 'windows'
       try {
-        const ok = await runtimeService.startRuntime(args.projectId, project.path, profile, agent as 'claude' | 'codex' | 'codebuddy', view.sessionId)
+        const ok = await runtimeService.startRuntime(args.projectId, project.path, profile, agentLaunchCli(template))
         if (!ok) return { ok: false, reason: 'LAUNCH_FAILED' }
         return { ok: true, provider: agent, executionEnvironment }
       } catch {

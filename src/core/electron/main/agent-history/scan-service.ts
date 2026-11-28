@@ -33,6 +33,7 @@ import {
 import type { AgentHistoryCache, SessionCacheRow } from './cache/db'
 import type { AgentHistoryDataSourceRegistry } from './datasource/registry'
 import { createParseCache } from './parse-cache'
+import { readFirstUserMessage } from './fulltext/extract'
 import { normalizeWindowsPath } from './path-normalizer'
 import type { AgentHistoryProviderRegistry } from './provider-registry'
 import { hashFileByChunks } from './providers/shared/incremental-parser'
@@ -43,6 +44,8 @@ export type AgentHistoryLoadConfig = () => AppConfig
 export interface AgentHistoryScanService {
   listSessions(args: AgentHistoryListArgs): Promise<AgentHistoryListResult>
   readMessages(args: AgentHistoryMessagesArgs): Promise<AgentHistoryMessagesResult>
+  /** 源会话的第一条用户消息（转交包要保住原始诉求）；读不到/格式不支持即 null，由调用方降级。 */
+  readOpeningUserMessage(args: { projectId: string; sessionKey: string; agent: AgentHistoryAgent }): Promise<string | null>
   resolveSessionPath(projectId: string, sessionKey: string): AgentHistoryResolveSessionPathResult
   cancelScan(projectId: string): void
   /** Stage 4: watcher verification hook — invalidate the TTL snapshot, rescan, persist; returns the fresh session count. */
@@ -330,6 +333,22 @@ export function createAgentHistoryScanService(deps: { loadConfig: AgentHistoryLo
       const before = Math.min(Math.max(Math.trunc(args.before), 0), 1_000_000)
       const result = await provider.readMessages({ agent: args.agent, filePath, mtimeMs: stat.mtimeMs, sizeBytes: stat.sizeBytes }, dataSource, before, limit)
       return { messages: result.messages, total: result.total, nextBefore: before > 0 ? Math.max(0, before - result.messages.length) : null }
+    },
+
+    async readOpeningUserMessage(args: { projectId: string; sessionKey: string; agent: AgentHistoryAgent }): Promise<string | null> {
+      const { context } = buildContext(args.projectId)
+      const filePath = pathIndex.get(args.projectId)?.get(args.sessionKey) ?? cache?.get(args.projectId, args.agent, args.sessionKey)?.filePath
+      if (!filePath) return null
+      // 与 readMessages 同一道闸：provider 没有全文读取能力就不猜格式。
+      if (!registry.get(args.agent)?.readMessages) return null
+      try {
+        const dataSource = dataSourceRegistry.getFor(context)
+        const stat = await dataSource.stat(filePath)
+        if (!stat || stat.sizeBytes > AGENT_HISTORY_LIMITS.maxFileReadBytes) return null
+        return await readFirstUserMessage(dataSource, args.agent, filePath)
+      } catch {
+        return null
+      }
     },
 
     cancelScan(projectId: string) {

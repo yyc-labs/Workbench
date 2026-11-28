@@ -2,7 +2,7 @@ import type { BrowserWindow } from 'electron'
 import http from 'http'
 import type { RunTaskProgressEvent } from '../../../shared/runTasks'
 import type { BrowserScreenshotViewerPayload, Capability, TranscriptCaptureInitialText, TranscriptGatewayImportPayload, TranscriptImportedEvent } from '../../../shared/types'
-import type { AgentHistoryResumeResult, AgentHistorySearchArgs, AgentHistorySearchResult } from '../../../shared/types/agentHistory'
+import type { AgentHistoryDispatchMatchResult, AgentHistoryResumeResult, AgentHistorySearchArgs, AgentHistorySearchResult } from '../../../shared/types/agentHistory'
 import type { AgentHistoryScanService } from '../agent-history/scan-service'
 import type { AgentHistoryWatchService } from '../agent-history/watch-service'
 import type { AgentLogService } from '../agent-logs/agent-log-service'
@@ -88,10 +88,12 @@ export type RegisterIpcHandlersDependencies = {
   agentHistoryWatch: AgentHistoryWatchService
   agentHistoryFulltext: { search(args: AgentHistorySearchArgs): Promise<AgentHistorySearchResult> }
   agentHistoryResume: { resume(args: { projectId: string; sessionKey: string }): Promise<AgentHistoryResumeResult> }
+  agentHistoryDispatch: { match(args: { projectId: string; dispatchId: string }): Promise<AgentHistoryDispatchMatchResult> }
   agentHistoryHandoff: {
     create(args: import('../../../shared/types/agentHistoryHandoff').AgentHistoryHandoffCreateArgs): Promise<{ ok: true; record: import('../../../shared/types/agentHistoryHandoff').AgentHistoryHandoffRecord } | { ok: false; reason: string }>
     list(): import('../../../shared/types/agentHistoryHandoff').AgentHistoryHandoffRecord[]
     confirm(id: string, loaded: boolean): import('../../../shared/types/agentHistoryHandoff').AgentHistoryHandoffRecord | null
+    readPackage(id: string): Promise<import('../../../shared/types/agentHistoryHandoff').AgentHistoryHandoffPackageResult>
   }
   agentHistoryProviders: {
     list(): import('../../../shared/types/agentHistoryProviders').AgentHistoryProviderInfo[]
