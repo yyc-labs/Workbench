@@ -1051,9 +1051,9 @@ export function CodeWorkspacePanel({
       <div className="min-h-0 flex-1">
         <div ref={layoutGridRef} className={`code-layout-grid h-full${isResizingTree ? ' is-resizing-tree' : ''}`} style={layoutGridStyle}>
           {!isNarrowViewport && isLeftSidebarCollapsed ? (
-            <CollapsedSidebarRail expandLabel={t('codeWorkspace.expandSidebar')} onExpand={handleExpandSidebar}>
+            <CollapsedSidebarRail expandLabel={t('codeWorkspace.expandSidebar')} onExpand={handleExpandSidebar} visible={activePane === 'code'}>
               {activeRelativePath ? (
-                <SidebarRailItem label={activeRelativePath} onClick={handleExpandSidebar} className={isDirty ? 'text-[color:var(--color-warning)]' : undefined}>
+                <SidebarRailItem label={activeRelativePath} onClick={() => {}} className={isDirty ? 'text-[color:var(--color-warning)]' : undefined}>
                   {fileExtLabel(activeRelativePath)}
                 </SidebarRailItem>
               ) : null}

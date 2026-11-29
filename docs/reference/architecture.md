@@ -36,6 +36,16 @@ Agent Hooks 提供本地 AI 工具事件接入能力。Claude Code 和 Codex CLI
 
 Transcript 模块负责导入、解析、持久化和浏览 AI 会话记录。外部脚本也可以通过 [Transcript Import API](./hooks/transcript-import-api.md) 将 Markdown、日志、诊断结果或代码审查结果归档到指定项目。
 
+### 会话历史的行归类
+
+会话页读取各家 CLI 落盘的 JSONL，按白名单归类消息，判定集中在 `providers/shared/row-shapes.ts`（全量解析、增量续读、分页/全文检索三条路径共用同一套规则）：
+
+- **真正丢弃**：claude 形状（claude / qodercli / qodercli-cn）里 `isSidechain` 的子链噪声，以及各家白名单之外的行类型（`file-history-snapshot`、`event_msg`、`function_call` 等）。
+- **归系统卡（不丢弃）**：`isCompactSummary` 的上下文压缩摘要——由模型生成却记在 `type='user'` 行上；整段以 `<system-reminder>` / `<task-notification>` / `<environment_context>` / `<user_instructions>` 开头的注入行（环境说明、时间、任务回执、错误重试）；codex 的 `developer` 角色行。这些内容仍进消息列表与检索，只是渲染成折叠的系统卡，不再冒充用户诉求，也不会被选作会话标题或「原始诉求」。
+- **例外**：注入标签里夹着 `<user_query>` 的整行仍是用户消息，标题只取 `<user_query>` 段。
+
+归类规则改动必须同步递增对应 provider 的 `parserVersion`，否则旧缓存不会重解析。
+
 ### 需求池与 Agent 派发
 
 需求池把「怕忘的事」记成项目内的 Markdown 文件（`.yworkbench/requirements/`，目录自带 `.gitignore`，默认不进版本库），按 `待办 → 已排期 → 已派发 → 待验收 → 完成` 流转，并可一条一条派发给 AI Agent：主进程复用 agent-history handoff 的 Runtime 注入链，把指向需求文件的 prompt 作为 agent 的首轮输入；WSL 等无法自动拉起的目标降级为「复制 prompt 手动粘贴」。详见 [需求池](./requirement-pool.md)。

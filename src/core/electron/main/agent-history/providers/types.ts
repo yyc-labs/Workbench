@@ -4,8 +4,9 @@
  * A provider owns discovery + parsing for one AI CLI. The scan service only
  * orchestrates against these interfaces and never learns per-agent details.
  */
-import type { AgentHistoryAgent, AgentHistoryCapabilities, AgentHistoryIssueCode, AgentHistoryPreviewMessage, AgentHistoryProjectContext, AgentHistoryProviderRef, AgentHistorySession } from '../../../../shared/types/agentHistory'
+
 import type { AgentLaunchTemplate } from '../../../../shared/agentHistory/agentLaunch'
+import type { AgentHistoryAgent, AgentHistoryCapabilities, AgentHistoryIssueCode, AgentHistoryPreviewMessage, AgentHistoryProjectContext, AgentHistoryProviderRef, AgentHistorySession } from '../../../../shared/types/agentHistory'
 import type { AgentHistoryDataSource } from '../datasource/types'
 import type { ResumableBaseline } from './shared/incremental-parser'
 
@@ -46,9 +47,10 @@ export interface AgentHistoryProvider {
   readonly capabilities: AgentHistoryCapabilities
   /**
    * 拉起该 CLI 的参数模板（转交 / 需求派发 / 续聊共用）。缺省时调用方回落到
-   * 内置模板表，再不行才把 agent 名直接当命令执行。
+   * 内置模板表，再不行才把 agent 名直接当命令执行；显式 `null` 表示「这个智能体
+   * 没有命令行入口」（仅桌面端应用），任何链路都不再尝试拉起它。
    */
-  readonly launch?: AgentLaunchTemplate
+  readonly launch?: AgentLaunchTemplate | null
   /** IO goes through the dataSource routed for this project's execution environment (plan 20 D7). */
   discover(context: AgentHistoryProjectContext, dataSource: AgentHistoryDataSource, signal?: AbortSignal): Promise<DiscoverResult>
   parseSession(candidate: SessionCandidate, dataSource: AgentHistoryDataSource, options?: ParseSessionOptions): Promise<AgentHistorySession>

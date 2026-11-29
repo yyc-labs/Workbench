@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import type { AiCommitConfig } from '../../../shared/types'
 import { useI18n } from '../../i18n'
 import { detectProjectEnvironment } from '../../lib/projectEnvironment'
@@ -104,75 +105,78 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
 
   return (
     <>
-      {quickConfigOpen && (
-        <div
-          ref={quickConfigRef}
-          className="fixed z-[120] w-[260px] rounded-[16px] border p-3 shadow-xl surface-card"
-          style={{
-            left: `${quickConfigPos.x}px`,
-            top: `${quickConfigPos.y}px`,
-            borderColor: 'var(--color-border)',
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault()
-            e.stopPropagation()
-          }}
-        >
-          <div className="mb-3 flex items-center justify-between">
-            <p className="text-xs font-semibold text-[color:var(--color-foreground)]">{t('detail.quickAiCommitConfigTitle')}</p>
-            <button className="rounded-full px-2 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={() => setQuickConfigOpen(false)}>
-              {t('common.close')}
-            </button>
-          </div>
+      {quickConfigOpen &&
+        activePane === 'aicommit' &&
+        createPortal(
+          <div
+            ref={quickConfigRef}
+            className="fixed z-[120] w-[260px] rounded-[16px] border p-3 shadow-xl surface-card"
+            style={{
+              left: `${quickConfigPos.x}px`,
+              top: `${quickConfigPos.y}px`,
+              borderColor: 'var(--color-border)',
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+            }}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <p className="text-xs font-semibold text-[color:var(--color-foreground)]">{t('detail.quickAiCommitConfigTitle')}</p>
+              <button className="rounded-full px-2 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={() => setQuickConfigOpen(false)}>
+                {t('common.close')}
+              </button>
+            </div>
 
-          <label className="mb-2 flex items-center gap-2 text-xs text-[color:var(--color-foreground)]">
-            <input type="checkbox" checked={quickSplit} onChange={(e) => setQuickSplit(e.target.checked)} />
-            {t('detail.quickAiCommitEnableSplitCommit')}
-          </label>
+            <label className="mb-2 flex items-center gap-2 text-xs text-[color:var(--color-foreground)]">
+              <input type="checkbox" checked={quickSplit} onChange={(e) => setQuickSplit(e.target.checked)} />
+              {t('detail.quickAiCommitEnableSplitCommit')}
+            </label>
 
-          <div className="mb-3">
-            <p className="mb-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('detail.quickAiCommitSplitBatches')}</p>
-            <input type="number" min={1} max={12} step={1} value={quickSplitMaxBatches} disabled={!quickSplit} onChange={(e) => setQuickSplitMaxBatches(e.target.value)} className="quiet-control h-8 w-full rounded-full border-0 px-3 text-xs text-[color:var(--color-foreground)]" />
-          </div>
+            <div className="mb-3">
+              <p className="mb-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('detail.quickAiCommitSplitBatches')}</p>
+              <input type="number" min={1} max={12} step={1} value={quickSplitMaxBatches} disabled={!quickSplit} onChange={(e) => setQuickSplitMaxBatches(e.target.value)} className="quiet-control h-8 w-full rounded-full border-0 px-3 text-xs text-[color:var(--color-foreground)]" />
+            </div>
 
-          <div className="mb-3">
-            <p className="mb-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('detail.quickAiCommitMaxBullets')}</p>
-            <div className="mb-2 flex items-center gap-1.5">
-              {[8, 12, 16].map((value) => {
-                const active = quickMaxBulletsNumber === value
-                return (
-                  <button
-                    key={value}
-                    type="button"
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${active ? 'bg-primary text-white' : 'border border-[color:var(--color-border)] text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]'}`}
-                    onClick={() => setQuickMaxBullets(String(value))}
-                  >
-                    {value}
-                  </button>
-                )
+            <div className="mb-3">
+              <p className="mb-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('detail.quickAiCommitMaxBullets')}</p>
+              <div className="mb-2 flex items-center gap-1.5">
+                {[8, 12, 16].map((value) => {
+                  const active = quickMaxBulletsNumber === value
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${active ? 'bg-primary text-white' : 'border border-[color:var(--color-border)] text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]'}`}
+                      onClick={() => setQuickMaxBullets(String(value))}
+                    >
+                      {value}
+                    </button>
+                  )
+                })}
+              </div>
+              <input type="number" min={1} max={20} step={1} value={quickMaxBullets} onChange={(e) => setQuickMaxBullets(e.target.value)} className="quiet-control h-8 w-full rounded-full border-0 px-3 text-xs text-[color:var(--color-foreground)]" placeholder="8" />
+            </div>
+
+            <div className="mb-2 text-[10px] text-[color:var(--color-muted-foreground)]">
+              {t('detail.quickAiCommitDefaultSummary', {
+                split: defaultSplit ? t('detail.quickAiCommitSplitOn') : t('detail.quickAiCommitSplitOff'),
+                batches: defaultSplitMaxBatches,
+                bullets: defaultMaxBullets,
               })}
             </div>
-            <input type="number" min={1} max={20} step={1} value={quickMaxBullets} onChange={(e) => setQuickMaxBullets(e.target.value)} className="quiet-control h-8 w-full rounded-full border-0 px-3 text-xs text-[color:var(--color-foreground)]" placeholder="8" />
-          </div>
 
-          <div className="mb-2 text-[10px] text-[color:var(--color-muted-foreground)]">
-            {t('detail.quickAiCommitDefaultSummary', {
-              split: defaultSplit ? t('detail.quickAiCommitSplitOn') : t('detail.quickAiCommitSplitOff'),
-              batches: defaultSplitMaxBatches,
-              bullets: defaultMaxBullets,
-            })}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button className="flex-1 rounded-full bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover" onClick={() => void runWithQuickConfig()} disabled={aiCommitStatus === 'running'}>
-              {t('detail.quickAiCommitRunThisTime')}
-            </button>
-            <button className="rounded-full border border-[color:var(--color-border)] px-3 py-1.5 text-xs text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]" onClick={() => void saveQuickConfigAsDefault()}>
-              {t('detail.quickAiCommitSaveDefault')}
-            </button>
-          </div>
-        </div>
-      )}
+            <div className="flex items-center gap-2">
+              <button className="flex-1 rounded-full bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover" onClick={() => void runWithQuickConfig()} disabled={aiCommitStatus === 'running'}>
+                {t('detail.quickAiCommitRunThisTime')}
+              </button>
+              <button className="rounded-full border border-[color:var(--color-border)] px-3 py-1.5 text-xs text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]" onClick={() => void saveQuickConfigAsDefault()}>
+                {t('detail.quickAiCommitSaveDefault')}
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       <DetailAiCommitPanel
         projectId={projectId}

@@ -11,6 +11,7 @@ import { createCodebuddyAgentHistoryProvider } from './providers/codebuddy/provi
 import { createCodexAgentHistoryProvider } from './providers/codex/provider'
 import { createGrokAgentHistoryProvider } from './providers/grok/provider'
 import { createQoderAgentHistoryProvider } from './providers/qoder/provider'
+import { createWorkbuddyAgentHistoryProvider } from './providers/workbuddy/provider'
 import type { AgentHistoryProvider } from './providers/types'
 
 export interface AgentHistoryProviderDeps {
@@ -46,6 +47,7 @@ export function createAgentHistoryProviderRegistry(deps: AgentHistoryProviderDep
     createQoderAgentHistoryProvider('qodercli', { getHomeDir: deps.getHomeDir }),
     createQoderAgentHistoryProvider('qodercli-cn', { getHomeDir: deps.getHomeDir }),
     createGrokAgentHistoryProvider({ getHomeDir: deps.getHomeDir }),
+    createWorkbuddyAgentHistoryProvider({ getHomeDir: deps.getHomeDir }),
   ]
   const dynamic: AgentHistoryProvider[] = []
   return {

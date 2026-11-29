@@ -835,7 +835,6 @@ export function TranscriptPage() {
                     label={item.title}
                     active={item.id === resolvedActiveTranscriptId}
                     onClick={() => {
-                      setIsTranscriptListCollapsed(false)
                       handleSelectTranscript(item.id)
                     }}
                   >

@@ -22,6 +22,8 @@ export interface AgentHistoryHandoffCreateArgs {
   note?: string
   /** 目标 CLI 是否以免确认（自动批准工具调用）方式启动；默认 false = 沿用交互式确认。 */
   autoApprove?: boolean
+  /** 手动转交：只打包并落 manual 记录，不拉起终端——给桌面端目标复制加载提示用。 */
+  manual?: boolean
 }
 
 export interface AgentHistoryHandoffRecord {
@@ -38,6 +40,11 @@ export interface AgentHistoryHandoffRecord {
   status: AgentHistoryHandoffStatus
   /** Context package file path (written under userData/agent-history/handoff/). */
   packagePath: string | null
+  /**
+   * 交付时实际注入的加载提示（含 `[#hnd-*]` 锚点与包路径）。
+   * 桌面端目标收不到终端拉起，用户可复制这段自行粘贴；历史记录可能为空。
+   */
+  loadPrompt?: string
   note?: string
   /** 拉起目标 CLI 时是否给了免确认授权（与创建时的勾选一致，供事后审计）。 */
   autoApprove?: boolean

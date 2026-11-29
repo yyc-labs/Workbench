@@ -19,9 +19,12 @@ import { encodeClaudeBucketName, identityForNamespace } from '../../path-normali
 import { createSessionKey } from '../../session-identity'
 import { createResumableAccumulator, hashBuffer, type ResumableBaseline, splitCompleteLines } from '../shared/incremental-parser'
 import { createSessionAccumulator, parseJsonLine, readJsonlLines } from '../shared/jsonl-parser'
+import { isClaudeCompactSummaryRow, isSystemInjectedText } from '../shared/row-shapes'
 import { AgentHistoryFileError, type AgentHistoryProvider, type DiscoverResult, type ParseSessionOptions, type SessionCandidate } from '../types'
 
-export const CLAUDE_PARSER_VERSION = 1
+// v3：整段系统注入行（system-reminder / task-notification 等）归系统卡，不再冒充用户诉求；旧缓存需失效重解析。
+// （v2 是 `isCompactSummary` 的压缩摘要改归系统卡：此前按用户渲染，把 AI 生成的摘要说成用户诉求。）
+export const CLAUDE_PARSER_VERSION = 3
 
 const TITLE_MAX_LENGTH = 120
 
@@ -36,6 +39,8 @@ interface ClaudeRow {
   sessionId?: string
   isSidechain?: boolean
   isMeta?: boolean
+  /** 上下文压缩摘要：由模型生成，却记在 `type='user'` 行上，不能算用户诉求。 */
+  isCompactSummary?: boolean
   message?: {
     role?: string
     model?: string
@@ -50,9 +55,10 @@ export function createClaudeAgentHistoryProvider(deps: { getHomeDir: () => strin
 export function createClaudeStyleAgentHistoryProvider(agent: ClaudeStyleAgent, homeDirName: string, deps: { getHomeDir: () => string }): AgentHistoryProvider {
   return {
     id: agent,
-    // Stage 0/6: resume verified against the real CLI (--resume / -r / resume). Only claude is verified; wrappers keep it off.
-    capabilities: { preview: true, fullTranscript: true, incrementalRead: true, nativeResume: agent === 'claude' },
-    // 三家共用 claude 的 argv 形态，但续聊只对验证过的 claude 开放（模板里没写 resumeArgs 即不支持）。
+    // 续聊按各家 CLI 的 `--help` 认定：claude/qodercli 都有 `-r, --resume [id]`；
+    // qodercli-cn 本机没装，未实测就先不放行（provider 契约：未验证即关）。
+    capabilities: { preview: true, fullTranscript: true, incrementalRead: true, nativeResume: agent !== 'qodercli-cn' },
+    // 三家共用 claude 的 argv 形态，但续聊只放行给已验证过的：模板里没写 resumeArgs 即不支持。
     launch: builtinAgentLaunchTemplate(agent),
     parserVersion: CLAUDE_PARSER_VERSION,
     readMessages: (candidate, dataSource, before, limit) => readSessionMessagePage(dataSource, agent, candidate.filePath, before, limit),
@@ -107,8 +113,13 @@ export function createClaudeStyleAgentHistoryProvider(agent: ClaudeStyleAgent, h
           const text = extractUserText(row)
           accumulator.touch(row.timestamp)
           if (text) {
-            accumulator.addMessage({ role: 'user', text, timestamp: row.timestamp })
-            if (title === null) title = text.length > TITLE_MAX_LENGTH ? `${text.slice(0, TITLE_MAX_LENGTH)}…` : text
+            // 压缩摘要与整段注入都由系统写下：归系统卡，不丢弃也不冒充用户诉求（更不该抢标题）。
+            if (isClaudeCompactSummaryRow(row) || isSystemInjectedText(text)) {
+              accumulator.addMessage({ role: 'system', text, timestamp: row.timestamp })
+            } else {
+              accumulator.addMessage({ role: 'user', text, timestamp: row.timestamp })
+              if (title === null) title = text.length > TITLE_MAX_LENGTH ? `${text.slice(0, TITLE_MAX_LENGTH)}…` : text
+            }
           }
         } else if (row.type === 'assistant') {
           const text = extractAssistantText(row)
@@ -212,7 +223,9 @@ async function parseIncrementalClaude(agent: ClaudeStyleAgent, candidate: Sessio
         if (row.isSidechain === true) continue
         accumulator.touch(row.timestamp)
         const text = extractUserText(row)
-        if (text) accumulator.addMessage({ role: 'user', text, timestamp: row.timestamp })
+        if (!text) continue
+        if (isClaudeCompactSummaryRow(row) || isSystemInjectedText(text)) accumulator.addMessage({ role: 'system', text, timestamp: row.timestamp })
+        else accumulator.addMessage({ role: 'user', text, timestamp: row.timestamp })
       } else if (row.type === 'assistant') {
         accumulator.touch(row.timestamp)
         const text = extractAssistantText(row)

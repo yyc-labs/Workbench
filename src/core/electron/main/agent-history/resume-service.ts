@@ -8,12 +8,13 @@
  * (P0-3 ③④: args array, no shell string, sessionId format-checked upstream).
  */
 
-import { agentLaunchCli, buildAgentLaunchProfile, builtinAgentLaunchTemplate, isSafeAgentLaunchSessionId } from '../../../shared/agentHistory/agentLaunch'
+import { agentLaunchCli, buildAgentLaunchProfile, isSafeAgentLaunchSessionId } from '../../../shared/agentHistory/agentLaunch'
 import { detectProjectEnvironment } from '../../../shared/projectEnvironment'
 import { projectIdFromPath } from '../../../shared/rules'
 import type { AiRuntimeProfile, CliTool } from '../../../shared/types'
 import type { AgentHistoryExecutionEnvironment, AgentHistoryResumeResult } from '../../../shared/types/agentHistory'
 import { agentHistoryAgentLabel } from '../../../shared/types/agentHistory'
+import { resolveAgentLaunchTemplate } from './agent-launch'
 import type { AgentHistoryCache } from './cache/db'
 import type { AgentHistoryProviderRegistry } from './provider-registry'
 import type { AgentHistoryLoadConfig } from './scan-service'
@@ -42,7 +43,7 @@ export function createAgentHistoryResumeService(deps: AgentHistoryResumeDeps) {
       const agent = view.agent ?? row.providerId
       // 续聊 = 能力已验证（provider 声明）+ 模板知道续聊参数（provider 自带 launch 或内置表）。
       const provider = providers.find(agent)
-      const template = provider?.launch ?? builtinAgentLaunchTemplate(agent)
+      const template = resolveAgentLaunchTemplate(agent, providers)
       if (provider?.capabilities.nativeResume !== true || !template?.resumeArgs) return { ok: false, reason: 'RESUME_UNSUPPORTED' }
       if (!view.sessionId || !isSafeResumeSessionId(view.sessionId)) return { ok: false, reason: 'NO_SESSION_ID' }
 

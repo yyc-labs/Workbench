@@ -2,12 +2,16 @@ import { Bot, GitCommitHorizontal, Loader2, type LucideIcon, RotateCcw, X } from
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useI18n } from '../../i18n'
+import { useFloatingAnchorRect } from '../../hooks/useFloatingAnchorRect'
+import { Tooltip } from '../../components/ui/tooltip'
 import type { AiCommitStatus } from './detail.types'
 
 type RailSection = {
   id: string
   icon: LucideIcon
   title: string
+  /** 折叠卡片按钮下的短文字标签（title 是弹层/tooltip 用的全称）。 */
+  railLabel: string
   content: ReactNode
 }
 
@@ -29,6 +33,8 @@ type DetailAiCommitRightRailProps = {
   onRun: () => void
   onUndo: () => void
   sections: RailSection[]
+  /** 所在 pane 未激活时（页面只是被隐藏、组件仍挂载），悬浮卡必须退出 portal，否则会盖在其他页面上。 */
+  visible: boolean
 }
 
 const POPOVER_WIDTH = 340
@@ -54,6 +60,7 @@ export function DetailAiCommitRightRail({
   onRun,
   onUndo,
   sections,
+  visible,
 }: DetailAiCommitRightRailProps) {
   const { t } = useI18n()
   const [openSectionId, setOpenSectionId] = useState<string | null>(null)
@@ -92,58 +99,79 @@ export function DetailAiCommitRightRail({
           ? t('detail.aiCommitButtonHintEnabled')
           : t('detail.aiCommitButtonHintDisabled')
   const commitDisabled = commitPending || commitUndoRunning || Boolean(commitBlockedReason)
+  // 会话页操作轨同款按钮：图标 + 短文字竖排，w-12 圆角小块。
+  const railButtonClass = 'inline-flex w-12 shrink-0 flex-col items-center gap-0.5 rounded-2xl px-1 py-1.5 text-[10px] leading-none transition-colors'
+
+  const { ref: columnRef, rect: columnRect } = useFloatingAnchorRect<HTMLDivElement>()
 
   return (
     <>
-      <div className="flex h-full w-[44px] shrink-0 flex-col items-center gap-1.5 overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-2">
-        {sections.map((section) => {
-          const Icon = section.icon
-          const active = openSectionId === section.id
-          return (
-            <button
-              key={section.id}
-              type="button"
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${active ? 'bg-[color:var(--color-primary)]/12 text-[color:var(--color-primary)]' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'}`}
-              onClick={(event) => toggleSection(event, section)}
-              title={section.title}
-            >
-              <Icon className="h-4 w-4" />
-            </button>
+      {/* 布局占位列保持宽度与位置；卡片本体 portal 到 body 用 fixed 渲染，阴影不再被 overflow-hidden 容器截断。 */}
+      <div ref={columnRef} className="h-full w-[72px] shrink-0" aria-hidden="true" />
+      {visible && columnRect
+        ? createPortal(
+            <div className="fixed flex items-center justify-center" style={{ top: columnRect.top, left: columnRect.left, width: columnRect.width, height: columnRect.height, zIndex: 40 }}>
+              <div className="flex max-h-[86%] min-h-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto rounded-[22px] border border-[color:var(--color-border)]/60 bg-[color:var(--color-popover)] px-1.5 py-2 shadow-[var(--shadow-popover)] backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {sections.map((section) => {
+                  const Icon = section.icon
+                  const active = openSectionId === section.id
+                  return (
+                    <Tooltip key={section.id} content={section.title} side="left">
+                      <button
+                        type="button"
+                        aria-label={section.title}
+                        className={`${railButtonClass} ${active ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]/60 hover:text-[color:var(--color-foreground)]'}`}
+                        onClick={(event) => toggleSection(event, section)}
+                      >
+                        <Icon className="h-4 w-4" strokeWidth={1.8} />
+                        <span className="max-w-full truncate">{section.railLabel}</span>
+                      </button>
+                    </Tooltip>
+                  )
+                })}
+
+                <span className="mx-1.5 my-1 h-px shrink-0 self-stretch bg-[color:var(--color-border)]/60" aria-hidden="true" />
+
+                <Tooltip content={aiTitle} side="left">
+                  <button
+                    ref={buttonRef}
+                    type="button"
+                    aria-label={aiTitle}
+                    className={`${railButtonClass} disabled:cursor-not-allowed disabled:opacity-70 ${aiToneClassName}`}
+                    disabled={aiDisabled}
+                    onClick={aiCommitUndoAvailable ? onUndo : aiCommitStatus === 'running' ? onCancel : onRun}
+                    onContextMenu={(event) => {
+                      if (aiCommitUndoAvailable || aiCommitBlockedReason || aiCommitStatus === 'running') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        return
+                      }
+                      onContextMenu(event)
+                    }}
+                  >
+                    {aiCommitUndoRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : aiCommitUndoAvailable ? <RotateCcw className="h-4 w-4" /> : aiCommitStatus === 'running' ? aiCommitCanceling ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
+                    <span className="max-w-full truncate">{aiCommitUndoAvailable ? t('detail.rail.aiUndo') : aiCommitStatus === 'running' ? t('detail.rail.aiCancel') : t('detail.rail.aiRun')}</span>
+                  </button>
+                </Tooltip>
+                <Tooltip content={commitBlockedReason || t('detail.commitStagedActionHint')} side="left">
+                  <button
+                    type="button"
+                    aria-label={t('detail.rail.commit')}
+                    className={`${railButtonClass} text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]/60 hover:text-[color:var(--color-foreground)] disabled:cursor-not-allowed disabled:opacity-40`}
+                    disabled={commitDisabled}
+                    onClick={onOpenCommit}
+                  >
+                    {commitPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <GitCommitHorizontal className="h-4 w-4" strokeWidth={1.8} />}
+                    <span className="max-w-full truncate">{t('detail.rail.commit')}</span>
+                  </button>
+                </Tooltip>
+              </div>
+            </div>,
+            document.body,
           )
-        })}
+        : null}
 
-        <div className="mt-auto flex flex-col items-center gap-1.5">
-          <button
-            ref={buttonRef}
-            type="button"
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-70 ${aiToneClassName}`}
-            disabled={aiDisabled}
-            onClick={aiCommitUndoAvailable ? onUndo : aiCommitStatus === 'running' ? onCancel : onRun}
-            onContextMenu={(event) => {
-              if (aiCommitUndoAvailable || aiCommitBlockedReason || aiCommitStatus === 'running') {
-                event.preventDefault()
-                event.stopPropagation()
-                return
-              }
-              onContextMenu(event)
-            }}
-            title={aiTitle}
-          >
-            {aiCommitUndoRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : aiCommitUndoAvailable ? <RotateCcw className="h-4 w-4" /> : aiCommitStatus === 'running' ? aiCommitCanceling ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-45"
-            disabled={commitDisabled}
-            onClick={onOpenCommit}
-            title={commitBlockedReason || t('detail.commitStagedActionHint')}
-          >
-            {commitPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <GitCommitHorizontal className="h-4 w-4" />}
-          </button>
-        </div>
-      </div>
-
-      {openSection && anchorRect ? (
+      {visible && openSection && anchorRect ? (
         <RailSectionPopover anchorRect={anchorRect} title={openSection.title} onClose={() => setOpenSectionId(null)}>
           {openSection.content}
         </RailSectionPopover>

@@ -59,6 +59,9 @@ export function createQuickActionScheduler(deps: QuickActionSchedulerDeps) {
   /** 当天因宽限窗口跳过的时间点（内存按天保持；重启后时间判定天然一致）。 */
   const skippedSlots = new Set<string>()
   let skippedSlotsDate: string | null = null
+  /** 当天的工作日判定结果（按天缓存：每天只判定一次，避免每个 tick 重复判定与刷日志）。 */
+  let workdayCacheDate: string | null = null
+  let workdayCacheValue = false
 
   function plannedTimeMs(today: string, time: string): number {
     const [hours, minutes] = time.split(':').map(Number)
@@ -71,6 +74,20 @@ export function createQuickActionScheduler(deps: QuickActionSchedulerDeps) {
 
   function compareTimes(a: string, b: string): number {
     return a < b ? -1 : a > b ? 1 : 0
+  }
+
+  /**
+   * 工作日判定按天缓存：同一天的判定结果记下来复用，工作日的日历数据不会
+   * 在一分钟内变化，故无需每个 tick 重新问 CalendarService。非工作日只在
+   * 当天首次判定时留一条 debug，而不是每分钟刷一条。
+   */
+  function isWorkdayCached(today: string): boolean {
+    if (workdayCacheDate === today) return workdayCacheValue
+    const value = deps.isWorkday(today)
+    workdayCacheDate = today
+    workdayCacheValue = value
+    if (!value) console.debug(`[quick-actions] ${today} is not a workday; workday-only schedules skipped for today.`)
+    return value
   }
 
   function matchesFrequency(schedule: QuickActionSchedule, today: string): boolean {
@@ -115,10 +132,7 @@ export function createQuickActionScheduler(deps: QuickActionSchedulerDeps) {
       if (!action.enabled || !schedule || !schedule.enabled) continue
       // 按天层判定：频率与日历模式对所有时间点一致。
       if (!matchesFrequency(schedule, today)) continue
-      if (schedule.calendarMode === 'workdays-only' && !deps.isWorkday(today)) {
-        console.debug(`[quick-actions] Schedule ${action.id} skipped: ${today} is not a workday.`)
-        continue
-      }
+      if (schedule.calendarMode === 'workdays-only' && !isWorkdayCached(today)) continue
       const slotsToday = slotsRunOn(schedule, today)
 
       for (const time of schedule.times) {

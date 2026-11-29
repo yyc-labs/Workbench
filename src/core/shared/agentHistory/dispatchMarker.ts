@@ -41,6 +41,15 @@ export function findSessionByDispatchMarker<T extends AgentDispatchAnchorSource>
 /** 记录 id 的合法形状：`req-*` slug、`hnd-<16hex>` 哈希都落在这个字符集里。 */
 export const AGENT_DISPATCH_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/
 
+/** 转交加载提示的措辞（主进程注入与渲染层复制共用，历史旧记录据此重建）；%s 依次为锚点、包路径。 */
+const HANDOFF_LOAD_PROMPT_TEXT = '%s 请先完整阅读并加载这份转交上下文文件：%s。其中包含前一智能体的会话摘要与任务背景，读完后再继续任务。'
+
+/** 拼接转交记录的加载提示：粘贴进目标会话即可加载上下文（含包缺失时的提示，照粘贴有效）。 */
+export function buildAgentHandoffLoadPrompt(record: { id: string; packagePath: string | null }): string {
+  if (!record.packagePath) return `${agentDispatchMarker(record.id)} 请阅读转交上下文包（文件已不在，请让对方重新转交）。`
+  return HANDOFF_LOAD_PROMPT_TEXT.replace('%s', agentDispatchMarker(record.id)).replace('%s', record.packagePath)
+}
+
 const MARKER_IN_TEXT_PATTERN = /\[#([A-Za-z0-9._-]{1,80})\]/
 
 /**

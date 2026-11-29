@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 /** 折叠按钮长按多久后进入拖宽模式（与各页既有手感一致：按住即拖）。 */
 export const PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS = 48
 
-/** 折叠后左栏保留的窄轨宽度（与 code/transcript 既有 44px 轨一致）。 */
-export const PROJECT_SIDEBAR_RAIL_WIDTH = 44
+/** 折叠后侧栏保留的窄轨宽度（容纳会话轨同款悬浮卡片：w-12 条目 + 卡片内边距）。 */
+export const PROJECT_SIDEBAR_RAIL_WIDTH = 72
 
 export type ProjectSidebarPane = 'aicommit' | 'code' | 'handoff-package' | 'requirements' | 'requirements-list' | 'sessions' | 'transcript'
 

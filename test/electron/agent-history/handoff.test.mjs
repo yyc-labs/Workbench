@@ -47,6 +47,8 @@ function makeService(overrides = {}) {
     getStorageDir: () => storageDir,
     canTargetRead: overrides.canTargetRead ?? (() => true),
     readOpeningUserMessage: overrides.readOpeningUserMessage,
+    startTargetRuntime: overrides.startTargetRuntime,
+    canAutoLaunch: overrides.canAutoLaunch,
   })
   return { svc, storageDir }
 }
@@ -340,4 +342,47 @@ test('handoff: 包里带来源标识（会话 id / 项目 / 分支），缺字�
   assert.ok(!bareBody.includes('Source session id'))
   assert.ok(!bareBody.includes('Source project'))
   assert.ok(!bareBody.includes('Source branch'))
+})
+
+test('handoff: manual 标志只打包落账，绝不拉起（会话页复制转交内容入口）', async () => {
+  const launches = []
+  const { svc } = makeService({
+    startTargetRuntime: async (input) => {
+      launches.push(input)
+      return true
+    },
+    canAutoLaunch: () => true,
+  })
+  const result = await svc.create({ ...createArgs, targetAgent: 'claude', manual: true })
+  assert.ok(result.ok)
+  if (!result.ok) return
+  assert.equal(launches.length, 0, 'manual 不碰运行时')
+  assert.equal(result.record.mechanism, 'manual')
+  assert.equal(result.record.status, 'pending')
+  assert.ok(result.record.loadPrompt?.startsWith(`[#${result.record.id}] `))
+  // 落库读回同样带 loadPrompt（记录浮层的复制入口靠它）。
+  assert.equal(svc.list().find((item) => item.id === result.record.id)?.loadPrompt, result.record.loadPrompt)
+})
+
+test('handoff: 目标只有桌面端（canAutoLaunch=false）→ 不试拉命令，直接按手动加载记账', async () => {
+  const launches = []
+  const { svc } = makeService({
+    startTargetRuntime: async (input) => {
+      launches.push(input)
+      return true
+    },
+    canAutoLaunch: (agent) => agent !== 'workbuddy',
+  })
+  const result = await svc.create({ ...createArgs, targetAgent: 'workbuddy' })
+  assert.ok(result.ok)
+  if (!result.ok) return
+  assert.equal(launches.length, 0, '不可拉起的目标不该 spawn 命令')
+  assert.equal(result.record.mechanism, 'manual')
+  assert.equal(result.record.status, 'pending')
+  assert.ok(result.record.loadPrompt?.includes('[#'), '加载提示仍要进记录，供用户复制粘贴')
+
+  // 对照：同一 fixture 下可拉起的目标仍会 spawn。
+  const launched = await svc.create({ ...createArgs, targetAgent: 'codex', note: '对照组' })
+  assert.ok(launched.ok)
+  assert.equal(launches.length, 1)
 })

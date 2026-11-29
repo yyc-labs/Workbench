@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
-import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { loadTsModule } from '../../helpers/load-ts-module.mjs'
 
 const typesMod = loadTsModule('src/core/electron/main/agent-history/providers/types.ts')
 const claudeMod = loadTsModule('src/core/electron/main/agent-history/providers/claude/provider.ts')
 const codebuddyMod = loadTsModule('src/core/electron/main/agent-history/providers/codebuddy/provider.ts')
+const workbuddyMod = loadTsModule('src/core/electron/main/agent-history/providers/workbuddy/provider.ts')
 const codexMod = loadTsModule('src/core/electron/main/agent-history/providers/codex/provider.ts')
 const normalizerMod = loadTsModule('src/core/electron/main/agent-history/path-normalizer.ts')
 const localFsMod = loadTsModule('src/core/electron/main/agent-history/datasource/local-fs.ts')
@@ -123,10 +124,10 @@ test('claude parser: whitelist rows, sidechain excluded, truncated tail skipped'
   assert.equal(session.branch, 'main')
   assert.equal(session.cwd, 'D:\\proj\\app')
   assert.equal(session.model, 'claude-x')
-  assert.equal(session.messageCount, 3)
+  assert.equal(session.messageCount, 2)
   assert.deepEqual(
     session.previewMessages.map((message) => message.role),
-    ['user', 'system', 'assistant'],
+    ['user', 'assistant'],
   )
   // The trailing tool-result row still counts as activity time.
   assert.equal(session.updatedAt, '2026-10-20T10:04:00.000Z')
@@ -136,6 +137,68 @@ test('claude parser: whitelist rows, sidechain excluded, truncated tail skipped'
     ['帮我修 bug', '已修复'],
   )
   assert.ok(session.sessionKey.startsWith('ah-claude-'))
+})
+
+test('claude parser: compaction summary and injected rows render as system cards', async () => {
+  const root = makeTempRoot()
+  const file = join(root, 'compact.jsonl')
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'user', sessionId: 's-1', timestamp: '2026-10-20T10:00:00.000Z', message: { role: 'user', content: '真实诉求' } }),
+      // CLI 把环境说明整段注入在 user 行上，不是人敲的话。
+      JSON.stringify({ type: 'user', sessionId: 's-1', timestamp: '2026-10-20T10:00:30.000Z', message: { role: 'user', content: [{ type: 'text', text: '<system-reminder data-role="user-context">\n<env>win32</env>\n</system-reminder>' }] } }),
+      JSON.stringify({ type: 'assistant', sessionId: 's-1', timestamp: '2026-10-20T10:01:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: '回复' }] } }),
+      // Context compaction writes an AI-authored summary onto a user row.
+      JSON.stringify({ type: 'user', sessionId: 's-1', timestamp: '2026-10-20T10:02:00.000Z', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: [{ type: 'text', text: 'This session is being continued from a previous conversation…' }] } }),
+      JSON.stringify({ type: 'assistant', sessionId: 's-1', timestamp: '2026-10-20T10:03:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: '继续回复' }] } }),
+    ].join('\n'),
+  )
+  const provider = claudeMod.createClaudeAgentHistoryProvider({ getHomeDir: () => root })
+  const session = await provider.parseSession(candidateOf(file), localFs)
+
+  assert.equal(session.messageCount, 5)
+  assert.deepEqual(
+    session.previewMessages.map((message) => message.role),
+    ['user', 'system', 'assistant', 'system', 'assistant'],
+  )
+  assert.equal(session.title, '真实诉求')
+  assert.equal(session.updatedAt, '2026-10-20T10:03:00.000Z')
+
+  // The paged transcript / full-text path follows the same classification.
+  const extractMod = loadTsModule('src/core/electron/main/agent-history/fulltext/extract.ts')
+  const page = await extractMod.readSessionMessagePage(localFs, 'claude', file, 100, 100)
+  assert.equal(page.total, 5)
+  assert.deepEqual(
+    page.messages.map((message) => message.role),
+    ['user', 'system', 'assistant', 'system', 'assistant'],
+  )
+  // 原始诉求仍然只认真人输入：摘要不能顶掉第一条用户消息。
+  assert.equal(await extractMod.readFirstUserMessage(localFs, 'claude', file), '真实诉求')
+})
+
+test('codebuddy parser: system-injected rows render as system cards, real queries stay user', async () => {
+  const root = makeTempRoot()
+  const file = join(root, 'injected.jsonl')
+  const userRow = (text, ts) => JSON.stringify({ timestamp: ts, type: 'message', role: 'user', content: [{ type: 'input_text', text }] })
+  writeFileSync(
+    file,
+    [
+      userRow('<system-reminder data-role="user-context">\n<user_info>OS Version: win32</user_info>\n</system-reminder>', 1761000000000),
+      userRow('<system-reminder data-role="additional-data">\n<current_time>Now</current_time>\n</system-reminder>\n<user_query>请继续完成未完成</user_query>', 1761000060000),
+      JSON.stringify({ timestamp: 1761000120000, type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '好的' }] }),
+      userRow('<task-notification>\n<task-id>abc</task-id>\n<status>completed</status>\n</task-notification>', 1761000180000),
+    ].join('\n'),
+  )
+  const provider = codebuddyMod.createCodebuddyAgentHistoryProvider({ getHomeDir: () => root })
+  const session = await provider.parseSession({ agent: 'codebuddy', filePath: file, mtimeMs: 1000, sizeBytes: 500 }, localFs)
+
+  assert.deepEqual(
+    session.previewMessages.map((message) => message.role),
+    ['system', 'user', 'assistant', 'system'],
+  )
+  // 标题/原始诉求取第一条真人输入，不是环境说明。
+  assert.equal(session.title, '请继续完成未完成')
 })
 
 test('claude parser: empty file falls back to mtime updatedAt', async () => {
@@ -171,10 +234,10 @@ test('codebuddy parser: epoch-ms timestamps normalized, summary row as title', a
   assert.equal(session.agent, 'codebuddy')
   assert.equal(session.sessionId, 'cb-1')
   assert.equal(session.title, '会话标题')
-  assert.equal(session.messageCount, 3)
+  assert.equal(session.messageCount, 2)
   assert.deepEqual(
     session.previewMessages.map((message) => message.role),
-    ['system', 'user', 'assistant'],
+    ['user', 'assistant'],
   )
   assert.equal(session.createdAt, new Date(1761000000000).toISOString())
   assert.equal(session.updatedAt, new Date(1761000060000).toISOString())
@@ -214,6 +277,93 @@ test('codebuddy parser: missing summary falls back to first user prompt', async 
   assert.equal(session.title, '首条 prompt 内容')
 })
 
+// ---------- workbuddy parsing（仅桌面端智能体：可读、可转交，不可拉起）----------
+
+function makeWorkbuddyProvider(root) {
+  return workbuddyMod.createWorkbuddyAgentHistoryProvider({ getHomeDir: () => root })
+}
+
+test('workbuddy provider: 无终端版 → nativeResume 关、launch 显式 null（不回落内置模板表）', () => {
+  const provider = makeWorkbuddyProvider(makeTempRoot())
+  assert.equal(provider.id, 'workbuddy')
+  assert.equal(provider.capabilities.nativeResume, false)
+  assert.equal(provider.capabilities.preview, true)
+  assert.equal(provider.capabilities.fullTranscript, true)
+  assert.equal(provider.capabilities.incrementalRead, true)
+  assert.equal(provider.launch, null)
+})
+
+test('workbuddy bucket discovery reads ~/.workbuddy/projects（与 codebuddy 目录互不串）', async () => {
+  const root = makeTempRoot()
+  const projectPath = join(root, 'work', 'app')
+  const bucket = normalizerMod.encodeCodebuddyBucketName(projectPath)
+  mkdirSync(join(root, '.workbuddy', 'projects', bucket), { recursive: true })
+  mkdirSync(join(root, '.codebuddy', 'projects', bucket), { recursive: true })
+  writeFileSync(join(root, '.workbuddy', 'projects', bucket, 'wb.jsonl'), '{}\n')
+  writeFileSync(join(root, '.codebuddy', 'projects', bucket, 'cb.jsonl'), '{}\n')
+
+  const result = await makeWorkbuddyProvider(root).discover(contextOf(projectPath), localFs)
+  assert.equal(result.candidates.length, 1)
+  assert.ok(result.candidates[0].filePath.endsWith('wb.jsonl'))
+  assert.equal(result.candidates[0].agent, 'workbuddy')
+})
+
+test('workbuddy 缺数据源时报 SOURCE_UNAVAILABLE（不静默出空列表）', async () => {
+  const err = await makeWorkbuddyProvider(makeTempRoot())
+    .discover(contextOf('D:\\work\\app'), localFs)
+    .then(
+      () => null,
+      (error) => error,
+    )
+  assert.equal(err?.code, 'SOURCE_UNAVAILABLE')
+})
+
+test('workbuddy parser: ai-title 行做标题，只吃 type=message 的行', async () => {
+  const root = makeTempRoot()
+  const file = join(root, 'wb.jsonl')
+  const lines = [
+    JSON.stringify({ type: 'file-history-snapshot', cwd: 'c:\\work\\app' }),
+    JSON.stringify({ id: 'm1', timestamp: 1761000000000, type: 'message', role: 'user', content: [{ type: 'input_text', text: '做个动画' }], sessionId: 'wb-1', cwd: 'c:\\work\\app' }),
+    JSON.stringify({ id: 'm2', timestamp: 1761000060000, type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '好的' }], sessionId: 'wb-1' }),
+    JSON.stringify({ id: 'r1', timestamp: 1761000070000, type: 'reasoning', providerData: { reasoning: '内部思考不该进正文' } }),
+    JSON.stringify({ id: 'f1', timestamp: 1761000080000, type: 'function_call', name: 'Bash' }),
+    JSON.stringify({ id: 't1', timestamp: 1761000090000, type: 'ai-title', aiTitle: '设计 js 全屏沉浸式播放动画', sessionId: 'wb-1', cwd: 'c:\\work\\app' }),
+  ]
+  writeFileSync(file, lines.join('\n'))
+  const session = await makeWorkbuddyProvider(root).parseSession({ agent: 'workbuddy', filePath: file, mtimeMs: 1000, sizeBytes: 500 }, localFs)
+
+  assert.equal(session.agent, 'workbuddy')
+  assert.equal(session.sessionId, 'wb-1')
+  assert.equal(session.cwd, 'c:\\work\\app')
+  assert.equal(session.title, '设计 js 全屏沉浸式播放动画')
+  assert.equal(session.messageCount, 2)
+  assert.deepEqual(
+    session.previewMessages.map((m) => m.text),
+    ['做个动画', '好的'],
+  )
+  assert.ok(session.sessionKey.startsWith('ah-workbuddy-'))
+})
+
+test('workbuddy parser: 没有 ai-title 行时回落首条用户消息，图片附件仍前置', async () => {
+  const root = makeTempRoot()
+  const file = join(root, 'wb-image.jsonl')
+  const row = {
+    id: 'm1',
+    timestamp: 1761000000000,
+    type: 'message',
+    role: 'user',
+    content: [
+      { type: 'image_blob_ref', blob_id: 'blob-1', blob_path: 'C:\\Users\\x\\.workbuddy\\blobs\\47\\image.png' },
+      { type: 'input_text', text: '看下这张截图' },
+    ],
+  }
+  writeFileSync(file, JSON.stringify(row))
+  const session = await makeWorkbuddyProvider(root).parseSession({ agent: 'workbuddy', filePath: file, mtimeMs: 1000, sizeBytes: 300 }, localFs)
+  assert.equal(session.title, '看下这张截图')
+  assert.match(session.previewMessages[0].text, /^<image path=/)
+  assert.match(session.previewMessages[0].text, /看下这张截图$/)
+})
+
 // ---------- codex parsing + head filtering ----------
 
 function writeCodexFixture(filePath, cwd) {
@@ -230,7 +380,7 @@ function writeCodexFixture(filePath, cwd) {
   writeFileSync(filePath, lines.join('\n'))
 }
 
-test('codex parser: meta/turn_context/message mapping, synthetic user text filtered', async () => {
+test('codex parser: meta/turn_context/message mapping, synthetic user text as system cards', async () => {
   const root = makeTempRoot()
   const file = join(root, 'rollout.jsonl')
   writeCodexFixture(file, 'D:\\proj\\app')
@@ -243,10 +393,10 @@ test('codex parser: meta/turn_context/message mapping, synthetic user text filte
   assert.equal(session.branch, 'dev')
   assert.equal(session.model, 'gpt-5')
   assert.equal(session.title, '列出文件')
-  assert.equal(session.messageCount, 3)
+  assert.equal(session.messageCount, 4)
   assert.deepEqual(
     session.previewMessages.map((message) => message.role),
-    ['system', 'user', 'assistant'],
+    ['system', 'system', 'user', 'assistant'],
   )
   assert.equal(session.updatedAt, '2026-10-21T01:00:04.000Z')
   assert.ok(session.sessionKey.startsWith('ah-codex-'))
@@ -282,8 +432,8 @@ test('codex message paging returns the newest page then earlier messages without
   writeCodexFixture(file, 'D:\\proj\\app')
   const provider = codexMod.createCodexAgentHistoryProvider({ getCodexHome: () => root })
   const candidate = { agent: 'codex', filePath: file, mtimeMs: 1000, sizeBytes: 500 }
-  const newest = await provider.readMessages(candidate, localFs, 3, 1)
-  assert.equal(newest.total, 3)
+  const newest = await provider.readMessages(candidate, localFs, 4, 1)
+  assert.equal(newest.total, 4)
   assert.deepEqual(
     newest.messages.map((message) => message.text),
     ['好的'],
@@ -369,16 +519,49 @@ assert.ok(existsSync(tmpdir()))
 const qoderMod = loadTsModule('src/core/electron/main/agent-history/providers/qoder/provider.ts')
 const grokMod = loadTsModule('src/core/electron/main/agent-history/providers/grok/provider.ts')
 const registryMod = loadTsModule('src/core/electron/main/agent-history/provider-registry.ts')
+const agentLaunchMod = loadTsModule('src/core/shared/agentHistory/agentLaunch.ts')
 
-test('registry ships six builtin providers aligned with the dispatch catalog', () => {
+test('registry ships one provider per agent; 仅桌面端的 provider 声明没有命令行入口', () => {
   const registry = registryMod.createAgentHistoryProviderRegistry({ getHomeDir: () => 'C:\home', getCodexHome: () => 'C:\home\.codex' })
   assert.deepEqual(
     registry.all().map((provider) => provider.id),
-    ['claude', 'codebuddy', 'codex', 'qodercli', 'qodercli-cn', 'grok'],
+    ['claude', 'codebuddy', 'codex', 'qodercli', 'qodercli-cn', 'grok', 'workbuddy'],
   )
+  // 仅桌面端：provider 显式声明 null，不会被回落成「agent 名即命令」，也不进派发目录。
+  assert.equal(registry.find('workbuddy').launch, null)
+  assert.equal(agentLaunchMod.BUILTIN_AGENT_LAUNCH_IDS.includes('workbuddy'), false)
+  for (const id of ['claude', 'codebuddy', 'grok']) {
+    assert.ok(registry.find(id).launch?.args?.length, `${id} 有终端版却没带 prompt 参数模板`)
+  }
 })
 
-test('qodercli reuses the claude row shape under ~/.qoder/projects without resume', async () => {
+test('provider 能力表：界面判据与主进程放行一致，仅桌面端整体不可拉起', () => {
+  const adminMod = loadTsModule('src/core/electron/main/agent-history/provider-admin.ts')
+  const registry = registryMod.createAgentHistoryProviderRegistry({ getHomeDir: () => 'C:\home', getCodexHome: () => 'C:\home\.codex' })
+  const admin = adminMod.createAgentHistoryProviderAdmin({
+    storageDir: () => makeTempRoot(),
+    registry,
+    loaderDeps: { getHomeDir: () => 'C:\home', getWslHomeDir: async () => null },
+  })
+  const byId = Object.fromEntries(admin.list().map((info) => [info.id, info]))
+  const caps = (id) => ({ resumeSupported: byId[id].resumeSupported, launchSupported: byId[id].launchSupported, autoApproveSupported: byId[id].autoApproveSupported })
+  // 每个内置 agent 都要有能力行，否则界面拿 undefined 当「支持」。
+  assert.deepEqual(
+    Object.keys(byId).filter((id) => byId[id].builtin),
+    ['claude', 'codebuddy', 'codex', 'qodercli', 'qodercli-cn', 'grok', 'workbuddy'],
+  )
+  for (const id of ['claude', 'codebuddy', 'codex', 'grok', 'qodercli']) {
+    assert.equal(byId[id].resumeSupported, true, `${id} 的 resume 已验证却没点亮`)
+    assert.equal(byId[id].launchSupported, true)
+  }
+  // 未实测的 CLI：能拉起派发，但续聊不点亮（resume-service 也会拒）。
+  assert.equal(byId['qodercli-cn'].resumeSupported, false)
+  assert.equal(byId['qodercli-cn'].launchSupported, true)
+  // 仅桌面端：续聊、自动拉起、免确认全关。
+  assert.deepEqual(caps('workbuddy'), { resumeSupported: false, launchSupported: false, autoApproveSupported: false })
+})
+
+test('qodercli reuses the claude row shape under ~/.qoder/projects and resumes', async () => {
   const root = makeTempRoot()
   const projectPath = join(root, 'work', 'app')
   const bucket = normalizerMod.encodeClaudeBucketName(projectPath)
@@ -394,7 +577,9 @@ test('qodercli reuses the claude row shape under ~/.qoder/projects without resum
   assert.equal(session.agent, 'qodercli')
   assert.equal(session.sessionId, 's-1')
   assert.equal(session.title, '帮我修 bug')
-  assert.equal(provider.capabilities.nativeResume, false)
+  // qodercli --help 有 -r/--resume；qodercli-cn 本机没装，未实测即保持关闭。
+  assert.equal(provider.capabilities.nativeResume, true)
+  assert.equal(qoderMod.createQoderAgentHistoryProvider('qodercli-cn', { getHomeDir: () => root }).capabilities.nativeResume, false)
   // claude 保持已验证的 resume
   assert.equal(claudeMod.createClaudeAgentHistoryProvider({ getHomeDir: () => root }).capabilities.nativeResume, true)
 })

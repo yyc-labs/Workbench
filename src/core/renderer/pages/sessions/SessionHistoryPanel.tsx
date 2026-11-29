@@ -5,21 +5,22 @@ import { AGENT_HISTORY_AGENTS, type AgentHistoryAgent, type AgentHistoryIssue, t
 import type { AgentHistoryProviderInfo } from '../../../shared/types/agentHistoryProviders'
 import type { AgentHistoryRenderMode } from '../../../shared/types/agentHistoryRendering'
 import { DEFAULT_AGENT_HISTORY_TAG_RULES } from '../../../shared/types/agentHistoryRendering'
-import { Input } from '../../components/ui/input'
-import { Select } from '../../components/ui/select'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
+import { Input } from '../../components/ui/input'
+import { Select } from '../../components/ui/select'
 import { useI18n } from '../../i18n'
 import { createCustomAgentHistoryRule, loadAgentHistoryRenderingConfig, saveAgentHistoryRenderingConfig } from '../../lib/agentHistoryRendering'
+import { copyTextToClipboard } from '../code/code.clipboard'
 import { GlobalSearchCard } from './GlobalSearchCard'
-import { HandoffRecordsCard } from './HandoffRecordsCard'
-import { SessionAgentFilterRail } from './SessionAgentFilterRail'
+import { HandoffDialog } from './HandoffDialog'
+import { SessionActionRail } from './SessionActionRail'
 import { SessionDetailPane } from './SessionDetailPane'
-import { type SessionToolbarPanel, SessionHeaderControls } from './SessionHeaderControls'
+import { SessionHeaderControls, type SessionToolbarPanel } from './SessionHeaderControls'
 import { SessionRow } from './SessionRow'
-import { ToolbarPopover } from './ToolbarPopover'
 import { sessionAgentIcon } from './sessionAgentMeta'
+import { ToolbarPopover } from './ToolbarPopover'
 
 const PAGE_SIZE = 200
 /** 会话列表列默认宽度（px）；窄于此断点时列表/详情退化为单列覆盖。 */
@@ -102,7 +103,6 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
   const restoreTriedForRef = useRef<string | null>(null)
   const listScrollRef = useRef<HTMLDivElement | null>(null)
   const renderingAnchorRef = useRef<HTMLButtonElement | null>(null)
-  const handoffsAnchorRef = useRef<HTMLButtonElement | null>(null)
   const globalAnchorRef = useRef<HTMLButtonElement | null>(null)
   const listGridRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
@@ -259,6 +259,95 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
 
   const selectedSession = useMemo(() => sessions.find((session) => session.sessionKey === selectedKey) ?? null, [sessions, selectedKey])
 
+  // 会话动作（转交/复制路径/复制转交内容/打开文件夹）由右侧操作列承载，状态放在面板层。
+  const [handoffOpen, setHandoffOpen] = useState(false)
+  const handoffAnchorRef = useRef<HTMLButtonElement | null>(null)
+  const handoffWorkingRef = useRef(false)
+  const [copyPathState, setCopyPathState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const [copyHandoffState, setCopyHandoffState] = useState<'idle' | 'working' | 'copied' | 'failed'>('idle')
+
+  // 打包进行中不响应外点/Esc/重复打开（ModalShell 的 dismissible 语义在卡片链路上手动接线）。
+  const handleHandoffWorkingChange = useCallback((working: boolean) => {
+    handoffWorkingRef.current = working
+  }, [])
+  const handoffCanDismiss = useCallback(() => !handoffWorkingRef.current, [])
+  const openHandoffCard = useCallback(() => {
+    if (!handoffCanDismiss()) return
+    setHandoffOpen(true)
+  }, [handoffCanDismiss])
+
+  // 切到别的会话时收起，避免卡片停留在旧会话的上下文里（ref 比对，只在真正换会话时关一次）。
+  const handoffSessionRef = useRef<string | null>(null)
+  useEffect(() => {
+    const key = selectedSession?.sessionKey ?? null
+    if (handoffSessionRef.current !== key) {
+      handoffSessionRef.current = key
+      setHandoffOpen(false)
+    }
+  }, [selectedSession?.sessionKey])
+
+  const resolveSessionPath = useCallback(
+    async (sessionKey: string) => {
+      try {
+        const result = await window.electronAPI.resolveAgentHistorySessionPath({ projectId, sessionKey })
+        return result.ok ? result.filePath : null
+      } catch {
+        return null
+      }
+    },
+    [projectId],
+  )
+
+  const handleCopyPath = useCallback(async () => {
+    if (!selectedSession) return
+    const filePath = await resolveSessionPath(selectedSession.sessionKey)
+    let copied = false
+    if (filePath) {
+      try {
+        await navigator.clipboard.writeText(filePath)
+        copied = true
+      } catch {
+        copied = false
+      }
+    }
+    setCopyPathState(copied ? 'copied' : 'failed')
+    setTimeout(() => setCopyPathState('idle'), 1500)
+  }, [resolveSessionPath, selectedSession])
+
+  // 手动转交：打包当前会话 + 落 manual 记录 + 复制加载提示，全程不碰运行时——给只有桌面端的智能体用。
+  const handleCopyHandoff = useCallback(async () => {
+    if (!selectedSession || copyHandoffState === 'working') return
+    setCopyHandoffState('working')
+    try {
+      const response = await window.electronAPI.createAgentHistoryHandoff({
+        sourceProjectId: projectId,
+        sourceSessionKey: selectedSession.sessionKey,
+        targetAgent: selectedSession.agent,
+        targetProjectId: projectId,
+        mode: 'focused',
+        manual: true,
+      })
+      const prompt = response.ok ? (response.record.loadPrompt ?? '') : ''
+      const copied = prompt ? await copyTextToClipboard(prompt) : false
+      setCopyHandoffState(copied ? 'copied' : 'failed')
+      if (copied) void loadHandoffBadge()
+    } catch {
+      setCopyHandoffState('failed')
+    }
+    setTimeout(() => setCopyHandoffState('idle'), 2500)
+  }, [copyHandoffState, loadHandoffBadge, projectId, selectedSession])
+
+  const handleOpenFolder = useCallback(async () => {
+    if (!selectedSession) return
+    const filePath = await resolveSessionPath(selectedSession.sessionKey)
+    if (!filePath) return
+    try {
+      await window.electronAPI.openFolder(filePath, filePath)
+    } catch {
+      // best effort only
+    }
+  }, [resolveSessionPath, selectedSession])
+
   // Global-search jump: once the target session is loaded, select it (one-shot per key).
   const appliedFocusRef = useRef<string | null>(null)
   useEffect(() => {
@@ -409,6 +498,7 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
 
   const isFiltering = searchQuery.trim().length > 0 || agentFilter !== 'all'
 
+  // 操作列不再占独立网格列，改为悬浮渲染在详情面板内部右缘（见 SessionActionRail）；折叠时列表列收窄为窄轨宽度。
   const listGridStyle = isNarrowViewport ? undefined : isListCollapsed ? { gridTemplateColumns: `${railWidth}px minmax(0,1fr)` } : listWidth ? { gridTemplateColumns: `${listWidth}px minmax(0,1fr)` } : undefined
   const startListResize = (event: React.PointerEvent<HTMLButtonElement>) => {
     const grid = listGridRef.current
@@ -427,22 +517,7 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <SessionHeaderControls
-        searchQuery={searchQuery}
-        onSearchQueryChange={setSearchQuery}
-        activePanel={activePanel}
-        onTogglePanel={togglePanel}
-        globalAnchorRef={globalAnchorRef}
-        handoffsAnchorRef={handoffsAnchorRef}
-        searchInputRef={searchInputRef}
-        renderingAnchorRef={renderingAnchorRef}
-        awaitingHandoffs={awaitingHandoffs}
-        status={status}
-        hasRemoteUpdate={hasRemoteUpdate}
-        scannedAt={scannedAt}
-        onRefresh={handleRefresh}
-        onCardClose={handleHeaderCardClose}
-      />
+      <SessionHeaderControls searchQuery={searchQuery} onSearchQueryChange={setSearchQuery} activePanel={activePanel} onTogglePanel={togglePanel} globalAnchorRef={globalAnchorRef} searchInputRef={searchInputRef} renderingAnchorRef={renderingAnchorRef} onCardClose={handleHeaderCardClose} />
 
       {((searchQuery.trim().length >= 3 && fulltextCoverage?.status === 'partial') || (searchQuery.trim().length >= 3 && fulltextDegraded)) && (
         <p className="px-1 text-[11px] text-[color:var(--color-muted-foreground)]/75">
@@ -473,7 +548,7 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
 
       <div ref={listGridRef} className="relative grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[400px_minmax(0,1fr)]" style={listGridStyle}>
         {!isNarrowViewport && isListCollapsed ? (
-          <CollapsedSidebarRail expandLabel={t('sidebar.expand')} onExpand={() => setIsListCollapsed(false)}>
+          <CollapsedSidebarRail expandLabel={t('common.sidebar.expand')} onExpand={() => setIsListCollapsed(false)}>
             {filteredSessions.slice(0, 8).map((session) => {
               const RowIcon = sessionAgentIcon(session.agent, providers)
               return (
@@ -482,7 +557,6 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
                   label={session.title ?? session.sessionId ?? t('agentHistory.untitled')}
                   active={session.sessionKey === selectedKey}
                   onClick={() => {
-                    setIsListCollapsed(false)
                     setSelectedKey(session.sessionKey)
                   }}
                 >
@@ -571,7 +645,7 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
               </div>
             </section>
             {!isNarrowViewport && (
-              <SidebarRailButton side="left" collapsed={false} onClick={() => setIsListCollapsed(true)} onLongPress={startListResize} resizing={isListResizing} longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS} className="absolute -right-4 top-1/2 z-20 -translate-y-1/2" ariaLabel={t('sidebar.collapse')} />
+              <SidebarRailButton side="left" collapsed={false} onClick={() => setIsListCollapsed(true)} onLongPress={startListResize} resizing={isListResizing} longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS} className="absolute -right-4 top-1/2 z-20 -translate-y-1/2" ariaLabel={t('common.sidebar.collapse')} />
             )}
           </div>
         )}
@@ -579,17 +653,57 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
           className={`min-h-0 min-w-0 flex-col overflow-hidden rounded-[22px] border border-[color:var(--color-border)]/75 bg-[color:var(--color-card)] shadow-[0_10px_35px_rgb(15_23_42/0.04)] lg:relative lg:flex lg:flex-1 ${selectedSession ? 'flex max-lg:absolute max-lg:inset-0 max-lg:z-20 max-lg:shadow-[var(--shadow-popover)]' : 'flex max-lg:hidden'}`}
         >
           {selectedSession ? (
-            <SessionDetailPane key={selectedSession.sessionKey} projectId={projectId} projectPath={projectPath} renderingConfig={renderingConfig} session={selectedSession} providers={providers} onBack={() => setSelectedKey(null)} onHandoffCreated={() => void loadHandoffBadge()} />
+            <SessionDetailPane key={selectedSession.sessionKey} projectId={projectId} projectPath={projectPath} renderingConfig={renderingConfig} session={selectedSession} providers={providers} onBack={() => setSelectedKey(null)} />
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-[color:var(--color-muted-foreground)]">
               <Search className="h-6 w-6 opacity-30" strokeWidth={1.4} />
               {t('agentHistory.selectHint')}
             </div>
           )}
+          <SessionActionRail
+            projectId={projectId}
+            agentFilter={agentFilter}
+            agentOptions={agentOptions}
+            providers={providers}
+            onAgentFilterChange={(value) => setAgentFilter(value as AgentFilter)}
+            awaitingHandoffs={awaitingHandoffs}
+            status={status}
+            hasRemoteUpdate={hasRemoteUpdate}
+            scannedAt={scannedAt}
+            onRefresh={handleRefresh}
+            handoffOpen={handoffOpen}
+            onHandoffAnchor={(element) => {
+              handoffAnchorRef.current = element
+            }}
+            sessionActions={
+              selectedSession
+                ? {
+                    onOpenHandoff: openHandoffCard,
+                    onCopyPath: () => void handleCopyPath(),
+                    copyPathState,
+                    onCopyHandoff: () => void handleCopyHandoff(),
+                    copyHandoffState,
+                    onOpenFolder: () => void handleOpenFolder(),
+                  }
+                : undefined
+            }
+          />
         </section>
-
-        <SessionAgentFilterRail agentFilter={agentFilter} agentOptions={agentOptions} providers={providers} onAgentFilterChange={(value) => setAgentFilter(value as AgentFilter)} />
       </div>
+
+      <ToolbarPopover placement="left-top" open={handoffOpen && Boolean(selectedSession)} onClose={() => setHandoffOpen(false)} canDismiss={handoffCanDismiss} anchorRef={handoffAnchorRef} width={420} maxHeight={620}>
+        {selectedSession && (
+          <HandoffDialog
+            onClose={() => setHandoffOpen(false)}
+            sourceAgent={selectedSession.agent}
+            sourceSessionKey={selectedSession.sessionKey}
+            projectId={projectId}
+            onWorkingChange={handleHandoffWorkingChange}
+            targetOptions={providers.filter((provider) => !provider.invalidReason).map((provider) => ({ id: provider.id, name: provider.name, autoApproveSupported: provider.autoApproveSupported, launchSupported: provider.launchSupported }))}
+            onCreated={() => void loadHandoffBadge()}
+          />
+        )}
+      </ToolbarPopover>
 
       <ToolbarPopover open={activePanel === 'rendering'} onClose={() => setActivePanel(null)} anchorRef={renderingAnchorRef} width={400} align="end">
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
@@ -662,10 +776,6 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
             </div>
           )}
         </div>
-      </ToolbarPopover>
-
-      <ToolbarPopover open={activePanel === 'handoffs'} onClose={() => setActivePanel(null)} anchorRef={handoffsAnchorRef} width={420} align="end">
-        <HandoffRecordsCard projectId={projectId} />
       </ToolbarPopover>
 
       <ToolbarPopover open={activePanel === 'global'} onClose={() => setActivePanel(null)} anchorRef={globalAnchorRef} width={460} align="end">

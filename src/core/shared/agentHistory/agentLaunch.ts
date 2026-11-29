@@ -25,7 +25,10 @@ export interface AgentLaunchTemplate {
   resumeArgs?: string[]
 }
 
-/** 内置 agent 的拉起模板（`--help` 推导）；provider 工厂引用同一份，避免两处漂移。 */
+/**
+ * 内置 agent 的拉起模板（`--help` 推导）；provider 工厂引用同一份，避免两处漂移。
+ * 表里没有的 agent（如仅桌面端的 workbuddy）= 没有命令行入口，不进派发目录，也不参与自动拉起。
+ */
 export const BUILTIN_AGENT_LAUNCH_TEMPLATES: Readonly<Record<string, AgentLaunchTemplate>> = {
   claude: { binary: 'claude', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER] },
   codebuddy: { binary: 'codebuddy', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['-y'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER] },
@@ -35,9 +38,9 @@ export const BUILTIN_AGENT_LAUNCH_TEMPLATES: Readonly<Record<string, AgentLaunch
     autoApproveArgs: ['--ask-for-approval', 'never', '--sandbox', 'workspace-write'],
     resumeArgs: ['resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER],
   },
-  qodercli: { binary: 'qodercli', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'] },
-  'qodercli-cn': { binary: 'qodercli-cn', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'] },
-  grok: { binary: 'grok', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--always-approve'] },
+  qodercli: { binary: 'qodercli', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER] },
+  'qodercli-cn': { binary: 'qodercli-cn', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER] },
+  grok: { binary: 'grok', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--always-approve'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER] },
   opencode: { binary: 'opencode', args: ['run', AGENT_LAUNCH_PROMPT_PLACEHOLDER] },
 }
 

@@ -1,9 +1,12 @@
-import { ArrowLeftRight, Check, ExternalLink, FileText, RefreshCw } from 'lucide-react'
+import { ArrowLeftRight, Check, Copy, ExternalLink, FileText, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { buildAgentHandoffLoadPrompt } from '../../../shared/agentHistory/dispatchMarker'
 import type { AgentHistoryHandoffRecord } from '../../../shared/types/agentHistoryHandoff'
+import { toast } from '../../components/ui/toast'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
+import { copyTextToClipboard } from '../code/code.clipboard'
 
 const STATUS_STYLE: Record<string, string> = {
   pending: 'bg-[color:var(--color-muted)]/60 text-[color:var(--color-muted-foreground)]',
@@ -74,6 +77,15 @@ export function HandoffRecordsCard({ projectId }: HandoffRecordsCardProps) {
     }
   }
 
+  // 桌面端目标收不到终端拉起：把加载提示复制出来，用户粘贴进目标会话即可（锚点保留，事后仍能被派发匹配认出）。
+  // 旧记录没存 loadPrompt 文本，措辞同源重建（锚点+路径等价，历史一样能复制）。
+  const copyLoadPrompt = async (record: AgentHistoryHandoffRecord) => {
+    const text = record.loadPrompt ?? buildAgentHandoffLoadPrompt(record)
+    const copied = await copyTextToClipboard(text)
+    if (copied) toast.success(t('agentHistory.handoffRecords.loadPromptCopied'))
+    else toast.error(t('agentHistory.handoffRecords.loadPromptCopyFailed'))
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--color-border)]/60 px-4 py-2.5">
@@ -120,6 +132,13 @@ export function HandoffRecordsCard({ projectId }: HandoffRecordsCardProps) {
                     <FileText className="h-3.5 w-3.5" />
                   </button>
                 </Tooltip>
+                {(record.loadPrompt || record.packagePath) && (
+                  <Tooltip content={t('agentHistory.handoffRecords.copyLoadPrompt')}>
+                    <button type="button" className="quiet-control inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]" onClick={() => void copyLoadPrompt(record)}>
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                  </Tooltip>
+                )}
                 {record.mechanism !== 'manual' && (
                   <Tooltip content={t('agentHistory.handoffRecords.openTarget')}>
                     <button

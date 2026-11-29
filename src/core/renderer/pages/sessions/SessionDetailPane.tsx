@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowLeftRight, Check, Copy, Cpu, FolderOpen, GitBranch, Play, SendHorizontal } from 'lucide-react'
+import { ArrowLeft, ArrowLeftRight, Cpu, GitBranch, Play } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { extractAgentDispatchMarkerId } from '../../../shared/agentHistory/dispatchMarker'
@@ -6,9 +6,8 @@ import type { AgentHistorySessionView } from '../../../shared/types/agentHistory
 import type { AgentHistoryHandoffRecord } from '../../../shared/types/agentHistoryHandoff'
 import type { AgentHistoryProviderInfo } from '../../../shared/types/agentHistoryProviders'
 import type { AgentHistoryRenderingConfig } from '../../../shared/types/agentHistoryRendering'
-import { useI18n } from '../../i18n'
 import { Tooltip } from '../../components/ui/tooltip'
-import { HandoffDialog } from './HandoffDialog'
+import { useI18n } from '../../i18n'
 import { HandoffPackageDrawer, type HandoffPackageDrawerTarget } from './HandoffPackageDrawer'
 import { SessionPreviewList } from './SessionPreviewList'
 import { sessionAgentIcon } from './sessionAgentMeta'
@@ -20,18 +19,15 @@ interface SessionDetailPaneProps {
   session: AgentHistorySessionView
   providers: AgentHistoryProviderInfo[]
   onBack: () => void
-  onHandoffCreated: () => void
 }
 
 type ResumeState = 'idle' | 'starting' | 'started' | 'failed'
 
-export function SessionDetailPane({ projectId, projectPath, renderingConfig, session, providers, onBack, onHandoffCreated }: SessionDetailPaneProps) {
+export function SessionDetailPane({ projectId, projectPath, renderingConfig, session, providers, onBack }: SessionDetailPaneProps) {
   const { t, formatDateTime } = useI18n()
   const navigate = useNavigate()
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [resumeState, setResumeState] = useState<ResumeState>('idle')
   const [resumeReason, setResumeReason] = useState<string | null>(null)
-  const [handoffOpen, setHandoffOpen] = useState(false)
   const [packageTarget, setPackageTarget] = useState<HandoffPackageDrawerTarget | null>(null)
   const [handoffRecords, setHandoffRecords] = useState<AgentHistoryHandoffRecord[]>([])
   const [messages, setMessages] = useState<AgentHistorySessionView['previewMessages']>([])
@@ -125,41 +121,6 @@ export function SessionDetailPane({ projectId, projectPath, renderingConfig, ses
     }, 5000)
   }
 
-  const resolveSessionPath = async (sessionKey: string) => {
-    try {
-      const result = await window.electronAPI.resolveAgentHistorySessionPath({ projectId, sessionKey })
-      return result.ok ? result.filePath : null
-    } catch {
-      return null
-    }
-  }
-
-  const handleCopyPath = async () => {
-    const filePath = await resolveSessionPath(session.sessionKey)
-    if (!filePath) {
-      setCopyState('failed')
-      setTimeout(() => setCopyState('idle'), 1500)
-      return
-    }
-    try {
-      await navigator.clipboard.writeText(filePath)
-      setCopyState('copied')
-    } catch {
-      setCopyState('failed')
-    }
-    setTimeout(() => setCopyState('idle'), 1500)
-  }
-
-  const handleOpenFolder = async () => {
-    const filePath = await resolveSessionPath(session.sessionKey)
-    if (!filePath) return
-    try {
-      await window.electronAPI.openFolder(filePath, filePath)
-    } catch {
-      // best effort only
-    }
-  }
-
   const title = session.title ?? session.sessionId ?? t('agentHistory.untitled')
   const AgentIcon = sessionAgentIcon(session.agent, providers)
   const handoffDispatchId = extractAgentDispatchMarkerId(session.title, session.previewMessages.find((message) => message.role === 'user')?.text)
@@ -170,7 +131,10 @@ export function SessionDetailPane({ projectId, projectPath, renderingConfig, ses
   const packageSourceRecord = packageTarget ? (handoffRecords.find((record) => record.id === packageTarget.dispatchId) ?? null) : null
   const openPackageSource =
     packageSourceRecord && !(packageSourceRecord.sourceProjectId === projectId && packageSourceRecord.sourceSessionKey === session.sessionKey) ? () => navigate(`/project/${packageSourceRecord.sourceProjectId}/sessions`, { state: { focusSessionKey: packageSourceRecord.sourceSessionKey } }) : undefined
-  const canResume = Boolean(session.sessionId)
+  // 能不能续聊按 provider 声明判定（仅桌面端的智能体没有终端入口），而不是点了才知道主进程回 RESUME_UNSUPPORTED。
+  const sessionProvider = providers.find((provider) => provider.id === session.agent)
+  const resumeUnsupported = sessionProvider?.resumeSupported === false
+  const canResume = !resumeUnsupported && Boolean(session.sessionId)
   const resumeLabel = resumeState === 'starting' ? t('agentHistory.resumeStarting') : resumeState === 'started' ? t('agentHistory.resumeStarted') : resumeState === 'failed' ? (resumeReason ? t(`agentHistory.resumeReasons.${resumeReason}` as never) : t('agentHistory.resumeFailed')) : t('agentHistory.resume')
   const previewMessages = messages.map((message, index) => {
     if (index !== 0 || message.role !== 'user') return message
@@ -231,36 +195,10 @@ export function SessionDetailPane({ projectId, projectPath, renderingConfig, ses
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <Tooltip content={!canResume ? t('agentHistory.resumeReasons.NO_SESSION_ID') : t('agentHistory.resumeForkNotice')}>
+            <Tooltip content={resumeUnsupported ? t('agentHistory.resumeUnsupportedAgent') : !canResume ? t('agentHistory.resumeReasons.NO_SESSION_ID') : t('agentHistory.resumeForkNotice')}>
               <button type="button" onClick={() => void handleResume()} disabled={!canResume || resumeState === 'starting'} className="inline-flex items-center gap-1.5 rounded-full bg-[color:var(--color-primary)] px-3.5 py-1.5 text-xs text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-45">
                 <Play className="h-3.5 w-3.5 shrink-0" />
                 {resumeLabel}
-              </button>
-            </Tooltip>
-            <button type="button" onClick={() => setHandoffOpen(true)} className="quiet-control inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]">
-              <SendHorizontal className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
-              {t('agentHistory.handoff')}
-            </button>
-            <Tooltip content={copyState === 'copied' ? t('agentHistory.copied') : copyState === 'failed' ? t('agentHistory.copyFailed') : t('agentHistory.copyPath')}>
-              <button
-                type="button"
-                className="quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
-                onClick={() => {
-                  void handleCopyPath()
-                }}
-              >
-                {copyState === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              </button>
-            </Tooltip>
-            <Tooltip content={t('agentHistory.openFolder')}>
-              <button
-                type="button"
-                className="quiet-control inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
-                onClick={() => {
-                  void handleOpenFolder()
-                }}
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
               </button>
             </Tooltip>
           </div>
@@ -272,25 +210,13 @@ export function SessionDetailPane({ projectId, projectPath, renderingConfig, ses
         onScroll={(event) => {
           if (event.currentTarget.scrollTop < 100 && messageCursor > 0 && !messagesLoading) void loadOlderMessages()
         }}
-        className="min-h-0 flex-1 overflow-y-auto bg-[color:var(--color-background)]/35 px-5 py-5"
+        className="min-h-0 flex-1 overflow-y-auto bg-[color:var(--color-background)]/35 py-5 pl-5 pr-28"
       >
         {messagesLoading && <p className="mb-3 text-center text-xs text-[color:var(--color-muted-foreground)]">{t('agentHistory.loadingMore')}</p>}
         <SessionPreviewList messages={previewMessages} projectPath={projectPath} renderingConfig={renderingConfig} onOpenHandoffPackage={openHandoffPackage} />
       </div>
 
       <HandoffPackageDrawer target={packageTarget} projectPath={projectPath} onOpenSourceSession={openPackageSource} onClose={() => setPackageTarget(null)} />
-
-      {handoffOpen && (
-        <HandoffDialog
-          open
-          onClose={() => setHandoffOpen(false)}
-          sourceAgent={session.agent}
-          sourceSessionKey={session.sessionKey}
-          projectId={projectId}
-          targetOptions={providers.filter((provider) => !provider.invalidReason).map((provider) => ({ id: provider.id, name: provider.name, autoApproveSupported: provider.autoApproveSupported }))}
-          onCreated={() => onHandoffCreated()}
-        />
-      )}
     </>
   )
 }

@@ -1,4 +1,4 @@
-import { Bell, Bot, ChevronRight, CircleAlert, FileCode2, ScrollText, Shield, Terminal, TriangleAlert, User, X } from 'lucide-react'
+import { Bell, Bot, ChevronRight, CircleAlert, FileCode2, ScrollText, Shield, Terminal, TriangleAlert, X } from 'lucide-react'
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import ReactMarkdown from 'react-markdown'
@@ -340,10 +340,12 @@ export function SessionPreviewList({ messages, projectPath, renderingConfig, onO
     <div className="flex flex-col gap-4">
       {messages.map((message, index) => (
         <div key={index} className={`flex items-start gap-3 ${message.role === 'user' ? 'flex-row-reverse' : ''}`}>
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)]/80 bg-[color:var(--color-card)] text-[color:var(--color-muted-foreground)]">
-            {message.role === 'user' ? <User className="h-3.5 w-3.5" strokeWidth={2} /> : message.role === 'system' ? <Shield className="h-3.5 w-3.5" strokeWidth={1.8} /> : <Bot className="h-3.5 w-3.5" strokeWidth={1.8} />}
-          </span>
-          <div className={`flex min-w-0 max-w-[88%] flex-col gap-1 ${message.role === 'user' ? 'items-end' : 'items-start'}`}>
+          {message.role !== 'user' && (
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)]/80 bg-[color:var(--color-card)] text-[color:var(--color-muted-foreground)]">
+              {message.role === 'system' ? <Shield className="h-3.5 w-3.5" strokeWidth={1.8} /> : <Bot className="h-3.5 w-3.5" strokeWidth={1.8} />}
+            </span>
+          )}
+          <div className={`flex min-w-0 max-w-full flex-col gap-1 ${message.role === 'user' ? 'items-end' : 'items-start'}`}>
             <span className="px-1 text-[11px] font-semibold tracking-wide text-[color:var(--color-muted-foreground)]">{t(message.role === 'user' ? 'agentHistory.roleUser' : message.role === 'system' ? 'agentHistory.tagSystem' : 'agentHistory.roleAssistant')}</span>
             <div
               className={`whitespace-pre-wrap break-words text-[13px] leading-7 ${message.role === 'user' ? 'rounded-[16px] rounded-tr-md border border-[color:var(--color-border)]/75 bg-[color:var(--color-card)] px-4 py-3 text-[color:var(--color-foreground)] shadow-[0_4px_16px_rgb(15_23_42/0.045)]' : 'border-l-2 border-[color:var(--color-border)]/80 py-1 pl-4 text-[color:var(--color-foreground)]'}`}

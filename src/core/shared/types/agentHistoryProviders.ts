@@ -13,6 +13,8 @@ export interface AgentHistoryProviderInfo {
   /** Validation error when the provider JSON was rejected; provider stays inactive. */
   invalidReason: string | null
   resumeSupported: boolean
+  /** 是否有可自动拉起的命令行入口；false = 仅桌面端，转交只能手动加载。 */
+  launchSupported: boolean
   /** 该 agent 是否有已知的免确认（自动批准）拉起参数。 */
   autoApproveSupported: boolean
 }

@@ -4,9 +4,10 @@
  * Both CLIs persist Claude Code-shaped JSONL under ~/.qoder/projects and
  * ~/.qoder-cn/projects with the same dash-bucket encoding, so discovery and
  * parsing reuse the claude-style factory; only the id + home dir differ.
- * Resume stays off until verified against the real CLI (provider contract).
+ * Resume follows the claude-family rule: qodercli is `--help`-verified, the
+ * un-installed qodercli-cn stays off until someone verifies it.
  */
-import { createClaudeStyleAgentHistoryProvider, type ClaudeStyleAgent } from '../claude/provider'
+import { type ClaudeStyleAgent, createClaudeStyleAgentHistoryProvider } from '../claude/provider'
 import type { AgentHistoryProvider } from '../types'
 
 const QODER_HOME_DIRS: Record<'qodercli' | 'qodercli-cn', string> = {

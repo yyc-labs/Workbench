@@ -158,6 +158,7 @@ export const commonMessages = {
       sidebar: {
         collapse: 'Collapse sidebar',
         expand: 'Expand sidebar',
+        expandShort: 'Expand',
       },
       routeCatalog: {
         title: 'Route Catalog',
@@ -403,6 +404,7 @@ export const commonMessages = {
       sidebar: {
         collapse: '收起侧栏',
         expand: '展开侧栏',
+        expandShort: '展开',
       },
       routeCatalog: {
         title: '路由目录',

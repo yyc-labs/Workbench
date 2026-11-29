@@ -7,9 +7,9 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { builtinAgentLaunchTemplate } from '../../../shared/agentHistory/agentLaunch'
 import { AGENT_HISTORY_AGENTS, agentHistoryAgentLabel } from '../../../shared/types/agentHistory'
 import type { AgentHistoryProviderAdminResult, AgentHistoryProviderInfo } from '../../../shared/types/agentHistoryProviders'
+import { resolveAgentLaunchTemplate } from './agent-launch'
 import type { AgentHistoryProviderRegistry } from './provider-registry'
 import { createDynamicAgentHistoryProvider, type DynamicProviderConfig, validateDynamicProviderConfig } from './providers/dynamic/dynamic-provider'
 
@@ -66,6 +66,8 @@ export function createAgentHistoryProviderAdmin(deps: { storageDir: () => string
       invalidReason: entry.invalidReason,
       // 续聊要能力已声明且知道续聊参数；沿用旧的 resume 段作为等价的续聊声明。
       resumeSupported: Boolean(entry.config?.capabilities.nativeResume && (launch?.resumeArgs ?? entry.config.resume)),
+      // 动态 provider 没声明 launch 时仍按「id 即命令」兜底，所以只有内置的显式 null 才算拉不起来。
+      launchSupported: true,
       autoApproveSupported: Boolean(launch?.autoApproveArgs),
     }
   }
@@ -84,7 +86,9 @@ export function createAgentHistoryProviderAdmin(deps: { storageDir: () => string
       return info
     })
     const builtins: AgentHistoryProviderInfo[] = (AGENT_HISTORY_AGENTS as readonly string[]).map((agent) => {
-      const launch = deps.registry.find(agent)?.launch ?? builtinAgentLaunchTemplate(agent)
+      const provider = deps.registry.find(agent)
+      // 走同一个解析器：provider 显式声明 launch: null 时不得回落到内置模板表。
+      const launch = resolveAgentLaunchTemplate(agent, deps.registry)
       return {
         id: agent,
         name: agentHistoryAgentLabel(agent),
@@ -92,7 +96,10 @@ export function createAgentHistoryProviderAdmin(deps: { storageDir: () => string
         enabled: true,
         file: null,
         invalidReason: null,
-        resumeSupported: Boolean(launch?.resumeArgs),
+        // 与 resume-service 的放行条件保持一致，否则界面点亮了主进程却回 RESUME_UNSUPPORTED。
+        resumeSupported: provider?.capabilities.nativeResume === true && Boolean(launch?.resumeArgs),
+        // provider 显式声明 launch: null = 仅桌面端，没有任何命令可拉。
+        launchSupported: provider?.launch !== null,
         autoApproveSupported: Boolean(launch?.autoApproveArgs),
       }
     })

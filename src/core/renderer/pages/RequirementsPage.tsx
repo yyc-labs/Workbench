@@ -747,14 +747,13 @@ export function RequirementsPage() {
 
           <div ref={layoutGridRef} className="grid min-h-0 flex-1 gap-4 overflow-y-auto min-[1080px]:grid-cols-[260px_minmax(0,1fr)_360px] min-[1080px]:overflow-visible" style={layoutGridStyle}>
             {!isNarrowViewport && isTreeCollapsed ? (
-              <CollapsedSidebarRail expandLabel={t('sidebar.expand')} onExpand={() => setIsTreeCollapsed(false)}>
+              <CollapsedSidebarRail expandLabel={t('common.sidebar.expand')} onExpand={() => setIsTreeCollapsed(false)}>
                 {treeFileTargets.slice(0, 8).map((item) => (
                   <SidebarRailItem
                     key={item.id}
                     label={item.label}
                     active={viewKey === `file:${item.id}`}
                     onClick={() => {
-                      setIsTreeCollapsed(false)
                       handlePreviewFile(item.id)
                     }}
                   >
@@ -765,7 +764,16 @@ export function RequirementsPage() {
             ) : (
               <div className={`relative min-h-0 ${isNarrowViewport ? 'hidden' : 'block'}`}>
                 <RequirementFileTreePane projectId={projectId} projectPath={project.path} tree={tree} locateRequest={treeLocateRequest} activeRelativePath={viewTarget?.kind === 'file' ? viewTarget.id : null} onOpenFile={handlePreviewFile} onCollapse={() => setIsTreeCollapsed(true)} />
-                <SidebarRailButton side="left" collapsed={false} onClick={() => setIsTreeCollapsed(true)} onLongPress={startFiltersResize} resizing={isTreeResizing} longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS} className="absolute -right-3.5 top-1/2 z-20 -translate-y-1/2" ariaLabel={t('sidebar.collapse')} />
+                <SidebarRailButton
+                  side="left"
+                  collapsed={false}
+                  onClick={() => setIsTreeCollapsed(true)}
+                  onLongPress={startFiltersResize}
+                  resizing={isTreeResizing}
+                  longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                  className="absolute -right-3.5 top-1/2 z-20 -translate-y-1/2"
+                  ariaLabel={t('common.sidebar.collapse')}
+                />
               </div>
             )}
 
@@ -868,7 +876,7 @@ export function RequirementsPage() {
             </section>
 
             {!isNarrowViewport && isListCollapsed ? (
-              <CollapsedSidebarRail side="right" expandLabel={t('sidebar.expand')} onExpand={() => setIsListCollapsed(false)}>
+              <CollapsedSidebarRail side="right" expandLabel={t('common.sidebar.expand')} onExpand={() => setIsListCollapsed(false)}>
                 {visible.slice(0, 10).map((item) => (
                   <SidebarRailItem
                     key={item.id}
@@ -876,7 +884,6 @@ export function RequirementsPage() {
                     tooltipSide="left"
                     active={viewKey === `requirement:${item.id}`}
                     onClick={() => {
-                      setIsListCollapsed(false)
                       handleSelectRequirement(item.id)
                     }}
                   >
@@ -899,7 +906,16 @@ export function RequirementsPage() {
                   t={t}
                 />
                 {!isNarrowViewport && (
-                  <SidebarRailButton side="right" collapsed={false} onClick={() => setIsListCollapsed(true)} onLongPress={startListResizeHandler} resizing={isListResizing} longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS} className="absolute -left-3.5 top-1/2 z-20 -translate-y-1/2" ariaLabel={t('sidebar.collapse')} />
+                  <SidebarRailButton
+                    side="right"
+                    collapsed={false}
+                    onClick={() => setIsListCollapsed(true)}
+                    onLongPress={startListResizeHandler}
+                    resizing={isListResizing}
+                    longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                    className="absolute -left-3.5 top-1/2 z-20 -translate-y-1/2"
+                    ariaLabel={t('common.sidebar.collapse')}
+                  />
                 )}
               </div>
             )}

@@ -18,10 +18,12 @@ import { identityForNamespace, normalizePosixPath, normalizeWindowsPath, realpat
 import { createSessionKey } from '../../session-identity'
 import { createResumableAccumulator, hashBuffer, type ResumableBaseline, splitCompleteLines } from '../shared/incremental-parser'
 import { createSessionAccumulator, parseJsonLine, readJsonlLines } from '../shared/jsonl-parser'
+import { isSystemInjectedText } from '../shared/row-shapes'
 import { readSessionMessagePage } from '../../fulltext/extract'
 import { AgentHistoryFileError, type AgentHistoryProvider, type DiscoverResult, type ParseSessionOptions, type SessionCandidate } from '../types'
 
-export const CODEX_PARSER_VERSION = 3
+// v4：`<user_instructions>` / `<environment_context>` 包装行不再丢弃，改归系统卡；旧缓存需失效重解析。
+export const CODEX_PARSER_VERSION = 4
 
 const HEAD_READ_BYTES = 64 * 1024
 const TITLE_MAX_LENGTH = 120
@@ -182,11 +184,11 @@ export function createCodexAgentHistoryProvider(deps: { getCodexHome: () => stri
           accumulator.touch(row.timestamp)
         } else if (row.type === 'response_item' && payload?.type === 'message') {
           if (payload.role !== 'assistant' && payload.role !== 'user' && payload.role !== 'developer') continue
-          const role = payload.role === 'developer' ? 'system' : payload.role
           const text = extractMessageText(payload)
+          // 环境说明/指令包装不是真人诉求，但也不丢弃：归系统卡呈现。
+          const role = payload.role === 'developer' || (payload.role === 'user' && isSystemInjectedText(text)) ? 'system' : payload.role
           accumulator.touch(row.timestamp)
-          // Codex user turns embed environment/instruction wrappers; not real prompts.
-          if (text && !(role === 'user' && isSyntheticUserText(text))) {
+          if (text) {
             accumulator.addMessage({ role, text, timestamp: row.timestamp })
             if (role === 'user' && firstUserText === null) firstUserText = text
           }
@@ -268,10 +270,6 @@ function extractMessageText(payload: NonNullable<CodexRow['payload']>): string {
     .trim()
 }
 
-function isSyntheticUserText(text: string): boolean {
-  return text.startsWith('<user_instructions>') || text.startsWith('<environment_context>') || text.startsWith('<ENVIRONMENT_CONTEXT>')
-}
-
 function truncateTitle(text: string): string {
   const trimmed = text.replace(/\s+/g, ' ').trim()
   return trimmed.length > TITLE_MAX_LENGTH ? `${trimmed.slice(0, TITLE_MAX_LENGTH)}…` : trimmed
@@ -308,10 +306,10 @@ async function parseIncrementalCodex(candidate: SessionCandidate, dataSource: Ag
         accumulator.touch(row.timestamp)
       } else if (row.type === 'response_item' && payload?.type === 'message') {
         if (payload.role !== 'assistant' && payload.role !== 'user' && payload.role !== 'developer') continue
-        const role = payload.role === 'developer' ? 'system' : payload.role
         const text = extractMessageText(payload)
+        const role = payload.role === 'developer' || (payload.role === 'user' && isSystemInjectedText(text)) ? 'system' : payload.role
         accumulator.touch(row.timestamp)
-        if (text && !(role === 'user' && isSyntheticUserText(text))) {
+        if (text) {
           accumulator.addMessage({ role, text, timestamp: row.timestamp })
         }
       }

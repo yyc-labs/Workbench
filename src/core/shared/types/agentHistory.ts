@@ -1,9 +1,9 @@
 /** Agent history (local AI CLI sessions) domain contract: a read-only view over raw session files.
  *  See docs/todo/19-项目会话Tab智能体会话历史-plan.md for the design (§2.1 core contracts). */
 
-export type AgentHistoryAgent = 'claude' | 'codebuddy' | 'codex' | 'qodercli' | 'qodercli-cn' | 'grok'
+export type AgentHistoryAgent = 'claude' | 'codebuddy' | 'codex' | 'qodercli' | 'qodercli-cn' | 'grok' | 'workbuddy'
 
-export const AGENT_HISTORY_AGENTS = ['claude', 'codebuddy', 'codex', 'qodercli', 'qodercli-cn', 'grok'] as const satisfies readonly AgentHistoryAgent[]
+export const AGENT_HISTORY_AGENTS = ['claude', 'codebuddy', 'codex', 'qodercli', 'qodercli-cn', 'grok', 'workbuddy'] as const satisfies readonly AgentHistoryAgent[]
 
 /** 内置智能体展示名（动态 provider 名单点来源）：新增 AGENT_HISTORY_AGENTS 项时在此补标签。 */
 export const AGENT_HISTORY_AGENT_LABELS: Record<AgentHistoryAgent, string> = {
@@ -13,6 +13,8 @@ export const AGENT_HISTORY_AGENT_LABELS: Record<AgentHistoryAgent, string> = {
   qodercli: 'Qoder CLI',
   'qodercli-cn': 'Qoder CLI CN',
   grok: 'Grok CLI',
+  // 桌面端应用，没有命令行入口：只能读会话与转交，续聊/自动拉起一律不可用。
+  workbuddy: 'WorkBuddy',
 }
 
 export function agentHistoryAgentLabel(agent: string): string {

@@ -19,7 +19,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { AGENT_DISPATCH_ID_PATTERN, agentDispatchMarker } from '../../../../shared/agentHistory/dispatchMarker'
+import { AGENT_DISPATCH_ID_PATTERN, buildAgentHandoffLoadPrompt } from '../../../../shared/agentHistory/dispatchMarker'
 import type { AgentHistoryAgent } from '../../../../shared/types/agentHistory'
 import type { AgentHistoryHandoffCreateArgs, AgentHistoryHandoffMechanism, AgentHistoryHandoffPackageResult, AgentHistoryHandoffRecord, AgentHistoryHandoffStatus } from '../../../../shared/types/agentHistoryHandoff'
 import type { AgentHistoryCache } from '../cache/db'
@@ -50,6 +50,11 @@ export interface AgentHistoryHandoffDeps {
    * the AI Runtime chain (args array; WSL targets degrade to manual).
    */
   startTargetRuntime?: (input: { projectId: string; agent: string; initialPrompt: string; autoApprove: boolean }) => Promise<boolean>
+  /**
+   * 目标能不能自动拉起。仅桌面端智能体（provider 声明没有命令行入口）为 false：
+   * 直接按手动加载记账，不去盲试一个不存在的命令。
+   */
+  canAutoLaunch?: (agent: string) => boolean
 }
 
 interface HandoffDb {
@@ -77,6 +82,7 @@ function openHandoffDb(dbPath: string): HandoffDb {
       status TEXT NOT NULL,
       package_path TEXT,
       auto_approve INTEGER NOT NULL DEFAULT 0,
+      load_prompt TEXT,
       note TEXT
     );
   `)
@@ -87,6 +93,7 @@ function openHandoffDb(dbPath: string): HandoffDb {
   }
   ensureColumn('auto_approve', 'INTEGER NOT NULL DEFAULT 0')
   ensureColumn('note', 'TEXT')
+  ensureColumn('load_prompt', 'TEXT')
   const toRecord = (row: Record<string, unknown>): AgentHistoryHandoffRecord => ({
     id: String(row.id),
     createdAt: String(row.created_at),
@@ -102,11 +109,12 @@ function openHandoffDb(dbPath: string): HandoffDb {
     packagePath: row.package_path === null ? null : String(row.package_path),
     autoApprove: Number(row.auto_approve ?? 0) === 1,
     note: row.note === null || row.note === undefined ? undefined : String(row.note),
+    loadPrompt: row.load_prompt === null || row.load_prompt === undefined ? undefined : String(row.load_prompt),
   })
   return {
     create(record) {
-      db.prepare(`INSERT INTO handoffs (id, created_at, source_project_id, source_session_key, source_agent, source_title, target_agent, target_project_id, mode, mechanism, status, package_path, auto_approve, note)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      db.prepare(`INSERT INTO handoffs (id, created_at, source_project_id, source_session_key, source_agent, source_title, target_agent, target_project_id, mode, mechanism, status, package_path, auto_approve, note, load_prompt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         record.id,
         record.createdAt,
         record.sourceProjectId,
@@ -121,6 +129,7 @@ function openHandoffDb(dbPath: string): HandoffDb {
         record.packagePath,
         record.autoApprove ? 1 : 0,
         record.note ?? null,
+        record.loadPrompt ?? null,
       )
     },
     get(id) {
@@ -254,10 +263,17 @@ export function createAgentHistoryHandoffService(deps: AgentHistoryHandoffDeps) 
       // prompt referencing the package (Windows targets only in v1 — WSL
       // targets would need /mnt/<drive> path translation). Launch failure or
       // a WSL target degrades to manual: package exists, awaiting user load.
+      // 提示词无论是否拉起成功都进记录：桌面端目标收不到终端指令，用户复制这段自行粘贴。
+      const loadPrompt = buildAgentHandoffLoadPrompt({ id, packagePath })
       let status: AgentHistoryHandoffStatus = 'delivered'
       let effectiveMechanism: AgentHistoryHandoffMechanism = intendedMechanism
-      if (deps.startTargetRuntime) {
-        const loadPrompt = `${agentDispatchMarker(id)} 请先完整阅读并加载这份转交上下文文件：${packagePath}。其中包含前一智能体的会话摘要与任务背景，读完后再继续任务。`
+      // 目标只有桌面端（无命令行入口）时不必试拉：包已落盘，直接按手动加载记账。
+      const autoLaunchable = deps.canAutoLaunch?.(args.targetAgent) !== false
+      if (args.manual) {
+        // 会话页「复制转交内容」：打包落记录即可，不碰运行时，粘贴文本由渲染层从 loadPrompt 取。
+        effectiveMechanism = 'manual'
+        status = 'pending'
+      } else if (deps.startTargetRuntime && autoLaunchable) {
         try {
           const launched = await deps.startTargetRuntime({ projectId: args.targetProjectId, agent: args.targetAgent, initialPrompt: loadPrompt, autoApprove: Boolean(args.autoApprove) })
           if (!launched) {
@@ -286,6 +302,7 @@ export function createAgentHistoryHandoffService(deps: AgentHistoryHandoffDeps) 
         status,
         packagePath,
         autoApprove: Boolean(args.autoApprove),
+        loadPrompt,
         ...(args.note?.trim() ? { note: args.note.trim() } : {}),
       }
       db.create(record)

@@ -9,7 +9,7 @@ import { isCliTool } from '../../shared/aiRuntimeProfiles'
 import { projectIdFromPath } from '../../shared/rules'
 import type { AiRuntimeProfile, AppConfig, BrowserScreenshotViewerPayload, Capability, TranscriptImportedEvent } from '../../shared/types'
 import { agentHistoryAgentLabel } from '../../shared/types/agentHistory'
-import { resolveAgentLaunchTemplate } from './agent-history/agent-launch'
+import { isAgentLaunchable, resolveAgentLaunchTemplate } from './agent-history/agent-launch'
 import { createAgentHistoryDispatchMatchService } from './agent-history/dispatch-match'
 import { createFulltextSearchService } from './agent-history/fulltext/search-service'
 import { createAgentHistoryHandoffService } from './agent-history/handoff/handoff-service'
@@ -456,6 +456,8 @@ export function createAppServices(options: AppServicesOptions) {
       // 原始诉求（源会话第一条用户消息）从全文读取链路拿，provider 不支持时返回 null 由摘要层降级。
       readOpeningUserMessage: (input) => agentHistoryServiceRef.service.readOpeningUserMessage(input),
       getStorageDir: () => app.getPath('userData'),
+      // 目标能不能自动拉起由 provider 自己声明（仅桌面端 = 无命令行入口），避免盲试 spawn。
+      canAutoLaunch: (agent) => isAgentLaunchable(agent, agentHistoryServiceRef.providers),
       startTargetRuntime: async (input) => {
         // Prompt-injection: structured args array (position prompt), through
         // the same AI Runtime chain as resume — WSL targets degrade upstream.

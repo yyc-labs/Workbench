@@ -169,7 +169,6 @@ function DetailAiCommitPanel({
   const gitSnapshotPending = gitRepositoriesLoading || (!gitSnapshot && !gitSnapshotError)
   const isGitSnapshotChecking = gitSnapshotLoading || gitSnapshotPending
   const showBranchRemoteLoading = isGitSnapshotChecking || runningOperation === 'switch'
-  const showCommitHistoryLoading = isGitSnapshotChecking
   const {
     commits: historyCommits,
     hasMore: hasMoreCommits,
@@ -193,6 +192,9 @@ function DetailAiCommitPanel({
       }),
     [historyCommits, branch?.oid, branch?.upstreamOid, branch?.upstream, branch?.upstreamGone, branch?.ahead, branch?.behind],
   )
+  // light 快照不带 recentCommits，full 快照要等 idle 后才到；这段窗口沿用已有提交，
+  // 只有确实无历史可显示时才继续保留骨架，避免先闪一下“暂无提交”。
+  const showCommitHistoryLoading = isGitSnapshotChecking || (gitSnapshot?.snapshotKind === 'light' && !gitSnapshotError && commitHistoryItems.length === 0)
   const branchAhead = branch?.ahead ?? 0
   const branchBehind = branch?.behind ?? 0
   const hasUpstream = Boolean(branch?.upstream)
@@ -909,14 +911,13 @@ function DetailAiCommitPanel({
         <div className="flex h-full min-h-0 flex-col gap-3">
           <section className="flex min-h-0 flex-1 gap-3 overflow-hidden">
             {isCommitTreeCollapsed ? (
-              <CollapsedSidebarRail className="w-11 shrink-0" expandLabel={t('sidebar.expand')} onExpand={() => setIsCommitTreeCollapsed(false)}>
+              <CollapsedSidebarRail className="w-[72px] shrink-0" expandLabel={t('common.sidebar.expand')} onExpand={() => setIsCommitTreeCollapsed(false)} visible={activePane === 'aicommit'}>
                 {changedFiles.slice(0, 10).map((file) => (
                   <SidebarRailItem
                     key={file.path}
                     label={`${CHANGE_LETTER[file.kind]} ${file.path}`}
                     active={diffViewOpen && activeDiffFilePath === file.path}
                     onClick={() => {
-                      setIsCommitTreeCollapsed(false)
                       handleOpenDiffForFile(file.path)
                     }}
                     className={CHANGE_CLASS[file.kind]}
@@ -951,7 +952,7 @@ function DetailAiCommitPanel({
                   resizing={isCommitTreeResizing}
                   longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
                   className="absolute -right-3.5 top-1/2 z-20 -translate-y-1/2"
-                  ariaLabel={t('sidebar.collapse')}
+                  ariaLabel={t('common.sidebar.collapse')}
                 />
               </div>
             )}
@@ -978,6 +979,7 @@ function DetailAiCommitPanel({
                   onSaveConflict={handleSaveConflict}
                 />
                 <DetailAiCommitRightRail
+                  visible={activePane === 'aicommit'}
                   aiCommitBlockedReason={aiCommitBlockedReason}
                   aiCommitCanceling={aiCommitCanceling}
                   aiCommitStatus={aiCommitStatus}
@@ -997,9 +999,9 @@ function DetailAiCommitPanel({
                     void requestUndoAiCommit()
                   }}
                   sections={[
-                    { id: 'config', icon: SlidersHorizontal, title: t('detail.gitConfigTitle'), content: projectConfigCard },
-                    { id: 'branch', icon: GitBranch, title: currentBranch, content: branchCommitCard },
-                    { id: 'stash', icon: Archive, title: t('detail.stashListTitle'), content: stashCard },
+                    { id: 'config', icon: SlidersHorizontal, title: t('detail.gitConfigTitle'), railLabel: t('detail.rail.config'), content: projectConfigCard },
+                    { id: 'branch', icon: GitBranch, title: currentBranch, railLabel: t('detail.rail.branch'), content: branchCommitCard },
+                    { id: 'stash', icon: Archive, title: t('detail.stashListTitle'), railLabel: t('detail.rail.stash'), content: stashCard },
                   ]}
                 />
               </>

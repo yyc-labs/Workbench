@@ -68,6 +68,32 @@ test('golden: incremental continuation matches a full parse field-by-field', asy
   assert.equal(resumed.byteOffset, st2.size)
 })
 
+test('workbuddy: 迟到的 ai-title 行在增量续读里补上标题（与全量解析一致）', async () => {
+  const workbuddyMod = loadTsModule('src/core/electron/main/agent-history/providers/workbuddy/provider.ts')
+  const wbProvider = workbuddyMod.createWorkbuddyAgentHistoryProvider({ getHomeDir: () => tmpdir() })
+  const msg = (i, role, text) => JSON.stringify({ id: 'm' + i, timestamp: 1761000000000 + i * 1000, type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }], sessionId: 'wb-1' }) + '\n'
+  const root = mkdtempSync(join(tmpdir(), 'agent-history-inc-wb-'))
+  const file = join(root, 'wb.jsonl')
+  // 首轮解析时还没有 ai-title（只有助手回复 → 标题为空）。
+  writeFileSync(file, msg(1, 'assistant', '在的'))
+  const st1 = statSync(file)
+  const baselineSession = await wbProvider.parseSession({ agent: 'workbuddy', filePath: file, mtimeMs: st1.mtimeMs, sizeBytes: st1.size }, localFs)
+  assert.equal(baselineSession.title, null)
+
+  const { hashFileByChunks } = incrementalMod
+  const prefixHash = await hashFileByChunks(localFs, file, st1.size)
+  writeFileSync(file, msg(1, 'assistant', '在的') + msg(2, 'user', '做个动画') + JSON.stringify({ id: 't1', timestamp: 1761000090000, type: 'ai-title', aiTitle: '全屏播放动画', sessionId: 'wb-1' }) + '\n')
+  const st2 = statSync(file)
+
+  const resumed = await wbProvider.parseIncremental({ agent: 'workbuddy', filePath: file, mtimeMs: st2.mtimeMs, sizeBytes: st2.size }, localFs, { session: baselineSession, byteOffset: st1.size, prefixHash })
+  assert.ok(resumed, '纯追加必须走通增量')
+  const full = await wbProvider.parseSession({ agent: 'workbuddy', filePath: file, mtimeMs: st2.mtimeMs, sizeBytes: st2.size }, localFs)
+  assert.equal(resumed.session.title, '全屏播放动画')
+  assert.equal(resumed.session.title, full.title)
+  assert.equal(resumed.session.messageCount, full.messageCount)
+  assert.deepEqual(resumed.session.previewMessages, full.previewMessages)
+})
+
 test('counterexample: same-size mid-file rewrite falls back to full (hash mismatch)', async () => {
   const root = mkdtempSync(join(tmpdir(), 'agent-history-inc-'))
   const file = join(root, 's.jsonl')

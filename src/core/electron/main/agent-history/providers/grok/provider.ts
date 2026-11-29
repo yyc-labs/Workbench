@@ -6,7 +6,8 @@
  * back from the path. Parsing: top-level type=user rows carry content block
  * arrays, assistant rows carry a plain string; system/reasoning rows skip.
  * The session id is the containing directory name (no id field inside rows).
- * Resume + incremental read stay off until verified against the real CLI.
+ * Resume is enabled from `grok --help` (`-r, --resume [<SESSION_ID>]`);
+ * incremental read stays off until verified.
  */
 import { builtinAgentLaunchTemplate } from '../../../../../shared/agentHistory/agentLaunch'
 import { AGENT_HISTORY_LIMITS, type AgentHistoryProjectContext, type AgentHistorySession } from '../../../../../shared/types/agentHistory'
@@ -16,9 +17,11 @@ import { readSessionMessagePage } from '../../fulltext/extract'
 import { identityForNamespace } from '../../path-normalizer'
 import { createSessionKey } from '../../session-identity'
 import { createSessionAccumulator, parseJsonLine, readJsonlLines } from '../shared/jsonl-parser'
+import { isSystemInjectedText } from '../shared/row-shapes'
 import { AgentHistoryFileError, type AgentHistoryProvider, type DiscoverResult, type ParseSessionOptions, type SessionCandidate } from '../types'
 
-export const GROK_PARSER_VERSION = 1
+// v2：整段系统注入行归系统卡（与分页读取同一归类），旧缓存需失效重解析。
+export const GROK_PARSER_VERSION = 2
 
 const TITLE_MAX_LENGTH = 120
 const SESSION_FILE_NAME = 'chat_history.jsonl'
@@ -77,7 +80,8 @@ function sessionIdFromPath(filePath: string): string | null {
 export function createGrokAgentHistoryProvider(deps: { getHomeDir: () => string }): AgentHistoryProvider {
   return {
     id: 'grok',
-    capabilities: { preview: true, fullTranscript: true, incrementalRead: false, nativeResume: false },
+    // `grok --help` 里有 `-r, --resume [<SESSION_ID>]`，会话 id 取自目录名，形状对得上。
+    capabilities: { preview: true, fullTranscript: true, incrementalRead: false, nativeResume: true },
     launch: builtinAgentLaunchTemplate('grok'),
     parserVersion: GROK_PARSER_VERSION,
     readMessages: (candidate, dataSource, before, limit) => readSessionMessagePage(dataSource, 'grok', candidate.filePath, before, limit),
@@ -120,8 +124,10 @@ export function createGrokAgentHistoryProvider(deps: { getHomeDir: () => string 
           accumulator.touch(row.timestamp)
           const text = textFromContent(row.content)
           if (text) {
-            accumulator.addMessage({ role: 'user', text, timestamp: row.timestamp })
-            if (title === null) title = titleText(text)
+            // 整段系统注入不是人敲的话：归系统卡，不丢弃也不抢标题（与分页读取同一归类）。
+            const injected = isSystemInjectedText(text)
+            accumulator.addMessage({ role: injected ? 'system' : 'user', text, timestamp: row.timestamp })
+            if (!injected && title === null) title = titleText(text)
           }
         } else if (row.type === 'assistant') {
           accumulator.touch(row.timestamp)

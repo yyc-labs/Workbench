@@ -192,6 +192,45 @@ test('workdays-only skips New Year and plain weekends but runs on makeup workday
   everyDay.scheduler.stop()
 })
 
+test('workday decision is cached per day: one lookup and one log per day', async () => {
+  let lookups = 0
+  const isWorkday = (date) => {
+    lookups++
+    return date !== '2026-01-15'
+  }
+  const ctx = setup({
+    actions: [action({ calendarMode: 'workdays-only' })],
+    clock: new Date(2026, 0, 15, 9, 0, 0),
+    isWorkday,
+  })
+  const debugs = []
+  const originalDebug = console.debug
+  console.debug = (...args) => debugs.push(args.join(' '))
+  try {
+    ctx.scheduler.start()
+    await flush()
+    assert.equal(lookups, 1)
+    assert.equal(debugs.length, 1)
+    assert.equal(ctx.executeCalls.length, 0)
+
+    // 同一天后续 tick 复用结果，不重复判定、不再刷日志。
+    ctx.advance(60_000)
+    await ctx.fireDue()
+    assert.equal(lookups, 1)
+    assert.equal(debugs.length, 1)
+
+    // 跨天重新判定；工作日正常执行，非工作日日志不会重复出现。
+    ctx.advance(new Date(2026, 0, 16, 9, 0, 0).getTime() - new Date(2026, 0, 15, 9, 1, 0).getTime())
+    await ctx.fireDue()
+    assert.equal(lookups, 2)
+    assert.equal(debugs.length, 1)
+    assert.equal(ctx.executeCalls.length, 1)
+  } finally {
+    console.debug = originalDebug
+    ctx.scheduler.stop()
+  }
+})
+
 test('a schedule created mid-day does not back-fill its earlier time point', async () => {
   // 复现用户场景：应用从早上就在运行，14:47 才创建「每天 09:00、18:00」日程。
   // 14:48 的普通 tick 不得补跑早已错过的 09:00（超过 5 分钟宽限窗口）。

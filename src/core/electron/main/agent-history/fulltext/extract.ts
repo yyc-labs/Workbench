@@ -10,8 +10,9 @@
 
 import type { AgentHistoryAgent } from '../../../../shared/types/agentHistory'
 import type { AgentHistoryDataSource } from '../datasource/types'
-import { readJsonlLines, parseJsonLine } from '../providers/shared/jsonl-parser'
 import { appendConfiguredAgentHistoryAttachments } from '../providers/codebuddy/attachments'
+import { parseJsonLine, readJsonlLines } from '../providers/shared/jsonl-parser'
+import { isClaudeCompactSummaryRow, isClaudeStyleAgent, isCodebuddyStyleAgent, isSystemInjectedText } from '../providers/shared/row-shapes'
 
 export interface IndexedMessage {
   role: string
@@ -42,17 +43,17 @@ export async function readSessionMessagePage(dataSource: AgentHistoryDataSource,
   return { messages, total }
 }
 
-/** 行 → 消息：与分页读取共用同一套过滤（codex 的环境说明不算用户诉求）。 */
+/** 行 → 消息：与各家 provider 解析同一套归类（系统注入行归系统卡，不丢弃也不冒充用户）。 */
 function readRowMessage(agent: AgentHistoryAgent, line: string): { role: 'user' | 'assistant' | 'system'; text: string; timestamp: string | null } | null {
   const row = parseJsonLine<RowLike>(line)
   if (!row || (agent === 'codex' && row.payload?.role !== 'user' && row.payload?.role !== 'assistant' && row.payload?.role !== 'developer')) return null
   const parsed = extractRowMessage(agent, row)
-  const attachments = agent === 'codebuddy' ? appendConfiguredAgentHistoryAttachments(row) : ''
+  const attachments = isCodebuddyStyleAgent(agent) ? appendConfiguredAgentHistoryAttachments(row) : ''
   if (!parsed?.text && !attachments) return null
-  if (agent === 'codex' && parsed?.role === 'user' && (parsed.text.startsWith('<user_instructions>') || parsed.text.startsWith('<environment_context>') || parsed.text.startsWith('<ENVIRONMENT_CONTEXT>'))) return null
   const timestamp = typeof row.timestamp === 'number' ? new Date(row.timestamp).toISOString() : typeof row.timestamp === 'string' ? row.timestamp : null
-  const role: 'user' | 'assistant' | 'system' = agent === 'codex' && row.payload?.role === 'developer' ? 'system' : ((parsed?.role ?? 'user') as 'user' | 'assistant')
   const text = attachments + (parsed?.text ?? '')
+  const injected = agent === 'codex' && row.payload?.role === 'developer' ? true : isSystemInjectedText(text)
+  const role: 'user' | 'assistant' | 'system' = parsed?.role === 'assistant' ? 'assistant' : parsed?.role === 'system' || injected ? 'system' : 'user'
   return { role, text, timestamp }
 }
 
@@ -77,6 +78,7 @@ interface RowLike {
   role?: unknown
   timestamp?: unknown
   isSidechain?: unknown
+  isCompactSummary?: unknown
   message?: { role?: unknown; content?: unknown }
   payload?: { type?: unknown; role?: unknown; content?: unknown }
   content?: unknown
@@ -101,10 +103,15 @@ function roleOf(value: unknown): string {
 
 /** Row → message for the known rollout formats (mirrors each provider's parser whitelist). */
 export function extractRowMessage(agent: AgentHistoryAgent, row: RowLike): IndexedMessage | null {
-  if (agent === 'claude' || agent === 'qodercli' || agent === 'qodercli-cn') {
+  if (isClaudeStyleAgent(agent)) {
     if (row.type !== 'user' && row.type !== 'assistant') return null
     if (row.type === 'user' && row.isSidechain === true) return null
     const content = row.message?.content
+    // 压缩摘要记在 user 行上但由模型生成：照 provider 的规矩归系统卡。
+    if (row.type === 'user' && isClaudeCompactSummaryRow(row)) {
+      const summary = typeof content === 'string' ? content.trim() : textFromContent(content)
+      return summary ? { role: 'system', text: summary } : null
+    }
     if (typeof content === 'string') return { role: roleOf(row.message?.role), text: content.trim() }
     const text = textFromContent(content)
     if (!text) return null
@@ -116,11 +123,12 @@ export function extractRowMessage(agent: AgentHistoryAgent, row: RowLike): Index
     if (!text) return null
     return { role: roleOf(row.type), text }
   }
-  if (agent === 'codebuddy') {
+  if (isCodebuddyStyleAgent(agent)) {
     if (row.type !== 'message') return null
     const text = textFromContent(row.content)
     if (!text) return null
-    return { role: roleOf(row.role), text }
+    const role = row.role === 'assistant' ? 'assistant' : isSystemInjectedText(text) ? 'system' : 'user'
+    return { role, text }
   }
   // codex
   if (row.type !== 'response_item' || row.payload?.type !== 'message') return null

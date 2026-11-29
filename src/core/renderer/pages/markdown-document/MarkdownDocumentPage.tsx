@@ -325,7 +325,8 @@ export function MarkdownDocumentPage() {
           </aside>
         ) : (
           <button type="button" className="markdown-document-sidebar-rail markdown-document-sidebar-rail--expand" onClick={() => setSidebarCollapsed(false)} aria-label={t('markdownDocument.expandSidebar')} title={t('markdownDocument.expandSidebar')}>
-            <ChevronRight className="h-3.5 w-3.5" />
+            <ChevronRight className="h-4 w-4" strokeWidth={1.8} />
+            <span className="markdown-document-sidebar-rail-label">{t('common.sidebar.expandShort')}</span>
           </button>
         )}
         <main className="markdown-document-main surface-card">
