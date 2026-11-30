@@ -1995,14 +1995,15 @@ export interface ProjectTreeChangedEvent {
 }
 
 /**
- * 聚焦文件的外部内容变更通知：renderer 声明「当前打开的是哪个文件」后，
- * 主进程 watcher 只在该文件被编辑器之外的写入改动时推送，替代 renderer 侧的 mtime 轮询。
+ * 关注文件的外部内容变更通知：renderer 声明「当前打开的是哪个文件」（focus）或
+ * 「这批文件的内容我也要感知」（trackFiles，如 .yscene 场景引用的多个 SVG 模块）后，
+ * 主进程只在被关注的文件被编辑器之外的写入改动时推送，替代 renderer 侧的 mtime 轮询。
  * 自身保存不产生事件（写入前已在主进程登记 mtime 基线）。
  */
 export interface ProjectFileExternalChangeEvent {
-  /** focus 注册时传入的 projectPath 原样回填，供 renderer 匹配当前项目 */
+  /** focus/track 注册时传入的 projectPath 原样回填，供 renderer 匹配当前项目 */
   projectPath: string
-  /** 变更文件的 posix 相对路径，与 focus 注册值一致 */
+  /** 变更文件的 posix 相对路径，与 focus/track 注册值一致 */
   relativePath: string
 }
 
@@ -2018,7 +2019,7 @@ export interface ProjectFileAutoLoadDecision {
   limit: number
 }
 
-export type ProjectFilePreviewKind = 'text' | 'markdown' | 'image' | 'html' | 'pdf' | 'docx' | 'video' | 'audio' | 'csv' | 'unsupported' | 'excluded'
+export type ProjectFilePreviewKind = 'text' | 'markdown' | 'image' | 'html' | 'pdf' | 'docx' | 'video' | 'audio' | 'csv' | 'yscene' | 'unsupported' | 'excluded'
 
 /** unsupported 结果的具体原因：类型本身不支持，或超过自动预览大小上限。 */
 export type ProjectFileUnsupportedReason = 'unsupported-kind' | 'size-limit'

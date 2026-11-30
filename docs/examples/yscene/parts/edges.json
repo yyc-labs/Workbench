@@ -1,0 +1,38 @@
+[
+  // 连线只引用实例 + 端口 id，因此可以整段搬到任何片段里而不改内容。
+  {
+    "id": "renderer-to-preload",
+    "from": { "instance": "renderer-main", "port": "bridge" },
+    "to": { "instance": "preload-main", "port": "from" },
+    "label": "window.electronAPI",
+    "routing": "straight"
+  },
+  {
+    "id": "preload-to-main",
+    "from": { "instance": "preload-main", "port": "invoke" },
+    "to": { "instance": "main-main", "port": "ipc" },
+    "label": "ipcRenderer.invoke",
+    "routing": "straight"
+  },
+  {
+    "id": "main-to-runtime",
+    "from": { "instance": "main-main", "port": "service" },
+    "to": { "instance": "runtime-main", "port": "entry" },
+    "label": "环境选择",
+    "routing": "orthogonal"
+  },
+  {
+    "id": "runtime-to-store",
+    "from": { "instance": "runtime-main", "port": "out" },
+    "to": { "instance": "store-main", "port": "write" },
+    "label": "读写项目文件",
+    "routing": "orthogonal"
+  },
+  {
+    "id": "runtime-to-wsl",
+    "from": { "instance": "runtime-main", "port": "wsl" },
+    "to": { "instance": "wsl-missing", "port": "main" },
+    "label": "tmux · ssh",
+    "routing": "orthogonal"
+  }
+]

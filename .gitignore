@@ -49,6 +49,8 @@ docs/*
 !docs/guides/**
 !docs/reference/
 !docs/reference/**
+!docs/examples/
+!docs/examples/**
 !docs/release/
 !docs/release/**
 !docs/development/

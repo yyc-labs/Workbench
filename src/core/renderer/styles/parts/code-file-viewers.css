@@ -516,3 +516,267 @@
   background: var(--color-background);
   z-index: 1;
 }
+
+/* ── YScene 场景预览 ─────────────────────────────────────────────── */
+
+.scene-viewer-body {
+  position: relative;
+  z-index: 0;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 场景内容按自身尺寸铺开，缩放交给 ZoomPanViewport 的画布。 */
+.scene-canvas-wrap {
+  width: max-content;
+  height: max-content;
+}
+
+/* 片段读取是异步的，首帧给一句居中占位，别让人误以为场景本身是空的。 */
+.scene-loading-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--color-muted-foreground);
+  pointer-events: none;
+}
+
+.scene-svg {
+  display: block;
+  overflow: visible;
+}
+
+.scene-module-svg {
+  display: block;
+}
+
+.scene-edge-path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--color-muted-foreground) 62%, transparent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition:
+    stroke 140ms var(--spring),
+    stroke-width 140ms var(--spring),
+    opacity 140ms var(--spring);
+}
+
+/* 命中层：只在透明粗线上接受指针，模块自身的悬停与点击不受连线影响。 */
+.scene-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  cursor: pointer;
+}
+
+/* 半透明底衬让交叉连线仍可分辨，同时勾出与模块边框的分界。 */
+.scene-edge-halo {
+  fill: none;
+  stroke: var(--color-background-subtle);
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.85;
+}
+
+.scene-edge-arrow {
+  fill: color-mix(in srgb, var(--color-muted-foreground) 62%, transparent);
+}
+
+.scene-edge-arrow.is-active {
+  fill: var(--color-primary);
+}
+
+/* 悬停只做「变实变粗」，主色留给点击后的关联高亮。 */
+.scene-edge:hover .scene-edge-path {
+  stroke: color-mix(in srgb, var(--color-muted-foreground) 88%, transparent);
+  stroke-width: 2.2;
+}
+
+.scene-edge.is-active .scene-edge-path {
+  stroke: var(--color-primary);
+  stroke-width: 2.1;
+}
+
+.scene-edge-label-text {
+  fill: var(--color-muted-foreground);
+  font-family: inherit;
+  text-anchor: middle;
+  dominant-baseline: middle;
+}
+
+/* 标签给一枚实心小胶囊：SVG 里做不了 backdrop 模糊，用 solid 面保证线彻底不透过来，文字才不会被交叉连线糊住。 */
+.scene-edge-label-bg {
+  fill: var(--color-card-solid);
+  stroke: var(--color-border);
+  stroke-width: 1;
+}
+
+/* 端口锚点：空心小圆，落在模块边框上表示线确实接在端口，而不是悬空起笔。 */
+.scene-port-dot {
+  fill: var(--color-background-subtle);
+  stroke: color-mix(in srgb, var(--color-muted-foreground) 62%, transparent);
+  stroke-width: 1.4;
+  transition: opacity 140ms var(--spring);
+}
+
+.scene-module {
+  transition: opacity 140ms var(--spring);
+}
+
+.scene-edge.is-dimmed,
+.scene-edge-label.is-dimmed,
+.scene-module.is-dimmed,
+.scene-port-dot.is-dimmed {
+  opacity: 0.22;
+}
+
+.scene-module-placeholder rect {
+  fill: color-mix(in srgb, var(--color-muted-foreground) 7%, transparent);
+  stroke: var(--color-border);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+}
+
+.scene-module-placeholder text {
+  fill: var(--color-muted-foreground);
+  font-family: inherit;
+}
+
+.scene-module-placeholder.is-error rect {
+  fill: color-mix(in srgb, var(--color-warning) 9%, transparent);
+  stroke: color-mix(in srgb, var(--color-warning) 55%, transparent);
+  stroke-dasharray: none;
+}
+
+.scene-module-placeholder.is-error text {
+  fill: color-mix(in srgb, var(--color-warning) 70%, var(--color-foreground));
+}
+
+.scene-module-placeholder-detail {
+  opacity: 0.8;
+}
+
+/* 诊断卡贴在工具条下方，属于场景自身的状态，不占用文档流。 */
+.scene-diagnostics-card {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  z-index: 3;
+  width: min(420px, calc(100% - 28px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-popover) 92%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--shadow-popover);
+}
+
+.scene-diagnostics-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.scene-diagnostics-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.scene-diagnostics-close {
+  border: 0;
+  background: none;
+  color: var(--color-muted-foreground);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.scene-diagnostics-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scene-diagnostic {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.scene-diagnostic-code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-muted-foreground) 12%, transparent);
+  color: var(--color-muted-foreground);
+  white-space: nowrap;
+  align-self: start;
+}
+
+.scene-diagnostic.is-error .scene-diagnostic-code {
+  background: color-mix(in srgb, var(--color-destructive) 14%, transparent);
+  color: var(--color-destructive);
+}
+
+.scene-diagnostic.is-warning .scene-diagnostic-code {
+  background: color-mix(in srgb, var(--color-warning) 16%, transparent);
+  color: var(--color-warning);
+}
+
+.scene-diagnostic-message {
+  color: var(--color-foreground);
+  word-break: break-word;
+}
+
+.scene-diagnostic-path {
+  grid-column: 2;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-muted-foreground);
+}
+
+.scene-diagnostics-foot {
+  margin: 0;
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+}
+
+/* show-tooltip 的浮层：跟随指针，脱离 SVG 缩放，保证可读字号。 */
+.scene-tooltip {
+  position: fixed;
+  z-index: 10800;
+  pointer-events: none;
+  padding: 8px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-popover) 94%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--shadow-popover);
+  color: var(--color-popover-foreground);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

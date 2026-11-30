@@ -21,6 +21,19 @@ export function createProjectFileInvokeApi() {
 
     focusProjectFile: (projectPath: string, relativePath: string | null) => ipcRenderer.invoke(IPC.PROJECT_FILE_FOCUS, projectPath, relativePath),
 
+    /**
+     * 关注一批文件的内容变更（返回释放函数）：场景入口 + 它引用的模块文件需要同时感知外部写入，
+     * 事件仍走 onProjectFileExternalChange，与聚焦文件共用主进程侧的防抖与自写抑制语义。
+     */
+    watchProjectFileContents: (projectPath: string, relativePaths: string[]) => {
+      const paths = Array.from(new Set(relativePaths.filter((value) => typeof value === 'string' && value.length > 0)))
+      if (paths.length === 0) return () => undefined
+      void ipcRenderer.invoke(IPC.PROJECT_FILE_TRACK_FILES, projectPath, paths)
+      return () => {
+        void ipcRenderer.invoke(IPC.PROJECT_FILE_UNTRACK_FILES, projectPath, paths)
+      }
+    },
+
     searchProjectFiles: (projectPath: string, query: string, folderRelativePath?: string) => ipcRenderer.invoke(IPC.PROJECT_FILE_SEARCH, projectPath, query, folderRelativePath),
 
     searchProjectDirectories: (projectPath: string, query: string, folderRelativePath?: string) => ipcRenderer.invoke(IPC.PROJECT_FILE_SEARCH_DIRECTORIES, projectPath, query, folderRelativePath) as Promise<ProjectFileNode[]>,

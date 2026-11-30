@@ -1,0 +1,106 @@
+{
+  "type": "workbench-yscene",
+  "schemaVersion": 1,
+  "scene": {
+    "id": "workbench-ipc-flow",
+    "title": "一次 IPC 调用的时序",
+    "layout": { "mode": "manual" }
+  },
+  "modules": [
+    {
+      "id": "renderer",
+      "src": "./modules/renderer.svg",
+      "viewBox": "0 0 480 260",
+      "title": "渲染层",
+      "ports": { "call": { "x": 480, "y": 130, "side": "right" } }
+    },
+    {
+      "id": "preload",
+      "src": "./modules/preload.svg",
+      "viewBox": "0 0 480 260",
+      "title": "Preload",
+      "ports": {
+        "recv": { "x": 0, "y": 130, "side": "left" },
+        "send": { "x": 480, "y": 130, "side": "right" }
+      }
+    },
+    {
+      "id": "main",
+      "src": "./modules/main.svg",
+      "viewBox": "0 0 480 260",
+      "title": "Main",
+      "ports": {
+        "recv": { "x": 0, "y": 130, "side": "left" },
+        "dispatch": { "x": 240, "y": 260, "side": "bottom" }
+      }
+    },
+    {
+      "id": "runtime",
+      "src": "./modules/runtime.svg",
+      "viewBox": "0 0 480 260",
+      "title": "Runtime",
+      "ports": { "run": { "x": 240, "y": 0, "side": "top" } }
+    }
+  ],
+  "instances": [
+    { "id": "step-1", "module": "renderer", "position": { "x": 0, "y": 0 }, "size": { "width": 480, "height": 260 } },
+    { "id": "step-2", "module": "preload", "position": { "x": 620, "y": 0 }, "size": { "width": 480, "height": 260 } },
+    { "id": "step-3", "module": "main", "position": { "x": 1240, "y": 0 }, "size": { "width": 480, "height": 260 } },
+    { "id": "step-4", "module": "runtime", "position": { "x": 1240, "y": 420 }, "size": { "width": 480, "height": 260 } }
+  ],
+  "edges": [
+    {
+      "id": "step-1-2",
+      "from": { "instance": "step-1", "port": "call" },
+      "to": { "instance": "step-2", "port": "recv" },
+      "label": "① store action 调用 electronAPI",
+      "routing": "straight"
+    },
+    {
+      "id": "step-2-3",
+      "from": { "instance": "step-2", "port": "send" },
+      "to": { "instance": "step-3", "port": "recv" },
+      "label": "② ipcRenderer.invoke",
+      "routing": "straight"
+    },
+    {
+      "id": "step-3-4",
+      "from": { "instance": "step-3", "port": "dispatch" },
+      "to": { "instance": "step-4", "port": "run" },
+      "label": "③ domain 服务 → 进程执行",
+      "routing": "orthogonal"
+    }
+  ],
+  "interactions": [
+    {
+      "target": { "instance": "step-3", "element": "card" },
+      "event": "hover",
+      "action": "show-tooltip",
+      "payload": { "text": "渲染层拿到的只是结果，能力实现留在主进程 domain 里" }
+    },
+    {
+      "target": { "instance": "step-3", "element": "row-runner" },
+      "event": "dblclick",
+      "action": "navigate-to",
+      "payload": { "scene": "./architecture.yscene", "title": "返回架构场景" }
+    },
+    {
+      "target": { "instance": "step-3" },
+      "event": "click",
+      "action": "open-inspector",
+      "payload": { "document": "./details/main.md", "title": "主进程 Main" }
+    },
+    {
+      "target": { "instance": "step-1" },
+      "event": "click",
+      "action": "open-inspector",
+      "payload": { "document": "./details/renderer.md", "title": "渲染层 Renderer" }
+    },
+    {
+      "target": { "instance": "step-4" },
+      "event": "click",
+      "action": "open-inspector",
+      "payload": { "document": "./details/runtime.md", "title": "Runtime 编排" }
+    }
+  ]
+}

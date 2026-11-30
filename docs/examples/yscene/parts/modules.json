@@ -1,0 +1,56 @@
+[
+  // 模块清单：src 与 viewBox 都相对本片段所在目录（parts/）解析，这是协议硬规则。
+  {
+    "id": "renderer",
+    "src": "../modules/renderer.svg",
+    "viewBox": "0 0 480 260",
+    "title": "渲染层",
+    "ports": { "bridge": { "x": 480, "y": 130, "side": "right" } }
+  },
+  {
+    "id": "preload",
+    "src": "../modules/preload.svg",
+    "viewBox": "0 0 480 260",
+    "title": "预加载",
+    "ports": {
+      "from": { "x": 0, "y": 130, "side": "left" },
+      "invoke": { "x": 480, "y": 130, "side": "right" }
+    }
+  },
+  {
+    "id": "main",
+    "src": "../modules/main.svg",
+    "viewBox": "0 0 480 260",
+    "title": "主进程",
+    "ports": {
+      "ipc": { "x": 0, "y": 130, "side": "left" },
+      "service": { "x": 240, "y": 260, "side": "bottom" }
+    }
+  },
+  {
+    "id": "runtime",
+    "src": "../modules/runtime.svg",
+    "viewBox": "0 0 480 260",
+    "title": "Runtime 编排",
+    "ports": {
+      "entry": { "x": 240, "y": 0, "side": "top" },
+      "out": { "x": 480, "y": 130, "side": "right" },
+      "wsl": { "x": 0, "y": 130, "side": "left" }
+    }
+  },
+  {
+    "id": "store",
+    "src": "../modules/store.svg",
+    "viewBox": "0 0 480 260",
+    "title": "项目状态源",
+    "ports": { "write": { "x": 0, "y": 130, "side": "left" } }
+  },
+  {
+    // 故意缺文件：验证「单个模块失败只影响这一格」的局部降级
+    "id": "wsl-bridge",
+    "src": "../modules/wsl-bridge.svg",
+    "viewBox": "0 0 480 260",
+    "title": "WSL Bridge（缺文件演示）",
+    "ports": { "main": { "x": 480, "y": 130, "side": "right" } }
+  }
+]

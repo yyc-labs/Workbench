@@ -1,7 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { captureScrollableContentToClipboard } from '../lib/scrollableContentCapture'
+import { captureScrollableContentToClipboard, STRUCTURED_CAPTURE_BODY_CLASS } from '../lib/scrollableContentCapture'
 
 type CaptureStatus = 'idle' | 'running' | 'success' | 'error'
+
+// Blocks deferred by MarkdownPreviewVisibilityProvider (structured divs,
+// mermaid SVGs, images) must exist before the pixel-grab loop scrolls through
+// the surface, otherwise the screenshot stitches in skeletons.
+const CAPTURE_DEFERRED_READY_SELECTOR = ['.code-markdown-visibility-placeholder', '.code-markdown-mermaid-loading', '.code-markdown-image-placeholder', '[aria-busy="true"]'].join(', ')
+const CAPTURE_PREPARE_POLL_MS = 120
+const CAPTURE_PREPARE_TIMEOUT_MS = 5_000
+
+function hasDeferredMarkdownRender(scope: HTMLElement): boolean {
+  return Boolean(scope.querySelector(CAPTURE_DEFERRED_READY_SELECTOR))
+}
+
+async function waitForDeferredMarkdownRender(scope: HTMLElement | null): Promise<void> {
+  if (!scope || !hasDeferredMarkdownRender(scope)) return
+  const deadline = Date.now() + CAPTURE_PREPARE_TIMEOUT_MS
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => window.setTimeout(resolve, CAPTURE_PREPARE_POLL_MS))
+    if (!hasDeferredMarkdownRender(scope)) return
+  }
+  // Timed out (e.g. a very slow mermaid queue): capture whatever rendered so
+  // the button still produces an image instead of failing outright.
+}
 
 export function useScrollableContentCapture() {
   const targetRef = useRef<HTMLDivElement | null>(null)
@@ -30,6 +52,15 @@ export function useScrollableContentCapture() {
     setStatus('running')
 
     try {
+      // Promote lazily rendered blocks first (the visibility provider honors
+      // this body class), then let the pixel pipeline run on the full DOM.
+      document.body.classList.add(STRUCTURED_CAPTURE_BODY_CLASS)
+      try {
+        await waitForDeferredMarkdownRender(contentRef.current ?? target)
+      } finally {
+        document.body.classList.remove(STRUCTURED_CAPTURE_BODY_CLASS)
+      }
+
       await captureScrollableContentToClipboard(target, {
         contentElement: contentRef.current,
       })

@@ -84,7 +84,13 @@ export function FileImageViewer({ src, projectPath, relativePath, monacoTheme }:
       ) : (
         <ZoomPanViewport resetKey={`${src}:${loadedAt}`}>
           <div className="code-file-viewer-image-canvas">
+            {/* key={src}: switching files must not reuse the <img> node. The
+                svg intrinsic-size pin writes inline width/height imperatively,
+                and React never clears them on a src change — a reused node
+                keeps the previous svg's box, so the viewport's reset fit would
+                measure (and inherit) the old file's zoom. */}
             <img
+              key={src}
               src={src}
               alt={relativePath}
               draggable={false}

@@ -191,6 +191,8 @@ export const IPC = {
   PROJECT_FILE_TREE_WATCH_STOP: 'project-file:tree-watch-stop',
   PROJECT_FILE_TREE_CHANGED: 'project-file:tree-changed',
   PROJECT_FILE_FOCUS: 'project-file:focus',
+  PROJECT_FILE_TRACK_FILES: 'project-file:track-files',
+  PROJECT_FILE_UNTRACK_FILES: 'project-file:untrack-files',
   PROJECT_FILE_EXTERNAL_CHANGE: 'project-file:external-change',
   MARKDOWN_DOCUMENT_SELECT: 'markdown-document:select',
   MARKDOWN_DOCUMENT_READ: 'markdown-document:read',

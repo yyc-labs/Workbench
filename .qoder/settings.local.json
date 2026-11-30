@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls -R \"D:/tools/ide-electron/src/core/renderer/pages/code/scene/\"; echo ===; wc -l D:/tools/ide-electron/src/core/renderer/pages/code/scene/*.ts)"
+    ]
+  }
+}

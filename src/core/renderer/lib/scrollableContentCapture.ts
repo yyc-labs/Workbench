@@ -1,4 +1,9 @@
-const DEFAULT_CAPTURE_BODY_CLASS = 'structured-capture-active'
+// Body class marking an in-flight structured capture; the markdown visibility
+// providers honor it as a temporary force-render-all so deferred blocks exist
+// before pixels are grabbed (see code.markdownVisibility + hooks).
+export const STRUCTURED_CAPTURE_BODY_CLASS = 'structured-capture-active'
+
+const DEFAULT_CAPTURE_BODY_CLASS = STRUCTURED_CAPTURE_BODY_CLASS
 const DEFAULT_SETTLE_DELAY_MS = 40
 const DEFAULT_SETTLE_FRAME_COUNT = 2
 const CAPTURE_CONTENT_PADDING_CSS = 5

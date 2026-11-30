@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { ProjectFileServiceError, byteOffsetToUtf16Index, filterListedFilePaths, fuzzyPathMatch, normalizeContentSearchIncludeGlobs, normalizeImageExtension, normalizeListedRelativePath, normalizeRelativeInput, shouldSkipListedFilePath, validateRelativePathLooksSafe } =
+const { ProjectFileServiceError, byteOffsetToUtf16Index, filterListedFilePaths, fuzzyPathMatch, inferLanguageFromPath, inferPreviewKindFromPath, normalizeContentSearchIncludeGlobs, normalizeImageExtension, normalizeListedRelativePath, normalizeRelativeInput, shouldSkipListedFilePath, validateRelativePathLooksSafe } =
   loadTsModule('src/core/electron/main/project-file/shared.ts')
 
 test('byteOffsetToUtf16Index 将 rg 的字节偏移转换为字符索引', () => {
@@ -55,4 +55,11 @@ test('project file helpers normalize image extensions, search globs, and fuzzy p
   assert.deepEqual(normalizeContentSearchIncludeGlobs([' **/*.ts ', '', '**/*.ts', null, '**/*.tsx']), ['**/*.ts', '**/*.tsx'])
   assert.equal(fuzzyPathMatch('cwp', 'src/core/renderer/pages/code/CodeWorkspacePanel.tsx'), true)
   assert.equal(fuzzyPathMatch('zzzz', 'src/core/renderer/pages/code/CodeWorkspacePanel.tsx'), false)
+})
+
+test('.yscene 走文本读取链路并按 json 高亮，模块 SVG 仍是独立图片预览', () => {
+  assert.equal(inferPreviewKindFromPath('docs/examples/yscene/architecture.yscene'), 'yscene')
+  assert.equal(inferLanguageFromPath('docs/examples/yscene/architecture.yscene'), 'json')
+  assert.equal(inferPreviewKindFromPath('docs/examples/yscene/modules/renderer.svg'), 'image')
+  assert.equal(inferPreviewKindFromPath('package.json'), 'text')
 })

@@ -1,22 +1,35 @@
-import { type MutableRefObject, type ReactNode, type Ref, useEffect, useRef } from 'react'
-import { computeFitZoom } from '../lib/computeFitZoom'
+import { type MutableRefObject, type ReactNode, type Ref, useCallback, useEffect, useRef } from 'react'
+import { clampWheelZoom, computeFitZoom, WHEEL_ZOOM_COMMIT_IDLE_MS } from '../lib/computeFitZoom'
 import { isSvgImageSrc } from '../lib/svgImageIntrinsicSize'
+
+/** 命令式视口入口：给需要「适应窗口 / 还原缩放 / 定位某个节点」的宿主 Viewer 使用。 */
+export type ZoomPanViewportController = {
+  fitToContent: () => void
+  resetZoom: () => void
+  focusElement: (target: Element | null) => void
+}
 
 type ZoomPanViewportProps = {
   captureTargetRef?: Ref<HTMLDivElement>
   children: ReactNode
+  /** Exposes the viewport element so children can root an IntersectionObserver on it (lazy block rendering). */
+  viewportElementRef?: MutableRefObject<HTMLDivElement | null>
+  /** 视口命令句柄；挂载时写入，卸载时置空。 */
+  controllerRef?: MutableRefObject<ZoomPanViewportController | null>
   resetKey: string
 }
 
-function applyCanvasTransform(canvas: HTMLDivElement | null, zoom: number, offset: { x: number; y: number }): void {
+// Two-phase zoom: during a gesture the canvas keeps its committed layout zoom
+// and only a composited `transform: scale()` changes (no layout, no raster of
+// the whole tree per frame). Once the gesture idles we commit the target zoom
+// into the CSS `zoom` property once, so SVG/text re-rasterize sharp at the
+// final size. `offset` is always in viewport px; CSS zoom scales the canvas
+// local coordinate space (transform lengths included), so translate values are
+// divided back into local px and the temporary scale sits between them.
+function applyCanvasTransform(canvas: HTMLDivElement | null, committedZoom: number, zoom: number, offset: { x: number; y: number }): void {
   if (!canvas) return
-  // Use layout zoom instead of a composited `scale()`: layout zoom re-lays-out
-  // and re-rasterizes SVG/text at the final size, so zoomed diagrams stay
-  // sharp instead of being blown up from a 1x raster cache. `offset` is kept
-  // in viewport px; CSS zoom scales the canvas local coordinate space, so the
-  // translate has to be divided back into local px.
-  canvas.style.setProperty('zoom', String(zoom))
-  canvas.style.transform = `translate3d(${offset.x / zoom}px, ${offset.y / zoom}px, 0)`
+  canvas.style.setProperty('zoom', String(committedZoom))
+  canvas.style.transform = `translate3d(${offset.x / committedZoom}px, ${offset.y / committedZoom}px, 0) scale(${zoom / committedZoom})`
 }
 
 // Inline `<svg>` with a percentage width (mermaid renders `width="100%"`) has
@@ -45,11 +58,16 @@ function hasVectorContent(canvas: HTMLDivElement): boolean {
   return Array.from(canvas.querySelectorAll('img')).some((img) => isSvgImageSrc(img.currentSrc || img.getAttribute('src') || ''))
 }
 
-export function ZoomPanViewport({ captureTargetRef, children, resetKey }: ZoomPanViewportProps) {
+export function ZoomPanViewport({ captureTargetRef, children, viewportElementRef, controllerRef, resetKey }: ZoomPanViewportProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLDivElement | null>(null)
+  const badgeRef = useRef<HTMLDivElement | null>(null)
+  const fitRef = useRef<(() => void) | null>(null)
   const zoomRef = useRef(1)
+  const committedZoomRef = useRef(1)
   const lastFitZoomRef = useRef(1)
+  /** 用户是否自己平移/缩放/还原过；一旦动过，自动 refit 就不该再改画面。 */
+  const userAdjustedRef = useRef(false)
   const offsetRef = useRef({ x: 0, y: 0 })
   const dragRef = useRef<{
     pointerId: number
@@ -63,6 +81,16 @@ export function ZoomPanViewport({ captureTargetRef, children, resetKey }: ZoomPa
   const pendingPointerRef = useRef<{ x: number; y: number } | null>(null)
   const wheelIdleTimerRef = useRef<number | null>(null)
 
+  // Imperative corner badge: shows the effective zoom percentage, dims while a
+  // composited (still soft) scale is pending, and restores once the layout-zoom
+  // commit has re-rasterized the vector content sharply.
+  const syncZoomBadge = useCallback(() => {
+    const badge = badgeRef.current
+    if (!badge) return
+    badge.textContent = `${Math.round(zoomRef.current * 100)}%`
+    badge.classList.toggle('is-interaction-pending', zoomRef.current !== committedZoomRef.current)
+  }, [])
+
   useEffect(() => {
     void resetKey
     didDragRef.current = false
@@ -71,9 +99,11 @@ export function ZoomPanViewport({ captureTargetRef, children, resetKey }: ZoomPa
     const canvas = canvasRef.current
     if (!viewport || !canvas) {
       zoomRef.current = 1
+      committedZoomRef.current = 1
       lastFitZoomRef.current = 1
       offsetRef.current = { x: 0, y: 0 }
-      applyCanvasTransform(canvas, 1, offsetRef.current)
+      applyCanvasTransform(canvas, 1, 1, offsetRef.current)
+      syncZoomBadge()
       return
     }
 
@@ -102,31 +132,50 @@ export function ZoomPanViewport({ captureTargetRef, children, resetKey }: ZoomPa
         allowUpscale: hasVectorContent(canvas),
       })
       zoomRef.current = nextZoom
+      committedZoomRef.current = nextZoom
       lastFitZoomRef.current = nextZoom
       offsetRef.current = {
         x: (viewportWidth - canvas.offsetWidth * nextZoom) / 2,
         y: (viewportHeight - canvas.offsetHeight * nextZoom) / 2,
       }
-      applyCanvasTransform(canvas, nextZoom, offsetRef.current)
+      applyCanvasTransform(canvas, nextZoom, nextZoom, offsetRef.current)
+      syncZoomBadge()
+      userAdjustedRef.current = false
     }
+    fitRef.current = fitContent
 
     const animationFrame = window.requestAnimationFrame(fitContent)
-    const resizeObserver = new ResizeObserver(() => {
-      // With layout zoom the canvas box reports local (zoom-invariant) px, but
-      // be defensive: ignore resize notifications triggered by zoom changes so
-      // refitting never fights the user's manual zoom. Refit only while the
-      // fitted zoom is still active (async content growth, viewport resize).
+    // 内容长高（异步渲染、模块重载）时补一次 fit，前提是用户没有自己动过视口。
+    const contentResizeObserver = new ResizeObserver(() => {
+      if (userAdjustedRef.current) return
       if (zoomRef.current !== lastFitZoomRef.current) return
       fitContent()
     })
-    resizeObserver.observe(viewport)
-    resizeObserver.observe(canvas)
+    contentResizeObserver.observe(canvas)
+
+    // 视口改尺寸（拖分栏、全屏）不重新 fit：那会把 zoom 和位置一起吸回正中，
+    // 覆盖用户挑好的画面。只把中心位移补上，画面相对视口中心保持不动。
+    let lastViewportWidth = viewport.clientWidth
+    let lastViewportHeight = viewport.clientHeight
+    const viewportResizeObserver = new ResizeObserver(() => {
+      const nextWidth = viewport.clientWidth
+      const nextHeight = viewport.clientHeight
+      const deltaX = (nextWidth - lastViewportWidth) / 2
+      const deltaY = (nextHeight - lastViewportHeight) / 2
+      lastViewportWidth = nextWidth
+      lastViewportHeight = nextHeight
+      if (deltaX === 0 && deltaY === 0) return
+      offsetRef.current = { x: offsetRef.current.x + deltaX, y: offsetRef.current.y + deltaY }
+      applyCanvasTransform(canvas, committedZoomRef.current, zoomRef.current, offsetRef.current)
+    })
+    viewportResizeObserver.observe(viewport)
 
     return () => {
       window.cancelAnimationFrame(animationFrame)
-      resizeObserver.disconnect()
+      contentResizeObserver.disconnect()
+      viewportResizeObserver.disconnect()
     }
-  }, [resetKey])
+  }, [resetKey, syncZoomBadge])
 
   useEffect(() => {
     const viewport = viewportRef.current
@@ -143,6 +192,7 @@ export function ZoomPanViewport({ captureTargetRef, children, resetKey }: ZoomPa
       const moved = drag.moved || Math.abs(deltaX) > 1 || Math.abs(deltaY) > 1
       drag.moved = moved
       didDragRef.current = moved
+      if (moved) userAdjustedRef.current = true
       offsetRef.current = { x: drag.startOffset.x + deltaX, y: drag.startOffset.y + deltaY }
       pendingPointerRef.current = null
     }
@@ -152,14 +202,27 @@ export function ZoomPanViewport({ captureTargetRef, children, resetKey }: ZoomPa
       animationFrameRef.current = window.requestAnimationFrame(() => {
         animationFrameRef.current = null
         consumePendingPointer()
-        applyCanvasTransform(canvasRef.current, zoomRef.current, offsetRef.current)
+        applyCanvasTransform(canvasRef.current, committedZoomRef.current, zoomRef.current, offsetRef.current)
+        syncZoomBadge()
       })
+    }
+
+    // One layout commit per gesture: fold the target zoom into the CSS zoom
+    // property and drop the temporary composited scale, re-rasterizing vector
+    // content sharply at the final size. Offsets are viewport px and stay
+    // continuous across the swap (both mappings resolve to zoom·p + offset).
+    const commitZoom = () => {
+      if (zoomRef.current === committedZoomRef.current) return
+      committedZoomRef.current = zoomRef.current
+      applyCanvasTransform(canvasRef.current, committedZoomRef.current, zoomRef.current, offsetRef.current)
+      syncZoomBadge()
     }
 
     const finishWheelInteraction = () => {
       wheelIdleTimerRef.current = null
       wheelViewportOrigin = null
       wheelAnchor = null
+      commitZoom()
     }
 
     const onWheel = (event: WheelEvent) => {
@@ -172,16 +235,15 @@ export function ZoomPanViewport({ captureTargetRef, children, resetKey }: ZoomPa
         wheelAnchor = { x: event.clientX - wheelViewportOrigin.x, y: event.clientY - wheelViewportOrigin.y }
       }
       if (wheelIdleTimerRef.current !== null) window.clearTimeout(wheelIdleTimerRef.current)
-      wheelIdleTimerRef.current = window.setTimeout(finishWheelInteraction, 120)
+      wheelIdleTimerRef.current = window.setTimeout(finishWheelInteraction, WHEEL_ZOOM_COMMIT_IDLE_MS)
       const cursor = wheelAnchor ?? { x: event.clientX - wheelViewportOrigin.x, y: event.clientY - wheelViewportOrigin.y }
       const currentZoom = zoomRef.current
-      // Layout zoom re-rasterizes the whole canvas at the final size on every
-      // change, with pixel cost growing ~zoom². Cap at 8x: beyond that each
-      // wheel frame blows past the GPU texture/tile budget and the modal
-      // stutters. 8x is plenty to inspect vector content.
-      const nextZoom = Math.min(8, Math.max(0.25, currentZoom * 1.0015 ** -event.deltaY))
+      // Gesture frames only touch transform (composited scale); the layout
+      // zoom commit happens once on idle, so the wheel stays fluid up to 32x.
+      const nextZoom = clampWheelZoom(currentZoom * 1.0015 ** -event.deltaY)
       const scale = nextZoom / currentZoom
       zoomRef.current = nextZoom
+      userAdjustedRef.current = true
       offsetRef.current = { x: cursor.x - (cursor.x - offsetRef.current.x) * scale, y: cursor.y - (cursor.y - offsetRef.current.y) * scale }
       scheduleTransform()
     }
@@ -197,7 +259,7 @@ export function ZoomPanViewport({ captureTargetRef, children, resetKey }: ZoomPa
         window.cancelAnimationFrame(animationFrameRef.current)
         animationFrameRef.current = null
       }
-      applyCanvasTransform(canvasRef.current, zoomRef.current, offsetRef.current)
+      commitZoom()
       const bounds = viewport.getBoundingClientRect()
       const viewportOrigin = { x: bounds.left + viewport.clientLeft, y: bounds.top + viewport.clientTop }
       const pointerPosition = { x: event.clientX - viewportOrigin.x, y: event.clientY - viewportOrigin.y }
@@ -280,12 +342,61 @@ export function ZoomPanViewport({ captureTargetRef, children, resetKey }: ZoomPa
       if (wheelIdleTimerRef.current !== null) window.clearTimeout(wheelIdleTimerRef.current)
       if (animationFrameRef.current !== null) window.cancelAnimationFrame(animationFrameRef.current)
     }
-  }, [])
+  }, [syncZoomBadge])
+
+  // Imperative handles for hosts that expose their own toolbar buttons (fit /
+  // reset / jump to a node) instead of reimplementing the zoom math.
+  const fitToContent = useCallback(() => fitRef.current?.(), [])
+
+  const resetZoom = useCallback(() => {
+    const viewport = viewportRef.current
+    const canvas = canvasRef.current
+    if (!viewport || !canvas) return
+    canvas.style.setProperty('zoom', '1')
+    zoomRef.current = 1
+    committedZoomRef.current = 1
+    lastFitZoomRef.current = 1
+    offsetRef.current = { x: (viewport.clientWidth - canvas.offsetWidth) / 2, y: (viewport.clientHeight - canvas.offsetHeight) / 2 }
+    applyCanvasTransform(canvas, 1, 1, offsetRef.current)
+    // 显式选了 100%，就别让后续内容长高把画面又吸回 fit。
+    userAdjustedRef.current = true
+    syncZoomBadge()
+  }, [syncZoomBadge])
+
+  // Pan keeps the current zoom: the offset lives in viewport px, so the delta
+  // between viewport center and the node center can be added directly.
+  const focusElement = useCallback(
+    (target: Element | null) => {
+      const viewport = viewportRef.current
+      const canvas = canvasRef.current
+      if (!viewport || !canvas || !target) return
+      const viewportBounds = viewport.getBoundingClientRect()
+      const targetBounds = target.getBoundingClientRect()
+      offsetRef.current = {
+        x: offsetRef.current.x + viewportBounds.left + viewportBounds.width / 2 - targetBounds.left - targetBounds.width / 2,
+        y: offsetRef.current.y + viewportBounds.top + viewportBounds.height / 2 - targetBounds.top - targetBounds.height / 2,
+      }
+      applyCanvasTransform(canvas, committedZoomRef.current, zoomRef.current, offsetRef.current)
+      syncZoomBadge()
+    },
+    [syncZoomBadge],
+  )
+
+  useEffect(() => {
+    if (!controllerRef) return
+    controllerRef.current = { fitToContent, resetZoom, focusElement }
+    return () => {
+      controllerRef.current = null
+    }
+  }, [controllerRef, fitToContent, resetZoom, focusElement])
 
   return (
     <div
       ref={(element) => {
         viewportRef.current = element
+        if (viewportElementRef) {
+          viewportElementRef.current = element
+        }
         if (typeof captureTargetRef === 'function') {
           captureTargetRef(element)
         } else if (captureTargetRef) {
@@ -298,6 +409,7 @@ export function ZoomPanViewport({ captureTargetRef, children, resetKey }: ZoomPa
       <div ref={canvasRef} className="transcript-preview-zoom-canvas">
         {children}
       </div>
+      <div ref={badgeRef} aria-hidden className="transcript-preview-zoom-badge" />
     </div>
   )
 }

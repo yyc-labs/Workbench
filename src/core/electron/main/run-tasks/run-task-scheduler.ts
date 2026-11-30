@@ -283,29 +283,14 @@ export class RunTaskScheduler {
     if (!processManager) return false
 
     const session = this.sessions.get(projectId)
-    if (!session) {
+    const task = session?.tasks.get(taskId)
+    if (!session || !task) {
       return processManager.stop(runTaskProcessKey(projectId, taskId))
     }
 
-    // Descendants depending (directly or transitively) on the stopped task.
-    const doomed = new Set<string>([taskId])
-    let changed = true
-    while (changed) {
-      changed = false
-      for (const task of session.ordered) {
-        if (doomed.has(task.id)) continue
-        if ((task.dependsOn ?? []).some((dep) => doomed.has(dep))) {
-          doomed.add(task.id)
-          changed = true
-        }
-      }
-    }
-
-    // Stop in reverse topological order so dependents go first.
-    for (const task of [...session.ordered].reverse()) {
-      if (!doomed.has(task.id)) continue
-      this.stopSessionTask(session, task)
-    }
+    // Dependency order governs startup only: stopping a task must never drag
+    // its dependents down with it. Full teardown is "stop all".
+    this.stopSessionTask(session, task)
     return true
   }
 

@@ -332,6 +332,11 @@ export interface ProjectFileElectronApi {
    * 传 null 清除聚焦；传空串等同清除。
    */
   focusProjectFile: (projectPath: string, relativePath: string | null) => Promise<void>
+  /**
+   * 关注一批文件的内容变更：主进程在任一被关注文件被外部改动时推送
+   * onProjectFileExternalChange，返回释放函数。用于一个场景引用多个模块文件的增量更新。
+   */
+  watchProjectFileContents: (projectPath: string, relativePaths: string[]) => () => void
   searchProjectFiles: (projectPath: string, query: string, folderRelativePath?: string) => Promise<ProjectFileNode[]>
   searchProjectDirectories: (projectPath: string, query: string, folderRelativePath?: string) => Promise<ProjectFileNode[]>
   searchProjectContent: (projectPath: string, query: string, options?: ProjectFileContentSearchOptions) => Promise<ProjectFileContentSearchResponse>

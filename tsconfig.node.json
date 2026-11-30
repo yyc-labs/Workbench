@@ -8,6 +8,10 @@
     "src/core/electron/main/**/*.ts",
     "src/core/electron/preload/**/*.ts",
     "src/core/shared/**/*.ts",
+    "src/core/domain/**/*.ts",
+    "src/core/application/**/*.ts",
+    "src/core/infrastructure/**/*.ts",
+    "src/core/cli/**/*.ts",
     "electron.vite.config.ts"
   ]
 }

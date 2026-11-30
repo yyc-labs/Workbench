@@ -115,9 +115,12 @@ export const PREVIEW_VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.avi',
 export const PREVIEW_AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a'])
 export const PREVIEW_CSV_EXTENSIONS = new Set(['.csv', '.tsv'])
 export const PREVIEW_MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown', '.mdx', '.mdc'])
+/** YScene 场景入口：内容仍是 JSON 文本，由 renderer 的场景引擎解析成可视化场景。 */
+export const PREVIEW_YSCENE_EXTENSIONS = new Set(['.yscene'])
 
 export function inferPreviewKindFromPath(relativePath: string): ProjectFilePreviewKind {
   const ext = path.extname(relativePath).toLowerCase()
+  if (PREVIEW_YSCENE_EXTENSIONS.has(ext)) return 'yscene'
   if (PREVIEW_IMAGE_EXTENSIONS.has(ext)) return 'image'
   if (PREVIEW_HTML_EXTENSIONS.has(ext)) return 'html'
   if (PREVIEW_PDF_EXTENSIONS.has(ext)) return 'pdf'
@@ -326,6 +329,8 @@ export function inferLanguageFromPath(relativePath: string): string {
   if (lower.endsWith('.d.ts') || lower.endsWith('.ts') || lower.endsWith('.tsx')) return 'typescript'
   if (lower.endsWith('.mjs') || lower.endsWith('.cjs') || lower.endsWith('.js') || lower.endsWith('.jsx')) return 'javascript'
   if (lower.endsWith('.json')) return 'json'
+  // .yscene 清单是 JSON 文本，源码视图按 json 高亮。
+  if (lower.endsWith('.yscene')) return 'json'
   if (lower.endsWith('.css')) return 'css'
   if (lower.endsWith('.scss')) return 'scss'
   if (lower.endsWith('.less')) return 'less'

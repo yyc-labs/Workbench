@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren, type RefCallback, type RefObject } from 'react'
+import { STRUCTURED_CAPTURE_BODY_CLASS } from '../../lib/scrollableContentCapture'
 
 const DEFAULT_MARKDOWN_VISIBILITY_ROOT_MARGIN = '480px 0px'
 
@@ -38,9 +39,25 @@ type MarkdownPreviewVisibilityProviderProps = PropsWithChildren<{
 export function MarkdownPreviewVisibilityProvider({ children, forceRenderAllBlocks = false, rootMargin = DEFAULT_MARKDOWN_VISIBILITY_ROOT_MARGIN, rootRef = null }: MarkdownPreviewVisibilityProviderProps) {
   const registrationsRef = useRef(new Map<Element, (isNearViewport: boolean) => void>())
   const observerRef = useRef<IntersectionObserver | null>(null)
+  const [isCaptureActive, setIsCaptureActive] = useState(false)
+
+  // A capture in flight promotes every block, but only while the class is on
+  // <body>: normal browsing keeps lazy rendering.
+  useEffect(() => {
+    if (forceRenderAllBlocks) return
+    const body = document.body
+    if (!body || typeof MutationObserver === 'undefined') return
+    const syncCaptureState = () => setIsCaptureActive(body.classList.contains(STRUCTURED_CAPTURE_BODY_CLASS))
+    syncCaptureState()
+    const mutationObserver = new MutationObserver(syncCaptureState)
+    mutationObserver.observe(body, { attributes: true, attributeFilter: ['class'] })
+    return () => mutationObserver.disconnect()
+  }, [forceRenderAllBlocks])
+
+  const effectiveForceRenderAllBlocks = forceRenderAllBlocks || isCaptureActive
 
   useLayoutEffect(() => {
-    if (forceRenderAllBlocks || typeof IntersectionObserver === 'undefined') return
+    if (effectiveForceRenderAllBlocks || typeof IntersectionObserver === 'undefined') return
 
     const root = rootRef?.current ?? null
     const observer = new IntersectionObserver(
@@ -72,11 +89,11 @@ export function MarkdownPreviewVisibilityProvider({ children, forceRenderAllBloc
       observer.disconnect()
       observerRef.current = null
     }
-  }, [forceRenderAllBlocks, rootMargin, rootRef])
+  }, [effectiveForceRenderAllBlocks, rootMargin, rootRef])
 
   const register = useCallback(
     (element: Element, onVisibilityChange: (isNearViewport: boolean) => void) => {
-      if (forceRenderAllBlocks || typeof IntersectionObserver === 'undefined') {
+      if (effectiveForceRenderAllBlocks || typeof IntersectionObserver === 'undefined') {
         onVisibilityChange(true)
         return () => {}
       }
@@ -130,15 +147,15 @@ export function MarkdownPreviewVisibilityProvider({ children, forceRenderAllBloc
         observerRef.current?.unobserve(element)
       }
     },
-    [forceRenderAllBlocks, rootMargin, rootRef],
+    [effectiveForceRenderAllBlocks, rootMargin, rootRef],
   )
 
   const value = useMemo<MarkdownVisibilityContextValue>(
     () => ({
-      forceRenderAllBlocks,
+      forceRenderAllBlocks: effectiveForceRenderAllBlocks,
       register,
     }),
-    [forceRenderAllBlocks, register],
+    [effectiveForceRenderAllBlocks, register],
   )
 
   return <MarkdownVisibilityContext.Provider value={value}>{children}</MarkdownVisibilityContext.Provider>

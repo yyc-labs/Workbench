@@ -40,6 +40,15 @@ export function registerProjectFileIpcHandlers(projectTreeWatcher: ProjectTreeWa
     projectTreeWatcher.setFocus(projectPath, relativePath)
   })
 
+  // 批量关注/释放文件内容变更（YScene 场景要同时感知入口清单与它引用的多个 SVG 模块）。
+  ipcMain.handle(IPC.PROJECT_FILE_TRACK_FILES, (_event, projectPath: string, relativePaths: string[]) => {
+    projectTreeWatcher.trackFiles(projectPath, relativePaths)
+  })
+
+  ipcMain.handle(IPC.PROJECT_FILE_UNTRACK_FILES, (_event, projectPath: string, relativePaths: string[]) => {
+    projectTreeWatcher.untrackFiles(projectPath, relativePaths)
+  })
+
   ipcMain.handle(IPC.PROJECT_FILE_AUTOLOAD_DECISION, async (_event, projectPath: string) => {
     return withProjectFileErrors(() => getProjectFileAutoLoadDecision(projectPath))
   })

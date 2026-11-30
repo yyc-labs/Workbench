@@ -1,0 +1,9 @@
+[
+  // 布局层：模块只描述「长什么样」，实例描述「摆在哪」。
+  { "id": "renderer-main", "module": "renderer", "position": { "x": 0, "y": 0 }, "size": { "width": 480, "height": 260 }, "z": 0 },
+  { "id": "preload-main", "module": "preload", "position": { "x": 620, "y": 0 }, "size": { "width": 480, "height": 260 }, "z": 0 },
+  { "id": "main-main", "module": "main", "position": { "x": 1240, "y": 0 }, "size": { "width": 480, "height": 260 }, "z": 0 },
+  { "id": "wsl-missing", "module": "wsl-bridge", "position": { "x": 0, "y": 400 }, "size": { "width": 480, "height": 260 }, "z": 0 },
+  { "id": "runtime-main", "module": "runtime", "position": { "x": 620, "y": 400 }, "size": { "width": 480, "height": 260 }, "z": 0 },
+  { "id": "store-main", "module": "store", "position": { "x": 1240, "y": 400 }, "size": { "width": 480, "height": 260 }, "z": 0 }
+]

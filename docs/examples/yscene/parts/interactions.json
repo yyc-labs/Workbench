@@ -1,0 +1,41 @@
+[
+  // 交互分两层：这里放「鼠标反馈」，详情文档类动作再嵌一层片段。
+  {
+    "target": { "instance": "renderer-main", "element": "card" },
+    "event": "hover",
+    "action": "show-tooltip",
+    "payload": { "text": "渲染层：React 18 + Zustand，不直接依赖 electron/main 实现" }
+  },
+  {
+    "target": { "instance": "preload-main", "element": "card" },
+    "event": "hover",
+    "action": "show-tooltip",
+    "payload": { "text": "Preload：contextBridge 组装 API，业务逻辑不放这里" }
+  },
+  {
+    "target": { "instance": "main-main", "element": "card" },
+    "event": "hover",
+    "action": "show-tooltip",
+    "payload": { "text": "主进程：domain 化能力 + IPC 注册装配层" }
+  },
+  {
+    "target": { "instance": "main-main", "element": "row-runner" },
+    "event": "dblclick",
+    "action": "navigate-to",
+    // 片段里的引用相对 parts/，所以是 ../flow.yscene
+    "payload": { "scene": "../flow.yscene", "title": "一次 IPC 调用的时序" }
+  },
+  {
+    "target": { "instance": "runtime-main", "element": "profile" },
+    "event": "click",
+    "action": "highlight-related",
+    "payload": {}
+  },
+  {
+    "target": { "instance": "store-main", "element": "card" },
+    "event": "hover",
+    "action": "show-tooltip",
+    "payload": { "text": "项目状态源：文件即事实来源" }
+  },
+  { "$include": "./interactions-detail.json" }
+]

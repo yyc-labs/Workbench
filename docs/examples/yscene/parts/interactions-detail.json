@@ -1,0 +1,39 @@
+[
+  // 第二层片段：点开格子看什么。document 同样相对本文件所在目录（parts/）。
+  {
+    "target": { "instance": "renderer-main" },
+    "event": "click",
+    "action": "open-inspector",
+    "payload": { "document": "../details/renderer.md", "title": "渲染层 Renderer" }
+  },
+  {
+    "target": { "instance": "preload-main" },
+    "event": "click",
+    "action": "open-inspector",
+    "payload": {
+      "title": "预加载 Preload",
+      "text": "这一格用的是 **内联 text**（清单里直接写说明），不额外建 Markdown 文件。\n\n带 `document` 的格子则从项目里读 `.md` 渲染。"
+    }
+  },
+  {
+    "target": { "instance": "main-main" },
+    "event": "click",
+    "action": "open-inspector",
+    "payload": { "document": "../details/main.md", "title": "主进程 Main" }
+  },
+  {
+    "target": { "instance": "runtime-main" },
+    "event": "click",
+    "action": "open-inspector",
+    "payload": { "document": "../details/runtime.md", "title": "Runtime 编排" }
+  },
+  {
+    "target": { "instance": "wsl-missing" },
+    "event": "click",
+    "action": "open-inspector",
+    "payload": {
+      "title": "为什么这一格是错误占位",
+      "text": "清单引用了 `../modules/wsl-bridge.svg`，但仓库里**故意没有这个文件**。\n\n场景照常渲染，其余模块不受影响，只有这一格显示错误占位，与它相连的连线自动隐藏。"
+    }
+  }
+]

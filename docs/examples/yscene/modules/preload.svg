@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 260" width="480" height="260">
+  <defs>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" style="stop-color:var(--color-ref-violet)" stop-opacity="0.95" />
+      <stop offset="1" style="stop-color:var(--color-ref-azure)" stop-opacity="0.95" />
+    </linearGradient>
+  </defs>
+  <g data-element-id="card">
+    <rect x="10" y="10" width="460" height="240" rx="18" stroke-width="1.5" style="fill:var(--color-card);stroke:var(--color-border)" />
+    <rect x="10" y="10" width="460" height="6" rx="3" fill="url(#accentGrad)" />
+    <text x="34" y="52" style="font-size:22px;font-weight:600;fill:var(--color-card-foreground)">预加载 Preload</text>
+    <text x="34" y="78" style="font-size:13px;fill:var(--color-muted-foreground)">contextBridge 暴露层 · 只装配不含业务</text>
+  </g>
+  <g data-element-id="row-invoke">
+    <rect x="34" y="100" width="412" height="40" rx="12" stroke-width="1.2" style="fill:var(--color-background-sunken);stroke:var(--color-border)" />
+    <text x="52" y="126" style="font-size:14px;fill:var(--color-card-foreground)">invokeApi.projectFiles / git / runtime</text>
+  </g>
+  <g data-element-id="row-subscribe">
+    <rect x="34" y="150" width="412" height="40" rx="12" stroke-width="1.2" style="fill:var(--color-background-sunken);stroke:var(--color-border)" />
+    <text x="52" y="176" style="font-size:14px;fill:var(--color-card-foreground)">subscriptions 事件订阅扇出</text>
+  </g>
+  <g data-element-id="row-bridge">
+    <rect x="34" y="200" width="412" height="40" rx="12" stroke-width="1.2" style="fill:var(--color-background-sunken);stroke:var(--color-border)" />
+    <text x="52" y="226" style="font-size:14px;fill:var(--color-card-foreground)">electronAPI 类型契约 shared</text>
+  </g>
+  <circle cx="10" cy="130" r="6" style="fill:var(--color-ref-violet)" />
+  <circle cx="470" cy="130" r="6" style="fill:var(--color-ref-violet)" />
+</svg>

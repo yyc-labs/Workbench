@@ -1,0 +1,16 @@
+{
+  // 入口清单只留骨架：四类集合分别 $include 自 parts/，改动互不干扰。
+  // 片段展开后仍是完整场景，校验与渲染都不需要再读片段。
+  "type": "workbench-yscene",
+  "schemaVersion": 1,
+  "scene": {
+    "id": "workbench-architecture",
+    "title": "Workbench 分层架构（YScene 示例）",
+    "layout": { "mode": "manual" }
+  },
+  "modules": [{ "$include": "./parts/modules.json" }],
+  "instances": [{ "$include": "./parts/instances.json" }],
+  "edges": [{ "$include": "./parts/edges.json" }],
+  // parts/interactions.json 内部再 $include 一层，用来验证嵌套展开
+  "interactions": [{ "$include": "./parts/interactions.json" }]
+}

@@ -66,6 +66,7 @@
 }
 
 .transcript-preview-zoom-viewport {
+  position: relative;
   cursor: grab;
   overscroll-behavior: contain;
 }
@@ -78,6 +79,51 @@
 .transcript-preview-zoom-viewport.is-text-select-mode {
   cursor: text;
   user-select: text;
+}
+
+/* 缩放 HUD 角标：显示当前倍率；两阶段缩放交互期（合成器缩放、尚未按矢量
+ * 重绘）半透明虚线提示「暂糊」，提交后恢复实心。截图抓的是屏幕像素，
+ * structured-capture-active 期间整体隐藏，避免混进成图。 */
+.transcript-preview-zoom-badge,
+.code-markdown-mermaid-zoom-badge {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 88%, transparent);
+  background: color-mix(in srgb, var(--color-card) 90%, transparent);
+  color: var(--color-muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+  opacity: 0.9;
+  transition:
+    opacity 140ms var(--spring),
+    border-color 140ms var(--spring);
+}
+
+.transcript-preview-zoom-badge.is-interaction-pending,
+.code-markdown-mermaid-zoom-badge.is-interaction-pending {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+body.structured-capture-active .transcript-preview-zoom-badge,
+body.structured-capture-active .code-markdown-mermaid-zoom-badge {
+  opacity: 0;
+}
+
+/* 内联 Mermaid 的角标只在手动缩放后出现（fit 态不打扰阅读），本文件在
+   code-blocks 之后加载，规则放在套装后面才能压住共享基础样式。 */
+.code-markdown-mermaid-zoom-badge:not(.is-visible) {
+  opacity: 0;
 }
 
 .transcript-preview-zoom-canvas {

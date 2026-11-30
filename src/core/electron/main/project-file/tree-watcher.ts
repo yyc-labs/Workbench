@@ -41,8 +41,13 @@ interface WatchEntry {
    * 只在该文件被外部改动时发内容变更事件，避免构建产物/日志写入形成噪音。
    */
   focusRelativePath: string | null
-  /** 聚焦文件变更的防抖定时器。 */
-  focusTimer: NodeJS.Timeout | null
+  /**
+   * renderer 额外关注的内容变更文件（posix 相对路径 → 引用计数）：
+   * 一个 .yscene 场景要同时感知入口清单和它引用的多个 SVG 模块，单文件 focus 覆盖不了。
+   */
+  tracked: Map<string, number>
+  /** 内容变更通知的防抖定时器，按文件独立：同批多文件改动不应互相吞事件。 */
+  contentTimers: Map<string, NodeJS.Timeout>
   /** 近期由本应用 writeProjectFile 写入的文件 → 写入时刻，用于抑制自写回吐的事件。 */
   selfWrites: Map<string, number>
 }
@@ -59,8 +64,8 @@ function normalizeFocusRelativePath(value: string | null | undefined): string | 
  * 项目文件监听的轻量实现：每个项目一个递归 fs.watch（Windows/macOS 原生支持，
  * 单目录句柄），采集两类信号——
  * 1. rename（增删/重命名）折算成受影响的父目录集合，防抖后通知 renderer 做增量刷新；
- * 2. 聚焦文件（renderer 声明的当前打开文件）的 change 事件，防抖后单独通知，
- *    供 renderer 做外部变更提示/重载，替代 renderer 侧的 mtime 轮询。
+ * 2. 关注文件（renderer 声明的当前打开文件 + trackFiles 登记的场景模块）的 change 事件，
+ *    按文件防抖后单独通知，供 renderer 做外部变更提示/重载，替代 renderer 侧的 mtime 轮询。
  * 失败（WSL 9P、权限）静默降级，由 renderer 现有低频轮询兜底。
  */
 export class ProjectTreeWatcher {
@@ -95,7 +100,7 @@ export class ProjectTreeWatcher {
         this.handleEvent(key, eventType, filename)
       })
       watcher.on('error', () => this.release(key))
-      this.entries.set(key, { watcher, timer: null, graceTimer: null, directories: new Set(), rootChanged: false, pendingDirectories: new Set(), pendingRootChanged: false, refCount: 1, focusRelativePath: null, focusTimer: null, selfWrites: new Map() })
+      this.entries.set(key, { watcher, timer: null, graceTimer: null, directories: new Set(), rootChanged: false, pendingDirectories: new Set(), pendingRootChanged: false, refCount: 1, focusRelativePath: null, tracked: new Map(), contentTimers: new Map(), selfWrites: new Map() })
     } catch (error) {
       // 监听是 best-effort：失败时保持现状（TTL 兜底），不影响树的其他链路。留日志便于排查「没监听上」。
       console.warn(`[project-tree] fs.watch failed for ${key}:`, error)
@@ -128,12 +133,58 @@ export class ProjectTreeWatcher {
     if (!entry) return
     const next = normalizeFocusRelativePath(relativePath)
     if (entry.focusRelativePath === next) return
+    const previous = entry.focusRelativePath
     entry.focusRelativePath = next
-    // 切文件时丢弃上一文件攒下的待触发通知，避免延迟到定时器里的旧事件落到新文件上。
-    if (entry.focusTimer) {
-      clearTimeout(entry.focusTimer)
-      entry.focusTimer = null
+    // 切文件时丢弃上一文件攒下的待触发通知，避免延迟到定时器里的旧事件落到新文件上；
+    // 若该文件同时被 trackFiles 关注（如场景模块），则保留它的通知。
+    if (previous && previous !== next && !entry.tracked.has(previous)) {
+      this.cancelContentNotify(entry, previous)
     }
+  }
+
+  /**
+   * 批量登记「内容变更我也要感知」的文件（引用计数）：一个场景入口 + 它引用的多个模块
+   * 需要同时监听，而 focus 只有一个位置。与 focus 共用同一条外部变更通知链路和抑制语义。
+   */
+  trackFiles(projectPath: string, relativePaths: readonly string[]): void {
+    const key = projectPath.trim()
+    if (!key) return
+    const entry = this.entries.get(key)
+    if (!entry) return
+    for (const raw of relativePaths) {
+      const normalized = normalizeFocusRelativePath(raw)
+      if (!normalized) continue
+      entry.tracked.set(normalized, (entry.tracked.get(normalized) ?? 0) + 1)
+    }
+  }
+
+  /** 释放 trackFiles 的引用；计数归零后该文件不再产生内容变更事件。 */
+  untrackFiles(projectPath: string, relativePaths: readonly string[]): void {
+    const key = projectPath.trim()
+    if (!key) return
+    const entry = this.entries.get(key)
+    if (!entry) return
+    for (const raw of relativePaths) {
+      const normalized = normalizeFocusRelativePath(raw)
+      if (!normalized) continue
+      const nextCount = (entry.tracked.get(normalized) ?? 0) - 1
+      if (nextCount > 0) entry.tracked.set(normalized, nextCount)
+      else {
+        entry.tracked.delete(normalized)
+        if (entry.focusRelativePath !== normalized) this.cancelContentNotify(entry, normalized)
+      }
+    }
+  }
+
+  private isContentWatched(entry: WatchEntry, relativePath: string): boolean {
+    return entry.focusRelativePath === relativePath || entry.tracked.has(relativePath)
+  }
+
+  private cancelContentNotify(entry: WatchEntry, relativePath: string): void {
+    const timer = entry.contentTimers.get(relativePath)
+    if (!timer) return
+    clearTimeout(timer)
+    entry.contentTimers.delete(relativePath)
   }
 
   /**
@@ -165,30 +216,34 @@ export class ProjectTreeWatcher {
     return true
   }
 
-  private scheduleFocusNotify(key: string, entry: WatchEntry, relativePath: string): void {
+  private scheduleContentNotify(key: string, entry: WatchEntry, relativePath: string): void {
     // 无订阅者（宽限期）时不发事件：renderer 重挂时会主动核对一次，无需欠账。
     if (entry.refCount <= 0) return
-    if (entry.focusTimer) clearTimeout(entry.focusTimer)
-    entry.focusTimer = setTimeout(() => {
-      entry.focusTimer = null
-      const current = this.entries.get(key)
-      // 定时器到点时聚焦可能已切走；只在仍指向同一文件时才通知。
-      if (!current || current !== entry || current.focusRelativePath !== relativePath) return
-      // 抑制判定放在防抖到点时：自写标记已过窗的后续变更（如保存后格式化器接着改）仍能通知。
-      if (this.isSelfWrite(current, relativePath)) return
-      try {
-        this.onExternalFileChange({ projectPath: key, relativePath })
-      } catch {
-        /* listener failure must not break the watcher */
-      }
-    }, FOCUS_CHANGE_DEBOUNCE_MS)
+    this.cancelContentNotify(entry, relativePath)
+    entry.contentTimers.set(
+      relativePath,
+      setTimeout(() => {
+        entry.contentTimers.delete(relativePath)
+        const current = this.entries.get(key)
+        // 定时器到点时关注关系可能已解除（切文件/卸载场景）；只在仍关注同一文件时才通知。
+        if (!current || current !== entry || !this.isContentWatched(current, relativePath)) return
+        // 抑制判定放在防抖到点时：自写标记已过窗的后续变更（如保存后格式化器接着改）仍能通知。
+        if (this.isSelfWrite(current, relativePath)) return
+        try {
+          this.onExternalFileChange({ projectPath: key, relativePath })
+        } catch {
+          /* listener failure must not break the watcher */
+        }
+      }, FOCUS_CHANGE_DEBOUNCE_MS),
+    )
   }
 
   private release(key: string): void {
     const entry = this.entries.get(key)
     if (!entry) return
     if (entry.timer) clearTimeout(entry.timer)
-    if (entry.focusTimer) clearTimeout(entry.focusTimer)
+    for (const timer of entry.contentTimers.values()) clearTimeout(timer)
+    entry.contentTimers.clear()
     if (entry.graceTimer) clearTimeout(entry.graceTimer)
     try {
       entry.watcher.close()
@@ -211,11 +266,11 @@ export class ProjectTreeWatcher {
     const exclusions = getProjectFileExclusions()
     if (segments.some((segment) => isExcludedDirectory(segment, exclusions))) return
 
-    // 聚焦文件的内容改写：不参与目录结构刷新，但单独走外部变更通知链路。
-    // rename 命中聚焦文件（被删除/改名）同样通知，由 renderer 侧 stat 比对判定后果。
+    // 关注文件（聚焦 + trackFiles）的内容改写：不参与目录结构刷新，但单独走外部变更通知链路。
+    // rename 命中关注文件（被删除/改名）同样通知，由 renderer 侧 stat 比对判定后果。
     const relativePath = segments.join('/')
-    if (entry.focusRelativePath === relativePath && (eventType === 'change' || eventType === 'rename')) {
-      this.scheduleFocusNotify(key, entry, relativePath)
+    if (this.isContentWatched(entry, relativePath) && (eventType === 'change' || eventType === 'rename')) {
+      this.scheduleContentNotify(key, entry, relativePath)
     }
 
     // 树只关心形状变化；非 rename 的内容改写不改变目录结构。

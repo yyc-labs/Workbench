@@ -2,11 +2,12 @@ import { LoaderCircle } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { useI18n } from '../../i18n'
-import { computeFitZoom } from '../../lib/computeFitZoom'
+import { clampWheelZoom, computeFitZoom, WHEEL_ZOOM_COMMIT_IDLE_MS, WHEEL_ZOOM_STEP } from '../../lib/computeFitZoom'
 import { sanitizeMermaidSvgMarkup } from './code.markdownMermaid.sanitize'
 import type { MarkdownStructuredBlockClickPayload, SourceLineDataProps } from './code.markdown'
 import { shouldIgnoreStructuredBlockActivation } from './code.markdownStructuredBlocks'
 import { createMermaidRenderConfig } from './code.markdownMermaid.config'
+import { useMarkdownNearViewport } from './code.markdownVisibility'
 
 const MARKDOWN_MERMAID_RENDER_ID_PREFIX = 'code-markdown-mermaid'
 const MARKDOWN_MERMAID_THEME_VERSION = 3
@@ -85,13 +86,10 @@ type MermaidBlockProps = {
   themeMode: 'light' | 'dark'
 }
 
-// Same engine constants as ZoomPanViewport/computeFitZoom: layout zoom keeps
-// the SVG vector-sharp at any level, and the clamp range matches its wheel zoom.
-// Max is capped at 8x: layout zoom re-rasterizes the whole canvas per frame and
-// pixel cost grows ~zoom², so beyond 8x the viewport starts to stutter.
-const MERMAID_WHEEL_ZOOM_MIN = 0.25
-const MERMAID_WHEEL_ZOOM_MAX = 8
-const MERMAID_WHEEL_ZOOM_STEP = 1.0015
+// Same engine constants as ZoomPanViewport/computeFitZoom: wheel frames only
+// move a composited transform scale, and the CSS layout zoom is committed once
+// per gesture, so the vector stays sharp and deep zoom (up to 32x) stays fluid.
+const MERMAID_WHEEL_ZOOM_STEP = WHEEL_ZOOM_STEP
 const MERMAID_DRAG_START_THRESHOLD_PX = 2
 
 export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClick, sourceLineProps, themeMode }: MermaidBlockProps) {
@@ -100,13 +98,19 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const diagramRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLDivElement | null>(null)
+  const badgeRef = useRef<HTMLDivElement | null>(null)
   const zoomRef = useRef(1)
+  const committedZoomRef = useRef(1)
   const lastFitZoomRef = useRef(1)
   const offsetRef = useRef({ x: 0, y: 0 })
   const lastSuccessfulRenderKeyRef = useRef<string | null>(null)
   const [svgMarkup, setSvgMarkup] = useState<string>('')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [isRendering, setIsRendering] = useState(false)
+  // Heavy SVG injection waits until the block approaches its scroll/zoom
+  // viewport (provider-rooted), so long documents never mount every diagram at
+  // once; rendered markup is cached, later exposure is instant.
+  const [visibilityRef, isNearViewport] = useMarkdownNearViewport<HTMLDivElement>()
 
   const canOpenStructuredPreview = Boolean(onStructuredBlockClick && sourceLineProps)
   // Right-click opens the structured preview modal; left click stays free for drag-panning.
@@ -128,6 +132,15 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
   useEffect(() => {
     let cancelled = false
     const renderKey = `${themeMode}\u0000${codeText}`
+
+    if (!isNearViewport) {
+      // Deferred: keep any previous markup, but do not queue a new render or
+      // show the loading skeleton for blocks far outside the viewport.
+      setIsRendering(false)
+      return () => {
+        cancelled = true
+      }
+    }
 
     setErrorMessage(null)
     setIsRendering(true)
@@ -156,7 +169,7 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
     return () => {
       cancelled = true
     }
-  }, [codeText, diagramId, themeMode, t])
+  }, [codeText, diagramId, isNearViewport, themeMode, t])
 
   useEffect(() => {
     if (!enableInlineZoom) return
@@ -179,10 +192,27 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
 
     const applyTransform = () => {
       const zoom = zoomRef.current
-      // CSS zoom scales the canvas local coordinate space, so the translate
-      // has to be divided back into local px (offset stays in viewport px).
-      canvas.style.setProperty('zoom', String(zoom))
-      canvas.style.transform = `translate3d(${offsetRef.current.x / zoom}px, ${offsetRef.current.y / zoom}px, 0)`
+      const committed = committedZoomRef.current
+      // Two-phase like ZoomPanViewport: during a gesture only the composited
+      // scale moves; the CSS layout zoom (and its re-raster) is committed once
+      // the gesture idles. CSS zoom scales transform lengths too, so the
+      // translate is divided back into local px (offset stays in viewport px).
+      canvas.style.setProperty('zoom', String(committed))
+      canvas.style.transform = `translate3d(${offsetRef.current.x / committed}px, ${offsetRef.current.y / committed}px, 0) scale(${zoom / committed})`
+      // HUD: hidden at fit, visible once manually zoomed; dimmed+dash while the
+      // composited (soft) scale is still pending its vector re-raster commit.
+      const badge = badgeRef.current
+      if (badge) {
+        badge.textContent = `${Math.round(zoom * 100)}%`
+        badge.classList.toggle('is-visible', zoom !== lastFitZoomRef.current)
+        badge.classList.toggle('is-interaction-pending', zoom !== committed)
+      }
+    }
+
+    const commitZoom = () => {
+      if (zoomRef.current === committedZoomRef.current) return
+      committedZoomRef.current = zoomRef.current
+      applyTransform()
     }
 
     const scheduleTransform = () => {
@@ -220,6 +250,7 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
           allowUpscale: false,
         })
         zoomRef.current = fitZoom
+        committedZoomRef.current = fitZoom
         lastFitZoomRef.current = fitZoom
         offsetRef.current = { x: 0, y: 0 }
         wrap.style.height = `${viewBoxHeight * fitZoom + padY}px`
@@ -229,6 +260,7 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
       // Fallback without a viewBox: keep the CSS-fitted svg at 100%.
       const naturalHeight = svg.getBoundingClientRect().height + padY
       zoomRef.current = 1
+      committedZoomRef.current = 1
       lastFitZoomRef.current = 1
       offsetRef.current = { x: 0, y: 0 }
       if (naturalHeight > 0) wrap.style.height = `${naturalHeight}px`
@@ -239,6 +271,7 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
       wheelIdleTimer = null
       wheelViewportOrigin = null
       wheelAnchor = null
+      commitZoom()
     }
 
     const onWheel = (event: WheelEvent) => {
@@ -254,10 +287,10 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
         wheelAnchor = { x: event.clientX - wheelViewportOrigin.x, y: event.clientY - wheelViewportOrigin.y }
       }
       if (wheelIdleTimer !== null) window.clearTimeout(wheelIdleTimer)
-      wheelIdleTimer = window.setTimeout(finishWheelInteraction, 120)
+      wheelIdleTimer = window.setTimeout(finishWheelInteraction, WHEEL_ZOOM_COMMIT_IDLE_MS)
       const cursor = wheelAnchor ?? { x: event.clientX - wheelViewportOrigin.x, y: event.clientY - wheelViewportOrigin.y }
       const currentZoom = zoomRef.current
-      const nextZoom = Math.min(MERMAID_WHEEL_ZOOM_MAX, Math.max(MERMAID_WHEEL_ZOOM_MIN, currentZoom * MERMAID_WHEEL_ZOOM_STEP ** -event.deltaY))
+      const nextZoom = clampWheelZoom(currentZoom * MERMAID_WHEEL_ZOOM_STEP ** -event.deltaY)
       if (nextZoom === currentZoom) return
       const scale = nextZoom / currentZoom
       zoomRef.current = nextZoom
@@ -336,6 +369,7 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
       svg?.style.removeProperty('width')
       svg?.style.removeProperty('height')
       zoomRef.current = 1
+      committedZoomRef.current = 1
       lastFitZoomRef.current = 1
       offsetRef.current = { x: 0, y: 0 }
       canvas.style.removeProperty('zoom')
@@ -347,7 +381,16 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
   const wrapClassName = ['code-markdown-mermaid-wrap', enableInlineZoom ? 'code-markdown-mermaid-wrap--zoomable' : ''].filter(Boolean).join(' ')
 
   return (
-    <div ref={wrapRef} className={wrapClassName} title={canOpenStructuredPreview ? t('codeMarkdown.mermaidContextExpand') : undefined} onContextMenu={canOpenStructuredPreview ? handleContextMenu : undefined} {...sourceLineProps}>
+    <div
+      ref={(node) => {
+        wrapRef.current = node
+        visibilityRef(node)
+      }}
+      className={wrapClassName}
+      title={canOpenStructuredPreview ? t('codeMarkdown.mermaidContextExpand') : undefined}
+      onContextMenu={canOpenStructuredPreview ? handleContextMenu : undefined}
+      {...sourceLineProps}
+    >
       {svgMarkup ? (
         <div ref={diagramRef} className="code-markdown-mermaid-diagram">
           <div ref={canvasRef} className="code-markdown-mermaid-canvas" dangerouslySetInnerHTML={{ __html: svgMarkup }} />
@@ -357,16 +400,19 @@ export function MermaidBlock({ codeText, enableInlineZoom, onStructuredBlockClic
           <LoaderCircle className="h-4 w-4 animate-spin" />
           <span>{t('codeMarkdown.rendering')}</span>
         </div>
-      ) : (
+      ) : isNearViewport ? (
         <pre className="code-markdown-plain-block">
           <code className="language-mermaid">{codeText}</code>
         </pre>
+      ) : (
+        <div aria-busy className="code-markdown-visibility-placeholder" />
       )}
       {errorMessage && (
         <div className="code-markdown-mermaid-error" title={errorMessage}>
           {errorMessage}
         </div>
       )}
+      {enableInlineZoom && <div ref={badgeRef} aria-hidden className="code-markdown-mermaid-zoom-badge" />}
     </div>
   )
 }

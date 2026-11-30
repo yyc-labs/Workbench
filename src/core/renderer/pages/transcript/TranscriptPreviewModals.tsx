@@ -1,5 +1,5 @@
 import { X } from 'lucide-react'
-import { type CSSProperties, memo, type Ref } from 'react'
+import { type CSSProperties, memo, type Ref, type RefObject, useRef } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
@@ -47,10 +47,15 @@ type TranscriptPreviewModalsProps = {
   onCloseCodePreview: () => void
 }
 
-const StructuredPreviewMarkdown = memo(function StructuredPreviewMarkdown({ contentRef, markdown, components }: { contentRef?: Ref<HTMLElement>; markdown: string; components: Components }) {
+// Blocks render lazily against the zoom viewport (root=viewport): content far
+// outside the visible region stays a placeholder until panning/zooming brings
+// it near, and 「复制为图片」 force-materializes everything before capturing
+// (see useScrollableContentCapture + capture body-class gate in
+// code.markdownVisibility).
+const StructuredPreviewMarkdown = memo(function StructuredPreviewMarkdown({ contentRef, markdown, components, viewportRootRef }: { contentRef?: Ref<HTMLElement>; markdown: string; components: Components; viewportRootRef: RefObject<HTMLDivElement | null> }) {
   return (
     <article ref={contentRef} className="code-markdown-content code-markdown-content--modal transcript-markdown-content px-5 py-8">
-      <MarkdownPreviewVisibilityProvider forceRenderAllBlocks>
+      <MarkdownPreviewVisibilityProvider rootRef={viewportRootRef}>
         <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={components} urlTransform={transformMarkdownUrl}>
           {markdown}
         </ReactMarkdown>
@@ -77,6 +82,7 @@ export function TranscriptPreviewModals({
   onCloseCodePreview,
 }: TranscriptPreviewModalsProps) {
   const [structuredPreviewTableWidth, setStructuredPreviewTableWidth] = useStructuredPreviewTableWidth()
+  const structuredPreviewViewportRef = useRef<HTMLDivElement | null>(null)
   return (
     <>
       <ModalShell open={Boolean(structuredPreview)} onClose={onCloseStructuredPreview} widthClassName="max-w-[min(1280px,calc(100vw-40px))]" baseZIndex={1180} ariaLabel={t('transcript.structuredPreview')} overlayClassName="backdrop-blur-0 bg-black/18" panelClassName="transcript-structured-preview-modal p-4 sm:p-5">
@@ -105,9 +111,9 @@ export function TranscriptPreviewModals({
             </div>
           </div>
 
-          <ZoomPanViewport captureTargetRef={structuredPreviewCapture.targetRef} resetKey={structuredPreviewMarkdown}>
+          <ZoomPanViewport captureTargetRef={structuredPreviewCapture.targetRef} viewportElementRef={structuredPreviewViewportRef} resetKey={structuredPreviewMarkdown}>
             <div data-capture-surface="structured-preview" className="transcript-preview-zoom-capture">
-              <StructuredPreviewMarkdown contentRef={structuredPreviewCapture.contentRef} markdown={structuredPreviewMarkdown} components={structuredPreviewComponents} />
+              <StructuredPreviewMarkdown contentRef={structuredPreviewCapture.contentRef} markdown={structuredPreviewMarkdown} components={structuredPreviewComponents} viewportRootRef={structuredPreviewViewportRef} />
             </div>
           </ZoomPanViewport>
         </div>

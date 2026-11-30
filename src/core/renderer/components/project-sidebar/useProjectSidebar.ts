@@ -6,7 +6,7 @@ export const PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS = 48
 /** 折叠后侧栏保留的窄轨宽度（容纳会话轨同款悬浮卡片：w-12 条目 + 卡片内边距）。 */
 export const PROJECT_SIDEBAR_RAIL_WIDTH = 72
 
-export type ProjectSidebarPane = 'aicommit' | 'code' | 'handoff-package' | 'requirements' | 'requirements-list' | 'sessions' | 'transcript'
+export type ProjectSidebarPane = 'aicommit' | 'code' | 'handoff-package' | 'requirements' | 'requirements-list' | 'sessions' | 'transcript' | 'yscene-inspector'
 
 /** code 页历史键，接入公共层后继续沿用，避免丢用户已有偏好。 */
 const LEGACY_KEYS: Partial<Record<ProjectSidebarPane, { collapsed: string; width: string }>> = {

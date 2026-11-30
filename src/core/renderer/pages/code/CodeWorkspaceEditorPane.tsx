@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronUp, Code2, Columns2, Copy, Eye, FileText, RefreshCw, X } from 'lucide-react'
-import { type CSSProperties, memo, type Ref, type RefObject, useEffect, useState } from 'react'
+import { type CSSProperties, createElement, memo, type Ref, type RefObject, useEffect, useRef, useState } from 'react'
 import type { Components } from 'react-markdown'
 import ReactMarkdown from 'react-markdown'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
@@ -32,6 +32,7 @@ import { FileImageViewer } from './viewers/FileImageViewer'
 import { FileMediaViewer } from './viewers/FileMediaViewer'
 import { FilePdfViewer } from './viewers/FilePdfViewer'
 import { FileUnsupportedViewer } from './viewers/FileUnsupportedViewer'
+import { resolveViewer } from './viewers/fileViewers'
 
 // mdc 文件的 Agent 规则元数据卡片已结构化展示这三个键。
 const RULE_FRONTMATTER_KEYS = new Set(['description', 'globs', 'alwaysapply'])
@@ -48,9 +49,12 @@ type MarkdownCodePreviewState = {
   language: string
 }
 
-const StructuredPreviewMarkdown = memo(function StructuredPreviewMarkdown({ contentRef, markdown, components }: { contentRef?: Ref<HTMLElement>; markdown: string; components: Components }) {
+// Blocks render lazily against the zoom viewport (root=viewport); 「复制为图片」
+// force-materializes every block before capturing (useScrollableContentCapture
+// + the structured-capture-active gate in code.markdownVisibility).
+const StructuredPreviewMarkdown = memo(function StructuredPreviewMarkdown({ contentRef, markdown, components, viewportRootRef }: { contentRef?: Ref<HTMLElement>; markdown: string; components: Components; viewportRootRef: RefObject<HTMLDivElement | null> }) {
   return (
-    <MarkdownPreviewVisibilityProvider forceRenderAllBlocks>
+    <MarkdownPreviewVisibilityProvider rootRef={viewportRootRef}>
       <article ref={contentRef} className="code-markdown-content code-markdown-content--modal transcript-markdown-content px-5 py-8">
         <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={components} urlTransform={transformMarkdownUrl}>
           {markdown}
@@ -212,6 +216,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   const { t } = useI18n()
   const structuredPreviewCapture = useScrollableContentCapture()
   const codePreviewCapture = useScrollableContentCapture()
+  const structuredPreviewViewportRef = useRef<HTMLDivElement | null>(null)
   const [structuredPreviewTableWidth, setStructuredPreviewTableWidth] = useStructuredPreviewTableWidth()
   const [markdownCopyStatus, setMarkdownCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle')
   const codePreviewLanguageLabel = codePreview ? formatCodeLanguageLabel(codePreview.language, t) : ''
@@ -262,6 +267,9 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
       </div>
     )
   }
+
+  // 静态注册表按扩展名接管预览（如 .yscene 场景）；没命中仍是原有的三元分流。
+  const RegisteredViewer = resolveViewer(activeRelativePath)?.component ?? null
 
   return (
     <div className="code-editor-shell relative">
@@ -341,7 +349,9 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
           Monaco 编辑器与 Model 随挂载销毁重建会丢失撤销栈和滚动状态，隐藏可完整保留。
         */}
         <div className={`code-editor-pane ${effectiveMarkdownPreviewMode === 'split' ? 'code-editor-pane--split' : ''}`} style={effectiveMarkdownPreviewMode === 'preview' ? { display: 'none' } : undefined}>
-          {fileKind === 'image' && binaryDataUrl ? (
+          {RegisteredViewer ? (
+            createElement(RegisteredViewer, { source: editorValue, projectPath, relativePath: activeRelativePath, monacoTheme, onOpenFile })
+          ) : fileKind === 'image' && binaryDataUrl ? (
             <FileImageViewer src={binaryDataUrl} projectPath={projectPath} relativePath={activeRelativePath} monacoTheme={monacoTheme} />
           ) : fileKind === 'pdf' && binaryDataUrl ? (
             <FilePdfViewer src={binaryDataUrl} projectPath={projectPath} relativePath={activeRelativePath} />
@@ -534,9 +544,9 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
             </div>
           </div>
 
-          <ZoomPanViewport captureTargetRef={structuredPreviewCapture.targetRef} resetKey={structuredPreview?.markdown ?? ''}>
+          <ZoomPanViewport captureTargetRef={structuredPreviewCapture.targetRef} viewportElementRef={structuredPreviewViewportRef} resetKey={structuredPreview?.markdown ?? ''}>
             <div data-capture-surface="structured-preview" className="transcript-preview-zoom-capture">
-              <StructuredPreviewMarkdown contentRef={structuredPreviewCapture.contentRef} markdown={structuredPreview?.markdown ?? ''} components={structuredPreviewComponents} />
+              <StructuredPreviewMarkdown contentRef={structuredPreviewCapture.contentRef} markdown={structuredPreview?.markdown ?? ''} components={structuredPreviewComponents} viewportRootRef={structuredPreviewViewportRef} />
             </div>
           </ZoomPanViewport>
         </div>

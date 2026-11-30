@@ -11,12 +11,15 @@ docs/
 │   └── git-commit-format-cn.md
 ├── reference/                # 稳定的技术接口和集成说明，可提交
 │   ├── architecture.md       # 产品模块、Electron 分层和 AI 工作流
+│   ├── yscene-protocol.md    # .yscene 场景协议：清单结构、坐标、校验、交互与降级
 │   └── hooks/
 │       ├── agent-hook-gateway.md
 │       └── transcript-import-api.md
 ├── release/                  # 对外发布、构建和安装包说明，可提交
 │   └── release-process.md
 ├── images/                   # README、文档和产品截图，可提交
+├── examples/                 # 可在工作台里直接打开的示例文件，可提交
+│   └── yscene/               # .yscene 示例场景（含故意缺失的模块格子）
 └── development/              # 开发过程资料，默认作为本地过程资料管理
     ├── visualizations/       # 轻量可视化运行框架和示例
     ├── plans/                # 需求、设计、优化和执行计划
@@ -34,6 +37,7 @@ docs/
 ### 技术参考
 
 - [模块与架构说明](./reference/architecture.md)：产品模块、Electron 分层、AI 工作流和 Windows/WSL 边界。
+- [YScene 场景协议](./reference/yscene-protocol.md)：`.yscene` 清单结构、JSONC 与 `$include` 分片、三套坐标、三层校验、交互白名单与降级规则。
 - [需求池](./reference/requirement-pool.md)：`.yworkbench/requirements` 文件格式、状态机与 agent 派发链路。
 - [Agent Hook Gateway](./reference/hooks/agent-hook-gateway.md)：Agent 生命周期 Hook Gateway 说明。
 - [Transcript Import API](./reference/hooks/transcript-import-api.md)：Transcript 导入接口说明。
@@ -49,6 +53,10 @@ docs/
 - `overview.png`
 - `code-workspace.png`
 - `markdown-workspace.png`
+
+### 示例
+
+`docs/examples/yscene/` 是 YScene 的可运行示例：在代码页打开 `architecture.yscene` 即可看到多模块合成、跨模块连线、悬停提示、详情面板、场景跳转，以及一个故意缺失的模块格子的局部错误表现。
 
 ## 开发过程资料
 
