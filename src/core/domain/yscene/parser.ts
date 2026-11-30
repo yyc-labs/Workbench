@@ -1,8 +1,10 @@
 import { computeSceneBounds, inferPortSide, parseViewBox } from './geometry'
 import { lookupSceneOrigin, type SceneSourceOrigin } from './imports'
-import { sceneManifestSchema, type YSceneManifest } from './schema'
+import { inferSceneModuleType } from './modules'
+import { normalizeAutoLayout } from './layout'
+import { sceneManifestSchema, type YSceneManifest, type YSceneManifestEdgeEndpoint } from './schema'
 import { resolveResourcePath, type SceneSourceResolver, validateSceneSemantics } from './semantic-validator'
-import { type SceneResource, type SceneResourceKind, YSCENE_MANIFEST_TYPE, type YSceneDiagnostic, type YSceneGraph, type YSceneInstance, type YSceneInteractionPayload, type YSceneModule, type YSceneParseResult, type YScenePort, type YScenePortSide } from './types'
+import { type SceneResource, type SceneResourceKind, YSCENE_MANIFEST_TYPE, type YSceneDiagnostic, type YSceneEdgeEndpoint, type YSceneGraph, type YSceneInstance, type YSceneInteractionPayload, type YSceneModule, type YSceneParseResult, type YScenePort, type YScenePortSide } from './types'
 
 /**
  * 把展开后的清单对象转成内部 Scene Graph：Zod 结构 → 跨对象语义 → 归一化。
@@ -58,9 +60,11 @@ function toModule(entry: YSceneManifest['modules'][number], declaringFile: strin
     ports[portId] = { x: port.x, y: port.y, side }
   }
   const resolvedSrc = resolveResourcePath(declaringFile, entry.src)
+  const src = resolvedSrc.ok ? resolvedSrc.relativePath : entry.src
   return {
     id: entry.id,
-    src: resolvedSrc.ok ? resolvedSrc.relativePath : entry.src,
+    src,
+    type: entry.type ?? inferSceneModuleType(src) ?? 'svg',
     declaredViewBox: viewBox,
     ports,
     title: entry.title ?? null,
@@ -79,6 +83,16 @@ function toInstance(entry: YSceneManifest['instances'][number], modulesById: Map
     sizeDerived: declaredSize === null,
     z: entry.z ?? 0,
   }
+}
+
+/** 端点映射：`scene` 写法按声明文件折算成项目内路径，端口写法直接搬 id。 */
+function toEdgeEndpoint(endpoint: YSceneManifestEdgeEndpoint, declaringFile: string): YSceneEdgeEndpoint | null {
+  if (endpoint.scene) {
+    const resolved = resolveResourcePath(declaringFile, endpoint.scene)
+    return { kind: 'scene', scenePath: resolved.ok ? resolved.relativePath : endpoint.scene, title: endpoint.title ?? null }
+  }
+  if (!endpoint.instance || !endpoint.port) return null
+  return { kind: 'port', instanceId: endpoint.instance, portId: endpoint.port }
 }
 
 /** 清单把 action 与 payload 分开写；内部模型合成可判别联合，动作处理器只需一次 switch。 */
@@ -128,17 +142,20 @@ export function parseSceneManifest({ manifest: rawManifest, sceneRelativePath, o
   const graph: YSceneGraph = {
     sceneId: manifest.scene.id,
     title: manifest.scene.title ?? null,
-    layoutMode: 'manual',
+    layoutMode: manifest.scene.layout.mode,
+    autoLayout: manifest.scene.layout.mode === 'auto' ? normalizeAutoLayout(manifest.scene.layout) : null,
     bounds: computeSceneBounds(instances),
     modules,
     instances,
-    edges: (manifest.edges ?? []).map((edge) => ({
-      id: edge.id,
-      from: { instanceId: edge.from.instance, portId: edge.from.port },
-      to: { instanceId: edge.to.instance, portId: edge.to.port },
-      label: edge.label ?? null,
-      routing: edge.routing ?? 'orthogonal',
-    })),
+    groups: (manifest.groups ?? []).map((group) => ({ id: group.id, title: group.title ?? null, instanceIds: [...group.instances] })),
+    edges: (manifest.edges ?? []).flatMap((edge, index) => {
+      const declaringFile = declaringFileOf('edges', index)
+      const from = toEdgeEndpoint(edge.from, declaringFile)
+      const to = toEdgeEndpoint(edge.to, declaringFile)
+      // 语义层已保证至少一端接在本场景端口上，这里只是把结构非法的写法挡在图之外。
+      if (!from || !to) return []
+      return [{ id: edge.id, from, to, label: edge.label ?? null, routing: edge.routing ?? 'orthogonal' }]
+    }),
     interactions: (manifest.interactions ?? []).map((interaction, index) => ({
       target: { instanceId: interaction.target.instance, elementId: interaction.target.element ?? null },
       event: interaction.event,
@@ -186,6 +203,12 @@ export function collectSceneResources(graph: YSceneGraph | null, sceneRelativePa
   // graph 的集合元素与 manifest 同序，所以下标仍是来源查询的合法键。
   graph.modules.forEach((module, index) => {
     add('module', module.src, input?.sources?.fileOf('modules', index) ?? sceneRelativePath)
+  })
+  graph.edges.forEach((edge, index) => {
+    // 出口桩与 navigate-to 同类：只描述依赖关系，目标场景自己负责校验与渲染。
+    for (const endpoint of [edge.from, edge.to]) {
+      if (endpoint.kind === 'scene') add('scene-target', endpoint.scenePath, input?.sources?.fileOf('edges', index) ?? sceneRelativePath)
+    }
   })
   graph.interactions.forEach((interaction, index) => {
     const declaredBy = input?.sources?.fileOf('interactions', index) ?? sceneRelativePath

@@ -1,19 +1,23 @@
-import { Code2, Eye, Frame, RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react'
+import { Code2, Copy, Eye, Frame, RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { toast } from '../../../components/ui/toast'
-import { ZoomPanViewport, type ZoomPanViewportController } from '../../../components/ZoomPanViewport'
-import { useI18n } from '../../../i18n'
-import { MonacoCodeEditor } from '../MonacoCodeEditor'
-import { SceneInspector, type SceneInspectorTarget } from '../scene/renderer/SceneInspector'
-import { SceneSvg } from '../scene/renderer/SceneSvg'
-import { SceneTooltip, type SceneTooltipState } from '../scene/renderer/SceneTooltip'
 import { composeScene } from '../../../../domain/yscene/compose'
 import { type ExpandedScene, expandSceneIncludes } from '../../../../domain/yscene/imports'
-import { matchSceneInteractions, resolveSceneEdgeId, resolveSceneHitTarget, type SceneInteractionMatch, sceneHitKey, sceneRelatedInstanceIds } from '../scene/scene.interaction'
 import { collectSceneResources, createSceneSourceResolver, parseSceneManifest } from '../../../../domain/yscene/parser'
 import type { YSceneManifest } from '../../../../domain/yscene/schema'
 import { validateInteractionElements } from '../../../../domain/yscene/semantic-validator'
 import type { YSceneDiagnostic, YSceneGraph } from '../../../../domain/yscene/types'
+import type { SceneFileDiagnostic } from '../../../../shared/sceneValidation/types'
+import { toast } from '../../../components/ui/toast'
+import { useEffectiveTheme } from '../../../hooks/useEffectiveTheme'
+import { ZoomPanViewport, type ZoomPanViewportController } from '../../../components/ZoomPanViewport'
+import { useI18n } from '../../../i18n'
+import { useAppStore } from '../../../stores/appStore'
+import { MonacoCodeEditor } from '../MonacoCodeEditor'
+import { SceneInspector, type SceneInspectorTarget } from '../scene/renderer/SceneInspector'
+import { SceneSvg } from '../scene/renderer/SceneSvg'
+import { SceneTooltip, type SceneTooltipState } from '../scene/renderer/SceneTooltip'
+import { matchSceneInteractions, resolveSceneEdgeId, resolveSceneHitTarget, sceneEdgeInstanceIds, sceneEdgeTouchesInstance, type SceneInteractionMatch, sceneHitKey, sceneRelatedInstanceIds } from '../scene/scene.interaction'
+import { useSceneAutoLayout } from '../scene/useSceneAutoLayout'
 import { useSceneModules } from '../scene/useSceneModules'
 import { FileViewerShell } from './fileViewerShared'
 
@@ -52,6 +56,8 @@ function dedupeDiagnostics(diagnostics: YSceneDiagnostic[]): YSceneDiagnostic[] 
 
 export function FileYSceneViewer({ source, projectPath, relativePath, monacoTheme, onOpenFile }: FileYSceneViewerProps) {
   const { t } = useI18n()
+  const effectiveTheme = useEffectiveTheme()
+  const aiEnvironment = useAppStore((state) => state.config.aiEnvironment)
   const [mode, setMode] = useState<SceneViewMode>('scene')
   const [tooltip, setTooltip] = useState<SceneTooltipState>(null)
   const [inspector, setInspector] = useState<SceneInspectorTarget | null>(null)
@@ -64,6 +70,8 @@ export function FileYSceneViewer({ source, projectPath, relativePath, monacoThem
   const lastGoodRef = useRef<{ relativePath: string; graph: YSceneGraph; manifest: YSceneManifest } | null>(null)
   /** `$include` 展开结果：读片段是异步的，首帧用空场景占位而不是切到源码视图。 */
   const [expanded, setExpanded] = useState<ExpandedScene | null>(null)
+  /** 主进程 application 用例（validateSceneFile）的文件级诊断：与 CLI 同实现，覆盖资源存在性。 */
+  const [fileDiagnostics, setFileDiagnostics] = useState<SceneFileDiagnostic[]>([])
   const [fragmentTick, setFragmentTick] = useState(0)
   const [inspectorReloadTick, setInspectorReloadTick] = useState(0)
 
@@ -91,6 +99,27 @@ export function FileYSceneViewer({ source, projectPath, relativePath, monacoThem
     const result = parseSceneManifest({ manifest: expanded.manifest, sceneRelativePath: relativePath, origins: expanded.origins })
     return { ...result, diagnostics: [...expanded.diagnostics, ...result.diagnostics], expanded }
   }, [expanded, relativePath])
+
+  // 完整文件校验（含资源存在性）走主进程 application 用例，与 yworkbench CLI 同一实现（方案 §3）。
+  useEffect(() => {
+    if (!parsed?.ok) {
+      setFileDiagnostics([])
+      return
+    }
+    let cancelled = false
+    const root = projectPath.replace(/[/]+$/, '')
+    void window.electronAPI
+      .validateSceneFile({ filePath: `${root}/${relativePath}`, projectRoot: root, useWsl: aiEnvironment?.mode === 'windows-wsl' })
+      .then((result) => {
+        if (!cancelled) setFileDiagnostics(result.diagnostics)
+      })
+      .catch(() => {
+        if (!cancelled) setFileDiagnostics([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [aiEnvironment?.mode, parsed?.ok, projectPath, relativePath])
 
   const view = useMemo(() => {
     if (!parsed) return { graph: null, manifest: null, parseDiagnostics: [] as YSceneDiagnostic[], fatal: false, stale: false, loading: true }
@@ -153,18 +182,28 @@ export function FileYSceneViewer({ source, projectPath, relativePath, monacoThem
     return window.electronAPI.watchProjectFileContents(projectPath, [openInspectorDoc])
   }, [openInspectorDoc, projectPath])
 
-  const { stateByInstanceId, reloadAll, isBusy } = useSceneModules({ projectPath, graph: view.graph, resources })
+  const copyCliValidateCommand = async () => {
+    const root = projectPath.replace(/[/]+$/, '')
+    await navigator.clipboard.writeText(`yworkbench scene validate "${root}/${relativePath}" --project "${root}" --json`)
+    toast.success(t('codeWorkspace.scene.cliCheckCopy'))
+  }
 
-  const scene = useMemo(() => (view.graph ? composeScene(view.graph, stateByInstanceId) : null), [stateByInstanceId, view.graph])
+  const { stateByInstanceId, reloadAll, isBusy } = useSceneModules({ projectPath, graph: view.graph, resources, themeMode: effectiveTheme })
+  const autoLayout = useSceneAutoLayout({ graph: view.graph, stateByInstanceId })
+
+  const scene = useMemo(() => (autoLayout.graph ? composeScene(autoLayout.graph, stateByInstanceId) : null), [autoLayout.graph, stateByInstanceId])
 
   const diagnostics = useMemo(() => {
-    if (!view.manifest) return dedupeDiagnostics(view.parseDiagnostics)
+    // 自动布局失败不改变画布（仍按手动坐标），只把原因摊到诊断卡上。
+    const layoutFailure: YSceneDiagnostic[] = autoLayout.error ? [{ level: 'warning', code: 'layout.auto.failed', message: autoLayout.error, path: 'scene.layout.mode' }] : []
+    const fileLevel = fileDiagnostics.filter((diagnostic) => !view.parseDiagnostics.some((entry) => entry.code === diagnostic.code && entry.file === diagnostic.file && entry.message === diagnostic.message))
+    if (!view.manifest) return dedupeDiagnostics([...view.parseDiagnostics, ...fileLevel, ...layoutFailure])
     const elementIdsByInstanceId = new Map<string, Set<string>>()
     for (const [instanceId, state] of stateByInstanceId) {
       if (state.status === 'ready') elementIdsByInstanceId.set(instanceId, new Set(state.asset.elementIds))
     }
-    return dedupeDiagnostics([...view.parseDiagnostics, ...validateInteractionElements({ manifest: view.manifest, elementIdsByInstanceId })])
-  }, [stateByInstanceId, view.manifest, view.parseDiagnostics])
+    return dedupeDiagnostics([...view.parseDiagnostics, ...fileLevel, ...layoutFailure, ...validateInteractionElements({ manifest: view.manifest, elementIdsByInstanceId })])
+  }, [autoLayout.error, fileDiagnostics, stateByInstanceId, view.manifest, view.parseDiagnostics])
 
   const errorCount = diagnostics.filter((diagnostic) => diagnostic.level === 'error').length
   const warningCount = diagnostics.length - errorCount
@@ -196,11 +235,11 @@ export function FileYSceneViewer({ source, projectPath, relativePath, monacoThem
     // 点击连线只亮这一条和它两端模块；点击模块仍按直连关系整片展开。
     if (highlightEdgeId) {
       const edge = view.graph.edges.find((entry) => entry.id === highlightEdgeId)
-      if (edge) return { instanceIds: new Set<string>([edge.from.instanceId, edge.to.instanceId]), edgeIds: new Set<string>([edge.id]) }
+      if (edge) return { instanceIds: new Set(sceneEdgeInstanceIds(edge)), edgeIds: new Set<string>([edge.id]) }
     }
     if (!highlightInstanceId) return null
     const instanceIds = sceneRelatedInstanceIds(view.graph, highlightInstanceId)
-    const edgeIds = new Set(view.graph.edges.filter((edge) => edge.from.instanceId === highlightInstanceId || edge.to.instanceId === highlightInstanceId).map((edge) => edge.id))
+    const edgeIds = new Set(view.graph.edges.filter((edge) => sceneEdgeTouchesInstance(edge, highlightInstanceId)).map((edge) => edge.id))
     return { instanceIds, edgeIds }
   }, [highlightEdgeId, highlightInstanceId, view.graph])
 
@@ -278,9 +317,14 @@ export function FileYSceneViewer({ source, projectPath, relativePath, monacoThem
   const handleClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       if (!view.graph) return
-      // 点在线上：只亮这一条和它两端模块，再点一次退回常态。
+      // 点在线上：出口桩直接跳到目标场景，普通连线只亮这一条和它两端模块，再点一次退回常态。
       const edgeId = resolveSceneEdgeId(event.target)
       if (edgeId) {
+        const crossScene = scene?.edges.find((edge) => edge.id === edgeId)?.crossScene
+        if (crossScene) {
+          onOpenFile?.(crossScene.scenePath)
+          return
+        }
         setHighlightInstanceId(null)
         setHighlightEdgeId((current) => (current === edgeId ? null : edgeId))
         return
@@ -291,7 +335,7 @@ export function FileYSceneViewer({ source, projectPath, relativePath, monacoThem
         setHighlightEdgeId(null)
       }
     },
-    [runEvent, view.graph],
+    [onOpenFile, runEvent, scene, view.graph],
   )
 
   const failedInstances = scene ? scene.instances.filter((instance) => instance.status === 'error') : []
@@ -426,6 +470,12 @@ export function FileYSceneViewer({ source, projectPath, relativePath, monacoThem
                 ))}
               </ul>
               {failureCount > 0 && <p className="scene-diagnostics-foot">{t('codeWorkspace.scene.moduleFailureNote', { modules: failedModuleLabels.join('、') })}</p>}
+              <p className="scene-diagnostics-foot">
+                {t('codeWorkspace.scene.cliCheckHint')}{' '}
+                <button type="button" className="scene-diagnostics-close" onClick={() => void copyCliValidateCommand()} title={t('codeWorkspace.scene.cliCheckCopy')}>
+                  <Copy className="h-3 w-3" />
+                </button>
+              </p>
             </div>
           )}
         </div>

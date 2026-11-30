@@ -24,6 +24,7 @@ cache/
 logs/
 .tmp-*/
 tmps/
+packages/yworkbench/skills/
 script/clipboard-worker/bin/
 *.pid
 *.seed

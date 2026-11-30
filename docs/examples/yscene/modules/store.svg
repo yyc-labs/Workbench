@@ -23,5 +23,4 @@
     <rect x="34" y="212" width="412" height="30" rx="10" stroke-width="1.2" style="fill:var(--color-background-sunken);stroke:var(--color-border)" />
     <text x="52" y="232" style="font-size:12px;fill:var(--color-muted-foreground)">tree-watcher：外部改动去重回写</text>
   </g>
-  <circle cx="10" cy="130" r="6" style="fill:var(--color-ref-amber)" />
 </svg>

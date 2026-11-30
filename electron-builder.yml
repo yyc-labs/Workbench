@@ -8,6 +8,8 @@ directories:
 files:
   - out/**/*
   - package.json
+  # 随包 CLI 只以 extraResources 形式进 resources/yworkbench，不必再抄一份进 asar
+  - '!out/yworkbench/**'
 
 extraResources:
   - from: icon
@@ -16,6 +18,8 @@ extraResources:
     to: script
   - from: skills
     to: skills
+  - from: out/yworkbench
+    to: yworkbench
 
 asarUnpack:
   - node_modules/node-pty/**

@@ -36,16 +36,20 @@ function psEscape(value: string): string {
 
 function runPowershellScript<T>(script: string, parse: (stdout: string) => T): Promise<T> {
   return new Promise((resolve, reject) => {
-    const child = exec('powershell.exe -NonInteractive -NoProfile -', {
-      timeout: 15000,
-      windowsHide: true,
-    }, (error, stdout) => {
-      if (error) {
-        reject(error)
-        return
-      }
-      resolve(parse(stdout))
-    })
+    const child = exec(
+      'powershell.exe -NonInteractive -NoProfile -',
+      {
+        timeout: 15000,
+        windowsHide: true,
+      },
+      (error, stdout) => {
+        if (error) {
+          reject(error)
+          return
+        }
+        resolve(parse(stdout))
+      },
+    )
     child.stdin?.write(script)
     child.stdin?.end()
   })
@@ -70,9 +74,7 @@ function buildSetScript(config: ClaudeBashrcConfig): string {
   }
 
   // Broadcast WM_SETTINGCHANGE without Add-Type C# compilation overhead
-  lines.push(
-    `Start-Process 'rundll32.exe' -ArgumentList 'user32.dll,UpdatePerUserSystemParameters' -Wait -WindowStyle Hidden`,
-  )
+  lines.push(`Start-Process 'rundll32.exe' -ArgumentList 'user32.dll,UpdatePerUserSystemParameters' -Wait -WindowStyle Hidden`)
 
   return lines.join('\n')
 }
@@ -120,11 +122,17 @@ export async function writeWindowsUserEnvVar(envName: string, value: string): Pr
 
   const escapedName = psEscape(envName)
   const escapedValue = psEscape(value)
-  const script = [
-    `[System.Environment]::SetEnvironmentVariable('${escapedName}', '${escapedValue}', 'User')`,
-    `Start-Process 'rundll32.exe' -ArgumentList 'user32.dll,UpdatePerUserSystemParameters' -Wait -WindowStyle Hidden`,
-  ].join('\n')
+  const script = [`[System.Environment]::SetEnvironmentVariable('${escapedName}', '${escapedValue}', 'User')`, `Start-Process 'rundll32.exe' -ArgumentList 'user32.dll,UpdatePerUserSystemParameters' -Wait -WindowStyle Hidden`].join('\n')
 
   await runPowershellScript(script, () => undefined)
   process.env[envName] = value
+}
+
+/** 幂等合并：目录已在 PATH 列表中（大小写/尾斜杠不敏感）则原样返回，否则追加。 */
+export function appendUniquePathEntry(existing: string, dirPath: string): string | null {
+  const normalized = dirPath.replace(/[\\/]+$/, '')
+  if (!normalized) return null
+  const entries = existing.split(';').filter((entry) => entry.trim() !== '')
+  const hit = entries.some((entry) => entry.replace(/[\\/]+$/, '').toLowerCase() === normalized.toLowerCase())
+  return hit ? null : [...entries, normalized].join(';')
 }

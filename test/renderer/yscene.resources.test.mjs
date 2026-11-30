@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { parseSceneManifest, collectSceneResources } = loadTsModule('src/core/renderer/pages/code/scene/scene.parser.ts')
+const { parseSceneManifest, collectSceneResources } = loadTsModule('src/core/domain/yscene/parser.ts')
 
 const ENTRY = 'docs/scene/architecture.yscene'
 

@@ -1,4 +1,4 @@
-import type { YSceneEvent, YSceneGraph, YSceneInteraction } from '../../../../domain/yscene/types'
+import type { YSceneEdge, YSceneEvent, YSceneGraph, YSceneInteraction } from '../../../../domain/yscene/types'
 
 /**
  * 场景交互的纯逻辑部分：命中解析、交互匹配、关联集合与引用换算。
@@ -67,10 +67,22 @@ export function sceneHitKey(hit: SceneHitTarget | null): string | null {
   return hit.elementId ? `${hit.instanceId}#${hit.elementId}` : hit.instanceId
 }
 
+/** 连线落在本场景内的实例端点：出口桩那一端属于另一个场景，这里不认领。 */
+export function sceneEdgeInstanceIds(edge: YSceneEdge): string[] {
+  return [edge.from, edge.to].flatMap((endpoint) => (endpoint.kind === 'port' ? [endpoint.instanceId] : []))
+}
+
+/** 同一端口挂了几条跨场景桩：高亮判断只看本场景这一端。 */
+export function sceneEdgeTouchesInstance(edge: YSceneEdge, instanceId: string): boolean {
+  return sceneEdgeInstanceIds(edge).includes(instanceId)
+}
+
 /** highlight-related 的关联集：本实例 + 直连对端实例（连线端点由场景而非 SVG 掌握）。 */
 export function sceneRelatedInstanceIds(graph: YSceneGraph, instanceId: string): Set<string> {
   const related = new Set<string>([instanceId])
   for (const edge of graph.edges) {
+    // 两端都是本场景实例才算「直连」：出口桩的对端不在这张图上，高亮不了。
+    if (edge.from.kind !== 'port' || edge.to.kind !== 'port') continue
     if (edge.from.instanceId === instanceId) related.add(edge.to.instanceId)
     else if (edge.to.instanceId === instanceId) related.add(edge.from.instanceId)
   }

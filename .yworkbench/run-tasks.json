@@ -1,12 +1,21 @@
 {
   "version": 1,
-  "updatedAt": 1793007223359,
+  "updatedAt": 1796047180499,
   "tasks": [
     {
       "id": "default",
-      "name": "default",
+      "name": "打包 Windows 安装包 (dist:win)",
       "command": "npm run dist:win",
       "isDefault": true,
+      "startupMode": "terminal"
+    },
+    {
+      "id": "build-cli",
+      "name": "构建 yworkbench CLI",
+      "command": "npm run build:cli",
+      "readiness": {
+        "strategy": "exit"
+      },
       "startupMode": "terminal"
     }
   ]

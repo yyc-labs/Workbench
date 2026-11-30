@@ -3,7 +3,7 @@ import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
 const { matchSceneInteractions, sceneRelatedInstanceIds, sceneHitKey } = loadTsModule('src/core/renderer/pages/code/scene/scene.interaction.ts')
-const { parseSceneManifest } = loadTsModule('src/core/renderer/pages/code/scene/scene.parser.ts')
+const { parseSceneManifest } = loadTsModule('src/core/domain/yscene/parser.ts')
 
 const SCENE_PATH = 'visualizations/architecture.yscene'
 

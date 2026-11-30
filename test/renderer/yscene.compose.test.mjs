@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { composeScene, SCENE_PLACEHOLDER_SIZE } = loadTsModule('src/core/renderer/pages/code/scene/scene.compose.ts')
-const { parseSceneManifest } = loadTsModule('src/core/renderer/pages/code/scene/scene.parser.ts')
+const { composeScene, SCENE_PLACEHOLDER_SIZE } = loadTsModule('src/core/domain/yscene/compose.ts')
+const { parseSceneManifest } = loadTsModule('src/core/domain/yscene/parser.ts')
 
 const SCENE_PATH = 'visualizations/architecture.yscene'
 
@@ -109,6 +109,55 @@ test('同一对端口之间的平行连线，标签沿法线错开不再叠成�
       { x: 590, y: 143 },
     ],
   )
+})
+
+test('a group band is the union of its members plus padding, and it widens the root viewBox', () => {
+  const graph = toGraph({ ...MANIFEST, groups: [{ id: 'pair', title: '一对', instances: ['fe', 'be'] }] })
+  const composed = composeScene(graph, BOTH_READY)
+  // 成员并集是 x 0..1100、y 0..260，外扩 24 得到带子。
+  assert.deepEqual(composed.groups[0].box, { x: -24, y: -24, width: 1148, height: 308 })
+  assert.equal(composed.groups[0].title, '一对')
+  assert.deepEqual(composed.groups[0].instanceIds, ['fe', 'be'])
+  // 带子自己也要进包围盒，否则分组描边会被根 viewBox 裁掉。
+  assert.deepEqual(composed.bounds, { x: -93, y: -93, width: 1286, height: 446 })
+  // 成员还在加载时按声明槽位算，带子不会等 SVG 到位后突然跳位。
+  assert.deepEqual(composeScene(graph, new Map()).groups[0].box, composed.groups[0].box)
+})
+
+test('跨场景出口桩沿端口朝向外伸，末端带目标场景名', () => {
+  const graph = toGraph({ ...MANIFEST, edges: [{ id: 'fe-seq', from: { instance: 'fe', port: 'out' }, to: { scene: './details/frontend.yscene', title: '前端明细' } }] })
+  const composed = composeScene(graph, BOTH_READY)
+  // fe.out 落在场景 (480,130)、朝右：桩长 72，其中末端 32 留给胶囊，所以线停在 520，再各收口 6。
+  assert.equal(composed.edges[0].d, 'M486 130 L514 130')
+  assert.deepEqual(composed.edges[0].labelPoint, { x: 552, y: 130 })
+  assert.equal(composed.edges[0].label, '前端明细')
+  assert.deepEqual(composed.edges[0].crossScene, { scenePath: 'visualizations/details/frontend.yscene', name: '前端明细' })
+  // 只有本场景这一端有端口圆点；另一端在别的场景里，坐标归它自己管。
+  assert.deepEqual(
+    composed.ports.map((port) => port.key),
+    ['fe:out'],
+  )
+  assert.equal(composed.edges[0].fromInstanceId, 'fe')
+  assert.equal(composed.edges[0].toInstanceId, null)
+  // 桩末端在实例之外，包围盒必须跟着长，否则胶囊会被根 viewBox 裁掉。
+  assert.equal(composed.bounds.x + composed.bounds.width > 552, true)
+})
+
+test('from 写成出口桩时箭头落在本场景端口上，名字缺省用目标文件名', () => {
+  const graph = toGraph({ ...MANIFEST, edges: [{ id: 'in', from: { scene: './x.yscene' }, to: { instance: 'be', port: 'in' } }] })
+  const composed = composeScene(graph, BOTH_READY)
+  // be.in 在 (700,130)、朝左：桩从 660 起画，箭头指向端口（收口后 694）。
+  assert.equal(composed.edges[0].d, 'M666 130 L694 130')
+  assert.equal(composed.edges[0].label, 'x')
+  assert.deepEqual(composed.edges[0].crossScene, { scenePath: 'visualizations/x.yscene', name: 'x' })
+  assert.equal(composed.edges[0].fromInstanceId, null)
+  assert.equal(composed.edges[0].toInstanceId, 'be')
+})
+
+test('作者写的 label 留在桩胶囊前面，两种信息都不丢', () => {
+  const graph = toGraph({ ...MANIFEST, edges: [{ id: 'fe-seq', from: { instance: 'fe', port: 'out' }, to: { scene: './sequence.yscene' }, label: 'HTTP' }] })
+  const composed = composeScene(graph, BOTH_READY)
+  assert.equal(composed.edges[0].label, 'HTTP · sequence')
 })
 
 test('the root viewBox is derived from instance bounds plus padding', () => {

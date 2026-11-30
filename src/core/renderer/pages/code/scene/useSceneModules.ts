@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SceneInstanceState } from '../../../../domain/yscene/compose'
 import type { SceneResource, YSceneGraph } from '../../../../domain/yscene/types'
-import { loadSceneModuleSvg, type SceneModuleAsset } from './svg/svg-loader'
+import { loadSceneModule } from './module/loaders'
+import type { SceneModuleAsset } from './svg/svg-loader'
 
 /**
- * 场景模块 SVG 的加载与增量重载。
+ * 场景模块的加载与增量重载。
  *
  * 以「实例」为状态粒度（同一模块可被多次摆位，每个实例的 ID 命名空间不同），
  * 外部改动只重读命中的那几个实例，其余保持原对象引用，缩放/平移与已渲染 DOM 都不受影响。
+ * 具体用哪条管线由模块类型决定（见 module/loaders.ts 的注册表）。
  */
 
 type UseSceneModulesInput = {
@@ -15,6 +17,8 @@ type UseSceneModulesInput = {
   graph: YSceneGraph | null
   /** 场景依赖清单（来自 collectSceneResources）：这里只取 kind 为 module 的项。 */
   resources: SceneResource[]
+  /** 主题切换要让 mermaid 模块重渲染，SVG/文本模块靠内容哈希自动跳过。 */
+  themeMode: 'light' | 'dark'
 }
 
 export type SceneModulesState = {
@@ -32,7 +36,7 @@ function reuseIfUnchanged(previous: SceneInstanceState | undefined, asset: Scene
   return { status: 'ready', asset }
 }
 
-export function useSceneModules({ projectPath, graph, resources }: UseSceneModulesInput): SceneModulesState {
+export function useSceneModules({ projectPath, graph, resources, themeMode }: UseSceneModulesInput): SceneModulesState {
   const [states, setStates] = useState<Record<string, SceneInstanceState>>({})
   const [reloadTick, setReloadTick] = useState(0)
   const requestSeqRef = useRef(0)
@@ -97,7 +101,8 @@ export function useSceneModules({ projectPath, graph, resources }: UseSceneModul
           if (!module) {
             return { instanceId: target.instanceId, state: { status: 'error', failure: { moduleId: target.moduleId, relativePath: '', reason: 'missing', message: `Instance "${target.instanceId}" references module "${target.moduleId}" which is no longer declared` } } }
           }
-          const result = await loadSceneModuleSvg(projectPath, module, target.instanceId)
+          const instance = currentGraph.instances.find((entry) => entry.id === target.instanceId)
+          const result = await loadSceneModule({ projectPath, module, instanceId: target.instanceId, themeMode, declaredWidth: instance && !instance.sizeDerived ? instance.size.width : null })
           if (result.ok) return { instanceId: target.instanceId, state: reuseIfUnchanged(statesRef.current[target.instanceId], result.asset) }
           return { instanceId: target.instanceId, state: { status: 'error', failure: result.failure } }
         }),
@@ -106,7 +111,7 @@ export function useSceneModules({ projectPath, graph, resources }: UseSceneModul
       if (seq !== requestSeqRef.current) return
       applyResults(settled)
     },
-    [applyResults, projectPath],
+    [applyResults, projectPath, themeMode],
   )
 
   useEffect(() => {

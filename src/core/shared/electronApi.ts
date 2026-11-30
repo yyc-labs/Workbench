@@ -1,6 +1,8 @@
+import type { AgentCapabilityActionRequest, AgentCapabilityActionResult, AgentCapabilityCliPackageInfo, AgentCapabilityEnvOption, AgentCapabilityMatrixRequest, AgentCapabilityMatrixResult, AgentCapabilitySkillDocRequest, AgentCapabilitySkillDocResult } from './agentCapability/types'
 import type { CalendarCheckResult, CalendarDay, DayInfo } from './calendar'
 import type { BackfillCodeSnapshotResult, CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotExportResult, CodeSnapshotGcResult, CodeSnapshotReadFallback, CodeSnapshotSummary, ProjectSnapshotStats } from './codeSnapshot/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from './runTasks'
+import type { SceneValidateFileRequest, SceneValidateFileResult } from './sceneValidation/types'
 import type {
   AgentHookEnvelope,
   AgentHookGatewayStatus,
@@ -445,6 +447,20 @@ export interface LearningElectronApi {
   deleteLearningNote: (noteId: string) => Promise<boolean>
 }
 
+export interface SceneElectronApi {
+  validateSceneFile: (request: SceneValidateFileRequest) => Promise<SceneValidateFileResult>
+}
+
+export interface AgentCapabilityElectronApi {
+  agentCapability: {
+    listEnvs: () => Promise<AgentCapabilityEnvOption[]>
+    getMatrix: (request: AgentCapabilityMatrixRequest) => Promise<AgentCapabilityMatrixResult>
+    installSkill: (request: AgentCapabilityActionRequest) => Promise<AgentCapabilityActionResult>
+    readSkillDoc: (request: AgentCapabilitySkillDocRequest) => Promise<AgentCapabilitySkillDocResult>
+    getCliPackage: () => Promise<AgentCapabilityCliPackageInfo>
+  }
+}
+
 export interface SkillElectronApi {
   listSkillCategories: () => Promise<SkillCategory[]>
   createSkillCategory: (payload: SkillCreateCategoryPayload) => Promise<SkillCategory[]>
@@ -619,6 +635,8 @@ export type ElectronApi = CoreElectronApi &
   CodeSnapshotElectronApi &
   RequirementElectronApi &
   LearningElectronApi &
+  AgentCapabilityElectronApi &
+  SceneElectronApi &
   SkillElectronApi &
   BrowserAiElectronApi &
   BrowserScreenshotElectronApi &

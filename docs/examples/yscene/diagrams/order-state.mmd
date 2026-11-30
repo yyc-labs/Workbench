@@ -1,0 +1,11 @@
+stateDiagram-v2
+  direction LR
+  [*] --> CREATED: 提交订单
+  CREATED --> PAID: 支付成功
+  CREATED --> CANCELLED: 支付超时
+  PAID --> ALLOCATED: 库存预占成功
+  PAID --> CANCELLED: 预占失败
+  ALLOCATED --> SHIPPED: 仓库发货
+  SHIPPED --> COMPLETED: 确认收货
+  COMPLETED --> [*]
+  CANCELLED --> [*]

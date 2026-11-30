@@ -55,6 +55,7 @@ const settingsDescriptionKeyBySection: Record<Section, string> = {
   runtime: 'common.routeCatalog.settingsDescriptions.runtime',
   processes: 'common.routeCatalog.settingsDescriptions.processes',
   agents: 'common.routeCatalog.settingsDescriptions.agents',
+  'agent-capability': 'common.routeCatalog.settingsDescriptions.agentCapability',
   gateway: 'common.routeCatalog.settingsDescriptions.gateway',
   'browser-ai': 'common.routeCatalog.settingsDescriptions.browserAi',
   'ai-connection': 'common.routeCatalog.settingsDescriptions.aiConnection',

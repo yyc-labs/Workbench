@@ -1,3 +1,4 @@
+import { inferSceneModuleType } from './modules'
 import type { YSceneManifest } from './schema'
 import type { YSceneDiagnostic, YSceneViewBox } from './types'
 
@@ -45,7 +46,8 @@ export function escapesSceneDirectory(sceneRelativePath: string, resolvedRelativ
   const sceneDir = sceneRelativePath.split('/').slice(0, -1).join('/')
   const parent = resolvedRelativePath.split('/').slice(0, -1).join('/')
   if (sceneDir === parent) return false
-  return !(sceneDir ? parent.startsWith(`${sceneDir}/`) : false)
+  // 场景位于项目根时，资源目录即项目根，任何未越根的引用都算「目录内」。
+  return sceneDir ? !parent.startsWith(`${sceneDir}/`) : false
 }
 
 function pathLabel(segments: Array<string | number>): string {
@@ -96,6 +98,9 @@ export function validateSceneSemantics(input: SemanticValidationInput): YSceneDi
   for (const duplicated of collectUniqueIds(manifest.instances.map((instance) => instance.id))) {
     push({ level: 'error', code: 'instance.id.duplicate', message: `Duplicate instance id "${duplicated}"`, path: pathLabel(['instances']) })
   }
+  for (const duplicated of collectUniqueIds((manifest.groups ?? []).map((group) => group.id))) {
+    push({ level: 'error', code: 'group.id.duplicate', message: `Duplicate group id "${duplicated}"`, path: pathLabel(['groups']) })
+  }
   for (const duplicated of collectUniqueIds((manifest.edges ?? []).map((edge) => edge.id))) {
     push({ level: 'error', code: 'edge.id.duplicate', message: `Duplicate edge id "${duplicated}"`, path: pathLabel(['edges']) })
   }
@@ -121,6 +126,10 @@ export function validateSceneSemantics(input: SemanticValidationInput): YSceneDi
     if (!/\.[a-z0-9]+$/i.test(module.src)) {
       push({ level: 'warning', code: 'module.src.no-extension', message: `Module "${module.id}" src "${module.src}" has no file extension`, path: pathLabel(['modules', index, 'src']), file: declaringFile })
     }
+    // 后缀推不出类型又没显式声明：加载器只能按 svg 兜底，几乎必然是作者笔误。
+    if (!module.type && inferSceneModuleType(module.src) === null) {
+      push({ level: 'warning', code: 'module.type.unsupported', message: `Module "${module.id}" src "${module.src}" has no recognizable type; declare "type" as "svg", "text" or "mermaid"`, path: pathLabel(['modules', index, 'type']), file: declaringFile })
+    }
   })
 
   const instanceModulePairs = manifest.instances.map((instance, index) => ({ instance, index }))
@@ -136,29 +145,69 @@ export function validateSceneSemantics(input: SemanticValidationInput): YSceneDi
   }
 
   const instancesById = new Map(manifest.instances.map((instance, index) => [instance.id, { instance, index }]))
+
+  // 分组只认成员：框是算出来的，所以这里只判「成员在不在」和「有没有被两个组同时圈住」。
+  const groupOwnerByInstanceId = new Map<string, string>()
+  ;(manifest.groups ?? []).forEach((group, index) => {
+    for (const memberId of group.instances) {
+      if (!instancesById.has(memberId)) {
+        push({ level: 'error', code: 'group.instance.missing', message: `Group "${group.id}" references unknown instance "${memberId}"`, path: pathLabel(['groups', index, 'instances']) })
+        continue
+      }
+      const owner = groupOwnerByInstanceId.get(memberId)
+      if (owner) {
+        push({ level: 'warning', code: 'group.instance.overlap', message: `Instance "${memberId}" is a member of both "${owner}" and "${group.id}"; the two bands will overlap`, path: pathLabel(['groups', index, 'instances']) })
+        continue
+      }
+      groupOwnerByInstanceId.set(memberId, group.id)
+    }
+  })
+
   ;(manifest.edges ?? []).forEach((edge, index) => {
+    const declaringFile = declaringFileOf(input, 'edges', index)
+    const stubs: string[] = []
     for (const [side, endpoint] of [
       ['from', edge.from],
       ['to', edge.to],
     ] as const) {
-      const referencedInstance = instancesById.get(endpoint.instance)
+      // 出口桩只判「路径安不安全、是不是 .yscene」：目标场景的坐标归它自己校验，这里不读第二个文件。
+      if (endpoint.scene) {
+        stubs.push(side)
+        const resolved = resolveResourcePath(declaringFile, endpoint.scene)
+        if (!resolved.ok) {
+          push({ level: 'error', code: `edge.${side}.scene.invalid`, message: `Cross-scene edge "${edge.id}" must reference a project-relative .yscene path ("${endpoint.scene}")`, path: pathLabel(['edges', index, side, 'scene']), file: declaringFile })
+          continue
+        }
+        if (!resolved.relativePath.toLowerCase().endsWith('.yscene')) {
+          push({ level: 'warning', code: `edge.${side}.scene.not-yscene`, message: `Cross-scene edge "${edge.id}" points at "${resolved.relativePath}", which is not a .yscene file`, path: pathLabel(['edges', index, side, 'scene']), file: declaringFile })
+        }
+        continue
+      }
+      const instanceId = endpoint.instance
+      const portId = endpoint.port
+      if (!instanceId || !portId) continue
+      const referencedInstance = instancesById.get(instanceId)
       if (!referencedInstance) {
-        push({ level: 'error', code: `edge.${side}.instance.missing`, message: `Edge "${edge.id}" references unknown instance "${endpoint.instance}"`, path: pathLabel(['edges', index, side, 'instance']) })
+        push({ level: 'error', code: `edge.${side}.instance.missing`, message: `Edge "${edge.id}" references unknown instance "${instanceId}"`, path: pathLabel(['edges', index, side, 'instance']) })
         continue
       }
       const referencedModule = modulesById.get(referencedInstance.instance.module)
       if (!referencedModule) continue
-      const port = referencedModule.module.ports?.[endpoint.port]
+      const port = referencedModule.module.ports?.[portId]
       if (!port) {
-        push({ level: 'error', code: `edge.${side}.port.missing`, message: `Edge "${edge.id}" references unknown port "${endpoint.port}" on module "${referencedModule.module.id}"`, path: pathLabel(['edges', index, side, 'port']) })
+        push({ level: 'error', code: `edge.${side}.port.missing`, message: `Edge "${edge.id}" references unknown port "${portId}" on module "${referencedModule.module.id}"`, path: pathLabel(['edges', index, side, 'port']) })
         continue
       }
       const viewBox = toViewBox(referencedModule.module.viewBox)
       if (viewBox && isFarOutsideViewBox(viewBox, port)) {
-        push({ level: 'warning', code: `edge.${side}.port.outside`, message: `Port "${endpoint.port}" of module "${referencedModule.module.id}" sits far outside its viewBox`, path: pathLabel(['modules', referencedModule.index, 'ports', endpoint.port]) })
+        push({ level: 'warning', code: `edge.${side}.port.outside`, message: `Port "${portId}" of module "${referencedModule.module.id}" sits far outside its viewBox`, path: pathLabel(['modules', referencedModule.index, 'ports', portId]) })
       }
     }
-    if (edge.from.instance === edge.to.instance) {
+    // 出口桩得有一端真的接在本场景上，否则这条线在画布上没有任何落点。
+    if (stubs.length === 2) {
+      push({ level: 'error', code: 'edge.scene.anchor.missing', message: `Edge "${edge.id}" has both ends as cross-scene stubs; one end must sit on a port of this scene`, path: pathLabel(['edges', index]) })
+    }
+    if (edge.from.instance && edge.to.instance && edge.from.instance === edge.to.instance) {
       push({ level: 'warning', code: 'edge.self-reference', message: `Edge "${edge.id}" connects instance "${edge.from.instance}" to itself`, path: pathLabel(['edges', index]) })
     }
   })

@@ -1,11 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useI18n } from '../../../../i18n'
-import { EDGE_LABEL_HEIGHT } from '../../../../../domain/yscene/geometry'
+import { EDGE_LABEL_HEIGHT, SCENE_GROUP_PADDING } from '../../../../../domain/yscene/geometry'
 import type { ComposedInstance, ComposedScene } from '../../../../../domain/yscene/compose'
 import type { YScenePoint } from '../../../../../domain/yscene/types'
+import { SCENE_EDGE_ATTRIBUTE } from '../scene.interaction'
 
 /**
- * 场景绘制层：根 SVG 的 viewBox 由实例包围盒推出，四层结构分别承担「连线在底层」「标签压住全部连线」「模块在上层」「端口锚点最上」。
+ * 场景绘制层：根 SVG 的 viewBox 由实例与分组框包围盒推出，层序自下而上是「分组带 → 连线 → 模块 → 端口锚点 → 标签」，
+ * 标签压在一切之上，保证胶囊文字不被连线、模块边框或端口圆点遮挡。
  *
  * 模块内容用嵌套 `<svg viewBox width height>` 摆放，SVG 规范自己完成「局部坐标 → 场景坐标」的
  * 缩放平移，因此模块内部的 `<defs>`、渐变、嵌套分组都不需要重写坐标；ID 冲突已在命名空间层解决。
@@ -18,6 +20,11 @@ const SVG_MODULE_MIN_PLACEHOLDER_FONT = 12
 const SCENE_PORT_DOT_RADIUS = 3.5
 const EDGE_LABEL_FONT_SIZE = 12
 const EDGE_LABEL_PAD_X = 8
+/** 分组带的圆角与标题落位：都落在几何层算好的那圈留白里，随场景一起缩放。 */
+const SCENE_GROUP_RADIUS = 16
+const SCENE_GROUP_TITLE_INSET = SCENE_GROUP_PADDING - 8
+const SCENE_GROUP_TITLE_BASELINE = SCENE_GROUP_PADDING - 6
+const SCENE_GROUP_TITLE_FONT = 13
 
 function placeholderFontSize(instance: ComposedInstance): number {
   const basis = Math.min(instance.size.width / 12, instance.size.height / 6)
@@ -37,7 +44,9 @@ function ModulePlaceholder({ instance }: { instance: ComposedInstance }) {
           ? t('codeWorkspace.scene.moduleOversized')
           : instance.failureReason === 'too-complex'
             ? t('codeWorkspace.scene.moduleTooComplex')
-            : t('codeWorkspace.scene.moduleBroken', { src: instance.src })
+            : instance.failureReason === 'render-failed'
+              ? t('codeWorkspace.scene.moduleRenderFailed')
+              : t('codeWorkspace.scene.moduleBroken', { src: instance.src })
   return (
     <g className={`scene-module-placeholder ${instance.status === 'error' ? 'is-error' : ''}`}>
       <rect x={0} y={0} width={instance.size.width} height={instance.size.height} rx={fontSize} />
@@ -61,7 +70,7 @@ function estimateLabelWidth(text: string): number {
   return units * EDGE_LABEL_FONT_SIZE
 }
 
-function EdgeLabel({ point, text, dimmed }: { point: YScenePoint; text: string; dimmed: boolean }) {
+function EdgeLabel({ point, text, dimmed, edgeId }: { point: YScenePoint; text: string; dimmed: boolean; edgeId: string | null }) {
   const textRef = useRef<SVGTextElement | null>(null)
   const [width, setWidth] = useState(() => estimateLabelWidth(text))
   useLayoutEffect(() => {
@@ -71,7 +80,7 @@ function EdgeLabel({ point, text, dimmed }: { point: YScenePoint; text: string; 
   }, [text])
   const boxWidth = width + EDGE_LABEL_PAD_X * 2
   return (
-    <g className={`scene-edge-label ${dimmed ? 'is-dimmed' : ''}`} transform={`translate(${point.x} ${point.y})`} pointerEvents="none">
+    <g className={`scene-edge-label ${dimmed ? 'is-dimmed' : ''} ${edgeId ? 'is-actionable' : ''}`} transform={`translate(${point.x} ${point.y})`} pointerEvents={edgeId ? 'auto' : 'none'} {...(edgeId ? { [SCENE_EDGE_ATTRIBUTE]: edgeId } : {})}>
       <rect className="scene-edge-label-bg" x={-boxWidth / 2} y={-EDGE_LABEL_HEIGHT / 2} width={boxWidth} height={EDGE_LABEL_HEIGHT} rx={EDGE_LABEL_HEIGHT / 2} />
       <text ref={textRef} className="scene-edge-label-text" fontSize={EDGE_LABEL_FONT_SIZE} textAnchor="middle" dominantBaseline="middle">
         {text}
@@ -102,12 +111,27 @@ export function SceneSvg({ scene, markerId, highlightInstanceIds, highlightedEdg
           <path d="M0 0 L10 5 L0 10 z" className="scene-edge-arrow is-active" />
         </marker>
       </defs>
+      <g className="scene-group-layer" pointerEvents="none">
+        {scene.groups.map((group) => {
+          const dimmed = highlightInstanceIds !== null && !group.instanceIds.some((instanceId) => highlightInstanceIds.has(instanceId))
+          return (
+            <g key={group.id} className={`scene-group ${dimmed ? 'is-dimmed' : ''}`}>
+              <rect className="scene-group-band" x={group.box.x} y={group.box.y} width={group.box.width} height={group.box.height} rx={SCENE_GROUP_RADIUS} />
+              {group.title ? (
+                <text className="scene-group-title" x={group.box.x + SCENE_GROUP_TITLE_INSET} y={group.box.y + SCENE_GROUP_TITLE_BASELINE} style={{ fontSize: SCENE_GROUP_TITLE_FONT }}>
+                  {group.title}
+                </text>
+              ) : null}
+            </g>
+          )
+        })}
+      </g>
       <g className="scene-edge-layer">
         {scene.edges.map((edge) => {
           const active = highlightedEdgeIds?.has(edge.id) === true
           const dimmed = highlightInstanceIds !== null && !active
           return (
-            <g key={edge.id} className={`scene-edge ${dimmed ? 'is-dimmed' : ''} ${active ? 'is-active' : ''}`}>
+            <g key={edge.id} className={`scene-edge ${edge.crossScene ? 'is-cross' : ''} ${dimmed ? 'is-dimmed' : ''} ${active ? 'is-active' : ''}`}>
               <path className="scene-edge-halo" d={edge.d} pointerEvents="none" />
               <path className="scene-edge-path" d={edge.d} markerEnd={`url(#${active ? activeMarkerId : markerId})`} pointerEvents="none" />
               {/* 只有这条透明粗线接受指针：命中仍走场景的事件委托，模块的悬停与点击照旧。 */}
@@ -116,19 +140,18 @@ export function SceneSvg({ scene, markerId, highlightInstanceIds, highlightedEdg
           )
         })}
       </g>
-      {/* 标签独立成层、压在全部连线之上：胶囊属于哪条线由 compose 算好，任何一条线都不许再从文字上穿过去。 */}
-      <g className="scene-edge-label-layer" pointerEvents="none">
-        {scene.edges.map((edge) => {
-          if (!edge.label || !edge.labelPoint) return null
-          return <EdgeLabel key={edge.id} point={edge.labelPoint} text={edge.label} dimmed={highlightInstanceIds !== null && !highlightedEdgeIds?.has(edge.id)} />
-        })}
-      </g>
       <g className="scene-module-layer">
         {scene.instances.map((instance) => {
           const dimmed = highlightInstanceIds !== null && !highlightInstanceIds.has(instance.instanceId)
           return (
             <g key={instance.instanceId} data-scene-instance={instance.instanceId} className={`scene-module ${dimmed ? 'is-dimmed' : ''}`} transform={`translate(${instance.position.x} ${instance.position.y})`}>
-              {instance.status === 'ready' && instance.innerMarkup ? <svg className="scene-module-svg" x={0} y={0} width={instance.size.width} height={instance.size.height} viewBox={instance.viewBox ?? undefined} dangerouslySetInnerHTML={{ __html: instance.innerMarkup }} /> : <ModulePlaceholder instance={instance} />}
+              {instance.status === 'ready' && instance.innerMarkup ? (
+                // styleScopeId：mermaid 的样式全写在 `#根id .xxx` 里，而内层标记不含原根节点，
+                // 所以把这枚 id 挂到承载它的嵌套 `<svg>` 上，那些规则才选得到东西。
+                <svg id={instance.styleScopeId ?? undefined} className="scene-module-svg" x={0} y={0} width={instance.size.width} height={instance.size.height} viewBox={instance.viewBox ?? undefined} dangerouslySetInnerHTML={{ __html: instance.innerMarkup }} />
+              ) : (
+                <ModulePlaceholder instance={instance} />
+              )}
             </g>
           )
         })}
@@ -138,6 +161,22 @@ export function SceneSvg({ scene, markerId, highlightInstanceIds, highlightedEdg
         {scene.ports.map((port) => {
           const dimmed = highlightInstanceIds !== null && !port.edgeIds.some((edgeId) => highlightedEdgeIds?.has(edgeId) === true)
           return <circle key={port.key} className={`scene-port-dot ${dimmed ? 'is-dimmed' : ''}`} cx={port.point.x} cy={port.point.y} r={SCENE_PORT_DOT_RADIUS} />
+        })}
+      </g>
+      {/* 标签永远画在最顶层：连线短、胶囊长时，端口圆点与模块边框都不许再从文字上穿过。 */}
+      <g className="scene-edge-label-layer" pointerEvents="none">
+        {scene.edges.map((edge) => {
+          if (!edge.label || !edge.labelPoint) return null
+          return (
+            <EdgeLabel
+              key={edge.id}
+              point={edge.labelPoint}
+              text={edge.label}
+              dimmed={highlightInstanceIds !== null && !highlightedEdgeIds?.has(edge.id)}
+              // 出口桩的胶囊就是跳转按钮，其余标签仍只做展示，不吃指针。
+              edgeId={edge.crossScene ? edge.id : null}
+            />
+          )
         })}
       </g>
     </svg>

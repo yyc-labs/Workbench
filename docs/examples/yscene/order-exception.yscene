@@ -1,0 +1,72 @@
+{
+  // 与 order-fulfillment.yscene 互链的异常场景：复用正常链路的模块，不复制资源。
+  "type": "workbench-yscene",
+  "schemaVersion": 1,
+  "scene": {
+    "id": "order-exception",
+    "title": "订单异常与补偿",
+    "layout": { "mode": "auto", "direction": "down", "nodeNodeSpacing": 120 }
+  },
+  "modules": [
+    {
+      "id": "order-rules",
+      "src": "./notes/order-rules.md",
+      "type": "text",
+      "viewBox": "0 0 400 300",
+      "title": "补偿约束",
+      "ports": { "out": { "x": 400, "y": 150, "side": "right" } }
+    },
+    {
+      "id": "order-state",
+      "src": "./diagrams/order-state.mmd",
+      "type": "mermaid",
+      "viewBox": "0 0 520 380",
+      "title": "订单状态机",
+      "ports": {
+        "in": { "x": 0, "y": 190, "side": "left" },
+        "out": { "x": 520, "y": 190, "side": "right" }
+      }
+    },
+    {
+      "id": "inventory",
+      "src": "./diagrams/inventory-allocation.mmd",
+      "type": "mermaid",
+      "viewBox": "0 0 520 440",
+      "title": "库存释放与重试",
+      "ports": {
+        "in": { "x": 0, "y": 220, "side": "left" },
+        "out": { "x": 520, "y": 220, "side": "right" }
+      }
+    }
+  ],
+  "instances": [
+    { "id": "rules-main", "module": "order-rules", "position": { "x": 0, "y": 0 }, "size": { "width": 400, "height": 300 } },
+    { "id": "state-main", "module": "order-state", "position": { "x": 0, "y": 420 }, "size": { "width": 520, "height": 380 } },
+    { "id": "inventory-main", "module": "inventory", "position": { "x": 0, "y": 900 }, "size": { "width": 520, "height": 440 } }
+  ],
+  "groups": [{ "id": "compensation", "title": "异常补偿", "instances": ["rules-main", "state-main", "inventory-main"] }],
+  "edges": [
+    { "id": "apply-rules", "from": { "instance": "rules-main", "port": "out" }, "to": { "instance": "state-main", "port": "in" }, "label": "先判断能否取消" },
+    { "id": "release-stock", "from": { "instance": "state-main", "port": "out" }, "to": { "instance": "inventory-main", "port": "in" }, "label": "释放预占 / 重新分配" },
+    {
+      "id": "back-to-fulfillment",
+      "from": { "instance": "inventory-main", "port": "out" },
+      "to": { "scene": "./order-fulfillment.yscene", "title": "返回正常履约" },
+      "routing": "straight"
+    }
+  ],
+  "interactions": [
+    {
+      "target": { "instance": "state-main" },
+      "event": "click",
+      "action": "open-inspector",
+      "payload": { "document": "./details/order-sla.md", "title": "状态推进条件与 SLA" }
+    },
+    {
+      "target": { "instance": "inventory-main" },
+      "event": "click",
+      "action": "navigate-to",
+      "payload": { "scene": "./order-fulfillment.yscene", "title": "返回正常履约" }
+    }
+  ]
+}

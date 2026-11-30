@@ -1,4 +1,5 @@
-import { spawn, execSync } from 'child_process'
+import { execSync, spawn } from 'child_process'
+import { parseWslDistroList, toWindowsPath as toWindowsPathPure, toWslPath as toWslPathPure } from '../../infrastructure/environment/wsl'
 
 export interface WslStatus {
   available: boolean
@@ -20,8 +21,12 @@ class WslBridge {
       let out = ''
       let err = ''
 
-      child.stdout?.on('data', (d: Buffer) => { out += d.toString() })
-      child.stderr?.on('data', (d: Buffer) => { err += d.toString() })
+      child.stdout?.on('data', (d: Buffer) => {
+        out += d.toString()
+      })
+      child.stderr?.on('data', (d: Buffer) => {
+        err += d.toString()
+      })
 
       const timer = setTimeout(() => {
         child.kill('SIGTERM')
@@ -44,34 +49,8 @@ class WslBridge {
     })
   }
 
-  private parseDistroLines(raw: Buffer, encoding: BufferEncoding): string[] {
-    return raw
-      .toString(encoding)
-      .replace(/^\uFEFF/, '')
-      .split(/\r?\n/)
-      .map((line) => line.replace(/\u0000/g, '').trim())
-      .filter(Boolean)
-  }
-
-  private scoreDistroLines(lines: string[]): number {
-    if (lines.length === 0) return -1
-    let score = 0
-    for (const line of lines) {
-      if (/[\uFFFD]/.test(line)) score -= 5
-      if (/[A-Za-z0-9._ -]/.test(line)) score += 2
-      if (/ubuntu/i.test(line)) score += 3
-      if (/^[\w.\- ]+$/.test(line)) score += 1
-      if (line.length > 64) score -= 2
-    }
-    return score
-  }
-
   private resolveDistros(raw: Buffer): string[] {
-    const utf16 = this.parseDistroLines(raw, 'utf16le')
-    const utf8 = this.parseDistroLines(raw, 'utf8')
-    return this.scoreDistroLines(utf16) >= this.scoreDistroLines(utf8)
-      ? utf16
-      : utf8
+    return parseWslDistroList(raw)
   }
 
   /** Host-only check: is WSL installed and what distro name should be used? */
@@ -100,6 +79,35 @@ class WslBridge {
     return this._distro ?? 'Ubuntu'
   }
 
+  /**
+   * Host-only check: is the target distro already running? `--list --running`
+   * never wakes the VM — unlike any `-d <distro>` exec. Use this to gate
+   * background probes (session listing, shell detection) so passive refreshes
+   * cannot trigger a WSL cold start.
+   */
+  isDistroRunning(distro?: string): boolean {
+    const target = (distro?.trim() || this.getDistro()).toLowerCase()
+    try {
+      const buf = execSync('wsl.exe --list --running', { stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 })
+      return this.resolveDistros(buf).some((name) => name.toLowerCase() === target)
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * True when a host path lives on a `\\wsl.localhost\<distro>` / `\\wsl$\<distro>`
+   * share whose distro is not currently running. Background sweeps (startup scans,
+   * backfill queues, watchers) must skip such paths: any fs touch on the UNC
+   * auto-starts the distro VM.
+   */
+  isWslUncAsleep(pathValue: string): boolean {
+    if (process.platform !== 'win32') return false
+    const match = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]+([^\\/]+)/i.exec(pathValue)
+    if (!match) return false
+    return !this.isDistroRunning(match[1])
+  }
+
   private detectShell(): string {
     if (this._shellDetected) return this._shell ?? 'sh'
     this._shellDetected = true
@@ -121,34 +129,14 @@ class WslBridge {
     return this.detectShell()
   }
 
-  /** Convert Windows path to WSL path. C:\Users\me\proj → /mnt/c/Users/me/proj */
+  /** Convert Windows path to WSL path. 规则单源在 infrastructure/environment/wsl.ts（docs/todo/22 §4.2）。 */
   toWslPath(windowsPath: string): string {
-    const normalized = windowsPath.replace(/\\/g, '/')
-
-    // UNC for WSL share:
-    //   \\wsl.localhost\Ubuntu\home\ubuntu\proj
-    //   \\wsl$\Ubuntu\home\ubuntu\proj
-    // -> /home/ubuntu/proj
-    const uncWsl = normalized.match(/^\/\/(?:wsl\.localhost|wsl\$)\/[^/]+\/?(.*)$/i)
-    if (uncWsl) {
-      const rest = uncWsl[1] ?? ''
-      return rest ? `/${rest.replace(/^\/+/, '')}` : '/'
-    }
-
-    const drive = normalized.match(/^([A-Za-z]):\/(.*)$/)
-    if (drive) {
-      return `/mnt/${drive[1].toLowerCase()}/${drive[2]}`
-    }
-    return normalized
+    return toWslPathPure(windowsPath)
   }
 
   /** Convert WSL path to Windows path. /mnt/c/Users/me → C:\Users\me */
   toWindowsPath(wslPath: string): string {
-    const match = wslPath.match(/^\/mnt\/([a-z])\/(.*)$/)
-    if (match) {
-      return `${match[1].toUpperCase()}:\\${match[2].replace(/\//g, '\\')}`
-    }
-    return wslPath
+    return toWindowsPathPure(wslPath)
   }
 
   /** Execute a command inside WSL. Async, non-blocking. */

@@ -52,10 +52,24 @@ export function inferPortSide(viewBox: YSceneViewBox, point: YScenePoint): YScen
 
 export function resolveModuleViewBox(module: YSceneModule, svgViewBox: string | null, svgSize: YSceneSize | null): YSceneViewBox | null {
   if (module.declaredViewBox) return module.declaredViewBox
+  return resolveActualViewBox(svgViewBox, svgSize)
+}
+
+/** 模块实际产出内容的坐标基准；机器生成的 Mermaid 尺寸不能由清单里的声明值覆盖。 */
+export function resolveActualViewBox(svgViewBox: string | null, svgSize: YSceneSize | null): YSceneViewBox | null {
   const parsed = parseViewBox(svgViewBox)
   if (parsed) return parsed
   if (svgSize && svgSize.width > 0 && svgSize.height > 0) return { minX: 0, minY: 0, width: svgSize.width, height: svgSize.height }
   return null
+}
+
+/** 把作者写在声明 viewBox 里的端口坐标映射到实际内容 viewBox。 */
+export function mapPointBetweenViewBoxes(from: YSceneViewBox, to: YSceneViewBox, point: YScenePoint): YScenePoint {
+  if (from.width <= 0 || from.height <= 0) return { x: point.x, y: point.y }
+  return {
+    x: to.minX + ((point.x - from.minX) / from.width) * to.width,
+    y: to.minY + ((point.y - from.minY) / from.height) * to.height,
+  }
 }
 
 /**
@@ -234,6 +248,27 @@ export function spreadEdgeLabels(anchors: Array<EdgeLabelAnchor | null>): Array<
   return result
 }
 
+/** 跨场景出口桩伸出端口外的长度（Scene 坐标）：只表意「这条线通向别的场景」，不去接对方的坐标。 */
+export const SCENE_CROSS_STUB_LENGTH = 72
+
+/** 出口桩末端留给目标场景名胶囊的空间：线提前停住，箭头才不会被文字压住。 */
+export const SCENE_CROSS_CHIP_INSET = 32
+
+/**
+ * 出口桩折点与名字胶囊中心：从端口沿朝向直直伸出去。
+ * 桩只有一段直线，不做圆角，也不与对端算中线——另一端根本不在本场景里。
+ */
+export function crossSceneStub(from: YScenePoint, side: YScenePortSide, length = SCENE_CROSS_STUB_LENGTH): { points: YScenePoint[]; labelPoint: YScenePoint } {
+  const vector = stubVector(side)
+  return {
+    points: [
+      { x: from.x, y: from.y },
+      { x: from.x + vector.x * (length - SCENE_CROSS_CHIP_INSET), y: from.y + vector.y * (length - SCENE_CROSS_CHIP_INSET) },
+    ],
+    labelPoint: { x: from.x + vector.x * length, y: from.y + vector.y * length },
+  }
+}
+
 /**
  * 折线 → path 数据。`cornerRadius` 大于 0 时在每个拐点做圆角：先走到入角点，
  * 再以拐点为控制点做二次曲线出角；半径被相邻两段各夹到一半，短段不会溢出。
@@ -265,6 +300,7 @@ function round(value: number): number {
   return Math.round(value * 100) / 100
 }
 
+/** 场景包围盒：实例（或分组框）的并集再加一圈留白。 */
 export function computeSceneBounds(instances: Array<Pick<YSceneInstance, 'position' | 'size'>>): { x: number; y: number; width: number; height: number } {
   if (instances.length === 0) return { x: 0, y: 0, width: 1, height: 1 }
   let minX = Number.POSITIVE_INFINITY
@@ -281,4 +317,23 @@ export function computeSceneBounds(instances: Array<Pick<YSceneInstance, 'positi
   const height = Math.max(1, maxY - minY)
   const padding = Math.max(32, Math.round(Math.max(width, height) * SCENE_BOUNDS_PADDING_RATIO))
   return { x: minX - padding, y: minY - padding, width: width + padding * 2, height: height + padding * 2 }
+}
+
+/** 分组框在成员并集外再留的余量（Scene 坐标），标题文字就落在上边留白里。 */
+export const SCENE_GROUP_PADDING = 24
+
+/** 分组框 = 成员实例的并集外扩一圈；作者不写坐标，框完全由成员算出。 */
+export function computeGroupBox(members: Array<Pick<YSceneInstance, 'position' | 'size'>>): { x: number; y: number; width: number; height: number } | null {
+  if (members.length === 0) return null
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const member of members) {
+    minX = Math.min(minX, member.position.x)
+    minY = Math.min(minY, member.position.y)
+    maxX = Math.max(maxX, member.position.x + member.size.width)
+    maxY = Math.max(maxY, member.position.y + member.size.height)
+  }
+  return { x: minX - SCENE_GROUP_PADDING, y: minY - SCENE_GROUP_PADDING, width: maxX - minX + SCENE_GROUP_PADDING * 2, height: maxY - minY + SCENE_GROUP_PADDING * 2 }
 }

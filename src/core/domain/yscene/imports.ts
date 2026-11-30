@@ -6,14 +6,14 @@ import type { YSceneDiagnostic } from './types'
  * `.yscene` 的片段展开层（`$include`）。
  *
  * 这一层只负责「文件组织」：读文件、展开数组、记录来源。展开完成后交给 `scene.parser.ts`
- * 的对象里不再有任何 `$include`，Parser 只认识完整的 Module / Instance / Edge / Interaction，
+ * 的对象里不再有任何 `$include`，Parser 只认识完整的 Module / Instance / Group / Edge / Interaction，
  * 两套体系互不知晓。这里也不碰 Electron：文件读取由调用方注入，便于单测直接喂内存对象。
  */
 
 export const YSCENE_INCLUDE_KEY = '$include'
 
-/** Include 只做数组拼接，不做对象合并：这四类集合是唯一的挂载位置。 */
-export const YSCENE_INCLUDE_COLLECTIONS = ['modules', 'instances', 'edges', 'interactions'] as const
+/** Include 只做数组拼接，不做对象合并：这几类集合是唯一的挂载位置。 */
+export const YSCENE_INCLUDE_COLLECTIONS = ['modules', 'instances', 'groups', 'edges', 'interactions'] as const
 export type YSceneIncludeCollection = (typeof YSCENE_INCLUDE_COLLECTIONS)[number]
 
 /** 片段套片段最多 8 层，超了就是写错了，继续递归没有意义。 */
@@ -29,7 +29,6 @@ export type SceneSourceOrigin = {
   /** 来源数组内的序号（从 0 起），展示成「第 N 条」。 */
   itemIndex: number
 }
-
 
 export type ExpandedScene = {
   /** 已完全展开的场景对象；入口本身不可解析时为 null。 */

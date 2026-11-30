@@ -201,12 +201,16 @@ export class AiEnvironmentController {
       return capability
     }
 
+    const wslDistro = wslBridge.getDistro()
     const nextCapability: Capability = {
       ...capability,
       hasWsl: true,
       hasTmux: false,
-      wslDistro: wslBridge.getDistro(),
-      wslShell: wslBridge.getShell(),
+      wslDistro,
+      // getShell() execs inside the distro and would cold-start WSL; only probe
+      // when it is already running, otherwise keep the default bash (launch
+      // paths pass literal bash in their wsl.exe args).
+      wslShell: wslBridge.isDistroRunning(wslDistro) ? wslBridge.getShell() : capability.wslShell || 'bash',
     }
     this.setCapability(nextCapability)
     return nextCapability

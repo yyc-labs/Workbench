@@ -233,10 +233,10 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
           descriptionKey: 'settings.shortcuts.items.globalBrowserScreenshot.description',
         },
         {
-          id: 'global-agent-skill-prompt',
+          id: 'global-yworkbench-help',
           trigger: 'Ctrl/Cmd+Shift+L',
-          titleKey: 'settings.shortcuts.items.globalAgentSkillPrompt.title',
-          descriptionKey: 'settings.shortcuts.items.globalAgentSkillPrompt.description',
+          titleKey: 'settings.shortcuts.items.globalYworkbenchHelp.title',
+          descriptionKey: 'settings.shortcuts.items.globalYworkbenchHelp.description',
         },
         {
           id: 'global-recent',

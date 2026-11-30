@@ -32,6 +32,8 @@ export type BackfillQueueDependencies = {
   capture: CodeSnapshotCaptureService
   /** 项目已被移除（找不到路径）时不用排队，抓取侧自己会标 skipped。 */
   hasProject: (projectId: string) => boolean
+  /** 项目在休眠的 WSL 发行版上时不排队：读 UNC / wsl.exe git 都会把 VM 叫醒，pending 行留给下次。 */
+  isWslAsleep?: (projectId: string) => boolean
   globalGate?: number
   passSoftCap?: number
   debounceMs?: number
@@ -62,6 +64,12 @@ export function createCodeSnapshotBackfillQueue(deps: BackfillQueueDependencies)
   const gate = Math.max(1, Math.floor(deps.globalGate ?? DEFAULT_GLOBAL_GATE))
   const passCap = Math.max(1, Math.floor(deps.passSoftCap ?? DEFAULT_PASS_SOFT_CAP))
   const debounceMs = Math.max(0, Math.floor(deps.debounceMs ?? DEFAULT_DEBOUNCE_MS))
+
+  // 队列层唯一的「别叫醒 WSL」闸：休眠项目的 pending 行留着不排、不跑，
+  // 下次发行版起来（scheduleProject 再触发）自然续上。显式 runPass 不受此限。
+  function wslAsleep(projectId: string): boolean {
+    return deps.isWslAsleep?.(projectId) === true
+  }
 
   let inFlight = 0
   const runningProjects = new Set<string>()
@@ -123,6 +131,7 @@ export function createCodeSnapshotBackfillQueue(deps: BackfillQueueDependencies)
 
   function scheduleProject(projectId: string): void {
     if (disposed || !projectId || !deps.hasProject(projectId)) return
+    if (wslAsleep(projectId)) return
     if (runningProjects.has(projectId)) {
       rerunRequested.add(projectId)
       return

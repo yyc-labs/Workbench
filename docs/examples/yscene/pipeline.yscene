@@ -1,0 +1,110 @@
+{
+  // 自动布局 + 分组 + 多类型模块 + 跨场景出口桩的完整示例。
+  // 打开这份文件时：先按 position 出一帧，ELK 分层算完再整体落位；引擎不可用则一直用这里的摆位。
+  "type": "workbench-yscene",
+  "schemaVersion": 1,
+  "scene": {
+    "id": "workbench-pipeline",
+    "title": "需求派发链路（自动布局示例）",
+    "layout": {
+      // mode: manual 时 position 说了算；auto 时 position 只作为布局完成前的回落。
+      "mode": "auto",
+      "direction": "right",
+      "nodeNodeSpacing": 160
+    }
+  },
+  "modules": [
+    {
+      "id": "intake",
+      "src": "./modules/renderer.svg",
+      "viewBox": "0 0 480 260",
+      "title": "需求池",
+      "ports": { "out": { "x": 480, "y": 130, "side": "right" } }
+    },
+    {
+      "id": "dispatcher",
+      "src": "./modules/main.svg",
+      "viewBox": "0 0 480 260",
+      "title": "派发编排",
+      "ports": {
+        "in": { "x": 0, "y": 130, "side": "left" },
+        "out": { "x": 480, "y": 130, "side": "right" }
+      }
+    },
+    {
+      "id": "worker",
+      "src": "./modules/runtime.svg",
+      "viewBox": "0 0 480 260",
+      "title": "会话执行",
+      "ports": {
+        "in": { "x": 0, "y": 130, "side": "left" },
+        "out": { "x": 480, "y": 130, "side": "right" }
+      }
+    },
+    {
+      // type: text —— 把 Markdown / 文本文件当成一格，自动换行并渲染适合画布阅读的 Markdown 子集。
+      // viewBox 只是端口坐标系；卡片实际高度由内容算出，端口会按比例映射到实际 viewBox。
+      "id": "notes",
+      "src": "./notes/pipeline.md",
+      "type": "text",
+      "viewBox": "0 0 320 300",
+      "title": "约束备忘",
+      "ports": { "out": { "x": 320, "y": 150, "side": "right" } }
+    },
+    {
+      // type: mermaid —— 源文件交给 Mermaid 出图，配色跟着 Workbench 深浅主题走。
+      "id": "state",
+      "src": "./diagrams/dispatch.mmd",
+      "type": "mermaid",
+      "viewBox": "0 0 480 320",
+      "title": "派发状态机",
+      "ports": { "in": { "x": 0, "y": 160, "side": "left" } }
+    }
+  ],
+  "instances": [
+    // position 仍然必填：布局完成前、以及 ELK 不可用时，画的就是这一份。
+    { "id": "intake-main", "module": "intake", "position": { "x": 0, "y": 120 }, "size": { "width": 480, "height": 260 } },
+    { "id": "dispatcher-main", "module": "dispatcher", "position": { "x": 640, "y": 120 }, "size": { "width": 480, "height": 260 } },
+    { "id": "worker-main", "module": "worker", "position": { "x": 1280, "y": 120 }, "size": { "width": 480, "height": 260 } },
+    { "id": "notes-main", "module": "notes", "position": { "x": 0, "y": 480 } },
+    { "id": "state-main", "module": "state", "position": { "x": 1280, "y": 480 } }
+  ],
+  "groups": [
+    // 分组只写成员，框由 Workbench 按成员包围盒 + 留白算出，自动布局下也一样。
+    { "id": "control-plane", "title": "控制面", "instances": ["intake-main", "notes-main"] },
+    { "id": "run-plane", "title": "执行面", "instances": ["dispatcher-main", "worker-main", "state-main"] }
+  ],
+  "edges": [
+    { "id": "intake-dispatch", "from": { "instance": "intake-main", "port": "out" }, "to": { "instance": "dispatcher-main", "port": "in" }, "label": "需求条目" },
+    { "id": "notes-dispatch", "from": { "instance": "notes-main", "port": "out" }, "to": { "instance": "dispatcher-main", "port": "in" }, "label": "约束" },
+    { "id": "dispatch-worker", "from": { "instance": "dispatcher-main", "port": "out" }, "to": { "instance": "worker-main", "port": "in" }, "label": "worktree + 终端" },
+    { "id": "dispatch-state", "from": { "instance": "dispatcher-main", "port": "out" }, "to": { "instance": "state-main", "port": "in" }, "label": "状态流转" },
+    {
+      // 跨场景出口桩：不读第二个文件的坐标，只画一个指向 ./flow.yscene 的出口，点胶囊即跳转。
+      "id": "worker-flow",
+      "from": { "instance": "worker-main", "port": "out" },
+      "to": { "scene": "./flow.yscene", "title": "一次 IPC 调用的时序" },
+      "routing": "straight"
+    }
+  ],
+  "interactions": [
+    {
+      "target": { "instance": "dispatcher-main" },
+      "event": "click",
+      "action": "open-inspector",
+      "payload": { "document": "./details/main.md", "title": "派发编排" }
+    },
+    {
+      "target": { "instance": "worker-main" },
+      "event": "click",
+      "action": "highlight-related",
+      "payload": {}
+    },
+    {
+      "target": { "instance": "notes-main" },
+      "event": "hover",
+      "action": "show-tooltip",
+      "payload": { "text": "文本模块：内容改了不用改场景清单，重读那一个实例即可" }
+    }
+  ]
+}

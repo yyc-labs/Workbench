@@ -26,11 +26,18 @@ export type YSceneEdgeRouting = 'straight' | 'orthogonal'
 
 export type YScenePort = YScenePoint & { side: YScenePortSide }
 
+/**
+ * 模块内容类型：决定加载器用哪条管线把 `src` 文件变成可绘制的 SVG 片段。
+ * 新增一种就是往渲染侧的加载器注册表里加一条，场景引擎本身不用改。
+ */
+export type YSceneModuleType = 'svg' | 'text' | 'mermaid'
+
 export type YSceneModule = {
   id: string
   /** 相对 `.yscene` 所在目录解析后的项目内 posix 相对路径。 */
   src: string
-  /** 清单声明的 viewBox；缺省时回落到 SVG 根节点的 viewBox/width/height。 */
+  type: YSceneModuleType
+  /** 清单声明的 viewBox；缺省时回落到 SVG 根节点自带的 viewBox/width/height。 */
   declaredViewBox: YSceneViewBox | null
   ports: Record<string, YScenePort>
   title: string | null
@@ -46,7 +53,21 @@ export type YSceneInstance = {
   z: number
 }
 
-export type YSceneEdgeEndpoint = { instanceId: string; portId: string }
+/**
+ * 连线端点：落在本场景的端口上（`port`），或写成另一个 `.yscene` 的出口桩（`scene`）。
+ * 出口桩只画到场景边界外，不读第二个文件——目标场景的坐标归它自己管。
+ */
+export type YSceneEdgeEndpoint = { kind: 'port'; instanceId: string; portId: string } | { kind: 'scene'; scenePath: string; title: string | null }
+
+/**
+ * 分组：把若干实例圈在同一块底色里，只描述「谁和谁是一伙」，
+ * 框的位置与大小由成员算出，作者不写坐标。
+ */
+export type YSceneGroup = {
+  id: string
+  title: string | null
+  instanceIds: string[]
+}
 
 export type YSceneEdge = {
   id: string
@@ -67,14 +88,31 @@ export type YSceneInteraction = {
   payload: YSceneInteractionPayload
 }
 
+/**
+ * 布局方式：`manual` 完全按作者摆位；`auto` 交给 ELK 分层算法推位置，`position` 仍是
+ * 布局完成前与引擎不可用时的回落，因此两种模式下摆位字段都必填。
+ */
+export type YSceneLayoutMode = 'manual' | 'auto'
+
+/** `auto` 下生效的布局参数（缺省值见 layout.ts）。 */
+export type YSceneAutoLayout = {
+  /** 主排列方向。 */
+  direction: 'right' | 'down'
+  /** 相邻节点的净间距（Scene 坐标）。 */
+  nodeNodeSpacing: number
+}
+
 export type YSceneGraph = {
   sceneId: string
   title: string | null
-  layoutMode: 'manual'
+  layoutMode: YSceneLayoutMode
+  /** `layoutMode === 'auto'` 时的布局参数，否则 null。 */
+  autoLayout: YSceneAutoLayout | null
   /** 场景坐标系下的内容包围盒（已含留白），用作根 SVG 的 viewBox。 */
   bounds: { x: number; y: number; width: number; height: number }
   modules: YSceneModule[]
   instances: YSceneInstance[]
+  groups: YSceneGroup[]
   edges: YSceneEdge[]
   interactions: YSceneInteraction[]
 }
@@ -115,7 +153,7 @@ export type SceneResource = {
   declaredBy: string[]
 }
 
-export type SceneModuleFailureReason = 'missing' | 'unsupported-type' | 'invalid-xml' | 'not-svg' | 'oversized' | 'too-complex'
+export type SceneModuleFailureReason = 'missing' | 'unsupported-type' | 'invalid-xml' | 'not-svg' | 'oversized' | 'too-complex' | 'render-failed'
 
 export type SceneModuleFailure = {
   moduleId: string
@@ -129,12 +167,17 @@ export type SceneModuleAsset = {
   relativePath: string
   /** 已消毒并命名空间化的模块内部标记。 */
   innerMarkup: string
-  /** 用于嵌套 `<svg>` 的 viewBox：优先模块声明，其次 SVG 根节点自带。 */
+  /** 实际内容根节点声明的 viewBox；机器生成模块以此作为绘制基准。 */
   viewBox: string | null
   parsedViewBox: YSceneViewBox | null
   /** SVG 根节点声明的固有尺寸，缺 viewBox 时用来推导实例尺寸。 */
   intrinsicSize: YSceneSize | null
   elementIds: string[]
+  /**
+   * 保留 `<style>` 时模块内容的样式作用域根 id（mermaid 生成的样式全挂在它下面）。
+   * 绘制层要把它接到承载 innerMarkup 的嵌套 `<svg>` 上，否则那些规则永远选不中。
+   */
+  styleScopeId: string | null
   hash: string
   mtimeMs: number
 }

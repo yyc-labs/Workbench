@@ -1,0 +1,93 @@
+{
+  // 业务案例：从客户下单到仓库发货。
+  // 这份清单故意把「状态规则」和「库存执行」画成两个独立节点，避免把支付成功误当成履约成功。
+  "type": "workbench-yscene",
+  "schemaVersion": 1,
+  "scene": {
+    "id": "order-fulfillment",
+    "title": "订单履约流程",
+    "layout": { "mode": "auto", "direction": "right", "nodeNodeSpacing": 180 }
+  },
+  "modules": [
+    {
+      "id": "order-intake",
+      "src": "./notes/order-intake.md",
+      "type": "text",
+      "viewBox": "0 0 400 280",
+      "title": "客户下单",
+      "ports": { "out": { "x": 400, "y": 140, "side": "right" } }
+    },
+    {
+      "id": "order-state",
+      "src": "./diagrams/order-state.mmd",
+      "type": "mermaid",
+      "viewBox": "0 0 520 380",
+      "title": "订单状态机",
+      "ports": {
+        "in": { "x": 0, "y": 190, "side": "left" },
+        "out": { "x": 520, "y": 190, "side": "right" }
+      }
+    },
+    {
+      "id": "inventory",
+      "src": "./diagrams/inventory-allocation.mmd",
+      "type": "mermaid",
+      "viewBox": "0 0 520 440",
+      "title": "库存预占与发货",
+      "ports": {
+        "in": { "x": 0, "y": 220, "side": "left" },
+        "out": { "x": 520, "y": 220, "side": "right" }
+      }
+    },
+    {
+      "id": "order-rules",
+      "src": "./notes/order-rules.md",
+      "type": "text",
+      "viewBox": "0 0 400 300",
+      "title": "履约规则",
+      "ports": { "out": { "x": 400, "y": 150, "side": "right" } }
+    }
+  ],
+  "instances": [
+    { "id": "intake-main", "module": "order-intake", "position": { "x": 0, "y": 120 }, "size": { "width": 400, "height": 280 } },
+    { "id": "state-main", "module": "order-state", "position": { "x": 580, "y": 80 }, "size": { "width": 520, "height": 380 } },
+    { "id": "inventory-main", "module": "inventory", "position": { "x": 1160, "y": 40 }, "size": { "width": 520, "height": 440 } },
+    { "id": "rules-main", "module": "order-rules", "position": { "x": 580, "y": 560 }, "size": { "width": 400, "height": 300 } }
+  ],
+  "groups": [
+    { "id": "order-main", "title": "交易主链路", "instances": ["intake-main", "state-main"] },
+    { "id": "fulfillment", "title": "履约执行与约束", "instances": ["inventory-main", "rules-main"] }
+  ],
+  "edges": [
+    { "id": "submit-order", "from": { "instance": "intake-main", "port": "out" }, "to": { "instance": "state-main", "port": "in" }, "label": "提交订单" },
+    { "id": "reserve-stock", "from": { "instance": "state-main", "port": "out" }, "to": { "instance": "inventory-main", "port": "in" }, "label": "支付成功后预占库存" },
+    { "id": "apply-rules", "from": { "instance": "rules-main", "port": "out" }, "to": { "instance": "inventory-main", "port": "in" }, "label": "按规则释放或扣减" },
+    {
+      "id": "open-exception-flow",
+      "from": { "instance": "inventory-main", "port": "out" },
+      "to": { "scene": "./order-exception.yscene", "title": "异常与补偿流程" },
+      "label": "缺货 / 超时",
+      "routing": "straight"
+    }
+  ],
+  "interactions": [
+    {
+      "target": { "instance": "state-main" },
+      "event": "click",
+      "action": "open-inspector",
+      "payload": { "document": "./details/order-sla.md", "title": "状态推进条件与 SLA" }
+    },
+    {
+      "target": { "instance": "inventory-main" },
+      "event": "click",
+      "action": "highlight-related",
+      "payload": {}
+    },
+    {
+      "target": { "instance": "rules-main" },
+      "event": "hover",
+      "action": "show-tooltip",
+      "payload": { "text": "规则卡与库存执行分开：改约束文案不需要改 Mermaid 图" }
+    }
+  ]
+}

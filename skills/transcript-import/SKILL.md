@@ -2,21 +2,23 @@
 
 ## 任务
 
-把「本次会话」的内容总结成一份 Markdown 转录，写入 Workbench 转录库，用绝对路径定位目标项目。
+把「本次会话」的内容总结成一份 Markdown 转录，通过 `yworkbench transcript import` 写入目标项目的转录库。不依赖 HTTP 网关，不拼 shell 变量。
 
 ## 步骤
 
-### 1. 定位目标项目
+### 1. 确认目标项目
 
-payload 里写 `projectPath`（本仓库/项目绝对路径，例如 D:\tools\ide-electron）即可，服务端会按路径匹配已注册项目。若报项目未注册，暂停并请用户确认路径。
+`--project` 传项目绝对路径即可（CLI 以路径为权威，不查 Workbench 注册表）。前提是该目录下存在 `.yworkbench/`——没有说明项目尚未被 Workbench 初始化，CLI 会报 `state.rejected`，此时暂停并请用户确认。
 
-### 2. 撰写总结
+### 2. 撰写总结正文
 
-- title：一句话概括本次会话主题。
-- rawText：Markdown 正文，建议包含任务目标、关键决策、重要改动（文件/命令）、遗留问题与下一步。
+写成 Markdown 文件（下一步用 `--file` 提交）：
+
+- 建议包含：任务目标、关键决策、重要改动（文件/命令）、遗留问题与下一步。
 - 语言与本次会话保持一致。
+- 不要自己写 frontmatter（title/source 元数据由 CLI 生成）。
 
-rawText 里提到项目文件时，**一律用「项目根目录的相对路径 + 行号」**写成纯文本（不要用反引号或代码块包裹），例如：
+正文里提到项目文件时，**一律用「项目根目录的相对路径 + 行号」写成纯文本**（不要用反引号或代码块包裹），CLI 会归一化为可点击链接：
 
 - ✅ 正确：src/core/renderer/pages/detail/useGitWorkflowRunner.ts:307
 - ✅ 正确（不带行号时须独立成一行且含目录）：src/core/renderer/pages/detail/useGitWorkflowRunner.ts
@@ -25,34 +27,19 @@ rawText 里提到项目文件时，**一律用「项目根目录的相对路径 
 - ❌ 错误（顶层根文件无行号）：package.json
 - ❌ 错误（用反引号/代码块包住）：`src/core/renderer/App.tsx:138`
 
-要点：路径从项目根写全，不要用 .. 上跳；省略行号时路径须独立成一行且至少含一层目录；项目根下的顶层文件必须带行号才能识别（package.json:1 可以，单独一行 package.json 不行）。
+要点：路径从项目根写全，不要用 `..` 上跳；省略行号时路径须独立成一行且至少含一层目录；项目根下的顶层文件必须带行号才能识别（package.json:1 可以，单独一行 package.json 不行）。
 
-### 3. 写入转录库
+### 3. 提交导入
 
-先写成临时 payload.json 再提交，避免 shell 转义问题。按环境发送（Windows 下避免用 curl，防本地安全沙箱拦截）：
+先把正文写到临时文件，再执行（避免 shell 转义问题）：
 
-- **Windows / PowerShell**：
-      $body = Get-Content -Raw payload.json
-      Invoke-RestMethod -Uri "{base_url}/transcripts/import" -Method Post -ContentType "application/json; charset=utf-8" -Body $body
-- **其它环境（WSL / macOS / Linux）**：
-      curl -s -X POST "{base_url}/transcripts/import" \
-        -H "content-type: application/json; charset=utf-8" \
-        [-H "x-workbench-transcript-token: {transcript_import_token}"] \
-        -d @payload.json
+    yworkbench transcript import --project "<项目绝对路径>" --file "<临时md路径>" --title "<总结标题>" --source-label "agent" --json
 
-payload.json 字段：
-
-    {
-      "projectPath": "<本仓库/项目绝对路径>",
-      "title": "<总结标题>",
-      "sourceType": "agent-hook",
-      "rawText": "<Markdown 总结，必须是合法 JSON 字符串>",
-      "openViewer": false
-    }
-
-`openViewer` 默认 `false`（不自动打开转录页），用户要求查看时才改 `true`。鉴权：若 `<transcript_import_token>` 有值则携带对应 token 头；为空则无需鉴权头。
+- 正文也可用 `--stdin` 管道传入（此时标题缺省为 `transcript`，建议显式给 `--title`）。
+- 同名冲突默认报错退出；用户明确要求时再用 `--on-conflict new`（追加序号）或 `--on-conflict replace`（旧文件备份为 `*.backup-<ts>.md`）。
+- WSL 项目加 `--env wsl:<distro>`，`--project`/`--file` 传 Windows 风格路径由 CLI 折算。
 
 ### 4. 汇报结果
 
-- 成功（ok:true）：报告 title 与 sessionId。
-- 失败：原样报告 error 字段，最多重试一次，仍失败则停止并说明原因。
+- 成功：`--json` 信封 `ok:true`，`data.filePath` 为写入的转录文件路径，报告 title 与该路径。
+- 失败：原样报告信封 `error.code` 与 `error.message`，最多重试一次，仍失败则停止并说明原因。退出码：0 成功 / 1 业务失败 / 2 用法错误 / 3 环境问题 / 130 中断。

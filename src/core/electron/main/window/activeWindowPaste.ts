@@ -2,21 +2,23 @@ import { clipboard } from 'electron'
 import koffi from 'koffi'
 
 // 把一段文本「粘贴」到当前系统聚焦窗口的光标处（Windows / macOS / Linux X11）。
-// 统一入口负责：备份剪贴板 → 写入文本 → 等待物理修饰键释放 → 注入粘贴组合键 →
+// 统一入口负责：备份剪贴板 → 写入文本 → 注入粘贴组合键 →
 // 等目标应用读取后，仅当剪贴板仍是我们写入的文本时才恢复原剪贴板内容。
-// 平台后端只实现两个动作：waitForModifierRelease（轮询物理修饰键状态）与
-// sendPasteShortcut（注入 Ctrl/Cmd+V）。文本只经 Electron clipboard 传递，
-// 不经命令行参数，规避中文/特殊字符编码问题。
+// 平台后端只实现两个动作：waitForModifierRelease 与 sendPasteShortcut（注入 Ctrl/Cmd+V）。
+// Windows 采用「合成抬起 Ctrl/Shift + 立即注入」：不等用户物理松手，把触发到落地的延迟压到几十毫秒；
+// macOS/Linux 仍轮询等待物理修饰键释放，避免叠加成 Ctrl+Shift+V / Cmd+Shift+V。
+// 文本只经 Electron clipboard 传递，不经命令行参数，规避中文/特殊字符编码问题。
 
+// 仅 macOS/Linux 使用：等待物理修饰键释放的上限。
 const KEY_RELEASE_TIMEOUT_MS = 1500
 const PASTE_SETTLE_MS = 900
 
 // 平台粘贴后端协议：各平台提供修饰键轮询与组合键注入两个原语。
 type PlatformPasteBackend = {
-  // 等粘贴组合键所需的物理修饰键全部释放（Windows/Linux: Ctrl+Shift，macOS: Cmd+Shift）。
-  // 避免注入时叠加成 Ctrl+Shift+V / Cmd+Shift+V（在终端里语义不同）。超时返回 false。
+  // 等粘贴组合键所需的物理修饰键全部释放（macOS/Linux；Windows 不等，见下）。超时返回 false。
+  // Windows 后端恒为 true：改为注入前合成抬起 Ctrl/Shift（sendPasteShortcut 内），触发即粘贴不等待。
   waitForModifierRelease: () => Promise<boolean>
-  // 向系统注入粘贴组合键（Windows/Linux: Ctrl+V，macOS: Cmd+V）。
+  // 向系统注入粘贴组合键（Windows/Linux: Ctrl+V，macOS: Cmd+V；Windows 先合成抬起修饰键）。
   sendPasteShortcut: () => void
 }
 
@@ -35,7 +37,6 @@ const WIN_KEYEVENTF_KEYUP = 0x0002
 
 type Win32Input = {
   keybd_event: (vk: number, scan: number, flags: number, extra: number) => void
-  getAsyncKeyState: (vk: number) => number
 }
 
 let win32Input: Win32Input | null | undefined
@@ -46,7 +47,6 @@ function loadWin32Input(): Win32Input | null {
     const user32 = koffi.load('user32.dll')
     win32Input = {
       keybd_event: user32.func('void keybd_event(uchar bVk, uchar bScan, uint dwFlags, uintptr dwExtraInfo)'),
-      getAsyncKeyState: user32.func('short GetAsyncKeyState(int vKey)'),
     }
   } catch (error) {
     console.warn('[active-window-paste] Failed to load user32 via koffi.', error)
@@ -59,17 +59,16 @@ function loadWin32Backend(): PlatformPasteBackend | null {
   const input = loadWin32Input()
   if (!input) return null
   return {
+    // 不等物理松手：发送端在注入前合成抬起 Ctrl/Shift，把逻辑按下态清掉即可立即注入。
     async waitForModifierRelease() {
-      const deadline = Date.now() + KEY_RELEASE_TIMEOUT_MS
-      while (Date.now() < deadline) {
-        if (input.getAsyncKeyState(WIN_VK_CONTROL) >= 0 && input.getAsyncKeyState(WIN_VK_SHIFT) >= 0) {
-          return true
-        }
-        await delay(10)
-      }
-      return false
+      return true
     },
     sendPasteShortcut() {
+      // 全局快捷键在 keydown 时触发，此刻 Ctrl/Shift 物理仍按下；先合成 key-up 清掉逻辑按下态，
+      // 否则注入的 V 会被目标读成 Ctrl+Shift+V（编辑器里是「粘贴为纯文本/其他绑定」）。
+      // 用户随后物理松手产生的 key-up 因逻辑已抬起基本被忽略。
+      input.keybd_event(WIN_VK_SHIFT, 0, WIN_KEYEVENTF_KEYUP, 0)
+      input.keybd_event(WIN_VK_CONTROL, 0, WIN_KEYEVENTF_KEYUP, 0)
       input.keybd_event(WIN_VK_CONTROL, 0, 0, 0)
       input.keybd_event(WIN_VK_V, 0, 0, 0)
       input.keybd_event(WIN_VK_V, 0, WIN_KEYEVENTF_KEYUP, 0)
@@ -249,41 +248,58 @@ type ClipboardSnapshot = {
 
 function snapshotClipboard(): ClipboardSnapshot {
   const snapshot: ClipboardSnapshot = { hasContent: false }
+  // 先探测实际存在的格式再读取：readImage() 会触发整幅图像的格式转换，剪贴板含图时可达数百毫秒，
+  // 是全局粘贴慢的主要来源；availableFormats() 失败时退化为全部尝试读取。
+  let formats: string[] | null = null
   try {
-    const text = clipboard.readText()
-    if (text) {
-      snapshot.text = text
-      snapshot.hasContent = true
-    }
+    formats = clipboard.availableFormats()
   } catch {
-    // 忽略读剪贴板失败
+    formats = null
   }
-  try {
-    const html = clipboard.readHTML()
-    if (html) {
-      snapshot.html = html
-      snapshot.hasContent = true
+  const has = (names: string[]) => formats === null || formats.length === 0 || names.some((name) => formats.includes(name))
+  if (has(['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'])) {
+    try {
+      const text = clipboard.readText()
+      if (text) {
+        snapshot.text = text
+        snapshot.hasContent = true
+      }
+    } catch {
+      // 忽略读剪贴板失败
     }
-  } catch {
-    // 忽略读剪贴板失败
   }
-  try {
-    const rtf = clipboard.readRTF()
-    if (rtf) {
-      snapshot.rtf = rtf
-      snapshot.hasContent = true
+  if (has(['text/html', 'HTML'])) {
+    try {
+      const html = clipboard.readHTML()
+      if (html) {
+        snapshot.html = html
+        snapshot.hasContent = true
+      }
+    } catch {
+      // 忽略读剪贴板失败
     }
-  } catch {
-    // 忽略读剪贴板失败
   }
-  try {
-    const image = clipboard.readImage()
-    if (!image.isEmpty()) {
-      snapshot.image = image
-      snapshot.hasContent = true
+  if (has(['text/rtf', 'RTF'])) {
+    try {
+      const rtf = clipboard.readRTF()
+      if (rtf) {
+        snapshot.rtf = rtf
+        snapshot.hasContent = true
+      }
+    } catch {
+      // 忽略读剪贴板失败
     }
-  } catch {
-    // 忽略读剪贴板失败
+  }
+  if (has(['image/png', 'image/tiff', 'image/bmp', 'image/jpeg', 'BITMAP'])) {
+    try {
+      const image = clipboard.readImage()
+      if (!image.isEmpty()) {
+        snapshot.image = image
+        snapshot.hasContent = true
+      }
+    } catch {
+      // 忽略读剪贴板失败
+    }
   }
   return snapshot
 }
@@ -303,6 +319,11 @@ function restoreClipboard(snapshot: ClipboardSnapshot): void {
   } catch (error) {
     console.warn('[active-window-paste] Failed to restore clipboard.', error)
   }
+}
+
+/** 应用启动时调用：提前加载平台注入后端（koffi/dll），避免首次按快捷键时承担加载耗时。 */
+export function prewarmActiveWindowPaste(): void {
+  loadPasteBackend()
 }
 
 export async function pasteTextToActiveWindow(text: string): Promise<void> {

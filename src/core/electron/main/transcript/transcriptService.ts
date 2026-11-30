@@ -2,6 +2,7 @@ import { statSync } from 'fs'
 import path from 'path'
 import { buildTranscriptSession } from '../../../shared/transcript/transcript.parser'
 import type { TranscriptExternalImportPayload, TranscriptFileScanSummary, TranscriptFileReference, TranscriptImportedEvent, TranscriptImportPayload, TranscriptSession, TranscriptSessionSummary, TranscriptSourceType, TranscriptUpdatePayload } from '../../../shared/types'
+import { wslBridge } from '../wsl-bridge'
 import type { TranscriptRepository } from './transcriptRepository'
 import { scanProjectTranscriptFiles } from './transcriptFileScanner'
 import { normalizeTranscriptProjectPath } from './transcriptPathMatch'
@@ -244,6 +245,8 @@ export function createTranscriptService(deps: TranscriptServiceDependencies): Tr
     rescanAllProjectTranscriptFiles: async () => {
       const results: TranscriptFileScanSummary[] = []
       for (const project of deps.listProjects()) {
+        // 批扫不能把休眠的 WSL 发行版叫醒（UNC 一碰就冷启动）；该项目打开时会走单项目重扫。
+        if (wslBridge.isWslUncAsleep(project.projectPath)) continue
         try {
           results.push(await scanProjectTranscriptFiles(project.projectId, project.projectPath, deps.repository, deps.onProjectFileSession))
         } catch {

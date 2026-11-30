@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 1,
+  "skills": [
+    {
+      "id": "yscene",
+      "version": "1.0.0",
+      "summary": {
+        "zh": "YScene 场景协议：编写/校验 .yscene 图场景文件，配合 yworkbench scene validate 闭环修复。",
+        "en": "YScene protocol: author and validate .yscene graph-scene files with the yworkbench scene validate loop."
+      },
+      "entry": "yscene/SKILL.md",
+      "files": ["yscene/SKILL.md", "yscene/references/**"],
+      "agents": ["codex", "claude"],
+      "compatibleCliRange": ">=1.0"
+    },
+    {
+      "id": "transcript-import",
+      "version": "2.0.0",
+      "summary": {
+        "zh": "把会话总结导入项目转录库：写 Markdown 后用 yworkbench transcript import 落盘。",
+        "en": "Import session summaries into the project transcript store via yworkbench transcript import."
+      },
+      "entry": "transcript-import/SKILL.md",
+      "files": ["transcript-import/SKILL.md"],
+      "agents": ["codex", "claude"],
+      "compatibleCliRange": ">=1.0",
+      "replaces": []
+    }
+  ]
+}

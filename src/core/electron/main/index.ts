@@ -1,9 +1,9 @@
 import { app, BrowserWindow, nativeTheme, type Rectangle, screen } from 'electron'
-import { buildAgentSkillPrompt } from '../../shared/agentSkillPrompt'
 import { projectIdFromPath } from '../../shared/rules'
-import type { RequirementFilesChangedEvent } from '../../shared/types/requirement'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
 import type { BrowserScreenshotViewerPayload, Capability, ProjectFileExternalChangeEvent, ProjectTreeChangedEvent, TranscriptCaptureInitialText, TranscriptFilesChangedEvent, TranscriptImportedEvent } from '../../shared/types'
+import type { RequirementFilesChangedEvent } from '../../shared/types/requirement'
+import { buildYworkbenchHelpDoc } from '../../shared/yworkbenchHelp'
 import { flushAiCommitRegistry } from './ai-commit-registry'
 import { registerAppLifecycle, runAppCleanupSteps, runAppStartupSteps } from './app-lifecycle'
 import { createAppServices } from './app-services'
@@ -22,17 +22,17 @@ import { MarkdownDocumentOpenRequestStore, parseMarkdownDocumentOpenRequest } fr
 import { MarkdownDocumentRepository } from './markdown-document/markdownDocumentRepository'
 import { MarkdownDocumentService } from './markdown-document/markdownDocumentService'
 import { registerYycWorkbenchHandler, registerYycWorkbenchScheme } from './project-file/project-file-protocol'
-import { prewarmClipboardWorker } from './project-file-service'
 import { ProjectTreeWatcher } from './project-file/tree-watcher'
+import { prewarmClipboardWorker } from './project-file-service'
 import { createQuickActionLaunchRouter } from './quick-actions/quickActionLaunchRouter'
+import { RequirementFilesWatcher } from './requirement/requirementFilesWatcher'
 import { RunTaskService } from './run-tasks/run-task-service'
 import { ProcessManager } from './runner'
 import { openTerminalAtPath } from './shell/openers'
-import { TranscriptCaptureController } from './transcript-capture-controller'
-import { RequirementFilesWatcher } from './requirement/requirementFilesWatcher'
 import { TranscriptFilesWatcher } from './transcript/transcriptFilesWatcher'
+import { TranscriptCaptureController } from './transcript-capture-controller'
 import { type AppTrayController, createAppTray } from './tray'
-import { pasteTextToActiveWindow } from './window/activeWindowPaste'
+import { pasteTextToActiveWindow, prewarmActiveWindowPaste } from './window/activeWindowPaste'
 import { APP_VIEW_WINDOW_TITLES, createAppViewWindow } from './window/createAppViewWindow'
 import { createBrowserScreenshotViewerWindow } from './window/createBrowserScreenshotViewerWindow'
 import { BROWSER_SCREENSHOT_DOCK_SIZE, BROWSER_SCREENSHOT_WINDOW_HEIGHT, BROWSER_SCREENSHOT_WINDOW_WIDTH, createBrowserScreenshotWindow } from './window/createBrowserScreenshotWindow'
@@ -42,6 +42,10 @@ import { registerGlobalShortcuts, unregisterGlobalShortcuts } from './window/glo
 import { captureTranscriptCaptureInitialText, readTranscriptCaptureClipboardText } from './window/transcriptCaptureSelection'
 import { registerWebContentsSecurityPolicy } from './window/webContentsSecurity'
 import { ensureWindowVisible } from './window/windowFocus'
+import { installWslWakeTrace } from './wsl-wake-trace'
+
+// 临时诊断：WB_WSL_TRACE=1 时给 spawn/fs 装「谁唤醒了 WSL」探针，需在业务模块初始化前生效。
+installWslWakeTrace()
 
 let mainWindow: BrowserWindow | null = null
 let transcriptCaptureWindow: BrowserWindow | null = null
@@ -58,11 +62,10 @@ const transcriptCaptureController = new TranscriptCaptureController()
 let processManager: ProcessManager | null = null
 let bootCapability: Capability | null = null
 let trayController: AppTrayController | null = null
-// Ctrl+Shift+L 全局粘贴 Agent Skill 提示词：去抖与互斥，避免按住重复触发或并发快照互相覆盖。
-const AGENT_SKILL_FALLBACK_URL = 'http://127.0.0.1:17373/transcripts/skill'
-const AGENT_SKILL_PASTE_DEBOUNCE_MS = 800
-let lastAgentSkillPromptPasteAt = 0
-let agentSkillPromptPasteInFlight = false
+// Ctrl+Shift+L 全局粘贴 yworkbench 使用文档（--help 正文）：去抖与互斥，避免按住重复触发。
+const YWORKBENCH_HELP_PASTE_DEBOUNCE_MS = 800
+let lastYworkbenchHelpPasteAt = 0
+let yworkbenchHelpPasteInFlight = false
 const shouldStartHiddenToTray = isSilentAutostartLaunch(process.argv)
 const shouldUseTrayLifecycle = process.platform === 'win32'
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
@@ -410,24 +413,21 @@ function sendGlobalBrowserScreenshotShortcut(): void {
   })()
 }
 
-// 把设置页「Agent Skill 提示词」组装后粘贴到当前聚焦窗口（Windows/macOS/Linux X11；语言跟随界面 locale）。
-function sendGlobalAgentSkillPromptShortcut(): void {
+// 把 yworkbench 使用文档（双语功能引导 + --help 命令清单）粘贴到当前聚焦窗口（Windows/macOS/Linux X11），agent 无需执行即可了解 Workbench CLI 能力。
+function sendGlobalYworkbenchHelpShortcut(): void {
   const now = Date.now()
-  if (now - lastAgentSkillPromptPasteAt < AGENT_SKILL_PASTE_DEBOUNCE_MS || agentSkillPromptPasteInFlight) {
+  if (now - lastYworkbenchHelpPasteAt < YWORKBENCH_HELP_PASTE_DEBOUNCE_MS || yworkbenchHelpPasteInFlight) {
     return
   }
-  lastAgentSkillPromptPasteAt = now
-  agentSkillPromptPasteInFlight = true
+  lastYworkbenchHelpPasteAt = now
+  yworkbenchHelpPasteInFlight = true
   void (async () => {
     try {
-      const locale = resolveMainLocale(loadConfig().locale, app.getLocale())
-      const skillUrl = agentHookGateway.getStatus()?.transcriptSkillUrl || AGENT_SKILL_FALLBACK_URL
-      const prompt = buildAgentSkillPrompt(locale, `curl -s ${skillUrl}`)
-      await pasteTextToActiveWindow(prompt)
+      await pasteTextToActiveWindow(buildYworkbenchHelpDoc(resolveMainLocale(loadConfig().locale, app.getLocale())))
     } catch (error) {
-      console.warn('[global-shortcut] Agent skill prompt paste failed.', error)
+      console.warn('[global-shortcut] yworkbench help paste failed.', error)
     } finally {
-      agentSkillPromptPasteInFlight = false
+      yworkbenchHelpPasteInFlight = false
     }
   })()
 }
@@ -991,7 +991,8 @@ app.whenReady().then(async () => {
   }
 
   syncWindowsLaunchOnLogin(bootConfig)
-  registerGlobalShortcuts(sendGlobalHomeShortcut, sendGlobalThemeShortcut, sendGlobalTranscriptCaptureShortcut, sendGlobalBrowserScreenshotShortcut, sendGlobalAgentSkillPromptShortcut)
+  registerGlobalShortcuts(sendGlobalHomeShortcut, sendGlobalThemeShortcut, sendGlobalTranscriptCaptureShortcut, sendGlobalBrowserScreenshotShortcut, sendGlobalYworkbenchHelpShortcut)
+  prewarmActiveWindowPaste()
   agentHookGateway.start()
   void aiGatewayService.start(false).catch((error) => {
     console.warn('[ai-gateway] Failed to start from saved config.', error)

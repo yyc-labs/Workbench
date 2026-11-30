@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { parseSceneManifest, collectSceneResources } = loadTsModule('src/core/renderer/pages/code/scene/scene.parser.ts')
-const { buildEdgePoints, computeSceneBounds, edgeLabelAnchor, inferPortSide, localToScenePoint, parseViewBox, pointsToPath, simplifyPoints, spreadEdgeLabels, trimEdgeEnds } = loadTsModule('src/core/renderer/pages/code/scene/scene.geometry.ts')
+const { parseSceneManifest, collectSceneResources } = loadTsModule('src/core/domain/yscene/parser.ts')
+const { buildEdgePoints, computeSceneBounds, edgeLabelAnchor, inferPortSide, localToScenePoint, parseViewBox, pointsToPath, simplifyPoints, spreadEdgeLabels, trimEdgeEnds } = loadTsModule('src/core/domain/yscene/geometry.ts')
 
 const SCENE_PATH = 'visualizations/architecture.yscene'
 
@@ -37,7 +37,7 @@ test('parses a v1 manifest into a scene graph with resolved ports and bounds', (
   assert.deepEqual(result.graph.modules[0].src, 'visualizations/architecture/modules/frontend.svg')
   assert.deepEqual(result.graph.modules[0].ports.api, { x: 480, y: 130, side: 'right' })
   assert.deepEqual(result.graph.instances[1].size, { width: 480, height: 260 })
-  assert.deepEqual(result.graph.edges[0].to, { instanceId: 'backend-main', portId: 'api' })
+  assert.deepEqual(result.graph.edges[0].to, { kind: 'port', instanceId: 'backend-main', portId: 'api' })
   assert.deepEqual(result.graph.interactions[0].target, { instanceId: 'backend-main', elementId: 'api-service' })
   // 交互引用的文档同样折算成项目相对路径，Viewer 拿到的就是可直接打开的路径
   assert.equal(result.graph.interactions[0].payload.document, 'visualizations/architecture/details/backend.md')
@@ -127,6 +127,45 @@ test('edges must point at declared ports', () => {
   assert.ok(result.diagnostics.some((entry) => entry.code === 'edge.from.port.missing'))
 })
 
+test('groups validate membership: unknown member or duplicated group id blocks rendering, overlap only warns', () => {
+  const result = parse({ groups: [{ id: 'core', title: '核心', instances: ['frontend-main', 'backend-main'] }] })
+  assert.equal(result.ok, true)
+  assert.deepEqual(
+    result.graph.groups.map((group) => [group.id, group.title, group.instanceIds.length]),
+    [['core', '核心', 2]],
+  )
+
+  const missingMember = parse({ groups: [{ id: 'core', instances: ['ghost'] }], edges: [], interactions: [] })
+  assert.equal(missingMember.ok, false)
+  assert.ok(missingMember.diagnostics.some((entry) => entry.code === 'group.instance.missing'))
+
+  const duplicatedId = parse({
+    groups: [
+      { id: 'core', instances: ['frontend-main'] },
+      { id: 'core', instances: ['backend-main'] },
+    ],
+    edges: [],
+    interactions: [],
+  })
+  assert.ok(duplicatedId.diagnostics.some((entry) => entry.code === 'group.id.duplicate'))
+
+  // 同一实例被两个组圈住只会让两块带子重叠，不是写错，所以留 warning。
+  const overlap = parse({
+    groups: [
+      { id: 'a', instances: ['frontend-main'] },
+      { id: 'b', instances: ['frontend-main', 'backend-main'] },
+    ],
+    edges: [],
+    interactions: [],
+  })
+  assert.equal(overlap.ok, true)
+  assert.ok(overlap.diagnostics.some((entry) => entry.code === 'group.instance.overlap' && entry.level === 'warning'))
+
+  const typo = parse({ groups: [{ id: 'core', member: ['frontend-main'] }], edges: [], interactions: [] })
+  assert.equal(typo.ok, false)
+  assert.ok(typo.diagnostics.some((entry) => entry.code === 'schema.unknown-field'))
+})
+
 test('absolute module paths are rejected, sibling paths only warn', () => {
   const absolute = parse({ modules: [{ id: 'frontend', src: '/etc/passwd.svg' }], instances: [{ id: 'frontend-main', module: 'frontend', position: { x: 0, y: 0 }, size: { width: 10, height: 10 } }], edges: [], interactions: [] })
   assert.ok(absolute.diagnostics.some((entry) => entry.code === 'module.src.absolute'))
@@ -150,6 +189,39 @@ test('interaction payloads are bound to their action', () => {
     collectSceneResources(navigate.graph, SCENE_PATH).some((resource) => resource.kind === 'scene-target' && resource.path === 'visualizations/sequence.yscene'),
     true,
   )
+})
+
+test('端点写成 scene 时按声明文件折算路径，并计入场景依赖', () => {
+  const result = parse({ edges: [{ id: 'to-seq', from: { instance: 'frontend-main', port: 'api' }, to: { scene: './sequence.yscene' }, label: '明细' }] })
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics))
+  assert.deepEqual(result.graph.edges[0].to, { kind: 'scene', scenePath: 'visualizations/sequence.yscene', title: null })
+  assert.equal(result.graph.edges[0].from.kind, 'port')
+  // 出口桩和 navigate-to 同属「目标场景」：CLI 的资源存在性检查靠这一条。
+  assert.equal(
+    collectSceneResources(result.graph, SCENE_PATH).some((resource) => resource.kind === 'scene-target' && resource.path === 'visualizations/sequence.yscene'),
+    true,
+  )
+})
+
+test('出口桩只判路径与场景归属，不读第二个文件', () => {
+  const escaping = parse({ edges: [{ id: 'e', from: { instance: 'frontend-main', port: 'api' }, to: { scene: '../../../etc/x.yscene' } }] })
+  assert.equal(escaping.ok, false)
+  assert.ok(escaping.diagnostics.some((entry) => entry.code === 'edge.to.scene.invalid'))
+
+  const notScene = parse({ edges: [{ id: 'e', from: { instance: 'frontend-main', port: 'api' }, to: { scene: './notes.md' } }] })
+  assert.equal(notScene.ok, true, JSON.stringify(notScene.diagnostics))
+  assert.ok(notScene.diagnostics.some((entry) => entry.code === 'edge.to.scene.not-yscene' && entry.level === 'warning'))
+
+  // 两端都是桩等于这条线在本场景上没有任何落点
+  const dangling = parse({ edges: [{ id: 'e', from: { scene: './a.yscene' }, to: { scene: './b.yscene' } }] })
+  assert.equal(dangling.ok, false)
+  assert.ok(dangling.diagnostics.some((entry) => entry.code === 'edge.scene.anchor.missing'))
+})
+
+test('端点混写 instance 与 scene 由 schema 挡下', () => {
+  const mixed = parse({ edges: [{ id: 'e', from: { instance: 'frontend-main', port: 'api', scene: './x.yscene' }, to: { instance: 'backend-main', port: 'api' } }] })
+  assert.equal(mixed.ok, false)
+  assert.ok(mixed.diagnostics.some((entry) => entry.code.startsWith('schema.')))
 })
 
 test('viewBox parsing accepts commas and rejects degenerate boxes', () => {

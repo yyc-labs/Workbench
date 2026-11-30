@@ -1,0 +1,9 @@
+stateDiagram-v2
+  direction LR
+  queued: 待派发
+  running: 运行中
+  done: 已落库
+  [*] --> queued: 创建派发记录
+  queued --> running: 终端拉起会话
+  running --> done: 会话历史落库
+  done --> [*]

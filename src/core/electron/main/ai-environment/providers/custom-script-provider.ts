@@ -539,6 +539,8 @@ export const customScriptProvider: AiExecutionProvider = {
 
   async listRuntimeSessions(context): Promise<RuntimeSessionInfo[]> {
     if (context.capability.hostPlatform === 'windows' && context.capability.hasWsl) {
+      // Keep background session refreshes from waking a stopped WSL VM.
+      if (!wslBridge.isDistroRunning(context.config.wslDistro || context.capability.wslDistro)) return []
       if (!(await wslBridge.hasTmux())) return []
       const sessions = await tmuxManager.listLauncherSessions()
       return sessions.map((item) => ({
@@ -559,6 +561,7 @@ export const customScriptProvider: AiExecutionProvider = {
 
   async stopRuntimeSession(context, sessionName: string): Promise<boolean> {
     if (context.capability.hostPlatform === 'windows' && context.capability.hasWsl) {
+      if (!wslBridge.isDistroRunning(context.config.wslDistro || context.capability.wslDistro)) return false
       if (!(await wslBridge.hasTmux())) return false
       return tmuxManager.killSession(sessionName)
     }

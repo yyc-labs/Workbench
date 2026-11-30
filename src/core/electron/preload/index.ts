@@ -1,5 +1,6 @@
 import { contextBridge } from 'electron'
 import type { ElectronApi } from '../../shared/electronApi'
+import { createAgentCapabilityInvokeApi } from './invokeApi.agentCapability'
 import { createAgentHistoryInvokeApi } from './invokeApi.agentHistory'
 import { createAgentLogsInvokeApi } from './invokeApi.agentLogs'
 import { createAiConnectionInvokeApi } from './invokeApi.aiConnection'
@@ -19,6 +20,7 @@ import { createQuickActionsInvokeApi } from './invokeApi.quickActions'
 import { createRequirementInvokeApi } from './invokeApi.requirement'
 import { createRunTaskInvokeApi } from './invokeApi.runTasks'
 import { createRuntimeInvokeApi } from './invokeApi.runtime'
+import { createSceneInvokeApi } from './invokeApi.scene'
 import { createSkillInvokeApi } from './invokeApi.skill'
 import { createTranscriptInvokeApi } from './invokeApi.transcript'
 import { createSubscriptionApi } from './subscriptions'
@@ -41,6 +43,8 @@ const api = {
   ...createCodeSnapshotInvokeApi(),
   ...createRequirementInvokeApi(),
   ...createLearningInvokeApi(),
+  ...createAgentCapabilityInvokeApi(),
+  ...createSceneInvokeApi(),
   ...createSkillInvokeApi(),
   ...createRuntimeInvokeApi(),
   ...createSubscriptionApi(),

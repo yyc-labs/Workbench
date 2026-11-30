@@ -11,6 +11,7 @@ const settingsSectionKeyBySection: Record<Section, SettingsSectionMessageKey> = 
   runtime: 'settings.sections.runtime',
   processes: 'settings.sections.processes',
   agents: 'settings.sections.agents',
+  'agent-capability': 'settings.sections.agentCapability',
   gateway: 'settings.sections.gateway',
   'browser-ai': 'settings.sections.browserAi',
   'ai-connection': 'settings.sections.aiConnection',

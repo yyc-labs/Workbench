@@ -125,7 +125,9 @@ export const windowsWslProvider: AiExecutionProvider = {
     }
   },
 
-  async listRuntimeSessions(): Promise<RuntimeSessionInfo[]> {
+  async listRuntimeSessions(context): Promise<RuntimeSessionInfo[]> {
+    // Background refreshes must not wake the WSL VM: no running distro means no tmux sessions to report.
+    if (!wslBridge.isDistroRunning(context.config.wslDistro || context.capability.wslDistro)) return []
     if (!(await wslBridge.hasTmux())) return []
     const sessions = await tmuxManager.listLauncherSessions()
     return sessions.map((item) => ({
@@ -137,7 +139,8 @@ export const windowsWslProvider: AiExecutionProvider = {
     }))
   },
 
-  async stopRuntimeSession(_context, sessionName: string): Promise<boolean> {
+  async stopRuntimeSession(context, sessionName: string): Promise<boolean> {
+    if (!wslBridge.isDistroRunning(context.config.wslDistro || context.capability.wslDistro)) return false
     if (!(await wslBridge.hasTmux())) return false
     return tmuxManager.killSession(sessionName)
   },

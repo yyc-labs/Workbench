@@ -10,6 +10,7 @@ import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/appStore'
 import { SettingsProcessesPanel } from './settings/processes/SettingsProcessesPanel'
 import { SettingsAboutPanel } from './settings/SettingsAboutPanel'
+import { SettingsAgentCapabilityPanel } from './settings/SettingsAgentCapabilityPanel'
 import { SettingsAgentHooksPanel } from './settings/SettingsAgentHooksPanel'
 import { SettingsAgentLogsPanel } from './settings/SettingsAgentLogsPanel'
 import { SettingsAgentsPanel } from './settings/SettingsAgentsPanel'
@@ -20,9 +21,9 @@ import { SettingsBrowserAiPanel } from './settings/SettingsBrowserAiPanel'
 import { SettingsDataCachePanel } from './settings/SettingsDataCachePanel'
 import { SettingsGeneralPanel } from './settings/SettingsGeneralPanel'
 import { SettingsQuickActionsPanel } from './settings/SettingsQuickActionsPanel'
-import { SettingsSessionProvidersPanel } from './settings/SettingsSessionProvidersPanel'
 import { SettingsRulesPanel } from './settings/SettingsRulesPanel'
 import { SettingsRuntimePanel } from './settings/SettingsRuntimePanel'
+import { SettingsSessionProvidersPanel } from './settings/SettingsSessionProvidersPanel'
 import { SettingsSharedDocLinkLibraryPanel } from './settings/SettingsSharedDocLinkLibraryPanel'
 import { SettingsShortcutsPanel } from './settings/SettingsShortcutsPanel'
 import { SettingsSidebar } from './settings/SettingsSidebar'
@@ -454,6 +455,7 @@ export function SettingsPage() {
                   initialTab={alias === 'codex' ? 'codex' : 'claude'}
                 />
               )}
+              {section === 'agent-capability' && <SettingsAgentCapabilityPanel />}
               {section === 'gateway' && <SettingsAiGatewayPanel profiles={config.claudeRuntimeProfiles ?? []} activeProfileId={config.activeClaudeRuntimeProfileId} onProfilesSave={setClaudeRuntimeProfiles} />}
               {section === 'browser-ai' && <SettingsBrowserAiPanel />}
               {section === 'ai-connection' && <SettingsAiConnectionPanel aiCommit={config.aiCommit} aiGateway={config.aiGateway} claudeRuntimeProfiles={config.claudeRuntimeProfiles ?? []} />}

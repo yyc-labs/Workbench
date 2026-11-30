@@ -557,6 +557,75 @@
   display: block;
 }
 
+/* 文本模块（type: text）：底色与描边跟着主题，正文比标题低一档对比，不用任何硬编码色。 */
+.scene-text-card {
+  fill: var(--color-card-solid);
+  stroke: var(--color-border);
+  stroke-width: 1;
+}
+
+.scene-text-title {
+  fill: var(--color-foreground);
+  font-family: inherit;
+  font-weight: 650;
+}
+
+.scene-text-body {
+  fill: color-mix(in srgb, var(--color-foreground) 82%, transparent);
+  font-family: inherit;
+}
+
+.scene-text-heading {
+  fill: color-mix(in srgb, var(--color-foreground) 94%, transparent);
+  font-family: inherit;
+  font-weight: 700;
+}
+
+.scene-text-normal {
+  fill: inherit;
+}
+
+.scene-text-marker {
+  fill: color-mix(in srgb, var(--color-muted-foreground) 82%, transparent);
+  font-weight: 650;
+}
+
+.scene-text-code {
+  fill: color-mix(in srgb, var(--color-primary) 76%, var(--color-foreground));
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.scene-text-strong {
+  fill: color-mix(in srgb, var(--color-foreground) 94%, transparent);
+  font-weight: 700;
+}
+
+.scene-text-emphasis {
+  fill: color-mix(in srgb, var(--color-foreground) 82%, transparent);
+  font-style: italic;
+}
+
+.scene-text-link {
+  fill: color-mix(in srgb, var(--color-primary) 80%, var(--color-foreground));
+  text-decoration: underline;
+}
+
+/* 分组带只给一层极浅底色和描边：圈住的是「谁和谁一伙」，视觉重量仍留给模块本身。 */
+.scene-group-band {
+  fill: color-mix(in srgb, var(--color-muted-foreground) 5%, transparent);
+  stroke: color-mix(in srgb, var(--color-muted-foreground) 16%, transparent);
+  stroke-width: 1;
+}
+
+.scene-group-title {
+  fill: var(--color-muted-foreground);
+  font-family: inherit;
+}
+
+.scene-group {
+  transition: opacity 140ms var(--spring);
+}
+
 .scene-edge-path {
   fill: none;
   stroke: color-mix(in srgb, var(--color-muted-foreground) 62%, transparent);
@@ -634,9 +703,19 @@
 
 .scene-edge.is-dimmed,
 .scene-edge-label.is-dimmed,
+.scene-group.is-dimmed,
 .scene-module.is-dimmed,
 .scene-port-dot.is-dimmed {
   opacity: 0.22;
+}
+
+/* 跨场景出口桩：虚线表明「另一端不在这张图上」，胶囊是跳转入口，所以给手型。 */
+.scene-edge.is-cross .scene-edge-path {
+  stroke-dasharray: 5 4;
+}
+
+.scene-edge-label.is-actionable {
+  cursor: pointer;
 }
 
 .scene-module-placeholder rect {

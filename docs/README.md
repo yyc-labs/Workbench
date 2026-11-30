@@ -56,7 +56,7 @@ docs/
 
 ### 示例
 
-`docs/examples/yscene/` 是 YScene 的可运行示例：在代码页打开 `architecture.yscene` 即可看到多模块合成、跨模块连线、悬停提示、详情面板、场景跳转，以及一个故意缺失的模块格子的局部错误表现。
+`docs/examples/yscene/` 是 YScene 的可运行示例：`architecture.yscene` 看多模块合成、跨模块连线、悬停提示、详情面板、场景跳转，以及一个故意缺失的模块格子的局部错误表现；`pipeline.yscene` 看自动布局、分组、文本/Mermaid 模块与跨场景出口桩；`order-fulfillment.yscene` 是一份完整的订单履约业务案例，并与 `order-exception.yscene` 组成可往返跳转的正常/异常双场景。
 
 ## 开发过程资料
 

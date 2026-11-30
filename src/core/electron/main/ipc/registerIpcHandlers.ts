@@ -1,3 +1,4 @@
+import { registerAgentCapabilityIpcHandlers } from './registerAgentCapabilityIpcHandlers'
 import { registerAgentHistoryIpcHandlers } from './registerAgentHistoryIpcHandlers'
 import { registerAgentLogsIpcHandlers } from './registerAgentLogsIpcHandlers'
 import { registerAiConnectionIpcHandlers } from './registerAiConnectionIpcHandlers'
@@ -18,6 +19,7 @@ import { registerQuickActionIpcHandlers } from './registerQuickActionIpcHandlers
 import { registerRequirementIpcHandlers } from './registerRequirementIpcHandlers'
 import { registerRunTaskIpcHandlers } from './registerRunTaskIpcHandlers'
 import { registerRuntimeIpcHandlers } from './registerRuntimeIpcHandlers'
+import { registerSceneIpcHandlers } from './registerSceneIpcHandlers'
 import { registerSkillIpcHandlers } from './registerSkillIpcHandlers'
 import { registerTranscriptIpcHandlers } from './registerTranscriptIpcHandlers'
 
@@ -41,6 +43,8 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDependencies): void
   registerCodeSnapshotIpcHandlers(deps)
   registerLearningIpcHandlers(deps)
   registerSkillIpcHandlers(deps)
+  registerSceneIpcHandlers(deps)
+  registerAgentCapabilityIpcHandlers()
   registerRuntimeIpcHandlers(deps)
   registerProcessPortsIpcHandlers(deps)
   registerRunTaskIpcHandlers(deps)

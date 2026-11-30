@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { expandSceneIncludes, lookupSceneOrigin, sceneOriginBaseDir } = loadTsModule('src/core/renderer/pages/code/scene/scene.imports.ts')
-const { parseJsonc } = loadTsModule('src/core/renderer/pages/code/scene/scene.jsonc.ts')
-const { collectSceneResources, createSceneSourceResolver, parseSceneManifest } = loadTsModule('src/core/renderer/pages/code/scene/scene.parser.ts')
+const { expandSceneIncludes, lookupSceneOrigin, sceneOriginBaseDir } = loadTsModule('src/core/domain/yscene/imports.ts')
+const { parseJsonc } = loadTsModule('src/core/domain/yscene/jsonc.ts')
+const { collectSceneResources, createSceneSourceResolver, parseSceneManifest } = loadTsModule('src/core/domain/yscene/parser.ts')
 
 const ENTRY = 'docs/scene/architecture.yscene'
 
@@ -68,6 +68,21 @@ test('$include 把片段数组就地拼接，并记录展开后的指针与来�
   assert.equal(expanded.origins.get('/instances/2').filePath, ENTRY)
   assert.equal(expanded.origins.get('/instances/2').sourcePointer, '/instances/1')
   assert.deepEqual(expanded.dependencies, [ENTRY, 'docs/scene/parts/frontend.modules.json', 'docs/scene/parts/frontend.instances.json'])
+})
+
+test('groups 同样是合法的 $include 位置，来源指回片段自己', async () => {
+  const expanded = await expand({
+    [ENTRY]: json({
+      groups: [{ id: 'inline', instances: ['redis-main'] }, { $include: './parts/groups.json' }],
+    }),
+    'docs/scene/parts/groups.json': json([{ id: 'core', title: '核心', instances: ['frontend-main'] }]),
+  })
+  assert.deepEqual(expanded.diagnostics, [])
+  assert.deepEqual(
+    expanded.manifest.groups.map((group) => group.id),
+    ['inline', 'core'],
+  )
+  assert.equal(expanded.origins.get('/groups/1').filePath, 'docs/scene/parts/groups.json')
 })
 
 test('嵌套 include 继续展开，相对路径以各自片段目录为基准', async () => {

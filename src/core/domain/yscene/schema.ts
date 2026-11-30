@@ -36,12 +36,16 @@ const viewBoxSchema = z
 
 const sideSchema = z.enum(['left', 'right', 'top', 'bottom'])
 
+const moduleTypeSchema = z.enum(['svg', 'text', 'mermaid'])
+
 const portSchema = pointSchema.extend({ side: sideSchema.optional() }).strict()
 
 const moduleSchema = z
   .object({
     id: idSchema,
     src: z.string().min(1),
+    /** 缺省按 `src` 后缀推断（见 `inferSceneModuleType`），显式写法优先。 */
+    type: moduleTypeSchema.optional(),
     viewBox: viewBoxSchema.optional(),
     ports: z.record(idSchema, portSchema).optional(),
     title: z.string().min(1).optional(),
@@ -59,12 +63,29 @@ const instanceSchema = z
   })
   .strict()
 
-const edgeEndpointSchema = z
+const groupSchema = z
   .object({
-    instance: idSchema,
-    port: idSchema,
+    id: idSchema,
+    title: z.string().min(1).optional(),
+    /** 成员实例 id；组框按成员包围盒自动算，作者不写坐标。 */
+    instances: z.array(idSchema).min(1),
   })
   .strict()
+
+/** 端点两种写法：本场景端口（`instance` + `port`），或指向另一个 `.yscene` 的出口桩（`scene`）。 */
+const edgeEndpointSchema = z
+  .object({
+    instance: idSchema.optional(),
+    port: idSchema.optional(),
+    scene: z.string().min(1).optional(),
+    /** 出口桩的显示名；缺省用目标文件名。 */
+    title: z.string().min(1).optional(),
+  })
+  .strict()
+  .refine((endpoint) => (endpoint.scene ? !endpoint.instance && !endpoint.port : Boolean(endpoint.instance && endpoint.port)), {
+    message: 'edge endpoint needs either `instance` + `port`, or `scene` for a cross-scene stub',
+  })
+  .refine((endpoint) => (endpoint.title ? Boolean(endpoint.scene) : true), { message: 'edge endpoint `title` is only valid together with `scene`' })
 
 const edgeSchema = z
   .object({
@@ -157,13 +178,18 @@ export const sceneManifestSchema = z
         title: z.string().min(1).optional(),
         layout: z
           .object({
-            mode: z.literal('manual'),
+            mode: z.enum(['manual', 'auto']),
+            /** 仅 `auto` 生效：主排列方向，缺省从左到右。 */
+            direction: z.enum(['right', 'down']).optional(),
+            /** 仅 `auto` 生效：相邻节点净间距，缺省 120。 */
+            nodeNodeSpacing: finiteNumber.positive().max(600).optional(),
           })
           .strict(),
       })
       .strict(),
     modules: z.array(moduleSchema).min(1),
     instances: z.array(instanceSchema).min(1),
+    groups: z.array(groupSchema).optional(),
     edges: z.array(edgeSchema).optional(),
     interactions: z.array(interactionSchema).optional(),
   })
@@ -172,5 +198,7 @@ export const sceneManifestSchema = z
 export type YSceneManifest = z.infer<typeof sceneManifestSchema>
 export type YSceneManifestModule = YSceneManifest['modules'][number]
 export type YSceneManifestInstance = YSceneManifest['instances'][number]
+/** `edges` 是可选集合，没法按 [number] 取元素，端点类型单独推断给 Parser 用。 */
+export type YSceneManifestEdgeEndpoint = z.infer<typeof edgeEndpointSchema>
 
 export const SUPPORTED_SCHEMA_VERSIONS: readonly number[] = [YSCENE_SCHEMA_VERSION]

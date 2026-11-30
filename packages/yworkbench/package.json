@@ -1,0 +1,31 @@
+{
+  "name": "yworkbench",
+  "version": "1.0.1",
+  "description": "Agent runtime CLI for Workbench: install and check skills, validate .yscene scenes, import session transcripts, diagnose the environment.",
+  "license": "MIT",
+  "author": "yyc <yyc200501317710@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yyc-labs/Workbench.git",
+    "directory": "packages/yworkbench"
+  },
+  "homepage": "https://github.com/yyc-labs/Workbench#readme",
+  "type": "commonjs",
+  "bin": {
+    "yworkbench": "./dist/yworkbench.cjs"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepack": "node ../../script/yworkbench-build.mjs"
+  }
+}
