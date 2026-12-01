@@ -28,5 +28,3 @@ export type MarkdownDocumentImageSaveResult = {
   size: number
   mtimeMs: number
 }
-
-export type MarkdownDocumentOpenRequest = { path: string }

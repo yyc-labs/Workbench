@@ -11,6 +11,7 @@ import { createCalendarInvokeApi } from './invokeApi.calendar'
 import { createCodeSnapshotInvokeApi } from './invokeApi.codeSnapshot'
 import { createCoreInvokeApi } from './invokeApi.core'
 import { createDocLinkLibraryInvokeApi } from './invokeApi.docLinkLibrary'
+import { createFilePreviewInvokeApi } from './invokeApi.filePreview'
 import { createGitInvokeApi } from './invokeApi.git'
 import { createLearningInvokeApi } from './invokeApi.learning'
 import { createLocalAgentInvokeApi } from './invokeApi.localAgent'
@@ -52,6 +53,7 @@ const api = {
   ...createSubscriptionApi(),
   ...createMarkdownDocumentInvokeApi(),
   ...createDocLinkLibraryInvokeApi(),
+  ...createFilePreviewInvokeApi(),
 } satisfies ElectronApi
 
 contextBridge.exposeInMainWorld('electronAPI', api)

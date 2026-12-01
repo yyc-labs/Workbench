@@ -4,10 +4,10 @@ import { PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS } from '../../shared/projectDocLin
 import { createBrowserAiActionsSlice } from './appStore.browserAiSlice'
 import { createCodeSnapshotActionsSlice } from './appStore.codeSnapshotSlice'
 import { createDocLinkLibraryActionsSlice } from './appStore.docLinkLibrarySlice'
+import { createFilePreviewActionsSlice } from './appStore.filePreviewSlice'
 import { initialThemeMode, loadPersistedProcessUrls } from './appStore.helpers'
 import { createInitActionsSlice } from './appStore.initSlice'
 import { createLocalAgentSlice } from './appStore.localAgentSlice'
-import { createMarkdownDocumentActionsSlice } from './appStore.markdownDocumentSlice'
 import { createNavigationSlice } from './appStore.navigationSlice'
 import { createProcessActionsSlice } from './appStore.processSlice'
 import { createQuickActionsSlice } from './appStore.quickActionsSlice'
@@ -87,7 +87,7 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   ...createBrowserAiActionsSlice(...args),
   ...createLocalAgentSlice(...args),
   ...createSkillActionsSlice(...args),
-  ...createMarkdownDocumentActionsSlice(...args),
+  ...createFilePreviewActionsSlice(...args),
   ...createDocLinkLibraryActionsSlice(...args),
   ...createQuickActionsSlice(...args),
   ...createNavigationSlice(...args),

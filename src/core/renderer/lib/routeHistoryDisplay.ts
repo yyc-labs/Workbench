@@ -6,7 +6,7 @@ import { projectDisplayName } from './projectDisplay'
 import { isProjectPane, type ProjectPane } from './projectPaneNavigation'
 import { getProjectIdFromPath } from './routeProjectContext'
 
-export type RouteHistoryIcon = 'home' | 'learning' | 'markdown' | 'project' | 'code' | 'ai' | 'transcript' | 'sessions' | 'requirements' | 'settings' | 'route'
+export type RouteHistoryIcon = 'home' | 'learning' | 'preview' | 'project' | 'code' | 'ai' | 'transcript' | 'sessions' | 'requirements' | 'settings' | 'route'
 
 export type RouteHistoryEntry = {
   path: string
@@ -49,8 +49,8 @@ export function describeRouteHistoryPath(pathname: string, options: { projects: 
     return { path: pathname, label: options.t('common.routeCatalog.routes.learningLabel'), icon: 'learning' }
   }
 
-  if (segments[0] === 'markdown') {
-    return { path: pathname, label: options.t('common.routeCatalog.routes.markdownLabel'), icon: 'markdown' }
+  if (segments[0] === 'preview') {
+    return { path: pathname, label: options.t('common.routeCatalog.routes.previewLabel'), icon: 'preview' }
   }
 
   if (segments[0] === 'settings') {

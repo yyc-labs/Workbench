@@ -9,6 +9,7 @@ import { registerCalendarIpcHandlers } from './registerCalendarIpcHandlers'
 import { registerCodeSnapshotIpcHandlers } from './registerCodeSnapshotIpcHandlers'
 import { registerCoreIpcHandlers } from './registerCoreIpcHandlers'
 import { registerDocLinkLibraryIpcHandlers } from './registerDocLinkLibraryIpcHandlers'
+import { registerFilePreviewIpcHandlers } from './registerFilePreviewIpcHandlers'
 import { registerGitIpcHandlers } from './registerGitIpcHandlers'
 import type { RegisterIpcHandlersDependencies, RuntimeStateChangedPayload } from './registerIpcHandlers.shared'
 import { registerLearningIpcHandlers } from './registerLearningIpcHandlers'
@@ -54,7 +55,8 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDependencies): void
   registerAiConnectionIpcHandlers(deps)
   registerBrowserAiIpcHandlers(deps)
   registerBrowserScreenshotIpcHandlers(deps)
-  registerMarkdownDocumentIpcHandlers(deps.markdownDocumentService, deps.markdownDocumentOpenRequestStore, deps.routeMarkdownDocumentOpen)
+  registerMarkdownDocumentIpcHandlers(deps.markdownDocumentService)
+  registerFilePreviewIpcHandlers(deps.filePreviewService, deps.filePreviewOpenRequestStore, deps.routeFilePreviewOpen)
   registerDocLinkLibraryIpcHandlers(deps.docLinkLibraryService)
   registerQuickActionIpcHandlers(deps)
   registerCalendarIpcHandlers(deps)

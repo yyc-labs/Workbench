@@ -15,6 +15,8 @@ import type {
   GitResolveConflictResult,
   GitSetFileStageRequest,
   GitSetFileStageResult,
+  GitSetFilesStageRequest,
+  GitSetFilesStageResult,
 } from '../../../shared/types'
 import { type MainLocale, translateMain } from '../mainI18n'
 import { appendGitOutputLimitNotice, DEFAULT_GIT_OUTPUT_LIMIT_BYTES, formatGitCommand, type GitCommandExecutionResult, type GitCommandRunner, normalizeGitDiffOutput, normalizeGitOperationOutput } from './git-command'
@@ -578,6 +580,119 @@ export function createGitFileOperations({ runner, getLocale, readGitRepositorySn
     }
   }
 
+  // 一键暂存/取消暂存批量执行：整批只做一次失效 + 预检快照，git 命令按 argv 长度分块合并，
+  // 避免逐文件 IPC 各自带一套 rev-parse/status/for-each-ref 子进程（大仓库下 N×5 次进程开销是主要耗时）。
+  const GIT_STAGE_ARGV_CHUNK_BUDGET = 16_000
+
+  function chunkPathsByArgvBudget(paths: string[], budget: number): string[][] {
+    const chunks: string[][] = []
+    let current: string[] = []
+    let used = 0
+    for (const p of paths) {
+      const cost = p.length + 1
+      if (current.length > 0 && used + cost > budget) {
+        chunks.push(current)
+        current = []
+        used = 0
+      }
+      current.push(p)
+      used += cost
+    }
+    if (current.length > 0) chunks.push(current)
+    return chunks
+  }
+
+  async function runStageCommand(cwd: string, args: string[]) {
+    const execution = await runGitCommand(cwd, args, {
+      stdoutLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
+      stderrLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
+    })
+    const output = normalizeGitOperationOutput(execution.stdout, execution.stderr, {
+      stdoutLimit: execution.stdoutLimit,
+      stderrLimit: execution.stderrLimit,
+    })
+    return { ok: execution.code === 0, output, exitCode: execution.code, command: formatGitCommand(args) }
+  }
+
+  async function setGitFilesStage(request: GitSetFilesStageRequest): Promise<GitSetFilesStageResult> {
+    const checkedAt = Date.now()
+    const repoRoot = request.repoRoot.trim()
+    const stage = request.stage
+    if (!repoRoot) {
+      return { repoRoot, ok: false, checkedAt, command: '', output: 'Repository root is required.', exitCode: null, failedCount: 0, failedPaths: [], error: 'Repository root is required.' }
+    }
+    const seen = new Set<string>()
+    const paths: string[] = []
+    for (const input of request.filePaths ?? []) {
+      const normalized = normalizeGitRelativePath(input)
+      if (!normalized || seen.has(normalized)) continue
+      seen.add(normalized)
+      paths.push(normalized)
+    }
+    if (paths.length === 0) {
+      return { repoRoot, ok: false, checkedAt, command: '', output: 'File path is invalid.', exitCode: null, failedCount: 0, failedPaths: [], error: 'File path is invalid.' }
+    }
+
+    // mutation 入口失效（规则 3）：写入前 bump generation，防止在途旧快照被共享。
+    await invalidateGitSnapshot(repoRoot)
+    const snapshot = await readGitRepositorySnapshot(repoRoot, 'file-op', { lightweight: true })
+    if (!snapshot.isGitRepository) {
+      const reason = snapshot.error || translateMain(getLocale(), 'git.notARepository')
+      return { repoRoot: snapshot.repoRoot || repoRoot, ok: false, checkedAt, command: '', output: reason, exitCode: null, failedCount: paths.length, failedPaths: paths, error: reason }
+    }
+    const resolvedRepoRoot = snapshot.repoRoot
+    const chunks = chunkPathsByArgvBudget(paths, GIT_STAGE_ARGV_CHUNK_BUDGET)
+    const commands: string[] = []
+    const outputs: string[] = []
+    const failed = new Set<string>()
+
+    const tryBatch = async (prefix: string[], extra: string[] = []): Promise<boolean> => {
+      let allOk = true
+      for (const chunk of chunks) {
+        const run = await runStageCommand(resolvedRepoRoot, [...prefix, ...extra, '--', ...chunk])
+        commands.push(run.command)
+        if (!run.ok) {
+          allOk = false
+          outputs.push(run.output)
+        }
+      }
+      return allOk
+    }
+
+    let done = false
+    if (stage) {
+      done = await tryBatch(['add'])
+    } else {
+      // 与单文件取消暂存同语义的批量版：restore → reset → rm --cached 逐级整批回退，
+      // 仅当整批命令全部失败时才逐文件重试，失败文件可精确定位。
+      done = (await tryBatch(['restore', '--staged'])) || (await tryBatch(['reset', 'HEAD'])) || (await tryBatch(['rm', '--cached']))
+    }
+
+    if (!done) {
+      for (const p of paths) {
+        const perPathOk = stage
+          ? (await runStageCommand(resolvedRepoRoot, ['add', '--', p])).ok
+          : (await runStageCommand(resolvedRepoRoot, ['restore', '--staged', '--', p])).ok || (await runStageCommand(resolvedRepoRoot, ['reset', 'HEAD', '--', p])).ok || (await runStageCommand(resolvedRepoRoot, ['rm', '--cached', '--', p])).ok
+        if (!perPathOk) failed.add(p)
+      }
+    }
+
+    const failedPaths = paths.filter((p) => failed.has(p))
+    const ok = failedPaths.length === 0
+    const output = outputs.length > 0 ? outputs.join('\n') : ok ? `Staged ${paths.length} file(s).` : 'Some files failed to update stage state.'
+    return {
+      repoRoot: resolvedRepoRoot,
+      ok,
+      checkedAt,
+      command: commands.join(' && '),
+      output,
+      exitCode: ok ? 0 : null,
+      failedCount: failedPaths.length,
+      failedPaths,
+      error: ok ? undefined : output,
+    }
+  }
+
   async function getGitFileDiff(request: GitFileDiffRequest): Promise<GitFileDiffResult> {
     const checkedAt = Date.now()
     const repoRoot = request.repoRoot.trim()
@@ -740,6 +855,7 @@ export function createGitFileOperations({ runner, getLocale, readGitRepositorySn
 
   return {
     setGitFileStage,
+    setGitFilesStage,
     getGitFileDiff,
     getGitFileDiffSides,
     getGitConflictFile,

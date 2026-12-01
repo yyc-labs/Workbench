@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron'
-import type { GitConflictFileRequest, GitFileDiffRequest, GitFileDiffSidesRequest, GitOperationRequest, GitProjectConfigUpdateRequest, GitResolveConflictRequest, GitSetFileStageRequest, GitStashActionRequest, GitStashSaveRequest, GitStatusOptimizationRequest } from '../../../shared/types'
+import type { GitConflictFileRequest, GitFileDiffRequest, GitFileDiffSidesRequest, GitOperationRequest, GitProjectConfigUpdateRequest, GitResolveConflictRequest, GitSetFileStageRequest, GitSetFilesStageRequest, GitStashActionRequest, GitStashSaveRequest, GitStatusOptimizationRequest } from '../../../shared/types'
 import { IPC } from '../ipc'
 import { normalizeGitRequest, type RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
@@ -63,6 +63,14 @@ export function registerGitIpcHandlers(deps: RegisterIpcHandlersDependencies): v
 
   ipcMain.handle(IPC.GIT_SET_FILE_STAGE, async (_event, request: GitSetFileStageRequest) => {
     return deps.gitService.setGitFileStage(normalizeGitRequest(request) as GitSetFileStageRequest)
+  })
+
+  ipcMain.handle(IPC.GIT_SET_FILES_STAGE, async (_event, request: GitSetFilesStageRequest) => {
+    const safeRequest: GitSetFilesStageRequest = {
+      ...normalizeGitRequest(request),
+      filePaths: Array.isArray(request?.filePaths) ? request.filePaths.filter((item): item is string => typeof item === 'string') : [],
+    }
+    return deps.gitService.setGitFilesStage(safeRequest)
   })
 
   ipcMain.handle(IPC.GIT_GET_FILE_DIFF, async (_event, request: GitFileDiffRequest) => {

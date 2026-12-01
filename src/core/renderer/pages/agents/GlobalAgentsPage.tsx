@@ -32,6 +32,14 @@ export function GlobalAgentsPage() {
   const { t } = useI18n()
   const navigate = useNavigate()
   const goBack = useBackToPreviousRoute('/')
+  // 独立窗口路由被锁定在 /agents，跳设置等主窗口路由要交还给主窗口执行。
+  const goAgentSettings = useCallback(() => {
+    if (window.location.hash === '#agents') {
+      void window.electronAPI.navigateMainWindow('/settings/local-agent')
+      return
+    }
+    navigate('/settings/local-agent')
+  }, [navigate])
   const runs = useAppStore((s) => s.localAgentRuns, shallow)
   const projects = useAppStore((s) => s.projects, shallow)
   const config = useAppStore((s) => s.localAgentConfig)
@@ -41,6 +49,7 @@ export function GlobalAgentsPage() {
   const approvals = useAppStore((s) => s.localAgentApprovalByRunId)
   const loadRuns = useAppStore((s) => s.loadLocalAgentRuns)
   const loadConfig = useAppStore((s) => s.loadLocalAgentConfig)
+  const loadWorkspaceConfig = useAppStore((s) => s.loadConfig)
   const loadThread = useAppStore((s) => s.loadLocalAgentThread)
   const startRun = useAppStore((s) => s.startLocalAgentRun)
   const cancelRun = useAppStore((s) => s.cancelLocalAgentRun)
@@ -206,11 +215,12 @@ export function GlobalAgentsPage() {
   const handleRefresh = useCallback(async () => {
     setRefreshing(true)
     try {
-      await loadRuns()
+      // 顺带重读工作区，主窗口新增/删除项目后本窗口（含独立窗口）无需重开。
+      await Promise.all([loadRuns(), loadWorkspaceConfig()])
     } finally {
       setRefreshing(false)
     }
-  }, [loadRuns])
+  }, [loadRuns, loadWorkspaceConfig])
 
   const handleNewChat = useCallback(() => {
     exitDemo()
@@ -310,7 +320,13 @@ export function GlobalAgentsPage() {
         cardLabel={t('common.pageActions')}
         cardOpen={cardOpen}
         onCardOpenChange={setCardOpen}
-        onBack={goBack}
+        onBack={() => {
+          if (window.location.hash === '#agents') {
+            void window.electronAPI.closeWindow()
+            return
+          }
+          goBack()
+        }}
         renderCard={() => ({
           center: (
             <div className="relative w-[clamp(220px,26vw,420px)]">
@@ -354,7 +370,7 @@ export function GlobalAgentsPage() {
             <SidebarRailItem label={demoDetail ? t('localAgent.demo.append') : t('localAgent.demo.entry')} onClick={startDemo} tooltipSide="right">
               <Sparkles className="h-4 w-4" strokeWidth={1.8} />
             </SidebarRailItem>
-            <SidebarRailItem label={t('localAgent.settingsLabel')} onClick={() => navigate('/settings/local-agent')}>
+            <SidebarRailItem label={t('localAgent.settingsLabel')} onClick={goAgentSettings}>
               <Settings className="h-4 w-4" strokeWidth={1.8} />
             </SidebarRailItem>
           </CollapsedSidebarRail>
@@ -371,7 +387,7 @@ export function GlobalAgentsPage() {
               onOpenDemo={startDemo}
               demoActive={Boolean(demoDetail)}
               demoRunning={demoDetail?.summary.status === 'running'}
-              onOpenSettings={() => navigate('/settings/local-agent')}
+              onOpenSettings={goAgentSettings}
               onSearch={focusSearch}
             />
           </div>
@@ -431,7 +447,7 @@ export function GlobalAgentsPage() {
                   modelId={modelId}
                   modelOptions={modelOptions}
                   onModelChange={setModelId}
-                  onManageModels={() => navigate('/settings/local-agent')}
+                  onManageModels={goAgentSettings}
                   onOpenCapabilities={() => setCapabilitiesOpen(true)}
                   active={active}
                   busy={starting}
@@ -463,7 +479,7 @@ export function GlobalAgentsPage() {
                   modelId={modelId}
                   modelOptions={modelOptions}
                   onModelChange={setModelId}
-                  onManageModels={() => navigate('/settings/local-agent')}
+                  onManageModels={goAgentSettings}
                   onOpenCapabilities={() => setCapabilitiesOpen(true)}
                   active={false}
                   busy={starting}

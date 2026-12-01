@@ -31,8 +31,16 @@ export function resolveWindowTitle(pathname: string, projects: Array<{ id: strin
     return `Learning Center - ${appName}`
   }
 
-  if (segments[0] === 'markdown') {
-    return `Markdown - ${appName}`
+  if (segments[0] === 'preview') {
+    return `File Preview - ${appName}`
+  }
+
+  if (segments[0] === 'agents') {
+    return `Agents - ${appName}`
+  }
+
+  if (segments[0] === 'terminals') {
+    return `Terminals - ${appName}`
   }
 
   return appName

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../../shared/aiRuntimeProfiles'
 import type { CliTool, ProjectInfo } from '../../../shared/types'
 import { CardContextMenu } from '../../components/CardContextMenu'
@@ -11,6 +12,7 @@ type SessionProjectContextTarget = Pick<ProjectInfo, 'id' | 'path' | 'pinned' | 
 
 /** 会话页复用首页项目卡的右键菜单：状态 flag 与动作组装对齐 ProjectCard。 */
 export function SessionProjectContextMenu({ project, position, onClose }: { project: SessionProjectContextTarget; position: { x: number; y: number }; onClose: () => void }) {
+  const navigate = useNavigate()
   const devStatus = useAppStore((s) => s.processes[project.id]?.status ?? 'stopped')
   const runTaskStates = useAppStore((s) => s.runTaskStates[project.id])
   const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
@@ -207,6 +209,11 @@ export function SessionProjectContextMenu({ project, position, onClose }: { proj
       }}
       onOpenVsCode={() => window.electronAPI.openInVsCode(project.path)}
       onTogglePin={() => togglePin(project.id)}
+      activePane="sessions"
+      onOpenPane={(nextPane) => {
+        if (nextPane === 'sessions') return
+        navigate(`/project/${project.id}/${nextPane}`)
+      }}
     />
   )
 }

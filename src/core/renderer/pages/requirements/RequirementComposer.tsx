@@ -46,10 +46,12 @@ const FILE_SEARCH_POPOVER_HEIGHT = 380
 const FILE_SEARCH_POPOVER_GAP = 8
 /** 输入停手后再落盘草稿，避免每次按键都写 localStorage。 */
 const DRAFT_PERSIST_DEBOUNCE_MS = 400
+/** 超过这个长度的粘贴不再逐段插入，改走异步整体重建（浏览器按行建节点 + 全量序列化在万字级就会明显卡顿）。 */
+const BULK_PASTE_TEXT_LIMIT = 5000
 /** 通道胶囊的 tip 要即时出现，比 Tooltip 默认 180ms 更快。 */
 const SOURCE_TIP_DELAY_MS = 80
 
-const SOURCE_OPTIONS: RequirementGenerationSource[] = ['model', 'cli']
+const SOURCE_OPTIONS: RequirementGenerationSource[] = ['model', 'cli', 'none']
 
 /** 连续打字在这么短间隔内算一步撤销，超过就另起一步（太长会把一句话拆得太碎）。 */
 const TYPING_MERGE_MS = 900
@@ -124,6 +126,7 @@ export function RequirementComposer({
   const [history, setHistory] = useState<ComposerHistory>(() => createComposerHistory())
   const body = history.present.text
   const [pasting, setPasting] = useState(false)
+  const [bulkPasting, setBulkPasting] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [fileSearchAt, setFileSearchAt] = useState<{ bottomY?: number; x: number; y?: number } | null>(null)
   const [dropCaret, setDropCaret] = useState<{ height: number; left: number; top: number } | null>(null)
@@ -374,28 +377,60 @@ export function RequirementComposer({
     return true
   }
 
-  // 粘贴：图片立即落盘成标识；其余只取纯文本（execCommand 保住浏览器自己的撤销语义，也不把外部样式带进来）。
-  const handlePaste = (event: React.ClipboardEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    const hasImage = Boolean(projectPath) && (Array.from(event.clipboardData.items).some((item) => item.type.startsWith('image/')) || Boolean(window.electronAPI.readClipboardImagePngBase64()))
-    if (!hasImage) {
-      const plain = event.clipboardData.getData('text/plain')
-      if (!plain) return
-      document.execCommand('insertText', false, plain)
+  // 粘贴：图片异步落盘成标识；大段文本先亮「正在粘贴…」再让出一帧整体替换，避免同步长任务卡死整窗。
+  const insertPastedText = (text: string) => {
+    if (text.length <= BULK_PASTE_TEXT_LIMIT) {
+      document.execCommand('insertText', false, text)
       capture('typing')
       return
     }
+    void insertBulkText(text)
+  }
 
-    const at = caretRef.current
-    setPasting(true)
-    void pasteRequirementImage(projectPath ?? '', event.nativeEvent)
-      .then((reference) => {
-        if (reference) insertRefs([reference], at)
-      })
-      .catch(() => {
-        // 落盘失败时保持原样，用户可重试
-      })
-      .finally(() => setPasting(false))
+  const insertBulkText = async (text: string) => {
+    setBulkPasting(true)
+    await new Promise((resolve) => window.setTimeout(resolve, 0))
+    try {
+      const element = editorRef.current
+      if (!element) return
+      const at = Math.min(Math.max(caretRef.current, 0), bodyRef.current.length)
+      const merged = `${bodyRef.current.slice(0, at)}${text}${bodyRef.current.slice(at)}`
+      applyText(merged, at + text.length, true)
+      commit({ caret: at + text.length, text: merged }, 'token')
+    } finally {
+      setBulkPasting(false)
+    }
+  }
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const items = Array.from(event.clipboardData.items)
+    const plain = event.clipboardData.getData('text/plain')
+    const hasImageItem = items.some((item) => item.type.startsWith('image/'))
+    const hasText = Boolean(plain) || items.some((item) => item.type.startsWith('text/'))
+
+    // 带文字的一律按文本粘贴：剪贴板常顺带位图格式（Office 复制等），同步编码整张位图会卡死整窗。
+    if (projectPath && (hasImageItem || !hasText)) {
+      const at = caretRef.current
+      setPasting(true)
+      const nativeEvent = event.nativeEvent
+      // 让出一帧，占位文案先画出来，再做位图编码与落盘。
+      window.setTimeout(() => {
+        void pasteRequirementImage(projectPath, nativeEvent)
+          .then((reference) => {
+            if (reference) insertRefs([reference], at)
+            else if (plain) void insertBulkText(plain)
+          })
+          .catch(() => {
+            // 落盘失败时保持原样，用户可重试
+          })
+          .finally(() => setPasting(false))
+      }, 0)
+      return
+    }
+
+    if (!plain) return
+    insertPastedText(plain)
   }
 
   // 从左侧文件树拖入：落点命中哪儿就插在哪儿（命中不了退回上一次光标）。
@@ -491,6 +526,7 @@ export function RequirementComposer({
   /** 悬浮说清「这条通道会命中哪个配置」，未配置时直接讲缺什么，省得点了才知道失败。 */
   const sourceTip = (option: RequirementGenerationSource, target: RequirementSourceTarget) => {
     const channel = t(`requirement.composer.source.${option}`)
+    if (option === 'none') return `${channel} · ${t('requirement.composer.sourceNoneHint')}`
     if (!target.configured) return `${channel} · ${t(`requirement.composer.sourceMissing.${option}`)}`
     const text = [channel, target.value, target.detail].filter(Boolean).join(' · ')
     return option === 'cli' && canPickAgentProfile ? `${text} · ${t('requirement.composer.agentMenuAction')}` : text
@@ -506,7 +542,7 @@ export function RequirementComposer({
     onSourceChange(option)
   }
 
-  const placeholder = pasting ? t('requirement.quickSavingImage') : generating ? t('requirement.composer.generatingHint') : dragging ? t('requirement.composer.dropHint') : editing ? t('requirement.composer.editingPlaceholder') : t('requirement.quickBodyPlaceholder')
+  const placeholder = pasting ? t('requirement.quickSavingImage') : bulkPasting ? t('requirement.quickPastingText') : generating ? t('requirement.composer.generatingHint') : dragging ? t('requirement.composer.dropHint') : editing ? t('requirement.composer.editingPlaceholder') : t('requirement.quickBodyPlaceholder')
 
   return (
     <section
@@ -555,7 +591,7 @@ export function RequirementComposer({
             aria-multiline="true"
             aria-label={t('requirement.composer.dropTarget')}
             tabIndex={0}
-            contentEditable={!pasting}
+            contentEditable={!pasting && !bulkPasting}
             suppressContentEditableWarning
             data-placeholder={placeholder}
             className={`requirement-composer-input${body.length === 0 ? ' is-empty' : ''} w-full text-sm leading-[22px]`}
@@ -607,7 +643,7 @@ export function RequirementComposer({
                   >
                     <span className="min-w-0 truncate">
                       {t(`requirement.composer.source.${option}`)}
-                      {active ? ` · ${target.configured ? target.value : t('requirement.composer.sourceUnconfigured')}` : ''}
+                      {active && option !== 'none' ? ` · ${target.configured ? target.value : t('requirement.composer.sourceUnconfigured')}` : ''}
                     </span>
                     {active && isAgentPill && canPickAgentProfile ? <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${agentMenuOpen ? 'rotate-180' : ''}`} /> : null}
                     {active && !isAgentPill && <Check className="h-3 w-3 shrink-0" />}

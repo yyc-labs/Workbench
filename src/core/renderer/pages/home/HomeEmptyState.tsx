@@ -4,10 +4,10 @@ import { useI18n } from '../../i18n'
 
 type HomeEmptyStateProps = {
   onAddFolder: () => void
-  onOpenMarkdown: () => void
+  onOpenFilePreview: () => void
 }
 
-function HomeEmptyState({ onAddFolder, onOpenMarkdown }: HomeEmptyStateProps) {
+function HomeEmptyState({ onAddFolder, onOpenFilePreview }: HomeEmptyStateProps) {
   const { t } = useI18n()
 
   return (
@@ -25,9 +25,9 @@ function HomeEmptyState({ onAddFolder, onOpenMarkdown }: HomeEmptyStateProps) {
             <Plus className="w-4 h-4" strokeWidth={1.8} />
             {t('common.addProjectFolder')}
           </Button>
-          <Button onClick={onOpenMarkdown} variant="outline" className="gap-2 rounded-full h-11 px-5" size="lg">
+          <Button onClick={onOpenFilePreview} variant="outline" className="gap-2 rounded-full h-11 px-5" size="lg">
             <FileType2 className="w-4 h-4" strokeWidth={1.8} />
-            {t('markdownDocument.open')}
+            {t('filePreview.open')}
           </Button>
         </div>
         <p className="text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('home.supportedStacks')}</p>

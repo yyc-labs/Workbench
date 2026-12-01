@@ -6,7 +6,7 @@ type DetailPageModule = typeof import('../pages/Detail')
 type TranscriptPageModule = typeof import('../pages/TranscriptPage')
 type SettingsPageModule = typeof import('../pages/Settings')
 type LearningCenterPageModule = typeof import('../pages/LearningCenterPage')
-type MarkdownDocumentPageModule = typeof import('../pages/markdown-document/MarkdownDocumentPage')
+type FilePreviewPageModule = typeof import('../pages/file-preview/FilePreviewPage')
 type CodeWorkspacePanelModule = typeof import('../pages/code/CodeWorkspacePanel')
 type DetailAiCommitPaneHostModule = typeof import('../pages/detail/DetailAiCommitPaneHost')
 type SessionsPageModule = typeof import('../pages/sessions/SessionsPage')
@@ -25,7 +25,7 @@ let detailPageModulePromise: Promise<DetailPageModule> | null = null
 let transcriptPageModulePromise: Promise<TranscriptPageModule> | null = null
 let settingsPageModulePromise: Promise<SettingsPageModule> | null = null
 let learningCenterPageModulePromise: Promise<LearningCenterPageModule> | null = null
-let markdownDocumentPageModulePromise: Promise<MarkdownDocumentPageModule> | null = null
+let filePreviewPageModulePromise: Promise<FilePreviewPageModule> | null = null
 let sessionsPageModulePromise: Promise<SessionsPageModule> | null = null
 let requirementsPageModulePromise: Promise<RequirementsPageModule> | null = null
 let agentPageModulePromise: Promise<AgentPageModule> | null = null
@@ -61,9 +61,9 @@ export function loadLearningCenterPageModule(): Promise<LearningCenterPageModule
   return learningCenterPageModulePromise
 }
 
-export function loadMarkdownDocumentPageModule(): Promise<MarkdownDocumentPageModule> {
-  markdownDocumentPageModulePromise ??= import('../pages/markdown-document/MarkdownDocumentPage')
-  return markdownDocumentPageModulePromise
+export function loadFilePreviewPageModule(): Promise<FilePreviewPageModule> {
+  filePreviewPageModulePromise ??= import('../pages/file-preview/FilePreviewPage')
+  return filePreviewPageModulePromise
 }
 
 export function loadSessionsPageModule(): Promise<SessionsPageModule> {

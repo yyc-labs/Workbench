@@ -36,6 +36,11 @@ export const terminalCollectionMessages = {
       openProjectTerminals: 'Open terminals of {name}',
       scriptOrdinal: 'Script #{n}',
       terminalOrdinal: 'Terminal #{n}',
+      windowProjects: 'Startup tasks',
+      windowProjectsHint: 'Run tasks and terminals of every project, live-synced across windows',
+      noRunTasks: 'No startup tasks for this project yet',
+      loadingTasks: 'Loading tasks…',
+      openTaskTerminal: 'Showing this task’s terminal',
       kindLabel: {
         primary: 'Dev server',
         run: 'Run task',
@@ -82,6 +87,11 @@ export const terminalCollectionMessages = {
       openProjectTerminals: '打开 {name} 的终端',
       scriptOrdinal: '脚本 #{n}',
       terminalOrdinal: '终端 #{n}',
+      windowProjects: '启动任务',
+      windowProjectsHint: '集中查看每个项目的运行任务与终端，状态跨窗口实时同步',
+      noRunTasks: '该项目还没有启动任务',
+      loadingTasks: '正在加载任务…',
+      openTaskTerminal: '查看该任务的终端',
       kindLabel: {
         primary: '开发服务',
         run: '运行任务',

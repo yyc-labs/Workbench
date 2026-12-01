@@ -129,7 +129,10 @@ export function createAppServices(options: AppServicesOptions) {
     getWslDistro: () => options.getCapability()?.wslDistro || 'Ubuntu',
     workerPath: app.isPackaged && existsSync(packagedLocalAgentWorkerPath) ? packagedLocalAgentWorkerPath : join(__dirname, 'localAgentWorker.js'),
     emitEvent: (event) => {
-      options.getMainWindow()?.webContents.send(IPC.LOCAL_AGENT_EVENT, event)
+      // Agent 运行事件要送达所有已挂载监听器的窗口（主窗口 + Agents 等独立视图窗口），否则独立窗口里运行状态与审批会失联。
+      for (const view of BrowserWindow.getAllWindows()) {
+        if (!view.isDestroyed()) view.webContents.send(IPC.LOCAL_AGENT_EVENT, event)
+      }
     },
   })
   const getProjectPathById = (projectId: string): string | null => {

@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron'
-import { spawn } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
+import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { StringDecoder } from 'string_decoder'
 import { resolveAppResourcePath } from '../app-resource-path'
@@ -11,8 +12,10 @@ import { appendAiCommitTaskOutput, getAiCommitTask, upsertAiCommitTask } from '.
 import { translateMain, type MainLocale } from '../mainI18n'
 import { resolveWindowsPowerShell } from '../shell/windows-shell'
 import { wslBridge } from '../wsl-bridge'
+import { AGENT_MODEL_SEEDS, buildAgentCommitLaunchInput, buildAgentCommitPrompt, buildScriptCommitPrompt, buildWslAgentCommitArgs, extractAgentModelsFromCodexCache, extractAgentModelsFromHelp, normalizeAgentKey, parseAgentCommitMessage } from '../../../shared/aiCommit/agentCommit'
+import { resolveWslVsCodeTarget } from '../shell/openers'
 import type { AiEnvironmentController } from '../ai-environment/environment-controller'
-import type { AiCommitConfig, AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoCloseReason, AiCommitUndoResult, AiCommitUndoState } from '../../../shared/types'
+import type { AiCommitAgentModelsResult, AiCommitChannel, AiCommitConfig, AiCommitPromptResult, AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoCloseReason, AiCommitUndoResult, AiCommitUndoState } from '../../../shared/types'
 
 type AiCommitServiceDependencies = {
   getMainWindow: () => BrowserWindow | null
@@ -286,6 +289,432 @@ export function createAiCommitService(deps: AiCommitServiceDependencies) {
     })
   }
 
+  /** 统一的任务子进程执行：输出流转发 + 超时/取消 + 退出码；agent 通道复用。 */
+  function spawnTrackedTask(projectId: string, runId: string, command: string, args: string[], cwd: string, opts: { shell?: boolean; stdinText?: string; timeoutMs?: number }): Promise<number | null> {
+    return new Promise((resolve) => {
+      const startedAt = Date.now()
+      let settled = false
+      let stopReason: AiCommitStopReason | null = null
+      let timeoutHandle: NodeJS.Timeout | null = null
+      const stdoutDecoder = new StringDecoder('utf8')
+      const stderrDecoder = new StringDecoder('utf8')
+
+      const emit = (text: string) => sendAiCommitOutput(projectId, text.replace(/\r?\n/g, '\r\n'))
+      const flushTails = () => {
+        const tailOut = stdoutDecoder.end()
+        if (tailOut) emit(tailOut)
+        const tailErr = stderrDecoder.end()
+        if (tailErr) emit(tailErr)
+      }
+      const clearTimeoutHandle = () => {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle)
+          timeoutHandle = null
+        }
+      }
+      const cleanup = () => {
+        clearTimeoutHandle()
+        activeAiCommitProjects.delete(projectId)
+        clearActiveAiCommitTask(projectId, runId)
+      }
+      const finalize = (code: number | null) => {
+        if (settled) return
+        settled = true
+        flushTails()
+        if (stopReason === 'cancelled') emit('[AI Commit] cancelled by user.\r\n')
+        else if (stopReason === 'timeout') emit(`[AI Commit] agent timed out after ${formatAiCommitDuration(Math.max(1, Date.now() - startedAt))} and was stopped.\r\n`)
+        else if (stopReason === 'quit') emit('[AI Commit] stopped because the app is quitting.\r\n')
+        cleanup()
+        resolve(code)
+      }
+
+      let child: ReturnType<typeof spawn>
+      try {
+        child = spawn(command, args, { cwd, shell: opts.shell ?? false, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+      } catch (error) {
+        emit(`[AI Commit] process error: ${error instanceof Error ? error.message : String(error)}\r\n`)
+        cleanup()
+        resolve(null)
+        return
+      }
+
+      const stdin = child.stdin
+      if (stdin) {
+        stdin.on('error', () => {
+          /* EPIPE on short-lived CLIs is benign */
+        })
+        if (opts.stdinText != null) stdin.write(opts.stdinText)
+        stdin.end()
+      }
+
+      child.stdout?.on('data', (buf: Buffer) => {
+        const text = stdoutDecoder.write(buf)
+        if (text) emit(text)
+      })
+      child.stderr?.on('data', (buf: Buffer) => {
+        const text = stderrDecoder.write(buf)
+        if (text) emit(text)
+      })
+      child.on('error', (err) => {
+        emit(`[AI Commit] process error: ${err.message}\r\n`)
+        finalize(null)
+      })
+      child.on('close', (code) => finalize(code))
+
+      const requestStop = (reason: AiCommitStopReason): boolean => {
+        if (settled) return false
+        if (stopReason) return true
+        stopReason = reason
+        if (reason === 'cancelled') emit('[AI Commit] cancel requested. Stopping current task...\r\n')
+        else if (reason === 'timeout') emit('[AI Commit] agent run timed out. Stopping current task...\r\n')
+        else if (reason === 'quit') emit('[AI Commit] app is quitting. Stopping current task...\r\n')
+        stopChildProcessTree(child)
+        return true
+      }
+      activeAiCommitTasks.set(projectId, { runId, requestStop })
+      timeoutHandle = setTimeout(() => requestStop('timeout'), opts.timeoutMs ?? AI_COMMIT_RUN_TIMEOUT_MS)
+
+      if (stopReason) requestStop(stopReason)
+    })
+  }
+
+  type AgentCommitEnvironment = { kind: 'wsl'; distro: string; linuxPath: string } | { kind: 'host' } | { kind: 'posix' }
+
+  /** 与 git runner 同一判定：WSL 仓库的 agent 在 distro 内跑，其余在宿主/POSIX 本机跑。 */
+  function resolveAgentEnvironment(repoRoot: string): AgentCommitEnvironment {
+    if (process.platform === 'win32') {
+      const distro = deps.getDefaultWslDistro() || 'Ubuntu'
+      const target = resolveWslVsCodeTarget(repoRoot, distro)
+      if (target) return { kind: 'wsl', distro: target.distro, linuxPath: target.linuxPath }
+      return { kind: 'host' }
+    }
+    return { kind: 'posix' }
+  }
+
+  /** Windows 上 shell:false 无法直接起 .cmd shim，先按 PATHEXT 解析绝对路径。 */
+  function resolveHostExecutable(command: string): string {
+    if (process.platform !== 'win32') return command
+    if (command.includes('\\') || command.includes('/')) return command
+    for (const suffix of ['', '.cmd', '.exe', '.bat']) {
+      const candidate = command + suffix
+      if (existsSync(candidate)) return candidate
+    }
+    try {
+      const probe = spawnSync('where.exe', [command], { encoding: 'utf8', windowsHide: true })
+      if (probe.status === 0) {
+        const first = probe.stdout
+          .replace(/\r/g, '')
+          .split('\n')
+          .map((line) => line.trim())
+          .find(Boolean)
+        if (first) return first
+      }
+    } catch {
+      /* fall through */
+    }
+    return command
+  }
+
+  function formatCommitMessageText(title: string, bullets: string[]): string {
+    return [title, ...bullets].filter((line) => line.trim()).join('\n')
+  }
+
+  /** 本地 Agent 通道：暂存归我们，AI 生成走终端 CLI agent（只产文本），提交与 undo 链路也归我们。 */
+  async function runAgentCommit(projectId: string, repositoryRoot: string, aiCfg: AiCommitConfig): Promise<boolean> {
+    const now = Date.now()
+    const runId = `${now}-${Math.random().toString(36).slice(2, 8)}`
+    const beforeHead = await readGitHead(repositoryRoot)
+    upsertAiCommitTask({ projectId, repoRoot: repositoryRoot, runId, status: 'running', output: '', startedAt: now, updatedAt: now, override: undefined })
+    activeAiCommitProjects.add(projectId)
+    sendAiCommitStatus(projectId, 'running')
+
+    const emit = (line: string) => sendAiCommitOutput(projectId, `[auto-commit] ${line}\r\n`)
+    const failAgent = (reason: string) => {
+      sendAiCommitOutput(projectId, `[AI Commit] process error: ${reason}\r\n`)
+      sendAiCommitStatus(projectId, 'error')
+      activeAiCommitProjects.delete(projectId)
+      clearActiveAiCommitTask(projectId, runId)
+      return false
+    }
+
+    const agent = (aiCfg.agent || '').trim()
+    if (!agent) return failAgent('local agent is not configured (Settings -> AI Commit -> generation channel)')
+
+    const maxBullets = Math.max(1, Math.min(20, Number.isFinite(aiCfg.maxBullets) ? Math.trunc(aiCfg.maxBullets as number) : 8))
+    sendAiCommitOutput(projectId, `\r\n[AI Commit] Starting in ${repositoryRoot}\r\n`)
+    sendAiCommitOutput(projectId, `[AI Commit] channel: agent (${agent})\r\n`)
+
+    await gitCommandRunner.runGitCommand(repositoryRoot, ['add', '-A'])
+    emit('stage: AI message generation')
+    const branchResult = await gitCommandRunner.runGitCommand(repositoryRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    const statResult = await gitCommandRunner.runGitCommand(repositoryRoot, ['diff', '--cached', '--stat'])
+    const nameResult = await gitCommandRunner.runGitCommand(repositoryRoot, ['diff', '--cached', '--name-only'])
+    const files = nameResult.stdout
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+
+    if (files.length === 0) {
+      emit('[auto-commit] no staged changes, nothing to commit')
+      return failAgent('no staged changes to commit')
+    }
+
+    const env = resolveAgentEnvironment(repositoryRoot)
+    const prompt = buildAgentCommitPrompt({
+      repoRoot: repositoryRoot,
+      branch: branchResult.code === 0 ? branchResult.stdout.trim() : undefined,
+      statText: statResult.code === 0 ? statResult.stdout : '',
+      files,
+      maxBullets,
+      language: deps.getLocale() === 'zh-CN' ? 'zh-CN' : 'en',
+    })
+    const launch = buildAgentCommitLaunchInput(agent, prompt, aiCfg.agentModel)
+
+    emit('stage: calling local agent in terminal')
+    let exitCode: number | null
+    if (env.kind === 'wsl') {
+      sendAiCommitOutput(projectId, `[AI Commit] shell: wsl:${env.distro}\r\n`)
+      exitCode = await spawnTrackedTask(projectId, runId, 'wsl.exe', buildWslAgentCommitArgs(env.distro, env.linuxPath, launch.command, launch.args), repositoryRoot, {})
+    } else if (env.kind === 'host') {
+      sendAiCommitOutput(projectId, `[AI Commit] shell: ${launch.command}\r\n`)
+      exitCode = await spawnTrackedTask(projectId, runId, resolveHostExecutable(launch.command), launch.args, repositoryRoot, {})
+    } else {
+      sendAiCommitOutput(projectId, `[AI Commit] shell: ${launch.command}\r\n`)
+      exitCode = await spawnTrackedTask(projectId, runId, launch.command, launch.args, repositoryRoot, {})
+    }
+
+    if (exitCode === null) {
+      return failAgent(`agent ${agent} exited abnormally`)
+    }
+
+    return finishAgentCommit(projectId, runId, repositoryRoot, beforeHead, exitCode)
+  }
+
+  async function finishAgentCommit(projectId: string, runId: string, repositoryRoot: string, beforeHead: string | undefined, exitCode: number): Promise<boolean> {
+    const emit = (line: string) => sendAiCommitOutput(projectId, `[auto-commit] ${line}\r\n`)
+    const task = getAiCommitTask(projectId)
+    const rawOutput = task?.output ?? ''
+
+    const candidate = parseAgentCommitMessage(rawOutput)
+    if (!candidate) {
+      emit('agent output has no parsable commit message')
+      sendAiCommitStatus(projectId, 'error')
+      activeAiCommitProjects.delete(projectId)
+      clearActiveAiCommitTask(projectId, runId)
+      return false
+    }
+
+    const message = formatCommitMessageText(candidate.title, candidate.bullets)
+    sendAiCommitOutput(projectId, `\r\n[auto-commit] Commit message:\r\n`)
+    sendAiCommitOutput(projectId, `  ${candidate.title}\r\n`)
+    for (const bullet of candidate.bullets) {
+      sendAiCommitOutput(projectId, `  ${bullet}\r\n`)
+    }
+
+    if (exitCode !== 0) {
+      emit(`agent exited with code ${exitCode}, commit still attempted with parsed message`)
+    }
+
+    emit('stage: git commit')
+    const commit = await runAgentGitCommit(repositoryRoot, message)
+    if (commit.code !== 0) {
+      const output = normalizeGitOperationOutput(commit.stdout, commit.stderr, {})
+      sendAiCommitOutput(projectId, `${output.replace(/\r?\n/g, '\r\n')}\r\n`)
+      emit('[auto-commit] git commit failed')
+      sendAiCommitStatus(projectId, 'error')
+      activeAiCommitProjects.delete(projectId)
+      clearActiveAiCommitTask(projectId, runId)
+      return false
+    }
+
+    emit('[auto-commit] Done.')
+    sendAiCommitOutput(projectId, '[AI Commit] finished with code 0\r\n')
+    try {
+      const undo = await createUndoState(repositoryRoot, runId, beforeHead)
+      const current = getAiCommitTask(projectId)
+      if (undo && current?.runId === runId) {
+        upsertAiCommitTask({ ...current, undo, updatedAt: Date.now() })
+        sendAiCommitOutput(projectId, `[AI Commit] undo available for ${undo.commitCount} commit${undo.commitCount > 1 ? 's' : ''} (30s, +10s while confirming).\r\n`)
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      sendAiCommitOutput(projectId, `[AI Commit] undo inspection failed: ${message}\r\n`)
+    }
+    sendAiCommitStatus(projectId, 'success')
+    activeAiCommitProjects.delete(projectId)
+    clearActiveAiCommitTask(projectId, runId)
+    return true
+  }
+
+  /** agent 通道的 git commit：提交信息经 stdin 传入，WSL 仓库在 distro 内执行。 */
+  function runAgentGitCommit(repoRoot: string, message: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      const env = resolveAgentEnvironment(repoRoot)
+      const b64 = Buffer.from(message, 'utf8').toString('base64')
+      let command = 'git'
+      let args = ['commit', '-F', '-']
+      let cwd = repoRoot
+      if (env.kind === 'wsl') {
+        command = 'wsl.exe'
+        args = ['-d', env.distro, '--', 'sh', '-c', `cd '${env.linuxPath.replace(/'/g, `'\\''`)}' && printf '%s' '${b64}' | base64 -d | git commit -F -`]
+        cwd = process.cwd()
+      } else if (process.platform === 'win32') {
+        command = 'git'
+      }
+      try {
+        const child = spawn(command, args, { cwd, shell: false, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+        const out: Buffer[] = []
+        const err: Buffer[] = []
+        child.stdout?.on('data', (buf: Buffer) => out.push(buf))
+        child.stderr?.on('data', (buf: Buffer) => err.push(buf))
+        child.stdin.on('error', () => {
+          /* EPIPE is reported via close code */
+        })
+        if (env.kind === 'wsl') child.stdin.end()
+        else {
+          child.stdin.write(message)
+          child.stdin.end()
+        }
+        child.on('error', (error) => resolve({ code: null, stdout: '', stderr: error.message }))
+        child.on('close', (code) => resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') }))
+      } catch (error) {
+        resolve({ code: null, stdout: '', stderr: error instanceof Error ? error.message : String(error) })
+      }
+    })
+  }
+
+  function captureCommandOutput(command: string, args: string[], cwd: string, mergeStderr: boolean, timeoutMs: number): Promise<{ code: number | null; text: string }> {
+    return new Promise((resolve) => {
+      try {
+        const child = spawn(command, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+        const chunks: Buffer[] = []
+        const timer = setTimeout(() => stopChildProcessTree(child), timeoutMs)
+        child.stdout?.on('data', (buf: Buffer) => chunks.push(buf))
+        if (mergeStderr) child.stderr?.on('data', (buf: Buffer) => chunks.push(buf))
+        child.on('error', (error) => {
+          clearTimeout(timer)
+          resolve({ code: null, text: error.message })
+        })
+        child.on('close', (code) => {
+          clearTimeout(timer)
+          resolve({ code, text: Buffer.concat(chunks).toString('utf8') })
+        })
+      } catch (error) {
+        resolve({ code: null, text: error instanceof Error ? error.message : String(error) })
+      }
+    })
+  }
+
+  /** 获取 agent 可用模型列表：help 解析 + 本地缓存，拿不到时回退内置别名种子。 */
+  async function getAiCommitAgentModels(request: { repoRoot?: string; agent: string }): Promise<AiCommitAgentModelsResult> {
+    const agent = (request?.agent || '').trim()
+    if (!agent) return { agent, ok: false, models: [], source: 'none', error: 'agent is required' }
+    const key = normalizeAgentKey(agent)
+    const repoRoot = (request.repoRoot || '').trim()
+    const cwd = repoRoot || process.cwd()
+    const env = repoRoot ? resolveAgentEnvironment(repoRoot) : { kind: process.platform === 'win32' ? ('host' as const) : ('posix' as const) }
+    const models: string[] = []
+    let source: AiCommitAgentModelsResult['source'] = 'none'
+
+    const collect = (items: string[]) => {
+      for (const item of items) {
+        if (!models.includes(item)) models.push(item)
+      }
+    }
+
+    try {
+      let helpText = ''
+      if (env.kind === 'wsl') {
+        const result = await captureCommandOutput('wsl.exe', ['-d', env.distro, '--', 'sh', '-c', `command -v ${key} >/dev/null 2>&1 || exit 127; ${key} --help 2>&1 | head -c 262144`], cwd, false, 20_000)
+        helpText = result.text
+      } else {
+        const result = await captureCommandOutput(process.platform === 'win32' ? resolveHostExecutable(key) : key, ['--help'], cwd, true, 20_000)
+        helpText = result.text
+      }
+      const helpModels = extractAgentModelsFromHelp(helpText)
+      if (helpModels.length > 0) {
+        source = 'help'
+        collect(helpModels)
+      }
+    } catch {
+      /* help 不可用时静默回退 */
+    }
+
+    if (key === 'codex') {
+      try {
+        const home = process.env.HOME || process.env.USERPROFILE || ''
+        const cachePath = join(home, '.codex', 'models_cache.json')
+        if (home && existsSync(cachePath)) {
+          const cached = extractAgentModelsFromCodexCache(readFileSync(cachePath, 'utf8'))
+          if (cached.length > 0) {
+            if (source === 'none') source = 'cache'
+            collect(cached)
+          }
+        }
+      } catch {
+        /* cache is best-effort */
+      }
+    }
+
+    if (models.length === 0) {
+      const seeds = AGENT_MODEL_SEEDS[key] ?? []
+      if (seeds.length > 0) {
+        source = 'help'
+        collect([...seeds])
+      }
+    }
+
+    return { agent: key, ok: models.length > 0, models, source: models.length > 0 ? source : 'none' }
+  }
+
+  /** 组装本次通道真正会喂给模型/agent 的提示词预览：失败时可复制到网页版模型手动产出提交信息。 */
+  async function getAiCommitPrompt(request: { repoRoot: string; override?: AiCommitRunOverride }): Promise<AiCommitPromptResult> {
+    const repositoryRoot = await readGitRepositoryRoot((request?.repoRoot || '').trim())
+    if (!repositoryRoot) return { ok: false, channel: 'script', prompt: '', error: 'not a git repository' }
+
+    const aiCfgRaw = resolveAiCommitRuntimeConfig(loadConfig().aiCommit)
+    const aiCfg: AiCommitConfig = {
+      ...aiCfgRaw,
+      maxBullets: typeof request?.override?.maxBullets === 'number' ? request.override.maxBullets : aiCfgRaw.maxBullets,
+      channel: request?.override?.channel ?? aiCfgRaw.channel,
+      agent: request?.override?.agent ?? aiCfgRaw.agent,
+      agentModel: typeof request?.override?.agentModel === 'string' ? request.override.agentModel : aiCfgRaw.agentModel,
+    }
+    const channel: AiCommitChannel = aiCfg.channel === 'agent' ? 'agent' : 'script'
+    const maxBullets = Math.max(1, Math.min(20, Number.isFinite(aiCfg.maxBullets) ? Math.trunc(aiCfg.maxBullets as number) : 8))
+
+    const statResult = await gitCommandRunner.runGitCommand(repositoryRoot, ['diff', '--cached', '--stat'])
+    const nameResult = await gitCommandRunner.runGitCommand(repositoryRoot, ['diff', '--cached', '--name-only'])
+    const files = nameResult.stdout
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+
+    if (channel === 'agent') {
+      const agent = (aiCfg.agent || '').trim()
+      if (!agent) return { ok: false, channel, prompt: '', error: 'local agent is not configured (Settings -> AI Commit -> generation channel)' }
+      const branchResult = await gitCommandRunner.runGitCommand(repositoryRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])
+      return {
+        ok: true,
+        channel,
+        prompt: buildAgentCommitPrompt({
+          repoRoot: repositoryRoot,
+          branch: branchResult.code === 0 ? branchResult.stdout.trim() : undefined,
+          statText: statResult.code === 0 ? statResult.stdout : '',
+          files,
+          maxBullets,
+          language: deps.getLocale() === 'zh-CN' ? 'zh-CN' : 'en',
+        }),
+      }
+    }
+
+    const patchResult = await gitCommandRunner.runGitCommand(repositoryRoot, ['diff', '--cached', '--unified=0'])
+    const patchText = patchResult.code === 0 ? patchResult.stdout.slice(0, 12_000) : ''
+    return { ok: true, channel, prompt: buildScriptCommitPrompt({ filesText: files.join('\n'), statText: statResult.code === 0 ? statResult.stdout : '', patchText, maxBullets }) }
+  }
+
   async function runAiCommit(projectId: string, repoRoot: string, override?: AiCommitRunOverride): Promise<boolean> {
     const existing = markAiCommitInterruptedIfOrphan(projectId)
     if (existing && existing.status === 'running') {
@@ -300,6 +729,22 @@ export function createAiCommitService(deps: AiCommitServiceDependencies) {
       sendAiCommitOutput(projectId, `[AI Commit] process error: ${message}\r\n`)
       sendAiCommitStatus(projectId, 'error')
       return false
+    }
+
+    const config = loadConfig()
+    const aiCfgRaw = resolveAiCommitRuntimeConfig(config.aiCommit)
+    const aiCfg = {
+      ...aiCfgRaw,
+      split: typeof override?.split === 'boolean' ? override.split : aiCfgRaw.split,
+      splitMaxBatches: typeof override?.splitMaxBatches === 'number' ? override.splitMaxBatches : aiCfgRaw.splitMaxBatches,
+      maxBullets: typeof override?.maxBullets === 'number' ? override.maxBullets : aiCfgRaw.maxBullets,
+      channel: override?.channel ?? aiCfgRaw.channel,
+      agent: override?.agent ?? aiCfgRaw.agent,
+      agentModel: typeof override?.agentModel === 'string' ? override.agentModel : aiCfgRaw.agentModel,
+    }
+
+    if (aiCfg.channel === 'agent') {
+      return runAgentCommit(projectId, repositoryRoot, aiCfg)
     }
 
     const now = Date.now()
@@ -317,14 +762,6 @@ export function createAiCommitService(deps: AiCommitServiceDependencies) {
     })
     activeAiCommitProjects.add(projectId)
 
-    const config = loadConfig()
-    const aiCfgRaw = resolveAiCommitRuntimeConfig(config.aiCommit)
-    const aiCfg = {
-      ...aiCfgRaw,
-      split: typeof override?.split === 'boolean' ? override.split : aiCfgRaw.split,
-      splitMaxBatches: typeof override?.splitMaxBatches === 'number' ? override.splitMaxBatches : aiCfgRaw.splitMaxBatches,
-      maxBullets: typeof override?.maxBullets === 'number' ? override.maxBullets : aiCfgRaw.maxBullets,
-    }
     const wslPwshPath = (aiCfg.wslPwshPath || '').replace(/[\r\n]/g, '').trim() || '/snap/bin/pwsh'
     const splitEnabled = Boolean(aiCfg.split)
     const splitMaxBatches = Math.max(1, Math.min(12, Number.isFinite(aiCfg.splitMaxBatches) ? Math.trunc(aiCfg.splitMaxBatches as number) : 4))
@@ -674,6 +1111,8 @@ export function createAiCommitService(deps: AiCommitServiceDependencies) {
 
   return {
     runAiCommit,
+    getAiCommitAgentModels,
+    getAiCommitPrompt,
     getAiCommitState,
     cancelAiCommit,
     beginAiCommitUndoAuth,

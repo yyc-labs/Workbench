@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Check, Copy } from 'lucide-react'
 import type { AiCommitConfig } from '../../../shared/types'
 import { useI18n } from '../../i18n'
 import { detectProjectEnvironment } from '../../lib/projectEnvironment'
@@ -80,10 +81,21 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
     handleUndoAiCommit,
     runWithQuickConfig,
     saveQuickConfigAsDefault,
+    copyCommitPrompt,
     statusText,
     aiCommitStatusResolved,
     flowNodes,
   } = aiCommitFlow
+
+  const [quickCopyState, setQuickCopyState] = useState<'idle' | 'busy' | 'done' | 'failed'>('idle')
+  useEffect(() => {
+    if (!quickConfigOpen) setQuickCopyState('idle')
+  }, [quickConfigOpen])
+  useEffect(() => {
+    if (quickCopyState !== 'done') return
+    const timer = window.setTimeout(() => setQuickCopyState('idle'), 1600)
+    return () => window.clearTimeout(timer)
+  }, [quickCopyState])
 
   useEffect(() => {
     if (toolProcessStatus !== 'stopped') return
@@ -166,6 +178,19 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
               })}
             </div>
 
+            <button
+              type="button"
+              disabled={quickCopyState === 'busy'}
+              className={`mb-3 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-full border border-[color:var(--color-border)] text-[11px] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-60 ${quickCopyState === 'failed' ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-foreground)]'}`}
+              onClick={() => {
+                setQuickCopyState('busy')
+                void copyCommitPrompt().then((ok) => setQuickCopyState(ok ? 'done' : 'failed'))
+              }}
+            >
+              {quickCopyState === 'done' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {quickCopyState === 'done' ? t('detail.commitCopyPromptDone') : quickCopyState === 'failed' ? t('detail.commitCopyPromptFailed') : t('detail.commitCopyPrompt')}
+            </button>
+
             <div className="flex items-center gap-2">
               <button className="flex-1 rounded-full bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover" onClick={() => void runWithQuickConfig()} disabled={aiCommitStatus === 'running'}>
                 {t('detail.quickAiCommitRunThisTime')}
@@ -209,6 +234,7 @@ export function DetailAiCommitPaneHost({ projectId, projectPath, aiCommitConfig,
         aiCommitUndoError={aiCommitUndoError}
         aiCommitStatus={aiCommitStatus}
         isAiEnabled={isAiEnabled}
+        onCopyCommitPrompt={copyCommitPrompt}
         aiAutoCommitButtonRef={quickButtonRef}
         onAiAutoCommit={() => {
           void handleAiCommit()

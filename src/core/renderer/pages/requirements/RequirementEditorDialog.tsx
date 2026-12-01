@@ -67,21 +67,30 @@ export function RequirementEditorDialog({ open, projectPath, onClose, onSubmit, 
   // 正文支持直接粘贴图片：落盘到项目 .attachments，只把 Markdown 引用写进文本。
   const handlePasteImage = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     if (!projectPath || !event.clipboardData) return
-    if (!Array.from(event.clipboardData.items).some((item) => item.type.startsWith('image/')) && !window.electronAPI.readClipboardImagePngBase64()) return
+    const items = Array.from(event.clipboardData.items)
+    const hasImageItem = items.some((item) => item.type.startsWith('image/'))
+    // 带文字的粘贴一律走原生文本插入：Office/浏览器复制常顺带位图格式，
+    // 同步编码整张剪贴板位图会让大段文本粘贴卡死，还会把文本错存成图片。
+    const hasText = items.some((item) => item.type.startsWith('text/')) || Boolean(event.clipboardData.getData('text/plain'))
+    if (hasText && !hasImageItem) return
 
+    // 无文字或声明了图片项：走图片落盘。剪贴板里没有位图时 pasteRequirementImage 返回 null，不会误插。
     event.preventDefault()
     setPasting(true)
     const nativeEvent = event.nativeEvent
-    void pasteRequirementImage(projectPath, nativeEvent)
-      .then((reference) => {
-        if (!reference) return
-        const element = bodyRef.current
-        setContentMd((prev) => (element ? insertAtTextareaCursor(element, prev, `${reference}\n`) : `${prev}${reference}\n`))
-      })
-      .catch(() => {
-        // 落盘失败时保持正文原样，用户可重试
-      })
-      .finally(() => setPasting(false))
+    // 让出一帧，「正在保存图片…」先画出来，再做位图编码与落盘。
+    window.setTimeout(() => {
+      void pasteRequirementImage(projectPath, nativeEvent)
+        .then((reference) => {
+          if (!reference) return
+          const element = bodyRef.current
+          setContentMd((prev) => (element ? insertAtTextareaCursor(element, prev, `${reference}\n`) : `${prev}${reference}\n`))
+        })
+        .catch(() => {
+          // 落盘失败时保持正文原样，用户可重试
+        })
+        .finally(() => setPasting(false))
+    }, 0)
   }
 
   return (

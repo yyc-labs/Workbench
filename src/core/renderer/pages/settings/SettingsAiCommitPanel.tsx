@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import type { AiCommitConfig, AiCommitProfile, CodexGatewayBindingMap, ClaudeRuntimeProfile, CodexSettingsSnapshotMap } from '../../../shared/types'
+import { BUILTIN_AGENT_LAUNCH_IDS } from '../../../shared/agentHistory/agentLaunch'
+import { agentHistoryAgentLabel } from '../../../shared/types/agentHistory'
+import type { AiCommitChannel, AiCommitConfig, AiCommitProfile, CodexGatewayBindingMap, ClaudeRuntimeProfile, CodexSettingsSnapshotMap } from '../../../shared/types'
 import { Button } from '../../components/ui/button'
 import { Checkbox } from '../../components/ui/checkbox'
 import { Input } from '../../components/ui/input'
@@ -181,6 +183,12 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
   const { t, tHtml } = useI18n()
   const autoLoadSignatureRef = useRef<string | null>(null)
   const [enabled, setEnabled] = useState(Boolean(aiCommit.enabled ?? true))
+  const [channel, setChannel] = useState<AiCommitChannel>(aiCommit.channel === 'agent' ? 'agent' : 'script')
+  const [agent, setAgent] = useState(aiCommit.agent ?? 'claude')
+  const [agentModel, setAgentModel] = useState(aiCommit.agentModel ?? '')
+  const [agentModels, setAgentModels] = useState<string[]>([])
+  const [fetchingModels, setFetchingModels] = useState(false)
+  const [fetchModelsMessage, setFetchModelsMessage] = useState<string | null>(null)
   const [profiles, setProfiles] = useState<AiCommitProfile[]>(() => normalizeProfiles(aiCommit))
   const [activeProfileId, setActiveProfileId] = useState(() => resolveActiveProfileId(aiCommit, normalizeProfiles(aiCommit)))
   const [wslPwshPath, setWslPwshPath] = useState(aiCommit.wslPwshPath || '/snap/bin/pwsh')
@@ -197,6 +205,11 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
   useEffect(() => {
     const nextProfiles = normalizeProfiles(aiCommit)
     setEnabled(Boolean(aiCommit.enabled ?? true))
+    setChannel(aiCommit.channel === 'agent' ? 'agent' : 'script')
+    setAgent(aiCommit.agent?.trim() || 'claude')
+    setAgentModel(aiCommit.agentModel ?? '')
+    setAgentModels([])
+    setFetchModelsMessage(null)
     setProfiles(nextProfiles)
     setActiveProfileId(resolveActiveProfileId(aiCommit, nextProfiles))
     setWslPwshPath(aiCommit.wslPwshPath || '/snap/bin/pwsh')
@@ -207,7 +220,7 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
     setDeleteError(null)
     setSyncAgentMessage(null)
     setSyncAgentError(null)
-  }, [aiCommit.enabled, aiCommit.activeProfileId, aiCommit.profiles, aiCommit.apiBaseUrl, aiCommit.apiKey, aiCommit.model, aiCommit.wslPwshPath, aiCommit.split, aiCommit.splitMaxBatches, aiCommit.maxBullets])
+  }, [aiCommit.enabled, aiCommit.channel, aiCommit.agent, aiCommit.agentModel, aiCommit.activeProfileId, aiCommit.profiles, aiCommit.apiBaseUrl, aiCommit.apiKey, aiCommit.model, aiCommit.wslPwshPath, aiCommit.split, aiCommit.splitMaxBatches, aiCommit.maxBullets])
 
   const activeProfile = useMemo(() => profiles.find((profile) => profile.id === activeProfileId) ?? profiles[0] ?? createDefaultProfile(), [activeProfileId, profiles])
   const deleteConfirmProfile = useMemo(() => profiles.find((profile) => profile.id === deleteConfirmProfileId) ?? null, [deleteConfirmProfileId, profiles])
@@ -221,6 +234,23 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
       })),
     [profiles],
   )
+
+  const fetchAgentModels = async () => {
+    const api = window.electronAPI
+    if (!api?.getAiCommitAgentModels || fetchingModels) return
+    setFetchingModels(true)
+    setFetchModelsMessage(null)
+    try {
+      const result = await api.getAiCommitAgentModels({ agent: agent.trim() })
+      setAgentModels(result.models)
+      if (!result.ok) setFetchModelsMessage(result.error || (result.source === 'none' ? t('settingsAiCommit.fetchModelsEmpty') : t('settingsAiCommit.fetchModelsFailed')))
+    } catch (error) {
+      setAgentModels([])
+      setFetchModelsMessage(error instanceof Error ? error.message : t('settingsAiCommit.fetchModelsFailed'))
+    } finally {
+      setFetchingModels(false)
+    }
+  }
 
   useEffect(() => {
     const loadedKeys = new Set(loadedAgentProfileKeys)
@@ -282,6 +312,9 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
     return {
       payload: {
         enabled,
+        channel,
+        agent: agent.trim() || undefined,
+        agentModel: agentModel.trim() || undefined,
         activeProfileId: normalizedActiveProfile.id,
         profiles: normalizedProfiles,
         loadedAgentProfileKeys: nextLoadedAgentProfileKeys,
@@ -485,6 +518,94 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
           <Checkbox checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
           {t('settingsAiCommit.enableAiCommit')}
         </label>
+
+        <div className="space-y-4">
+          <div>
+            <p className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('settingsAiCommit.channelSectionTitle')}</p>
+            <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.channelSectionDescription')}</p>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.channel')}</p>
+            <div className="inline-flex rounded-full border p-0.5" style={{ borderColor: 'var(--color-border)' }}>
+              {(['script', 'agent'] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${channel === option ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'}`}
+                  onClick={() => setChannel(option)}
+                >
+                  {t(option === 'script' ? 'settingsAiCommit.channelScript' : 'settingsAiCommit.channelAgent')}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {channel === 'agent' && (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.agent')}</p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {BUILTIN_AGENT_LAUNCH_IDS.map((id) => {
+                    const selected = agent === id
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        title={id}
+                        onClick={() => setAgent(id)}
+                        className={`inline-flex items-center rounded-full px-3 py-1.5 text-xs transition-colors ${selected ? 'bg-primary text-white' : 'bg-[color:var(--color-muted)] text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
+                      >
+                        {agentHistoryAgentLabel(id)}
+                      </button>
+                    )
+                  })}
+                </div>
+                {!BUILTIN_AGENT_LAUNCH_IDS.includes(agent) && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <p className="shrink-0 text-[11px] text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.agentCustomLabel')}</p>
+                    <Input className="flex-1" value={agent} onChange={(e) => setAgent(e.target.value)} placeholder={t('settingsAiCommit.agentPlaceholder')} />
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.agentModel')}</p>
+                <div className="flex items-center gap-2">
+                  <Input className="flex-1" value={agentModel} onChange={(e) => setAgentModel(e.target.value)} placeholder={t('settingsAiCommit.agentModelDefault')} />
+                  <Button variant="outline" className="h-10 shrink-0 rounded-full px-4 text-xs" onClick={() => void fetchAgentModels()} loading={fetchingModels} disabled={fetchingModels || saving || !agent.trim()}>
+                    {fetchingModels ? t('settingsAiCommit.fetchModelsLoading') : t('settingsAiCommit.fetchModels')}
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${agentModel.trim() === '' ? 'bg-primary text-white' : 'border border-[color:var(--color-border)] text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]'}`}
+                    onClick={() => setAgentModel('')}
+                  >
+                    {t('settingsAiCommit.agentModelDefault')}
+                  </button>
+                  {agentModels.map((model) => {
+                    const active = agentModel.trim() === model
+                    return (
+                      <button
+                        key={model}
+                        type="button"
+                        className={`rounded-full px-2.5 py-1 font-mono text-[11px] font-medium transition-colors ${active ? 'bg-primary text-white' : 'border border-[color:var(--color-border)] text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]'}`}
+                        onClick={() => setAgentModel(model)}
+                      >
+                        {model}
+                      </button>
+                    )
+                  })}
+                </div>
+                {fetchModelsMessage && <p className="text-[11px] text-[color:var(--color-muted-foreground)]">{fetchModelsMessage}</p>}
+                <p className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.agentModelHint')}</p>
+                <p className="text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.channelAgentHint')}</p>
+              </div>
+            </div>
+          )}
+        </div>
 
         <label className="flex items-center gap-3 text-sm text-[color:var(--color-foreground)]">
           <Checkbox checked={split} onChange={(e) => setSplit(e.target.checked)} />

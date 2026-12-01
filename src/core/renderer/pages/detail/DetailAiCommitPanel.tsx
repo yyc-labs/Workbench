@@ -63,6 +63,8 @@ type DetailAiCommitPanelProps = {
   aiCommitUndoError: string | null
   aiCommitStatus: AiCommitStatus
   aiCommitStatusResolved: boolean
+  /** 复制本次通道真正会用的提示词（脚本/Agent 两通道同源）；不提供则不显示入口。 */
+  onCopyCommitPrompt?: () => Promise<boolean>
   isAiEnabled: boolean
   aiAutoCommitButtonRef: MutableRefObject<HTMLButtonElement | null>
   onAiAutoCommit: () => void
@@ -107,6 +109,7 @@ function DetailAiCommitPanel({
   aiCommitUndoError,
   aiCommitStatus,
   aiCommitStatusResolved,
+  onCopyCommitPrompt,
   isAiEnabled,
   aiAutoCommitButtonRef,
   onAiAutoCommit,
@@ -604,18 +607,15 @@ function DetailAiCommitPanel({
     setFileActionError(null)
     setBulkStageAction(stage ? 'stage' : 'unstage')
     const traceStartedAt = beginGitTraceTiming()
-    let failedCount = 0
     try {
-      for (const file of files) {
-        const result: GitSetFileStageResult = await window.electronAPI.setGitFileStage({
-          repoRoot: gitSnapshot.repoRoot,
-          filePath: file.path,
-          stage,
-        })
-        if (!result.ok) failedCount += 1
-      }
-      if (failedCount > 0) {
-        setFileActionError(t('detail.gitFilesStageFailed', { count: failedCount }))
+      // 批量 IPC：一次失效 + 预检 + 合并 git 命令，替代逐文件 setGitFileStage 的 N 套子进程。
+      const result = await window.electronAPI.setGitFilesStage({
+        repoRoot: gitSnapshot.repoRoot,
+        filePaths: files.map((file) => file.path),
+        stage,
+      })
+      if (!result.ok) {
+        setFileActionError(result.failedCount > 0 ? t('detail.gitFilesStageFailed', { count: result.failedCount }) : result.error || result.output || t('detail.gitFileStageFailed'))
       }
     } catch (error) {
       setFileActionError(error instanceof Error ? error.message : String(error))
@@ -676,6 +676,13 @@ function DetailAiCommitPanel({
       }
     }
   }
+
+  /** 失败接管：把日志里选中的提交信息填进提交弹窗，走手动提交暂存文件。 */
+  const handleUseRescueMessage = useCallback((message: string) => {
+    setCommitError(null)
+    setCommitMessage(message)
+    setCommitModalOpen(true)
+  }, [])
 
   const handleOpenDiffForFile = useCallback(
     (filePath: string) => {
@@ -1045,6 +1052,8 @@ function DetailAiCommitPanel({
                   loadingMoreCommits={loadingMoreCommits}
                   onLoadMoreCommits={loadMoreCommits}
                   logEntries={logEntries}
+                  onUseCommitMessage={handleUseRescueMessage}
+                  onCopyCommitPrompt={onCopyCommitPrompt}
                   preflightItems={preflightItems}
                   setExpandedCommitHashes={setExpandedCommitHashes}
                   showCommitHistoryLoading={showCommitHistoryLoading}
@@ -1143,6 +1152,7 @@ function DetailAiCommitPanel({
         }}
         open={commitModalOpen}
         stagedFileCount={stagedFileCount}
+        onCopyPrompt={onCopyCommitPrompt}
       />
       <DetailAiCommitOperationConfirmModal
         confirmAckPassed={!gitWorkflowRunner.pendingConfirmation?.exactMatch || workflowConfirmAck}

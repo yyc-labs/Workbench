@@ -9,6 +9,9 @@ import type {
   AgentLogDetail,
   AgentLogSource,
   AgentLogSummary,
+  AiCommitAgentModelsRequest,
+  AiCommitAgentModelsResult,
+  AiCommitPromptResult,
   AiCommitRunOverride,
   AiCommitTaskSnapshot,
   AiCommitUndoCloseReason,
@@ -55,6 +58,11 @@ import type {
   GitConflictFileRequest,
   GitConflictFileResult,
   GitFileDiffRequest,
+  FilePreviewBinaryReadResult,
+  FilePreviewHistoryEntry,
+  FilePreviewOpenRequest,
+  FilePreviewReadResult,
+  FilePreviewWriteResult,
   GitFileDiffResult,
   GitFileDiffSidesRequest,
   GitFileDiffSidesResult,
@@ -70,6 +78,8 @@ import type {
   GitResolveConflictResult,
   GitSetFileStageRequest,
   GitSetFileStageResult,
+  GitSetFilesStageRequest,
+  GitSetFilesStageResult,
   GitStashActionRequest,
   GitStashActionResult,
   GitStashDetailsResult,
@@ -90,11 +100,7 @@ import type {
   LegacyUserDataMigrationInfo,
   LegacyUserDataMigrationResult,
   ManagedProcessSnapshot,
-  MarkdownDocumentHistoryEntry,
   MarkdownDocumentImageSaveResult,
-  MarkdownDocumentOpenRequest,
-  MarkdownDocumentReadResult,
-  MarkdownDocumentWriteResult,
   ProcessInfo,
   ProcessPortInventory,
   ProjectDocxSourceResult,
@@ -259,6 +265,7 @@ export interface CoreElectronApi {
   setWindowPosition: (x: number, y: number) => Promise<boolean>
   openAppViewWindow: (viewPath: AppViewPath) => Promise<boolean>
   hasAppViewWindow: (viewPath: AppViewPath) => Promise<boolean>
+  navigateMainWindow: (path: string) => Promise<boolean>
   trayPanelShowMainWindow: () => Promise<boolean>
   trayPanelHideMainWindow: () => Promise<boolean>
   trayPanelQuitApp: () => Promise<boolean>
@@ -266,6 +273,8 @@ export interface CoreElectronApi {
   trayPanelResizeToContent: (size: TrayPanelSize) => Promise<boolean>
   runAiCommit: (projectId: string, repoRoot: string, override?: AiCommitRunOverride) => Promise<boolean>
   cancelAiCommit: (projectId: string) => Promise<boolean>
+  getAiCommitAgentModels: (request: AiCommitAgentModelsRequest) => Promise<AiCommitAgentModelsResult>
+  getAiCommitPrompt: (repoRoot: string, override?: AiCommitRunOverride) => Promise<AiCommitPromptResult>
   getAiCommitState: (projectId: string) => Promise<AiCommitTaskSnapshot | null>
   beginAiCommitUndoAuth: (projectId: string) => Promise<AiCommitTaskSnapshot | null>
   cancelAiCommitUndoAuth: (projectId: string) => Promise<AiCommitTaskSnapshot | null>
@@ -327,6 +336,7 @@ export interface GitElectronApi {
   runGitStashAction: (request: GitStashActionRequest) => Promise<GitStashActionResult>
   saveGitStash: (request: GitStashSaveRequest) => Promise<GitStashSaveResult>
   setGitFileStage: (request: GitSetFileStageRequest) => Promise<GitSetFileStageResult>
+  setGitFilesStage: (request: GitSetFilesStageRequest) => Promise<GitSetFilesStageResult>
   getGitFileDiff: (request: GitFileDiffRequest) => Promise<GitFileDiffResult>
   getGitFileDiffSides: (request: GitFileDiffSidesRequest) => Promise<GitFileDiffSidesResult>
   getGitConflictFile: (request: GitConflictFileRequest) => Promise<GitConflictFileResult>
@@ -373,16 +383,26 @@ export interface ProjectFileElectronApi {
   readDocxSource: (projectPath: string, relativePath: string) => Promise<ProjectDocxSourceResult>
 }
 
+/**
+ * Markdown 富文本编辑器粘贴图片另存为。
+ * 文档打开与编辑链路已统一并入 FilePreviewElectronApi（全局文件预览）。
+ */
 export interface MarkdownDocumentElectronApi {
-  selectMarkdownDocument: () => Promise<string | null>
-  readMarkdownDocument: (path: string) => Promise<MarkdownDocumentReadResult>
-  writeMarkdownDocument: (path: string, content: string, expectedMtimeMs: number) => Promise<MarkdownDocumentWriteResult>
-  listMarkdownDocumentHistory: () => Promise<MarkdownDocumentHistoryEntry[]>
-  removeMarkdownDocumentHistory: (path: string) => Promise<MarkdownDocumentHistoryEntry[]>
-  clearMarkdownDocumentHistory: () => Promise<void>
   saveMarkdownDocumentPastedImageAs: (dataBase64: string, extension: string, suggestedName?: string) => Promise<MarkdownDocumentImageSaveResult | null>
-  consumePendingMarkdownDocumentOpen: () => Promise<MarkdownDocumentOpenRequest | null>
-  routeMarkdownDocumentOpen: (filePath: string) => Promise<boolean>
+}
+
+export interface FilePreviewElectronApi {
+  selectFilePreview: () => Promise<string | null>
+  readFilePreview: (filePath: string) => Promise<FilePreviewReadResult>
+  readFilePreviewBinary: (filePath: string) => Promise<FilePreviewBinaryReadResult>
+  writeFilePreview: (filePath: string, content: string, expectedMtimeMs: number) => Promise<FilePreviewWriteResult>
+  openFilePreviewInSystem: (filePath: string) => Promise<boolean>
+  listFilePreviewHistory: () => Promise<FilePreviewHistoryEntry[]>
+  removeFilePreviewHistory: (filePath: string) => Promise<FilePreviewHistoryEntry[]>
+  clearFilePreviewHistory: () => Promise<void>
+  consumePendingFilePreviewOpen: () => Promise<FilePreviewOpenRequest | null>
+  /** 把打开请求交给主进程统一路由：存在预览独立窗口时定向送达，否则回落到主窗口。 */
+  routeFilePreviewOpen: (filePath: string) => Promise<boolean>
 }
 
 export interface DocLinkLibraryElectronApi {
@@ -633,7 +653,7 @@ export interface SubscriptionElectronApi {
   onCodeToggleViewMode: ElectronApiSignalSubscription
   onGlobalHomeShortcut: ElectronApiSignalSubscription
   onGlobalThemeShortcut: ElectronApiSignalSubscription
-  onMarkdownDocumentOpenRequested: ElectronApiSubscription<MarkdownDocumentOpenRequest>
+  onFilePreviewOpenRequested: ElectronApiSubscription<FilePreviewOpenRequest>
 }
 
 export type ElectronApi = CoreElectronApi &
@@ -644,6 +664,7 @@ export type ElectronApi = CoreElectronApi &
   GitElectronApi &
   ProjectFileElectronApi &
   MarkdownDocumentElectronApi &
+  FilePreviewElectronApi &
   DocLinkLibraryElectronApi &
   TranscriptElectronApi &
   CodeSnapshotElectronApi &

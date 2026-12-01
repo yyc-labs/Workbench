@@ -185,6 +185,11 @@ export async function generateRequirementMeta(deps: GenerateRequirementMetaDepen
     return failResult('描述为空，无法生成标题。', request.source, startedAt, '')
   }
 
+  if (request.source === 'none') {
+    // 手动通道：不调模型，直接用文本规则猜一份预填值，字段由用户在生成结果区改。
+    return okResult(heuristicsRequirementMeta(description), 'none', startedAt)
+  }
+
   const prompt = buildRequirementMetaPrompt(description)
   const projectPath = deps.getProjectPathById(request.projectId)
   const config = deps.loadConfig()

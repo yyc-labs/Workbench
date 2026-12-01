@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, type IpcMainInvokeEvent, ipcMain, nativeImage, nativeTheme } from 'electron'
-import type { AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoCloseReason, AiCommitUndoResult, AppConfig, CodexSettingsSaveResult } from '../../../shared/types'
+import type { AiCommitAgentModelsRequest, AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoCloseReason, AiCommitUndoResult, AppConfig, CodexSettingsSaveResult } from '../../../shared/types'
 import { cleanupLegacyBrowserCaches, getBrowserDataMaintenanceInfo } from '../browser-data-maintenance'
 import { describeAppCacheLocation, rememberAppCacheLocation } from '../cache-location'
 import { normalizeClaudeBashrcConfig, readClaudeBashrcConfig, writeClaudeBashrcConfig } from '../claude-bashrc'
@@ -201,6 +201,18 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
     return deps.aiCommitService.cancelAiCommit(projectId)
   })
 
+  ipcMain.handle(IPC.AI_COMMIT_AGENT_MODELS, async (_event, request: AiCommitAgentModelsRequest) => {
+    const safeRequest: AiCommitAgentModelsRequest = {
+      agent: typeof request?.agent === 'string' ? request.agent : '',
+      repoRoot: typeof request?.repoRoot === 'string' ? request.repoRoot : undefined,
+    }
+    return deps.aiCommitService.getAiCommitAgentModels(safeRequest)
+  })
+
+  ipcMain.handle(IPC.AI_COMMIT_PROMPT, async (_event, repoRoot: string, override?: AiCommitRunOverride) => {
+    return deps.aiCommitService.getAiCommitPrompt({ repoRoot: typeof repoRoot === 'string' ? repoRoot : '', override })
+  })
+
   ipcMain.handle(IPC.AI_COMMIT_GET_STATE, (_event, projectId: string): AiCommitTaskSnapshot | null => {
     return deps.aiCommitService.getAiCommitState(projectId)
   })
@@ -268,6 +280,13 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
 
   ipcMain.handle(IPC.WINDOW_HAS_APP_VIEW, (_event, viewPath: string) => {
     return deps.hasAppViewWindow(viewPath)
+  })
+
+  // 独立视图窗口（如 Agents）跳主窗口路由用：窗口内路由被锁定，跨视图跳转必须交还主窗口。
+  ipcMain.handle(IPC.WINDOW_NAVIGATE_MAIN, (_event, pathname: string) => {
+    if (typeof pathname !== 'string' || !pathname.startsWith('/')) return false
+    deps.navigateMainWindow(pathname)
+    return true
   })
 
   ipcMain.handle(IPC.TRAY_PANEL_SHOW_MAIN, () => {

@@ -1,5 +1,5 @@
 import { ipcRenderer } from 'electron'
-import type { GitConflictFileRequest, GitFileDiffRequest, GitFileDiffSidesRequest, GitOperationRequest, GitProjectConfigUpdateRequest, GitResolveConflictRequest, GitSetFileStageRequest, GitStashActionRequest, GitStashSaveRequest, GitStatusOptimizationRequest } from '../../shared/types'
+import type { GitConflictFileRequest, GitFileDiffRequest, GitFileDiffSidesRequest, GitOperationRequest, GitProjectConfigUpdateRequest, GitResolveConflictRequest, GitSetFileStageRequest, GitSetFilesStageRequest, GitStashActionRequest, GitStashSaveRequest, GitStatusOptimizationRequest } from '../../shared/types'
 import { IPC } from '../main/ipc'
 
 export function createGitInvokeApi() {
@@ -36,6 +36,8 @@ export function createGitInvokeApi() {
     saveGitStash: (request: GitStashSaveRequest) => ipcRenderer.invoke(IPC.GIT_STASH_SAVE, request),
 
     setGitFileStage: (request: GitSetFileStageRequest) => ipcRenderer.invoke(IPC.GIT_SET_FILE_STAGE, request),
+
+    setGitFilesStage: (request: GitSetFilesStageRequest) => ipcRenderer.invoke(IPC.GIT_SET_FILES_STAGE, request),
 
     getGitFileDiff: (request: GitFileDiffRequest) => ipcRenderer.invoke(IPC.GIT_GET_FILE_DIFF, request),
 

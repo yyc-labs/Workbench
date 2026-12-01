@@ -1,6 +1,7 @@
 import { Bot, GitCommitHorizontal, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { ModalShell } from '../../components/ModalShell'
+import { normalizeCommitMessageInput } from '../../../shared/aiCommit/agentCommit'
 import { Textarea } from '../../components/ui/textarea'
 import type { AiCommitStatus } from './detail.types'
 import { useI18n } from '../../i18n'
@@ -34,7 +35,7 @@ export function DetailAiCommitCommitModal({ blockedReason, aiCommitStatus, isAiE
   }, [open])
 
   return (
-    <ModalShell open={open} onClose={onClose} widthClassName="max-w-[460px]" baseZIndex={1160} ariaLabel={t('detail.commitStagedTitle')}>
+    <ModalShell open={open} onClose={onClose} widthClassName="max-w-[560px]" baseZIndex={1160} ariaLabel={t('detail.commitStagedTitle')}>
       <div className="mb-3 flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-primary)]/10 text-[color:var(--color-primary)]">
@@ -100,7 +101,21 @@ export function DetailAiCommitCommitModal({ blockedReason, aiCommitStatus, isAiE
       {commitMode === 'manual' ? (
         <label className="mt-3 block">
           <span className="mb-1 block text-[11px] font-medium text-[color:var(--color-foreground)]">{t('detail.commitStagedMessageLabel')}</span>
-          <Textarea value={commitMessage} disabled={committing || Boolean(blockedReason)} onChange={(event) => onChangeCommitMessage(event.target.value)} placeholder={t('detail.commitStagedMessagePlaceholder')} className="min-h-[104px] resize-y px-3 py-2 text-[12px] leading-5" autoFocus />
+          <Textarea
+            value={commitMessage}
+            disabled={committing || Boolean(blockedReason)}
+            onChange={(event) => onChangeCommitMessage(event.target.value)}
+            onPaste={(event) => {
+              const pasted = event.clipboardData.getData('text')
+              const normalized = normalizeCommitMessageInput(pasted)
+              if (normalized === pasted) return
+              event.preventDefault()
+              onChangeCommitMessage(normalized)
+            }}
+            placeholder={t('detail.commitStagedMessagePlaceholder')}
+            className="max-h-[50vh] min-h-[160px] resize-y px-3 py-2 text-[12px] leading-5"
+            autoFocus
+          />
         </label>
       ) : (
         <div className="mt-3 rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/55 px-3 py-3 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{aiCommitAvailable ? t('detail.commitStagedModeAiHint') : aiCommitDisabledReason}</div>

@@ -2,6 +2,9 @@ import { clipboard, ipcRenderer, webUtils } from 'electron'
 import type {
   AgentHookEnvelope,
   AgentHookGatewayStatus,
+  AiCommitAgentModelsRequest,
+  AiCommitAgentModelsResult,
+  AiCommitPromptResult,
   AiCommitRunOverride,
   AiCommitTaskSnapshot,
   AiCommitUndoCloseReason,
@@ -123,6 +126,8 @@ export function createCoreInvokeApi() {
 
     hasAppViewWindow: (viewPath: AppViewPath) => ipcRenderer.invoke(IPC.WINDOW_HAS_APP_VIEW, viewPath) as Promise<boolean>,
 
+    navigateMainWindow: (path: string) => ipcRenderer.invoke(IPC.WINDOW_NAVIGATE_MAIN, path) as Promise<boolean>,
+
     trayPanelShowMainWindow: () => ipcRenderer.invoke(IPC.TRAY_PANEL_SHOW_MAIN),
 
     trayPanelHideMainWindow: () => ipcRenderer.invoke(IPC.TRAY_PANEL_HIDE_MAIN),
@@ -136,6 +141,10 @@ export function createCoreInvokeApi() {
     runAiCommit: (projectId: string, repoRoot: string, override?: AiCommitRunOverride) => ipcRenderer.invoke(IPC.AI_COMMIT_RUN, projectId, repoRoot, override),
 
     cancelAiCommit: (projectId: string) => ipcRenderer.invoke(IPC.AI_COMMIT_CANCEL, projectId) as Promise<boolean>,
+
+    getAiCommitAgentModels: (request: AiCommitAgentModelsRequest) => ipcRenderer.invoke(IPC.AI_COMMIT_AGENT_MODELS, request) as Promise<AiCommitAgentModelsResult>,
+
+    getAiCommitPrompt: (repoRoot: string, override?: AiCommitRunOverride) => ipcRenderer.invoke(IPC.AI_COMMIT_PROMPT, repoRoot, override) as Promise<AiCommitPromptResult>,
 
     getAiCommitState: (projectId: string) => ipcRenderer.invoke(IPC.AI_COMMIT_GET_STATE, projectId) as Promise<AiCommitTaskSnapshot | null>,
 

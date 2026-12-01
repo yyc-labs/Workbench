@@ -1,4 +1,4 @@
-import { BookOpenText, BotMessageSquare, FileType2, Plus, Search, Settings, SlidersHorizontal, SquareTerminal, X, Zap } from 'lucide-react'
+import { BookOpenText, BotMessageSquare, FileSearch, Plus, Search, Settings, SlidersHorizontal, SquareTerminal, X, Zap } from 'lucide-react'
 import { type ReactNode, useEffect } from 'react'
 import type { AppViewPath } from '../../../shared/types'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
@@ -14,7 +14,7 @@ type HomeToolbarProps = {
   onAddFolder: () => void
   onLearningCenterClick: () => void
   onAgentsClick: () => void
-  onMarkdownClick: () => void
+  onFilePreviewClick: () => void
   onOpenTerminalPanel: () => void
   onSettingsClick: () => void
   onManageWorkspace: () => void
@@ -39,7 +39,7 @@ function HomeHeaderActionButton({ title, onClick, onContextMenu, children }: { t
   )
 }
 
-function HomeToolbar({ searchQuery, onSearchChange, onAddFolder, onLearningCenterClick, onAgentsClick, onMarkdownClick, onOpenTerminalPanel, onSettingsClick, onManageWorkspace, onOpenInSeparateWindow, searchRef, searchFocusRequest }: HomeToolbarProps) {
+function HomeToolbar({ searchQuery, onSearchChange, onAddFolder, onLearningCenterClick, onAgentsClick, onFilePreviewClick, onOpenTerminalPanel, onSettingsClick, onManageWorkspace, onOpenInSeparateWindow, searchRef, searchFocusRequest }: HomeToolbarProps) {
   const { t } = useI18n()
 
   // 头部卡片常驻，Ctrl+K 只负责聚焦搜索。
@@ -102,21 +102,35 @@ function HomeToolbar({ searchQuery, onSearchChange, onAddFolder, onLearningCente
             >
               <BookOpenText className="h-4 w-4" strokeWidth={1.8} />
             </HomeHeaderActionButton>
-            <HomeHeaderActionButton title={t('localAgent.globalTitle')} onClick={onAgentsClick}>
+            <HomeHeaderActionButton
+              title={t('localAgent.globalTitle')}
+              onClick={onAgentsClick}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                onOpenInSeparateWindow('/agents')
+              }}
+            >
               <BotMessageSquare className="h-4 w-4" strokeWidth={1.8} />
             </HomeHeaderActionButton>
             <HomeHeaderActionButton
-              title={t('markdownDocument.title')}
-              onClick={onMarkdownClick}
+              title={t('filePreview.title')}
+              onClick={onFilePreviewClick}
               onContextMenu={(event) => {
                 event.preventDefault()
-                onOpenInSeparateWindow('/markdown')
+                onOpenInSeparateWindow('/preview')
               }}
             >
-              <FileType2 className="h-4 w-4" strokeWidth={1.8} />
+              <FileSearch className="h-4 w-4" strokeWidth={1.8} />
             </HomeHeaderActionButton>
             <TerminalsQuickCard>
-              <HomeHeaderActionButton title={`${t('terminalCollection.title')} (Ctrl+J)`} onClick={onOpenTerminalPanel}>
+              <HomeHeaderActionButton
+                title={`${t('terminalCollection.title')} (Ctrl+J)`}
+                onClick={onOpenTerminalPanel}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  onOpenInSeparateWindow('/terminals')
+                }}
+              >
                 <SquareTerminal className="h-4 w-4" strokeWidth={1.8} />
               </HomeHeaderActionButton>
             </TerminalsQuickCard>

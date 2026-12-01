@@ -3,13 +3,18 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate, Route, MemoryRouter as Router, Routes } from 'react-router-dom'
 import { AppHeaderSlotsProvider } from './app/AppHeaderSlots'
 import { AppWindowTitleBar, WindowTitleSync } from './app/AppWindowTitleBar'
+import { TerminalWindowEffects } from './app/AppGlobalEffects'
+import { TerminalCollectionPanel } from './components/terminal-collection/TerminalCollectionPanel'
+import { ProjectsRunTasksRail } from './components/terminal-collection/ProjectsRunTasksRail'
 import { resolveTheme } from './app/windowTitle'
 import { useI18n } from './i18n'
-import { loadLearningCenterPageModule, loadMarkdownDocumentPageModule } from './lib/projectPagePreload'
+import { loadFilePreviewPageModule, loadGlobalAgentsPageModule, loadLearningCenterPageModule } from './lib/projectPagePreload'
+import { isPreviewableFilePath } from '../shared/filePreviewRules'
 import { useAppStore } from './stores/appStore'
 
 const LearningCenterPage = lazy(() => loadLearningCenterPageModule().then((module) => ({ default: module.LearningCenterPage })))
-const MarkdownDocumentPage = lazy(() => loadMarkdownDocumentPageModule().then((module) => ({ default: module.MarkdownDocumentPage })))
+const FilePreviewPage = lazy(() => loadFilePreviewPageModule().then((module) => ({ default: module.FilePreviewPage })))
+const GlobalAgentsPage = lazy(() => loadGlobalAgentsPageModule().then((module) => ({ default: module.GlobalAgentsPage })))
 
 function AppViewWindowFallback() {
   const { t } = useI18n()
@@ -18,13 +23,19 @@ function AppViewWindowFallback() {
 
 /**
  * 独立窗口专用引导：拉取配置(主题/语言)进 store 并同步到 document。
+ * Agents 视图依赖项目等工作区状态，改走与主窗口一致的 initApp 水合链路。
  * 不包含主 App 的全局导航、手势、最近项目抽屉等能力，保证窗口被锁定在当前视图。
  */
-function AppViewWindowBootstrap() {
+function AppViewWindowBootstrap({ viewPath }: { viewPath: '/learning' | '/preview' | '/agents' | '/terminals' }) {
   const theme = useAppStore((state) => state.config.theme)
+  const initApp = useAppStore((state) => state.initApp)
   const { locale } = useI18n()
 
   useEffect(() => {
+    if (viewPath === '/agents' || viewPath === '/terminals') {
+      void initApp()
+      return
+    }
     let alive = true
     void window.electronAPI
       .getConfig()
@@ -36,7 +47,7 @@ function AppViewWindowBootstrap() {
     return () => {
       alive = false
     }
-  }, [])
+  }, [initApp, viewPath])
 
   useEffect(() => {
     const applyTheme = () => {
@@ -62,20 +73,28 @@ function AppViewWindowBootstrap() {
   return null
 }
 
-function AppViewWindowApp({ viewPath }: { viewPath: '/markdown' | '/learning' }) {
+function AgentsWindowEventsBridge() {
+  const applyLocalAgentEvent = useAppStore((state) => state.applyLocalAgentEvent)
+  useEffect(() => window.electronAPI.onLocalAgentEvent(applyLocalAgentEvent), [applyLocalAgentEvent])
+  return null
+}
+
+function AppViewWindowApp({ viewPath }: { viewPath: '/learning' | '/preview' | '/agents' }) {
   return (
     <Router initialEntries={[viewPath]}>
       <AppHeaderSlotsProvider>
-        <AppViewWindowBootstrap />
-        {viewPath === '/markdown' ? <MarkdownWindowDropListener /> : null}
+        <AppViewWindowBootstrap viewPath={viewPath} />
+        {viewPath === '/preview' ? <FilePreviewWindowDropListener /> : null}
+        {viewPath === '/agents' ? <AgentsWindowEventsBridge /> : null}
         <WindowTitleSync />
         <div className="app-shell">
           <AppWindowTitleBar />
           <div className="app-content">
             <Suspense fallback={<AppViewWindowFallback />}>
               <Routes>
-                {viewPath === '/markdown' ? <Route path="/markdown" element={<MarkdownDocumentPage />} /> : null}
                 {viewPath === '/learning' ? <Route path="/learning" element={<LearningCenterPage />} /> : null}
+                {viewPath === '/preview' ? <Route path="/preview" element={<FilePreviewPage />} /> : null}
+                {viewPath === '/agents' ? <Route path="/agents" element={<GlobalAgentsPage />} /> : null}
                 <Route path="*" element={<Navigate to={viewPath} replace />} />
               </Routes>
             </Suspense>
@@ -87,11 +106,9 @@ function AppViewWindowApp({ viewPath }: { viewPath: '/markdown' | '/learning' })
 }
 
 /**
- * Markdown 独立窗口的文件拖拽接收:拖入 .md/.markdown 文件时直接打开。
+ * 独立窗口的通用文件拖拽接收：命中 matcher 的文件路径交给 open 回调。
  */
-function MarkdownWindowDropListener() {
-  const { t } = useI18n()
-  const openMarkdownDocument = useAppStore((state) => state.openMarkdownDocument)
+function ViewWindowDropListener({ matcher, open, title, description }: { matcher: (path: string) => boolean; open: (path: string) => void; title: string; description: string }) {
   const [isDragOver, setIsDragOver] = useState(false)
   const isDragOverRef = useRef(false)
   const dragHeartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -142,8 +159,8 @@ function MarkdownWindowDropListener() {
       for (const file of files) {
         const fileWithPath = file as File & { path?: string }
         const path = (getPathForFile?.(fileWithPath) || fileWithPath.path || '').trim()
-        if (path && /\.(md|markdown)$/i.test(path)) {
-          void openMarkdownDocument(path)
+        if (path && matcher(path)) {
+          open(path)
         }
       }
     }
@@ -157,7 +174,7 @@ function MarkdownWindowDropListener() {
       window.removeEventListener('blur', stopDragTracking)
       stopDragTracking()
     }
-  }, [openMarkdownDocument, setDragOverlay, stopDragTracking])
+  }, [matcher, open, setDragOverlay, stopDragTracking])
 
   if (!isDragOver) return null
 
@@ -173,17 +190,65 @@ function MarkdownWindowDropListener() {
         <div className="quiet-control mx-auto mb-6 flex h-20 w-20 items-center justify-center rounded-[28px]" style={{ color: 'var(--color-primary)' }}>
           <FileType2 className="h-9 w-9" strokeWidth={1.5} />
         </div>
-        <p className="text-xl font-medium text-[color:var(--color-foreground)]">{t('markdownDocument.dropToOpen')}</p>
-        <p className="mt-2 text-sm text-[color:var(--color-muted-foreground)]">{t('markdownDocument.dropDescription')}</p>
+        <p className="text-xl font-medium text-[color:var(--color-foreground)]">{title}</p>
+        <p className="mt-2 text-sm text-[color:var(--color-muted-foreground)]">{description}</p>
       </div>
     </div>
   )
 }
 
-export function MarkdownDocumentWindowApp() {
-  return <AppViewWindowApp viewPath="/markdown" />
+function FilePreviewWindowDropListener() {
+  const { t } = useI18n()
+  const openFilePreview = useAppStore((state) => state.openFilePreview)
+  return <ViewWindowDropListener title={t('filePreview.dropToOpen')} description={t('filePreview.dropDescription')} matcher={isPreviewableFilePath} open={(path) => void openFilePreview(path, { refreshHistory: true })} />
 }
 
 export function LearningCenterWindowApp() {
   return <AppViewWindowApp viewPath="/learning" />
+}
+
+export function FilePreviewWindowApp() {
+  return <AppViewWindowApp viewPath="/preview" />
+}
+
+export function AgentsWindowApp() {
+  return <AppViewWindowApp viewPath="/agents" />
+}
+
+/**
+ * 终端集合独立窗口布局：左栏「项目 + 启动任务」总览（覆盖所有项目），
+ * 右栏复用集合面板（终端视图 + 当前项目终端列表）。
+ */
+function TerminalsWindowWorkspace() {
+  const [focusProjectId, setFocusProjectId] = useState<string | undefined>(undefined)
+  return (
+    <div className="absolute inset-0 flex">
+      <ProjectsRunTasksRail focusProjectId={focusProjectId} onFocusProject={setFocusProjectId} />
+      <div className="relative min-w-0 flex-1">
+        <TerminalCollectionPanel standalone contextProjectId={focusProjectId} />
+      </div>
+    </div>
+  )
+}
+
+/**
+ * 终端集合独立窗口：不走路由页，铺满「项目启动任务总览 + 终端面板」。
+ * 数据链路 = initApp 水合 + 进程/清单/任务/运行时事件（TerminalWindowEffects + 主窗口侧输出扇出）。
+ */
+export function TerminalCollectionWindowApp() {
+  return (
+    <Router initialEntries={['/terminals']}>
+      <AppHeaderSlotsProvider>
+        <AppViewWindowBootstrap viewPath="/terminals" />
+        <TerminalWindowEffects />
+        <WindowTitleSync />
+        <div className="app-shell">
+          <AppWindowTitleBar />
+          <div className="app-content" style={{ position: 'relative' }}>
+            <TerminalsWindowWorkspace />
+          </div>
+        </div>
+      </AppHeaderSlotsProvider>
+    </Router>
+  )
 }

@@ -1,7 +1,9 @@
-import { CheckCircle2, ChevronRight, Circle, Loader2, XCircle } from 'lucide-react'
+import { Check, CheckCircle2, ChevronRight, Circle, ClipboardCheck, Copy, Loader2, Sparkles, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
+import { copyTextToClipboard } from '../code/code.clipboard'
 import type { AiCommitLogEntry } from './detail.aiCommitPanel.types'
+import { formatCandidateMessage, parseAiCommitMessageCandidates } from './detail.aiCommitRescue'
 import { groupAiFlowLogLines, stripAnsi } from './detail.aiFlow'
 import { formatLogTime, getOperationLabel, getOperationStatusText } from './detail.gitOperations'
 import type { AiCommitStatus, AiStepStatus } from './detail.types'
@@ -102,7 +104,110 @@ function EntryHeader({ iconStatus, title, statusText, time, open, onClick }: { i
   )
 }
 
-export function DetailAiCommitLogFeed({ entries }: { entries: AiCommitLogEntry[] }) {
+function RescueCandidateRow({ candidate, index, onUse, t }: { candidate: ReturnType<typeof parseAiCommitMessageCandidates>[number]; index: number; onUse: (message: string) => void; t: Translator }) {
+  const message = formatCandidateMessage(candidate)
+  const [copied, setCopied] = useState(false)
+  return (
+    <li className="flex min-w-0 items-start gap-2 rounded-[12px] bg-[color:var(--color-card)]/70 px-2.5 py-2">
+      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-primary)]/10 text-[10.5px] font-semibold text-[color:var(--color-primary)]">{index + 1}</span>
+      <div className="min-w-0 flex-1">
+        {candidate.batchLabel && <p className="mb-0.5 truncate font-mono text-[10.5px] text-[color:var(--color-muted-foreground)]/80">{candidate.batchLabel}</p>}
+        <p className="truncate text-[12.5px] font-medium text-[color:var(--color-foreground)]" title={candidate.title}>
+          {candidate.title}
+        </p>
+        {candidate.bullets.length > 0 && <p className="mt-0.5 line-clamp-2 whitespace-pre-line text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{candidate.bullets.join('\n')}</p>}
+      </div>
+      <div className="flex shrink-0 flex-col items-end gap-1">
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 rounded-full border border-[color:var(--color-border)]/60 bg-[color:var(--color-card)] px-2 py-0.5 text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]"
+          title={t('detail.middlePanelRescueUseHint')}
+          onClick={() => onUse(message)}
+        >
+          <ClipboardCheck className="h-3 w-3" />
+          {t('detail.middlePanelRescueUse')}
+        </button>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+          title={t('detail.middlePanelRescueCopyMessage')}
+          onClick={() => {
+            void copyTextToClipboard(message).then((ok) => {
+              if (!ok) return
+              setCopied(true)
+              window.setTimeout(() => setCopied(false), 1400)
+            })
+          }}
+        >
+          {copied ? <Check className="h-3 w-3 text-[color:var(--color-success)]" /> : <Copy className="h-3 w-3" />}
+          {copied ? t('detail.middlePanelCopyErrorsCopied') : t('detail.middlePanelRescueCopyMessage')}
+        </button>
+      </div>
+    </li>
+  )
+}
+
+/** 失败条目下的接管卡：摊开解析出的提交信息候选，用户可选一条填入提交弹窗，或复制原文/报错/提示词。 */
+function AiCommitRescueCard({ entry, onUseMessage, onCopyPrompt, t }: { entry: Extract<AiCommitLogEntry, { kind: 'ai-commit' }>; onUseMessage: (message: string) => void; onCopyPrompt?: () => Promise<boolean>; t: Translator }) {
+  const candidates = parseAiCommitMessageCandidates(entry.rawText)
+  const [promptCopied, setPromptCopied] = useState(false)
+  const [rawCopied, setRawCopied] = useState(false)
+  return (
+    <div className="mb-1 ml-1 rounded-[14px] border border-[color:var(--color-warning)]/30 bg-[color:var(--color-background-sunken)]/55 px-2.5 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <p className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-[color:var(--color-muted-foreground)]">
+          <Sparkles className="h-3 w-3 shrink-0 text-[color:var(--color-warning)]" />
+          {candidates.length > 0 ? t('detail.middlePanelRescueTitle') : t('detail.middlePanelRescueTitleEmpty')}
+        </p>
+        <div className="flex shrink-0 items-center gap-1">
+          {onCopyPrompt && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+              title={t('detail.commitCopyPromptHint')}
+              onClick={() => {
+                void onCopyPrompt().then((ok) => {
+                  if (!ok) return
+                  setPromptCopied(true)
+                  window.setTimeout(() => setPromptCopied(false), 1400)
+                })
+              }}
+            >
+              {promptCopied ? <Check className="h-3 w-3 text-[color:var(--color-success)]" /> : <Copy className="h-3 w-3" />}
+              {t(promptCopied ? 'detail.commitCopyPromptDone' : 'detail.commitCopyPrompt')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            title={t('detail.middlePanelRescueCopyRaw')}
+            onClick={() => {
+              void copyTextToClipboard(entry.rawText).then((ok) => {
+                if (!ok) return
+                setRawCopied(true)
+                window.setTimeout(() => setRawCopied(false), 1400)
+              })
+            }}
+          >
+            {rawCopied ? <Check className="h-3 w-3 text-[color:var(--color-success)]" /> : <Copy className="h-3 w-3" />}
+            {rawCopied ? t('detail.middlePanelCopyErrorsCopied') : t('detail.middlePanelRescueCopyRaw')}
+          </button>
+        </div>
+      </div>
+      {candidates.length > 0 ? (
+        <ul className="mt-1.5 space-y-1.5">
+          {candidates.map((candidate, index) => (
+            <RescueCandidateRow key={candidate.id} candidate={candidate} index={index} onUse={onUseMessage} t={t} />
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--color-muted-foreground)]">{t('detail.middlePanelRescueEmptyHint')}</p>
+      )}
+    </div>
+  )
+}
+
+export function DetailAiCommitLogFeed({ entries, onUseCommitMessage, onCopyCommitPrompt }: { entries: AiCommitLogEntry[]; onUseCommitMessage?: (message: string) => void; onCopyCommitPrompt?: () => Promise<boolean> }) {
   const { t } = useI18n()
   const [overrides, setOverrides] = useState<Record<string, boolean>>({})
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -176,6 +281,16 @@ export function DetailAiCommitLogFeed({ entries }: { entries: AiCommitLogEntry[]
                       )
                     })}
                   </ul>
+                )}
+                {entry.status === 'error' && (
+                  <div className={open ? 'mt-1.5' : undefined}>
+                    {open && onUseCommitMessage && <AiCommitRescueCard entry={entry} onUseMessage={onUseCommitMessage} onCopyPrompt={onCopyCommitPrompt} t={t} />}
+                    {!open && (
+                      <button type="button" className="ml-1 mt-0.5 inline-flex items-center gap-1 text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]" onClick={() => toggle(entry.id, true)}>
+                        {t('detail.middlePanelRescueCollapsedEntry')}
+                      </button>
+                    )}
+                  </div>
                 )}
               </li>
             )

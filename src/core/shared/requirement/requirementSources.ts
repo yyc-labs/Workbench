@@ -49,8 +49,7 @@ export function resolveRequirementModelTarget(aiCommit?: AiCommitConfig): Requir
   }
 }
 
-/** Agent 通道：按 id / command / cli / name 匹配调用方指定的 Agent 名，否则取首个可用 profile。 */
-export function pickRequirementAgentProfile(profiles: AiRuntimeProfile[] | undefined, agent?: string): AiRuntimeProfile | null {
+/** Agent 通道：按 id / command / cli / name 匹配调用方指定的 Agent 名，否则取首个可用 profile。 */ export function pickRequirementAgentProfile(profiles: AiRuntimeProfile[] | undefined, agent?: string): AiRuntimeProfile | null {
   const list = profiles && profiles.length > 0 ? profiles : defaultAiRuntimeProfiles()
   const wanted = agent?.trim().toLowerCase()
   if (wanted) {
@@ -58,6 +57,11 @@ export function pickRequirementAgentProfile(profiles: AiRuntimeProfile[] | undef
     if (matched) return matched
   }
   return list[0] ?? null
+}
+
+/** 手动通道：不调任何模型，主进程直接用文本规则猜元信息，字段留给用户填。 */
+export function resolveRequirementManualTarget(): RequirementSourceTarget {
+  return { configured: true, value: 'manual', detail: '' }
 }
 
 export function resolveRequirementCliTarget(profiles: AiRuntimeProfile[] | undefined, agent?: string): RequirementSourceTarget {

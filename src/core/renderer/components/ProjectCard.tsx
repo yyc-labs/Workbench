@@ -10,6 +10,7 @@ import { middleTruncatePath, projectDisplayName, projectDisplayType } from '../l
 import { buildDevUrlLinkItems } from '../lib/devUrlLinks'
 import { normalizeProjectDocLinkTag, projectDocLinkCopyValue, projectDocLinkTagLabel, projectDocLinkTarget } from '../lib/projectDocLinks'
 import { preloadProjectPane } from '../lib/projectPagePreload'
+import type { ProjectPane } from '../lib/projectPaneNavigation'
 import { isTmuxRuntimeEntry } from '../lib/runtimePresentation'
 import { useProjectDocLinks } from '../pages/detail/useProjectDocLinks'
 import { useAppStore } from '../stores/appStore'
@@ -26,7 +27,7 @@ interface ProjectCardProps {
   project: ProjectInfo
   folders?: ProjectFolder[]
   tags?: ProjectTag[]
-  onSelect: (id: string) => void
+  onSelect: (id: string, pane?: ProjectPane) => void
   index?: number
 }
 
@@ -354,6 +355,15 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
     onSelect(project.id)
   }, [handlePreloadDefaultProjectPaneNavigate, onSelect, project.id])
 
+  const handleOpenPane = useCallback(
+    (pane: ProjectPane) => {
+      cancelPreloadDefaultProjectPane()
+      preloadProjectPane(pane, { intent: 'navigate' })
+      onSelect(project.id, pane)
+    },
+    [cancelPreloadDefaultProjectPane, onSelect, project.id],
+  )
+
   const handleCardFocus = useCallback(() => {
     handlePreloadDefaultProjectPaneIntent()
   }, [handlePreloadDefaultProjectPaneIntent])
@@ -511,6 +521,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
           onRemoveProject={menuAllowRemove ? () => removeProject(project.id) : undefined}
           onEditMetadata={() => setMetaDialogOpen(true)}
           onOpenRunTasks={() => setRunTasksOpen(true)}
+          onOpenPane={handleOpenPane}
         />
       )}
 

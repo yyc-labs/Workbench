@@ -37,10 +37,10 @@ export type {
   MarkdownDocumentDisplayMode,
   MarkdownDocumentHistoryEntry,
   MarkdownDocumentImageSaveResult,
-  MarkdownDocumentOpenRequest,
   MarkdownDocumentReadResult,
   MarkdownDocumentWriteResult,
 } from './types/markdownDocument'
+export type { FilePreviewBinaryReadResult, FilePreviewHistoryEntry, FilePreviewKind, FilePreviewOpenRequest, FilePreviewReadResult, FilePreviewWriteResult } from './types/filePreview'
 export type { ProjectType } from './types/project'
 export type {
   Requirement,
@@ -120,13 +120,21 @@ export interface RuntimeEntrypointConfig {
 export type StartupDefaultFilter = { type: 'all' } | { type: 'pinned' } | { type: 'running' } | { type: 'uncategorized' } | { type: 'folder'; folderId: string } | { type: 'tag'; tagId: string }
 
 /** 支持在独立窗口中打开的 renderer 页面路径。 */
-export type AppViewPath = '/markdown' | '/learning'
+export type AppViewPath = '/learning' | '/preview' | '/agents' | '/terminals'
+
+/** AI 提交生成通道：脚本直连 API，或经终端调用本地 CLI Agent。 */
+export type AiCommitChannel = 'script' | 'agent'
 
 export interface AiCommitConfig {
   enabled?: boolean
   activeProfileId?: string
   profiles?: AiCommitProfile[]
   loadedAgentProfileKeys?: string[]
+  channel?: AiCommitChannel
+  /** 本地 Agent 通道使用的 CLI 名（agent 拉起模板键或命令体）。 */
+  agent?: string
+  /** 本地 Agent 通道指定模型；空 = 跟随 CLI 默认。 */
+  agentModel?: string
   apiBaseUrl?: string
   apiKey?: string
   model?: string
@@ -412,6 +420,36 @@ export interface AiCommitRunOverride {
   split?: boolean
   splitMaxBatches?: number
   maxBullets?: number
+  channel?: AiCommitChannel
+  agent?: string
+  agentModel?: string
+}
+
+export interface AiCommitAgentModelsRequest {
+  repoRoot?: string
+  agent: string
+}
+
+export interface AiCommitAgentModelsResult {
+  agent: string
+  ok: boolean
+  models: string[]
+  /** help / cache / none：候选来源，none 表示该 agent 无法提前获取模型列表。 */
+  source: 'help' | 'cache' | 'none'
+  error?: string
+}
+
+export interface AiCommitPromptRequest {
+  repoRoot: string
+  override?: AiCommitRunOverride
+}
+
+export interface AiCommitPromptResult {
+  ok: boolean
+  channel: AiCommitChannel
+  /** 本次通道真正会喂给模型/agent 的完整提示词，失败时可复制到网页版模型手动产出。 */
+  prompt: string
+  error?: string
 }
 
 export type AiCommitUndoStatus = 'available' | 'closed' | 'expired' | 'undone'
@@ -1400,6 +1438,24 @@ export interface GitSetFileStageResult {
   command: string
   output: string
   exitCode: number | null
+  error?: string
+}
+
+export interface GitSetFilesStageRequest {
+  repoRoot: string
+  filePaths: string[]
+  stage: boolean
+}
+
+export interface GitSetFilesStageResult {
+  repoRoot: string
+  ok: boolean
+  checkedAt: number
+  command: string
+  output: string
+  exitCode: number | null
+  failedCount: number
+  failedPaths: string[]
   error?: string
 }
 

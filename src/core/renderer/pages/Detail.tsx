@@ -476,6 +476,11 @@ export function DetailPage() {
           onTogglePin={() => togglePin(project.id)}
           onEditMetadata={() => setMetaDialogOpen(true)}
           onOpenRunTasks={() => setRunTasksOpen(true)}
+          activePane={activePane}
+          onOpenPane={(nextPane) => {
+            if (!projectId || nextPane === activePane) return
+            navigate(`/project/${projectId}/${nextPane}`)
+          }}
         />
       )}
 

@@ -1,8 +1,10 @@
 import { Check, Copy, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { buildRequirementMetaPrompt } from '../../../shared/requirement/requirementMeta'
 import { extractRequirementMetaCandidates } from '../../../shared/requirement/requirementMeta'
 import type { RequirementGeneratedMeta, RequirementGenerationSource, RequirementPriority, RequirementScheduleMode } from '../../../shared/types/requirement'
 import type { InterpolationValues } from '../../i18n/messages'
+import { copyTextToClipboard } from '../code/code.clipboard'
 import { REQUIREMENT_PRIORITY_KEYS } from './requirementPage.utils'
 
 export type RequirementGenerationDraft = {
@@ -31,7 +33,7 @@ type RequirementAiDraftPaneProps = {
   t: (key: string, values?: InterpolationValues) => string
 }
 
-const SOURCE_OPTIONS: RequirementGenerationSource[] = ['model', 'cli']
+const SOURCE_OPTIONS: RequirementGenerationSource[] = ['model', 'cli', 'none']
 const SCHEDULE_OPTIONS: Array<RequirementScheduleMode | null> = [null, 'today', 'tonight', 'tomorrow', 'dayAfterTomorrow', 'weekend']
 
 function toTags(value: string): string[] {
@@ -56,6 +58,24 @@ export function RequirementAiDraftPane({ description, raw, fallback, error, sour
   const [scheduleMode, setScheduleMode] = useState<RequirementScheduleMode | null>(null)
   const [appends, setAppends] = useState<string[]>([])
   const [selection, setSelection] = useState('')
+  const [promptCopyState, setPromptCopyState] = useState<'idle' | 'busy' | 'done'>('idle')
+  const [rawCopied, setRawCopied] = useState(false)
+
+  useEffect(() => {
+    if (promptCopyState !== 'done') {
+      return
+    }
+    const timer = window.setTimeout(() => setPromptCopyState('idle'), 1600)
+    return () => window.clearTimeout(timer)
+  }, [promptCopyState])
+
+  useEffect(() => {
+    if (!rawCopied) {
+      return
+    }
+    const timer = window.setTimeout(() => setRawCopied(false), 1600)
+    return () => window.clearTimeout(timer)
+  }, [rawCopied])
 
   useEffect(() => {
     setTitle(fallback?.title ?? '')
@@ -92,15 +112,32 @@ export function RequirementAiDraftPane({ description, raw, fallback, error, sour
     setSelection('')
   }
 
+  const handleCopyPrompt = async () => {
+    if (!description.trim() || promptCopyState === 'busy') return
+    setPromptCopyState('busy')
+    const ok = await copyTextToClipboard(buildRequirementMetaPrompt(description)).catch(() => false)
+    setPromptCopyState(ok ? 'done' : 'idle')
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 px-5 pt-4">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('requirement.generate.title')}</h3>
-            <p className="mt-1 text-xs leading-relaxed text-[color:var(--color-muted-foreground)]">{t('requirement.generate.hint')}</p>
+            <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t(source === 'none' && !error ? 'requirement.generate.manualTitle' : 'requirement.generate.title')}</h3>
+            <p className="mt-1 text-xs leading-relaxed text-[color:var(--color-muted-foreground)]">{t(source === 'none' && !error ? 'requirement.generate.manualHint' : 'requirement.generate.hint')}</p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyPrompt()}
+              disabled={busy || !description.trim()}
+              title={t('requirement.generate.copyPromptHint')}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--color-border)] px-3.5 py-1.5 text-xs text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {promptCopyState === 'done' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {t(promptCopyState === 'done' ? 'requirement.generate.copyPromptDone' : 'requirement.generate.copyPrompt')}
+            </button>
             <button
               type="button"
               onClick={onRegenerate}
@@ -149,7 +186,7 @@ export function RequirementAiDraftPane({ description, raw, fallback, error, sour
             </div>
           )}
 
-          <div className="flex min-h-0 flex-1 flex-col rounded-2xl bg-[color:var(--color-background-sunken)]/55 px-3 py-2.5">
+          <div className="flex max-h-[280px] min-h-0 shrink-0 flex-col rounded-2xl bg-[color:var(--color-background-sunken)]/55 px-3 py-2.5">
             <div className="flex shrink-0 items-center justify-between gap-2">
               <h4 className="text-[11px] font-medium uppercase tracking-wide text-[color:var(--color-muted-foreground)]">{t('requirement.generate.rawField')}</h4>
               <div className="flex items-center gap-1.5">
@@ -176,11 +213,15 @@ export function RequirementAiDraftPane({ description, raw, fallback, error, sour
                 {raw && (
                   <button
                     type="button"
-                    onClick={() => void navigator.clipboard.writeText(raw)}
-                    title={t('requirement.generate.copyRaw')}
+                    onClick={() => {
+                      void copyTextToClipboard(raw).then((ok) => {
+                        if (ok) setRawCopied(true)
+                      })
+                    }}
+                    title={t(rawCopied ? 'requirement.generate.copyRawDone' : 'requirement.generate.copyRaw')}
                     className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-card)] hover:text-[color:var(--color-foreground)]"
                   >
-                    <Copy className="h-3.5 w-3.5" />
+                    {rawCopied ? <Check className="h-3.5 w-3.5 text-[color:var(--color-success)]" /> : <Copy className="h-3.5 w-3.5" />}
                   </button>
                 )}
               </div>
@@ -190,16 +231,16 @@ export function RequirementAiDraftPane({ description, raw, fallback, error, sour
                 {raw}
               </div>
             ) : (
-              <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--color-muted-foreground)]">{t('requirement.generate.rawEmpty')}</p>
+              <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--color-muted-foreground)]">{t(source === 'none' && !error ? 'requirement.generate.rawManualEmpty' : 'requirement.generate.rawEmpty')}</p>
             )}
             {selection && <p className="mt-1 shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('requirement.generate.selectionHint')}</p>}
           </div>
 
-          <div className="shrink-0 rounded-2xl bg-[color:var(--color-background-sunken)]/55 px-3 py-2.5">
+          <div className="flex min-h-0 flex-1 flex-col rounded-2xl bg-[color:var(--color-background-sunken)]/55 px-3 py-2.5">
             <h4 className="text-[11px] font-medium uppercase tracking-wide text-[color:var(--color-muted-foreground)]">{t('requirement.generate.descriptionField')}</h4>
-            <p className="mt-1.5 max-h-[120px] overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-[color:var(--color-foreground)]">{description}</p>
+            <p className="mt-1.5 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-[color:var(--color-foreground)]">{description}</p>
             {appends.length > 0 && (
-              <div className="mt-2 space-y-1.5 border-t border-[color:var(--color-border)]/40 pt-2">
+              <div className="mt-2 max-h-[45%] shrink-0 space-y-1.5 overflow-y-auto border-t border-[color:var(--color-border)]/40 pt-2">
                 <p className="text-[11px] font-medium text-[color:var(--color-muted-foreground)]">{t('requirement.generate.appendedField')}</p>
                 {appends.map((item, index) => (
                   <div key={`${index}-${item.slice(0, 24)}`} className="flex items-start gap-2 rounded-xl bg-[color:var(--color-card)]/70 px-2.5 py-1.5">

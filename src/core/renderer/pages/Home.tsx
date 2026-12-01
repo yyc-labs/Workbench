@@ -5,6 +5,7 @@ import { WorkspaceManagerDialog } from '../components/ProjectMetaDialog'
 import { useLocale } from '../i18n'
 import { projectDisplayName, projectDisplayType } from '../lib/projectDisplay'
 import { detectProjectEnvironment, type ProjectEnvironment, projectEnvironmentLabel } from '../lib/projectEnvironment'
+import type { ProjectPane } from '../lib/projectPaneNavigation'
 import { useAppStore } from '../stores/appStore'
 import { HomeEmptyState } from './home/HomeEmptyState'
 import { HomeProjectsContent } from './home/HomeProjectsContent'
@@ -28,7 +29,7 @@ export function HomePage() {
   const setClassifierFilter = useAppStore((s) => s.setHomeClassifierFilter)
   const markHomeDefaultFilterApplied = useAppStore((s) => s.markHomeDefaultFilterApplied)
   const addProject = useAppStore((s) => s.addProject)
-  const openMarkdownDocument = useAppStore((s) => s.openMarkdownDocument)
+  const openFilePreview = useAppStore((s) => s.openFilePreview)
   const toggleTerminalCollection = useAppStore((s) => s.toggleTerminalCollection)
   const updateLastOpened = useAppStore((s) => s.updateLastOpened)
   const createFolder = useAppStore((s) => s.createFolder)
@@ -189,17 +190,17 @@ export function HomePage() {
     if (dirPath) await addProject(dirPath)
   }, [addProject])
 
-  const handleOpenMarkdown = useCallback(async () => {
-    const filePath = await window.electronAPI.selectMarkdownDocument()
+  const handleOpenFilePreview = useCallback(async () => {
+    const filePath = await window.electronAPI.selectFilePreview()
     if (!filePath) return
-    navigate('/markdown')
-    await openMarkdownDocument(filePath)
-  }, [navigate, openMarkdownDocument])
+    navigate('/preview')
+    await openFilePreview(filePath, { refreshHistory: true })
+  }, [navigate, openFilePreview])
 
   const handleSelect = useCallback(
-    (id: string) => {
+    (id: string, pane: ProjectPane = 'code') => {
       updateLastOpened(id)
-      navigate(`/project/${id}/code`)
+      navigate(`/project/${id}/${pane}`)
     },
     [updateLastOpened, navigate],
   )
@@ -234,9 +235,11 @@ export function HomePage() {
         onLearningCenterClick={() => {
           void openView('/learning')
         }}
-        onAgentsClick={() => navigate('/agents')}
-        onMarkdownClick={() => {
-          void openView('/markdown')
+        onAgentsClick={() => {
+          void openView('/agents')
+        }}
+        onFilePreviewClick={() => {
+          void openView('/preview')
         }}
         onOpenTerminalPanel={() => {
           void toggleTerminalCollection()
@@ -255,8 +258,8 @@ export function HomePage() {
           onAddFolder={() => {
             void handleAddFolder()
           }}
-          onOpenMarkdown={() => {
-            void handleOpenMarkdown()
+          onOpenFilePreview={() => {
+            void handleOpenFilePreview()
           }}
         />
       ) : (

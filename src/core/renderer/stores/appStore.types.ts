@@ -46,6 +46,7 @@ import type {
   CodexSettingsSaveResult,
   CodexSettingsSnapshot,
   DocLinkLibraryFile,
+  FilePreviewHistoryEntry,
   FloatingTerminalDock,
   FloatingTerminalPanelState,
   GitConflictFileRequest,
@@ -68,8 +69,6 @@ import type {
   LearningUpdateCategoryPayload,
   LearningUpdateNotePayload,
   ManagedProcessSnapshot,
-  MarkdownDocumentHistoryEntry,
-  MarkdownDocumentReadResult,
   ProcessInfo,
   ProjectCodeFileDrawerState,
   ProjectCodeSession,
@@ -141,7 +140,8 @@ import type {
   RequirementUpdatePayload,
 } from '../../shared/types/requirement'
 import type { RouteHistoryStack, RouteNavigationKind } from '../lib/routeHistoryStack'
-import type { MarkdownDocumentCompatibility, MarkdownDocumentComplexity, MarkdownDocumentDisplayMode } from '../pages/markdown-document/markdownDocumentTypes'
+import type { MarkdownDocumentCompatibility, MarkdownDocumentComplexity } from '../pages/file-preview/markdownDocumentTypes'
+import type { FilePreviewActive, FilePreviewDisplayMode } from './appStore.filePreviewSlice'
 
 declare global {
   interface Window {
@@ -198,25 +198,25 @@ export interface AppState {
   skillCategories: SkillCategory[]
   selectedSkill: Skill | null
   skillsLoading: boolean
-  markdownDocumentHistory: MarkdownDocumentHistoryEntry[]
-  markdownDocumentActive: MarkdownDocumentReadResult | null
-  markdownDocumentValue: string
-  markdownDocumentMode: MarkdownDocumentDisplayMode
-  markdownDocumentDirty: boolean
-  markdownDocumentCompatibility: MarkdownDocumentCompatibility | null
-  markdownDocumentComplexity: MarkdownDocumentComplexity | null
-  markdownDocumentLoading: boolean
-  markdownDocumentSaving: boolean
-  markdownDocumentError: string | null
-  markdownDocumentConflict: boolean
-  reloadMarkdownDocument: () => Promise<void>
-  loadMarkdownDocumentHistory: () => Promise<void>
-  openMarkdownDocument: (filePath: string, options?: { refreshHistory?: boolean }) => Promise<void>
-  setMarkdownDocumentValue: (value: string) => void
-  setMarkdownDocumentMode: (mode: MarkdownDocumentDisplayMode) => void
-  saveMarkdownDocument: () => Promise<void>
-  removeMarkdownDocumentHistory: (filePath: string) => Promise<void>
-  clearMarkdownDocumentHistory: () => Promise<void>
+  filePreviewHistory: FilePreviewHistoryEntry[]
+  filePreviewActive: FilePreviewActive | null
+  filePreviewValue: string
+  filePreviewMode: FilePreviewDisplayMode
+  filePreviewDirty: boolean
+  filePreviewCompatibility: MarkdownDocumentCompatibility | null
+  filePreviewComplexity: MarkdownDocumentComplexity | null
+  filePreviewLoading: boolean
+  filePreviewSaving: boolean
+  filePreviewError: string | null
+  filePreviewConflict: boolean
+  loadFilePreviewHistory: () => Promise<void>
+  openFilePreview: (filePath: string, options?: { refreshHistory?: boolean }) => Promise<void>
+  reloadFilePreview: () => Promise<void>
+  setFilePreviewValue: (value: string) => void
+  setFilePreviewMode: (mode: FilePreviewDisplayMode) => void
+  saveFilePreview: () => Promise<void>
+  removeFilePreviewHistory: (filePath: string) => Promise<void>
+  clearFilePreviewHistory: () => Promise<void>
   sharedDocLinkGroups: SharedDocLinkGroup[]
   sharedDocLinks: SharedDocLink[]
   docLinkLibraryLoaded: boolean

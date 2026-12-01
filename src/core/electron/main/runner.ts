@@ -138,6 +138,8 @@ class ProcessManager {
   private stopping = new Set<string>()
   private resizeCtrls = new Map<string, ResizeController>()
   private outputWindow: BrowserWindow | null = null
+  /** 附加事件接收窗口（如终端独立窗口）：与主窗口同等收到进程输出/状态/清单事件。 */
+  private extraOutputWindows = new Set<BrowserWindow>()
   private capability: Capability
   /** Direct output consumers (e.g. run-task scheduler) independent of the IPC window path. */
   private outputTaps = new Set<(processId: string, data: string) => void>()
@@ -189,6 +191,14 @@ class ProcessManager {
 
   setOutputWindow(win: BrowserWindow | null): void {
     this.outputWindow = win
+  }
+
+  addOutputWindow(win: BrowserWindow): void {
+    this.extraOutputWindows.add(win)
+  }
+
+  removeOutputWindow(win: BrowserWindow): void {
+    this.extraOutputWindows.delete(win)
   }
 
   private getDefaultWslDistro(): string {
@@ -860,19 +870,18 @@ class ProcessManager {
   // ── IPC ─────────────────────────────────────────────────
 
   private send(channel: string, data: unknown): void {
-    const win = this.outputWindow
-    if (!win || win.isDestroyed()) {
-      this.outputWindow = null
-      return
+    const targets: BrowserWindow[] = []
+    if (this.outputWindow) {
+      if (!this.outputWindow.isDestroyed() && !this.outputWindow.webContents.isDestroyed()) targets.push(this.outputWindow)
+      else this.outputWindow = null
     }
-
-    const { webContents } = win
-    if (webContents.isDestroyed()) {
-      this.outputWindow = null
-      return
+    for (const win of this.extraOutputWindows) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) targets.push(win)
+      else this.extraOutputWindows.delete(win)
     }
-
-    webContents.send(channel, data)
+    for (const win of targets) {
+      win.webContents.send(channel, data)
+    }
   }
 }
 

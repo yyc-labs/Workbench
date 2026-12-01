@@ -8,7 +8,7 @@ import type {
   BrowserScreenshotProgress,
   BrowserScreenshotTargetsChanged,
   BrowserScreenshotViewerPayload,
-  MarkdownDocumentOpenRequest,
+  FilePreviewOpenRequest,
   ProjectFileExternalChangeEvent,
   ProjectTreeChangedEvent,
   RequirementFilesChangedEvent,
@@ -114,6 +114,6 @@ export function createSubscriptionApi() {
 
     onGlobalThemeShortcut: (cb: () => void) => subscribeIpcSignal(IPC.GLOBAL_THEME_SHORTCUT, cb),
 
-    onMarkdownDocumentOpenRequested: (cb: (data: MarkdownDocumentOpenRequest) => void) => subscribeIpcEvent(IPC.MARKDOWN_DOCUMENT_OPEN_REQUESTED, cb),
+    onFilePreviewOpenRequested: (cb: (data: FilePreviewOpenRequest) => void) => subscribeIpcEvent(IPC.FILE_PREVIEW_OPEN_REQUESTED, cb),
   }
 }

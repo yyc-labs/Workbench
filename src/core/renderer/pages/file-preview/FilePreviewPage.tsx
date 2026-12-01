@@ -1,0 +1,496 @@
+import type { Editor } from '@milkdown/core'
+import { ChevronLeft, ChevronRight, ExternalLink, FileSearch, FileText, FolderOpen, Menu, RefreshCw, Save, Search, Trash2 } from 'lucide-react'
+import { type MouseEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AppHeaderPortal } from '../../app/AppHeaderSlots'
+import { AppRouteHeader } from '../../components/AppRouteHeader'
+import { ConfirmDialog } from '../../components/ConfirmDialog'
+import { Button } from '../../components/ui/button'
+import { Input } from '../../components/ui/input'
+import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
+import { useI18n } from '../../i18n'
+import { useAppStore } from '../../stores/appStore'
+import type { FilePreviewDisplayMode } from '../../stores/appStore.filePreviewSlice'
+import { splitMarkdownFrontmatterRaw } from '../code/code.frontmatterParser'
+import { FilePreviewCodeSurface, FilePreviewCsvSurface, FilePreviewHtmlSurface, FilePreviewImageSurface, FilePreviewMediaSurface, FilePreviewPdfSurface, useFilePreviewBinarySource } from './filePreviewViewers'
+import { MarkdownDocumentReadOnlyPreview } from './MarkdownDocumentReadOnlyPreview'
+import { MarkdownDocumentRichEditorLazy } from './MarkdownDocumentRichEditor.lazy'
+import { MarkdownDocumentSourceEditor } from './MarkdownDocumentSourceEditor'
+import { MarkdownFormatCascader } from './MarkdownFormatCascader'
+import { MarkdownFrontmatterMetaEditor } from './MarkdownFrontmatterMetaEditor'
+import { getMarkdownDocumentSelectionContext } from './markdownDocumentCommands'
+import { useMarkdownDocumentScrollSync } from './useMarkdownDocumentScrollSync'
+
+const FILE_PREVIEW_SIDEBAR_COLLAPSED_STORAGE_KEY = 'app:file-preview-sidebar-collapsed'
+
+type FormatMenuState = {
+  x: number
+  y: number
+  editor: Editor
+  selectionContext: ReturnType<typeof getMarkdownDocumentSelectionContext>
+}
+
+type RichEditorSession = {
+  key: string
+  initialMarkdown: string
+  sequence: number
+}
+
+function modeLabel(mode: FilePreviewDisplayMode, kind: string, t: ReturnType<typeof useI18n>['t']): string {
+  if (mode === 'split') return t('filePreview.split')
+  if (mode === 'edit') return kind === 'csv' || kind === 'html' ? t('filePreview.source') : t('filePreview.edit')
+  if (mode === 'rich') return t('markdownDocument.rich')
+  if (mode === 'source') return kind === 'markdown' ? t('markdownDocument.source') : t('filePreview.source')
+  if (kind === 'csv') return t('filePreview.table')
+  if (kind === 'html') return t('filePreview.render')
+  return t('filePreview.preview')
+}
+
+export function FilePreviewPage() {
+  const { t, formatDateTime } = useI18n()
+  const goBack = useBackToPreviousRoute('/')
+  const history = useAppStore((state) => state.filePreviewHistory)
+  const active = useAppStore((state) => state.filePreviewActive)
+  const value = useAppStore((state) => state.filePreviewValue)
+  const mode = useAppStore((state) => state.filePreviewMode)
+  const dirty = useAppStore((state) => state.filePreviewDirty)
+  const loading = useAppStore((state) => state.filePreviewLoading)
+  const saving = useAppStore((state) => state.filePreviewSaving)
+  const error = useAppStore((state) => state.filePreviewError)
+  const conflict = useAppStore((state) => state.filePreviewConflict)
+  const compatibility = useAppStore((state) => state.filePreviewCompatibility)
+  const complexity = useAppStore((state) => state.filePreviewComplexity)
+  const setValue = useAppStore((state) => state.setFilePreviewValue)
+  const setMode = useAppStore((state) => state.setFilePreviewMode)
+  const save = useAppStore((state) => state.saveFilePreview)
+  const reload = useAppStore((state) => state.reloadFilePreview)
+  const loadHistory = useAppStore((state) => state.loadFilePreviewHistory)
+  const openFile = useAppStore((state) => state.openFilePreview)
+  const removeHistory = useAppStore((state) => state.removeFilePreviewHistory)
+  const clearHistory = useAppStore((state) => state.clearFilePreviewHistory)
+
+  const pageRootRef = useRef<HTMLDivElement>(null)
+  const editorRef = useRef<HTMLTextAreaElement>(null)
+  const richEditorRef = useRef<Editor | null>(null)
+  const flushRichEditorRef = useRef<(() => string | null) | null>(null)
+  const restoredHistoryRef = useRef(false)
+  const discardingRef = useRef(false)
+  const [query, setQuery] = useState('')
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.localStorage.getItem(FILE_PREVIEW_SIDEBAR_COLLAPSED_STORAGE_KEY) === '1')
+  const [pendingAction, setPendingAction] = useState<(() => void) | null>(null)
+  const [pendingRemovePath, setPendingRemovePath] = useState<string | null>(null)
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const [formatMenu, setFormatMenu] = useState<FormatMenuState | null>(null)
+  const [richEditorSession, setRichEditorSession] = useState<RichEditorSession | null>(null)
+
+  const canEdit = active?.content != null
+  const isDirty = dirty || Boolean(active && active.content !== null && value !== active.content)
+  const binary = useFilePreviewBinarySource(active)
+  const displayName = useMemo(() => (active ? (active.path.split(/[\\/]/).filter(Boolean).pop() ?? active.path) : ''), [active])
+  const scrollMode = mode === 'rich' ? 'preview' : mode === 'source' ? 'edit' : 'split'
+  const { previewRef, handleEditorScroll } = useMarkdownDocumentScrollSync(scrollMode, editorRef, active?.path ?? null)
+
+  // 富文本会话始终基于剥离 frontmatter 后的正文：frontmatter 原样保留，Milkdown 只编辑正文。
+  const richSession = useMemo(() => {
+    if (richEditorSession) return richEditorSession
+    if (mode !== 'rich' || !active) return null
+    const split = splitMarkdownFrontmatterRaw(value)
+    return { key: `${active.path}:${active.mtimeMs}`, initialMarkdown: split.body, sequence: 0 }
+  }, [active, mode, richEditorSession, value])
+  // flush / markdownUpdated 回填时都从最新 value 里取当前 frontmatter，
+  // 这样在富文本模式中对元信息卡片的编辑不会被子序列化覆盖。
+  const valueRef = useRef(value)
+  valueRef.current = value
+  const composeRichValue = useCallback((body: string) => splitMarkdownFrontmatterRaw(valueRef.current).frontmatter + body, [])
+  const handleRichFrontmatterChange = useCallback(
+    (nextFrontmatter: string) => {
+      setValue(nextFrontmatter + splitMarkdownFrontmatterRaw(valueRef.current).body)
+    },
+    [setValue],
+  )
+
+  const flushRichEditor = useCallback(() => {
+    if (mode !== 'rich' || !flushRichEditorRef.current) return
+    const markdown = flushRichEditorRef.current()
+    if (markdown != null) setValue(composeRichValue(markdown))
+  }, [composeRichValue, mode, setValue])
+
+  const availableModes = useMemo<readonly FilePreviewDisplayMode[]>(() => {
+    if (!active) return []
+    if (active.kind === 'markdown') return ['rich', 'source', 'preview', 'split']
+    if (active.kind === 'csv' || active.kind === 'html') return ['preview', 'edit']
+    if (active.kind === 'text') return ['edit']
+    return ['preview']
+  }, [active])
+
+  useEffect(() => {
+    void loadHistory()
+  }, [loadHistory])
+
+  useEffect(() => {
+    window.localStorage.setItem(FILE_PREVIEW_SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed ? '1' : '0')
+  }, [sidebarCollapsed])
+
+  useEffect(() => {
+    if (restoredHistoryRef.current || active || loading || history.length === 0) return
+    restoredHistoryRef.current = true
+    void openFile(history[0].path)
+  }, [active, history, loading, openFile])
+
+  useEffect(() => {
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!isDirty || discardingRef.current) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [isDirty])
+
+  const runWithDirtyConfirmation = useCallback(
+    (action: () => void) => {
+      if (!isDirty) action()
+      else setPendingAction(() => action)
+    },
+    [isDirty],
+  )
+
+  const requestOpen = useCallback((filePath: string, options?: { refreshHistory?: boolean }) => runWithDirtyConfirmation(() => void openFile(filePath, options)), [openFile, runWithDirtyConfirmation])
+
+  useEffect(() => {
+    void window.electronAPI.consumePendingFilePreviewOpen().then((request) => {
+      if (request) requestOpen(request.path, { refreshHistory: true })
+    })
+    return window.electronAPI.onFilePreviewOpenRequested((request) => requestOpen(request.path, { refreshHistory: true }))
+  }, [requestOpen])
+
+  useEffect(() => {
+    const handleShortcut = (event: globalThis.KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return
+      event.preventDefault()
+      if (active && canEdit && isDirty && !saving) {
+        flushRichEditor()
+        void save()
+      }
+    }
+    window.addEventListener('keydown', handleShortcut)
+    return () => window.removeEventListener('keydown', handleShortcut)
+  }, [active, canEdit, flushRichEditor, isDirty, save, saving])
+
+  const handleBack = useCallback(() => {
+    if (window.location.hash === '#file-preview') {
+      runWithDirtyConfirmation(() => {
+        discardingRef.current = true
+        void window.electronAPI.closeWindow()
+      })
+      return
+    }
+    goBack()
+  }, [goBack, runWithDirtyConfirmation])
+
+  const handleOpen = useCallback(async () => {
+    const selected = await window.electronAPI.selectFilePreview()
+    if (selected) runWithDirtyConfirmation(() => void openFile(selected, { refreshHistory: true }))
+  }, [openFile, runWithDirtyConfirmation])
+
+  const handleSave = useCallback(async () => {
+    if (!active || !canEdit || saving) return
+    flushRichEditor()
+    await save()
+  }, [active, canEdit, flushRichEditor, save, saving])
+
+  const handleModeChange = useCallback(
+    (nextMode: FilePreviewDisplayMode) => {
+      if (mode === 'rich' && nextMode !== 'rich') flushRichEditor()
+      if (nextMode === 'rich' && mode !== 'rich' && active) {
+        const split = splitMarkdownFrontmatterRaw(value)
+        setRichEditorSession((session) => {
+          const sequence = (session?.sequence ?? 0) + 1
+          return {
+            key: `${active.path}:${active.mtimeMs}:${sequence}`,
+            initialMarkdown: split.body,
+            sequence,
+          }
+        })
+      }
+      setMode(nextMode)
+    },
+    [active, flushRichEditor, mode, setMode, value],
+  )
+
+  const handleRichContextMenu = useCallback((event: MouseEvent<HTMLDivElement>, editor: Editor, selectionContext: ReturnType<typeof getMarkdownDocumentSelectionContext>) => {
+    event.preventDefault()
+    setFormatMenu({ x: event.clientX, y: event.clientY, editor, selectionContext })
+  }, [])
+
+  const handleBinaryReload = useCallback(() => {
+    binary.reload()
+    setReloadNonce((nonce) => nonce + 1)
+  }, [binary])
+
+  const filteredHistory = useMemo(() => {
+    const normalized = query.trim().toLowerCase()
+    return normalized ? history.filter((item) => `${item.displayName} ${item.path}`.toLowerCase().includes(normalized)) : history
+  }, [history, query])
+
+  const renderContent = () => {
+    if (!active) return null
+    if (active.kind === 'image') return <FilePreviewImageSurface binary={binary} displayName={displayName} />
+    if (active.kind === 'pdf') return <FilePreviewPdfSurface binary={binary} displayName={displayName} reloadKey={reloadNonce} />
+    if (active.kind === 'video' || active.kind === 'audio') return <FilePreviewMediaSurface binary={binary} kind={active.kind} reloadKey={reloadNonce} />
+    if (active.kind === 'text') return <FilePreviewCodeSurface active={active} value={value} onChange={setValue} onSave={() => void handleSave()} />
+    if (active.kind === 'csv') {
+      return mode === 'edit' ? <FilePreviewCodeSurface active={active} value={value} onChange={setValue} onSave={() => void handleSave()} /> : <FilePreviewCsvSurface source={value} path={active.path} />
+    }
+    if (active.kind === 'html') {
+      return mode === 'edit' ? <FilePreviewCodeSurface active={active} value={value} onChange={setValue} onSave={() => void handleSave()} /> : <FilePreviewHtmlSurface html={value} reloadKey={reloadNonce} />
+    }
+    if (mode === 'rich') {
+      return (
+        <Suspense fallback={<div className="flex h-full min-w-0 flex-1 items-center justify-center text-sm text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>}>
+          <MarkdownDocumentRichEditorLazy
+            key={richSession?.key ?? `${active.path}:${active.mtimeMs}`}
+            initialMarkdown={richSession?.initialMarkdown ?? ''}
+            documentPath={active.path}
+            metaSlot={<MarkdownFrontmatterMetaEditor frontmatter={splitMarkdownFrontmatterRaw(value).frontmatter} onChange={handleRichFrontmatterChange} className="markdown-document-rich-meta" />}
+            onEditorChange={(editor) => {
+              richEditorRef.current = editor
+              if (!editor) setFormatMenu(null)
+            }}
+            onMarkdownChange={(markdown) => setValue(composeRichValue(markdown))}
+            onContextMenu={handleRichContextMenu}
+            onDocumentProfileChange={() => undefined}
+            onFlushReady={(flush) => {
+              flushRichEditorRef.current = flush
+            }}
+          />
+        </Suspense>
+      )
+    }
+    if (mode === 'source') {
+      return <MarkdownDocumentSourceEditor editorRef={editorRef} value={value} onChange={(nextValue) => setValue(nextValue)} onScroll={handleEditorScroll} className="markdown-document-editor" />
+    }
+    if (mode === 'split') {
+      return (
+        <>
+          <MarkdownDocumentSourceEditor editorRef={editorRef} value={value} onChange={(nextValue) => setValue(nextValue)} onScroll={handleEditorScroll} className="markdown-document-editor is-split" />
+          <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} className="is-split" />
+        </>
+      )
+    }
+    if (mode === 'edit') {
+      return <FilePreviewCodeSurface active={active} value={value} onChange={setValue} onSave={() => void handleSave()} />
+    }
+    return <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} />
+  }
+
+  return (
+    <div ref={pageRootRef} className="markdown-document-workspace">
+      <AppRouteHeader
+        title={t('filePreview.title')}
+        icon={
+          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px] bg-[color:var(--color-primary)]/12 text-[color:var(--color-primary)]">
+            <FileSearch className="h-3.5 w-3.5" strokeWidth={1.8} />
+          </span>
+        }
+        onBack={handleBack}
+        cardLabel={t('common.pageActions')}
+        titleBadge={isDirty ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[color:var(--color-primary)]" title={t('filePreview.unsaved')} aria-label={t('filePreview.unsaved')} /> : null}
+        renderCard={() => ({
+          center:
+            availableModes.length > 1 ? (
+              <div className="quiet-control flex items-center gap-1 rounded-full border border-[color:var(--color-border)] p-1" role="tablist" aria-label={t('filePreview.displayMode')}>
+                {availableModes.map((item) => (
+                  <button key={item} type="button" role="tab" aria-selected={mode === item} className={mode === item ? 'markdown-document-mode is-active' : 'markdown-document-mode'} onClick={() => handleModeChange(item)}>
+                    {modeLabel(item, active?.kind ?? '', t)}
+                  </button>
+                ))}
+              </div>
+            ) : null,
+          end: (
+            <div className="flex items-center gap-1.5">
+              <Button size="sm" className="h-8 gap-1.5 rounded-full px-3 text-xs" onClick={() => void handleOpen()} title={t('filePreview.open')} aria-label={t('filePreview.open')}>
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span className="app-route-card__label">{t('filePreview.open')}</span>
+              </Button>
+              <button type="button" className="markdown-document-drawer-toggle h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)]" onClick={() => setDrawerOpen((open) => !open)} aria-label={t('filePreview.drawerOpen')} title={t('filePreview.drawerOpen')}>
+                <Menu className="h-3.5 w-3.5" />
+              </button>
+              <Button size="sm" className="h-8 gap-1.5 rounded-full px-3 text-xs" disabled={!active || !canEdit || !isDirty || saving} onClick={() => void handleSave()} title={t('common.save')} aria-label={t('common.save')}>
+                <Save className="h-3.5 w-3.5" />
+                <span className="app-route-card__label">{saving ? t('common.saving') : t('common.save')}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 gap-1.5 rounded-full px-3 text-xs"
+                disabled={!active}
+                onClick={() => {
+                  if (active) void window.electronAPI.openFilePreviewInSystem(active.path)
+                }}
+                title={t('filePreview.openInSystem')}
+                aria-label={t('filePreview.openInSystem')}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </Button>
+              <button
+                type="button"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:opacity-50"
+                disabled={!active || saving}
+                onClick={() => setPendingRemovePath(active?.path ?? null)}
+                title={t('filePreview.removeHistory')}
+                aria-label={t('filePreview.removeHistory')}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ),
+        })}
+      />
+      {active ? (
+        <AppHeaderPortal slot="meta">
+          <span className="window-titlebar__meta-file" title={active.path}>
+            {active.path}
+          </span>
+        </AppHeaderPortal>
+      ) : null}
+      <div className={sidebarCollapsed ? 'markdown-document-body is-sidebar-collapsed' : 'markdown-document-body'}>
+        {!sidebarCollapsed || drawerOpen ? (
+          <aside className={drawerOpen ? 'markdown-document-sidebar surface-card is-open' : 'markdown-document-sidebar surface-card'}>
+            <div className="markdown-document-sidebar-title-row">
+              <span className="text-sm font-medium">{t('filePreview.recent')}</span>
+              <button type="button" className="markdown-document-sidebar-clear" onClick={() => setClearConfirmOpen(true)}>
+                {t('filePreview.clearHistory')}
+              </button>
+            </div>
+            <div className="relative mt-3">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[color:var(--color-muted-foreground)]" />
+              <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('filePreview.search')} className="pl-9" />
+            </div>
+            <div className="mt-3 min-h-0 flex-1 overflow-auto">
+              {filteredHistory.map((item) => (
+                <div key={item.normalizedPath} className={active?.path === item.path ? 'markdown-document-history-item is-active group' : 'markdown-document-history-item group'}>
+                  <button type="button" className="min-w-0 flex-1 text-left" onClick={() => requestOpen(item.path)}>
+                    <div className="truncate text-sm">{item.displayName}</div>
+                    <div className="truncate text-xs text-[color:var(--color-muted-foreground)]" title={item.path}>
+                      {item.path}
+                    </div>
+                    <div className={item.missing ? 'text-[10px] text-[color:var(--color-destructive)]' : 'text-[10px] text-[color:var(--color-muted-foreground)]'}>{item.missing ? t('filePreview.missing') : formatDateTime(item.lastOpenedAt)}</div>
+                  </button>
+                  <button
+                    type="button"
+                    className="opacity-0 transition-opacity group-hover:opacity-100"
+                    aria-label={t('filePreview.removeHistory')}
+                    title={t('filePreview.removeHistory')}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setPendingRemovePath(item.path)
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="markdown-document-sidebar-rail"
+              onClick={() => {
+                setDrawerOpen(false)
+                setSidebarCollapsed(true)
+              }}
+              aria-label={t('filePreview.collapseSidebar')}
+              title={t('filePreview.collapseSidebar')}
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+          </aside>
+        ) : (
+          <button type="button" className="markdown-document-sidebar-rail markdown-document-sidebar-rail--expand" onClick={() => setSidebarCollapsed(false)} aria-label={t('filePreview.expandSidebar')} title={t('filePreview.expandSidebar')}>
+            <ChevronRight className="h-4 w-4" strokeWidth={1.8} />
+            <span className="markdown-document-sidebar-rail-label">{t('common.sidebar.expandShort')}</span>
+          </button>
+        )}
+        <main className="markdown-document-main surface-card">
+          {active ? (
+            <div className="markdown-document-meta">
+              <span className="truncate">{active.path}</span>
+              <span className={isDirty ? 'text-[color:var(--color-primary)]' : ''}>{isDirty ? t('filePreview.unsaved') : t('filePreview.saved')}</span>
+            </div>
+          ) : null}
+          {compatibility?.level === 'normalized' ? <div className="markdown-document-note">{t('markdownDocument.normalizedNotice')}</div> : null}
+          {complexity && complexity.level !== 'normal' ? <div className="markdown-document-note">{complexity.level === 'source-first' ? t('markdownDocument.sourceFirstNotice') : t('markdownDocument.reducedNotice')}</div> : null}
+          {error ? (
+            <div className="markdown-document-error">
+              {conflict ? t('filePreview.conflict') : error}
+              {conflict ? (
+                <Button size="sm" variant="outline" className="ml-3" onClick={() => runWithDirtyConfirmation(() => void reload())}>
+                  {t('filePreview.reload')}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {!active && !loading ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
+              <FileText className="h-10 w-10 text-[color:var(--color-muted-foreground)]" />
+              <p className="max-w-md text-sm text-[color:var(--color-muted-foreground)]">{t('filePreview.empty')}</p>
+              <Button onClick={() => void handleOpen()}>{t('filePreview.open')}</Button>
+            </div>
+          ) : null}
+          {loading ? <div className="flex h-full items-center justify-center text-sm text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div> : null}
+          {active && !loading ? (
+            <div className="markdown-document-content">
+              {renderContent()}
+              {active.kind === 'pdf' || active.kind === 'video' || active.kind === 'audio' || active.kind === 'image' ? (
+                <button type="button" className="markdown-document-sidebar-rail file-preview-reload-rail" onClick={handleBinaryReload} aria-label={t('filePreview.reload')} title={t('filePreview.reload')}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </main>
+      </div>
+      {formatMenu ? <MarkdownFormatCascader x={formatMenu.x} y={formatMenu.y} editor={formatMenu.editor} selectionContext={formatMenu.selectionContext} onClose={() => setFormatMenu(null)} /> : null}
+      <ConfirmDialog
+        open={Boolean(pendingAction)}
+        onClose={() => setPendingAction(null)}
+        onConfirm={() => {
+          const action = pendingAction
+          setPendingAction(null)
+          action?.()
+        }}
+        ariaLabel={t('filePreview.unsavedConfirmTitle')}
+        title={t('filePreview.unsavedConfirmTitle')}
+        description={t('filePreview.unsavedConfirm')}
+        confirmLabel={t('filePreview.discard')}
+      />
+      <ConfirmDialog
+        open={Boolean(pendingRemovePath)}
+        onClose={() => setPendingRemovePath(null)}
+        onConfirm={() => {
+          const path = pendingRemovePath
+          setPendingRemovePath(null)
+          if (path) void removeHistory(path)
+        }}
+        ariaLabel={t('filePreview.removeHistoryConfirmTitle')}
+        title={t('filePreview.removeHistoryConfirmTitle')}
+        description={t('filePreview.removeHistoryConfirm')}
+        confirmLabel={t('filePreview.removeHistory')}
+        confirmVariant="destructive"
+      />
+      <ConfirmDialog
+        open={clearConfirmOpen}
+        onClose={() => setClearConfirmOpen(false)}
+        onConfirm={() => {
+          setClearConfirmOpen(false)
+          void clearHistory()
+        }}
+        ariaLabel={t('filePreview.recent')}
+        title={t('filePreview.recent')}
+        description={t('filePreview.clearHistoryConfirm')}
+        confirmLabel={t('filePreview.clearHistory')}
+      />
+    </div>
+  )
+}

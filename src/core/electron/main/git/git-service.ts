@@ -72,6 +72,9 @@ export function parseGitStashList(raw: string): GitStashEntry[] {
   return entries
 }
 
+// 预检判定用变更文件上限：状态解析本身全量进行，这里只是不让展示截断影响判定。
+const GIT_PRECHECK_CHANGED_FILES_LIMIT = 100_000
+
 export function createGitService(deps: GitServiceDependencies) {
   const getDefaultWslDistro = () => deps.getDefaultWslDistro() || 'Ubuntu'
   const gitCommandRunner = createGitCommandRunner({ getDefaultWslDistro })
@@ -80,7 +83,7 @@ export function createGitService(deps: GitServiceDependencies) {
   // 快照 in-flight 去重（阶段 3 §4.1）：只读并发共享，mutation 写入口失效；light 与 full 不互享。
   const gitSnapshotDedupe = createGitSnapshotDedupe({ readGitRepositorySnapshot, getDefaultWslDistro })
   const readGitSnapshotDeduped = gitSnapshotDedupe.readGitSnapshot
-  const { getGitConflictFile, getGitFileDiff, getGitFileDiffSides, resolveGitConflictFile, setGitFileStage } = createGitFileOperations({
+  const { getGitConflictFile, getGitFileDiff, getGitFileDiffSides, resolveGitConflictFile, setGitFileStage, setGitFilesStage } = createGitFileOperations({
     runner: gitCommandRunner,
     getLocale: deps.getLocale,
     readGitRepositorySnapshot: readGitSnapshotDeduped,
@@ -106,7 +109,9 @@ export function createGitService(deps: GitServiceDependencies) {
 
     // 轻量预检快照（O2）：所有 operation 的预检判定只需要 branch/changedFiles/conflicts，
     // 不需要 recentCommits 与 upstreamOid，跳过两条 log 与 upstream oid 可省约一半进程。
-    const snapshot = await readGitSnapshotDeduped(repoRoot, 'precheck', { lightweight: true })
+    // changedFilesLimit 必须远大于展示上限：超限截断会把 changedFiles 置空，
+    // 让大仓库误报 “There are no staged changes to commit.”（pull/merge 的脏工作区判定同理）。
+    const snapshot = await readGitSnapshotDeduped(repoRoot, 'precheck', { lightweight: true, changedFilesLimit: GIT_PRECHECK_CHANGED_FILES_LIMIT })
     if (!snapshot.isGitRepository) {
       const reason = snapshot.error || translateMain(deps.getLocale(), 'git.notARepository')
       return {
@@ -718,6 +723,7 @@ export function createGitService(deps: GitServiceDependencies) {
     runGitStashAction,
     saveGitStash,
     setGitFileStage,
+    setGitFilesStage,
     getGitFileDiff,
     getGitFileDiffSides,
     getGitConflictFile,

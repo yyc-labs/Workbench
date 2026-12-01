@@ -66,8 +66,8 @@ function GlobalProjectDropListener() {
 
       const markdownPath = [...paths].find((path) => /\.(md|markdown)$/i.test(path))
       if (markdownPath) {
-        // 交给主进程统一路由:存在 Markdown 独立窗口时定向到独立窗口,否则在主窗口打开
-        await window.electronAPI.routeMarkdownDocumentOpen(markdownPath)
+        // 交给主进程统一路由:存在文件预览独立窗口时定向到独立窗口,否则在主窗口打开
+        await window.electronAPI.routeFilePreviewOpen(markdownPath)
       }
 
       for (const path of paths) {

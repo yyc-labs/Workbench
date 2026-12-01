@@ -116,8 +116,8 @@ export interface RequirementFilesChangedEvent {
   projectId: string
 }
 
-/** 生成元信息走哪条通道：模型直连补全，或本机 CLI agent 一次性输出。 */
-export type RequirementGenerationSource = 'model' | 'cli'
+/** 生成元信息走哪条通道：模型直连补全、本机 CLI agent 一次性输出，或不调 AI 只按文本规则猜。 */
+export type RequirementGenerationSource = 'model' | 'cli' | 'none'
 
 export interface RequirementGenerateMetaRequest {
   projectId: string

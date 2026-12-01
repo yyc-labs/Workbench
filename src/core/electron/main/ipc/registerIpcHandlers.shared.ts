@@ -19,8 +19,9 @@ import type { GitService } from '../git/git-service'
 import type { AgentHookGateway } from '../hooks/agent-hook-gateway'
 import type { LearningService } from '../learning/learningService'
 import type { LocalAgentService } from '../local-agent/agent-service'
-import type { MarkdownDocumentOpenRequestStore } from '../markdown-document/markdownDocumentOpenRequest'
 import type { MarkdownDocumentService } from '../markdown-document/markdownDocumentService'
+import type { FilePreviewOpenRequestStore } from '../file-preview/filePreviewOpenRequest'
+import type { FilePreviewService } from '../file-preview/filePreviewService'
 import type { ProcessPortService } from '../process-ports/process-port-service'
 import type { ProjectTreeWatcher } from '../project-file/tree-watcher'
 import { toProjectFileServiceErrorMessage } from '../project-file-service'
@@ -63,6 +64,7 @@ export type RegisterIpcHandlersDependencies = {
   markBrowserScreenshotViewerReady: (senderId: number) => Promise<boolean>
   openAppViewWindow: (viewPath: string) => Promise<boolean>
   hasAppViewWindow: (viewPath: string) => Promise<boolean>
+  navigateMainWindow: (pathname: string) => void
   agentHookGateway: AgentHookGateway
   gitService: GitService
   runtimeService: RuntimeService
@@ -80,8 +82,9 @@ export type RegisterIpcHandlersDependencies = {
   projectTreeWatcher: ProjectTreeWatcher
   transcriptShareService: TranscriptShareService
   markdownDocumentService: MarkdownDocumentService
-  markdownDocumentOpenRequestStore: MarkdownDocumentOpenRequestStore
-  routeMarkdownDocumentOpen: (markdownPath: string) => void
+  filePreviewService: FilePreviewService
+  filePreviewOpenRequestStore: FilePreviewOpenRequestStore
+  routeFilePreviewOpen: (filePath: string) => void
   docLinkLibraryService: DocLinkLibraryService
   quickActionService: QuickActionService
   calendarService: CalendarService

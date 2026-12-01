@@ -52,6 +52,18 @@ test('commit: staged changes commit and commitHead comes from rev-parse HEAD (O1
   assert.equal(result.commitHead, runGit(repo, 'rev-parse', 'HEAD').trim())
 })
 
+test('commit: staged changes beyond the display truncation limit still commit (suppressed snapshot regression)', async (t) => {
+  const repo = createTempRepo(t)
+  // 变更文件数超过快照展示上限（99）时，预检判定不得依赖被截断置空的 changedFiles。
+  for (let i = 0; i < 110; i += 1) {
+    writeFileSync(join(repo, `f${i}.txt`), `content ${i}\n`)
+  }
+  runGit(repo, 'add', '.')
+  const result = await service.runGitOperation({ repoRoot: repo, operation: 'commit', message: 'bulk' })
+  assert.equal(result.ok, true)
+  assert.equal(runGit(repo, 'status', '--porcelain').trim(), '')
+})
+
 test('pull: missing upstream skips (missing-upstream)', async (t) => {
   const repo = createTempRepo(t)
   const result = await service.runGitOperation({ repoRoot: repo, operation: 'pull' })

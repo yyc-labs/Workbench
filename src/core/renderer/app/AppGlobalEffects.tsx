@@ -461,13 +461,13 @@ function AppNavigateListener() {
   return null
 }
 
-function MarkdownDocumentOpenListener() {
+function FilePreviewOpenListener() {
   const navigate = useNavigate()
   useEffect(
     () =>
-      window.electronAPI.onMarkdownDocumentOpenRequested(({ path }) => {
+      window.electronAPI.onFilePreviewOpenRequested(({ path }) => {
         if (!path) return
-        navigate('/markdown')
+        navigate('/preview')
       }),
     [navigate],
   )
@@ -562,6 +562,22 @@ function LocalAgentEventsListener() {
   return null
 }
 
+/**
+ * 终端独立窗口需要的最小效果集：工作区水合 + 进程/清单/任务/运行时事件订阅。
+ * 不包含导航、手势、抽屉等主窗口专属能力。
+ */
+export function TerminalWindowEffects() {
+  return (
+    <>
+      <AppInit />
+      <ProcessOutputListener />
+      <TerminalInventoryListener />
+      <RunTaskProgressListener />
+      <RuntimeStateListener />
+    </>
+  )
+}
+
 export function AppGlobalEffects() {
   return (
     <>
@@ -582,7 +598,7 @@ export function AppGlobalEffects() {
       <MouseGestureNavigatorOverlay />
       <GlobalHomeShortcutListener />
       <AppNavigateListener />
-      <MarkdownDocumentOpenListener />
+      <FilePreviewOpenListener />
       <ProjectRoutePreloader />
       <GlobalThemeShortcutListener />
       <TerminalCollectionShortcutListener />

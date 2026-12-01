@@ -23,6 +23,8 @@ type DetailAiCommitMiddleColumnProps = {
   loadingMoreCommits: boolean
   onLoadMoreCommits: () => void
   logEntries: AiCommitLogEntry[]
+  onUseCommitMessage?: (message: string) => void
+  onCopyCommitPrompt?: () => Promise<boolean>
   preflightItems?: AiCommitPreflightItem[]
   setExpandedCommitHashes: Dispatch<SetStateAction<Set<string>>>
   showCommitHistoryLoading: boolean
@@ -170,8 +172,10 @@ function LogPane({
   aiCommitUndoGraceRemainingSeconds = 0,
   gitErrors = [],
   logEntries,
+  onUseCommitMessage,
+  onCopyCommitPrompt,
   preflightItems = [],
-}: Pick<DetailAiCommitMiddleColumnProps, 'aiCommitBlockedReason' | 'aiCommitStatus' | 'aiCommitStatusText' | 'aiCommitUndoError' | 'aiCommitUndoGraceActive' | 'aiCommitUndoGraceRemainingSeconds' | 'gitErrors' | 'logEntries' | 'preflightItems'>) {
+}: Pick<DetailAiCommitMiddleColumnProps, 'aiCommitBlockedReason' | 'aiCommitStatus' | 'aiCommitStatusText' | 'aiCommitUndoError' | 'aiCommitUndoGraceActive' | 'aiCommitUndoGraceRemainingSeconds' | 'gitErrors' | 'logEntries' | 'onUseCommitMessage' | 'onCopyCommitPrompt' | 'preflightItems'>) {
   const { t } = useI18n()
   const statusTrailing = aiCommitStatusText ? (
     <span className={`inline-flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium ${AI_COMMIT_STATUS_TEXT_CLASS[aiCommitStatus]}`} title={aiCommitStatusText}>
@@ -253,7 +257,7 @@ function LogPane({
             </div>
           </div>
         )}
-        <DetailAiCommitLogFeed entries={logEntries} />
+        <DetailAiCommitLogFeed entries={logEntries} onUseCommitMessage={onUseCommitMessage} onCopyCommitPrompt={onCopyCommitPrompt} />
       </div>
 
       {errorPicker && <DetailAiCommitErrorCopyPopover x={errorPicker.x} y={errorPicker.y} items={errorItems} initialPickedIds={errorPicker.pickedIds} onCopy={copyErrorItems} onClose={() => setErrorPicker(null)} />}
@@ -282,6 +286,8 @@ export function DetailAiCommitMiddleColumn(props: DetailAiCommitMiddleColumnProp
         aiCommitUndoGraceRemainingSeconds={props.aiCommitUndoGraceRemainingSeconds}
         gitErrors={props.gitErrors}
         logEntries={props.logEntries}
+        onUseCommitMessage={props.onUseCommitMessage}
+        onCopyCommitPrompt={props.onCopyCommitPrompt}
         preflightItems={props.preflightItems}
       />
     </div>

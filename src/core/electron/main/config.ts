@@ -828,7 +828,7 @@ function normalizeShortcutPreferences(value: AppConfig['shortcutPreferences'] | 
 function normalizeRequirementDispatchConfig(value: AppConfig['requirementDispatch'] | unknown): RequirementDispatchConfig {
   const raw = value && typeof value === 'object' ? (value as Partial<RequirementDispatchConfig>) : {}
   const defaultAgent = typeof raw.defaultAgent === 'string' ? raw.defaultAgent.trim() : ''
-  const composerSource = raw.composerSource === 'model' || raw.composerSource === 'cli' ? raw.composerSource : undefined
+  const composerSource = raw.composerSource === 'model' || raw.composerSource === 'cli' || raw.composerSource === 'none' ? raw.composerSource : undefined
   const normalized: RequirementDispatchConfig = {}
   if (defaultAgent) normalized.defaultAgent = defaultAgent
   if (composerSource) normalized.composerSource = composerSource

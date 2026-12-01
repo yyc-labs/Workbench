@@ -948,6 +948,11 @@ export function TranscriptPage() {
           onTogglePin={() => togglePin(project.id)}
           onEditMetadata={() => setMetaDialogOpen(true)}
           onOpenRunTasks={() => setRunTasksOpen(true)}
+          activePane="transcript"
+          onOpenPane={(nextPane) => {
+            if (nextPane === 'transcript') return
+            navigate(`/project/${project.id}/${nextPane}`)
+          }}
         />
       )}
 

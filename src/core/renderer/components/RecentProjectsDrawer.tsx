@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { FolderOpen, Search, Trash2, X } from 'lucide-react'
 import { middleTruncatePath, projectDisplayName } from '../lib/projectDisplay'
 import type { AiCommitStatus, CliTool, ProjectInfo } from '../../shared/types'
@@ -120,6 +121,8 @@ const RecentProjectDrawerCard = memo(function RecentProjectDrawerCard({ project,
 })
 
 const RecentProjectsContextMenu = memo(function RecentProjectsContextMenu({ contextMenu, project, onClose, onRequestCloseDrawer, onEditMetadata, onOpenRunConfig }: RecentProjectsContextMenuProps) {
+  const navigate = useNavigate()
+  const updateLastOpened = useAppStore((s) => s.updateLastOpened)
   const stopProject = useAppStore((s) => s.stopProject)
   const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
   const stopAllRunTasks = useAppStore((s) => s.stopAllRunTasks)
@@ -294,6 +297,11 @@ const RecentProjectsContextMenu = memo(function RecentProjectsContextMenu({ cont
         onRequestCloseDrawer()
       }}
       onOpenRunTasks={onOpenRunConfig}
+      onOpenPane={(pane) => {
+        updateLastOpened(project.id)
+        navigate(`/project/${project.id}/${pane}`)
+        onRequestCloseDrawer()
+      }}
       info={info}
     />
   )

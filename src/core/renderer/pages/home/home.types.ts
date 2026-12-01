@@ -1,5 +1,6 @@
-import type { ProjectInfo, ProjectFolder, ProjectTag, StartupDefaultFilter } from '../../../shared/types'
+import type { ProjectFolder, ProjectInfo, ProjectTag, StartupDefaultFilter } from '../../../shared/types'
 import type { ClassifierFilter } from '../../components/WorkspaceClassifierPanel'
+import type { ProjectPane } from '../../lib/projectPaneNavigation'
 
 export interface EnvGroup {
   key: EnvGroupKey
@@ -33,6 +34,6 @@ export type HomeProjectsContentProps = {
   groupedRecentProjects: EnvGroup[]
   filteredProjectsCount: number
   runningCount: number
-  onSelect: (id: string) => void
+  onSelect: (id: string, pane?: ProjectPane) => void
   searchQuery: string
 }

@@ -8,14 +8,18 @@ export const APP_VIEW_WINDOW_HEIGHT = 800
 
 /** 各独立窗口视图的原生窗口标题;同时作为允许打开的视图路径白名单。 */
 export const APP_VIEW_WINDOW_TITLES: Record<string, string> = {
-  '/markdown': 'Markdown Document',
   '/learning': 'Learning Center',
+  '/preview': 'File Preview',
+  '/agents': 'Agents',
+  '/terminals': 'Terminals',
 }
 
 /** 各独立窗口视图对应的 renderer 入口 hash。 */
 export const APP_VIEW_WINDOW_HASHES: Record<string, string> = {
-  '/markdown': 'markdown-document',
   '/learning': 'learning-center',
+  '/preview': 'file-preview',
+  '/agents': 'agents',
+  '/terminals': 'terminals',
 }
 
 export function createAppViewWindow(options: { path: string; theme: ThemeMode; shouldUseDarkColors: boolean }): BrowserWindow {

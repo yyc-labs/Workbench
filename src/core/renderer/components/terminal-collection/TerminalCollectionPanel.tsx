@@ -64,9 +64,11 @@ function statusDotClass(status: string): string {
 interface TerminalCollectionPanelInnerProps {
   /** 项目路由上下文（/project/:projectId）：项目 tab 置顶 + Ctrl+J 聚焦目标。 */
   contextProjectId?: string
+  /** 独立窗口形态：铺满容器、无停靠几何/缩放手柄，关闭按钮改为关窗。 */
+  standalone?: boolean
 }
 
-function TerminalCollectionPanelInner({ contextProjectId }: TerminalCollectionPanelInnerProps) {
+function TerminalCollectionPanelInner({ contextProjectId, standalone }: TerminalCollectionPanelInnerProps) {
   const { t } = useI18n()
   const panelRef = useRef<HTMLDivElement | null>(null)
   const resizeStateRef = useRef<ResizeState | null>(null)
@@ -246,8 +248,8 @@ function TerminalCollectionPanelInner({ contextProjectId }: TerminalCollectionPa
       ref={panelRef}
       // nodrag：面板会盖住标题栏的 -webkit-app-region: drag 区域，而系统拖拽区命中计算不看 z-index，
       // 不显式 no-drag 的话停靠 top/left/right 时右键会弹出窗口系统菜单（最大化等）、点击被拖拽劫持。
-      className="nodrag fixed flex flex-col overflow-hidden rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] shadow-[var(--shadow-popover)]"
-      style={{ ...panelGeometryStyle(floatingPanel.dock, floatingPanel.sizeRatio), zIndex: 9000 }}
+      className={standalone ? 'nodrag absolute inset-0 flex flex-col overflow-hidden bg-[color:var(--color-card)]' : 'nodrag fixed flex flex-col overflow-hidden rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] shadow-[var(--shadow-popover)]'}
+      style={standalone ? undefined : { ...panelGeometryStyle(floatingPanel.dock, floatingPanel.sizeRatio), zIndex: 9000 }}
       onContextMenu={(event) => event.preventDefault()}
     >
       {/* 项目 tab 行：点击切换项目；空白处右键打开位置菜单 */}
@@ -317,7 +319,15 @@ function TerminalCollectionPanelInner({ contextProjectId }: TerminalCollectionPa
           >
             <CircleStop className="h-3.5 w-3.5" />
           </button>
-          <button type="button" className="quiet-control inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]" title={t('terminalCollection.hideTerminal')} onClick={() => void toggleTerminalCollection()}>
+          <button
+            type="button"
+            className="quiet-control inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
+            title={standalone ? t('common.close') : t('terminalCollection.hideTerminal')}
+            onClick={() => {
+              if (standalone) void window.electronAPI.closeWindow()
+              else void toggleTerminalCollection()
+            }}
+          >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -407,8 +417,8 @@ function TerminalCollectionPanelInner({ contextProjectId }: TerminalCollectionPa
         </div>
       </div>
 
-      {/* 停靠态贴边分隔条：默认可见细线，hover / 拖拽高亮 */}
-      {dockStripSide ? (
+      {/* 停靠态贴边分隔条：默认可见细线，hover / 拖拽高亮；独立窗口铺满无需缩放 */}
+      {!standalone && dockStripSide ? (
         <div className="group/resize absolute z-20" style={dockStripSide} onPointerDown={handleResizeStart}>
           <div className={`${dockLineClass} bg-[color:var(--color-border)] transition-[background-color,height,width] group-hover/resize:bg-[color:var(--color-primary)]/55`} />
         </div>

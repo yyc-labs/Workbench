@@ -51,6 +51,36 @@ fileAssociations:
     description: Markdown document
     role: Editor
     icon: icon/Y.ico
+  # 全局文件预览：只注册没有系统默认动作（或默认动作就是“用编辑器打开”）的类型。
+  # 可执行脚本（cmd/bat/ps1/sh…）、网页（html）、表格（csv）、图片/PDF/音视频等
+  # 有自己的原生双击行为（运行、浏览器、照片、播放器），不注册为默认关联；
+  # 应用启动时会把它们补进本应用的“打开方式”候选（见 fileAssociationRepair.ts），
+  # 且这类文件仍可在应用内预览（shared/filePreviewRules.ts 白名单不受影响）。
+  - ext: [mdx, mdc]
+    name: Markdown Document
+    description: Markdown document (preview)
+    role: Viewer
+    icon: icon/Y.ico
+  - ext: [txt, log]
+    name: Text File
+    description: Text file preview
+    role: Viewer
+    icon: icon/Y.ico
+  - ext: [json, jsonc, xml, yml, yaml, toml, ini, conf, env]
+    name: Config File
+    description: Configuration file preview
+    role: Viewer
+    icon: icon/Y.ico
+  - ext: [css, scss, less]
+    name: Stylesheet
+    description: Stylesheet preview
+    role: Viewer
+    icon: icon/Y.ico
+  - ext: [ts, tsx, go, rs, java, kt, kts, c, h, cpp, cc, cxx, hpp, cs, rb, php, swift, sql, vue, svelte, lua, proto, graphql, yscene]
+    name: Source Code
+    description: Source code preview
+    role: Viewer
+    icon: icon/Y.ico
 
 nsis:
   oneClick: false

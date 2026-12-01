@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { defaultAiRuntimeProfiles, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
-import { resolveRequirementCliTarget, resolveRequirementModelTarget } from '../../shared/requirement/requirementSources'
+import { heuristicsRequirementMeta } from '../../shared/requirement/requirementMeta'
+import { resolveRequirementCliTarget, resolveRequirementManualTarget, resolveRequirementModelTarget } from '../../shared/requirement/requirementSources'
 import type { Requirement, RequirementDispatchResult, RequirementGeneratedMeta, RequirementGenerationSource, RequirementPriority, RequirementScheduleMode, RequirementStatus } from '../../shared/types/requirement'
 import { ModalShell } from '../components/ModalShell'
 import { ProjectRouteHeader } from '../components/ProjectRouteHeader'
@@ -455,6 +456,14 @@ export function RequirementsPage() {
         return
       }
       const requestId = `gen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      // 手动通道不调任何 AI：直接按文本规则猜一份预填值，开进选择区让用户改完保存。
+      if (composerSource === 'none') {
+        setGeneration({ draft, description: draft.prompt, error: null, fallback: heuristicsRequirementMeta(draft.prompt), raw: null })
+        const manualTarget: RequirementViewTarget = { kind: 'aiDraft', id: AI_DRAFT_TARGET_ID, label: t('requirement.generate.manualTabLabel') }
+        setViewTarget(manualTarget)
+        setViewHistory(pushViewHistory(projectId, manualTarget))
+        return
+      }
       inflightGenerateRef.current = { requestId, draft }
       setGenerating(true)
       // 模型看不到粘贴的图片，所以只喂正文文本；附件引用已在 draft.contentMd 里，落盘时保留。
@@ -510,12 +519,14 @@ export function RequirementsPage() {
     () => ({
       cli: resolveRequirementCliTarget(composerAgentProfiles, composerAgentProfileId || configuredDispatchAgent || undefined),
       model: resolveRequirementModelTarget(aiCommit),
+      none: resolveRequirementManualTarget(),
     }),
     [aiCommit, composerAgentProfileId, composerAgentProfiles, configuredDispatchAgent],
   )
 
   const handleOpenComposerSourceSettings = useCallback(
     (source: RequirementGenerationSource) => {
+      if (source === 'none') return
       navigate(source === 'cli' ? '/settings/runtime' : '/settings/ai')
     },
     [navigate],

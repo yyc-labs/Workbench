@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, Code2, FileText, FileType2, FolderOpen, GraduationCap, Home, type LucideIcon, Map, Route as RouteIcon, Search, Settings, X } from 'lucide-react'
+import { ArrowRight, Bot, Code2, FileSearch, FileText, FolderOpen, GraduationCap, Home, type LucideIcon, Map, Route as RouteIcon, Search, Settings, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import type { ProjectInfo } from '../../shared/types'
@@ -11,7 +11,7 @@ import { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS, type Section } from '../pa
 import { useAppStore } from '../stores/appStore'
 
 type RouteCatalogGroupId = 'base' | 'project' | 'settings'
-type RouteCatalogIconName = 'home' | 'learning' | 'markdown' | 'project' | 'code' | 'ai' | 'transcript' | 'settings' | 'route'
+type RouteCatalogIconName = 'home' | 'learning' | 'preview' | 'project' | 'code' | 'ai' | 'transcript' | 'settings' | 'route'
 type ProjectPaneRoute = 'code' | 'aicommit' | 'transcript'
 
 type RouteCatalogEntry = {
@@ -39,7 +39,7 @@ type RouteCatalogProject = Pick<ProjectInfo, 'id' | 'path' | 'name' | 'customNam
 const routeIconMap: Record<RouteCatalogIconName, LucideIcon> = {
   home: Home,
   learning: GraduationCap,
-  markdown: FileType2,
+  preview: FileSearch,
   project: FolderOpen,
   code: Code2,
   ai: Bot,
@@ -164,13 +164,13 @@ function RouteCatalogDialog({ open, onClose }: { open: boolean; onClose: () => v
         targetPath: '/learning',
       },
       {
-        id: 'markdown',
+        id: 'preview',
         groupId: 'base',
-        icon: 'markdown',
-        label: t('common.routeCatalog.routes.markdownLabel'),
-        pattern: '/markdown',
-        description: t('common.routeCatalog.routes.markdownDescription'),
-        targetPath: '/markdown',
+        icon: 'preview',
+        label: t('common.routeCatalog.routes.previewLabel'),
+        pattern: '/preview',
+        description: t('common.routeCatalog.routes.previewDescription'),
+        targetPath: '/preview',
       },
     ]
 

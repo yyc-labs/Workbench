@@ -5,6 +5,7 @@ import { codeMessages } from './messages/code'
 import { commonMessages } from './messages/common'
 import { detailMessages } from './messages/detail'
 import { docsAndCommandsMessages } from './messages/docsAndCommands'
+import { filePreviewMessages } from './messages/filePreview'
 import { learningMessages } from './messages/learning'
 import { localAgentMessages } from './messages/localAgent'
 import { markdownDocumentMessages } from './messages/markdownDocument'
@@ -32,6 +33,7 @@ function mergeLocaleMessages(locale: ResolvedLocale) {
     { runTasks: detailMessages[locale].runTasks },
     { learning: learningMessages[locale].learning },
     { markdownDocument: markdownDocumentMessages[locale].markdownDocument },
+    { filePreview: filePreviewMessages[locale].filePreview },
     {
       projectMeta: projectMessages[locale].projectMeta,
       workspaceManager: projectMessages[locale].workspaceManager,

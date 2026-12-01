@@ -1,6 +1,7 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AiCommitConfig, AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoResult, AiCommitUndoState } from '../../../shared/types'
 import { translateCurrent } from '../../i18n'
+import { copyTextToClipboard } from '../code/code.clipboard'
 import { useAppStore } from '../../stores/appStore'
 import { applyStep, BASE_AI_STEPS, clampMaxBullets, clampSplitMaxBatches, createBaseAiSteps, finalizeFlowAsSuccess, getFocusedStepKey, parseAiFlowLine, restoreAiState } from './detail.aiFlow'
 import type { AiCommitStatus, AiFlowNode, AiStepKey, AiStepState, DetailGitRepositoryList, DetailGitRepositorySummary, DetailGitSnapshot } from './detail.types'
@@ -76,6 +77,8 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
   const quickConfigRef = useRef<HTMLDivElement | null>(null)
   const quickButtonRef = useRef<HTMLButtonElement | null>(null)
   const gitSnapshotRequestSeqRef = useRef(0)
+  // 镜像当前快照供 refreshGitSnapshot 读取：不进 useCallback 依赖，避免快照更新触发刷新 effect 造成自激循环。
+  const gitSnapshotRef = useRef<DetailGitSnapshot | null>(null)
   // 变更文件列表展示上限（应用级设置）：透传给主进程快照读取，超过上限仅显示计数
   const gitChangedFilesLimit = useAppStore((state) => state.config.gitChangedFilesLimit)
 
@@ -123,6 +126,10 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     setAiCommitUndoRemainingMs(Math.max(0, availableUndo.expiresAt - now))
     setAiCommitUndoEffectiveRemainingMs(Math.max(0, getUndoEffectiveExpiresAt(availableUndo) - now))
   }, [])
+
+  useEffect(() => {
+    gitSnapshotRef.current = gitSnapshot
+  }, [gitSnapshot])
 
   useEffect(() => {
     gitSnapshotRequestSeqRef.current += 1
@@ -409,9 +416,12 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     const requestSeq = gitSnapshotRequestSeqRef.current + 1
     gitSnapshotRequestSeqRef.current = requestSeq
     const traceStartedAt = beginGitTraceTiming()
+    // 分层加载（阶段 3 §4.2）只对「同仓库且历史区已有数据」的刷新生效：
+    // 切换仓库或首屏时界面没有可沿用的历史，full 快照必须立即拉取，否则历史区长时间空转，像没跟着切换。
+    const previousSnapshot = gitSnapshotRef.current
+    const canDeferFull = Boolean(previousSnapshot && previousSnapshot.repoRoot === selectedGitRepository.repoRoot && previousSnapshot.snapshotKind === 'full' && previousSnapshot.recentCommits.length > 0)
     try {
-      // 分层加载（阶段 3 §4.2）：先 light 快照更新状态区（省两条 log），到达即结束骨架；
-      // full 快照推迟到主线程空闲再拉，历史区沿用旧数据避免闪烁。
+      // 先 light 快照更新状态区（省两条 log），到达即结束骨架。
       // 两份快照的重渲染都包进 startTransition：大列表渲染可被鼠标/手势等输入打断。
       if (typeof api.getGitRepositorySnapshotLight === 'function') {
         const light = await api.getGitRepositorySnapshotLight(selectedGitRepository.repoRoot, gitChangedFilesLimit)
@@ -424,8 +434,10 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
         setGitSnapshotError(selectedGitRepository.isGitRepository === false ? null : (light.error ?? null))
         setGitSnapshotLoading(false)
       }
-      await waitUntilIdle()
-      if (requestSeq !== gitSnapshotRequestSeqRef.current) return
+      if (canDeferFull) {
+        await waitUntilIdle()
+        if (requestSeq !== gitSnapshotRequestSeqRef.current) return
+      }
       const result = await api.getGitRepositorySnapshot(selectedGitRepository.repoRoot, gitChangedFilesLimit)
       if (requestSeq !== gitSnapshotRequestSeqRef.current) return
       startTransition(() => {
@@ -593,6 +605,19 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     setQuickConfigOpen(false)
   }, [aiCommitConfig, quickMaxBulletsNumber, quickSplit, quickSplitMaxBatchesNumber])
 
+  /** 复制本次通道真正会用的提示词：失败或不想跑本机 AI 时，可拿去网页版模型手动产出提交信息。 */
+  const copyCommitPrompt = useCallback(async (): Promise<boolean> => {
+    const api = window.electronAPI
+    if (!activeRepoRoot || typeof api?.getAiCommitPrompt !== 'function') return false
+    try {
+      const result = await api.getAiCommitPrompt(activeRepoRoot)
+      if (!result.ok || !result.prompt) return false
+      return await copyTextToClipboard(result.prompt)
+    } catch {
+      return false
+    }
+  }, [activeRepoRoot])
+
   const statusText = !aiCommitStatusResolved
     ? translateCurrent('common.loading')
     : aiCommitStatus === 'running'
@@ -671,6 +696,7 @@ export function useAiCommitFlow({ projectId, projectPath, toolProcessId, aiCommi
     handleUndoAiCommit,
     runWithQuickConfig,
     saveQuickConfigAsDefault,
+    copyCommitPrompt,
     statusText,
     aiCommitStatusResolved,
     flowNodes,

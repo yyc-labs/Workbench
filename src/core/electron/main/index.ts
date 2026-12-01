@@ -14,11 +14,14 @@ import { WORKSPACE_PERSISTENCE_FLUSH_TIMEOUT_MS } from './config/workspace-persi
 import { DocLinkLibraryRepository } from './doc-link-library/docLinkLibraryRepository'
 import { DocLinkLibrarySecretStore } from './doc-link-library/docLinkLibrarySecretStore'
 import { DocLinkLibraryService } from './doc-link-library/docLinkLibraryService'
+import { FilePreviewOpenRequestStore, parseFilePreviewOpenRequest } from './file-preview/filePreviewOpenRequest'
+import { repairHijackedFileAssociations, registerPreviewOpenWithCandidates } from './file-preview/fileAssociationRepair'
+import { FilePreviewRepository } from './file-preview/filePreviewRepository'
+import { FilePreviewService } from './file-preview/filePreviewService'
 import { IPC } from './ipc'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
 import { isSilentAutostartLaunch, isWindowsAutostartLaunch, syncWindowsLaunchOnLogin } from './launchOnLogin'
 import { resolveMainLocale, translateMain } from './mainI18n'
-import { MarkdownDocumentOpenRequestStore, parseMarkdownDocumentOpenRequest } from './markdown-document/markdownDocumentOpenRequest'
 import { MarkdownDocumentRepository } from './markdown-document/markdownDocumentRepository'
 import { MarkdownDocumentService } from './markdown-document/markdownDocumentService'
 import { registerYycWorkbenchHandler, registerYycWorkbenchScheme } from './project-file/project-file-protocol'
@@ -69,8 +72,9 @@ let yworkbenchHelpPasteInFlight = false
 const shouldStartHiddenToTray = isSilentAutostartLaunch(process.argv)
 const shouldUseTrayLifecycle = process.platform === 'win32'
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
-const markdownDocumentOpenRequestStore = new MarkdownDocumentOpenRequestStore()
-markdownDocumentOpenRequestStore.setFromArgv(process.argv)
+// 冷启动双击文件的系统打开统一交给全局文件预览页消费（Markdown 预览已并入文件预览）。
+const filePreviewOpenRequestStore = new FilePreviewOpenRequestStore()
+filePreviewOpenRequestStore.setFromArgv(process.argv)
 // 快捷操作启动路由：模块顶层即捕获冷启动 argv（窗口/服务尚不存在），
 // 热启动（second-instance）与冷启动共用同一入口；服务就绪后 markReady 统一分发。
 const quickActionLaunchRouter = createQuickActionLaunchRouter({
@@ -115,6 +119,7 @@ const services = createAppServices({
   emitTranscriptImported,
 })
 const markdownDocumentService = new MarkdownDocumentService(new MarkdownDocumentRepository(app.getPath('userData')), () => mainWindow)
+const filePreviewService = new FilePreviewService(new FilePreviewRepository(app.getPath('userData')), () => mainWindow)
 const docLinkLibraryService = new DocLinkLibraryService(new DocLinkLibraryRepository(app.getPath('userData')), new DocLinkLibrarySecretStore())
 const {
   gitService,
@@ -292,16 +297,26 @@ function showTranscriptCaptureWindow(options: { focus?: boolean } = {}): void {
   })
 }
 
+/** 视图事件统一扇出：主窗口 + 全部存活独立窗口（终端独立窗口依赖这些事件维持面板数据）。 */
+function sendToWorkbenchWindows(channel: string, payload?: unknown): void {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload)
+  }
+  for (const viewWindow of appViewWindows.values()) {
+    if (!viewWindow.isDestroyed() && !viewWindow.webContents.isDestroyed()) viewWindow.webContents.send(channel, payload)
+  }
+}
+
 function emitRuntimeStateChanged(payload: { reason: string; projectId?: string; sessionName?: string }): void {
-  mainWindow?.webContents.send(IPC.RUNTIME_STATE_CHANGED, payload)
+  sendToWorkbenchWindows(IPC.RUNTIME_STATE_CHANGED, payload)
 }
 
 function emitRunTaskProgress(event: RunTaskProgressEvent): void {
-  mainWindow?.webContents.send(IPC.RUN_TASK_PROGRESS, event)
+  sendToWorkbenchWindows(IPC.RUN_TASK_PROGRESS, event)
 }
 
 function emitRunTaskConfigChanged(projectPath: string): void {
-  mainWindow?.webContents.send(IPC.RUN_TASK_CONFIG_CHANGED, projectPath)
+  sendToWorkbenchWindows(IPC.RUN_TASK_CONFIG_CHANGED, projectPath)
 }
 
 function emitTranscriptImported(payload: TranscriptImportedEvent): void {
@@ -601,7 +616,10 @@ function openAppViewWindow(viewPath: string): Promise<boolean> {
   const config = loadConfig()
   const viewWindow = createAppViewWindow({ path: viewPath, theme: config.theme, shouldUseDarkColors: nativeTheme.shouldUseDarkColors })
   appViewWindows.set(viewPath, viewWindow)
+  // 终端独立窗口要直接收进程输出/状态/清单事件，否则面板里是断流的空壳。
+  if (viewPath === '/terminals') processManager?.addOutputWindow(viewWindow)
   viewWindow.on('closed', () => {
+    if (viewPath === '/terminals') processManager?.removeOutputWindow(viewWindow)
     if (appViewWindows.get(viewPath) === viewWindow) appViewWindows.delete(viewPath)
   })
   viewWindow.once('ready-to-show', () => {
@@ -628,18 +646,18 @@ function hasAppViewWindow(viewPath: string): Promise<boolean> {
 }
 
 /**
- * 全局 Markdown 文档打开请求的路由:优先送到已存在的 Markdown 独立窗口,否则回落到主窗口。
- * 事件定向送达后立即清空待处理路径,避免主窗口后续挂载 markdown 页面时重复消费造成双开编辑。
+ * 全局文件预览打开请求的路由：优先送到已存在的预览独立窗口，否则回落到主窗口。
+ * 事件定向送达后立即清空待处理路径，避免主窗口后续挂载预览页面时重复消费造成双开。
  */
-function routeMarkdownDocumentOpenRequest(markdownPath: string): void {
-  if (!parseMarkdownDocumentOpenRequest([markdownPath])) return
-  markdownDocumentOpenRequestStore.setFromArgv([markdownPath])
+function routeFilePreviewOpenRequest(filePath: string): void {
+  if (!parseFilePreviewOpenRequest([filePath])) return
+  filePreviewOpenRequestStore.setFromArgv([filePath])
 
-  const markdownViewWindow = appViewWindows.get('/markdown')
-  if (markdownViewWindow && !markdownViewWindow.isDestroyed() && !markdownViewWindow.webContents.isLoading()) {
-    ensureWindowVisible(markdownViewWindow)
-    markdownViewWindow.webContents.send(IPC.MARKDOWN_DOCUMENT_OPEN_REQUESTED, { path: markdownPath })
-    markdownDocumentOpenRequestStore.consume()
+  const previewViewWindow = appViewWindows.get('/preview')
+  if (previewViewWindow && !previewViewWindow.isDestroyed() && !previewViewWindow.webContents.isLoading()) {
+    ensureWindowVisible(previewViewWindow)
+    previewViewWindow.webContents.send(IPC.FILE_PREVIEW_OPEN_REQUESTED, { path: filePath })
+    filePreviewOpenRequestStore.consume()
     return
   }
 
@@ -648,7 +666,7 @@ function routeMarkdownDocumentOpenRequest(markdownPath: string): void {
   }
   showMainWindowFromTray()
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
-    mainWindow.webContents.send(IPC.MARKDOWN_DOCUMENT_OPEN_REQUESTED, { path: markdownPath })
+    mainWindow.webContents.send(IPC.FILE_PREVIEW_OPEN_REQUESTED, { path: filePath })
   }
 }
 
@@ -808,9 +826,10 @@ registerAppLifecycle(app, {
     // 不聚焦主窗口：open-project / run-task 内部自行 ensureWindowVisible，
     // open-path / open-url 只打开目标，不应抢占焦点（路由不接管焦点）。
     if (quickActionLaunchRouter.handleArgv(argv)) return
-    const markdownPath = parseMarkdownDocumentOpenRequest(argv)
-    if (markdownPath) {
-      routeMarkdownDocumentOpenRequest(markdownPath)
+    // 系统“打开方式”进入的文件统一路由到全局文件预览（含 .md，替代原 Markdown 路由）。
+    const filePreviewPath = parseFilePreviewOpenRequest(argv)
+    if (filePreviewPath) {
+      routeFilePreviewOpenRequest(filePreviewPath)
       return
     }
     showMainWindowFromTray()
@@ -848,6 +867,11 @@ if (process.platform === 'win32' && app.isPackaged) {
 
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return
+
+  // 早期安装包抢注了 cmd/html/图片等的系统默认关联，启动时静默修复回原生行为；
+  // 同时把本应用注册为这些后缀「打开方式」的候选（不抢默认双击）。
+  repairHijackedFileAssociations()
+  if (app.isPackaged) registerPreviewOpenWithCandidates(app.getPath('exe'))
 
   const bootConfig = loadConfig()
   try {
@@ -926,6 +950,7 @@ app.whenReady().then(async () => {
               markBrowserScreenshotViewerReady,
               openAppViewWindow,
               hasAppViewWindow,
+              navigateMainWindow,
               agentHookGateway,
               gitService,
               runtimeService,
@@ -940,8 +965,9 @@ app.whenReady().then(async () => {
               projectTreeWatcher,
               transcriptShareService,
               markdownDocumentService,
-              markdownDocumentOpenRequestStore,
-              routeMarkdownDocumentOpen: routeMarkdownDocumentOpenRequest,
+              filePreviewService,
+              filePreviewOpenRequestStore,
+              routeFilePreviewOpen: routeFilePreviewOpenRequest,
               docLinkLibraryService,
               quickActionService,
               calendarService,

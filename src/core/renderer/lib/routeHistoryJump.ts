@@ -35,14 +35,14 @@ function paneOf(pathname: string): string | null {
 }
 
 /**
- * 路由结构轴：首页 → 当前项目的各个面板（PROJECT_PANES） → 学习中心 → Markdown 文档 → 设置。
+ * 路由结构轴：首页 → 当前项目的各个面板（PROJECT_PANES） → 学习中心 → 文件预览 → 设置。
  * 历史用完之后，轨道沿这条轴继续补目标，用户往任一方向滑都能落到一个真实存在的页面。
  */
 function structureAxis(currentPath: string): string[] {
   const projectId = getProjectIdFromPath(currentPath)
   const pane = paneOf(currentPath)
   const panes = projectId && pane ? PROJECT_PANES.map((item) => `/project/${projectId}/${item}`) : []
-  return ['/', ...panes, '/learning', '/markdown', `/settings/${DEFAULT_SETTINGS_SECTION}`]
+  return ['/', ...panes, '/learning', '/preview', `/settings/${DEFAULT_SETTINGS_SECTION}`]
 }
 
 function toStructureTarget(path: string, currentProjectId: string | undefined): HistoryJumpTarget {

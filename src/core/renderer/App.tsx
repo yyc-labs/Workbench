@@ -5,7 +5,19 @@ import { AppHeaderSlotsProvider } from './app/AppHeaderSlots'
 import { AppWindowTitleBar, WindowTitleSync } from './app/AppWindowTitleBar'
 import { TerminalCollectionLayer } from './components/terminal-collection/TerminalCollectionLayer'
 import { useI18n } from './i18n'
-import { loadAgentPageModule, loadDetailPageModule, loadGlobalAgentsPageModule, loadHomePageModule, loadLearningCenterPageModule, loadMarkdownDocumentPageModule, loadRequirementsPageModule, loadSessionsPageModule, loadSettingsPageModule, loadTranscriptPageModule, preloadProjectPane } from './lib/projectPagePreload'
+import {
+  loadAgentPageModule,
+  loadDetailPageModule,
+  loadFilePreviewPageModule,
+  loadGlobalAgentsPageModule,
+  loadHomePageModule,
+  loadLearningCenterPageModule,
+  loadRequirementsPageModule,
+  loadSessionsPageModule,
+  loadSettingsPageModule,
+  loadTranscriptPageModule,
+  preloadProjectPane,
+} from './lib/projectPagePreload'
 import { DEFAULT_SETTINGS_SECTION } from './pages/settings/settings.types'
 
 const HomePage = lazy(() => loadHomePageModule().then((module) => ({ default: module.HomePage })))
@@ -17,7 +29,7 @@ const AgentPage = lazy(() => loadAgentPageModule().then((module) => ({ default: 
 const GlobalAgentsPage = lazy(() => loadGlobalAgentsPageModule().then((module) => ({ default: module.GlobalAgentsPage })))
 const SettingsPage = lazy(() => loadSettingsPageModule().then((module) => ({ default: module.SettingsPage })))
 const LearningCenterPage = lazy(() => loadLearningCenterPageModule().then((module) => ({ default: module.LearningCenterPage })))
-const MarkdownDocumentPage = lazy(() => loadMarkdownDocumentPageModule().then((module) => ({ default: module.MarkdownDocumentPage })))
+const FilePreviewPage = lazy(() => loadFilePreviewPageModule().then((module) => ({ default: module.FilePreviewPage })))
 
 function AppRouteFallback() {
   const { t } = useI18n()
@@ -84,7 +96,7 @@ export function App() {
                 <Route path="/" element={<HomePage />} />
                 <Route path="/learning" element={<LearningCenterRoute />} />
                 <Route path="/agents" element={<GlobalAgentsRoute />} />
-                <Route path="/markdown" element={<MarkdownDocumentPage />} />
+                <Route path="/preview" element={<FilePreviewPage />} />
                 <Route path="/project/:projectId" element={<Navigate to="code" replace />} />
                 <Route path="/project/:projectId/transcript" element={<ProjectTranscriptRoute />} />
                 <Route path="/project/:projectId/sessions" element={<ProjectSessionsRoute />} />

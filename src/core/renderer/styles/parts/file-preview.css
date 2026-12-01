@@ -1,0 +1,114 @@
+.file-preview-state {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  font-size: 13px;
+  color: var(--color-muted-foreground);
+}
+.file-preview-image-wrap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+.file-preview-pdf-wrap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  background: var(--color-background-subtle);
+}
+.file-preview-pdf-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--color-background) 78%, transparent);
+}
+.file-preview-media-wrap {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.file-preview-media {
+  max-width: 100%;
+  max-height: 100%;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-card);
+}
+.file-preview-audio {
+  width: 100%;
+  max-width: 480px;
+}
+.file-preview-html-frame {
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: var(--color-card);
+}
+.file-preview-code-surface {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+.file-preview-code-surface.is-split {
+  flex-basis: 50%;
+}
+.file-preview-csv-wrap {
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  padding: 16px 20px;
+}
+.file-preview-csv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.file-preview-csv-table th,
+.file-preview-csv-table td {
+  border: 1px solid var(--color-border);
+  padding: 6px 10px;
+  text-align: left;
+  white-space: pre-wrap;
+}
+.file-preview-csv-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--color-card);
+  color: var(--color-muted-foreground);
+  font-weight: 600;
+}
+.file-preview-csv-truncated {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+}
+/* 二进制预览的刷新悬浮轨：借用侧栏轨的卡片质感，钉在内容区右下角。 */
+.file-preview-reload-rail {
+  top: auto;
+  right: 16px;
+  bottom: 16px;
+  transform: none;
+}
+.file-preview-reload-rail:active {
+  transform: scale(0.94);
+}
