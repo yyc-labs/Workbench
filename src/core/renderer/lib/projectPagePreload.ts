@@ -11,6 +11,8 @@ type CodeWorkspacePanelModule = typeof import('../pages/code/CodeWorkspacePanel'
 type DetailAiCommitPaneHostModule = typeof import('../pages/detail/DetailAiCommitPaneHost')
 type SessionsPageModule = typeof import('../pages/sessions/SessionsPage')
 type RequirementsPageModule = typeof import('../pages/RequirementsPage')
+type AgentPageModule = typeof import('../pages/agent/AgentPage')
+type GlobalAgentsPageModule = typeof import('../pages/agents/GlobalAgentsPage')
 type MonacoPreloadModule = typeof import('./monacoPreload')
 
 const NOOP_PRELOAD_HANDLE: ProjectPanePreloadHandle = { cancel() {} }
@@ -26,6 +28,8 @@ let learningCenterPageModulePromise: Promise<LearningCenterPageModule> | null = 
 let markdownDocumentPageModulePromise: Promise<MarkdownDocumentPageModule> | null = null
 let sessionsPageModulePromise: Promise<SessionsPageModule> | null = null
 let requirementsPageModulePromise: Promise<RequirementsPageModule> | null = null
+let agentPageModulePromise: Promise<AgentPageModule> | null = null
+let globalAgentsPageModulePromise: Promise<GlobalAgentsPageModule> | null = null
 let codeWorkspacePanelModulePromise: Promise<CodeWorkspacePanelModule> | null = null
 let detailAiCommitPaneHostModulePromise: Promise<DetailAiCommitPaneHostModule> | null = null
 let monacoPreloadModulePromise: Promise<MonacoPreloadModule> | null = null
@@ -72,6 +76,16 @@ export function loadRequirementsPageModule(): Promise<RequirementsPageModule> {
   return requirementsPageModulePromise
 }
 
+export function loadAgentPageModule(): Promise<AgentPageModule> {
+  agentPageModulePromise ??= import('../pages/agent/AgentPage')
+  return agentPageModulePromise
+}
+
+export function loadGlobalAgentsPageModule(): Promise<GlobalAgentsPageModule> {
+  globalAgentsPageModulePromise ??= import('../pages/agents/GlobalAgentsPage')
+  return globalAgentsPageModulePromise
+}
+
 export function loadCodeWorkspacePanelModule(): Promise<CodeWorkspacePanelModule> {
   codeWorkspacePanelModulePromise ??= import('../pages/code/CodeWorkspacePanel').then((module) => {
     // code 工作区是默认页：加载完成后趁空闲预热其余项目页路由模块，
@@ -94,6 +108,7 @@ function scheduleSecondaryProjectPageWarmup(): void {
     void loadTranscriptPageModule()
     void loadSessionsPageModule()
     void loadRequirementsPageModule()
+    void loadAgentPageModule()
   }
 
   if (typeof window === 'undefined') {
@@ -205,6 +220,11 @@ function preloadProjectPaneNow(activePane: ProjectPaneTab): void {
 
   if (activePane === 'requirements') {
     void loadRequirementsPageModule()
+    return
+  }
+
+  if (activePane === 'agent') {
+    void loadAgentPageModule()
     return
   }
 

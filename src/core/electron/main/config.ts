@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'path'
 import { defaultAiRuntimeProfileIdForCli, defaultAiRuntimeProfiles, isCliTool } from '../../shared/aiRuntimeProfiles'
 import { getCodexScopeCacheKey } from '../../shared/codexScope'
 import { type ConfigRecoveryInfo, CURRENT_CONFIG_SCHEMA_VERSION } from '../../shared/configSchema'
+import { DEFAULT_LOCAL_AGENT_CONFIG, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS } from '../../shared/projectDocLinks'
 import type {
   AgentLogsConfig,
@@ -180,6 +181,7 @@ const DEFAULT_CONFIG: AppConfig = {
   agentHooks: DEFAULT_AGENT_HOOK_CONFIG,
   agentLogs: DEFAULT_AGENT_LOGS_CONFIG,
   aiGateway: defaultAiGatewayConfig(),
+  localAgent: DEFAULT_LOCAL_AGENT_CONFIG,
   browserAi: DEFAULT_BROWSER_AI_CONFIG,
   shortcutPreferences: DEFAULT_SHORTCUT_PREFERENCES,
   quickActions: DEFAULT_QUICK_ACTIONS,
@@ -962,6 +964,7 @@ export function loadConfig(): AppConfig {
       agentHooks: normalizeAgentHookConfig(parsed.agentHooks),
       agentLogs: normalizeAgentLogsConfig(parsed.agentLogs),
       aiGateway: normalizeAiGatewayConfig(parsed.aiGateway),
+      localAgent: normalizeLocalAgentConfig(parsed.localAgent),
       browserAi: normalizeBrowserAiConfig(parsed.browserAi),
       shortcutPreferences: normalizeShortcutPreferences(parsed.shortcutPreferences),
       requirementDispatch: normalizeRequirementDispatchConfig(parsed.requirementDispatch),
@@ -1018,6 +1021,7 @@ export function loadConfig(): AppConfig {
       agentHooks: normalizeAgentHookConfig(DEFAULT_CONFIG.agentHooks),
       agentLogs: normalizeAgentLogsConfig(DEFAULT_CONFIG.agentLogs),
       aiGateway: normalizeAiGatewayConfig(DEFAULT_CONFIG.aiGateway),
+      localAgent: normalizeLocalAgentConfig(DEFAULT_CONFIG.localAgent),
       browserAi: normalizeBrowserAiConfig(DEFAULT_CONFIG.browserAi),
       shortcutPreferences: normalizeShortcutPreferences(DEFAULT_CONFIG.shortcutPreferences),
       requirementDispatch: normalizeRequirementDispatchConfig(DEFAULT_CONFIG.requirementDispatch),
@@ -1073,6 +1077,7 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
     agentHooks: Object.prototype.hasOwnProperty.call(partial, 'agentHooks') ? normalizeAgentHookConfig(partial.agentHooks) : current.agentHooks,
     agentLogs: Object.prototype.hasOwnProperty.call(partial, 'agentLogs') ? normalizeAgentLogsConfig(partial.agentLogs) : normalizeAgentLogsConfig(current.agentLogs),
     aiGateway: Object.prototype.hasOwnProperty.call(partial, 'aiGateway') ? normalizeAiGatewayConfig(partial.aiGateway) : normalizeAiGatewayConfig(current.aiGateway),
+    localAgent: Object.prototype.hasOwnProperty.call(partial, 'localAgent') ? normalizeLocalAgentConfig(partial.localAgent) : normalizeLocalAgentConfig(current.localAgent),
     browserAi: Object.prototype.hasOwnProperty.call(partial, 'browserAi') ? normalizeBrowserAiConfig(partial.browserAi) : normalizeBrowserAiConfig(current.browserAi),
     shortcutPreferences: Object.prototype.hasOwnProperty.call(partial, 'shortcutPreferences') ? normalizeShortcutPreferences(partial.shortcutPreferences) : normalizeShortcutPreferences(current.shortcutPreferences),
     requirementDispatch: Object.prototype.hasOwnProperty.call(partial, 'requirementDispatch') ? normalizeRequirementDispatchConfig(partial.requirementDispatch) : normalizeRequirementDispatchConfig(current.requirementDispatch),

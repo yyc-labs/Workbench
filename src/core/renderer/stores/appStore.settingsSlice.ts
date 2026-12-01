@@ -1,7 +1,7 @@
 import type { StateCreator } from 'zustand'
-import type { AppState } from './appStore.types'
-import type { AiRuntimeProfile, ClaudeRuntimeProfile, CodexGatewayBindingResult, CodexGatewayBindingSaveInput, CodexSettingsInput, CodexSettingsSnapshot, ProjectDocTagOption, ProjectFileExclusionsConfig } from '../../shared/types'
 import { getCodexScopeCacheKey } from '../../shared/codexScope'
+import type { AiRuntimeProfile, ClaudeRuntimeProfile, CodexGatewayBindingResult, CodexGatewayBindingSaveInput, CodexSettingsInput, CodexSettingsSnapshot, ProjectDocTagOption, ProjectFileExclusionsConfig } from '../../shared/types'
+import type { AppState } from './appStore.types'
 
 const RUNTIME_MODE_SWITCH_COOLDOWN_MS = 1200
 

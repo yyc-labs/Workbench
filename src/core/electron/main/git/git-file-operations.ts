@@ -111,6 +111,21 @@ export function createGitFileOperations({ runner, getLocale, readGitRepositorySn
     return firstNonEmptyLine(result.stdout)
   }
 
+  // 冲突态必须直接问 git，不能复用快照的 changedFiles：
+  // 当仓库变更数超过应用设置的展示上限时，快照会抑制整个文件列表，
+  // 此时用列表判断会把真实冲突误判成“未冲突”。
+  async function isFileUnmerged(repoRoot: string, filePath: string): Promise<boolean> {
+    const result = await runGitCommand(repoRoot, ['ls-files', '--unmerged', '--', filePath], {
+      stdoutLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
+      stderrLimitBytes: DEFAULT_GIT_OUTPUT_LIMIT_BYTES,
+    })
+    if (result.code !== 0) return false
+    return result.stdout
+      .replace(/\r/g, '')
+      .split('\n')
+      .some((line) => line.trim().length > 0)
+  }
+
   async function readGitShowStageContent(repoRoot: string, filePath: string, stage: 1 | 2 | 3): Promise<GitConflictStageContent> {
     const spec = `:${stage}:${filePath}`
     const args = ['show', '--textconv', spec]
@@ -251,8 +266,7 @@ export function createGitFileOperations({ runner, getLocale, readGitRepositorySn
     }
     const resolvedRepoRoot = snapshot.repoRoot
 
-    const conflictFile = snapshot.changedFiles.find((file) => file.path === normalizedFilePath && file.scope === 'conflicted')
-    if (!conflictFile) {
+    if (!(await isFileUnmerged(resolvedRepoRoot, normalizedFilePath))) {
       return {
         repoRoot: resolvedRepoRoot,
         ok: false,

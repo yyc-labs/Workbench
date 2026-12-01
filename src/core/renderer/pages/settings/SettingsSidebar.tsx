@@ -1,4 +1,4 @@
-import { Bot, Boxes, Cpu, Database, FileText, Globe2, HardDrive, Info, Keyboard, Library, Palette, PlugZap, RadioTower, Router, ScrollText, Sparkles, Terminal as TerminalIcon, Wrench, Zap } from 'lucide-react'
+import { Bot, BotMessageSquare, Boxes, Cpu, Database, FileText, Globe2, HardDrive, Info, Keyboard, Library, Palette, PlugZap, RadioTower, Router, ScrollText, Sparkles, Terminal as TerminalIcon, Wrench, Zap } from 'lucide-react'
 import { useI18n } from '../../i18n'
 import { SETTINGS_SECTIONS, type Section } from './settings.types'
 
@@ -17,6 +17,7 @@ function SettingsSidebar({ active, onSelect }: SettingsSidebarProps) {
     processes: Cpu,
     agents: Bot,
     'agent-capability': Sparkles,
+    'local-agent': BotMessageSquare,
     gateway: Router,
     'browser-ai': Globe2,
     'ai-connection': PlugZap,

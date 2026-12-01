@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": 1796047180499,
+  "updatedAt": 1796105500810,
   "tasks": [
     {
       "id": "default",
@@ -16,6 +16,7 @@
       "readiness": {
         "strategy": "exit"
       },
+      "enabled": false,
       "startupMode": "terminal"
     }
   ]

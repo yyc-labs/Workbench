@@ -1,26 +1,8 @@
 import type { StateCreator } from 'zustand'
+import type { Skill, SkillCategory, SkillCreateCategoryPayload, SkillCreatePayload, SkillSummary, SkillUpdateCategoryPayload, SkillUpdatePayload } from '../../shared/types'
 import type { AppState } from './appStore.types'
-import type {
-  Skill,
-  SkillCategory,
-  SkillCreateCategoryPayload,
-  SkillCreatePayload,
-  SkillSummary,
-  SkillUpdateCategoryPayload,
-  SkillUpdatePayload,
-} from '../../shared/types'
 
-export type SkillActionsSlice = Pick<AppState,
-  | 'loadSkills'
-  | 'loadSkillCategories'
-  | 'loadSkill'
-  | 'createSkill'
-  | 'updateSkill'
-  | 'deleteSkill'
-  | 'createSkillCategory'
-  | 'updateSkillCategory'
-  | 'deleteSkillCategory'
->
+export type SkillActionsSlice = Pick<AppState, 'loadSkills' | 'loadSkillCategories' | 'loadSkill' | 'createSkill' | 'updateSkill' | 'deleteSkill' | 'createSkillCategory' | 'updateSkillCategory' | 'deleteSkillCategory'>
 
 export const createSkillActionsSlice: StateCreator<AppState, [], [], SkillActionsSlice> = (set) => ({
   loadSkills: async (): Promise<SkillSummary[]> => {
@@ -65,7 +47,7 @@ export const createSkillActionsSlice: StateCreator<AppState, [], [], SkillAction
   },
   deleteSkillCategory: async (categoryId: string): Promise<SkillCategory[]> => {
     const skillCategories = await window.electronAPI.deleteSkillCategory(categoryId)
-    set((state) => ({ skillCategories, skills: state.skills.map((item) => item.categoryId === categoryId ? { ...item, categoryId: undefined } : item), selectedSkill: state.selectedSkill?.categoryId === categoryId ? { ...state.selectedSkill, categoryId: undefined } : state.selectedSkill }))
+    set((state) => ({ skillCategories, skills: state.skills.map((item) => (item.categoryId === categoryId ? { ...item, categoryId: undefined } : item)), selectedSkill: state.selectedSkill?.categoryId === categoryId ? { ...state.selectedSkill, categoryId: undefined } : state.selectedSkill }))
     return skillCategories
   },
 })

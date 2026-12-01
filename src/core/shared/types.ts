@@ -1,5 +1,6 @@
 export type { ConfigRecoveryInfo, ConfigRecoveryReason } from './configSchema'
 
+import type { LocalAgentConfig } from './localAgent/types'
 import type { AiGatewayConfig, AiGatewayLogLevel, AiGatewayLogRoute, AiGatewayProtocolConversionKind, AiGatewayProviderCapabilities, AiGatewayStatus } from './types/gateway'
 import type { ProjectType } from './types/project'
 import type { RequirementGenerationSource } from './types/requirement'
@@ -1888,6 +1889,8 @@ export interface AppConfig {
   agentLogs?: AgentLogsConfig
   /** Local model protocol gateway for Claude/Codex compatible CLIs */
   aiGateway?: AiGatewayConfig
+  /** Built-in ReAct agent: standalone model list, step budget and command policy. */
+  localAgent?: LocalAgentConfig
   /** Browser-based AI dispatch configuration. */
   browserAi?: BrowserAiConfig
   /** User-configurable global shortcut behavior */

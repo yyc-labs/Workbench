@@ -2,6 +2,27 @@
   overflow: hidden;
 }
 
+.agent-run-sweep::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 16%, transparent) 50%, transparent 100%);
+  animation: git-panel-shimmer 1.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+[data-theme="dark"] .agent-run-sweep::after {
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 26%, transparent) 50%, transparent 100%);
+}
+
+.agent-markdown.code-markdown-content {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+}
+
 .git-panel-skeleton {
   position: relative;
   overflow: hidden;

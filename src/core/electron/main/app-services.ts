@@ -37,6 +37,7 @@ import { readTranscriptImportSkillFile } from './hooks/transcript-import-skill'
 import { IPC } from './ipc'
 import { createLearningRepository } from './learning/learningRepository'
 import { createLearningService } from './learning/learningService'
+import { createLocalAgentService } from './local-agent/agent-service'
 import { type MainLocale, translateMain } from './mainI18n'
 import { createProcessPortService } from './process-ports/process-port-service'
 import { createQuickActionDesktopShortcuts } from './quick-actions/quickActionDesktopShortcuts'
@@ -120,6 +121,17 @@ export function createAppServices(options: AppServicesOptions) {
     getLocale: options.getLocale,
   })
   const aiConnectionService = createAiConnectionService()
+  const packagedLocalAgentWorkerPath = join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'localAgentWorker.js')
+  const localAgentService = createLocalAgentService({
+    getUserDataPath: options.getUserDataPath,
+    loadConfig: options.loadConfig,
+    updateConfig: options.updateConfig,
+    getWslDistro: () => options.getCapability()?.wslDistro || 'Ubuntu',
+    workerPath: app.isPackaged && existsSync(packagedLocalAgentWorkerPath) ? packagedLocalAgentWorkerPath : join(__dirname, 'localAgentWorker.js'),
+    emitEvent: (event) => {
+      options.getMainWindow()?.webContents.send(IPC.LOCAL_AGENT_EVENT, event)
+    },
+  })
   const getProjectPathById = (projectId: string): string | null => {
     const project = options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)
     return project?.path ?? null
@@ -413,6 +425,7 @@ export function createAppServices(options: AppServicesOptions) {
     processPortService,
     aiCommitService,
     aiConnectionService,
+    localAgentService,
     transcriptService,
     requirementService,
     codeSnapshotService,

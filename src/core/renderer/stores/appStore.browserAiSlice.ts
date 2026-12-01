@@ -1,5 +1,5 @@
 import type { StateCreator } from 'zustand'
-import type { BrowserAiConfig, BrowserAiContextPreview, BrowserAiRunTaskPayload, BrowserAiSaveTaskRecordPayload, BrowserAiSaveResultPayload, BrowserAiSnapshot, BrowserAiTaskRecord, BrowserAiTaskRecordSummary, BrowserAiTaskProgressEvent, BrowserAiTaskResult, LearningNote } from '../../shared/types'
+import type { BrowserAiConfig, BrowserAiContextPreview, BrowserAiRunTaskPayload, BrowserAiSaveResultPayload, BrowserAiSaveTaskRecordPayload, BrowserAiSnapshot, BrowserAiTaskProgressEvent, BrowserAiTaskRecord, BrowserAiTaskRecordSummary, BrowserAiTaskResult, LearningNote } from '../../shared/types'
 import type { AppState } from './appStore.types'
 
 export type BrowserAiActionsSlice = Pick<

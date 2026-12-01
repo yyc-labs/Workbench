@@ -1,10 +1,10 @@
-import { BookOpenText, FileType2, Plus, Search, Settings, SlidersHorizontal, SquareTerminal, X, Zap } from 'lucide-react'
+import { BookOpenText, BotMessageSquare, FileType2, Plus, Search, Settings, SlidersHorizontal, SquareTerminal, X, Zap } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import type { AppViewPath } from '../../../shared/types'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
+import { TerminalsQuickCard } from '../../components/terminal-collection/TerminalsQuickCard'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
-import { TerminalsQuickCard } from '../../components/terminal-collection/TerminalsQuickCard'
 import { useI18n } from '../../i18n'
 import { HomeQuickActions } from './HomeQuickActions'
 
@@ -13,6 +13,7 @@ type HomeToolbarProps = {
   onSearchChange: (value: string) => void
   onAddFolder: () => void
   onLearningCenterClick: () => void
+  onAgentsClick: () => void
   onMarkdownClick: () => void
   onOpenTerminalPanel: () => void
   onSettingsClick: () => void
@@ -38,7 +39,7 @@ function HomeHeaderActionButton({ title, onClick, onContextMenu, children }: { t
   )
 }
 
-function HomeToolbar({ searchQuery, onSearchChange, onAddFolder, onLearningCenterClick, onMarkdownClick, onOpenTerminalPanel, onSettingsClick, onManageWorkspace, onOpenInSeparateWindow, searchRef, searchFocusRequest }: HomeToolbarProps) {
+function HomeToolbar({ searchQuery, onSearchChange, onAddFolder, onLearningCenterClick, onAgentsClick, onMarkdownClick, onOpenTerminalPanel, onSettingsClick, onManageWorkspace, onOpenInSeparateWindow, searchRef, searchFocusRequest }: HomeToolbarProps) {
   const { t } = useI18n()
   // 带着筛选结果回到首页时直接展开卡片，避免筛选生效但搜索框不可见。
   const [cardOpen, setCardOpen] = useState(() => searchQuery.trim().length > 0)
@@ -114,6 +115,9 @@ function HomeToolbar({ searchQuery, onSearchChange, onAddFolder, onLearningCente
               }}
             >
               <BookOpenText className="h-4 w-4" strokeWidth={1.8} />
+            </HomeHeaderActionButton>
+            <HomeHeaderActionButton title={t('localAgent.globalTitle')} onClick={onAgentsClick}>
+              <BotMessageSquare className="h-4 w-4" strokeWidth={1.8} />
             </HomeHeaderActionButton>
             <HomeHeaderActionButton
               title={t('markdownDocument.title')}

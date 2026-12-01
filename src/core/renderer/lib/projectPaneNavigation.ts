@@ -1,5 +1,5 @@
 /** 项目面板的唯一事实来源：新增面板只改这里，标签页、手势补页、预热归一化都随之生效。 */
-export const PROJECT_PANES = ['code', 'aicommit', 'transcript', 'sessions', 'requirements'] as const
+export const PROJECT_PANES = ['code', 'aicommit', 'transcript', 'sessions', 'requirements', 'agent'] as const
 
 export type ProjectPane = (typeof PROJECT_PANES)[number]
 

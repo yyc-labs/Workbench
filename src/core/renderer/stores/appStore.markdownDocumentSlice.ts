@@ -1,6 +1,6 @@
 import type { StateCreator } from 'zustand'
-import { classifyMarkdownDocumentCompatibility, classifyMarkdownDocumentComplexity, inferMarkdownDocumentDisplayMode } from '../pages/markdown-document/markdownDocumentCapabilities'
 import type { MarkdownDocumentHistoryEntry, MarkdownDocumentReadResult } from '../../shared/types'
+import { classifyMarkdownDocumentCompatibility, classifyMarkdownDocumentComplexity, inferMarkdownDocumentDisplayMode } from '../pages/markdown-document/markdownDocumentCapabilities'
 import type { MarkdownDocumentDisplayMode } from '../pages/markdown-document/markdownDocumentTypes'
 import type { AppState } from './appStore.types'
 

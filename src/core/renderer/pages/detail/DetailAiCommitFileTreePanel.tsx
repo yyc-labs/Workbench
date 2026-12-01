@@ -1,5 +1,6 @@
-import { ChevronRight, Files, Loader2, Minus, Plus, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Files, Loader2, Minus, Plus, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Select, type SelectOption } from '../../components/ui/select'
 import { useI18n } from '../../i18n'
 import { buildChangedFileTree, type ChangedFileTreeNode } from './detail.changedFileTree'
 import { formatGitBadgeCount, getChangeMeta } from './detail.gitOperations'
@@ -198,6 +199,8 @@ export function DetailAiCommitFileTreePanel({
   const canStageAll = changedFiles.some((file) => (file.unstaged || file.scope === 'untracked') && file.scope !== 'conflicted')
   const canUnstageAll = changedFiles.some((file) => file.staged && file.scope !== 'conflicted')
   const bulkLocked = Boolean(stagingFilePath) || Boolean(bulkStageAction) || gitSnapshotLoading
+  const conflictFiles = useMemo(() => changedFiles.filter((file) => file.scope === 'conflicted'), [changedFiles])
+  const conflictOptions = useMemo<SelectOption[]>(() => conflictFiles.map((file) => ({ value: file.path, label: file.path })), [conflictFiles])
 
   const toggleDir = (path: string) => {
     setCollapsedDirs((prev) => {
@@ -311,7 +314,50 @@ export function DetailAiCommitFileTreePanel({
       </div>
 
       {!gitSnapshotLoading && conflictedCount > 0 && (
-        <div className="mx-4 mb-2 shrink-0 rounded-[10px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive-background)] px-2.5 py-1.5 text-[10.5px] text-[color:var(--color-destructive)]">{t('detail.workingTreeConflictHint', { count: conflictedCount })}</div>
+        <div className="mx-4 mb-2 shrink-0 rounded-[11px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive-background)]/70 p-2.5">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-destructive)]/12 text-[color:var(--color-destructive)]">
+              <AlertTriangle className="h-3.5 w-3.5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-semibold text-[color:var(--color-destructive)]">{t('detail.workingTreeConflictQuickTitle', { count: conflictedCount })}</p>
+              <p className="truncate text-[10px] text-[color:var(--color-muted-foreground)]">{t('detail.workingTreeConflictQuickDescription')}</p>
+            </div>
+          </div>
+          <Select
+            ariaLabel={t('detail.workingTreeConflictQuickPick')}
+            className="mt-2"
+            triggerClassName="h-8 rounded-[8px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-background)] px-2.5"
+            textSize="xs"
+            value={activeFilePath && conflictFiles.some((file) => file.path === activeFilePath) ? activeFilePath : ''}
+            options={conflictOptions}
+            onChange={(value) => onSelectFile(value)}
+            placeholder={t('detail.workingTreeConflictQuickPick')}
+            emptyText={t('detail.workingTreeConflictQuickEmpty')}
+            maxHeight={240}
+            matchTriggerWidth
+            renderValue={(option) =>
+              option ? (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="shrink-0 font-mono font-semibold text-[color:var(--color-destructive)]">!</span>
+                  <span className="truncate font-mono">{option.value.split('/').pop() || option.value}</span>
+                </span>
+              ) : (
+                <span className="truncate">{t('detail.workingTreeConflictQuickPick')}</span>
+              )
+            }
+            renderOption={(option, state) => (
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="shrink-0 font-mono font-semibold text-[color:var(--color-destructive)]">!</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-mono">{option.value.split('/').pop() || option.value}</span>
+                  <span className="block truncate text-[10px] text-[color:var(--color-muted-foreground)]">{option.value}</span>
+                </span>
+                {state.selected ? <span className="shrink-0 text-[color:var(--color-primary)]">✓</span> : null}
+              </span>
+            )}
+          />
+        </div>
       )}
       {fileActionError && <div className="mx-4 mb-2 shrink-0 rounded-[10px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive-background)] px-2.5 py-1.5 text-[10.5px] text-[color:var(--color-destructive)]">{fileActionError}</div>}
 

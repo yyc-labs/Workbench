@@ -1,5 +1,6 @@
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
+import type { LocalAgentApprovalRequest, LocalAgentConfig, LocalAgentImportResult, LocalAgentImportSource, LocalAgentRespondApprovalRequest, LocalAgentRunDetail, LocalAgentRunEvent, LocalAgentRunSummary, LocalAgentStartRunRequest, LocalAgentStartRunResult, LocalAgentUndoResult } from '../../shared/localAgent/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from '../../shared/runTasks'
 import type {
   AgentHookEnvelope,
@@ -139,8 +140,8 @@ import type {
   RequirementSummary,
   RequirementUpdatePayload,
 } from '../../shared/types/requirement'
-import type { MarkdownDocumentCompatibility, MarkdownDocumentComplexity, MarkdownDocumentDisplayMode } from '../pages/markdown-document/markdownDocumentTypes'
 import type { RouteHistoryStack, RouteNavigationKind } from '../lib/routeHistoryStack'
+import type { MarkdownDocumentCompatibility, MarkdownDocumentComplexity, MarkdownDocumentDisplayMode } from '../pages/markdown-document/markdownDocumentTypes'
 
 declare global {
   interface Window {
@@ -186,6 +187,13 @@ export interface AppState {
   browserAiSteps: BrowserAiTaskStep[]
   browserAiTaskRecords: BrowserAiTaskRecordSummary[]
   browserAiTaskRecord: BrowserAiTaskRecord | null
+  localAgentConfig: LocalAgentConfig
+  localAgentRuns: LocalAgentRunSummary[]
+  localAgentRunsByProjectId: Record<string, LocalAgentRunSummary[]>
+  localAgentThreadTurns: LocalAgentRunDetail[]
+  localAgentThreadKey: string | null
+  localAgentApprovalByRunId: Record<string, LocalAgentApprovalRequest | undefined>
+  localAgentBusyProjectId: string | null
   skills: SkillSummary[]
   skillCategories: SkillCategory[]
   selectedSkill: Skill | null
@@ -362,6 +370,17 @@ export interface AppState {
   loadBrowserAiTaskRecord: (recordId: string) => Promise<BrowserAiTaskRecord | null>
   saveBrowserAiTaskRecord: (payload: BrowserAiSaveTaskRecordPayload) => Promise<BrowserAiTaskRecord>
   deleteBrowserAiTaskRecord: (recordId: string) => Promise<boolean>
+  loadLocalAgentConfig: () => Promise<LocalAgentConfig>
+  saveLocalAgentConfig: (config: LocalAgentConfig) => Promise<LocalAgentConfig>
+  importLocalAgentModels: (source: LocalAgentImportSource) => Promise<LocalAgentImportResult>
+  loadLocalAgentRuns: (projectId?: string) => Promise<LocalAgentRunSummary[]>
+  loadLocalAgentThread: (projectId: string, threadId: string) => Promise<LocalAgentRunDetail[]>
+  startLocalAgentRun: (request: LocalAgentStartRunRequest) => Promise<LocalAgentStartRunResult>
+  cancelLocalAgentRun: (projectId: string) => Promise<boolean>
+  respondLocalAgentApproval: (request: LocalAgentRespondApprovalRequest) => Promise<boolean>
+  undoLocalAgentRun: (projectId: string, runId: string) => Promise<LocalAgentUndoResult>
+  applyLocalAgentEvent: (event: LocalAgentRunEvent) => void
+  clearLocalAgentThread: () => void
   loadSkills: () => Promise<SkillSummary[]>
   loadSkillCategories: () => Promise<SkillCategory[]>
   loadSkill: (skillId: string) => Promise<Skill | null>

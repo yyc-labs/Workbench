@@ -1,0 +1,38 @@
+import type { LocalAgentThreadSummary } from '../../../shared/localAgent/types'
+import { useI18n } from '../../i18n'
+import { localAgentStatusDotClass } from './agent.ui'
+
+type AgentHistoryListProps = {
+  threads: LocalAgentThreadSummary[]
+  selectedThreadId: string | null
+  onSelectThread: (thread: LocalAgentThreadSummary) => void
+  emptyText?: string
+  compact?: boolean
+}
+
+export function AgentHistoryList({ threads, selectedThreadId, onSelectThread, emptyText, compact = false }: AgentHistoryListProps) {
+  const { t, formatDateTime } = useI18n()
+  if (threads.length === 0) {
+    return <div className="px-3 py-2 text-[11px] text-[color:var(--color-muted-foreground)]">{emptyText ?? t('localAgent.noChats')}</div>
+  }
+  return (
+    <div className="flex flex-col gap-0.5">
+      {threads.map((thread) => {
+        const selected = thread.id === selectedThreadId
+        return (
+          <button
+            key={thread.id}
+            type="button"
+            aria-current={selected ? 'true' : undefined}
+            onClick={() => onSelectThread(thread)}
+            className={`group flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors ${selected ? 'bg-[color:var(--color-accent)]/70' : 'hover:bg-[color:var(--color-accent)]/50'}`}
+          >
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${localAgentStatusDotClass(thread.status)}`} />
+            <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--color-foreground)]">{thread.title || t('localAgent.runTitleFallback')}</span>
+            {compact ? null : <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{formatDateTime(thread.updatedAt, { hour: '2-digit', minute: '2-digit' })}</span>}
+          </button>
+        )
+      })}
+    </div>
+  )
+}

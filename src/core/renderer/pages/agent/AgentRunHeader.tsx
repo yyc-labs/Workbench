@@ -1,0 +1,63 @@
+import { GitCompare, ScrollText, Undo2 } from 'lucide-react'
+import type { LocalAgentRunStatus, LocalAgentRunSummary } from '../../../shared/localAgent/types'
+import { useI18n } from '../../i18n'
+import { AgentStatusPill } from './AgentStatusPill'
+import { isLocalAgentRunFinal } from './agent.ui'
+
+type AgentRunHeaderProps = {
+  summary: LocalAgentRunSummary
+  onOpenChanges: () => void
+  onOpenJournal: () => void
+  onUndo: () => void
+  title?: string
+  status?: LocalAgentRunStatus
+}
+
+export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onUndo, title, status }: AgentRunHeaderProps) {
+  const { t } = useI18n()
+  const canUndo = isLocalAgentRunFinal(summary.status) && (summary.changeCount ?? 0) > 0
+  return (
+    <div className="flex items-center gap-2 border-b border-[color:var(--color-border)] px-6 py-3">
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-sm font-semibold text-[color:var(--color-foreground)]">{title ?? summary.title ?? t('localAgent.runTitleFallback')}</h2>
+          <AgentStatusPill status={status ?? summary.status} />
+        </div>
+        <p className="mt-0.5 truncate text-[11px] text-[color:var(--color-muted-foreground)]">
+          {summary.modelName || summary.model} · {t('localAgent.stepProgress', { current: String(summary.step), max: String(summary.maxSteps) })} · {t('localAgent.changeCount', { count: String(summary.changeCount) })}
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:opacity-40"
+          onClick={onOpenChanges}
+          disabled={(summary.changeCount ?? 0) === 0}
+          title={t('localAgent.changes')}
+          aria-label={t('localAgent.changes')}
+        >
+          <GitCompare className="h-4 w-4" strokeWidth={1.8} />
+        </button>
+        <button
+          type="button"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+          onClick={onOpenJournal}
+          title={t('localAgent.journal')}
+          aria-label={t('localAgent.journal')}
+        >
+          <ScrollText className="h-4 w-4" strokeWidth={1.8} />
+        </button>
+        <button
+          type="button"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:opacity-40"
+          onClick={onUndo}
+          disabled={!canUndo}
+          title={t('localAgent.undo')}
+          aria-label={t('localAgent.undo')}
+        >
+          <Undo2 className="h-4 w-4" strokeWidth={1.8} />
+        </button>
+      </div>
+    </div>
+  )
+}

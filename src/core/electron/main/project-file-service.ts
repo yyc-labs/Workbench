@@ -2,6 +2,8 @@ export { copyProjectEntriesToClipboard, copyProjectEntriesZipToClipboard, copyPr
 export { searchProjectContent } from './project-file/content-search-service'
 export { cancelDocxPreview, previewDocxFile, readDocxSource } from './project-file/docx-preview-service'
 export {
+  createProjectFile,
+  deleteProjectFile,
   openProjectFileInSystem,
   readProjectFile,
   revealProjectFileInFileManager,

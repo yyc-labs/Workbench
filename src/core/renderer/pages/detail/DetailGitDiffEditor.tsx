@@ -1,5 +1,5 @@
 import type { editor as MonacoEditor } from 'monaco-editor'
-import { useEffect, useRef } from 'react'
+import { type MutableRefObject, useEffect, useRef } from 'react'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useMonacoEditorFontSize } from '../../hooks/useMonacoEditorFontSize'
 import { MONO_FONT_STACK } from '../../lib/fonts'
@@ -12,6 +12,12 @@ type DetailGitDiffEditorProps = {
   filePath: string
   original: string
   modified: string
+  /** 供外层“结构”卡片跳转到指定行；Monaco 实例就绪后写入。 */
+  jumpRef?: MutableRefObject<((lineNumber: number) => void) | null>
+  /** Monaco 实例就绪通知，外层据此补做自动跳转。 */
+  onReady?: () => void
+  /** 视口当前行变化，供结构卡片跟随高亮。 */
+  onActiveLineChange?: (lineNumber: number | null) => void
 }
 
 type DiffEditorRuntime = {
@@ -21,7 +27,7 @@ type DiffEditorRuntime = {
   modifiedModel: MonacoEditor.ITextModel | null
 }
 
-export function DetailGitDiffEditor({ filePath, original, modified }: DetailGitDiffEditorProps) {
+export function DetailGitDiffEditor({ filePath, original, modified, jumpRef, onReady, onActiveLineChange }: DetailGitDiffEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const runtimeRef = useRef<DiffEditorRuntime>({ monaco: null, editor: null, originalModel: null, modifiedModel: null })
   const effectiveTheme = useEffectiveTheme()
@@ -33,6 +39,11 @@ export function DetailGitDiffEditor({ filePath, original, modified }: DetailGitD
   initialContentRef.current = { original, modified, language }
   const typographyRef = useRef({ fontSize, lineHeight })
   typographyRef.current = { fontSize, lineHeight }
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
+  const onActiveLineChangeRef = useRef(onActiveLineChange)
+  onActiveLineChangeRef.current = onActiveLineChange
+  const scrollSubscriptionRef = useRef<{ dispose: () => void } | null>(null)
 
   useEffect(() => {
     const container = containerRef.current
@@ -58,6 +69,8 @@ export function DetailGitDiffEditor({ filePath, original, modified }: DetailGitD
         readOnly: true,
         originalEditable: false,
         renderSideBySide: false,
+        // 内联视图里原始侧行号列与当前侧完全相同，compactMode 会隐藏它，只保留一列行号。
+        compactMode: true,
         enableSplitViewResizing: false,
         renderOverviewRuler: false,
         minimap: { enabled: false },
@@ -82,6 +95,19 @@ export function DetailGitDiffEditor({ filePath, original, modified }: DetailGitD
         return
       }
       runtimeRef.current = { monaco, editor, originalModel, modifiedModel }
+      const modifiedEditor = editor.getModifiedEditor()
+      if (jumpRef) {
+        jumpRef.current = (lineNumber) => {
+          modifiedEditor.revealLineInCenterIfOutsideViewport(lineNumber)
+          modifiedEditor.setPosition({ lineNumber, column: 1 })
+        }
+      }
+      const reportVisibleLine = () => {
+        onActiveLineChangeRef.current?.(modifiedEditor.getVisibleRanges()[0]?.startLineNumber ?? null)
+      }
+      scrollSubscriptionRef.current = modifiedEditor.onDidScrollChange(reportVisibleLine)
+      reportVisibleLine()
+      onReadyRef.current?.()
     }
 
     void setup()
@@ -89,11 +115,14 @@ export function DetailGitDiffEditor({ filePath, original, modified }: DetailGitD
     return () => {
       disposed = true
       removeHoverGuard()
+      scrollSubscriptionRef.current?.dispose()
+      scrollSubscriptionRef.current = null
       const runtime = runtimeRef.current
       runtime.editor?.dispose()
       runtime.originalModel?.dispose()
       runtime.modifiedModel?.dispose()
       runtimeRef.current = { monaco: null, editor: null, originalModel: null, modifiedModel: null }
+      if (jumpRef) jumpRef.current = null
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 

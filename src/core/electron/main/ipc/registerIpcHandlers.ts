@@ -12,6 +12,7 @@ import { registerDocLinkLibraryIpcHandlers } from './registerDocLinkLibraryIpcHa
 import { registerGitIpcHandlers } from './registerGitIpcHandlers'
 import type { RegisterIpcHandlersDependencies, RuntimeStateChangedPayload } from './registerIpcHandlers.shared'
 import { registerLearningIpcHandlers } from './registerLearningIpcHandlers'
+import { registerLocalAgentIpcHandlers } from './registerLocalAgentIpcHandlers'
 import { registerMarkdownDocumentIpcHandlers } from './registerMarkdownDocumentIpcHandlers'
 import { registerProcessPortsIpcHandlers } from './registerProcessPortsIpcHandlers'
 import { registerProjectFileIpcHandlers } from './registerProjectFileIpcHandlers'
@@ -42,6 +43,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDependencies): void
   registerRequirementIpcHandlers(deps)
   registerCodeSnapshotIpcHandlers(deps)
   registerLearningIpcHandlers(deps)
+  registerLocalAgentIpcHandlers(deps)
   registerSkillIpcHandlers(deps)
   registerSceneIpcHandlers(deps)
   registerAgentCapabilityIpcHandlers()

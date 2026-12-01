@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { parseGitDiffSourceRows } = loadTsModule('src/core/renderer/pages/detail/detail.gitDiffSource.ts')
+const { buildDiffChangeGroups, parseGitDiffSourceRows } = loadTsModule('src/core/renderer/pages/detail/detail.gitDiffSource.ts')
 
 const singleHunkPatch = ['diff --git a/src/a.ts b/src/a.ts', 'index 1111111..2222222 100644', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1,3 +1,4 @@ function demo()', ' const keep = 1', '-const oldValue = 2', '+const newValue = 3', '+const extra = 4', ' const tail = 5', '\\ No newline at end of file', ''].join('\n')
 
@@ -39,4 +39,16 @@ test('无 hunk 的提示文本与元数据返回空数组', () => {
   assert.deepEqual(parseGitDiffSourceRows(''), [])
   assert.deepEqual(parseGitDiffSourceRows('(no diff output)'), [])
   assert.deepEqual(parseGitDiffSourceRows('diff --git a/a b/a\nindex 111..222 100644\nBinary files a/a and b/a differ'), [])
+})
+
+test('连续增删行归并为改动块并记录可跳转行号', () => {
+  const rows = parseGitDiffSourceRows(singleHunkPatch)
+  assert.deepEqual(buildDiffChangeGroups(rows), [{ rowIndex: 2, startLine: 2, endLine: 3, added: 2, deleted: 1, preview: 'const oldValue = 2' }])
+
+  const separate = parseGitDiffSourceRows(['@@ -1,4 +1,4 @@', ' keep', '-a', '+b', ' middle', '-c', '+d', ''].join('\n'))
+  const groups = buildDiffChangeGroups(separate)
+  assert.equal(groups.length, 2)
+  assert.equal(groups[0].rowIndex, 2)
+  assert.equal(groups[1].rowIndex, 5)
+  assert.equal(groups[1].startLine, 4)
 })

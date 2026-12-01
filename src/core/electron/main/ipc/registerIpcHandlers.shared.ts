@@ -18,11 +18,12 @@ import type { DocLinkLibraryService } from '../doc-link-library/docLinkLibrarySe
 import type { GitService } from '../git/git-service'
 import type { AgentHookGateway } from '../hooks/agent-hook-gateway'
 import type { LearningService } from '../learning/learningService'
+import type { LocalAgentService } from '../local-agent/agent-service'
 import type { MarkdownDocumentOpenRequestStore } from '../markdown-document/markdownDocumentOpenRequest'
 import type { MarkdownDocumentService } from '../markdown-document/markdownDocumentService'
 import type { ProcessPortService } from '../process-ports/process-port-service'
-import { toProjectFileServiceErrorMessage } from '../project-file-service'
 import type { ProjectTreeWatcher } from '../project-file/tree-watcher'
+import { toProjectFileServiceErrorMessage } from '../project-file-service'
 import type { QuickActionService } from '../quick-actions/quickActionService'
 import type { RequirementFilesWatcher } from '../requirement/requirementFilesWatcher'
 import type { RequirementService } from '../requirement/requirementService'
@@ -32,8 +33,8 @@ import type { RuntimeService } from '../runtime/runtime-service'
 import type { PreviewPageCaptureService } from '../screenshot/previewCaptureService'
 import type { BrowserScreenshotService } from '../screenshot/screenshotService'
 import type { SkillService } from '../skill/skillService'
-import type { TranscriptService } from '../transcript/transcriptService'
 import type { TranscriptFilesWatcher } from '../transcript/transcriptFilesWatcher'
+import type { TranscriptService } from '../transcript/transcriptService'
 import type { TranscriptShareService } from '../transcript/transcriptShareService'
 
 export type RuntimeStateChangedPayload = {
@@ -69,6 +70,7 @@ export type RegisterIpcHandlersDependencies = {
   runTaskService: RunTaskService
   emitRunTaskProgress: (event: RunTaskProgressEvent) => void
   learningService: LearningService
+  localAgentService: LocalAgentService
   skillService: SkillService
   transcriptService: TranscriptService
   requirementService: RequirementService

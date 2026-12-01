@@ -1,4 +1,4 @@
-import { Archive, GitBranch, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import { Archive, GitBranch, ListTree, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { type Dispatch, type MutableRefObject, type MouseEvent as ReactMouseEvent, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AiCommitUndoState } from '../../../shared/types'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
@@ -18,7 +18,8 @@ import { DetailAiCommitMiddleColumn } from './DetailAiCommitMiddleColumn'
 import { DetailAiCommitOperationConfirmModal } from './DetailAiCommitOperationConfirmModal'
 import { DetailAiCommitRightRail } from './DetailAiCommitRightRail'
 import { DetailAiCommitStashCard } from './DetailAiCommitStashCard'
-import { DetailGitDiffContent } from './DetailGitDiffContent'
+import { DetailGitDiffContent, type DetailGitDiffContentHandle } from './DetailGitDiffContent'
+import { DetailGitDiffStructureCard } from './DetailGitDiffStructureCard'
 import { DetailGitProjectConfigCard } from './DetailGitProjectConfigCard'
 import { DetailGitStatusOptimizationModal } from './DetailGitStatusOptimizationModal'
 import type { AiCommitPreflightItem, IndexedBranchCandidate, OperationConfirmState } from './detail.aiCommitPanel.types'
@@ -134,6 +135,8 @@ function DetailAiCommitPanel({
   const [commitUndoRunning, setCommitUndoRunning] = useState(false)
   const [workflowConfirmAck, setWorkflowConfirmAck] = useState(false)
   const [lastDiffFilePath, setLastDiffFilePath] = useState<string | null>(null)
+  const [structureActiveIndex, setStructureActiveIndex] = useState<number | null>(null)
+  const diffContentRef = useRef<DetailGitDiffContentHandle | null>(null)
   const commitTreeColRef = useRef<HTMLDivElement | null>(null)
   const { collapsed: isCommitTreeCollapsed, setCollapsed: setIsCommitTreeCollapsed, width: commitTreeWidth, isResizing: isCommitTreeResizing, railWidth, startResize } = useProjectSidebar({ pane: 'aicommit', defaultWidth: 300, minWidth: 240, maxWidth: 520, minRestWidth: 700 })
   const startCommitTreeResize = (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -684,6 +687,10 @@ function DetailAiCommitPanel({
     [changedFilesMap, openDiffViewForFile],
   )
 
+  useEffect(() => {
+    setStructureActiveIndex(null)
+  }, [activeDiffFilePath])
+
   // Esc 收起 diff 编辑器；冲突文件（可能有未保存草稿）或弹窗/浮层在消费 Esc 时不响应。
   useEffect(() => {
     if (!diffViewOpen) return
@@ -821,6 +828,20 @@ function DetailAiCommitPanel({
 
   const projectConfigCard = <DetailGitProjectConfigCard enabled={Boolean(gitSnapshot?.isGitRepository)} repoRoot={gitSnapshot?.repoRoot ?? ''} />
   const stashCard = <DetailAiCommitStashCard busy={Boolean(runningOperation) || commitPending} enabled={Boolean(gitSnapshot?.isGitRepository)} hasStash={hasStash} onOperationResult={appendGitOpEntry} onRefreshGitSnapshot={onRefreshGitSnapshot} repoRoot={gitSnapshot?.repoRoot ?? ''} />
+  const structureCard = (
+    <DetailGitDiffStructureCard
+      filePath={activeDiffFile?.path ?? ''}
+      isConflict={activeDiffFile?.scope === 'conflicted'}
+      diffContent={diffContent}
+      conflictContent={conflictData?.workingTreeContent ?? ''}
+      loading={diffLoading || conflictLoading}
+      activeIndex={structureActiveIndex}
+      onJump={(target) => {
+        if (target.kind === 'conflict') diffContentRef.current?.scrollToConflictBlock(target.blockIndex)
+        else diffContentRef.current?.scrollToSourceRow(target.rowIndex)
+      }}
+    />
+  )
   const branchCommitCard = (
     <DetailAiCommitBranchCommitCard
       actionRow={
@@ -960,6 +981,7 @@ function DetailAiCommitPanel({
             {diffViewOpen && activeDiffFile ? (
               <>
                 <DetailGitDiffContent
+                  ref={diffContentRef}
                   activeFile={activeDiffFile}
                   canViewStaged={activeDiffSupportsStaged}
                   canViewUnstaged={activeDiffSupportsUnstaged}
@@ -974,6 +996,7 @@ function DetailAiCommitPanel({
                   diffTruncated={diffTruncated}
                   diffViewMode={diffViewMode}
                   onChangeDiffViewMode={handleDiffViewModeChange}
+                  onActiveChangeIndexChange={setStructureActiveIndex}
                   onClose={handleDiffViewClose}
                   onLoadConflict={handleLoadConflict}
                   onSaveConflict={handleSaveConflict}
@@ -1002,6 +1025,7 @@ function DetailAiCommitPanel({
                     { id: 'config', icon: SlidersHorizontal, title: t('detail.gitConfigTitle'), railLabel: t('detail.rail.config'), content: projectConfigCard },
                     { id: 'branch', icon: GitBranch, title: currentBranch, railLabel: t('detail.rail.branch'), content: branchCommitCard },
                     { id: 'stash', icon: Archive, title: t('detail.stashListTitle'), railLabel: t('detail.rail.stash'), content: stashCard },
+                    { id: 'structure', icon: ListTree, title: t('detail.diffStructureTitle'), railLabel: t('detail.rail.structure'), content: structureCard, dismissOnContentClick: true },
                   ]}
                 />
               </>

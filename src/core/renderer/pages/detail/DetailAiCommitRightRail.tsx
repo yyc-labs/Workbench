@@ -1,9 +1,9 @@
 import { Bot, GitCommitHorizontal, Loader2, type LucideIcon, RotateCcw, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from 'react'
+import { type MutableRefObject, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useI18n } from '../../i18n'
-import { useFloatingAnchorRect } from '../../hooks/useFloatingAnchorRect'
 import { Tooltip } from '../../components/ui/tooltip'
+import { useFloatingAnchorRect } from '../../hooks/useFloatingAnchorRect'
+import { useI18n } from '../../i18n'
 import type { AiCommitStatus } from './detail.types'
 
 type RailSection = {
@@ -13,6 +13,8 @@ type RailSection = {
   /** 折叠卡片按钮下的短文字标签（title 是弹层/tooltip 用的全称）。 */
   railLabel: string
   content: ReactNode
+  /** 卡片内点击（如跳转改动位置）后自动收起浮层，让用户立刻看到目标位置。 */
+  dismissOnContentClick?: boolean
 }
 
 type DetailAiCommitRightRailProps = {
@@ -172,7 +174,7 @@ export function DetailAiCommitRightRail({
         : null}
 
       {visible && openSection && anchorRect ? (
-        <RailSectionPopover anchorRect={anchorRect} title={openSection.title} onClose={() => setOpenSectionId(null)}>
+        <RailSectionPopover anchorRect={anchorRect} title={openSection.title} onClose={() => setOpenSectionId(null)} dismissOnContentClick={openSection.dismissOnContentClick}>
           {openSection.content}
         </RailSectionPopover>
       ) : null}
@@ -185,9 +187,10 @@ type RailSectionPopoverProps = {
   title: string
   children: ReactNode
   onClose: () => void
+  dismissOnContentClick?: boolean
 }
 
-function RailSectionPopover({ anchorRect, title, children, onClose }: RailSectionPopoverProps) {
+function RailSectionPopover({ anchorRect, title, children, onClose, dismissOnContentClick }: RailSectionPopoverProps) {
   const { t } = useI18n()
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null)
@@ -248,7 +251,9 @@ function RailSectionPopover({ anchorRect, title, children, onClose }: RailSectio
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
-      <div className="min-h-0 space-y-2.5 overflow-y-auto p-2.5 pt-1">{children}</div>
+      <div className="min-h-0 space-y-2.5 overflow-y-auto p-2.5 pt-1" onClick={dismissOnContentClick ? onClose : undefined}>
+        {children}
+      </div>
     </div>,
     document.body,
   )

@@ -1,5 +1,5 @@
 import type { StateCreator } from 'zustand'
-import { reduceRouteHistory, type RouteHistoryStack, type RouteNavigationKind } from '../lib/routeHistoryStack'
+import { type RouteHistoryStack, type RouteNavigationKind, reduceRouteHistory } from '../lib/routeHistoryStack'
 import type { AppState } from './appStore.types'
 
 /**

@@ -1,0 +1,193 @@
+import { type AgentExclusions, createTextFile, isWritablePath, listDirectoryEntries, readTextState, searchProjectText, writeTextFile } from '../file-ops'
+import { AgentToolError, buildTextDiff, normalizeAgentRelativePath, sha256Text } from '../path-utils'
+
+const MAX_READ_CONTENT_CHARS = 40_000
+const MAX_READ_LINES = 600
+const MAX_DETAIL_CHARS = 30_000
+
+export interface BuiltinToolResult {
+  ok: boolean
+  code?: string
+  summary: string
+  detail?: string
+  data?: Record<string, unknown>
+  change?: {
+    path: string
+    kind: 'create' | 'overwrite'
+    beforeSha: string | null
+    afterSha: string
+    added: number
+    removed: number
+    backupContent: string | null
+  }
+}
+
+function assertWritable(relativePath: string, exclusions: AgentExclusions): void {
+  const check = isWritablePath(relativePath, exclusions)
+  if (!check.writable) throw new AgentToolError('PATH_DENIED', check.reason ?? 'this path cannot be written')
+}
+
+function truncateDetail(value: string): string {
+  return value.length > MAX_DETAIL_CHARS ? `${value.slice(0, MAX_DETAIL_CHARS)}\n… (${value.length - MAX_DETAIL_CHARS} more chars)` : value
+}
+
+async function listFiles(projectPath: string, args: Record<string, unknown>, exclusions: AgentExclusions): Promise<BuiltinToolResult> {
+  const requestedPath = typeof args.path === 'string' ? args.path.trim() : ''
+  const relativeDir = requestedPath && requestedPath !== '.' ? normalizeAgentRelativePath(requestedPath) : ''
+  const requestedDepth = Number(args.depth)
+  const depth = Number.isFinite(requestedDepth) ? requestedDepth : 2
+  const { entries, truncated } = await listDirectoryEntries(projectPath, relativeDir, depth, exclusions)
+  return {
+    ok: true,
+    summary: `Listed ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${relativeDir ? ` under ${relativeDir}` : ''}${truncated ? ' (truncated)' : ''}`,
+    detail: entries.join('\n'),
+    data: { entries, truncated },
+  }
+}
+
+async function readFile(projectPath: string, args: Record<string, unknown>): Promise<BuiltinToolResult> {
+  const relativePath = normalizeAgentRelativePath(args.path)
+  const state = await readTextState(projectPath, relativePath)
+  if (!state) throw new AgentToolError('FILE_NOT_FOUND', `${relativePath} does not exist`)
+  const requestedStart = Number(args.startLine)
+  const requestedEnd = Number(args.endLine)
+  const hasRange = Number.isFinite(requestedStart) || Number.isFinite(requestedEnd)
+  const allLines = state.content.split('\n')
+  const totalLines = allLines.length
+  let startLine = Number.isFinite(requestedStart) ? Math.max(1, Math.trunc(requestedStart)) : 1
+  let endLine = Number.isFinite(requestedEnd) ? Math.min(totalLines, Math.trunc(requestedEnd)) : startLine + MAX_READ_LINES - 1
+  if (!hasRange) {
+    startLine = 1
+    endLine = Math.min(totalLines, MAX_READ_LINES)
+  }
+  if (endLine < startLine) endLine = startLine
+  let content = allLines.slice(startLine - 1, endLine).join('\n')
+  let truncated = endLine < totalLines || content.length > MAX_READ_CONTENT_CHARS
+  if (content.length > MAX_READ_CONTENT_CHARS) {
+    content = content.slice(0, MAX_READ_CONTENT_CHARS)
+    truncated = true
+  }
+  return {
+    ok: true,
+    summary: `Read ${relativePath} (lines ${startLine}-${endLine} of ${totalLines}${truncated ? ', truncated' : ''})`,
+    detail: truncateDetail(content),
+    data: {
+      path: relativePath,
+      sha256: state.sha256,
+      size: state.size,
+      mtimeMs: state.mtimeMs,
+      totalLines,
+      startLine,
+      endLine,
+      truncated,
+      content,
+    },
+  }
+}
+
+async function searchText(projectPath: string, args: Record<string, unknown>, exclusions: AgentExclusions): Promise<BuiltinToolResult> {
+  const query = typeof args.query === 'string' ? args.query.trim() : ''
+  if (!query) throw new AgentToolError('INVALID_ARGS', 'query is required')
+  const includeGlobs = Array.isArray(args.includeGlobs) ? args.includeGlobs.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())) : undefined
+  const caseSensitive = args.caseSensitive === true
+  const result = await searchProjectText(projectPath, query, { includeGlobs, caseSensitive, exclusions })
+  return {
+    ok: true,
+    summary: `${result.totalMatches} ${result.totalMatches === 1 ? 'match' : 'matches'} in ${result.fileCount} ${result.fileCount === 1 ? 'file' : 'files'}${result.limited ? ' (limited)' : ''}`,
+    detail: truncateDetail(result.matches.join('\n')),
+    data: {
+      matches: result.matches,
+      totalMatches: result.totalMatches,
+      fileCount: result.fileCount,
+      limited: result.limited,
+    },
+  }
+}
+
+async function writeFile(projectPath: string, args: Record<string, unknown>, maxFileWriteBytes: number, exclusions: AgentExclusions): Promise<BuiltinToolResult> {
+  const relativePath = normalizeAgentRelativePath(args.path)
+  assertWritable(relativePath, exclusions)
+  if (typeof args.content !== 'string') throw new AgentToolError('INVALID_ARGS', 'content must be a string')
+  const content = args.content
+  if (Buffer.byteLength(content, 'utf8') > maxFileWriteBytes) throw new AgentToolError('TOO_LARGE', 'content exceeds the configured write limit')
+  const mode = args.mode === 'create' ? 'create' : args.mode === 'overwrite' ? 'overwrite' : null
+  if (!mode) throw new AgentToolError('INVALID_ARGS', "mode must be 'create' or 'overwrite'")
+  const current = await readTextState(projectPath, relativePath)
+
+  if (mode === 'create') {
+    if (current) throw new AgentToolError('FILE_EXISTS', `${relativePath} already exists; read it and use mode=overwrite`)
+    const written = await createTextFile(projectPath, relativePath, content)
+    const diff = buildTextDiff(null, content)
+    return {
+      ok: true,
+      summary: `Created ${relativePath} (+${diff.added})`,
+      detail: truncateDetail(diff.detail),
+      data: { ok: true, path: relativePath, sha256: sha256Text(content), size: written.size },
+      change: { path: relativePath, kind: 'create', beforeSha: null, afterSha: sha256Text(content), added: diff.added, removed: 0, backupContent: null },
+    }
+  }
+
+  if (!current) throw new AgentToolError('FILE_NOT_FOUND', `${relativePath} does not exist; use mode=create for new files`)
+  const expectedSha256 = typeof args.expectedSha256 === 'string' ? args.expectedSha256.trim() : ''
+  if (!expectedSha256) throw new AgentToolError('PRECONDITION_FAILED', `${relativePath} requires expectedSha256; read the file first`)
+  if (current.sha256 !== expectedSha256) {
+    throw new AgentToolError('PRECONDITION_FAILED', `${relativePath} changed since it was read; re-read and retry`, { currentSha256: current.sha256 })
+  }
+  if (current.content === content) {
+    return { ok: true, summary: `${relativePath} is unchanged`, data: { ok: true, path: relativePath, sha256: current.sha256, unchanged: true } }
+  }
+  await writeTextFile(projectPath, relativePath, content, current.mtimeMs)
+  const diff = buildTextDiff(current.content, content)
+  return {
+    ok: true,
+    summary: `Wrote ${relativePath} (+${diff.added}/-${diff.removed})`,
+    detail: truncateDetail(diff.detail),
+    data: { ok: true, path: relativePath, sha256: sha256Text(content), added: diff.added, removed: diff.removed },
+    change: { path: relativePath, kind: 'overwrite', beforeSha: current.sha256, afterSha: sha256Text(content), added: diff.added, removed: diff.removed, backupContent: current.content },
+  }
+}
+
+async function replaceInFile(projectPath: string, args: Record<string, unknown>, maxFileWriteBytes: number, exclusions: AgentExclusions): Promise<BuiltinToolResult> {
+  const relativePath = normalizeAgentRelativePath(args.path)
+  assertWritable(relativePath, exclusions)
+  if (typeof args.oldText !== 'string' || !args.oldText) throw new AgentToolError('INVALID_ARGS', 'oldText is required')
+  if (typeof args.newText !== 'string') throw new AgentToolError('INVALID_ARGS', 'newText must be a string')
+  const expectedSha256 = typeof args.expectedSha256 === 'string' ? args.expectedSha256.trim() : ''
+  if (!expectedSha256) throw new AgentToolError('PRECONDITION_FAILED', `${relativePath} requires expectedSha256; read the file first`)
+  const current = await readTextState(projectPath, relativePath)
+  if (!current) throw new AgentToolError('FILE_NOT_FOUND', `${relativePath} does not exist`)
+  if (current.sha256 !== expectedSha256) {
+    throw new AgentToolError('PRECONDITION_FAILED', `${relativePath} changed since it was read; re-read and retry`, { currentSha256: current.sha256 })
+  }
+  const occurrenceCount = current.content.split(args.oldText).length - 1
+  if (occurrenceCount === 0) throw new AgentToolError('NO_MATCH', 'oldText was not found; read the file again and copy the exact text')
+  if (occurrenceCount > 1) throw new AgentToolError('MULTIPLE_MATCHES', `oldText matched ${occurrenceCount} times; include more surrounding context`, { occurrenceCount })
+  const nextContent = current.content.replace(args.oldText, args.newText)
+  if (Buffer.byteLength(nextContent, 'utf8') > maxFileWriteBytes) throw new AgentToolError('TOO_LARGE', 'content exceeds the configured write limit')
+  await writeTextFile(projectPath, relativePath, nextContent, current.mtimeMs)
+  const diff = buildTextDiff(current.content, nextContent)
+  return {
+    ok: true,
+    summary: `Edited ${relativePath} (+${diff.added}/-${diff.removed})`,
+    detail: truncateDetail(diff.detail),
+    data: { ok: true, path: relativePath, sha256: sha256Text(nextContent), added: diff.added, removed: diff.removed },
+    change: { path: relativePath, kind: 'overwrite', beforeSha: current.sha256, afterSha: sha256Text(nextContent), added: diff.added, removed: diff.removed, backupContent: current.content },
+  }
+}
+
+export async function executeFileTool(name: string, args: Record<string, unknown>, projectPath: string, maxFileWriteBytes: number, exclusions: AgentExclusions): Promise<BuiltinToolResult> {
+  switch (name) {
+    case 'list_files':
+      return await listFiles(projectPath, args, exclusions)
+    case 'read_file':
+      return await readFile(projectPath, args)
+    case 'search_text':
+      return await searchText(projectPath, args, exclusions)
+    case 'write_file':
+      return await writeFile(projectPath, args, maxFileWriteBytes, exclusions)
+    case 'replace_in_file':
+      return await replaceInFile(projectPath, args, maxFileWriteBytes, exclusions)
+    default:
+      throw new AgentToolError('UNKNOWN_TOOL', `unknown tool: ${name}`)
+  }
+}

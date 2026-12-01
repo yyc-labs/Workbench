@@ -195,6 +195,57 @@ export async function writeProjectFile(projectPath: string, relativePath: string
   }
 }
 
+/** Agent 新建文件：目录不存在时递归创建，但目标已存在即失败（flag wx），避免覆盖用户文件。 */
+export async function createProjectFile(projectPath: string, relativePath: string, content: string): Promise<ProjectFileWriteResult> {
+  const rootRealPath = await resolveRoot(projectPath)
+  const normalizedRelativePath = normalizeRelativeInput(relativePath)
+  validateRelativePathLooksSafe(normalizedRelativePath)
+  if (isLikelyBinaryByExtension(normalizedRelativePath)) {
+    throw new ProjectFileServiceError('Cannot create binary file.')
+  }
+  const nextSize = Buffer.byteLength(content, 'utf-8')
+  if (nextSize > MAX_TEXT_FILE_SIZE) {
+    throw new ProjectFileServiceError(`File is too large. Limit is ${MAX_TEXT_FILE_SIZE} bytes.`)
+  }
+
+  const targetPath = path.resolve(rootRealPath, normalizedRelativePath)
+  ensureWithinRoot(rootRealPath, targetPath)
+  await fs.mkdir(path.dirname(targetPath), { recursive: true })
+  const directoryRealPath = await fs.realpath(path.dirname(targetPath))
+  ensureWithinRoot(rootRealPath, directoryRealPath)
+  const targetRealPath = path.join(directoryRealPath, path.basename(targetPath))
+  ensureWithinRoot(rootRealPath, targetRealPath)
+
+  try {
+    await fs.writeFile(targetRealPath, content, { encoding: 'utf-8', flag: 'wx' })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
+      throw new ProjectFileServiceError('File already exists. Read it first and use overwrite mode.')
+    }
+    throw error
+  }
+  const stat = await fs.stat(targetRealPath)
+  return {
+    relativePath: toPosixRelativePath(path.relative(rootRealPath, targetRealPath)),
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+  }
+}
+
+/** 撤销 Agent 新建文件时使用：只删除项目根内的普通文件。 */
+export async function deleteProjectFile(projectPath: string, relativePath: string): Promise<void> {
+  const rootRealPath = await resolveRoot(projectPath)
+  const normalizedRelativePath = normalizeRelativeInput(relativePath)
+  validateRelativePathLooksSafe(normalizedRelativePath)
+  const targetRealPath = await fs.realpath(path.resolve(rootRealPath, normalizedRelativePath))
+  ensureWithinRoot(rootRealPath, targetRealPath)
+  const stat = await fs.stat(targetRealPath)
+  if (!stat.isFile()) {
+    throw new ProjectFileServiceError('Selected path is not a regular file.')
+  }
+  await fs.unlink(targetRealPath)
+}
+
 export async function writeProjectImageFile(projectPath: string, targetDirectoryRelativePath: string, extension: string, dataBase64: string): Promise<ProjectFileWriteImageResult> {
   const rootRealPath = await resolveRoot(projectPath)
   const normalizedTargetDirectory = normalizeRelativeInput(targetDirectoryRelativePath)

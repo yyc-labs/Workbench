@@ -122,6 +122,7 @@ const {
   processPortService,
   aiCommitService,
   aiConnectionService,
+  localAgentService,
   transcriptService,
   codeSnapshotService,
   transcriptShareService,
@@ -771,6 +772,7 @@ const handleBeforeQuit = async (e: { preventDefault: () => void }) => {
   await runAppCleanupSteps([
     ...(!runtimeKeepAliveOnQuit ? [{ name: 'runtime', run: () => runtimeService.cleanupOnBeforeQuit() }] : []),
     { name: 'ai-commit', run: () => aiCommitService.cleanupOnBeforeQuit() },
+    { name: 'local-agent', run: () => localAgentService.dispose() },
     { name: 'process-manager', run: () => processManager?.stopAllImmediate() },
     { name: 'agent-hooks', run: () => agentHookGateway.stop() },
     { name: 'ai-gateway', run: () => aiGatewayService.shutdown() },
@@ -913,6 +915,7 @@ app.whenReady().then(async () => {
               agentLogService,
               aiCommitService,
               aiConnectionService,
+              localAgentService,
               aiGatewayService,
               browserAiService,
               browserScreenshotService,

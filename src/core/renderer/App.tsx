@@ -5,7 +5,7 @@ import { AppHeaderSlotsProvider } from './app/AppHeaderSlots'
 import { AppWindowTitleBar, WindowTitleSync } from './app/AppWindowTitleBar'
 import { TerminalCollectionLayer } from './components/terminal-collection/TerminalCollectionLayer'
 import { useI18n } from './i18n'
-import { loadDetailPageModule, loadHomePageModule, loadLearningCenterPageModule, loadMarkdownDocumentPageModule, loadRequirementsPageModule, loadSessionsPageModule, loadSettingsPageModule, loadTranscriptPageModule, preloadProjectPane } from './lib/projectPagePreload'
+import { loadAgentPageModule, loadDetailPageModule, loadGlobalAgentsPageModule, loadHomePageModule, loadLearningCenterPageModule, loadMarkdownDocumentPageModule, loadRequirementsPageModule, loadSessionsPageModule, loadSettingsPageModule, loadTranscriptPageModule, preloadProjectPane } from './lib/projectPagePreload'
 import { DEFAULT_SETTINGS_SECTION } from './pages/settings/settings.types'
 
 const HomePage = lazy(() => loadHomePageModule().then((module) => ({ default: module.HomePage })))
@@ -13,6 +13,8 @@ const DetailPage = lazy(() => loadDetailPageModule().then((module) => ({ default
 const TranscriptPage = lazy(() => loadTranscriptPageModule().then((module) => ({ default: module.TranscriptPage })))
 const SessionsPage = lazy(() => loadSessionsPageModule().then((module) => ({ default: module.SessionsPage })))
 const RequirementsPage = lazy(() => loadRequirementsPageModule().then((module) => ({ default: module.RequirementsPage })))
+const AgentPage = lazy(() => loadAgentPageModule().then((module) => ({ default: module.AgentPage })))
+const GlobalAgentsPage = lazy(() => loadGlobalAgentsPageModule().then((module) => ({ default: module.GlobalAgentsPage })))
 const SettingsPage = lazy(() => loadSettingsPageModule().then((module) => ({ default: module.SettingsPage })))
 const LearningCenterPage = lazy(() => loadLearningCenterPageModule().then((module) => ({ default: module.LearningCenterPage })))
 const MarkdownDocumentPage = lazy(() => loadMarkdownDocumentPageModule().then((module) => ({ default: module.MarkdownDocumentPage })))
@@ -55,6 +57,15 @@ function ProjectRequirementsRoute() {
   return <RequirementsPage key={projectId ?? 'unknown-project'} />
 }
 
+function ProjectAgentRoute() {
+  const { projectId } = useParams<{ projectId: string }>()
+  return <AgentPage key={projectId ?? 'unknown-project'} />
+}
+
+function GlobalAgentsRoute() {
+  return <GlobalAgentsPage />
+}
+
 function LearningCenterRoute() {
   return <LearningCenterPage />
 }
@@ -72,11 +83,13 @@ export function App() {
               <Routes>
                 <Route path="/" element={<HomePage />} />
                 <Route path="/learning" element={<LearningCenterRoute />} />
+                <Route path="/agents" element={<GlobalAgentsRoute />} />
                 <Route path="/markdown" element={<MarkdownDocumentPage />} />
                 <Route path="/project/:projectId" element={<Navigate to="code" replace />} />
                 <Route path="/project/:projectId/transcript" element={<ProjectTranscriptRoute />} />
                 <Route path="/project/:projectId/sessions" element={<ProjectSessionsRoute />} />
                 <Route path="/project/:projectId/requirements" element={<ProjectRequirementsRoute />} />
+                <Route path="/project/:projectId/agent" element={<ProjectAgentRoute />} />
                 <Route path="/project/:projectId/:pane" element={<ProjectDetailRoute />} />
                 <Route path="/settings" element={<Navigate to={`/settings/${DEFAULT_SETTINGS_SECTION}`} replace />} />
                 <Route path="/settings/:section" element={<SettingsPage />} />

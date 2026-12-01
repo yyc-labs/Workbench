@@ -1,9 +1,9 @@
+import type { ProjectInfo } from '../../shared/types'
 import type { InterpolationValues, MessageKey } from '../i18n/messages'
 import type { Section } from '../pages/settings/settings.types'
 import { isSettingsSection } from '../pages/settings/settings.types'
-import type { ProjectInfo } from '../../shared/types'
 import { projectDisplayName } from './projectDisplay'
-import { type ProjectPane, isProjectPane } from './projectPaneNavigation'
+import { isProjectPane, type ProjectPane } from './projectPaneNavigation'
 import { getProjectIdFromPath } from './routeProjectContext'
 
 export type RouteHistoryIcon = 'home' | 'learning' | 'markdown' | 'project' | 'code' | 'ai' | 'transcript' | 'sessions' | 'requirements' | 'settings' | 'route'
@@ -22,6 +22,7 @@ const paneMetaBySegment: Record<ProjectPane | 'git', { key: MessageKey; icon: Ro
   transcript: { key: 'common.routeCatalog.routes.projectTranscriptLabel', icon: 'transcript' },
   sessions: { key: 'common.routeCatalog.routes.projectSessionsLabel', icon: 'sessions' },
   requirements: { key: 'common.routeCatalog.routes.projectRequirementsLabel', icon: 'requirements' },
+  agent: { key: 'common.routeCatalog.routes.projectAgentLabel', icon: 'ai' },
 }
 
 function toFallbackLabel(pathname: string): string {

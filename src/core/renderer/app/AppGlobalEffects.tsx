@@ -541,6 +541,16 @@ function AppInit() {
   return null
 }
 
+function LocalAgentEventsListener() {
+  const applyLocalAgentEvent = useAppStore((s) => s.applyLocalAgentEvent)
+
+  useEffect(() => {
+    return window.electronAPI.onLocalAgentEvent(applyLocalAgentEvent)
+  }, [applyLocalAgentEvent])
+
+  return null
+}
+
 export function AppGlobalEffects() {
   return (
     <>
@@ -553,6 +563,7 @@ export function AppGlobalEffects() {
       <DockerLaunchPromptDialog />
       <TranscriptImportListener />
       <RuntimeStateListener />
+      <LocalAgentEventsListener />
       <SessionPoller />
       <RouteHistoryRecorder />
       <WheelAxisScroll />

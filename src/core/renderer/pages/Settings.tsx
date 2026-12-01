@@ -20,6 +20,7 @@ import { SettingsAiGatewayPanel } from './settings/SettingsAiGatewayPanel'
 import { SettingsBrowserAiPanel } from './settings/SettingsBrowserAiPanel'
 import { SettingsDataCachePanel } from './settings/SettingsDataCachePanel'
 import { SettingsGeneralPanel } from './settings/SettingsGeneralPanel'
+import { SettingsLocalAgentPanel } from './settings/SettingsLocalAgentPanel'
 import { SettingsQuickActionsPanel } from './settings/SettingsQuickActionsPanel'
 import { SettingsRulesPanel } from './settings/SettingsRulesPanel'
 import { SettingsRuntimePanel } from './settings/SettingsRuntimePanel'
@@ -456,6 +457,7 @@ export function SettingsPage() {
                 />
               )}
               {section === 'agent-capability' && <SettingsAgentCapabilityPanel />}
+              {section === 'local-agent' && <SettingsLocalAgentPanel />}
               {section === 'gateway' && <SettingsAiGatewayPanel profiles={config.claudeRuntimeProfiles ?? []} activeProfileId={config.activeClaudeRuntimeProfileId} onProfilesSave={setClaudeRuntimeProfiles} />}
               {section === 'browser-ai' && <SettingsBrowserAiPanel />}
               {section === 'ai-connection' && <SettingsAiConnectionPanel aiCommit={config.aiCommit} aiGateway={config.aiGateway} claudeRuntimeProfiles={config.claudeRuntimeProfiles ?? []} />}

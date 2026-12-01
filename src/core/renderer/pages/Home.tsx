@@ -234,6 +234,7 @@ export function HomePage() {
         onLearningCenterClick={() => {
           void openView('/learning')
         }}
+        onAgentsClick={() => navigate('/agents')}
         onMarkdownClick={() => {
           void openView('/markdown')
         }}

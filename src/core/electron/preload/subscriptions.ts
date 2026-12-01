@@ -1,5 +1,6 @@
 import { type IpcRendererEvent, ipcRenderer } from 'electron'
 import type { WindowStateEvent } from '../../shared/electronApi'
+import type { LocalAgentRunEvent } from '../../shared/localAgent/types'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
 import type {
   AgentHookEnvelope,
@@ -80,6 +81,8 @@ export function createSubscriptionApi() {
     onAiCommitStatus: (cb: (data: AiCommitStatusData) => void) => subscribeAiCommitStatus(cb),
 
     onAgentHookEvent: (cb: (data: AgentHookEnvelope) => void) => subscribeIpcEvent(IPC.AGENT_HOOK_EVENT, cb),
+
+    onLocalAgentEvent: (cb: (data: LocalAgentRunEvent) => void) => subscribeIpcEvent(IPC.LOCAL_AGENT_EVENT, cb),
 
     onTranscriptImported: (cb: (data: TranscriptImportedEvent) => void) => subscribeIpcEvent(IPC.TRANSCRIPT_IMPORTED, cb),
 

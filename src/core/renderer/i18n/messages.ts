@@ -6,6 +6,7 @@ import { commonMessages } from './messages/common'
 import { detailMessages } from './messages/detail'
 import { docsAndCommandsMessages } from './messages/docsAndCommands'
 import { learningMessages } from './messages/learning'
+import { localAgentMessages } from './messages/localAgent'
 import { markdownDocumentMessages } from './messages/markdownDocument'
 import { projectMessages } from './messages/project'
 import { quickActionsMessages } from './messages/quickActions'
@@ -60,6 +61,7 @@ function mergeLocaleMessages(locale: ResolvedLocale) {
     { requirement: requirementMessages[locale].requirement },
     { terminalCollection: terminalCollectionMessages[locale].terminalCollection },
     { agentHistory: agentHistoryMessages[locale].agentHistory },
+    { localAgent: localAgentMessages[locale].localAgent },
   )
 }
 

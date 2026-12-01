@@ -1,0 +1,63 @@
+import { ChevronDown, ChevronRight, FileText, FolderTree, PencilLine, Search, Terminal } from 'lucide-react'
+import { useState } from 'react'
+import type { LocalAgentToolInfo } from '../../../shared/localAgent/types'
+import { useI18n } from '../../i18n'
+import { localAgentToolStatusKey } from './agent.ui'
+
+const TOOL_ICONS = {
+  list_files: FolderTree,
+  read_file: FileText,
+  search_text: Search,
+  write_file: PencilLine,
+  replace_in_file: PencilLine,
+  run_command: Terminal,
+} as const
+
+function toolIcon(name: string) {
+  return TOOL_ICONS[name as keyof typeof TOOL_ICONS] ?? PencilLine
+}
+
+function statusColor(status: LocalAgentToolInfo['status']): string {
+  switch (status) {
+    case 'success':
+      return 'text-[color:var(--color-success)]'
+    case 'failed':
+      return 'text-[color:var(--color-destructive)]'
+    case 'rejected':
+      return 'text-[color:var(--color-warning)]'
+    case 'waiting-approval':
+      return 'text-[color:var(--color-warning)]'
+    default:
+      return 'text-[color:var(--color-muted-foreground)]'
+  }
+}
+
+export function AgentToolCard({ tool, flat = false }: { tool: LocalAgentToolInfo; flat?: boolean }) {
+  const { t } = useI18n()
+  const [expanded, setExpanded] = useState(false)
+  const Icon = toolIcon(tool.name)
+  const hasDetail = Boolean(tool.detail)
+  return (
+    <div className={flat ? 'rounded-[12px] bg-[color:var(--color-accent)]/30' : 'rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/60'}>
+      <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left" onClick={() => hasDetail && setExpanded((current) => !current)} aria-expanded={hasDetail ? expanded : undefined}>
+        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-accent)]/70 text-[color:var(--color-foreground)]">
+          <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
+            <span className="shrink-0">{t(`localAgent.tools.${tool.name}.title`)}</span>
+            <span className={`shrink-0 text-[10px] ${statusColor(tool.status)}`}>{t(localAgentToolStatusKey(tool.status))}</span>
+            {tool.exitCode !== undefined && tool.exitCode !== null ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">exit {tool.exitCode}</span> : null}
+          </span>
+          {tool.target ? <span className="mt-0.5 block truncate font-mono text-[11px] text-[color:var(--color-muted-foreground)]">{tool.target}</span> : null}
+          {tool.summary ? <span className="mt-0.5 line-clamp-2 block text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.summary}</span> : null}
+        </span>
+        <span className="flex shrink-0 items-center gap-1 text-[10px] text-[color:var(--color-muted-foreground)]">
+          {typeof tool.durationMs === 'number' ? <span>{(tool.durationMs / 1000).toFixed(1)}s</span> : null}
+          {hasDetail ? expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" /> : null}
+        </span>
+      </button>
+      {expanded && hasDetail ? <pre className="max-h-[420px] overflow-auto border-t border-[color:var(--color-border)] px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] whitespace-pre-wrap">{tool.detail}</pre> : null}
+    </div>
+  )
+}

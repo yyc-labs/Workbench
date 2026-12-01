@@ -1,7 +1,7 @@
-import { resolve } from 'path'
-import { defineConfig } from 'electron-vite'
-import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react'
+import { defineConfig } from 'electron-vite'
+import { resolve } from 'path'
 
 const DEV_SERVER_PORT = 24681
 const PREVIEW_SERVER_PORT = 24682
@@ -14,6 +14,7 @@ export default defineConfig({
         external: ['node-pty', 'koffi'],
         input: {
           index: resolve(__dirname, 'src/core/electron/main/index.ts'),
+          localAgentWorker: resolve(__dirname, 'src/core/electron/main/local-agent/worker/entry.ts'),
         },
       },
     },

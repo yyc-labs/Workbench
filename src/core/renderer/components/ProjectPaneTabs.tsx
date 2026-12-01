@@ -1,4 +1,4 @@
-import { Bot, Code2, FileText, History, ListChecks } from 'lucide-react'
+import { Bot, BotMessageSquare, Code2, FileText, History, ListChecks } from 'lucide-react'
 import { useRef } from 'react'
 import { useI18n } from '../i18n'
 import type { ProjectPane } from '../lib/projectPaneNavigation'
@@ -132,6 +132,25 @@ export function ProjectPaneTabs({ activePane, onPreloadPane, onSelectPane }: Pro
       >
         <ListChecks className="h-3.5 w-3.5" />
         <span className="app-route-card__label">{t('requirement.tab')}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activePane === 'agent'}
+        title={t('localAgent.tab')}
+        className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors ${activePane === 'agent' ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
+        onFocus={() => {
+          preloadIntent('agent')
+        }}
+        onMouseEnter={() => {
+          preloadIntent('agent')
+        }}
+        onMouseLeave={cancelPreloadIntent}
+        onBlur={cancelPreloadIntent}
+        onClick={() => selectPane('agent')}
+      >
+        <BotMessageSquare className="h-3.5 w-3.5" />
+        <span className="app-route-card__label">{t('localAgent.tab')}</span>
       </button>
     </div>
   )

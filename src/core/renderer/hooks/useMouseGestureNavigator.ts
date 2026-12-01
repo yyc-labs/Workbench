@@ -518,7 +518,7 @@ export function useMouseGestureNavigator(): MouseGestureHint {
 
       // 主线程被数据加载占满时浏览器会把多次 mousemove 合并成最后一个事件，
       // 中间轨迹要靠 getCoalescedEvents 回放，否则画圈只剩一两个采样点、圆环识别必然失败。
-      const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : []
+      const coalesced = typeof (e as PointerEvent).getCoalescedEvents === 'function' ? (e as PointerEvent).getCoalescedEvents() : []
       for (const event of coalesced) advanceTrajectory(event.clientX, event.clientY)
       advanceTrajectory(e.clientX, e.clientY)
 

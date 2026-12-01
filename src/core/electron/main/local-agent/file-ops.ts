@@ -1,0 +1,269 @@
+import { execFile } from 'node:child_process'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { isLikelyBinaryByExtension } from '../project-file/shared'
+import { AgentToolError, normalizeAgentRelativePath, sha256Text } from './path-utils'
+
+export interface AgentExclusions {
+  directories: string[]
+  files: string[]
+}
+
+export interface AgentTextState {
+  content: string
+  sha256: string
+  mtimeMs: number
+  size: number
+  totalLines: number
+  hadBom: boolean
+}
+
+const MAX_AGENT_TEXT_BYTES = 8 * 1024 * 1024
+const MAX_LIST_ENTRIES = 400
+const MAX_SEARCH_MATCHES = 80
+const RG_TIMEOUT_MS = 20_000
+const RG_MAX_BUFFER = 16 * 1024 * 1024
+
+function ensureWithinRoot(rootRealPath: string, targetRealPath: string): void {
+  if (targetRealPath === rootRealPath) return
+  if (targetRealPath.startsWith(`${rootRealPath}${path.sep}`)) return
+  throw new AgentToolError('PATH_DENIED', 'target path is outside the project root')
+}
+
+async function resolveRoot(projectPath: string): Promise<string> {
+  try {
+    return await fs.realpath(projectPath)
+  } catch {
+    throw new AgentToolError('FILE_ERROR', 'project root is not accessible')
+  }
+}
+
+async function resolveExistingTarget(projectPath: string, relativePath: string): Promise<{ root: string; target: string; relative: string }> {
+  const relative = normalizeAgentRelativePath(relativePath)
+  const root = await resolveRoot(projectPath)
+  const candidate = path.resolve(root, relative)
+  ensureWithinRoot(root, candidate)
+  let target: string
+  try {
+    target = await fs.realpath(candidate)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new AgentToolError('FILE_NOT_FOUND', `${relative} does not exist`)
+    throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+  }
+  ensureWithinRoot(root, target)
+  return { root, target, relative }
+}
+
+function assertTextSize(content: string): void {
+  const size = Buffer.byteLength(content, 'utf8')
+  if (size > MAX_AGENT_TEXT_BYTES) {
+    throw new AgentToolError('TOO_LARGE', `content is ${size} bytes; limit is ${MAX_AGENT_TEXT_BYTES} bytes`)
+  }
+}
+
+export async function readTextState(projectPath: string, relativePath: string): Promise<AgentTextState | null> {
+  const relative = normalizeAgentRelativePath(relativePath)
+  const root = await resolveRoot(projectPath)
+  const candidate = path.resolve(root, relative)
+  ensureWithinRoot(root, candidate)
+  let target: string
+  try {
+    target = await fs.realpath(candidate)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+  }
+  ensureWithinRoot(root, target)
+  const stat = await fs.stat(target)
+  if (!stat.isFile()) throw new AgentToolError('FILE_ERROR', `${relative} is not a regular file`)
+  if (stat.size > MAX_AGENT_TEXT_BYTES) throw new AgentToolError('TOO_LARGE', `${relative} is larger than ${MAX_AGENT_TEXT_BYTES} bytes`)
+  const buffer = await fs.readFile(target)
+  if (buffer.includes(0)) throw new AgentToolError('UNSUPPORTED_FILE', `${relative} is not a text file`)
+  const hadBom = buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
+  const content = buffer.toString('utf8')
+  const normalizedContent = hadBom && content.charCodeAt(0) === 0xfeff ? content.slice(1) : content
+  return {
+    content: normalizedContent,
+    sha256: sha256Text(normalizedContent),
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    totalLines: normalizedContent.split('\n').length,
+    hadBom,
+  }
+}
+
+export async function writeTextFile(projectPath: string, relativePath: string, content: string, expectedMtimeMs?: number): Promise<{ size: number; mtimeMs: number }> {
+  const state = await readTextState(projectPath, relativePath)
+  if (!state) throw new AgentToolError('FILE_NOT_FOUND', `${relativePath} does not exist`)
+  if (typeof expectedMtimeMs === 'number' && Math.abs(state.mtimeMs - expectedMtimeMs) > 0.001) {
+    throw new AgentToolError('PRECONDITION_FAILED', `${relativePath} changed on disk; re-read and retry`)
+  }
+  assertTextSize(content)
+  const { target } = await resolveExistingTarget(projectPath, relativePath)
+  const nextContent = state.hadBom ? `\uFEFF${content}` : content
+  await fs.writeFile(target, nextContent, { encoding: 'utf-8' })
+  const stat = await fs.stat(target)
+  return { size: stat.size, mtimeMs: stat.mtimeMs }
+}
+
+export async function createTextFile(projectPath: string, relativePath: string, content: string): Promise<{ size: number; mtimeMs: number }> {
+  const relative = normalizeAgentRelativePath(relativePath)
+  if (isLikelyBinaryByExtension(relative)) throw new AgentToolError('UNSUPPORTED_FILE', 'cannot create a binary file')
+  assertTextSize(content)
+  const root = await resolveRoot(projectPath)
+  const target = path.resolve(root, relative)
+  ensureWithinRoot(root, target)
+  await fs.mkdir(path.dirname(target), { recursive: true })
+  const parentReal = await fs.realpath(path.dirname(target))
+  ensureWithinRoot(root, parentReal)
+  const targetReal = path.join(parentReal, path.basename(target))
+  try {
+    await fs.writeFile(targetReal, content, { encoding: 'utf-8', flag: 'wx' })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') throw new AgentToolError('FILE_EXISTS', `${relative} already exists`)
+    throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+  }
+  const stat = await fs.stat(targetReal)
+  return { size: stat.size, mtimeMs: stat.mtimeMs }
+}
+
+export async function deleteTextFile(projectPath: string, relativePath: string): Promise<void> {
+  const { target } = await resolveExistingTarget(projectPath, relativePath)
+  const stat = await fs.stat(target)
+  if (!stat.isFile()) throw new AgentToolError('FILE_ERROR', `${relativePath} is not a regular file`)
+  await fs.unlink(target)
+}
+
+function exclusionSets(exclusions: AgentExclusions): { directories: Set<string>; files: Set<string> } {
+  return { directories: new Set(exclusions.directories), files: new Set(exclusions.files) }
+}
+
+export function isWritablePath(relativePath: string, exclusions: AgentExclusions): { writable: boolean; reason?: string } {
+  const sets = exclusionSets(exclusions)
+  const segments = relativePath.split('/')
+  const fileName = segments[segments.length - 1] ?? ''
+  if (segments.some((segment) => segment === '.git')) return { writable: false, reason: 'writing inside .git is not allowed' }
+  if (segments.some((segment) => sets.directories.has(segment)) || sets.files.has(fileName)) {
+    return { writable: false, reason: 'this path is excluded by project settings' }
+  }
+  return { writable: true }
+}
+
+export async function listDirectoryEntries(projectPath: string, relativeDir: string, depth: number, exclusions: AgentExclusions): Promise<{ entries: string[]; truncated: boolean }> {
+  const sets = exclusionSets(exclusions)
+  const root = await resolveRoot(projectPath)
+  const normalizedDir = relativeDir ? normalizeAgentRelativePath(relativeDir) : ''
+  const start = normalizedDir ? path.resolve(root, normalizedDir) : root
+  ensureWithinRoot(root, start)
+  let startReal: string
+  try {
+    startReal = await fs.realpath(start)
+  } catch {
+    throw new AgentToolError('FILE_NOT_FOUND', `${normalizedDir || '.'} does not exist`)
+  }
+  ensureWithinRoot(root, startReal)
+  const stat = await fs.stat(startReal)
+  if (!stat.isDirectory()) throw new AgentToolError('FILE_ERROR', `${normalizedDir || '.'} is not a directory`)
+  const maxDepth = Math.min(4, Math.max(1, Math.trunc(depth)))
+  const entries: string[] = []
+  let truncated = false
+
+  async function walk(directory: string, level: number): Promise<void> {
+    if (truncated) return
+    let children: Array<{ name: string; isDirectory(): boolean }>
+    try {
+      children = await fs.readdir(directory, { withFileTypes: true })
+    } catch (error) {
+      throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+    }
+    children.sort((a, b) => {
+      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
+      return a.name.localeCompare(b.name)
+    })
+    for (const child of children) {
+      if (entries.length >= MAX_LIST_ENTRIES) {
+        truncated = true
+        return
+      }
+      if (child.isDirectory() && sets.directories.has(child.name)) continue
+      if (!child.isDirectory() && sets.files.has(child.name)) continue
+      const relative = path.relative(root, path.join(directory, child.name)).split(path.sep).join('/')
+      entries.push(child.isDirectory() ? `${relative}/` : relative)
+      if (child.isDirectory() && level < maxDepth) {
+        await walk(path.join(directory, child.name), level + 1)
+      }
+    }
+  }
+
+  await walk(startReal, 1)
+  return { entries, truncated }
+}
+
+function rgExcludeGlobs(exclusions: AgentExclusions): string[] {
+  const globs: string[] = ['!**/.git/**']
+  for (const directory of exclusions.directories) globs.push(`!**/${directory}/**`)
+  for (const file of exclusions.files) globs.push(`!**/${file}`)
+  return globs
+}
+
+function runRg(projectPath: string, args: string[]): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    execFile('rg', args, { cwd: projectPath, timeout: RG_TIMEOUT_MS, maxBuffer: RG_MAX_BUFFER, windowsHide: true }, (error, stdout, stderr) => {
+      if (!error) {
+        resolve(stdout)
+        return
+      }
+      const code = (error as { code?: string | number }).code
+      if (code === 1) {
+        resolve('')
+        return
+      }
+      if (code === 'ENOENT') {
+        reject(new AgentToolError('FILE_ERROR', 'ripgrep (rg) is not installed or not on PATH'))
+        return
+      }
+      reject(new AgentToolError('FILE_ERROR', stderr.trim() || error.message))
+    })
+  })
+}
+
+export async function searchProjectText(projectPath: string, query: string, options: { includeGlobs?: string[]; caseSensitive?: boolean; exclusions: AgentExclusions }): Promise<{ matches: string[]; totalMatches: number; fileCount: number; limited: boolean }> {
+  const root = await resolveRoot(projectPath)
+  const args = [
+    '--line-number',
+    '--column',
+    '--no-heading',
+    '--color',
+    'never',
+    '--fixed-strings',
+    '--hidden',
+    '--no-ignore',
+    ...(options.caseSensitive ? ['--case-sensitive'] : ['--ignore-case']),
+    '--max-count',
+    '200',
+    ...rgExcludeGlobs(options.exclusions),
+    ...(options.includeGlobs ?? []).flatMap((glob) => ['--glob', glob]),
+    '--',
+    query,
+    '.',
+  ]
+  const stdout = await runRg(root, args)
+  const matches: string[] = []
+  const files = new Set<string>()
+  let totalMatches = 0
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line) continue
+    const match = /^(.*?):(\d+):(\d+):(.*)$/.exec(line)
+    if (!match) continue
+    totalMatches += 1
+    const relative = match[1].replace(/\\/g, '/').replace(/^\.\//, '')
+    files.add(relative)
+    if (matches.length < MAX_SEARCH_MATCHES) matches.push(`${relative}:${match[2]}:${match[3]}: ${match[4].trim().slice(0, 220)}`)
+  }
+  return {
+    matches,
+    totalMatches,
+    fileCount: files.size,
+    limited: matches.length >= MAX_SEARCH_MATCHES || totalMatches > matches.length,
+  }
+}

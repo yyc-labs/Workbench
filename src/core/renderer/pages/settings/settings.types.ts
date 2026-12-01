@@ -1,4 +1,4 @@
-export const SETTINGS_SECTIONS = ['general', 'shortcuts', 'data', 'runtime', 'processes', 'agents', 'agent-capability', 'gateway', 'browser-ai', 'ai-connection', 'transcripts', 'hooks', 'agent-logs', 'logs', 'ai', 'rules', 'doc-link-library', 'quick-actions', 'session-providers', 'about'] as const
+export const SETTINGS_SECTIONS = ['general', 'shortcuts', 'data', 'runtime', 'processes', 'agents', 'agent-capability', 'local-agent', 'gateway', 'browser-ai', 'ai-connection', 'transcripts', 'hooks', 'agent-logs', 'logs', 'ai', 'rules', 'doc-link-library', 'quick-actions', 'session-providers', 'about'] as const
 
 export type Section = (typeof SETTINGS_SECTIONS)[number]
 

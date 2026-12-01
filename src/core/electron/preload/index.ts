@@ -13,6 +13,7 @@ import { createCoreInvokeApi } from './invokeApi.core'
 import { createDocLinkLibraryInvokeApi } from './invokeApi.docLinkLibrary'
 import { createGitInvokeApi } from './invokeApi.git'
 import { createLearningInvokeApi } from './invokeApi.learning'
+import { createLocalAgentInvokeApi } from './invokeApi.localAgent'
 import { createMarkdownDocumentInvokeApi } from './invokeApi.markdownDocument'
 import { createProcessPortsInvokeApi } from './invokeApi.processPorts'
 import { createProjectFileInvokeApi } from './invokeApi.projectFiles'
@@ -30,6 +31,7 @@ const api = {
   ...createAgentLogsInvokeApi(),
   ...createAiGatewayInvokeApi(),
   ...createAiConnectionInvokeApi(),
+  ...createLocalAgentInvokeApi(),
   ...createBrowserAiInvokeApi(),
   ...createBrowserScreenshotInvokeApi(),
   ...createGitInvokeApi(),

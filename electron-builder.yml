@@ -24,6 +24,8 @@ extraResources:
 asarUnpack:
   - node_modules/node-pty/**
   - node_modules/koffi/**
+  # utilityProcess worker 及其共享 chunk 需要真实文件路径
+  - out/main/**
 
 npmRebuild: false
 electronDist: C:/Users/yyc20/AppData/Local/electron/Cache/electron-v42.1.0-win32-x64.zip

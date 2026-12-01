@@ -285,6 +285,18 @@ export interface AiConnectionElectronApi {
   testAiConnection: (input: AiConnectionTestRequest) => Promise<AiConnectionTestResult>
 }
 
+export interface LocalAgentElectronApi {
+  getLocalAgentConfig: () => Promise<import('./localAgent/types').LocalAgentConfig>
+  saveLocalAgentConfig: (config: import('./localAgent/types').LocalAgentConfig) => Promise<import('./localAgent/types').LocalAgentConfig>
+  importLocalAgentModels: (source: import('./localAgent/types').LocalAgentImportSource) => Promise<import('./localAgent/types').LocalAgentImportResult>
+  listLocalAgentRuns: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentRunSummary[]>
+  getLocalAgentThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentRunDetail[]>
+  startLocalAgentRun: (request: import('./localAgent/types').LocalAgentStartRunRequest) => Promise<import('./localAgent/types').LocalAgentStartRunResult>
+  cancelLocalAgentRun: (projectId: string) => Promise<boolean>
+  respondLocalAgentApproval: (request: import('./localAgent/types').LocalAgentRespondApprovalRequest) => Promise<boolean>
+  undoLocalAgentRun: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentUndoResult>
+}
+
 export interface AiGatewayElectronApi {
   getAiGatewayStatus: () => Promise<AiGatewayStatus>
   getAiGatewayConfig: () => Promise<AiGatewayConfig>
@@ -605,6 +617,7 @@ export interface SubscriptionElectronApi {
   onAiCommitOutput: ElectronApiSubscription<ProcessOutputEvent>
   onAiCommitStatus: ElectronApiSubscription<AiCommitStatusEvent>
   onAgentHookEvent: ElectronApiSubscription<AgentHookEnvelope>
+  onLocalAgentEvent: ElectronApiSubscription<import('./localAgent/types').LocalAgentRunEvent>
   onTranscriptImported: ElectronApiSubscription<TranscriptImportedEvent>
   onTranscriptFilesChanged: ElectronApiSubscription<TranscriptFilesChangedEvent>
   onRequirementFilesChanged: ElectronApiSubscription<RequirementFilesChangedEvent>
@@ -626,6 +639,7 @@ export interface SubscriptionElectronApi {
 export type ElectronApi = CoreElectronApi &
   AgentLogsElectronApi &
   AiConnectionElectronApi &
+  LocalAgentElectronApi &
   AiGatewayElectronApi &
   GitElectronApi &
   ProjectFileElectronApi &
