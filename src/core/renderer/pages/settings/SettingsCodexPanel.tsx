@@ -10,6 +10,7 @@ import { Select, type SelectOption } from '../../components/ui/select'
 import { useI18n } from '../../i18n'
 import { getCodexActiveDirectProvider, getCodexDisplaySnapshot, getCodexEffectiveBaseUrl, getCodexGatewayBindingIssue, getCodexGatewayProvider } from '../../lib/codexGatewaySummary'
 import { useAppStore } from '../../stores/appStore'
+import { SettingsHelpTip } from './SettingsHelpTip'
 
 type SettingsCodexPanelProps = {
   capability: Capability | null
@@ -556,7 +557,7 @@ function SettingsCodexPanel({ capability, embedded = false }: SettingsCodexPanel
   )
 
   return (
-    <div className="space-y-8">
+    <div className={embedded ? 'space-y-6' : 'space-y-8'}>
       {!embedded && (
         <div>
           <p className="section-label mb-3">{t('settings.codex.kicker')}</p>
@@ -565,51 +566,82 @@ function SettingsCodexPanel({ capability, embedded = false }: SettingsCodexPanel
         </div>
       )}
 
-      <div className="rounded-[28px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+      <div className={`${embedded ? '' : 'surface-card rounded-[24px] border px-6 py-6'}`} style={embedded ? undefined : { borderColor: 'var(--color-border)' }}>
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div className="text-sm leading-6 text-[color:var(--color-muted-foreground)]">{hasCachedSnapshot ? t('settings.codex.cacheReady') : t('settings.codex.cacheEmpty')}</div>
+          <div className="flex items-center gap-1.5 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
+            {hasCachedSnapshot ? t('settings.codex.cacheReady') : t('settings.codex.cacheEmpty')}
+            {embedded && (
+              <SettingsHelpTip
+                label={t('settings.codex.currentScope')}
+                content={
+                  <div className="space-y-1.5">
+                    <div>
+                      {t('settings.codex.currentScope')}: <span className="text-[color:var(--color-foreground)]">{scope ? renderScopeTarget(scope, t) : t('settings.codex.notSynced')}</span>
+                    </div>
+                    <div>
+                      {t('settings.codex.runtimeMode')}: <span className="text-[color:var(--color-foreground)]">{scope?.runtimeMode ?? t('settings.codex.notSynced')}</span>
+                    </div>
+                    <div>
+                      {t('settings.codex.envStorage')}: <span className="text-[color:var(--color-foreground)]">{scope ? renderEnvStorage(scope, t) : t('settings.codex.notSynced')}</span>
+                    </div>
+                    <div>
+                      {t('settings.codex.configExists')}: <span className="text-[color:var(--color-foreground)]">{configExists ? t('settings.codex.configExistsYes') : t('settings.codex.configExistsNo')}</span>
+                    </div>
+                    <div className="font-mono text-[11px] break-all">{scope?.configPath ?? ''}</div>
+                  </div>
+                }
+              />
+            )}
+          </div>
           <Button variant="outline" className="h-10 rounded-full px-4 text-sm" onClick={() => void handleSync()} loading={syncing} disabled={saving}>
             <RefreshCw className="h-4 w-4" />
             {t('settings.codex.sync')}
           </Button>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3">
-            <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.currentScope')}</div>
-            <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">{scope ? renderScopeTarget(scope, t) : t('settings.codex.notSynced')}</div>
-          </div>
-          <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3">
-            <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.runtimeMode')}</div>
-            <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">{scope?.runtimeMode ?? t('settings.codex.notSynced')}</div>
-          </div>
-          <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3">
-            <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.envStorage')}</div>
-            <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">{scope ? renderEnvStorage(scope, t) : t('settings.codex.notSynced')}</div>
-          </div>
-          <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3">
-            <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.configExists')}</div>
-            <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">{configExists ? t('settings.codex.configExistsYes') : t('settings.codex.configExistsNo')}</div>
-          </div>
-        </div>
+        {!embedded && (
+          <>
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+              <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3">
+                <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.currentScope')}</div>
+                <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">{scope ? renderScopeTarget(scope, t) : t('settings.codex.notSynced')}</div>
+              </div>
+              <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3">
+                <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.runtimeMode')}</div>
+                <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">{scope?.runtimeMode ?? t('settings.codex.notSynced')}</div>
+              </div>
+              <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3">
+                <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.envStorage')}</div>
+                <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">{scope ? renderEnvStorage(scope, t) : t('settings.codex.notSynced')}</div>
+              </div>
+              <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3">
+                <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.configExists')}</div>
+                <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">{configExists ? t('settings.codex.configExistsYes') : t('settings.codex.configExistsNo')}</div>
+              </div>
+            </div>
 
-        <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <div className="space-y-1.5 md:col-span-2">
-            <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.configPath')}</p>
-            <div className="quiet-control rounded-[16px] px-4 py-3 font-mono text-sm text-[color:var(--color-foreground)] break-all">{scope?.configPath ?? t('settings.codex.notSynced')}</div>
-          </div>
-        </div>
+            <div className="mt-4 grid gap-4 md:grid-cols-2">
+              <div className="space-y-1.5 md:col-span-2">
+                <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.configPath')}</p>
+                <div className="quiet-control rounded-[16px] px-4 py-3 font-mono text-sm text-[color:var(--color-foreground)] break-all">{scope?.configPath ?? t('settings.codex.notSynced')}</div>
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
-      <div className="rounded-[28px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
+      <div className={`space-y-5 ${embedded ? '' : 'surface-card rounded-[24px] border px-6 py-6'}`} style={embedded ? undefined : { borderColor: 'var(--color-border)' }}>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
             <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-card)] text-[color:var(--color-muted-foreground)]">
               <Router className="h-5 w-5" strokeWidth={1.8} />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settings.codex.gatewayModeTitle')}</h3>
-              <p className="mt-1 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.codex.gatewayModeDescription')}</p>
+              <h3 className="flex items-center gap-1.5 text-base font-semibold text-[color:var(--color-foreground)]">
+                {t('settings.codex.gatewayModeTitle')}
+                {embedded && <SettingsHelpTip content={t('settings.codex.gatewayModeDescription')} label={t('settings.codex.gatewayModeTitle')} />}
+              </h3>
+              {!embedded && <p className="mt-1 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.codex.gatewayModeDescription')}</p>}
             </div>
           </div>
           <label className="quiet-control flex h-10 items-center gap-2 rounded-full px-4 text-sm text-[color:var(--color-foreground)]">
@@ -676,14 +708,14 @@ function SettingsCodexPanel({ capability, embedded = false }: SettingsCodexPanel
         </div>
 
         {useGatewayMode && selectedGatewayProvider && (
-          <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
+          <div className="rounded-[16px] bg-[color:var(--color-card)] px-4 py-3 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
             {t('settings.codex.gatewayEnabledSummary', {
               provider: selectedGatewayProvider.name || selectedGatewayProvider.id,
             })}
           </div>
         )}
         {!useGatewayMode && gatewayConfig && (
-          <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
+          <div className="rounded-[16px] bg-[color:var(--color-card)] px-4 py-3 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
             {t('settings.codex.directSummary', {
               provider: directSummaryProvider?.providerName ?? currentProviderValue,
             })}
@@ -700,10 +732,13 @@ function SettingsCodexPanel({ capability, embedded = false }: SettingsCodexPanel
         {gatewayError && <p className="text-xs text-[color:var(--color-destructive)]">{gatewayError}</p>}
       </div>
 
-      <div className="rounded-[28px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
+      <div className={`space-y-5 ${embedded ? '' : 'surface-card rounded-[24px] border px-6 py-6'}`} style={embedded ? undefined : { borderColor: 'var(--color-border)' }}>
         <div>
-          <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settings.codex.providerTitle')}</h3>
-          <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]" dangerouslySetInnerHTML={tHtml('settings.codex.providerDescription')} />
+          <h3 className="flex items-center gap-1.5 text-base font-semibold text-[color:var(--color-foreground)]">
+            {t('settings.codex.providerTitle')}
+            {embedded && <SettingsHelpTip label={t('settings.codex.providerTitle')} content={<span dangerouslySetInnerHTML={tHtml('settings.codex.providerDescription')} />} />}
+          </h3>
+          {!embedded && <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]" dangerouslySetInnerHTML={tHtml('settings.codex.providerDescription')} />}
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
@@ -738,17 +773,20 @@ function SettingsCodexPanel({ capability, embedded = false }: SettingsCodexPanel
           </div>
         </div>
 
-        <div className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3 text-sm text-[color:var(--color-muted-foreground)]">
+        <div className="rounded-[16px] bg-[color:var(--color-card)] px-4 py-3 text-sm text-[color:var(--color-muted-foreground)]">
           <p>{t('settings.codex.apiKeyDescription')}</p>
           {activeProviderKey && <p className="mt-2 text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.apiKeyBoundProvider', { value: activeProviderKey })}</p>}
         </div>
       </div>
 
-      <div className="rounded-[28px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
+      <div className={`space-y-5 ${embedded ? '' : 'surface-card rounded-[24px] border px-6 py-6'}`} style={embedded ? undefined : { borderColor: 'var(--color-border)' }}>
         <div className="flex items-center justify-between gap-4">
           <div>
-            <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settings.codex.providersTitle')}</h3>
-            <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]" dangerouslySetInnerHTML={tHtml('settings.codex.providersDescription')} />
+            <h3 className="flex items-center gap-1.5 text-base font-semibold text-[color:var(--color-foreground)]">
+              {t('settings.codex.providersTitle')}
+              {embedded && <SettingsHelpTip label={t('settings.codex.providersTitle')} content={<span dangerouslySetInnerHTML={tHtml('settings.codex.providersDescription')} />} />}
+            </h3>
+            {!embedded && <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]" dangerouslySetInnerHTML={tHtml('settings.codex.providersDescription')} />}
           </div>
           <Button variant="outline" className="h-10 rounded-full px-4 text-sm" onClick={handleAddProvider} disabled={inputDisabled}>
             <Plus className="h-4 w-4" />
@@ -757,7 +795,7 @@ function SettingsCodexPanel({ capability, embedded = false }: SettingsCodexPanel
         </div>
 
         {activeProvider && (
-          <div className="rounded-[22px] border px-5 py-5" style={{ borderColor: 'var(--color-border)' }}>
+          <div className="rounded-[18px] border px-5 py-5" style={{ borderColor: 'var(--color-border)' }}>
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-1.5">
                 <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.codex.providerKey')}</p>
@@ -859,7 +897,7 @@ function SettingsCodexPanel({ capability, embedded = false }: SettingsCodexPanel
         </div>
       </ModalShell>
 
-      <div className="rounded-[28px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
+      <div className={`space-y-5 ${embedded ? '' : 'surface-card rounded-[24px] border px-6 py-6'}`} style={embedded ? undefined : { borderColor: 'var(--color-border)' }}>
         <div>
           <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settings.codex.modelTitle')}</h3>
         </div>
@@ -876,10 +914,13 @@ function SettingsCodexPanel({ capability, embedded = false }: SettingsCodexPanel
         </div>
       </div>
 
-      <div className="rounded-[28px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
+      <div className={`space-y-5 ${embedded ? '' : 'surface-card rounded-[24px] border px-6 py-6'}`} style={embedded ? undefined : { borderColor: 'var(--color-border)' }}>
         <div className="space-y-1.5">
-          <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settings.codex.permissionsTitle')}</h3>
-          <p className="text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.codex.permissionsDescription')}</p>
+          <h3 className="flex items-center gap-1.5 text-base font-semibold text-[color:var(--color-foreground)]">
+            {t('settings.codex.permissionsTitle')}
+            {embedded && <SettingsHelpTip content={t('settings.codex.permissionsDescription')} label={t('settings.codex.permissionsTitle')} />}
+          </h3>
+          {!embedded && <p className="text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.codex.permissionsDescription')}</p>}
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
@@ -952,7 +993,7 @@ function SettingsCodexPanel({ capability, embedded = false }: SettingsCodexPanel
         </div>
       </ConfirmDialog>
 
-      <div className="rounded-[24px] border px-5 py-4 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+      <div className={`${embedded ? '' : 'surface-card rounded-[24px] border px-6 py-6'}`} style={embedded ? undefined : { borderColor: 'var(--color-border)' }}>
         <div className="flex items-start gap-3 text-sm text-[color:var(--color-muted-foreground)]">
           <KeyRound className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="leading-6">{scope?.target === 'wsl' ? `WSL: ${scope.homePath}` : `${scope?.hostPlatform ?? 'native'}: ${scope?.homePath ?? ''}`}</div>

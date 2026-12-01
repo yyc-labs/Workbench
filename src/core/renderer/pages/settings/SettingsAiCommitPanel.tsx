@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type { AiCommitConfig, AiCommitProfile, CodexGatewayBindingMap, ClaudeRuntimeProfile, CodexSettingsSnapshotMap } from '../../../shared/types'
 import { Button } from '../../components/ui/button'
+import { Checkbox } from '../../components/ui/checkbox'
 import { Input } from '../../components/ui/input'
 import { Select, type SelectOption } from '../../components/ui/select'
 import { ModalShell } from '../../components/ModalShell'
@@ -412,7 +413,7 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
         <p className="text-sm leading-6 text-[color:var(--color-muted-foreground)] mt-2 mb-6">{t('settingsAiCommit.description')}</p>
       </div>
 
-      <div className="rounded-[28px] border px-6 py-6 surface-card space-y-6" style={{ borderColor: 'var(--color-border)' }}>
+      <div className="rounded-[24px] border px-6 py-6 surface-card space-y-6" style={{ borderColor: 'var(--color-border)' }}>
         <div className="space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -458,53 +459,53 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-1.5">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.profileName')}</p>
-              <Input value={activeProfile.name} onChange={(e) => updateActiveProfile({ name: e.target.value })} className="quiet-control w-full h-11 rounded-full border-0 px-4 text-[color:var(--color-foreground)]" placeholder={t('settingsAiCommit.profileNamePlaceholder')} />
+              <Input value={activeProfile.name} onChange={(e) => updateActiveProfile({ name: e.target.value })} placeholder={t('settingsAiCommit.profileNamePlaceholder')} />
             </div>
 
             <div className="space-y-1.5">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.model')}</p>
-              <Input value={activeProfile.model ?? ''} onChange={(e) => updateActiveProfile({ model: e.target.value })} className="quiet-control w-full h-11 rounded-full border-0 px-4 text-[color:var(--color-foreground)]" placeholder="gpt-4o-mini" />
+              <Input value={activeProfile.model ?? ''} onChange={(e) => updateActiveProfile({ model: e.target.value })} placeholder="gpt-4o-mini" />
             </div>
 
             <div className="space-y-1.5">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.apiBaseUrl')}</p>
-              <Input value={activeProfile.apiBaseUrl ?? ''} onChange={(e) => updateActiveProfile({ apiBaseUrl: e.target.value })} className="quiet-control w-full h-11 rounded-full border-0 px-4 text-[color:var(--color-foreground)]" placeholder="https://api.openai.com/v1" />
+              <Input value={activeProfile.apiBaseUrl ?? ''} onChange={(e) => updateActiveProfile({ apiBaseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
             </div>
 
             <div className="space-y-1.5">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.apiKey')}</p>
-              <Input type="password" value={activeProfile.apiKey ?? ''} onChange={(e) => updateActiveProfile({ apiKey: e.target.value })} className="quiet-control w-full h-11 rounded-full border-0 px-4 text-[color:var(--color-foreground)]" placeholder="sk-..." />
+              <Input type="password" value={activeProfile.apiKey ?? ''} onChange={(e) => updateActiveProfile({ apiKey: e.target.value })} placeholder="sk-..." />
             </div>
           </div>
         </div>
 
         <div className="h-px bg-[color:var(--color-border)]" />
 
-        <label className="flex items-center gap-2 text-sm text-[color:var(--color-foreground)]">
-          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        <label className="flex items-center gap-3 text-sm text-[color:var(--color-foreground)]">
+          <Checkbox checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
           {t('settingsAiCommit.enableAiCommit')}
         </label>
 
-        <label className="flex items-center gap-2 text-sm text-[color:var(--color-foreground)]">
-          <input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} />
+        <label className="flex items-center gap-3 text-sm text-[color:var(--color-foreground)]">
+          <Checkbox checked={split} onChange={(e) => setSplit(e.target.checked)} />
           {t('settingsAiCommit.enableSplitCommit')}
         </label>
 
         <div className="grid gap-4 md:grid-cols-2">
           <div className="space-y-1.5">
             <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.splitMaxBatches')}</p>
-            <Input type="number" min={1} max={12} step={1} value={splitMaxBatches} onChange={(e) => setSplitMaxBatches(e.target.value)} className="quiet-control w-full h-11 rounded-full border-0 px-4 text-[color:var(--color-foreground)]" placeholder="4" disabled={!split} />
+            <Input type="number" min={1} max={12} step={1} value={splitMaxBatches} onChange={(e) => setSplitMaxBatches(e.target.value)} placeholder="4" disabled={!split} />
           </div>
 
           <div className="space-y-1.5">
             <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.maxBullets')}</p>
-            <Input type="number" min={1} max={20} step={1} value={maxBullets} onChange={(e) => setMaxBullets(e.target.value)} className="quiet-control w-full h-11 rounded-full border-0 px-4 text-[color:var(--color-foreground)]" placeholder="8" />
+            <Input type="number" min={1} max={20} step={1} value={maxBullets} onChange={(e) => setMaxBullets(e.target.value)} placeholder="8" />
           </div>
         </div>
 
         <div className="space-y-1.5">
           <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.wslPwshPath')}</p>
-          <Input value={wslPwshPath} onChange={(e) => setWslPwshPath(e.target.value)} className="quiet-control w-full h-11 rounded-full border-0 px-4 text-[color:var(--color-foreground)]" placeholder="/snap/bin/pwsh" />
+          <Input value={wslPwshPath} onChange={(e) => setWslPwshPath(e.target.value)} placeholder="/snap/bin/pwsh" />
           <p className="text-[11px] text-[color:var(--color-muted-foreground)]" dangerouslySetInnerHTML={tHtml('settingsAiCommit.wslPwshHint')} />
         </div>
 

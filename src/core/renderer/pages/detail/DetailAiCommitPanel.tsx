@@ -929,8 +929,8 @@ function DetailAiCommitPanel({
         onOpenGitStatusOptimization={() => setGitStatusOptOpen(true)}
       />
       <div className="relative flex h-full min-h-0 min-w-0 flex-col" style={{ contain: 'layout paint', isolation: 'isolate' }}>
-        <div className="flex h-full min-h-0 flex-col gap-3">
-          <section className="flex min-h-0 flex-1 gap-3 overflow-hidden">
+        <div className="flex h-full min-h-0 flex-col gap-[var(--component-gap)]">
+          <section className="flex min-h-0 flex-1 gap-[var(--component-gap)] overflow-hidden">
             {isCommitTreeCollapsed ? (
               <CollapsedSidebarRail className="w-[72px] shrink-0" expandLabel={t('common.sidebar.expand')} onExpand={() => setIsCommitTreeCollapsed(false)} visible={activePane === 'aicommit'}>
                 {changedFiles.slice(0, 10).map((file) => (

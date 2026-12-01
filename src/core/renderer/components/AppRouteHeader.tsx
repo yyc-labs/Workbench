@@ -33,19 +33,21 @@ type AppRouteHeaderProps = {
   onCardOpenChange?: (open: boolean) => void
   /** 下拉卡内容；返回空内容时不渲染卡片与下拉触发。 */
   renderCard?: (close: () => void) => AppRouteCardContent | null
+  /** 常驻模式：卡片始终展开且不响应收起（不遮挡内容的页面可用，如首页）。 */
+  persistent?: boolean
 }
 
 /**
  * 应用级路由头部：身份区 portal 到窗口标题栏，页面操作收进标题下方的
  * 悬浮卡，所有路由共用同一套 36px 头部高度与展开/收起语义。
  */
-export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, cardLabel, cardOpen, onCardOpenChange, renderCard }: AppRouteHeaderProps) {
+export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, cardLabel, cardOpen, onCardOpenChange, renderCard, persistent = false }: AppRouteHeaderProps) {
   const { t } = useI18n()
   const resolvedBackLabel = backLabel ?? t('common.back')
   const resolvedCardLabel = cardLabel ?? t('common.projectActions')
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const isControlled = cardOpen !== undefined
-  const open = isControlled ? cardOpen : uncontrolledOpen
+  const open = persistent || (isControlled ? cardOpen : uncontrolledOpen)
   const setOpen = useCallback(
     (next: boolean) => {
       if (isControlled) onCardOpenChange?.(next)
@@ -65,7 +67,7 @@ export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, car
   // 卡片内动作弹出的浮层（链接列表、文件快取等）用 portal 挂在 body 上，且只拦截
   // pointerdown，所以这里同样用 pointerdown 判定，避免浮层内点击时先卸载头部卡片。
   useEffect(() => {
-    if (!open) return
+    if (!open || persistent) return
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
@@ -90,7 +92,7 @@ export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, car
       window.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [open, setOpen])
+  }, [open, persistent, setOpen])
 
   // 悬浮打开后，指针离开窗口上五分之二（或卡片及其弹出层）并停留超过 1 秒
   // 才收起卡片；短暂穿过外部区域后又回到悬浮区则继续保留。
@@ -98,7 +100,7 @@ export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, car
   const hoverArmedRef = useRef(false)
   useEffect(() => {
     hoverArmedRef.current = false
-    if (!open) return
+    if (!open || persistent) return
 
     let closeTimer: ReturnType<typeof setTimeout> | null = null
     const clearCloseTimer = () => {
@@ -130,7 +132,7 @@ export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, car
       clearCloseTimer()
       window.removeEventListener('pointermove', onPointerMove)
     }
-  }, [open, setOpen])
+  }, [open, persistent, setOpen])
 
   // 居中内容与左右两端浮层将要重叠时收起按钮文字（图标与 tooltip 保留）。
   // 测量时先临时显示文字再比较，避免“隐藏文字后不再重叠、又显示回去”的抖动。
@@ -176,13 +178,13 @@ export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, car
 
           {icon}
 
-          <div className="flex min-w-0 flex-1 items-center gap-2 self-stretch" onMouseEnter={hasCard ? () => setOpen(true) : undefined}>
+          <div className="flex min-w-0 flex-1 items-center gap-2 self-stretch" onMouseEnter={hasCard && !persistent ? () => setOpen(true) : undefined}>
             <h1 className="min-w-0 max-w-[200px] truncate text-[13px] font-semibold tracking-[-0.01em] text-[color:var(--color-foreground)]" title={title}>
               {title}
             </h1>
             {titleBadge}
             <AppHeaderSlotTarget slot="meta" className="window-titlebar__meta" />
-            {hasCard && (
+            {hasCard && !persistent && (
               <button
                 ref={triggerRef}
                 type="button"

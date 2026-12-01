@@ -1,4 +1,4 @@
-import type { LocalAgentChatMessage, LocalAgentModelConfig } from '../../../shared/localAgent/types'
+import type { LocalAgentChatMessage, LocalAgentModelConfig, LocalAgentTokenUsage } from '../../../shared/localAgent/types'
 
 export type LlmChatMessage = LocalAgentChatMessage
 
@@ -12,10 +12,25 @@ export interface LlmChatResult {
   content: string
   toolCalls: LlmToolCall[]
   finishReason: string | null
-  usage?: Record<string, unknown>
+  usage?: LocalAgentTokenUsage
 }
 
 const DEFAULT_TIMEOUT_MS = 180_000
+
+function parseTokenField(value: unknown): number | undefined {
+  const num = Number(value)
+  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : undefined
+}
+
+/** openai_chat 用 prompt/completion_tokens，兼容部分网关回传的 input/output_tokens。 */
+function parseUsage(raw: unknown): LocalAgentTokenUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const record = raw as Record<string, unknown>
+  const inputTokens = parseTokenField(record.prompt_tokens ?? record.input_tokens)
+  const outputTokens = parseTokenField(record.completion_tokens ?? record.output_tokens)
+  if (inputTokens === undefined && outputTokens === undefined) return undefined
+  return { inputTokens: inputTokens ?? 0, outputTokens: outputTokens ?? 0 }
+}
 
 function toChatCompletionsUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '')
@@ -98,7 +113,7 @@ export async function requestChatCompletion(input: { model: LocalAgentModelConfi
       content,
       toolCalls,
       finishReason: typeof choice?.finish_reason === 'string' ? (choice.finish_reason as string) : null,
-      usage: record.usage && typeof record.usage === 'object' ? (record.usage as Record<string, unknown>) : undefined,
+      usage: parseUsage(record.usage),
     }
   } catch (error) {
     if (input.signal.aborted) throw new Error('cancelled')

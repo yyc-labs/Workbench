@@ -1,7 +1,6 @@
 import type { Editor } from '@milkdown/core'
 import { ChevronLeft, ChevronRight, FileText, FolderOpen, Menu, Save, Search, Trash2 } from 'lucide-react'
 import { type MouseEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { AppHeaderPortal } from '../../app/AppHeaderSlots'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
@@ -9,6 +8,7 @@ import { SidebarGestureHost } from '../../components/SidebarGestureHost'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { useI18n } from '../../i18n'
+import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useAppStore } from '../../stores/appStore'
 import { splitMarkdownFrontmatterRaw } from '../code/code.frontmatterParser'
 import { MarkdownDocumentReadOnlyPreview } from './MarkdownDocumentReadOnlyPreview'
@@ -44,7 +44,7 @@ function modeLabel(mode: MarkdownDocumentDisplayMode, t: ReturnType<typeof useI1
 
 export function MarkdownDocumentPage() {
   const { t, formatDateTime } = useI18n()
-  const navigate = useNavigate()
+  const goBack = useBackToPreviousRoute('/')
   const history = useAppStore((state) => state.markdownDocumentHistory)
   const active = useAppStore((state) => state.markdownDocumentActive)
   const value = useAppStore((state) => state.markdownDocumentValue)
@@ -144,8 +144,8 @@ export function MarkdownDocumentPage() {
       })
       return
     }
-    navigate('/')
-  }, [navigate, runWithDirtyConfirmation])
+    goBack()
+  }, [goBack, runWithDirtyConfirmation])
 
   useEffect(() => {
     void window.electronAPI.consumePendingMarkdownDocumentOpen().then((request) => {

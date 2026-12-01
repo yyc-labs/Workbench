@@ -2,10 +2,7 @@ import { AlertTriangle } from 'lucide-react'
 import { ModalShell } from '../../../components/ModalShell'
 import { Button } from '../../../components/ui/button'
 import { useI18n } from '../../../i18n'
-import type {
-  ProviderDraft,
-  ProviderUsage,
-} from './settingsAiGatewayShared'
+import type { ProviderDraft, ProviderUsage } from './settingsAiGatewayShared'
 
 type AiGatewayDeleteProviderModalProps = {
   provider: ProviderDraft | null
@@ -15,13 +12,7 @@ type AiGatewayDeleteProviderModalProps = {
   onConfirm: () => void
 }
 
-export function AiGatewayDeleteProviderModal({
-  provider,
-  usage,
-  saving,
-  onClose,
-  onConfirm,
-}: AiGatewayDeleteProviderModalProps) {
+export function AiGatewayDeleteProviderModal({ provider, usage, saving, onClose, onConfirm }: AiGatewayDeleteProviderModalProps) {
   const { t } = useI18n()
 
   return (
@@ -46,9 +37,7 @@ export function AiGatewayDeleteProviderModal({
             <AlertTriangle className="h-5 w-5" strokeWidth={1.8} />
           </div>
           <div>
-            <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">
-              {t('settings.aiGateway.deleteProviderConfirmTitle')}
-            </h3>
+            <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settings.aiGateway.deleteProviderConfirmTitle')}</h3>
             <p className="mt-1 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
               {t('settings.aiGateway.deleteProviderConfirmHint', {
                 provider: provider?.name || provider?.id || '',
@@ -59,39 +48,27 @@ export function AiGatewayDeleteProviderModal({
 
         <div className="grid gap-3">
           {usage?.claudeProfiles.map((name) => (
-            <div key={`delete-claude:${name}`} className="rounded-[14px] bg-[color:var(--color-card)] px-3 py-2 text-sm text-[color:var(--color-foreground)]">
+            <div key={`delete-claude:${name}`} className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-sm text-[color:var(--color-foreground)]">
               {t('settings.aiGateway.usedByClaude', { value: name })}
             </div>
           ))}
           {usage?.codexScopes.map((scopeKey) => (
-            <div key={`delete-codex:${scopeKey}`} className="rounded-[14px] bg-[color:var(--color-card)] px-3 py-2 text-sm text-[color:var(--color-foreground)]">
+            <div key={`delete-codex:${scopeKey}`} className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-sm text-[color:var(--color-foreground)]">
               {t('settings.aiGateway.usedByCodex', { value: scopeKey })}
             </div>
           ))}
           {usage?.manualRoutes.map((modelName) => (
-            <div key={`delete-route:${modelName}`} className="rounded-[14px] bg-[color:var(--color-card)] px-3 py-2 text-sm text-[color:var(--color-foreground)]">
+            <div key={`delete-route:${modelName}`} className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-sm text-[color:var(--color-foreground)]">
               {t('settings.aiGateway.usedByRoute', { value: modelName })}
             </div>
           ))}
         </div>
 
         <div className="flex justify-end gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            className="h-10 px-4"
-            onClick={onClose}
-            disabled={saving}
-          >
+          <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
             {t('common.cancel')}
           </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            className="h-10 px-4"
-            onClick={onConfirm}
-            disabled={saving || !provider}
-          >
+          <Button type="button" variant="destructive" onClick={onConfirm} disabled={saving || !provider}>
             {t('settings.aiGateway.deleteProviderAnyway')}
           </Button>
         </div>

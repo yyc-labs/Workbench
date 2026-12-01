@@ -10,6 +10,7 @@ import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../components/ProjectPageShell'
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
 import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
+import { useBackToPreviousRoute } from '../hooks/useBackToPreviousRoute'
 import { useI18n } from '../i18n'
 import { projectDisplayName } from '../lib/projectDisplay'
 import { loadCodeWorkspacePanelModule, loadDetailAiCommitPaneHostModule, preloadProjectPane } from '../lib/projectPagePreload'
@@ -40,6 +41,7 @@ export function DetailPage() {
   const { t } = useI18n()
   const { projectId, pane } = useParams<{ projectId: string; pane?: string }>()
   const navigate = useNavigate()
+  const goBack = useBackToPreviousRoute('/')
   const project = useAppStore((s) => {
     const found = s.projects.find((p) => p.id === projectId)
     if (!found) return undefined
@@ -407,7 +409,7 @@ export function DetailPage() {
           </div>
         ) : null
       }
-      onBack={() => navigate('/')}
+      onBack={goBack}
       activePane={activePane}
       onPreloadPane={preloadProjectPane}
       onSelectPane={(nextPane) => {

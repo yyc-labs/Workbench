@@ -6,7 +6,7 @@ function SettingsAboutPanel() {
   return (
     <div className="space-y-8">
       <div className="flex items-center gap-5">
-        <div className="quiet-control w-14 h-14 rounded-[22px] flex items-center justify-center text-primary">
+        <div className="quiet-control w-14 h-14 rounded-[24px] flex items-center justify-center text-[color:var(--color-primary)]">
           <span className="text-lg font-semibold">L</span>
         </div>
         <div>
@@ -23,10 +23,8 @@ function SettingsAboutPanel() {
           ['State', 'Zustand'],
           ['Terminal', 'xterm.js'],
         ].map(([label, value]) => (
-          <div key={label} className="rounded-[22px] border px-5 py-4 surface-card" style={{ borderColor: 'var(--color-border)' }}>
-            <p className="section-label mb-1">
-              {label}
-            </p>
+          <div key={label} className="rounded-[18px] border px-4 py-3 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+            <p className="section-label mb-1">{label}</p>
             <p className="text-sm text-[color:var(--color-foreground)] font-medium">{value}</p>
           </div>
         ))}

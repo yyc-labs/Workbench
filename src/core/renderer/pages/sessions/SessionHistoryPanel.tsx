@@ -546,7 +546,7 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
         </div>
       )}
 
-      <div ref={listGridRef} className="relative grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[400px_minmax(0,1fr)]" style={listGridStyle}>
+      <div ref={listGridRef} className="relative grid min-h-0 flex-1 grid-cols-1 gap-[var(--component-gap)] lg:grid-cols-[400px_minmax(0,1fr)]" style={listGridStyle}>
         {!isNarrowViewport && isListCollapsed ? (
           <CollapsedSidebarRail expandLabel={t('common.sidebar.expand')} onExpand={() => setIsListCollapsed(false)}>
             {filteredSessions.slice(0, 8).map((session) => {

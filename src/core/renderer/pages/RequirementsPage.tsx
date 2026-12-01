@@ -11,6 +11,7 @@ import { CollapsedSidebarRail, SidebarRailItem } from '../components/project-sid
 import { SidebarRailButton } from '../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../components/project-sidebar/useProjectSidebar'
 import { useI18n } from '../i18n'
+import { useBackToPreviousRoute } from '../hooks/useBackToPreviousRoute'
 import { projectDisplayName } from '../lib/projectDisplay'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { joinProjectPath } from '../lib/projectPaths'
@@ -64,6 +65,7 @@ export function RequirementsPage() {
   const { projectId } = useParams<{ projectId: string }>()
   const { t, formatDateTime } = useI18n()
   const navigate = useNavigate()
+  const goBack = useBackToPreviousRoute(projectId ? `/project/${projectId}/code` : '/')
 
   // aiRuntimeProfileId / cli 是项目自己的 AI 启动配置：生成通道直接复用它，换档也写回这里。
   const project = useAppStore((s) => {
@@ -716,7 +718,7 @@ export function RequirementsPage() {
         <div className="mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1560px] flex-col gap-3">
           <ProjectRouteHeader
             title={projectDisplayName(project)}
-            onBack={() => navigate(`/project/${projectId}/code`)}
+            onBack={goBack}
             activePane="requirements"
             onPreloadPane={preloadProjectPane}
             onSelectPane={(pane) => {
@@ -745,7 +747,7 @@ export function RequirementsPage() {
 
           {errorText && <p className="shrink-0 rounded-xl bg-[color:var(--color-destructive-background)] px-3 py-2 text-xs text-[color:var(--color-destructive)]">{errorText}</p>}
 
-          <div ref={layoutGridRef} className="grid min-h-0 flex-1 gap-4 overflow-y-auto min-[1080px]:grid-cols-[260px_minmax(0,1fr)_360px] min-[1080px]:overflow-visible" style={layoutGridStyle}>
+          <div ref={layoutGridRef} className="grid min-h-0 flex-1 gap-[var(--component-gap)] overflow-y-auto min-[1080px]:grid-cols-[260px_minmax(0,1fr)_360px] min-[1080px]:overflow-visible" style={layoutGridStyle}>
             {!isNarrowViewport && isTreeCollapsed ? (
               <CollapsedSidebarRail expandLabel={t('common.sidebar.expand')} onExpand={() => setIsTreeCollapsed(false)}>
                 {treeFileTargets.slice(0, 8).map((item) => (

@@ -105,16 +105,17 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
   async function execute(run: ActiveRun, request: LocalAgentWorkerStartRequest, prompt: string): Promise<void> {
     const { id: runId } = run.summary
     const journal = async (type: string, data: Record<string, unknown> = {}) => repository.appendJournal(projectId, runId, type, data)
-    const setStatus = async (status: LocalAgentRunStatus, extra: { step?: number; error?: string | null } = {}): Promise<void> => {
+    const setStatus = async (status: LocalAgentRunStatus, extra: { step?: number; error?: string | null; contextTokens?: number } = {}): Promise<void> => {
       run.summary.status = status
       if (typeof extra.step === 'number') run.summary.step = extra.step
       if (extra.error !== undefined) run.summary.error = extra.error
+      if (typeof extra.contextTokens === 'number') run.summary.contextTokens = extra.contextTokens
       if (status === 'success' || status === 'failed' || status === 'cancelled') {
         if (!run.summary.endedAt) run.summary.endedAt = Date.now()
         run.summary.pendingApproval = undefined
       }
       await repository.saveRunRecord(run.summary, run.changes)
-      emit({ kind: 'status', projectId, runId, status, step: run.summary.step, error: run.summary.error, changeCount: run.summary.changeCount })
+      emit({ kind: 'status', projectId, runId, status, step: run.summary.step, error: run.summary.error, changeCount: run.summary.changeCount, contextTokens: run.summary.contextTokens })
     }
     const emitMessage = async (message: LocalAgentMessage): Promise<void> => {
       run.messages.push(message)

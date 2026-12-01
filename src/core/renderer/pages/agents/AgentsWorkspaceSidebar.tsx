@@ -1,4 +1,5 @@
-import { FolderOpen, Search, Settings, Sparkles, SquarePen } from 'lucide-react'
+import { ChevronDown, ChevronUp, FolderOpen, Search, Settings, Sparkles, SquarePen } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import type { LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import type { ProjectInfo } from '../../../shared/types'
 import { useI18n } from '../../i18n'
@@ -22,11 +23,33 @@ type AgentsWorkspaceSidebarProps = {
 
 export function AgentsWorkspaceSidebar({ projects, threads, currentProjectId, selectedThreadId, onSelectProject, onNewChat, onOpenThread, onOpenDemo, demoActive, demoRunning, onOpenSettings, onSearch }: AgentsWorkspaceSidebarProps) {
   const { t } = useI18n()
-  const selectedProjectThreads = currentProjectId ? threads.filter((thread) => thread.projectId === currentProjectId).sort((a, b) => b.updatedAt - a.updatedAt) : []
-  const recentThreads = [...threads].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40)
+  const [showAllProjects, setShowAllProjects] = useState(false)
+
+  const projectById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects])
+  const projectNameOf = (thread: LocalAgentThreadSummary) => {
+    const project = projectById.get(thread.projectId)
+    return project ? projectDisplayName(project) : null
+  }
+  const threadsByProject = useMemo(() => {
+    const map = new Map<string, LocalAgentThreadSummary[]>()
+    for (const thread of threads) {
+      const list = map.get(thread.projectId) ?? []
+      list.push(thread)
+      map.set(thread.projectId, list)
+    }
+    for (const list of map.values()) list.sort((a, b) => b.updatedAt - a.updatedAt)
+    return map
+  }, [threads])
+
+  const sortedProjects = useMemo(() => [...projects].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.lastOpened ?? 0) - (a.lastOpened ?? 0) || projectDisplayName(a).localeCompare(projectDisplayName(b))), [projects])
+  const activeProjects = sortedProjects.filter((project) => Boolean(project.pinned) || project.id === currentProjectId || (threadsByProject.get(project.id)?.length ?? 0) > 0)
+  const quietProjects = sortedProjects.filter((project) => !activeProjects.includes(project))
+  const visibleProjects = showAllProjects ? sortedProjects : activeProjects
+  const selectedProjectThreads = currentProjectId ? (threadsByProject.get(currentProjectId) ?? []) : []
+  const recentThreads = useMemo(() => [...threads].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40), [threads])
 
   return (
-    <aside className="flex h-full w-[300px] shrink-0 flex-col border-r border-[color:var(--color-border)] bg-[color:var(--color-card)]/30">
+    <aside className="flex h-full w-full min-w-0 flex-col bg-[color:var(--color-card)]/30 transition-colors hover:bg-[color:var(--color-card)]/60">
       <div className="flex items-center gap-1 px-2 pb-2 pt-3">
         <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] px-2.5 py-2 text-left text-xs font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/60" onClick={onNewChat}>
           <SquarePen className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
@@ -44,9 +67,14 @@ export function AgentsWorkspaceSidebar({ projects, threads, currentProjectId, se
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.projects')}</div>
+        <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.recent')}</div>
+        <div className="max-h-[248px] overflow-y-auto">
+          <AgentHistoryList threads={recentThreads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} projectNameOf={projectNameOf} emptyText={t('localAgent.noChats')} />
+        </div>
+
+        <div className="px-2 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.projects')}</div>
         <div className="flex flex-col gap-0.5">
-          {projects.map((project) => {
+          {visibleProjects.map((project) => {
             const selected = project.id === currentProjectId
             return (
               <div key={project.id}>
@@ -63,11 +91,18 @@ export function AgentsWorkspaceSidebar({ projects, threads, currentProjectId, se
               </div>
             )
           })}
-          {projects.length === 0 ? <div className="px-2 py-2 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.global.noProjects')}</div> : null}
+          {visibleProjects.length === 0 ? <div className="px-2 py-2 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.global.noProjects')}</div> : null}
+          {quietProjects.length > 0 ? (
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/50 hover:text-[color:var(--color-foreground)]"
+              onClick={() => setShowAllProjects((current) => !current)}
+            >
+              {showAllProjects ? <ChevronUp className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} /> : <ChevronDown className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />}
+              {showAllProjects ? t('localAgent.collapseProjects') : t('localAgent.expandProjects', { count: String(quietProjects.length) })}
+            </button>
+          ) : null}
         </div>
-
-        <div className="px-2 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.recent')}</div>
-        <AgentHistoryList threads={recentThreads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} emptyText={t('localAgent.noChats')} />
       </div>
 
       <div className="border-t border-[color:var(--color-border)] p-2">

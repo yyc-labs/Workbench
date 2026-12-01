@@ -222,7 +222,7 @@ export function SettingsBrowserAiPanel() {
 
       {config ? (
         <>
-          <section className="surface-card space-y-5 rounded-[24px] border p-6" style={{ borderColor: 'var(--color-border)' }}>
+          <section className="rounded-[24px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
             <div className="flex items-start gap-3">
               <Globe2 className="mt-0.5 h-5 w-5 text-[color:var(--color-primary)]" strokeWidth={1.8} />
               <div>
@@ -346,7 +346,7 @@ export function SettingsBrowserAiPanel() {
             </div>
           </section>
 
-          <section className="surface-card space-y-5 rounded-[24px] border p-6" style={{ borderColor: 'var(--color-border)' }}>
+          <section className="rounded-[24px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
             <div className="grid gap-4 md:grid-cols-4">
               <div>
                 <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.browserAi.connection')}</div>

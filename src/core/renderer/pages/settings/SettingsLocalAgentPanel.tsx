@@ -1,6 +1,7 @@
 import { Check, Download, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { LocalAgentConfig, LocalAgentImportSource, LocalAgentModelConfig } from '../../../shared/localAgent/types'
+import { MAX_LOCAL_AGENT_CONTEXT_WINDOW, MIN_LOCAL_AGENT_CONTEXT_WINDOW } from '../../../shared/localAgent/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ModalShell } from '../../components/ModalShell'
 import { Input } from '../../components/ui/input'
@@ -16,6 +17,7 @@ type ModelDraft = {
   apiKeyEnv: string
   model: string
   temperature: string
+  contextWindow: string
   enabled: boolean
   source: LocalAgentModelConfig['source']
   importedFrom?: string
@@ -30,6 +32,7 @@ function draftFromModel(model: LocalAgentModelConfig | null): ModelDraft {
     apiKeyEnv: model?.apiKeyEnv ?? '',
     model: model?.model ?? '',
     temperature: model?.temperature !== undefined ? String(model.temperature) : '',
+    contextWindow: model?.contextWindow !== undefined ? String(model.contextWindow) : '',
     enabled: model?.enabled !== false,
     source: model?.source ?? 'manual',
     importedFrom: model?.importedFrom,
@@ -86,6 +89,7 @@ export function SettingsLocalAgentPanel() {
       return
     }
     const temperature = Number(draft.temperature)
+    const contextWindow = Number(draft.contextWindow)
     const model: LocalAgentModelConfig = {
       id: draft.id,
       name: draft.name.trim() || draft.model.trim(),
@@ -95,6 +99,7 @@ export function SettingsLocalAgentPanel() {
       apiKeyEnv: draft.apiKeyEnv.trim() || undefined,
       model: draft.model.trim(),
       temperature: Number.isFinite(temperature) && draft.temperature.trim() ? Math.min(2, Math.max(0, temperature)) : undefined,
+      contextWindow: draft.contextWindow.trim() && Number.isFinite(contextWindow) ? Math.min(MAX_LOCAL_AGENT_CONTEXT_WINDOW, Math.max(MIN_LOCAL_AGENT_CONTEXT_WINDOW, Math.trunc(contextWindow))) : undefined,
       enabled: draft.enabled,
       source: draft.source,
       importedFrom: draft.importedFrom,
@@ -146,7 +151,7 @@ export function SettingsLocalAgentPanel() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <div>
         <p className="section-label mb-3">{t('localAgent.settings.kicker')}</p>
         <h2 className="text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">{t('localAgent.settings.title')}</h2>
@@ -155,7 +160,7 @@ export function SettingsLocalAgentPanel() {
 
       {notice ? <div className="quiet-control inline-flex rounded-full px-3 py-1.5 text-xs text-[color:var(--color-muted-foreground)]">{notice}</div> : null}
 
-      <section className="rounded-[28px] border px-5 py-5 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.modelsTitle')}</h3>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -198,7 +203,7 @@ export function SettingsLocalAgentPanel() {
               const active = config.activeModelId === model.id
               const enabled = model.enabled !== false
               return (
-                <div key={model.id} className={`flex flex-wrap items-center gap-3 rounded-[16px] border px-3.5 py-3 ${active ? 'border-[color:var(--color-primary)]/30 bg-[color:var(--color-card)]' : 'border-[color:var(--color-border)] bg-[color:var(--color-card)]/50'}`}>
+                <div key={model.id} className={`flex flex-wrap items-center gap-3 rounded-[18px] border px-4 py-3 ${active ? 'border-[color:var(--color-primary)]/30 bg-[color:var(--color-card)]' : 'border-[color:var(--color-border)] bg-[color:var(--color-card)]/50'}`}>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate text-sm font-medium text-[color:var(--color-foreground)]">{model.name || model.model || model.id}</span>
@@ -253,7 +258,7 @@ export function SettingsLocalAgentPanel() {
         {modelOptions.length === 0 ? <p className="mt-2 text-[11px] text-[color:var(--color-warning)]">{t('localAgent.settings.noModelsHint')}</p> : null}
       </section>
 
-      <section className="rounded-[28px] border px-5 py-5 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.writeSafetyTitle')}</h3>
         <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.writeSafetyNote')}</p>
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -274,8 +279,6 @@ export function SettingsLocalAgentPanel() {
                   void commitMaxSteps()
                 }
               }}
-              textSize="sm"
-              className="h-9"
             />
             <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.maxStepsHint')}</span>
           </label>
@@ -308,35 +311,42 @@ export function SettingsLocalAgentPanel() {
           <div className="mt-4 space-y-3">
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.name')}</span>
-              <Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} textSize="sm" className="h-9" />
+              <Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
             </label>
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.baseUrl')}</span>
-              <Input value={draft.baseUrl} onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })} placeholder="https://api.deepseek.com" textSize="sm" className="h-9" />
+              <Input value={draft.baseUrl} onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })} placeholder="https://api.deepseek.com" />
             </label>
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.modelName')}</span>
-              <Input value={draft.model} onChange={(event) => setDraft({ ...draft, model: event.target.value })} placeholder="deepseek-chat" textSize="sm" className="h-9" />
+              <Input value={draft.model} onChange={(event) => setDraft({ ...draft, model: event.target.value })} placeholder="deepseek-chat" />
             </label>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.apiKey')}</span>
-                <Input type="password" value={draft.apiKey} onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })} placeholder="sk-..." textSize="sm" className="h-9" />
+                <Input type="password" value={draft.apiKey} onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })} placeholder="sk-..." />
               </label>
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.apiKeyEnv')}</span>
-                <Input value={draft.apiKeyEnv} onChange={(event) => setDraft({ ...draft, apiKeyEnv: event.target.value })} placeholder="DEEPSEEK_API_KEY" textSize="sm" className="h-9" />
+                <Input value={draft.apiKeyEnv} onChange={(event) => setDraft({ ...draft, apiKeyEnv: event.target.value })} placeholder="DEEPSEEK_API_KEY" />
+              </label>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.temperature')}</span>
+                <Input type="number" min={0} max={2} step={0.1} value={draft.temperature} onChange={(event) => setDraft({ ...draft, temperature: event.target.value })} />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.contextWindow')}</span>
+                <Input type="number" min={MIN_LOCAL_AGENT_CONTEXT_WINDOW} max={MAX_LOCAL_AGENT_CONTEXT_WINDOW} step={1000} value={draft.contextWindow} onChange={(event) => setDraft({ ...draft, contextWindow: event.target.value })} placeholder="200000" />
+                <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.contextWindowHint')}</span>
               </label>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.protocol')}</span>
-                <Select ariaLabel={t('localAgent.settings.protocol')} value="openai_chat" options={[{ value: 'openai_chat', label: 'openai_chat' }]} onChange={() => undefined} textSize="sm" triggerClassName="h-9" />
+                <Select ariaLabel={t('localAgent.settings.protocol')} value="openai_chat" options={[{ value: 'openai_chat', label: 'openai_chat' }]} onChange={() => undefined} />
                 <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.protocolUnsupported')}</span>
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.temperature')}</span>
-                <Input type="number" min={0} max={2} step={0.1} value={draft.temperature} onChange={(event) => setDraft({ ...draft, temperature: event.target.value })} textSize="sm" className="h-9" />
               </label>
             </div>
           </div>
@@ -344,7 +354,7 @@ export function SettingsLocalAgentPanel() {
             <button type="button" className="quiet-control inline-flex h-9 items-center rounded-full px-4 text-sm font-medium" onClick={() => setEditorOpen(false)}>
               {t('localAgent.settings.cancel')}
             </button>
-            <button type="button" className="inline-flex h-9 items-center rounded-full bg-primary px-4 text-sm font-medium text-white hover:bg-primary-hover" onClick={() => void handleSaveDraft()}>
+            <button type="button" className="inline-flex h-9 items-center rounded-full bg-[color:var(--color-primary)] px-4 text-sm font-medium text-[color:var(--color-primary-foreground)] hover:bg-[color:var(--color-primary-hover)]" onClick={() => void handleSaveDraft()}>
               {t('localAgent.settings.save')}
             </button>
           </div>

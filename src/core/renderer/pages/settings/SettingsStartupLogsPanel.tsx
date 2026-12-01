@@ -148,7 +148,7 @@ function SettingsStartupLogsPanel({ projects, initialProjectId }: StartupLogsPan
         <p className="text-sm leading-6 text-[color:var(--color-muted-foreground)] mt-2">{t('startupLogs.description')}</p>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col rounded-[22px] border px-5 py-4 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+      <div className="flex min-h-0 flex-1 flex-col rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <div className="mb-2 flex shrink-0 items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-sm font-medium text-[color:var(--color-foreground)]">{t('startupLogs.sectionTitle')}</p>
@@ -212,7 +212,7 @@ function SettingsStartupLogsPanel({ projects, initialProjectId }: StartupLogsPan
 
             <div className="min-h-0 min-w-0 flex-1">
               {/* D2：右侧不再内嵌终端查看器；点击左侧进程即深链到该项目内置终端。 */}
-              <div className="flex h-72 flex-col items-center justify-center gap-2 rounded-[12px] border bg-[color:var(--color-background-sunken)] px-4 py-2 text-center lg:h-full" style={{ borderColor: 'var(--color-border)' }}>
+              <div className="flex h-72 flex-col items-center justify-center gap-2 rounded-[16px] border bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-center lg:h-full" style={{ borderColor: 'var(--color-border)' }}>
                 <TerminalIcon className="h-5 w-5 text-[color:var(--color-muted-foreground)]" />
                 <p className="text-[11px] font-medium text-[color:var(--color-foreground)]">{t('startupLogs.openInBuiltinTerminal')}</p>
                 <p className="max-w-[280px] text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('startupLogs.sectionDescription')}</p>

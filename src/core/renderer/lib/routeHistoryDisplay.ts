@@ -1,7 +1,7 @@
 import type { ProjectInfo } from '../../shared/types'
 import type { InterpolationValues, MessageKey } from '../i18n/messages'
 import type { Section } from '../pages/settings/settings.types'
-import { isSettingsSection } from '../pages/settings/settings.types'
+import { resolveSettingsRoute } from '../pages/settings/settings.types'
 import { projectDisplayName } from './projectDisplay'
 import { isProjectPane, type ProjectPane } from './projectPaneNavigation'
 import { getProjectIdFromPath } from './routeProjectContext'
@@ -54,8 +54,8 @@ export function describeRouteHistoryPath(pathname: string, options: { projects: 
   }
 
   if (segments[0] === 'settings') {
-    const section = segments[1] && isSettingsSection(segments[1]) ? segments[1] : undefined
-    const label = section ? `${options.settingsLabel} · ${options.getSettingsSectionLabel(section)}` : options.settingsLabel
+    const route = resolveSettingsRoute(segments[1])
+    const label = route ? `${options.settingsLabel} · ${options.getSettingsSectionLabel(route.section)}` : options.settingsLabel
     return { path: pathname, label, icon: 'settings' }
   }
 

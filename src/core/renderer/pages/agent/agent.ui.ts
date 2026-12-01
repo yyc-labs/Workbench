@@ -109,6 +109,7 @@ export function groupLocalAgentThreads(runs: LocalAgentRunSummary[]): LocalAgent
       modelName: last.modelName,
       model: last.model,
       error: last.error,
+      contextTokens: last.contextTokens ?? null,
     })
   }
   return threads.sort((a, b) => b.updatedAt - a.updatedAt)

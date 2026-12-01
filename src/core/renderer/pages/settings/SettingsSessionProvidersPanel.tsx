@@ -45,15 +45,15 @@ export function SettingsSessionProvidersPanel() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <section className="surface-card rounded-[22px] p-5">
+    <div className="space-y-8">
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="flex items-center gap-2 text-base font-semibold text-[color:var(--color-foreground)]">
-              <Boxes className="h-4 w-4 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
+            <h2 className="flex items-center gap-2 text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">
+              <Boxes className="h-5 w-5 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
               {t('settings.sessionProviders.title')}
             </h2>
-            <p className="mt-1.5 text-[13px] leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.sessionProviders.description')}</p>
+            <p className="text-sm leading-6 text-[color:var(--color-muted-foreground)] mt-2">{t('settings.sessionProviders.description')}</p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button type="button" className="quiet-control inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]" onClick={reload}>
@@ -69,14 +69,14 @@ export function SettingsSessionProvidersPanel() {
 
         <ul className="mt-4 flex flex-col gap-2">
           {providers.map((provider) => (
-            <li key={`${provider.id}:${provider.file ?? 'builtin'}`} className="rounded-[16px] border border-[color:var(--color-border)]/70 bg-[color:var(--color-card)]/70 px-4 py-3">
+            <li key={`${provider.id}:${provider.file ?? 'builtin'}`} className="rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <p className="flex items-center gap-2 text-sm font-medium text-[color:var(--color-foreground)]">
                     <span className="truncate">{provider.name}</span>
                     <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-2 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)]">{provider.builtin ? t('settings.sessionProviders.builtin') : provider.file}</span>
                     {!provider.builtin && (
-                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${provider.enabled ? 'bg-[color:var(--color-accent)] text-[color:var(--color-foreground)]' : 'bg-[color:var(--color-muted)]/60 text-[color:var(--color-muted-foreground)]'}`}>
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${provider.enabled ? 'bg-[color:var(--color-primary)] text-[color:var(--color-primary-foreground)]' : 'bg-[color:var(--color-muted)]/60 text-[color:var(--color-muted-foreground)]'}`}>
                         {provider.enabled ? t('settings.sessionProviders.enabled') : t('settings.sessionProviders.disabled')}
                       </span>
                     )}

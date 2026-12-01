@@ -11,12 +11,25 @@
 .code-layout-grid {
   display: grid;
   grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
-  gap: 12px;
+  gap: var(--component-gap, 12px);
   min-height: 0;
+}
+
+.code-layout-grid.is-flush {
+  gap: 0;
+}
+
+.code-layout-grid.is-flush .code-tree-panel {
+  border-radius: 16px 0 0 16px;
+  border-right-width: 0;
+}
+
+.code-layout-grid.is-flush .code-editor-panel {
+  border-radius: 0 16px 16px 0;
+  border-left-width: 0;
 }
 
 .code-layout-grid.is-resizing-tree {
   cursor: col-resize;
   user-select: none;
 }
-

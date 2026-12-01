@@ -109,13 +109,13 @@ function SettingsDataCachePanel({
 
   const getBrowserDataStatusClassName = (status: BrowserDataOperationItemResult['status']) => {
     if (status === 'deleted') {
-      return 'text-emerald-700 dark:text-emerald-300'
+      return 'text-[color:var(--color-success)]'
     }
     if (status === 'failed') {
-      return 'text-red-700 dark:text-red-300'
+      return 'text-[color:var(--color-destructive)]'
     }
     if (status === 'skipped-same-path') {
-      return 'text-amber-700 dark:text-amber-300'
+      return 'text-[color:var(--color-warning)]'
     }
     return 'text-[color:var(--color-muted-foreground)]'
   }
@@ -135,7 +135,7 @@ function SettingsDataCachePanel({
                 key={option.value}
                 type="button"
                 onClick={() => handleCacheModeClick(option.value)}
-                className={`button-interactive quiet-control w-full rounded-[20px] px-4 py-3 text-left transition-all ${selected ? 'ring-2 ring-[color:var(--color-ring)] bg-[color:var(--color-card)]' : 'hover:bg-[color:var(--color-accent)]'}`}
+                className={`button-interactive quiet-control w-full rounded-[18px] px-4 py-3 text-left transition-all ${selected ? 'ring-2 ring-[color:var(--color-ring)] bg-[color:var(--color-card)]' : 'hover:bg-[color:var(--color-accent)]'}`}
               >
                 <span className="flex items-start gap-3">
                   <span className={`mt-1 h-3 w-3 rounded-full border ${selected ? 'border-primary bg-primary' : 'border-[color:var(--color-muted-foreground)]'}`} />
@@ -170,16 +170,16 @@ function SettingsDataCachePanel({
         )}
 
         {cacheLocationInfo?.restartRequired && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-[16px] bg-amber-500/10 px-4 py-3 text-xs leading-5 text-amber-700 dark:text-amber-200">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-[16px] bg-[color:var(--color-warning-background)] px-4 py-3 text-xs leading-5 text-[color:var(--color-warning)]">
             <span className="min-w-0 flex-1">{t('settings.dataCache.cacheLocationRestartRequired')}</span>
-            <button type="button" onClick={() => void onRestartApp()} className="button-interactive h-8 rounded-full bg-amber-600 px-4 text-xs font-medium text-white hover:bg-amber-700 dark:bg-amber-500 dark:text-zinc-950 dark:hover:bg-amber-400">
+            <button type="button" onClick={() => void onRestartApp()} className="button-interactive h-8 shrink-0 rounded-full bg-[color:var(--color-warning)]/15 px-4 text-xs font-medium text-[color:var(--color-warning)] hover:bg-[color:var(--color-warning)]/25">
               {t('settings.dataCache.restartApp')}
             </button>
           </div>
         )}
 
         {cacheLocationInfo?.usedFallback && cacheLocationInfo.fallbackReason && (
-          <p className="mt-3 rounded-[16px] bg-red-500/10 px-4 py-3 text-xs leading-5 text-red-700 dark:text-red-200">
+          <p className="mt-3 rounded-[16px] bg-[color:var(--color-destructive-background)] px-4 py-3 text-xs leading-5 text-[color:var(--color-destructive)]">
             {t('settings.dataCache.cacheLocationFallback', {
               reason: cacheLocationInfo.fallbackReason,
             })}
@@ -187,8 +187,8 @@ function SettingsDataCachePanel({
         )}
 
         {legacyUserDataMigrationInfo?.sourceExists && (
-          <div className="mt-4 rounded-[20px] border border-amber-500/20 bg-amber-500/10 p-4">
-            <p className="section-label mb-2 text-amber-700 dark:text-amber-200">{legacyUserDataMigrationInfo.migrationCompleted ? t('settings.dataCache.legacyMigrationCompletedKicker') : t('settings.dataCache.legacyMigrationKicker')}</p>
+          <div className="mt-4 rounded-[18px] border border-[color:var(--color-warning)]/20 bg-[color:var(--color-warning-background)] px-4 py-3">
+            <p className="section-label mb-2 text-[color:var(--color-warning)]">{legacyUserDataMigrationInfo.migrationCompleted ? t('settings.dataCache.legacyMigrationCompletedKicker') : t('settings.dataCache.legacyMigrationKicker')}</p>
             <p className="text-sm leading-6 text-[color:var(--color-foreground)]">{legacyUserDataMigrationInfo.migrationCompleted ? t('settings.dataCache.legacyMigrationCompleted') : t('settings.dataCache.legacyMigrationDescription')}</p>
             {legacyUserDataMigrationInfo.migrationCompleted && <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.dataCache.legacyMigrationDeleteHint')}</p>}
             <code className="mt-2 block break-all rounded-[12px] bg-[color:var(--color-background)]/70 px-3 py-2 font-mono text-[11px] text-[color:var(--color-foreground)]">{legacyUserDataMigrationInfo.sourcePath}</code>
@@ -197,21 +197,21 @@ function SettingsDataCachePanel({
                 type="button"
                 disabled={legacyUserDataMigrationAction}
                 onClick={() => void onMigrateLegacyUserData()}
-                className="button-interactive mt-3 h-9 rounded-full bg-amber-600 px-4 text-xs font-medium text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-amber-500 dark:text-zinc-950 dark:hover:bg-amber-400"
+                className="button-interactive mt-3 h-9 rounded-full bg-[color:var(--color-warning)]/15 px-4 text-xs font-medium text-[color:var(--color-warning)] hover:bg-[color:var(--color-warning)]/25 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {legacyUserDataMigrationAction ? t('settings.dataCache.legacyMigrationRunning') : t('settings.dataCache.legacyMigrationAction')}
               </button>
             )}
-            {legacyUserDataMigrationError && <p className="mt-3 rounded-[14px] bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-700 dark:text-red-200">{legacyUserDataMigrationError}</p>}
+            {legacyUserDataMigrationError && <p className="mt-3 rounded-[16px] bg-[color:var(--color-destructive-background)] px-4 py-3 text-xs leading-5 text-[color:var(--color-destructive)]">{legacyUserDataMigrationError}</p>}
           </div>
         )}
       </div>
 
-      <div className="rounded-[24px] border border-amber-500/20 bg-amber-500/10 p-5">
-        <p className="section-label mb-3 text-amber-700 dark:text-amber-200">{t('settings.dataCache.cacheSwitchRiskKicker')}</p>
-        <h2 className="text-[24px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">{t('settings.dataCache.cacheSwitchRiskTitle')}</h2>
+      <div className="rounded-[24px] border border-[color:var(--color-warning)]/20 bg-[color:var(--color-warning-background)] px-6 py-6">
+        <p className="section-label mb-3 text-[color:var(--color-warning)]">{t('settings.dataCache.cacheSwitchRiskKicker')}</p>
+        <h2 className="text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">{t('settings.dataCache.cacheSwitchRiskTitle')}</h2>
         <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.dataCache.cacheSwitchRiskDescription')}</p>
-        <div className="mt-4 rounded-[18px] border border-amber-500/20 bg-[color:var(--color-background)]/60 p-4">
+        <div className="mt-4 rounded-[18px] border border-[color:var(--color-warning)]/20 bg-[color:var(--color-background-sunken)]/60 px-4 py-3">
           <p className="text-xs font-semibold text-[color:var(--color-foreground)]">{t('settings.dataCache.cacheSwitchLossTitle')}</p>
           <ul className="mt-3 space-y-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">
             {cacheSwitchLossDescriptions.map((item) => (
@@ -226,7 +226,7 @@ function SettingsDataCachePanel({
         <h2 className="text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">{t('settings.dataCache.cacheCleanupTitle')}</h2>
         <p className="text-sm leading-6 text-[color:var(--color-muted-foreground)] mt-2 mb-6">{t('settings.dataCache.cacheCleanupDescription')}</p>
 
-        <div className="rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/70 p-5">
+        <div className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
           <div className="grid gap-3 text-xs text-[color:var(--color-muted-foreground)]">
             <div>
               <span className="font-medium text-[color:var(--color-foreground)]">{t('settings.dataCache.currentBrowserDataPath')}</span>
@@ -264,7 +264,7 @@ function SettingsDataCachePanel({
           </div>
 
           <div className="mt-5 grid gap-4 md:grid-cols-2">
-            <div className="rounded-[18px] border border-[color:var(--color-border)] bg-[color:var(--color-background)]/70 p-4">
+            <div className="rounded-[18px] border px-4 py-3 bg-[color:var(--color-background-sunken)]/60" style={{ borderColor: 'var(--color-border)' }}>
               <p className="text-xs font-semibold text-[color:var(--color-foreground)]">{t('settings.dataCache.cacheCleanupDeletesTitle')}</p>
               <ul className="mt-3 max-h-64 space-y-2 overflow-y-auto pr-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">
                 {(browserDataMaintenanceInfo?.cleanupItems ?? []).map((item) => (
@@ -272,7 +272,7 @@ function SettingsDataCachePanel({
                 ))}
               </ul>
             </div>
-            <div className="rounded-[18px] border border-[color:var(--color-border)] bg-[color:var(--color-background)]/70 p-4">
+            <div className="rounded-[18px] border px-4 py-3 bg-[color:var(--color-background-sunken)]/60" style={{ borderColor: 'var(--color-border)' }}>
               <p className="text-xs font-semibold text-[color:var(--color-foreground)]">{t('settings.dataCache.cacheCleanupSafeTitle')}</p>
               <ul className="mt-3 max-h-64 space-y-2 overflow-y-auto pr-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">
                 {cacheCleanupSafeDescriptions.map((item) => (
@@ -282,7 +282,7 @@ function SettingsDataCachePanel({
             </div>
           </div>
 
-          <p className="mt-4 rounded-[16px] bg-[color:var(--color-background)]/80 px-4 py-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.dataCache.browserDataRiskHint')}</p>
+          <p className="mt-4 rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.dataCache.browserDataRiskHint')}</p>
 
           <div className="mt-4 flex flex-wrap gap-2">
             <button
@@ -311,19 +311,19 @@ function SettingsDataCachePanel({
             </button>
           </div>
 
-          {browserDataMaintenanceError && <p className="mt-3 rounded-[16px] bg-red-500/10 px-4 py-3 text-xs leading-5 text-red-700 dark:text-red-200">{browserDataMaintenanceError}</p>}
+          {browserDataMaintenanceError && <p className="mt-3 rounded-[16px] bg-[color:var(--color-destructive-background)] px-4 py-3 text-xs leading-5 text-[color:var(--color-destructive)]">{browserDataMaintenanceError}</p>}
 
           {browserDataMaintenanceResult && (
             <div className="mt-4 rounded-[18px] border border-[color:var(--color-border)] bg-[color:var(--color-background)]/70 p-4">
               <p className="text-xs font-semibold text-[color:var(--color-foreground)]">{t('settings.dataCache.browserDataCleanupResultTitle')}</p>
               <div className="mt-3 max-h-64 space-y-2 overflow-y-auto pr-1">
                 {browserDataResultItems.map((item) => (
-                  <div key={item.name} className="rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/70 px-3 py-2 text-xs">
+                  <div key={item.name} className="rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 px-3 py-2 text-xs">
                     <div className="flex items-center justify-between gap-3">
                       <span className="min-w-0 break-all font-mono text-[11px] text-[color:var(--color-foreground)]">{item.rootPath ? `${item.rootPath} :: ${item.name}` : item.name}</span>
                       <span className={`shrink-0 font-medium ${getBrowserDataStatusClassName(item.status)}`}>{formatBrowserDataStatus(item.status)}</span>
                     </div>
-                    {item.error && <p className="mt-1 break-all text-[11px] leading-5 text-red-700 dark:text-red-300">{item.error}</p>}
+                    {item.error && <p className="mt-1 break-all text-[11px] leading-5 text-[color:var(--color-destructive)]">{item.error}</p>}
                   </div>
                 ))}
               </div>

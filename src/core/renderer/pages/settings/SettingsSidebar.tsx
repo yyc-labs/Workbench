@@ -1,6 +1,6 @@
-import { Bot, BotMessageSquare, Boxes, Cpu, Database, FileText, Globe2, HardDrive, Info, Keyboard, Library, Palette, PlugZap, RadioTower, Router, ScrollText, Sparkles, Terminal as TerminalIcon, Wrench, Zap } from 'lucide-react'
+import { Bot, FileText, HardDrive, Info, Keyboard, Palette, Router, Sparkles, Terminal as TerminalIcon, Boxes, Wrench } from 'lucide-react'
 import { useI18n } from '../../i18n'
-import { SETTINGS_SECTIONS, type Section } from './settings.types'
+import { SETTINGS_GROUPS, type Section } from './settings.types'
 
 type SettingsSidebarProps = {
   active: Section
@@ -8,30 +8,27 @@ type SettingsSidebarProps = {
 }
 
 function SettingsSidebar({ active, onSelect }: SettingsSidebarProps) {
-  const { getSettingsSectionLabel } = useI18n()
+  const { t, getSettingsSectionLabel } = useI18n()
   const icons: Record<Section, React.ComponentType<{ className?: string; strokeWidth?: string | number }>> = {
     general: Palette,
     shortcuts: Keyboard,
-    data: HardDrive,
-    runtime: Wrench,
-    processes: Cpu,
     agents: Bot,
-    'agent-capability': Sparkles,
-    'local-agent': BotMessageSquare,
-    gateway: Router,
-    'browser-ai': Globe2,
-    'ai-connection': PlugZap,
+    models: Router,
+    features: Sparkles,
+    runtime: Wrench,
     transcripts: FileText,
-    hooks: RadioTower,
-    'agent-logs': ScrollText,
+    extensions: Boxes,
+    data: HardDrive,
     logs: TerminalIcon,
-    ai: Bot,
-    rules: Database,
-    'doc-link-library': Library,
-    'quick-actions': Zap,
-    'session-providers': Boxes,
     about: Info,
   }
+  const groupLabels: Record<(typeof SETTINGS_GROUPS)[number]['key'], string> = {
+    basic: t('settings.groups.basic'),
+    ai: t('settings.groups.ai'),
+    workspace: t('settings.groups.workspace'),
+    system: t('settings.groups.system'),
+  }
+
   const renderItem = (section: Section) => {
     const Icon = icons[section]
     const selected = active === section
@@ -41,7 +38,7 @@ function SettingsSidebar({ active, onSelect }: SettingsSidebarProps) {
         key={section}
         onClick={() => onSelect(section)}
         aria-current={selected ? 'page' : undefined}
-        className={`button-interactive settings-sidebar-item flex min-h-[42px] w-full items-center gap-2.5 rounded-[16px] px-4 py-2.5 text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+        className={`button-interactive settings-sidebar-item flex min-h-[40px] w-full items-center gap-2.5 rounded-[14px] px-3.5 py-2 text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
           selected ? 'is-active bg-[color:var(--color-card)] text-[color:var(--color-foreground)] shadow-sm' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]/60 hover:text-[color:var(--color-foreground)]'
         }`}
       >
@@ -52,8 +49,13 @@ function SettingsSidebar({ active, onSelect }: SettingsSidebarProps) {
   }
 
   return (
-    <nav className="quiet-control flex max-h-full min-h-0 w-56 shrink-0 flex-col overflow-y-auto rounded-[26px] p-2">
-      <div className="flex flex-col gap-1">{SETTINGS_SECTIONS.map(renderItem)}</div>
+    <nav className="quiet-control flex max-h-full min-h-0 w-56 shrink-0 flex-col gap-5 overflow-y-auto rounded-[26px] p-3">
+      {SETTINGS_GROUPS.map((group) => (
+        <div key={group.key} className="flex flex-col gap-1">
+          <p className="section-label px-3.5 pt-1 pb-1">{groupLabels[group.key]}</p>
+          {group.sections.map(renderItem)}
+        </div>
+      ))}
     </nav>
   )
 }

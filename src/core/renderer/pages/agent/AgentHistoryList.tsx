@@ -8,9 +8,11 @@ type AgentHistoryListProps = {
   onSelectThread: (thread: LocalAgentThreadSummary) => void
   emptyText?: string
   compact?: boolean
+  /** 跨项目列表传入项目名后缀；同项目列表不传。 */
+  projectNameOf?: (thread: LocalAgentThreadSummary) => string | null
 }
 
-export function AgentHistoryList({ threads, selectedThreadId, onSelectThread, emptyText, compact = false }: AgentHistoryListProps) {
+export function AgentHistoryList({ threads, selectedThreadId, onSelectThread, emptyText, compact = false, projectNameOf }: AgentHistoryListProps) {
   const { t, formatDateTime } = useI18n()
   if (threads.length === 0) {
     return <div className="px-3 py-2 text-[11px] text-[color:var(--color-muted-foreground)]">{emptyText ?? t('localAgent.noChats')}</div>
@@ -29,6 +31,7 @@ export function AgentHistoryList({ threads, selectedThreadId, onSelectThread, em
           >
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${localAgentStatusDotClass(thread.status)}`} />
             <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--color-foreground)]">{thread.title || t('localAgent.runTitleFallback')}</span>
+            {projectNameOf ? <span className="max-w-[88px] shrink-0 truncate text-[10px] text-[color:var(--color-muted-foreground)]">{projectNameOf(thread)}</span> : null}
             {compact ? null : <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{formatDateTime(thread.updatedAt, { hour: '2-digit', minute: '2-digit' })}</span>}
           </button>
         )

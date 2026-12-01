@@ -1,13 +1,11 @@
 import { AlertTriangle, Plus, Save, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { AiExecutionMode, AiRuntimeProfile, AiRuntimeProfileKind, AiRuntimeProfileMode, Capability } from '../../../shared/types'
-import {
-  defaultAiRuntimeProfileIdForCli,
-  defaultAiRuntimeProfiles,
-} from '../../../shared/aiRuntimeProfiles'
+import { defaultAiRuntimeProfileIdForCli, defaultAiRuntimeProfiles } from '../../../shared/aiRuntimeProfiles'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { Select, type SelectOption } from '../../components/ui/select'
+import { Textarea } from '../../components/ui/textarea'
 import { ModalShell } from '../../components/ModalShell'
 import { useI18n } from '../../i18n'
 
@@ -60,19 +58,12 @@ function normalizeProfiles(profiles: AiRuntimeProfile[]): AiRuntimeProfile[] {
 function getAvailableModes(capability: Capability | null): AiExecutionMode[] {
   if (!capability) return []
   if (capability.hostPlatform === 'windows') {
-    return capability.hasWsl || capability.hasWslInstalled
-      ? ['windows-native', 'windows-wsl', 'custom-script', 'disabled']
-      : ['windows-native', 'custom-script', 'disabled']
+    return capability.hasWsl || capability.hasWslInstalled ? ['windows-native', 'windows-wsl', 'custom-script', 'disabled'] : ['windows-native', 'custom-script', 'disabled']
   }
   return [capability.hostPlatform === 'macos' ? 'macos-native' : 'linux-native', 'custom-script', 'disabled']
 }
 
-function SettingsAiRuntimeProfilesPanel({
-  capability,
-  profiles,
-  activeProfileId,
-  onProfilesSave,
-}: SettingsAiRuntimeProfilesPanelProps) {
+function SettingsAiRuntimeProfilesPanel({ capability, profiles, activeProfileId, onProfilesSave }: SettingsAiRuntimeProfilesPanelProps) {
   const { t } = useI18n()
   const [drafts, setDrafts] = useState<AiRuntimeProfile[]>(() => normalizeProfiles(profiles))
   const [selectedId, setSelectedId] = useState(activeProfileId || defaultAiRuntimeProfileIdForCli('claude'))
@@ -83,35 +74,24 @@ function SettingsAiRuntimeProfilesPanel({
 
   useEffect(() => {
     const nextDrafts = normalizeProfiles(profiles)
-    const nextDefaultProfileId = activeProfileId && nextDrafts.some((profile) => profile.id === activeProfileId)
-      ? activeProfileId
-      : nextDrafts[0]?.id ?? defaultAiRuntimeProfileIdForCli('claude')
+    const nextDefaultProfileId = activeProfileId && nextDrafts.some((profile) => profile.id === activeProfileId) ? activeProfileId : (nextDrafts[0]?.id ?? defaultAiRuntimeProfileIdForCli('claude'))
     setDrafts(nextDrafts)
     setDefaultProfileId(nextDefaultProfileId)
-    setSelectedId((currentSelectedId) => (
-      nextDrafts.some((profile) => profile.id === currentSelectedId)
-        ? currentSelectedId
-        : nextDefaultProfileId
-    ))
+    setSelectedId((currentSelectedId) => (nextDrafts.some((profile) => profile.id === currentSelectedId) ? currentSelectedId : nextDefaultProfileId))
     setDeleteConfirmProfileId(null)
   }, [activeProfileId, profiles])
 
-  const selectedProfile = useMemo(
-    () => drafts.find((profile) => profile.id === selectedId) ?? drafts[0] ?? defaultAiRuntimeProfiles()[0]!,
-    [drafts, selectedId]
-  )
+  const selectedProfile = useMemo(() => drafts.find((profile) => profile.id === selectedId) ?? drafts[0] ?? defaultAiRuntimeProfiles()[0]!, [drafts, selectedId])
   const isCustomProfile = selectedProfile.kind === 'custom'
-  const deleteConfirmProfile = useMemo(
-    () => drafts.find((profile) => profile.id === deleteConfirmProfileId) ?? null,
-    [deleteConfirmProfileId, drafts]
-  )
+  const deleteConfirmProfile = useMemo(() => drafts.find((profile) => profile.id === deleteConfirmProfileId) ?? null, [deleteConfirmProfileId, drafts])
 
   const profileOptions = useMemo<SelectOption[]>(
-    () => drafts.map((profile) => ({
-      value: profile.id,
-      label: `${profile.name} · ${profile.kind === 'custom' ? t('settingsRuntime.profileKindCustom') : t('settingsRuntime.profileKindNative')}`,
-    })),
-    [drafts, t]
+    () =>
+      drafts.map((profile) => ({
+        value: profile.id,
+        label: `${profile.name} · ${profile.kind === 'custom' ? t('settingsRuntime.profileKindCustom') : t('settingsRuntime.profileKindNative')}`,
+      })),
+    [drafts, t],
   )
 
   const modeOptions = useMemo<SelectOption[]>(() => {
@@ -124,13 +104,8 @@ function SettingsAiRuntimeProfilesPanel({
       'custom-script': t('settingsRuntime.modeCustomScript'),
       disabled: t('settingsRuntime.modeDisabled'),
     }
-    const availableModes = getAvailableModes(capability).filter((mode) => (
-      isCustomProfile || mode !== 'custom-script'
-    ))
-    return [
-      { value: 'inherit', label: labels.inherit },
-      ...availableModes.map((mode) => ({ value: mode, label: labels[mode] })),
-    ]
+    const availableModes = getAvailableModes(capability).filter((mode) => isCustomProfile || mode !== 'custom-script')
+    return [{ value: 'inherit', label: labels.inherit }, ...availableModes.map((mode) => ({ value: mode, label: labels[mode] }))]
   }, [capability, isCustomProfile, t])
 
   const kindOptions: SelectOption[] = [
@@ -139,35 +114,28 @@ function SettingsAiRuntimeProfilesPanel({
   ]
 
   const updateSelected = (patch: Partial<AiRuntimeProfile>) => {
-    setDrafts((current) => current.map((profile) => (
-      profile.id === selectedProfile.id ? { ...profile, ...patch } : profile
-    )))
+    setDrafts((current) => current.map((profile) => (profile.id === selectedProfile.id ? { ...profile, ...patch } : profile)))
   }
 
-  const normalizeDraftsForSave = (sourceDrafts: AiRuntimeProfile[]) => sourceDrafts.map((profile) => {
-    const kind: AiRuntimeProfileKind = profile.kind === 'custom' ? 'custom' : 'native'
-    const isCustom = kind === 'custom'
-    return {
-      ...profile,
-      name: profile.name.trim() || t('settingsRuntime.unnamedRuntimeProfile'),
-      kind,
-      mode: isCustom || profile.mode !== 'custom-script' ? profile.mode ?? 'inherit' : 'inherit',
-      command: profile.command?.trim() || (profile.cli === 'codex' ? 'codex' : profile.cli === 'claude' ? 'claude' : ''),
-      args: isCustom ? parseArgs(stringifyArgs(profile.args)) : [],
-      env: isCustom ? parseEnv(stringifyEnv(profile.env)) : {},
-      passProjectPath: isCustom ? Boolean(profile.passProjectPath) : false,
-    }
-  })
+  const normalizeDraftsForSave = (sourceDrafts: AiRuntimeProfile[]) =>
+    sourceDrafts.map((profile) => {
+      const kind: AiRuntimeProfileKind = profile.kind === 'custom' ? 'custom' : 'native'
+      const isCustom = kind === 'custom'
+      return {
+        ...profile,
+        name: profile.name.trim() || t('settingsRuntime.unnamedRuntimeProfile'),
+        kind,
+        mode: isCustom || profile.mode !== 'custom-script' ? (profile.mode ?? 'inherit') : 'inherit',
+        command: profile.command?.trim() || (profile.cli === 'codex' ? 'codex' : profile.cli === 'claude' ? 'claude' : ''),
+        args: isCustom ? parseArgs(stringifyArgs(profile.args)) : [],
+        env: isCustom ? parseEnv(stringifyEnv(profile.env)) : {},
+        passProjectPath: isCustom ? Boolean(profile.passProjectPath) : false,
+      }
+    })
 
-  const saveDrafts = async (
-    sourceDrafts: AiRuntimeProfile[],
-    requestedDefaultProfileId: string,
-    requestedSelectedProfileId: string
-  ) => {
+  const saveDrafts = async (sourceDrafts: AiRuntimeProfile[], requestedDefaultProfileId: string, requestedSelectedProfileId: string) => {
     const normalized = normalizeDraftsForSave(sourceDrafts)
-    const active = normalized.some((profile) => profile.id === requestedDefaultProfileId)
-      ? requestedDefaultProfileId
-      : normalized[0]?.id ?? defaultAiRuntimeProfileIdForCli('claude')
+    const active = normalized.some((profile) => profile.id === requestedDefaultProfileId) ? requestedDefaultProfileId : (normalized[0]?.id ?? defaultAiRuntimeProfileIdForCli('claude'))
     await onProfilesSave(normalized, active)
     setDrafts(normalized)
     setDefaultProfileId(active)
@@ -200,11 +168,7 @@ function SettingsAiRuntimeProfilesPanel({
 
     setDeleting(true)
     try {
-      await saveDrafts(
-        nextDrafts,
-        defaultProfileId === deleteConfirmProfile.id ? nextSelectedId : defaultProfileId,
-        nextSelectedId
-      )
+      await saveDrafts(nextDrafts, defaultProfileId === deleteConfirmProfile.id ? nextSelectedId : defaultProfileId, nextSelectedId)
       setDeleteConfirmProfileId(null)
     } finally {
       setDeleting(false)
@@ -223,16 +187,12 @@ function SettingsAiRuntimeProfilesPanel({
   }
 
   return (
-    <div className="rounded-[28px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
+    <div className="rounded-[24px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="max-w-[820px]">
           <p className="section-label mb-3">{t('settingsRuntime.profileKicker')}</p>
-          <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">
-            {t('settingsRuntime.profileTitle')}
-          </h3>
-          <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
-            {t('settingsRuntime.profileDescription')}
-          </p>
+          <h2 className="text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">{t('settingsRuntime.profileTitle')}</h2>
+          <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.profileDescription')}</p>
         </div>
         <Button variant="outline" className="h-9 rounded-full px-3 text-xs" onClick={addProfile} disabled={saving || deleting}>
           <Plus className="h-3.5 w-3.5" />
@@ -241,13 +201,7 @@ function SettingsAiRuntimeProfilesPanel({
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(320px,0.9fr)]">
-        <div
-          className="rounded-[24px] border px-5 py-4"
-          style={{
-            borderColor: 'color-mix(in srgb, var(--color-border) 86%, transparent)',
-            background: 'color-mix(in srgb, var(--color-background-sunken) 46%, transparent)',
-          }}
-        >
+        <div className="rounded-[18px] border px-4 py-3 bg-[color:var(--color-background-sunken)]/60" style={{ borderColor: 'var(--color-border)' }}>
           <div className="space-y-1.5">
             <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.defaultRuntimeProfile')}</p>
             <Select
@@ -260,18 +214,10 @@ function SettingsAiRuntimeProfilesPanel({
                 setDeleteConfirmProfileId(null)
               }}
             />
-            <p className="text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">
-              {t('settingsRuntime.activeRuntimeProfileHint')}
-            </p>
+            <p className="text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.activeRuntimeProfileHint')}</p>
           </div>
         </div>
-        <div
-          className="rounded-[24px] border px-5 py-4"
-          style={{
-            borderColor: 'color-mix(in srgb, var(--color-border) 86%, transparent)',
-            background: 'linear-gradient(135deg, color-mix(in srgb, var(--color-card) 96%, transparent), color-mix(in srgb, var(--color-background-sunken) 42%, transparent))',
-          }}
-        >
+        <div className="rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-1.5">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.editRuntimeProfile')}</p>
@@ -286,12 +232,7 @@ function SettingsAiRuntimeProfilesPanel({
                 }}
               />
             </div>
-            <Button
-              variant="outline"
-              className="mt-6 h-10 rounded-full px-4 text-xs text-[color:var(--color-destructive)]"
-              disabled={drafts.length <= 1 || saving || deleting}
-              onClick={() => setDeleteConfirmProfileId(selectedProfile.id)}
-            >
+            <Button variant="outline" className="mt-6 h-10 rounded-full px-4 text-xs text-[color:var(--color-destructive)]" disabled={drafts.length <= 1 || saving || deleting} onClick={() => setDeleteConfirmProfileId(selectedProfile.id)}>
               <Trash2 className="h-3.5 w-3.5" />
               {t('settingsRuntime.deleteRuntimeProfile')}
             </Button>
@@ -299,19 +240,11 @@ function SettingsAiRuntimeProfilesPanel({
         </div>
       </div>
 
-      <div
-        className="rounded-[24px] border px-5 py-5 space-y-4"
-        style={{ borderColor: 'color-mix(in srgb, var(--color-border) 82%, transparent)' }}
-      >
+      <div className="rounded-[18px] border px-4 py-3 space-y-4" style={{ borderColor: 'var(--color-border)' }}>
         <div className="grid gap-4 md:grid-cols-2">
           <div className="space-y-1.5">
             <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.profileName')}</p>
-            <Input
-              value={selectedProfile.name}
-              onChange={(event) => updateSelected({ name: event.target.value })}
-              className="quiet-control w-full h-11 rounded-full border-0 px-4 text-[color:var(--color-foreground)]"
-              placeholder={t('settingsRuntime.profileNamePlaceholder')}
-            />
+            <Input value={selectedProfile.name} onChange={(event) => updateSelected({ name: event.target.value })} className="w-full" placeholder={t('settingsRuntime.profileNamePlaceholder')} />
           </div>
           <div className="space-y-1.5">
             <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.profileKind')}</p>
@@ -324,12 +257,8 @@ function SettingsAiRuntimeProfilesPanel({
                 const currentMode = selectedProfile.mode ?? 'inherit'
                 updateSelected({
                   kind: nextKind,
-                  mode: nextKind === 'custom' && currentMode === 'inherit'
-                    ? 'custom-script'
-                    : nextKind === 'native' && currentMode === 'custom-script'
-                      ? 'inherit'
-                      : currentMode,
-                  passProjectPath: nextKind === 'custom' ? selectedProfile.passProjectPath ?? true : false,
+                  mode: nextKind === 'custom' && currentMode === 'inherit' ? 'custom-script' : nextKind === 'native' && currentMode === 'custom-script' ? 'inherit' : currentMode,
+                  passProjectPath: nextKind === 'custom' ? (selectedProfile.passProjectPath ?? true) : false,
                   args: nextKind === 'custom' ? selectedProfile.args : [],
                   env: nextKind === 'custom' ? selectedProfile.env : {},
                 })
@@ -338,23 +267,11 @@ function SettingsAiRuntimeProfilesPanel({
           </div>
           <div className="space-y-1.5">
             <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.profileMode')}</p>
-            <Select
-              ariaLabel={t('settingsRuntime.profileMode')}
-              value={selectedProfile.mode ?? 'inherit'}
-              options={modeOptions}
-              onChange={(value) => updateSelected({ mode: value as AiRuntimeProfileMode })}
-            />
+            <Select ariaLabel={t('settingsRuntime.profileMode')} value={selectedProfile.mode ?? 'inherit'} options={modeOptions} onChange={(value) => updateSelected({ mode: value as AiRuntimeProfileMode })} />
           </div>
           <div className="space-y-1.5">
-            <p className="text-xs text-[color:var(--color-muted-foreground)]">
-              {isCustomProfile ? t('settingsRuntime.profileCustomCommand') : t('settingsRuntime.profileNativeCommand')}
-            </p>
-            <Input
-              value={selectedProfile.command ?? ''}
-              onChange={(event) => updateSelected({ command: event.target.value })}
-              className="quiet-control w-full h-11 rounded-full border-0 px-4 text-[color:var(--color-foreground)]"
-              placeholder={isCustomProfile ? t('settingsRuntime.profileCommandCustomPlaceholder') : t('settingsRuntime.profileCommandNativePlaceholder')}
-            />
+            <p className="text-xs text-[color:var(--color-muted-foreground)]">{isCustomProfile ? t('settingsRuntime.profileCustomCommand') : t('settingsRuntime.profileNativeCommand')}</p>
+            <Input value={selectedProfile.command ?? ''} onChange={(event) => updateSelected({ command: event.target.value })} className="w-full" placeholder={isCustomProfile ? t('settingsRuntime.profileCommandCustomPlaceholder') : t('settingsRuntime.profileCommandNativePlaceholder')} />
           </div>
         </div>
 
@@ -362,38 +279,22 @@ function SettingsAiRuntimeProfilesPanel({
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-1.5">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.profileArgs')}</p>
-              <textarea
-                value={stringifyArgs(selectedProfile.args)}
-                onChange={(event) => updateSelected({ args: parseArgs(event.target.value) })}
-                className="quiet-control min-h-[104px] w-full resize-y rounded-[18px] border-0 px-4 py-3 text-sm text-[color:var(--color-foreground)] outline-none"
-                placeholder={t('settingsRuntime.profileArgsPlaceholder')}
-              />
+              <Textarea value={stringifyArgs(selectedProfile.args)} onChange={(event) => updateSelected({ args: parseArgs(event.target.value) })} className="min-h-[104px] rounded-[16px] px-4 py-3" placeholder={t('settingsRuntime.profileArgsPlaceholder')} />
             </div>
             <div className="space-y-1.5">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.profileEnv')}</p>
-              <textarea
-                value={stringifyEnv(selectedProfile.env)}
-                onChange={(event) => updateSelected({ env: parseEnv(event.target.value) })}
-                className="quiet-control min-h-[104px] w-full resize-y rounded-[18px] border-0 px-4 py-3 text-sm text-[color:var(--color-foreground)] outline-none"
-                placeholder={t('settingsRuntime.profileEnvPlaceholder')}
-              />
+              <Textarea value={stringifyEnv(selectedProfile.env)} onChange={(event) => updateSelected({ env: parseEnv(event.target.value) })} className="min-h-[104px] rounded-[16px] px-4 py-3" placeholder={t('settingsRuntime.profileEnvPlaceholder')} />
             </div>
           </div>
         )}
 
         {isCustomProfile && (
-          <label className="inline-flex items-start gap-2 text-sm text-[color:var(--color-foreground)]">
-            <input
-              type="checkbox"
-              checked={selectedProfile.passProjectPath ?? true}
-              onChange={(event) => updateSelected({ passProjectPath: event.target.checked })}
-            />
-            <span>
-              <span className="block">{t('settingsRuntime.profilePassProjectPath')}</span>
-              <span className="mt-1 block text-xs leading-5 text-[color:var(--color-muted-foreground)]">
-                {t('settingsRuntime.profilePassProjectPathHint')}
-              </span>
+          <label className="flex items-center justify-between gap-3 rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
+            <span className="min-w-0">
+              <span className="block text-sm font-medium text-[color:var(--color-foreground)]">{t('settingsRuntime.profilePassProjectPath')}</span>
+              <span className="mt-1 block text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.profilePassProjectPathHint')}</span>
             </span>
+            <input type="checkbox" className="shrink-0" checked={selectedProfile.passProjectPath ?? true} onChange={(event) => updateSelected({ passProjectPath: event.target.checked })} />
           </label>
         )}
       </div>
@@ -424,9 +325,7 @@ function SettingsAiRuntimeProfilesPanel({
               <AlertTriangle className="h-5 w-5" strokeWidth={1.8} />
             </div>
             <div className="min-w-0">
-              <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">
-                {t('settingsRuntime.deleteRuntimeProfileConfirmTitle')}
-              </h3>
+              <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settingsRuntime.deleteRuntimeProfileConfirmTitle')}</h3>
               <p className="mt-1 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
                 {t('settingsRuntime.deleteRuntimeProfileConfirmHint', {
                   value: deleteConfirmProfile?.name ?? '',
@@ -435,33 +334,15 @@ function SettingsAiRuntimeProfilesPanel({
             </div>
           </div>
 
-          <div
-            className="rounded-[18px] border px-4 py-3"
-            style={{ borderColor: 'var(--color-border)' }}
-          >
-            <p className="text-sm text-[color:var(--color-foreground)]">
-              {deleteConfirmProfile?.name}
-            </p>
+          <div className="rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
+            <p className="text-sm text-[color:var(--color-foreground)]">{deleteConfirmProfile?.name}</p>
           </div>
 
           <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              className="h-10 px-4"
-              onClick={() => setDeleteConfirmProfileId(null)}
-              disabled={deleting}
-            >
+            <Button type="button" variant="outline" className="h-10 px-4" onClick={() => setDeleteConfirmProfileId(null)} disabled={deleting}>
               {t('common.cancel')}
             </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              className="h-10 px-4"
-              onClick={() => void deleteSelected()}
-              loading={deleting}
-              disabled={saving || deleting || !deleteConfirmProfile}
-            >
+            <Button type="button" variant="destructive" className="h-10 px-4" onClick={() => void deleteSelected()} loading={deleting} disabled={saving || deleting || !deleteConfirmProfile}>
               {t('common.delete')}
             </Button>
           </div>

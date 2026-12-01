@@ -178,12 +178,12 @@ export function SettingsAgentHooksPanel() {
         </div>
       </div>
 
-      <section className="quiet-control rounded-[22px] p-5">
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <div className="text-xs font-medium uppercase text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.status')}</div>
             <div className="mt-2 flex items-center gap-2 text-sm font-semibold text-[color:var(--color-foreground)]">
-              <span className={`h-2.5 w-2.5 rounded-full ${status?.running ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+              <span className={`h-2.5 w-2.5 rounded-full ${status?.running ? 'bg-[color:var(--color-success)]' : 'bg-[color:var(--color-destructive)]'}`} />
               {status?.running ? t('settings.agentHooks.running') : t('settings.agentHooks.stopped')}
             </div>
           </div>
@@ -223,7 +223,7 @@ export function SettingsAgentHooksPanel() {
           </div>
         </div>
 
-        <div className="mt-4 rounded-[16px] bg-[color:var(--color-card)] px-4 py-3">
+        <div className="mt-4 rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 space-y-1">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.agentSkillPromptLabel')}</p>
@@ -238,20 +238,20 @@ export function SettingsAgentHooksPanel() {
         {capability && <p className="mt-2 text-xs text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.agentSkillPromptGlobalHint')}</p>}
 
         {(gatewayHostSaveError || error || status?.error) && (
-          <div className="mt-4 flex items-start gap-2 rounded-[14px] bg-rose-500/10 px-3 py-2 text-sm text-rose-600">
+          <div className="mt-4 flex items-start gap-2 rounded-[16px] bg-[color:var(--color-destructive)]/10 px-4 py-3 text-sm text-[color:var(--color-destructive)]">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
             <span>{gatewayHostSaveError || error || status?.error}</span>
           </div>
         )}
       </section>
 
-      <section className="quiet-control rounded-[22px] p-5">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <div className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('settings.agentHooks.transcriptImportTitle')}</div>
-            <div className="mt-1 text-sm text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.transcriptImportDescription')}</div>
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex items-center justify-between gap-4 rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-[color:var(--color-foreground)]">{t('settings.agentHooks.transcriptImportTitle')}</div>
+            <div className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.transcriptImportDescription')}</div>
           </div>
-          <label className="flex items-center gap-2 text-sm text-[color:var(--color-foreground)]">
+          <label className="flex shrink-0 items-center gap-2 text-sm text-[color:var(--color-foreground)]">
             <input type="checkbox" checked={transcriptImportEnabled} onChange={(event) => setTranscriptImportEnabled(event.target.checked)} />
             {t('settings.agentHooks.enabled')}
           </label>
@@ -288,22 +288,22 @@ export function SettingsAgentHooksPanel() {
         </div>
 
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-[16px] bg-[color:var(--color-card)] px-4 py-3">
+          <div className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3">
             <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.routeStatus')}</div>
             <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">{status?.transcriptImportEnabled ? t('settings.agentHooks.enabled') : t('settings.agentHooks.stopped')}</div>
           </div>
-          <div className="rounded-[16px] bg-[color:var(--color-card)] px-4 py-3">
+          <div className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3">
             <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.dedicatedToken')}</div>
             <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">{status?.transcriptImportTokenConfigured ? t('settings.agentHooks.configured') : t('settings.agentHooks.notRequired')}</div>
           </div>
-          <div className="rounded-[16px] bg-[color:var(--color-card)] px-4 py-3">
+          <div className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3">
             <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.discoveryApi')}</div>
             <div className="mt-1 text-sm font-medium text-[color:var(--color-foreground)]">`GET /transcripts/projects`</div>
           </div>
         </div>
 
         {(transcriptImportSaveError || error) && (
-          <div className="mt-4 flex items-start gap-2 rounded-[14px] bg-rose-500/10 px-3 py-2 text-sm text-rose-600">
+          <div className="mt-4 flex items-start gap-2 rounded-[16px] bg-[color:var(--color-destructive)]/10 px-4 py-3 text-sm text-[color:var(--color-destructive)]">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
             <span>{transcriptImportSaveError || error}</span>
           </div>
@@ -317,13 +317,13 @@ export function SettingsAgentHooksPanel() {
         </div>
       </section>
 
-      <section className="quiet-control rounded-[22px] p-5">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <div className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('settings.agentHooks.feishuTitle')}</div>
-            <div className="mt-1 text-sm text-[color:var(--color-muted-foreground)]" dangerouslySetInnerHTML={tHtml('settings.agentHooks.feishuDescription')} />
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex items-center justify-between gap-4 rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-[color:var(--color-foreground)]">{t('settings.agentHooks.feishuTitle')}</div>
+            <div className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]" dangerouslySetInnerHTML={tHtml('settings.agentHooks.feishuDescription')} />
           </div>
-          <label className="flex items-center gap-2 text-sm text-[color:var(--color-foreground)]">
+          <label className="flex shrink-0 items-center gap-2 text-sm text-[color:var(--color-foreground)]">
             <input type="checkbox" checked={feishuEnabled} onChange={(event) => setFeishuEnabled(event.target.checked)} />
             {t('settings.agentHooks.enabled')}
           </label>
@@ -349,7 +349,7 @@ export function SettingsAgentHooksPanel() {
         </div>
 
         {(feishuSaveError || error) && (
-          <div className="mt-4 flex items-start gap-2 rounded-[14px] bg-rose-500/10 px-3 py-2 text-sm text-rose-600">
+          <div className="mt-4 flex items-start gap-2 rounded-[16px] bg-[color:var(--color-destructive)]/10 px-4 py-3 text-sm text-[color:var(--color-destructive)]">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
             <span>{feishuSaveError || error}</span>
           </div>

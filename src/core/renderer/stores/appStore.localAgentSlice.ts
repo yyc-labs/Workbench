@@ -91,6 +91,7 @@ function statusPatchFromEvent(event: Extract<LocalAgentRunEvent, { kind: 'status
   if (typeof event.step === 'number') patch.step = event.step
   if (event.error !== undefined) patch.error = event.error
   if (typeof event.changeCount === 'number') patch.changeCount = event.changeCount
+  if (event.contextTokens !== undefined) patch.contextTokens = event.contextTokens
   if (isFinalStatus(event.status)) patch.pendingApproval = undefined
   if (isFinalStatus(event.status) && event.status !== 'undone') patch.endedAt = Date.now()
   return patch

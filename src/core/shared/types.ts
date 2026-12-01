@@ -1859,6 +1859,8 @@ export interface AppConfig {
   startupDefaultFilter?: StartupDefaultFilter
   /** 画圈进入历史模式后，横向每格代表多少像素：越大越稳、越小越灵。与 renderer 的 GESTURE_HISTORY_STEP_DISTANCE 同值兜底。 */
   gestureHistoryStepDistance?: number
+  /** 页面组件（侧栏/内容面板）之间的间隔距离 px：0 = 紧靠式（分隔线分界），默认 12。与 renderer 的 --component-gap 同链路。 */
+  componentGapDistance?: number
   /** 需求池派发的全局默认偏好：常用 Agent 固定时不必每次重选。 */
   requirementDispatch?: RequirementDispatchConfig
   /** AI Runtime / AI Commit execution environment selection */

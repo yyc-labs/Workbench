@@ -121,15 +121,15 @@ export function SettingsAgentCapabilityPanel() {
   ]
 
   return (
-    <div className="flex max-w-[1040px] flex-col gap-4">
-      <section className="surface-card rounded-[22px] p-5">
+    <div className="flex max-w-[1040px] flex-col gap-8">
+      <section className="surface-card rounded-[24px] border px-6 py-6" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="flex items-center gap-2 text-base font-semibold text-[color:var(--color-foreground)]">
-              <Sparkles className="h-4 w-4 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
+            <h2 className="flex items-center gap-2 text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">
+              <Sparkles className="h-5 w-5 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
               {t('settings.agentCapability.matrixTitle')}
             </h2>
-            <p className="mt-1.5 text-[13px] leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.agentCapability.matrixDescription')}</p>
+            <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.agentCapability.matrixDescription')}</p>
           </div>
           <button type="button" className="quiet-control inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]" onClick={() => void loadMatrix()} disabled={loading}>
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -170,7 +170,7 @@ export function SettingsAgentCapabilityPanel() {
           {matrix?.targets.map((target) => {
             const command = `yworkbench skill status --agent ${target.agent} --scope ${matrix.scope}${matrix.scope === 'project' && matrix.projectRoot ? ` --project "${matrix.projectRoot}"` : ''}${matrix.envId !== 'windows' ? ` --env ${matrix.envId}` : ''} --json`
             return (
-              <div key={target.agent} className="rounded-[18px] border border-[color:var(--color-border)]/70 bg-[color:var(--color-card)]/70 px-4 py-3.5">
+              <div key={target.agent} className="rounded-[18px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/70 px-4 py-3">
                 <div className="flex items-center gap-2">
                   <Bot className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
                   <p className="text-sm font-semibold text-[color:var(--color-foreground)]">{target.agent}</p>
@@ -290,15 +290,15 @@ export function SettingsAgentCapabilityPanel() {
         </div>
       </section>
 
-      <section className="surface-card rounded-[22px] p-5">
-        <h2 className="flex items-center gap-2 text-base font-semibold text-[color:var(--color-foreground)]">
-          <Terminal className="h-4 w-4 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
+      <section className="surface-card rounded-[24px] border px-6 py-6" style={{ borderColor: 'var(--color-border)' }}>
+        <h2 className="flex items-center gap-2 text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">
+          <Terminal className="h-5 w-5 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
           {t('settings.agentCapability.terminalTitle')}
         </h2>
-        <p className="mt-1.5 text-[13px] leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.agentCapability.terminalDescription')}</p>
+        <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.agentCapability.terminalDescription')}</p>
         <div className="mt-3 flex flex-col gap-2">
           {(cliPackage?.ready ? [{ command: cliPackage.command, note: t('settings.agentCapability.terminalLocalNote') }] : []).concat(terminalEntries).map((entry) => (
-            <div key={entry.command} className="flex items-center gap-2 rounded-[14px] border border-[color:var(--color-border)]/70 bg-[color:var(--color-card)]/70 px-3 py-2">
+            <div key={entry.command} className="flex items-center gap-2 rounded-[18px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/70 px-4 py-3">
               <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[color:var(--color-foreground)]" title={entry.command}>
                 {entry.command}
               </code>

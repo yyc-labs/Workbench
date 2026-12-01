@@ -1,69 +1,35 @@
 import { ChevronDown, Link2, RotateCcw } from 'lucide-react'
 import type { ReactNode } from 'react'
-import type {
-  AiGatewayClientCli,
-  AiGatewayStatus,
-} from '../../../../shared/types'
+import type { AiGatewayClientCli, AiGatewayStatus } from '../../../../shared/types'
 import { Button } from '../../../components/ui/button'
 import { useI18n } from '../../../i18n'
 
-export function BindingCard({
-  cli,
-  status,
-  busy,
-  onApply,
-  onRestore,
-}: {
-  cli: AiGatewayClientCli
-  status: AiGatewayStatus | null
-  busy: boolean
-  onApply: (cli: AiGatewayClientCli) => void
-  onRestore: (cli: AiGatewayClientCli) => void
-}) {
+export function BindingCard({ cli, status, busy, onApply, onRestore }: { cli: AiGatewayClientCli; status: AiGatewayStatus | null; busy: boolean; onApply: (cli: AiGatewayClientCli) => void; onRestore: (cli: AiGatewayClientCli) => void }) {
   const { t } = useI18n()
   const binding = status?.clientBindings[cli]
-  const title = cli === 'claude'
-    ? t('settings.aiGateway.bindingClaude')
-    : t('settings.aiGateway.bindingCodex')
+  const title = cli === 'claude' ? t('settings.aiGateway.bindingClaude') : t('settings.aiGateway.bindingCodex')
 
   return (
-    <div className="rounded-[22px] border px-5 py-5" style={{ borderColor: 'var(--color-border)' }}>
+    <div className="rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h4 className="text-sm font-semibold text-[color:var(--color-foreground)]">{title}</h4>
-          <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">
-            {cli === 'claude'
-              ? t('settings.aiGateway.bindingClaudeHint')
-              : t('settings.aiGateway.bindingCodexHint')}
-          </p>
+          <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{cli === 'claude' ? t('settings.aiGateway.bindingClaudeHint') : t('settings.aiGateway.bindingCodexHint')}</p>
         </div>
-        <span className="rounded-full bg-[color:var(--color-card)] px-3 py-1 text-xs text-[color:var(--color-muted-foreground)]">
-          {binding?.enabled ? t('settings.aiGateway.bound') : t('settings.aiGateway.notBound')}
-        </span>
+        <span className="rounded-full bg-[color:var(--color-card)] px-3 py-1 text-xs text-[color:var(--color-muted-foreground)]">{binding?.enabled ? t('settings.aiGateway.bound') : t('settings.aiGateway.notBound')}</span>
       </div>
 
       <div className="mt-4 space-y-1.5">
         <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.bindingBaseUrl')}</p>
-        <div className="quiet-control rounded-[16px] px-4 py-3 font-mono text-xs text-[color:var(--color-foreground)] break-all">
-          {binding?.baseUrl || t('settings.aiGateway.notAvailable')}
-        </div>
+        <div className="quiet-control rounded-[16px] px-4 py-3 font-mono text-xs text-[color:var(--color-foreground)] break-all">{binding?.baseUrl || t('settings.aiGateway.notAvailable')}</div>
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button
-          className="h-10 rounded-full px-4 text-sm"
-          onClick={() => onApply(cli)}
-          disabled={busy}
-        >
+        <Button onClick={() => onApply(cli)} disabled={busy}>
           <Link2 className="h-4 w-4" />
           {t('settings.aiGateway.applyBinding')}
         </Button>
-        <Button
-          variant="outline"
-          className="h-10 rounded-full px-4 text-sm"
-          onClick={() => onRestore(cli)}
-          disabled={busy || !binding?.backup}
-        >
+        <Button variant="outline" onClick={() => onRestore(cli)} disabled={busy || !binding?.backup}>
           <RotateCcw className="h-4 w-4" />
           {t('settings.aiGateway.restoreBinding')}
         </Button>
@@ -72,27 +38,10 @@ export function BindingCard({
   )
 }
 
-export function ExpandableCard({
-  title,
-  description,
-  open,
-  onToggle,
-  children,
-}: {
-  title: string
-  description: string
-  open: boolean
-  onToggle: () => void
-  children: ReactNode
-}) {
+export function ExpandableCard({ title, description, open, onToggle, children }: { title: string; description: string; open: boolean; onToggle: () => void; children: ReactNode }) {
   return (
-    <div className="rounded-[28px] border px-6 py-5 surface-card" style={{ borderColor: 'var(--color-border)' }}>
-      <button
-        type="button"
-        className="flex w-full items-start justify-between gap-4 text-left"
-        onClick={onToggle}
-        aria-expanded={open}
-      >
+    <div className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+      <button type="button" className="button-interactive flex w-full items-start justify-between gap-4 rounded-[18px] text-left" onClick={onToggle} aria-expanded={open}>
         <div>
           <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{title}</h3>
           <p className="mt-1 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{description}</p>
@@ -128,7 +77,7 @@ export function GatewayQuickStartCard() {
   ]
 
   return (
-    <div className="rounded-[28px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
+    <div className="rounded-[24px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
       <div>
         <p className="section-label mb-3">{t('settings.aiGateway.kicker')}</p>
         <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settings.aiGateway.quickStartTitle')}</h3>
@@ -137,19 +86,15 @@ export function GatewayQuickStartCard() {
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         {steps.map((step, index) => (
-          <div key={step.title} className="rounded-[20px] bg-[color:var(--color-card)] px-4 py-4">
-            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[color:var(--color-muted-foreground)]">
-              {index + 1}
-            </div>
+          <div key={step.title} className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[color:var(--color-muted-foreground)]">{index + 1}</div>
             <h4 className="mt-2 text-sm font-semibold text-[color:var(--color-foreground)]">{step.title}</h4>
             <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{step.description}</p>
           </div>
         ))}
       </div>
 
-      <div className="rounded-[18px] bg-[color:var(--color-background-sunken)]/55 px-4 py-3 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
-        {t('settings.aiGateway.quickStartFootnote')}
-      </div>
+      <div className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.quickStartFootnote')}</div>
     </div>
   )
 }
@@ -182,22 +127,20 @@ export function GatewayGuideContent() {
             flow: t('settings.aiGateway.guideProviderFlow'),
           },
         ].map((item) => (
-          <div key={item.title} className="rounded-[20px] bg-[color:var(--color-card)] px-4 py-4">
+          <div key={item.title} className="rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
             <h4 className="text-sm font-semibold text-[color:var(--color-foreground)]">{item.title}</h4>
             <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{item.body}</p>
-            <div className="mt-3 rounded-[14px] bg-[color:var(--color-background-sunken)]/65 px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">
-              {item.flow}
-            </div>
+            <div className="mt-3 rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 font-mono text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{item.flow}</div>
           </div>
         ))}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="rounded-[20px] border px-4 py-4" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
           <h4 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('settings.aiGateway.guideProfileTitle')}</h4>
           <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.guideProfileDescription')}</p>
         </div>
-        <div className="rounded-[20px] border px-4 py-4" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
           <h4 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('settings.aiGateway.guideGlobalTitle')}</h4>
           <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.guideGlobalDescription')}</p>
         </div>
@@ -246,7 +189,7 @@ export function GatewayAdvancedMeaningCard() {
   return (
     <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
       {items.map((item) => (
-        <div key={item.title} className="rounded-[20px] bg-[color:var(--color-card)] px-4 py-4">
+        <div key={item.title} className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3">
           <h4 className="text-sm font-semibold text-[color:var(--color-foreground)]">{item.title}</h4>
           <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{item.description}</p>
         </div>

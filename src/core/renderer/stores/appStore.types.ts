@@ -443,6 +443,8 @@ export interface AppState {
   setStartupDefaultFilter: (filter?: StartupDefaultFilter) => Promise<void>
   /** 历史轨道每格像素数（画圈进入模式后的横向步长）。 */
   setGestureHistoryStepDistance: (distance: number) => Promise<void>
+  /** 组件间隔距离 px（0 = 紧靠式布局）。 */
+  setComponentGapDistance: (distance: number) => Promise<void>
   createFolder: (name: string, color?: string) => Promise<void>
   renameFolder: (folderId: string, name: string) => Promise<void>
   removeFolder: (folderId: string) => Promise<void>

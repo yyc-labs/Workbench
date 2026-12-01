@@ -826,7 +826,7 @@ export function TranscriptPage() {
             isActive={isActive}
           />
 
-          <div ref={transcriptGridRef} className="grid min-h-0 flex-1 gap-4 min-[1080px]:grid-cols-[280px_minmax(0,1fr)]" style={transcriptLayoutGridStyle}>
+          <div ref={transcriptGridRef} className="grid min-h-0 flex-1 gap-[var(--component-gap)] min-[1080px]:grid-cols-[280px_minmax(0,1fr)]" style={transcriptLayoutGridStyle}>
             {!isNarrowViewport && isTranscriptListCollapsed && (
               <CollapsedSidebarRail expandLabel={t('transcript.expandListSidebar')} onExpand={() => setIsTranscriptListCollapsed(false)}>
                 {summaries.slice(0, 8).map((item) => (

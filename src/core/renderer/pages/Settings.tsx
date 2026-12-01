@@ -1,4 +1,4 @@
-import { Settings } from 'lucide-react'
+import { Bot, Boxes, Cpu, Database, Globe2, Library, RadioTower, ScrollText, Settings, Sparkles, Terminal as TerminalIcon, Wrench, Zap } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { getCodexScopeCacheKey, resolveCodexScopeDescriptor } from '../../shared/codexScope'
@@ -7,6 +7,7 @@ import { AppRouteHeader } from '../components/AppRouteHeader'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Input } from '../components/ui/input'
 import { useI18n } from '../i18n'
+import { useBackToPreviousRoute } from '../hooks/useBackToPreviousRoute'
 import { useAppStore } from '../stores/appStore'
 import { SettingsProcessesPanel } from './settings/processes/SettingsProcessesPanel'
 import { SettingsAboutPanel } from './settings/SettingsAboutPanel'
@@ -15,12 +16,12 @@ import { SettingsAgentHooksPanel } from './settings/SettingsAgentHooksPanel'
 import { SettingsAgentLogsPanel } from './settings/SettingsAgentLogsPanel'
 import { SettingsAgentsPanel } from './settings/SettingsAgentsPanel'
 import { SettingsAiCommitPanel } from './settings/SettingsAiCommitPanel'
-import { SettingsAiConnectionPanel } from './settings/SettingsAiConnectionPanel'
 import { SettingsAiGatewayPanel } from './settings/SettingsAiGatewayPanel'
 import { SettingsBrowserAiPanel } from './settings/SettingsBrowserAiPanel'
 import { SettingsDataCachePanel } from './settings/SettingsDataCachePanel'
 import { SettingsGeneralPanel } from './settings/SettingsGeneralPanel'
 import { SettingsLocalAgentPanel } from './settings/SettingsLocalAgentPanel'
+import { SettingsModelHubPanel } from './settings/SettingsModelHubPanel'
 import { SettingsQuickActionsPanel } from './settings/SettingsQuickActionsPanel'
 import { SettingsRulesPanel } from './settings/SettingsRulesPanel'
 import { SettingsRuntimePanel } from './settings/SettingsRuntimePanel'
@@ -29,8 +30,9 @@ import { SettingsSharedDocLinkLibraryPanel } from './settings/SettingsSharedDocL
 import { SettingsShortcutsPanel } from './settings/SettingsShortcutsPanel'
 import { SettingsSidebar } from './settings/SettingsSidebar'
 import { SettingsStartupLogsPanel } from './settings/SettingsStartupLogsPanel'
+import { SettingsTabbedPage } from './settings/SettingsTabbedPage'
 import { SettingsTranscriptPanel } from './settings/SettingsTranscriptPanel'
-import { DEFAULT_SETTINGS_SECTION, isSettingsSection, isSettingsSectionAlias, type SettingsSectionAlias, type ThemeMode } from './settings/settings.types'
+import { DEFAULT_SETTINGS_SECTION, resolveSettingsRoute, isSettingsRoute, type ThemeMode } from './settings/settings.types'
 
 const DEFAULT_CACHE_LOCATION: AppCacheLocationConfig = { mode: 'default' }
 
@@ -43,6 +45,7 @@ function toErrorMessage(error: unknown): string {
 export function SettingsPage() {
   const { section: sectionParam } = useParams<{ section?: string }>()
   const navigate = useNavigate()
+  const goBack = useBackToPreviousRoute('/')
   const [searchParams] = useSearchParams()
   const startupLogsInitialProjectId = searchParams.get('project')
   const config = useAppStore((s) => s.config)
@@ -65,6 +68,7 @@ export function SettingsPage() {
   const setClaudeRuntimeProfiles = useAppStore((s) => s.setClaudeRuntimeProfiles)
   const setShortcutPreferences = useAppStore((s) => s.setShortcutPreferences)
   const setGestureHistoryStepDistance = useAppStore((s) => s.setGestureHistoryStepDistance)
+  const setComponentGapDistance = useAppStore((s) => s.setComponentGapDistance)
   const [theme, setTheme] = useState<ThemeMode>(config.theme)
   const [locale, setLocale] = useState<NonNullable<AppLocale>>(config.locale ?? 'system')
   const [launchOnLogin, setLaunchOnLogin] = useState(config.launchOnLogin ?? false)
@@ -82,8 +86,9 @@ export function SettingsPage() {
   const [legacyUserDataMigrationError, setLegacyUserDataMigrationError] = useState<string | null>(null)
   const [legacyMigrationConfirmText, setLegacyMigrationConfirmText] = useState('')
   const [confirmDialog, setConfirmDialog] = useState<SettingsConfirmDialogState | null>(null)
-  const alias = isSettingsSectionAlias(sectionParam) ? (sectionParam as SettingsSectionAlias) : null
-  const section = isSettingsSection(sectionParam) ? sectionParam : alias ? 'agents' : DEFAULT_SETTINGS_SECTION
+  const route = resolveSettingsRoute(sectionParam)
+  const section = route?.section ?? DEFAULT_SETTINGS_SECTION
+  const routeInitialTab = route?.initialTab
   const preferredCodexScopeKey = getCodexScopeCacheKey(resolveCodexScopeDescriptor(capability, config.aiEnvironment))
   const { t } = useI18n()
 
@@ -359,7 +364,7 @@ export function SettingsPage() {
     setConfirmDialog(null)
   }
 
-  if (!isSettingsSection(sectionParam) && !isSettingsSectionAlias(sectionParam)) {
+  if (!isSettingsRoute(sectionParam)) {
     return <Navigate to={`/settings/${DEFAULT_SETTINGS_SECTION}`} replace />
   }
 
@@ -372,7 +377,7 @@ export function SettingsPage() {
             <Settings className="h-3.5 w-3.5" strokeWidth={1.8} />
           </span>
         }
-        onBack={() => navigate('/')}
+        onBack={goBack}
       />
 
       <div className="flex-1 min-h-0 overflow-hidden px-8 pb-10 pt-8">
@@ -389,6 +394,7 @@ export function SettingsPage() {
                   launchOnLoginDisplayMode={launchOnLoginDisplayMode}
                   closeWindowBehavior={closeWindowBehavior}
                   codeFileExclusions={codeFileExclusions}
+                  componentGapDistance={config.componentGapDistance ?? 12}
                   codeTreeAutoLoadFileLimit={config.codeTreeAutoLoadFileLimit ?? 4000}
                   imagePreviewLimitMb={config.imagePreviewLimitMb ?? 10}
                   pdfPreviewLimitMb={config.pdfPreviewLimitMb ?? 3}
@@ -403,12 +409,98 @@ export function SettingsPage() {
                   onLaunchOnLoginChange={handleLaunchOnLoginChange}
                   onLaunchOnLoginDisplayModeChange={handleLaunchOnLoginDisplayModeChange}
                   onCloseWindowBehaviorChange={handleCloseWindowBehaviorChange}
+                  onComponentGapDistanceChange={setComponentGapDistance}
                   onCodeFileExclusionsChange={handleCodeFileExclusionsChange}
                   onCodeTreeAutoLoadFileLimitChange={handleCodeTreeAutoLoadFileLimitChange}
                   onFilePreviewLimitsChange={setFilePreviewLimits}
                 />
               )}
               {section === 'shortcuts' && <SettingsShortcutsPanel shortcutPreferences={config.shortcutPreferences} onSave={setShortcutPreferences} gestureHistoryStepDistance={config.gestureHistoryStepDistance} onSaveGestureHistoryStepDistance={setGestureHistoryStepDistance} />}
+              {section === 'agents' && (
+                <SettingsAgentsPanel
+                  capability={capability}
+                  mode={config.aiEnvironment?.mode}
+                  aiEnvironment={config.aiEnvironment}
+                  profiles={config.claudeRuntimeProfiles ?? []}
+                  activeProfileId={config.activeClaudeRuntimeProfileId}
+                  onProfilesSave={setClaudeRuntimeProfiles}
+                  initialTab={routeInitialTab === 'codex' ? 'codex' : 'claude'}
+                />
+              )}
+              {section === 'models' && <SettingsModelHubPanel initialAdvancedOpen={routeInitialTab === 'gateway'} gatewayDetails={<SettingsAiGatewayPanel profiles={config.claudeRuntimeProfiles ?? []} activeProfileId={config.activeClaudeRuntimeProfileId} onProfilesSave={setClaudeRuntimeProfiles} />} />}
+              {section === 'features' && (
+                <SettingsTabbedPage
+                  tabs={[
+                    { id: 'commit', label: t('settings.tabs.commit'), icon: Sparkles },
+                    { id: 'browser-ai', label: t('settings.tabs.browserAi'), icon: Globe2 },
+                    { id: 'local-agent', label: t('settings.tabs.localAgent'), icon: Bot },
+                    { id: 'session-providers', label: t('settings.tabs.sessionProviders'), icon: Boxes },
+                  ]}
+                  initialTab={routeInitialTab}
+                  tabPanels={{
+                    commit: (
+                      <SettingsAiCommitPanel
+                        aiCommit={config.aiCommit || {}}
+                        onSave={setAiCommitConfig}
+                        claudeRuntimeProfiles={config.claudeRuntimeProfiles ?? []}
+                        codexSettingsSnapshots={config.codexSettingsSnapshots ?? {}}
+                        codexGatewayBindings={config.codexGatewayBindings ?? {}}
+                        preferredCodexScopeKey={preferredCodexScopeKey}
+                      />
+                    ),
+                    'browser-ai': <SettingsBrowserAiPanel />,
+                    'local-agent': <SettingsLocalAgentPanel />,
+                    'session-providers': <SettingsSessionProvidersPanel />,
+                  }}
+                />
+              )}
+              {section === 'runtime' && (
+                <SettingsTabbedPage
+                  tabs={[
+                    { id: 'environment', label: t('settings.tabs.environment'), icon: Wrench },
+                    { id: 'processes', label: t('settings.tabs.processes'), icon: Cpu },
+                  ]}
+                  initialTab={routeInitialTab}
+                  tabPanels={{
+                    environment: (
+                      <SettingsRuntimePanel
+                        capability={capability}
+                        aiEnvironment={config.aiEnvironment}
+                        onAiEnvironmentSave={setAiEnvironmentConfig}
+                        runtimeLauncherScript={config.aiEnvironment?.runtimeEntrypoint || ''}
+                        runtimeKeepAliveOnQuit={config.runtimeKeepAliveOnQuit ?? false}
+                        onRuntimeKeepAliveToggle={setRuntimeKeepAliveOnQuit}
+                        aiRuntimeProfiles={config.aiRuntimeProfiles ?? []}
+                        activeAiRuntimeProfileId={config.activeAiRuntimeProfileId}
+                        onAiRuntimeProfilesSave={setAiRuntimeProfiles}
+                        projects={projects}
+                        runtimeEntries={runtimeEntries}
+                      />
+                    ),
+                    processes: <SettingsProcessesPanel />,
+                  }}
+                />
+              )}
+              {section === 'transcripts' && <SettingsTranscriptPanel projects={projects} removedProjects={config.removedProjects} />}
+              {section === 'extensions' && (
+                <SettingsTabbedPage
+                  tabs={[
+                    { id: 'capability', label: t('settings.tabs.capability'), icon: Sparkles },
+                    { id: 'hooks', label: t('settings.tabs.hooks'), icon: RadioTower },
+                    { id: 'quick-actions', label: t('settings.tabs.quickActions'), icon: Zap },
+                    { id: 'rules', label: t('settings.tabs.rules'), icon: Database },
+                    { id: 'doc-library', label: t('settings.tabs.docLibrary'), icon: Library },
+                  ]}
+                  initialTab={routeInitialTab}
+                  tabPanels={{
+                    capability: <SettingsAgentCapabilityPanel />,
+                    hooks: <SettingsAgentHooksPanel />,
+                    'quick-actions': <SettingsQuickActionsPanel />,
+                    rules: <SettingsRulesPanel />,
+                    'doc-library': <SettingsSharedDocLinkLibraryPanel />,
+                  }}
+                />
+              )}
               {section === 'data' && (
                 <SettingsDataCachePanel
                   cacheLocation={cacheLocation}
@@ -429,56 +521,19 @@ export function SettingsPage() {
                   onMigrateLegacyUserData={handleOpenLegacyMigrationConfirm}
                 />
               )}
-              {section === 'runtime' && (
-                <SettingsRuntimePanel
-                  capability={capability}
-                  aiEnvironment={config.aiEnvironment}
-                  onAiEnvironmentSave={setAiEnvironmentConfig}
-                  runtimeLauncherScript={config.aiEnvironment?.runtimeEntrypoint || ''}
-                  runtimeKeepAliveOnQuit={config.runtimeKeepAliveOnQuit ?? false}
-                  onRuntimeKeepAliveToggle={setRuntimeKeepAliveOnQuit}
-                  aiRuntimeProfiles={config.aiRuntimeProfiles ?? []}
-                  activeAiRuntimeProfileId={config.activeAiRuntimeProfileId}
-                  onAiRuntimeProfilesSave={setAiRuntimeProfiles}
-                  projects={projects}
-                  runtimeEntries={runtimeEntries}
+              {section === 'logs' && (
+                <SettingsTabbedPage
+                  tabs={[
+                    { id: 'agent', label: t('settings.tabs.agent'), icon: ScrollText },
+                    { id: 'startup', label: t('settings.tabs.startup'), icon: TerminalIcon },
+                  ]}
+                  initialTab={routeInitialTab}
+                  tabPanels={{
+                    agent: <SettingsAgentLogsPanel />,
+                    startup: <SettingsStartupLogsPanel projects={projects} initialProjectId={startupLogsInitialProjectId} />,
+                  }}
                 />
               )}
-              {section === 'processes' && <SettingsProcessesPanel />}
-              {section === 'agents' && (
-                <SettingsAgentsPanel
-                  capability={capability}
-                  mode={config.aiEnvironment?.mode}
-                  aiEnvironment={config.aiEnvironment}
-                  profiles={config.claudeRuntimeProfiles ?? []}
-                  activeProfileId={config.activeClaudeRuntimeProfileId}
-                  onProfilesSave={setClaudeRuntimeProfiles}
-                  initialTab={alias === 'codex' ? 'codex' : 'claude'}
-                />
-              )}
-              {section === 'agent-capability' && <SettingsAgentCapabilityPanel />}
-              {section === 'local-agent' && <SettingsLocalAgentPanel />}
-              {section === 'gateway' && <SettingsAiGatewayPanel profiles={config.claudeRuntimeProfiles ?? []} activeProfileId={config.activeClaudeRuntimeProfileId} onProfilesSave={setClaudeRuntimeProfiles} />}
-              {section === 'browser-ai' && <SettingsBrowserAiPanel />}
-              {section === 'ai-connection' && <SettingsAiConnectionPanel aiCommit={config.aiCommit} aiGateway={config.aiGateway} claudeRuntimeProfiles={config.claudeRuntimeProfiles ?? []} />}
-              {section === 'transcripts' && <SettingsTranscriptPanel projects={projects} removedProjects={config.removedProjects} />}
-              {section === 'hooks' && <SettingsAgentHooksPanel />}
-              {section === 'agent-logs' && <SettingsAgentLogsPanel />}
-              {section === 'logs' && <SettingsStartupLogsPanel projects={projects} initialProjectId={startupLogsInitialProjectId} />}
-              {section === 'ai' && (
-                <SettingsAiCommitPanel
-                  aiCommit={config.aiCommit || {}}
-                  onSave={setAiCommitConfig}
-                  claudeRuntimeProfiles={config.claudeRuntimeProfiles ?? []}
-                  codexSettingsSnapshots={config.codexSettingsSnapshots ?? {}}
-                  codexGatewayBindings={config.codexGatewayBindings ?? {}}
-                  preferredCodexScopeKey={preferredCodexScopeKey}
-                />
-              )}
-              {section === 'rules' && <SettingsRulesPanel />}
-              {section === 'doc-link-library' && <SettingsSharedDocLinkLibraryPanel />}
-              {section === 'quick-actions' && <SettingsQuickActionsPanel />}
-              {section === 'session-providers' && <SettingsSessionProvidersPanel />}
               {section === 'about' && <SettingsAboutPanel />}
             </div>
           </main>

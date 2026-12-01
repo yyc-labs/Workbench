@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import type { BrowserAiTaskRecord, LearningCategory, LearningNote, LearningNoteStatus, LearningNoteSummary, LearningSearchResult } from '../../shared/types'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { useI18n } from '../i18n'
+import { useBackToPreviousRoute } from '../hooks/useBackToPreviousRoute'
 import { useAppStore } from '../stores/appStore'
 import { LearningBrowserAiDialog } from './learning/browser-ai/LearningBrowserAiDialog'
 import { BrowserScreenshotDialog } from './learning/browser-screenshot/BrowserScreenshotDialog'
@@ -48,6 +49,7 @@ function readLearningDraft(noteId: string): LearningDraft | null {
 
 export function LearningCenterPage() {
   const navigate = useNavigate()
+  const goBack = useBackToPreviousRoute('/')
   const { locale, t } = useI18n()
   const skills = useAppStore((state) => state.skills)
   const loadSkills = useAppStore((state) => state.loadSkills)
@@ -704,7 +706,7 @@ export function LearningCenterPage() {
               void window.electronAPI.closeWindow()
               return
             }
-            navigate('/')
+            goBack()
           }}
           onCreateNote={openCreateDialog}
           onCreateSkill={() => {
@@ -727,7 +729,7 @@ export function LearningCenterPage() {
           <LearningBrowserAiHistoryView currentNote={selectedNote} onReload={handleBrowserAiReload} onSaved={handleBrowserAiSaved} />
         ) : (
           <div
-            className={`learning-notes-grid relative grid min-h-0 flex-1 gap-3 transition-[grid-template-columns] duration-200 ${rightSidebarCollapsed ? 'learning-right-collapsed' : 'learning-right-open'}`}
+            className={`learning-notes-grid relative grid min-h-0 flex-1 gap-[var(--component-gap)] transition-[grid-template-columns] duration-200 ${rightSidebarCollapsed ? 'learning-right-collapsed' : 'learning-right-open'}`}
             data-left-collapsed={leftSidebarCollapsed ? 'true' : 'false'}
             style={{ gridTemplateColumns: layoutGridColumns }}
           >

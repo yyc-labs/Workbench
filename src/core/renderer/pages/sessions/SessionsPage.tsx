@@ -5,6 +5,7 @@ import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
 import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
 import { useI18n } from '../../i18n'
+import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { useAppStore } from '../../stores/appStore'
@@ -15,6 +16,7 @@ export function SessionsPage() {
   const { t } = useI18n()
   const { projectId } = useParams<{ projectId: string }>()
   const navigate = useNavigate()
+  const goBack = useBackToPreviousRoute(projectId ? `/project/${projectId}/code` : '/')
   const location = useLocation()
   const focusSessionKey = (location.state as { focusSessionKey?: string } | null)?.focusSessionKey ?? null
   const [projectHeaderCollapsed, setProjectHeaderCollapsed] = useProjectHeaderCollapsed()
@@ -53,7 +55,7 @@ export function SessionsPage() {
   return (
     <ProjectPageShell
       title={project ? projectDisplayName(project) : t('common.workspace')}
-      onBack={() => navigateToPane('code')}
+      onBack={goBack}
       activePane="sessions"
       onPreloadPane={preloadProjectPane}
       onSelectPane={handleSelectPane}

@@ -1,5 +1,5 @@
 import type { AppConfig } from '../../shared/types'
-import { isSettingsSection, isSettingsSectionAlias, type Section, type SettingsSectionAlias } from '../pages/settings/settings.types'
+import { resolveSettingsRoute, type Section } from '../pages/settings/settings.types'
 
 export function toTitleCase(value: string): string {
   return value
@@ -13,12 +13,9 @@ export function resolveWindowTitle(pathname: string, projects: Array<{ id: strin
   const segments = pathname.split('/').filter(Boolean)
 
   if (segments[0] === 'settings') {
-    if (isSettingsSection(segments[1])) {
-      return `${settingsLabel} - ${getSettingsSectionLabel(segments[1])} - ${appName}`
-    }
-    if (isSettingsSectionAlias(segments[1])) {
-      const alias = segments[1] as SettingsSectionAlias
-      return `${settingsLabel} - ${alias === 'codex' ? 'Codex' : getSettingsSectionLabel('agents')} - ${appName}`
+    const route = resolveSettingsRoute(segments[1])
+    if (route) {
+      return `${settingsLabel} - ${getSettingsSectionLabel(route.section)} - ${appName}`
     }
     return `${settingsLabel} - ${appName}`
   }

@@ -9,6 +9,7 @@ import { openUrlPopoverItem, type UrlPopoverItem } from '../../components/UrlPop
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
+import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { CodeTreeContextMenu } from './CodeTreeContextMenu'
@@ -147,6 +148,8 @@ export function CodeWorkspacePanel({
   }, [projectId, terminalPanelProcesses, terminalPanelRunTaskStates])
   const transcriptSummaries = useAppStore((s) => s.transcriptSummariesByProjectId[projectId] ?? [], shallow)
   const treeAutoLoadFileLimit = useAppStore((s) => s.config.codeTreeAutoLoadFileLimit ?? 4000)
+  const componentGapDistance = useAppStore((s) => s.config.componentGapDistance ?? 12)
+  const isFlushLayout = componentGapDistance === 0
   const transcriptListStatus = useAppStore((s) => s.transcriptListStatusByProjectId[projectId] ?? 'idle')
   const loadProjectTranscripts = useAppStore((s) => s.loadProjectTranscripts)
   const openTranscript = useAppStore((s) => s.openTranscript)
@@ -549,7 +552,7 @@ export function CodeWorkspacePanel({
 
   // 文件树宽度拖拽：公共层 useProjectSidebar 负责钳制/rAF/持久化，本页只做 grid 模板映射。
   const startTreeResize = useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
+    (event: React.PointerEvent<HTMLElement>) => {
       const grid = layoutGridRef.current
       if (!grid) return
       startResize(event, {
@@ -1049,7 +1052,7 @@ export function CodeWorkspacePanel({
       />
 
       <div className="min-h-0 flex-1">
-        <div ref={layoutGridRef} className={`code-layout-grid h-full${isResizingTree ? ' is-resizing-tree' : ''}`} style={layoutGridStyle}>
+        <div ref={layoutGridRef} className={`code-layout-grid h-full${isResizingTree ? ' is-resizing-tree' : ''}${isFlushLayout ? ' is-flush' : ''}`} style={layoutGridStyle}>
           {!isNarrowViewport && isLeftSidebarCollapsed ? (
             <CollapsedSidebarRail expandLabel={t('codeWorkspace.expandSidebar')} onExpand={handleExpandSidebar} visible={activePane === 'code'}>
               {activeRelativePath ? (
@@ -1128,18 +1131,23 @@ export function CodeWorkspacePanel({
                 viewMode={viewMode}
                 onSetViewMode={setViewMode}
               />
-              {!isNarrowViewport && (
-                <SidebarRailButton
-                  side="left"
-                  collapsed={false}
-                  onClick={() => setIsLeftSidebarCollapsed(true)}
-                  onLongPress={startTreeResize}
-                  resizing={isResizingTree}
-                  longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
-                  className="absolute -right-4 top-1/2 z-20 -translate-y-1/2"
-                  ariaLabel={t('codeWorkspace.collapseSidebar')}
-                />
-              )}
+              {!isNarrowViewport &&
+                (isFlushLayout ? (
+                  <div className="absolute inset-y-0 right-0 z-20 flex">
+                    <SidebarEdgeDivider side="left" collapsed={false} isResizing={isResizingTree} onToggleCollapsed={() => setIsLeftSidebarCollapsed(true)} onStartResize={startTreeResize} />
+                  </div>
+                ) : (
+                  <SidebarRailButton
+                    side="left"
+                    collapsed={false}
+                    onClick={() => setIsLeftSidebarCollapsed(true)}
+                    onLongPress={startTreeResize}
+                    resizing={isResizingTree}
+                    longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                    className="absolute -right-4 top-1/2 z-20 -translate-y-1/2"
+                    ariaLabel={t('codeWorkspace.collapseSidebar')}
+                  />
+                ))}
             </div>
           )}
 

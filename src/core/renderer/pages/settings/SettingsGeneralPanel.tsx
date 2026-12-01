@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { AppLocale, CloseWindowBehavior, ConfigRecoveryInfo, LaunchOnLoginDisplayMode, ProjectFileExclusionsConfig } from '../../../shared/types'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
+import { Slider } from '../../components/ui/slider'
 import { Textarea } from '../../components/ui/textarea'
 import { useI18n } from '../../i18n'
 import type { ThemeMode } from './settings.types'
@@ -14,6 +15,7 @@ type GeneralPanelProps = {
   launchOnLoginDisplayMode: LaunchOnLoginDisplayMode
   closeWindowBehavior: CloseWindowBehavior
   codeFileExclusions: ProjectFileExclusionsConfig
+  componentGapDistance: number
   codeTreeAutoLoadFileLimit: number
   imagePreviewLimitMb: number
   pdfPreviewLimitMb: number
@@ -28,6 +30,7 @@ type GeneralPanelProps = {
   onLaunchOnLoginChange: (enabled: boolean) => void | Promise<void>
   onLaunchOnLoginDisplayModeChange: (mode: LaunchOnLoginDisplayMode) => void | Promise<void>
   onCloseWindowBehaviorChange: (behavior: CloseWindowBehavior) => void | Promise<void>
+  onComponentGapDistanceChange: (distance: number) => void | Promise<void>
   onCodeFileExclusionsChange: (exclusions: ProjectFileExclusionsConfig) => void | Promise<void>
   onCodeTreeAutoLoadFileLimitChange: (limit: number) => void | Promise<void>
   onFilePreviewLimitsChange: (limits: { imagePreviewLimitMb?: number; pdfPreviewLimitMb?: number; audioPreviewLimitMb?: number; videoPreviewLimitMb?: number; docxPreviewLimitMb?: number }) => void | Promise<void>
@@ -74,10 +77,28 @@ function PreviewLimitInput({ label, value, placeholder, min = 1, max = 1024, onC
             event.currentTarget.blur()
           }
         }}
-        className="quiet-control w-full h-11 rounded-full border-0 px-4 text-[color:var(--color-foreground)]"
+        className="w-full"
         placeholder={placeholder}
       />
     </label>
+  )
+}
+
+function ComponentGapControl({ distance, onCommit }: { distance: number; onCommit: (distance: number) => void }) {
+  const { t } = useI18n()
+  const [draft, setDraft] = useState(distance)
+
+  useEffect(() => setDraft(distance), [distance])
+
+  return (
+    <div className="mt-6 max-w-md">
+      <div className="mb-2 flex items-baseline justify-between">
+        <span className="text-sm font-medium text-[color:var(--color-foreground)]">{t('settings.general.componentGapLabel')}</span>
+        <span className="text-xs tabular-nums text-[color:var(--color-muted-foreground)]">{draft} px</span>
+      </div>
+      <Slider min={0} max={24} step={2} value={draft} aria-label={t('settings.general.componentGapLabel')} onValueChange={setDraft} onValueCommit={(value) => onCommit(value)} />
+      <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{draft === 0 ? t('settings.general.componentGapFlushHint') : t('settings.general.componentGapHint')}</p>
+    </div>
   )
 }
 
@@ -88,6 +109,7 @@ function SettingsGeneralPanel({
   launchOnLoginDisplayMode,
   closeWindowBehavior,
   codeFileExclusions,
+  componentGapDistance,
   codeTreeAutoLoadFileLimit,
   imagePreviewLimitMb,
   pdfPreviewLimitMb,
@@ -102,6 +124,7 @@ function SettingsGeneralPanel({
   onLaunchOnLoginChange,
   onLaunchOnLoginDisplayModeChange,
   onCloseWindowBehaviorChange,
+  onComponentGapDistanceChange,
   onCodeFileExclusionsChange,
   onCodeTreeAutoLoadFileLimitChange,
   onFilePreviewLimitsChange,
@@ -127,6 +150,7 @@ function SettingsGeneralPanel({
           </div>
         )}
         <ThemeSegmentedControl value={theme} onChange={onThemeChange} />
+        <ComponentGapControl distance={componentGapDistance} onCommit={(value) => void onComponentGapDistanceChange(value)} />
       </div>
 
       <div>

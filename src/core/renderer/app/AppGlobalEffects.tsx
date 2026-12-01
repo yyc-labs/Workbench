@@ -60,6 +60,17 @@ function LocaleSync() {
   return null
 }
 
+/** 组件间隔距离（设置项 componentGapDistance）落到全局 CSS 变量，页面 gap 统一消费 var(--component-gap)。 */
+function ComponentGapSync() {
+  const gap = useAppStore((s) => s.config.componentGapDistance ?? 12)
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--component-gap', `${gap}px`)
+  }, [gap])
+
+  return null
+}
+
 function ProcessOutputListener() {
   const appendOutput = useAppStore((s) => s.appendOutput)
   const updateProcessStatus = useAppStore((s) => s.updateProcessStatus)
@@ -557,6 +568,7 @@ export function AppGlobalEffects() {
       <AppInit />
       <ThemeSync />
       <LocaleSync />
+      <ComponentGapSync />
       <ProcessOutputListener />
       <TerminalInventoryListener />
       <RunTaskProgressListener />

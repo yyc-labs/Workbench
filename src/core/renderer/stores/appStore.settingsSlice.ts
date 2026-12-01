@@ -32,6 +32,7 @@ export type SettingsActionsSlice = Pick<
   | 'setDocLinkTags'
   | 'setStartupDefaultFilter'
   | 'setGestureHistoryStepDistance'
+  | 'setComponentGapDistance'
   | 'setSearchQuery'
   | 'setHomeClassifierFilter'
   | 'resetHomeToStartupDefault'
@@ -316,6 +317,16 @@ export const createSettingsActionsSlice: StateCreator<AppState, [], [], Settings
       config: {
         ...state.config,
         gestureHistoryStepDistance: updated.gestureHistoryStepDistance,
+      },
+    }))
+  },
+
+  setComponentGapDistance: async (distance) => {
+    const updated = await window.electronAPI.setConfig({ componentGapDistance: distance })
+    set((state) => ({
+      config: {
+        ...state.config,
+        componentGapDistance: updated.componentGapDistance,
       },
     }))
   },

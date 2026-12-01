@@ -52,7 +52,7 @@ export function HomePage() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
-        // 搜索框在头部悬浮卡里，先请求展开，再由 HomeToolbar 聚焦。
+        // 搜索框在首页常驻头部卡里，直接请求 HomeToolbar 聚焦。
         setSearchFocusRequest((count) => count + 1)
       }
     }

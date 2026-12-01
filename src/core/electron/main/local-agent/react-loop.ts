@@ -24,7 +24,7 @@ export interface ReactLoopOptions {
   signal: AbortSignal
   emitMessage: (message: LocalAgentMessage) => Promise<void>
   updateMessage: (message: LocalAgentMessage) => Promise<void>
-  setStatus: (status: LocalAgentRunStatus, extra?: { step?: number; error?: string | null }) => Promise<void>
+  setStatus: (status: LocalAgentRunStatus, extra?: { step?: number; error?: string | null; contextTokens?: number }) => Promise<void>
   journal: (type: string, data?: Record<string, unknown>) => Promise<void>
   requestApproval: (input: { command: string; cwd: string; timeoutSec: number }) => Promise<boolean>
   recordChange: (change: Omit<LocalAgentRunChange, 'seq'>, backupContent: string | null) => Promise<void>
@@ -123,6 +123,9 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         toolCalls: response.toolCalls.map((call) => call.name),
         usage: response.usage,
       })
+      if (response.usage) {
+        await options.setStatus('running', { step, contextTokens: response.usage.inputTokens + response.usage.outputTokens })
+      }
 
       if (response.content.trim()) {
         const assistantMessage: LocalAgentMessage = {

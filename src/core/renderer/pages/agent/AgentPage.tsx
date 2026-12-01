@@ -3,12 +3,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import type { LocalAgentThreadSummary } from '../../../shared/localAgent/types'
+import { DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW } from '../../../shared/localAgent/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
 import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
 import type { SelectOption } from '../../components/ui/select'
 import { useI18n } from '../../i18n'
+import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { useAppStore } from '../../stores/appStore'
@@ -27,6 +29,7 @@ export function AgentPage() {
   const { t } = useI18n()
   const { projectId } = useParams<{ projectId: string }>()
   const navigate = useNavigate()
+  const goBack = useBackToPreviousRoute(projectId ? `/project/${projectId}/code` : '/')
   const [projectHeaderCollapsed, setProjectHeaderCollapsed] = useProjectHeaderCollapsed()
   const project = useAppStore((s) => {
     const found = s.projects.find((item) => item.id === projectId)
@@ -81,6 +84,9 @@ export function AgentPage() {
   const starting = Boolean(projectIdValue && busyProjectId === projectIdValue)
   const approval = latestTurn ? (approvals[latestTurn.summary.id] ?? latestTurn.summary.pendingApproval ?? null) : null
   const otherThreadRunning = useMemo(() => threads.some((thread) => thread.id !== selectedThreadId && isLocalAgentRunActive(thread.status)), [threads, selectedThreadId])
+  const contextWindow = config.models.find((model) => model.id === modelId)?.contextWindow ?? DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW
+  const contextTokens = selectedThread?.contextTokens ?? latestTurn?.summary.contextTokens ?? null
+  const runStep = active && latestTurn ? { current: latestTurn.summary.step, max: latestTurn.summary.maxSteps } : null
 
   useEffect(() => {
     void loadConfig()
@@ -223,7 +229,7 @@ export function AgentPage() {
   return (
     <ProjectPageShell
       title={projectName}
-      onBack={() => navigateToPane('code')}
+      onBack={goBack}
       activePane="agent"
       onPreloadPane={preloadProjectPane}
       onSelectPane={handleSelectPane}
@@ -291,6 +297,9 @@ export function AgentPage() {
                   error={startError}
                   disabled={otherThreadRunning}
                   disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
+                  contextTokens={contextTokens}
+                  contextWindow={contextWindow}
+                  runStep={runStep}
                 />
               </div>
             </>
@@ -320,6 +329,8 @@ export function AgentPage() {
                   error={startError}
                   disabled={otherThreadRunning}
                   disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
+                  contextTokens={contextTokens}
+                  contextWindow={contextWindow}
                   autoFocus
                 />
               </div>

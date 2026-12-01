@@ -252,7 +252,7 @@ function SettingsRuntimePanel({ capability, aiEnvironment, onAiEnvironmentSave, 
         <p className="section-label mb-3">{t('settingsRuntime.kicker')}</p>
         <h2 className="text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">{t('settingsRuntime.title')}</h2>
         <p className="text-sm leading-6 text-[color:var(--color-muted-foreground)] mt-2 mb-6">{usesTmuxRuntime ? t('settings.runtimePanel.managedDescription') : t('settings.runtimePanel.unmanagedDescription')}</p>
-        <div className="mb-6 rounded-[18px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/45 px-4 py-3 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
+        <div className="mb-6 rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-sm leading-6 text-[color:var(--color-muted-foreground)]">
           <p>{usesTmuxRuntime ? t('settings.runtimePanel.managedCurrentMode') : t('settings.runtimePanel.unmanagedCurrentMode')}</p>
           <p className="mt-2">{usesTmuxRuntime ? t('settings.runtimePanel.managedSwitchHint') : t('settings.runtimePanel.unmanagedSwitchHint')}</p>
         </div>
@@ -267,14 +267,14 @@ function SettingsRuntimePanel({ capability, aiEnvironment, onAiEnvironmentSave, 
           </div>
           {modeOptions.length === 0 && <p className="text-sm text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.detectingCapabilities')}</p>}
           {showWindowsShellOptions && (
-            <div className="rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/35 px-4 py-4">
+            <div className="rounded-[18px] border px-4 py-3 bg-[color:var(--color-background-sunken)]/35" style={{ borderColor: 'var(--color-border)' }}>
               <div className="mb-3">
                 <p className="text-sm font-medium text-[color:var(--color-foreground)]">{t('settingsRuntime.windowsShellTitle')}</p>
                 <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.windowsShellHint')}</p>
               </div>
               <div className="grid gap-2 md:grid-cols-2">
                 {windowsShellOptions.map((option) => (
-                  <label key={option.value} className="flex items-start gap-2 rounded-[16px] border px-4 py-3 text-sm text-[color:var(--color-foreground)]" style={{ borderColor: windowsAiRunningShell === option.value ? 'var(--color-primary)' : 'var(--color-border)' }}>
+                  <label key={option.value} className="flex items-start gap-2 rounded-[18px] border px-4 py-3 text-sm text-[color:var(--color-foreground)]" style={{ borderColor: windowsAiRunningShell === option.value ? 'var(--color-primary)' : 'var(--color-border)' }}>
                     <input type="radio" name="windows-ai-running-shell" value={option.value} checked={windowsAiRunningShell === option.value} onChange={() => setWindowsAiRunningShell(option.value)} />
                     <span>
                       <span className="block font-medium">{option.label}</span>
@@ -324,7 +324,7 @@ function SettingsRuntimePanel({ capability, aiEnvironment, onAiEnvironmentSave, 
                         <input value={wslPathSuffix} onChange={(e) => setWslPathSuffix(e.target.value)} className="min-w-0 flex-1 bg-transparent text-[color:var(--color-foreground)] outline-none placeholder:text-[color:var(--color-muted-foreground)]" placeholder={t('settingsRuntime.customScriptWslPlaceholder')} />
                       </div>
                     ) : (
-                      <Input value={scriptPath} onChange={(e) => setScriptPath(e.target.value)} className="quiet-control flex-1 h-11 rounded-full border-0 px-4 pr-12 text-[color:var(--color-foreground)]" placeholder={t('settingsRuntime.customScriptPlaceholder')} />
+                      <Input value={scriptPath} onChange={(e) => setScriptPath(e.target.value)} className="flex-1 pr-12" placeholder={t('settingsRuntime.customScriptPlaceholder')} />
                     )}
                     <button
                       type="button"
@@ -391,12 +391,12 @@ function SettingsRuntimePanel({ capability, aiEnvironment, onAiEnvironmentSave, 
                 </div>
               </div>
               {historyMutationError && <p className="text-xs text-[color:var(--color-destructive)]">{historyMutationError}</p>}
-              <label className="inline-flex items-start gap-2 text-sm text-[color:var(--color-foreground)]">
-                <input type="checkbox" checked={runtimePassProjectPath} onChange={(e) => setRuntimePassProjectPath(e.target.checked)} />
-                <span>
-                  <span className="block">{t('settingsRuntime.passProjectPath')}</span>
+              <label className="flex items-center justify-between gap-3 rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium text-[color:var(--color-foreground)]">{t('settingsRuntime.passProjectPath')}</span>
                   <span className="mt-1 block text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settingsRuntime.passProjectPathHint')}</span>
                 </span>
+                <input type="checkbox" className="shrink-0" checked={runtimePassProjectPath} onChange={(e) => setRuntimePassProjectPath(e.target.checked)} />
               </label>
             </div>
           )}
@@ -455,12 +455,14 @@ function SettingsRuntimePanel({ capability, aiEnvironment, onAiEnvironmentSave, 
 
       <div>
         <p className="section-label mb-3">{t('settingsRuntime.lifecycle')}</p>
-        <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settingsRuntime.quitBehavior')}</h3>
+        <h2 className="text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">{t('settingsRuntime.quitBehavior')}</h2>
         <p className="text-sm leading-6 text-[color:var(--color-muted-foreground)] mt-2 mb-4">{usesTmuxRuntime ? t('settings.runtimePanel.managedQuitDescription') : t('settings.runtimePanel.unmanagedQuitDescription')}</p>
-        <label className="inline-flex items-center gap-2 text-sm text-[color:var(--color-foreground)]">
-          <input type="checkbox" checked={keepAliveEnabled} onChange={(e) => void handleKeepAliveToggle(e.target.checked)} disabled={!usesTmuxRuntime || keepAliveSaving} />
-          {usesTmuxRuntime ? t('settings.runtimePanel.managedQuitLabel') : t('settings.runtimePanel.unmanagedQuitLabel')}
-          {keepAliveSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin text-[color:var(--color-muted-foreground)]" /> : null}
+        <label className="flex items-center justify-between gap-3 rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
+          <span className="text-sm font-medium text-[color:var(--color-foreground)]">{usesTmuxRuntime ? t('settings.runtimePanel.managedQuitLabel') : t('settings.runtimePanel.unmanagedQuitLabel')}</span>
+          <span className="flex shrink-0 items-center gap-2">
+            <input type="checkbox" checked={keepAliveEnabled} onChange={(e) => void handleKeepAliveToggle(e.target.checked)} disabled={!usesTmuxRuntime || keepAliveSaving} />
+            {keepAliveSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin text-[color:var(--color-muted-foreground)]" /> : null}
+          </span>
         </label>
       </div>
 

@@ -14,6 +14,8 @@ export interface LocalAgentModelConfig {
   apiKeyEnv?: string
   model: string
   temperature?: number
+  /** 模型上下文窗口（tokens）；缺省用 DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW。 */
+  contextWindow?: number
   source?: LocalAgentModelSource
   importedFrom?: string
   enabled?: boolean
@@ -32,6 +34,12 @@ export interface LocalAgentConfig {
 }
 
 export type LocalAgentRunStatus = 'running' | 'waiting-approval' | 'success' | 'failed' | 'cancelled' | 'undone'
+
+/** 单次模型调用返回的 token 用量（不同协议字段已归一）。 */
+export interface LocalAgentTokenUsage {
+  inputTokens: number
+  outputTokens: number
+}
 
 export type LocalAgentToolSource = 'builtin' | 'app' | 'external'
 
@@ -108,6 +116,8 @@ export interface LocalAgentRunSummary {
   error: string | null
   changeCount: number
   commandCount: number
+  /** 最近一次模型调用的上下文占用（input+output tokens）；未上报时为空。 */
+  contextTokens?: number | null
   undoneAt?: number | null
   /** 等待用户确认的命令；页面刷新后据此恢复审批卡。 */
   pendingApproval?: LocalAgentApprovalRequest
@@ -135,6 +145,7 @@ export interface LocalAgentThreadSummary {
   modelName: string
   model: string
   error: string | null
+  contextTokens: number | null
 }
 
 export interface LocalAgentJournalEntry {
@@ -155,7 +166,7 @@ export interface LocalAgentApprovalRequest {
 }
 
 export type LocalAgentRunEvent =
-  | { kind: 'status'; projectId: string; runId: string; status: LocalAgentRunStatus; step?: number; error?: string | null; changeCount?: number }
+  | { kind: 'status'; projectId: string; runId: string; status: LocalAgentRunStatus; step?: number; error?: string | null; changeCount?: number; contextTokens?: number | null }
   | { kind: 'message'; projectId: string; runId: string; message: LocalAgentMessage }
   | { kind: 'approval'; projectId: string; runId: string; approval: LocalAgentApprovalRequest }
   | { kind: 'approval-resolved'; projectId: string; runId: string; approvalId: string; approved: boolean }
@@ -198,6 +209,9 @@ export const MAX_LOCAL_AGENT_MAX_STEPS = 100
 export const DEFAULT_LOCAL_AGENT_MAX_FILE_WRITE_BYTES = 2 * 1024 * 1024
 export const MIN_LOCAL_AGENT_MAX_FILE_WRITE_BYTES = 64 * 1024
 export const MAX_LOCAL_AGENT_MAX_FILE_WRITE_BYTES = 8 * 1024 * 1024
+export const DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW = 200_000
+export const MIN_LOCAL_AGENT_CONTEXT_WINDOW = 1_000
+export const MAX_LOCAL_AGENT_CONTEXT_WINDOW = 10_000_000
 
 export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   enabled: true,
@@ -237,6 +251,13 @@ function normalizeOptionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
+function normalizeOptionalNumber(value: unknown, min: number, max: number): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined
+  const num = Number(value)
+  if (!Number.isFinite(num)) return undefined
+  return Math.min(max, Math.max(min, Math.trunc(num)))
+}
+
 export function normalizeLocalAgentModel(value: unknown): LocalAgentModelConfig | null {
   if (!value || typeof value !== 'object') return null
   const record = value as Record<string, unknown>
@@ -254,6 +275,7 @@ export function normalizeLocalAgentModel(value: unknown): LocalAgentModelConfig 
     apiKeyEnv: normalizeOptionalString(record.apiKeyEnv),
     model: normalizeOptionalString(record.model) ?? '',
     temperature: Number.isFinite(temperature) ? Math.min(2, Math.max(0, temperature)) : undefined,
+    contextWindow: normalizeOptionalNumber(record.contextWindow, MIN_LOCAL_AGENT_CONTEXT_WINDOW, MAX_LOCAL_AGENT_CONTEXT_WINDOW),
     source,
     importedFrom: normalizeOptionalString(record.importedFrom),
     enabled: record.enabled === false ? false : true,

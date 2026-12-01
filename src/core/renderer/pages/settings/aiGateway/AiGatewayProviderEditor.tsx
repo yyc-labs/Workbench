@@ -3,6 +3,7 @@ import type { AiGatewayProviderCapabilities, AiGatewayUpstreamProtocol } from '.
 import { Button } from '../../../components/ui/button'
 import { Input } from '../../../components/ui/input'
 import { Select, type SelectOption } from '../../../components/ui/select'
+import { Textarea } from '../../../components/ui/textarea'
 import { useI18n } from '../../../i18n'
 import { EMPTY_PROVIDER_USAGE, isProviderUsageEmpty, type ProviderDraft, type ProviderUsage } from './settingsAiGatewayShared'
 
@@ -177,13 +178,13 @@ export function AiGatewayProviderEditor({
   const { t } = useI18n()
 
   return (
-    <div className="rounded-[28px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
+    <div className="rounded-[24px] border px-6 py-6 surface-card space-y-5" style={{ borderColor: 'var(--color-border)' }}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold text-[color:var(--color-foreground)]">{t('settings.aiGateway.providerTitle')}</h3>
           <p className="mt-1 text-sm text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.providerDescription')}</p>
         </div>
-        <Button variant="outline" className="h-10 rounded-full px-4 text-sm" onClick={onAddProvider} disabled={inputDisabled}>
+        <Button variant="outline" onClick={onAddProvider} disabled={inputDisabled}>
           <Plus className="h-4 w-4" />
           {t('settings.aiGateway.addProvider')}
         </Button>
@@ -191,7 +192,7 @@ export function AiGatewayProviderEditor({
 
       <div className="grid gap-3 md:grid-cols-2">
         {[t('settings.aiGateway.providerBaseUrlHelp'), t('settings.aiGateway.providerProtocolHelp'), t('settings.aiGateway.providerModelMapHelp'), t('settings.aiGateway.providerApiKeyHelp')].map((hint) => (
-          <div key={hint} className="rounded-[18px] bg-[color:var(--color-card)] px-4 py-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">
+          <div key={hint} className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">
             {hint}
           </div>
         ))}
@@ -200,12 +201,12 @@ export function AiGatewayProviderEditor({
       <div className="grid gap-4 md:grid-cols-2">
         <div className="space-y-1.5 md:col-span-2">
           <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.activeProvider')}</p>
-          <Select ariaLabel={t('settings.aiGateway.activeProvider')} value={selectedProviderDraftId} options={providerOptions} onChange={onSelectedProviderDraftIdChange} disabled={inputDisabled || providerOptions.length === 0} triggerClassName="h-11" />
+          <Select ariaLabel={t('settings.aiGateway.activeProvider')} value={selectedProviderDraftId} options={providerOptions} onChange={onSelectedProviderDraftIdChange} disabled={inputDisabled || providerOptions.length === 0} />
         </div>
 
         {activeProvider && (
           <>
-            <div className="md:col-span-2 rounded-[18px] bg-[color:var(--color-background-sunken)]/55 px-4 py-3 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.providerRoutingHint')}</div>
+            <div className="md:col-span-2 rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.providerRoutingHint')}</div>
             <div className="space-y-1.5">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.providerName')}</p>
               <Input value={activeProvider.name} onChange={(event) => onProviderChange('name', event.target.value)} disabled={inputDisabled} />
@@ -216,7 +217,7 @@ export function AiGatewayProviderEditor({
             </div>
             <div className="space-y-1.5">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.protocol')}</p>
-              <Select ariaLabel={t('settings.aiGateway.protocol')} value={activeProvider.protocol} options={PROTOCOL_OPTIONS} onChange={(value) => onProviderChange('protocol', value as AiGatewayUpstreamProtocol)} disabled={inputDisabled} triggerClassName="h-11" />
+              <Select ariaLabel={t('settings.aiGateway.protocol')} value={activeProvider.protocol} options={PROTOCOL_OPTIONS} onChange={(value) => onProviderChange('protocol', value as AiGatewayUpstreamProtocol)} disabled={inputDisabled} />
             </div>
             <div className="space-y-1.5">
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.apiKeyEnv')}</p>
@@ -226,8 +227,8 @@ export function AiGatewayProviderEditor({
               <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.apiKey')}</p>
               <Input type="password" value={activeProvider.apiKey ?? ''} onChange={(event) => onProviderChange('apiKey', event.target.value)} disabled={inputDisabled} placeholder="sk-..." />
             </div>
-            <div className="md:col-span-2 rounded-[20px] border px-4 py-4" style={{ borderColor: 'var(--color-border)' }}>
-              <button type="button" className="flex w-full items-start justify-between gap-4 text-left" onClick={onProviderAdvancedToggle} aria-expanded={providerAdvancedOpen}>
+            <div className="md:col-span-2 rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
+              <button type="button" className="button-interactive flex w-full items-start justify-between gap-4 rounded-[18px] text-left" onClick={onProviderAdvancedToggle} aria-expanded={providerAdvancedOpen}>
                 <div>
                   <h4 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('settings.aiGateway.providerAdvancedTitle')}</h4>
                   <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.providerAdvancedDescription')}</p>
@@ -268,14 +269,14 @@ export function AiGatewayProviderEditor({
                     <Input type="number" min={0} max={10000} value={activeProvider.timeoutRetryDelayMs ?? ''} onChange={(event) => onProviderChange('timeoutRetryDelayMs', Number(event.target.value))} disabled={inputDisabled} />
                     <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.timeoutRetryDelayMsHint')}</p>
                   </div>
-                  <div className="space-y-3 rounded-[20px] border px-4 py-4 md:col-span-2" style={{ borderColor: 'var(--color-border)' }}>
+                  <div className="space-y-3 rounded-[18px] border px-4 py-3 md:col-span-2" style={{ borderColor: 'var(--color-border)' }}>
                     <div>
                       <h4 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('settings.aiGateway.capabilitiesTitle')}</h4>
                       <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.capabilitiesDescription')}</p>
                     </div>
-                    <div className="rounded-[16px] bg-[color:var(--color-card)] px-4 py-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.capabilitiesDefaultsHint')}</div>
+                    <div className="rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.capabilitiesDefaultsHint')}</div>
                     {activeProvider.protocol === 'openai_responses' && (
-                      <div className="rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/55 px-4 py-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.capabilitiesNativeResponsesPassthroughHint')}</div>
+                      <div className="rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.capabilitiesNativeResponsesPassthroughHint')}</div>
                     )}
                     <div className="space-y-4">
                       {CAPABILITY_GROUPS.map((group) => (
@@ -301,13 +302,7 @@ export function AiGatewayProviderEditor({
                   </div>
                   <div className="space-y-1.5 md:col-span-2">
                     <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.modelMap')}</p>
-                    <textarea
-                      value={activeProvider.modelMapText}
-                      onChange={(event) => onProviderChange('modelMapText', event.target.value)}
-                      disabled={inputDisabled}
-                      placeholder={t('settings.aiGateway.modelMapPlaceholder')}
-                      className="quiet-control min-h-[96px] w-full rounded-[18px] px-4 py-3 font-mono text-sm text-[color:var(--color-foreground)] outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                    />
+                    <Textarea value={activeProvider.modelMapText} onChange={(event) => onProviderChange('modelMapText', event.target.value)} disabled={inputDisabled} placeholder={t('settings.aiGateway.modelMapPlaceholder')} className="font-mono" />
                     <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.aiGateway.modelMapHint')}</p>
                   </div>
                   <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3">
@@ -315,7 +310,7 @@ export function AiGatewayProviderEditor({
                       <input type="checkbox" checked={activeProvider.enabled} onChange={(event) => onProviderChange('enabled', event.target.checked)} disabled={inputDisabled} />
                       {t('settings.aiGateway.providerEnabled')}
                     </label>
-                    <Button variant="outline" className="h-10 rounded-full px-4 text-sm text-[color:var(--color-destructive)] hover:bg-[color:var(--color-destructive-background)]" onClick={onDeleteProvider} disabled={inputDisabled || providersCount <= 1}>
+                    <Button variant="outline" className="text-[color:var(--color-destructive)] hover:bg-[color:var(--color-destructive-background)]" onClick={onDeleteProvider} disabled={inputDisabled || providersCount <= 1}>
                       <Trash2 className="h-4 w-4" />
                       {t('common.delete')}
                     </Button>

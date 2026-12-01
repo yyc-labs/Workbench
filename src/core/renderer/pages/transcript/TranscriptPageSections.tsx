@@ -7,6 +7,7 @@ import { ProjectRouteHeader } from '../../components/ProjectRouteHeader'
 import { Button } from '../../components/ui/button'
 import type { InterpolationValues, MessageKey, ResolvedLocale, SettingsSectionMessageKey } from '../../i18n/messages'
 import { projectDisplayName } from '../../lib/projectDisplay'
+import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { inferLanguageFromRelativePath } from '../code/code.helpers'
 import { MARKDOWN_BASE_REMARK_PLUGINS } from '../code/code.markdownInlineSvg'
@@ -52,6 +53,7 @@ type TranscriptPageHeaderProps = {
 }
 
 export function TranscriptPageHeader({ project, navigateToPane, onOpenManualImport, onOpenImportCurrentOutput, hasTerminalOutput, isImporting, renderProjectLinksButton, saveErrorText, saveButtonDisabled, isSavingTranscript, onSaveTranscript, t, isDevReady, isActive }: TranscriptPageHeaderProps) {
+  const goBack = useBackToPreviousRoute(`/project/${project.id}/code`)
   return (
     <ProjectRouteHeader
       title={projectDisplayName(project)}
@@ -66,7 +68,7 @@ export function TranscriptPageHeader({ project, navigateToPane, onOpenManualImpo
           </span>
         ) : null
       }
-      onBack={() => navigateToPane('code')}
+      onBack={goBack}
       activePane="transcript"
       onPreloadPane={preloadProjectPane}
       onSelectPane={(pane) => {

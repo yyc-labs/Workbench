@@ -1,5 +1,5 @@
 import { BookOpenText, BotMessageSquare, FileType2, Plus, Search, Settings, SlidersHorizontal, SquareTerminal, X, Zap } from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect } from 'react'
 import type { AppViewPath } from '../../../shared/types'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { TerminalsQuickCard } from '../../components/terminal-collection/TerminalsQuickCard'
@@ -41,26 +41,13 @@ function HomeHeaderActionButton({ title, onClick, onContextMenu, children }: { t
 
 function HomeToolbar({ searchQuery, onSearchChange, onAddFolder, onLearningCenterClick, onAgentsClick, onMarkdownClick, onOpenTerminalPanel, onSettingsClick, onManageWorkspace, onOpenInSeparateWindow, searchRef, searchFocusRequest }: HomeToolbarProps) {
   const { t } = useI18n()
-  // 带着筛选结果回到首页时直接展开卡片，避免筛选生效但搜索框不可见。
-  const [cardOpen, setCardOpen] = useState(() => searchQuery.trim().length > 0)
 
+  // 头部卡片常驻，Ctrl+K 只负责聚焦搜索。
   useEffect(() => {
     if (!searchFocusRequest) return
-    setCardOpen(true)
-  }, [searchFocusRequest])
-
-  // 卡片一展开就聚焦搜索，悬浮触发后可以直接输入。
-  useEffect(() => {
-    if (!cardOpen) return
     const frame = requestAnimationFrame(() => searchRef.current?.focus())
     return () => cancelAnimationFrame(frame)
-  }, [cardOpen, searchFocusRequest, searchRef])
-
-  // 关闭卡片即丢弃搜索，避免正文仍被一个看不见的输入框过滤。
-  const handleCardOpenChange = (next: boolean) => {
-    setCardOpen(next)
-    if (!next && searchQuery) onSearchChange('')
-  }
+  }, [searchFocusRequest, searchRef])
 
   return (
     <AppRouteHeader
@@ -70,9 +57,8 @@ function HomeToolbar({ searchQuery, onSearchChange, onAddFolder, onLearningCente
           <Zap className="h-3.5 w-3.5" strokeWidth={1.8} />
         </span>
       }
+      persistent
       cardLabel={t('common.pageActions')}
-      cardOpen={cardOpen}
-      onCardOpenChange={handleCardOpenChange}
       renderCard={() => ({
         center: (
           <div className="relative w-[clamp(220px,26vw,420px)]">
