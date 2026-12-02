@@ -8,6 +8,7 @@ import { RecentProjectsDrawer, RecentProjectsMetaDialogHost } from '../component
 import { DockerLaunchPromptDialog } from '../components/run-tasks/DockerLaunchPromptDialog'
 import { ToastViewport, toast } from '../components/ui/toast'
 import { readEffectiveTheme } from '../hooks/useEffectiveTheme'
+import { useLocalAgentQueuedDispatch } from '../hooks/useLocalAgentQueuedDispatch'
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
 import { isDemoApproval } from '../lib/agentDemo'
@@ -490,6 +491,18 @@ function AppNavigateListener() {
 
 function FilePreviewOpenListener() {
   const navigate = useNavigate()
+  const openFilePreview = useAppStore((state) => state.openFilePreview)
+
+  // 冷启动「打开方式」：主进程把 argv 里的文件记成待处理路径后，主窗口仍落在首页，
+  // 预览页尚未挂载没人消费；这里先消费并打开文件，再进入预览页。
+  useEffect(() => {
+    void window.electronAPI.consumePendingFilePreviewOpen().then((request) => {
+      if (!request?.path) return
+      void openFilePreview(request.path, { refreshHistory: true })
+      navigate('/preview')
+    })
+  }, [navigate, openFilePreview])
+
   useEffect(
     () =>
       window.electronAPI.onFilePreviewOpenRequested(({ path }) => {
@@ -659,6 +672,7 @@ export function TerminalWindowEffects() {
 }
 
 export function AppGlobalEffects() {
+  useLocalAgentQueuedDispatch()
   return (
     <>
       <AppInit />

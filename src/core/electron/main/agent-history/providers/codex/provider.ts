@@ -13,17 +13,18 @@ import { builtinAgentLaunchTemplate } from '../../../../../shared/agentHistory/a
 import { AGENT_HISTORY_LIMITS, type AgentHistoryProjectContext, type AgentHistorySession } from '../../../../../shared/types/agentHistory'
 import type { AgentHistoryDataSource } from '../../datasource/types'
 import { joinLogicPath, listJsonlSessionFiles } from '../../file-discovery'
+import { readSessionMessagePage } from '../../fulltext/extract'
 import { createParseCache } from '../../parse-cache'
 import { identityForNamespace, normalizePosixPath, normalizeWindowsPath, realpathNormalized } from '../../path-normalizer'
 import { createSessionKey } from '../../session-identity'
 import { createResumableAccumulator, hashBuffer, type ResumableBaseline, splitCompleteLines } from '../shared/incremental-parser'
 import { createSessionAccumulator, parseJsonLine, readJsonlLines } from '../shared/jsonl-parser'
 import { isSystemInjectedText } from '../shared/row-shapes'
-import { readSessionMessagePage } from '../../fulltext/extract'
 import { AgentHistoryFileError, type AgentHistoryProvider, type DiscoverResult, type ParseSessionOptions, type SessionCandidate } from '../types'
 
-// v4：`<user_instructions>` / `<environment_context>` 包装行不再丢弃，改归系统卡；旧缓存需失效重解析。
-export const CODEX_PARSER_VERSION = 4
+// v5：跟随分类器扩展（local-command-caveat / [SYSTEM NOTIFICATION 归系统卡）失效重解析。
+// （v4 是 `<user_instructions>` / `<environment_context>` 包装行不再丢弃，改归系统卡。）
+export const CODEX_PARSER_VERSION = 5
 
 const HEAD_READ_BYTES = 64 * 1024
 const TITLE_MAX_LENGTH = 120

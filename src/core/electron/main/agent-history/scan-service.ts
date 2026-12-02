@@ -24,6 +24,7 @@ import {
   type AgentHistoryListResult,
   type AgentHistoryMessagesArgs,
   type AgentHistoryMessagesResult,
+  type AgentHistoryPreviewMessage,
   type AgentHistoryProjectContext,
   type AgentHistoryProviderRef,
   type AgentHistoryResolveSessionPathResult,
@@ -32,11 +33,12 @@ import {
 } from '../../../shared/types/agentHistory'
 import type { AgentHistoryCache, SessionCacheRow } from './cache/db'
 import type { AgentHistoryDataSourceRegistry } from './datasource/registry'
-import { createParseCache } from './parse-cache'
 import { readFirstUserMessage } from './fulltext/extract'
+import { createParseCache } from './parse-cache'
 import { normalizeWindowsPath } from './path-normalizer'
 import type { AgentHistoryProviderRegistry } from './provider-registry'
 import { hashFileByChunks } from './providers/shared/incremental-parser'
+import { isSystemInjectedText } from './providers/shared/row-shapes'
 import type { AgentHistoryFileError, SessionCandidate } from './providers/types'
 
 export type AgentHistoryLoadConfig = () => AppConfig
@@ -46,6 +48,13 @@ export interface AgentHistoryScanService {
   readMessages(args: AgentHistoryMessagesArgs): Promise<AgentHistoryMessagesResult>
   /** 源会话的第一条用户消息（转交包要保住原始诉求）；读不到/格式不支持即 null，由调用方降级。 */
   readOpeningUserMessage(args: { projectId: string; sessionKey: string; agent: AgentHistoryAgent }): Promise<string | null>
+  /**
+   * 按时间顺序读回全部消息（转交包「全文」形态）。超过 maxChars 时从最早的消息开始丢弃，
+   * truncated 标记交给调用方写进包里；provider 不支持全文读取时返回 null。
+   * skipInjected 时跳过系统注入事件（通知/命令回显）并计数，字符预算只算对话内容；
+   * 压缩摘要（system 但非注入）保留。
+   */
+  readAllMessages(args: { projectId: string; sessionKey: string; agent: AgentHistoryAgent; maxChars?: number; skipInjected?: boolean }): Promise<{ messages: AgentHistoryPreviewMessage[]; truncated: boolean; omittedEvents: number } | null>
   resolveSessionPath(projectId: string, sessionKey: string): AgentHistoryResolveSessionPathResult
   cancelScan(projectId: string): void
   /** Stage 4: watcher verification hook — invalidate the TTL snapshot, rescan, persist; returns the fresh session count. */
@@ -346,6 +355,53 @@ export function createAgentHistoryScanService(deps: { loadConfig: AgentHistoryLo
         const stat = await dataSource.stat(filePath)
         if (!stat || stat.sizeBytes > AGENT_HISTORY_LIMITS.maxFileReadBytes) return null
         return await readFirstUserMessage(dataSource, args.agent, filePath)
+      } catch {
+        return null
+      }
+    },
+
+    async readAllMessages(args: { projectId: string; sessionKey: string; agent: AgentHistoryAgent; maxChars?: number; skipInjected?: boolean }): Promise<{ messages: AgentHistoryPreviewMessage[]; truncated: boolean; omittedEvents: number } | null> {
+      const { context } = buildContext(args.projectId)
+      const filePath = pathIndex.get(args.projectId)?.get(args.sessionKey) ?? cache?.get(args.projectId, args.agent, args.sessionKey)?.filePath
+      if (!filePath) return null
+      const provider = registry.get(args.agent)
+      if (!provider?.readMessages) return null
+      try {
+        const dataSource = dataSourceRegistry.getFor(context)
+        const stat = await dataSource.stat(filePath)
+        if (!stat || stat.sizeBytes > AGENT_HISTORY_LIMITS.maxFileReadBytes) return null
+        const candidate = { agent: args.agent, filePath, mtimeMs: stat.mtimeMs, sizeBytes: stat.sizeBytes }
+        const maxChars = Math.max(args.maxChars ?? 2_000_000, 1_000)
+        const skipInjected = args.skipInjected === true
+        // 从尾部往前翻页：超过预算时丢最早的消息，保住收尾状态（与摘要包的取舍一致）。
+        const newestFirst: AgentHistoryPreviewMessage[] = []
+        let chars = 0
+        let before = 1_000_000
+        let truncated = false
+        let omittedEvents = 0
+        for (;;) {
+          const page = await provider.readMessages(candidate, dataSource, before, 100)
+          for (let index = page.messages.length - 1; index >= 0; index -= 1) {
+            const message = page.messages[index]
+            // 系统事件不占对话预算：跳过并计数，包内只留一行省略说明。
+            if (skipInjected && message.role === 'system' && isSystemInjectedText(message.text)) {
+              omittedEvents += 1
+              continue
+            }
+            if (chars + message.text.length > maxChars) {
+              truncated = true
+              break
+            }
+            newestFirst.push(message)
+            chars += message.text.length
+          }
+          if (truncated || page.messages.length === 0) break
+          const end = Math.min(before, page.total)
+          if (end - page.messages.length <= 0) break
+          before = end - page.messages.length
+        }
+        if (newestFirst.length === 0 && omittedEvents === 0) return null
+        return { messages: newestFirst.reverse(), truncated, omittedEvents }
       } catch {
         return null
       }

@@ -42,6 +42,7 @@ import { capabilityManager } from './capability-manager'
 import { defaultClaudeBashrcConfig, normalizeClaudeBashrcConfig } from './claude-bashrc'
 import { normalizeCodeSession } from './config/config-code-session'
 import { migrateConfigDocument } from './config/config-migrations'
+import { isDestructiveEmptyWorkspaceSnapshot } from './config/config-workspace-guard'
 import { atomicWriteJson, backupCorruptConfigSync } from './config/config-persistence'
 import { DEFAULT_QUICK_ACTIONS, normalizeQuickActions } from './config/config-quick-actions'
 import { createWorkspacePersistenceCoordinator, flushWithOutcome, WORKSPACE_PERSISTENCE_FLUSH_TIMEOUT_MS, type WorkspacePersistenceFlushOutcome, type WorkspacePersistenceStatus } from './config/workspace-persistence'
@@ -1125,6 +1126,15 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
   updated.aiRuntimeProfiles = aiRuntimeProfiles.profiles
   updated.activeAiRuntimeProfileId = aiRuntimeProfiles.activeProfileId
   updated.aiEnvironment = normalizeAiEnvironmentConfig(updated)
+
+  if (isDestructiveEmptyWorkspaceSnapshot(partial, current)) {
+    updated.projects = current.projects
+    updated.removedProjects = current.removedProjects
+    updated.folders = current.folders
+    updated.tags = current.tags
+    console.warn(`[config] ignored empty workspace snapshot: refusing to wipe ${current.projects.length} saved projects without removedProjects records`)
+  }
+
   await commitConfig(updated)
   return updated
 }

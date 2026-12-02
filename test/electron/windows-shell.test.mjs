@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { buildWindowsAutomationShellLaunch, buildWindowsTerminalTabArgs, buildWindowsTerminalShellLaunch, preferredWindowsShellForDiagnostics, resolveWindowsAutomationShell, resolveWindowsPowerShell, resolveWindowsTerminalShell } = loadTsModule('src/core/electron/main/shell/windows-shell.ts')
+const { buildWindowsAutomationShellLaunch, buildWindowsPwshLaunch, buildWindowsTerminalTabArgs, buildWindowsTerminalShellLaunch, preferredWindowsShellForDiagnostics, resolveWindowsAutomationShell, resolveWindowsPowerShell, resolveWindowsPwshStrict, resolveWindowsTerminalShell } =
+  loadTsModule('src/core/electron/main/shell/windows-shell.ts')
 
 test('resolveWindowsTerminalShell prefers pwsh and falls back to powershell then cmd', () => {
   const unavailablePwsh = (kind) => kind !== 'pwsh'
@@ -97,4 +98,26 @@ test('buildWindowsAutomationShellLaunch uses PowerShell semantics by default and
 test('preferredWindowsShellForDiagnostics reports pwsh-first default', () => {
   assert.equal(preferredWindowsShellForDiagnostics(undefined), 'pwsh')
   assert.equal(preferredWindowsShellForDiagnostics('cmd'), 'cmd')
+})
+
+test('agent shell is pwsh-only and never falls back to powershell or cmd', () => {
+  assert.equal(
+    resolveWindowsPwshStrict(() => false),
+    null,
+  )
+  assert.equal(
+    buildWindowsPwshLaunch('echo hi', () => false),
+    null,
+  )
+  // PS5.1 可用也不算数：Agent 只接受 pwsh。
+  assert.equal(
+    buildWindowsPwshLaunch('echo hi', (kind) => kind === 'powershell' || kind === 'cmd'),
+    null,
+  )
+
+  const launch = buildWindowsPwshLaunch('echo hi', (kind) => kind === 'pwsh')
+  assert.deepEqual(launch, {
+    shell: { kind: 'pwsh', command: 'pwsh.exe' },
+    args: ['-NoLogo', '-NoProfile', '-Command', 'echo hi'],
+  })
 })

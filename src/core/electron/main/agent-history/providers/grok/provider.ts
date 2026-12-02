@@ -21,7 +21,8 @@ import { isSystemInjectedText } from '../shared/row-shapes'
 import { AgentHistoryFileError, type AgentHistoryProvider, type DiscoverResult, type ParseSessionOptions, type SessionCandidate } from '../types'
 
 // v2：整段系统注入行归系统卡（与分页读取同一归类），旧缓存需失效重解析。
-export const GROK_PARSER_VERSION = 2
+// v3：跟随分类器扩展（local-command-caveat / [SYSTEM NOTIFICATION 归系统卡）失效重解析。
+export const GROK_PARSER_VERSION = 3
 
 const TITLE_MAX_LENGTH = 120
 const SESSION_FILE_NAME = 'chat_history.jsonl'

@@ -1,5 +1,5 @@
 import type { ApprovalRequest } from '../../../shared/approval/types'
-import type { LocalAgentChatMessage, LocalAgentCommandPolicy, LocalAgentLocale, LocalAgentModelConfig, LocalAgentRunEvent } from '../../../shared/localAgent/types'
+import type { LocalAgentChatMessage, LocalAgentCommandPolicy, LocalAgentCommandPolicySnapshot, LocalAgentImageAttachment, LocalAgentLocale, LocalAgentModelConfig, LocalAgentRunEvent } from '../../../shared/localAgent/types'
 import type { AgentExclusions } from './file-ops'
 
 export interface LocalAgentWorkerInit {
@@ -10,10 +10,18 @@ export interface LocalAgentWorkerInit {
 
 export interface LocalAgentWorkerStartRequest {
   model: LocalAgentModelConfig
+  /** 请求级失败（未产生部分流）时的回退模型；与主模型相同或为空时禁用。 */
+  fallback?: LocalAgentModelConfig
   maxFileWriteBytes: number
   commandPolicy: LocalAgentCommandPolicy
+  commandAllowPatterns: string[]
+  commandDenyPatterns: string[]
   exclusions: AgentExclusions
   prompt: string
+  /** 已落盘的图片附件（只带路径引用）。 */
+  attachments?: LocalAgentImageAttachment[]
+  /** 单张图片在本地上下文估算中的 token 数。 */
+  imageTokenEstimate?: number
   threadId?: string
   priorMessages?: LocalAgentChatMessage[]
   wslDistro: string
@@ -22,12 +30,17 @@ export interface LocalAgentWorkerStartRequest {
   locale?: LocalAgentLocale
   /** 自动上下文压缩；未启用时省略。 */
   compression?: { thresholdPercent: number; keepPercent: number; model: LocalAgentModelConfig }
+  /** 主进程预分配的 runId（排队项调度时沿用记录 id）；为空时 worker 自行生成。 */
+  runId?: string
 }
 
 export type LocalAgentMainToWorker =
   | { type: 'init'; init: LocalAgentWorkerInit }
   | { type: 'start'; request: LocalAgentWorkerStartRequest }
-  | { type: 'cancel' }
+  | { type: 'cancel'; runId?: string }
+  | { type: 'steer'; requestId: string; runId?: string; text: string }
+  /** 运行中热更新命令策略：只作用于之后发起的命令，挂起审批不受影响。 */
+  | { type: 'policy-update'; runId?: string; policy: LocalAgentCommandPolicySnapshot }
   | { type: 'approval-response'; approvalId: string; approved: boolean; remember?: boolean; answers?: string[][] }
   | { type: 'app-tool-result'; callId: string; result: LocalAgentAppToolResult }
   | { type: 'run-command-result'; callId: string; result: LocalAgentRunCommandResult }
@@ -88,4 +101,5 @@ export type LocalAgentWorkerToMain =
   | { type: 'app-tool-call'; callId: string; name: string; args: Record<string, unknown> }
   | { type: 'run-command'; callId: string; request: LocalAgentRunCommandRequest }
   | { type: 'run-command-cancel'; callId: string }
+  | { type: 'steer-result'; requestId: string; accepted: boolean; reason?: string }
   | { type: 'fatal'; error: string }

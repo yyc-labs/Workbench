@@ -7,7 +7,7 @@ import { createBrowserAiActionsSlice } from './appStore.browserAiSlice'
 import { createCodeSnapshotActionsSlice } from './appStore.codeSnapshotSlice'
 import { createDocLinkLibraryActionsSlice } from './appStore.docLinkLibrarySlice'
 import { createFilePreviewActionsSlice } from './appStore.filePreviewSlice'
-import { initialThemeMode, loadPersistedProcessUrls } from './appStore.helpers'
+import { bindWorkspaceHydrationSource, initialThemeMode, loadPersistedProcessUrls } from './appStore.helpers'
 import { createInitActionsSlice } from './appStore.initSlice'
 import { createLocalAgentSlice } from './appStore.localAgentSlice'
 import { createNavigationSlice } from './appStore.navigationSlice'
@@ -26,6 +26,7 @@ import { createWorkspaceActionsSlice } from './appStore.workspaceSlice'
 
 export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   isAppReady: false,
+  workspaceHydrated: false,
   projects: [],
   folders: [],
   tags: [],
@@ -98,3 +99,6 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   ...createQuickActionsSlice(...args),
   ...createNavigationSlice(...args),
 }))
+
+// 每次 store 重建（含热更新）都重新绑定：新 store 在 initApp/loadConfig 水合完成前拒绝工作区写盘。
+bindWorkspaceHydrationSource(() => useAppStore.getState().workspaceHydrated)

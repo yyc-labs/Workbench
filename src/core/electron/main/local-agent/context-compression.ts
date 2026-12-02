@@ -1,4 +1,5 @@
 import type { LocalAgentContextBreakdown } from '../../../shared/localAgent/types'
+import { DEFAULT_LOCAL_AGENT_IMAGE_TOKENS } from '../../../shared/localAgent/types'
 import { estimateTextTokens } from './context-breakdown'
 import type { LlmChatMessage } from './llm-client'
 
@@ -23,9 +24,10 @@ export interface CompressionPlan {
   tail: LlmChatMessage[]
 }
 
-function estimateMessageTokens(message: LlmChatMessage): number {
+function estimateMessageTokens(message: LlmChatMessage, imageTokens: number): number {
   const toolArgs = message.tool_calls?.reduce((sum, call) => sum + estimateTextTokens(call.function.arguments), 0) ?? 0
-  return estimateTextTokens(message.content) + toolArgs + 4
+  const images = (message.images?.length ?? 0) * imageTokens
+  return estimateTextTokens(message.content) + toolArgs + images + 4
 }
 
 function truncate(text: string, limit: number): string {
@@ -38,10 +40,11 @@ function truncate(text: string, limit: number): string {
  * 退化为轮内切分：按 keepPercent 保留尾部窗口，头部汇总更早的内容。两种切分都不会把
  * assistant tool_calls 与对应 tool 结果拆开。
  */
-export function planContextCompression(messages: LlmChatMessage[], options: { contextWindow: number; keepPercent: number; allowWithinTurn?: boolean }): CompressionPlan | null {
+export function planContextCompression(messages: LlmChatMessage[], options: { contextWindow: number; keepPercent: number; allowWithinTurn?: boolean; imageTokens?: number }): CompressionPlan | null {
   const window = Math.max(1, options.contextWindow)
   const keepBudget = Math.max(1, Math.floor((window * Math.min(50, Math.max(5, options.keepPercent))) / 100))
-  const tailStart = findTailStart(messages, keepBudget)
+  const imageTokens = options.imageTokens ?? DEFAULT_LOCAL_AGENT_IMAGE_TOKENS
+  const tailStart = findTailStart(messages, keepBudget, imageTokens)
 
   let lastUser = -1
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -72,11 +75,11 @@ export function planContextCompression(messages: LlmChatMessage[], options: { co
   return buildPlan(messages, start, 2)
 }
 
-function findTailStart(messages: LlmChatMessage[], keepBudget: number): number {
+function findTailStart(messages: LlmChatMessage[], keepBudget: number, imageTokens: number): number {
   let used = 0
   let start = messages.length
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    used += estimateMessageTokens(messages[index])
+    used += estimateMessageTokens(messages[index], imageTokens)
     start = index
     if (used >= keepBudget) break
   }
@@ -90,8 +93,8 @@ function buildPlan(messages: LlmChatMessage[], start: number, minHeadMessages: n
   return { head, tail: messages.slice(start) }
 }
 
-export function estimateMessagesTokens(messages: LlmChatMessage[]): number {
-  return messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0)
+export function estimateMessagesTokens(messages: LlmChatMessage[], imageTokens = DEFAULT_LOCAL_AGENT_IMAGE_TOKENS): number {
+  return messages.reduce((sum, message) => sum + estimateMessageTokens(message, imageTokens), 0)
 }
 
 /**

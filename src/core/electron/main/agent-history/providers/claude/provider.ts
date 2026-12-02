@@ -22,9 +22,10 @@ import { createSessionAccumulator, parseJsonLine, readJsonlLines } from '../shar
 import { isClaudeCompactSummaryRow, isSystemInjectedText } from '../shared/row-shapes'
 import { AgentHistoryFileError, type AgentHistoryProvider, type DiscoverResult, type ParseSessionOptions, type SessionCandidate } from '../types'
 
-// v3：整段系统注入行（system-reminder / task-notification 等）归系统卡，不再冒充用户诉求；旧缓存需失效重解析。
+// v4：`local-command-caveat` 与 `[SYSTEM NOTIFICATION` 也归系统卡（此前被当成用户诉求）；
+// v3 是整段注入标签（system-reminder / task-notification 等）归系统卡，旧缓存需失效重解析。
 // （v2 是 `isCompactSummary` 的压缩摘要改归系统卡：此前按用户渲染，把 AI 生成的摘要说成用户诉求。）
-export const CLAUDE_PARSER_VERSION = 3
+export const CLAUDE_PARSER_VERSION = 4
 
 const TITLE_MAX_LENGTH = 120
 

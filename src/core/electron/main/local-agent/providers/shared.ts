@@ -1,0 +1,179 @@
+import type { LocalAgentChatMessage, LocalAgentModelConfig, LocalAgentTokenUsage } from '../../../../shared/localAgent/types'
+
+/** Provider 适配层共享件：类型、错误与 SSE 工具。llm-client 与各协议适配器都从这里取，避免模块环。 */
+
+export type LlmChatMessage = LocalAgentChatMessage
+
+export interface LlmToolCall {
+  id: string
+  name: string
+  arguments: string
+}
+
+export interface LlmChatResult {
+  content: string
+  /** 模型思考内容（DeepSeek reasoning_content / anthropic thinking）；不支持推理的模型为空。 */
+  reasoning?: string
+  /** anthropic thinking 原块（带 signature 时下一轮回传）；openai 路径为空。 */
+  thinkingBlocks?: Array<{ thinking: string; signature?: string }>
+  toolCalls: LlmToolCall[]
+  finishReason: string | null
+  usage?: LocalAgentTokenUsage
+  responseId?: string
+  responseModel?: string
+  responseCreated?: number
+  systemFingerprint?: string
+  /** 上游原始 usage 对象（含各家自定义字段），原样留存备查。 */
+  rawUsage?: Record<string, unknown>
+  durationMs: number
+  firstTokenMs: number | null
+  firstContentMs?: number | null
+  firstReasoningMs?: number | null
+  streamChunks?: number
+  streamMaxGapMs?: number
+}
+
+export type LlmRequestFailureKind = 'http' | 'timeout' | 'network' | 'aborted'
+
+const MAX_LOG_BODY_CHARS = 2_000
+
+/** 模型调用失败的结构化信息，供 journal 落盘后排查（不改变原错误语义）。 */
+export class LlmRequestError extends Error {
+  readonly kind: LlmRequestFailureKind
+  readonly status?: number
+  readonly retried: boolean
+  readonly bodyExcerpt?: string
+  readonly durationMs: number
+  /** 已经产生了部分流式内容（正文/思考）后中断：不可安全重发，调用方按「保留部分结果」处理。 */
+  readonly partialStream: boolean
+
+  constructor(message: string, info: { kind: LlmRequestFailureKind; status?: number; retried?: boolean; bodyExcerpt?: string; durationMs: number; partialStream?: boolean }) {
+    super(message)
+    this.name = 'LlmRequestError'
+    this.kind = info.kind
+    this.status = info.status
+    this.retried = info.retried ?? false
+    this.bodyExcerpt = info.bodyExcerpt
+    this.durationMs = info.durationMs
+    this.partialStream = info.partialStream ?? false
+  }
+}
+
+export function logBodyExcerpt(raw: string): string | undefined {
+  const text = raw.trim()
+  if (!text) return undefined
+  return text.length > MAX_LOG_BODY_CHARS ? `${text.slice(0, MAX_LOG_BODY_CHARS)}…` : text
+}
+
+export function resolveApiKey(model: LocalAgentModelConfig): string {
+  return model.apiKey?.trim() || (model.apiKeyEnv ? (process.env[model.apiKeyEnv] ?? '').trim() : '')
+}
+
+export function readErrorMessage(body: unknown, status: number): string {
+  if (body && typeof body === 'object' && 'error' in body) {
+    const error = (body as { error?: unknown }).error
+    if (typeof error === 'string') return error
+    if (error && typeof error === 'object' && 'message' in error) {
+      const message = (error as { message?: unknown }).message
+      if (typeof message === 'string') return message
+    }
+  }
+  return `Upstream request failed with status ${status}`
+}
+
+export function parseMaybeJson(raw: string): unknown {
+  if (!raw) return null
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return raw
+  }
+}
+
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined
+}
+
+export interface ChatStreamToolCall {
+  id: string
+  name: string
+  arguments: string
+}
+
+/** 流式快照：正文/思考为完整累计值，工具参数只给进度（参数本身不预览）。 */
+export interface LlmStreamSnapshot {
+  content: string
+  reasoning: string
+  toolCalls: ReadonlyArray<{ id: string; name: string; arguments: number; target?: string }>
+}
+
+export interface ChatCompletionInput {
+  model: LocalAgentModelConfig
+  messages: LlmChatMessage[]
+  tools: readonly unknown[]
+  signal: AbortSignal
+  timeoutMs?: number
+  onStreamSnapshot?: (snapshot: LlmStreamSnapshot) => void
+}
+
+/** 解析结果（不含耗时字段，由调用方补 timing）。 */
+export type ParsedChatResult = Omit<LlmChatResult, 'durationMs' | 'firstTokenMs'>
+
+/** 按行切分 SSE 文本流，把 data: 负载交给回调；chunk 边界可能切断行，内部按需缓存。 */
+export function createSseDataReader(onPayload: (payload: string) => boolean): (chunk: string) => void {
+  let buffer = ''
+  let done = false
+  return (chunk) => {
+    if (done) return
+    buffer += chunk
+    const lines = buffer.split(/\r?\n/)
+    buffer = lines.pop() ?? ''
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('data:')) continue
+      const payload = trimmed.slice(5).trim()
+      if (!payload) continue
+      if (!onPayload(payload)) {
+        done = true
+        return
+      }
+    }
+  }
+}
+
+/** 429/5xx 且未收到任何流内容时才允许自动重试；指数退避并尊重 Retry-After。 */
+export function retryDelayMs(attempt: number, retryAfterHeader: string | null): number {
+  const seconds = Number(retryAfterHeader)
+  if (retryAfterHeader && Number.isFinite(seconds) && seconds >= 0) return Math.min(10_000, Math.round(seconds * 1000))
+  return attempt === 0 ? 1_000 : 3_000
+}
+
+export function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504
+}
+
+export function sleep(ms: number, signal: AbortSignal): Promise<'slept' | 'aborted'> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve('slept')
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve('aborted')
+    }
+    if (signal.aborted) {
+      clearTimeout(timer)
+      resolve('aborted')
+      return
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+export function parseTokenField(value: unknown): number | undefined {
+  const num = Number(value)
+  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : undefined
+}
+
+export type { LocalAgentTokenUsage }

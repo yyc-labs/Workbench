@@ -1,6 +1,38 @@
-import type { LocalAgentRunStatus, LocalAgentRunSummary, LocalAgentThreadSummary, LocalAgentToolStatus } from '../../../shared/localAgent/types'
+import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentRunStatus, LocalAgentRunSummary, LocalAgentThreadSummary, LocalAgentToolStatus } from '../../../shared/localAgent/types'
 
 export const EMPTY_LOCAL_AGENT_RUNS: LocalAgentRunSummary[] = []
+
+/** 对话流展示用：在已加载线程末尾追加乐观回显；头部/对话框仍用落盘数据。 */
+export function appendEchoMessage(detail: LocalAgentRunDetail | null, echo: LocalAgentMessage | null): LocalAgentRunDetail | null {
+  return detail && echo ? { ...detail, messages: [...detail.messages, echo] } : detail
+}
+
+/** 新会话首条消息：线程尚未创建/加载，用单轮合成详情渲染回显与等待动画。 */
+export function buildPendingEchoDetail(message: LocalAgentMessage | null, meta: { projectId: string; projectPath: string; modelId: string; modelName: string; model: string }): LocalAgentRunDetail | null {
+  if (!message) return null
+  return {
+    summary: {
+      id: 'pending-echo',
+      threadId: 'pending',
+      projectId: meta.projectId,
+      projectPath: meta.projectPath,
+      title: '',
+      status: 'queued',
+      modelId: meta.modelId,
+      modelName: meta.modelName,
+      model: meta.model,
+      step: 0,
+      startedAt: message.at,
+      endedAt: null,
+      error: null,
+      changeCount: 0,
+      commandCount: 0,
+    },
+    changes: [],
+    messages: [message],
+    journal: [],
+  }
+}
 
 export function localAgentStatusLabelKey(status: LocalAgentRunStatus): string {
   switch (status) {
@@ -18,6 +50,10 @@ export function localAgentStatusLabelKey(status: LocalAgentRunStatus): string {
       return 'localAgent.undone'
     case 'stalled':
       return 'localAgent.stalled'
+    case 'queued':
+      return 'localAgent.queued'
+    case 'retrying':
+      return 'localAgent.retrying'
     default:
       return 'localAgent.running'
   }
@@ -39,6 +75,10 @@ export function localAgentStatusDotClass(status: LocalAgentRunStatus): string {
       return 'bg-[color:var(--color-muted-foreground)]/50'
     case 'stalled':
       return 'bg-[color:var(--color-warning)]'
+    case 'queued':
+      return 'bg-[color:var(--color-muted-foreground)]/40'
+    case 'retrying':
+      return 'bg-[color:var(--color-warning)]'
     default:
       return 'bg-[color:var(--color-muted-foreground)]/50'
   }
@@ -49,7 +89,7 @@ export function localAgentToolStatusKey(status: LocalAgentToolStatus): string {
 }
 
 export function isLocalAgentRunActive(status: LocalAgentRunStatus): boolean {
-  return status === 'running' || status === 'waiting-approval'
+  return status === 'running' || status === 'waiting-approval' || status === 'retrying'
 }
 
 export function isLocalAgentRunFinal(status: LocalAgentRunStatus): boolean {
@@ -79,6 +119,15 @@ export function localAgentThreadIdOf(run: LocalAgentRunSummary): string {
   return run.threadId ?? run.id
 }
 
+/** 线程内最后一次 update_plan 即「当前计划」；中间的快照只是过程记录。 */
+export function latestLocalAgentPlan(messages: Array<{ role: string; tool?: { name: string; plan?: import('../../../shared/localAgent/types').LocalAgentPlanItem[] } | null }>): import('../../../shared/localAgent/types').LocalAgentPlanItem[] | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message.role === 'tool' && message.tool?.name === 'update_plan' && message.tool.plan) return message.tool.plan
+  }
+  return null
+}
+
 export function localAgentRunsForThread(runs: LocalAgentRunSummary[], threadId: string): LocalAgentRunSummary[] {
   return runs.filter((run) => localAgentThreadIdOf(run) === threadId).sort((a, b) => a.startedAt - b.startedAt)
 }
@@ -97,7 +146,7 @@ export function groupLocalAgentThreads(runs: LocalAgentRunSummary[]): LocalAgent
     const ordered = [...threadRuns].sort((a, b) => a.startedAt - b.startedAt)
     const first = ordered[0]
     const last = ordered[ordered.length - 1]
-    const activeRun = ordered.find((run) => run.status === 'running' || run.status === 'waiting-approval')
+    const activeRun = ordered.find((run) => run.status === 'running' || run.status === 'waiting-approval' || run.status === 'retrying')
     threads.push({
       id: threadId,
       projectId: last.projectId,

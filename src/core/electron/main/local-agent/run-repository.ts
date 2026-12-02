@@ -2,13 +2,24 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { LocalAgentChatMessage, LocalAgentJournalEntry, LocalAgentMessage, LocalAgentRunChange, LocalAgentRunDetail, LocalAgentRunSummary } from '../../../shared/localAgent/types'
+import type { LocalAgentWorkerStartRequest } from './protocol'
 
 type StoredRunRecord = {
   summary: LocalAgentRunSummary
   changes: LocalAgentRunChange[]
 }
 
+/** 排队项的完整启动快照：磁盘是队列的唯一事实来源，重启后据此恢复。 */
+export type StoredQueuedRequest = {
+  request: LocalAgentWorkerStartRequest
+  position: number
+  createdAt: number
+}
+
 const seqCache = new Map<string, number>()
+
+const ATTACHMENT_EXTENSION: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }
+const MAX_ATTACHMENT_BYTES = 12 * 1024 * 1024
 
 /** 同一文件的写入串行化：并行工具调用会并发落盘，Windows 上 rm+rename 回退不是原子的。 */
 const writeQueues = new Map<string, Promise<unknown>>()
@@ -81,6 +92,7 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
   const journalPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'events.jsonl')
   const contextPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'context.json')
   const backupsDir = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'backups')
+  const queuedRequestPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'queued-request.json')
 
   async function createRun(record: StoredRunRecord): Promise<void> {
     await writeJsonAtomic(recordPath(record.summary.projectId, record.summary.id), record)
@@ -196,6 +208,36 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
     return await readJson<{ path: string; content: string }>(path.join(backupsDir(projectId, runId), `${seq}.json`))
   }
 
+  async function saveQueuedRequest(projectId: string, runId: string, value: StoredQueuedRequest): Promise<void> {
+    await writeJsonAtomic(queuedRequestPath(projectId, runId), value)
+  }
+
+  async function readQueuedRequest(projectId: string, runId: string): Promise<StoredQueuedRequest | null> {
+    return await readJson<StoredQueuedRequest>(queuedRequestPath(projectId, runId))
+  }
+
+  async function deleteQueuedRequest(projectId: string, runId: string): Promise<void> {
+    await queueWrite(queuedRequestPath(projectId, runId), async () => {
+      await fs.rm(queuedRequestPath(projectId, runId), { force: true })
+    })
+  }
+
+  /** 图片附件落在 run 目录下，消息/上下文只存路径；返回绝对路径。 */
+  async function saveImageAttachment(projectId: string, runId: string, attachment: { id: string; mimeType: string; dataUrl: string }): Promise<string> {
+    const match = /^data:([^;,]+);base64,(.+)$/.exec(attachment.dataUrl)
+    if (!match) throw new Error('Invalid image data URL.')
+    const extension = ATTACHMENT_EXTENSION[attachment.mimeType]
+    if (!extension) throw new Error('Unsupported image type. Use PNG, JPEG or WebP.')
+    const buffer = Buffer.from(match[2], 'base64')
+    if (buffer.byteLength > MAX_ATTACHMENT_BYTES) throw new Error('Image attachment is too large.')
+    const dir = path.join(runDir(projectId, runId), 'attachments')
+    await fs.mkdir(dir, { recursive: true })
+    const safeId = attachment.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || 'image'
+    const filePath = path.join(dir, `${safeId}.${extension}`)
+    await fs.writeFile(filePath, buffer)
+    return filePath
+  }
+
   return {
     runDir,
     createRun,
@@ -212,6 +254,10 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
     getThread,
     saveBackup,
     readBackup,
+    saveQueuedRequest,
+    readQueuedRequest,
+    deleteQueuedRequest,
+    saveImageAttachment,
   }
 }
 

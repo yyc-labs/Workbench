@@ -24,6 +24,11 @@ export interface AgentHistoryHandoffCreateArgs {
   autoApprove?: boolean
   /** 手动转交：只打包并落 manual 记录，不拉起终端——给桌面端目标复制加载提示用。 */
   manual?: boolean
+  /**
+   * 手动转交的包内容形态：digest = 8KB 摘要（默认），full = 完整会话正文。
+   * 只影响包文件，剪贴板里始终是同一段加载提示。
+   */
+  transcript?: 'digest' | 'full'
 }
 
 export interface AgentHistoryHandoffRecord {

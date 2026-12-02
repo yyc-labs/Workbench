@@ -42,6 +42,11 @@ function writeComposerDraft(key: string, value: string): void {
   else safeRemove(key)
 }
 
+/** 发送成功即删除草稿：不等输入框的 250ms 防抖，避免窗口立刻关闭时残留。 */
+export function clearAgentComposerDraft(key: string): void {
+  safeRemove(key)
+}
+
 /** 切换会话时载入该会话自己的草稿；输入停顿 250ms 后落盘，发送清空即删除。 */
 export function useAgentComposerDraft(key: string): readonly [string, (value: string) => void] {
   const [value, setValue] = useState(() => readComposerDraft(key))

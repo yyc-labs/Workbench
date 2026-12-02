@@ -4,6 +4,7 @@ import type { LocalAgentCompressionConfig, LocalAgentConfig, LocalAgentImportSou
 import { MAX_LOCAL_AGENT_CONTEXT_WINDOW, MIN_LOCAL_AGENT_CONTEXT_WINDOW } from '../../../shared/localAgent/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ModalShell } from '../../components/ModalShell'
+import { Checkbox } from '../../components/ui/checkbox'
 import { Input } from '../../components/ui/input'
 import { Select } from '../../components/ui/select'
 import { Slider } from '../../components/ui/slider'
@@ -13,11 +14,14 @@ import { useAppStore } from '../../stores/appStore'
 type ModelDraft = {
   id: string
   name: string
+  protocol: LocalAgentModelConfig['protocol']
   baseUrl: string
   apiKey: string
   apiKeyEnv: string
   model: string
   temperature: string
+  maxTokens: string
+  extendedThinking: boolean
   contextWindow: string
   enabled: boolean
   source: LocalAgentModelConfig['source']
@@ -28,11 +32,14 @@ function draftFromModel(model: LocalAgentModelConfig | null): ModelDraft {
   return {
     id: model?.id ?? `local-${Date.now()}`,
     name: model?.name ?? '',
+    protocol: model?.protocol ?? 'openai_chat',
     baseUrl: model?.baseUrl ?? '',
     apiKey: model?.apiKey ?? '',
     apiKeyEnv: model?.apiKeyEnv ?? '',
     model: model?.model ?? '',
     temperature: model?.temperature !== undefined ? String(model.temperature) : '',
+    maxTokens: model?.maxTokens !== undefined ? String(model.maxTokens) : '',
+    extendedThinking: model?.extendedThinking === 'enabled',
     contextWindow: model?.contextWindow !== undefined ? String(model.contextWindow) : '',
     enabled: model?.enabled !== false,
     source: model?.source ?? 'manual',
@@ -76,6 +83,12 @@ export function SettingsLocalAgentPanel() {
   const [deleting, setDeleting] = useState(false)
   const [compressionThreshold, setCompressionThreshold] = useState(String(config.compression.thresholdPercent))
   const [compressionKeep, setCompressionKeep] = useState(String(config.compression.keepPercent))
+  const [maxGlobal, setMaxGlobal] = useState(String(config.maxGlobalConcurrentRuns))
+  const [imageTokens, setImageTokens] = useState(String(config.imageTokenEstimate))
+  const [trustDialogOpen, setTrustDialogOpen] = useState(false)
+  const [trustIntent, setTrustIntent] = useState<'policy' | 'full'>('policy')
+  const [allowText, setAllowText] = useState(config.commandAllowPatterns.join('\n'))
+  const [denyText, setDenyText] = useState(config.commandDenyPatterns.join('\n'))
   const [notice, setNotice] = useState<string | null>(null)
   const [importing, setImporting] = useState<LocalAgentImportSource | null>(null)
 
@@ -90,6 +103,22 @@ export function SettingsLocalAgentPanel() {
   useEffect(() => {
     setCompressionKeep(String(config.compression.keepPercent))
   }, [config.compression.keepPercent])
+
+  useEffect(() => {
+    setMaxGlobal(String(config.maxGlobalConcurrentRuns))
+  }, [config.maxGlobalConcurrentRuns])
+
+  useEffect(() => {
+    setImageTokens(String(config.imageTokenEstimate))
+  }, [config.imageTokenEstimate])
+
+  useEffect(() => {
+    setAllowText(config.commandAllowPatterns.join('\n'))
+  }, [config.commandAllowPatterns])
+
+  useEffect(() => {
+    setDenyText(config.commandDenyPatterns.join('\n'))
+  }, [config.commandDenyPatterns])
 
   const modelOptions = useMemo(() => config.models.map((model) => ({ value: model.id, label: model.name || model.model || model.id })), [config.models])
 
@@ -120,15 +149,18 @@ export function SettingsLocalAgentPanel() {
     }
     const temperature = Number(draft.temperature)
     const contextWindow = Number(draft.contextWindow)
+    const maxTokens = Number(draft.maxTokens)
     const model: LocalAgentModelConfig = {
       id: draft.id,
       name: draft.name.trim() || draft.model.trim(),
-      protocol: 'openai_chat',
+      protocol: draft.protocol,
       baseUrl: draft.baseUrl.trim(),
       apiKey: draft.apiKey.trim() || undefined,
       apiKeyEnv: draft.apiKeyEnv.trim() || undefined,
       model: draft.model.trim(),
       temperature: Number.isFinite(temperature) && draft.temperature.trim() ? Math.min(2, Math.max(0, temperature)) : undefined,
+      maxTokens: Number.isFinite(maxTokens) && draft.maxTokens.trim() ? Math.min(1_000_000, Math.max(1, Math.trunc(maxTokens))) : undefined,
+      extendedThinking: draft.protocol === 'anthropic_messages' && draft.extendedThinking ? 'enabled' : undefined,
       contextWindow: draft.contextWindow.trim() && Number.isFinite(contextWindow) ? Math.min(MAX_LOCAL_AGENT_CONTEXT_WINDOW, Math.max(MIN_LOCAL_AGENT_CONTEXT_WINDOW, Math.trunc(contextWindow))) : undefined,
       enabled: draft.enabled,
       source: draft.source,
@@ -187,7 +219,50 @@ export function SettingsLocalAgentPanel() {
 
   const handleCommandPolicy = async (policy: LocalAgentConfig['commandPolicy']) => {
     if (policy === config.commandPolicy) return
+    // full 档最宽：命令与文件修改都免审批，单独用更强的说明确认。
+    if (policy === 'full' && config.commandPolicy !== 'full') {
+      setTrustIntent('full')
+      setTrustDialogOpen(true)
+      return
+    }
+    // auto 档会改变信任边界（只读命令免审批），先弹说明确认。
+    if (policy === 'auto' && config.commandPolicy !== 'auto') {
+      setTrustIntent('policy')
+      setTrustDialogOpen(true)
+      return
+    }
     await persist({ ...config, commandPolicy: policy })
+  }
+
+  const confirmTrust = async () => {
+    setTrustDialogOpen(false)
+    await persist({ ...config, commandPolicy: trustIntent === 'full' ? 'full' : 'auto' })
+  }
+
+  const commitCommandRules = async () => {
+    const allow = allowText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    const deny = denyText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    const next = { ...config, commandAllowPatterns: allow, commandDenyPatterns: deny }
+    const changed = allow.join('\n') !== config.commandAllowPatterns.join('\n') || deny.join('\n') !== config.commandDenyPatterns.join('\n')
+    if (changed) await persist(next)
+  }
+
+  const commitMaxGlobal = async () => {
+    const value = Math.min(4, Math.max(1, Math.trunc(Number(maxGlobal) || config.maxGlobalConcurrentRuns)))
+    setMaxGlobal(String(value))
+    if (value !== config.maxGlobalConcurrentRuns) await persist({ ...config, maxGlobalConcurrentRuns: value })
+  }
+
+  const commitImageTokens = async () => {
+    const value = Math.min(8_000, Math.max(100, Math.trunc(Number(imageTokens) || config.imageTokenEstimate)))
+    setImageTokens(String(value))
+    if (value !== config.imageTokenEstimate) await persist({ ...config, imageTokenEstimate: value })
   }
 
   return (
@@ -296,6 +371,20 @@ export function SettingsLocalAgentPanel() {
           </div>
         )}
         {modelOptions.length === 0 ? <p className="mt-2 text-[11px] text-[color:var(--color-warning)]">{t('localAgent.settings.noModelsHint')}</p> : null}
+        {modelOptions.length > 1 ? (
+          <div className="mt-4">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.fallbackModel')}</span>
+            <Select
+              ariaLabel={t('localAgent.settings.fallbackModel')}
+              value={config.fallbackModelId ?? ''}
+              options={[{ value: '', label: t('localAgent.settings.fallbackModelNone') }, ...modelOptions.filter((option) => option.value !== config.activeModelId)]}
+              onChange={(value) => void persist({ ...config, fallbackModelId: value || undefined })}
+              textSize="xs"
+              triggerClassName="h-8 w-full text-[11px]"
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.fallbackModelHint')}</span>
+          </div>
+        ) : null}
       </section>
 
       <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
@@ -307,10 +396,24 @@ export function SettingsLocalAgentPanel() {
             <div className="quiet-control inline-flex items-center gap-1 rounded-full p-1">
               <button
                 type="button"
+                className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium ${config.commandPolicy === 'auto' ? 'bg-[color:var(--color-card)] shadow-sm text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'}`}
+                onClick={() => void handleCommandPolicy('auto')}
+              >
+                {t('localAgent.settings.commandPolicyAuto')}
+              </button>
+              <button
+                type="button"
                 className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium ${config.commandPolicy === 'ask' ? 'bg-[color:var(--color-card)] shadow-sm text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'}`}
                 onClick={() => void handleCommandPolicy('ask')}
               >
                 {t('localAgent.settings.commandPolicyAsk')}
+              </button>
+              <button
+                type="button"
+                className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium ${config.commandPolicy === 'full' ? 'bg-[color:var(--color-destructive)]/12 text-[color:var(--color-destructive)] shadow-sm' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-destructive)]'}`}
+                onClick={() => void handleCommandPolicy('full')}
+              >
+                {t('localAgent.settings.commandPolicyFull')}
               </button>
               <button
                 type="button"
@@ -322,7 +425,76 @@ export function SettingsLocalAgentPanel() {
             </div>
             <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.commandPolicyHint')}</span>
           </div>
+          <div>
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.maxGlobalRuns')}</span>
+            <Input
+              type="number"
+              min={1}
+              max={4}
+              value={maxGlobal}
+              onChange={(event) => setMaxGlobal(event.target.value)}
+              onBlur={() => {
+                void commitMaxGlobal()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitMaxGlobal()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.maxGlobalRunsHint')}</span>
+          </div>
         </div>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <div>
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.allowPatterns')}</span>
+            <textarea
+              className="w-full min-h-[84px] resize-y rounded-[12px] border bg-[color:var(--color-card)]/60 px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] outline-none focus:border-[color:var(--color-primary)]"
+              style={{ borderColor: 'var(--color-border)' }}
+              value={allowText}
+              placeholder={t('localAgent.settings.allowPatternsPlaceholder')}
+              onChange={(event) => setAllowText(event.target.value)}
+              onBlur={() => {
+                void commitCommandRules()
+              }}
+            />
+          </div>
+          <div>
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.denyPatterns')}</span>
+            <textarea
+              className="w-full min-h-[84px] resize-y rounded-[12px] border bg-[color:var(--color-card)]/60 px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] outline-none focus:border-[color:var(--color-primary)]"
+              style={{ borderColor: 'var(--color-border)' }}
+              value={denyText}
+              placeholder={t('localAgent.settings.denyPatternsPlaceholder')}
+              onChange={(event) => setDenyText(event.target.value)}
+              onBlur={() => {
+                void commitCommandRules()
+              }}
+            />
+          </div>
+        </div>
+        <span className="mt-2 block text-[10px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.commandRulesHint')}</span>
+      </section>
+
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.sendWhileRunningTitle')}</h3>
+        <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.sendWhileRunningNote')}</p>
+        <div className="mt-4 quiet-control inline-flex items-center gap-1 rounded-full p-1">
+          {(['queue', 'interject'] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium ${config.sendWhileRunning === mode ? 'bg-[color:var(--color-card)] shadow-sm text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'}`}
+              onClick={() => {
+                if (mode !== config.sendWhileRunning) void persist({ ...config, sendWhileRunning: mode })
+              }}
+            >
+              {t(mode === 'queue' ? 'localAgent.settings.sendWhileRunningQueue' : 'localAgent.settings.sendWhileRunningInterject')}
+            </button>
+          ))}
+        </div>
+        <span className="mt-2 block text-[10px] leading-5 text-[color:var(--color-muted-foreground)]">{t(config.sendWhileRunning === 'queue' ? 'localAgent.settings.sendWhileRunningQueueHint' : 'localAgent.settings.sendWhileRunningInterjectHint')}</span>
       </section>
 
       <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
@@ -400,6 +572,26 @@ export function SettingsLocalAgentPanel() {
             />
             <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.compressionModelHint')}</span>
           </div>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.imageTokenEstimate')}</span>
+            <Input
+              type="number"
+              min={100}
+              max={8000}
+              value={imageTokens}
+              onChange={(event) => setImageTokens(event.target.value)}
+              onBlur={() => {
+                void commitImageTokens()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitImageTokens()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.imageTokenEstimateHint')}</span>
+          </label>
         </div>
       </section>
 
@@ -457,10 +649,32 @@ export function SettingsLocalAgentPanel() {
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.protocol')}</span>
-                <Select ariaLabel={t('localAgent.settings.protocol')} value="openai_chat" options={[{ value: 'openai_chat', label: 'openai_chat' }]} onChange={() => undefined} />
-                <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.protocolUnsupported')}</span>
+                <Select
+                  ariaLabel={t('localAgent.settings.protocol')}
+                  value={draft.protocol}
+                  options={[
+                    { value: 'openai_chat', label: 'openai_chat' },
+                    { value: 'anthropic_messages', label: 'anthropic_messages' },
+                  ]}
+                  onChange={(value) => setDraft({ ...draft, protocol: value === 'anthropic_messages' ? 'anthropic_messages' : 'openai_chat' })}
+                />
+                <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.protocolHint')}</span>
               </label>
+              {draft.protocol === 'anthropic_messages' ? (
+                <label className="block">
+                  <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.maxTokens')}</span>
+                  <Input type="number" min={1} max={1_000_000} step={1} value={draft.maxTokens} onChange={(event) => setDraft({ ...draft, maxTokens: event.target.value })} placeholder="8192" />
+                  <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.maxTokensHint')}</span>
+                </label>
+              ) : null}
             </div>
+            {draft.protocol === 'anthropic_messages' ? (
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
+                <Checkbox className="h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={draft.extendedThinking} onChange={() => setDraft({ ...draft, extendedThinking: !draft.extendedThinking })} />
+                {t('localAgent.settings.extendedThinking')}
+                <span className="text-[10px] font-normal text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.extendedThinkingHint')}</span>
+              </label>
+            ) : null}
           </div>
           <div className="mt-5 flex justify-end gap-2">
             <button type="button" className="quiet-control inline-flex h-9 items-center rounded-full px-4 text-sm font-medium" onClick={() => setEditorOpen(false)}>
@@ -472,6 +686,20 @@ export function SettingsLocalAgentPanel() {
           </div>
         </div>
       </ModalShell>
+
+      <ConfirmDialog
+        open={trustDialogOpen}
+        onClose={() => setTrustDialogOpen(false)}
+        onConfirm={() => {
+          void confirmTrust()
+        }}
+        ariaLabel={t('localAgent.settings.trustTitle')}
+        title={t('localAgent.settings.trustTitle')}
+        description={trustIntent === 'full' ? t('localAgent.settings.trustFullDescription') : t('localAgent.settings.trustPolicyDescription')}
+        confirmLabel={t('localAgent.settings.trustConfirm')}
+        riskText={t('localAgent.settings.trustRisk')}
+        ackLabel={trustIntent === 'full' ? t('localAgent.settings.trustAckFull') : t('localAgent.settings.trustAckPolicy')}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

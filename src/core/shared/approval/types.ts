@@ -30,6 +30,10 @@ export interface ApprovalRequest {
   context?: ApprovalContext
   /** kind='question'：Agent 拿不准的取舍，一次可以问多题。 */
   questions?: ApprovalQuestion[]
+  /** 危险级命令（rm、force push 等）：界面标红警示，且不允许「不再询问」。 */
+  danger?: boolean
+  /** 命令实际使用的 shell（pwsh / bash (WSL)），供审批卡标注执行环境。 */
+  shell?: string
 }
 
 export interface ApprovalRequestInput {
@@ -41,6 +45,7 @@ export interface ApprovalRequestInput {
   timeoutSec: number
   context?: ApprovalContext
   questions?: ApprovalQuestion[]
+  shell?: string
 }
 
 export type ApprovalEvent = { kind: 'requested'; request: ApprovalRequest } | { kind: 'resolved'; id: string; approved: boolean; remember?: boolean; answers?: string[][] }

@@ -23,14 +23,17 @@ import { AGENT_DISPATCH_ID_PATTERN, buildAgentHandoffLoadPrompt } from '../../..
 import type { AgentHistoryAgent } from '../../../../shared/types/agentHistory'
 import type { AgentHistoryHandoffCreateArgs, AgentHistoryHandoffMechanism, AgentHistoryHandoffPackageResult, AgentHistoryHandoffRecord, AgentHistoryHandoffStatus } from '../../../../shared/types/agentHistoryHandoff'
 import type { AgentHistoryCache } from '../cache/db'
+import { isSystemInjectedText } from '../providers/shared/row-shapes'
 import type { AgentHistoryLoadConfig } from '../scan-service'
 
 /** 近期对话摘要预算（原始诉求另算，不与它抢）。 */
 const FOCUSED_MAX_BYTES = 8 * 1024
 const OPENING_MAX_CHARS = 6000
 const PACKAGE_MAX_CHARS = 16 * 1024
+/** 全文包的正文预算：超长会话从最早的消息开始省略，避免把包写成几十 MB（且不超过读包闸）。 */
+const FULL_TRANSCRIPT_MAX_CHARS = 1_500_000
 /** 读包上限：按构造远小于此，留一道闸防手改过的包把渲染层撑爆。 */
-const PACKAGE_READ_MAX_BYTES = 1024 * 1024
+const PACKAGE_READ_MAX_BYTES = 8 * 1024 * 1024
 
 export interface AgentHistoryHandoffDeps {
   loadConfig: AgentHistoryLoadConfig
@@ -44,6 +47,8 @@ export interface AgentHistoryHandoffDeps {
    * provider 不支持或文件读不到时返回 null，摘要层再降级到预览并写明。
    */
   readOpeningUserMessage?: (input: { projectId: string; sessionKey: string; agent: AgentHistoryAgent }) => Promise<string | null>
+  /** 全文形态的包内容：按时间顺序的全部消息；provider 不支持或读取失败时返回 null，摘要降级。 */
+  readFullTranscript?: (input: { projectId: string; sessionKey: string; agent: AgentHistoryAgent; maxChars?: number; skipInjected?: boolean }) => Promise<{ messages: { role: string; text: string; timestamp?: string | null }[]; truncated: boolean; omittedEvents?: number } | null>
   /**
    * Prompt-injection delivery: start the target CLI in the target project with
    * an initial prompt that references the package file. Implemented through
@@ -145,16 +150,33 @@ function openHandoffDb(dbPath: string): HandoffDb {
   }
 }
 
-/** Source-session context builder: digest from the cached view (never raw file dumps). */
-function buildFocusedPackage(view: { title?: string | null; agent?: string; sessionId?: string | null; cwd?: string | null; branch?: string | null; updatedAt?: string; previewMessages?: { role: string; text: string }[] }, note?: string, openingMessage?: string | null): string {
-  const preview = view.previewMessages ?? []
-  // 原始诉求优先：真读到的首条 > 预览里最早的一条 user 消息（可能不完整，须写明）。
-  const fallbackOpening = preview.find((message) => message.role === 'user')?.text?.trim() ?? ''
-  const opening = openingMessage?.trim() || fallbackOpening
-  const openingIsExact = Boolean(openingMessage?.trim())
+interface HandoffPackageView {
+  title?: string | null
+  agent?: string
+  sessionId?: string | null
+  cwd?: string | null
+  branch?: string | null
+  updatedAt?: string
+  previewMessages?: { role: string; text: string }[]
+}
+
+interface PackageMessage {
+  role: string
+  text: string
+  timestamp?: string | null
+}
+
+const WHERE_STOPPED_MESSAGE_LIMIT = 6
+const WHERE_STOPPED_MESSAGE_MAX_CHARS = 400
+const WHERE_STOPPED_MAX_CHARS = 4 * 1024
+const WHERE_STOPPED_FAILURE_WINDOW = 40
+const WHERE_STOPPED_FAILURE_MAX_CHARS = 300
+const INDEX_MAX_ENTRIES = 40
+const INDEX_ENTRY_MAX_CHARS = 80
+const FAILURE_HINT = /error|failed|失败/i
+
+function buildMetaLines(view: HandoffPackageView): string[] {
   const lines: string[] = []
-  lines.push('# Handoff context (focused)')
-  lines.push('')
   lines.push('- Source agent: ' + (view.agent ?? 'unknown'))
   // 可溯源三件套：会话 id 让目标环境能自己 resume/引用来源，项目与分支说明活原来在哪干的。
   if (view.sessionId) lines.push('- Source session id: ' + view.sessionId)
@@ -162,21 +184,169 @@ function buildFocusedPackage(view: { title?: string | null; agent?: string; sess
   if (view.branch) lines.push('- Source branch: ' + view.branch)
   lines.push('- Last activity: ' + (view.updatedAt ?? 'unknown'))
   if (view.title) lines.push('- Session title: ' + view.title)
-  if (note?.trim()) lines.push('- Operator note: ' + note.trim())
-  lines.push('')
-  if (opening) {
-    lines.push('## Original request (first user message)')
-    if (!openingIsExact) lines.push('_Taken from the session preview — the source file was not readable, so this may not be the very first message._')
-    lines.push('')
-    lines.push(clipOpening(opening))
-    lines.push('')
+  return lines
+}
+
+function isInjectedMessage(message: PackageMessage): boolean {
+  return message.role === 'system' && isSystemInjectedText(message.text)
+}
+
+function flattenLine(text: string, maxChars: number): string {
+  const flattened = text.replace(/\s+/g, ' ').trim()
+  return flattened.length > maxChars ? flattened.slice(0, maxChars) + '…' : flattened
+}
+
+/** 源会话里约定好的 `## Handoff brief` 块：取最后一次出现，到下一个 `## ` 标题或消息结束。 */
+function extractHandoffBrief(messages: PackageMessage[]): string | null {
+  const pattern = /(?:^|\n)##[ \t]+Handoff brief[ \t]*\r?\n([\s\S]*?)(?=\r?\n##[ \t]|$)/gi
+  let found: string | null = null
+  for (const message of messages) {
+    for (const match of message.text.matchAll(pattern)) {
+      const body = match[1]?.trim()
+      if (body) found = body
+    }
   }
+  return found
+}
+
+/** 从正文里摘掉 `## Handoff brief` 块（已被提升到包顶时避免重复）。 */
+function stripHandoffBrief(text: string): string {
+  return text.replace(/(?:^|\n)##[ \t]+Handoff brief[ \t]*\r?\n[\s\S]*?(?=\r?\n##[ \t]|$)/gi, '').trim()
+}
+
+/**
+ * 创建时填写优先，其次源会话约定块；两者皆无整节省略，不伪造摘要。
+ * hoisted = 摘要来自会话正文，正文需要把该块摘掉（只取一次）。
+ */
+function resolveBrief(note: string | undefined, messages: PackageMessage[]): { lines: string[]; hoisted: boolean } {
+  const fromNote = note?.trim()
+  if (fromNote) return { lines: ['## Handoff brief', '', fromNote, ''], hoisted: false }
+  const extracted = extractHandoffBrief(messages)
+  if (!extracted) return { lines: [], hoisted: false }
+  return { lines: ['## Handoff brief', '', extracted, ''], hoisted: true }
+}
+
+/** 收尾状态：跳过注入事件，取末 6 条实质消息 + 末 40 条里的最后失败线索；这一节永远存在。 */
+function buildWhereStoppedLines(messages: PackageMessage[]): string[] {
+  const substantive = messages.filter((message) => !isInjectedMessage(message))
+  const recent = substantive.slice(-WHERE_STOPPED_MESSAGE_LIMIT)
+  const entries: string[] = []
+  let used = 0
+  let omitted = 0
+  for (let index = recent.length - 1; index >= 0; index -= 1) {
+    const message = recent[index]
+    const stamp = message.timestamp ? ' · ' + message.timestamp : ''
+    const line = `- [${message.role}${stamp}] ${flattenLine(message.text, WHERE_STOPPED_MESSAGE_MAX_CHARS)}`
+    // 预算从最早条目丢起，保住最新的收尾状态。
+    if (entries.length > 0 && used + line.length > WHERE_STOPPED_MAX_CHARS) {
+      omitted = index + 1
+      break
+    }
+    entries.unshift(line)
+    used += line.length + 1
+  }
+  const lines = ['## Where it stopped', '']
+  if (entries.length > 0) lines.push(...entries)
+  else lines.push('_No substantive conversation messages were captured in this package._')
+  if (omitted > 0) lines.push('', `… ${omitted} earlier messages omitted`)
+  const window = substantive.slice(-WHERE_STOPPED_FAILURE_WINDOW)
+  for (let index = window.length - 1; index >= 0; index -= 1) {
+    if (FAILURE_HINT.test(window[index].text)) {
+      lines.push('', '- Last failure: ' + flattenLine(window[index].text, WHERE_STOPPED_FAILURE_MAX_CHARS))
+      break
+    }
+  }
+  lines.push('')
+  return lines
+}
+
+/** 全量包的用户消息目录：只取首行、最多 40 条；重复指令是事实，不去重。 */
+function buildIndexLines(messages: PackageMessage[]): string[] {
+  const users = messages.filter((message) => message.role === 'user' && !isInjectedMessage(message) && message.text.trim())
+  if (users.length === 0) return []
+  const lines = ['## Index', '', '_User messages in order — first line, truncated._', '']
+  const shown = users.slice(0, INDEX_MAX_ENTRIES)
+  shown.forEach((message, index) => {
+    const firstLine = message.text.split(/\r?\n/)[0] ?? ''
+    const stamp = message.timestamp ? ' — ' + message.timestamp : ''
+    lines.push(`${index + 1}. ${flattenLine(firstLine, INDEX_ENTRY_MAX_CHARS)}${stamp}`)
+  })
+  if (users.length > shown.length) lines.push('…')
+  lines.push('')
+  return lines
+}
+
+function buildOpeningLines(opening: string, openingIsExact: boolean): string[] {
+  const lines: string[] = []
+  lines.push('## Original request (first user message)')
+  if (!openingIsExact) lines.push('_Taken from the session preview — the source file was not readable, so this may not be the very first message._')
+  lines.push('')
+  lines.push(clipOpening(opening))
+  lines.push('')
+  return lines
+}
+
+/** Source-session context builder: digest from the cached view (never raw file dumps). */
+function buildFocusedPackage(view: HandoffPackageView, note?: string, openingMessage?: string | null, notice?: string): string {
+  const preview = view.previewMessages ?? []
+  const messages: PackageMessage[] = preview.map((message) => ({ role: message.role, text: message.text }))
+  // 原始诉求优先：真读到的首条 > 预览里最早的一条 user 消息（可能不完整，须写明）；注入事件不算诉求。
+  const fallbackOpening = messages.find((message) => message.role === 'user' && !isSystemInjectedText(message.text))?.text?.trim() ?? ''
+  const opening = openingMessage?.trim() || fallbackOpening
+  const openingIsExact = Boolean(openingMessage?.trim())
+  const brief = resolveBrief(note, messages)
+  // 摘要来自正文时摘掉原块，避免包顶与摘要/正文各出现一次。
+  const bodyPreview = brief.hoisted ? preview.map((message) => ({ ...message, text: stripHandoffBrief(message.text) })).filter((message) => message.text.trim()) : preview
+  const bodyMessages: PackageMessage[] = bodyPreview.map((message) => ({ role: message.role, text: message.text }))
+  const lines: string[] = []
+  lines.push('# Handoff context (focused)')
+  lines.push('')
+  lines.push(...buildMetaLines(view))
+  lines.push('')
+  if (notice) lines.push(notice, '')
+  lines.push(...brief.lines)
+  lines.push(...buildWhereStoppedLines(bodyMessages))
+  if (opening) lines.push(...buildOpeningLines(opening, openingIsExact))
   lines.push('## Recent conversation digest')
-  const digest = buildDigestLines(preview, openingIsExact ? opening : null)
+  const digest = buildDigestLines(bodyPreview, openingIsExact ? opening : null)
   lines.push(...digest.lines)
   if (digest.dropped > 0) lines.push(`- … ${digest.dropped} earlier preview messages omitted to keep the package focused`)
   const body = lines.join('\n')
   return body.length > PACKAGE_MAX_CHARS ? body.slice(0, PACKAGE_MAX_CHARS) + '\n… (truncated)' : body
+}
+
+/** 全文形态：整套会话按时间顺序写进包；注入事件在读取层已跳过，超预算时最早的消息被丢弃并打上 truncated。 */
+function buildFullPackage(view: HandoffPackageView, note: string | undefined, openingMessage: string | null | undefined, transcript: PackageMessage[], truncated: boolean, omittedEvents: number): string {
+  // 读取层应已去噪；这里再过滤一遍并合并计数，保证包内绝不出现通知正文。
+  const substantive = transcript.filter((message) => !isInjectedMessage(message))
+  const omitted = omittedEvents + (transcript.length - substantive.length)
+  const preview = view.previewMessages ?? []
+  const fallbackOpening = preview.find((message) => message.role === 'user' && !isSystemInjectedText(message.text))?.text?.trim() ?? ''
+  const opening = openingMessage?.trim() || fallbackOpening
+  const openingIsExact = Boolean(openingMessage?.trim())
+  const brief = resolveBrief(note, substantive)
+  const bodyMessages = brief.hoisted ? substantive.map((message) => ({ ...message, text: stripHandoffBrief(message.text) })).filter((message) => message.text.trim()) : substantive
+  const lines: string[] = []
+  lines.push('# Handoff context (full transcript)')
+  lines.push('')
+  lines.push(...buildMetaLines(view))
+  lines.push('')
+  lines.push(...brief.lines)
+  lines.push(...buildWhereStoppedLines(bodyMessages))
+  if (opening) lines.push(...buildOpeningLines(opening, openingIsExact))
+  lines.push(...buildIndexLines(bodyMessages))
+  lines.push('## Full transcript')
+  lines.push('')
+  for (const message of bodyMessages) {
+    const stamp = message.timestamp ? ' · ' + message.timestamp : ''
+    lines.push(`### ${message.role}${stamp}`)
+    lines.push('')
+    lines.push(message.text)
+    lines.push('')
+  }
+  if (omitted > 0) lines.push(`_${omitted} 条系统通知/命令回显已省略_`)
+  if (truncated) lines.push('_Earlier messages omitted to keep the package within the size limit._')
+  return lines.join('\n')
 }
 
 /** 首条消息独立预算，且过长时保头尾——中间过程可以省，原始诉求不行。 */
@@ -217,7 +387,7 @@ export function createAgentHistoryHandoffService(deps: AgentHistoryHandoffDeps) 
     async create(args: AgentHistoryHandoffCreateArgs): Promise<{ ok: true; record: AgentHistoryHandoffRecord } | { ok: false; reason: 'SESSION_NOT_FOUND' | 'PACKAGE_FAILED' | 'TARGET_UNREACHABLE' }> {
       const row = deps.cache?.listByProject(args.sourceProjectId).find((item) => item.sessionKey === args.sourceSessionKey)
       if (!row) return { ok: false, reason: 'SESSION_NOT_FOUND' }
-      const view = JSON.parse(row.dataJson) as { title?: string | null; agent?: string; sessionId?: string | null; cwd?: string | null; branch?: string | null; updatedAt?: string; previewMessages?: { role: string; text: string }[] }
+      const view = JSON.parse(row.dataJson) as HandoffPackageView
 
       // Full mode: the source file must be reachable by the TARGET environment.
       let fullReachable = true
@@ -234,7 +404,14 @@ export function createAgentHistoryHandoffService(deps: AgentHistoryHandoffDeps) 
       const sourceAgent = (view.agent ?? row.providerId) as AgentHistoryAgent
       // 原始诉求必须进包：预览窗口只留最后 20 条，长会话的首条消息早就不在里面了。
       const openingMessage = await deps.readOpeningUserMessage?.({ projectId: args.sourceProjectId, sessionKey: args.sourceSessionKey, agent: sourceAgent })
-      const body = buildFocusedPackage(view, args.note, openingMessage)
+      // 「完整版」复制：包内放整套会话正文；读不到全文时退回摘要并在包里写明，不悄悄降级。
+      let body: string
+      if (args.transcript === 'full') {
+        const transcript = await deps.readFullTranscript?.({ projectId: args.sourceProjectId, sessionKey: args.sourceSessionKey, agent: sourceAgent, maxChars: FULL_TRANSCRIPT_MAX_CHARS, skipInjected: true })
+        body = transcript ? buildFullPackage(view, args.note, openingMessage, transcript.messages, transcript.truncated, transcript.omittedEvents ?? 0) : buildFocusedPackage(view, args.note, openingMessage, '> Full transcript could not be read for this provider — fell back to the recent digest.')
+      } else {
+        body = buildFocusedPackage(view, args.note, openingMessage)
+      }
       const bodyWithTranscript = args.mode === 'full' && fullReachable ? body + '\n\n## Full transcript\n' + row.filePath + '\n' : body
 
       // Idempotency (review fix): the record id is a hash over

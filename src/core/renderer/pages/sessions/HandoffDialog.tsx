@@ -138,7 +138,7 @@ export function HandoffDialog({ onClose, sourceAgent, sourceSessionKey, projectI
 
         <label className="flex flex-col gap-1.5">
           <span className="text-xs font-medium text-[color:var(--color-muted-foreground)]">{t('agentHistory.handoffDialog.note')}</span>
-          <Textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder={t('agentHistory.handoffDialog.notePlaceholder')} rows={3} className="quiet-control rounded-xl text-[13px]" />
+          <Textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder={t('agentHistory.handoffDialog.notePlaceholder')} rows={4} className="quiet-control rounded-xl text-[13px]" />
         </label>
 
         {state === 'done' && result && (

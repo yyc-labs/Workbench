@@ -568,6 +568,8 @@ export function createAppServices(options: AppServicesOptions) {
       cache: agentHistoryServiceRef.cache,
       // 原始诉求（源会话第一条用户消息）从全文读取链路拿，provider 不支持时返回 null 由摘要层降级。
       readOpeningUserMessage: (input) => agentHistoryServiceRef.service.readOpeningUserMessage(input),
+      // 「完整版」复制包：同一道 provider 全文读取闸，读不到时由 handoff 层退回摘要并写明。
+      readFullTranscript: (input) => agentHistoryServiceRef.service.readAllMessages(input),
       getStorageDir: () => app.getPath('userData'),
       // 目标能不能自动拉起由 provider 自己声明（仅桌面端 = 无命令行入口），避免盲试 spawn。
       canAutoLaunch: (agent) => isAgentLaunchable(agent, agentHistoryServiceRef.providers),

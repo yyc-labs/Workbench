@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, FileText, FolderTree, ListTree, Loader2, PencilLine, Play, ScrollText, Search, Square, Terminal } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText, FolderTree, ListTodo, ListTree, Loader2, PencilLine, Play, ScrollText, Search, Square, Terminal } from 'lucide-react'
 import { useState } from 'react'
 import type { LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
@@ -11,6 +11,7 @@ const TOOL_ICONS = {
   write_file: PencilLine,
   replace_in_file: PencilLine,
   run_command: Terminal,
+  update_plan: ListTodo,
   app_list_run_tasks: ListTree,
   app_start_run_task: Play,
   app_stop_run_task: Square,
@@ -59,6 +60,7 @@ export function AgentToolCard({ tool, flat = false }: { tool: LocalAgentToolInfo
             <span className="shrink-0">{t(`localAgent.tools.${tool.name}.title`)}</span>
             {tool.status === 'running' ? <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} /> : null}
             <span className={`shrink-0 text-[10px] ${statusColor(tool.status)}`}>{t(localAgentToolStatusKey(tool.status))}</span>
+            {tool.shell ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{tool.shell}</span> : null}
             {tool.exitCode !== undefined && tool.exitCode !== null ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">exit {tool.exitCode}</span> : null}
           </span>
           {tool.target ? <span className="mt-0.5 line-clamp-2 block font-mono text-[11px] leading-4 break-all text-[color:var(--color-muted-foreground)]">{tool.target}</span> : null}

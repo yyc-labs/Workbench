@@ -120,7 +120,16 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
       return
     }
     case 'cancel': {
-      runtime?.cancel()
+      runtime?.cancel(message.runId)
+      return
+    }
+    case 'steer': {
+      const result = runtime?.steer(message.runId, message.text) ?? { accepted: false as const, reason: 'no-active-run' as const }
+      post({ type: 'steer-result', requestId: message.requestId, accepted: result.accepted, ...(result.reason ? { reason: result.reason } : {}) })
+      return
+    }
+    case 'policy-update': {
+      runtime?.updatePolicy(message.runId, message.policy)
       return
     }
     case 'approval-response': {

@@ -1,8 +1,6 @@
-import { AlertCircle, BotMessageSquare, ChevronDown, Loader2 } from 'lucide-react'
+import { AlertCircle, ArrowDown, BotMessageSquare, ChevronDown, Loader2 } from 'lucide-react'
 import { memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import type { ApprovalRequest } from '../../../shared/approval/types'
-import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
-import { ApprovalCard } from '../../components/approval/ApprovalCard'
+import type { LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
 import { createMarkdownComponents } from '../code/code.markdown'
@@ -36,8 +34,12 @@ function useStreamGrowth(length: number, active: boolean): boolean {
 type AgentConversationProps = {
   detail: LocalAgentRunDetail | null
   projectPath: string
-  approval: ApprovalRequest | null
-  onApprovalDecision: (approved: boolean, remember?: boolean) => void
+  /** 审批卡已移到输入框上方：这里只用来暂停流式光标/等待点，避免双反馈。 */
+  approvalPending?: boolean
+  /** 发送后、真实消息落盘前：AI 侧立即显示等待动画，制造“马上响应”的反馈。 */
+  pendingReply?: boolean
+  /** 乐观回显的消息 id：气泡带入场上浮动画。 */
+  pendingMessageId?: string | null
 }
 
 const AssistantMarkdown = memo(function AssistantMarkdown({ content, components, previewRootRef, streaming }: { content: string; components: ReturnType<typeof createMarkdownComponents>; previewRootRef: RefObject<HTMLDivElement | null>; streaming: boolean }) {
@@ -84,10 +86,40 @@ const AssistantTurn = memo(function AssistantTurn({ message, components, preview
   )
 })
 
-function UserMessage({ message }: { message: LocalAgentMessage }) {
+/** 已落盘图片按需读回 data URL 展示；乐观回显自带 dataUrl 时直接用，读失败静默（附件可能被清理）。 */
+function AttachmentThumb({ attachment }: { attachment: LocalAgentImageAttachment }) {
+  const [src, setSrc] = useState<string | null>(attachment.dataUrl ?? null)
+  useEffect(() => {
+    if (attachment.dataUrl || !attachment.path) return
+    let cancelled = false
+    void window.electronAPI
+      .readLocalImageAsDataUrl(attachment.path)
+      .then((data) => {
+        if (!cancelled) setSrc(data)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [attachment.path, attachment.dataUrl])
   return (
-    <div className="flex justify-end">
-      <div className="max-w-[78%] rounded-[20px] bg-[color:var(--color-accent)]/55 px-4 py-3 text-sm leading-6 text-[color:var(--color-foreground)] whitespace-pre-wrap break-words">{message.content}</div>
+    <div className="h-24 w-24 overflow-hidden rounded-[12px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40" title={attachment.name}>
+      {src ? <img src={src} alt={attachment.name} className="h-full w-full object-cover" draggable={false} /> : null}
+    </div>
+  )
+}
+
+function UserMessage({ message, pending = false }: { message: LocalAgentMessage; pending?: boolean }) {
+  return (
+    <div className={`flex flex-col items-end gap-1 ${pending ? 'agent-echo-enter' : ''}`}>
+      {message.attachments?.length ? (
+        <div className="flex max-w-[78%] flex-wrap justify-end gap-2">
+          {message.attachments.map((attachment) => (
+            <AttachmentThumb key={attachment.id} attachment={attachment} />
+          ))}
+        </div>
+      ) : null}
+      {message.content.trim() ? <div className="max-w-[78%] rounded-[20px] bg-[color:var(--color-accent)]/55 px-4 py-3 text-sm leading-6 text-[color:var(--color-foreground)] whitespace-pre-wrap break-words">{message.content}</div> : null}
     </div>
   )
 }
@@ -149,11 +181,13 @@ function CompressDivider({ message, components, previewRootRef }: { message: Loc
   )
 }
 
-export function AgentConversation({ detail, projectPath, approval, onApprovalDecision }: AgentConversationProps) {
+export function AgentConversation({ detail, projectPath, approvalPending = false, pendingReply = false, pendingMessageId = null }: AgentConversationProps) {
   const { t } = useI18n()
   const themeMode = useEffectiveTheme()
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
+  const scrollLockRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [showScrollButton, setShowScrollButton] = useState(false)
   const components = useMemo(() => createMarkdownComponents({ activeRelativePath: null, enableMarkdownSyntaxHighlight: true, projectPath, themeMode }), [projectPath, themeMode])
   const status = detail?.summary.status
 
@@ -161,6 +195,7 @@ export function AgentConversation({ detail, projectPath, approval, onApprovalDec
     const element = scrollRef.current
     if (!element) return
     element.scrollTop = element.scrollHeight
+    setShowScrollButton(false)
   }, [detail?.summary.id])
 
   // 逐字展示会持续改变内容高度（不只是消息事件），用 ResizeObserver 跟随，避免新字停在视口外。
@@ -169,12 +204,39 @@ export function AgentConversation({ detail, projectPath, approval, onApprovalDec
     const content = contentRef.current
     if (!element || !content || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
-      const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 180
-      if (nearBottom) element.scrollTop = element.scrollHeight
+      const fromBottom = element.scrollHeight - element.scrollTop - element.clientHeight
+      if (fromBottom < 180) element.scrollTop = element.scrollHeight
+      if (scrollLockRef.current === null) setShowScrollButton(fromBottom > 240)
     })
     observer.observe(content)
     return () => observer.disconnect()
   }, [detail?.summary.id])
+
+  useEffect(() => {
+    return () => {
+      if (scrollLockRef.current !== null) clearTimeout(scrollLockRef.current)
+    }
+  }, [])
+
+  const handleScroll = () => {
+    const element = scrollRef.current
+    if (!element || scrollLockRef.current !== null) return
+    setShowScrollButton(element.scrollHeight - element.scrollTop - element.clientHeight > 240)
+  }
+
+  // 平滑滚动期间会连续触发 onScroll；短暂锁住按钮状态，避免点完又闪回来。
+  const scrollToBottom = () => {
+    const element = scrollRef.current
+    if (!element) return
+    setShowScrollButton(false)
+    if (scrollLockRef.current !== null) clearTimeout(scrollLockRef.current)
+    scrollLockRef.current = setTimeout(() => {
+      scrollLockRef.current = null
+      const current = scrollRef.current
+      if (current) setShowScrollButton(current.scrollHeight - current.scrollTop - current.clientHeight > 240)
+    }, 450)
+    element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
+  }
 
   if (!detail) {
     return (
@@ -190,8 +252,8 @@ export function AgentConversation({ detail, projectPath, approval, onApprovalDec
 
   const trailingMessage = detail.messages[detail.messages.length - 1]
   // 流式期间末尾是正在增长的 assistant 消息；此时用光标替代等待点，避免两套反馈并存。
-  const streamingTail = status === 'running' && !approval && trailingMessage?.role === 'assistant' && Boolean(trailingMessage.content.trim() || trailingMessage.reasoning?.trim())
-  const streamTool = status === 'running' && !approval ? trailingMessage?.stream : undefined
+  const streamingTail = status === 'running' && !approvalPending && trailingMessage?.role === 'assistant' && Boolean(trailingMessage.content.trim() || trailingMessage.reasoning?.trim())
+  const streamTool = status === 'running' && !approvalPending ? trailingMessage?.stream : undefined
   const streamToolInfo: LocalAgentToolInfo | null = streamTool
     ? {
         callId: streamTool.callId ?? streamTool.name,
@@ -205,60 +267,74 @@ export function AgentConversation({ detail, projectPath, approval, onApprovalDec
   const runActive = status === 'running' || status === 'waiting-approval'
 
   const blocks: ReactNode[] = []
+  // update_plan 只作为输入框上方的计划条展示，不进对话流；计数与工具分组一并排除。
+  const visibleMessages = detail.messages.filter((message) => !(message.role === 'tool' && message.tool?.name === 'update_plan'))
   let index = 0
-  while (index < detail.messages.length) {
-    const message = detail.messages[index]
+  while (index < visibleMessages.length) {
+    const message = visibleMessages[index]
     if (message.role === 'tool' && message.tool) {
       const group: LocalAgentMessage[] = []
-      while (index < detail.messages.length && detail.messages[index].role === 'tool' && detail.messages[index].tool) {
-        group.push(detail.messages[index])
+      while (index < visibleMessages.length && visibleMessages[index].role === 'tool' && visibleMessages[index].tool) {
+        group.push(visibleMessages[index])
         index += 1
       }
-      const trailing = index >= detail.messages.length
+      const trailing = index >= visibleMessages.length
       blocks.push(<AgentToolRunGroup key={`tools-${group[0].id}`} messages={group} active={trailing && runActive} />)
       continue
     }
     if (message.role === 'system' && message.content.trim()) {
       blocks.push(<CompressDivider key={message.id} message={message} components={components} previewRootRef={scrollRef} />)
     } else if (message.role === 'user') {
-      blocks.push(<UserMessage key={message.id} message={message} />)
+      blocks.push(<UserMessage key={message.id} message={message} pending={message.id === pendingMessageId} />)
     } else if (message.role === 'assistant' && (message.content.trim() || message.reasoning?.trim())) {
-      const active = status === 'running' && !approval && message.id === trailingMessage?.id
+      const active = status === 'running' && !approvalPending && message.id === trailingMessage?.id
       blocks.push(<AssistantTurn key={message.id} message={message} components={components} previewRootRef={scrollRef} active={active} />)
     }
     index += 1
   }
 
   return (
-    <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-      <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
-        {blocks}
-        {streamToolInfo ? (
-          <div className="ml-4 border-l border-[color:var(--color-border)] pl-3">
-            <AgentToolCard tool={streamToolInfo} flat />
-          </div>
-        ) : null}
-        {status === 'failed' && detail.summary.error ? (
-          <div className="flex flex-col gap-1.5 rounded-[18px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive)]/10 px-4 py-3">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[color:var(--color-destructive)]">
-              <AlertCircle className="h-3.5 w-3.5" strokeWidth={1.8} />
-              {t('localAgent.runFailed')}
-            </span>
-            <p className="whitespace-pre-wrap break-words text-sm leading-6 text-[color:var(--color-foreground)]">{detail.summary.error}</p>
-          </div>
-        ) : null}
-        {approval && approval.kind !== 'question' ? <ApprovalCard request={approval} onDecision={onApprovalDecision} /> : null}
-        {!approval && status === 'running' && !streamTool && !streamingTail ? (
-          <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-[color:var(--color-muted-foreground)]">
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--color-muted-foreground)]" />
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--color-muted-foreground)] [animation-delay:150ms]" />
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--color-muted-foreground)] [animation-delay:300ms]" />
-            </span>
-            {t('localAgent.thinking')}
-          </div>
-        ) : null}
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+        <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
+          {blocks}
+          {streamToolInfo ? (
+            <div className="ml-4 border-l border-[color:var(--color-border)] pl-3">
+              <AgentToolCard tool={streamToolInfo} flat />
+            </div>
+          ) : null}
+          {status === 'failed' && detail.summary.error ? (
+            <div className="flex flex-col gap-1.5 rounded-[18px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive)]/10 px-4 py-3">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[color:var(--color-destructive)]">
+                <AlertCircle className="h-3.5 w-3.5" strokeWidth={1.8} />
+                {t('localAgent.runFailed')}
+              </span>
+              <p className="whitespace-pre-wrap break-words text-sm leading-6 text-[color:var(--color-foreground)]">{detail.summary.error}</p>
+            </div>
+          ) : null}
+          {!approvalPending && !streamTool && !streamingTail && (status === 'running' || pendingReply) ? (
+            <div className="agent-pending-reply flex min-w-0 items-center gap-2 text-[11px] text-[color:var(--color-muted-foreground)]">
+              <span className="agent-pending-dots flex items-center gap-1" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              <span className="agent-pending-label">{t('localAgent.thinking')}</span>
+            </div>
+          ) : null}
+        </div>
       </div>
+      {showScrollButton ? (
+        <button
+          type="button"
+          className="absolute bottom-4 right-5 inline-flex h-8 w-8 items-center justify-center rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-popover)] text-[color:var(--color-muted-foreground)] shadow-[var(--shadow-popover)] backdrop-blur-[10px] transition-colors hover:text-[color:var(--color-foreground)]"
+          onClick={scrollToBottom}
+          title={t('localAgent.scrollToLatest')}
+          aria-label={t('localAgent.scrollToLatest')}
+        >
+          <ArrowDown className="h-4 w-4" strokeWidth={1.8} />
+        </button>
+      ) : null}
     </div>
   )
 }

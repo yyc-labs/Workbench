@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../../shared/aiRuntimeProfiles'
 import type { CliTool, ProjectInfo } from '../../../shared/types'
 import { CardContextMenu } from '../../components/CardContextMenu'
+import { type ProjectPane } from '../../lib/projectPaneNavigation'
 import { isTmuxRuntimeEntry } from '../../lib/runtimePresentation'
 import { useAppStore } from '../../stores/appStore'
 
@@ -10,8 +11,22 @@ const DEFAULT_AI_RUNTIME_PROFILE_OPTION_VALUE = '__default_ai_runtime_profile__'
 
 type SessionProjectContextTarget = Pick<ProjectInfo, 'id' | 'path' | 'pinned' | 'aiRuntimeProfileId' | 'cli'>
 
-/** 会话页复用首页项目卡的右键菜单：状态 flag 与动作组装对齐 ProjectCard。 */
-export function SessionProjectContextMenu({ project, position, onClose }: { project: SessionProjectContextTarget; position: { x: number; y: number }; onClose: () => void }) {
+/** 会话页 / Agent 页复用首页项目卡的右键菜单：状态 flag 与动作组装对齐 ProjectCard。 */
+export function SessionProjectContextMenu({
+  project,
+  position,
+  onClose,
+  activePane = 'sessions',
+  onOpenPane,
+}: {
+  project: SessionProjectContextTarget
+  position: { x: number; y: number }
+  onClose: () => void
+  /** 当前所在面板：菜单里对应行高亮。 */
+  activePane?: ProjectPane
+  /** 自定义面板跳转；独立窗口等场景用它换到主窗口打开。默认站内 navigate。 */
+  onOpenPane?: (pane: ProjectPane) => void
+}) {
   const navigate = useNavigate()
   const devStatus = useAppStore((s) => s.processes[project.id]?.status ?? 'stopped')
   const runTaskStates = useAppStore((s) => s.runTaskStates[project.id])
@@ -209,9 +224,13 @@ export function SessionProjectContextMenu({ project, position, onClose }: { proj
       }}
       onOpenVsCode={() => window.electronAPI.openInVsCode(project.path)}
       onTogglePin={() => togglePin(project.id)}
-      activePane="sessions"
+      activePane={activePane}
       onOpenPane={(nextPane) => {
-        if (nextPane === 'sessions') return
+        if (nextPane === activePane) return
+        if (onOpenPane) {
+          onOpenPane(nextPane)
+          return
+        }
         navigate(`/project/${project.id}/${nextPane}`)
       }}
     />

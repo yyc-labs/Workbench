@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { resolveProjectShellTarget } from '../local-agent/command-runner'
-import { resolveWindowsPowerShell } from '../shell/windows-shell'
+import { type ResolvedWindowsPowerShell, resolveWindowsPwshStrict, WINDOWS_PWSH_REQUIRED_MESSAGE } from '../shell/windows-shell'
 import { wslBridge } from '../wsl-bridge'
 
 const MAX_OUTPUT_BYTES = 64 * 1024
@@ -139,8 +139,8 @@ export class ShellSlot {
 
   private readonly projectPath: string
   private readonly wslDistro: string
-  private readonly preferredShell?: string
   private readonly useWsl: boolean
+  private readonly windowsShell: ResolvedWindowsPowerShell | null
   private readonly events: ShellSlotEvents
 
   private child: ChildProcess | null = null
@@ -160,11 +160,12 @@ export class ShellSlot {
     this.slotId = options.slotId
     this.slotKey = options.slotKey
     this.wslDistro = options.wslDistro
-    this.preferredShell = options.preferredShell
     this.events = options.events
     const target = resolveProjectShellTarget(options.projectPath, options.wslDistro)
     this.useWsl = target.useWsl
-    this.shell = this.useWsl ? `wsl:${target.distro}` : resolveWindowsPowerShell(options.preferredShell).kind
+    // Agent shell is pwsh 7 only; the persistent slot also never falls back to PS5.1.
+    this.windowsShell = this.useWsl ? null : resolveWindowsPwshStrict()
+    this.shell = this.useWsl ? `wsl:${target.distro}` : 'pwsh'
   }
 
   getStatus(): ShellSlotStatus {
@@ -204,9 +205,14 @@ export class ShellSlot {
     return new Promise((resolve, reject) => {
       let child: ChildProcess
       try {
+        if (!this.useWsl && !this.windowsShell) {
+          this.status = 'dead'
+          reject(new Error(WINDOWS_PWSH_REQUIRED_MESSAGE))
+          return
+        }
         child = this.useWsl
           ? spawn('wsl.exe', ['-d', this.wslDistro, '-e', 'bash', '-l'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, WSL_UTF8: '1' } })
-          : spawn(resolveWindowsPowerShell(this.preferredShell).command, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', '-'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env } })
+          : spawn(this.windowsShell!.command, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', '-'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env } })
       } catch (error) {
         this.status = 'dead'
         reject(error instanceof Error ? error : new Error(String(error)))

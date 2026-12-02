@@ -1,4 +1,5 @@
 import type { ApprovalQuestion } from '../../../../shared/approval/types'
+import { resolveCommandDecision } from '../../../../shared/localAgent/commandPolicy'
 import type { LocalAgentCommandPolicy, LocalAgentLocale } from '../../../../shared/localAgent/types'
 import type { AgentExclusions } from '../file-ops'
 import { AgentToolError, resolveProjectCwd } from '../path-utils'
@@ -16,9 +17,13 @@ export interface LocalAgentToolContext {
   locale: LocalAgentLocale
   maxFileWriteBytes: number
   commandPolicy: LocalAgentCommandPolicy
+  commandAllowPatterns: readonly string[]
+  commandDenyPatterns: readonly string[]
   exclusions: AgentExclusions
   signal: AbortSignal
-  requestApproval: (input: { command: string; cwd: string; timeoutSec: number }) => Promise<boolean>
+  /** 命令实际使用的 shell 标签（pwsh / bash (WSL)），随审批卡与工具卡展示。 */
+  shellLabel?: string
+  requestApproval: (input: { command: string; cwd: string; timeoutSec: number; danger?: boolean; shell?: string }) => Promise<boolean>
   /** 需求有歧义时经公共审批通道问用户，按顺序返回每题选中原文；跳过返回 null。 */
   askUser: (input: { questions: ApprovalQuestion[] }) => Promise<string[][] | null>
   /** Approved commands run in the main-process shell pool (one-shot fallback). */
@@ -40,8 +45,20 @@ async function runCommandTool(args: Record<string, unknown>, context: LocalAgent
   if (command.length > MAX_COMMAND_LENGTH) throw new AgentToolError('INVALID_ARGS', `command is longer than ${MAX_COMMAND_LENGTH} chars`)
   const cwd = resolveProjectCwd(context.projectPath, args.cwd)
   const timeoutSec = Math.min(300, Math.max(5, Math.trunc(Number(args.timeoutSec) || 120)))
-  const approved = await context.requestApproval({ command, cwd: cwd.relative || '.', timeoutSec })
-  if (!approved) throw new AgentToolError('REJECTED', 'the user rejected this command')
+  // 风险分级 → 执行决策：auto 放行只读与（受信任开关约束的）常规命令，critical 永不执行。
+  const outcome = resolveCommandDecision({
+    command,
+    policy: context.commandPolicy,
+    allowPatterns: context.commandAllowPatterns,
+    denyPatterns: context.commandDenyPatterns,
+  })
+  if (outcome.decision === 'block') {
+    throw new AgentToolError('COMMAND_BLOCKED', `this command is refused by the safety policy (${outcome.reason}). Do not retry a reworded variant; use ask_user to ask the human to run it manually.`, { riskLevel: outcome.level })
+  }
+  if (outcome.decision === 'ask') {
+    const approved = await context.requestApproval({ command, cwd: cwd.relative || '.', timeoutSec, danger: outcome.level === 'dangerous', shell: context.shellLabel })
+    if (!approved) throw new AgentToolError('REJECTED', 'the user rejected this command')
+  }
 
   const result = await context.runCommand({
     command,
@@ -114,11 +131,37 @@ async function runAppTool(name: string, args: Record<string, unknown>, context: 
   }
 }
 
+/** 计划工具无副作用：校验后原样回显，结构化 items 由界面渲染成清单。 */
+async function updatePlanTool(args: Record<string, unknown>): Promise<BuiltinToolResult> {
+  const rawItems = Array.isArray(args.items) ? args.items : null
+  if (!rawItems || rawItems.length === 0) throw new AgentToolError('INVALID_ARGS', 'items is required and must not be empty')
+  if (rawItems.length > 30) throw new AgentToolError('INVALID_ARGS', 'a plan supports at most 30 items')
+  const items: Array<{ content: string; status: string }> = []
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') throw new AgentToolError('INVALID_ARGS', 'each plan item must be an object')
+    const item = raw as Record<string, unknown>
+    const content = typeof item.content === 'string' ? item.content.trim() : ''
+    if (!content) throw new AgentToolError('INVALID_ARGS', 'each plan item needs non-empty content')
+    const status = item.status === 'pending' || item.status === 'in_progress' || item.status === 'done' ? item.status : null
+    if (!status) throw new AgentToolError('INVALID_ARGS', 'each plan item status must be pending, in_progress or done')
+    items.push({ content: content.slice(0, 200), status })
+  }
+  const done = items.filter((item) => item.status === 'done').length
+  const inProgress = items.filter((item) => item.status === 'in_progress').map((item) => item.content)
+  return {
+    ok: true,
+    summary: `${done}/${items.length} done${inProgress.length === 1 ? ` · ${inProgress[0]}` : ''}`,
+    detail: items.map((item) => `[${item.status}] ${item.content}`).join('\n'),
+    data: { ok: true, plan: items },
+  }
+}
+
 export async function executeLocalAgentTool(name: string, args: Record<string, unknown>, context: LocalAgentToolContext): Promise<BuiltinToolResult> {
   const spec = LOCAL_AGENT_TOOL_SPEC_BY_NAME.get(name)
   if (!spec) throw new AgentToolError('UNKNOWN_TOOL', `unknown tool: ${name}`)
   if (spec.source === 'app') return await runAppTool(name, args, context)
   if (name === 'run_command') return await runCommandTool(args, context)
   if (name === 'ask_user') return await askUserTool(args, context)
+  if (name === 'update_plan') return await updatePlanTool(args)
   return await executeFileTool(name, args, context.projectPath, context.maxFileWriteBytes, context.exclusions, context.locale)
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -96,14 +97,53 @@ export async function writeTextFile(projectPath: string, relativePath: string, c
   const state = await readTextState(projectPath, relativePath)
   if (!state) throw new AgentToolError('FILE_NOT_FOUND', `${relativePath} does not exist`)
   if (typeof expectedMtimeMs === 'number' && Math.abs(state.mtimeMs - expectedMtimeMs) > 0.001) {
-    throw new AgentToolError('PRECONDITION_FAILED', `${relativePath} changed on disk; re-read and retry`)
+    throw new AgentToolError('FILE_CHANGED', `${relativePath} changed on disk; re-read and retry`, { currentSha256: state.sha256 })
   }
   assertTextSize(content)
   const { target } = await resolveExistingTarget(projectPath, relativePath)
   const nextContent = state.hadBom ? `\uFEFF${content}` : content
-  await fs.writeFile(target, nextContent, { encoding: 'utf-8' })
+  await writeFileAtomic(target, nextContent)
   const stat = await fs.stat(target)
   return { size: stat.size, mtimeMs: stat.mtimeMs }
+}
+
+/**
+ * 乐观并发写：执行时重算当前文件 sha，与 expectedSha256 不符即 FILE_CHANGED。
+ * 用户/IDE/其他进程在「读」与「写」之间改过文件时，Agent 覆盖不掉。
+ */
+export async function writeTextFileChecked(projectPath: string, relativePath: string, content: string, expectedSha256: string): Promise<{ size: number; mtimeMs: number; previous: AgentTextState }> {
+  const state = await readTextState(projectPath, relativePath)
+  if (!state) throw new AgentToolError('FILE_NOT_FOUND', `${relativePath} does not exist`)
+  if (state.sha256 !== expectedSha256) {
+    throw new AgentToolError('FILE_CHANGED', `${relativePath} changed since it was read (sha differs); re-read the file, understand the difference, then retry`, { currentSha256: state.sha256, expectedSha256, size: state.size })
+  }
+  assertTextSize(content)
+  const { target } = await resolveExistingTarget(projectPath, relativePath)
+  const nextContent = state.hadBom ? `\uFEFF${content}` : content
+  await writeFileAtomic(target, nextContent)
+  const stat = await fs.stat(target)
+  return { size: stat.size, mtimeMs: stat.mtimeMs, previous: state }
+}
+
+/** 临时文件 + rename 的原子替换；Windows 上 rename 不覆盖已存在文件时回退 rm+rename。 */
+async function writeFileAtomic(target: string, content: string): Promise<void> {
+  const temporary = `${target}.agent-tmp-${process.pid}-${randomUUID()}`
+  await fs.writeFile(temporary, content, { encoding: 'utf-8' })
+  try {
+    await fs.rename(temporary, target)
+  } catch (error) {
+    if (process.platform !== 'win32') {
+      await fs.rm(temporary, { force: true }).catch(() => undefined)
+      throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+    }
+    await fs.rm(target, { force: true }).catch(() => undefined)
+    try {
+      await fs.rename(temporary, target)
+    } catch (retryError) {
+      await fs.rm(temporary, { force: true }).catch(() => undefined)
+      throw new AgentToolError('FILE_ERROR', retryError instanceof Error ? retryError.message : String(retryError))
+    }
+  }
 }
 
 export async function createTextFile(projectPath: string, relativePath: string, content: string): Promise<{ size: number; mtimeMs: number }> {
@@ -211,6 +251,10 @@ export interface RgSearchArgsInput {
   query: string
   includeGlobs?: string[]
   caseSensitive?: boolean
+  /** true = 按正则解析 query；默认精确文本。 */
+  regex?: boolean
+  /** true = 只返回命中文件列表（rg -l）。 */
+  filesOnly?: boolean
   exclusions: AgentExclusions
 }
 
@@ -221,7 +265,7 @@ export function buildRgSearchArgs(options: RgSearchArgsInput): string[] {
     '--no-heading',
     '--color',
     'never',
-    '--fixed-strings',
+    ...(options.regex ? [] : ['--fixed-strings']),
     '--hidden',
     '--no-ignore',
     // 超长行（压缩产物/单行日志）截断输出，避免缓冲区和解析被拖慢。
@@ -233,6 +277,7 @@ export function buildRgSearchArgs(options: RgSearchArgsInput): string[] {
     '200',
     ...rgExcludeGlobs(options.exclusions),
     ...(options.includeGlobs ?? []).flatMap((glob) => ['--glob', glob]),
+    ...(options.filesOnly ? ['--files-with-matches'] : []),
     '--',
     options.query,
     '.',
@@ -260,12 +305,17 @@ function runRg(projectPath: string, args: string[]): Promise<string> {
         resolve(stdout)
         return
       }
-      reject(new AgentToolError('FILE_ERROR', stderr.trim() || error.message))
+      const stderrText = stderr.trim()
+      if (/regex parse error|error: unknown escape|repetition operator missing/i.test(stderrText)) {
+        reject(new AgentToolError('INVALID_REGEX', stderrText.split(/\r?\n/).slice(0, 4).join(' ').slice(0, 400)))
+        return
+      }
+      reject(new AgentToolError('FILE_ERROR', stderrText || error.message))
     })
   })
 }
 
-export async function searchProjectText(projectPath: string, query: string, options: { includeGlobs?: string[]; caseSensitive?: boolean; exclusions: AgentExclusions }): Promise<{ matches: string[]; totalMatches: number; fileCount: number; limited: boolean }> {
+export async function searchProjectText(projectPath: string, query: string, options: { includeGlobs?: string[]; caseSensitive?: boolean; regex?: boolean; filesOnly?: boolean; exclusions: AgentExclusions }): Promise<{ matches: string[]; totalMatches: number; fileCount: number; limited: boolean }> {
   const root = await resolveRoot(projectPath)
   const args = buildRgSearchArgs({ ...options, query })
   const stdout = await runRg(root, args)
@@ -274,12 +324,22 @@ export async function searchProjectText(projectPath: string, query: string, opti
   let totalMatches = 0
   for (const line of stdout.split(/\r?\n/)) {
     if (!line) continue
+    if (options.filesOnly) {
+      // -l 输出为纯文件路径列表。
+      files.add(line.replace(/\\/g, '/').replace(/^\.\//, ''))
+      continue
+    }
     const match = /^(.*?):(\d+):(\d+):(.*)$/.exec(line)
     if (!match) continue
     totalMatches += 1
     const relative = match[1].replace(/\\/g, '/').replace(/^\.\//, '')
     files.add(relative)
     if (matches.length < MAX_SEARCH_MATCHES) matches.push(`${relative}:${match[2]}:${match[3]}: ${match[4].trim().slice(0, 220)}`)
+  }
+  if (options.filesOnly) {
+    const list = [...files]
+    const capped = list.slice(0, 200)
+    return { matches: capped, totalMatches: list.length, fileCount: list.length, limited: list.length > capped.length }
   }
   return {
     matches,

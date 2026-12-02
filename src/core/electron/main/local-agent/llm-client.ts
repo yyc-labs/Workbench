@@ -1,76 +1,46 @@
-import type { LocalAgentChatMessage, LocalAgentModelConfig, LocalAgentTokenUsage } from '../../../shared/localAgent/types'
+import type { LocalAgentTokenUsage } from '../../../shared/localAgent/types'
+import { requestAnthropicCompletion } from './providers/anthropicMessages'
+import {
+  asRecord,
+  type ChatCompletionInput,
+  type ChatStreamToolCall,
+  createSseDataReader,
+  isRetryableStatus,
+  type LlmChatMessage,
+  type LlmChatResult,
+  LlmRequestError,
+  type LlmStreamSnapshot,
+  type LlmToolCall,
+  logBodyExcerpt,
+  type ParsedChatResult,
+  parseMaybeJson,
+  parseTokenField,
+  readErrorMessage,
+  resolveApiKey,
+  retryDelayMs,
+  sleep,
+} from './providers/shared'
 
-export type LlmChatMessage = LocalAgentChatMessage
-
-export interface LlmToolCall {
-  id: string
-  name: string
-  arguments: string
-}
-
-export interface LlmChatResult {
-  content: string
-  /** 模型思考内容（DeepSeek reasoning_content 等）；不支持推理的模型为空。 */
-  reasoning?: string
-  toolCalls: LlmToolCall[]
-  finishReason: string | null
-  usage?: LocalAgentTokenUsage
-  /** 上游返回的响应 id / 实际模型名，便于以后排查与统计。 */
-  responseId?: string
-  responseModel?: string
-  responseCreated?: number
-  systemFingerprint?: string
-  /** 上游原始 usage 对象（含各家自定义字段，如 cost / safety_tokens），原样留存备查。 */
-  rawUsage?: Record<string, unknown>
-  /** 本次请求总耗时与首块到达时间（流式下近似首 token 时延）。 */
-  durationMs: number
-  firstTokenMs: number | null
-  /** 首个非空正文增量的时延；推理模型可据此区分「首块」和「真正出字」。 */
-  firstContentMs?: number | null
-  /** 首个非空思考增量的时延。 */
-  firstReasoningMs?: number | null
-  /** 流式读取到的网络块数量与最大块间隔，用于诊断是网关分批还是渲染掉帧。 */
-  streamChunks?: number
-  streamMaxGapMs?: number
-}
+export type { ChatCompletionInput, ChatStreamToolCall, LlmChatMessage, LlmChatResult, LlmRequestFailureKind, LlmStreamSnapshot, LlmToolCall, ParsedChatResult } from './providers/shared'
+export { asRecord, createSseDataReader, LlmRequestError, logBodyExcerpt, parseMaybeJson, parseTokenField, readErrorMessage, resolveApiKey } from './providers/shared'
 
 const DEFAULT_TIMEOUT_MS = 180_000
-const MAX_LOG_BODY_CHARS = 2_000
+/** 仅「尚未收到任何流内容」的请求级失败才自动重试。 */
+const MAX_REQUEST_RETRIES = 2
 
-export type LlmRequestFailureKind = 'http' | 'timeout' | 'network' | 'aborted'
-
-/** 模型调用失败的结构化信息，供 journal 落盘后排查（不改变原错误语义）。 */
-export class LlmRequestError extends Error {
-  readonly kind: LlmRequestFailureKind
-  readonly status?: number
-  readonly retried: boolean
-  readonly bodyExcerpt?: string
-  readonly durationMs: number
-
-  constructor(message: string, info: { kind: LlmRequestFailureKind; status?: number; retried?: boolean; bodyExcerpt?: string; durationMs: number }) {
-    super(message)
-    this.name = 'LlmRequestError'
-    this.kind = info.kind
-    this.status = info.status
-    this.retried = info.retried ?? false
-    this.bodyExcerpt = info.bodyExcerpt
-    this.durationMs = info.durationMs
+export function createChatStreamState() {
+  return {
+    content: '',
+    reasoning: '',
+    toolCalls: new Map<number, ChatStreamToolCall>(),
+    finishReason: null as string | null,
+    usage: undefined as LocalAgentTokenUsage | undefined,
+    responseId: undefined as string | undefined,
+    responseModel: undefined as string | undefined,
+    responseCreated: undefined as number | undefined,
+    systemFingerprint: undefined as string | undefined,
+    rawUsage: undefined as Record<string, unknown> | undefined,
   }
-}
-
-function logBodyExcerpt(raw: string): string | undefined {
-  const text = raw.trim()
-  if (!text) return undefined
-  return text.length > MAX_LOG_BODY_CHARS ? `${text.slice(0, MAX_LOG_BODY_CHARS)}…` : text
-}
-
-function parseTokenField(value: unknown): number | undefined {
-  const num = Number(value)
-  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : undefined
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined
 }
 
 /** openai_chat 用 prompt/completion_tokens，兼容 input/output_tokens、缓存与推理 token 的常见字段。 */
@@ -99,55 +69,7 @@ function toChatCompletionsUrl(baseUrl: string): string {
   return /\/chat\/completions$/i.test(trimmed) ? trimmed : `${trimmed}/chat/completions`
 }
 
-function resolveApiKey(model: LocalAgentModelConfig): string {
-  return model.apiKey?.trim() || (model.apiKeyEnv ? (process.env[model.apiKeyEnv] ?? '').trim() : '')
-}
-
-function readErrorMessage(body: unknown, status: number): string {
-  if (body && typeof body === 'object' && 'error' in body) {
-    const error = (body as { error?: unknown }).error
-    if (typeof error === 'string') return error
-    if (error && typeof error === 'object' && 'message' in error) {
-      const message = (error as { message?: unknown }).message
-      if (typeof message === 'string') return message
-    }
-  }
-  return `Upstream request failed with status ${status}`
-}
-
-function parseMaybeJson(raw: string): unknown {
-  if (!raw) return null
-  try {
-    return JSON.parse(raw)
-  } catch {
-    return raw
-  }
-}
-
-export interface ChatStreamToolCall {
-  id: string
-  name: string
-  arguments: string
-}
-
-export interface ChatStreamState {
-  content: string
-  reasoning: string
-  toolCalls: Map<number, ChatStreamToolCall>
-  finishReason: string | null
-  usage?: LocalAgentTokenUsage
-  responseId?: string
-  responseModel?: string
-  responseCreated?: number
-  systemFingerprint?: string
-  rawUsage?: Record<string, unknown>
-}
-
-export function createChatStreamState(): ChatStreamState {
-  return { content: '', reasoning: '', toolCalls: new Map(), finishReason: null }
-}
-
-function applyToolCallDelta(state: ChatStreamState, rawCalls: unknown): void {
+function applyToolCallDelta(state: ReturnType<typeof createChatStreamState>, rawCalls: unknown): void {
   if (!Array.isArray(rawCalls)) return
   rawCalls.forEach((raw, fallbackIndex) => {
     if (!raw || typeof raw !== 'object') return
@@ -167,7 +89,7 @@ function applyToolCallDelta(state: ChatStreamState, rawCalls: unknown): void {
 }
 
 /** 处理一条 SSE data 负载（已去掉 data: 前缀）；返回 false 表示收到 [DONE]。 */
-export function applyChatStreamPayload(state: ChatStreamState, payload: string): boolean {
+export function applyChatStreamPayload(state: ReturnType<typeof createChatStreamState>, payload: string): boolean {
   if (payload === '[DONE]') return false
   let body: unknown
   try {
@@ -195,32 +117,7 @@ export function applyChatStreamPayload(state: ChatStreamState, payload: string):
   return true
 }
 
-/** 按行切分 SSE 文本流，把 data: 负载交给回调；chunk 边界可能切断行，内部按需缓存。 */
-export function createSseDataReader(onPayload: (payload: string) => boolean): (chunk: string) => void {
-  let buffer = ''
-  let done = false
-  return (chunk) => {
-    if (done) return
-    buffer += chunk
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() ?? ''
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed.startsWith('data:')) continue
-      const payload = trimmed.slice(5).trim()
-      if (!payload) continue
-      if (!onPayload(payload)) {
-        done = true
-        return
-      }
-    }
-  }
-}
-
-/** 解析结果（不含耗时字段，由调用方补 timing）。 */
-type ParsedChatResult = Omit<LlmChatResult, 'durationMs' | 'firstTokenMs'>
-
-function streamStateToResult(state: ChatStreamState): ParsedChatResult {
+function streamStateToResult(state: ReturnType<typeof createChatStreamState>): ParsedChatResult {
   const toolCalls: LlmToolCall[] = [...state.toolCalls.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([, call]) => ({ id: call.id, name: call.name, arguments: call.arguments }))
@@ -274,13 +171,6 @@ function parseChatCompletionBody(body: unknown, status: number): ParsedChatResul
   }
 }
 
-/** 流式快照：正文/思考为完整累计值，工具参数只给进度（参数本身不预览）。 */
-export interface LlmStreamSnapshot {
-  content: string
-  reasoning: string
-  toolCalls: ReadonlyArray<{ id: string; name: string; arguments: number; target?: string }>
-}
-
 /** 参数是尚未闭合的 JSON，用正则尽力抠出首个目标字段；抠不到就等下一块。 */
 function extractStreamToolTarget(name: string, args: string): string | undefined {
   const keys = name === 'run_command' ? ['command'] : name === 'search_text' ? ['path', 'query'] : ['path']
@@ -296,7 +186,7 @@ function extractStreamToolTarget(name: string, args: string): string | undefined
   return undefined
 }
 
-function streamToolSnapshot(state: ChatStreamState): LlmStreamSnapshot['toolCalls'] {
+function streamToolSnapshot(state: ReturnType<typeof createChatStreamState>): LlmStreamSnapshot['toolCalls'] {
   return [...state.toolCalls.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([, call]) => ({
@@ -307,32 +197,31 @@ function streamToolSnapshot(state: ChatStreamState): LlmStreamSnapshot['toolCall
     }))
 }
 
-export interface ChatCompletionInput {
-  model: LocalAgentModelConfig
-  messages: LlmChatMessage[]
-  tools: readonly unknown[]
-  signal: AbortSignal
-  timeoutMs?: number
-  /** 流式增量回调：每次网络块后按实际变化推送完整快照，由调用方节流渲染。 */
-  onStreamSnapshot?: (snapshot: LlmStreamSnapshot) => void
-}
-
 /**
  * 思考内容只在构建请求时并入正文位：上游兼容端点普遍不认识 reasoning 字段，直接发会被拒；
  * 而模型若看不到自己的推理，就会反复重查同一批文件来重建结论。
  */
 export function buildWireMessages(messages: LlmChatMessage[]): Array<Record<string, unknown>> {
   return messages.map((message) => {
-    const { reasoning, ...rest } = message
-    if (!reasoning?.trim()) return rest
-    return { ...rest, content: rest.content.trim() ? `${reasoning}\n\n${rest.content}` : reasoning }
+    const { reasoning, thinkingBlocks: _thinkingBlocks, images: _images, imageData, ...rest } = message
+    const text = reasoning?.trim() ? (rest.content.trim() ? `${reasoning}\n\n${rest.content}` : reasoning) : rest.content
+    // 带图消息用 content blocks：文本 + image_url；纯文本仍是字符串。
+    if (imageData?.length) {
+      return {
+        ...rest,
+        content: [{ type: 'text', text: text.trim() || ' ' }, ...imageData.map((image) => ({ type: 'image_url', image_url: { url: image.dataUrl } }))],
+      }
+    }
+    return text.trim() === rest.content ? rest : { ...rest, content: text }
   })
 }
 
 export async function requestChatCompletion(input: ChatCompletionInput): Promise<LlmChatResult> {
-  if (input.model.protocol !== 'openai_chat') {
-    throw new Error(`Local Agent currently supports openai_chat models only (got ${input.model.protocol}).`)
-  }
+  if (input.model.protocol === 'anthropic_messages') return await requestAnthropicCompletion(input)
+  return await requestOpenAiChat(input)
+}
+
+async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatResult> {
   const endpoint = toChatCompletionsUrl(input.model.baseUrl)
   const apiKey = resolveApiKey(input.model)
   const headers: Record<string, string> = { 'content-type': 'application/json' }
@@ -357,6 +246,7 @@ export async function requestChatCompletion(input: ChatCompletionInput): Promise
         tools: input.tools.length > 0 ? input.tools : undefined,
         tool_choice: input.tools.length > 0 ? 'auto' : undefined,
         temperature: input.model.temperature,
+        max_tokens: input.model.maxTokens && input.model.maxTokens > 0 ? input.model.maxTokens : undefined,
         stream: true,
         stream_options: includeUsageOption ? { include_usage: true } : undefined,
       }),
@@ -364,20 +254,43 @@ export async function requestChatCompletion(input: ChatCompletionInput): Promise
 
   let retried = false
   try {
-    let response = await send(true)
-    if (!response.ok) {
-      const raw = await response.text()
-      // 部分兼容网关不认 stream_options；仅在明确指向该参数时去掉重试一次。
-      if (response.status === 400 && /stream_options/i.test(raw)) {
-        retried = true
-        response = await send(false)
-        if (!response.ok) {
-          const retryRaw = await response.text()
-          throw new LlmRequestError(readErrorMessage(parseMaybeJson(retryRaw), response.status), { kind: 'http', status: response.status, retried, bodyExcerpt: logBodyExcerpt(retryRaw), durationMs: Date.now() - startedAt })
+    // 请求级重试只发生在「连接/状态」阶段；一旦进入流式（可能已有内容）就不再重发，避免内容拼接与工具歧义。
+    let response: Response | null = null
+    for (let attempt = 0; ; attempt += 1) {
+      let attemptResponse: Response
+      try {
+        attemptResponse = await send(true)
+      } catch (error) {
+        if (input.signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error
+        if (attempt < MAX_REQUEST_RETRIES) {
+          if ((await sleep(retryDelayMs(attempt, null), input.signal)) === 'aborted') throw error
+          retried = true
+          continue
         }
-      } else {
-        throw new LlmRequestError(readErrorMessage(parseMaybeJson(raw), response.status), { kind: 'http', status: response.status, retried, bodyExcerpt: logBodyExcerpt(raw), durationMs: Date.now() - startedAt })
+        throw error
       }
+      if (attemptResponse.ok) {
+        response = attemptResponse
+        break
+      }
+      let raw = await attemptResponse.text()
+      if (attemptResponse.status === 400 && /stream_options/i.test(raw)) {
+        retried = true
+        attemptResponse = await send(false)
+        if (attemptResponse.ok) {
+          response = attemptResponse
+          break
+        }
+        raw = await attemptResponse.text()
+      }
+      if (isRetryableStatus(attemptResponse.status) && attempt < MAX_REQUEST_RETRIES) {
+        if ((await sleep(retryDelayMs(attempt, attemptResponse.headers.get('retry-after')), input.signal)) === 'aborted') {
+          throw new LlmRequestError(readErrorMessage(parseMaybeJson(raw), attemptResponse.status), { kind: 'http', status: attemptResponse.status, retried, bodyExcerpt: logBodyExcerpt(raw), durationMs: Date.now() - startedAt })
+        }
+        retried = true
+        continue
+      }
+      throw new LlmRequestError(readErrorMessage(parseMaybeJson(raw), attemptResponse.status), { kind: 'http', status: attemptResponse.status, retried, bodyExcerpt: logBodyExcerpt(raw), durationMs: Date.now() - startedAt })
     }
 
     const contentType = response.headers.get('content-type') ?? ''
@@ -405,26 +318,32 @@ export async function requestChatCompletion(input: ChatCompletionInput): Promise
     let maxGapMs = 0
     let lastChunkAt: number | null = null
     let notifiedSignature = ''
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value?.byteLength) continue
-      const now = Date.now()
-      if (firstChunkAt === null) firstChunkAt = now
-      else if (lastChunkAt !== null) maxGapMs = Math.max(maxGapMs, now - lastChunkAt)
-      lastChunkAt = now
-      chunks += 1
-      feed(decoder.decode(value, { stream: true }))
-      if (state.content && firstContentAt === null) firstContentAt = now
-      if (state.reasoning && firstReasoningAt === null) firstReasoningAt = now
-      if (input.onStreamSnapshot) {
-        const toolCalls = streamToolSnapshot(state)
-        const signature = `${state.content.length}|${state.reasoning.length}|${toolCalls.map((call) => `${call.name}:${call.arguments}`).join(',')}`
-        if (signature !== notifiedSignature) {
-          notifiedSignature = signature
-          input.onStreamSnapshot({ content: state.content, reasoning: state.reasoning, toolCalls })
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value?.byteLength) continue
+        const now = Date.now()
+        if (firstChunkAt === null) firstChunkAt = now
+        else if (lastChunkAt !== null) maxGapMs = Math.max(maxGapMs, now - lastChunkAt)
+        lastChunkAt = now
+        chunks += 1
+        feed(decoder.decode(value, { stream: true }))
+        if (state.content && firstContentAt === null) firstContentAt = now
+        if (state.reasoning && firstReasoningAt === null) firstReasoningAt = now
+        if (input.onStreamSnapshot) {
+          const toolCalls = streamToolSnapshot(state)
+          const signature = `${state.content.length}|${state.reasoning.length}|${toolCalls.map((call) => `${call.name}:${call.arguments}`).join(',')}`
+          if (signature !== notifiedSignature) {
+            notifiedSignature = signature
+            input.onStreamSnapshot({ content: state.content, reasoning: state.reasoning, toolCalls })
+          }
         }
       }
+    } catch (error) {
+      const streamedSomething = Boolean(state.content || state.reasoning || state.toolCalls.size)
+      if (input.signal.aborted) throw new LlmRequestError('cancelled', { kind: 'aborted', retried, durationMs: Date.now() - startedAt, partialStream: streamedSomething })
+      throw new LlmRequestError(error instanceof Error ? error.message : String(error), { kind: 'network', retried, durationMs: Date.now() - startedAt, partialStream: streamedSomething })
     }
     // 收尾：补上流末尾没有换行的最后一行 data。
     feed('\n')

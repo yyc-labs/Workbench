@@ -1,6 +1,6 @@
 import { type UtilityProcess, utilityProcess } from 'electron'
 import type { ApprovalRequest } from '../../../shared/approval/types'
-import type { LocalAgentRunEvent, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
+import type { LocalAgentCommandPolicySnapshot, LocalAgentRunEvent, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
 import type { ApprovalService } from '../approval/approval-service'
 import type { LocalAgentAppToolExecutor, LocalAgentMainToWorker, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest, LocalAgentWorkerToMain } from './protocol'
 
@@ -30,6 +30,10 @@ type WorkerHandle = {
   expectedExit: boolean
   /** In-flight run_command executions (AbortController per call). */
   commands: Map<string, AbortController>
+  /** In-flight steer acknowledgements: requestId -> resolve. */
+  steers: Map<string, (result: { accepted: boolean; reason?: string }) => void>
+  /** worker 启动窗口内到达的策略更新：start-result 后补发，避免启动瞬间的切换丢失。 */
+  pendingPolicy: LocalAgentCommandPolicySnapshot | null
 }
 
 export interface LocalAgentSupervisorDependencies {
@@ -37,6 +41,8 @@ export interface LocalAgentSupervisorDependencies {
   getUserDataPath: () => string
   emitEvent: (event: LocalAgentRunEvent) => void
   onInterrupted: (projectId: string, runId: string, reason: string) => void
+  /** 首次观察到某 run 进入终态：服务层据此释放占槽并推进队列（worker 已保证终态事件只发一次）。 */
+  onRunTerminal?: (projectId: string, runId: string) => void
   /** 公共审批通道：worker 的审批请求经主进程广播给窗口并回收决定。 */
   approvals: ApprovalService
   /** app 工具在主进程执行，worker 通过消息代理调用。 */
@@ -86,8 +92,18 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       case 'start-result':
         if (message.ok && handle.lastFinalRunId !== message.runId) {
           handle.activeRunId = message.runId
+          if (handle.pendingPolicy) {
+            try {
+              handle.child.postMessage({ type: 'policy-update', runId: message.runId, policy: handle.pendingPolicy } satisfies LocalAgentMainToWorker)
+            } catch {
+              // worker 已退出：这条 run 会按启动失败/中断处理，丢掉策略补发即可。
+            }
+            handle.pendingPolicy = null
+          }
         } else if (message.ok) {
+          // start-result 晚于终态事件到达：槽位没有登记，但服务层的占槽记录必须释放，否则队列卡死。
           scheduleIdleShutdown(handle)
+          dependencies.onRunTerminal?.(handle.projectId, message.runId)
         }
         resolveDropPendingStart(handle, message.ok ? { ok: true, runId: message.runId, threadId: message.threadId } : { ok: false, error: message.error })
         return
@@ -99,11 +115,13 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
           dependencies.approvals.discard(message.event.approvalId)
         }
         if (message.event.kind === 'status' && (message.event.status === 'success' || message.event.status === 'failed' || message.event.status === 'cancelled' || message.event.status === 'undone' || message.event.status === 'stalled')) {
+          const released = handle.activeRunId === message.event.runId
           handle.activeRunId = null
           handle.lastFinalRunId = message.event.runId
           for (const approvalId of handle.approvals.keys()) dependencies.approvals.discard(approvalId)
           handle.approvals.clear()
           scheduleIdleShutdown(handle)
+          if (released) dependencies.onRunTerminal?.(handle.projectId, message.event.runId)
         }
         return
       case 'app-tool-call': {
@@ -191,6 +209,14 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
         handle.commands.get(message.callId)?.abort()
         return
       }
+      case 'steer-result': {
+        const settle = handle.steers.get(message.requestId)
+        if (settle) {
+          handle.steers.delete(message.requestId)
+          settle({ accepted: message.accepted, reason: message.reason })
+        }
+        return
+      }
       case 'fatal':
         if (handle.pendingStart) resolveDropPendingStart(handle, { ok: false, error: message.error })
         return
@@ -218,6 +244,8 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     handle.approvals.clear()
     for (const controller of handle.commands.values()) controller.abort()
     handle.commands.clear()
+    for (const settle of handle.steers.values()) settle({ accepted: false, reason: 'no-worker' })
+    handle.steers.clear()
     dependencies.releaseShells?.(handle.projectId)
     if (workers.get(handle.projectId) === handle) {
       workers.delete(handle.projectId)
@@ -248,6 +276,8 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       idleTimer: null,
       expectedExit: false,
       commands: new Map(),
+      steers: new Map(),
+      pendingPolicy: null,
     }
     handle.readyTimer = setTimeout(() => {
       if (handle.readySettled) return
@@ -299,12 +329,51 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     })
   }
 
-  function cancel(projectId: string): boolean {
+  /** 转发 steering 注入并等 worker 回执；worker 失联时 5s 超时按拒收处理。 */
+  function steer(projectId: string, runId: string | undefined, text: string): Promise<{ accepted: boolean; reason?: string }> {
+    const handle = workers.get(projectId)
+    if (!handle) return Promise.resolve({ accepted: false, reason: 'no-worker' })
+    const requestId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    return new Promise((resolve) => {
+      let settled = false
+      const settle = (result: { accepted: boolean; reason?: string }) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        handle.steers.delete(requestId)
+        resolve(result)
+      }
+      const timer = setTimeout(() => settle({ accepted: false, reason: 'timeout' }), 5_000)
+      handle.steers.set(requestId, settle)
+      try {
+        handle.child.postMessage({ type: 'steer', requestId, runId, text } satisfies LocalAgentMainToWorker)
+      } catch {
+        settle({ accepted: false, reason: 'no-worker' })
+      }
+    })
+  }
+
+  /** 把最新命令策略推给所有在跑的 worker；启动中的 worker 先暂存，start-result 后补发。 */
+  function applyPolicy(policy: LocalAgentCommandPolicySnapshot): void {
+    for (const handle of workers.values()) {
+      if (handle.activeRunId) {
+        try {
+          handle.child.postMessage({ type: 'policy-update', runId: handle.activeRunId, policy } satisfies LocalAgentMainToWorker)
+        } catch {
+          // worker 正在退出，运行侧自然不会再发起新命令。
+        }
+        continue
+      }
+      if (handle.pendingStart) handle.pendingPolicy = policy
+    }
+  }
+
+  function cancel(projectId: string, runId?: string): boolean {
     const handle = workers.get(projectId)
     if (!handle) return false
     if (!handle.activeRunId && !handle.pendingStart) return false
     for (const controller of handle.commands.values()) controller.abort()
-    handle.child.postMessage({ type: 'cancel' } satisfies LocalAgentMainToWorker)
+    handle.child.postMessage({ type: 'cancel', runId } satisfies LocalAgentMainToWorker)
     return true
   }
 
@@ -324,6 +393,8 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
   return {
     start,
     cancel,
+    steer,
+    applyPolicy,
     hasActiveRun,
     disposeAll,
   }

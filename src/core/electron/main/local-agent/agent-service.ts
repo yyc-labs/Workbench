@@ -1,9 +1,13 @@
+import { randomUUID } from 'node:crypto'
+import { isActiveLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
+import type { LocalAgentCheckpointPreview, LocalAgentCheckpointRestoreResult } from '../../../shared/localAgent/types'
 import {
   DEFAULT_LOCAL_AGENT_CONFIG,
   DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW,
   type LocalAgentChatMessage,
   type LocalAgentCompressResult,
   type LocalAgentConfig,
+  type LocalAgentImageAttachment,
   type LocalAgentImportResult,
   type LocalAgentImportSource,
   type LocalAgentLocale,
@@ -11,9 +15,11 @@ import {
   type LocalAgentModelConfig,
   type LocalAgentRunDetail,
   type LocalAgentRunEvent,
+  type LocalAgentRunStatus,
   type LocalAgentRunSummary,
   type LocalAgentStartRunRequest,
   type LocalAgentStartRunResult,
+  type LocalAgentSteerResult,
   type LocalAgentUndoResult,
   localAgentModelFromGatewayProvider,
   normalizeLocalAgentConfig,
@@ -24,6 +30,7 @@ import type { ApprovalService } from '../approval/approval-service'
 import { translateMain } from '../mainI18n'
 import { EXCLUDED_DIRECTORIES, EXCLUDED_FILES } from '../project-file/shared'
 import { createLocalAgentSupervisor } from './agent-supervisor'
+import { captureRunCheckpoint, previewCheckpointRestore, pruneOrphanCheckpoints, restoreCheckpointFiles } from './checkpoint'
 import { buildCompressionRequest, buildSummaryMessage, estimateMessagesTokens, planContextCompression, rescaleUsageAfterCompression } from './context-compression'
 import { type AgentExclusions, deleteTextFile, readTextState, writeTextFile } from './file-ops'
 import { requestChatCompletion } from './llm-client'
@@ -49,6 +56,9 @@ export interface LocalAgentServiceDependencies {
 
 export type LocalAgentService = ReturnType<typeof createLocalAgentService>
 
+const MAX_IMAGE_ATTACHMENTS = 4
+const SUPPORTED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -67,14 +77,32 @@ function buildLegacyContext(messages: LocalAgentMessage[]): LocalAgentChatMessag
   return context.slice(-40)
 }
 
+function buildRunTitle(prompt: string): string {
+  const line = prompt
+    .split(/\r?\n/)
+    .map((value) => value.trim())
+    .find(Boolean)
+  return (line ?? 'Agent run').slice(0, 80)
+}
+
 export function createLocalAgentService(dependencies: LocalAgentServiceDependencies) {
   const repository = createLocalAgentRunRepository(dependencies.getUserDataPath)
+  /** 队列内存索引（projectId → runId 顺序）：磁盘 queued-request.json 才是事实来源，这里只是快速索引。 */
+  const queueIndex = new Map<string, string[]>()
+  /** 已派发的占槽 run（projectId → runId）：覆盖「worker 尚未回报终态」的窗口，waiting-approval 同样占槽。 */
+  const activeProjectRuns = new Map<string, string>()
+  const pumpingProjects = new Set<string>()
+
   const supervisor = createLocalAgentSupervisor({
     workerPath: dependencies.workerPath,
     getUserDataPath: dependencies.getUserDataPath,
     emitEvent: dependencies.emitEvent,
     onInterrupted: (projectId, runId, reason) => {
       void markInterrupted(projectId, runId, reason)
+    },
+    onRunTerminal: (projectId, runId) => {
+      if (activeProjectRuns.get(projectId) === runId) activeProjectRuns.delete(projectId)
+      schedulePumpAfterTerminal(projectId)
     },
     approvals: dependencies.approvals,
     appTools: dependencies.appTools,
@@ -83,14 +111,41 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     releaseShells: dependencies.releaseShells,
   })
 
-  // 应用重启后内存里的运行已不存在：把遗留的 running/waiting-approval 标记为中断。
+  // 应用重启后内存里的运行已不存在：把遗留的活动态标记为中断；queued 项保留并重建队列索引。
   void (async () => {
     const runs = await repository.listRuns()
+    const interruptedProjects = new Set<string>()
     for (const run of runs) {
-      if (run.status !== 'running' && run.status !== 'waiting-approval') continue
+      if (run.status !== 'running' && run.status !== 'waiting-approval' && run.status !== 'retrying') continue
       const record = await repository.readRunRecord(run.projectId, run.id)
       if (!record) continue
       await repository.saveRunRecord({ ...run, status: 'failed', error: 'Interrupted by app restart.', endedAt: Date.now(), pendingApproval: undefined }, record.changes)
+      interruptedProjects.add(run.projectId)
+    }
+    const queuedRuns = runs.filter((run) => run.status === 'queued').sort((a, b) => (a.queuePosition ?? 0) - (b.queuePosition ?? 0) || a.startedAt - b.startedAt)
+    for (const run of queuedRuns) {
+      const list = queueIndex.get(run.projectId) ?? []
+      list.push(run.id)
+      queueIndex.set(run.projectId, list)
+    }
+    for (const projectId of new Set([...interruptedProjects, ...queueIndex.keys()])) {
+      void pump(projectId)
+    }
+    // 崩溃遗留的孤儿快照 ref 顺手清掉（每个项目一次 for-each-ref，非 git 目录静默跳过）。
+    const liveRunIds = new Map<string, Set<string>>()
+    for (const run of runs) {
+      const set = liveRunIds.get(run.projectId) ?? new Set<string>()
+      set.add(run.id)
+      liveRunIds.set(run.projectId, set)
+    }
+    for (const project of dependencies.loadConfig().projects) {
+      try {
+        const id = projectIdFromPath(project.path)
+        const live = liveRunIds.get(id)
+        await pruneOrphanCheckpoints(project.path, (runId) => live?.has(runId) ?? false)
+      } catch {
+        // ignore malformed projects or missing git
+      }
     }
   })().catch(() => undefined)
 
@@ -98,11 +153,13 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     try {
       const record = await repository.readRunRecord(projectId, runId)
       if (!record) return
-      if (record.summary.status !== 'running' && record.summary.status !== 'waiting-approval') return
+      if (record.summary.status !== 'running' && record.summary.status !== 'waiting-approval' && record.summary.status !== 'retrying') return
       const summary: LocalAgentRunSummary = { ...record.summary, status: 'failed', error: reason, endedAt: Date.now(), pendingApproval: undefined }
       await repository.saveRunRecord(summary, record.changes)
       await repository.appendJournal(projectId, runId, 'run.worker-exit', { error: reason })
       dependencies.emitEvent({ kind: 'status', projectId, runId, status: 'failed', step: summary.step, error: reason, changeCount: summary.changeCount })
+      if (activeProjectRuns.get(projectId) === runId) activeProjectRuns.delete(projectId)
+      schedulePumpAfterTerminal(projectId)
     } catch {
       // worker exit cleanup is best-effort
     }
@@ -114,16 +171,115 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   async function saveConfig(config: LocalAgentConfig): Promise<LocalAgentConfig> {
     const saved = await dependencies.updateConfig({ localAgent: normalizeLocalAgentConfig(config) })
-    return normalizeLocalAgentConfig(saved.localAgent)
+    const normalized = normalizeLocalAgentConfig(saved.localAgent)
+    // 正在跑的 run 立即换用新策略：只影响之后发起的命令，已挂起的审批保持原决定流程。
+    supervisor.applyPolicy({ commandPolicy: normalized.commandPolicy, commandAllowPatterns: [...normalized.commandAllowPatterns], commandDenyPatterns: [...normalized.commandDenyPatterns] })
+    return normalized
   }
 
   function resolveCompressionModel(config: LocalAgentConfig, latest: LocalAgentRunSummary): LocalAgentModelConfig | null {
     for (const id of [config.compression.modelId, latest.modelId, config.activeModelId]) {
       if (!id) continue
       const model = config.models.find((item) => item.id === id && item.enabled !== false)
-      if (model && model.protocol === 'openai_chat') return model
+      if (model) return model
     }
-    return config.models.find((item) => item.enabled !== false && item.protocol === 'openai_chat') ?? null
+    return config.models.find((item) => item.enabled !== false) ?? null
+  }
+
+  function resolveFallbackModel(config: LocalAgentConfig, primary: LocalAgentModelConfig): LocalAgentModelConfig | undefined {
+    const model = config.fallbackModelId ? config.models.find((item) => item.id === config.fallbackModelId && item.enabled !== false) : undefined
+    if (!model || model.id === primary.id) return undefined
+    if (!model.baseUrl.trim() || !model.model.trim()) return undefined
+    return model
+  }
+
+  function projectActive(projectId: string): boolean {
+    return activeProjectRuns.has(projectId) || supervisor.hasActiveRun(projectId)
+  }
+
+  async function terminalizeQueued(summary: LocalAgentRunSummary, status: LocalAgentRunStatus, error: string): Promise<void> {
+    const next: LocalAgentRunSummary = { ...summary, status, error, endedAt: Date.now() }
+    await repository.saveRunRecord(next, []).catch(() => undefined)
+    await repository.deleteQueuedRequest(summary.projectId, summary.id).catch(() => undefined)
+    await repository.appendJournal(summary.projectId, summary.id, 'run.queued-terminal', { status, error }).catch(() => undefined)
+    dependencies.emitEvent({ kind: 'status', projectId: summary.projectId, runId: summary.id, status, error, step: 0, changeCount: 0 })
+  }
+
+  /** 续聊上下文在派发时计算（入队时算会把排队期间的线程新历史漏掉）。 */
+  async function resolvePriorMessages(projectId: string, threadId: string | undefined): Promise<LocalAgentChatMessage[] | undefined> {
+    if (!threadId) return undefined
+    const threadRuns = (await repository.listRuns(projectId)).filter((run) => (run.threadId ?? run.id) === threadId && run.status !== 'queued').sort((a, b) => b.startedAt - a.startedAt)
+    const latestRun = threadRuns[0]
+    if (!latestRun) return undefined
+    const stored = await repository.readContext(projectId, latestRun.id)
+    // 只丢弃首条系统提示词（每轮会重新生成）；压缩摘要也是 system 消息，必须保留。
+    return stored ? stored.filter((message, index) => !(message.role === 'system' && index === 0)) : buildLegacyContext(await repository.readMessages(projectId, latestRun.id))
+  }
+
+  /**
+   * 队列推进：真相在磁盘（run.json=queued + queued-request.json），这里只做调度。
+   * 项目内并发恒为 1（预留 maxPerProject 扩展点）；全局受 maxGlobalConcurrentRuns 约束。
+   */
+  async function pump(projectId: string): Promise<void> {
+    if (pumpingProjects.has(projectId)) return
+    pumpingProjects.add(projectId)
+    try {
+      for (;;) {
+        if (projectActive(projectId)) return
+        const maxGlobal = getConfig().maxGlobalConcurrentRuns
+        if (activeProjectRuns.size >= maxGlobal) return
+        const queue = queueIndex.get(projectId)
+        const runId = queue?.shift()
+        if (!runId) {
+          queueIndex.delete(projectId)
+          return
+        }
+        const [snapshot, record] = await Promise.all([repository.readQueuedRequest(projectId, runId), repository.readRunRecord(projectId, runId)])
+        if (!record || record.summary.status !== 'queued') {
+          await repository.deleteQueuedRequest(projectId, runId).catch(() => undefined)
+          continue
+        }
+        if (!snapshot) {
+          await terminalizeQueued(record.summary, 'failed', 'Queued request snapshot is missing.')
+          continue
+        }
+        const projectPath = record.summary.projectPath || projectPathFor(projectId)
+        if (!projectPath) {
+          await terminalizeQueued(record.summary, 'failed', 'Project not found.')
+          continue
+        }
+        // 派发前捕获 git 基线：只管命令侧副作用，文件工具改动仍归 undo journal。
+        const capture = await captureRunCheckpoint(projectPath, runId).catch(() => ({}) as Awaited<ReturnType<typeof captureRunCheckpoint>>)
+        if (Object.keys(capture).length > 0) {
+          await repository.saveRunRecord({ ...record.summary, ...capture }, record.changes).catch(() => undefined)
+        }
+        const request: LocalAgentWorkerStartRequest = {
+          ...snapshot.request,
+          runId,
+          priorMessages: await resolvePriorMessages(projectId, record.summary.threadId),
+        }
+        // 先占槽再派发：同一事件循环内不会有第二个 pump 通过检查。
+        activeProjectRuns.set(projectId, runId)
+        const result = await supervisor.start(projectId, projectPath, request)
+        if (!result.ok) {
+          activeProjectRuns.delete(projectId)
+          await terminalizeQueued(record.summary, 'failed', result.error)
+          continue
+        }
+        await repository.deleteQueuedRequest(projectId, runId).catch(() => undefined)
+        return
+      }
+    } finally {
+      pumpingProjects.delete(projectId)
+    }
+  }
+
+  /** 终态释放槽位后：先推本项目，再看全局槽位让其他项目的队列受益。 */
+  function schedulePumpAfterTerminal(projectId: string): void {
+    void pump(projectId).catch(() => undefined)
+    for (const other of queueIndex.keys()) {
+      if (other !== projectId) void pump(other).catch(() => undefined)
+    }
   }
 
   function projectPathFor(projectId: string): string | null {
@@ -159,8 +315,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
           skipped.push(`${provider.name || provider.id}: provider disabled`)
           continue
         }
-        if (provider.protocol !== 'openai_chat') {
-          skipped.push(`${provider.name || provider.id}: only openai_chat is supported`)
+        if (provider.protocol === 'openai_responses') {
+          skipped.push(`${provider.name || provider.id}: openai_responses is not supported`)
           continue
         }
         const model = localAgentModelFromGatewayProvider(provider)
@@ -225,59 +381,105 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     if (!config.enabled) return { ok: false, error: 'Local Agent is disabled.' }
     const projectPath = projectPathFor(request.projectId)
     if (!projectPath) return { ok: false, error: 'Project not found.' }
-    if (supervisor.hasActiveRun(request.projectId)) return { ok: false, error: 'This project already has a running Agent.' }
     const model = config.models.find((item) => item.id === request.modelId) ?? config.models.find((item) => item.id === config.activeModelId)
     if (!model) return { ok: false, error: 'Configure a local Agent model first.' }
     if (model.enabled === false) return { ok: false, error: 'This Agent model is disabled.' }
-    if (model.protocol !== 'openai_chat') return { ok: false, error: 'Only openai_chat models are supported right now.' }
     if (!model.baseUrl.trim() || !model.model.trim()) return { ok: false, error: 'Model base URL or model name is missing.' }
     const prompt = request.prompt.trim()
-    if (!prompt) return { ok: false, error: 'Prompt is required.' }
+    const sourceAttachments = Array.isArray(request.attachments) ? request.attachments : []
+    if (!prompt && sourceAttachments.length === 0) return { ok: false, error: 'Prompt is required.' }
     if (prompt.length > 20_000) return { ok: false, error: 'Prompt is longer than 20000 characters.' }
+    if (sourceAttachments.length > MAX_IMAGE_ATTACHMENTS) return { ok: false, error: `At most ${MAX_IMAGE_ATTACHMENTS} images per message.` }
+    const unsupported = sourceAttachments.find((item) => !item.dataUrl || !SUPPORTED_IMAGE_MIME.has(item.mimeType))
+    if (unsupported) return { ok: false, error: 'Unsupported image attachment. Use PNG, JPEG or WebP.' }
 
-    const threadId = request.threadId?.trim() || undefined
-    let priorMessages: LocalAgentChatMessage[] | undefined
-    if (threadId) {
-      const threadRuns = (await repository.listRuns(request.projectId)).filter((run) => (run.threadId ?? run.id) === threadId).sort((a, b) => b.startedAt - a.startedAt)
-      const latestRun = threadRuns[0]
-      if (latestRun) {
-        const stored = await repository.readContext(request.projectId, latestRun.id)
-        // 只丢弃首条系统提示词（每轮会重新生成）；压缩摘要也是 system 消息，必须保留。
-        priorMessages = stored ? stored.filter((message, index) => !(message.role === 'system' && index === 0)) : buildLegacyContext(await repository.readMessages(request.projectId, latestRun.id))
+    const runId = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`
+    const attachments: LocalAgentImageAttachment[] = []
+    for (const item of sourceAttachments) {
+      try {
+        const attachmentPath = await repository.saveImageAttachment(request.projectId, runId, { id: item.id, mimeType: item.mimeType, dataUrl: item.dataUrl as string })
+        attachments.push({ id: item.id, name: item.name || item.id, mimeType: item.mimeType, width: item.width, height: item.height, path: attachmentPath })
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) }
       }
     }
-
+    const threadId = request.threadId?.trim() || runId
     const compressionConfig = config.compression
     const compressionModel = (compressionConfig.modelId ? config.models.find((item) => item.id === compressionConfig.modelId && item.enabled !== false) : undefined) ?? model
-    const compression = compressionConfig.enabled && compressionModel.protocol === 'openai_chat' ? { thresholdPercent: compressionConfig.thresholdPercent, keepPercent: compressionConfig.keepPercent, model: compressionModel } : undefined
+    const compression = compressionConfig.enabled ? { thresholdPercent: compressionConfig.thresholdPercent, keepPercent: compressionConfig.keepPercent, model: compressionModel } : undefined
 
     const workerRequest: LocalAgentWorkerStartRequest = {
       model,
+      fallback: resolveFallbackModel(config, model),
       maxFileWriteBytes: config.maxFileWriteBytes,
       commandPolicy: config.commandPolicy,
+      commandAllowPatterns: [...config.commandAllowPatterns],
+      commandDenyPatterns: [...config.commandDenyPatterns],
       exclusions: resolveExclusions(),
       prompt,
+      attachments,
+      imageTokenEstimate: config.imageTokenEstimate,
       threadId,
-      priorMessages,
+      runId,
+      // priorMessages 在派发时计算：排队期间线程可能又完成了新一轮。
       wslDistro: dependencies.getWslDistro(),
       preferredShell: dependencies.getPreferredShell?.(),
       locale: dependencies.getLocale(),
       compression,
     }
-    return await supervisor.start(request.projectId, projectPath, workerRequest)
+
+    const position = (queueIndex.get(request.projectId)?.length ?? 0) + 1
+    const summary: LocalAgentRunSummary = {
+      id: runId,
+      threadId,
+      projectId: request.projectId,
+      projectPath,
+      title: buildRunTitle(prompt || attachments[0]?.name || 'Image'),
+      status: 'queued',
+      modelId: model.id,
+      modelName: model.name,
+      model: model.model,
+      step: 0,
+      startedAt: Date.now(),
+      endedAt: null,
+      error: null,
+      changeCount: 0,
+      commandCount: 0,
+      queuePosition: position,
+    }
+    // 先落盘再进调度：崩溃重启后队列仍可从磁盘恢复。
+    await repository.createRun({ summary, changes: [] })
+    await repository.appendJournal(request.projectId, runId, 'run.queued', { title: summary.title, modelId: model.id, queuePosition: position })
+    await repository.saveQueuedRequest(request.projectId, runId, { request: workerRequest, position, createdAt: Date.now() })
+    const list = queueIndex.get(request.projectId) ?? []
+    list.push(runId)
+    queueIndex.set(request.projectId, list)
+    dependencies.emitEvent({ kind: 'status', projectId: request.projectId, runId, status: 'queued', step: 0, changeCount: 0 })
+    void pump(request.projectId)
+    return { ok: true, runId, threadId }
   }
 
-  function cancelRun(projectId: string): boolean {
-    return supervisor.cancel(projectId)
+  function cancelRun(projectId: string, runId?: string): boolean {
+    return supervisor.cancel(projectId, runId)
+  }
+
+  /** D1 steering：把补充指示转发给 worker，等它的准入回执。 */
+  async function steerRun(projectId: string, runId: string, text: string): Promise<LocalAgentSteerResult> {
+    const clean = text.trim()
+    if (!clean || clean.length > 8_000) return { accepted: false, reason: 'invalid' }
+    const result = await supervisor.steer(projectId, runId, clean)
+    const knownReasons: readonly string[] = ['no-active-run', 'finalizing', 'invalid', 'timeout', 'no-worker']
+    const reason = result.reason && knownReasons.includes(result.reason) ? (result.reason as LocalAgentSteerResult['reason']) : undefined
+    return { accepted: result.accepted, ...(reason ? { reason } : {}) }
   }
 
   async function undoRun(projectId: string, runId: string): Promise<LocalAgentUndoResult> {
-    if (supervisor.hasActiveRun(projectId)) {
+    if (projectActive(projectId)) {
       return { ok: false, reverted: [], skipped: [], error: 'This project still has an active run.' }
     }
     const detail = await repository.readRun(projectId, runId)
     if (!detail) return { ok: false, reverted: [], skipped: [], error: 'Run not found.' }
-    if (detail.summary.status === 'running' || detail.summary.status === 'waiting-approval') {
+    if (isActiveLocalAgentStatus(detail.summary.status) || detail.summary.status === 'queued') {
       return { ok: false, reverted: [], skipped: [], error: 'The run is still active.' }
     }
     const projectPath = detail.summary.projectPath
@@ -323,9 +525,9 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   /** 手动压缩：把线程最近一轮的上下文早期部分摘要掉，写回 context.json 并留审计。 */
   async function compressContext(request: { projectId: string; threadId: string }): Promise<LocalAgentCompressResult> {
-    if (supervisor.hasActiveRun(request.projectId)) return { ok: false, errorCode: 'active-run', error: 'The project still has an active run.' }
+    if (projectActive(request.projectId)) return { ok: false, errorCode: 'active-run', error: 'The project still has an active run.' }
     const config = getConfig()
-    const threadRuns = (await repository.listRuns(request.projectId)).filter((run) => (run.threadId ?? run.id) === request.threadId).sort((a, b) => b.startedAt - a.startedAt)
+    const threadRuns = (await repository.listRuns(request.projectId)).filter((run) => (run.threadId ?? run.id) === request.threadId && run.status !== 'queued').sort((a, b) => b.startedAt - a.startedAt)
     const latest = threadRuns[0]
     if (!latest) return { ok: false, errorCode: 'run-not-found', error: 'Run not found.' }
     const stored = await repository.readContext(request.projectId, latest.id)
@@ -333,7 +535,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     const systemMessage = stored[0]?.role === 'system' ? stored[0] : undefined
     const conversation = systemMessage ? stored.slice(1) : stored
     const model = resolveCompressionModel(config, latest)
-    if (!model) return { ok: false, errorCode: 'no-model', error: 'Configure an openai_chat model before compressing.' }
+    if (!model) return { ok: false, errorCode: 'no-model', error: 'Configure a model before compressing.' }
     const window = model.contextWindow && model.contextWindow > 0 ? model.contextWindow : DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW
     const plan = planContextCompression(conversation, { contextWindow: window, keepPercent: config.compression.keepPercent, allowWithinTurn: true })
     if (!plan) return { ok: false, errorCode: 'nothing-to-compress', error: 'Not enough history to compress.' }
@@ -382,6 +584,71 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     }
   }
 
+  const CHECKPOINT_NO_REF = 'No checkpoint reference for this run.'
+
+  async function guardCheckpoint(projectId: string, runId: string): Promise<{ error: string } | { record: Awaited<ReturnType<typeof repository.readRunRecord>> & NonNullable<Awaited<ReturnType<typeof repository.readRunRecord>>>; projectPath: string }> {
+    const record = await repository.readRunRecord(projectId, runId)
+    if (!record) return { error: 'Run not found.' }
+    if (!record.summary.checkpointRef) return { error: record.summary.checkpointSkipped === 'not-a-git-repo' ? 'This project is not a git repository.' : CHECKPOINT_NO_REF }
+    if (projectActive(projectId)) return { error: 'This project still has an active run.' }
+    if (isActiveLocalAgentStatus(record.summary.status) || record.summary.status === 'queued') return { error: 'The run is still active.' }
+    const projectPath = record.summary.projectPath || projectPathFor(projectId)
+    if (!projectPath) return { error: 'Project not found.' }
+    return { record, projectPath }
+  }
+
+  /** checkpoint 恢复预览：只列工作区将变化的文件与运行期间新增的未跟踪文件。 */
+  async function previewCheckpoint(projectId: string, runId: string): Promise<LocalAgentCheckpointPreview> {
+    const guard = await guardCheckpoint(projectId, runId)
+    if ('error' in guard) return { ok: false, error: guard.error, files: [], newUntracked: [] }
+    return await previewCheckpointRestore(guard.projectPath, guard.record.summary.checkpointRef as string, guard.record.summary.untrackedAtStart ?? [], guard.record.changes)
+  }
+
+  /** 恢复只动工作区（--worktree），不动暂存区与 HEAD；未跟踪文件按勾选逐个删除。 */
+  async function restoreCheckpoint(projectId: string, runId: string, paths: string[], removeUntracked: string[]): Promise<LocalAgentCheckpointRestoreResult> {
+    const guard = await guardCheckpoint(projectId, runId)
+    if ('error' in guard) return { ok: false, restored: [], removed: [], skipped: [], error: guard.error }
+    const result = await restoreCheckpointFiles(guard.projectPath, guard.record.summary.checkpointRef as string, paths, removeUntracked)
+    await repository.appendJournal(projectId, runId, 'run.checkpoint-restore', { paths, removeUntracked, restored: result.restored.length, removed: result.removed.length, skipped: result.skipped }).catch(() => undefined)
+    return result
+  }
+
+  /** 撤回排队项：终态化 + 删快照，幂等（重复调用或已派发时返回 not-queued，不动运行中的 run）。 */
+  async function removeQueued(projectId: string, runId: string): Promise<{ ok: boolean; reason?: string }> {
+    const record = await repository.readRunRecord(projectId, runId)
+    if (!record) return { ok: false, reason: 'not-found' }
+    if (record.summary.status !== 'queued') return { ok: false, reason: 'not-queued' }
+    const queue = queueIndex.get(projectId)
+    if (queue) {
+      const next = queue.filter((item) => item !== runId)
+      if (next.length === 0) queueIndex.delete(projectId)
+      else queueIndex.set(projectId, next)
+    }
+    await repository.deleteQueuedRequest(projectId, runId).catch(() => undefined)
+    await terminalizeQueued(record.summary, 'cancelled', 'Removed from queue by user.')
+    return { ok: true }
+  }
+
+  /** 置顶排队项：移到队首并把 position 落盘（重启恢复按持久化的顺序）。 */
+  async function promoteQueued(projectId: string, runId: string): Promise<{ ok: boolean; reason?: string }> {
+    const queue = queueIndex.get(projectId)
+    if (!queue?.includes(runId)) return { ok: false, reason: 'not-queued' }
+    const next = [runId, ...queue.filter((item) => item !== runId)]
+    queueIndex.set(projectId, next)
+    for (let position = 0; position < next.length; position += 1) {
+      const item = next[position]
+      const snapshot = await repository.readQueuedRequest(projectId, item)
+      if (!snapshot) continue
+      await repository.saveQueuedRequest(projectId, item, { ...snapshot, position }).catch(() => undefined)
+      if (item === runId) {
+        const record = await repository.readRunRecord(projectId, item)
+        if (record?.summary.status === 'queued') await repository.saveRunRecord({ ...record.summary, queuePosition: position }, record.changes).catch(() => undefined)
+      }
+    }
+    await repository.appendJournal(projectId, runId, 'run.queued-promote', { position: 0 }).catch(() => undefined)
+    return { ok: true }
+  }
+
   return {
     getConfig,
     saveConfig,
@@ -391,9 +658,19 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     getRunContext,
     startRun,
     cancelRun,
+    steerRun,
     compressContext,
     undoRun,
-    hasActiveRun: (projectId: string) => supervisor.hasActiveRun(projectId),
-    dispose: () => supervisor.disposeAll(),
+    previewCheckpoint,
+    restoreCheckpoint,
+    hasActiveRun: projectActive,
+    listQueued: (projectId: string) => [...(queueIndex.get(projectId) ?? [])],
+    removeQueued,
+    promoteQueued,
+    dispose: () => {
+      queueIndex.clear()
+      activeProjectRuns.clear()
+      supervisor.disposeAll()
+    },
   }
 }

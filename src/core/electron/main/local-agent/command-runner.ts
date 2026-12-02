@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { isWslUncPath } from '../host-path'
-import { buildWindowsAutomationShellLaunch } from '../shell/windows-shell'
+import { buildWindowsPwshLaunch, WINDOWS_PWSH_REQUIRED_MESSAGE } from '../shell/windows-shell'
 import { wslBridge } from '../wsl-bridge'
 
 const MAX_OUTPUT_BYTES = 64 * 1024
@@ -92,7 +92,12 @@ export function runProjectCommand(input: RunCommandInput): Promise<RunCommandRes
           env: { ...process.env },
         })
       } else {
-        const launch = buildWindowsAutomationShellLaunch(command, { preferredShell: input.preferredShell })
+        // Windows 原生项目固定 pwsh 7：与主系统终端设置解耦，也避免静默退回 PS5.1/cmd 造成语法与行为冲突。
+        const launch = buildWindowsPwshLaunch(command)
+        if (!launch) {
+          reject(new Error(WINDOWS_PWSH_REQUIRED_MESSAGE))
+          return
+        }
         child = spawn(launch.shell.command, launch.args, {
           cwd: input.cwdAbsolute,
           windowsHide: true,

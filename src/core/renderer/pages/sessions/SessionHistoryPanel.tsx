@@ -315,27 +315,32 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
   }, [resolveSessionPath, selectedSession])
 
   // 手动转交：打包当前会话 + 落 manual 记录 + 复制加载提示，全程不碰运行时——给只有桌面端的智能体用。
-  const handleCopyHandoff = useCallback(async () => {
-    if (!selectedSession || copyHandoffState === 'working') return
-    setCopyHandoffState('working')
-    try {
-      const response = await window.electronAPI.createAgentHistoryHandoff({
-        sourceProjectId: projectId,
-        sourceSessionKey: selectedSession.sessionKey,
-        targetAgent: selectedSession.agent,
-        targetProjectId: projectId,
-        mode: 'focused',
-        manual: true,
-      })
-      const prompt = response.ok ? (response.record.loadPrompt ?? '') : ''
-      const copied = prompt ? await copyTextToClipboard(prompt) : false
-      setCopyHandoffState(copied ? 'copied' : 'failed')
-      if (copied) void loadHandoffBadge()
-    } catch {
-      setCopyHandoffState('failed')
-    }
-    setTimeout(() => setCopyHandoffState('idle'), 2500)
-  }, [copyHandoffState, loadHandoffBadge, projectId, selectedSession])
+  // variant 只决定包内容：digest = 8KB 摘要，full = 完整会话正文；剪贴板里始终是同一段加载提示。
+  const handleCopyHandoff = useCallback(
+    async (variant: 'digest' | 'full') => {
+      if (!selectedSession || copyHandoffState === 'working') return
+      setCopyHandoffState('working')
+      try {
+        const response = await window.electronAPI.createAgentHistoryHandoff({
+          sourceProjectId: projectId,
+          sourceSessionKey: selectedSession.sessionKey,
+          targetAgent: selectedSession.agent,
+          targetProjectId: projectId,
+          mode: 'focused',
+          manual: true,
+          transcript: variant,
+        })
+        const prompt = response.ok ? (response.record.loadPrompt ?? '') : ''
+        const copied = prompt ? await copyTextToClipboard(prompt) : false
+        setCopyHandoffState(copied ? 'copied' : 'failed')
+        if (copied) void loadHandoffBadge()
+      } catch {
+        setCopyHandoffState('failed')
+      }
+      setTimeout(() => setCopyHandoffState('idle'), 2500)
+    },
+    [copyHandoffState, loadHandoffBadge, projectId, selectedSession],
+  )
 
   const handleOpenFolder = useCallback(async () => {
     if (!selectedSession) return
@@ -675,13 +680,14 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
             onHandoffAnchor={(element) => {
               handoffAnchorRef.current = element
             }}
+            selectedSessionKey={selectedSession?.sessionKey ?? null}
             sessionActions={
               selectedSession
                 ? {
                     onOpenHandoff: openHandoffCard,
                     onCopyPath: () => void handleCopyPath(),
                     copyPathState,
-                    onCopyHandoff: () => void handleCopyHandoff(),
+                    onCopyHandoff: (variant) => void handleCopyHandoff(variant),
                     copyHandoffState,
                     onOpenFolder: () => void handleOpenFolder(),
                   }

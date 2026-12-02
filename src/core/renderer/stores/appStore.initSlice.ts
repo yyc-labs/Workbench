@@ -94,6 +94,7 @@ export const createInitActionsSlice: StateCreator<AppState, [], [], InitActionsS
         // 面板几何从 config 水合（dock/sizeRatio 恢复持久化值，hidden 恒为 true）。
         floatingPanel: hydrateFloatingPanel(config.floatingPanel),
         isAppReady: true,
+        workspaceHydrated: true,
       })
       markWorkspaceHydrated()
 
@@ -144,6 +145,7 @@ export const createInitActionsSlice: StateCreator<AppState, [], [], InitActionsS
       tags: (config.tags ?? []).slice().sort((a, b) => a.sortOrder - b.sortOrder),
       capability,
       floatingPanel: hydrateFloatingPanel(config.floatingPanel),
+      workspaceHydrated: true,
     })
     markWorkspaceHydrated()
   },

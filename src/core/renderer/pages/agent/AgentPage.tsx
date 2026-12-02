@@ -1,10 +1,11 @@
 import { Settings, SquarePen, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
-import type { LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
+import type { LocalAgentImageAttachment, LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import type { RequirementSummary } from '../../../shared/types/requirement'
+import { ApprovalCard } from '../../components/approval/ApprovalCard'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
@@ -19,9 +20,12 @@ import { resolveLocalAgentCompressNotice } from '../../lib/localAgentCompressErr
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { useAppStore } from '../../stores/appStore'
-import { localAgentThreadKey } from '../../stores/appStore.localAgentSlice'
+import { localAgentPendingKey, localAgentThreadKey } from '../../stores/appStore.localAgentSlice'
+import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
 import { AgentsWorkspaceSidebar } from '../agents/AgentsWorkspaceSidebar'
 import { isOpenRequirementStatus } from '../requirements/requirementPage.utils'
+import { SessionProjectContextMenu } from '../sessions/SessionProjectContextMenu'
+import type { AgentApprovalPreset } from './AgentApprovalMode'
 import { AgentCapabilitiesDialog } from './AgentCapabilitiesDialog'
 import { AgentChangesDialog } from './AgentChangesDialog'
 import { AgentComposer } from './AgentComposer'
@@ -29,16 +33,21 @@ import { AgentContextDialog } from './AgentContextDialog'
 import { AgentConversation } from './AgentConversation'
 import { AgentEmptyHero } from './AgentEmptyHero'
 import { AgentJournalDialog } from './AgentJournalDialog'
+import { AgentPlanBar } from './AgentPlanBar'
 import { AgentQuestionPanel } from './AgentQuestionPanel'
+import { AgentQueueRail } from './AgentQueueRail'
 import { AgentRequirementRail, renderAgentRequirementRailItems } from './AgentRequirementRail'
 import { AgentRunHeader } from './AgentRunHeader'
 import { AgentRunStatsDialog } from './AgentRunStatsDialog'
 import { AgentSettingsPane } from './AgentSettingsPane'
 import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
-import { EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive } from './agent.ui'
+import { appendEchoMessage, buildPendingEchoDetail, EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
+import { compressImageForAgent, MAX_AGENT_IMAGES } from './agentImage'
+import { useAgentMessageSend } from './useAgentMessageSend'
 import { useAgentRequirements } from './useAgentRequirements'
 
 const EMPTY_REQUIREMENT_SUMMARIES: RequirementSummary[] = []
+const EMPTY_QUEUED_MESSAGES: LocalAgentQueuedMessage[] = []
 
 export function AgentPage() {
   const { t } = useI18n()
@@ -49,20 +58,24 @@ export function AgentPage() {
   const project = useAppStore((s) => {
     const found = s.projects.find((item) => item.id === projectId)
     if (!found) return undefined
-    return { id: found.id, path: found.path, name: found.name, customName: found.customName, pinned: found.pinned }
+    return { id: found.id, path: found.path, name: found.name, customName: found.customName, pinned: found.pinned, aiRuntimeProfileId: found.aiRuntimeProfileId, cli: found.cli }
   }, shallow)
   const runs = useAppStore((s) => (projectId ? (s.localAgentRunsByProjectId[projectId] ?? EMPTY_LOCAL_AGENT_RUNS) : EMPTY_LOCAL_AGENT_RUNS))
   const config = useAppStore((s) => s.localAgentConfig)
-  const busyProjectId = useAppStore((s) => s.localAgentBusyProjectId)
   const threadTurns = useAppStore((s) => s.localAgentThreadTurns, shallow)
   const threadKey = useAppStore((s) => s.localAgentThreadKey)
   const approvalRequests = useAppStore((s) => s.approvalRequests)
   const approvalsLoaded = useAppStore((s) => s.approvalsLoaded)
   const loadConfig = useAppStore((s) => s.loadLocalAgentConfig)
+  const saveConfig = useAppStore((s) => s.saveLocalAgentConfig)
   const loadRuns = useAppStore((s) => s.loadLocalAgentRuns)
   const loadThread = useAppStore((s) => s.loadLocalAgentThread)
-  const startRun = useAppStore((s) => s.startLocalAgentRun)
   const cancelRun = useAppStore((s) => s.cancelLocalAgentRun)
+  const steerRun = useAppStore((s) => s.steerLocalAgentRun)
+  const pendingMessages = useAppStore((s) => s.localAgentPendingMessages)
+  const removeQueuedMessage = useAppStore((s) => s.removeLocalAgentQueuedMessage)
+  const updateQueuedMessage = useAppStore((s) => s.updateLocalAgentQueuedMessage)
+  const moveQueuedMessage = useAppStore((s) => s.moveLocalAgentQueuedMessage)
   const respondApproval = useAppStore((s) => s.respondApproval)
   const compressContext = useAppStore((s) => s.compressLocalAgentContext)
   const compressProgress = useAppStore((s) => s.localAgentCompressProgress)
@@ -74,7 +87,9 @@ export function AgentPage() {
 
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null)
   const [modelId, setModelId] = useState('')
-  const [prompt, setPrompt] = useAgentComposerDraft(agentComposerDraftKey(projectId ?? '', selectedThreadId))
+  const composerDraftKey = agentComposerDraftKey(projectId ?? '', selectedThreadId)
+  const [prompt, setPrompt] = useAgentComposerDraft(composerDraftKey)
+  const [attachments, setAttachments] = useState<LocalAgentImageAttachment[]>([])
   const [startError, setStartError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
@@ -86,6 +101,7 @@ export function AgentPage() {
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoBusy, setUndoBusy] = useState(false)
   const [compressingContext, setCompressingContext] = useState(false)
+  const [conversationMenu, setConversationMenu] = useState<{ x: number; y: number } | null>(null)
 
   const projectIdValue = projectId ?? ''
   const focusThreadId = (location.state as { focusThreadId?: string } | null)?.focusThreadId ?? null
@@ -94,6 +110,8 @@ export function AgentPage() {
   const expectedKey = projectIdValue && selectedThreadId ? localAgentThreadKey(projectIdValue, selectedThreadId) : null
   const activeTurns = expectedKey && threadKey === expectedKey ? threadTurns : []
   const latestTurn = activeTurns[activeTurns.length - 1] ?? null
+  const pendingKey = projectIdValue && selectedThreadId ? localAgentPendingKey(projectIdValue, selectedThreadId) : null
+  const queuedMessages = pendingKey ? (pendingMessages[pendingKey] ?? EMPTY_QUEUED_MESSAGES) : EMPTY_QUEUED_MESSAGES
   // 压缩进行中在对话流末尾插入一条待定分隔行：摘要增量流式展示，完成后由落盘消息接管。
   const compressPendingMessage = useMemo<LocalAgentMessage | null>(() => {
     if (!compressingContext) return null
@@ -113,7 +131,41 @@ export function AgentPage() {
     : null
   const selectedStatus = selectedThread?.status ?? latestTurn?.summary.status ?? null
   const active = selectedStatus ? isLocalAgentRunActive(selectedStatus) : false
-  const starting = Boolean(projectIdValue && busyProjectId === projectIdValue)
+  // 线程内最后一次发布过的计划一直可见，直到某个 run 发布了新计划；归属 run 决定是否还在转圈。
+  const planSource = useMemo(() => {
+    for (let index = activeTurns.length - 1; index >= 0; index -= 1) {
+      const plan = latestLocalAgentPlan(activeTurns[index].messages)
+      if (plan) return { plan, status: activeTurns[index].summary.status }
+    }
+    return null
+  }, [activeTurns])
+  const onRunStarted = useCallback(
+    (started: { projectId: string; threadId: string }) => {
+      setSelectedThreadId(started.threadId)
+      void loadRuns(started.projectId)
+    },
+    [loadRuns],
+  )
+  const { starting, echoMessage, handleSend, clearEcho } = useAgentMessageSend({
+    projectId: projectIdValue,
+    threadId: selectedThreadId,
+    turns: activeTurns,
+    modelId,
+    prompt,
+    setPrompt,
+    attachments,
+    setAttachments,
+    active,
+    latestTurn,
+    queuedMessages,
+    composerDraftKey,
+    setStartError,
+    setNotice,
+    onStarted: onRunStarted,
+  })
+  const displayDetail = appendEchoMessage(mergedDetail, echoMessage)
+  const echoModel = config.models.find((item) => item.id === modelId)
+  const pendingDetail = buildPendingEchoDetail(echoMessage, { projectId: projectIdValue, projectPath: project?.path ?? '', modelId, modelName: echoModel?.name ?? '', model: echoModel?.model ?? '' })
   const approval = latestTurn ? (approvalRequests.find((request) => request.context?.runId === latestTurn.summary.id) ?? (approvalsLoaded ? null : (latestTurn.summary.pendingApproval ?? null))) : null
   const otherThreadRunning = useMemo(() => threads.some((thread) => thread.id !== selectedThreadId && isLocalAgentRunActive(thread.status)), [threads, selectedThreadId])
   const openRequirementItems = useMemo(() => requirementSummaries.filter((item) => isOpenRequirementStatus(item.status)), [requirementSummaries])
@@ -146,8 +198,9 @@ export function AgentPage() {
     setPrompt('')
     setStartError(null)
     setNotice(null)
+    clearEcho()
     if (projectIdValue) void loadRuns(projectIdValue)
-  }, [projectIdValue, loadRuns])
+  }, [projectIdValue, loadRuns, clearEcho])
 
   const projectExists = Boolean(project)
 
@@ -217,7 +270,8 @@ export function AgentPage() {
     setPrompt('')
     setStartError(null)
     setNotice(null)
-  }, [])
+    clearEcho()
+  }, [clearEcho])
 
   const handleSelectThread = useCallback(
     (thread: LocalAgentThreadSummary) => {
@@ -226,10 +280,11 @@ export function AgentPage() {
       setPrompt('')
       setStartError(null)
       setNotice(null)
+      clearEcho()
       const enabled = config.models.filter((model) => model.enabled !== false)
       if (enabled.some((model) => model.id === thread.modelId)) setModelId(thread.modelId)
     },
-    [config.models],
+    [config.models, clearEcho],
   )
 
   /** 打开一个已有会话（需求绑定 / 派发跳转）：先确认它还在，避免选中不存在的 thread 卡在加载态。 */
@@ -246,8 +301,9 @@ export function AgentPage() {
       setPrompt('')
       setStartError(null)
       setNotice(null)
+      clearEcho()
     },
-    [projectIdValue, loadRuns, t],
+    [projectIdValue, loadRuns, t, clearEcho],
   )
 
   // 需求详情 / 派发结果带 threadId 跳过来时，选中对应会话并把路由状态清掉（只消费一次）。
@@ -276,26 +332,74 @@ export function AgentPage() {
     setChangesOpen(true)
   }, [refreshSelectedThread])
 
-  const handleSend = useCallback(async () => {
-    if (!projectIdValue || !modelId) return
-    const text = prompt.trim()
-    if (!text) return
-    setStartError(null)
-    setNotice(null)
-    const result = await startRun({ projectId: projectIdValue, threadId: selectedThreadId ?? undefined, modelId, prompt: text })
-    if (!result.ok) {
-      setStartError(t('localAgent.runStartedError', { error: result.error }))
-      return
-    }
-    setSelectedThreadId(result.threadId)
-    setPrompt('')
-    void loadRuns(projectIdValue)
-  }, [projectIdValue, selectedThreadId, modelId, prompt, startRun, t, loadRuns])
+  /** 粘贴/拖入图片：渲染层先压缩，超过上限的部分丢弃并提示。 */
+  const handleAttachFiles = useCallback(
+    async (files: File[]) => {
+      const room = MAX_AGENT_IMAGES - attachments.length
+      if (room <= 0) {
+        setStartError(t('localAgent.imageLimit', { count: String(MAX_AGENT_IMAGES) }))
+        return
+      }
+      const compressed = await Promise.all(files.slice(0, room).map((file) => compressImageForAgent(file)))
+      const accepted = compressed.filter((item): item is LocalAgentImageAttachment => Boolean(item))
+      if (accepted.length === 0) {
+        setStartError(t('localAgent.imageUnsupported'))
+        return
+      }
+      setStartError(null)
+      setAttachments((previous) => [...previous, ...accepted].slice(0, MAX_AGENT_IMAGES))
+    },
+    [attachments.length, t],
+  )
+
+  const handleApprovalPolicyChange = useCallback(
+    (policy: AgentApprovalPreset) => {
+      if (policy === config.commandPolicy) return
+      void saveConfig({ ...config, commandPolicy: policy })
+    },
+    [config, saveConfig],
+  )
+
+  // 切换会话/项目时不把上一条消息的图片带进新对话。
+  useEffect(() => {
+    setAttachments([])
+  }, [projectIdValue, selectedThreadId])
 
   const handleStop = useCallback(async () => {
     if (!projectIdValue) return
     await cancelRun(projectIdValue)
   }, [projectIdValue, cancelRun])
+
+  /** 队列项「立即发送」：注入当前 run 的下一步；不接受（已收尾）时保留在队列里等自动发送。 */
+  const handleQueuedSendNow = useCallback(
+    async (id: string) => {
+      if (!projectIdValue || !pendingKey || !latestTurn || !active) return
+      const item = queuedMessages.find((message) => message.id === id)
+      if (!item || item.attachments?.length || item.sending) return
+      setStartError(null)
+      // 先标记发送中：消息留在队列里显示 loading，直到它真正出现在对话流。
+      updateQueuedMessage(pendingKey, id, { sending: true, sendingAt: Date.now(), error: undefined })
+      const result = await steerRun(projectIdValue, latestTurn.summary.id, item.prompt)
+      if (!result.accepted) {
+        updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, error: t('localAgent.sendQueue.injectFailed') })
+      }
+    },
+    [projectIdValue, pendingKey, latestTurn, active, queuedMessages, steerRun, updateQueuedMessage, t],
+  )
+
+  // 「立即发送」的落地确认：等 worker 把用户消息真正写进本轮对话后再移出队列；
+  // run 结束仍未消费则恢复为普通排队项，交给自动派发。
+  useEffect(() => {
+    if (!pendingKey) return
+    const sendingItems = queuedMessages.filter((item) => item.sending)
+    if (sendingItems.length === 0) return
+    const messages = activeTurns.flatMap((turn) => turn.messages)
+    for (const item of sendingItems) {
+      const delivered = messages.some((message) => message.role === 'user' && message.interjection === true && message.at >= (item.sendingAt ?? 0) && message.content.trim() === item.prompt.trim())
+      if (delivered) removeQueuedMessage(pendingKey, item.id)
+      else if (!active) updateQueuedMessage(pendingKey, item.id, { sending: false, sendingAt: undefined })
+    }
+  }, [activeTurns, queuedMessages, active, pendingKey, removeQueuedMessage, updateQueuedMessage])
 
   const handleApprovalDecision = useCallback(
     async (approved: boolean, remember?: boolean, answers?: string[][]) => {
@@ -331,6 +435,74 @@ export function AgentPage() {
   }, [projectIdValue, latestTurn, undoRun, t])
 
   const projectName = project ? projectDisplayName(project) : t('common.workspace')
+
+  // 对话区域右键：打开本项目的右键卡片（输入框/侧栏不受影响）。
+  const handleConversationContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (!project || event.defaultPrevented) return
+      event.preventDefault()
+      setConversationMenu({ x: event.clientX, y: event.clientY })
+    },
+    [project],
+  )
+
+  const composerElement = (
+    <AgentComposer
+      projectName={projectName}
+      value={prompt}
+      onChange={setPrompt}
+      attachments={attachments}
+      onAttachFiles={(files) => {
+        void handleAttachFiles(files)
+      }}
+      onRemoveAttachment={(id) => setAttachments((previous) => previous.filter((item) => item.id !== id))}
+      approvalPolicy={config.commandPolicy}
+      onApprovalPolicyChange={handleApprovalPolicyChange}
+      onSend={() => {
+        void handleSend()
+      }}
+      onStop={() => {
+        void handleStop()
+      }}
+      modelId={modelId}
+      modelOptions={modelOptions}
+      onModelChange={setModelId}
+      onManageModels={() => setSettingsOpen(true)}
+      onOpenCapabilities={() => setCapabilitiesOpen(true)}
+      active={active}
+      queuedMessages={queuedMessages}
+      sendWhileRunning={config.sendWhileRunning}
+      onQueuedSendNow={(id) => {
+        void handleQueuedSendNow(id)
+      }}
+      onQueuedRemove={(id) => {
+        if (pendingKey) removeQueuedMessage(pendingKey, id)
+      }}
+      onQueuedRetry={(id) => {
+        if (pendingKey) updateQueuedMessage(pendingKey, id, { error: undefined })
+      }}
+      onQueuedEdit={(id, next) => {
+        if (pendingKey) updateQueuedMessage(pendingKey, id, { prompt: next })
+      }}
+      onQueuedMove={(fromId, toId) => {
+        if (pendingKey) moveQueuedMessage(pendingKey, fromId, toId)
+      }}
+      busy={starting}
+      error={startError}
+      disabled={otherThreadRunning}
+      disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
+      contextTokens={contextTokens}
+      contextBreakdown={contextBreakdown}
+      onCompressContext={handleCompressContext}
+      compressingContext={compressingContext}
+      canCompressContext={Boolean(latestTurn && !active)}
+      contextBudget={contextBudget}
+      sentMessages={latestTurn?.summary.sentMessages}
+      totalMessages={latestTurn?.summary.totalMessages}
+      runningStep={runningStep}
+      autoFocus={!selectedThreadId}
+    />
+  )
 
   return (
     <ProjectPageShell
@@ -392,78 +564,41 @@ export function AgentPage() {
                   </button>
                 </div>
               ) : null}
-              <AgentConversation detail={mergedDetail} projectPath={project?.path ?? ''} approval={approval} onApprovalDecision={handleApprovalDecision} />
-              <div className="px-6 pb-6 pt-3">
-                {approval?.kind === 'question' ? <AgentQuestionPanel key={approval.id} request={approval} onDecision={handleApprovalDecision} /> : null}
-                <AgentComposer
-                  projectName={projectName}
-                  value={prompt}
-                  onChange={setPrompt}
-                  onSend={() => {
-                    void handleSend()
-                  }}
-                  onStop={() => {
-                    void handleStop()
-                  }}
-                  modelId={modelId}
-                  modelOptions={modelOptions}
-                  onModelChange={setModelId}
-                  onManageModels={() => setSettingsOpen(true)}
-                  onOpenCapabilities={() => setCapabilitiesOpen(true)}
-                  active={active}
-                  busy={starting}
-                  error={startError}
-                  disabled={otherThreadRunning}
-                  disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
-                  contextTokens={contextTokens}
-                  contextBreakdown={contextBreakdown}
-                  onCompressContext={handleCompressContext}
-                  compressingContext={compressingContext}
-                  canCompressContext={Boolean(latestTurn && !active)}
-                  contextBudget={contextBudget}
-                  sentMessages={latestTurn?.summary.sentMessages}
-                  totalMessages={latestTurn?.summary.totalMessages}
-                  runningStep={runningStep}
-                />
+              <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>
+                <AgentConversation detail={displayDetail} projectPath={project?.path ?? ''} approvalPending={Boolean(approval)} pendingReply={Boolean(echoMessage)} pendingMessageId={echoMessage?.id ?? null} />
               </div>
+              <div className="px-6 pb-6 pt-3">
+                {approval && approval.kind !== 'question' ? (
+                  <div className="mx-auto w-full max-w-[960px] pb-2">
+                    <ApprovalCard
+                      request={approval}
+                      onDecision={(approved, remember) => {
+                        void handleApprovalDecision(approved, remember)
+                      }}
+                    />
+                  </div>
+                ) : null}
+                {approval?.kind === 'question' ? <AgentQuestionPanel key={approval.id} request={approval} onDecision={handleApprovalDecision} /> : null}
+                <AgentQueueRail projectId={projectIdValue} onSelectThread={(threadId) => void selectThreadById(threadId)} />
+                <AgentPlanBar plan={planSource?.plan ?? null} active={planSource ? isLocalAgentRunActive(planSource.status) : false} />
+                {composerElement}
+              </div>
+            </>
+          ) : pendingDetail ? (
+            <>
+              <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>
+                <AgentConversation detail={pendingDetail} projectPath={project?.path ?? ''} approvalPending={false} pendingReply pendingMessageId={pendingDetail.messages[0]?.id ?? null} />
+              </div>
+              <div className="px-6 pb-6 pt-3">{composerElement}</div>
             </>
           ) : selectedThreadId ? (
             <div className="flex flex-1 items-center justify-center text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>
           ) : (
             <>
-              <AgentEmptyHero projectName={projectName} />
-              <div className="px-6 pb-6">
-                <AgentComposer
-                  projectName={projectName}
-                  value={prompt}
-                  onChange={setPrompt}
-                  onSend={() => {
-                    void handleSend()
-                  }}
-                  onStop={() => {
-                    void handleStop()
-                  }}
-                  modelId={modelId}
-                  modelOptions={modelOptions}
-                  onModelChange={setModelId}
-                  onManageModels={() => setSettingsOpen(true)}
-                  onOpenCapabilities={() => setCapabilitiesOpen(true)}
-                  active={false}
-                  busy={starting}
-                  error={startError}
-                  disabled={otherThreadRunning}
-                  disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
-                  contextTokens={contextTokens}
-                  contextBreakdown={contextBreakdown}
-                  onCompressContext={handleCompressContext}
-                  compressingContext={compressingContext}
-                  canCompressContext={Boolean(latestTurn && !active)}
-                  contextBudget={contextBudget}
-                  sentMessages={latestTurn?.summary.sentMessages}
-                  totalMessages={latestTurn?.summary.totalMessages}
-                  autoFocus
-                />
+              <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>
+                <AgentEmptyHero projectName={projectName} />
               </div>
+              <div className="px-6 pb-6">{composerElement}</div>
             </>
           )}
         </main>
@@ -510,6 +645,7 @@ export function AgentPage() {
         ackToken={latestTurn?.summary.id.slice(0, 8)}
         busy={undoBusy}
       />
+      {project && conversationMenu ? <SessionProjectContextMenu project={project} activePane="agent" position={conversationMenu} onClose={() => setConversationMenu(null)} /> : null}
     </ProjectPageShell>
   )
 }

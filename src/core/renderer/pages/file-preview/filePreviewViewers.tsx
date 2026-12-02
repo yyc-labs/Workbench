@@ -1,6 +1,6 @@
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { MonacoTextViewer } from '../../components/MonacoTextViewer'
+import { MonacoTextViewer, type MonacoTextViewerHandle } from '../../components/MonacoTextViewer'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import { useI18n } from '../../i18n'
 import { base64ToUint8Array } from '../../lib/bytes'
@@ -233,11 +233,27 @@ export function FilePreviewCsvSurface({ source, path }: { source: string; path: 
   )
 }
 
-export function FilePreviewCodeSurface({ active, value, onChange, onSave, className }: { active: FilePreviewActive; value: string; onChange: (nextValue: string) => void; onSave: () => void; className?: string }) {
+export type FilePreviewCodeSurfaceHandle = {
+  openFind: () => void
+}
+
+type FilePreviewCodeSurfaceProps = {
+  active: FilePreviewActive
+  value: string
+  onChange: (nextValue: string) => void
+  onSave: () => void
+  className?: string
+}
+
+export const FilePreviewCodeSurface = forwardRef<FilePreviewCodeSurfaceHandle, FilePreviewCodeSurfaceProps>(function FilePreviewCodeSurface({ active, value, onChange, onSave, className }, ref) {
   const language = active.kind === 'markdown' ? 'markdown' : inferLanguageFromRelativePath(active.path)
+  const monacoRef = useRef<MonacoTextViewerHandle>(null)
+
+  useImperativeHandle(ref, () => ({ openFind: () => monacoRef.current?.openFindWidget() }), [])
+
   return (
     <div className={className ? `file-preview-code-surface ${className}` : 'file-preview-code-surface'}>
-      <MonacoTextViewer value={value} filePath={active.path} language={language} readOnly={false} onChange={onChange} onSave={onSave} modelNamespace="file-preview" stickyScroll />
+      <MonacoTextViewer ref={monacoRef} value={value} filePath={active.path} language={language} readOnly={false} onChange={onChange} onSave={onSave} modelNamespace="file-preview" stickyScroll />
     </div>
   )
-}
+})

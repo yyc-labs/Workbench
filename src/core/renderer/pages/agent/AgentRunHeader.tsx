@@ -1,6 +1,8 @@
-import { Activity, Eye, GitCompare, ScrollText, Undo2 } from 'lucide-react'
+import { Activity, Eye, GitCompare, History, ScrollText, Undo2 } from 'lucide-react'
+import { useState } from 'react'
 import type { LocalAgentRunStatus, LocalAgentRunSummary } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
+import { AgentCheckpointRestoreDialog } from './AgentCheckpointRestoreDialog'
 import { AgentStatusPill } from './AgentStatusPill'
 import { isLocalAgentRunFinal } from './agent.ui'
 
@@ -17,7 +19,9 @@ type AgentRunHeaderProps = {
 
 export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenContext, onOpenStats, onUndo, title, status }: AgentRunHeaderProps) {
   const { t } = useI18n()
+  const [checkpointOpen, setCheckpointOpen] = useState(false)
   const canUndo = isLocalAgentRunFinal(summary.status) && (summary.changeCount ?? 0) > 0
+  const canRestoreCheckpoint = isLocalAgentRunFinal(summary.status) && Boolean(summary.checkpointRef)
   return (
     <div className="flex items-center gap-2 border-b border-[color:var(--color-border)] px-6 py-3">
       <div className="min-w-0 flex-1">
@@ -70,6 +74,16 @@ export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenCo
         <button
           type="button"
           className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:opacity-40"
+          onClick={() => setCheckpointOpen(true)}
+          disabled={!canRestoreCheckpoint}
+          title={t(summary.checkpointSkipped === 'not-a-git-repo' ? 'localAgent.checkpoint.notGit' : 'localAgent.checkpoint.title')}
+          aria-label={t('localAgent.checkpoint.title')}
+        >
+          <History className="h-4 w-4" strokeWidth={1.8} />
+        </button>
+        <button
+          type="button"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:opacity-40"
           onClick={onUndo}
           disabled={!canUndo}
           title={t('localAgent.undo')}
@@ -78,6 +92,7 @@ export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenCo
           <Undo2 className="h-4 w-4" strokeWidth={1.8} />
         </button>
       </div>
+      {canRestoreCheckpoint ? <AgentCheckpointRestoreDialog open={checkpointOpen} projectId={summary.projectId} runId={summary.id} onClose={() => setCheckpointOpen(false)} onRestored={() => setCheckpointOpen(false)} /> : null}
     </div>
   )
 }

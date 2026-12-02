@@ -10,7 +10,15 @@ export type LocalAgentSlice = Pick<
   | 'localAgentThreadTurns'
   | 'localAgentThreadKey'
   | 'localAgentBusyProjectId'
+  | 'localAgentQueueByProjectId'
   | 'localAgentCompressProgress'
+  | 'localAgentPendingMessages'
+  | 'enqueueLocalAgentMessage'
+  | 'prependLocalAgentMessage'
+  | 'moveLocalAgentQueuedMessage'
+  | 'removeLocalAgentQueuedMessage'
+  | 'takeLocalAgentQueuedMessage'
+  | 'updateLocalAgentQueuedMessage'
   | 'loadLocalAgentConfig'
   | 'saveLocalAgentConfig'
   | 'importLocalAgentModels'
@@ -18,6 +26,10 @@ export type LocalAgentSlice = Pick<
   | 'loadLocalAgentThread'
   | 'startLocalAgentRun'
   | 'cancelLocalAgentRun'
+  | 'steerLocalAgentRun'
+  | 'refreshLocalAgentQueue'
+  | 'removeQueuedLocalAgentRun'
+  | 'promoteQueuedLocalAgentRun'
   | 'compressLocalAgentContext'
   | 'undoLocalAgentRun'
   | 'applyLocalAgentEvent'
@@ -27,6 +39,9 @@ export type LocalAgentSlice = Pick<
 export function localAgentThreadKey(projectId: string, threadId: string): string {
   return `${projectId}:${threadId}`
 }
+
+/** 输入框待发送队列与线程共用同一个 key，页面层不用再拼一次。 */
+export const localAgentPendingKey = localAgentThreadKey
 
 function isFinalStatus(status: LocalAgentRunStatus): boolean {
   return status === 'success' || status === 'failed' || status === 'cancelled' || status === 'undone' || status === 'stalled'
@@ -114,7 +129,9 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
   localAgentThreadTurns: [],
   localAgentThreadKey: null,
   localAgentBusyProjectId: null,
+  localAgentQueueByProjectId: {},
   localAgentCompressProgress: null,
+  localAgentPendingMessages: {},
 
   loadLocalAgentConfig: async () => {
     const config = await window.electronAPI.getLocalAgentConfig()
@@ -153,12 +170,14 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
     return turns
   },
 
-  startLocalAgentRun: async (request: LocalAgentStartRunRequest): Promise<LocalAgentStartRunResult> => {
+  startLocalAgentRun: async (request: LocalAgentStartRunRequest, options?: { loadThread?: boolean }): Promise<LocalAgentStartRunResult> => {
     set({ localAgentBusyProjectId: request.projectId })
     try {
       const result = await window.electronAPI.startLocalAgentRun(request)
       if (result.ok) {
-        await get().loadLocalAgentThread(request.projectId, result.threadId)
+        // 后台派发（输入框队列）只在目标线程正被查看时才加载它，避免抢占当前对话视图。
+        const viewed = get().localAgentThreadKey === localAgentThreadKey(request.projectId, result.threadId)
+        if (options?.loadThread !== false || viewed) await get().loadLocalAgentThread(request.projectId, result.threadId)
         void get().loadLocalAgentRuns(request.projectId)
       }
       return result
@@ -169,6 +188,90 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
 
   cancelLocalAgentRun: async (projectId) => {
     return await window.electronAPI.cancelLocalAgentRun(projectId)
+  },
+
+  steerLocalAgentRun: async (projectId, runId, text) => {
+    return await window.electronAPI.steerLocalAgentRun(projectId, runId, text)
+  },
+
+  enqueueLocalAgentMessage: (message) => {
+    const key = localAgentPendingKey(message.projectId, message.threadId)
+    set((state) => ({
+      localAgentPendingMessages: { ...state.localAgentPendingMessages, [key]: [...(state.localAgentPendingMessages[key] ?? []), message] },
+    }))
+  },
+
+  prependLocalAgentMessage: (message) => {
+    const key = localAgentPendingKey(message.projectId, message.threadId)
+    set((state) => ({
+      localAgentPendingMessages: { ...state.localAgentPendingMessages, [key]: [message, ...(state.localAgentPendingMessages[key] ?? [])] },
+    }))
+  },
+
+  moveLocalAgentQueuedMessage: (key, fromId, toId) => {
+    set((state) => {
+      const list = state.localAgentPendingMessages[key]
+      if (!list) return state
+      const from = list.findIndex((item) => item.id === fromId)
+      const to = list.findIndex((item) => item.id === toId)
+      if (from < 0 || to < 0 || from === to) return state
+      const next = [...list]
+      const [moved] = next.splice(from, 1)
+      next.splice(to, 0, moved)
+      return { localAgentPendingMessages: { ...state.localAgentPendingMessages, [key]: next } }
+    })
+  },
+
+  removeLocalAgentQueuedMessage: (key, id) => {
+    set((state) => {
+      const list = state.localAgentPendingMessages[key]
+      if (!list) return state
+      const next = list.filter((item) => item.id !== id)
+      const map = { ...state.localAgentPendingMessages }
+      if (next.length > 0) map[key] = next
+      else delete map[key]
+      return { localAgentPendingMessages: map }
+    })
+  },
+
+  takeLocalAgentQueuedMessage: (key) => {
+    const head = get().localAgentPendingMessages[key]?.[0]
+    if (!head) return null
+    get().removeLocalAgentQueuedMessage(key, head.id)
+    return head
+  },
+
+  updateLocalAgentQueuedMessage: (key, id, patch) => {
+    set((state) => {
+      const list = state.localAgentPendingMessages[key]
+      if (!list) return state
+      return {
+        localAgentPendingMessages: { ...state.localAgentPendingMessages, [key]: list.map((item) => (item.id === id ? { ...item, ...patch } : item)) },
+      }
+    })
+  },
+
+  refreshLocalAgentQueue: async (projectId) => {
+    const queue = await window.electronAPI.listLocalAgentQueued(projectId)
+    set((state) => ({ localAgentQueueByProjectId: { ...state.localAgentQueueByProjectId, [projectId]: queue } }))
+    return queue
+  },
+
+  removeQueuedLocalAgentRun: async (projectId, runId) => {
+    const result = await window.electronAPI.removeLocalAgentQueued(projectId, runId)
+    if (result.ok) {
+      await Promise.all([get().refreshLocalAgentQueue(projectId), get().loadLocalAgentRuns(projectId)]).catch(() => undefined)
+    }
+    return result
+  },
+
+  promoteQueuedLocalAgentRun: async (projectId, runId) => {
+    const result = await window.electronAPI.promoteLocalAgentQueued(projectId, runId)
+    if (result.ok)
+      await get()
+        .refreshLocalAgentQueue(projectId)
+        .catch(() => undefined)
+    return result
   },
 
   compressLocalAgentContext: async (projectId, threadId) => {
@@ -211,6 +314,10 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
 
       if (event.kind === 'status') {
         const patch = statusPatchFromEvent(event)
+        // 队列镜像随状态事件维护：queued 入列，离开 queued 即出列（终态/派发都覆盖）。
+        const queue = state.localAgentQueueByProjectId[event.projectId] ?? []
+        const nextQueue = event.status === 'queued' ? (queue.includes(event.runId) ? queue : [...queue, event.runId]) : queue.filter((item) => item !== event.runId)
+        const queueChanged = nextQueue !== queue
         return {
           localAgentRuns: patchRunList(state.localAgentRuns, event.runId, patch),
           localAgentRunsByProjectId: {
@@ -218,6 +325,7 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
             [event.projectId]: patchRunList(state.localAgentRunsByProjectId[event.projectId] ?? [], event.runId, patch),
           },
           localAgentThreadTurns: threadMatches ? patchThreadTurns(state.localAgentThreadTurns, event.runId, patch) : state.localAgentThreadTurns,
+          localAgentQueueByProjectId: queueChanged ? { ...state.localAgentQueueByProjectId, [event.projectId]: nextQueue } : state.localAgentQueueByProjectId,
         }
       }
 

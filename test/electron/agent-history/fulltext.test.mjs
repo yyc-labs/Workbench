@@ -90,6 +90,32 @@ test('extract: readFirstUserMessage 取真正的首条用户消息（codex 环�
   assert.equal(await readFirstUserMessage(localFs, 'claude', silentFile), null)
 })
 
+test('row-shapes: caveat / 纯文本通知归系统，user_query 例外仍算用户', () => {
+  const shapes = loadTsModule('src/core/electron/main/agent-history/providers/shared/row-shapes.ts')
+  assert.equal(shapes.isSystemInjectedText('<local-command-caveat>Caveat: /remote-control</local-command-caveat>'), true)
+  assert.equal(shapes.isSystemInjectedText('[SYSTEM NOTIFICATION - NOT USER INPUT]\nbackground task finished'), true)
+  // 大小写不敏感（CLI 有全小写变体）。
+  assert.equal(shapes.isSystemInjectedText('[system notification] lower-case'), true)
+  // 注入头后面跟着用户真实输入 → 仍算用户消息。
+  assert.equal(shapes.isSystemInjectedText('<system-reminder>上下文</system-reminder>\n<user_query>真诉求</user_query>'), false)
+  assert.equal(shapes.isSystemInjectedText('普通用户消息'), false)
+})
+
+test('extract: readFirstUserMessage 跳过 caveat 与纯文本系统通知，取真实诉求', async () => {
+  const { readFirstUserMessage } = extractMod
+  const root = mkdtempSync(join(tmpdir(), 'agent-history-first-noise-'))
+  const file = join(root, 'c.jsonl')
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'user', message: { role: 'user', content: '<local-command-caveat>Caveat: /remote-control</local-command-caveat>' } }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: '[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification>done</task-notification>' } }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: '真正的诉求：修好登录页' } }),
+    ].join('\n'),
+  )
+  assert.equal(await readFirstUserMessage(localFs, 'claude', file), '真正的诉求：修好登录页')
+})
+
 function makeSearchEnv(files) {
   const projectPath = mkdtempSync(join(tmpdir(), 'agent-history-search-'))
   for (const [name, body] of Object.entries(files)) writeFileSync(join(projectPath, name), body)

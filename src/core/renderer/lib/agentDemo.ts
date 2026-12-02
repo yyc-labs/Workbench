@@ -4,6 +4,10 @@ import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentRunSummary } fro
 /** 演示会话固定 thread id：用于把演示审批和真实运行的审批区分开。 */
 export const DEMO_THREAD_ID = 'demo-thread'
 
+/** 演示输入框队列的固定 key（与 localAgentPendingKey 的拼接格式一致）。 */
+export const DEMO_QUEUE_PROJECT_ID = 'agent-demo'
+export const AGENT_DEMO_QUEUE_KEY = `${DEMO_QUEUE_PROJECT_ID}:${DEMO_THREAD_ID}`
+
 export function isDemoApproval(request: ApprovalRequest): boolean {
   return request.context?.threadId === DEMO_THREAD_ID
 }

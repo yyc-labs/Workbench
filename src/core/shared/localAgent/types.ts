@@ -15,6 +15,10 @@ export interface LocalAgentModelConfig {
   apiKeyEnv?: string
   model: string
   temperature?: number
+  /** 单次回复的最大 token 数（anthropic 协议必填；openai 兼容端点可选透传）。 */
+  maxTokens?: number
+  /** anthropic extended thinking（默认 off；openai 兼容端点忽略）。 */
+  extendedThinking?: 'off' | 'enabled'
   /** 模型上下文窗口（tokens）；缺省用 DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW。 */
   contextWindow?: number
   source?: LocalAgentModelSource
@@ -22,7 +26,24 @@ export interface LocalAgentModelConfig {
   enabled?: boolean
 }
 
-export type LocalAgentCommandPolicy = 'ask' | 'disabled'
+/**
+ * 命令策略：
+ * - full=完全访问：除 critical 外不再询问（critical 仍硬拒）；用户 deny 规则可拽回审批。
+ * - auto=自动审批：safe 与常见项目命令（npm test/build、git add 等）直接执行；未知可执行文件、解析不了的命令、dangerous 审批标红；critical 拒绝。
+ * - ask=每次询问：除 critical 外一律审批（用户 allow 规则仍可提升明确解析的 safe/mutating）。
+ * - disabled=禁用 run_command。
+ */
+export type LocalAgentCommandPolicy = 'full' | 'auto' | 'ask' | 'disabled'
+
+/** 运行中再次发送的处理方式：queue=等当前 run 结束后自动发送；interject=立即并入下一轮。 */
+export type LocalAgentSendWhileRunning = 'queue' | 'interject'
+
+/** 运行期可热更新的命令策略快照（已发起的命令仍按发起时的快照执行）。 */
+export interface LocalAgentCommandPolicySnapshot {
+  commandPolicy: LocalAgentCommandPolicy
+  commandAllowPatterns: string[]
+  commandDenyPatterns: string[]
+}
 
 /** Agent 工具摘要等文案使用的语言（主进程已解析 system）。 */
 export type LocalAgentLocale = 'zh-CN' | 'en-US'
@@ -42,12 +63,24 @@ export interface LocalAgentConfig {
   /** 独立维护的 Agent 模型清单；导入只复制凭据，不与网关配置联动。 */
   models: LocalAgentModelConfig[]
   activeModelId?: string
+  /** 主模型请求级失败（未产生部分流）时自动改用的模型；为空不启用。 */
+  fallbackModelId?: string
   commandPolicy: LocalAgentCommandPolicy
+  /** 用户自定义 allow 正则：仅能把 parsed 的 safe/mutating 审批提升为自动，不可越级。 */
+  commandAllowPatterns: string[]
+  /** 用户自定义 deny 正则：把自动执行降回审批。 */
+  commandDenyPatterns: string[]
+  /** 运行中发送的默认方式（输入框里的队列项仍可单独点「立即发送」）。 */
+  sendWhileRunning: LocalAgentSendWhileRunning
   maxFileWriteBytes: number
   compression: LocalAgentCompressionConfig
+  /** 全局同时占槽（running/waiting-approval/retrying）的 run 上限；项目内恒为 1。 */
+  maxGlobalConcurrentRuns: number
+  /** 单张图片在上下文估算中的 token 数（视觉模型按像素计费，这里只用于本地预算）。 */
+  imageTokenEstimate: number
 }
 
-export type LocalAgentRunStatus = 'running' | 'waiting-approval' | 'success' | 'failed' | 'cancelled' | 'undone' | 'stalled'
+export type LocalAgentRunStatus = 'queued' | 'running' | 'waiting-approval' | 'retrying' | 'success' | 'failed' | 'cancelled' | 'undone' | 'stalled'
 
 /** 单次模型调用返回的 token 用量（不同协议字段已归一）。 */
 export interface LocalAgentTokenUsage {
@@ -119,6 +152,17 @@ export interface LocalAgentToolInfo {
   durationMs?: number
   exitCode?: number | null
   errorCode?: string
+  /** 命令实际执行的 shell（pwsh / bash (WSL)）；仅 run_command 记录。 */
+  shell?: string
+  /** update_plan 工具卡的结构化计划快照（渲染成清单，而不是 JSON detail）。 */
+  plan?: LocalAgentPlanItem[]
+}
+
+export type LocalAgentPlanStatus = 'pending' | 'in_progress' | 'done'
+
+export interface LocalAgentPlanItem {
+  content: string
+  status: LocalAgentPlanStatus
 }
 
 export type LocalAgentMessageRole = 'user' | 'assistant' | 'tool' | 'system'
@@ -132,6 +176,12 @@ export interface LocalAgentChatMessage {
    * 但发请求时才并入 content，界面正文不受影响。
    */
   reasoning?: string
+  /** anthropic extended thinking 原样块（带 signature 才回传；无 signature 仅界面展示）。 */
+  thinkingBlocks?: Array<{ thinking: string; signature?: string }>
+  /** 用户消息附带的图片引用：落盘路径，发请求前按需转成 data URL（上下文里不存 base64）。 */
+  images?: Array<{ path: string; mimeType: string; width?: number; height?: number }>
+  /** 仅请求瞬间存在的图片数据（由路径读取生成）；落盘上下文前必须移除。 */
+  imageData?: Array<{ mimeType: string; dataUrl: string }>
   tool_call_id?: string
   tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>
 }
@@ -147,11 +197,26 @@ export interface LocalAgentToolStreamProgress {
   target?: string
 }
 
+/** 图片附件：渲染层粘贴后预压缩；dataUrl 只在发送瞬间存在，落盘只保留 path。 */
+export interface LocalAgentImageAttachment {
+  id: string
+  name: string
+  mimeType: string
+  width: number
+  height: number
+  /** 落盘后的绝对路径（startRun 之后填充）。 */
+  path?: string
+  /** 发送前的 data URL；落盘/分发前必须移除。 */
+  dataUrl?: string
+}
+
 export interface LocalAgentMessage {
   id: string
   role: LocalAgentMessageRole
   content: string
   at: number
+  /** 用户消息附带的图片（已落盘，按路径展示）。 */
+  attachments?: LocalAgentImageAttachment[]
   tool?: LocalAgentToolInfo
   /** 模型思考内容（reasoning）；随最终消息落盘，可在历史里回看。 */
   reasoning?: string
@@ -161,6 +226,14 @@ export interface LocalAgentMessage {
   pending?: boolean
   /** 压缩分隔消息附带的摘要正文，展开后可查看；旧记录没有该字段。 */
   compressSummary?: string
+  /** 记录来源：通过 steering 在运行中注入的用户补充（界面不再单独标注）。 */
+  interjection?: boolean
+}
+
+/** steering 注入的回执：accepted=false 时界面回填草稿并提示原因。 */
+export interface LocalAgentSteerResult {
+  accepted: boolean
+  reason?: 'no-active-run' | 'finalizing' | 'invalid' | 'timeout' | 'no-worker'
 }
 
 export interface LocalAgentRunChange {
@@ -207,6 +280,34 @@ export interface LocalAgentRunSummary {
   undoneAt?: number | null
   /** 等待用户确认的命令；页面刷新后据此恢复审批卡。 */
   pendingApproval?: ApprovalRequest
+  /** 排队序号（仅 queued 期间有意义）；重启恢复队列按它排序。 */
+  queuePosition?: number
+  /** 命令侧副作用的 git 快照 ref（refs/local-agent/checkpoints/<runId>）；非 git 项目为空。 */
+  checkpointRef?: string
+  /** run 启动时的 HEAD sha。 */
+  baselineHead?: string
+  /** 启动时的未跟踪文件清单（恢复时据此算差集）。 */
+  untrackedAtStart?: string[]
+  untrackedTruncated?: boolean
+  checkpointSkipped?: 'not-a-git-repo' | 'capture-failed'
+}
+
+/** checkpoint 恢复预览：只列工作区将发生变化的文件。 */
+export interface LocalAgentCheckpointPreview {
+  ok: boolean
+  error?: string
+  files: Array<{ path: string; userModifiedAfterRun: boolean }>
+  /** run 期间新增的未跟踪文件（仅列出，恢复=可选逐个删除）。 */
+  newUntracked: string[]
+  truncated?: boolean
+}
+
+export interface LocalAgentCheckpointRestoreResult {
+  ok: boolean
+  restored: string[]
+  removed: string[]
+  skipped: Array<{ path: string; reason: string }>
+  error?: string
 }
 
 export interface LocalAgentRunDetail {
@@ -280,6 +381,8 @@ export interface LocalAgentStartRunRequest {
   threadId?: string
   modelId: string
   prompt: string
+  /** 粘贴的图片（已由渲染层压缩）；文本与图片至少有一项。 */
+  attachments?: LocalAgentImageAttachment[]
 }
 
 export type LocalAgentStartRunResult = { ok: true; runId: string; threadId: string } | { ok: false; error: string }
@@ -323,6 +426,14 @@ export const MAX_LOCAL_AGENT_COMPRESSION_THRESHOLD = 95
 export const DEFAULT_LOCAL_AGENT_COMPRESSION_KEEP = 20
 export const MIN_LOCAL_AGENT_COMPRESSION_KEEP = 5
 export const MAX_LOCAL_AGENT_COMPRESSION_KEEP = 50
+export const DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 2
+export const MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 1
+export const MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 4
+
+/** 单张图片的本地上下文估算（≈1568px 视觉块的经验值）；仅用于预算与压缩触发，不影响上游计费。 */
+export const DEFAULT_LOCAL_AGENT_IMAGE_TOKENS = 1_105
+export const MIN_LOCAL_AGENT_IMAGE_TOKENS = 100
+export const MAX_LOCAL_AGENT_IMAGE_TOKENS = 8_000
 
 export const DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG: LocalAgentCompressionConfig = {
   enabled: true,
@@ -335,9 +446,15 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   enabled: true,
   models: [],
   activeModelId: undefined,
-  commandPolicy: 'ask',
+  fallbackModelId: undefined,
+  commandPolicy: 'auto',
+  commandAllowPatterns: [],
+  commandDenyPatterns: [],
+  sendWhileRunning: 'queue',
   maxFileWriteBytes: DEFAULT_LOCAL_AGENT_MAX_FILE_WRITE_BYTES,
   compression: DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG,
+  maxGlobalConcurrentRuns: DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS,
+  imageTokenEstimate: DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
 }
 
 /** Phase 1 可用工具：文件读写/搜索 + 终端命令（命令默认逐次审批）。 */
@@ -346,6 +463,7 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'read_file', source: 'builtin', available: true, parallelizable: true },
   { name: 'search_text', source: 'builtin', available: true, parallelizable: true },
   { name: 'ask_user', source: 'builtin', available: true },
+  { name: 'update_plan', source: 'builtin', available: true },
   { name: 'write_file', source: 'builtin', available: true },
   { name: 'replace_in_file', source: 'builtin', available: true },
   { name: 'run_command', source: 'builtin', available: true, requiresApproval: true },
@@ -408,6 +526,8 @@ export function normalizeLocalAgentModel(value: unknown): LocalAgentModelConfig 
     apiKeyEnv: normalizeOptionalString(record.apiKeyEnv),
     model: normalizeOptionalString(record.model) ?? '',
     temperature: Number.isFinite(temperature) ? Math.min(2, Math.max(0, temperature)) : undefined,
+    maxTokens: normalizeOptionalNumber(record.maxTokens, 1, 1_000_000),
+    extendedThinking: record.extendedThinking === 'enabled' ? 'enabled' : undefined,
     contextWindow: normalizeOptionalNumber(record.contextWindow, MIN_LOCAL_AGENT_CONTEXT_WINDOW, MAX_LOCAL_AGENT_CONTEXT_WINDOW),
     source,
     importedFrom: normalizeOptionalString(record.importedFrom),
@@ -430,17 +550,33 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
   }
   const requestedActive = normalizeOptionalString(record.activeModelId)
   const activeModelId = requestedActive && models.some((model) => model.id === requestedActive) ? requestedActive : models[0]?.id
+  const requestedFallback = normalizeOptionalString(record.fallbackModelId)
+  const fallbackModelId = requestedFallback && requestedFallback !== activeModelId && models.some((model) => model.id === requestedFallback) ? requestedFallback : undefined
   return {
     enabled: record.enabled === false ? false : true,
     models,
     activeModelId,
-    commandPolicy: record.commandPolicy === 'disabled' ? 'disabled' : 'ask',
+    fallbackModelId,
+    commandPolicy: record.commandPolicy === 'disabled' ? 'disabled' : record.commandPolicy === 'full' ? 'full' : record.commandPolicy === 'ask' ? 'ask' : 'auto',
+    commandAllowPatterns: normalizePatternList(record.commandAllowPatterns),
+    commandDenyPatterns: normalizePatternList(record.commandDenyPatterns),
+    sendWhileRunning: record.sendWhileRunning === 'interject' ? 'interject' : 'queue',
     maxFileWriteBytes: clampNumber(record.maxFileWriteBytes, DEFAULT_LOCAL_AGENT_MAX_FILE_WRITE_BYTES, MIN_LOCAL_AGENT_MAX_FILE_WRITE_BYTES, MAX_LOCAL_AGENT_MAX_FILE_WRITE_BYTES),
     compression: normalizeLocalAgentCompressionConfig(record.compression),
+    maxGlobalConcurrentRuns: clampNumber(record.maxGlobalConcurrentRuns, DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS),
+    imageTokenEstimate: clampNumber(record.imageTokenEstimate, DEFAULT_LOCAL_AGENT_IMAGE_TOKENS, MIN_LOCAL_AGENT_IMAGE_TOKENS, MAX_LOCAL_AGENT_IMAGE_TOKENS),
   }
 }
 
-/** 从 AI 网关 Provider 复制成独立模型配置；仅 OpenAI Chat 可直接用于 Agent 工具调用。 */
+function normalizePatternList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+    .map((item) => item.trim())
+    .slice(0, 50)
+}
+
+/** 从 AI 网关 Provider 复制成独立模型配置；openai_chat / anthropic_messages 可直接用于 Agent 工具调用。 */
 export function localAgentModelFromGatewayProvider(provider: AiGatewayProviderConfig): LocalAgentModelConfig | null {
   if (!provider.id || !provider.baseUrl) return null
   const sourceModel = provider.modelMap ? Object.keys(provider.modelMap)[0] : undefined
@@ -454,6 +590,6 @@ export function localAgentModelFromGatewayProvider(provider: AiGatewayProviderCo
     model: sourceModel ?? '',
     source: 'import-gateway',
     importedFrom: `ai-gateway:${provider.id}`,
-    enabled: provider.protocol === 'openai_chat',
+    enabled: provider.protocol !== 'openai_responses',
   }
 }

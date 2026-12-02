@@ -35,6 +35,10 @@ export const filePreviewMessages = {
       binaryLoading: 'Loading preview...',
       binaryFailed: 'Failed to load this file for preview.',
       csvEmpty: 'No rows to display',
+      findInPreview: 'Find in preview',
+      noResults: 'No results',
+      previousMatch: 'Previous match',
+      nextMatch: 'Next match',
     },
   },
   'zh-CN': {
@@ -73,6 +77,10 @@ export const filePreviewMessages = {
       binaryLoading: '预览加载中...',
       binaryFailed: '该文件预览加载失败。',
       csvEmpty: '没有可显示的行',
+      findInPreview: '在预览中查找',
+      noResults: '无结果',
+      previousMatch: '上一个匹配',
+      nextMatch: '下一个匹配',
     },
   },
 } as const

@@ -76,6 +76,9 @@ const mainMessages = {
       context: {
         compressed: 'Compressed {count} earlier messages',
       },
+      model: {
+        fallback: 'The primary model failed. Switched to {model} for the rest of this run.',
+      },
     },
     browserScreenshot: {
       triggerLabel: 'Screenshot',
@@ -169,6 +172,9 @@ const mainMessages = {
       },
       context: {
         compressed: '已压缩 {count} 条早期消息',
+      },
+      model: {
+        fallback: '主模型请求失败，本次运行改用 {model} 继续。',
       },
     },
     browserScreenshot: {

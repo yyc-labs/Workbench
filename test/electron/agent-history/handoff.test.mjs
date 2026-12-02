@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -47,6 +47,7 @@ function makeService(overrides = {}) {
     getStorageDir: () => storageDir,
     canTargetRead: overrides.canTargetRead ?? (() => true),
     readOpeningUserMessage: overrides.readOpeningUserMessage,
+    readFullTranscript: overrides.readFullTranscript,
     startTargetRuntime: overrides.startTargetRuntime,
     canAutoLaunch: overrides.canAutoLaunch,
   })
@@ -83,6 +84,42 @@ test('handoff: focused package built, delivered, confirmed (user action)', async
   const confirmed = svc.confirm(result.record.id, true)
   assert.equal(confirmed?.status, 'confirmed')
   void storageDir
+})
+
+test('handoff: full transcript variant writes every message into the package', async () => {
+  const { svc } = makeService({
+    readFullTranscript: async () => ({
+      messages: [
+        { role: 'user', text: '完整第一问', timestamp: '2026-10-27T10:00:00.000Z' },
+        { role: 'assistant', text: '完整第一答', timestamp: null },
+      ],
+      truncated: true,
+    }),
+  })
+  const result = await svc.create({ ...createArgs, manual: true, transcript: 'full' })
+  assert.ok(result.ok)
+  if (!result.ok) return
+  const body = readFileSync(result.record.packagePath, 'utf8')
+  assert.ok(body.includes('# Handoff context (full transcript)'))
+  assert.ok(body.includes('## Full transcript'))
+  assert.ok(body.includes('完整第一问'))
+  assert.ok(body.includes('完整第一答'))
+  assert.ok(body.includes('Earlier messages omitted'))
+  // 全文包与摘要包内容不同 → 记录 id 也不同。
+  const digest = await svc.create({ ...createArgs, manual: true })
+  assert.ok(digest.ok)
+  if (!digest.ok) return
+  assert.notEqual(digest.record.id, result.record.id)
+})
+
+test('handoff: full transcript falls back to digest when the provider cannot read it', async () => {
+  const { svc } = makeService({ readFullTranscript: async () => null })
+  const result = await svc.create({ ...createArgs, manual: true, transcript: 'full' })
+  assert.ok(result.ok)
+  if (!result.ok) return
+  const body = readFileSync(result.record.packagePath, 'utf8')
+  assert.ok(body.includes('fell back to the recent digest'))
+  assert.ok(body.includes('第一条消息内容'))
 })
 
 test('handoff: full mode with unreachable source degrades the mechanism (no dead path)', async () => {
@@ -269,12 +306,15 @@ test('handoff: 读不到首条时降级到预览并写明，而不是静默省�
   assert.ok(body.includes('may not be the very first message'))
 })
 
-test('handoff: 首条与预览重复时只列一次', async () => {
+test('handoff: 首条与预览重复时，摘要段不再重复它', async () => {
   const { svc } = makeService({ readOpeningUserMessage: async () => '第一条消息内容' })
   const body = await readPackage(await svc.create(createArgs))
-  assert.equal(body.split('第一条消息内容').length - 1, 1)
+  const digest = body.slice(body.indexOf('## Recent conversation digest'))
+  assert.ok(!digest.includes('第一条消息内容'))
   // 重复的首条不该把摘要一起吃掉。
-  assert.ok(body.includes('回复内容'))
+  assert.ok(digest.includes('回复内容'))
+  // Original request 仍保留原始诉求本身。
+  assert.ok(body.includes('第一条消息内容'))
 })
 
 test('handoff: 摘要超预算从最早的预览丢起，原始诉求与收尾状态保住', async () => {
@@ -362,6 +402,111 @@ test('handoff: manual 标志只打包落账，绝不拉起（会话页复制转�
   assert.ok(result.record.loadPrompt?.startsWith(`[#${result.record.id}] `))
   // 落库读回同样带 loadPrompt（记录浮层的复制入口靠它）。
   assert.equal(svc.list().find((item) => item.id === result.record.id)?.loadPrompt, result.record.loadPrompt)
+})
+
+test('handoff: full 包依次包含 brief / where it stopped / original request / index，meta 无 Operator note', async () => {
+  const { svc } = makeService({
+    readOpeningUserMessage: async () => '最初的诉求：把路由改完',
+    readFullTranscript: async () => ({
+      messages: [
+        { role: 'user', text: '最初的诉求：把路由改完', timestamp: '2026-10-27T10:00:00.000Z' },
+        { role: 'assistant', text: '路由已改好', timestamp: '2026-10-27T10:01:00.000Z' },
+      ],
+      truncated: false,
+      omittedEvents: 0,
+    }),
+  })
+  const created = await svc.create({ ...createArgs, manual: true, transcript: 'full', note: '目标：接续路由改造；已完成：主路由；未完成：测试' })
+  assert.ok(created.ok)
+  if (!created.ok) return
+  const body = readFileSync(created.record.packagePath, 'utf8')
+  for (const heading of ['## Handoff brief', '## Where it stopped', '## Original request', '## Index', '## Full transcript']) assert.ok(body.includes(heading), heading)
+  assert.ok(!body.includes('Operator note'))
+  assert.ok(body.indexOf('## Handoff brief') < body.indexOf('## Where it stopped'))
+  assert.ok(body.indexOf('## Where it stopped') < body.indexOf('## Original request'))
+  assert.ok(body.indexOf('## Index') < body.indexOf('## Full transcript'))
+})
+
+test('handoff: 交接摘要 note 优先，其次源会话约定块；都没有则省略整节', async () => {
+  const block = '## Handoff brief\n会话里写的结论：别覆盖已改好的路由'
+  const transcriptFixture = async () => ({ messages: [{ role: 'assistant', text: block, timestamp: null }], truncated: false, omittedEvents: 0 })
+
+  // note 优先：包顶用 note。
+  const withNote = makeService({ readFullTranscript: transcriptFixture })
+  const r1 = await withNote.svc.create({ ...createArgs, manual: true, transcript: 'full', note: '人工填写的交接摘要' })
+  assert.ok(r1.ok)
+  if (!r1.ok) return
+  const b1 = readFileSync(r1.record.packagePath, 'utf8')
+  assert.ok(b1.includes('人工填写的交接摘要'))
+  assert.ok(b1.indexOf('人工填写的交接摘要') < b1.indexOf('## Where it stopped'))
+
+  // 无 note → 提取会话块，且正文不重复出现。
+  const extractOnly = makeService({ readFullTranscript: transcriptFixture })
+  const r2 = await extractOnly.svc.create({ ...createArgs, manual: true, transcript: 'full' })
+  assert.ok(r2.ok)
+  if (!r2.ok) return
+  const b2 = readFileSync(r2.record.packagePath, 'utf8')
+  assert.equal(b2.split('会话里写的结论：别覆盖已改好的路由').length - 1, 1)
+  assert.ok(b2.indexOf('## Handoff brief') < b2.indexOf('## Where it stopped'))
+
+  // 两者都无 → 整节省略。
+  const none = makeService({ readFullTranscript: async () => ({ messages: [{ role: 'user', text: '普通消息' }], truncated: false, omittedEvents: 0 }) })
+  const r3 = await none.svc.create({ ...createArgs, manual: true, transcript: 'full' })
+  assert.ok(r3.ok)
+  if (!r3.ok) return
+  assert.ok(!readFileSync(r3.record.packagePath, 'utf8').includes('## Handoff brief'))
+})
+
+test('handoff: 全量包不含注入正文，含省略计数行', async () => {
+  const { svc } = makeService({
+    readFullTranscript: async () => ({
+      messages: [
+        { role: 'system', text: '<local-command-caveat>Caveat: /remote-control</local-command-caveat>', timestamp: null },
+        { role: 'system', text: '[SYSTEM NOTIFICATION - NOT USER INPUT]\n任务完成', timestamp: null },
+        { role: 'user', text: '真实诉求', timestamp: null },
+        { role: 'assistant', text: '好的', timestamp: null },
+      ],
+      truncated: false,
+      omittedEvents: 0,
+    }),
+  })
+  const created = await svc.create({ ...createArgs, manual: true, transcript: 'full' })
+  assert.ok(created.ok)
+  if (!created.ok) return
+  const body = readFileSync(created.record.packagePath, 'utf8')
+  assert.ok(!body.includes('local-command-caveat'))
+  assert.ok(!body.includes('SYSTEM NOTIFICATION'))
+  assert.ok(body.includes('_2 条系统通知/命令回显已省略_'))
+  assert.ok(body.includes('真实诉求'))
+})
+
+test('handoff: where it stopped 取末 6 条实质消息并附最后失败线索', async () => {
+  const messages = Array.from({ length: 10 }, (_, index) => ({ role: index % 2 === 0 ? 'user' : 'assistant', text: `消息${index}`, timestamp: null }))
+  messages.push({ role: 'assistant', text: 'Error: 构建失败，缺少依赖', timestamp: null })
+  const { svc } = makeService({ readFullTranscript: async () => ({ messages, truncated: false, omittedEvents: 0 }) })
+  const created = await svc.create({ ...createArgs, manual: true, transcript: 'full' })
+  assert.ok(created.ok)
+  if (!created.ok) return
+  const body = readFileSync(created.record.packagePath, 'utf8')
+  const where = body.slice(body.indexOf('## Where it stopped'), body.indexOf('## Original request'))
+  assert.ok(!where.includes('消息4'))
+  assert.ok(where.includes('消息5'))
+  assert.ok(where.includes('消息9'))
+  assert.ok(where.includes('Last failure') && where.includes('构建失败'))
+  assert.equal((where.match(/^- \[/gm) ?? []).length, 6)
+})
+
+test('handoff: index 最多 40 条用户消息，超出用省略行', async () => {
+  const messages = Array.from({ length: 45 }, (_, index) => ({ role: 'user', text: `指令${index}`, timestamp: null }))
+  const { svc } = makeService({ readFullTranscript: async () => ({ messages, truncated: false, omittedEvents: 0 }) })
+  const created = await svc.create({ ...createArgs, manual: true, transcript: 'full' })
+  assert.ok(created.ok)
+  if (!created.ok) return
+  const body = readFileSync(created.record.packagePath, 'utf8')
+  const index = body.slice(body.indexOf('## Index'), body.indexOf('## Full transcript'))
+  assert.ok(index.includes('40. 指令39'))
+  assert.ok(!index.includes('41. 指令40'))
+  assert.ok(index.includes('…'))
 })
 
 test('handoff: 目标只有桌面端（canAutoLaunch=false）→ 不试拉命令，直接按手动加载记账', async () => {

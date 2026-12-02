@@ -20,9 +20,10 @@ import { extractUserQueryText, isSystemInjectedText } from '../shared/row-shapes
 import { AgentHistoryFileError, type AgentHistoryProvider, type DiscoverResult, type ParseSessionOptions, type SessionCandidate } from '../types'
 import { appendConfiguredAgentHistoryAttachments } from './attachments'
 
-// v4：整段系统注入行（system-reminder / task-notification 等）归系统卡，不再冒充用户；旧缓存需失效重解析。
+// v5：`local-command-caveat` 与 `[SYSTEM NOTIFICATION` 也归系统卡（此前被当成用户诉求）；
+// v4 是整段注入标签（system-reminder / task-notification 等）归系统卡，旧缓存需失效重解析。
 // （v3 是兜底标题改纯文本：原先图片附件标签会整行占满标题。）
-export const CODEBUDDY_PARSER_VERSION = 4
+export const CODEBUDDY_PARSER_VERSION = 5
 
 const TITLE_MAX_LENGTH = 120
 

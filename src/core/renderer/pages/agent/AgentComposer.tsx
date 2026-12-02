@@ -1,10 +1,13 @@
-import { AlertCircle, ArrowUp, FolderOpen, Loader2, Plus, Square } from 'lucide-react'
+import { AlertCircle, ArrowUp, Clock3, FolderOpen, GripVertical, Loader2, Pencil, Plus, Square, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { LocalAgentContextBreakdown } from '../../../shared/localAgent/types'
+import type { LocalAgentCommandPolicy, LocalAgentContextBreakdown, LocalAgentImageAttachment, LocalAgentSendWhileRunning } from '../../../shared/localAgent/types'
 import { Select, type SelectOption } from '../../components/ui/select'
 import { Textarea } from '../../components/ui/textarea'
 import { useI18n } from '../../i18n'
+import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
+import { AgentApprovalMode, type AgentApprovalPreset } from './AgentApprovalMode'
+import { imageFilesFromDataTransfer } from './agentImage'
 
 type AgentComposerProps = {
   projectName: string
@@ -12,6 +15,18 @@ type AgentComposerProps = {
   onChange: (value: string) => void
   onSend: () => void
   onStop: () => void
+  /** 粘贴/拖入的图片（已预压缩）：发送时随消息落盘。 */
+  attachments?: LocalAgentImageAttachment[]
+  onAttachFiles?: (files: File[]) => void
+  onRemoveAttachment?: (id: string) => void
+  /** 运行中发送：默认排队，等当前 run 结束后自动发送。 */
+  queuedMessages?: LocalAgentQueuedMessage[]
+  sendWhileRunning?: LocalAgentSendWhileRunning
+  onQueuedSendNow?: (id: string) => void
+  onQueuedRemove?: (id: string) => void
+  onQueuedRetry?: (id: string) => void
+  onQueuedEdit?: (id: string, prompt: string) => void
+  onQueuedMove?: (fromId: string, toId: string) => void
   modelId: string
   modelOptions: SelectOption[]
   onModelChange: (modelId: string) => void
@@ -38,6 +53,15 @@ type AgentComposerProps = {
   onCompressContext?: () => void
   compressingContext?: boolean
   canCompressContext?: boolean
+  /** 命令审批模式（输入框内的三档预设）；对下一条消息生效。 */
+  approvalPolicy?: LocalAgentCommandPolicy
+  onApprovalPolicyChange?: (policy: AgentApprovalPreset) => void
+  /** 演示模式：不绑定真实模型，隐藏模型选择，发送只进入队列。 */
+  demoMode?: boolean
+  /** 队列头部右侧的状态文案覆盖（演示场景用）。 */
+  queueModeText?: string
+  /** 输入框占位文案覆盖（演示场景用）。 */
+  placeholderOverride?: string
 }
 
 function formatTokenCount(value: number): string {
@@ -185,11 +209,21 @@ export function AgentComposer({
   onChange,
   onSend,
   onStop,
+  attachments = [],
+  onAttachFiles,
+  onRemoveAttachment,
   modelId,
   modelOptions,
   onModelChange,
   onManageModels,
   onOpenCapabilities,
+  queuedMessages = [],
+  sendWhileRunning = 'queue',
+  onQueuedSendNow,
+  onQueuedRemove,
+  onQueuedRetry,
+  onQueuedEdit,
+  onQueuedMove,
   active,
   busy,
   error,
@@ -205,10 +239,41 @@ export function AgentComposer({
   onCompressContext,
   compressingContext = false,
   canCompressContext = false,
+  approvalPolicy,
+  onApprovalPolicyChange,
+  demoMode = false,
+  queueModeText,
+  placeholderOverride,
 }: AgentComposerProps) {
   const { t } = useI18n()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  const canSend = Boolean(value.trim()) && Boolean(modelId) && !busy && !active && !disabled && modelOptions.length > 0
+  const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null)
+  const [editingQueuedText, setEditingQueuedText] = useState('')
+  const [draggingQueuedId, setDraggingQueuedId] = useState<string | null>(null)
+  const [dragOverQueuedId, setDragOverQueuedId] = useState<string | null>(null)
+  const queuedEditRef = useRef<HTMLTextAreaElement | null>(null)
+
+  // 进入编辑时把光标放到文字末尾并滚到末尾，避免在开头插入。
+  useEffect(() => {
+    if (!editingQueuedId) return
+    const frame = requestAnimationFrame(() => {
+      const element = queuedEditRef.current
+      if (!element) return
+      element.focus()
+      element.setSelectionRange(element.value.length, element.value.length)
+      element.scrollTop = element.scrollHeight
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [editingQueuedId])
+  const saveQueuedEdit = (item: LocalAgentQueuedMessage) => {
+    const next = editingQueuedText.trim()
+    if (!next && !item.attachments?.length) return
+    onQueuedEdit?.(item.id, next)
+    setEditingQueuedId(null)
+  }
+  const anyQueuedSending = queuedMessages.some((item) => item.sending)
+  const canSend = Boolean(value.trim() || attachments.length) && !busy && !disabled && (demoMode || (Boolean(modelId) && modelOptions.length > 0))
+  const queueActionLabel = active && sendWhileRunning === 'interject' && attachments.length === 0 ? t('localAgent.sendQueue.sendNow') : t('localAgent.sendQueue.send')
 
   useEffect(() => {
     if (!autoFocus) return
@@ -235,14 +300,188 @@ export function AgentComposer({
           </div>
         ) : null}
 
+        {attachments.length > 0 ? (
+          <div className="flex flex-wrap gap-2 px-1 pt-1">
+            {attachments.map((attachment) => (
+              <div key={attachment.id} className="group relative h-14 w-14 overflow-hidden rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40">
+                <img src={attachment.dataUrl} alt={attachment.name} className="h-full w-full object-cover" draggable={false} />
+                {onRemoveAttachment ? (
+                  <button
+                    type="button"
+                    className="absolute right-0.5 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-black/55 text-white opacity-0 transition-opacity group-hover:opacity-100"
+                    onClick={() => onRemoveAttachment(attachment.id)}
+                    title={t('localAgent.removeImage')}
+                    aria-label={t('localAgent.removeImage')}
+                  >
+                    <X className="h-2.5 w-2.5" strokeWidth={2.4} />
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        {queuedMessages.length > 0 ? (
+          <div className="mx-1 mb-1 overflow-hidden rounded-[14px] bg-[color:var(--color-accent)]/30">
+            <div className="flex items-center justify-between px-2.5 pb-0.5 pt-1.5 text-[10px] text-[color:var(--color-muted-foreground)]">
+              <span className="inline-flex items-center gap-1">
+                <Clock3 className="h-3 w-3" strokeWidth={1.8} />
+                {t('localAgent.sendQueue.title', { count: String(queuedMessages.length) })}
+              </span>
+              <span>{queueModeText ?? t(sendWhileRunning === 'interject' ? 'localAgent.sendQueue.modeInterject' : 'localAgent.sendQueue.modeQueue')}</span>
+            </div>
+            <div className="max-h-[150px] divide-y divide-[color:var(--color-border)]/40 overflow-y-auto px-1 pb-1" title={t('localAgent.sendQueue.dragHint')}>
+              {queuedMessages.map((item) => {
+                const editing = editingQueuedId === item.id
+                const dragging = draggingQueuedId === item.id
+                return (
+                  <div
+                    key={item.id}
+                    draggable={!editing && !item.sending}
+                    className={`group rounded-[10px] px-1.5 py-1.5 transition-colors ${dragging ? 'opacity-50' : 'hover:bg-[color:var(--color-card)]/60'} ${dragOverQueuedId === item.id && draggingQueuedId !== item.id ? 'bg-[color:var(--color-card)]/60 ring-1 ring-[color:var(--color-primary)]/40' : ''}`}
+                    onDragStart={(event) => {
+                      event.dataTransfer.effectAllowed = 'move'
+                      event.dataTransfer.setData('text/plain', item.id)
+                      setDraggingQueuedId(item.id)
+                    }}
+                    onDragOver={(event) => {
+                      if (!draggingQueuedId || draggingQueuedId === item.id) return
+                      event.preventDefault()
+                      setDragOverQueuedId(item.id)
+                    }}
+                    onDragLeave={() => {
+                      setDragOverQueuedId((current) => (current === item.id ? null : current))
+                    }}
+                    onDrop={(event) => {
+                      event.preventDefault()
+                      if (draggingQueuedId && draggingQueuedId !== item.id) onQueuedMove?.(draggingQueuedId, item.id)
+                      setDraggingQueuedId(null)
+                      setDragOverQueuedId(null)
+                    }}
+                    onDragEnd={() => {
+                      setDraggingQueuedId(null)
+                      setDragOverQueuedId(null)
+                    }}
+                  >
+                    {editing ? (
+                      <div className="flex items-start gap-1.5">
+                        <GripVertical className="invisible mt-0.5 h-3 w-3 shrink-0" strokeWidth={1.8} />
+                        <div className="flex min-w-0 flex-1 items-stretch overflow-hidden rounded-[8px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
+                          <Textarea
+                            ref={queuedEditRef}
+                            autoFocus
+                            value={editingQueuedText}
+                            onChange={(event) => setEditingQueuedText(event.target.value)}
+                            rows={2}
+                            textSize="sm"
+                            className="min-h-[48px] min-w-0 flex-1 resize-none rounded-none border-0 p-2.5 text-[11.5px] shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                                event.preventDefault()
+                                saveQueuedEdit(item)
+                              } else if (event.key === 'Escape') {
+                                setEditingQueuedId(null)
+                              }
+                            }}
+                          />
+                          <div className="flex w-14 shrink-0 flex-col border-l border-[color:var(--color-border)]">
+                            <button type="button" className="flex-1 rounded-none bg-[color:var(--color-primary)] text-[11px] font-medium text-white transition-colors hover:bg-[color:var(--color-primary-hover)]" onClick={() => saveQueuedEdit(item)}>
+                              {t('localAgent.sendQueue.save')}
+                            </button>
+                            <button type="button" className="flex-1 rounded-none border-t border-[color:var(--color-border)] text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={() => setEditingQueuedId(null)}>
+                              {t('localAgent.sendQueue.cancel')}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-start gap-1.5">
+                        <GripVertical className="mt-0.5 h-3 w-3 shrink-0 cursor-grab text-[color:var(--color-muted-foreground)]/50 opacity-60 transition-opacity group-hover:opacity-90" strokeWidth={1.8} />
+                        <div className="min-w-0 flex-1">
+                          <div className="line-clamp-2 text-[11.5px] leading-4 text-[color:var(--color-foreground)]">{item.prompt || t('localAgent.sendQueue.imageOnly')}</div>
+                          {item.attachments?.length ? (
+                            <div className="mt-1 flex gap-1">
+                              {item.attachments.map((attachment) => (
+                                <img key={attachment.id} src={attachment.dataUrl} alt={attachment.name} className="h-6 w-6 rounded-[5px] border border-[color:var(--color-border)] object-cover" draggable={false} />
+                              ))}
+                            </div>
+                          ) : null}
+                          {item.error ? <div className="mt-0.5 text-[10px] leading-4 text-[color:var(--color-destructive)]">{t('localAgent.sendQueue.failed', { error: item.error })}</div> : null}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {item.sending ? (
+                            <span className="inline-flex items-center gap-1 px-1 text-[10.5px] text-[color:var(--color-muted-foreground)]">
+                              <Loader2 className="h-3 w-3 animate-spin" strokeWidth={2} />
+                              {t('localAgent.sendQueue.sending')}
+                            </span>
+                          ) : null}
+                          {!item.sending && onQueuedEdit ? (
+                            <button
+                              type="button"
+                              className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                              title={t('localAgent.sendQueue.edit')}
+                              aria-label={t('localAgent.sendQueue.edit')}
+                              onClick={() => {
+                                setEditingQueuedId(item.id)
+                                setEditingQueuedText(item.prompt)
+                              }}
+                            >
+                              <Pencil className="h-3 w-3" strokeWidth={1.9} />
+                            </button>
+                          ) : null}
+                          {item.error ? (
+                            <button type="button" className="rounded-full px-1 text-[10.5px] font-medium text-[color:var(--color-primary)] hover:bg-[color:var(--color-accent)]" onClick={() => onQueuedRetry?.(item.id)}>
+                              {t('localAgent.sendQueue.retry')}
+                            </button>
+                          ) : !item.sending && onQueuedSendNow ? (
+                            <button
+                              type="button"
+                              className="rounded-full px-1 text-[10.5px] font-medium text-[color:var(--color-primary)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-40"
+                              disabled={!active || Boolean(item.attachments?.length) || anyQueuedSending}
+                              title={!active ? t('localAgent.sendQueue.autoHint') : item.attachments?.length ? t('localAgent.sendQueue.attachmentsHint') : t('localAgent.sendQueue.sendNowHint')}
+                              onClick={() => onQueuedSendNow(item.id)}
+                            >
+                              {t('localAgent.sendQueue.sendNow')}
+                            </button>
+                          ) : null}
+                          {!item.sending ? (
+                            <button
+                              type="button"
+                              className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                              title={t('localAgent.sendQueue.remove')}
+                              aria-label={t('localAgent.sendQueue.remove')}
+                              onClick={() => onQueuedRemove?.(item.id)}
+                            >
+                              <X className="h-3 w-3" strokeWidth={2} />
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
+
         <Textarea
           ref={textareaRef}
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          placeholder={t('localAgent.inputPlaceholder')}
+          onPaste={(event) => {
+            if (disabled || !onAttachFiles) return
+            // 带文字一律按文本粘贴：Office 等来源会同时携带位图，同步编码整张图会卡住窗口。
+            if (event.clipboardData.getData('text/plain').trim()) return
+            const files = imageFilesFromDataTransfer(event.clipboardData)
+            if (files.length === 0) return
+            event.preventDefault()
+            onAttachFiles(files)
+          }}
+          placeholder={placeholderOverride ?? t(active ? (sendWhileRunning === 'interject' ? 'localAgent.interjectPlaceholder' : 'localAgent.sendQueue.placeholder') : 'localAgent.inputPlaceholder')}
           textSize="sm"
           rows={2}
-          disabled={active || disabled}
+          disabled={disabled}
           className="resize-none rounded-none border-0 px-1 py-1.5 focus-visible:ring-0 focus-visible:ring-offset-0 disabled:opacity-60"
           style={{ background: 'transparent', border: 'none', boxShadow: 'none', minHeight: '52px' }}
           onKeyDown={(event) => {
@@ -264,28 +503,31 @@ export function AgentComposer({
 
         <div className="flex items-center justify-between gap-2 px-1 pb-0.5 pt-1.5">
           <div className="flex min-w-0 items-center gap-2">
-            <button
-              type="button"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-              onClick={onOpenCapabilities}
-              title={t('localAgent.capabilities')}
-              aria-label={t('localAgent.capabilities')}
-            >
-              <Plus className="h-4 w-4" strokeWidth={1.8} />
-            </button>
+            {demoMode ? null : (
+              <button
+                type="button"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                onClick={onOpenCapabilities}
+                title={t('localAgent.capabilities')}
+                aria-label={t('localAgent.capabilities')}
+              >
+                <Plus className="h-4 w-4" strokeWidth={1.8} />
+              </button>
+            )}
+            {approvalPolicy && onApprovalPolicyChange ? <AgentApprovalMode policy={approvalPolicy} onChange={onApprovalPolicyChange} /> : null}
             {active && runningStep !== null ? <span className="shrink-0 text-[11px] tabular-nums text-[color:var(--color-muted-foreground)]">{t('localAgent.stepProgress', { current: String(runningStep) })}</span> : null}
             {disabledHint ? <span className="truncate text-[11px] text-[color:var(--color-muted-foreground)]">{disabledHint}</span> : null}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {contextTokens !== null && contextBudget ? <ContextMeter used={contextTokens} total={contextBudget} breakdown={contextBreakdown} sent={sentMessages} sentOf={totalMessages} onCompress={onCompressContext} compressing={compressingContext} canCompress={canCompressContext} /> : null}
-            {modelOptions.length > 0 ? (
+            {demoMode ? null : modelOptions.length > 0 ? (
               <Select ariaLabel={t('localAgent.model')} value={modelId} options={modelOptions} onChange={onModelChange} textSize="xs" matchTriggerWidth={false} minDropdownWidth={220} triggerClassName="h-7 px-2.5 text-[11px]" />
             ) : (
               <button type="button" className="text-[11px] text-[color:var(--color-warning)] hover:underline" onClick={onManageModels}>
                 {t('localAgent.noModel')}
               </button>
             )}
-            {active ? (
+            {active && !canSend ? (
               <button type="button" className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[color:var(--color-accent)] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/80" onClick={onStop} title={t('localAgent.stop')} aria-label={t('localAgent.stop')}>
                 <Square className="h-3 w-3 fill-current" />
               </button>
@@ -295,8 +537,8 @@ export function AgentComposer({
                 className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-white transition-colors hover:bg-primary-hover disabled:bg-[color:var(--color-accent)] disabled:text-[color:var(--color-muted-foreground)]"
                 onClick={onSend}
                 disabled={!canSend}
-                title={t('localAgent.send')}
-                aria-label={t('localAgent.send')}
+                title={active ? queueActionLabel : t('localAgent.send')}
+                aria-label={active ? queueActionLabel : t('localAgent.send')}
               >
                 <ArrowUp className="h-4 w-4" strokeWidth={2} />
               </button>

@@ -83,17 +83,46 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
   {
     name: 'search_text',
     source: 'builtin',
-    description: 'Search the project for an exact text query. Returns file:line:column and a short excerpt.',
+    description: 'Search the project for a text query (exact by default, regex with regex=true). Returns file:line:column and a short excerpt; files_only lists matching paths.',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Exact text to search for.' },
+        query: { type: 'string', description: 'Text to search for (regex pattern when regex=true).' },
         includeGlobs: { type: 'array', items: { type: 'string' }, description: 'Optional include globs, e.g. ["src/**/*.ts"].' },
         caseSensitive: { type: 'boolean' },
+        regex: { type: 'boolean', description: 'Treat query as a regular expression (default false = exact text).' },
+        filesOnly: { type: 'boolean', description: 'Return only the list of matching file paths.' },
       },
       required: ['query'],
     },
-    promptNotes: ['Prefer search_text over reading whole directories to locate references quickly.'],
+    promptNotes: ['Prefer search_text over reading whole directories to locate references quickly.', 'Use files_only=true to get a file list first, then read only the relevant files; use regex=true for patterns like "function\\s+foo".'],
+  },
+  {
+    name: 'update_plan',
+    source: 'builtin',
+    description: 'Publish or refresh the task plan shown to the user. Send the FULL list every time (snapshot semantics): each item has short content and a status (pending/in_progress/done). Call it before starting a multi-step task, then whenever an item changes state.',
+    parameters: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          maxItems: 30,
+          items: {
+            type: 'object',
+            properties: {
+              content: { type: 'string', description: 'Short task description in the user’s language.' },
+              status: { type: 'string', enum: ['pending', 'in_progress', 'done'], description: 'Exactly one item should be in_progress at a time.' },
+            },
+            required: ['content', 'status'],
+          },
+        },
+      },
+      required: ['items'],
+    },
+    promptNotes: [
+      'For tasks with 3 or more distinct steps, publish the plan with update_plan first, then update item statuses as you finish each step — never mark an item done before the work actually happened.',
+      'Before your final summary, bring the plan to a close: mark finished items done and remove or mark abandoned items.',
+    ],
   },
   {
     name: 'write_file',
@@ -109,28 +138,35 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
       },
       required: ['path', 'content', 'mode'],
     },
-    promptNotes: ['Use write_file only for full rewrites or new files; if a write is rejected with PRECONDITION_FAILED, re-read the file and retry with the new sha256.'],
+    promptNotes: ['Use write_file only for full rewrites or new files; if a write is rejected with FILE_CHANGED, re-read the file and retry with the new sha256.'],
   },
   {
     name: 'replace_in_file',
     source: 'builtin',
-    description: 'Replace exactly one occurrence of oldText with newText. Requires expectedSha256 from a prior read_file. Fails when oldText is not unique; include more context.',
+    description:
+      'Replace text in one file. Pass either a single oldText/newText pair or an edits array applied in order (batch several replacements in one call). Every oldText must match exactly once. Requires expectedSha256 from a prior read_file; if the file changed on disk the call fails with FILE_CHANGED and you must re-read.',
     parameters: {
       type: 'object',
       properties: {
         path: PATH_PROPERTY,
-        oldText: { type: 'string', description: 'Exact text copied from the current file.' },
-        newText: { type: 'string' },
-        expectedSha256: { type: 'string', description: 'sha256 returned by read_file.' },
+        oldText: { type: 'string', description: 'Exact text copied from the current file (single-edit form).' },
+        newText: { type: 'string', description: 'Replacement text (single-edit form).' },
+        edits: { type: 'array', maxItems: 50, items: { type: 'object', properties: { oldText: { type: 'string' }, newText: { type: 'string' } }, required: ['oldText', 'newText'] }, description: 'Batch form: replacements applied in order; all succeed or nothing is written.' },
+        expectedSha256: { type: 'string', description: 'sha256 returned by read_file. Required.' },
       },
-      required: ['path', 'oldText', 'newText', 'expectedSha256'],
+      required: ['path', 'expectedSha256'],
     },
-    promptNotes: ['Prefer replace_in_file for small edits; oldText must appear exactly once, so include enough surrounding context.'],
+    promptNotes: [
+      'Prefer replace_in_file for small edits; batch every edit to the same file into one edits array instead of many calls.',
+      'oldText must appear exactly once, so include enough surrounding context.',
+      'On FILE_CHANGED, re-read the file, understand the difference, then retry; never force-overwrite content you have not seen.',
+    ],
   },
   {
     name: 'run_command',
     source: 'builtin',
-    description: 'Run a shell command inside the project. The user must approve every command, and command-caused file changes are not covered by the undo log. Use only when necessary (tests, build, git status).',
+    description:
+      'Run a shell command inside the project. On Windows projects the shell is PowerShell 7 (pwsh); inside WSL projects it is bash. Read-only commands run automatically; risky commands ask the user; commands blocked by the safety policy fail with COMMAND_BLOCKED. Command-caused file changes are not covered by the undo log (a git checkpoint can restore them). Use only when necessary (tests, build, git status).',
     parameters: {
       type: 'object',
       properties: {
@@ -142,10 +178,11 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
       required: ['command'],
     },
     promptNotes: [
-      'run_command needs user approval for every call. Use it only when necessary (tests, build, git status) and explain why in the reason field.',
+      'run_command may ask for user approval depending on the risk policy; explain why in the reason field. If it fails with COMMAND_BLOCKED, never retry a reworded or split variant of the same operation — use ask_user to ask the human to run it manually.',
       'Command-caused file changes are not covered by the undo log, so prefer file tools for edits.',
       'Long-running processes (dev servers, watchers, docker compose up) must use app_start_run_task instead; run_command is for one-shot foreground commands.',
       'The shell is non-interactive: never run commands that wait for stdin (e.g. `python -`, `Read-Host`, interactive CLIs).',
+      'Use the syntax of the project shell: PowerShell 7 (pwsh) on Windows projects, bash inside WSL. Do not mix cmd.exe-only or Windows PowerShell 5.1-only syntax into pwsh commands.',
       'Do not run destructive commands such as deleting the project or wiping directories, and do not print secrets or API keys.',
     ],
   },

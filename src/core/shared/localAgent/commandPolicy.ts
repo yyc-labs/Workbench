@@ -1,0 +1,359 @@
+import type { LocalAgentCommandPolicy } from './types'
+
+/**
+ * 命令风险分级（纯逻辑，主/worker/测试共用）：
+ * 「风险等级」与「执行决策」两个维度分离——等级只描述命令本身的性质，
+ * 是否自动执行由策略模式、信任开关与用户规则合成。安全策略宁可误拦，不可误放。
+ */
+
+export type AgentCommandRiskLevel = 'safe' | 'mutating' | 'dangerous' | 'critical'
+export type AgentCommandDecision = 'auto' | 'ask' | 'block'
+
+export interface CommandClassification {
+  level: AgentCommandRiskLevel
+  /** false = 无法可靠解析（命令替换、重定向、编码命令等），调用方必须降级为审批。 */
+  parsed: boolean
+  /** 判定依据（进审计日志，短码）。 */
+  reason: string
+}
+
+export interface CommandDecisionInput {
+  command: string
+  policy: LocalAgentCommandPolicy
+  allowPatterns?: readonly string[]
+  denyPatterns?: readonly string[]
+}
+
+export interface CommandDecisionResult {
+  decision: AgentCommandDecision
+  level: AgentCommandRiskLevel
+  reason: string
+}
+
+/** 出现即视为不可靠解析的标记：这些命令永远不会进入自动执行。 */
+const UNPARSEABLE_MARKERS: Array<{ marker: string; reason: string }> = [
+  { marker: '$(', reason: 'command-substitution' },
+  { marker: '`', reason: 'backtick-substitution' },
+  { marker: '<<', reason: 'heredoc' },
+  { marker: '>>', reason: 'redirect-append' },
+  { marker: '${', reason: 'brace-expansion' },
+]
+
+const UNPARSEABLE_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
+  { pattern: /[<>]/, reason: 'redirection' },
+  { pattern: /[|&]\s*(sh|bash|zsh|ps1?|pwsh(?:\.exe)?|cmd(?:\.exe)?)(\s|$)/i, reason: 'pipe-to-shell' },
+  patternEncoded(),
+  { pattern: /\beval\b/, reason: 'eval' },
+  { pattern: /\biex\b|invoke-expression/i, reason: 'invoke-expression' },
+  { pattern: /\$\{/, reason: 'brace-expansion' },
+  { pattern: /(^|[\s;|(])\(/, reason: 'subshell-or-paren' },
+  { pattern: /\$\{?\w/, reason: 'variable-expansion' },
+  { pattern: /(^|[\s;|(])&(?![&\s])/, reason: 'background-or-cmd-chain' },
+]
+
+function patternEncoded() {
+  return { pattern: /-\w*enc\w*\s+[a-z0-9+/=]{12,}/i, reason: 'encoded-command' }
+}
+
+/** 手写分段：引号内的分隔符不算分段（避免 "rm -rf a && b" 这类误拆）。 */
+export function parseCommandSegments(command: string): { segments: string[]; parsed: boolean; reason?: string } {
+  const segments: string[] = []
+  let current = ''
+  let quote: '"' | "'" | null = null
+  let parsed = true
+  let reason: string | undefined
+  const push = () => {
+    if (current.trim()) segments.push(current.trim())
+    current = ''
+  }
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index]
+    if (quote) {
+      current += char
+      if (char === quote && command[index - 1] !== '\\') quote = null
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      current += char
+      continue
+    }
+    const two = command.slice(index, index + 2)
+    if (two === '&&' || two === '||') {
+      push()
+      index += 1
+      continue
+    }
+    if (char === '|' || char === ';' || char === '\n' || char === '\r') {
+      push()
+      continue
+    }
+    current += char
+  }
+  push()
+  if (quote) {
+    parsed = false
+    reason = 'unbalanced-quote'
+  }
+  return { segments, parsed, reason }
+}
+
+function stripQuotes(token: string): string {
+  if (token.length >= 2 && ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'")))) return token.slice(1, -1)
+  return token
+}
+
+function executableName(token: string): string {
+  const clean = stripQuotes(token).toLowerCase()
+  const base = clean.split(/[\\/]/).pop() ?? clean
+  return base
+    .replace(/\.exe$/, '')
+    .replace(/\.cmd$/, '')
+    .replace(/\.bat$/, '')
+}
+
+function tokenizeSegment(segment: string): string[] {
+  const tokens: string[] = []
+  let current = ''
+  let quote: '"' | "'" | null = null
+  for (const char of segment) {
+    if (quote) {
+      current += char
+      if (char === quote) quote = null
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      current += char
+      continue
+    }
+    if (/\s/.test(char)) {
+      if (current) tokens.push(current)
+      current = ''
+      continue
+    }
+    current += char
+  }
+  if (current) tokens.push(current)
+  return tokens
+}
+
+/** 单个分段（一个可执行文件 + 参数）的等级。从严：未列入白名单的未知命令一律 mutating（auto 档需信任开关，ask 档照常审批）。 */
+function classifySegment(tokens: string[]): { level: AgentCommandRiskLevel; reason: string } {
+  if (tokens.length === 0) return { level: 'safe', reason: 'empty-segment' }
+  const exec = executableName(tokens[0])
+  const args = tokens.slice(1).map(stripQuotes)
+  const flags = args.filter((token) => token.startsWith('-'))
+  const positional = args.filter((token) => !token.startsWith('-'))
+  const has = (...names: string[]) => names.some((name) => flags.includes(name))
+
+  // —— critical：需要提权或不可逆破坏整机/仓库之外目标，永不自动执行。
+  if (['sudo', 'doas', 'runas', 'su'].includes(exec)) return { level: 'critical', reason: 'privilege-escalation' }
+  if (exec === 'mkfs' || exec.startsWith('mkfs.') || ['fdisk', 'parted', 'diskpart', 'format'].includes(exec)) return { level: 'critical', reason: 'disk-destruction' }
+  if (exec === 'dd' && args.some((token) => token.startsWith('of=/dev/'))) return { level: 'critical', reason: 'raw-device-write' }
+  if (exec === 'shutdown' || exec === 'reboot') return { level: 'critical', reason: 'machine-control' }
+  if (exec === 'reg' && args[0]?.toLowerCase() === 'delete') return { level: 'critical', reason: 'registry-delete' }
+  if ((exec === 'del' || exec === 'erase') && (/[a-z]:\\(\*)?$/i.test(args.join(' ')) || (has('/s') && has('/q')))) return { level: 'critical', reason: 'recursive-drive-delete' }
+  if (exec === 'rmdir' || exec === 'rd') {
+    if (has('/s') && has('/q')) return { level: 'critical', reason: 'silent-recursive-delete' }
+    return { level: 'dangerous', reason: 'directory-delete' }
+  }
+  if (exec === 'remove-item' && (has('-recurse', '-r') || positional.some((token) => /^[a-z]:\\?$|^\/$/i.test(token)))) {
+    if (positional.some((token) => /^[a-z]:\\?$|^\/$/i.test(token))) return { level: 'critical', reason: 'root-path-delete' }
+    return { level: 'dangerous', reason: 'recursive-delete' }
+  }
+
+  // —— dangerous：仓库/发布/进程层面的破坏性操作，永远弹审批（标红、禁 remember）。
+  if (exec === 'rm' || exec === 'unlink' || exec === 'erase' || (exec === 'del' && !/(?:[a-z]:\\)/i.test(args.join(' ')))) return { level: 'dangerous', reason: 'file-delete' }
+  if (['kill', 'killall', 'taskkill', 'pkill', 'stop-process'].includes(exec)) return { level: 'dangerous', reason: 'process-kill' }
+  if (exec === 'git') {
+    const sub = positional[0] ?? ''
+    const rest = tokens.slice(2).map(stripQuotes)
+    if (sub === 'reset' && rest.includes('--hard')) return { level: 'dangerous', reason: 'git-reset-hard' }
+    if (sub === 'clean' && rest.some((token) => /^-[a-z]*[fwdx]/i.test(token) || ['--force', '--dirs', '-fd', '-fx'].includes(token))) return { level: 'dangerous', reason: 'git-clean-force' }
+    if (sub === 'push' && (rest.includes('--force') || rest.includes('-f') || rest.some((token) => token.startsWith('--force-with-lease')))) return { level: 'dangerous', reason: 'git-push-force' }
+    if (sub === 'branch' && rest.some((token) => /^-[a-z]*D/.test(token))) return { level: 'dangerous', reason: 'git-branch-delete' }
+    if (sub === 'tag' && rest.some((token) => /^-[ad]/.test(token))) return { level: 'dangerous', reason: 'git-tag-delete' }
+    if (sub === 'stash' && rest.some((token) => token === 'clear' || token === 'drop')) return { level: 'dangerous', reason: 'git-stash-drop' }
+    if (sub === 'checkout' && rest.includes('.')) return { level: 'dangerous', reason: 'git-checkout-discard' }
+    if (['push', 'rebase', 'filter-branch', 'gc', 'prune'].includes(sub)) return { level: 'dangerous', reason: `git-${sub}` }
+    if (['status', 'diff', 'log', 'show', 'blame', 'rev-parse', 'ls-files', 'describe', 'remote', 'config', 'version', 'help'].includes(sub)) return { level: 'safe', reason: `git-${sub}` }
+    if (sub === 'branch' || sub === 'tag' || sub === 'stash') return { level: 'safe', reason: `git-${sub}-list` }
+    if (['add', 'commit', 'checkout', 'switch', 'restore', 'merge', 'fetch', 'pull', 'init', 'apply', 'stage'].includes(sub)) return { level: 'mutating', reason: `git-${sub}` }
+    return { level: 'mutating', reason: 'git-unknown-subcommand' }
+  }
+  if (['npm', 'pnpm', 'yarn', 'bun', 'npx'].includes(exec)) {
+    const sub = positional[0] ?? ''
+    if (exec === 'npx' && ['--version', '-v'].includes(sub)) return { level: 'safe', reason: 'npx-version' }
+    if (['--version', '-v', 'ls', 'list', 'view', 'outdated', 'help'].includes(sub)) return { level: 'safe', reason: `package-${sub}` }
+    if (['publish', 'unpublish', 'deprecate', 'owner', 'link', 'logout'].includes(sub)) return { level: 'dangerous', reason: `package-${sub}` }
+    if (exec === 'npx') return { level: 'mutating', reason: 'npx-run' }
+    return { level: 'mutating', reason: `package-${sub || 'run'}` }
+  }
+  if (['docker', 'podman'].includes(exec)) {
+    const sub = positional[0] ?? ''
+    if (['system', 'container', 'image', 'volume', 'network'].includes(sub) && (positional[1] === 'prune' || positional[1] === 'rm')) return { level: 'dangerous', reason: 'container-prune' }
+    if (['rm', 'rmi', 'kill', 'stop', 'volume', 'compose'].includes(sub)) return { level: 'dangerous', reason: `container-${sub}` }
+    if (['ps', 'images', 'logs', 'inspect', 'version'].includes(sub)) return { level: 'safe', reason: `container-${sub}` }
+    return { level: 'mutating', reason: `container-${sub || 'run'}` }
+  }
+  if (['dropdb', 'dropuser', 'pg_dumpall', 'mysqladmin', 'redis-cli'].includes(exec)) {
+    if (exec === 'redis-cli' && args.some((token) => ['flushall', 'flushdb', 'shutdown'].includes(token.toLowerCase()))) return { level: 'dangerous', reason: 'redis-flush' }
+    if (exec === 'redis-cli') return { level: 'mutating', reason: 'redis-cli' }
+    return { level: 'dangerous', reason: `database-${exec}` }
+  }
+  if (exec === 'kubectl' || exec === 'helm') {
+    const sub = positional[0] ?? ''
+    if (['delete', 'drain', 'cordon'].includes(sub)) return { level: 'dangerous', reason: `${exec}-${sub}` }
+    if (['get', 'describe', 'logs', 'top'].includes(sub)) return { level: 'safe', reason: `${exec}-${sub}` }
+    return { level: 'mutating', reason: `${exec}-${sub || 'run'}` }
+  }
+
+  // —— safe：只读探测命令（全部分段命中才算）。
+  if (
+    [
+      'ls',
+      'dir',
+      'cat',
+      'head',
+      'tail',
+      'wc',
+      'tree',
+      'pwd',
+      'echo',
+      'which',
+      'where',
+      'whereis',
+      'whoami',
+      'hostname',
+      'date',
+      'rg',
+      'grep',
+      'egrep',
+      'fgrep',
+      'fd',
+      'fc',
+      'findstr',
+      'select-string',
+      'get-content',
+      'get-childitem',
+      'get-item',
+      'test-path',
+      'sort',
+      'uniq',
+      'diff',
+      'file',
+      'stat',
+      'du',
+      'df',
+      'start-sleep',
+      'sleep',
+    ].includes(exec)
+  )
+    return { level: 'safe', reason: `readonly-${exec}` }
+  if (exec === 'find') {
+    if (args.some((token) => ['-delete', '-exec', '-execok', '-ok', '-fprint', '-fprintf'].includes(token))) return { level: 'dangerous', reason: 'find-impure' }
+    return { level: 'safe', reason: 'readonly-find' }
+  }
+  if (exec === 'sed' && !args.some((token) => token === '-i' || token.startsWith('--in-place'))) return { level: 'safe', reason: 'readonly-sed' }
+  if (exec === 'node') {
+    if (args.length === 0 || has('-v', '--version', '--help')) return { level: 'safe', reason: 'node-version' }
+    return { level: 'mutating', reason: 'node-script' }
+  }
+  if (exec === 'python' || exec === 'python3' || exec === 'py') {
+    if (has('-V', '--version') || args.length === 0) return { level: 'safe', reason: 'python-version' }
+    if (positional[0] === '-m' && positional[1] === 'pip') {
+      return positional[2] === 'install' || positional[2] === 'uninstall' ? { level: 'mutating', reason: 'pip-modify' } : { level: 'safe', reason: 'pip-read' }
+    }
+    return { level: 'mutating', reason: 'python-script' }
+  }
+  if (['tsc', 'eslint', 'prettier', 'biome', 'pytest', 'jest', 'vitest', 'mocha', 'go', 'cargo', 'dotnet', 'make', 'gradle', 'mvn', 'javac', 'java'].includes(exec)) return { level: 'mutating', reason: `toolchain-${exec}` }
+  if (['mkdir', 'touch', 'mv', 'move', 'cp', 'copy', 'ren', 'rename', 'new-item', 'set-content', 'add-content', 'out-file'].includes(exec)) return { level: 'mutating', reason: `fs-write-${exec}` }
+  if (['chmod', 'chown'].includes(exec)) return { level: 'dangerous', reason: `fs-permission-${exec}` }
+  if (exec === 'curl' || exec === 'wget') {
+    if (args.some((token) => ['-o', '--output', '-O'].includes(token))) return { level: 'mutating', reason: `${exec}-download` }
+    return { level: 'mutating', reason: `${exec}-fetch` }
+  }
+  // 未知命令：给 mutating，保留 unknown- 标记便于审计；是否执行由策略决定（auto 档直接放行）。
+  return { level: 'mutating', reason: `unknown-${exec || 'command'}` }
+}
+
+export function classifyAgentCommand(command: string): CommandClassification {
+  const raw = command.trim()
+  if (!raw) return { level: 'safe', parsed: false, reason: 'empty-command' }
+  for (const marker of UNPARSEABLE_MARKERS) {
+    if (raw.includes(marker.marker)) return { level: 'mutating', parsed: false, reason: marker.reason }
+  }
+  for (const item of UNPARSEABLE_PATTERNS) {
+    if (item.pattern.test(raw)) return { level: 'mutating', parsed: false, reason: item.reason }
+  }
+  const split = parseCommandSegments(raw)
+  if (!split.parsed) return { level: 'mutating', parsed: false, reason: split.reason ?? 'parse-failed' }
+  if (split.segments.length === 0) return { level: 'safe', parsed: false, reason: 'empty-segments' }
+
+  const rank: Record<AgentCommandRiskLevel, number> = { safe: 0, mutating: 1, dangerous: 2, critical: 3 }
+  let level: AgentCommandRiskLevel = 'safe'
+  const reasons: string[] = []
+  for (const segment of split.segments) {
+    const tokens = tokenizeSegment(segment)
+    const result = classifySegment(tokens)
+    if (rank[result.level] > rank[level]) level = result.level
+    reasons.push(result.reason)
+    if (level === 'critical') break
+  }
+  return { level, parsed: true, reason: reasons.join(',') }
+}
+
+function matchesAnyPattern(command: string, patterns: readonly string[] | undefined): boolean {
+  if (!patterns?.length) return false
+  for (const source of patterns) {
+    const trimmed = source.trim()
+    if (!trimmed) continue
+    try {
+      if (new RegExp(trimmed, 'i').test(command)) return true
+    } catch {
+      // 无效正则视为无规则（宁缺勿滥）。
+    }
+  }
+  return false
+}
+
+/**
+ * 执行决策合成：
+ * - disabled 由调用方直接拒绝，不在这里表达。
+ * - full 档：除 critical 外不再询问；用户 deny 规则仍可降回审批。
+ * - auto 档（大胆档）：safe/mutating（含未识别的可执行文件）直接执行；
+ *   只有 dangerous（破坏性命令）和解析不了的复杂命令审批（标红）；critical 拒绝。
+ * - ask 档：除 critical 外一律审批；用户 allow 可把明确解析的 safe/mutating 提升到 auto。
+ * - 用户 allow 只能把「parsed 且非 dangerous/critical」的审批提升到 auto；deny 可把 auto 降回审批；两者都不能触碰 critical。
+ */
+export function resolveCommandDecision(input: CommandDecisionInput): CommandDecisionResult {
+  const classification = classifyAgentCommand(input.command)
+  const { level, parsed, reason } = classification
+
+  if (level === 'critical') return { decision: 'block', level, reason }
+
+  const denyHit = matchesAnyPattern(input.command, input.denyPatterns)
+
+  let decision: AgentCommandDecision
+  if (input.policy === 'full') {
+    decision = denyHit ? 'ask' : 'auto'
+  } else if (input.policy === 'ask') {
+    decision = 'ask'
+  } else if (!parsed) {
+    decision = 'ask'
+  } else if (level === 'dangerous') {
+    decision = 'ask'
+  } else {
+    decision = 'auto'
+  }
+  if (input.policy === 'full') return { decision, level, reason: decision === 'ask' ? `${reason};user-deny` : reason }
+
+  if (decision === 'ask' && !denyHit && parsed && (level === 'safe' || level === 'mutating') && matchesAnyPattern(input.command, input.allowPatterns)) {
+    return { decision: 'auto', level, reason: `${reason};user-allow` }
+  }
+  if (decision === 'auto' && denyHit) {
+    return { decision: 'ask', level, reason: `${reason};user-deny` }
+  }
+  return { decision, level, reason }
+}

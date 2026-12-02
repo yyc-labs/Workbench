@@ -18,21 +18,22 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
   const { t } = useI18n()
   const [remember, setRemember] = useState(false)
   const rememberId = useId()
-  const canRemember = Boolean(request.context?.runId) && !isDemoApproval(request)
+  const danger = request.danger === true
+  const canRemember = Boolean(request.context?.runId) && !isDemoApproval(request) && !danger
   return (
-    <div className="relative overflow-hidden rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/70">
-      <span aria-hidden className="absolute inset-y-0 left-0 w-[3px] bg-[color:var(--color-warning)]/60" />
-      <div className="flex flex-col gap-2.5 py-3 pr-3 pl-4">
+    <div className={`mx-auto w-full max-w-[780px] overflow-hidden rounded-[20px] border bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px] ${danger ? 'border-[color:var(--color-destructive)]/45' : 'border-[color:var(--color-border)]'}`}>
+      <div className="flex flex-col gap-2.5 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-warning)]" strokeWidth={1.8} />
-          <span className="shrink-0 text-xs font-semibold text-[color:var(--color-foreground)]">{t('localAgent.approval.title')}</span>
+          <ShieldAlert className={`h-3.5 w-3.5 shrink-0 ${danger ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-warning)]'}`} strokeWidth={1.8} />
+          <span className={`shrink-0 text-xs font-semibold ${danger ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-foreground)]'}`}>{t(danger ? 'localAgent.approval.dangerTitle' : 'localAgent.approval.title')}</span>
           <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.approval.timeout', { seconds: request.timeoutSec })}</span>
+          {request.shell ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{request.shell}</span> : null}
           <span className="ml-auto min-w-0 truncate font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{request.cwd}</span>
         </div>
         <pre className="max-h-40 overflow-auto rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/35 px-3 py-2 font-mono text-[12px] leading-5 whitespace-pre-wrap break-words text-[color:var(--color-foreground)]">{request.command}</pre>
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <div className="flex min-w-0 flex-col gap-1">
-            <p className="min-w-0 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.approval.description')}</p>
+            <p className="min-w-0 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t(danger ? 'localAgent.approval.dangerDescription' : 'localAgent.approval.description')}</p>
             {canRemember ? (
               <label htmlFor={rememberId} className="inline-flex items-center gap-1.5 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">
                 <Checkbox id={rememberId} className="h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={remember} onChange={(event) => setRemember(event.target.checked)} />

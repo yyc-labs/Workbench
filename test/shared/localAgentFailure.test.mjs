@@ -16,18 +16,27 @@ function stubFetch(handler) {
 }
 
 test('http failures surface as structured LlmRequestError with body excerpt', async () => {
-  const restore = stubFetch(async () => new Response(JSON.stringify({ error: { message: 'upstream boom' } }), { status: 500, headers: { 'content-type': 'application/json' } }))
+  let attempts = 0
+  const restore = stubFetch(async () => {
+    attempts += 1
+    return new Response(JSON.stringify({ error: { message: 'upstream boom' } }), { status: 500, headers: { 'content-type': 'application/json' } })
+  })
   try {
-    await assert.rejects(() => requestChatCompletion({ model, messages: [{ role: 'user', content: 'hi' }], tools: [], signal: new AbortController().signal }), (error) => {
-      assert.ok(error instanceof LlmRequestError)
-      assert.equal(error.kind, 'http')
-      assert.equal(error.status, 500)
-      assert.equal(error.retried, false)
-      assert.match(error.message, /upstream boom/)
-      assert.match(error.bodyExcerpt, /upstream boom/)
-      assert.ok(error.durationMs >= 0)
-      return true
-    })
+    await assert.rejects(
+      () => requestChatCompletion({ model, messages: [{ role: 'user', content: 'hi' }], tools: [], signal: new AbortController().signal }),
+      (error) => {
+        assert.ok(error instanceof LlmRequestError)
+        assert.equal(error.kind, 'http')
+        assert.equal(error.status, 500)
+        // 5xx 在进入流式前会退避重试：初次 + 两次重试。
+        assert.equal(error.retried, true)
+        assert.equal(attempts, 3)
+        assert.match(error.message, /upstream boom/)
+        assert.match(error.bodyExcerpt, /upstream boom/)
+        assert.ok(error.durationMs >= 0)
+        return true
+      },
+    )
   } finally {
     restore()
   }
@@ -38,12 +47,15 @@ test('network failures keep the original message with kind=network', async () =>
     throw new TypeError('fetch failed')
   })
   try {
-    await assert.rejects(() => requestChatCompletion({ model, messages: [{ role: 'user', content: 'hi' }], tools: [], signal: new AbortController().signal }), (error) => {
-      assert.ok(error instanceof LlmRequestError)
-      assert.equal(error.kind, 'network')
-      assert.match(error.message, /fetch failed/)
-      return true
-    })
+    await assert.rejects(
+      () => requestChatCompletion({ model, messages: [{ role: 'user', content: 'hi' }], tools: [], signal: new AbortController().signal }),
+      (error) => {
+        assert.ok(error instanceof LlmRequestError)
+        assert.equal(error.kind, 'network')
+        assert.match(error.message, /fetch failed/)
+        return true
+      },
+    )
   } finally {
     restore()
   }

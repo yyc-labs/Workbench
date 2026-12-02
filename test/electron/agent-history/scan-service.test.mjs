@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -309,6 +309,42 @@ test('cancelScan aborts the in-flight scan signal', async () => {
 test('unknown project id raises for the IPC layer', async () => {
   const service = makeService(makeTempProject(), [])
   await assert.rejects(service.listSessions({ projectId: 'missing' }))
+})
+
+test('readAllMessages: skipInjected 跳过系统事件并计数，其余消息照常返回', async () => {
+  const projectPath = makeTempProject()
+  const filePath = join(projectPath, 'claude-0.jsonl')
+  writeFileSync(filePath, 'x')
+  const key = 'ah-claude-000'
+  const messages = [
+    { role: 'system', text: '<local-command-caveat>Caveat: /remote-control</local-command-caveat>', timestamp: null },
+    { role: 'user', text: '诉求', timestamp: null },
+    { role: 'system', text: '[SYSTEM NOTIFICATION - NOT USER INPUT]\n通知', timestamp: null },
+    { role: 'assistant', text: '回复', timestamp: null },
+  ]
+  const provider = fakeProvider('claude', {
+    candidates: [{ filePath, mtimeMs: 1000, sizeBytes: 1 }],
+    sessions: new Map([[filePath, makeSession('claude', filePath, '2026-10-20T10:00:00.000Z', 0)]]),
+  })
+  provider.readMessages = async (_candidate, _dataSource, before, limit) => {
+    const end = Math.max(0, Math.min(before, messages.length))
+    const start = Math.max(0, end - limit)
+    return { messages: messages.slice(start, end), total: messages.length }
+  }
+  const service = makeService(projectPath, [provider])
+  await service.listSessions({ projectId: projectIdOf(projectPath), limit: 10 })
+
+  const full = await service.readAllMessages({ projectId: projectIdOf(projectPath), sessionKey: key, agent: 'claude' })
+  assert.equal(full.messages.length, 4)
+  assert.equal(full.omittedEvents, 0)
+
+  const skipped = await service.readAllMessages({ projectId: projectIdOf(projectPath), sessionKey: key, agent: 'claude', skipInjected: true })
+  assert.deepEqual(
+    skipped.messages.map((message) => message.text),
+    ['诉求', '回复'],
+  )
+  assert.equal(skipped.omittedEvents, 2)
+  assert.equal(skipped.truncated, false)
 })
 
 assert.ok(typesMod.AgentHistoryFileError)

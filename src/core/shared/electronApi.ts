@@ -303,8 +303,14 @@ export interface LocalAgentElectronApi {
   getLocalAgentRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentChatMessage[]>
   startLocalAgentRun: (request: import('./localAgent/types').LocalAgentStartRunRequest) => Promise<import('./localAgent/types').LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string) => Promise<boolean>
+  steerLocalAgentRun: (projectId: string, runId: string, text: string) => Promise<import('./localAgent/types').LocalAgentSteerResult>
+  listLocalAgentQueued: (projectId: string) => Promise<string[]>
+  removeLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
+  promoteLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
   compressLocalAgentContext: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentCompressResult>
   undoLocalAgentRun: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentUndoResult>
+  previewLocalAgentCheckpoint: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentCheckpointPreview>
+  restoreLocalAgentCheckpoint: (projectId: string, runId: string, paths: string[], removeUntracked: string[]) => Promise<import('./localAgent/types').LocalAgentCheckpointRestoreResult>
 }
 
 export interface ApprovalElectronApi {

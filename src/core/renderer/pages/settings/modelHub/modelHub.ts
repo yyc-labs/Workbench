@@ -1,5 +1,5 @@
-import type { AiCommitConfig, AiGatewayConfig, AiGatewayUpstreamProtocol, ClaudeRuntimeProfile, CodexSettingsInput, CodexSettingsSnapshot } from '../../../../shared/types'
 import type { LocalAgentConfig, LocalAgentModelConfig } from '../../../../shared/localAgent/types'
+import type { AiCommitConfig, AiGatewayConfig, AiGatewayUpstreamProtocol, ClaudeRuntimeProfile, CodexSettingsInput, CodexSettingsSnapshot } from '../../../../shared/types'
 
 export type HubProtocol = 'openai_chat' | 'openai_responses' | 'anthropic_messages'
 
@@ -196,6 +196,8 @@ export function upsertLocalAgentModel(localAgent: LocalAgentConfig, draft: HubDr
     apiKeyEnv: draft.apiKey ? undefined : existing?.apiKeyEnv,
     model: draft.model,
     temperature: existing?.temperature,
+    maxTokens: existing?.maxTokens,
+    extendedThinking: existing?.extendedThinking,
     contextWindow: existing?.contextWindow,
     source: existing?.source ?? 'manual',
     importedFrom: existing?.importedFrom,

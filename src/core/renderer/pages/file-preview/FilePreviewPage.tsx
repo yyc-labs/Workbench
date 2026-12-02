@@ -11,13 +11,15 @@ import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
 import type { FilePreviewDisplayMode } from '../../stores/appStore.filePreviewSlice'
 import { splitMarkdownFrontmatterRaw } from '../code/code.frontmatterParser'
-import { FilePreviewCodeSurface, FilePreviewCsvSurface, FilePreviewHtmlSurface, FilePreviewImageSurface, FilePreviewMediaSurface, FilePreviewPdfSurface, useFilePreviewBinarySource } from './filePreviewViewers'
+import { FilePreviewCodeSurface, FilePreviewCsvSurface, FilePreviewHtmlSurface, FilePreviewImageSurface, FilePreviewMediaSurface, FilePreviewPdfSurface, useFilePreviewBinarySource, type FilePreviewCodeSurfaceHandle } from './filePreviewViewers'
+import { FilePreviewFindBar } from './FilePreviewFindBar'
 import { MarkdownDocumentReadOnlyPreview } from './MarkdownDocumentReadOnlyPreview'
 import { MarkdownDocumentRichEditorLazy } from './MarkdownDocumentRichEditor.lazy'
 import { MarkdownDocumentSourceEditor } from './MarkdownDocumentSourceEditor'
 import { MarkdownFormatCascader } from './MarkdownFormatCascader'
 import { MarkdownFrontmatterMetaEditor } from './MarkdownFrontmatterMetaEditor'
 import { getMarkdownDocumentSelectionContext } from './markdownDocumentCommands'
+import { useFilePreviewFind, type FilePreviewFindTarget } from './useFilePreviewFind'
 import { useMarkdownDocumentScrollSync } from './useMarkdownDocumentScrollSync'
 
 const FILE_PREVIEW_SIDEBAR_COLLAPSED_STORAGE_KEY = 'app:file-preview-sidebar-collapsed'
@@ -72,6 +74,9 @@ export function FilePreviewPage() {
   const editorRef = useRef<HTMLTextAreaElement>(null)
   const richEditorRef = useRef<Editor | null>(null)
   const flushRichEditorRef = useRef<(() => string | null) | null>(null)
+  const richFindRootRef = useRef<HTMLDivElement>(null)
+  const csvFindRootRef = useRef<HTMLDivElement>(null)
+  const codeSurfaceRef = useRef<FilePreviewCodeSurfaceHandle>(null)
   const restoredHistoryRef = useRef(false)
   const discardingRef = useRef(false)
   const [query, setQuery] = useState('')
@@ -90,6 +95,35 @@ export function FilePreviewPage() {
   const displayName = useMemo(() => (active ? (active.path.split(/[\\/]/).filter(Boolean).pop() ?? active.path) : ''), [active])
   const scrollMode = mode === 'rich' ? 'preview' : mode === 'source' ? 'edit' : 'split'
   const { previewRef, handleEditorScroll } = useMarkdownDocumentScrollSync(scrollMode, editorRef, active?.path ?? null)
+
+  const findTarget = useMemo<FilePreviewFindTarget>(() => {
+    if (!active) return 'none'
+    if (active.kind === 'text') return 'monaco'
+    if (active.kind === 'csv') return mode === 'edit' ? 'monaco' : 'dom'
+    if (active.kind === 'html') return mode === 'edit' ? 'monaco' : 'none'
+    if (active.kind === 'markdown') return mode === 'source' ? 'textarea' : 'dom'
+    return 'none'
+  }, [active, mode])
+  const getFindDomRoot = useCallback(() => {
+    if (!active) return null
+    if (active.kind === 'csv') return csvFindRootRef.current
+    if (active.kind === 'markdown' && mode === 'rich') return richFindRootRef.current
+    return previewRef.current
+  }, [active, mode, previewRef])
+  const openEditorFind = useCallback(() => {
+    codeSurfaceRef.current?.openFind()
+  }, [])
+  const { findVisible, findQuery, setFindQuery, findMatchCount, activeFindMatchIndex, findInputRef, openFind, closeFind, goToNextFindMatch, goToPreviousFindMatch } = useFilePreviewFind({
+    target: findTarget,
+    getDomRoot: getFindDomRoot,
+    value,
+    textareaRef: editorRef,
+    openEditorFind,
+  })
+
+  useEffect(() => {
+    closeFind()
+  }, [active?.path, mode, closeFind])
 
   // 富文本会话始终基于剥离 frontmatter 后的正文：frontmatter 原样保留，Milkdown 只编辑正文。
   const richSession = useMemo(() => {
@@ -172,7 +206,16 @@ export function FilePreviewPage() {
 
   useEffect(() => {
     const handleShortcut = (event: globalThis.KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      const key = event.key.toLowerCase()
+      if (key === 'f' && !event.shiftKey) {
+        // Monaco 自带查找会自行阻止默认行为，这里不重复接管。
+        if (event.defaultPrevented || findTarget === 'none') return
+        event.preventDefault()
+        openFind()
+        return
+      }
+      if (key !== 's') return
       event.preventDefault()
       if (active && canEdit && isDirty && !saving) {
         flushRichEditor()
@@ -181,7 +224,7 @@ export function FilePreviewPage() {
     }
     window.addEventListener('keydown', handleShortcut)
     return () => window.removeEventListener('keydown', handleShortcut)
-  }, [active, canEdit, flushRichEditor, isDirty, save, saving])
+  }, [active, canEdit, findTarget, flushRichEditor, isDirty, openFind, save, saving])
 
   const handleBack = useCallback(() => {
     if (window.location.hash === '#file-preview') {
@@ -244,33 +287,41 @@ export function FilePreviewPage() {
     if (active.kind === 'image') return <FilePreviewImageSurface binary={binary} displayName={displayName} />
     if (active.kind === 'pdf') return <FilePreviewPdfSurface binary={binary} displayName={displayName} reloadKey={reloadNonce} />
     if (active.kind === 'video' || active.kind === 'audio') return <FilePreviewMediaSurface binary={binary} kind={active.kind} reloadKey={reloadNonce} />
-    if (active.kind === 'text') return <FilePreviewCodeSurface active={active} value={value} onChange={setValue} onSave={() => void handleSave()} />
+    if (active.kind === 'text') return <FilePreviewCodeSurface ref={codeSurfaceRef} active={active} value={value} onChange={setValue} onSave={() => void handleSave()} />
     if (active.kind === 'csv') {
-      return mode === 'edit' ? <FilePreviewCodeSurface active={active} value={value} onChange={setValue} onSave={() => void handleSave()} /> : <FilePreviewCsvSurface source={value} path={active.path} />
+      return mode === 'edit' ? (
+        <FilePreviewCodeSurface ref={codeSurfaceRef} active={active} value={value} onChange={setValue} onSave={() => void handleSave()} />
+      ) : (
+        <div ref={csvFindRootRef} className="contents">
+          <FilePreviewCsvSurface source={value} path={active.path} />
+        </div>
+      )
     }
     if (active.kind === 'html') {
-      return mode === 'edit' ? <FilePreviewCodeSurface active={active} value={value} onChange={setValue} onSave={() => void handleSave()} /> : <FilePreviewHtmlSurface html={value} reloadKey={reloadNonce} />
+      return mode === 'edit' ? <FilePreviewCodeSurface ref={codeSurfaceRef} active={active} value={value} onChange={setValue} onSave={() => void handleSave()} /> : <FilePreviewHtmlSurface html={value} reloadKey={reloadNonce} />
     }
     if (mode === 'rich') {
       return (
-        <Suspense fallback={<div className="flex h-full min-w-0 flex-1 items-center justify-center text-sm text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>}>
-          <MarkdownDocumentRichEditorLazy
-            key={richSession?.key ?? `${active.path}:${active.mtimeMs}`}
-            initialMarkdown={richSession?.initialMarkdown ?? ''}
-            documentPath={active.path}
-            metaSlot={<MarkdownFrontmatterMetaEditor frontmatter={splitMarkdownFrontmatterRaw(value).frontmatter} onChange={handleRichFrontmatterChange} className="markdown-document-rich-meta" />}
-            onEditorChange={(editor) => {
-              richEditorRef.current = editor
-              if (!editor) setFormatMenu(null)
-            }}
-            onMarkdownChange={(markdown) => setValue(composeRichValue(markdown))}
-            onContextMenu={handleRichContextMenu}
-            onDocumentProfileChange={() => undefined}
-            onFlushReady={(flush) => {
-              flushRichEditorRef.current = flush
-            }}
-          />
-        </Suspense>
+        <div ref={richFindRootRef} className="contents">
+          <Suspense fallback={<div className="flex h-full min-w-0 flex-1 items-center justify-center text-sm text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>}>
+            <MarkdownDocumentRichEditorLazy
+              key={richSession?.key ?? `${active.path}:${active.mtimeMs}`}
+              initialMarkdown={richSession?.initialMarkdown ?? ''}
+              documentPath={active.path}
+              metaSlot={<MarkdownFrontmatterMetaEditor frontmatter={splitMarkdownFrontmatterRaw(value).frontmatter} onChange={handleRichFrontmatterChange} className="markdown-document-rich-meta" />}
+              onEditorChange={(editor) => {
+                richEditorRef.current = editor
+                if (!editor) setFormatMenu(null)
+              }}
+              onMarkdownChange={(markdown) => setValue(composeRichValue(markdown))}
+              onContextMenu={handleRichContextMenu}
+              onDocumentProfileChange={() => undefined}
+              onFlushReady={(flush) => {
+                flushRichEditorRef.current = flush
+              }}
+            />
+          </Suspense>
+        </div>
       )
     }
     if (mode === 'source') {
@@ -285,7 +336,7 @@ export function FilePreviewPage() {
       )
     }
     if (mode === 'edit') {
-      return <FilePreviewCodeSurface active={active} value={value} onChange={setValue} onSave={() => void handleSave()} />
+      return <FilePreviewCodeSurface ref={codeSurfaceRef} active={active} value={value} onChange={setValue} onSave={() => void handleSave()} />
     }
     return <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} />
   }
@@ -446,6 +497,9 @@ export function FilePreviewPage() {
           {loading ? <div className="flex h-full items-center justify-center text-sm text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div> : null}
           {active && !loading ? (
             <div className="markdown-document-content">
+              {findVisible && (findTarget === 'dom' || findTarget === 'textarea') ? (
+                <FilePreviewFindBar inputRef={findInputRef} query={findQuery} matchCount={findMatchCount} activeIndex={activeFindMatchIndex} onQueryChange={setFindQuery} onNext={goToNextFindMatch} onPrevious={goToPreviousFindMatch} onClose={closeFind} />
+              ) : null}
               {renderContent()}
               {active.kind === 'pdf' || active.kind === 'video' || active.kind === 'audio' || active.kind === 'image' ? (
                 <button type="button" className="markdown-document-sidebar-rail file-preview-reload-rail" onClick={handleBinaryReload} aria-label={t('filePreview.reload')} title={t('filePreview.reload')}>

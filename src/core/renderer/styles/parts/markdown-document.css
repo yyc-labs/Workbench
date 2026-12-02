@@ -141,6 +141,7 @@
   background: color-mix(in srgb, var(--color-accent) 34%, transparent);
 }
 .markdown-document-content {
+  position: relative;
   display: flex;
   min-height: 0;
   flex: 1;

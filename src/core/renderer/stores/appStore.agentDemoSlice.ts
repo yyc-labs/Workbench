@@ -1,6 +1,6 @@
 import type { StateCreator } from 'zustand'
 import type { LocalAgentRunDetail } from '../../shared/localAgent/types'
-import { isDemoApproval, runToolCallDemo } from '../lib/agentDemo'
+import { AGENT_DEMO_QUEUE_KEY, isDemoApproval, runToolCallDemo } from '../lib/agentDemo'
 import type { AppState } from './appStore.types'
 
 export type AgentDemoSlice = Pick<AppState, 'agentDemoDetail' | 'startAgentDemo' | 'exitAgentDemo'>
@@ -40,7 +40,9 @@ export const createAgentDemoSlice: StateCreator<AppState, [], [], AgentDemoSlice
       for (const request of state.approvalRequests.filter(isDemoApproval)) {
         void state.respondApproval(request.id, false)
       }
-      set({ agentDemoDetail: null })
+      const pending = { ...state.localAgentPendingMessages }
+      delete pending[AGENT_DEMO_QUEUE_KEY]
+      set({ agentDemoDetail: null, localAgentPendingMessages: pending })
     },
   }
 }

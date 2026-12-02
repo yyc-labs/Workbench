@@ -188,17 +188,28 @@ declare global {
   var __workbenchWorkspaceHydrated__: boolean | undefined
 }
 
+let workspaceHydrationSource: (() => boolean) | null = null
+
+/**
+ * 绑定 store 实例的水合状态来源（appStore.ts 创建 store 后调用）。
+ * 不能只靠 globalThis 标记判断：热更新会重建 store 并把内存状态归零，
+ * 但挂在 globalThis 上的标记继续存活，曾因此用空项目列表覆盖磁盘配置。
+ */
+export function bindWorkspaceHydrationSource(source: (() => boolean) | null): void {
+  workspaceHydrationSource = source
+}
+
 /**
  * 工作区是否已完成水合（initApp / loadConfig 至少跑完一次）。
  * 水合前内存 projects 是空数组；此时任何 persistWorkspace 都会用空列表覆盖磁盘上的
- * 完整项目配置（热更新 / reload 后 store 重建时曾触发过项目丢失事故），必须跳过。
- * 标志挂在 globalThis 上：测试的 TS 加载器对同一文件会产生多个实例，模块级变量无法跨实例共享。
+ * 完整项目配置，必须跳过。已绑定 store 源时以 store 状态为准；测试直接加载本模块时回落 globalThis。
  */
 export function markWorkspaceHydrated(): void {
   globalThis.__workbenchWorkspaceHydrated__ = true
 }
 
 function isWorkspaceHydrated(): boolean {
+  if (workspaceHydrationSource) return workspaceHydrationSource()
   return globalThis.__workbenchWorkspaceHydrated__ === true
 }
 

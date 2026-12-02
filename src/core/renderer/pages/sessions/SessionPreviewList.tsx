@@ -38,10 +38,15 @@ const commandChipMeta: Record<string, { icon: typeof Terminal; labelKey?: string
 }
 
 function CommandTagChip({ segment, icon: Icon, label }: { segment: AgentHistoryTagSegment; icon: typeof Terminal; label: string }) {
-  const anchorRef = useRef<HTMLSpanElement>(null)
+  const anchorRef = useRef<HTMLButtonElement>(null)
+  const cardRef = useRef<HTMLDivElement>(null)
   const [cardPosition, setCardPosition] = useState<{ right: number; top: number; placement: 'above' | 'below' } | null>(null)
 
-  const showCard = () => {
+  const toggleCard = () => {
+    if (cardPosition) {
+      setCardPosition(null)
+      return
+    }
     const rect = anchorRef.current?.getBoundingClientRect()
     if (!rect) return
     const right = Math.max(8, Math.min(window.innerWidth - rect.right, window.innerWidth - 436))
@@ -52,23 +57,54 @@ function CommandTagChip({ segment, icon: Icon, label }: { segment: AgentHistoryT
     }
   }
 
+  // 点击展开后鼠标可以进卡片滚动/复制；外点、Esc、页面滚动（卡片自身滚动除外）时收起。
+  useEffect(() => {
+    if (!cardPosition) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (anchorRef.current?.contains(target) || cardRef.current?.contains(target)) return
+      setCardPosition(null)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCardPosition(null)
+    }
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null
+      if (target && cardRef.current?.contains(target)) return
+      setCardPosition(null)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('scroll', onScroll, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('scroll', onScroll, true)
+    }
+  }, [cardPosition])
+
   return (
-    <span ref={anchorRef} className="relative inline-flex max-w-full align-bottom" onMouseEnter={showCard} onMouseLeave={() => setCardPosition(null)}>
-      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-[color:var(--color-border)]/70 bg-[color:var(--color-card)] px-2 py-0.5 text-[12px] text-[color:var(--color-muted-foreground)]">
-        <Icon className="h-3 w-3 shrink-0" strokeWidth={1.8} />
-        <span className="truncate">{label}</span>
-      </span>
+    <>
+      <button type="button" ref={anchorRef} aria-expanded={cardPosition !== null} onClick={toggleCard} className="relative inline-flex max-w-full cursor-pointer align-bottom">
+        <span className="inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-[color:var(--color-border)]/70 bg-[color:var(--color-card)] px-2 py-0.5 text-[12px] text-[color:var(--color-muted-foreground)] transition-colors hover:border-[color:var(--color-border)] hover:text-[color:var(--color-foreground)]">
+          <Icon className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+          <span className="truncate">{label}</span>
+        </span>
+      </button>
       {cardPosition &&
         createPortal(
           <div
-            className={`pointer-events-none fixed z-[9999] max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-[color:var(--color-border)] bg-[color:var(--color-popover)] px-3 py-2 text-[12px] leading-5 text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)] ${cardPosition.placement === 'above' ? '-translate-y-full' : ''}`}
+            ref={cardRef}
+            role="dialog"
+            className={`fixed z-[9999] max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-[color:var(--color-border)] bg-[color:var(--color-popover)] px-3 py-2 text-[12px] leading-5 text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)] ${cardPosition.placement === 'above' ? '-translate-y-full' : ''}`}
             style={{ right: cardPosition.right, top: cardPosition.top, width: 'max-content', maxWidth: 'min(420px, calc(100vw - 16px))' }}
           >
             {segment.content.trim() || segment.raw}
           </div>,
           document.body,
         )}
-    </span>
+    </>
   )
 }
 

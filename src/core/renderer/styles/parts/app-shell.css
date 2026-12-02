@@ -46,6 +46,88 @@
   }
 }
 
+/* 发送即回显：用户气泡上浮淡入；AI 侧三点波次 + 文字扫光，先给出“马上响应”的反馈。 */
+.agent-echo-enter {
+  animation: agent-echo-in 260ms ease-out both;
+}
+
+@keyframes agent-echo-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.agent-pending-reply {
+  animation: agent-compress-in 320ms ease-out both;
+}
+
+.agent-pending-dots span {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-muted-foreground) 72%, transparent);
+  animation: agent-pending-dot 1.05s ease-in-out infinite;
+}
+
+.agent-pending-dots span:nth-child(2) {
+  animation-delay: 140ms;
+}
+
+.agent-pending-dots span:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+@keyframes agent-pending-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.4;
+    transform: translateY(0) scale(1);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.06);
+  }
+}
+
+.agent-pending-label {
+  background-image: linear-gradient(90deg, currentColor 0%, color-mix(in srgb, currentColor 38%, transparent) 50%, currentColor 100%);
+  background-size: 220% 100%;
+  background-position: 130% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: agent-pending-sweep 1.9s ease-in-out infinite;
+}
+
+@keyframes agent-pending-sweep {
+  from {
+    background-position: 130% 0;
+  }
+  to {
+    background-position: -30% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-echo-enter,
+  .agent-pending-reply,
+  .agent-pending-dots span,
+  .agent-pending-label {
+    animation: none;
+  }
+
+  .agent-pending-label {
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
 .agent-markdown.code-markdown-content {
   max-width: none;
   margin: 0;

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { promises as fs } from 'node:fs'
 import Module, { createRequire } from 'node:module'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 
 import { loadTsModule, resolveFromRepo } from '../helpers/load-ts-module.mjs'
@@ -41,7 +44,7 @@ function baseOptions(overrides) {
       locale: 'en-US',
       model: TEST_MODEL,
       maxFileWriteBytes: 1024,
-      commandPolicy: 'ask',
+      getCommandPolicy: () => ({ commandPolicy: 'ask', commandAllowPatterns: [], commandDenyPatterns: [] }),
       exclusions: { directories: [], files: [] },
       wslDistro: 'Ubuntu',
       systemPrompt: 'system',
@@ -156,6 +159,32 @@ test('merges reasoning into the wire content only when building the request', ()
   assert.equal(wire[0].reasoning, undefined)
   assert.equal(wire[1].content, 'plan2\n\nanswer')
   assert.equal(wire[2].content, 'plain')
+})
+
+test('image messages become content blocks and drop attachment refs from the wire', () => {
+  const wire = buildWireMessages([{ role: 'user', content: 'look', images: [{ path: '/tmp/x.png', mimeType: 'image/png' }], imageData: [{ mimeType: 'image/png', dataUrl: 'data:image/png;base64,AAA' }] }])
+  assert.deepEqual(wire[0].content, [
+    { type: 'text', text: 'look' },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } },
+  ])
+  assert.equal(wire[0].images, undefined)
+  assert.equal(wire[0].imageData, undefined)
+})
+
+test('user attachments hydrate to data URLs for the request while history keeps path refs', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-image-'))
+  const file = path.join(dir, 'shot.png')
+  await fs.writeFile(file, Buffer.from('fake-png'))
+  try {
+    const calls = stubChatCompletion(() => reply({ content: 'ok' }))
+    const { options } = baseOptions({ userAttachments: [{ id: 'a1', name: 'shot.png', mimeType: 'image/png', width: 10, height: 10, path: file }] })
+    assert.equal(await runLocalAgentLoop(options), 'success')
+    const user = calls[0].messages.find((message) => message.role === 'user')
+    assert.equal(user.images[0].path, file)
+    assert.match(user.imageData[0].dataUrl, /^data:image\/png;base64,/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
 })
 
 test('ask_user hands every question to the user and returns per-question answers to the model', async () => {

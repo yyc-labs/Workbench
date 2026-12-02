@@ -50,6 +50,7 @@ export interface MonacoTextViewerHandle {
   revealPosition: (lineNumber: number, column?: number, topLineOffset?: number) => void
   highlightLine: (lineNumber: number) => void
   highlightRange: (startLineNumber: number, endLineNumber?: number) => void
+  openFindWidget: () => void
 }
 
 type MonacoEditorWithHiddenAreas = MonacoEditor.IStandaloneCodeEditor & {
@@ -272,6 +273,12 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
       highlightRange: (startLineNumber: number, endLineNumber = startLineNumber) => {
         if (highlightRangeInEditor(startLineNumber, endLineNumber)) return
         editorRuntimeRef.current.pendingHighlightRange = { startLineNumber, endLineNumber }
+      },
+      openFindWidget: () => {
+        const editor = editorRuntimeRef.current.editor
+        if (!editor) return
+        editor.focus()
+        void editor.getAction('actions.find')?.run()
       },
     }),
     [],

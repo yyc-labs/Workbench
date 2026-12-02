@@ -20,8 +20,20 @@ export function createLocalAgentInvokeApi() {
 
     cancelLocalAgentRun: (projectId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_CANCEL_RUN, projectId) as Promise<boolean>,
 
+    steerLocalAgentRun: (projectId: string, runId: string, text: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_STEER_RUN, projectId, runId, text) as Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>,
+
+    listLocalAgentQueued: (projectId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_LIST_QUEUED, projectId) as Promise<string[]>,
+
+    removeLocalAgentQueued: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_REMOVE_QUEUED, projectId, runId) as Promise<{ ok: boolean; reason?: string }>,
+
+    promoteLocalAgentQueued: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_PROMOTE_QUEUED, projectId, runId) as Promise<{ ok: boolean; reason?: string }>,
+
     compressLocalAgentContext: (projectId: string, threadId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_COMPRESS_CONTEXT, projectId, threadId) as Promise<import('../../shared/localAgent/types').LocalAgentCompressResult>,
 
     undoLocalAgentRun: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_UNDO_RUN, projectId, runId) as Promise<LocalAgentUndoResult>,
+
+    previewLocalAgentCheckpoint: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_CHECKPOINT_PREVIEW, projectId, runId) as Promise<import('../../shared/localAgent/types').LocalAgentCheckpointPreview>,
+
+    restoreLocalAgentCheckpoint: (projectId: string, runId: string, paths: string[], removeUntracked: string[]) => ipcRenderer.invoke(IPC.LOCAL_AGENT_CHECKPOINT_RESTORE, projectId, runId, paths, removeUntracked) as Promise<import('../../shared/localAgent/types').LocalAgentCheckpointRestoreResult>,
   }
 }

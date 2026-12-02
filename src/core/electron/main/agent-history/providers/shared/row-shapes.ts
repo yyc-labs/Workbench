@@ -25,14 +25,17 @@ export function isCodebuddyStyleAgent(agent: AgentHistoryAgent): boolean {
 }
 
 /** 各家 CLI 整段注入的包裹标签名（开标签可能带属性，如 `<system-reminder data-role=…>`）。 */
-const SYSTEM_INJECTION_START = /^<(system-reminder|task-notification|environment_context|user_instructions)(?=[\s>])/i
+const SYSTEM_INJECTION_START = /^<(system-reminder|task-notification|environment_context|user_instructions|local-command-caveat)(?=[\s>])/i
+/** 纯文本系统事件：`[SYSTEM NOTIFICATION - NOT USER INPUT] …` 这类不带标签的通知。 */
+const SYSTEM_NOTIFICATION_PREFIX = '[system notification'
 
 /**
- * 整条消息是否只是系统注入：以已知注入标签开头即归系统；
+ * 整条消息是否只是系统注入：以已知注入标签或 `[SYSTEM NOTIFICATION` 开头即归系统；
  * 但只要夹着 `<user_query>`（用户真实输入被包在同一行），就仍算用户消息。
  */
 export function isSystemInjectedText(text: string): boolean {
   const trimmed = text.trim()
+  if (trimmed.toLowerCase().startsWith(SYSTEM_NOTIFICATION_PREFIX)) return true
   if (!SYSTEM_INJECTION_START.test(trimmed)) return false
   return !trimmed.includes('<user_query>')
 }

@@ -1,5 +1,5 @@
-import { ArrowDownToLine, ArrowLeftRight, Check, ClipboardCopy, Copy, FolderOpen, Layers, Loader2, RefreshCw, SendHorizontal } from 'lucide-react'
-import { type MutableRefObject, type ReactNode, type RefCallback, useRef, useState } from 'react'
+import { ArrowDownToLine, ArrowLeftRight, Check, ClipboardCopy, Copy, FileText, FolderOpen, Layers, Loader2, RefreshCw, ScrollText, SendHorizontal } from 'lucide-react'
+import { type MutableRefObject, type ReactNode, type RefCallback, useEffect, useRef, useState } from 'react'
 import type { AgentHistoryProviderInfo } from '../../../shared/types/agentHistoryProviders'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
@@ -28,10 +28,13 @@ interface SessionActionRailProps {
     onOpenHandoff: () => void
     onCopyPath: () => void
     copyPathState: 'idle' | 'copied' | 'failed'
-    onCopyHandoff: () => void
+    /** 选择截断摘要或完整全文后再打包复制。 */
+    onCopyHandoff: (variant: 'digest' | 'full') => void
     copyHandoffState: 'idle' | 'working' | 'copied' | 'failed'
     onOpenFolder: () => void
   }
+  /** 切会话时收起复制卡片，避免弹层停在旧会话的上下文里。 */
+  selectedSessionKey?: string | null
 }
 
 type RailButtonState = 'idle' | 'copied' | 'failed' | 'working'
@@ -84,12 +87,23 @@ function RailButton({ label, tip, onClick, disabled = false, active = false, bad
  * 页面右侧常驻操作列：转交组（转交卡片 + 复制转交内容）置顶，其下 筛选（弹卡选择）/转交记录（弹卡）/刷新，末了 复制路径/打开文件夹。
  * 图标下带短文字标签，整组悬浮在详情面板内部右缘、垂直居中（不占网格列）。
  */
-export function SessionActionRail({ projectId, agentFilter, agentOptions, providers, onAgentFilterChange, awaitingHandoffs, status, hasRemoteUpdate, scannedAt, onRefresh, handoffOpen, onHandoffAnchor, sessionActions }: SessionActionRailProps) {
+export function SessionActionRail({ projectId, agentFilter, agentOptions, providers, onAgentFilterChange, awaitingHandoffs, status, hasRemoteUpdate, scannedAt, onRefresh, handoffOpen, onHandoffAnchor, sessionActions, selectedSessionKey }: SessionActionRailProps) {
   const { t, formatDateTime } = useI18n()
   const [filterOpen, setFilterOpen] = useState(false)
   const [recordsOpen, setRecordsOpen] = useState(false)
+  const [copyCardOpen, setCopyCardOpen] = useState(false)
   const filterAnchorRef = useRef<HTMLButtonElement | null>(null)
   const recordsAnchorRef = useRef<HTMLButtonElement | null>(null)
+  const copyAnchorRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    setCopyCardOpen(false)
+  }, [selectedSessionKey])
+
+  const copyOptions: { variant: 'digest' | 'full'; icon: ReactNode; title: string; description: string }[] = [
+    { variant: 'digest', icon: <FileText className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />, title: t('agentHistory.copyHandoffDigest'), description: t('agentHistory.copyHandoffDigestDesc') },
+    { variant: 'full', icon: <ScrollText className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />, title: t('agentHistory.copyHandoffFull'), description: t('agentHistory.copyHandoffFullDesc') },
+  ]
   const FilterIcon = agentFilter === 'all' ? Layers : sessionAgentIcon(agentFilter, providers)
   const refreshTip = hasRemoteUpdate ? t('agentHistory.remoteUpdate') : scannedAt ? t('agentHistory.lastScan', { time: formatDateTime(scannedAt) }) : t('agentHistory.refresh')
 
@@ -100,11 +114,13 @@ export function SessionActionRail({ projectId, agentFilter, agentOptions, provid
           <SendHorizontal className="h-4 w-4" strokeWidth={1.8} />
         </RailButton>
         <RailButton
+          btnRef={copyAnchorRef}
           label={t('agentHistory.rail.copyHandoff')}
           tip={sessionActions?.copyHandoffState === 'working' ? t('agentHistory.copyHandoffWorking') : sessionActions?.copyHandoffState === 'copied' ? t('agentHistory.copyHandoffDone') : sessionActions?.copyHandoffState === 'failed' ? t('agentHistory.copyFailed') : t('agentHistory.copyHandoff')}
           disabled={!sessionActions || sessionActions.copyHandoffState === 'working'}
+          active={copyCardOpen}
           state={sessionActions?.copyHandoffState}
-          onClick={() => sessionActions?.onCopyHandoff()}
+          onClick={() => setCopyCardOpen((open) => !open)}
         >
           {sessionActions?.copyHandoffState === 'working' ? <Loader2 className="h-4 w-4 animate-spin" /> : sessionActions?.copyHandoffState === 'copied' ? <Check className="h-4 w-4" /> : <ClipboardCopy className="h-4 w-4" />}
         </RailButton>
@@ -157,6 +173,33 @@ export function SessionActionRail({ projectId, agentFilter, agentOptions, provid
                 </li>
               )
             })}
+          </ul>
+        </div>
+      </ToolbarPopover>
+
+      <ToolbarPopover placement="left-top" open={copyCardOpen} onClose={() => setCopyCardOpen(false)} anchorRef={copyAnchorRef} width={300} maxHeight={420}>
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+          <p className="px-2 py-1 text-[13px] font-semibold text-[color:var(--color-foreground)]">{t('agentHistory.rail.copyHandoff')}</p>
+          <p className="px-2 pb-1 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('agentHistory.copyHandoffChoose')}</p>
+          <ul className="mt-1 flex flex-col gap-0.5">
+            {copyOptions.map((option) => (
+              <li key={option.variant}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCopyCardOpen(false)
+                    sessionActions?.onCopyHandoff(option.variant)
+                  }}
+                  className="flex w-full items-start gap-2 rounded-[11px] px-2.5 py-2 text-left transition-colors hover:bg-[color:var(--color-accent)]/50"
+                >
+                  <span className="mt-0.5 text-[color:var(--color-muted-foreground)]">{option.icon}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[12.5px] font-medium text-[color:var(--color-foreground)]">{option.title}</span>
+                    <span className="mt-0.5 block text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{option.description}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
           </ul>
         </div>
       </ToolbarPopover>

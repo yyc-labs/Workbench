@@ -1,7 +1,7 @@
 import type { ApprovalEvent, ApprovalRequest } from '../../shared/approval/types'
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
-import type { LocalAgentCompressResult, LocalAgentConfig, LocalAgentImportResult, LocalAgentImportSource, LocalAgentRunDetail, LocalAgentRunEvent, LocalAgentRunSummary, LocalAgentStartRunRequest, LocalAgentStartRunResult, LocalAgentUndoResult } from '../../shared/localAgent/types'
+import type { LocalAgentCompressResult, LocalAgentConfig, LocalAgentImageAttachment, LocalAgentImportResult, LocalAgentImportSource, LocalAgentRunDetail, LocalAgentRunEvent, LocalAgentRunSummary, LocalAgentStartRunRequest, LocalAgentStartRunResult, LocalAgentUndoResult } from '../../shared/localAgent/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from '../../shared/runTasks'
 import type { ShellPoolSlotSnapshot, ShellPoolTranscriptEntry } from '../../shared/shellPool'
 import type {
@@ -155,8 +155,29 @@ declare global {
   }
 }
 
+/** 输入框里等待发送的消息（运行中默认排队；可单条点「立即发送」注入当前 run）。 */
+export interface LocalAgentQueuedMessage {
+  id: string
+  projectId: string
+  threadId: string
+  modelId: string
+  prompt: string
+  attachments?: LocalAgentImageAttachment[]
+  createdAt: number
+  /** 自动派发失败的原因；非空时暂停自动重试，等用户处理。 */
+  error?: string
+  /** 演示会话的队列：只展示排队，不触发真实 run。 */
+  demo?: boolean
+  /** 「立即发送」已受理、等待消息真正进入对话流；期间保留在队列里显示加载中。 */
+  sending?: boolean
+  /** 发起注入的时间：只匹配此后的对话消息，避免同文重复消息误判。 */
+  sendingAt?: number
+}
+
 export interface AppState {
   isAppReady: boolean
+  /** 工作区（projects/folders/tags）是否已从配置水合；未水合时 persistWorkspace 拒绝写盘。 */
+  workspaceHydrated: boolean
   projects: ProjectInfo[]
   folders: ProjectFolder[]
   tags: ProjectTag[]
@@ -199,8 +220,12 @@ export interface AppState {
   localAgentThreadTurns: LocalAgentRunDetail[]
   localAgentThreadKey: string | null
   localAgentBusyProjectId: string | null
+  /** 各项目排队中的 runId（顺序即执行序）；真相在主进程磁盘队列，这里是渲染镜像。 */
+  localAgentQueueByProjectId: Record<string, string[]>
   /** 手动压缩的流式摘要进度；只用于预览，压缩结束即清空。 */
   localAgentCompressProgress: LocalAgentCompressProgress | null
+  /** 输入框待发送队列：key = `${projectId}:${threadId}`，每项是一条完整的新消息。 */
+  localAgentPendingMessages: Record<string, LocalAgentQueuedMessage[]>
   approvalRequests: ApprovalRequest[]
   approvalsLoaded: boolean
   agentDemoDetail: LocalAgentRunDetail | null
@@ -392,11 +417,24 @@ export interface AppState {
   importLocalAgentModels: (source: LocalAgentImportSource) => Promise<LocalAgentImportResult>
   loadLocalAgentRuns: (projectId?: string) => Promise<LocalAgentRunSummary[]>
   loadLocalAgentThread: (projectId: string, threadId: string) => Promise<LocalAgentRunDetail[]>
-  startLocalAgentRun: (request: LocalAgentStartRunRequest) => Promise<LocalAgentStartRunResult>
+  startLocalAgentRun: (request: LocalAgentStartRunRequest, options?: { loadThread?: boolean }) => Promise<LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string) => Promise<boolean>
+  steerLocalAgentRun: (projectId: string, runId: string, text: string) => Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>
+  refreshLocalAgentQueue: (projectId: string) => Promise<string[]>
+  removeQueuedLocalAgentRun: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
+  promoteQueuedLocalAgentRun: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
   compressLocalAgentContext: (projectId: string, threadId: string) => Promise<LocalAgentCompressResult>
   undoLocalAgentRun: (projectId: string, runId: string) => Promise<LocalAgentUndoResult>
   applyLocalAgentEvent: (event: LocalAgentRunEvent) => void
+  enqueueLocalAgentMessage: (message: LocalAgentQueuedMessage) => void
+  /** 放回队首（自动派发失败时恢复原顺序）。 */
+  prependLocalAgentMessage: (message: LocalAgentQueuedMessage) => void
+  /** 拖动排序：把 fromId 移到 toId 所在位置。 */
+  moveLocalAgentQueuedMessage: (key: string, fromId: string, toId: string) => void
+  removeLocalAgentQueuedMessage: (key: string, id: string) => void
+  /** 原子地取走队首：自动派发与手动操作共用，避免重复发送。 */
+  takeLocalAgentQueuedMessage: (key: string) => LocalAgentQueuedMessage | null
+  updateLocalAgentQueuedMessage: (key: string, id: string, patch: Partial<LocalAgentQueuedMessage>) => void
   clearLocalAgentThread: () => void
   loadApprovals: () => Promise<ApprovalRequest[]>
   respondApproval: (id: string, approved: boolean, remember?: boolean, answers?: string[][]) => Promise<boolean>

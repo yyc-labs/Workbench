@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { ApprovalDecision, ApprovalQuestion, ApprovalRequest } from '../../../../shared/approval/types'
-import type { LocalAgentContextBreakdown, LocalAgentMessage, LocalAgentModelConfig, LocalAgentRunChange, LocalAgentRunEvent, LocalAgentRunStatus, LocalAgentRunSummary, LocalAgentUsageSummary } from '../../../../shared/localAgent/types'
+import { resolveCommandDecision } from '../../../../shared/localAgent/commandPolicy'
+import { canLocalAgentTransition, canSteerLocalAgentRun, isTerminalLocalAgentStatus, type LocalAgentRunPhase } from '../../../../shared/localAgent/runLifecycle'
+import type { LocalAgentCommandPolicySnapshot, LocalAgentContextBreakdown, LocalAgentMessage, LocalAgentModelConfig, LocalAgentRunChange, LocalAgentRunEvent, LocalAgentRunStatus, LocalAgentRunSummary, LocalAgentUsageSummary } from '../../../../shared/localAgent/types'
+import { resolveProjectShellTarget } from '../command-runner'
 import type { LocalAgentAppToolResult, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from '../protocol'
 import { runLocalAgentLoop } from '../react-loop'
 import { createLocalAgentRunRepository } from '../run-repository'
@@ -10,9 +13,12 @@ const MAX_PROMPT_CHARS = 20_000
 
 type PendingApproval = {
   resolve: (decision: ApprovalDecision) => void
+  kind: ApprovalRequest['kind']
+  /** 命令审批的重判依据；提问卡没有命令。 */
+  command?: string
 }
 
-type ActiveRun = {
+type RunHandle = {
   summary: LocalAgentRunSummary
   changes: LocalAgentRunChange[]
   messages: LocalAgentMessage[]
@@ -20,6 +26,14 @@ type ActiveRun = {
   approvals: Map<string, PendingApproval>
   /** 本次运行内用户勾选「不再询问」的命令（cwd + command）。 */
   allowlist: Set<string>
+  /** 终态是否已应用：同一 run 的终态落库/发事件只发生一次（跨进程去重靠落库状态）。 */
+  terminalApplied: boolean
+  /** 运行内相位（不落库）：steering 准入用。 */
+  phase: LocalAgentRunPhase | null
+  /** D1 steering 队列：主进程注入、下一轮模型请求前消费。 */
+  interjections: string[]
+  /** 运行中的命令策略：可被 policy-update 热替换；每个工具调用发起时读取。 */
+  policy: LocalAgentCommandPolicySnapshot
 }
 
 export interface ProjectRuntimeOptions {
@@ -48,25 +62,43 @@ function buildRunTitle(prompt: string): string {
   return (line ?? 'Agent run').slice(0, 80)
 }
 
+function normalizePolicySnapshot(input: LocalAgentCommandPolicySnapshot): LocalAgentCommandPolicySnapshot {
+  const clean = (list: unknown): string[] =>
+    Array.isArray(list)
+      ? list
+          .filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+          .map((item) => item.trim())
+          .slice(0, 50)
+      : []
+  const policy = input.commandPolicy === 'full' || input.commandPolicy === 'disabled' ? input.commandPolicy : input.commandPolicy === 'ask' ? 'ask' : 'auto'
+  return { commandPolicy: policy, commandAllowPatterns: clean(input.commandAllowPatterns), commandDenyPatterns: clean(input.commandDenyPatterns) }
+}
+
 export function createProjectRuntime(options: ProjectRuntimeOptions) {
   const repository = createLocalAgentRunRepository(() => options.userDataPath)
   const { projectId, projectPath } = options
-  let active: ActiveRun | null = null
+  /** 预留并行扩展点：按 runId 管理运行句柄；本期调度闸门是 activeRunId 单槽（maxPerProject=1）。 */
+  const runs = new Map<string, RunHandle>()
+  let activeRunId: string | null = null
 
   function emit(event: LocalAgentRunEvent): void {
     options.emitEvent(event)
   }
 
+  function releaseSlot(runId: string): void {
+    if (activeRunId === runId) activeRunId = null
+  }
+
   async function start(request: LocalAgentWorkerStartRequest): Promise<{ ok: true; runId: string; threadId: string } | { ok: false; error: string }> {
-    if (active) return { ok: false, error: 'This project already has a running Agent.' }
+    if (activeRunId) return { ok: false, error: 'This project already has a running Agent.' }
     const prompt = request.prompt.trim()
-    if (!prompt) return { ok: false, error: 'Prompt is required.' }
+    if (!prompt && !request.attachments?.length) return { ok: false, error: 'Prompt is required.' }
     if (prompt.length > MAX_PROMPT_CHARS) return { ok: false, error: `Prompt is longer than ${MAX_PROMPT_CHARS} characters.` }
     const model: LocalAgentModelConfig = request.model
-    if (model.protocol !== 'openai_chat') return { ok: false, error: 'Only openai_chat models are supported right now.' }
     if (!model.baseUrl.trim() || !model.model.trim()) return { ok: false, error: 'Model base URL or model name is missing.' }
 
-    const runId = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`
+    const runId = request.runId ?? `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`
+    if (runs.has(runId)) return { ok: false, error: 'Run id already exists in this worker.' }
     const threadId = request.threadId ?? runId
     const summary: LocalAgentRunSummary = {
       id: runId,
@@ -85,8 +117,21 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       changeCount: 0,
       commandCount: 0,
     }
-    const run: ActiveRun = { summary, changes: [], messages: [], abort: new AbortController(), approvals: new Map(), allowlist: new Set() }
-    await repository.createRun({ summary, changes: [] })
+    const run: RunHandle = { summary, changes: [], messages: [], abort: new AbortController(), approvals: new Map(), allowlist: new Set(), terminalApplied: false, phase: null, interjections: [], policy: normalizePolicySnapshot(request) }
+    // 主进程入队时已建记录（携带标题等）：沿用并升级为 running，避免双份标题规则，也不重置序号。
+    const existing = await repository.readRunRecord(projectId, runId)
+    if (existing) {
+      summary.title = existing.summary.title || summary.title
+      summary.startedAt = Date.now()
+      summary.queuePosition = existing.summary.queuePosition
+      // 主进程派发前写入的 git 快照信息随记录传递，不能在升级为 running 时丢掉。
+      summary.checkpointRef = existing.summary.checkpointRef
+      summary.baselineHead = existing.summary.baselineHead
+      summary.untrackedAtStart = existing.summary.untrackedAtStart
+      summary.untrackedTruncated = existing.summary.untrackedTruncated
+      summary.checkpointSkipped = existing.summary.checkpointSkipped
+    }
+    await repository.saveRunRecord(summary, existing?.changes ?? [])
     await repository.appendJournal(projectId, runId, 'run.started', {
       title: summary.title,
       modelId: model.id,
@@ -97,10 +142,11 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       contextWindow: model.contextWindow,
       locale: request.locale ?? null,
     })
-    active = run
+    runs.set(runId, run)
+    activeRunId = runId
     emit({ kind: 'status', projectId, runId, status: 'running', step: 0, changeCount: 0 })
 
-    const userMessage: LocalAgentMessage = { id: `user-${Date.now()}`, role: 'user', content: prompt, at: Date.now() }
+    const userMessage: LocalAgentMessage = { id: `user-${Date.now()}`, role: 'user', content: prompt, at: Date.now(), ...(request.attachments?.length ? { attachments: request.attachments } : {}) }
     run.messages.push(userMessage)
     await repository.saveMessages(projectId, runId, run.messages)
     await repository.appendJournal(projectId, runId, 'user.message', { messageId: userMessage.id, contentLength: prompt.length })
@@ -110,7 +156,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     return { ok: true, runId, threadId }
   }
 
-  async function execute(run: ActiveRun, request: LocalAgentWorkerStartRequest, prompt: string): Promise<void> {
+  async function execute(run: RunHandle, request: LocalAgentWorkerStartRequest, prompt: string): Promise<void> {
     const { id: runId } = run.summary
     const journal = async (type: string, data: Record<string, unknown> = {}) => repository.appendJournal(projectId, runId, type, data)
     const setStatus = async (
@@ -126,7 +172,17 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         totalMessages?: number
       } = {},
     ): Promise<void> => {
-      run.summary.status = status
+      const prev = run.summary.status
+      // 生命周期闸门：非法转移丢弃并留审计（同态更新放行，step 更新是合法的 running→running）。
+      if (!canLocalAgentTransition(prev, status)) {
+        await journal('run.bad-transition', { from: prev, to: status }).catch(() => undefined)
+        return
+      }
+      const terminal = isTerminalLocalAgentStatus(status)
+      if (terminal && run.terminalApplied) {
+        await journal('run.duplicate-terminal', { from: prev, to: status }).catch(() => undefined)
+        return
+      }
       if (typeof extra.step === 'number') run.summary.step = extra.step
       if (extra.error !== undefined) run.summary.error = extra.error
       if (typeof extra.contextTokens === 'number') run.summary.contextTokens = extra.contextTokens
@@ -135,11 +191,15 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       if (typeof extra.sentMessages === 'number') run.summary.sentMessages = extra.sentMessages
       if (typeof extra.totalMessages === 'number') run.summary.totalMessages = extra.totalMessages
       if (typeof extra.compressedMessages === 'number') run.summary.compressionCount = (run.summary.compressionCount ?? 0) + 1
-      if (status === 'success' || status === 'failed' || status === 'cancelled' || status === 'stalled') {
+      run.summary.status = status
+      if (terminal) {
         if (!run.summary.endedAt) run.summary.endedAt = Date.now()
         run.summary.pendingApproval = undefined
+        run.terminalApplied = true
       }
+      // 占槽释放发生在终态落库之后、事件发出之前：主进程收到终态即可调度下一个排队任务。
       await repository.saveRunRecord(run.summary, run.changes)
+      if (terminal) releaseSlot(runId)
       emit({
         kind: 'status',
         projectId,
@@ -155,7 +215,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       })
     }
     /** 消息落库失败不阻断运行：记一条审计日志即可，工具/模型结果照常推送。 */
-    const persistMessages = async (target: ActiveRun): Promise<void> => {
+    const persistMessages = async (target: RunHandle): Promise<void> => {
       const snapshot = target.messages
         .filter((message) => !(message.role === 'assistant' && !message.content.trim() && !message.reasoning?.trim()))
         .map((message) => {
@@ -229,6 +289,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           pending.resolve({ approved: false, remember: false })
         }
         run.approvals.set(approval.id, {
+          kind: approval.kind,
+          ...(approval.kind === 'command' ? { command: approval.command } : {}),
           resolve: (value) => {
             run.abort.signal.removeEventListener('abort', onAbort)
             resolve(value)
@@ -244,7 +306,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       return decision
     }
 
-    const requestApproval = async (input: { command: string; cwd: string; timeoutSec: number }): Promise<boolean> => {
+    const requestApproval = async (input: { command: string; cwd: string; timeoutSec: number; danger?: boolean; shell?: string }): Promise<boolean> => {
       const key = `${input.cwd}\u0000${input.command}`
       if (run.allowlist.has(key)) {
         await journal('approval.auto', { command: input.command, cwd: input.cwd })
@@ -259,8 +321,11 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         timeoutSec: input.timeoutSec,
         createdAt: Date.now(),
         context: { projectId, runId, threadId: run.summary.threadId },
+        danger: input.danger,
+        shell: input.shell,
       })
-      if (decision.approved && decision.remember) run.allowlist.add(key)
+      // 危险级命令不接受「不再询问」：每次都要显式确认。
+      if (decision.approved && decision.remember && !input.danger) run.allowlist.add(key)
       return decision.approved
     }
 
@@ -310,21 +375,30 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       )
 
     try {
-      const systemPrompt = await buildLocalAgentSystemPrompt(projectPath)
+      const shellLabel = resolveProjectShellTarget(projectPath, request.wslDistro).useWsl ? 'bash (WSL)' : 'pwsh'
+      const systemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel)
       const outcome = await runLocalAgentLoop({
         projectId,
         runId,
         projectPath,
         locale: request.locale ?? 'en-US',
         model: request.model,
+        fallback: request.fallback,
         compression: request.compression,
         maxFileWriteBytes: request.maxFileWriteBytes,
-        commandPolicy: request.commandPolicy,
+        getCommandPolicy: () => run.policy,
         exclusions: request.exclusions,
         systemPrompt,
         userPrompt: prompt,
+        userAttachments: request.attachments,
+        imageTokenEstimate: request.imageTokenEstimate,
+        shellLabel,
         priorMessages: request.priorMessages,
         signal: run.abort.signal,
+        setPhase: (phase) => {
+          run.phase = phase
+        },
+        drainInterjections: () => run.interjections.splice(0, run.interjections.length),
         emitMessage,
         updateMessage,
         emitMessagePreview,
@@ -341,52 +415,105 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           await repository.saveContext(projectId, runId, messages)
         },
       })
+      run.phase = 'finalizing'
       const finalStatus: LocalAgentRunStatus = run.abort.signal.aborted ? 'cancelled' : outcome === 'stalled' ? 'stalled' : 'success'
       await journal('run.finished', { status: finalStatus, step: run.summary.step })
       await setStatus(finalStatus)
     } catch (error) {
+      run.phase = 'finalizing'
       const cancelled = run.abort.signal.aborted || errorMessage(error) === 'cancelled'
       const status: LocalAgentRunStatus = cancelled ? 'cancelled' : 'failed'
       const message = cancelled ? null : errorMessage(error)
       await journal('run.finished', { status, error: message, step: run.summary.step }).catch(() => undefined)
       await setStatus(status, { error: message }).catch(() => undefined)
     } finally {
-      if (active === run) active = null
+      releaseSlot(runId)
+      runs.delete(runId)
     }
   }
 
-  function cancel(): boolean {
-    if (!active) return false
-    active.abort.abort()
-    for (const [approvalId, pending] of active.approvals) {
-      active.approvals.delete(approvalId)
+  /** D1 steering：只入队，不承诺打断当前流/工具；finalizing 之后拒收，绝不静默丢消息。 */
+  function steer(runId: string | undefined, text: string): { accepted: boolean; reason?: 'no-active-run' | 'finalizing' | 'invalid' } {
+    const run = runId ? runs.get(runId) : activeRunId ? runs.get(activeRunId) : undefined
+    if (!run) return { accepted: false, reason: 'no-active-run' }
+    if (!canSteerLocalAgentRun(run.summary.status, run.phase)) return { accepted: false, reason: 'finalizing' }
+    const clean = text.trim()
+    if (!clean || clean.length > 8_000) return { accepted: false, reason: 'invalid' }
+    run.interjections.push(clean)
+    void repository.appendJournal(projectId, run.summary.id, 'run.steer', { length: clean.length, phase: run.phase }).catch(() => undefined)
+    return { accepted: true }
+  }
+
+  /** 运行中热更新命令策略：替换策略对象，并按新策略重判挂起的命令审批；已发起的命令不受影响。 */
+  function updatePolicy(runId: string | undefined, policy: LocalAgentCommandPolicySnapshot): boolean {
+    const run = runId ? runs.get(runId) : activeRunId ? runs.get(activeRunId) : undefined
+    if (!run) return false
+    const next = normalizePolicySnapshot(policy)
+    const previous = run.policy.commandPolicy
+    run.policy = next
+    const journal = (type: string, data: Record<string, unknown>) => repository.appendJournal(projectId, run.summary.id, type, data).catch(() => undefined)
+    void journal('run.policy-update', { from: previous, to: next.commandPolicy })
+    // 已经挂起的命令审批按新策略重判：不再需要询问的直接放行，被新规则拦下/禁止执行的直接拒绝；提问卡不动。
+    for (const [approvalId, pending] of [...run.approvals]) {
+      if (pending.kind !== 'command' || !pending.command) continue
+      if (next.commandPolicy === 'disabled') {
+        run.approvals.delete(approvalId)
+        void journal('approval.policy-recheck', { approvalId, policy: next.commandPolicy, approved: false, reason: 'commands-disabled' })
+        pending.resolve({ approved: false, remember: false })
+        continue
+      }
+      const decision = resolveCommandDecision({
+        command: pending.command,
+        policy: next.commandPolicy,
+        allowPatterns: next.commandAllowPatterns,
+        denyPatterns: next.commandDenyPatterns,
+      })
+      if (decision.decision === 'ask') continue
+      run.approvals.delete(approvalId)
+      const approved = decision.decision === 'auto'
+      void journal('approval.policy-recheck', { approvalId, policy: next.commandPolicy, approved, level: decision.level, reason: decision.reason })
+      pending.resolve({ approved, remember: false })
+    }
+    return true
+  }
+
+  function cancel(runId?: string): boolean {
+    const target = runId ? runs.get(runId) : activeRunId ? runs.get(activeRunId) : undefined
+    if (!target) return false
+    target.abort.abort()
+    for (const [approvalId, pending] of target.approvals) {
+      target.approvals.delete(approvalId)
       pending.resolve({ approved: false, remember: false })
     }
     return true
   }
 
   function resolveApproval(approvalId: string, approved: boolean, remember = false, answers?: string[][]): boolean {
-    const pending = active?.approvals.get(approvalId)
-    if (!pending) return false
-    active?.approvals.delete(approvalId)
+    const run = activeRunId ? runs.get(activeRunId) : undefined
+    const pending = run?.approvals.get(approvalId)
+    if (!pending || !run) return false
+    run.approvals.delete(approvalId)
     pending.resolve({ approved, remember: approved && remember, ...(answers !== undefined ? { answers } : {}) })
     return true
   }
 
   function isActive(): boolean {
-    return active !== null
+    return activeRunId !== null
   }
 
   function dispose(): void {
-    if (!active) return
-    active.abort.abort()
-    for (const pending of active.approvals.values()) pending.resolve({ approved: false, remember: false })
-    active.approvals.clear()
+    for (const run of runs.values()) {
+      run.abort.abort()
+      for (const pending of run.approvals.values()) pending.resolve({ approved: false, remember: false })
+      run.approvals.clear()
+    }
   }
 
   return {
     start,
     cancel,
+    steer,
+    updatePolicy,
     resolveApproval,
     isActive,
     dispose,

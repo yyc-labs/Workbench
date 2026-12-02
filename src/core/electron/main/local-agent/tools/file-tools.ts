@@ -1,6 +1,6 @@
 import type { LocalAgentLocale } from '../../../../shared/localAgent/types'
 import { translateMain } from '../../mainI18n'
-import { type AgentExclusions, createTextFile, isWritablePath, listDirectoryEntries, readTextState, searchProjectText, writeTextFile } from '../file-ops'
+import { type AgentExclusions, createTextFile, isWritablePath, listDirectoryEntries, readTextState, searchProjectText, writeTextFileChecked } from '../file-ops'
 import { AgentToolError, buildTextDiff, normalizeAgentRelativePath, sha256Text } from '../path-utils'
 
 const MAX_READ_CONTENT_CHARS = 40_000
@@ -99,10 +99,12 @@ async function searchText(projectPath: string, args: Record<string, unknown>, ex
   if (!query) throw new AgentToolError('INVALID_ARGS', 'query is required')
   const includeGlobs = Array.isArray(args.includeGlobs) ? args.includeGlobs.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())) : undefined
   const caseSensitive = args.caseSensitive === true
-  const result = await searchProjectText(projectPath, query, { includeGlobs, caseSensitive, exclusions })
+  const regex = args.regex === true
+  const filesOnly = args.filesOnly === true
+  const result = await searchProjectText(projectPath, query, { includeGlobs, caseSensitive, regex, filesOnly, exclusions })
   return {
     ok: true,
-    summary: formatSearchSummary(locale, { totalMatches: result.totalMatches, fileCount: result.fileCount, shown: result.matches.length, limited: result.limited }),
+    summary: filesOnly ? `${result.fileCount} file(s) match${result.limited ? ' (truncated)' : ''}` : formatSearchSummary(locale, { totalMatches: result.totalMatches, fileCount: result.fileCount, shown: result.matches.length, limited: result.limited }),
     detail: truncateDetail(result.matches.join('\n')),
     data: {
       matches: result.matches,
@@ -140,12 +142,13 @@ async function writeFile(projectPath: string, args: Record<string, unknown>, max
   const expectedSha256 = typeof args.expectedSha256 === 'string' ? args.expectedSha256.trim() : ''
   if (!expectedSha256) throw new AgentToolError('PRECONDITION_FAILED', `${relativePath} requires expectedSha256; read the file first`)
   if (current.sha256 !== expectedSha256) {
-    throw new AgentToolError('PRECONDITION_FAILED', `${relativePath} changed since it was read; re-read and retry`, { currentSha256: current.sha256 })
+    throw new AgentToolError('FILE_CHANGED', `${relativePath} changed since it was read; re-read the file, understand the difference, then retry`, { currentSha256: current.sha256, expectedSha256 })
   }
   if (current.content === content) {
     return { ok: true, summary: `${relativePath} is unchanged`, data: { ok: true, path: relativePath, sha256: current.sha256, unchanged: true } }
   }
-  await writeTextFile(projectPath, relativePath, content, current.mtimeMs)
+  // 写执行时再校验一次 sha（读→算 diff→写之间的窗口），并原子替换。
+  await writeTextFileChecked(projectPath, relativePath, content, expectedSha256)
   const diff = buildTextDiff(current.content, content)
   return {
     ok: true,
@@ -156,31 +159,59 @@ async function writeFile(projectPath: string, args: Record<string, unknown>, max
   }
 }
 
+type ReplaceEdit = { oldText: string; newText: string }
+
+function normalizeEdits(args: Record<string, unknown>): ReplaceEdit[] {
+  if (Array.isArray(args.edits)) {
+    const edits: ReplaceEdit[] = []
+    for (const raw of args.edits as unknown[]) {
+      if (!raw || typeof raw !== 'object') throw new AgentToolError('INVALID_ARGS', 'each edit must be an object with oldText and newText')
+      const item = raw as Record<string, unknown>
+      if (typeof item.oldText !== 'string' || !item.oldText) throw new AgentToolError('INVALID_ARGS', 'edit.oldText must be a non-empty string')
+      if (typeof item.newText !== 'string') throw new AgentToolError('INVALID_ARGS', 'edit.newText must be a string')
+      edits.push({ oldText: item.oldText, newText: item.newText })
+    }
+    if (edits.length === 0) throw new AgentToolError('INVALID_ARGS', 'edits must contain at least one replacement')
+    if (edits.length > 50) throw new AgentToolError('INVALID_ARGS', 'edits supports at most 50 replacements per call')
+    return edits
+  }
+  if (typeof args.oldText !== 'string' || !args.oldText) throw new AgentToolError('INVALID_ARGS', 'oldText is required (or pass an edits array)')
+  if (typeof args.newText !== 'string') throw new AgentToolError('INVALID_ARGS', 'newText must be a string')
+  return [{ oldText: args.oldText, newText: args.newText }]
+}
+
 async function replaceInFile(projectPath: string, args: Record<string, unknown>, maxFileWriteBytes: number, exclusions: AgentExclusions): Promise<BuiltinToolResult> {
   const relativePath = normalizeAgentRelativePath(args.path)
   assertWritable(relativePath, exclusions)
-  if (typeof args.oldText !== 'string' || !args.oldText) throw new AgentToolError('INVALID_ARGS', 'oldText is required')
-  if (typeof args.newText !== 'string') throw new AgentToolError('INVALID_ARGS', 'newText must be a string')
+  const edits = normalizeEdits(args)
   const expectedSha256 = typeof args.expectedSha256 === 'string' ? args.expectedSha256.trim() : ''
   if (!expectedSha256) throw new AgentToolError('PRECONDITION_FAILED', `${relativePath} requires expectedSha256; read the file first`)
   const current = await readTextState(projectPath, relativePath)
   if (!current) throw new AgentToolError('FILE_NOT_FOUND', `${relativePath} does not exist`)
   if (current.sha256 !== expectedSha256) {
-    throw new AgentToolError('PRECONDITION_FAILED', `${relativePath} changed since it was read; re-read and retry`, { currentSha256: current.sha256 })
+    throw new AgentToolError('FILE_CHANGED', `${relativePath} changed since it was read; re-read the file, understand the difference, then retry`, { currentSha256: current.sha256, expectedSha256 })
   }
-  const occurrenceCount = current.content.split(args.oldText).length - 1
-  if (occurrenceCount === 0) throw new AgentToolError('NO_MATCH', 'oldText was not found; read the file again and copy the exact text')
-  if (occurrenceCount > 1) throw new AgentToolError('MULTIPLE_MATCHES', `oldText matched ${occurrenceCount} times; include more surrounding context`, { occurrenceCount })
-  const nextContent = current.content.replace(args.oldText, args.newText)
-  if (Buffer.byteLength(nextContent, 'utf8') > maxFileWriteBytes) throw new AgentToolError('TOO_LARGE', 'content exceeds the configured write limit')
-  await writeTextFile(projectPath, relativePath, nextContent, current.mtimeMs)
-  const diff = buildTextDiff(current.content, nextContent)
+  // 批量替换按序应用：每一处都必须恰好命中一次；任何一处失败整体不落盘（原子写）。
+  let work = current.content
+  for (let index = 0; index < edits.length; index += 1) {
+    const edit = edits[index]
+    const occurrenceCount = work.split(edit.oldText).length - 1
+    if (occurrenceCount === 0) throw new AgentToolError('NO_MATCH', `edits[${index}].oldText was not found in ${relativePath}; read the file again and copy the exact text`, { editIndex: index })
+    if (occurrenceCount > 1) throw new AgentToolError('MULTIPLE_MATCHES', `edits[${index}].oldText matched ${occurrenceCount} times in ${relativePath}; include more surrounding context`, { editIndex: index, occurrenceCount })
+    work = work.replace(edit.oldText, edit.newText)
+  }
+  if (work === current.content) {
+    return { ok: true, summary: `${relativePath} is unchanged`, data: { ok: true, path: relativePath, sha256: current.sha256, unchanged: true } }
+  }
+  if (Buffer.byteLength(work, 'utf8') > maxFileWriteBytes) throw new AgentToolError('TOO_LARGE', 'content exceeds the configured write limit')
+  await writeTextFileChecked(projectPath, relativePath, work, expectedSha256)
+  const diff = buildTextDiff(current.content, work)
   return {
     ok: true,
-    summary: `Edited ${relativePath} (+${diff.added}/-${diff.removed})`,
+    summary: `Edited ${relativePath} (${edits.length} replacement${edits.length === 1 ? '' : 's'}, +${diff.added}/-${diff.removed})`,
     detail: truncateDetail(diff.detail),
-    data: { ok: true, path: relativePath, sha256: sha256Text(nextContent), added: diff.added, removed: diff.removed },
-    change: { path: relativePath, kind: 'overwrite', beforeSha: current.sha256, afterSha: sha256Text(nextContent), added: diff.added, removed: diff.removed, backupContent: current.content },
+    data: { ok: true, path: relativePath, sha256: sha256Text(work), added: diff.added, removed: diff.removed, applied: edits.length },
+    change: { path: relativePath, kind: 'overwrite', beforeSha: current.sha256, afterSha: sha256Text(work), added: diff.added, removed: diff.removed, backupContent: current.content },
   }
 }
 

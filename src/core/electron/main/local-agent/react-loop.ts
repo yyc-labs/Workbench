@@ -1,12 +1,17 @@
+import { promises as fs } from 'node:fs'
 import type { ApprovalQuestion } from '../../../shared/approval/types'
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
+import type { LocalAgentRunPhase } from '../../../shared/localAgent/runLifecycle'
 import {
   accumulateLocalAgentUsage,
-  type LocalAgentCommandPolicy,
+  DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
+  type LocalAgentCommandPolicySnapshot,
   type LocalAgentContextBreakdown,
+  type LocalAgentImageAttachment,
   type LocalAgentLocale,
   type LocalAgentMessage,
   type LocalAgentModelConfig,
+  type LocalAgentPlanItem,
   type LocalAgentRunChange,
   type LocalAgentRunStatus,
   type LocalAgentToolStreamProgress,
@@ -40,9 +45,10 @@ const MAX_RAW_USAGE_CHARS = 4_096
 
 const TOOL_DEFINITION_TOKENS = estimateTextTokens(JSON.stringify(LOCAL_AGENT_TOOL_DEFINITIONS))
 
-function estimateMessageTokens(message: LlmChatMessage): number {
+function estimateMessageTokens(message: LlmChatMessage, imageTokens: number): number {
   const toolArgs = message.tool_calls?.reduce((sum, call) => sum + estimateTextTokens(call.function.arguments), 0) ?? 0
-  return estimateTextTokens(message.content) + estimateTextTokens(message.reasoning ?? '') + toolArgs + 4
+  const images = (message.images?.length ?? 0) * imageTokens
+  return estimateTextTokens(message.content) + estimateTextTokens(message.reasoning ?? '') + toolArgs + images + 4
 }
 
 function boundedRawUsage(raw: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
@@ -81,14 +87,27 @@ export interface ReactLoopOptions {
   projectPath: string
   locale: LocalAgentLocale
   model: LocalAgentModelConfig
+  /** 请求级失败（未产生部分流、未取消）时改用的回退模型；同一 run 内不换上下文。 */
+  fallback?: LocalAgentModelConfig
   maxFileWriteBytes: number
-  commandPolicy: LocalAgentCommandPolicy
+  /** 每个工具调用发起时读取一次：主进程可在运行中热更新命令策略。 */
+  getCommandPolicy: () => LocalAgentCommandPolicySnapshot
   exclusions: AgentExclusions
   systemPrompt: string
   userPrompt: string
+  /** 用户消息附带的图片（已落盘）；请求前转 data URL，上下文只保留路径。 */
+  userAttachments?: LocalAgentImageAttachment[]
+  /** 单张图片在本地上下文估算中的 token 数。 */
+  imageTokenEstimate?: number
+  /** 命令执行 shell 标签（pwsh / bash (WSL)）：写入工具卡与审批卡。 */
+  shellLabel?: string
   /** 续聊时回放的历史模型消息（不含 system）。 */
   priorMessages?: LlmChatMessage[]
   signal: AbortSignal
+  /** 运行内相位上报（不落库）：steering 准入与调度用。 */
+  setPhase?: (phase: LocalAgentRunPhase) => void
+  /** 一次性取走运行中注入的用户补充（在每次模型请求前调用；返回后队列清空）。 */
+  drainInterjections?: () => string[]
   emitMessage: (message: LocalAgentMessage) => Promise<void>
   updateMessage: (message: LocalAgentMessage) => Promise<void>
   /** 流式增量预览：只推送界面，不落盘；同一 id 的消息在结束时由 updateMessage 落库。 */
@@ -109,7 +128,7 @@ export interface ReactLoopOptions {
   /** 自动上下文压缩；主进程按设置决定是否传入。 */
   compression?: { thresholdPercent: number; keepPercent: number; model: LocalAgentModelConfig }
   journal: (type: string, data?: Record<string, unknown>) => Promise<void>
-  requestApproval: (input: { command: string; cwd: string; timeoutSec: number }) => Promise<boolean>
+  requestApproval: (input: { command: string; cwd: string; timeoutSec: number; danger?: boolean; shell?: string }) => Promise<boolean>
   /** 需求有歧义时向用户提问（可多题、可选多选）；按顺序返回每题选中原文，跳过返回 null。 */
   askUser: (input: { questions: ApprovalQuestion[] }) => Promise<string[][] | null>
   runCommand: (input: { command: string; cwdAbsolute: string; timeoutSec: number }) => Promise<LocalAgentRunCommandResult>
@@ -220,8 +239,30 @@ function toolCallSignature(name: string, rawArgs: string): string {
   }
 }
 
+/** 图片只在发请求前转 data URL：上下文/消息落盘只保留路径，避免 base64 膨胀台账文件。 */
+async function hydrateImages(input: LlmChatMessage[]): Promise<LlmChatMessage[]> {
+  if (!input.some((message) => message.images?.length)) return input
+  return await Promise.all(
+    input.map(async (message) => {
+      if (!message.images?.length) return message
+      const imageData: Array<{ mimeType: string; dataUrl: string }> = []
+      for (const image of message.images) {
+        try {
+          const buffer = await fs.readFile(image.path)
+          imageData.push({ mimeType: image.mimeType, dataUrl: `data:${image.mimeType};base64,${buffer.toString('base64')}` })
+        } catch {
+          // 附件被清理或迁移丢失：跳过该图，保留同条消息的文本。
+        }
+      }
+      return imageData.length ? { ...message, imageData } : message
+    }),
+  )
+}
+
 export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'success' | 'cancelled' | 'stalled'> {
-  const messages: LlmChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...sanitizePriorContext(options.priorMessages ?? []), { role: 'user', content: options.userPrompt }]
+  const imageTokenValue = options.imageTokenEstimate ?? DEFAULT_LOCAL_AGENT_IMAGE_TOKENS
+  const userImages = (options.userAttachments ?? []).flatMap((attachment) => (attachment.path ? [{ path: attachment.path, mimeType: attachment.mimeType, width: attachment.width, height: attachment.height }] : []))
+  const messages: LlmChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...sanitizePriorContext(options.priorMessages ?? []), { role: 'user', content: options.userPrompt, ...(userImages.length ? { images: userImages } : {}) }]
   let step = 0
   /** 最近一次主请求的真实输入用量：达到阈值时先压缩再发请求。 */
   let lastInputTokens: number | undefined
@@ -233,6 +274,11 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   let stalledSteps = 0
   let nudgeCount = 0
   const callSignatures = new Map<string, number>()
+  /** 当前 run 实际使用的模型：主模型请求级失败并成功回退后，后续步骤固定用回退模型，避免每步重复失败。 */
+  let activeModel = options.model
+  /** 最近一次 update_plan 快照：nudge 与收尾提示引用它（闭包赋值，读取走函数避免控制流收窄）。 */
+  let latestPlan: LocalAgentPlanItem[] | null = null
+  const currentPlan = (): LocalAgentPlanItem[] => latestPlan ?? []
 
   /** 落库失败只记日志，不改变工具/模型调用本身的结果（曾经把落盘竞态误报成工具失败）。 */
   const persistMessage = async (message: LocalAgentMessage): Promise<void> => {
@@ -256,7 +302,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   const maybeCompressContext = async (): Promise<void> => {
     if (!compression || lastInputTokens === undefined) return
     if (lastInputTokens < (contextBudget.usableTokens * compression.thresholdPercent) / 100) return
-    const plan = planContextCompression(messages.slice(1), { contextWindow: contextBudget.usableTokens, keepPercent: compression.keepPercent })
+    const plan = planContextCompression(messages.slice(1), { contextWindow: contextBudget.usableTokens, keepPercent: compression.keepPercent, imageTokens: imageTokenValue })
     if (!plan) return
     await options.journal('context.compress.start', { headMessages: plan.head.length, tailMessages: plan.tail.length, inputTokens: lastInputTokens })
     try {
@@ -292,7 +338,14 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       step += 1
       await options.setStatus('running', { step })
       await maybeCompressContext()
-      await options.journal('model.request', { step, messageCount: messages.length, model: options.model.model })
+      // steering 注入点：tool 结果总在此前全部回填，user 消息插在两次 assistant 之间协议安全。
+      for (const interjection of options.drainInterjections?.() ?? []) {
+        messages.push({ role: 'user', content: interjection })
+        await options.emitMessage({ id: `user-steer-${step}-${Date.now()}`, role: 'user', content: interjection, at: Date.now(), interjection: true })
+        await options.journal('run.steer.consumed', { step, length: interjection.length })
+      }
+      options.setPhase?.('model-streaming')
+      await options.journal('model.request', { step, messageCount: messages.length, model: activeModel.model })
 
       let stepPreview: LocalAgentMessage | null = null
       let lastPreviewAt = 0
@@ -300,48 +353,65 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       let previewEmits = 0
       let response: LlmChatResult
       const requestMessages = trimMessages(messages, contextBudget.maxChars)
-      const historyTokens = requestMessages.slice(1, Math.max(1, requestMessages.length - 1)).reduce((sum, message) => sum + estimateMessageTokens(message), 0)
+      const hydratedMessages = await hydrateImages(requestMessages)
+      const historyTokens = requestMessages.slice(1, Math.max(1, requestMessages.length - 1)).reduce((sum, message) => sum + estimateMessageTokens(message, imageTokenValue), 0)
       const systemPromptTokens = estimateTextTokens(requestMessages[0]?.content ?? '')
       const currentInputTokens = estimateTextTokens(options.userPrompt)
       try {
-        response = await requestChatCompletion({
-          model: options.model,
-          messages: requestMessages,
-          tools: LOCAL_AGENT_TOOL_DEFINITIONS,
-          signal: options.signal,
-          onStreamSnapshot: (snapshot) => {
-            const now = Date.now()
-            const tool = streamToolProgress(snapshot.toolCalls)
-            if (!stepPreview) {
-              // 首个有内容的增量（正文/思考/工具参数）才建立预览消息，避免产生空壳消息。
-              if (!snapshot.content && !snapshot.reasoning && !tool) return
-              stepPreview = {
-                id: `assistant-${step}-${Date.now()}`,
-                role: 'assistant',
-                content: snapshot.content,
-                ...(snapshot.reasoning ? { reasoning: snapshot.reasoning } : {}),
-                ...(tool ? { stream: tool } : {}),
-                at: now,
+        const issueRequest = (model: LocalAgentModelConfig) =>
+          requestChatCompletion({
+            model,
+            messages: hydratedMessages,
+            tools: LOCAL_AGENT_TOOL_DEFINITIONS,
+            signal: options.signal,
+            onStreamSnapshot: (snapshot) => {
+              const now = Date.now()
+              const tool = streamToolProgress(snapshot.toolCalls)
+              if (!stepPreview) {
+                // 首个有内容的增量（正文/思考/工具参数）才建立预览消息，避免产生空壳消息。
+                if (!snapshot.content && !snapshot.reasoning && !tool) return
+                stepPreview = {
+                  id: `assistant-${step}-${Date.now()}`,
+                  role: 'assistant',
+                  content: snapshot.content,
+                  ...(snapshot.reasoning ? { reasoning: snapshot.reasoning } : {}),
+                  ...(tool ? { stream: tool } : {}),
+                  at: now,
+                }
+                streamingSlot[0] = stepPreview
+                lastPreviewAt = now
+                lastToolName = tool?.name
+                previewEmits += 1
+                options.emitMessagePreview(stepPreview)
+                return
               }
-              streamingSlot[0] = stepPreview
+              stepPreview.content = snapshot.content
+              if (snapshot.reasoning) stepPreview.reasoning = snapshot.reasoning
+              if (tool) stepPreview.stream = tool
+              else delete stepPreview.stream
+              const toolSwitched = tool?.name !== lastToolName
+              if (!toolSwitched && now - lastPreviewAt < STREAM_PREVIEW_INTERVAL_MS) return
               lastPreviewAt = now
               lastToolName = tool?.name
               previewEmits += 1
               options.emitMessagePreview(stepPreview)
-              return
-            }
-            stepPreview.content = snapshot.content
-            if (snapshot.reasoning) stepPreview.reasoning = snapshot.reasoning
-            if (tool) stepPreview.stream = tool
-            else delete stepPreview.stream
-            const toolSwitched = tool?.name !== lastToolName
-            if (!toolSwitched && now - lastPreviewAt < STREAM_PREVIEW_INTERVAL_MS) return
-            lastPreviewAt = now
-            lastToolName = tool?.name
-            previewEmits += 1
-            options.emitMessagePreview(stepPreview)
-          },
-        })
+            },
+          })
+        try {
+          response = await issueRequest(activeModel)
+        } catch (error) {
+          const failure = error instanceof LlmRequestError ? error : null
+          // 回退模型：仅未产生部分流的可重试失败；同请求重发一次，不换上下文，成功后本 run 固定使用回退模型。
+          const fallback = options.fallback
+          const canFallback = Boolean(fallback && fallback.id !== activeModel.id && failure && failure.kind !== 'aborted' && !failure.partialStream && !options.signal.aborted)
+          if (!canFallback || !fallback) throw error
+          await options.journal('model.fallback', { step, from: activeModel.model, to: fallback.model, kind: failure?.kind ?? 'unknown' })
+          await options.emitMessage({ id: `system-fallback-${Date.now()}`, role: 'system', content: translateMain(options.locale, 'localAgent.model.fallback', { model: fallback.name || fallback.model }), at: Date.now() })
+          stepPreview = null
+          streamingSlot.length = 0
+          activeModel = fallback
+          response = await issueRequest(fallback)
+        }
       } catch (error) {
         const failure = error instanceof LlmRequestError ? error : null
         await options
@@ -410,7 +480,12 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       if (response.toolCalls.length === 0) {
         // 只出思考、不出正文的模型很常见：思考就是它这一轮说的话，用它收尾而不是报错。
         if (!response.content.trim() && !reasoningForModel) throw new Error('The model returned neither text nor tool calls.')
-        messages.push({ role: 'assistant', content: response.content, ...(reasoningForModel ? { reasoning: reasoningForModel } : {}) })
+        messages.push({ role: 'assistant', content: response.content, ...(reasoningForModel ? { reasoning: reasoningForModel } : {}), ...(response.thinkingBlocks?.length ? { thinkingBlocks: response.thinkingBlocks } : {}) })
+        // 收尾但计划没结清：补一条不阻断的 system 提示，让用户知道还差什么。
+        const openCount = currentPlan().filter((item) => item.status !== 'done').length
+        if (openCount > 0 && !options.signal.aborted) {
+          await options.emitMessage({ id: `system-plan-open-${Date.now()}`, role: 'system', content: translateMain(options.locale, 'localAgent.stall.planOpenExit', { count: String(openCount) }), at: Date.now() }).catch(() => undefined)
+        }
         return 'success'
       }
 
@@ -418,10 +493,12 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         role: 'assistant',
         content: response.content,
         ...(reasoningForModel ? { reasoning: reasoningForModel } : {}),
+        ...(response.thinkingBlocks?.length ? { thinkingBlocks: response.thinkingBlocks } : {}),
         tool_calls: response.toolCalls.map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } })),
       })
 
       const toolCalls = response.toolCalls
+      options.setPhase?.('tool-executing')
       const buildToolMessage = (call: LlmToolCall): LocalAgentMessage => {
         const target = peekToolTarget(call.arguments)
         return {
@@ -442,13 +519,18 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           const args = parseToolArguments(call.arguments)
           const target = typeof args.path === 'string' ? args.path : typeof args.command === 'string' ? args.command : undefined
           toolMessage.tool!.target = target
+          // 策略在命令发起瞬间读取一次：运行中热更新只影响之后发起的工具调用。
+          const policy = options.getCommandPolicy()
           const result = await executeLocalAgentTool(call.name, args, {
             projectPath: options.projectPath,
             locale: options.locale,
             maxFileWriteBytes: options.maxFileWriteBytes,
-            commandPolicy: options.commandPolicy,
+            commandPolicy: policy.commandPolicy,
+            commandAllowPatterns: policy.commandAllowPatterns,
+            commandDenyPatterns: policy.commandDenyPatterns,
             exclusions: options.exclusions,
             signal: options.signal,
+            shellLabel: options.shellLabel,
             requestApproval: options.requestApproval,
             askUser: options.askUser,
             runCommand: options.runCommand,
@@ -457,7 +539,12 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           toolMessage.tool!.status = result.ok ? 'success' : 'failed'
           toolMessage.tool!.summary = result.summary
           toolMessage.tool!.detail = result.detail
+          if (call.name === 'update_plan' && result.ok && Array.isArray(result.data?.plan)) {
+            latestPlan = result.data.plan as LocalAgentPlanItem[]
+            toolMessage.tool!.plan = latestPlan
+          }
           toolMessage.tool!.durationMs = Date.now() - startedAt
+          if (call.name === 'run_command' && options.shellLabel) toolMessage.tool!.shell = options.shellLabel
           if (typeof result.data?.exitCode === 'number' || result.data?.exitCode === null) {
             toolMessage.tool!.exitCode = (result.data?.exitCode as number | null) ?? null
           }
@@ -523,6 +610,9 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         }
       }
 
+      // 工具结果已全部回填：这是注入 steering 的协议安全点（下一轮请求前消费）。
+      options.setPhase?.('awaiting-interjection')
+
       // 护栏：撤掉步数上限后，只读循环没有别的代价出口，这里给它一个自动出口。
       const productive = toolCalls.some((call) => !isReadOnlyLocalAgentTool(call.name))
       stalledSteps = productive ? 0 : stalledSteps + 1
@@ -538,10 +628,21 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         nudgeCount += 1
         // 提醒后重新给一个完整窗口，避免刚提醒就再触发。
         stalledSteps = 0
-        const nudge = translateMain(options.locale, repeatCount >= REPEAT_NUDGE_AT ? 'localAgent.stall.nudgeRepeat' : 'localAgent.stall.nudgeStalled', {
+        const nudgeBase = translateMain(options.locale, repeatCount >= REPEAT_NUDGE_AT ? 'localAgent.stall.nudgeRepeat' : 'localAgent.stall.nudgeStalled', {
           times: String(repeatCount),
           steps: String(STALL_STEP_LIMIT),
         })
+        // 有公开计划时提醒引用未完成项，把模型拉回计划而不是自由发挥。
+        const unfinished = currentPlan().filter((item) => item.status !== 'done')
+        const nudge =
+          unfinished.length > 0
+            ? `${nudgeBase}\n${translateMain(options.locale, 'localAgent.stall.nudgePlan', {
+                items: unfinished
+                  .slice(0, 3)
+                  .map((item) => item.content)
+                  .join('; '),
+              })}`
+            : nudgeBase
         messages.push({ role: 'system', content: nudge })
         await options.emitMessage({ id: `system-stall-nudge-${Date.now()}`, role: 'system', content: nudge, at: Date.now() })
       }

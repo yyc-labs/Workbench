@@ -10,8 +10,8 @@
 import { type CodebuddyRow, createCodebuddyStyleAgentHistoryProvider } from '../codebuddy/provider'
 import type { AgentHistoryProvider } from '../types'
 
-// v2：跟随 codebuddy 形状工厂 v4（系统注入行归系统卡）失效重解析。
-export const WORKBUDDY_PARSER_VERSION = 2
+// v3：跟随 codebuddy 形状工厂 v5（caveat / 纯文本通知也归系统卡）失效重解析。
+export const WORKBUDDY_PARSER_VERSION = 3
 
 export function createWorkbuddyAgentHistoryProvider(deps: { getHomeDir: () => string }): AgentHistoryProvider {
   return createCodebuddyStyleAgentHistoryProvider('workbuddy', '.workbuddy', {

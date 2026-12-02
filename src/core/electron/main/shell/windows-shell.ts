@@ -301,3 +301,16 @@ export function buildWindowsAutomationShellLaunch(
     args: ['-NoLogo', '-NoProfile', '-Command', command],
   }
 }
+
+/** 内置 Agent 的命令必须在 pwsh 7 中执行：找不到就报错，绝不退回 PowerShell 5.1 或 cmd。 */
+export const WINDOWS_PWSH_REQUIRED_MESSAGE = 'PowerShell 7 (pwsh.exe) is required for Agent commands on Windows, but it was not found in PATH. Install PowerShell 7 or add pwsh.exe to PATH.'
+
+export function resolveWindowsPwshStrict(availability: WindowsShellAvailabilityResolver = probeWindowsShellAvailability): ResolvedWindowsPowerShell | null {
+  return availability('pwsh') ? { kind: 'pwsh', command: WINDOWS_SHELL_COMMANDS.pwsh } : null
+}
+
+export function buildWindowsPwshLaunch(command: string, availability?: WindowsShellAvailabilityResolver): { shell: ResolvedWindowsPowerShell; args: string[] } | null {
+  const shell = resolveWindowsPwshStrict(availability)
+  if (!shell) return null
+  return { shell, args: ['-NoLogo', '-NoProfile', '-Command', command] }
+}
