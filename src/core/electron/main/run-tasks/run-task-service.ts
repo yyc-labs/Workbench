@@ -100,6 +100,11 @@ export class RunTaskService {
     return this.scheduler.getState(projectId)
   }
 
+  /** Tail of a task's output captured by the scheduler (last launch only). */
+  getTaskOutput(projectId: string, taskId: string): string {
+    return this.scheduler.getTaskOutput(projectId, taskId)
+  }
+
   /**
    * Preflight for docker-based tasks: resolves which environments (Windows
    * host / WSL distro) the docker tasks would run in and probes the daemon in

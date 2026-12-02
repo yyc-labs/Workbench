@@ -1,6 +1,18 @@
 import { randomUUID } from 'node:crypto'
-import type { LocalAgentApprovalRequest, LocalAgentMessage, LocalAgentModelConfig, LocalAgentRunChange, LocalAgentRunEvent, LocalAgentRunStatus, LocalAgentRunSummary } from '../../../../shared/localAgent/types'
-import type { LocalAgentWorkerStartRequest } from '../protocol'
+import type { ApprovalDecision, ApprovalRequest } from '../../../../shared/approval/types'
+import {
+  type LocalAgentContextBreakdown,
+  type LocalAgentMessage,
+  type LocalAgentModelConfig,
+  type LocalAgentRunChange,
+  type LocalAgentRunEvent,
+  type LocalAgentRunStatus,
+  type LocalAgentRunSummary,
+  type LocalAgentUsageSummary,
+  MAX_LOCAL_AGENT_MAX_STEPS,
+  MIN_LOCAL_AGENT_MAX_STEPS,
+} from '../../../../shared/localAgent/types'
+import type { LocalAgentAppToolResult, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from '../protocol'
 import { runLocalAgentLoop } from '../react-loop'
 import { createLocalAgentRunRepository } from '../run-repository'
 import { buildLocalAgentSystemPrompt } from '../system-prompt'
@@ -8,7 +20,7 @@ import { buildLocalAgentSystemPrompt } from '../system-prompt'
 const MAX_PROMPT_CHARS = 20_000
 
 type PendingApproval = {
-  resolve: (approved: boolean) => void
+  resolve: (decision: ApprovalDecision) => void
 }
 
 type ActiveRun = {
@@ -17,6 +29,8 @@ type ActiveRun = {
   messages: LocalAgentMessage[]
   abort: AbortController
   approvals: Map<string, PendingApproval>
+  /** 本次运行内用户勾选「不再询问」的命令（cwd + command）。 */
+  allowlist: Set<string>
 }
 
 export interface ProjectRuntimeOptions {
@@ -24,7 +38,11 @@ export interface ProjectRuntimeOptions {
   projectPath: string
   userDataPath: string
   emitEvent: (event: LocalAgentRunEvent) => void
-  postApproval: (approval: LocalAgentApprovalRequest) => void
+  postApproval: (approval: ApprovalRequest) => void
+  /** 转发给主进程执行 app 工具（需求/转录/Git 服务在 main）。 */
+  callAppTool: (name: string, args: Record<string, unknown>) => Promise<LocalAgentAppToolResult>
+  /** 转发给主进程执行已审批命令（shell pool，一次性 runner 兜底）。 */
+  runCommand: (request: LocalAgentRunCommandRequest, signal: AbortSignal) => Promise<LocalAgentRunCommandResult>
 }
 
 export type ProjectRuntime = ReturnType<typeof createProjectRuntime>
@@ -79,7 +97,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       changeCount: 0,
       commandCount: 0,
     }
-    const run: ActiveRun = { summary, changes: [], messages: [], abort: new AbortController(), approvals: new Map() }
+    const run: ActiveRun = { summary, changes: [], messages: [], abort: new AbortController(), approvals: new Map(), allowlist: new Set() }
     await repository.createRun({ summary, changes: [] })
     await repository.appendJournal(projectId, runId, 'run.started', {
       title: summary.title,
@@ -88,6 +106,9 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       baseUrl: model.baseUrl,
       protocol: model.protocol,
       maxSteps: request.maxSteps,
+      temperature: model.temperature,
+      contextWindow: model.contextWindow,
+      locale: request.locale ?? null,
     })
     active = run
     emit({ kind: 'status', projectId, runId, status: 'running', step: 0, changeCount: 0 })
@@ -105,29 +126,72 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
   async function execute(run: ActiveRun, request: LocalAgentWorkerStartRequest, prompt: string): Promise<void> {
     const { id: runId } = run.summary
     const journal = async (type: string, data: Record<string, unknown> = {}) => repository.appendJournal(projectId, runId, type, data)
-    const setStatus = async (status: LocalAgentRunStatus, extra: { step?: number; error?: string | null; contextTokens?: number } = {}): Promise<void> => {
+    const setStatus = async (status: LocalAgentRunStatus, extra: { step?: number; error?: string | null; contextTokens?: number; usage?: LocalAgentUsageSummary; contextBreakdown?: LocalAgentContextBreakdown; compressedMessages?: number } = {}): Promise<void> => {
       run.summary.status = status
       if (typeof extra.step === 'number') run.summary.step = extra.step
       if (extra.error !== undefined) run.summary.error = extra.error
       if (typeof extra.contextTokens === 'number') run.summary.contextTokens = extra.contextTokens
-      if (status === 'success' || status === 'failed' || status === 'cancelled') {
+      if (extra.usage) run.summary.usage = extra.usage
+      if (extra.contextBreakdown) run.summary.contextBreakdown = extra.contextBreakdown
+      if (typeof extra.compressedMessages === 'number') run.summary.compressionCount = (run.summary.compressionCount ?? 0) + 1
+      if (status === 'success' || status === 'failed' || status === 'cancelled' || status === 'max-steps') {
         if (!run.summary.endedAt) run.summary.endedAt = Date.now()
         run.summary.pendingApproval = undefined
       }
       await repository.saveRunRecord(run.summary, run.changes)
-      emit({ kind: 'status', projectId, runId, status, step: run.summary.step, error: run.summary.error, changeCount: run.summary.changeCount, contextTokens: run.summary.contextTokens })
+      emit({
+        kind: 'status',
+        projectId,
+        runId,
+        status,
+        step: run.summary.step,
+        error: run.summary.error,
+        changeCount: run.summary.changeCount,
+        contextTokens: run.summary.contextTokens,
+        contextBreakdown: run.summary.contextBreakdown,
+      })
+    }
+    /** 消息落库失败不阻断运行：记一条审计日志即可，工具/模型结果照常推送。 */
+    const persistMessages = async (target: ActiveRun): Promise<void> => {
+      const snapshot = target.messages
+        .filter((message) => !(message.role === 'assistant' && !message.content.trim() && !message.reasoning?.trim()))
+        .map((message) => {
+          if (!message.stream) return message
+          const { stream: _stream, ...rest } = message
+          return rest
+        })
+      try {
+        await repository.saveMessages(projectId, runId, snapshot)
+      } catch (error) {
+        await journal('run.persist-failed', { file: 'messages.json', message: errorMessage(error).slice(0, 500) }).catch(() => undefined)
+      }
     }
     const emitMessage = async (message: LocalAgentMessage): Promise<void> => {
       run.messages.push(message)
-      await repository.saveMessages(projectId, runId, run.messages)
+      await persistMessages(run)
       emit({ kind: 'message', projectId, runId, message })
     }
     const updateMessage = async (message: LocalAgentMessage): Promise<void> => {
       const index = run.messages.findIndex((item) => item.id === message.id)
       if (index >= 0) run.messages[index] = message
       else run.messages.push(message)
-      await repository.saveMessages(projectId, runId, run.messages)
+      await persistMessages(run)
       emit({ kind: 'message', projectId, runId, message })
+    }
+    const emitMessagePreview = (message: LocalAgentMessage): void => {
+      const index = run.messages.findIndex((item) => item.id === message.id)
+      if (index >= 0) run.messages[index] = message
+      else run.messages.push(message)
+      emit({
+        kind: 'message-delta',
+        projectId,
+        runId,
+        messageId: message.id,
+        content: message.content,
+        ...(message.reasoning ? { reasoning: message.reasoning } : {}),
+        ...(message.stream ? { tool: message.stream } : {}),
+        at: message.at,
+      })
     }
     const recordChange = async (change: Omit<LocalAgentRunChange, 'seq'>, backupContent: string | null): Promise<void> => {
       const entry = await journal('write.applied', {
@@ -144,27 +208,33 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       await repository.saveRunRecord(run.summary, run.changes)
     }
     const requestApproval = async (input: { command: string; cwd: string; timeoutSec: number }): Promise<boolean> => {
-      const approval: LocalAgentApprovalRequest = {
-        approvalId: randomUUID(),
-        runId,
-        projectId,
+      const key = `${input.cwd}\u0000${input.command}`
+      if (run.allowlist.has(key)) {
+        await journal('approval.auto', { command: input.command, cwd: input.cwd })
+        return true
+      }
+      const approval: ApprovalRequest = {
+        id: randomUUID(),
+        source: 'local-agent',
+        kind: 'command',
         command: input.command,
         cwd: input.cwd,
         timeoutSec: input.timeoutSec,
         createdAt: Date.now(),
+        context: { projectId, runId, threadId: run.summary.threadId },
       }
-      await journal('approval.request', { approvalId: approval.approvalId, command: approval.command, cwd: approval.cwd, timeoutSec: approval.timeoutSec })
+      await journal('approval.request', { approvalId: approval.id, command: approval.command, cwd: approval.cwd, timeoutSec: approval.timeoutSec })
       run.summary.pendingApproval = approval
       await setStatus('waiting-approval')
       options.postApproval(approval)
-      const approved = await new Promise<boolean>((resolve) => {
+      const decision = await new Promise<ApprovalDecision>((resolve) => {
         const onAbort = () => {
-          const pending = run.approvals.get(approval.approvalId)
+          const pending = run.approvals.get(approval.id)
           if (!pending) return
-          run.approvals.delete(approval.approvalId)
-          pending.resolve(false)
+          run.approvals.delete(approval.id)
+          pending.resolve({ approved: false, remember: false })
         }
-        run.approvals.set(approval.approvalId, {
+        run.approvals.set(approval.id, {
           resolve: (value) => {
             run.abort.signal.removeEventListener('abort', onAbort)
             resolve(value)
@@ -173,43 +243,76 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         if (run.abort.signal.aborted) onAbort()
         else run.abort.signal.addEventListener('abort', onAbort, { once: true })
       })
-      await journal('approval.result', { approvalId: approval.approvalId, approved })
+      if (decision.approved && decision.remember) run.allowlist.add(key)
+      await journal('approval.result', { approvalId: approval.id, approved: decision.approved, remember: decision.remember })
       run.summary.pendingApproval = undefined
-      emit({ kind: 'approval-resolved', projectId, runId, approvalId: approval.approvalId, approved })
+      emit({ kind: 'approval-resolved', projectId, runId, approvalId: approval.id, approved: decision.approved })
       await setStatus('running')
-      return approved
+      return decision.approved
     }
+
+    const callAppTool = (name: string, args: Record<string, unknown>): Promise<LocalAgentAppToolResult> =>
+      new Promise<LocalAgentAppToolResult>((resolve, reject) => {
+        if (run.abort.signal.aborted) {
+          reject(new Error('cancelled'))
+          return
+        }
+        const onAbort = () => reject(new Error('cancelled'))
+        run.abort.signal.addEventListener('abort', onAbort, { once: true })
+        options
+          .callAppTool(name, args)
+          .then(resolve, reject)
+          .finally(() => run.abort.signal.removeEventListener('abort', onAbort))
+      })
+
+    const runCommand = (input: { command: string; cwdAbsolute: string; timeoutSec: number }): Promise<LocalAgentRunCommandResult> =>
+      options.runCommand(
+        {
+          projectId,
+          projectPath,
+          runId,
+          command: input.command,
+          cwdAbsolute: input.cwdAbsolute,
+          timeoutSec: input.timeoutSec,
+          wslDistro: request.wslDistro,
+          preferredShell: request.preferredShell,
+        },
+        run.abort.signal,
+      )
 
     try {
       const systemPrompt = await buildLocalAgentSystemPrompt(projectPath)
-      await runLocalAgentLoop({
+      const outcome = await runLocalAgentLoop({
         projectId,
         runId,
         projectPath,
+        locale: request.locale ?? 'en-US',
         model: request.model,
-        maxSteps: request.maxSteps,
+        compression: request.compression,
+        getMaxSteps: () => run.summary.maxSteps,
         maxFileWriteBytes: request.maxFileWriteBytes,
         commandPolicy: request.commandPolicy,
         exclusions: request.exclusions,
-        wslDistro: request.wslDistro,
-        preferredShell: request.preferredShell,
         systemPrompt,
         userPrompt: prompt,
         priorMessages: request.priorMessages,
         signal: run.abort.signal,
         emitMessage,
         updateMessage,
+        emitMessagePreview,
         setStatus,
         journal: async (type, data) => {
           await journal(type, data ?? {})
         },
         requestApproval,
+        runCommand,
+        callAppTool,
         recordChange,
         onContext: async (messages) => {
           await repository.saveContext(projectId, runId, messages)
         },
       })
-      const finalStatus: LocalAgentRunStatus = run.abort.signal.aborted ? 'cancelled' : 'success'
+      const finalStatus: LocalAgentRunStatus = run.abort.signal.aborted ? 'cancelled' : outcome === 'max-steps' ? 'max-steps' : 'success'
       await journal('run.finished', { status: finalStatus, step: run.summary.step })
       await setStatus(finalStatus)
     } catch (error) {
@@ -228,16 +331,16 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     active.abort.abort()
     for (const [approvalId, pending] of active.approvals) {
       active.approvals.delete(approvalId)
-      pending.resolve(false)
+      pending.resolve({ approved: false, remember: false })
     }
     return true
   }
 
-  function resolveApproval(approvalId: string, approved: boolean): boolean {
+  function resolveApproval(approvalId: string, approved: boolean, remember = false): boolean {
     const pending = active?.approvals.get(approvalId)
     if (!pending) return false
     active?.approvals.delete(approvalId)
-    pending.resolve(approved)
+    pending.resolve({ approved, remember: approved && remember })
     return true
   }
 
@@ -245,10 +348,22 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     return active !== null
   }
 
+  /** 设置页调整 maxSteps 后，让正在跑的这一轮即时生效。 */
+  function setMaxSteps(value: number): void {
+    if (!active) return
+    const num = Math.trunc(Number(value))
+    if (!Number.isFinite(num)) return
+    const next = Math.min(MAX_LOCAL_AGENT_MAX_STEPS, Math.max(MIN_LOCAL_AGENT_MAX_STEPS, num))
+    if (next === active.summary.maxSteps) return
+    active.summary.maxSteps = next
+    void repository.saveRunRecord(active.summary, active.changes)
+    emit({ kind: 'status', projectId, runId: active.summary.id, status: active.summary.status, step: active.summary.step, maxSteps: next })
+  }
+
   function dispose(): void {
     if (!active) return
     active.abort.abort()
-    for (const pending of active.approvals.values()) pending.resolve(false)
+    for (const pending of active.approvals.values()) pending.resolve({ approved: false, remember: false })
     active.approvals.clear()
   }
 
@@ -256,6 +371,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     start,
     cancel,
     resolveApproval,
+    setMaxSteps,
     isActive,
     dispose,
   }

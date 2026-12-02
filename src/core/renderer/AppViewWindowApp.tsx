@@ -75,7 +75,17 @@ function AppViewWindowBootstrap({ viewPath }: { viewPath: '/learning' | '/previe
 
 function AgentsWindowEventsBridge() {
   const applyLocalAgentEvent = useAppStore((state) => state.applyLocalAgentEvent)
-  useEffect(() => window.electronAPI.onLocalAgentEvent(applyLocalAgentEvent), [applyLocalAgentEvent])
+  const applyApprovalEvent = useAppStore((state) => state.applyApprovalEvent)
+  const loadApprovals = useAppStore((state) => state.loadApprovals)
+  useEffect(() => {
+    void loadApprovals()
+    const disposeLocalAgent = window.electronAPI.onLocalAgentEvent(applyLocalAgentEvent)
+    const disposeApproval = window.electronAPI.onApprovalEvent(applyApprovalEvent)
+    return () => {
+      disposeLocalAgent()
+      disposeApproval()
+    }
+  }, [applyLocalAgentEvent, applyApprovalEvent, loadApprovals])
   return null
 }
 

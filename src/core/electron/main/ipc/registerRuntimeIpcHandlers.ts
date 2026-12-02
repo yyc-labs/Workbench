@@ -81,4 +81,8 @@ export function registerRuntimeIpcHandlers(deps: RegisterIpcHandlersDependencies
   ipcMain.handle(IPC.TERMINAL_STOP_ALL, async (): Promise<TerminalStopAllResult> => {
     return deps.runtimeService.stopAllTerminals()
   })
+
+  ipcMain.handle(IPC.SHELL_POOL_LIST, () => deps.shellPool.listSlots())
+
+  ipcMain.handle(IPC.SHELL_POOL_STOP_SLOT, (_event, slotKey: string) => deps.shellPool.stopSlot(slotKey))
 }

@@ -1,3 +1,5 @@
+import type { LocalAgentLocale } from '../../../../shared/localAgent/types'
+import { translateMain } from '../../mainI18n'
 import { type AgentExclusions, createTextFile, isWritablePath, listDirectoryEntries, readTextState, searchProjectText, writeTextFile } from '../file-ops'
 import { AgentToolError, buildTextDiff, normalizeAgentRelativePath, sha256Text } from '../path-utils'
 
@@ -85,7 +87,14 @@ async function readFile(projectPath: string, args: Record<string, unknown>): Pro
   }
 }
 
-async function searchText(projectPath: string, args: Record<string, unknown>, exclusions: AgentExclusions): Promise<BuiltinToolResult> {
+export function formatSearchSummary(locale: LocalAgentLocale, result: { totalMatches: number; fileCount: number; shown: number; limited: boolean }): string {
+  if (result.limited) {
+    return translateMain(locale, 'localAgent.search.limited', { shown: result.shown, total: result.totalMatches })
+  }
+  return translateMain(locale, 'localAgent.search.summary', { total: result.totalMatches, files: result.fileCount })
+}
+
+async function searchText(projectPath: string, args: Record<string, unknown>, exclusions: AgentExclusions, locale: LocalAgentLocale): Promise<BuiltinToolResult> {
   const query = typeof args.query === 'string' ? args.query.trim() : ''
   if (!query) throw new AgentToolError('INVALID_ARGS', 'query is required')
   const includeGlobs = Array.isArray(args.includeGlobs) ? args.includeGlobs.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())) : undefined
@@ -93,7 +102,7 @@ async function searchText(projectPath: string, args: Record<string, unknown>, ex
   const result = await searchProjectText(projectPath, query, { includeGlobs, caseSensitive, exclusions })
   return {
     ok: true,
-    summary: `${result.totalMatches} ${result.totalMatches === 1 ? 'match' : 'matches'} in ${result.fileCount} ${result.fileCount === 1 ? 'file' : 'files'}${result.limited ? ' (limited)' : ''}`,
+    summary: formatSearchSummary(locale, { totalMatches: result.totalMatches, fileCount: result.fileCount, shown: result.matches.length, limited: result.limited }),
     detail: truncateDetail(result.matches.join('\n')),
     data: {
       matches: result.matches,
@@ -175,14 +184,14 @@ async function replaceInFile(projectPath: string, args: Record<string, unknown>,
   }
 }
 
-export async function executeFileTool(name: string, args: Record<string, unknown>, projectPath: string, maxFileWriteBytes: number, exclusions: AgentExclusions): Promise<BuiltinToolResult> {
+export async function executeFileTool(name: string, args: Record<string, unknown>, projectPath: string, maxFileWriteBytes: number, exclusions: AgentExclusions, locale: LocalAgentLocale = 'en-US'): Promise<BuiltinToolResult> {
   switch (name) {
     case 'list_files':
       return await listFiles(projectPath, args, exclusions)
     case 'read_file':
       return await readFile(projectPath, args)
     case 'search_text':
-      return await searchText(projectPath, args, exclusions)
+      return await searchText(projectPath, args, exclusions, locale)
     case 'write_file':
       return await writeFile(projectPath, args, maxFileWriteBytes, exclusions)
     case 'replace_in_file':

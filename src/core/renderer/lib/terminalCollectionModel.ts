@@ -1,6 +1,7 @@
-import type { ManagedProcessSnapshot, ProjectInfo } from '../../shared/types'
 import type { RunTaskConfigFile, RunTaskProgressEvent } from '../../shared/runTasks'
+import type { ShellPoolSlotSnapshot } from '../../shared/shellPool'
 import { parseTerminalProcessKey, resolveTerminalTabTitle, sortProjectsByRecency, type TerminalProcessKind } from '../../shared/terminals'
+import type { ManagedProcessSnapshot, ProjectInfo } from '../../shared/types'
 
 /**
  * 终端集合面板（Ctrl+J）数据聚合：把主进程进程清单按项目分组为「项目 tab + 项目内终端」两级模型。
@@ -60,9 +61,11 @@ export interface BuildTerminalCollectionModelInput {
   /** 用户自定义 title 覆盖表：projectId → processKey → title。 */
   titles?: Record<string, Record<string, string>>
   /** 序号兜底名本地化注入（script/float 无覆盖 title 时使用）；缺省用中文默认值。 */
-  ordinalLabels?: { script?: (token: string) => string; terminal?: (token: string) => string }
+  ordinalLabels?: { script?: (token: string) => string; terminal?: (token: string) => string; agent?: (token: string) => string }
   /** 启动中乐观占位（主进程清单尚未收录的 `::float::` 终端），合并为 starting 状态项。 */
   pendingTerminals?: readonly { processKey: string; projectId: string; title: string }[]
+  /** Agent shell pool slots (main-process persistent shells), mirrored read-only. */
+  agentShells?: readonly ShellPoolSlotSnapshot[]
 }
 
 function isRunningStatus(status: string): boolean {
@@ -122,13 +125,14 @@ export function resolveTerminalCollectionWake(input: TerminalCollectionWakeInput
   return { action: 'open' }
 }
 
-/** 坞内一致的 kind 排序：run → primary → float → script → toolbox。 */
+/** 坞内一致的 kind 排序：run → agent → primary → float → script → toolbox。 */
 const KIND_ORDER: Record<TerminalProcessKind, number> = {
   run: 0,
-  primary: 1,
-  float: 2,
-  script: 3,
-  toolbox: 4,
+  agent: 1,
+  primary: 2,
+  float: 3,
+  script: 4,
+  toolbox: 5,
 }
 
 export function buildTerminalCollectionModel(input: BuildTerminalCollectionModelInput): TerminalCollectionModel {
@@ -146,8 +150,17 @@ export function buildTerminalCollectionModel(input: BuildTerminalCollectionModel
     else grouped.set(parsed.projectId, [snapshot])
   }
 
-  // 2) 项目 tab 集合 = 有终端的项目 + 路由项目（无终端也显示，空态引导新建）+ 启动中占位项目。
+  // 2) 项目 tab 集合 = 有终端的项目 + 有 Agent shell 的项目 + 路由项目（无终端也显示，空态引导新建）+ 启动中占位项目。
+  const agentByProject = new Map<string, ShellPoolSlotSnapshot[]>()
+  for (const slot of input.agentShells ?? []) {
+    if (slot.status === 'dead') continue
+    const bucket = agentByProject.get(slot.projectId)
+    if (bucket) bucket.push(slot)
+    else agentByProject.set(slot.projectId, [slot])
+  }
+
   const projectIds = new Set<string>(grouped.keys())
+  for (const projectId of agentByProject.keys()) projectIds.add(projectId)
   if (input.routeProjectId) projectIds.add(input.routeProjectId)
   const pendingByProject = new Map<string, { processKey: string; projectId: string; title: string }[]>()
   for (const pending of input.pendingTerminals ?? []) {
@@ -169,7 +182,7 @@ export function buildTerminalCollectionModel(input: BuildTerminalCollectionModel
     const titles = input.titles?.[projectId] ?? {}
     const projectName = project?.customName?.trim() || project?.name?.trim() || projectId
 
-    const terminals: CollectionTerminalItem[] = snapshots
+    const baseTerminals: CollectionTerminalItem[] = snapshots
       .map((snapshot) => {
         const parsed = parseTerminalProcessKey(snapshot.processId)
         // 分组时已解析成功，这里理论上非空。
@@ -198,13 +211,29 @@ export function buildTerminalCollectionModel(input: BuildTerminalCollectionModel
         }
       })
       .filter((item): item is CollectionTerminalItem => item !== null)
-      .sort((a, b) => {
-        const kindDiff = KIND_ORDER[a.kind] - KIND_ORDER[b.kind]
-        if (kindDiff !== 0) return kindDiff
-        const aStart = snapshots.find((snapshot) => snapshot.processId === a.processKey)?.startTime ?? Number.MAX_SAFE_INTEGER
-        const bStart = snapshots.find((snapshot) => snapshot.processId === b.processKey)?.startTime ?? Number.MAX_SAFE_INTEGER
-        return aStart - bStart
-      })
+
+    // Agent shell slots: long-lived pool processes mirrored read-only.
+    const agentTerminals: CollectionTerminalItem[] = (agentByProject.get(projectId) ?? []).map((slot) => ({
+      processKey: slot.slotKey,
+      kind: 'agent' as const,
+      title: resolveTerminalTabTitle({
+        kind: 'agent',
+        projectName,
+        override: titles[slot.slotKey] ?? null,
+        ordinalLabel: (input.ordinalLabels?.agent ?? ((n: string) => `Agent Shell #${n}`))(String(slot.slotId)),
+      }),
+      status: slot.status === 'busy' ? 'running' : slot.status === 'idle' ? 'ready' : 'starting',
+    }))
+
+    const startTimes = new Map<string, number>()
+    for (const snapshot of snapshots) startTimes.set(snapshot.processId, snapshot.startTime)
+    for (const slot of agentByProject.get(projectId) ?? []) startTimes.set(slot.slotKey, slot.startedAt)
+
+    const terminals: CollectionTerminalItem[] = [...baseTerminals, ...agentTerminals].sort((a, b) => {
+      const kindDiff = KIND_ORDER[a.kind] - KIND_ORDER[b.kind]
+      if (kindDiff !== 0) return kindDiff
+      return (startTimes.get(a.processKey) ?? Number.MAX_SAFE_INTEGER) - (startTimes.get(b.processKey) ?? Number.MAX_SAFE_INTEGER)
+    })
 
     // 启动中占位排在该组末尾（最新创建）。
     const pendingItems: CollectionTerminalItem[] = (pendingByProject.get(projectId) ?? []).map((pending) => ({

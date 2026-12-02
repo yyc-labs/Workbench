@@ -1,3 +1,4 @@
+import type { ApprovalRequest } from '../approval/types'
 import type { AiGatewayProviderConfig } from '../types/gateway'
 
 /** 本地 Agent 模型协议：Phase 1 只接通 OpenAI Chat（DeepSeek 等兼容端点）。 */
@@ -23,6 +24,19 @@ export interface LocalAgentModelConfig {
 
 export type LocalAgentCommandPolicy = 'ask' | 'disabled'
 
+/** Agent 工具摘要等文案使用的语言（主进程已解析 system）。 */
+export type LocalAgentLocale = 'zh-CN' | 'en-US'
+
+export interface LocalAgentCompressionConfig {
+  enabled: boolean
+  /** 最近一次真实 inputTokens 占窗口的百分比达到该值时触发自动压缩。 */
+  thresholdPercent: number
+  /** 压缩时按窗口比例保留最近上下文，至少保留最近一轮。 */
+  keepPercent: number
+  /** 摘要请求使用的模型；为空时沿用本轮对话模型。 */
+  modelId?: string
+}
+
 export interface LocalAgentConfig {
   enabled: boolean
   /** 独立维护的 Agent 模型清单；导入只复制凭据，不与网关配置联动。 */
@@ -31,14 +45,52 @@ export interface LocalAgentConfig {
   maxSteps: number
   commandPolicy: LocalAgentCommandPolicy
   maxFileWriteBytes: number
+  compression: LocalAgentCompressionConfig
 }
 
-export type LocalAgentRunStatus = 'running' | 'waiting-approval' | 'success' | 'failed' | 'cancelled' | 'undone'
+export type LocalAgentRunStatus = 'running' | 'waiting-approval' | 'success' | 'failed' | 'cancelled' | 'undone' | 'max-steps'
 
 /** 单次模型调用返回的 token 用量（不同协议字段已归一）。 */
 export interface LocalAgentTokenUsage {
   inputTokens: number
   outputTokens: number
+  /** 命中缓存的输入 token（OpenAI prompt_tokens_details / DeepSeek cache hit）。 */
+  cachedInputTokens?: number
+  /** 推理 token（o 系列或部分网关的 completion_tokens_details）。 */
+  reasoningTokens?: number
+  /** 写入缓存的输入 token（Kimi cache_write_tokens / DashScope cache_creation_input_tokens）。 */
+  cacheWriteInputTokens?: number
+}
+
+/** 一次运行内所有模型调用的累计用量。 */
+export interface LocalAgentUsageSummary {
+  inputTokens: number
+  outputTokens: number
+  cachedInputTokens: number
+  reasoningTokens: number
+  cacheWriteInputTokens: number
+  calls: number
+}
+
+/** 最近一次模型调用的上下文构成（按真实 inputTokens 归一；分类为估算）。 */
+export interface LocalAgentContextBreakdown {
+  inputTokens: number
+  systemPrompt: number
+  tools: number
+  messages: number
+  currentInput: number
+  other: number
+}
+
+export function accumulateLocalAgentUsage(current: LocalAgentUsageSummary | undefined, usage: LocalAgentTokenUsage): LocalAgentUsageSummary {
+  return {
+    inputTokens: (current?.inputTokens ?? 0) + usage.inputTokens,
+    outputTokens: (current?.outputTokens ?? 0) + usage.outputTokens,
+    cachedInputTokens: (current?.cachedInputTokens ?? 0) + (usage.cachedInputTokens ?? 0),
+    reasoningTokens: (current?.reasoningTokens ?? 0) + (usage.reasoningTokens ?? 0),
+    cacheWriteInputTokens: (current?.cacheWriteInputTokens ?? 0) + (usage.cacheWriteInputTokens ?? 0),
+    calls: (current?.calls ?? 0) + 1,
+  }
 }
 
 export type LocalAgentToolSource = 'builtin' | 'app' | 'external'
@@ -50,6 +102,8 @@ export interface LocalAgentToolDescriptor {
   source: LocalAgentToolSource
   available: boolean
   requiresApproval?: boolean
+  /** 只读工具：同一轮全是只读调用时可并发执行。 */
+  parallelizable?: boolean
 }
 
 export interface LocalAgentToolInfo {
@@ -78,12 +132,31 @@ export interface LocalAgentChatMessage {
   tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>
 }
 
+/** 流式生成中的工具参数进度：仅界面预览，不落盘。 */
+export interface LocalAgentToolStreamProgress {
+  name: string
+  /** 已生成的参数字符数。 */
+  arguments: number
+  /** 工具调用 id（上游首个增量里给出，用于和真实工具卡对齐）。 */
+  callId?: string
+  /** 从已生成的参数里尽力解析出的目标（文件路径 / 命令），解析不到为空。 */
+  target?: string
+}
+
 export interface LocalAgentMessage {
   id: string
   role: LocalAgentMessageRole
   content: string
   at: number
   tool?: LocalAgentToolInfo
+  /** 模型思考内容（reasoning）；随最终消息落盘，可在历史里回看。 */
+  reasoning?: string
+  /** 仅界面状态：该消息仍在流式生成，记录当前正在生成参数的工具。 */
+  stream?: LocalAgentToolStreamProgress
+  /** 仅界面状态：系统分隔消息仍在处理中（例如演示里的压缩动画）。 */
+  pending?: boolean
+  /** 压缩分隔消息附带的摘要正文，展开后可查看；旧记录没有该字段。 */
+  compressSummary?: string
 }
 
 export interface LocalAgentRunChange {
@@ -118,9 +191,15 @@ export interface LocalAgentRunSummary {
   commandCount: number
   /** 最近一次模型调用的上下文占用（input+output tokens）；未上报时为空。 */
   contextTokens?: number | null
+  /** 本次运行累计的 token 用量（含缓存/推理 token 与调用次数）；旧记录为空。 */
+  usage?: LocalAgentUsageSummary
+  /** 最近一次模型调用的上下文构成；上游未返回 usage 时为空。 */
+  contextBreakdown?: LocalAgentContextBreakdown | null
+  /** 本次运行触发过多少次上下文压缩。 */
+  compressionCount?: number
   undoneAt?: number | null
   /** 等待用户确认的命令；页面刷新后据此恢复审批卡。 */
-  pendingApproval?: LocalAgentApprovalRequest
+  pendingApproval?: ApprovalRequest
 }
 
 export interface LocalAgentRunDetail {
@@ -155,21 +234,37 @@ export interface LocalAgentJournalEntry {
   [key: string]: unknown
 }
 
-export interface LocalAgentApprovalRequest {
-  approvalId: string
-  runId: string
-  projectId: string
-  command: string
-  cwd: string
-  timeoutSec: number
-  createdAt: number
-}
-
 export type LocalAgentRunEvent =
-  | { kind: 'status'; projectId: string; runId: string; status: LocalAgentRunStatus; step?: number; error?: string | null; changeCount?: number; contextTokens?: number | null }
+  | {
+      kind: 'status'
+      projectId: string
+      runId: string
+      status: LocalAgentRunStatus
+      step?: number
+      maxSteps?: number
+      error?: string | null
+      changeCount?: number
+      contextTokens?: number | null
+      contextBreakdown?: LocalAgentContextBreakdown | null
+    }
   | { kind: 'message'; projectId: string; runId: string; message: LocalAgentMessage }
-  | { kind: 'approval'; projectId: string; runId: string; approval: LocalAgentApprovalRequest }
+  /**
+   * 流式输出期间的临时消息快照：只用于界面渲染，不落盘、不进审计日志。
+   * 正文与思考都推完整快照（量级很小），渲染端整条替换，页面中途挂载/事件丢失也不会拼错文本。
+   */
+  | {
+      kind: 'message-delta'
+      projectId: string
+      runId: string
+      messageId: string
+      content: string
+      reasoning?: string
+      tool?: LocalAgentToolStreamProgress
+      at: number
+    }
   | { kind: 'approval-resolved'; projectId: string; runId: string; approvalId: string; approved: boolean }
+  /** 手动压缩的摘要流式进度：只用于界面预览，不落盘。 */
+  | { kind: 'compress-progress'; projectId: string; threadId: string; content: string }
 
 export interface LocalAgentStartRunRequest {
   projectId: string
@@ -181,11 +276,16 @@ export interface LocalAgentStartRunRequest {
 
 export type LocalAgentStartRunResult = { ok: true; runId: string; threadId: string } | { ok: false; error: string }
 
-export interface LocalAgentRespondApprovalRequest {
-  projectId: string
-  runId: string
-  approvalId: string
-  approved: boolean
+export type LocalAgentCompressErrorCode = 'active-run' | 'run-not-found' | 'no-context' | 'no-model' | 'nothing-to-compress' | 'empty-summary' | 'failed'
+
+export interface LocalAgentCompressResult {
+  ok: boolean
+  beforeMessages?: number
+  afterMessages?: number
+  summary?: string
+  /** 已知失败原因的代码，界面按 i18n 渲染；未知失败只有 error 原文。 */
+  errorCode?: LocalAgentCompressErrorCode
+  error?: string
 }
 
 export interface LocalAgentUndoResult {
@@ -212,6 +312,19 @@ export const MAX_LOCAL_AGENT_MAX_FILE_WRITE_BYTES = 8 * 1024 * 1024
 export const DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW = 200_000
 export const MIN_LOCAL_AGENT_CONTEXT_WINDOW = 1_000
 export const MAX_LOCAL_AGENT_CONTEXT_WINDOW = 10_000_000
+export const DEFAULT_LOCAL_AGENT_COMPRESSION_THRESHOLD = 80
+export const MIN_LOCAL_AGENT_COMPRESSION_THRESHOLD = 50
+export const MAX_LOCAL_AGENT_COMPRESSION_THRESHOLD = 95
+export const DEFAULT_LOCAL_AGENT_COMPRESSION_KEEP = 20
+export const MIN_LOCAL_AGENT_COMPRESSION_KEEP = 5
+export const MAX_LOCAL_AGENT_COMPRESSION_KEEP = 50
+
+export const DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG: LocalAgentCompressionConfig = {
+  enabled: true,
+  thresholdPercent: DEFAULT_LOCAL_AGENT_COMPRESSION_THRESHOLD,
+  keepPercent: DEFAULT_LOCAL_AGENT_COMPRESSION_KEEP,
+  modelId: undefined,
+}
 
 export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   enabled: true,
@@ -220,26 +333,41 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   maxSteps: DEFAULT_LOCAL_AGENT_MAX_STEPS,
   commandPolicy: 'ask',
   maxFileWriteBytes: DEFAULT_LOCAL_AGENT_MAX_FILE_WRITE_BYTES,
+  compression: DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG,
 }
 
 /** Phase 1 可用工具：文件读写/搜索 + 终端命令（命令默认逐次审批）。 */
 export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] = [
-  { name: 'list_files', source: 'builtin', available: true },
-  { name: 'read_file', source: 'builtin', available: true },
-  { name: 'search_text', source: 'builtin', available: true },
+  { name: 'list_files', source: 'builtin', available: true, parallelizable: true },
+  { name: 'read_file', source: 'builtin', available: true, parallelizable: true },
+  { name: 'search_text', source: 'builtin', available: true, parallelizable: true },
   { name: 'write_file', source: 'builtin', available: true },
   { name: 'replace_in_file', source: 'builtin', available: true },
   { name: 'run_command', source: 'builtin', available: true, requiresApproval: true },
-  { name: 'app_read_requirement', source: 'app', available: false },
-  { name: 'app_search_transcripts', source: 'app', available: false },
-  { name: 'app_git_diff', source: 'app', available: false },
-  { name: 'app_run_task', source: 'app', available: false },
+  { name: 'app_read_requirement', source: 'app', available: true, parallelizable: true },
+  { name: 'app_search_transcripts', source: 'app', available: true, parallelizable: true },
+  { name: 'app_git_diff', source: 'app', available: true, parallelizable: true },
+  { name: 'app_list_run_tasks', source: 'app', available: true, parallelizable: true },
+  { name: 'app_start_run_task', source: 'app', available: true },
+  { name: 'app_stop_run_task', source: 'app', available: true },
+  { name: 'app_get_run_task_output', source: 'app', available: true, parallelizable: true },
   { name: 'app_capture_snapshot', source: 'app', available: false },
   { name: 'ext_mcp_tool', source: 'external', available: false },
   { name: 'ext_http_request', source: 'external', available: false },
 ]
 
 export const LOCAL_AGENT_BUILTIN_TOOL_NAMES: readonly string[] = LOCAL_AGENT_TOOL_DESCRIPTORS.filter((tool) => tool.source === 'builtin' && tool.available).map((tool) => tool.name)
+
+export function normalizeLocalAgentCompressionConfig(value: unknown): LocalAgentCompressionConfig {
+  if (!value || typeof value !== 'object') return { ...DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG }
+  const record = value as Record<string, unknown>
+  return {
+    enabled: record.enabled === false ? false : true,
+    thresholdPercent: clampNumber(record.thresholdPercent, DEFAULT_LOCAL_AGENT_COMPRESSION_THRESHOLD, MIN_LOCAL_AGENT_COMPRESSION_THRESHOLD, MAX_LOCAL_AGENT_COMPRESSION_THRESHOLD),
+    keepPercent: clampNumber(record.keepPercent, DEFAULT_LOCAL_AGENT_COMPRESSION_KEEP, MIN_LOCAL_AGENT_COMPRESSION_KEEP, MAX_LOCAL_AGENT_COMPRESSION_KEEP),
+    modelId: normalizeOptionalString(record.modelId),
+  }
+}
 
 function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
   const num = Number(value)
@@ -304,6 +432,7 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
     maxSteps: clampNumber(record.maxSteps, DEFAULT_LOCAL_AGENT_MAX_STEPS, MIN_LOCAL_AGENT_MAX_STEPS, MAX_LOCAL_AGENT_MAX_STEPS),
     commandPolicy: record.commandPolicy === 'disabled' ? 'disabled' : 'ask',
     maxFileWriteBytes: clampNumber(record.maxFileWriteBytes, DEFAULT_LOCAL_AGENT_MAX_FILE_WRITE_BYTES, MIN_LOCAL_AGENT_MAX_FILE_WRITE_BYTES, MAX_LOCAL_AGENT_MAX_FILE_WRITE_BYTES),
+    compression: normalizeLocalAgentCompressionConfig(record.compression),
   }
 }
 

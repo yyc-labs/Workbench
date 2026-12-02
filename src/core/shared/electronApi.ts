@@ -55,14 +55,14 @@ import type {
   CodexSettingsSnapshot,
   DocLinkLibraryFile,
   DocxPreviewResult,
-  GitConflictFileRequest,
-  GitConflictFileResult,
-  GitFileDiffRequest,
   FilePreviewBinaryReadResult,
   FilePreviewHistoryEntry,
   FilePreviewOpenRequest,
   FilePreviewReadResult,
   FilePreviewWriteResult,
+  GitConflictFileRequest,
+  GitConflictFileResult,
+  GitFileDiffRequest,
   GitFileDiffResult,
   GitFileDiffSidesRequest,
   GitFileDiffSidesResult,
@@ -302,8 +302,14 @@ export interface LocalAgentElectronApi {
   getLocalAgentThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentRunDetail[]>
   startLocalAgentRun: (request: import('./localAgent/types').LocalAgentStartRunRequest) => Promise<import('./localAgent/types').LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string) => Promise<boolean>
-  respondLocalAgentApproval: (request: import('./localAgent/types').LocalAgentRespondApprovalRequest) => Promise<boolean>
+  compressLocalAgentContext: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentCompressResult>
   undoLocalAgentRun: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentUndoResult>
+}
+
+export interface ApprovalElectronApi {
+  listApprovals: () => Promise<import('./approval/types').ApprovalRequest[]>
+  respondApproval: (request: import('./approval/types').ApprovalRespondRequest) => Promise<boolean>
+  requestDemoApproval: (input: import('./approval/types').ApprovalDemoRequestInput) => Promise<import('./approval/types').ApprovalDecision>
 }
 
 export interface AiGatewayElectronApi {
@@ -547,6 +553,8 @@ export interface RuntimeElectronApi {
   /** 轻量清单快照（只读主进程 Map + revision），用于初始/重连基线。 */
   getTerminalInventorySnapshot: () => Promise<TerminalInventorySnapshot>
   stopAllTerminalProcesses: () => Promise<TerminalStopAllResult>
+  listAgentShellSlots: () => Promise<import('./shellPool').ShellPoolSlotSnapshot[]>
+  stopAgentShellSlot: (slotKey: string) => Promise<boolean>
   startRuntime: (projectId: string, projectPath: string, profile?: AiRuntimeProfile | null, cli?: 'claude' | 'codex' | 'codebuddy', resumeSessionId?: string) => Promise<boolean>
   getRuntimeDiagnostics: (profile?: AiRuntimeProfile | null) => Promise<RuntimeDiagnostics>
   listRuntimeSessions: () => Promise<RuntimeSessionInfo[]>
@@ -633,11 +641,13 @@ export interface SubscriptionElectronApi {
   onProcessStatus: ElectronApiSubscription<ProcessStatusEvent>
   onProcessExit: ElectronApiSubscription<ProcessExitEvent>
   onTerminalInventoryChanged: ElectronApiSubscription<TerminalInventoryEvent>
+  onShellPoolEvent: ElectronApiSubscription<import('./shellPool').ShellPoolEvent>
   onRuntimeStateChanged: ElectronApiSubscription<RuntimeStateChangedEvent>
   onAiCommitOutput: ElectronApiSubscription<ProcessOutputEvent>
   onAiCommitStatus: ElectronApiSubscription<AiCommitStatusEvent>
   onAgentHookEvent: ElectronApiSubscription<AgentHookEnvelope>
   onLocalAgentEvent: ElectronApiSubscription<import('./localAgent/types').LocalAgentRunEvent>
+  onApprovalEvent: ElectronApiSubscription<import('./approval/types').ApprovalEvent>
   onTranscriptImported: ElectronApiSubscription<TranscriptImportedEvent>
   onTranscriptFilesChanged: ElectronApiSubscription<TranscriptFilesChangedEvent>
   onRequirementFilesChanged: ElectronApiSubscription<RequirementFilesChangedEvent>
@@ -660,6 +670,7 @@ export type ElectronApi = CoreElectronApi &
   AgentLogsElectronApi &
   AiConnectionElectronApi &
   LocalAgentElectronApi &
+  ApprovalElectronApi &
   AiGatewayElectronApi &
   GitElectronApi &
   ProjectFileElectronApi &

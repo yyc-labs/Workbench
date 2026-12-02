@@ -1,5 +1,5 @@
 import { ipcRenderer } from 'electron'
-import type { LocalAgentConfig, LocalAgentImportResult, LocalAgentImportSource, LocalAgentRespondApprovalRequest, LocalAgentRunDetail, LocalAgentRunSummary, LocalAgentStartRunRequest, LocalAgentStartRunResult, LocalAgentUndoResult } from '../../shared/localAgent/types'
+import type { LocalAgentConfig, LocalAgentImportResult, LocalAgentImportSource, LocalAgentRunDetail, LocalAgentRunSummary, LocalAgentStartRunRequest, LocalAgentStartRunResult, LocalAgentUndoResult } from '../../shared/localAgent/types'
 import { IPC } from '../main/ipc'
 
 export function createLocalAgentInvokeApi() {
@@ -18,7 +18,7 @@ export function createLocalAgentInvokeApi() {
 
     cancelLocalAgentRun: (projectId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_CANCEL_RUN, projectId) as Promise<boolean>,
 
-    respondLocalAgentApproval: (request: LocalAgentRespondApprovalRequest) => ipcRenderer.invoke(IPC.LOCAL_AGENT_RESPOND_APPROVAL, request) as Promise<boolean>,
+    compressLocalAgentContext: (projectId: string, threadId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_COMPRESS_CONTEXT, projectId, threadId) as Promise<import('../../shared/localAgent/types').LocalAgentCompressResult>,
 
     undoLocalAgentRun: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_UNDO_RUN, projectId, runId) as Promise<LocalAgentUndoResult>,
   }

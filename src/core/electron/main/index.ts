@@ -14,8 +14,8 @@ import { WORKSPACE_PERSISTENCE_FLUSH_TIMEOUT_MS } from './config/workspace-persi
 import { DocLinkLibraryRepository } from './doc-link-library/docLinkLibraryRepository'
 import { DocLinkLibrarySecretStore } from './doc-link-library/docLinkLibrarySecretStore'
 import { DocLinkLibraryService } from './doc-link-library/docLinkLibraryService'
+import { registerPreviewOpenWithCandidates, repairHijackedFileAssociations } from './file-preview/fileAssociationRepair'
 import { FilePreviewOpenRequestStore, parseFilePreviewOpenRequest } from './file-preview/filePreviewOpenRequest'
-import { repairHijackedFileAssociations, registerPreviewOpenWithCandidates } from './file-preview/fileAssociationRepair'
 import { FilePreviewRepository } from './file-preview/filePreviewRepository'
 import { FilePreviewService } from './file-preview/filePreviewService'
 import { IPC } from './ipc'
@@ -127,6 +127,8 @@ const {
   processPortService,
   aiCommitService,
   aiConnectionService,
+  approvalService,
+  shellPool,
   localAgentService,
   transcriptService,
   codeSnapshotService,
@@ -791,6 +793,7 @@ const handleBeforeQuit = async (e: { preventDefault: () => void }) => {
     ...(!runtimeKeepAliveOnQuit ? [{ name: 'runtime', run: () => runtimeService.cleanupOnBeforeQuit() }] : []),
     { name: 'ai-commit', run: () => aiCommitService.cleanupOnBeforeQuit() },
     { name: 'local-agent', run: () => localAgentService.dispose() },
+    { name: 'shell-pool', run: () => shellPool.disposeAll() },
     { name: 'process-manager', run: () => processManager?.stopAllImmediate() },
     { name: 'agent-hooks', run: () => agentHookGateway.stop() },
     { name: 'ai-gateway', run: () => aiGatewayService.shutdown() },
@@ -940,6 +943,8 @@ app.whenReady().then(async () => {
               aiCommitService,
               aiConnectionService,
               localAgentService,
+              approvalService,
+              shellPool,
               aiGatewayService,
               browserAiService,
               browserScreenshotService,

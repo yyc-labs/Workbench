@@ -16,11 +16,92 @@
   background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 26%, transparent) 50%, transparent 100%);
 }
 
+/* 上下文压缩分隔行：出现时轻微上浮淡入；压缩中叠一层扫光。 */
+.agent-compress-divider {
+  animation: agent-compress-in 320ms ease-out both;
+}
+
+.agent-compress-divider--pending {
+  overflow: hidden;
+}
+
+.agent-compress-divider--pending::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 12%, transparent) 50%, transparent 100%);
+  animation: git-panel-shimmer 1.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes agent-compress-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .agent-markdown.code-markdown-content {
   max-width: none;
   margin: 0;
   padding: 0;
   text-align: left;
+}
+
+/* 流式尾部：最后一段文字本身做“由实到虚”的渐变，并叠一条轻微扫光，表示还在写。 */
+@property --agent-stream-tail-fade {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+.agent-stream-tail-text {
+  -webkit-text-fill-color: transparent;
+  -webkit-background-clip: text;
+  background-clip: text;
+  background-repeat: no-repeat;
+  background-image:
+    linear-gradient(
+      90deg,
+      currentColor 0%,
+      color-mix(in srgb, currentColor calc(100% - 38% * var(--agent-stream-tail-fade)), transparent) 46%,
+      color-mix(in srgb, currentColor calc(100% - 84% * var(--agent-stream-tail-fade)), transparent) 82%,
+      color-mix(in srgb, currentColor calc(100% - 100% * var(--agent-stream-tail-fade)), transparent) 100%
+    ),
+    linear-gradient(90deg, transparent 34%, color-mix(in srgb, currentColor 58%, transparent) 50%, transparent 66%);
+  background-size:
+    100% 100%,
+    240% 100%;
+  background-position:
+    0 0,
+    130% 0;
+  animation: agent-stream-tail-shimmer 2.2s ease-in-out infinite;
+  /* 生成结束后把渐隐平滑收回实色，而不是瞬间切换。 */
+  transition: --agent-stream-tail-fade 480ms ease;
+}
+
+.agent-stream-tail-settling .agent-stream-tail-text {
+  --agent-stream-tail-fade: 0;
+}
+
+@keyframes agent-stream-tail-shimmer {
+  0%,
+  12% {
+    background-position:
+      0 0,
+      130% 0;
+  }
+  88%,
+  100% {
+    background-position:
+      0 0,
+      -30% 0;
+  }
 }
 
 .git-panel-skeleton {

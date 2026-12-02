@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron'
-import type { LocalAgentConfig, LocalAgentImportSource, LocalAgentRespondApprovalRequest, LocalAgentStartRunRequest } from '../../../shared/localAgent/types'
+import type { LocalAgentConfig, LocalAgentImportSource, LocalAgentStartRunRequest } from '../../../shared/localAgent/types'
 import { IPC } from '../ipc'
 import type { RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
@@ -12,6 +12,6 @@ export function registerLocalAgentIpcHandlers(deps: RegisterIpcHandlersDependenc
   ipcMain.handle(IPC.LOCAL_AGENT_GET_THREAD, (_event, projectId: string, threadId: string) => service.getThread(projectId, threadId))
   ipcMain.handle(IPC.LOCAL_AGENT_START_RUN, (_event, request: LocalAgentStartRunRequest) => service.startRun(request))
   ipcMain.handle(IPC.LOCAL_AGENT_CANCEL_RUN, (_event, projectId: string) => service.cancelRun(projectId))
-  ipcMain.handle(IPC.LOCAL_AGENT_RESPOND_APPROVAL, (_event, request: LocalAgentRespondApprovalRequest) => service.respondApproval(request))
+  ipcMain.handle(IPC.LOCAL_AGENT_COMPRESS_CONTEXT, (_event, projectId: string, threadId: string) => service.compressContext({ projectId, threadId }))
   ipcMain.handle(IPC.LOCAL_AGENT_UNDO_RUN, (_event, projectId: string, runId: string) => service.undoRun(projectId, runId))
 }

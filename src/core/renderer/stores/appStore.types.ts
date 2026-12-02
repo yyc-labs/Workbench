@@ -1,7 +1,9 @@
+import type { ApprovalEvent, ApprovalRequest } from '../../shared/approval/types'
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
-import type { LocalAgentApprovalRequest, LocalAgentConfig, LocalAgentImportResult, LocalAgentImportSource, LocalAgentRespondApprovalRequest, LocalAgentRunDetail, LocalAgentRunEvent, LocalAgentRunSummary, LocalAgentStartRunRequest, LocalAgentStartRunResult, LocalAgentUndoResult } from '../../shared/localAgent/types'
+import type { LocalAgentCompressResult, LocalAgentConfig, LocalAgentImportResult, LocalAgentImportSource, LocalAgentRunDetail, LocalAgentRunEvent, LocalAgentRunSummary, LocalAgentStartRunRequest, LocalAgentStartRunResult, LocalAgentUndoResult } from '../../shared/localAgent/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from '../../shared/runTasks'
+import type { ShellPoolSlotSnapshot, ShellPoolTranscriptEntry } from '../../shared/shellPool'
 import type {
   AgentHookEnvelope,
   AgentHookGatewayStatus,
@@ -139,9 +141,13 @@ import type {
   RequirementSummary,
   RequirementUpdatePayload,
 } from '../../shared/types/requirement'
+import type { StartAgentDemoInput } from '../lib/agentDemo'
 import type { RouteHistoryStack, RouteNavigationKind } from '../lib/routeHistoryStack'
 import type { MarkdownDocumentCompatibility, MarkdownDocumentComplexity } from '../pages/file-preview/markdownDocumentTypes'
 import type { FilePreviewActive, FilePreviewDisplayMode } from './appStore.filePreviewSlice'
+
+/** 手动压缩的流式摘要进度；只用于界面预览。 */
+export type LocalAgentCompressProgress = { projectId: string; threadId: string; content: string }
 
 declare global {
   interface Window {
@@ -192,8 +198,12 @@ export interface AppState {
   localAgentRunsByProjectId: Record<string, LocalAgentRunSummary[]>
   localAgentThreadTurns: LocalAgentRunDetail[]
   localAgentThreadKey: string | null
-  localAgentApprovalByRunId: Record<string, LocalAgentApprovalRequest | undefined>
   localAgentBusyProjectId: string | null
+  /** 手动压缩的流式摘要进度；只用于预览，压缩结束即清空。 */
+  localAgentCompressProgress: LocalAgentCompressProgress | null
+  approvalRequests: ApprovalRequest[]
+  approvalsLoaded: boolean
+  agentDemoDetail: LocalAgentRunDetail | null
   skills: SkillSummary[]
   skillCategories: SkillCategory[]
   selectedSkill: Skill | null
@@ -293,6 +303,13 @@ export interface AppState {
   collectionShowToolbox: boolean
   /** 跨页面聚焦请求：集合面板消费后清空（不持久化）。 */
   pendingTerminalFocus: { projectId: string; processKey: string } | null
+  /** Agent shell pool slots (main-process persistent shells), keyed by slot key. */
+  shellPoolSlots: Record<string, ShellPoolSlotSnapshot>
+  /** Read-only mirror transcript per slot (bounded, not persisted). */
+  shellPoolTranscripts: Record<string, ShellPoolTranscriptEntry[]>
+  applyShellPoolSnapshot: (slots: readonly ShellPoolSlotSnapshot[]) => void
+  applyShellPoolEvent: (event: import('../../shared/shellPool').ShellPoolEvent) => void
+  stopAgentShellSlot: (slotKey: string) => Promise<void>
   /** 写入整份清单快照；revision 缺省时无条件应用（向后兼容），否则仅接受更新版本。 */
   /** 应用整份清单快照（带版本守卫 + closing key 过滤）。 */
   applyTerminalInventorySnapshot: (snapshot: TerminalInventorySnapshot) => void
@@ -377,10 +394,15 @@ export interface AppState {
   loadLocalAgentThread: (projectId: string, threadId: string) => Promise<LocalAgentRunDetail[]>
   startLocalAgentRun: (request: LocalAgentStartRunRequest) => Promise<LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string) => Promise<boolean>
-  respondLocalAgentApproval: (request: LocalAgentRespondApprovalRequest) => Promise<boolean>
+  compressLocalAgentContext: (projectId: string, threadId: string) => Promise<LocalAgentCompressResult>
   undoLocalAgentRun: (projectId: string, runId: string) => Promise<LocalAgentUndoResult>
   applyLocalAgentEvent: (event: LocalAgentRunEvent) => void
   clearLocalAgentThread: () => void
+  loadApprovals: () => Promise<ApprovalRequest[]>
+  respondApproval: (id: string, approved: boolean, remember?: boolean) => Promise<boolean>
+  applyApprovalEvent: (event: ApprovalEvent) => void
+  startAgentDemo: (input: StartAgentDemoInput) => void
+  exitAgentDemo: () => void
   loadSkills: () => Promise<SkillSummary[]>
   loadSkillCategories: () => Promise<SkillCategory[]>
   loadSkill: (skillId: string) => Promise<Skill | null>

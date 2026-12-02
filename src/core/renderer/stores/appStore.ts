@@ -1,6 +1,8 @@
 import { createWithEqualityFn } from 'zustand/traditional'
 import { defaultAiRuntimeProfileIdForCli, defaultAiRuntimeProfiles } from '../../shared/aiRuntimeProfiles'
 import { PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS } from '../../shared/projectDocLinks'
+import { createAgentDemoSlice } from './appStore.agentDemoSlice'
+import { createApprovalSlice } from './appStore.approvalSlice'
 import { createBrowserAiActionsSlice } from './appStore.browserAiSlice'
 import { createCodeSnapshotActionsSlice } from './appStore.codeSnapshotSlice'
 import { createDocLinkLibraryActionsSlice } from './appStore.docLinkLibrarySlice'
@@ -15,6 +17,7 @@ import { createRequirementActionsSlice } from './appStore.requirementSlice'
 import { createRunTaskActionsSlice } from './appStore.runTasksSlice'
 import { createRuntimeActionsSlice } from './appStore.runtimeSlice'
 import { createSettingsActionsSlice } from './appStore.settingsSlice'
+import { createShellPoolSlice } from './appStore.shellPoolSlice'
 import { createSkillActionsSlice } from './appStore.skillSlice'
 import { createTerminalCollectionSlice } from './appStore.terminalCollectionSlice'
 import { createTranscriptActionsSlice } from './appStore.transcriptSlice'
@@ -79,6 +82,7 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   ...createWorkspaceActionsSlice(...args),
   ...createProcessActionsSlice(...args),
   ...createTerminalCollectionSlice(...args),
+  ...createShellPoolSlice(...args),
   ...createRunTaskActionsSlice(...args),
   ...createRuntimeActionsSlice(...args),
   ...createTranscriptActionsSlice(...args),
@@ -86,6 +90,8 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   ...createRequirementActionsSlice(...args),
   ...createBrowserAiActionsSlice(...args),
   ...createLocalAgentSlice(...args),
+  ...createApprovalSlice(...args),
+  ...createAgentDemoSlice(...args),
   ...createSkillActionsSlice(...args),
   ...createFilePreviewActionsSlice(...args),
   ...createDocLinkLibraryActionsSlice(...args),

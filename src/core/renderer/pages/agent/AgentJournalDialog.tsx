@@ -30,7 +30,12 @@ function entrySummary(entry: LocalAgentJournalEntry): string {
     case 'approval.request':
       return String(data.command ?? '')
     case 'approval.result':
-      return data.approved ? 'approved' : 'rejected'
+      return `${data.approved ? 'approved' : 'rejected'}${data.remember ? ' · remember' : ''}`
+    case 'approval.auto':
+      return `auto · ${String(data.command ?? '')}`
+    case 'run.persist-failed':
+    case 'message.persist-failed':
+      return `${String(data.file ?? '')} ${String(data.message ?? '')}`.trim()
     case 'run.finished':
       return `${String(data.status ?? '')}${data.error ? ` · ${String(data.error)}` : ''}`
     case 'run.undo':

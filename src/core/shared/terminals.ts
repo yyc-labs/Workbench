@@ -1,4 +1,5 @@
 import { parseRunTaskProcessKey } from './runTasks'
+import { parseAgentSlotProcessKey } from './shellPool'
 
 /**
  * 项目终端坞（code 工作区底部面板）的进程 key 解析与 tab 标题推导。
@@ -13,7 +14,7 @@ import { parseRunTaskProcessKey } from './runTasks'
  * 本文件为纯函数，可被 renderer / main / 测试共用，不得引入 electron 或 store 依赖。
  */
 
-export type TerminalProcessKind = 'primary' | 'run' | 'script' | 'float' | 'toolbox'
+export type TerminalProcessKind = 'primary' | 'run' | 'agent' | 'script' | 'float' | 'toolbox'
 
 export interface ParsedTerminalProcessKey {
   /** 裸 projectId（script/float 的 processId 即完整 key，拆回裸 id） */
@@ -40,6 +41,11 @@ export function parseTerminalProcessKey(processKey: string): ParsedTerminalProce
   const runParsed = parseRunTaskProcessKey(processKey)
   if (runParsed) {
     return { projectId: runParsed.projectId, kind: 'run', token: runParsed.taskId }
+  }
+
+  const agentParsed = parseAgentSlotProcessKey(processKey)
+  if (agentParsed) {
+    return { projectId: agentParsed.projectId, kind: 'agent', token: String(agentParsed.slotId) }
   }
 
   const scriptMatch = /^script::(\d+)$/.exec(rest)
@@ -82,6 +88,10 @@ export function resolveTerminalTabTitle(input: TerminalTitleInput): string {
     if (taskName) return taskName
     const taskId = input.taskId?.trim()
     if (taskId) return taskId
+  }
+
+  if (input.kind === 'agent') {
+    return input.ordinalLabel
   }
 
   const projectName = input.projectName?.trim()

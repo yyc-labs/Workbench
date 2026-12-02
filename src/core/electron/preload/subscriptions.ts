@@ -1,7 +1,9 @@
 import { type IpcRendererEvent, ipcRenderer } from 'electron'
+import type { ApprovalEvent } from '../../shared/approval/types'
 import type { WindowStateEvent } from '../../shared/electronApi'
 import type { LocalAgentRunEvent } from '../../shared/localAgent/types'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
+import type { ShellPoolEvent } from '../../shared/shellPool'
 import type {
   AgentHookEnvelope,
   BrowserAiTaskProgressEvent,
@@ -74,6 +76,8 @@ export function createSubscriptionApi() {
 
     onTerminalInventoryChanged: (cb: (data: TerminalInventoryEvent) => void) => subscribeIpcEvent(IPC.TERMINAL_INVENTORY_CHANGED, cb),
 
+    onShellPoolEvent: (cb: (data: ShellPoolEvent) => void) => subscribeIpcEvent(IPC.SHELL_POOL_EVENT, cb),
+
     onRuntimeStateChanged: (cb: (data: { reason: string; projectId?: string; sessionName?: string }) => void) => subscribeIpcEvent(IPC.RUNTIME_STATE_CHANGED, cb),
 
     onAiCommitOutput: (cb: (data: AiCommitOutputData) => void) => subscribeAiCommitOutput(cb),
@@ -83,6 +87,8 @@ export function createSubscriptionApi() {
     onAgentHookEvent: (cb: (data: AgentHookEnvelope) => void) => subscribeIpcEvent(IPC.AGENT_HOOK_EVENT, cb),
 
     onLocalAgentEvent: (cb: (data: LocalAgentRunEvent) => void) => subscribeIpcEvent(IPC.LOCAL_AGENT_EVENT, cb),
+
+    onApprovalEvent: (cb: (data: ApprovalEvent) => void) => subscribeIpcEvent(IPC.APPROVAL_EVENT, cb),
 
     onTranscriptImported: (cb: (data: TranscriptImportedEvent) => void) => subscribeIpcEvent(IPC.TRANSCRIPT_IMPORTED, cb),
 

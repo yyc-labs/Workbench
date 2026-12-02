@@ -3,6 +3,7 @@ import { registerAgentHistoryIpcHandlers } from './registerAgentHistoryIpcHandle
 import { registerAgentLogsIpcHandlers } from './registerAgentLogsIpcHandlers'
 import { registerAiConnectionIpcHandlers } from './registerAiConnectionIpcHandlers'
 import { registerAiGatewayIpcHandlers } from './registerAiGatewayIpcHandlers'
+import { registerApprovalIpcHandlers } from './registerApprovalIpcHandlers'
 import { registerBrowserAiIpcHandlers } from './registerBrowserAiIpcHandlers'
 import { registerBrowserScreenshotIpcHandlers } from './registerBrowserScreenshotIpcHandlers'
 import { registerCalendarIpcHandlers } from './registerCalendarIpcHandlers'
@@ -45,6 +46,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDependencies): void
   registerCodeSnapshotIpcHandlers(deps)
   registerLearningIpcHandlers(deps)
   registerLocalAgentIpcHandlers(deps)
+  registerApprovalIpcHandlers(deps)
   registerSkillIpcHandlers(deps)
   registerSceneIpcHandlers(deps)
   registerAgentCapabilityIpcHandlers()

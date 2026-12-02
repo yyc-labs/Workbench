@@ -1,17 +1,39 @@
-import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentRunSummary } from '../../../shared/localAgent/types'
+import type { ApprovalContext, ApprovalRequest } from '../../shared/approval/types'
+import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentRunSummary } from '../../shared/localAgent/types'
+
+/** 演示会话固定 thread id：用于把演示审批和真实运行的审批区分开。 */
+export const DEMO_THREAD_ID = 'demo-thread'
+
+export function isDemoApproval(request: ApprovalRequest): boolean {
+  return request.context?.threadId === DEMO_THREAD_ID
+}
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 export interface ToolDemoLabels {
   prompt: string
   intro: string
+  plan: string
+  reasoning: string
   afterRead: string
   afterEdit: string
+  beforeCommand: string
+  commandRejected: string
   final: string
   followUp: string
   followPlan: string
   followAfter: string
   followFinal: string
+  rejectedSummary: string
+  compressed: string
+  compressedSummary: string
+  compressing: string
+}
+
+export interface StartAgentDemoInput {
+  projectId: string
+  projectPath: string
+  labels: ToolDemoLabels
 }
 
 export interface ToolDemoInput {
@@ -22,11 +44,14 @@ export interface ToolDemoInput {
   turnIndex: number
   onUpdate: (detail: LocalAgentRunDetail) => void
   isCancelled: () => boolean
+  /** 演示里的命令审批：交给主进程内存级审批通道，等用户点「执行 / 拒绝」后才继续。 */
+  requestApproval: (input: { command: string; cwd: string; timeoutSec: number; context: ApprovalContext }) => Promise<boolean>
 }
 
 type DemoBlock =
   | { kind: 'user'; text: string }
-  | { kind: 'assistant'; text: string; final?: boolean }
+  | { kind: 'assistant'; text: string; reasoning?: string; final?: boolean }
+  | { kind: 'divider'; text: string }
   | {
       kind: 'tool'
       name: string
@@ -35,6 +60,7 @@ type DemoBlock =
       detail: string
       delayMs: number
       exitCode?: number | null
+      requiresApproval?: boolean
     }
 
 type DemoToolBlock = Extract<DemoBlock, { kind: 'tool' }>
@@ -61,7 +87,7 @@ const TOOL_EXAMPLES = {
   searchNote: { kind: 'tool', name: 'search_text', target: 'agent-demo', summary: '3 matches in 2 files', detail: 'docs/agent-demo.md:1: # Agent demo\nREADME.md:22: See docs/agent-demo.md', delayMs: 600 },
   replaceApp: { kind: 'tool', name: 'replace_in_file', target: 'src/App.tsx', summary: 'Edited src/App.tsx (+2/-1)', detail: '-  return <main className="app-shell" />\n+  return <main className="app-shell" data-agent="ready" />\n+  // demo only', delayMs: 800 },
   writeNote: { kind: 'tool', name: 'write_file', target: 'docs/agent-demo.md', summary: 'Created docs/agent-demo.md (+4)', detail: '+ # Agent demo\n+ This file is part of a local UI preview.\n+ No files were written to disk.', delayMs: 700 },
-  runTests: { kind: 'tool', name: 'run_command', target: 'npm test -- --runInBand', summary: 'exit 0 in 1.3s', detail: 'PASS  src/agents/runner.test.ts\nPASS  src/agents/tools.test.ts\nTests: 18 passed, 18 total', delayMs: 1100, exitCode: 0 },
+  runTests: { kind: 'tool', name: 'run_command', target: 'npm test -- --runInBand', summary: 'exit 0 in 1.3s', detail: 'PASS  src/agents/runner.test.ts\nPASS  src/agents/tools.test.ts\nTests: 18 passed, 18 total', delayMs: 700, exitCode: 0, requiresApproval: true },
 } satisfies Record<string, DemoToolBlock>
 
 function buildBlocks(turnIndex: number, labels: ToolDemoLabels): DemoBlock[] {
@@ -69,6 +95,7 @@ function buildBlocks(turnIndex: number, labels: ToolDemoLabels): DemoBlock[] {
     return [
       { kind: 'user', text: labels.prompt },
       { kind: 'assistant', text: labels.intro },
+      { kind: 'assistant', text: labels.plan, reasoning: labels.reasoning },
       TOOL_EXAMPLES.listFiles,
       TOOL_EXAMPLES.readApp,
       { kind: 'assistant', text: labels.afterRead },
@@ -76,11 +103,22 @@ function buildBlocks(turnIndex: number, labels: ToolDemoLabels): DemoBlock[] {
       TOOL_EXAMPLES.replaceApp,
       { kind: 'assistant', text: labels.afterEdit },
       TOOL_EXAMPLES.writeNote,
+      { kind: 'assistant', text: labels.beforeCommand },
       TOOL_EXAMPLES.runTests,
+      { kind: 'divider', text: labels.compressed },
       { kind: 'assistant', text: labels.final, final: true },
     ]
   }
-  return [{ kind: 'user', text: labels.followUp }, { kind: 'assistant', text: labels.followPlan }, TOOL_EXAMPLES.readNote, TOOL_EXAMPLES.searchNote, { kind: 'assistant', text: labels.followAfter }, TOOL_EXAMPLES.runTests, { kind: 'assistant', text: labels.followFinal, final: true }]
+  return [
+    { kind: 'user', text: labels.followUp },
+    { kind: 'assistant', text: labels.followPlan },
+    TOOL_EXAMPLES.readNote,
+    TOOL_EXAMPLES.searchNote,
+    { kind: 'assistant', text: labels.followAfter },
+    TOOL_EXAMPLES.runTests,
+    { kind: 'divider', text: labels.compressed },
+    { kind: 'assistant', text: labels.followFinal, final: true },
+  ]
 }
 
 export async function runToolCallDemo(input: ToolDemoInput): Promise<void> {
@@ -89,8 +127,8 @@ export async function runToolCallDemo(input: ToolDemoInput): Promise<void> {
   const summary: LocalAgentRunSummary = existing
     ? { ...existing.summary, status: 'running', endedAt: null, error: null, pendingApproval: undefined }
     : {
-        id: 'demo-thread',
-        threadId: 'demo-thread',
+        id: DEMO_THREAD_ID,
+        threadId: DEMO_THREAD_ID,
         projectId: input.projectId || 'demo-project',
         projectPath: input.projectPath || 'demo/project',
         title: input.labels.prompt,
@@ -137,9 +175,17 @@ export async function runToolCallDemo(input: ToolDemoInput): Promise<void> {
   summary.status = 'running'
   emit()
 
-  async function streamAssistant(text: string, blockIndex: number): Promise<void> {
+  async function streamAssistant(text: string, blockIndex: number, reasoning?: string): Promise<void> {
     const id = `demo-a-${input.turnIndex}-${blockIndex}-${Date.now()}`
-    push({ id, role: 'assistant', content: '', at: Date.now() })
+    push({ id, role: 'assistant', content: '', ...(reasoning ? { reasoning: '' } : {}), at: Date.now() })
+    if (reasoning) {
+      for (let cursor = 0; cursor < reasoning.length; cursor += 6) {
+        if (input.isCancelled()) return
+        updateMessage(id, { reasoning: reasoning.slice(0, cursor + 6) })
+        await sleep(14)
+      }
+      await sleep(260)
+    }
     for (let cursor = 0; cursor < text.length; cursor += 5) {
       if (input.isCancelled()) return
       updateMessage(id, { content: text.slice(0, cursor + 5) })
@@ -155,19 +201,36 @@ export async function runToolCallDemo(input: ToolDemoInput): Promise<void> {
       await sleep(320)
       continue
     }
+    if (block.kind === 'divider') {
+      const id = `demo-sys-${input.turnIndex}-${blockIndex}-${Date.now()}`
+      push({ id, role: 'system', content: input.labels.compressing, at: Date.now(), pending: true })
+      await sleep(320)
+      // 摘要按真实手动压缩的节奏流式增长，完成后分隔行折叠。
+      const summary = input.labels.compressedSummary
+      for (let cursor = 0; cursor < summary.length; cursor += 5) {
+        if (input.isCancelled()) return
+        updateMessage(id, { compressSummary: summary.slice(0, cursor + 5) })
+        await sleep(16)
+      }
+      if (input.isCancelled()) return
+      updateMessage(id, { content: block.text, pending: false, compressSummary: summary })
+      await sleep(260)
+      continue
+    }
     if (block.kind === 'assistant') {
+      await streamAssistant(block.text, blockIndex, block.reasoning)
       if (block.final) {
         summary.status = 'success'
         summary.endedAt = Date.now()
         emit()
       }
-      await streamAssistant(block.text, blockIndex)
       await sleep(260)
       continue
     }
 
     summary.step += 1
     const id = `demo-tool-${input.turnIndex}-${blockIndex}-${Date.now()}`
+    const startedAt = Date.now()
     push({
       id,
       role: 'tool',
@@ -177,11 +240,34 @@ export async function runToolCallDemo(input: ToolDemoInput): Promise<void> {
     })
     await sleep(block.delayMs)
     if (input.isCancelled()) return
+
+    if (block.requiresApproval) {
+      summary.status = 'waiting-approval'
+      emit()
+      const approved = await input
+        .requestApproval({
+          command: block.target,
+          cwd: '.',
+          timeoutSec: 120,
+          context: { projectId: summary.projectId, runId: summary.id, threadId: summary.threadId },
+        })
+        .catch(() => false)
+      if (input.isCancelled()) return
+      summary.status = 'running'
+      emit()
+      if (!approved) {
+        updateTool(id, { status: 'rejected', summary: input.labels.rejectedSummary, durationMs: Date.now() - startedAt })
+        await streamAssistant(input.labels.commandRejected, blockIndex)
+        await sleep(220)
+        continue
+      }
+    }
+
     updateTool(id, {
       status: 'success',
       summary: block.summary,
       detail: block.detail,
-      durationMs: block.delayMs,
+      durationMs: Date.now() - startedAt,
       exitCode: block.exitCode,
     })
     if (block.name === 'run_command') summary.commandCount += 1

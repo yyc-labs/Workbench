@@ -2,15 +2,17 @@ import { Plus, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
-import type { LocalAgentThreadSummary } from '../../../shared/localAgent/types'
+import type { LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import { DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW } from '../../../shared/localAgent/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
 import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
 import type { SelectOption } from '../../components/ui/select'
-import { useI18n } from '../../i18n'
+import { toast } from '../../components/ui/toast'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
+import { useI18n } from '../../i18n'
+import { resolveLocalAgentCompressNotice } from '../../lib/localAgentCompressError'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { useAppStore } from '../../stores/appStore'
@@ -23,6 +25,7 @@ import { AgentEmptyHero } from './AgentEmptyHero'
 import { AgentHistoryList } from './AgentHistoryList'
 import { AgentJournalDialog } from './AgentJournalDialog'
 import { AgentRunHeader } from './AgentRunHeader'
+import { AgentSettingsPane } from './AgentSettingsPane'
 import { EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive } from './agent.ui'
 
 export function AgentPage() {
@@ -41,13 +44,16 @@ export function AgentPage() {
   const busyProjectId = useAppStore((s) => s.localAgentBusyProjectId)
   const threadTurns = useAppStore((s) => s.localAgentThreadTurns, shallow)
   const threadKey = useAppStore((s) => s.localAgentThreadKey)
-  const approvals = useAppStore((s) => s.localAgentApprovalByRunId)
+  const approvalRequests = useAppStore((s) => s.approvalRequests)
+  const approvalsLoaded = useAppStore((s) => s.approvalsLoaded)
   const loadConfig = useAppStore((s) => s.loadLocalAgentConfig)
   const loadRuns = useAppStore((s) => s.loadLocalAgentRuns)
   const loadThread = useAppStore((s) => s.loadLocalAgentThread)
   const startRun = useAppStore((s) => s.startLocalAgentRun)
   const cancelRun = useAppStore((s) => s.cancelLocalAgentRun)
-  const respondApproval = useAppStore((s) => s.respondLocalAgentApproval)
+  const respondApproval = useAppStore((s) => s.respondApproval)
+  const compressContext = useAppStore((s) => s.compressLocalAgentContext)
+  const compressProgress = useAppStore((s) => s.localAgentCompressProgress)
   const undoRun = useAppStore((s) => s.undoLocalAgentRun)
   const clearThread = useAppStore((s) => s.clearLocalAgentThread)
 
@@ -57,10 +63,12 @@ export function AgentPage() {
   const [startError, setStartError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [journalOpen, setJournalOpen] = useState(false)
   const [changesOpen, setChangesOpen] = useState(false)
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoBusy, setUndoBusy] = useState(false)
+  const [compressingContext, setCompressingContext] = useState(false)
 
   const projectIdValue = projectId ?? ''
   const threads = useMemo(() => groupLocalAgentThreads(runs), [runs])
@@ -68,6 +76,12 @@ export function AgentPage() {
   const expectedKey = projectIdValue && selectedThreadId ? localAgentThreadKey(projectIdValue, selectedThreadId) : null
   const activeTurns = expectedKey && threadKey === expectedKey ? threadTurns : []
   const latestTurn = activeTurns[activeTurns.length - 1] ?? null
+  // 压缩进行中在对话流末尾插入一条待定分隔行：摘要增量流式展示，完成后由落盘消息接管。
+  const compressPendingMessage = useMemo<LocalAgentMessage | null>(() => {
+    if (!compressingContext) return null
+    const streamed = compressProgress && compressProgress.projectId === projectIdValue && compressProgress.threadId === selectedThreadId ? compressProgress.content : ''
+    return { id: 'compress-pending', role: 'system', content: t('localAgent.context.compressing'), at: Date.now(), pending: true, ...(streamed.trim() ? { compressSummary: streamed } : {}) }
+  }, [compressingContext, compressProgress, projectIdValue, selectedThreadId, t])
   const mergedDetail = latestTurn
     ? {
         ...latestTurn,
@@ -76,16 +90,17 @@ export function AgentPage() {
           title: selectedThread?.title ?? latestTurn.summary.title,
           status: selectedThread?.status ?? latestTurn.summary.status,
         },
-        messages: activeTurns.flatMap((turn) => turn.messages),
+        messages: [...activeTurns.flatMap((turn) => turn.messages), ...(compressPendingMessage ? [compressPendingMessage] : [])],
       }
     : null
   const selectedStatus = selectedThread?.status ?? latestTurn?.summary.status ?? null
   const active = selectedStatus ? isLocalAgentRunActive(selectedStatus) : false
   const starting = Boolean(projectIdValue && busyProjectId === projectIdValue)
-  const approval = latestTurn ? (approvals[latestTurn.summary.id] ?? latestTurn.summary.pendingApproval ?? null) : null
+  const approval = latestTurn ? (approvalRequests.find((request) => request.context?.runId === latestTurn.summary.id) ?? (approvalsLoaded ? null : (latestTurn.summary.pendingApproval ?? null))) : null
   const otherThreadRunning = useMemo(() => threads.some((thread) => thread.id !== selectedThreadId && isLocalAgentRunActive(thread.status)), [threads, selectedThreadId])
   const contextWindow = config.models.find((model) => model.id === modelId)?.contextWindow ?? DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW
   const contextTokens = selectedThread?.contextTokens ?? latestTurn?.summary.contextTokens ?? null
+  const contextBreakdown = latestTurn?.summary.contextBreakdown ?? null
   const runStep = active && latestTurn ? { current: latestTurn.summary.step, max: latestTurn.summary.maxSteps } : null
 
   useEffect(() => {
@@ -109,6 +124,13 @@ export function AgentPage() {
     }
     return () => clearThread()
   }, [projectIdValue, projectExists, clearThread])
+
+  // 进入页面时若该项目有挂起审批，直接打开对应聊天，避免 toast 跳转后看不到审批卡。
+  useEffect(() => {
+    if (selectedThreadId || !projectIdValue) return
+    const pendingThreadId = approvalRequests.find((request) => request.context?.projectId === projectIdValue && request.context?.threadId && threads.some((thread) => thread.id === request.context?.threadId))?.context?.threadId
+    if (pendingThreadId) setSelectedThreadId(pendingThreadId)
+  }, [approvalRequests, selectedThreadId, projectIdValue, threads])
 
   useEffect(() => {
     if (!projectIdValue || !selectedThreadId) {
@@ -148,6 +170,7 @@ export function AgentPage() {
   )
 
   const handleNewChat = useCallback(() => {
+    setSettingsOpen(false)
     setSelectedThreadId(null)
     setPrompt('')
     setStartError(null)
@@ -156,6 +179,7 @@ export function AgentPage() {
 
   const handleSelectThread = useCallback(
     (thread: LocalAgentThreadSummary) => {
+      setSettingsOpen(false)
       setSelectedThreadId(thread.id)
       setPrompt('')
       setStartError(null)
@@ -203,12 +227,23 @@ export function AgentPage() {
   }, [projectIdValue, cancelRun])
 
   const handleApprovalDecision = useCallback(
-    async (approved: boolean) => {
-      if (!projectIdValue || !latestTurn || !approval) return
-      await respondApproval({ projectId: projectIdValue, runId: latestTurn.summary.id, approvalId: approval.approvalId, approved })
+    async (approved: boolean, remember?: boolean) => {
+      if (!approval) return
+      await respondApproval(approval.id, approved, remember)
     },
-    [projectIdValue, latestTurn, approval, respondApproval],
+    [approval, respondApproval],
   )
+
+  const handleCompressContext = useCallback(async () => {
+    if (!projectIdValue || !selectedThreadId || compressingContext) return
+    setCompressingContext(true)
+    const result = await compressContext(projectIdValue, selectedThreadId)
+    setCompressingContext(false)
+    if (!result.ok) {
+      const compressNotice = resolveLocalAgentCompressNotice(result, t)
+      toast[compressNotice.kind](compressNotice.title, { description: compressNotice.description, durationMs: 5_000 })
+    }
+  }, [projectIdValue, selectedThreadId, compressingContext, compressContext, t])
 
   const handleUndo = useCallback(async () => {
     if (!projectIdValue || !latestTurn) return
@@ -253,7 +288,9 @@ export function AgentPage() {
         </aside>
 
         <main className="flex min-w-0 flex-1 flex-col">
-          {selectedThreadId && mergedDetail && latestTurn ? (
+          {settingsOpen ? (
+            <AgentSettingsPane onBack={() => setSettingsOpen(false)} />
+          ) : selectedThreadId && mergedDetail && latestTurn ? (
             <>
               <AgentRunHeader
                 summary={latestTurn.summary}
@@ -290,7 +327,7 @@ export function AgentPage() {
                   modelId={modelId}
                   modelOptions={modelOptions}
                   onModelChange={setModelId}
-                  onManageModels={() => navigate('/settings/local-agent')}
+                  onManageModels={() => setSettingsOpen(true)}
                   onOpenCapabilities={() => setCapabilitiesOpen(true)}
                   active={active}
                   busy={starting}
@@ -298,6 +335,10 @@ export function AgentPage() {
                   disabled={otherThreadRunning}
                   disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
                   contextTokens={contextTokens}
+                  contextBreakdown={contextBreakdown}
+                  onCompressContext={handleCompressContext}
+                  compressingContext={compressingContext}
+                  canCompressContext={Boolean(latestTurn && !active)}
                   contextWindow={contextWindow}
                   runStep={runStep}
                 />
@@ -322,7 +363,7 @@ export function AgentPage() {
                   modelId={modelId}
                   modelOptions={modelOptions}
                   onModelChange={setModelId}
-                  onManageModels={() => navigate('/settings/local-agent')}
+                  onManageModels={() => setSettingsOpen(true)}
                   onOpenCapabilities={() => setCapabilitiesOpen(true)}
                   active={false}
                   busy={starting}
@@ -330,6 +371,10 @@ export function AgentPage() {
                   disabled={otherThreadRunning}
                   disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
                   contextTokens={contextTokens}
+                  contextBreakdown={contextBreakdown}
+                  onCompressContext={handleCompressContext}
+                  compressingContext={compressingContext}
+                  canCompressContext={Boolean(latestTurn && !active)}
                   contextWindow={contextWindow}
                   autoFocus
                 />

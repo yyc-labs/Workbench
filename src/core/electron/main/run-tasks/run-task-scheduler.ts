@@ -23,6 +23,8 @@ const STOP_PORT_POLL_INTERVAL_MS = 200
 /** …but give up after this long and let the process-exit event settle the state. */
 const STOP_PORT_GRACE_MS = 5_000
 const PORT_PROBE_TIMEOUT_MS = 300
+/** Tail of each task's raw output kept for agent log queries (get_run_task_output). */
+const TASK_OUTPUT_BUFFER_CHARS = 16_000
 /**
  * 快捷操作重启语义：先停旧实例再启动。交互 shell 保活后，旧终端（哪怕里面
  * 的 dev server 已死）仍占着进程 key，startTaskNow 会把它当「已在运行」跳过
@@ -108,6 +110,8 @@ function collectTaskUrls(buffer: string, urlPattern?: string): string[] {
  */
 export class RunTaskScheduler {
   private sessions = new Map<string, RunTaskSession>()
+  /** processKey → last N chars of output, fed by a session-lifetime tap. */
+  private taskOutput = new Map<string, string>()
 
   constructor(
     private getProcessManager: () => ProcessManager | null,
@@ -121,6 +125,11 @@ export class RunTaskScheduler {
     if (!session) return null
     this.reconcileSession(session)
     return this.toProgressEvent(session)
+  }
+
+  /** Tail of the task's output captured while it was running (last launch only). */
+  getTaskOutput(projectId: string, taskId: string): string {
+    return this.taskOutput.get(runTaskProcessKey(projectId, taskId)) ?? ''
   }
 
   /**
@@ -510,6 +519,12 @@ export class RunTaskScheduler {
     }
 
     if (processManager) {
+      session.disposers.push(
+        processManager.addOutputTap((pid, data) => {
+          if (!parseRunTaskProcessKey(pid)) return
+          this.taskOutput.set(pid, ((this.taskOutput.get(pid) ?? '') + data).slice(-TASK_OUTPUT_BUFFER_CHARS))
+        }),
+      )
       for (const task of ordered) {
         if (carried.has(task.id)) this.registerSteadyExitTap(session, task)
       }
@@ -587,6 +602,7 @@ export class RunTaskScheduler {
     }
 
     this.setState(session, task.id, { state: 'starting', startedAt: Date.now(), url: undefined, urls: undefined, error: undefined, warning: undefined })
+    this.taskOutput.delete(key)
     this.registerStartingErrorHintTap(session, task)
 
     const cwd = this.resolveTaskCwd(session.projectPath, task)

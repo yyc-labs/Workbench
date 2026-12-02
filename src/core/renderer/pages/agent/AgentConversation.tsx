@@ -1,27 +1,88 @@
-import { BotMessageSquare } from 'lucide-react'
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef } from 'react'
-import type { LocalAgentApprovalRequest, LocalAgentMessage, LocalAgentRunDetail } from '../../../shared/localAgent/types'
+import { AlertCircle, BotMessageSquare, ChevronDown, Loader2 } from 'lucide-react'
+import { memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import type { ApprovalRequest } from '../../../shared/approval/types'
+import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
+import { ApprovalCard } from '../../components/approval/ApprovalCard'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
 import { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
-import { AgentApprovalCard } from './AgentApprovalCard'
+import { AgentReasoning } from './AgentReasoning'
+import { AgentToolCard } from './AgentToolCard'
 import { AgentToolRunGroup } from './AgentToolRunGroup'
+import { useStreamReveal } from './agent.reveal'
+import { rehypeStreamTail, STREAM_TAIL_SETTLE_MS } from './agent.streamTail'
+
+/** 插件数组保持同一引用，避免 settling 阶段触发 Markdown 重新解析、把尾部 span 重新挂载。 */
+const STREAM_TAIL_REHYPE_PLUGINS = [rehypeStreamTail]
+
+/** 文本停止增长多久后认定“这一段落写完了”：工具参数生成期间文字不再变化，尾部应收回实色。 */
+const STREAM_GROWTH_IDLE_MS = 600
+
+function useStreamGrowth(length: number, active: boolean): boolean {
+  const [growing, setGrowing] = useState(active)
+  useEffect(() => {
+    if (!active) {
+      setGrowing(false)
+      return
+    }
+    setGrowing(true)
+    const timer = window.setTimeout(() => setGrowing(false), STREAM_GROWTH_IDLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [active, length])
+  return growing
+}
 
 type AgentConversationProps = {
   detail: LocalAgentRunDetail | null
   projectPath: string
-  approval: LocalAgentApprovalRequest | null
-  onApprovalDecision: (approved: boolean) => void
+  approval: ApprovalRequest | null
+  onApprovalDecision: (approved: boolean, remember?: boolean) => void
 }
 
-function AssistantMarkdown({ content, components, previewRootRef }: { content: string; components: ReturnType<typeof createMarkdownComponents>; previewRootRef: RefObject<HTMLDivElement | null> }) {
+const AssistantMarkdown = memo(function AssistantMarkdown({ content, components, previewRootRef, streaming }: { content: string; components: ReturnType<typeof createMarkdownComponents>; previewRootRef: RefObject<HTMLDivElement | null>; streaming: boolean }) {
+  const [tailPhase, setTailPhase] = useState<'active' | 'settling' | 'off'>(streaming ? 'active' : 'off')
+
+  // 结束后先保留 span 让 CSS 把渐隐平滑收回实色，再卸载；重新开始流式则立即恢复。
+  useEffect(() => {
+    if (streaming) {
+      setTailPhase('active')
+      return
+    }
+    setTailPhase((current) => (current === 'active' ? 'settling' : current))
+    const timer = setTimeout(() => setTailPhase('off'), STREAM_TAIL_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [streaming])
+
+  const extraRehypePlugins = tailPhase === 'off' ? undefined : STREAM_TAIL_REHYPE_PLUGINS
   return (
-    <article className="agent-markdown code-markdown-content text-sm leading-7 text-[color:var(--color-foreground)]">
-      <MarkdownPreviewSurface components={components} content={content} previewRootRef={previewRootRef} />
+    <article className={`agent-markdown code-markdown-content text-sm leading-7 text-[color:var(--color-foreground)] ${tailPhase === 'settling' ? 'agent-stream-tail-settling' : ''}`}>
+      <MarkdownPreviewSurface components={components} content={content} previewRootRef={previewRootRef} extraRehypePlugins={extraRehypePlugins} />
     </article>
   )
+})
+
+type AssistantTurnProps = {
+  message: LocalAgentMessage
+  components: ReturnType<typeof createMarkdownComponents>
+  previewRootRef: RefObject<HTMLDivElement | null>
+  active: boolean
 }
+
+/** 思考与正文各自按“最近是否还在增长”决定要不要显示流式尾巴，工具参数生成期间会收回实色。 */
+const AssistantTurn = memo(function AssistantTurn({ message, components, previewRootRef, active }: AssistantTurnProps) {
+  const contentGrowing = useStreamGrowth(message.content.length, active && Boolean(message.content.trim()))
+  const reasoningGrowing = useStreamGrowth(message.reasoning?.length ?? 0, active && Boolean(message.reasoning?.trim()))
+  // 上游可能一次给一大块：按追赶速度逐字显示，仍然保留流式手感。
+  const revealedContent = useStreamReveal(message.content, contentGrowing)
+  const revealedReasoning = useStreamReveal(message.reasoning ?? '', reasoningGrowing)
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      {message.reasoning?.trim() ? <AgentReasoning text={revealedReasoning} streaming={reasoningGrowing} /> : null}
+      {message.content.trim() ? <AssistantMarkdown content={revealedContent} components={components} previewRootRef={previewRootRef} streaming={contentGrowing} /> : null}
+    </div>
+  )
+})
 
 function UserMessage({ message }: { message: LocalAgentMessage }) {
   return (
@@ -31,13 +92,69 @@ function UserMessage({ message }: { message: LocalAgentMessage }) {
   )
 }
 
+/** 压缩分隔行：进行中流式展示摘要并吸底，完成后折叠，点击可再展开。 */
+function CompressDivider({ message, components, previewRootRef }: { message: LocalAgentMessage; components: ReturnType<typeof createMarkdownComponents>; previewRootRef: RefObject<HTMLDivElement | null> }) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const streamRef = useRef<HTMLDivElement | null>(null)
+  const pending = message.pending === true
+  const summary = message.compressSummary?.trim() ?? ''
+  const expandable = Boolean(summary) && !pending
+
+  useEffect(() => {
+    if (!pending) return
+    const element = streamRef.current
+    if (element) element.scrollTop = element.scrollHeight
+  }, [pending, summary])
+
+  const row = (
+    <>
+      <span className="h-px flex-1 bg-[color:var(--color-border)]" />
+      <span className="inline-flex shrink-0 items-center gap-1.5">
+        {pending ? <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.8} /> : null}
+        {message.content}
+        {expandable ? <ChevronDown className={`h-3 w-3 transition-transform ${open ? 'rotate-180' : ''}`} strokeWidth={1.8} /> : null}
+      </span>
+      <span className="h-px flex-1 bg-[color:var(--color-border)]" />
+    </>
+  )
+  const panelClassName = 'ml-1.5 max-h-[min(40vh,240px)] overflow-y-auto border-l border-[color:var(--color-border)] pl-3'
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      {expandable ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          title={t(open ? 'localAgent.hideDetail' : 'localAgent.showDetail')}
+          className="agent-compress-divider relative flex w-full items-center gap-3 py-1 text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
+          onClick={() => setOpen((current) => !current)}
+        >
+          {row}
+        </button>
+      ) : (
+        <div className={`agent-compress-divider relative flex items-center gap-3 py-1 text-[11px] text-[color:var(--color-muted-foreground)] ${pending ? 'agent-compress-divider--pending' : ''}`}>{row}</div>
+      )}
+      {pending && summary ? (
+        <div ref={streamRef} className={`${panelClassName} text-xs leading-6 whitespace-pre-wrap break-words text-[color:var(--color-muted-foreground)]`}>
+          {summary}
+        </div>
+      ) : expandable && open ? (
+        <div className={panelClassName}>
+          <article className="agent-markdown code-markdown-content text-xs leading-6 text-[color:var(--color-muted-foreground)]">
+            <MarkdownPreviewSurface components={components} content={summary} forceRenderAllBlocks previewRootRef={previewRootRef} />
+          </article>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export function AgentConversation({ detail, projectPath, approval, onApprovalDecision }: AgentConversationProps) {
   const { t } = useI18n()
   const themeMode = useEffectiveTheme()
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
   const components = useMemo(() => createMarkdownComponents({ activeRelativePath: null, enableMarkdownSyntaxHighlight: true, projectPath, themeMode }), [projectPath, themeMode])
-  const messageCount = detail?.messages.length ?? 0
-  const lastContentLength = detail?.messages[detail.messages.length - 1]?.content.length ?? 0
   const status = detail?.summary.status
 
   useEffect(() => {
@@ -46,12 +163,18 @@ export function AgentConversation({ detail, projectPath, approval, onApprovalDec
     element.scrollTop = element.scrollHeight
   }, [detail?.summary.id])
 
+  // 逐字展示会持续改变内容高度（不只是消息事件），用 ResizeObserver 跟随，避免新字停在视口外。
   useEffect(() => {
     const element = scrollRef.current
-    if (!element) return
-    const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 180
-    if (nearBottom) element.scrollTop = element.scrollHeight
-  }, [messageCount, status, approval?.approvalId, lastContentLength])
+    const content = contentRef.current
+    if (!element || !content || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 180
+      if (nearBottom) element.scrollTop = element.scrollHeight
+    })
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [detail?.summary.id])
 
   if (!detail) {
     return (
@@ -65,6 +188,22 @@ export function AgentConversation({ detail, projectPath, approval, onApprovalDec
     )
   }
 
+  const trailingMessage = detail.messages[detail.messages.length - 1]
+  // 流式期间末尾是正在增长的 assistant 消息；此时用光标替代等待点，避免两套反馈并存。
+  const streamingTail = status === 'running' && !approval && trailingMessage?.role === 'assistant' && Boolean(trailingMessage.content.trim() || trailingMessage.reasoning?.trim())
+  const streamTool = status === 'running' && !approval ? trailingMessage?.stream : undefined
+  const streamToolInfo: LocalAgentToolInfo | null = streamTool
+    ? {
+        callId: streamTool.callId ?? streamTool.name,
+        name: streamTool.name,
+        source: 'builtin',
+        status: 'running',
+        ...(streamTool.target ? { target: streamTool.target } : {}),
+        summary: t('localAgent.toolStream.preparing', { chars: String(streamTool.arguments) }),
+      }
+    : null
+  const runActive = status === 'running' || status === 'waiting-approval'
+
   const blocks: ReactNode[] = []
   let index = 0
   while (index < detail.messages.length) {
@@ -75,24 +214,42 @@ export function AgentConversation({ detail, projectPath, approval, onApprovalDec
         group.push(detail.messages[index])
         index += 1
       }
-      blocks.push(<AgentToolRunGroup key={`tools-${group[0].id}`} messages={group} />)
+      const trailing = index >= detail.messages.length
+      blocks.push(<AgentToolRunGroup key={`tools-${group[0].id}`} messages={group} active={trailing && runActive} />)
       continue
     }
-    if (message.role === 'user') {
+    if (message.role === 'system' && message.content.trim()) {
+      blocks.push(<CompressDivider key={message.id} message={message} components={components} previewRootRef={scrollRef} />)
+    } else if (message.role === 'user') {
       blocks.push(<UserMessage key={message.id} message={message} />)
-    } else if (message.role === 'assistant' && message.content.trim()) {
-      blocks.push(<AssistantMarkdown key={message.id} content={message.content} components={components} previewRootRef={scrollRef} />)
+    } else if (message.role === 'assistant' && (message.content.trim() || message.reasoning?.trim())) {
+      const active = status === 'running' && !approval && message.id === trailingMessage?.id
+      blocks.push(<AssistantTurn key={message.id} message={message} components={components} previewRootRef={scrollRef} active={active} />)
     }
     index += 1
   }
 
   return (
     <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-      <div className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
+      <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
         {blocks}
-        {approval ? <AgentApprovalCard approval={approval} onDecision={onApprovalDecision} /> : null}
-        {!approval && status === 'running' ? (
-          <div className="flex items-center gap-1.5 text-[11px] text-[color:var(--color-muted-foreground)]">
+        {streamToolInfo ? (
+          <div className="ml-4 border-l border-[color:var(--color-border)] pl-3">
+            <AgentToolCard tool={streamToolInfo} flat />
+          </div>
+        ) : null}
+        {status === 'failed' && detail.summary.error ? (
+          <div className="flex flex-col gap-1.5 rounded-[18px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive)]/10 px-4 py-3">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[color:var(--color-destructive)]">
+              <AlertCircle className="h-3.5 w-3.5" strokeWidth={1.8} />
+              {t('localAgent.runFailed')}
+            </span>
+            <p className="whitespace-pre-wrap break-words text-sm leading-6 text-[color:var(--color-foreground)]">{detail.summary.error}</p>
+          </div>
+        ) : null}
+        {approval ? <ApprovalCard request={approval} onDecision={onApprovalDecision} /> : null}
+        {!approval && status === 'running' && !streamTool && !streamingTail ? (
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-[color:var(--color-muted-foreground)]">
             <span className="flex items-center gap-1">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--color-muted-foreground)]" />
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--color-muted-foreground)] [animation-delay:150ms]" />

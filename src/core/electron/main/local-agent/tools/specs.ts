@@ -1,0 +1,244 @@
+import { LOCAL_AGENT_TOOL_DESCRIPTORS } from '../../../../shared/localAgent/types'
+
+/**
+ * 本地 Agent 工具注册表（单一事实来源）：
+ * 模型请求的 tools 定义和系统提示词里的工具规则都从这里派生，新增工具只需改本文件。
+ */
+
+export type LocalAgentToolSource = 'builtin' | 'app'
+
+export interface LocalAgentToolSpec {
+  name: string
+  source: LocalAgentToolSource
+  description: string
+  parameters: Record<string, unknown>
+  /** 注入系统提示词的工具规则；没有则只出现在 tools 定义里。 */
+  promptNotes?: readonly string[]
+}
+
+const PATH_PROPERTY = {
+  type: 'string',
+  description: 'Project-relative POSIX path, e.g. "src/index.ts". Never absolute.',
+}
+
+export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
+  {
+    name: 'list_files',
+    source: 'builtin',
+    description: 'List files and directories inside the project. Use this to discover the layout before reading.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { ...PATH_PROPERTY, description: 'Directory to list; omit or "." for the project root.' },
+        depth: { type: 'integer', description: 'Recursion depth 1-4 (default 2).' },
+      },
+      required: [],
+    },
+    promptNotes: ['Explore the project layout before reading or editing; do not guess file locations.'],
+  },
+  {
+    name: 'read_file',
+    source: 'builtin',
+    description: 'Read a UTF-8 text file. Always read before overwriting; the returned sha256 must be passed back as expectedSha256.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: PATH_PROPERTY,
+        startLine: { type: 'integer', description: '1-based first line (optional).' },
+        endLine: { type: 'integer', description: '1-based last line (optional).' },
+      },
+      required: ['path'],
+    },
+    promptNotes: ['Never overwrite a file you have not read in this run; read_file returns the sha256 you must pass back.', 'If read_file reports truncated, read the remaining line ranges before rewriting the whole file; never overwrite content you have not seen.'],
+  },
+  {
+    name: 'search_text',
+    source: 'builtin',
+    description: 'Search the project for an exact text query. Returns file:line:column and a short excerpt.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Exact text to search for.' },
+        includeGlobs: { type: 'array', items: { type: 'string' }, description: 'Optional include globs, e.g. ["src/**/*.ts"].' },
+        caseSensitive: { type: 'boolean' },
+      },
+      required: ['query'],
+    },
+    promptNotes: ['Prefer search_text over reading whole directories to locate references quickly.'],
+  },
+  {
+    name: 'write_file',
+    source: 'builtin',
+    description: 'Create or overwrite a text file. Overwrite requires expectedSha256 from a prior read_file; if the sha differs the write is rejected and you must re-read. Prefer replace_in_file for small edits.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: PATH_PROPERTY,
+        content: { type: 'string', description: 'Complete new file content (UTF-8).' },
+        mode: { type: 'string', enum: ['create', 'overwrite'], description: 'create fails if the file exists; overwrite requires expectedSha256.' },
+        expectedSha256: { type: 'string', description: 'sha256 returned by read_file. Required for overwrite.' },
+      },
+      required: ['path', 'content', 'mode'],
+    },
+    promptNotes: ['Use write_file only for full rewrites or new files; if a write is rejected with PRECONDITION_FAILED, re-read the file and retry with the new sha256.'],
+  },
+  {
+    name: 'replace_in_file',
+    source: 'builtin',
+    description: 'Replace exactly one occurrence of oldText with newText. Requires expectedSha256 from a prior read_file. Fails when oldText is not unique; include more context.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: PATH_PROPERTY,
+        oldText: { type: 'string', description: 'Exact text copied from the current file.' },
+        newText: { type: 'string' },
+        expectedSha256: { type: 'string', description: 'sha256 returned by read_file.' },
+      },
+      required: ['path', 'oldText', 'newText', 'expectedSha256'],
+    },
+    promptNotes: ['Prefer replace_in_file for small edits; oldText must appear exactly once, so include enough surrounding context.'],
+  },
+  {
+    name: 'run_command',
+    source: 'builtin',
+    description: 'Run a shell command inside the project. The user must approve every command, and command-caused file changes are not covered by the undo log. Use only when necessary (tests, build, git status).',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Command line to execute.' },
+        cwd: { type: 'string', description: 'Project-relative working directory (optional).' },
+        timeoutSec: { type: 'integer', description: 'Timeout in seconds (5-300, default 120).' },
+        reason: { type: 'string', description: 'Short reason shown to the user before approval.' },
+      },
+      required: ['command'],
+    },
+    promptNotes: [
+      'run_command needs user approval for every call. Use it only when necessary (tests, build, git status) and explain why in the reason field.',
+      'Command-caused file changes are not covered by the undo log, so prefer file tools for edits.',
+      'Long-running processes (dev servers, watchers, docker compose up) must use app_start_run_task instead; run_command is for one-shot foreground commands.',
+      'The shell is non-interactive: never run commands that wait for stdin (e.g. `python -`, `Read-Host`, interactive CLIs).',
+      'Do not run destructive commands such as deleting the project or wiping directories, and do not print secrets or API keys.',
+    ],
+  },
+  {
+    name: 'app_git_diff',
+    source: 'app',
+    description: 'Read-only git overview. Without path returns the current branch and changed files; with path returns that file’s unified working-tree diff.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { ...PATH_PROPERTY, description: 'Optional file to diff; omit for a repository-wide overview.' },
+      },
+      required: [],
+    },
+    promptNotes: ['app_git_diff is read-only and needs no approval. Use it to see what changed before editing or summarizing, and to check whether the project is a git repository.'],
+  },
+  {
+    name: 'app_read_requirement',
+    source: 'app',
+    description: 'Read-only access to the project requirement pool. Without id lists requirement summaries; with id returns the full requirement content.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Requirement id from the summary list; omit to list summaries.' },
+      },
+      required: [],
+    },
+    promptNotes: ['app_read_requirement is read-only. Use ids from the summary list and do not invent requirement ids.'],
+  },
+  {
+    name: 'app_search_transcripts',
+    source: 'app',
+    description: 'Read-only search over this project’s previous session transcripts (title and content). Returns short excerpts with transcript ids.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Text to look for in transcript titles and content.' },
+        limit: { type: 'integer', description: 'Maximum matches 1-20 (default 5).' },
+      },
+      required: ['query'],
+    },
+    promptNotes: ['app_search_transcripts is read-only. Use it to recall earlier decisions instead of asking the user to repeat context.'],
+  },
+  {
+    name: 'app_list_run_tasks',
+    source: 'app',
+    description: 'List the project’s configured run tasks with their state, published URL and warning. Read-only.',
+    parameters: { type: 'object', properties: {}, required: [] },
+    promptNotes: ['app_list_run_tasks is read-only. Call it before starting or stopping a task and reuse the returned task ids; never invent ids.'],
+  },
+  {
+    name: 'app_start_run_task',
+    source: 'app',
+    description: 'Start a configured run task (dev server, database, watcher) in the project terminal. Waits until the task is ready or fails. Use this instead of run_command for long-running processes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Task id from app_list_run_tasks.' },
+      },
+      required: ['taskId'],
+    },
+    promptNotes: ['app_start_run_task is the only correct way to start dev servers or other never-ending processes; run_command is for one-shot commands.'],
+  },
+  {
+    name: 'app_stop_run_task',
+    source: 'app',
+    description: 'Stop a running run task by id.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Task id from app_list_run_tasks.' },
+      },
+      required: ['taskId'],
+    },
+    promptNotes: ['Stop a dev server you started before finishing when it was only needed for a check.'],
+  },
+  {
+    name: 'app_get_run_task_output',
+    source: 'app',
+    description: 'Read the recent output (last 16 KB) of a run task, for example to inspect a running dev server or a failed startup.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Task id from app_list_run_tasks.' },
+      },
+      required: ['taskId'],
+    },
+    promptNotes: ['Use app_get_run_task_output instead of tailing logs with run_command.'],
+  },
+]
+
+export const LOCAL_AGENT_TOOL_SPEC_BY_NAME: ReadonlyMap<string, LocalAgentToolSpec> = new Map(LOCAL_AGENT_TOOL_SPECS.map((spec) => [spec.name, spec]))
+
+// 并发资格以 shared 描述符为准，界面能力卡片与运行调度共用同一份定义。
+const READ_ONLY_TOOL_NAMES = new Set(LOCAL_AGENT_TOOL_DESCRIPTORS.filter((tool) => tool.parallelizable).map((tool) => tool.name))
+
+/** 同一轮全是只读调用时可以并发执行。 */
+export function isReadOnlyLocalAgentTool(name: string): boolean {
+  return READ_ONLY_TOOL_NAMES.has(name)
+}
+
+export type OpenAiToolDefinition = {
+  type: 'function'
+  function: {
+    name: string
+    description: string
+    parameters: Record<string, unknown>
+  }
+}
+
+/** 发给模型的 tools 定义；promptNotes 不进入请求体。 */
+export const LOCAL_AGENT_TOOL_DEFINITIONS: readonly OpenAiToolDefinition[] = LOCAL_AGENT_TOOL_SPECS.map((spec) => ({
+  type: 'function',
+  function: { name: spec.name, description: spec.description, parameters: spec.parameters },
+}))
+
+/** 系统提示词里的工具规则段落，由注册表派生，新增工具不需要再改提示词。 */
+export function buildLocalAgentToolPromptSection(): string {
+  const blocks: string[] = []
+  for (const spec of LOCAL_AGENT_TOOL_SPECS) {
+    if (!spec.promptNotes?.length) continue
+    blocks.push([`${spec.name}:`, ...spec.promptNotes.map((note) => `- ${note}`)].join('\n'))
+  }
+  return blocks.join('\n')
+}

@@ -9,19 +9,20 @@ import type { AgentLogService } from '../agent-logs/agent-log-service'
 import type { AiCommitService } from '../ai-commit/ai-commit-service'
 import type { AiConnectionService } from '../ai-connection/ai-connection-service'
 import type { AiGatewayService } from '../ai-gateway/gateway-service'
+import type { ApprovalService } from '../approval/approval-service'
 import type { BrowserAiService } from '../browser-ai/browserAiService'
 import type { CalendarService } from '../calendar/calendar-service'
 import type { CalendarUpdater } from '../calendar/calendar-updater'
 import type { CodeSnapshotService } from '../code-snapshot/codeSnapshotService'
 import { loadConfig } from '../config'
 import type { DocLinkLibraryService } from '../doc-link-library/docLinkLibraryService'
+import type { FilePreviewOpenRequestStore } from '../file-preview/filePreviewOpenRequest'
+import type { FilePreviewService } from '../file-preview/filePreviewService'
 import type { GitService } from '../git/git-service'
 import type { AgentHookGateway } from '../hooks/agent-hook-gateway'
 import type { LearningService } from '../learning/learningService'
 import type { LocalAgentService } from '../local-agent/agent-service'
 import type { MarkdownDocumentService } from '../markdown-document/markdownDocumentService'
-import type { FilePreviewOpenRequestStore } from '../file-preview/filePreviewOpenRequest'
-import type { FilePreviewService } from '../file-preview/filePreviewService'
 import type { ProcessPortService } from '../process-ports/process-port-service'
 import type { ProjectTreeWatcher } from '../project-file/tree-watcher'
 import { toProjectFileServiceErrorMessage } from '../project-file-service'
@@ -33,6 +34,7 @@ import type { ProcessManager } from '../runner'
 import type { RuntimeService } from '../runtime/runtime-service'
 import type { PreviewPageCaptureService } from '../screenshot/previewCaptureService'
 import type { BrowserScreenshotService } from '../screenshot/screenshotService'
+import type { ShellPoolManager } from '../shell-pool/shell-pool-manager'
 import type { SkillService } from '../skill/skillService'
 import type { TranscriptFilesWatcher } from '../transcript/transcriptFilesWatcher'
 import type { TranscriptService } from '../transcript/transcriptService'
@@ -73,6 +75,8 @@ export type RegisterIpcHandlersDependencies = {
   emitRunTaskProgress: (event: RunTaskProgressEvent) => void
   learningService: LearningService
   localAgentService: LocalAgentService
+  shellPool: ShellPoolManager
+  approvalService: ApprovalService
   skillService: SkillService
   transcriptService: TranscriptService
   requirementService: RequirementService

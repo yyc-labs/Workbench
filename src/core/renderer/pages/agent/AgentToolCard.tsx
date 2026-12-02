@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, FileText, FolderTree, PencilLine, Search, Terminal } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText, FolderTree, ListTree, Loader2, PencilLine, Play, ScrollText, Search, Square, Terminal } from 'lucide-react'
 import { useState } from 'react'
 import type { LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
@@ -11,6 +11,10 @@ const TOOL_ICONS = {
   write_file: PencilLine,
   replace_in_file: PencilLine,
   run_command: Terminal,
+  app_list_run_tasks: ListTree,
+  app_start_run_task: Play,
+  app_stop_run_task: Square,
+  app_get_run_task_output: ScrollText,
 } as const
 
 function toolIcon(name: string) {
@@ -32,6 +36,13 @@ function statusColor(status: LocalAgentToolInfo['status']): string {
   }
 }
 
+/** 亚秒级工具（文件读写）显示毫秒，避免一律显示 0.0s。 */
+function formatToolDuration(durationMs: number): string {
+  if (durationMs < 1000) return `${Math.max(1, Math.round(durationMs))}ms`
+  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`
+  return `${Math.floor(durationMs / 60_000)}m ${Math.round((durationMs % 60_000) / 1000)}s`
+}
+
 export function AgentToolCard({ tool, flat = false }: { tool: LocalAgentToolInfo; flat?: boolean }) {
   const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
@@ -46,6 +57,7 @@ export function AgentToolCard({ tool, flat = false }: { tool: LocalAgentToolInfo
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
             <span className="shrink-0">{t(`localAgent.tools.${tool.name}.title`)}</span>
+            {tool.status === 'running' ? <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} /> : null}
             <span className={`shrink-0 text-[10px] ${statusColor(tool.status)}`}>{t(localAgentToolStatusKey(tool.status))}</span>
             {tool.exitCode !== undefined && tool.exitCode !== null ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">exit {tool.exitCode}</span> : null}
           </span>
@@ -53,7 +65,7 @@ export function AgentToolCard({ tool, flat = false }: { tool: LocalAgentToolInfo
           {tool.summary ? <span className="mt-0.5 line-clamp-2 block text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.summary}</span> : null}
         </span>
         <span className="flex shrink-0 items-center gap-1 text-[10px] text-[color:var(--color-muted-foreground)]">
-          {typeof tool.durationMs === 'number' ? <span>{(tool.durationMs / 1000).toFixed(1)}s</span> : null}
+          {typeof tool.durationMs === 'number' ? <span>{formatToolDuration(tool.durationMs)}</span> : null}
           {hasDetail ? expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" /> : null}
         </span>
       </button>

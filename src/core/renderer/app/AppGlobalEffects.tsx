@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
+import type { ApprovalRequest } from '../../shared/approval/types'
 import { GlobalTitleTooltipBridge } from '../components/GlobalTitleTooltipBridge'
 import { HistoryGestureStage } from '../components/HistoryGestureStage'
 // import { FolderOpen, Map } from 'lucide-react' // 暂时隐藏右下角悬浮入口，恢复按钮时一并恢复
 import { RecentProjectsDrawer, RecentProjectsMetaDialogHost } from '../components/RecentProjectsDrawer'
 import { DockerLaunchPromptDialog } from '../components/run-tasks/DockerLaunchPromptDialog'
-import { ToastViewport } from '../components/ui/toast'
+import { ToastViewport, toast } from '../components/ui/toast'
 import { readEffectiveTheme } from '../hooks/useEffectiveTheme'
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
+import { isDemoApproval } from '../lib/agentDemo'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
 import { installWheelAxisScroll } from '../lib/wheelAxisScroll'
@@ -128,6 +130,31 @@ function TerminalInventoryListener() {
       unsubscribe()
     }
   }, [applyTerminalInventoryEvent, applyTerminalInventorySnapshot])
+
+  return null
+}
+
+/** Agent shell pool mirror: baseline snapshot + live slot/output events. */
+function ShellPoolListener() {
+  const applyShellPoolSnapshot = useAppStore((s) => s.applyShellPoolSnapshot)
+  const applyShellPoolEvent = useAppStore((s) => s.applyShellPoolEvent)
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const slots = await window.electronAPI.listAgentShellSlots()
+        if (!cancelled) applyShellPoolSnapshot(slots)
+      } catch {
+        // baseline failure: live events still keep the mirror usable
+      }
+    })()
+    const unsubscribe = window.electronAPI.onShellPoolEvent((event) => applyShellPoolEvent(event))
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [applyShellPoolEvent, applyShellPoolSnapshot])
 
   return null
 }
@@ -562,6 +589,58 @@ function LocalAgentEventsListener() {
   return null
 }
 
+function isAgentPath(pathname: string): boolean {
+  return pathname === '/agents' || /^\/project\/[^/]+\/agent\/?$/.test(pathname)
+}
+
+function approvalTargetPath(request: ApprovalRequest): string {
+  if (isDemoApproval(request)) return '/agents'
+  return request.context?.projectId ? `/project/${request.context.projectId}/agent` : '/agents'
+}
+
+function ApprovalEventsListener() {
+  const applyApprovalEvent = useAppStore((s) => s.applyApprovalEvent)
+  const loadApprovals = useAppStore((s) => s.loadApprovals)
+  const { t } = useI18n()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const pathnameRef = useRef(location.pathname)
+  pathnameRef.current = location.pathname
+  const toastIdsRef = useRef(new Map<string, number>())
+
+  useEffect(() => {
+    void loadApprovals()
+    const dispose = window.electronAPI.onApprovalEvent((event) => {
+      applyApprovalEvent(event)
+      if (event.kind === 'requested') {
+        // Agent 页内已经有审批卡，不再重复弹 toast。
+        if (isAgentPath(pathnameRef.current) || toastIdsRef.current.has(event.request.id)) return
+        const command = event.request.command.length > 120 ? `${event.request.command.slice(0, 120)}…` : event.request.command
+        const toastId = toast.warning(t('localAgent.approval.toastTitle'), {
+          description: command,
+          durationMs: 0,
+          actionLabel: t('localAgent.approval.toastAction'),
+          actionVariant: 'primary',
+          onAction: () => navigate(approvalTargetPath(event.request)),
+        })
+        toastIdsRef.current.set(event.request.id, toastId)
+        return
+      }
+      const toastId = toastIdsRef.current.get(event.id)
+      if (toastId === undefined) return
+      toast.dismiss(toastId)
+      toastIdsRef.current.delete(event.id)
+    })
+    return () => {
+      dispose()
+      for (const toastId of toastIdsRef.current.values()) toast.dismiss(toastId)
+      toastIdsRef.current.clear()
+    }
+  }, [applyApprovalEvent, loadApprovals, navigate, t])
+
+  return null
+}
+
 /**
  * 终端独立窗口需要的最小效果集：工作区水合 + 进程/清单/任务/运行时事件订阅。
  * 不包含导航、手势、抽屉等主窗口专属能力。
@@ -572,6 +651,7 @@ export function TerminalWindowEffects() {
       <AppInit />
       <ProcessOutputListener />
       <TerminalInventoryListener />
+      <ShellPoolListener />
       <RunTaskProgressListener />
       <RuntimeStateListener />
     </>
@@ -587,11 +667,13 @@ export function AppGlobalEffects() {
       <ComponentGapSync />
       <ProcessOutputListener />
       <TerminalInventoryListener />
+      <ShellPoolListener />
       <RunTaskProgressListener />
       <DockerLaunchPromptDialog />
       <TranscriptImportListener />
       <RuntimeStateListener />
       <LocalAgentEventsListener />
+      <ApprovalEventsListener />
       <SessionPoller />
       <RouteHistoryRecorder />
       <WheelAxisScroll />

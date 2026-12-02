@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { LocalAgentChatMessage, LocalAgentJournalEntry, LocalAgentMessage, LocalAgentRunChange, LocalAgentRunDetail, LocalAgentRunSummary } from '../../../shared/localAgent/types'
@@ -9,22 +10,47 @@ type StoredRunRecord = {
 
 const seqCache = new Map<string, number>()
 
+/** 同一文件的写入串行化：并行工具调用会并发落盘，Windows 上 rm+rename 回退不是原子的。 */
+const writeQueues = new Map<string, Promise<unknown>>()
+
 function runKey(projectId: string, runId: string): string {
   return `${projectId}\u0000${runId}`
 }
 
-async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
-  await fs.mkdir(path.dirname(filePath), { recursive: true })
-  const temporary = `${filePath}.tmp-${process.pid}-${Date.now()}`
-  await fs.writeFile(temporary, JSON.stringify(value, null, 2), 'utf8')
-  try {
-    await fs.rename(temporary, filePath)
-  } catch (error) {
-    if (process.platform !== 'win32') throw error
-    // Windows does not always replace an existing file with rename().
-    await fs.rm(filePath, { force: true })
-    await fs.rename(temporary, filePath)
+function queueWrite<T>(filePath: string, task: () => Promise<T>): Promise<T> {
+  const previous = writeQueues.get(filePath) ?? Promise.resolve()
+  const next = previous.then(task, task)
+  writeQueues.set(filePath, next)
+  const cleanup = () => {
+    if (writeQueues.get(filePath) === next) writeQueues.delete(filePath)
   }
+  void next.then(cleanup, cleanup)
+  return next
+}
+
+async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
+  await queueWrite(filePath, async () => {
+    await fs.mkdir(path.dirname(filePath), { recursive: true })
+    // 唯一临时名：并发写同一毫秒也不会撞名。
+    const temporary = `${filePath}.tmp-${process.pid}-${randomUUID()}`
+    await fs.writeFile(temporary, JSON.stringify(value, null, 2), 'utf8')
+    try {
+      await fs.rename(temporary, filePath)
+    } catch (error) {
+      if (process.platform !== 'win32') {
+        await fs.rm(temporary, { force: true }).catch(() => undefined)
+        throw error
+      }
+      // Windows does not always replace an existing file with rename().
+      await fs.rm(filePath, { force: true })
+      try {
+        await fs.rename(temporary, filePath)
+      } catch (retryError) {
+        await fs.rm(temporary, { force: true }).catch(() => undefined)
+        throw retryError
+      }
+    }
+  })
 }
 
 async function readJson<T>(filePath: string): Promise<T | null> {

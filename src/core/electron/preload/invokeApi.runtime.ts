@@ -18,6 +18,10 @@ export function createRuntimeInvokeApi() {
 
     stopAllTerminalProcesses: () => ipcRenderer.invoke(IPC.TERMINAL_STOP_ALL),
 
+    listAgentShellSlots: () => ipcRenderer.invoke(IPC.SHELL_POOL_LIST),
+
+    stopAgentShellSlot: (slotKey: string) => ipcRenderer.invoke(IPC.SHELL_POOL_STOP_SLOT, slotKey),
+
     startRuntime: (projectId: string, projectPath: string, profile?: AiRuntimeProfile | null, cli?: 'claude' | 'codex' | 'codebuddy', resumeSessionId?: string) => ipcRenderer.invoke(IPC.RUNTIME_START, projectId, projectPath, profile, cli, resumeSessionId),
 
     getRuntimeDiagnostics: (profile?: AiRuntimeProfile | null) => ipcRenderer.invoke(IPC.RUNTIME_DIAGNOSTICS, profile),

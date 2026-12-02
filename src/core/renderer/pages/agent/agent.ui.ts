@@ -16,6 +16,8 @@ export function localAgentStatusLabelKey(status: LocalAgentRunStatus): string {
       return 'localAgent.cancelled'
     case 'undone':
       return 'localAgent.undone'
+    case 'max-steps':
+      return 'localAgent.maxStepsReached'
     default:
       return 'localAgent.running'
   }
@@ -35,6 +37,8 @@ export function localAgentStatusDotClass(status: LocalAgentRunStatus): string {
       return 'bg-[color:var(--color-muted-foreground)]/50'
     case 'undone':
       return 'bg-[color:var(--color-muted-foreground)]/50'
+    case 'max-steps':
+      return 'bg-[color:var(--color-warning)]'
     default:
       return 'bg-[color:var(--color-muted-foreground)]/50'
   }
@@ -49,7 +53,7 @@ export function isLocalAgentRunActive(status: LocalAgentRunStatus): boolean {
 }
 
 export function isLocalAgentRunFinal(status: LocalAgentRunStatus): boolean {
-  return status === 'success' || status === 'failed' || status === 'cancelled'
+  return status === 'success' || status === 'failed' || status === 'cancelled' || status === 'max-steps'
 }
 
 export function localAgentRunGroups(runs: LocalAgentRunSummary[]): Array<{ key: 'today' | 'earlier'; runs: LocalAgentRunSummary[] }> {

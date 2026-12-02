@@ -29,6 +29,18 @@ test('parseTerminalProcessKey parses script and float ordinals', () => {
   assert.deepEqual(parseTerminalProcessKey('proj-1::float::7'), { projectId: 'proj-1', kind: 'float', token: '7' })
 })
 
+test('parseTerminalProcessKey parses agent shell slots', () => {
+  assert.deepEqual(parseTerminalProcessKey('proj-1::agent::1'), { projectId: 'proj-1', kind: 'agent', token: '1' })
+  assert.deepEqual(parseTerminalProcessKey('my.proj::agent::12'), { projectId: 'my.proj', kind: 'agent', token: '12' })
+  assert.equal(parseTerminalProcessKey('proj-1::agent::0'), null)
+  assert.equal(parseTerminalProcessKey('proj-1::agent::abc'), null)
+})
+
+test('resolveTerminalTabTitle uses the ordinal for agent slots', () => {
+  assert.equal(resolveTerminalTabTitle({ kind: 'agent', projectName: 'Alpha', ordinalLabel: 'Agent shell #2' }), 'Agent shell #2')
+  assert.equal(resolveTerminalTabTitle({ kind: 'agent', projectName: 'Alpha', ordinalLabel: 'Agent shell #2', override: 'Builder' }), 'Builder')
+})
+
 test('parseTerminalProcessKey rejects malformed keys', () => {
   assert.equal(parseTerminalProcessKey(''), null)
   assert.equal(parseTerminalProcessKey('::float::1'), null)

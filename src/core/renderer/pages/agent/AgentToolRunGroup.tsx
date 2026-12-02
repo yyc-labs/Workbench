@@ -8,9 +8,11 @@ const AUTO_COLLAPSE_DELAY_MS = 900
 
 type AgentToolRunGroupProps = {
   messages: LocalAgentMessage[]
+  /** 运行仍活跃且这是最后一块内容：下一个工具可能随时加入，先不要自动折叠。 */
+  active?: boolean
 }
 
-export function AgentToolRunGroup({ messages }: AgentToolRunGroupProps) {
+export function AgentToolRunGroup({ messages, active = false }: AgentToolRunGroupProps) {
   const { t } = useI18n()
   const tools = messages.flatMap((message) => (message.tool ? [message.tool] : []))
   const runningTools = tools.filter((tool) => tool.status === 'running' || tool.status === 'waiting-approval')
@@ -24,9 +26,11 @@ export function AgentToolRunGroup({ messages }: AgentToolRunGroupProps) {
       return
     }
     if (userToggledRef.current) return
+    // 运行未结束时不折叠：否则在下一步工具调用到达前会先收起再展开。
+    if (active) return
     const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [running])
+  }, [running, active])
 
   const label = running ? t('localAgent.toolGroup.current', { tools: runningTools.map((tool) => t(`localAgent.tools.${tool.name}.title`)).join(' · ') }) : t('localAgent.toolGroup.done', { count: String(tools.length) })
 

@@ -5,6 +5,7 @@ import { createAgentHistoryInvokeApi } from './invokeApi.agentHistory'
 import { createAgentLogsInvokeApi } from './invokeApi.agentLogs'
 import { createAiConnectionInvokeApi } from './invokeApi.aiConnection'
 import { createAiGatewayInvokeApi } from './invokeApi.aiGateway'
+import { createApprovalInvokeApi } from './invokeApi.approval'
 import { createBrowserAiInvokeApi } from './invokeApi.browserAi'
 import { createBrowserScreenshotInvokeApi } from './invokeApi.browserScreenshot'
 import { createCalendarInvokeApi } from './invokeApi.calendar'
@@ -33,6 +34,7 @@ const api = {
   ...createAiGatewayInvokeApi(),
   ...createAiConnectionInvokeApi(),
   ...createLocalAgentInvokeApi(),
+  ...createApprovalInvokeApi(),
   ...createBrowserAiInvokeApi(),
   ...createBrowserScreenshotInvokeApi(),
   ...createGitInvokeApi(),

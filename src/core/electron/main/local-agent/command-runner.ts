@@ -26,9 +26,16 @@ export interface RunCommandResult {
   durationMs: number
 }
 
-function wslDistroFromPath(pathValue: string): string | null {
+export function wslDistroFromPath(pathValue: string): string | null {
   const match = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]+([^\\/]+)/i.exec(pathValue)
   return match?.[1] ?? null
+}
+
+/** Project path → shell target; shared by the one-shot runner and the shell pool. */
+export function resolveProjectShellTarget(projectPath: string, wslDistro: string): { useWsl: boolean; distro: string } {
+  const fromPath = wslDistroFromPath(projectPath)
+  const useWsl = Boolean(fromPath) || (process.platform === 'win32' && projectPath.startsWith('/'))
+  return { useWsl, distro: fromPath ?? wslDistro }
 }
 
 function shellQuote(value: string): string {
@@ -51,8 +58,7 @@ function killProcessTree(child: ChildProcess): void {
 export function runProjectCommand(input: RunCommandInput): Promise<RunCommandResult> {
   const timeoutMs = Math.min(300, Math.max(5, Math.trunc(input.timeoutSec || DEFAULT_TIMEOUT_SEC))) * 1000
   const startedAt = Date.now()
-  const wslDistro = wslDistroFromPath(input.projectPath) ?? input.wslDistro
-  const useWsl = Boolean(wslDistroFromPath(input.projectPath)) || (process.platform === 'win32' && input.projectPath.startsWith('/'))
+  const { useWsl, distro: wslDistro } = resolveProjectShellTarget(input.projectPath, input.wslDistro)
   const command = input.command.trim()
 
   return new Promise<RunCommandResult>((resolve, reject) => {

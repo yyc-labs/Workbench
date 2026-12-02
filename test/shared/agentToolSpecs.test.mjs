@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { loadTsModule } from '../helpers/load-ts-module.mjs'
+
+const { LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS, buildLocalAgentToolPromptSection } = loadTsModule('src/core/electron/main/local-agent/tools/specs.ts')
+
+test('tool specs have unique names and every app tool is registered', () => {
+  const names = LOCAL_AGENT_TOOL_SPECS.map((spec) => spec.name)
+  assert.equal(new Set(names).size, names.length)
+  for (const name of ['list_files', 'read_file', 'search_text', 'write_file', 'replace_in_file', 'run_command', 'app_git_diff', 'app_read_requirement', 'app_search_transcripts', 'app_list_run_tasks', 'app_start_run_task', 'app_stop_run_task', 'app_get_run_task_output']) {
+    assert.ok(names.includes(name), `missing tool spec: ${name}`)
+  }
+})
+
+test('model tool definitions are derived from specs without prompt notes', () => {
+  assert.equal(LOCAL_AGENT_TOOL_DEFINITIONS.length, LOCAL_AGENT_TOOL_SPECS.length)
+  for (const definition of LOCAL_AGENT_TOOL_DEFINITIONS) {
+    assert.deepEqual(Object.keys(definition).sort(), ['function', 'type'])
+    assert.deepEqual(Object.keys(definition.function).sort(), ['description', 'name', 'parameters'])
+    assert.ok(!('promptNotes' in definition.function))
+  }
+})
+
+test('system prompt section is generated from prompt notes', () => {
+  const section = buildLocalAgentToolPromptSection()
+  for (const spec of LOCAL_AGENT_TOOL_SPECS) {
+    if (!spec.promptNotes?.length) continue
+    assert.ok(section.includes(`${spec.name}:`), `prompt section missing ${spec.name}`)
+    for (const note of spec.promptNotes) assert.ok(section.includes(note), `prompt section missing note for ${spec.name}`)
+  }
+  assert.ok(section.includes('app_git_diff:'))
+  assert.ok(section.includes('app_search_transcripts:'))
+})

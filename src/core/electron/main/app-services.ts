@@ -7,6 +7,7 @@ import { app, BrowserWindow, dialog, Notification, shell } from 'electron'
 import { agentLaunchCli, buildAgentLaunchProfile } from '../../shared/agentHistory/agentLaunch'
 import { isCliTool } from '../../shared/aiRuntimeProfiles'
 import { projectIdFromPath } from '../../shared/rules'
+import { getEffectiveRunTasks } from '../../shared/runTasks'
 import type { AiRuntimeProfile, AppConfig, BrowserScreenshotViewerPayload, Capability, TranscriptImportedEvent } from '../../shared/types'
 import { agentHistoryAgentLabel } from '../../shared/types/agentHistory'
 import { isAgentLaunchable, resolveAgentLaunchTemplate } from './agent-history/agent-launch'
@@ -25,6 +26,7 @@ import { createAiConnectionService } from './ai-connection/ai-connection-service
 import { AiEnvironmentController } from './ai-environment/environment-controller'
 import { createAiGatewayService } from './ai-gateway/gateway-service'
 import { resolveAppResourcePath } from './app-resource-path'
+import { createApprovalService } from './approval/approval-service'
 import { createBrowserAiService, createDefaultBrowserAiRepository } from './browser-ai/browserAiService'
 import { createCalendarService, readBuiltinYearCalendar } from './calendar/calendar-service'
 import { createCalendarUpdater } from './calendar/calendar-updater'
@@ -38,6 +40,9 @@ import { IPC } from './ipc'
 import { createLearningRepository } from './learning/learningRepository'
 import { createLearningService } from './learning/learningService'
 import { createLocalAgentService } from './local-agent/agent-service'
+import { createLocalAgentAppToolExecutor } from './local-agent/app-tools'
+import { runProjectCommand } from './local-agent/command-runner'
+import type { LocalAgentAppToolExecutor } from './local-agent/protocol'
 import { type MainLocale, translateMain } from './mainI18n'
 import { createProcessPortService } from './process-ports/process-port-service'
 import { createQuickActionDesktopShortcuts } from './quick-actions/quickActionDesktopShortcuts'
@@ -50,6 +55,7 @@ import type { ProcessManager } from './runner'
 import { createRuntimeService } from './runtime/runtime-service'
 import { createPreviewPageCaptureService } from './screenshot/previewCaptureService'
 import { createBrowserScreenshotService } from './screenshot/screenshotService'
+import { createShellPoolManager } from './shell-pool/shell-pool-manager'
 import { createSkillRepository } from './skill/skillRepository'
 import { createSkillService } from './skill/skillService'
 import { listTranscriptImportProjects } from './transcript/transcriptImportProjects'
@@ -72,8 +78,8 @@ export type AppServicesOptions = {
   getBrowserScreenshotWindow: () => BrowserWindow | null
   openBrowserScreenshotViewer: (payload: BrowserScreenshotViewerPayload) => Promise<boolean>
   openBrowserScreenshotWindow: () => Promise<boolean>
-  /** RunTaskService is assembled after app-services; quick actions need it lazily. */
-  getRunTaskService: () => Pick<RunTaskService, 'restart' | 'restartAll' | 'getConfig'> | null
+  /** RunTaskService is assembled after app-services; quick actions and agent tools need it lazily. */
+  getRunTaskService: () => Pick<RunTaskService, 'restart' | 'restartAll' | 'getConfig' | 'start' | 'stop' | 'getState' | 'getTaskOutput'> | null
   navigateMainWindow: (pathname: string) => void
   ensureWindowVisible: () => void
   loadConfig: () => AppConfig
@@ -121,13 +127,68 @@ export function createAppServices(options: AppServicesOptions) {
     getLocale: options.getLocale,
   })
   const aiConnectionService = createAiConnectionService()
+  // 公共审批通道：任何来源的审批都经这里广播到所有窗口；窗口未聚焦时额外发系统通知。
+  const approvalService = createApprovalService({
+    emitEvent: (event) => {
+      for (const view of BrowserWindow.getAllWindows()) {
+        if (!view.isDestroyed()) view.webContents.send(IPC.APPROVAL_EVENT, event)
+      }
+    },
+    notifyRequest: (request) => {
+      if (!Notification.isSupported()) return
+      const mainWindow = options.getMainWindow()
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return
+      const locale = options.getLocale()
+      const command = request.command.length > 140 ? `${request.command.slice(0, 140)}…` : request.command
+      const notification = new Notification({
+        title: translateMain(locale, 'approval.notification.title'),
+        body: translateMain(locale, 'approval.notification.body', { command }),
+      })
+      notification.on('click', () => {
+        options.ensureWindowVisible()
+        options.getMainWindow()?.focus()
+      })
+      notification.show()
+    },
+  })
   const packagedLocalAgentWorkerPath = join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'localAgentWorker.js')
+  // Agent shell pool: persistent pwsh/WSL shells in the main process. Slots are
+  // mirrored into the terminal collection; the worker only proxies commands.
+  const shellPool = createShellPoolManager({
+    emit: (event) => {
+      for (const view of BrowserWindow.getAllWindows()) {
+        if (!view.isDestroyed()) view.webContents.send(IPC.SHELL_POOL_EVENT, event)
+      }
+    },
+  })
+  // app 工具依赖需求/转录服务，服务创建顺序在其后：先留委托，装配完成后回填。
+  let localAgentAppTools: LocalAgentAppToolExecutor | null = null
   const localAgentService = createLocalAgentService({
     getUserDataPath: options.getUserDataPath,
     loadConfig: options.loadConfig,
     updateConfig: options.updateConfig,
     getWslDistro: () => options.getCapability()?.wslDistro || 'Ubuntu',
     workerPath: app.isPackaged && existsSync(packagedLocalAgentWorkerPath) ? packagedLocalAgentWorkerPath : join(__dirname, 'localAgentWorker.js'),
+    approvals: approvalService,
+    appTools: {
+      execute: (input) => (localAgentAppTools ? localAgentAppTools.execute(input) : Promise.resolve({ ok: false, summary: 'App tools are not ready yet.', error: 'App tools are not ready yet.', code: 'APP_TOOLS_NOT_READY' })),
+    },
+    runCommand: async (request, signal) => {
+      const pooled = await shellPool.run({ ...request, signal })
+      if (pooled) return pooled
+      return await runProjectCommand({
+        projectPath: request.projectPath,
+        command: request.command,
+        cwdAbsolute: request.cwdAbsolute,
+        timeoutSec: request.timeoutSec,
+        signal,
+        wslDistro: request.wslDistro,
+        preferredShell: request.preferredShell,
+      })
+    },
+    warmShell: (projectId, projectPath, wslDistro, preferredShell) => shellPool.warm({ projectId, projectPath, wslDistro, preferredShell }),
+    releaseShells: (projectId) => shellPool.releaseProject(projectId),
+    getLocale: options.getLocale,
     emitEvent: (event) => {
       // Agent 运行事件要送达所有已挂载监听器的窗口（主窗口 + Agents 等独立视图窗口），否则独立窗口里运行状态与审批会失联。
       for (const view of BrowserWindow.getAllWindows()) {
@@ -199,6 +260,31 @@ export function createAppServices(options: AppServicesOptions) {
     },
     emitFilesChanged: (projectId) => {
       options.getMainWindow()?.webContents.send(IPC.REQUIREMENT_FILES_CHANGED, { projectId })
+    },
+  })
+  localAgentAppTools = createLocalAgentAppToolExecutor({
+    gitService,
+    requirementService,
+    transcriptService,
+    runTasks: {
+      listTasks: (projectId, projectPath) => {
+        const service = options.getRunTaskService()
+        if (!service) return { tasks: [], fromConfig: false }
+        const config = service.getConfig(projectPath).config
+        const project = options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)
+        const effective = getEffectiveRunTasks(project ?? { command: '' }, config)
+        return { tasks: effective.tasks.map((entry) => entry.task), fromConfig: effective.fromConfig }
+      },
+      start: async (projectId, projectPath, task) => {
+        const service = options.getRunTaskService()
+        return service ? await service.start(projectId, projectPath, task) : false
+      },
+      stop: async (projectId, taskId) => {
+        const service = options.getRunTaskService()
+        return service ? await service.stop(projectId, taskId) : false
+      },
+      getState: (projectId) => options.getRunTaskService()?.getState(projectId) ?? null,
+      getTaskOutput: (projectId, taskId) => options.getRunTaskService()?.getTaskOutput(projectId, taskId) ?? '',
     },
   })
   const learningService = createLearningService({
@@ -428,6 +514,8 @@ export function createAppServices(options: AppServicesOptions) {
     processPortService,
     aiCommitService,
     aiConnectionService,
+    approvalService,
+    shellPool,
     localAgentService,
     transcriptService,
     requirementService,

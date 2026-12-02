@@ -1,11 +1,12 @@
 import { Check, Download, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { LocalAgentConfig, LocalAgentImportSource, LocalAgentModelConfig } from '../../../shared/localAgent/types'
+import type { LocalAgentCompressionConfig, LocalAgentConfig, LocalAgentImportSource, LocalAgentModelConfig } from '../../../shared/localAgent/types'
 import { MAX_LOCAL_AGENT_CONTEXT_WINDOW, MIN_LOCAL_AGENT_CONTEXT_WINDOW } from '../../../shared/localAgent/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ModalShell } from '../../components/ModalShell'
 import { Input } from '../../components/ui/input'
 import { Select } from '../../components/ui/select'
+import { Slider } from '../../components/ui/slider'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
 
@@ -39,6 +40,30 @@ function draftFromModel(model: LocalAgentModelConfig | null): ModelDraft {
   }
 }
 
+const CONTEXT_WINDOW_PRESETS = [8_000, 16_000, 32_000, 64_000, 100_000, 128_000, 200_000, 256_000, 400_000, 512_000, 768_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 10_000_000]
+const CONTEXT_WINDOW_LABELED = new Set([200_000, 400_000, 1_000_000])
+
+function formatContextWindowValue(value: number): string {
+  if (value >= 1_000_000) {
+    const m = value / 1_000_000
+    return `${Number.isInteger(m) ? m : Math.round(m * 10) / 10}M`
+  }
+  return `${Math.round(value / 1_000)}K`
+}
+
+function contextWindowToIndex(value: number): number {
+  let best = 0
+  let bestDiff = Number.POSITIVE_INFINITY
+  CONTEXT_WINDOW_PRESETS.forEach((preset, index) => {
+    const diff = Math.abs(preset - value)
+    if (diff < bestDiff) {
+      bestDiff = diff
+      best = index
+    }
+  })
+  return best
+}
+
 export function SettingsLocalAgentPanel() {
   const { t } = useI18n()
   const config = useAppStore((s) => s.localAgentConfig)
@@ -50,6 +75,8 @@ export function SettingsLocalAgentPanel() {
   const [deleteTarget, setDeleteTarget] = useState<LocalAgentModelConfig | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [maxSteps, setMaxSteps] = useState(String(config.maxSteps))
+  const [compressionThreshold, setCompressionThreshold] = useState(String(config.compression.thresholdPercent))
+  const [compressionKeep, setCompressionKeep] = useState(String(config.compression.keepPercent))
   const [notice, setNotice] = useState<string | null>(null)
   const [importing, setImporting] = useState<LocalAgentImportSource | null>(null)
 
@@ -60,6 +87,14 @@ export function SettingsLocalAgentPanel() {
   useEffect(() => {
     setMaxSteps(String(config.maxSteps))
   }, [config.maxSteps])
+
+  useEffect(() => {
+    setCompressionThreshold(String(config.compression.thresholdPercent))
+  }, [config.compression.thresholdPercent])
+
+  useEffect(() => {
+    setCompressionKeep(String(config.compression.keepPercent))
+  }, [config.compression.keepPercent])
 
   const modelOptions = useMemo(() => config.models.map((model) => ({ value: model.id, label: model.name || model.model || model.id })), [config.models])
 
@@ -143,6 +178,22 @@ export function SettingsLocalAgentPanel() {
     const value = Math.min(100, Math.max(1, Math.trunc(Number(maxSteps) || config.maxSteps)))
     setMaxSteps(String(value))
     if (value !== config.maxSteps) await persist({ ...config, maxSteps: value })
+  }
+
+  const persistCompression = async (patch: Partial<LocalAgentCompressionConfig>) => {
+    await persist({ ...config, compression: { ...config.compression, ...patch } })
+  }
+
+  const commitCompressionThreshold = async () => {
+    const value = Math.min(95, Math.max(50, Math.trunc(Number(compressionThreshold) || config.compression.thresholdPercent)))
+    setCompressionThreshold(String(value))
+    if (value !== config.compression.thresholdPercent) await persistCompression({ thresholdPercent: value })
+  }
+
+  const commitCompressionKeep = async () => {
+    const value = Math.min(50, Math.max(5, Math.trunc(Number(compressionKeep) || config.compression.keepPercent)))
+    setCompressionKeep(String(value))
+    if (value !== config.compression.keepPercent) await persistCompression({ keepPercent: value })
   }
 
   const handleCommandPolicy = async (policy: LocalAgentConfig['commandPolicy']) => {
@@ -305,6 +356,84 @@ export function SettingsLocalAgentPanel() {
         </div>
       </section>
 
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.compressionTitle')}</h3>
+        <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.compressionNote')}</p>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.compressionThreshold')}</span>
+            <Input
+              type="number"
+              min={50}
+              max={95}
+              value={compressionThreshold}
+              onChange={(event) => setCompressionThreshold(event.target.value)}
+              onBlur={() => {
+                void commitCompressionThreshold()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitCompressionThreshold()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.compressionThresholdHint')}</span>
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.compressionKeep')}</span>
+            <Input
+              type="number"
+              min={5}
+              max={50}
+              value={compressionKeep}
+              onChange={(event) => setCompressionKeep(event.target.value)}
+              onBlur={() => {
+                void commitCompressionKeep()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitCompressionKeep()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.compressionKeepHint')}</span>
+          </label>
+          <div>
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.compressionAuto')}</span>
+            <div className="quiet-control inline-flex items-center gap-1 rounded-full p-1">
+              <button
+                type="button"
+                className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium ${config.compression.enabled ? 'bg-[color:var(--color-card)] shadow-sm text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'}`}
+                onClick={() => void persistCompression({ enabled: true })}
+              >
+                {t('localAgent.settings.compressionOn')}
+              </button>
+              <button
+                type="button"
+                className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium ${!config.compression.enabled ? 'bg-[color:var(--color-card)] shadow-sm text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'}`}
+                onClick={() => void persistCompression({ enabled: false })}
+              >
+                {t('localAgent.settings.compressionOff')}
+              </button>
+            </div>
+          </div>
+          <div>
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.compressionModel')}</span>
+            <Select
+              ariaLabel={t('localAgent.settings.compressionModel')}
+              value={config.compression.modelId ?? ''}
+              options={[{ value: '', label: t('localAgent.settings.compressionModelDefault') }, ...modelOptions]}
+              onChange={(value) => void persistCompression({ modelId: value || undefined })}
+              textSize="xs"
+              triggerClassName="h-8 w-full text-[11px]"
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.compressionModelHint')}</span>
+          </div>
+        </div>
+      </section>
+
       <ModalShell open={editorOpen} onClose={() => setEditorOpen(false)} widthClassName="max-w-[560px]" ariaLabel={t('localAgent.settings.editModel')}>
         <div className="max-h-[min(80vh,760px)] overflow-y-auto px-5 py-5">
           <h2 className="text-lg font-semibold tracking-[-0.02em] text-[color:var(--color-foreground)]">{t('localAgent.settings.editModel')}</h2>
@@ -336,11 +465,25 @@ export function SettingsLocalAgentPanel() {
                 <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.temperature')}</span>
                 <Input type="number" min={0} max={2} step={0.1} value={draft.temperature} onChange={(event) => setDraft({ ...draft, temperature: event.target.value })} />
               </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.contextWindow')}</span>
-                <Input type="number" min={MIN_LOCAL_AGENT_CONTEXT_WINDOW} max={MAX_LOCAL_AGENT_CONTEXT_WINDOW} step={1000} value={draft.contextWindow} onChange={(event) => setDraft({ ...draft, contextWindow: event.target.value })} placeholder="200000" />
-                <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.contextWindowHint')}</span>
-              </label>
+            </div>
+            <div className="grid gap-3 pt-1 sm:grid-cols-[150px_1fr] sm:items-start">
+              <div>
+                <span className="block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.contextWindow')}</span>
+                <span className="mt-1 block text-[11px] tabular-nums text-[color:var(--color-muted-foreground)]">{formatContextWindowValue(Math.trunc(Number(draft.contextWindow) || 200_000))}</span>
+              </div>
+              <div>
+                <Slider aria-label={t('localAgent.settings.contextWindow')} value={contextWindowToIndex(Math.trunc(Number(draft.contextWindow) || 200_000))} min={0} max={CONTEXT_WINDOW_PRESETS.length - 1} step={1} onValueChange={(index) => setDraft({ ...draft, contextWindow: String(CONTEXT_WINDOW_PRESETS[index]) })} />
+                {/* 刻度按百分比定位，并按滑杆拇指半径内缩，保证与拇指中心对齐。 */}
+                <div className="relative mt-1 h-6 px-[7px]">
+                  {CONTEXT_WINDOW_PRESETS.map((preset, index) => (
+                    <span key={preset} className="absolute flex -translate-x-1/2 flex-col items-center gap-1" style={{ left: `${(index / (CONTEXT_WINDOW_PRESETS.length - 1)) * 100}%` }}>
+                      <span className={`w-px ${CONTEXT_WINDOW_LABELED.has(preset) ? 'h-2 bg-[color:var(--color-muted-foreground)]/60' : 'h-1 bg-[color:var(--color-border)]'}`} />
+                      {CONTEXT_WINDOW_LABELED.has(preset) ? <span className="whitespace-nowrap text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{formatContextWindowValue(preset)}</span> : null}
+                    </span>
+                  ))}
+                </div>
+                <span className="block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.contextWindowHint')}</span>
+              </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block">

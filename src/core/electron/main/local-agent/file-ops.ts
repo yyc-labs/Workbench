@@ -200,10 +200,43 @@ export async function listDirectoryEntries(projectPath: string, relativeDir: str
 }
 
 function rgExcludeGlobs(exclusions: AgentExclusions): string[] {
-  const globs: string[] = ['!**/.git/**']
-  for (const directory of exclusions.directories) globs.push(`!**/${directory}/**`)
-  for (const file of exclusions.files) globs.push(`!**/${file}`)
-  return globs
+  const globs = new Set<string>(['!**/.git/**'])
+  for (const directory of exclusions.directories) globs.add(`!**/${directory}/**`)
+  for (const file of exclusions.files) globs.add(`!**/${file}`)
+  // 每个模式都必须带 --glob：裸模式会被 rg 当成路径参数，Windows 上直接报路径语法错误。
+  return [...globs].flatMap((glob) => ['--glob', glob])
+}
+
+export interface RgSearchArgsInput {
+  query: string
+  includeGlobs?: string[]
+  caseSensitive?: boolean
+  exclusions: AgentExclusions
+}
+
+export function buildRgSearchArgs(options: RgSearchArgsInput): string[] {
+  return [
+    '--line-number',
+    '--column',
+    '--no-heading',
+    '--color',
+    'never',
+    '--fixed-strings',
+    '--hidden',
+    '--no-ignore',
+    // 超长行（压缩产物/单行日志）截断输出，避免缓冲区和解析被拖慢。
+    '--max-columns',
+    '400',
+    '--max-columns-preview',
+    ...(options.caseSensitive ? ['--case-sensitive'] : ['--ignore-case']),
+    '--max-count',
+    '200',
+    ...rgExcludeGlobs(options.exclusions),
+    ...(options.includeGlobs ?? []).flatMap((glob) => ['--glob', glob]),
+    '--',
+    options.query,
+    '.',
+  ]
 }
 
 function runRg(projectPath: string, args: string[]): Promise<string> {
@@ -222,6 +255,11 @@ function runRg(projectPath: string, args: string[]): Promise<string> {
         reject(new AgentToolError('FILE_ERROR', 'ripgrep (rg) is not installed or not on PATH'))
         return
       }
+      // 个别文件无权限/无效时 rg 仍可能以退出码 2 结束但已输出命中：优先返回部分结果。
+      if (stdout.trim()) {
+        resolve(stdout)
+        return
+      }
       reject(new AgentToolError('FILE_ERROR', stderr.trim() || error.message))
     })
   })
@@ -229,24 +267,7 @@ function runRg(projectPath: string, args: string[]): Promise<string> {
 
 export async function searchProjectText(projectPath: string, query: string, options: { includeGlobs?: string[]; caseSensitive?: boolean; exclusions: AgentExclusions }): Promise<{ matches: string[]; totalMatches: number; fileCount: number; limited: boolean }> {
   const root = await resolveRoot(projectPath)
-  const args = [
-    '--line-number',
-    '--column',
-    '--no-heading',
-    '--color',
-    'never',
-    '--fixed-strings',
-    '--hidden',
-    '--no-ignore',
-    ...(options.caseSensitive ? ['--case-sensitive'] : ['--ignore-case']),
-    '--max-count',
-    '200',
-    ...rgExcludeGlobs(options.exclusions),
-    ...(options.includeGlobs ?? []).flatMap((glob) => ['--glob', glob]),
-    '--',
-    query,
-    '.',
-  ]
+  const args = buildRgSearchArgs({ ...options, query })
   const stdout = await runRg(root, args)
   const matches: string[] = []
   const files = new Set<string>()

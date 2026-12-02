@@ -210,3 +210,45 @@ test('wake: pending placeholders count as sessions in non-project routes', () =>
   )
   assert.deepEqual(decision, { action: 'wake', projectId: 'beta' })
 })
+
+test('agent shell slots join the collection as a read-only agent kind', () => {
+  const model = buildTerminalCollectionModel({
+    inventory: [snapshot('alpha::run::dev')],
+    projects: [{ id: 'alpha', path: '/alpha', name: 'Alpha', type: 'unknown', command: '' }],
+    runTaskConfigs: { alpha: { version: 1, tasks: [{ id: 'dev', name: 'Dev server', command: 'npm run dev' }] } },
+    runTaskStates: { alpha: { dev: { state: 'ready' } } },
+    agentShells: [
+      { slotKey: 'alpha::agent::1', projectId: 'alpha', slotId: 1, status: 'busy', command: 'npm test', cwd: '/alpha', shell: 'pwsh', startedAt: 5, lastUsedAt: 6, exitCode: null },
+      { slotKey: 'beta::agent::2', projectId: 'beta', slotId: 2, status: 'idle', command: null, cwd: null, shell: 'pwsh', startedAt: 7, lastUsedAt: 8, exitCode: 0 },
+    ],
+    ordinalLabels: { agent: (n) => `Agent shell #${n}` },
+  })
+  assert.deepEqual(
+    model.groups.map((group) => group.projectId),
+    ['alpha', 'beta'],
+  )
+  const alpha = model.groups.find((group) => group.projectId === 'alpha')
+  assert.deepEqual(
+    alpha.terminals.map((terminal) => [terminal.kind, terminal.title, terminal.status]),
+    [
+      ['run', 'Dev server', 'ready'],
+      ['agent', 'Agent shell #1', 'running'],
+    ],
+  )
+  const beta = model.groups.find((group) => group.projectId === 'beta')
+  assert.deepEqual(
+    beta.terminals.map((terminal) => [terminal.kind, terminal.title, terminal.status]),
+    [['agent', 'Agent shell #2', 'ready']],
+  )
+})
+
+test('dead agent slots are not rendered', () => {
+  const model = buildTerminalCollectionModel({
+    inventory: [],
+    projects: [{ id: 'alpha', path: '/alpha', name: 'Alpha', type: 'unknown', command: '' }],
+    routeProjectId: 'alpha',
+    agentShells: [{ slotKey: 'alpha::agent::1', projectId: 'alpha', slotId: 1, status: 'dead', command: null, cwd: null, shell: 'pwsh', startedAt: 1, lastUsedAt: 1, exitCode: null }],
+  })
+  assert.equal(model.groups.length, 1)
+  assert.equal(model.groups[0].terminals.length, 0)
+})

@@ -1,12 +1,14 @@
 import {
   DEFAULT_LOCAL_AGENT_CONFIG,
+  DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW,
   type LocalAgentChatMessage,
+  type LocalAgentCompressResult,
   type LocalAgentConfig,
   type LocalAgentImportResult,
   type LocalAgentImportSource,
+  type LocalAgentLocale,
   type LocalAgentMessage,
   type LocalAgentModelConfig,
-  type LocalAgentRespondApprovalRequest,
   type LocalAgentRunDetail,
   type LocalAgentRunEvent,
   type LocalAgentRunSummary,
@@ -18,10 +20,14 @@ import {
 } from '../../../shared/localAgent/types'
 import { projectIdFromPath } from '../../../shared/rules'
 import type { AppConfig } from '../../../shared/types'
+import type { ApprovalService } from '../approval/approval-service'
+import { translateMain } from '../mainI18n'
 import { EXCLUDED_DIRECTORIES, EXCLUDED_FILES } from '../project-file/shared'
 import { createLocalAgentSupervisor } from './agent-supervisor'
+import { buildCompressionRequest, buildSummaryMessage, estimateMessagesTokens, planContextCompression, rescaleUsageAfterCompression } from './context-compression'
 import { type AgentExclusions, deleteTextFile, readTextState, writeTextFile } from './file-ops'
-import type { LocalAgentWorkerStartRequest } from './protocol'
+import { requestChatCompletion } from './llm-client'
+import type { LocalAgentAppToolExecutor, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from './protocol'
 import { createLocalAgentRunRepository } from './run-repository'
 
 export interface LocalAgentServiceDependencies {
@@ -32,6 +38,13 @@ export interface LocalAgentServiceDependencies {
   getPreferredShell?: () => string | undefined
   emitEvent: (event: LocalAgentRunEvent) => void
   workerPath: string
+  approvals: ApprovalService
+  appTools: LocalAgentAppToolExecutor
+  /** Shell pool execution for approved run_command calls (one-shot fallback inside). */
+  runCommand: (request: LocalAgentRunCommandRequest, signal: AbortSignal) => Promise<LocalAgentRunCommandResult>
+  warmShell?: (projectId: string, projectPath: string, wslDistro: string, preferredShell?: string) => void
+  releaseShells?: (projectId: string) => void
+  getLocale: () => LocalAgentLocale
 }
 
 export type LocalAgentService = ReturnType<typeof createLocalAgentService>
@@ -63,6 +76,11 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     onInterrupted: (projectId, runId, reason) => {
       void markInterrupted(projectId, runId, reason)
     },
+    approvals: dependencies.approvals,
+    appTools: dependencies.appTools,
+    runCommand: dependencies.runCommand,
+    warmShell: dependencies.warmShell,
+    releaseShells: dependencies.releaseShells,
   })
 
   // 应用重启后内存里的运行已不存在：把遗留的 running/waiting-approval 标记为中断。
@@ -96,7 +114,19 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   async function saveConfig(config: LocalAgentConfig): Promise<LocalAgentConfig> {
     const saved = await dependencies.updateConfig({ localAgent: normalizeLocalAgentConfig(config) })
-    return normalizeLocalAgentConfig(saved.localAgent)
+    const normalized = normalizeLocalAgentConfig(saved.localAgent)
+    // maxSteps 等运行参数即时下发给已启动的 worker，无需等下一轮。
+    supervisor.updateMaxSteps(normalized.maxSteps)
+    return normalized
+  }
+
+  function resolveCompressionModel(config: LocalAgentConfig, latest: LocalAgentRunSummary): LocalAgentModelConfig | null {
+    for (const id of [config.compression.modelId, latest.modelId, config.activeModelId]) {
+      if (!id) continue
+      const model = config.models.find((item) => item.id === id && item.enabled !== false)
+      if (model && model.protocol === 'openai_chat') return model
+    }
+    return config.models.find((item) => item.enabled !== false && item.protocol === 'openai_chat') ?? null
   }
 
   function projectPathFor(projectId: string): string | null {
@@ -210,9 +240,14 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       const latestRun = threadRuns[0]
       if (latestRun) {
         const stored = await repository.readContext(request.projectId, latestRun.id)
-        priorMessages = stored ? stored.filter((message) => message.role !== 'system') : buildLegacyContext(await repository.readMessages(request.projectId, latestRun.id))
+        // 只丢弃首条系统提示词（每轮会重新生成）；压缩摘要也是 system 消息，必须保留。
+        priorMessages = stored ? stored.filter((message, index) => !(message.role === 'system' && index === 0)) : buildLegacyContext(await repository.readMessages(request.projectId, latestRun.id))
       }
     }
+
+    const compressionConfig = config.compression
+    const compressionModel = (compressionConfig.modelId ? config.models.find((item) => item.id === compressionConfig.modelId && item.enabled !== false) : undefined) ?? model
+    const compression = compressionConfig.enabled && compressionModel.protocol === 'openai_chat' ? { thresholdPercent: compressionConfig.thresholdPercent, keepPercent: compressionConfig.keepPercent, model: compressionModel } : undefined
 
     const workerRequest: LocalAgentWorkerStartRequest = {
       model,
@@ -225,16 +260,14 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       priorMessages,
       wslDistro: dependencies.getWslDistro(),
       preferredShell: dependencies.getPreferredShell?.(),
+      locale: dependencies.getLocale(),
+      compression,
     }
     return await supervisor.start(request.projectId, projectPath, workerRequest)
   }
 
   function cancelRun(projectId: string): boolean {
     return supervisor.cancel(projectId)
-  }
-
-  function respondApproval(request: LocalAgentRespondApprovalRequest): boolean {
-    return supervisor.respondApproval(request.projectId, request.approvalId, request.approved)
   }
 
   async function undoRun(projectId: string, runId: string): Promise<LocalAgentUndoResult> {
@@ -287,6 +320,67 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     return { ok: true, reverted, skipped }
   }
 
+  /** 手动压缩：把线程最近一轮的上下文早期部分摘要掉，写回 context.json 并留审计。 */
+  async function compressContext(request: { projectId: string; threadId: string }): Promise<LocalAgentCompressResult> {
+    if (supervisor.hasActiveRun(request.projectId)) return { ok: false, errorCode: 'active-run', error: 'The project still has an active run.' }
+    const config = getConfig()
+    const threadRuns = (await repository.listRuns(request.projectId)).filter((run) => (run.threadId ?? run.id) === request.threadId).sort((a, b) => b.startedAt - a.startedAt)
+    const latest = threadRuns[0]
+    if (!latest) return { ok: false, errorCode: 'run-not-found', error: 'Run not found.' }
+    const stored = await repository.readContext(request.projectId, latest.id)
+    if (!stored || stored.length === 0) return { ok: false, errorCode: 'no-context', error: 'No saved context to compress.' }
+    const systemMessage = stored[0]?.role === 'system' ? stored[0] : undefined
+    const conversation = systemMessage ? stored.slice(1) : stored
+    const model = resolveCompressionModel(config, latest)
+    if (!model) return { ok: false, errorCode: 'no-model', error: 'Configure an openai_chat model before compressing.' }
+    const window = model.contextWindow && model.contextWindow > 0 ? model.contextWindow : DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW
+    const plan = planContextCompression(conversation, { contextWindow: window, keepPercent: config.compression.keepPercent, allowWithinTurn: true })
+    if (!plan) return { ok: false, errorCode: 'nothing-to-compress', error: 'Not enough history to compress.' }
+    try {
+      // 摘要按约 90ms 节流推到界面，和运行时的流式预览同频。
+      let lastProgressAt = 0
+      const response = await requestChatCompletion({
+        model,
+        messages: buildCompressionRequest(plan.head),
+        tools: [],
+        signal: new AbortController().signal,
+        timeoutMs: 120_000,
+        onStreamSnapshot: (snapshot) => {
+          const now = Date.now()
+          if (now - lastProgressAt < 90) return
+          lastProgressAt = now
+          dependencies.emitEvent({ kind: 'compress-progress', projectId: request.projectId, threadId: request.threadId, content: snapshot.content })
+        },
+      })
+      const summary = response.content.trim()
+      if (!summary) return { ok: false, errorCode: 'empty-summary', error: 'The model returned an empty summary.' }
+      await repository.saveContext(request.projectId, latest.id, [...(systemMessage ? [systemMessage] : []), buildSummaryMessage(summary), ...plan.tail])
+      const messages = await repository.readMessages(request.projectId, latest.id)
+      messages.push({ id: `system-compress-${Date.now()}`, role: 'system', content: translateMain(dependencies.getLocale(), 'localAgent.context.compressed', { count: plan.head.length }), at: Date.now(), compressSummary: summary })
+      await repository.saveMessages(request.projectId, latest.id, messages)
+      await repository.appendJournal(request.projectId, latest.id, 'context.compress', {
+        headMessages: plan.head.length,
+        tailMessages: plan.tail.length,
+        summary: summary.slice(0, 4_000),
+        usage: response.usage,
+        durationMs: response.durationMs,
+        manual: true,
+      })
+      const record = await repository.readRunRecord(request.projectId, latest.id)
+      if (record) {
+        const patch: Partial<LocalAgentRunSummary> = { compressionCount: (record.summary.compressionCount ?? 0) + 1 }
+        const { contextBreakdown, contextTokens } = record.summary
+        if (contextBreakdown && typeof contextTokens === 'number') {
+          Object.assign(patch, rescaleUsageAfterCompression(contextBreakdown, contextTokens, estimateMessagesTokens(conversation), estimateMessagesTokens([buildSummaryMessage(summary), ...plan.tail])))
+        }
+        await repository.saveRunRecord({ ...record.summary, ...patch }, record.changes)
+      }
+      return { ok: true, beforeMessages: conversation.length, afterMessages: plan.tail.length + 1, summary: summary.slice(0, 2_000) }
+    } catch (error) {
+      return { ok: false, errorCode: 'failed', error: errorMessage(error) }
+    }
+  }
+
   return {
     getConfig,
     saveConfig,
@@ -295,7 +389,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     getThread,
     startRun,
     cancelRun,
-    respondApproval,
+    compressContext,
     undoRun,
     hasActiveRun: (projectId: string) => supervisor.hasActiveRun(projectId),
     dispose: () => supervisor.disposeAll(),

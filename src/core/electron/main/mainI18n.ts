@@ -62,6 +62,21 @@ const mainMessages = {
         failedBody: '\"{name}\" failed: {error}',
       },
     },
+    approval: {
+      notification: {
+        title: 'Approval needed',
+        body: 'The agent wants to run: {command}',
+      },
+    },
+    localAgent: {
+      search: {
+        limited: 'Showing first {shown} of {total} matches',
+        summary: '{total} matches in {files} files',
+      },
+      context: {
+        compressed: 'Compressed {count} earlier messages',
+      },
+    },
     browserScreenshot: {
       triggerLabel: 'Screenshot',
       fixedPolicy: 'Floating elements',
@@ -139,6 +154,21 @@ const mainMessages = {
         runBody: '「{name}」已于 {time} 执行',
         failedTitle: '快捷操作执行失败',
         failedBody: '「{name}」执行失败：{error}',
+      },
+    },
+    approval: {
+      notification: {
+        title: '需要你的确认',
+        body: 'Agent 想执行：{command}',
+      },
+    },
+    localAgent: {
+      search: {
+        limited: '显示前 {shown} 条，共 {total} 条',
+        summary: '共 {total} 条，{files} 个文件',
+      },
+      context: {
+        compressed: '已压缩 {count} 条早期消息',
       },
     },
     browserScreenshot: {

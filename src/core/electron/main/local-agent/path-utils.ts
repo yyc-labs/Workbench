@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
-export type AgentToolErrorCode = 'INVALID_ARGS' | 'PATH_INVALID' | 'PATH_DENIED' | 'FILE_NOT_FOUND' | 'FILE_EXISTS' | 'UNSUPPORTED_FILE' | 'PRECONDITION_FAILED' | 'NO_MATCH' | 'MULTIPLE_MATCHES' | 'TOO_LARGE' | 'FILE_ERROR' | 'REJECTED' | 'COMMAND_FAILED' | 'UNKNOWN_TOOL'
+export type AgentToolErrorCode = 'INVALID_ARGS' | 'PATH_INVALID' | 'PATH_DENIED' | 'FILE_NOT_FOUND' | 'FILE_EXISTS' | 'UNSUPPORTED_FILE' | 'PRECONDITION_FAILED' | 'NO_MATCH' | 'MULTIPLE_MATCHES' | 'TOO_LARGE' | 'FILE_ERROR' | 'REJECTED' | 'COMMAND_FAILED' | 'UNKNOWN_TOOL' | 'APP_TOOL_FAILED'
 
 export class AgentToolError extends Error {
   readonly code: AgentToolErrorCode

@@ -204,7 +204,7 @@ export const createTerminalCollectionSlice: StateCreator<AppState, [], [], Termi
       activeProjectId: get().collectionActiveProjectId,
       recentProjectIds: [...get().projects].sort((a, b) => (b.lastOpened ?? 0) - (a.lastOpened ?? 0)).map((project) => project.id),
       pendingProjectIds: get().collectionPendingTerminals.map((pending) => pending.projectId),
-      inventoryProcessIds: get().terminalInventory.map((snapshot) => snapshot.processId),
+      inventoryProcessIds: [...get().terminalInventory.map((snapshot) => snapshot.processId), ...Object.keys(get().shellPoolSlots)],
     })
     if (decision.action === 'open') {
       // 非项目路由且无会话：只打开面板（空态），不自动建终端（2026-11-03）。
@@ -318,6 +318,11 @@ export const createTerminalCollectionSlice: StateCreator<AppState, [], [], Termi
         // 不乐观关闭：等 scheduler 真正停进程时主进程推 remove，避免假装已关。
         if (parsed.token) void get().stopRunTask(projectId, parsed.token)
         return
+      case 'agent':
+        // pool slot 生命周期归主进程；stop 后由 slot-remove 事件收尾。
+        void get().stopAgentShellSlot(processKey)
+        if (get().collectionActiveKey === processKey) set({ collectionActiveKey: null })
+        return
       case 'primary':
       case 'script':
       case 'float':
@@ -339,6 +344,7 @@ export const createTerminalCollectionSlice: StateCreator<AppState, [], [], Termi
       if (!parsed || parsed.kind === 'toolbox') continue
       get().stopCollectionTerminal(parsed.projectId, snapshot.processId)
     }
+    for (const slotKey of Object.keys(get().shellPoolSlots)) get().stopAgentShellSlot(slotKey)
   },
 
   /** 停止指定项目的全部终端（当前清单内非 toolbox + 启动中占位）。 */
@@ -347,6 +353,9 @@ export const createTerminalCollectionSlice: StateCreator<AppState, [], [], Termi
       const parsed = parseTerminalProcessKey(snapshot.processId)
       if (!parsed || parsed.projectId !== projectId || parsed.kind === 'toolbox') continue
       get().stopCollectionTerminal(projectId, snapshot.processId)
+    }
+    for (const slot of Object.values(get().shellPoolSlots)) {
+      if (slot.projectId === projectId) void get().stopAgentShellSlot(slot.slotKey)
     }
     // 启动中占位：主进程可能尚未注册，补一次 stopProject 并直接移除占位。
     const pendingKeys = get()

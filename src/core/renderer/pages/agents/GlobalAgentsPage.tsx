@@ -1,8 +1,8 @@
 import { RefreshCw, Search, Settings, Sparkles, SquarePen, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+
 import { shallow } from 'zustand/shallow'
-import type { LocalAgentRunDetail, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
+import type { LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import { DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW } from '../../../shared/localAgent/types'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
@@ -11,8 +11,11 @@ import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdge
 import { useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { Input } from '../../components/ui/input'
 import type { SelectOption } from '../../components/ui/select'
-import { useI18n } from '../../i18n'
+import { toast } from '../../components/ui/toast'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
+import { useI18n } from '../../i18n'
+import { isDemoApproval } from '../../lib/agentDemo'
+import { resolveLocalAgentCompressNotice } from '../../lib/localAgentCompressError'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { useAppStore } from '../../stores/appStore'
 import { localAgentThreadKey } from '../../stores/appStore.localAgentSlice'
@@ -23,44 +26,65 @@ import { AgentConversation } from '../agent/AgentConversation'
 import { AgentEmptyHero } from '../agent/AgentEmptyHero'
 import { AgentJournalDialog } from '../agent/AgentJournalDialog'
 import { AgentRunHeader } from '../agent/AgentRunHeader'
+import { AgentSettingsPane } from '../agent/AgentSettingsPane'
 import { AgentStatusPill } from '../agent/AgentStatusPill'
 import { groupLocalAgentThreads, isLocalAgentRunActive } from '../agent/agent.ui'
 import { AgentsWorkspaceSidebar } from './AgentsWorkspaceSidebar'
-import { runToolCallDemo } from './agentDemo'
+
+const AGENTS_PROJECT_STORAGE_KEY = 'app:agents-current-project-id'
+
+/** 记住上次在 Agents 工作区选中的项目，重开页面/独立窗口时恢复，而不是永远落到第一个。 */
+function readStoredProjectId(): string | null {
+  try {
+    const value = window.localStorage.getItem(AGENTS_PROJECT_STORAGE_KEY)
+    return value && value.trim() ? value : null
+  } catch {
+    return null
+  }
+}
+
+function storeProjectId(projectId: string): void {
+  try {
+    window.localStorage.setItem(AGENTS_PROJECT_STORAGE_KEY, projectId)
+  } catch {
+    // 隐私模式等场景下 localStorage 不可写，忽略即可
+  }
+}
 
 export function GlobalAgentsPage() {
   const { t } = useI18n()
-  const navigate = useNavigate()
+
   const goBack = useBackToPreviousRoute('/')
-  // 独立窗口路由被锁定在 /agents，跳设置等主窗口路由要交还给主窗口执行。
-  const goAgentSettings = useCallback(() => {
-    if (window.location.hash === '#agents') {
-      void window.electronAPI.navigateMainWindow('/settings/local-agent')
-      return
-    }
-    navigate('/settings/local-agent')
-  }, [navigate])
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const openAgentSettings = useCallback(() => setSettingsOpen(true), [])
   const runs = useAppStore((s) => s.localAgentRuns, shallow)
   const projects = useAppStore((s) => s.projects, shallow)
   const config = useAppStore((s) => s.localAgentConfig)
   const busyProjectId = useAppStore((s) => s.localAgentBusyProjectId)
   const threadTurns = useAppStore((s) => s.localAgentThreadTurns, shallow)
   const threadKey = useAppStore((s) => s.localAgentThreadKey)
-  const approvals = useAppStore((s) => s.localAgentApprovalByRunId)
+  const approvalRequests = useAppStore((s) => s.approvalRequests)
+  const approvalsLoaded = useAppStore((s) => s.approvalsLoaded)
   const loadRuns = useAppStore((s) => s.loadLocalAgentRuns)
   const loadConfig = useAppStore((s) => s.loadLocalAgentConfig)
   const loadWorkspaceConfig = useAppStore((s) => s.loadConfig)
   const loadThread = useAppStore((s) => s.loadLocalAgentThread)
   const startRun = useAppStore((s) => s.startLocalAgentRun)
   const cancelRun = useAppStore((s) => s.cancelLocalAgentRun)
-  const respondApproval = useAppStore((s) => s.respondLocalAgentApproval)
+  const respondApproval = useAppStore((s) => s.respondApproval)
+  const compressContext = useAppStore((s) => s.compressLocalAgentContext)
+  const compressProgress = useAppStore((s) => s.localAgentCompressProgress)
   const undoRun = useAppStore((s) => s.undoLocalAgentRun)
   const clearThread = useAppStore((s) => s.clearLocalAgentThread)
+  // 演示会话放在 store：切换路由/页面卸载时继续跑，审批和系统通知照常触发。
+  const demoDetail = useAppStore((s) => s.agentDemoDetail)
+  const startAgentDemo = useAppStore((s) => s.startAgentDemo)
+  const exitAgentDemo = useAppStore((s) => s.exitAgentDemo)
 
   const [query, setQuery] = useState('')
   const [cardOpen, setCardOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
-  const [currentProjectId, setCurrentProjectId] = useState<string | null>(null)
+  const [currentProjectId, setCurrentProjectId] = useState<string | null>(() => readStoredProjectId())
   const [activeThread, setActiveThread] = useState<{ projectId: string; threadId: string } | null>(null)
   const [modelId, setModelId] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -71,8 +95,7 @@ export function GlobalAgentsPage() {
   const [changesOpen, setChangesOpen] = useState(false)
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoBusy, setUndoBusy] = useState(false)
-  const [demoDetail, setDemoDetail] = useState<LocalAgentRunDetail | null>(null)
-  const demoTokenRef = useRef(0)
+  const [compressingContext, setCompressingContext] = useState(false)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const focusSearchFrameRef = useRef<number | null>(null)
 
@@ -93,9 +116,15 @@ export function GlobalAgentsPage() {
   useEffect(() => {
     setCurrentProjectId((current) => {
       if (current && projects.some((project) => project.id === current)) return current
+      const stored = readStoredProjectId()
+      if (stored && projects.some((project) => project.id === stored)) return stored
       return projects[0]?.id ?? null
     })
   }, [projects])
+
+  useEffect(() => {
+    if (currentProjectId && projects.some((project) => project.id === currentProjectId)) storeProjectId(currentProjectId)
+  }, [currentProjectId, projects])
 
   useEffect(() => {
     const enabledModels = config.models.filter((model) => model.enabled !== false)
@@ -118,7 +147,6 @@ export function GlobalAgentsPage() {
 
   useEffect(() => {
     return () => {
-      demoTokenRef.current += 1
       if (focusSearchFrameRef.current !== null) cancelAnimationFrame(focusSearchFrameRef.current)
       clearThread()
     }
@@ -141,6 +169,13 @@ export function GlobalAgentsPage() {
   const expectedKey = activeThread ? localAgentThreadKey(activeThread.projectId, activeThread.threadId) : null
   const activeTurns = expectedKey && threadKey === expectedKey ? threadTurns : []
   const latestTurn = activeTurns[activeTurns.length - 1] ?? null
+  const chatProjectId = activeThread?.projectId ?? currentProjectId
+  // 压缩进行中在对话流末尾插入一条待定分隔行：摘要增量流式展示，完成后由落盘消息接管。
+  const compressPendingMessage = useMemo<LocalAgentMessage | null>(() => {
+    if (!compressingContext) return null
+    const streamed = compressProgress && compressProgress.projectId === chatProjectId && compressProgress.threadId === activeThread?.threadId ? compressProgress.content : ''
+    return { id: 'compress-pending', role: 'system', content: t('localAgent.context.compressing'), at: Date.now(), pending: true, ...(streamed.trim() ? { compressSummary: streamed } : {}) }
+  }, [compressingContext, compressProgress, chatProjectId, activeThread, t])
   const mergedDetail = latestTurn
     ? {
         ...latestTurn,
@@ -149,19 +184,19 @@ export function GlobalAgentsPage() {
           title: activeThreadSummary?.title ?? latestTurn.summary.title,
           status: activeThreadSummary?.status ?? latestTurn.summary.status,
         },
-        messages: activeTurns.flatMap((turn) => turn.messages),
+        messages: [...activeTurns.flatMap((turn) => turn.messages), ...(compressPendingMessage ? [compressPendingMessage] : [])],
       }
     : null
   const selectedStatus = activeThreadSummary?.status ?? latestTurn?.summary.status ?? null
   const active = selectedStatus ? isLocalAgentRunActive(selectedStatus) : false
-  const chatProjectId = activeThread?.projectId ?? currentProjectId
   const starting = Boolean(chatProjectId && busyProjectId === chatProjectId)
-  const approval = latestTurn ? (approvals[latestTurn.summary.id] ?? latestTurn.summary.pendingApproval ?? null) : null
+  const approval = latestTurn ? (approvalRequests.find((request) => request.context?.runId === latestTurn.summary.id) ?? (approvalsLoaded ? null : (latestTurn.summary.pendingApproval ?? null))) : null
   const otherThreadRunning = useMemo(() => allThreads.some((thread) => thread.projectId === chatProjectId && thread.id !== activeThread?.threadId && isLocalAgentRunActive(thread.status)), [allThreads, chatProjectId, activeThread])
   const activeProject = activeThreadSummary ? (projectById.get(activeThreadSummary.projectId) ?? null) : null
   const activeProjectName = activeProject ? projectDisplayName(activeProject) : (activeThreadSummary?.projectPath ?? (currentProject ? projectDisplayName(currentProject) : ''))
   const contextWindow = config.models.find((model) => model.id === modelId)?.contextWindow ?? DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW
   const contextTokens = activeThreadSummary?.contextTokens ?? latestTurn?.summary.contextTokens ?? null
+  const contextBreakdown = latestTurn?.summary.contextBreakdown ?? null
   const runStep = active && latestTurn ? { current: latestTurn.summary.step, max: latestTurn.summary.maxSteps } : null
 
   const focusSearch = useCallback(() => {
@@ -173,44 +208,64 @@ export function GlobalAgentsPage() {
   }, [])
 
   const exitDemo = useCallback(() => {
-    demoTokenRef.current += 1
-    setDemoDetail(null)
-  }, [])
+    exitAgentDemo()
+  }, [exitAgentDemo])
 
   const startDemo = useCallback(() => {
-    if (demoDetail?.summary.status === 'running') return
-    demoTokenRef.current += 1
-    const token = demoTokenRef.current
-    const existing = demoDetail
-    if (!existing) {
+    if (demoDetail && isLocalAgentRunActive(demoDetail.summary.status)) return
+    setSettingsOpen(false)
+    if (!demoDetail) {
       setActiveThread(null)
       clearThread()
       setPrompt('')
     }
     setStartError(null)
     setNotice(null)
-    void runToolCallDemo({
+    startAgentDemo({
       projectId: currentProjectId ?? '',
       projectPath: currentProject?.path ?? '',
-      existing,
-      turnIndex: existing ? existing.messages.filter((message) => message.role === 'user').length : 0,
       labels: {
         prompt: t('localAgent.demo.prompt'),
         intro: t('localAgent.demo.intro'),
+        plan: t('localAgent.demo.plan'),
+        reasoning: t('localAgent.demo.reasoning'),
         afterRead: t('localAgent.demo.afterRead'),
         afterEdit: t('localAgent.demo.afterEdit'),
+        beforeCommand: t('localAgent.demo.beforeCommand'),
+        commandRejected: t('localAgent.demo.commandRejected'),
         final: t('localAgent.demo.final'),
         followUp: t('localAgent.demo.followUp'),
         followPlan: t('localAgent.demo.followPlan'),
         followAfter: t('localAgent.demo.followAfter'),
         followFinal: t('localAgent.demo.followFinal'),
+        rejectedSummary: t('localAgent.demo.rejectedSummary'),
+        compressed: t('localAgent.demo.compressed'),
+        compressedSummary: t('localAgent.demo.compressedSummary'),
+        compressing: t('localAgent.context.compressing'),
       },
-      onUpdate: (detail) => {
-        if (demoTokenRef.current === token) setDemoDetail(detail)
-      },
-      isCancelled: () => demoTokenRef.current !== token,
     })
-  }, [demoDetail, currentProjectId, currentProject, clearThread, t])
+  }, [demoDetail, currentProjectId, currentProject, clearThread, t, startAgentDemo])
+
+  const demoApproval = demoDetail ? (approvalRequests.find((request) => isDemoApproval(request) && request.context?.runId === demoDetail.summary.id) ?? null) : null
+
+  const handleDemoApprovalDecision = useCallback(
+    async (approved: boolean, remember?: boolean) => {
+      if (!demoApproval) return
+      await respondApproval(demoApproval.id, approved, remember)
+    },
+    [demoApproval, respondApproval],
+  )
+
+  const handleCompressContext = useCallback(async () => {
+    if (!chatProjectId || !activeThread || compressingContext) return
+    setCompressingContext(true)
+    const result = await compressContext(chatProjectId, activeThread.threadId)
+    setCompressingContext(false)
+    if (!result.ok) {
+      const compressNotice = resolveLocalAgentCompressNotice(result, t)
+      toast[compressNotice.kind](compressNotice.title, { description: compressNotice.description, durationMs: 5_000 })
+    }
+  }, [chatProjectId, activeThread, compressingContext, compressContext, t])
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true)
@@ -223,6 +278,7 @@ export function GlobalAgentsPage() {
   }, [loadRuns, loadWorkspaceConfig])
 
   const handleNewChat = useCallback(() => {
+    setSettingsOpen(false)
     exitDemo()
     setActiveThread(null)
     setPrompt('')
@@ -232,6 +288,7 @@ export function GlobalAgentsPage() {
 
   const handleSelectProject = useCallback(
     (projectId: string) => {
+      setSettingsOpen(false)
       exitDemo()
       setCurrentProjectId(projectId)
       setActiveThread(null)
@@ -244,7 +301,9 @@ export function GlobalAgentsPage() {
 
   const handleOpenThread = useCallback(
     (thread: LocalAgentThreadSummary) => {
+      setSettingsOpen(false)
       exitDemo()
+      setCurrentProjectId(thread.projectId)
       setActiveThread({ projectId: thread.projectId, threadId: thread.id })
       setPrompt('')
       setStartError(null)
@@ -277,11 +336,11 @@ export function GlobalAgentsPage() {
   }, [chatProjectId, cancelRun])
 
   const handleApprovalDecision = useCallback(
-    async (approved: boolean) => {
-      if (!chatProjectId || !latestTurn || !approval) return
-      await respondApproval({ projectId: chatProjectId, runId: latestTurn.summary.id, approvalId: approval.approvalId, approved })
+    async (approved: boolean, remember?: boolean) => {
+      if (!approval) return
+      await respondApproval(approval.id, approved, remember)
     },
-    [chatProjectId, latestTurn, approval, respondApproval],
+    [approval, respondApproval],
   )
 
   const refreshSelectedThread = useCallback(async () => {
@@ -370,7 +429,7 @@ export function GlobalAgentsPage() {
             <SidebarRailItem label={demoDetail ? t('localAgent.demo.append') : t('localAgent.demo.entry')} onClick={startDemo} tooltipSide="right">
               <Sparkles className="h-4 w-4" strokeWidth={1.8} />
             </SidebarRailItem>
-            <SidebarRailItem label={t('localAgent.settingsLabel')} onClick={goAgentSettings}>
+            <SidebarRailItem label={t('localAgent.settingsLabel')} onClick={openAgentSettings}>
               <Settings className="h-4 w-4" strokeWidth={1.8} />
             </SidebarRailItem>
           </CollapsedSidebarRail>
@@ -386,8 +445,8 @@ export function GlobalAgentsPage() {
               onOpenThread={handleOpenThread}
               onOpenDemo={startDemo}
               demoActive={Boolean(demoDetail)}
-              demoRunning={demoDetail?.summary.status === 'running'}
-              onOpenSettings={goAgentSettings}
+              demoRunning={demoDetail ? isLocalAgentRunActive(demoDetail.summary.status) : false}
+              onOpenSettings={openAgentSettings}
               onSearch={focusSearch}
             />
           </div>
@@ -395,7 +454,9 @@ export function GlobalAgentsPage() {
         {sidebar.collapsed ? null : <SidebarEdgeDivider side="left" collapsed={false} isResizing={sidebar.isResizing} onToggleCollapsed={() => sidebar.setCollapsed(true)} onStartResize={(event) => sidebar.startResize(event, sidebarResizeTarget.current)} />}
 
         <main className="flex min-w-0 flex-1 flex-col">
-          {demoDetail ? (
+          {settingsOpen ? (
+            <AgentSettingsPane onBack={() => setSettingsOpen(false)} />
+          ) : demoDetail ? (
             <>
               <div className="flex items-center gap-2 border-b border-[color:var(--color-border)] px-6 py-3">
                 <Sparkles className="h-4 w-4 shrink-0 text-[color:var(--color-primary)]" strokeWidth={1.8} />
@@ -407,7 +468,7 @@ export function GlobalAgentsPage() {
                   {t('localAgent.demo.exit')}
                 </button>
               </div>
-              <AgentConversation detail={demoDetail} projectPath={currentProject?.path ?? ''} approval={null} onApprovalDecision={() => undefined} />
+              <AgentConversation detail={demoDetail} projectPath={currentProject?.path ?? ''} approval={demoApproval} onApprovalDecision={handleDemoApprovalDecision} />
               <div className="border-t border-[color:var(--color-border)] px-6 py-3 text-center text-[11px] text-[color:var(--color-muted-foreground)]">{demoDetail.summary.status === 'success' ? `${t('localAgent.demo.hint')} · ${t('localAgent.demo.appendHint')}` : t('localAgent.demo.hint')}</div>
             </>
           ) : activeThread && mergedDetail && latestTurn ? (
@@ -447,7 +508,7 @@ export function GlobalAgentsPage() {
                   modelId={modelId}
                   modelOptions={modelOptions}
                   onModelChange={setModelId}
-                  onManageModels={goAgentSettings}
+                  onManageModels={openAgentSettings}
                   onOpenCapabilities={() => setCapabilitiesOpen(true)}
                   active={active}
                   busy={starting}
@@ -455,6 +516,10 @@ export function GlobalAgentsPage() {
                   disabled={otherThreadRunning}
                   disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
                   contextTokens={contextTokens}
+                  contextBreakdown={contextBreakdown}
+                  onCompressContext={handleCompressContext}
+                  compressingContext={compressingContext}
+                  canCompressContext={Boolean(latestTurn && !active)}
                   contextWindow={contextWindow}
                   runStep={runStep}
                 />
@@ -479,7 +544,7 @@ export function GlobalAgentsPage() {
                   modelId={modelId}
                   modelOptions={modelOptions}
                   onModelChange={setModelId}
-                  onManageModels={goAgentSettings}
+                  onManageModels={openAgentSettings}
                   onOpenCapabilities={() => setCapabilitiesOpen(true)}
                   active={false}
                   busy={starting}
@@ -487,6 +552,10 @@ export function GlobalAgentsPage() {
                   disabled={otherThreadRunning}
                   disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
                   contextTokens={contextTokens}
+                  contextBreakdown={contextBreakdown}
+                  onCompressContext={handleCompressContext}
+                  compressingContext={compressingContext}
+                  canCompressContext={Boolean(latestTurn && !active)}
                   contextWindow={contextWindow}
                   autoFocus
                 />

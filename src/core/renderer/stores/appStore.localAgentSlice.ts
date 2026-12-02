@@ -1,19 +1,5 @@
 import type { StateCreator } from 'zustand'
-import {
-  type LocalAgentApprovalRequest,
-  type LocalAgentConfig,
-  type LocalAgentImportResult,
-  type LocalAgentImportSource,
-  type LocalAgentRespondApprovalRequest,
-  type LocalAgentRunDetail,
-  type LocalAgentRunEvent,
-  type LocalAgentRunStatus,
-  type LocalAgentRunSummary,
-  type LocalAgentStartRunRequest,
-  type LocalAgentStartRunResult,
-  type LocalAgentUndoResult,
-  normalizeLocalAgentConfig,
-} from '../../shared/localAgent/types'
+import { type LocalAgentRunDetail, type LocalAgentRunEvent, type LocalAgentRunStatus, type LocalAgentRunSummary, type LocalAgentStartRunRequest, type LocalAgentStartRunResult, type LocalAgentUndoResult, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import type { AppState } from './appStore.types'
 
 export type LocalAgentSlice = Pick<
@@ -23,8 +9,8 @@ export type LocalAgentSlice = Pick<
   | 'localAgentRunsByProjectId'
   | 'localAgentThreadTurns'
   | 'localAgentThreadKey'
-  | 'localAgentApprovalByRunId'
   | 'localAgentBusyProjectId'
+  | 'localAgentCompressProgress'
   | 'loadLocalAgentConfig'
   | 'saveLocalAgentConfig'
   | 'importLocalAgentModels'
@@ -32,7 +18,7 @@ export type LocalAgentSlice = Pick<
   | 'loadLocalAgentThread'
   | 'startLocalAgentRun'
   | 'cancelLocalAgentRun'
-  | 'respondLocalAgentApproval'
+  | 'compressLocalAgentContext'
   | 'undoLocalAgentRun'
   | 'applyLocalAgentEvent'
   | 'clearLocalAgentThread'
@@ -43,7 +29,7 @@ export function localAgentThreadKey(projectId: string, threadId: string): string
 }
 
 function isFinalStatus(status: LocalAgentRunStatus): boolean {
-  return status === 'success' || status === 'failed' || status === 'cancelled' || status === 'undone'
+  return status === 'success' || status === 'failed' || status === 'cancelled' || status === 'undone' || status === 'max-steps'
 }
 
 function patchSummary(summary: LocalAgentRunSummary, patch: Partial<LocalAgentRunSummary>): LocalAgentRunSummary {
@@ -86,12 +72,35 @@ function upsertThreadMessage(turns: LocalAgentRunDetail[], runId: string, messag
   return changed ? next : turns
 }
 
+type StreamingMessageEvent = Extract<LocalAgentRunEvent, { kind: 'message-delta' }>
+
+/** 流式快照整条覆盖：中途挂载页面或丢事件也不会拼错文本，结束时由 message 事件再收敛一次。 */
+function patchStreamingMessage(turns: LocalAgentRunDetail[], runId: string, event: StreamingMessageEvent): LocalAgentRunDetail[] {
+  let changed = false
+  const next = turns.map((turn) => {
+    if (turn.summary.id !== runId) return turn
+    changed = true
+    const index = turn.messages.findIndex((item) => item.id === event.messageId)
+    const patch: Partial<LocalAgentRunDetail['messages'][number]> = {
+      content: event.content,
+      reasoning: event.reasoning || undefined,
+      stream: event.tool ? { ...event.tool } : undefined,
+    }
+    const messages =
+      index >= 0 ? turn.messages.map((item, itemIndex) => (itemIndex === index ? { ...item, ...patch } : item)) : [...turn.messages, { id: event.messageId, role: 'assistant' as const, at: event.at, content: event.content, reasoning: event.reasoning || undefined, stream: event.tool ? { ...event.tool } : undefined }]
+    return { ...turn, messages }
+  })
+  return changed ? next : turns
+}
+
 function statusPatchFromEvent(event: Extract<LocalAgentRunEvent, { kind: 'status' }>): Partial<LocalAgentRunSummary> {
   const patch: Partial<LocalAgentRunSummary> = { status: event.status }
   if (typeof event.step === 'number') patch.step = event.step
+  if (typeof event.maxSteps === 'number') patch.maxSteps = event.maxSteps
   if (event.error !== undefined) patch.error = event.error
   if (typeof event.changeCount === 'number') patch.changeCount = event.changeCount
   if (event.contextTokens !== undefined) patch.contextTokens = event.contextTokens
+  if (event.contextBreakdown !== undefined) patch.contextBreakdown = event.contextBreakdown
   if (isFinalStatus(event.status)) patch.pendingApproval = undefined
   if (isFinalStatus(event.status) && event.status !== 'undone') patch.endedAt = Date.now()
   return patch
@@ -103,8 +112,8 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
   localAgentRunsByProjectId: {},
   localAgentThreadTurns: [],
   localAgentThreadKey: null,
-  localAgentApprovalByRunId: {},
   localAgentBusyProjectId: null,
+  localAgentCompressProgress: null,
 
   loadLocalAgentConfig: async () => {
     const config = await window.electronAPI.getLocalAgentConfig()
@@ -161,16 +170,15 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
     return await window.electronAPI.cancelLocalAgentRun(projectId)
   },
 
-  respondLocalAgentApproval: async (request: LocalAgentRespondApprovalRequest) => {
-    const ok = await window.electronAPI.respondLocalAgentApproval(request)
-    if (ok) {
-      set((state) => {
-        const next = { ...state.localAgentApprovalByRunId }
-        delete next[request.runId]
-        return { localAgentApprovalByRunId: next }
-      })
+  compressLocalAgentContext: async (projectId, threadId) => {
+    set({ localAgentCompressProgress: null })
+    try {
+      const result = await window.electronAPI.compressLocalAgentContext(projectId, threadId)
+      if (result.ok) await Promise.all([get().loadLocalAgentThread(projectId, threadId), get().loadLocalAgentRuns(projectId)])
+      return result
+    } finally {
+      set({ localAgentCompressProgress: null })
     }
-    return ok
   },
 
   undoLocalAgentRun: async (projectId, runId): Promise<LocalAgentUndoResult> => {
@@ -196,10 +204,12 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
       const threadProjectId = state.localAgentThreadTurns[0]?.summary.projectId ?? null
       const threadMatches = threadProjectId === event.projectId
 
+      if (event.kind === 'compress-progress') {
+        return { localAgentCompressProgress: { projectId: event.projectId, threadId: event.threadId, content: event.content } }
+      }
+
       if (event.kind === 'status') {
         const patch = statusPatchFromEvent(event)
-        const nextApprovals = { ...state.localAgentApprovalByRunId }
-        if (isFinalStatus(event.status)) delete nextApprovals[event.runId]
         return {
           localAgentRuns: patchRunList(state.localAgentRuns, event.runId, patch),
           localAgentRunsByProjectId: {
@@ -207,7 +217,6 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
             [event.projectId]: patchRunList(state.localAgentRunsByProjectId[event.projectId] ?? [], event.runId, patch),
           },
           localAgentThreadTurns: threadMatches ? patchThreadTurns(state.localAgentThreadTurns, event.runId, patch) : state.localAgentThreadTurns,
-          localAgentApprovalByRunId: nextApprovals,
         }
       }
 
@@ -217,23 +226,13 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
         }
       }
 
-      if (event.kind === 'approval') {
-        const approval: LocalAgentApprovalRequest = event.approval
-        const patch: Partial<LocalAgentRunSummary> = { status: 'waiting-approval' }
+      if (event.kind === 'message-delta') {
         return {
-          localAgentApprovalByRunId: { ...state.localAgentApprovalByRunId, [event.runId]: approval },
-          localAgentRuns: patchRunList(state.localAgentRuns, event.runId, patch),
-          localAgentRunsByProjectId: {
-            ...state.localAgentRunsByProjectId,
-            [event.projectId]: patchRunList(state.localAgentRunsByProjectId[event.projectId] ?? [], event.runId, patch),
-          },
-          localAgentThreadTurns: threadMatches ? patchThreadTurns(state.localAgentThreadTurns, event.runId, patch) : state.localAgentThreadTurns,
+          localAgentThreadTurns: threadMatches ? patchStreamingMessage(state.localAgentThreadTurns, event.runId, event) : state.localAgentThreadTurns,
         }
       }
 
-      const nextApprovals = { ...state.localAgentApprovalByRunId }
-      delete nextApprovals[event.runId]
-      return { localAgentApprovalByRunId: nextApprovals }
+      return {}
     })
   },
 

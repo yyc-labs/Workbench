@@ -1,4 +1,5 @@
-import type { LocalAgentMainToWorker, LocalAgentWorkerToMain } from '../protocol'
+import { randomUUID } from 'node:crypto'
+import type { LocalAgentAppToolResult, LocalAgentMainToWorker, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerToMain } from '../protocol'
 import { createProjectRuntime, type ProjectRuntime } from './project-runtime'
 
 type ParentPortLike = {
@@ -12,9 +13,66 @@ if (!parentPort) {
 }
 
 let runtime: ProjectRuntime | null = null
+const pendingAppToolCalls = new Map<string, { resolve: (result: LocalAgentAppToolResult) => void }>()
+const pendingCommandCalls = new Map<string, (result: LocalAgentRunCommandResult) => void>()
 
 function post(message: LocalAgentWorkerToMain): void {
   parentPort?.postMessage(message)
+}
+
+/** app 工具在主进程执行：发请求并等待结果。 */
+function callAppTool(name: string, args: Record<string, unknown>): Promise<LocalAgentAppToolResult> {
+  return new Promise<LocalAgentAppToolResult>((resolve) => {
+    const callId = randomUUID()
+    pendingAppToolCalls.set(callId, { resolve })
+    post({ type: 'app-tool-call', callId, name, args })
+  })
+}
+
+function settleAppToolCall(callId: string, result: LocalAgentAppToolResult): void {
+  const pending = pendingAppToolCalls.get(callId)
+  if (!pending) return
+  pendingAppToolCalls.delete(callId)
+  pending.resolve(result)
+}
+
+function rejectPendingAppToolCalls(): void {
+  for (const [callId, pending] of pendingAppToolCalls) {
+    pending.resolve({ ok: false, summary: 'App tool call was cancelled.', error: 'cancelled', code: 'CANCELLED' })
+    pendingAppToolCalls.delete(callId)
+  }
+}
+
+function cancelledCommandResult(): LocalAgentRunCommandResult {
+  return { exitCode: null, stdout: '', stderr: '', truncated: false, timedOut: false, cancelled: true, durationMs: 0 }
+}
+
+/** Approved run_command: executed by the main-process shell pool. */
+function runCommand(request: LocalAgentRunCommandRequest, signal: AbortSignal): Promise<LocalAgentRunCommandResult> {
+  const callId = randomUUID()
+  return new Promise<LocalAgentRunCommandResult>((resolve) => {
+    const settle = (result: LocalAgentRunCommandResult) => {
+      pendingCommandCalls.delete(callId)
+      signal.removeEventListener('abort', onAbort)
+      resolve(result)
+    }
+    const onAbort = () => post({ type: 'run-command-cancel', callId })
+    pendingCommandCalls.set(callId, settle)
+    if (signal.aborted) {
+      onAbort()
+      settle(cancelledCommandResult())
+      return
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    post({ type: 'run-command', callId, request })
+  })
+}
+
+function rejectPendingCommandCalls(): void {
+  for (const [callId, settle] of pendingCommandCalls) {
+    pendingCommandCalls.delete(callId)
+    settle(cancelledCommandResult())
+  }
 }
 
 function fatal(error: unknown): void {
@@ -41,6 +99,8 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
         userDataPath: init.userDataPath,
         emitEvent: (event) => post({ type: 'event', event }),
         postApproval: (approval) => post({ type: 'approval-request', approval }),
+        callAppTool,
+        runCommand,
       })
       post({ type: 'ready' })
       return
@@ -64,11 +124,25 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
       return
     }
     case 'approval-response': {
-      runtime?.resolveApproval(message.approvalId, message.approved)
+      runtime?.resolveApproval(message.approvalId, message.approved, message.remember)
+      return
+    }
+    case 'app-tool-result': {
+      settleAppToolCall(message.callId, message.result)
+      return
+    }
+    case 'run-command-result': {
+      pendingCommandCalls.get(message.callId)?.(message.result)
+      return
+    }
+    case 'config-update': {
+      runtime?.setMaxSteps(message.maxSteps)
       return
     }
     case 'shutdown': {
       runtime?.dispose()
+      rejectPendingAppToolCalls()
+      rejectPendingCommandCalls()
       runtime = null
       process.exit(0)
     }

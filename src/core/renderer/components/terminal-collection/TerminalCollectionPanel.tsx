@@ -1,15 +1,16 @@
-import { CircleStop, Eye, EyeOff, ListTree, Loader2, PanelBottom, PanelLeft, PanelRight, PanelTop, Plus, Server, SquareTerminal, TerminalSquare, Trash2, X } from 'lucide-react'
+import { Bot, CircleStop, Eye, EyeOff, ListTree, Loader2, PanelBottom, PanelLeft, PanelRight, PanelTop, Plus, Server, SquareTerminal, TerminalSquare, X } from 'lucide-react'
 import { type CSSProperties, memo, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { FloatingTerminalDock } from '../../../shared/types'
 import type { TerminalProcessKind } from '../../../shared/terminals'
+import type { FloatingTerminalDock } from '../../../shared/types'
+import { useI18n } from '../../i18n'
 import { buildTerminalCollectionModel, type CollectionTerminalItem } from '../../lib/terminalCollectionModel'
 import { TERMINAL_LIST_WIDTH, TERMINAL_PANEL_HEADER_HEIGHT } from '../../lib/terminalViewportSize'
-import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
+import { ConfirmDialog } from '../ConfirmDialog'
 import { Terminal } from '../Terminal'
 import { TerminalTabRenameInput } from '../TerminalTabRenameInput'
-import { ConfirmDialog } from '../ConfirmDialog'
 import { ContextCascader } from '../ui/ContextCascader'
+import { AgentShellMirror } from './AgentShellMirror'
 import { TerminalCollectionProjectPicker } from './TerminalCollectionProjectPicker'
 
 const DOCK_RESIZE_STRIP = 8
@@ -45,6 +46,8 @@ function kindIcon(kind: TerminalProcessKind) {
       return <Server className="h-3 w-3 shrink-0" />
     case 'run':
       return <ListTree className="h-3 w-3 shrink-0" />
+    case 'agent':
+      return <Bot className="h-3 w-3 shrink-0" />
     case 'script':
       return <SquareTerminal className="h-3 w-3 shrink-0" />
     case 'float':
@@ -97,6 +100,7 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
   const runTaskStates = useAppStore((s) => s.runTaskStates)
   const runTaskConfigs = useAppStore((s) => s.runTaskConfigs)
   const showToolbox = useAppStore((s) => s.collectionShowToolbox)
+  const shellPoolSlots = useAppStore((s) => s.shellPoolSlots)
   const activeProjectId = useAppStore((s) => s.collectionActiveProjectId)
   const activeKey = useAppStore((s) => s.collectionActiveKey)
   const pendingTerminals = useAppStore((s) => s.collectionPendingTerminals)
@@ -124,12 +128,14 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
         runTaskConfigs,
         titles: Object.fromEntries(projects.map((project) => [project.id, project.terminalDock?.titles ?? {}])),
         pendingTerminals,
+        agentShells: Object.values(shellPoolSlots),
         ordinalLabels: {
           script: (token) => t('terminalCollection.scriptOrdinal', { n: token }),
           terminal: (token) => t('terminalCollection.terminalOrdinal', { n: token }),
+          agent: (token) => t('terminalCollection.agentOrdinal', { n: token }),
         },
       }),
-    [contextProjectId, inventory, pendingTerminals, projects, processes, runTaskConfigs, runTaskStates, showToolbox, t],
+    [contextProjectId, inventory, pendingTerminals, projects, processes, runTaskConfigs, runTaskStates, shellPoolSlots, showToolbox, t],
   )
 
   const activeGroup = model.groups.find((group) => group.projectId === activeProjectId) ?? model.groups.find((group) => group.projectId === model.activeProjectId) ?? model.groups[0] ?? null
@@ -340,7 +346,7 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
         <div className="relative min-h-0 flex-1 bg-[color:var(--color-background-sunken)]">
           {activeTerminal ? (
             <>
-              <Terminal key={activeTerminal.processKey} projectId={activeTerminal.processKey} variant="soft" />
+              {activeTerminal.kind === 'agent' ? <AgentShellMirror key={activeTerminal.processKey} slotKey={activeTerminal.processKey} fallbackStatus={activeTerminal.status} /> : <Terminal key={activeTerminal.processKey} projectId={activeTerminal.processKey} variant="soft" />}
               {activeTerminal.status === 'starting' && (
                 <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[color:var(--color-card)]">
                   <Loader2 className="h-4 w-4 animate-spin text-[color:var(--color-muted-foreground)]" />
