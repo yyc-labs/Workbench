@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
 import { FolderPlus } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/appStore'
+import { planDroppedPaths } from './projectDropRouting'
 
 function GlobalProjectDropListener() {
   const { t } = useI18n()
@@ -56,22 +57,27 @@ function GlobalProjectDropListener() {
 
       const api = window.electronAPI
       const getPathForFile = typeof api.getPathForFile === 'function' ? api.getPathForFile : undefined
-      const paths = new Set<string>()
+      const droppedPaths: string[] = []
 
       for (const file of files) {
         const fileWithPath = file as File & { path?: string }
         const path = (getPathForFile?.(fileWithPath) || fileWithPath.path || '').trim()
-        if (path) paths.add(path)
+        if (path) droppedPaths.push(path)
       }
 
-      const markdownPath = [...paths].find((path) => /\.(md|markdown)$/i.test(path))
-      if (markdownPath) {
-        // 交给主进程统一路由:存在文件预览独立窗口时定向到独立窗口,否则在主窗口打开
-        await window.electronAPI.routeFilePreviewOpen(markdownPath)
+      // 拖入可直接预览的文件（Markdown、文本、代码、CSV、HTML、图片、PDF、音视频）时，
+      // 直接打开全局文件预览页并展示该文件；其余路径（项目文件夹）仍按原有逻辑添加为项目。
+      const { previewPath, projectPaths } = planDroppedPaths(droppedPaths)
+      if (previewPath) {
+        try {
+          // 交给主进程统一路由：存在文件预览独立窗口时定向到独立窗口，否则在主窗口打开预览页。
+          await window.electronAPI.routeFilePreviewOpen(previewPath)
+        } catch (error) {
+          console.error('[GlobalProjectDropListener] drop open file preview failed:', previewPath, error)
+        }
       }
 
-      for (const path of paths) {
-        if (path === markdownPath) continue
+      for (const path of projectPaths) {
         try {
           await addProject(path)
         } catch (error) {

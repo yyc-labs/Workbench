@@ -1,9 +1,34 @@
 import assert from 'node:assert/strict'
+import Module, { createRequire } from 'node:module'
 import test from 'node:test'
 
-import { loadTsModule } from '../helpers/load-ts-module.mjs'
+import { loadTsModule, resolveFromRepo } from '../helpers/load-ts-module.mjs'
 
 const { runLocalAgentLoop } = loadTsModule('src/core/electron/main/local-agent/react-loop.ts')
+const { buildWireMessages } = loadTsModule('src/core/electron/main/local-agent/llm-client.ts')
+
+const LLM_CLIENT_PATH = resolveFromRepo('src/core/electron/main/local-agent/llm-client.ts')
+const fileRequire = createRequire(resolveFromRepo('index.js'))
+
+/**
+ * react-loop 直接 import llm-client，没有注入点；它转译成 CommonJS 后按属性取函数，
+ * 所以替换 require 缓存里的那份导出即可接管模型响应。
+ */
+function stubChatCompletion(respond) {
+  if (!Module._cache[LLM_CLIENT_PATH]) fileRequire(LLM_CLIENT_PATH)
+  const calls = []
+  Module._cache[LLM_CLIENT_PATH].exports.requestChatCompletion = async (input) => {
+    calls.push(input)
+    return respond(calls.length, input)
+  }
+  return calls
+}
+
+const TEST_MODEL = { id: 'm1', name: 'm1', protocol: 'openai_chat', baseUrl: 'https://example.test/v1', model: 'test-model' }
+
+function reply(overrides) {
+  return { content: '', toolCalls: [], finishReason: 'stop', durationMs: 1, firstTokenMs: 1, ...overrides }
+}
 
 function baseOptions(overrides) {
   const journaled = []
@@ -14,8 +39,7 @@ function baseOptions(overrides) {
       runId: 'r1',
       projectPath: '.',
       locale: 'en-US',
-      model: { id: 'm1', name: 'm1', protocol: 'openai_chat', baseUrl: 'https://example.test/v1', model: 'test-model' },
-      getMaxSteps: () => 10,
+      model: TEST_MODEL,
       maxFileWriteBytes: 1024,
       commandPolicy: 'ask',
       exclusions: { directories: [], files: [] },
@@ -31,6 +55,7 @@ function baseOptions(overrides) {
         journaled.push({ type, data })
       },
       requestApproval: async () => false,
+      askUser: async () => null,
       callAppTool: async () => ({ ok: true, summary: '' }),
       recordChange: async () => undefined,
       ...overrides,
@@ -38,16 +63,159 @@ function baseOptions(overrides) {
   }
 }
 
-test('reaching the step limit soft-stops with max-steps instead of failing', async () => {
-  const { journaled, options } = baseOptions({ getMaxSteps: () => 0 })
-  assert.equal(await runLocalAgentLoop(options), 'max-steps')
-  assert.equal(journaled.at(-1).type, 'run.max-steps')
-  assert.deepEqual(journaled.at(-1).data, { step: 0, maxSteps: 0 })
-})
-
 test('an aborted signal stops as cancelled before calling the model', async () => {
   const controller = new AbortController()
   controller.abort()
   const { options } = baseOptions({ signal: controller.signal })
   assert.equal(await runLocalAgentLoop(options), 'cancelled')
+})
+
+test('carries the model reasoning into the next request without polluting the stored message', async () => {
+  const calls = stubChatCompletion((callNumber) => (callNumber === 1 ? reply({ reasoning: 'I already read the drop listener.', toolCalls: [{ id: 'c1', name: 'app_git_diff', arguments: '{}' }] }) : reply({ content: 'done' })))
+  const persisted = []
+  const { options } = baseOptions({ updateMessage: async (message) => persisted.push({ ...message }) })
+
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  const sent = calls[1].messages.find((message) => message.role === 'assistant' && message.tool_calls)
+  assert.equal(sent.reasoning, 'I already read the drop listener.')
+
+  const uiMessage = persisted.find((message) => message.role === 'assistant')
+  assert.equal(uiMessage.content, '')
+  assert.equal(uiMessage.reasoning, 'I already read the drop listener.')
+})
+
+test('finishes with the model reasoning when it returns neither text nor tool calls', async () => {
+  const calls = stubChatCompletion(() => reply({ reasoning: 'Nothing to change; the behaviour already exists.' }))
+  const { options } = baseOptions()
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  assert.equal(calls.length, 1)
+})
+
+test('nudges identical repeated calls twice and then stops the run', async () => {
+  const emitted = []
+  const calls = stubChatCompletion((callNumber) => (callNumber <= 6 ? reply({ toolCalls: [{ id: `c${callNumber}`, name: 'app_git_diff', arguments: '{}' }] }) : reply({ content: 'done' })))
+  const { options } = baseOptions({ emitMessage: async (message) => emitted.push(message) })
+
+  assert.equal(await runLocalAgentLoop(options), 'stalled')
+  assert.equal(calls.length, 5)
+  assert.equal(emitted.filter((message) => message.id.startsWith('system-stall-nudge')).length, 2)
+  assert.equal(emitted.filter((message) => message.role === 'system' && !message.id.startsWith('system-stall-nudge')).length, 1)
+})
+
+test('nudges after eight read-only steps and stops on the third trigger', async () => {
+  const emitted = []
+  const calls = stubChatCompletion((callNumber) => (callNumber <= 30 ? reply({ toolCalls: [{ id: `c${callNumber}`, name: 'app_git_diff', arguments: JSON.stringify({ files: callNumber }) }] }) : reply({ content: 'done' })))
+  const { options } = baseOptions({ emitMessage: async (message) => emitted.push(message) })
+
+  assert.equal(await runLocalAgentLoop(options), 'stalled')
+  assert.equal(calls.length, 24)
+  assert.equal(emitted.filter((message) => message.id.startsWith('system-stall-nudge')).length, 2)
+})
+
+test('productive steps keep the no-progress counter from firing', async () => {
+  const emitted = []
+  const calls = stubChatCompletion((callNumber) => (callNumber <= 20 ? reply({ toolCalls: [{ id: `w${callNumber}`, name: 'app_start_run_task', arguments: JSON.stringify({ taskId: callNumber }) }] }) : reply({ content: 'done' })))
+  const { options } = baseOptions({ emitMessage: async (message) => emitted.push(message) })
+
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  assert.equal(calls.length, 21)
+  assert.equal(emitted.filter((message) => message.id.startsWith('system-stall')).length, 0)
+})
+
+test('reports how many messages were actually sent to the model', async () => {
+  const statuses = []
+  stubChatCompletion((callNumber) => (callNumber === 1 ? reply({ toolCalls: [{ id: 'c1', name: 'app_git_diff', arguments: '{}' }] }) : reply({ content: 'done' })))
+  const { options } = baseOptions({ setStatus: async (_status, extra) => statuses.push(extra ?? {}) })
+
+  await runLocalAgentLoop(options)
+  const last = statuses.at(-1)
+  assert.equal(typeof last.sentMessages, 'number')
+  assert.equal(last.totalMessages, last.sentMessages)
+})
+
+test('drops whole rounds instead of cutting inside a tool result', async () => {
+  const calls = stubChatCompletion((callNumber) => (callNumber <= 5 ? reply({ toolCalls: [{ id: `c${callNumber}`, name: 'app_git_diff', arguments: JSON.stringify({ call: callNumber }) }] }) : reply({ content: 'done' })))
+  const { options } = baseOptions({
+    model: { ...TEST_MODEL, contextWindow: 1_000 },
+    callAppTool: async () => ({ ok: true, summary: 's', data: { blob: 'y'.repeat(1_500) } }),
+  })
+
+  await runLocalAgentLoop(options)
+  const request = calls.at(-1).messages
+  assert.ok(request.length < 12, `expected trimming to drop history, got ${request.length} messages`)
+  assert.notEqual(request[2].role, 'tool')
+})
+
+test('merges reasoning into the wire content only when building the request', () => {
+  const wire = buildWireMessages([
+    { role: 'assistant', content: '', reasoning: 'plan', tool_calls: [] },
+    { role: 'assistant', content: 'answer', reasoning: 'plan2' },
+    { role: 'assistant', content: 'plain' },
+  ])
+  assert.equal(wire[0].content, 'plan')
+  assert.equal(wire[0].reasoning, undefined)
+  assert.equal(wire[1].content, 'plan2\n\nanswer')
+  assert.equal(wire[2].content, 'plain')
+})
+
+test('ask_user hands every question to the user and returns per-question answers to the model', async () => {
+  const asked = []
+  const calls = stubChatCompletion((callNumber) =>
+    callNumber === 1
+      ? reply({
+          toolCalls: [
+            {
+              id: 'q1',
+              name: 'ask_user',
+              arguments: JSON.stringify({
+                questions: [
+                  { question: '拖进哪里？', options: ['拖进主窗口', '拖进文件树'] },
+                  { question: '保留哪些改动？', options: ['只保留标记', '保留两边'], multiple: true },
+                ],
+              }),
+            },
+          ],
+        })
+      : reply({ content: 'done' }),
+  )
+  const { options } = baseOptions({
+    askUser: async (input) => {
+      asked.push(input)
+      return [['拖进主窗口'], ['只保留标记', '保留两边']]
+    },
+  })
+
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  assert.deepEqual(asked, [
+    {
+      questions: [
+        { question: '拖进哪里？', options: ['拖进主窗口', '拖进文件树'] },
+        { question: '保留哪些改动？', options: ['只保留标记', '保留两边'], multiple: true },
+      ],
+    },
+  ])
+  const toolMessage = calls[1].messages.find((message) => message.role === 'tool')
+  assert.match(toolMessage.content, /拖进主窗口/)
+  assert.match(toolMessage.content, /保留两边/)
+})
+
+test('skipping the questions tells the model to decide instead of looping back', async () => {
+  const calls = stubChatCompletion((callNumber) => (callNumber === 1 ? reply({ toolCalls: [{ id: 'q1', name: 'ask_user', arguments: JSON.stringify({ questions: [{ question: '拖进哪里？', options: ['甲', '乙'] }] }) }] }) : reply({ content: 'done' })))
+  const { options } = baseOptions({ askUser: async () => null })
+
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  const toolMessage = calls[1].messages.find((message) => message.role === 'tool')
+  assert.match(toolMessage.content, /"answered":false/)
+})
+
+test('running tool messages expose the command or path before the result lands', async () => {
+  const emitted = []
+  stubChatCompletion((callNumber) => (callNumber === 1 ? reply({ toolCalls: [{ id: 'c1', name: 'app_git_diff', arguments: JSON.stringify({ path: 'src/a.ts' }) }] }) : reply({ content: 'done' })))
+  const { options } = baseOptions({
+    emitMessage: async (message) => emitted.push({ ...message, tool: message.tool ? { ...message.tool } : null }),
+  })
+
+  await runLocalAgentLoop(options)
+  const running = emitted.find((message) => message.role === 'tool' && message.tool?.status === 'running')
+  assert.equal(running.tool.target, 'src/a.ts')
 })

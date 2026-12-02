@@ -247,7 +247,7 @@ export function AgentConversation({ detail, projectPath, approval, onApprovalDec
             <p className="whitespace-pre-wrap break-words text-sm leading-6 text-[color:var(--color-foreground)]">{detail.summary.error}</p>
           </div>
         ) : null}
-        {approval ? <ApprovalCard request={approval} onDecision={onApprovalDecision} /> : null}
+        {approval && approval.kind !== 'question' ? <ApprovalCard request={approval} onDecision={onApprovalDecision} /> : null}
         {!approval && status === 'running' && !streamTool && !streamingTail ? (
           <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-[color:var(--color-muted-foreground)]">
             <span className="flex items-center gap-1">

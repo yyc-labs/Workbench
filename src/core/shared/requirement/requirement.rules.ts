@@ -11,6 +11,12 @@ import type { Requirement, RequirementScheduleMode, RequirementStatus } from '..
 
 export const REQUIREMENT_DIR_NAME = 'requirements'
 export const REQUIREMENT_DIR_IGNORE_FILE_NAME = '.gitignore'
+/**
+ * Reserved agent id for dispatching into the built-in local agent.
+ * Unlike CLI profiles this id never reaches an external binary — it starts a
+ * local agent run and stores the bound thread id on the dispatch record.
+ */
+export const REQUIREMENT_LOCAL_AGENT_ID = 'local-agent'
 /** Ignore everything in the directory except the ignore file itself. */
 export const REQUIREMENT_DIR_IGNORE_CONTENT = '*\n!.gitignore\n'
 

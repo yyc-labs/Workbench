@@ -10,7 +10,6 @@ export interface LocalAgentWorkerInit {
 
 export interface LocalAgentWorkerStartRequest {
   model: LocalAgentModelConfig
-  maxSteps: number
   maxFileWriteBytes: number
   commandPolicy: LocalAgentCommandPolicy
   exclusions: AgentExclusions
@@ -29,10 +28,9 @@ export type LocalAgentMainToWorker =
   | { type: 'init'; init: LocalAgentWorkerInit }
   | { type: 'start'; request: LocalAgentWorkerStartRequest }
   | { type: 'cancel' }
-  | { type: 'approval-response'; approvalId: string; approved: boolean; remember?: boolean }
+  | { type: 'approval-response'; approvalId: string; approved: boolean; remember?: boolean; answers?: string[][] }
   | { type: 'app-tool-result'; callId: string; result: LocalAgentAppToolResult }
   | { type: 'run-command-result'; callId: string; result: LocalAgentRunCommandResult }
-  | { type: 'config-update'; maxSteps: number }
   | { type: 'shutdown' }
 
 export interface LocalAgentAppToolInput {

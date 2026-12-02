@@ -4,11 +4,13 @@ import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
 const { LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS, buildLocalAgentToolPromptSection } = loadTsModule('src/core/electron/main/local-agent/tools/specs.ts')
+const { LOCAL_AGENT_TOOL_DESCRIPTORS } = loadTsModule('src/core/shared/localAgent/types.ts')
+const { localAgentMessages } = loadTsModule('src/core/renderer/i18n/messages/localAgent.ts')
 
 test('tool specs have unique names and every app tool is registered', () => {
   const names = LOCAL_AGENT_TOOL_SPECS.map((spec) => spec.name)
   assert.equal(new Set(names).size, names.length)
-  for (const name of ['list_files', 'read_file', 'search_text', 'write_file', 'replace_in_file', 'run_command', 'app_git_diff', 'app_read_requirement', 'app_search_transcripts', 'app_list_run_tasks', 'app_start_run_task', 'app_stop_run_task', 'app_get_run_task_output']) {
+  for (const name of ['list_files', 'read_file', 'search_text', 'write_file', 'replace_in_file', 'run_command', 'ask_user', 'app_git_diff', 'app_read_requirement', 'app_search_transcripts', 'app_list_run_tasks', 'app_start_run_task', 'app_stop_run_task', 'app_get_run_task_output']) {
     assert.ok(names.includes(name), `missing tool spec: ${name}`)
   }
 })
@@ -31,4 +33,16 @@ test('system prompt section is generated from prompt notes', () => {
   }
   assert.ok(section.includes('app_git_diff:'))
   assert.ok(section.includes('app_search_transcripts:'))
+})
+
+test('every tool descriptor has a title and description in both locales', () => {
+  for (const locale of ['en-US', 'zh-CN']) {
+    const tools = localAgentMessages[locale].localAgent.tools
+    for (const descriptor of LOCAL_AGENT_TOOL_DESCRIPTORS) {
+      const entry = tools[descriptor.name]
+      assert.ok(entry, `${locale} is missing localAgent.tools.${descriptor.name}`)
+      assert.ok(entry.title?.trim(), `${locale} is missing localAgent.tools.${descriptor.name}.title`)
+      assert.ok(entry.description?.trim(), `${locale} is missing localAgent.tools.${descriptor.name}.description`)
+    }
+  }
 })

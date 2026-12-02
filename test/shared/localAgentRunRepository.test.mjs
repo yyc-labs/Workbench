@@ -20,7 +20,6 @@ function summary() {
     modelName: 'm',
     model: 'm',
     step: 0,
-    maxSteps: 10,
     startedAt: 1,
     endedAt: null,
     error: null,

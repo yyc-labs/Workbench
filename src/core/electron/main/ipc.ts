@@ -31,6 +31,7 @@ export const IPC = {
   LOCAL_AGENT_IMPORT_MODELS: 'local-agent:import-models',
   LOCAL_AGENT_LIST_RUNS: 'local-agent:list-runs',
   LOCAL_AGENT_GET_THREAD: 'local-agent:get-thread',
+  LOCAL_AGENT_GET_RUN_CONTEXT: 'local-agent:get-run-context',
   LOCAL_AGENT_START_RUN: 'local-agent:start-run',
   LOCAL_AGENT_CANCEL_RUN: 'local-agent:cancel-run',
   LOCAL_AGENT_COMPRESS_CONTEXT: 'local-agent:compress-context',

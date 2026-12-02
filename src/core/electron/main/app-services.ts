@@ -6,6 +6,7 @@ import path, { dirname, join } from 'node:path'
 import { app, BrowserWindow, dialog, Notification, shell } from 'electron'
 import { agentLaunchCli, buildAgentLaunchProfile } from '../../shared/agentHistory/agentLaunch'
 import { isCliTool } from '../../shared/aiRuntimeProfiles'
+import { DEFAULT_LOCAL_AGENT_CONFIG, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { projectIdFromPath } from '../../shared/rules'
 import { getEffectiveRunTasks } from '../../shared/runTasks'
 import type { AiRuntimeProfile, AppConfig, BrowserScreenshotViewerPayload, Capability, TranscriptImportedEvent } from '../../shared/types'
@@ -257,6 +258,14 @@ export function createAppServices(options: AppServicesOptions) {
             passProjectPath: false,
           }
       return runtimeService.startRuntime(input.projectId, target.path, profile, cli)
+    },
+    // Built-in agent dispatch: starts a local run instead of an external CLI, so the
+    // renderer can bind the requirement to a real chat id (no handoff file involved).
+    startLocalAgentRun: async (input) => {
+      const localConfig = normalizeLocalAgentConfig(options.loadConfig().localAgent ?? DEFAULT_LOCAL_AGENT_CONFIG)
+      const modelId = input.modelId || localConfig.activeModelId || localConfig.models.find((model) => model.enabled !== false)?.id || ''
+      const result = await localAgentService.startRun({ projectId: input.projectId, threadId: input.threadId, modelId, prompt: input.prompt })
+      return result.ok ? { ok: true, threadId: result.threadId } : { ok: false, error: result.error }
     },
     emitFilesChanged: (projectId) => {
       options.getMainWindow()?.webContents.send(IPC.REQUIREMENT_FILES_CHANGED, { projectId })

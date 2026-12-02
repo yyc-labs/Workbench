@@ -61,7 +61,7 @@ export function AgentToolCard({ tool, flat = false }: { tool: LocalAgentToolInfo
             <span className={`shrink-0 text-[10px] ${statusColor(tool.status)}`}>{t(localAgentToolStatusKey(tool.status))}</span>
             {tool.exitCode !== undefined && tool.exitCode !== null ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">exit {tool.exitCode}</span> : null}
           </span>
-          {tool.target ? <span className="mt-0.5 block truncate font-mono text-[11px] text-[color:var(--color-muted-foreground)]">{tool.target}</span> : null}
+          {tool.target ? <span className="mt-0.5 line-clamp-2 block font-mono text-[11px] leading-4 break-all text-[color:var(--color-muted-foreground)]">{tool.target}</span> : null}
           {tool.summary ? <span className="mt-0.5 line-clamp-2 block text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.summary}</span> : null}
         </span>
         <span className="flex shrink-0 items-center gap-1 text-[10px] text-[color:var(--color-muted-foreground)]">

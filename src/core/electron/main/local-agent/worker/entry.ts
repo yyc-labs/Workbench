@@ -124,7 +124,7 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
       return
     }
     case 'approval-response': {
-      runtime?.resolveApproval(message.approvalId, message.approved, message.remember)
+      runtime?.resolveApproval(message.approvalId, message.approved, message.remember, message.answers)
       return
     }
     case 'app-tool-result': {
@@ -133,10 +133,6 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
     }
     case 'run-command-result': {
       pendingCommandCalls.get(message.callId)?.(message.result)
-      return
-    }
-    case 'config-update': {
-      runtime?.setMaxSteps(message.maxSteps)
       return
     }
     case 'shutdown': {

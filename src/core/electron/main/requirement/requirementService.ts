@@ -2,7 +2,19 @@ import { randomBytes } from 'node:crypto'
 import { buildExcerpt, extractRequirementLinks } from '../../../shared/requirement/requirement.frontmatter'
 import { buildRequirementId, buildRequirementPrompt, canMoveRequirementStatus, isSafeRequirementId, requirementFilePath, resolveScheduleAt } from '../../../shared/requirement/requirement.rules'
 import type { AppConfig } from '../../../shared/types'
-import type { Requirement, RequirementCreatePayload, RequirementDispatchPayload, RequirementDispatchResult, RequirementGenerateMetaRequest, RequirementGenerateMetaResult, RequirementScheduleMode, RequirementStatus, RequirementSummary, RequirementUpdatePayload } from '../../../shared/types/requirement'
+import type {
+  Requirement,
+  RequirementCreatePayload,
+  RequirementDispatchMechanism,
+  RequirementDispatchPayload,
+  RequirementDispatchResult,
+  RequirementGenerateMetaRequest,
+  RequirementGenerateMetaResult,
+  RequirementScheduleMode,
+  RequirementStatus,
+  RequirementSummary,
+  RequirementUpdatePayload,
+} from '../../../shared/types/requirement'
 import { cancelRequirementGenerate, generateRequirementMeta } from './requirementGenerate'
 import type { RequirementRepository } from './requirementRepository'
 
@@ -14,6 +26,8 @@ export interface RequirementServiceDependencies {
   loadConfig: () => AppConfig
   /** Same delivery chain as the agent-history handoff; absent means manual-only dispatch. */
   startTargetRuntime?: (input: { projectId: string; agent: string; initialPrompt: string }) => Promise<boolean>
+  /** Built-in agent dispatch: starts a local run and returns the chat id we bind to the requirement. */
+  startLocalAgentRun?: (input: { projectId: string; threadId?: string; modelId?: string; prompt: string }) => Promise<{ ok: true; threadId: string } | { ok: false; error: string }>
   emitFilesChanged: (projectId: string) => void
 }
 
@@ -242,7 +256,23 @@ export function createRequirementService(deps: RequirementServiceDependencies): 
 
       let launched = false
       let error: string | null = null
-      if (deps.startTargetRuntime) {
+      let threadId: string | undefined
+      if (payload.via === 'local-agent') {
+        // Built-in agent: no external process and no handoff file — the run is the delivery,
+        // and its chat id becomes the requirement's binding target.
+        if (deps.startLocalAgentRun) {
+          try {
+            const result = await deps.startLocalAgentRun({ projectId: targetProjectId, threadId: payload.threadId, modelId: payload.modelId, prompt })
+            launched = result.ok
+            if (result.ok) threadId = result.threadId
+            else error = result.error
+          } catch (dispatchError) {
+            error = dispatchError instanceof Error ? dispatchError.message : String(dispatchError)
+          }
+        } else {
+          error = 'Built-in agent runtime is unavailable; copy the prompt instead.'
+        }
+      } else if (deps.startTargetRuntime) {
         try {
           launched = await deps.startTargetRuntime({ projectId: targetProjectId, agent: payload.agent, initialPrompt: prompt })
         } catch (dispatchError) {
@@ -253,15 +283,16 @@ export function createRequirementService(deps: RequirementServiceDependencies): 
       }
       if (!launched && !error) error = 'Runtime did not start; copy the prompt instead.'
 
-      // Same delivery as the handoff's prompt-injection: the CLI starts with the brief as its first prompt.
+      // External CLI keeps prompt-injection semantics; the built-in agent binds its chat id instead.
+      const mechanism: RequirementDispatchMechanism = launched ? (payload.via === 'local-agent' ? 'local-agent' : 'prompt-injection') : 'manual'
       const saved = await persist({
         ...requirement,
         status: launched ? 'dispatched' : requirement.status,
-        dispatch: { agent: payload.agent, targetProjectId, mechanism: launched ? 'prompt-injection' : 'manual', launched, packagePath, dispatchedAt: Date.now() },
+        dispatch: { agent: payload.agent, targetProjectId, mechanism, launched, packagePath, dispatchedAt: Date.now(), ...(threadId ? { threadId } : {}) },
         updatedAt: Date.now(),
       })
 
-      return { ok: launched, requirement: saved, prompt, packagePath, launched, mechanism: saved.dispatch?.mechanism ?? 'manual', error }
+      return { ok: launched, requirement: saved, prompt, packagePath, launched, mechanism: saved.dispatch?.mechanism ?? 'manual', ...(threadId ? { threadId } : {}), error }
     },
 
     generateMeta: async (request) => await generateRequirementMeta({ loadConfig: deps.loadConfig, getProjectPathById: deps.getProjectPathById }, request),

@@ -42,13 +42,12 @@ export interface LocalAgentConfig {
   /** 独立维护的 Agent 模型清单；导入只复制凭据，不与网关配置联动。 */
   models: LocalAgentModelConfig[]
   activeModelId?: string
-  maxSteps: number
   commandPolicy: LocalAgentCommandPolicy
   maxFileWriteBytes: number
   compression: LocalAgentCompressionConfig
 }
 
-export type LocalAgentRunStatus = 'running' | 'waiting-approval' | 'success' | 'failed' | 'cancelled' | 'undone' | 'max-steps'
+export type LocalAgentRunStatus = 'running' | 'waiting-approval' | 'success' | 'failed' | 'cancelled' | 'undone' | 'stalled'
 
 /** 单次模型调用返回的 token 用量（不同协议字段已归一）。 */
 export interface LocalAgentTokenUsage {
@@ -128,6 +127,11 @@ export type LocalAgentMessageRole = 'user' | 'assistant' | 'tool' | 'system'
 export interface LocalAgentChatMessage {
   role: LocalAgentMessageRole
   content: string
+  /**
+   * 模型本轮的思考内容。存进上下文是为了让它下一轮看得见自己的推理（否则只会读文件的那类模型会反复重查），
+   * 但发请求时才并入 content，界面正文不受影响。
+   */
+  reasoning?: string
   tool_call_id?: string
   tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>
 }
@@ -183,7 +187,6 @@ export interface LocalAgentRunSummary {
   modelName: string
   model: string
   step: number
-  maxSteps: number
   startedAt: number
   endedAt: number | null
   error: string | null
@@ -195,6 +198,10 @@ export interface LocalAgentRunSummary {
   usage?: LocalAgentUsageSummary
   /** 最近一次模型调用的上下文构成；上游未返回 usage 时为空。 */
   contextBreakdown?: LocalAgentContextBreakdown | null
+  /** 最近一次请求实际送出的消息条数；被裁剪时小于 totalMessages。 */
+  sentMessages?: number
+  /** 本次运行到最近一次请求为止的消息总条数。 */
+  totalMessages?: number
   /** 本次运行触发过多少次上下文压缩。 */
   compressionCount?: number
   undoneAt?: number | null
@@ -241,11 +248,12 @@ export type LocalAgentRunEvent =
       runId: string
       status: LocalAgentRunStatus
       step?: number
-      maxSteps?: number
       error?: string | null
       changeCount?: number
       contextTokens?: number | null
       contextBreakdown?: LocalAgentContextBreakdown | null
+      sentMessages?: number
+      totalMessages?: number
     }
   | { kind: 'message'; projectId: string; runId: string; message: LocalAgentMessage }
   /**
@@ -303,9 +311,6 @@ export interface LocalAgentImportResult {
   skipped: string[]
 }
 
-export const DEFAULT_LOCAL_AGENT_MAX_STEPS = 24
-export const MIN_LOCAL_AGENT_MAX_STEPS = 1
-export const MAX_LOCAL_AGENT_MAX_STEPS = 100
 export const DEFAULT_LOCAL_AGENT_MAX_FILE_WRITE_BYTES = 2 * 1024 * 1024
 export const MIN_LOCAL_AGENT_MAX_FILE_WRITE_BYTES = 64 * 1024
 export const MAX_LOCAL_AGENT_MAX_FILE_WRITE_BYTES = 8 * 1024 * 1024
@@ -330,7 +335,6 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   enabled: true,
   models: [],
   activeModelId: undefined,
-  maxSteps: DEFAULT_LOCAL_AGENT_MAX_STEPS,
   commandPolicy: 'ask',
   maxFileWriteBytes: DEFAULT_LOCAL_AGENT_MAX_FILE_WRITE_BYTES,
   compression: DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG,
@@ -341,6 +345,7 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'list_files', source: 'builtin', available: true, parallelizable: true },
   { name: 'read_file', source: 'builtin', available: true, parallelizable: true },
   { name: 'search_text', source: 'builtin', available: true, parallelizable: true },
+  { name: 'ask_user', source: 'builtin', available: true },
   { name: 'write_file', source: 'builtin', available: true },
   { name: 'replace_in_file', source: 'builtin', available: true },
   { name: 'run_command', source: 'builtin', available: true, requiresApproval: true },
@@ -429,7 +434,6 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
     enabled: record.enabled === false ? false : true,
     models,
     activeModelId,
-    maxSteps: clampNumber(record.maxSteps, DEFAULT_LOCAL_AGENT_MAX_STEPS, MIN_LOCAL_AGENT_MAX_STEPS, MAX_LOCAL_AGENT_MAX_STEPS),
     commandPolicy: record.commandPolicy === 'disabled' ? 'disabled' : 'ask',
     maxFileWriteBytes: clampNumber(record.maxFileWriteBytes, DEFAULT_LOCAL_AGENT_MAX_FILE_WRITE_BYTES, MIN_LOCAL_AGENT_MAX_FILE_WRITE_BYTES, MAX_LOCAL_AGENT_MAX_FILE_WRITE_BYTES),
     compression: normalizeLocalAgentCompressionConfig(record.compression),

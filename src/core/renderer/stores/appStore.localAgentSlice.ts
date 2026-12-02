@@ -29,7 +29,7 @@ export function localAgentThreadKey(projectId: string, threadId: string): string
 }
 
 function isFinalStatus(status: LocalAgentRunStatus): boolean {
-  return status === 'success' || status === 'failed' || status === 'cancelled' || status === 'undone' || status === 'max-steps'
+  return status === 'success' || status === 'failed' || status === 'cancelled' || status === 'undone' || status === 'stalled'
 }
 
 function patchSummary(summary: LocalAgentRunSummary, patch: Partial<LocalAgentRunSummary>): LocalAgentRunSummary {
@@ -96,11 +96,12 @@ function patchStreamingMessage(turns: LocalAgentRunDetail[], runId: string, even
 function statusPatchFromEvent(event: Extract<LocalAgentRunEvent, { kind: 'status' }>): Partial<LocalAgentRunSummary> {
   const patch: Partial<LocalAgentRunSummary> = { status: event.status }
   if (typeof event.step === 'number') patch.step = event.step
-  if (typeof event.maxSteps === 'number') patch.maxSteps = event.maxSteps
   if (event.error !== undefined) patch.error = event.error
   if (typeof event.changeCount === 'number') patch.changeCount = event.changeCount
   if (event.contextTokens !== undefined) patch.contextTokens = event.contextTokens
   if (event.contextBreakdown !== undefined) patch.contextBreakdown = event.contextBreakdown
+  if (typeof event.sentMessages === 'number') patch.sentMessages = event.sentMessages
+  if (typeof event.totalMessages === 'number') patch.totalMessages = event.totalMessages
   if (isFinalStatus(event.status)) patch.pendingApproval = undefined
   if (isFinalStatus(event.status) && event.status !== 'undone') patch.endedAt = Date.now()
   return patch

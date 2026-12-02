@@ -1,8 +1,8 @@
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Children, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { useI18n } from '../../i18n'
 import { useFloatingAnchorRect } from '../../hooks/useFloatingAnchorRect'
+import { useI18n } from '../../i18n'
 import { Tooltip } from '../ui/tooltip'
 
 type CollapsedSidebarRailProps = {
@@ -16,6 +16,8 @@ type CollapsedSidebarRailProps = {
   children?: ReactNode
   /** 宿主容器被隐藏但组件仍挂载时（如 Detail 的非激活 pane），悬浮卡必须退出 portal，否则会盖在其他内容上。 */
   visible?: boolean
+  /** 悬浮到内容区上：占位列不参与布局时由外层定位；卡片本身仍可点，空白处放行底层滚动/点击。 */
+  overlay?: boolean
 }
 
 /**
@@ -23,12 +25,12 @@ type CollapsedSidebarRailProps = {
  * 展开按钮卡恒在轨道列绝对垂直中线（上下行等高 1fr）；条目均分两卡，奇数时下方多一个，无条目的卡不渲染。
  * 卡片本体 portal 到 body 按占位列矩形做 fixed 渲染，阴影不再被 overflow-hidden / contain 祖先链截断。
  */
-export function CollapsedSidebarRail({ expandLabel, onExpand, side = 'left', className, children, visible = true }: CollapsedSidebarRailProps) {
+export function CollapsedSidebarRail({ expandLabel, onExpand, side = 'left', className, children, visible = true, overlay = false }: CollapsedSidebarRailProps) {
   const { t } = useI18n()
   const ExpandIcon = side === 'left' ? ChevronRight : ChevronLeft
   const items = Children.toArray(children).filter(Boolean)
   const splitIndex = Math.floor(items.length / 2)
-  const cardClass = 'flex min-h-0 flex-col items-center gap-1 rounded-[22px] border border-[color:var(--color-border)]/60 bg-[color:var(--color-popover)] px-1.5 py-2 shadow-[var(--shadow-popover)] backdrop-blur-md'
+  const cardClass = `flex min-h-0 flex-col items-center gap-1 rounded-[22px] border border-[color:var(--color-border)]/60 bg-[color:var(--color-popover)] px-1.5 py-2 shadow-[var(--shadow-popover)] backdrop-blur-md ${overlay ? 'pointer-events-auto' : ''}`
   const itemsCardClass = `${cardClass} max-h-full overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`
   const topItems = items.slice(0, splitIndex)
   const bottomItems = items.slice(splitIndex)
@@ -39,8 +41,8 @@ export function CollapsedSidebarRail({ expandLabel, onExpand, side = 'left', cla
       <div ref={ref} className={`h-full min-h-0 ${className ?? ''}`} aria-hidden="true" />
       {visible && rect
         ? createPortal(
-            <div className="fixed" style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, zIndex: 40 }}>
-              <div className="relative grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)] justify-items-center gap-2">
+            <div className={`fixed ${overlay ? 'pointer-events-none' : ''}`} style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, zIndex: 40 }}>
+              <div className={`relative grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)] justify-items-center gap-2 ${overlay ? 'pointer-events-none' : ''}`}>
                 <div className="flex min-h-0 w-full items-end justify-center">{topItems.length > 0 ? <div className={itemsCardClass}>{topItems}</div> : null}</div>
                 <div role="group" aria-label={expandLabel} className={cardClass}>
                   <Tooltip content={expandLabel} side={side === 'left' ? 'right' : 'left'}>

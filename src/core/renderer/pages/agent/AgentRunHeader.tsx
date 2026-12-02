@@ -1,4 +1,4 @@
-import { GitCompare, ScrollText, Undo2 } from 'lucide-react'
+import { Activity, Eye, GitCompare, ScrollText, Undo2 } from 'lucide-react'
 import type { LocalAgentRunStatus, LocalAgentRunSummary } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
 import { AgentStatusPill } from './AgentStatusPill'
@@ -8,12 +8,14 @@ type AgentRunHeaderProps = {
   summary: LocalAgentRunSummary
   onOpenChanges: () => void
   onOpenJournal: () => void
+  onOpenContext: () => void
+  onOpenStats: () => void
   onUndo: () => void
   title?: string
   status?: LocalAgentRunStatus
 }
 
-export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onUndo, title, status }: AgentRunHeaderProps) {
+export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenContext, onOpenStats, onUndo, title, status }: AgentRunHeaderProps) {
   const { t } = useI18n()
   const canUndo = isLocalAgentRunFinal(summary.status) && (summary.changeCount ?? 0) > 0
   return (
@@ -24,7 +26,7 @@ export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onUndo, 
           <AgentStatusPill status={status ?? summary.status} />
         </div>
         <p className="mt-0.5 truncate text-[11px] text-[color:var(--color-muted-foreground)]">
-          {summary.modelName || summary.model} · {t('localAgent.stepProgress', { current: String(summary.step), max: String(summary.maxSteps) })} · {t('localAgent.changeCount', { count: String(summary.changeCount) })}
+          {summary.modelName || summary.model} · {t('localAgent.stepProgress', { current: String(summary.step) })} · {t('localAgent.changeCount', { count: String(summary.changeCount) })}
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-1">
@@ -46,6 +48,24 @@ export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onUndo, 
           aria-label={t('localAgent.journal')}
         >
           <ScrollText className="h-4 w-4" strokeWidth={1.8} />
+        </button>
+        <button
+          type="button"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+          onClick={onOpenContext}
+          title={t('localAgent.contextView.title')}
+          aria-label={t('localAgent.contextView.title')}
+        >
+          <Eye className="h-4 w-4" strokeWidth={1.8} />
+        </button>
+        <button
+          type="button"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+          onClick={onOpenStats}
+          title={t('localAgent.stats.title')}
+          aria-label={t('localAgent.stats.title')}
+        >
+          <Activity className="h-4 w-4" strokeWidth={1.8} />
         </button>
         <button
           type="button"

@@ -21,6 +21,18 @@ function defaultModeForKind(kind: FilePreviewKind, content: string | null): File
   return 'preview'
 }
 
+/**
+ * 打开请求序号：`readFilePreview` 是异步 IPC，先发的请求不一定先返回。
+ * 拖拽文件进入预览页时，挂载瞬间可能同时发出「恢复历史首项」和「打开外部请求的文件」两次读盘，
+ * 这里用序号让后发请求胜出，避免先发的旧请求晚到把画面覆盖成错的文件。
+ */
+let filePreviewOpenSequence = 0
+
+function nextFilePreviewOpenSequence(): number {
+  filePreviewOpenSequence += 1
+  return filePreviewOpenSequence
+}
+
 export type FilePreviewSlice = Pick<
   AppState,
   | 'filePreviewHistory'
@@ -61,9 +73,11 @@ export const createFilePreviewActionsSlice: StateCreator<AppState, [], [], FileP
     set({ filePreviewHistory: history })
   },
   openFilePreview: async (filePath: string, options?: { refreshHistory?: boolean }) => {
+    const sequence = nextFilePreviewOpenSequence()
     set({ filePreviewLoading: true, filePreviewError: null, filePreviewConflict: false })
     try {
       const document: FilePreviewReadResult = await window.electronAPI.readFilePreview(filePath)
+      if (sequence !== filePreviewOpenSequence) return
       const active: FilePreviewActive = { path: document.path, kind: document.kind, size: document.size, mtimeMs: document.mtimeMs, content: document.content }
       const markdownContent = document.kind === 'markdown' ? document.content : null
       set({
@@ -77,6 +91,7 @@ export const createFilePreviewActionsSlice: StateCreator<AppState, [], [], FileP
       })
       if (options?.refreshHistory) await get().loadFilePreviewHistory()
     } catch (error) {
+      if (sequence !== filePreviewOpenSequence) return
       set({ filePreviewLoading: false, filePreviewError: error instanceof Error ? error.message : String(error) })
     }
   },

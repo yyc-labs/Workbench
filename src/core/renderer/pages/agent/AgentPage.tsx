@@ -1,15 +1,18 @@
-import { Plus, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Settings, SquarePen, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
+import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
 import type { LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
-import { DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW } from '../../../shared/localAgent/types'
+import type { RequirementSummary } from '../../../shared/types/requirement'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
 import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
+import { SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import type { SelectOption } from '../../components/ui/select'
 import { toast } from '../../components/ui/toast'
+import { agentComposerDraftKey, useAgentComposerDraft } from '../../hooks/useAgentDraft'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useI18n } from '../../i18n'
 import { resolveLocalAgentCompressNotice } from '../../lib/localAgentCompressError'
@@ -17,16 +20,25 @@ import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { useAppStore } from '../../stores/appStore'
 import { localAgentThreadKey } from '../../stores/appStore.localAgentSlice'
+import { AgentsWorkspaceSidebar } from '../agents/AgentsWorkspaceSidebar'
+import { isOpenRequirementStatus } from '../requirements/requirementPage.utils'
 import { AgentCapabilitiesDialog } from './AgentCapabilitiesDialog'
 import { AgentChangesDialog } from './AgentChangesDialog'
 import { AgentComposer } from './AgentComposer'
+import { AgentContextDialog } from './AgentContextDialog'
 import { AgentConversation } from './AgentConversation'
 import { AgentEmptyHero } from './AgentEmptyHero'
-import { AgentHistoryList } from './AgentHistoryList'
 import { AgentJournalDialog } from './AgentJournalDialog'
+import { AgentQuestionPanel } from './AgentQuestionPanel'
+import { AgentRequirementRail, renderAgentRequirementRailItems } from './AgentRequirementRail'
 import { AgentRunHeader } from './AgentRunHeader'
+import { AgentRunStatsDialog } from './AgentRunStatsDialog'
 import { AgentSettingsPane } from './AgentSettingsPane'
+import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
 import { EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive } from './agent.ui'
+import { useAgentRequirements } from './useAgentRequirements'
+
+const EMPTY_REQUIREMENT_SUMMARIES: RequirementSummary[] = []
 
 export function AgentPage() {
   const { t } = useI18n()
@@ -56,21 +68,27 @@ export function AgentPage() {
   const compressProgress = useAppStore((s) => s.localAgentCompressProgress)
   const undoRun = useAppStore((s) => s.undoLocalAgentRun)
   const clearThread = useAppStore((s) => s.clearLocalAgentThread)
+  const requirementSummaries = useAppStore((s) => (projectId ? (s.requirementSummariesByProjectId[projectId] ?? EMPTY_REQUIREMENT_SUMMARIES) : EMPTY_REQUIREMENT_SUMMARIES))
+  const location = useLocation()
+  const handledFocusThreadRef = useRef<string | null>(null)
 
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null)
   const [modelId, setModelId] = useState('')
-  const [prompt, setPrompt] = useState('')
+  const [prompt, setPrompt] = useAgentComposerDraft(agentComposerDraftKey(projectId ?? '', selectedThreadId))
   const [startError, setStartError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [journalOpen, setJournalOpen] = useState(false)
+  const [contextOpen, setContextOpen] = useState(false)
+  const [statsOpen, setStatsOpen] = useState(false)
   const [changesOpen, setChangesOpen] = useState(false)
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoBusy, setUndoBusy] = useState(false)
   const [compressingContext, setCompressingContext] = useState(false)
 
   const projectIdValue = projectId ?? ''
+  const focusThreadId = (location.state as { focusThreadId?: string } | null)?.focusThreadId ?? null
   const threads = useMemo(() => groupLocalAgentThreads(runs), [runs])
   const selectedThread = selectedThreadId ? (threads.find((thread) => thread.id === selectedThreadId) ?? null) : null
   const expectedKey = projectIdValue && selectedThreadId ? localAgentThreadKey(projectIdValue, selectedThreadId) : null
@@ -98,14 +116,30 @@ export function AgentPage() {
   const starting = Boolean(projectIdValue && busyProjectId === projectIdValue)
   const approval = latestTurn ? (approvalRequests.find((request) => request.context?.runId === latestTurn.summary.id) ?? (approvalsLoaded ? null : (latestTurn.summary.pendingApproval ?? null))) : null
   const otherThreadRunning = useMemo(() => threads.some((thread) => thread.id !== selectedThreadId && isLocalAgentRunActive(thread.status)), [threads, selectedThreadId])
-  const contextWindow = config.models.find((model) => model.id === modelId)?.contextWindow ?? DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW
+  const openRequirementItems = useMemo(() => requirementSummaries.filter((item) => isOpenRequirementStatus(item.status)), [requirementSummaries])
+  const hasLocalAgentModel = config.models.some((model) => model.enabled !== false)
+  const requirementsDispatchBlockedHint = !config.enabled
+    ? t('localAgent.requirements.disabled')
+    : !hasLocalAgentModel
+      ? t('localAgent.requirements.noModel')
+      : active
+        ? t('localAgent.requirements.runningHint')
+        : otherThreadRunning
+          ? t('localAgent.projectBusy')
+          : starting
+            ? t('localAgent.requirements.startingHint')
+            : null
+  const contextBudget = resolveLocalAgentContextBudget(config.models.find((model) => model.id === modelId)?.contextWindow).usableTokens
   const contextTokens = selectedThread?.contextTokens ?? latestTurn?.summary.contextTokens ?? null
   const contextBreakdown = latestTurn?.summary.contextBreakdown ?? null
-  const runStep = active && latestTurn ? { current: latestTurn.summary.step, max: latestTurn.summary.maxSteps } : null
+  const runningStep = active ? (latestTurn?.summary.step ?? null) : null
 
   useEffect(() => {
     void loadConfig()
   }, [loadConfig])
+
+  // 需求 rail 与需求页同源：进页拉当前项目列表，文件被外部写入后刷新。
+  useAgentRequirements(projectIdValue)
 
   useEffect(() => {
     setSelectedThreadId(null)
@@ -169,6 +203,14 @@ export function AgentPage() {
     [navigateToPane],
   )
 
+  const handleOpenRequirementsPage = useCallback(
+    (requirementId?: string) => {
+      if (!projectId) return
+      navigate(`/project/${projectId}/requirements`, { state: requirementId ? { focusRequirementId: requirementId } : undefined })
+    },
+    [navigate, projectId],
+  )
+
   const handleNewChat = useCallback(() => {
     setSettingsOpen(false)
     setSelectedThreadId(null)
@@ -189,6 +231,35 @@ export function AgentPage() {
     },
     [config.models],
   )
+
+  /** 打开一个已有会话（需求绑定 / 派发跳转）：先确认它还在，避免选中不存在的 thread 卡在加载态。 */
+  const selectThreadById = useCallback(
+    async (threadId: string) => {
+      if (!projectIdValue) return
+      const latestRuns = await loadRuns(projectIdValue)
+      if (!latestRuns.some((run) => (run.threadId ?? run.id) === threadId)) {
+        toast.warning(t('localAgent.requirements.sessionMissing'))
+        return
+      }
+      setSettingsOpen(false)
+      setSelectedThreadId(threadId)
+      setPrompt('')
+      setStartError(null)
+      setNotice(null)
+    },
+    [projectIdValue, loadRuns, t],
+  )
+
+  // 需求详情 / 派发结果带 threadId 跳过来时，选中对应会话并把路由状态清掉（只消费一次）。
+  useEffect(() => {
+    if (!focusThreadId || !projectIdValue) return
+    const key = `${projectIdValue}:${focusThreadId}`
+    if (handledFocusThreadRef.current === key) return
+    handledFocusThreadRef.current = key
+    void selectThreadById(focusThreadId).finally(() => {
+      navigate(location.pathname, { replace: true, state: null })
+    })
+  }, [focusThreadId, projectIdValue, selectThreadById, navigate, location.pathname])
 
   const refreshSelectedThread = useCallback(async () => {
     if (!projectIdValue || !selectedThreadId) return
@@ -227,9 +298,9 @@ export function AgentPage() {
   }, [projectIdValue, cancelRun])
 
   const handleApprovalDecision = useCallback(
-    async (approved: boolean, remember?: boolean) => {
+    async (approved: boolean, remember?: boolean, answers?: string[][]) => {
       if (!approval) return
-      await respondApproval(approval.id, approved, remember)
+      await respondApproval(approval.id, approved, remember, answers)
     },
     [approval, respondApproval],
   )
@@ -273,19 +344,26 @@ export function AgentPage() {
       actions={projectId ? <ProjectHeaderActions projectId={projectId} /> : undefined}
       contentClassName="mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1400px] flex-col overflow-hidden"
     >
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[248px] shrink-0 flex-col border-r border-[color:var(--color-border)] bg-[color:var(--color-card)]/30">
-          <div className="px-2 pb-2 pt-3">
-            <button type="button" className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-2 text-left text-xs font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/60" onClick={handleNewChat}>
-              <Plus className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
-              {t('localAgent.newChat')}
-            </button>
-          </div>
-          <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.runHistory')}</div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-            <AgentHistoryList threads={threads} selectedThreadId={selectedThreadId} onSelectThread={handleSelectThread} emptyText={t('localAgent.noChats')} />
-          </div>
-        </aside>
+      <div className="relative flex min-h-0 flex-1">
+        <AgentWorkspaceSidebarFrame
+          pane="agent"
+          side="left"
+          defaultWidth={300}
+          minWidth={230}
+          maxWidth={420}
+          collapsedItems={() => (
+            <>
+              <SidebarRailItem label={t('localAgent.newChat')} onClick={handleNewChat}>
+                <SquarePen className="h-4 w-4" strokeWidth={1.8} />
+              </SidebarRailItem>
+              <SidebarRailItem label={t('localAgent.settingsLabel')} onClick={() => setSettingsOpen(true)}>
+                <Settings className="h-4 w-4" strokeWidth={1.8} />
+              </SidebarRailItem>
+            </>
+          )}
+        >
+          <AgentsWorkspaceSidebar mode="project" threads={threads} selectedThreadId={selectedThreadId} onNewChat={handleNewChat} onOpenThread={handleSelectThread} onOpenSettings={() => setSettingsOpen(true)} />
+        </AgentWorkspaceSidebarFrame>
 
         <main className="flex min-w-0 flex-1 flex-col">
           {settingsOpen ? (
@@ -302,6 +380,8 @@ export function AgentPage() {
                 onOpenJournal={() => {
                   void openJournal()
                 }}
+                onOpenContext={() => setContextOpen(true)}
+                onOpenStats={() => setStatsOpen(true)}
                 onUndo={() => setUndoOpen(true)}
               />
               {notice ? (
@@ -314,6 +394,7 @@ export function AgentPage() {
               ) : null}
               <AgentConversation detail={mergedDetail} projectPath={project?.path ?? ''} approval={approval} onApprovalDecision={handleApprovalDecision} />
               <div className="px-6 pb-6 pt-3">
+                {approval?.kind === 'question' ? <AgentQuestionPanel key={approval.id} request={approval} onDecision={handleApprovalDecision} /> : null}
                 <AgentComposer
                   projectName={projectName}
                   value={prompt}
@@ -339,8 +420,10 @@ export function AgentPage() {
                   onCompressContext={handleCompressContext}
                   compressingContext={compressingContext}
                   canCompressContext={Boolean(latestTurn && !active)}
-                  contextWindow={contextWindow}
-                  runStep={runStep}
+                  contextBudget={contextBudget}
+                  sentMessages={latestTurn?.summary.sentMessages}
+                  totalMessages={latestTurn?.summary.totalMessages}
+                  runningStep={runningStep}
                 />
               </div>
             </>
@@ -375,17 +458,41 @@ export function AgentPage() {
                   onCompressContext={handleCompressContext}
                   compressingContext={compressingContext}
                   canCompressContext={Boolean(latestTurn && !active)}
-                  contextWindow={contextWindow}
+                  contextBudget={contextBudget}
+                  sentMessages={latestTurn?.summary.sentMessages}
+                  totalMessages={latestTurn?.summary.totalMessages}
                   autoFocus
                 />
               </div>
             </>
           )}
         </main>
+
+        {projectId ? (
+          <AgentWorkspaceSidebarFrame pane="agent-requirements" side="right" defaultWidth={320} minWidth={260} maxWidth={520} minRestWidth={760} collapsedItems={(expand) => renderAgentRequirementRailItems(openRequirementItems, expand)}>
+            <AgentRequirementRail
+              projectId={projectId}
+              projectPath={project?.path ?? ''}
+              selectedThreadId={selectedThreadId}
+              modelId={modelId}
+              dispatchBlockedHint={requirementsDispatchBlockedHint}
+              onOpenThread={(threadId, targetProjectId) => {
+                if (targetProjectId && targetProjectId !== projectId) {
+                  navigate(`/project/${targetProjectId}/agent`, { state: { focusThreadId: threadId } })
+                  return
+                }
+                void selectThreadById(threadId)
+              }}
+              onOpenPage={handleOpenRequirementsPage}
+            />
+          </AgentWorkspaceSidebarFrame>
+        ) : null}
       </div>
 
       <AgentCapabilitiesDialog open={capabilitiesOpen} onClose={() => setCapabilitiesOpen(false)} />
       <AgentJournalDialog open={journalOpen} onClose={() => setJournalOpen(false)} entries={mergedDetail?.journal ?? []} />
+      <AgentContextDialog open={contextOpen} onClose={() => setContextOpen(false)} summary={mergedDetail?.summary ?? null} />
+      <AgentRunStatsDialog open={statsOpen} onClose={() => setStatsOpen(false)} detail={mergedDetail} turns={activeTurns} />
       <AgentChangesDialog open={changesOpen} onClose={() => setChangesOpen(false)} changes={mergedDetail?.changes ?? []} />
       <ConfirmDialog
         open={undoOpen}
@@ -397,6 +504,10 @@ export function AgentPage() {
         title={t('localAgent.undoConfirmTitle')}
         description={t('localAgent.undoConfirmDescription')}
         confirmLabel={t('localAgent.undo')}
+        confirmVariant="destructive"
+        riskText={t('localAgent.undoConfirmRisk')}
+        ackLabel={t('localAgent.undoConfirmAck')}
+        ackToken={latestTurn?.summary.id.slice(0, 8)}
         busy={undoBusy}
       />
     </ProjectPageShell>

@@ -300,6 +300,7 @@ export interface LocalAgentElectronApi {
   importLocalAgentModels: (source: import('./localAgent/types').LocalAgentImportSource) => Promise<import('./localAgent/types').LocalAgentImportResult>
   listLocalAgentRuns: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentRunSummary[]>
   getLocalAgentThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentRunDetail[]>
+  getLocalAgentRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentChatMessage[]>
   startLocalAgentRun: (request: import('./localAgent/types').LocalAgentStartRunRequest) => Promise<import('./localAgent/types').LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string) => Promise<boolean>
   compressLocalAgentContext: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentCompressResult>

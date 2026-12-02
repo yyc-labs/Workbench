@@ -7,10 +7,14 @@ import { Checkbox } from '../ui/checkbox'
 
 type ApprovalCardProps = {
   request: ApprovalRequest
-  onDecision: (approved: boolean, remember?: boolean) => void
+  onDecision: (approved: boolean, remember?: boolean, answer?: string) => void
 }
 
 export function ApprovalCard({ request, onDecision }: ApprovalCardProps) {
+  return <CommandCard request={request} onDecision={onDecision} />
+}
+
+function CommandCard({ request, onDecision }: ApprovalCardProps) {
   const { t } = useI18n()
   const [remember, setRemember] = useState(false)
   const rememberId = useId()

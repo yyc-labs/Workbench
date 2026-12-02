@@ -32,6 +32,7 @@ dispatchTarget: "p1abc"
 dispatchMechanism: prompt-injection
 dispatchLaunched: true
 dispatchPackage: "/repo/.yworkbench/requirements/转录页支持导出单条记录-1a2b3c.md"
+dispatchThread: "m1a2b3c-9d8e7f" # 仅内置 Agent 派发会写：绑定的会话 id
 dispatchedAt: 1764072000000
 ---
 
@@ -60,6 +61,8 @@ dispatchedAt: 1764072000000
 - **中：查看区**（`RequirementViewerTabs` + `RequirementDetailView` / `RequirementFilePreview` + 底部 `RequirementComposer`）。标签是「最近查看」历史（`requirementPage.draft.ts`，上限 8 条、可关闭）：`pushViewHistory` 只在没见过时**追加到末尾**，点已有标签不动位置（恢复时取最后一条 = 最近看的），文件按类型只读预览：text→`MonacoTextViewer`、markdown→`MarkdownPreviewSurface`、image→`FileImageViewer`，其余给「在代码页打开」。查看区**只读**，编辑仍回代码页。
 - **右：需求列表**（`RequirementList.tsx`）只剩分桶时间线与行内动作（今晚 / 派发 / 往下一步）；折叠成轨时保留状态点，悬浮可展开。
 - **筛选进头部**：`RequirementFilterMenu.tsx` 是头部一个按钮 + 一个下拉（`useDropdownLayer`），内部分「状态 / 标签」两节，计数来自当前 summaries。原先的左栏 `RequirementFilters` 卡片已删。
+- **Agent 页右 rail**：`pages/agent/AgentRequirementRail.tsx` 把当前项目的需求池挂到内置 Agent 页右侧（`AgentWorkspaceSidebarFrame` + `useProjectSidebar` pane = `agent-requirements`，与左侧工作区同款的悬浮分隔线：hover 浮出折叠钮、按住拖宽）。折叠后 rail 改为**悬浮在内容区上**、不再占列宽：主内容延伸到最外侧，滚动条停在最外缘，悬浮轨与卡片本身 inset 出 `--scrollbar-size`，空白处放行底层点击。没有可列出的需求时折叠态只留标准的展开按钮卡（沿用折叠轨原有样式），不渲染空的条目卡。行内只放状态点/标题/状态/排期/优先级/标签与一个派发按钮，点击行用 `ToolbarPopover`（`placement="left-top"`，portal 到 body）弹出侧向卡片看正文、复制 prompt、跳需求页；卡片里若已有绑定的 `threadId`，可以直接跳回对应会话。
+- **全局 Agents 页同样有需求 rail**：项目 Agent 页与全局页共用 `AgentWorkspaceSidebarFrame`（折叠/拖拽/折叠轨一套逻辑）和 `AgentsWorkspaceSidebar`（`mode: 'project' | 'global'`，只换左侧内容）。全局页的右 rail 跟随当前对话/选中项目（`chatProjectId`），派发与绑定跳转逻辑相同；「在需求页打开」通过 `window:navigate-main` 交还主窗口，并带 `?requirement=<id>` 让需求页定位。
 
 ## 录入：对话框 + AI 生成元信息
 
@@ -101,7 +104,12 @@ dispatchedAt: 1764072000000
 
 ## 派发链路
 
-`RequirementDispatchDialog` → `requirement:dispatch` → `requirementService.dispatch()` → `startTargetRuntime()` → `runtimeService.startRuntime()`，与 agent-history handoff 同一条注入链。
+两条通道共用 `requirement:dispatch` → `requirementService.dispatch()`，靠 `RequirementDispatchPayload.via` 分流：
+
+- **外部 CLI**（缺省）：`startTargetRuntime()` → `runtimeService.startRuntime()`，与 agent-history handoff 同一条注入链；应用侧拿不到 CLI 会话 id，所以派发后要靠扫描认锚点。
+- **内置 Agent**（`via: 'local-agent'`，agent id 为保留值 `REQUIREMENT_LOCAL_AGENT_ID = 'local-agent'`）：主进程注入的 `startLocalAgentRun` 直接调 `localAgentService.startRun()`，把需求 prompt 作为当前会话的新一轮（`threadId` 为空则新建）。成功后 `mechanism=local-agent`，并把返回的 `threadId` 写进派发记录（frontmatter `dispatchThread`）——**只有内置 Agent 能在内部直接绑定会话**，因此不需要转交文件，也不走 CLI 的扫描认锚点。
+  - Agent 页右 rail 的「派发」走同一条链：`threadId` 取当前选中的会话，没有就新建；派发后自动选中新会话。项目已有运行中的会话、或未配置可用模型时 rail 直接禁用并给提示。
+  - 需求页派发弹窗新增「内置 Agent」胶囊（可用性由 `localAgentConfig.enabled` + 至少一个可用模型判断）；成功后弹窗里可直接「打开绑定会话」，需求详情里的「打开派发的会话」也优先按 `dispatchThread` 直跳 `/project/:id/agent`（`state.focusThreadId`），旧记录没有 `threadId` 时仍回落原扫描逻辑。
 
 - **Agent 走拉起模板表**（`shared/agentHistory/agentLaunch.ts`）：每家记好命令体、提示词注入位与免确认 flag（从各家 `--help` 推导，交互 TUI 优先），弹窗里选中 id 即命中模板（`buildAgentLaunchProfile`），不把整条手填命令当拉起方式。`bl` 不是编码 agent，已剔除。带 flag 的长命令等自定义值仍走旧链路 `AiRuntimeProfile{command:agent, args:[prompt]}` 原样执行，作为「自定义配置档」兜底组显示；command 恰好等于模板名的配置档不在兜底组重复出现。
 - **可用性探测**：弹窗打开时 `requirement:providers-detect` 按项目落点环境探测（WSL 路径用 `wslBridge.execBashInteractiveLogin('command -v …')`，与 tmux 会话同款 PATH 口径；其余 `where.exe`），未检测到的 provider 置灰标「未检测到」；探测未回前不置灰。
@@ -121,7 +129,7 @@ dispatchedAt: 1764072000000
 | IPC | `src/core/electron/main/ipc/registerRequirementIpcHandlers.ts`（`IPC.REQUIREMENT_*`） |
 | preload | `src/core/electron/preload/invokeApi.requirement.ts`、`subscriptions.ts` 的 `onRequirementFilesChanged` |
 | 状态 | `src/core/renderer/stores/appStore.requirementSlice.ts` |
-| 页面 | `src/core/renderer/pages/RequirementsPage.tsx` + `pages/requirements/*`，pane 为 `requirements`（文件树）与 `requirements-list`（需求列表） |
+| 页面 | `src/core/renderer/pages/RequirementsPage.tsx` + `pages/requirements/*`，pane 为 `requirements`（文件树）与 `requirements-list`（需求列表）；Agent 页（项目 `pages/agent/AgentPage.tsx`、全局 `pages/agents/GlobalAgentsPage.tsx`）共用 `AgentWorkspaceSidebarFrame` + `pages/agent/AgentRequirementRail.tsx`（pane `agent` / `agents` / `agent-requirements`） |
 
 `canMoveRequirementStatus`、`resolveScheduleAt`、`requirementDayBucket`、`buildRequirementPrompt` 均由 `test/shared/requirement.rules.test.mjs` 覆盖，两条通道的取值解析（模型 profile 优先级、Agent 匹配）由 `test/shared/requirement.sources.test.mjs` 覆盖；草稿读写、暂存队列（空文本不落队、上限 6 条 FIFO、脏数据过滤）与历史标签顺序由 `test/renderer/requirementPageDraft.test.mjs` 覆盖，正文里的引用标识解析（形状、图标与末段名、色号不连续）与退化成 AI 描述由 `test/renderer/requirementInlineRef.test.mjs` 覆盖，撤销栈的合并、上下栈、去重、上限由 `test/renderer/requirementComposerHistory.test.mjs` 覆盖，拖拽载荷由 `test/renderer/code.treeDrag.test.mjs` 覆盖；`requirement.richInput.ts` 是 DOM↔正文换算，依赖真实 contenteditable 排版，没有 node 测试，改它要手测（打字、退格删整枚、拖拽换位——含指示线是否一路跟着指针、拖拽全程是否一直是 grabbing、粘贴图片、撤销重做）。
 

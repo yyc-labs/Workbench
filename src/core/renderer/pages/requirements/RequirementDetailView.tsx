@@ -1,6 +1,6 @@
 import { ClipboardCopy, FolderOpen, Pencil, Send, Trash2 } from 'lucide-react'
 import { useMemo, useRef } from 'react'
-import { canMoveRequirementStatus } from '../../../shared/requirement/requirement.rules'
+import { canMoveRequirementStatus, REQUIREMENT_LOCAL_AGENT_ID } from '../../../shared/requirement/requirement.rules'
 import type { Requirement, RequirementScheduleMode, RequirementStatus } from '../../../shared/types/requirement'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import type { InterpolationValues } from '../../i18n/messages'
@@ -163,7 +163,7 @@ export function RequirementDetailView({ requirement, busy, projectPath, onPrevie
         {requirement.dispatch ? (
           <div className="mb-2 rounded-xl bg-[color:var(--color-background-sunken)]/55 px-3 py-2 text-[11px] leading-relaxed text-[color:var(--color-muted-foreground)]">
             <p>
-              {t('requirement.detail.dispatchSection')}：{requirement.dispatch.agent} · {formatDateTime(requirement.dispatch.dispatchedAt)} · {t(`requirement.dispatch.mechanism.${requirement.dispatch.mechanism}`)}
+              {t('requirement.detail.dispatchSection')}：{requirement.dispatch.agent === REQUIREMENT_LOCAL_AGENT_ID ? t('requirement.dispatch.localAgent') : requirement.dispatch.agent} · {formatDateTime(requirement.dispatch.dispatchedAt)} · {t(`requirement.dispatch.mechanism.${requirement.dispatch.mechanism}`)}
             </p>
             {!requirement.dispatch.launched && <p className="mt-1 text-[color:var(--color-warning)]">{t('requirement.dispatch.manualHint')}</p>}
             {requirement.dispatch.launched && (

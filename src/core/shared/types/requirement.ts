@@ -3,8 +3,11 @@
 export type RequirementStatus = 'todo' | 'scheduled' | 'dispatched' | 'verifying' | 'done' | 'dropped'
 export type RequirementPriority = 'high' | 'normal' | 'low'
 export type RequirementSource = 'manual' | 'transcript' | 'code-ref' | 'imported'
-/** Same vocabulary as the agent-history handoff mechanism; `manual` is the degraded path. */
-export type RequirementDispatchMechanism = 'startup-file' | 'prompt-injection' | 'manual'
+/**
+ * Same vocabulary as the agent-history handoff mechanism; `manual` is the degraded path.
+ * `local-agent` means the built-in agent started a run and the requirement stores the bound thread id.
+ */
+export type RequirementDispatchMechanism = 'startup-file' | 'prompt-injection' | 'local-agent' | 'manual'
 
 export interface RequirementLink {
   label: string
@@ -20,6 +23,8 @@ export interface RequirementDispatch {
   /** Context package handed to the agent (also the resume anchor for v1). */
   packagePath: string
   dispatchedAt: number
+  /** Built-in agent chat id bound to this dispatch; absent for external CLI dispatches. */
+  threadId?: string
 }
 
 export interface Requirement {
@@ -99,6 +104,12 @@ export interface RequirementDispatchPayload {
   id: string
   agent: string
   targetProjectId?: string
+  /** `local-agent` sends into the built-in agent instead of launching an external CLI. */
+  via?: 'runtime' | 'local-agent'
+  /** Built-in agent thread to continue; empty starts a new chat. */
+  threadId?: string
+  /** Built-in agent model override; empty uses the active model. */
+  modelId?: string
 }
 
 export interface RequirementDispatchResult {
@@ -109,6 +120,8 @@ export interface RequirementDispatchResult {
   packagePath: string
   launched: boolean
   mechanism: RequirementDispatchMechanism
+  /** Present when a built-in agent session was created/bound. */
+  threadId?: string
   error: string | null
 }
 

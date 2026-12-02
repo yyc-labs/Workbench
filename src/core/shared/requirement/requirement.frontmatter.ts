@@ -14,7 +14,7 @@ const FRONTMATTER_LINE_PATTERN = /^([A-Za-z][\w-]*)[ \t]*:[ \t]*(.*)$/
 const STATUSES: RequirementStatus[] = ['todo', 'scheduled', 'dispatched', 'verifying', 'done', 'dropped']
 const PRIORITIES: RequirementPriority[] = ['high', 'normal', 'low']
 const SOURCES: RequirementSource[] = ['manual', 'transcript', 'code-ref', 'imported']
-const MECHANISMS: RequirementDispatchMechanism[] = ['startup-file', 'prompt-injection', 'manual']
+const MECHANISMS: RequirementDispatchMechanism[] = ['startup-file', 'prompt-injection', 'local-agent', 'manual']
 
 function pick<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback
@@ -94,6 +94,7 @@ export function serializeRequirement(requirement: Requirement): string {
     lines.push(`dispatchMechanism: ${requirement.dispatch.mechanism}`)
     lines.push(`dispatchLaunched: ${requirement.dispatch.launched ? 'true' : 'false'}`)
     lines.push(`dispatchPackage: ${serializeScalar(requirement.dispatch.packagePath)}`)
+    if (requirement.dispatch.threadId) lines.push(`dispatchThread: ${serializeScalar(requirement.dispatch.threadId)}`)
     lines.push(`dispatchedAt: ${requirement.dispatch.dispatchedAt}`)
   }
   lines.push('---', '')
@@ -142,6 +143,7 @@ export function parseRequirementFile(raw: string, args: { projectId: string; fal
           mechanism: pick(fields.dispatchMechanism, MECHANISMS, 'prompt-injection'),
           launched: fields.dispatchLaunched === 'true',
           packagePath: unquote(fields.dispatchPackage ?? ''),
+          ...(unquote(fields.dispatchThread ?? '') ? { threadId: unquote(fields.dispatchThread ?? '') } : {}),
           dispatchedAt: toNumber(fields.dispatchedAt) ?? updatedAt,
         }
       : null,

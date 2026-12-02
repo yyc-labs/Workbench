@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check, Copy, GitCommitHorizontal, X } from 'lucide-react'
+import { Check, Copy, GitCommitHorizontal, History, X } from 'lucide-react'
 import { ModalShell } from '../../components/ModalShell'
 import { normalizeCommitMessageInput } from '../../../shared/aiCommit/agentCommit'
 import { Textarea } from '../../components/ui/textarea'
@@ -16,9 +16,11 @@ type DetailAiCommitMessageModalProps = {
   onCopyPrompt?: () => Promise<boolean>
   open: boolean
   stagedFileCount: number
+  reuseTitle?: string
+  onInsertReuseTitle?: () => void
 }
 
-export function DetailAiCommitMessageModal({ blockedReason, commitError, commitMessage, committing, onChangeCommitMessage, onClose, onCommit, onCopyPrompt, open, stagedFileCount }: DetailAiCommitMessageModalProps) {
+export function DetailAiCommitMessageModal({ blockedReason, commitError, commitMessage, committing, onChangeCommitMessage, onClose, onCommit, onCopyPrompt, open, stagedFileCount, reuseTitle, onInsertReuseTitle }: DetailAiCommitMessageModalProps) {
   const { t } = useI18n()
   const commitDisabled = committing || Boolean(blockedReason) || !commitMessage.trim()
   const [promptCopyState, setPromptCopyState] = useState<'idle' | 'busy' | 'done' | 'failed'>('idle')
@@ -96,18 +98,32 @@ export function DetailAiCommitMessageModal({ blockedReason, commitError, commitM
       <div className="mt-3">
         <div className="mb-1.5 flex items-center justify-between gap-2">
           <span className="text-[11px] font-medium text-[color:var(--color-foreground)]">{t('detail.commitStagedMessageLabel')}</span>
-          <div className="inline-flex items-center gap-1 rounded-full border border-[color:var(--color-border)] p-0.5" role="group" aria-label={t('detail.commitStagedInputModeLabel')}>
-            {(['text', 'json'] as const).map((mode) => (
+          <div className="inline-flex items-center gap-2">
+            {inputMode === 'text' && reuseTitle && onInsertReuseTitle && (
               <button
-                key={mode}
                 type="button"
-                disabled={committing}
-                onClick={() => setInputMode(mode)}
-                className={`h-[26px] rounded-full px-3 text-[11px] transition-colors ${inputMode === mode ? 'bg-[color:var(--color-primary)]/10 font-medium text-[color:var(--color-primary)]' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'}`}
+                onClick={onInsertReuseTitle}
+                disabled={committing || Boolean(blockedReason) || commitMessage.trim().includes(reuseTitle)}
+                title={reuseTitle}
+                className="inline-flex h-[26px] items-center gap-1 rounded-full border border-[color:var(--color-border)] px-3 text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-60"
               >
-                {mode === 'text' ? t('detail.commitStagedInputText') : t('detail.commitStagedInputJson')}
+                <History className="h-3.5 w-3.5" />
+                {t('detail.commitInsertReuseTitle')}
               </button>
-            ))}
+            )}
+            <div className="inline-flex items-center gap-1 rounded-full border border-[color:var(--color-border)] p-0.5" role="group" aria-label={t('detail.commitStagedInputModeLabel')}>
+              {(['text', 'json'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  disabled={committing}
+                  onClick={() => setInputMode(mode)}
+                  className={`h-[26px] rounded-full px-3 text-[11px] transition-colors ${inputMode === mode ? 'bg-[color:var(--color-primary)]/10 font-medium text-[color:var(--color-primary)]' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'}`}
+                >
+                  {mode === 'text' ? t('detail.commitStagedInputText') : t('detail.commitStagedInputJson')}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
         {inputMode === 'text' ? (

@@ -1,8 +1,9 @@
 import { FileText, Plus, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { defaultAiRuntimeProfiles, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
+import { REQUIREMENT_LOCAL_AGENT_ID } from '../../shared/requirement/requirement.rules'
 import { heuristicsRequirementMeta } from '../../shared/requirement/requirementMeta'
 import { resolveRequirementCliTarget, resolveRequirementManualTarget, resolveRequirementModelTarget } from '../../shared/requirement/requirementSources'
 import type { Requirement, RequirementDispatchResult, RequirementGeneratedMeta, RequirementGenerationSource, RequirementPriority, RequirementScheduleMode, RequirementStatus } from '../../shared/types/requirement'
@@ -11,8 +12,8 @@ import { ProjectRouteHeader } from '../components/ProjectRouteHeader'
 import { CollapsedSidebarRail, SidebarRailItem } from '../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarRailButton } from '../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../components/project-sidebar/useProjectSidebar'
-import { useI18n } from '../i18n'
 import { useBackToPreviousRoute } from '../hooks/useBackToPreviousRoute'
+import { useI18n } from '../i18n'
 import { projectDisplayName } from '../lib/projectDisplay'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { joinProjectPath } from '../lib/projectPaths'
@@ -36,24 +37,8 @@ import type { RequirementPathReference } from './requirements/requirement.imageP
 import type { RequirementComposeDraft, RequirementComposerQueueItem, RequirementViewTarget } from './requirements/requirementPage.draft'
 import { clearComposerDraft, clearViewHistory, pushViewHistory, readActiveView, readComposerQueue, readViewHistory, removeViewHistoryItem, writeActiveView, writeComposerQueue } from './requirements/requirementPage.draft'
 import type { RequirementStatusFilter } from './requirements/requirementPage.utils'
-import { isOpenRequirementStatus, requirementBucketOf, requirementDayBucketOrder } from './requirements/requirementPage.utils'
+import { isOpenRequirementStatus, requirementBucketOf, requirementDayBucketOrder, requirementStatusDotClass } from './requirements/requirementPage.utils'
 import { useRequirementFileTree } from './requirements/useRequirementFileTree'
-
-/** 折叠轨状态点：沿用状态徽标的语义色 token。 */
-function requirementDotClass(status: RequirementStatus): string {
-  switch (status) {
-    case 'dispatched':
-      return 'bg-[color:var(--color-primary)]'
-    case 'verifying':
-      return 'bg-[color:var(--color-warning)]'
-    case 'done':
-      return 'bg-[color:var(--color-success)]'
-    case 'scheduled':
-      return 'bg-[color:var(--color-foreground)]/40'
-    default:
-      return 'bg-[color:var(--color-muted-foreground)]/40'
-  }
-}
 
 const REQUIREMENTS_SPLIT_QUERY = '(max-width: 1079px)'
 const AI_DRAFT_TARGET_ID = 'latest'
@@ -66,6 +51,7 @@ export function RequirementsPage() {
   const { projectId } = useParams<{ projectId: string }>()
   const { t, formatDateTime } = useI18n()
   const navigate = useNavigate()
+  const location = useLocation()
   const goBack = useBackToPreviousRoute(projectId ? `/project/${projectId}/code` : '/')
 
   // aiRuntimeProfileId / cli 是项目自己的 AI 启动配置：生成通道直接复用它，换档也写回这里。
@@ -94,9 +80,13 @@ export function RequirementsPage() {
   const dispatchRequirement = useAppStore((s) => s.dispatchRequirement)
   const setRequirementDispatchDefaultAgent = useAppStore((s) => s.setRequirementDispatchDefaultAgent)
   const configuredDispatchAgent = useAppStore((s) => s.config.requirementDispatch?.defaultAgent ?? '')
+  // 生成元信息走 CLI 拉起，不能把「内置 Agent」这个保留 id 当成命令执行。
+  const generationFallbackAgent = configuredDispatchAgent && configuredDispatchAgent !== REQUIREMENT_LOCAL_AGENT_ID ? configuredDispatchAgent : undefined
   const configuredComposerSource = useAppStore((s) => s.config.requirementDispatch?.composerSource ?? 'model')
   const setRequirementComposerSource = useAppStore((s) => s.setRequirementComposerSource)
   const generateRequirementMeta = useAppStore((s) => s.generateRequirementMeta)
+  const localAgentConfig = useAppStore((s) => s.localAgentConfig)
+  const loadLocalAgentConfig = useAppStore((s) => s.loadLocalAgentConfig)
 
   const [filter, setFilter] = useState<RequirementStatusFilter>('open')
   const [activeTag, setActiveTag] = useState<string | null>(null)
@@ -182,6 +172,11 @@ export function RequirementsPage() {
     void loadProjectRequirements(projectId)
   }, [loadProjectRequirements, projectId])
 
+  // 派发弹窗要判断「内置 Agent」是否可用，进页补一次本地 Agent 配置。
+  useEffect(() => {
+    void loadLocalAgentConfig()
+  }, [loadLocalAgentConfig])
+
   // 队列与编辑态按项目走：切项目重载暂存队列，编辑态不跨项目残留。
   useEffect(() => {
     setComposerEditing(null)
@@ -264,6 +259,17 @@ export function RequirementsPage() {
     hydratedProjectRef.current = projectId
     focusRequirement(first.id, first.title)
   }, [focusRequirement, openRequirement, projectId, visible])
+
+  // 从 Agent 页需求卡片「在需求页打开」带过来的定位请求；消费一次后清掉路由状态。
+  // 项目内跳转走路由 state；全局 Agent 页交还主窗口时只能带 query，两条都认。
+  const focusRequirementId = (location.state as { focusRequirementId?: string } | null)?.focusRequirementId ?? new URLSearchParams(location.search).get('requirement')
+  useEffect(() => {
+    if (!projectId || !focusRequirementId) return
+    if (!summaries.some((item) => item.id === focusRequirementId)) return
+    hydratedProjectRef.current = projectId
+    focusRequirement(focusRequirementId)
+    navigate(location.pathname, { replace: true, state: null })
+  }, [focusRequirementId, focusRequirement, navigate, projectId, summaries, location.pathname])
 
   const handlePreviewFile = useCallback(
     (relativePath: string) => {
@@ -471,7 +477,7 @@ export function RequirementsPage() {
         projectId,
         description: draft.prompt,
         source: composerSource,
-        agent: composerAgentProfileId || configuredDispatchAgent || undefined,
+        agent: composerAgentProfileId || generationFallbackAgent,
         requestId,
       })
       // 取消发送时把在途标记清掉并把文本退回输入框，这里迟到的结果直接作废。
@@ -493,7 +499,7 @@ export function RequirementsPage() {
       setViewTarget(target)
       setViewHistory(pushViewHistory(projectId, target))
     },
-    [composerAgentProfileId, composerEditing, composerSource, configuredDispatchAgent, createFromDraft, fillComposer, focusRequirement, generateRequirementMeta, projectId, t, updateRequirement, editingTitle],
+    [composerAgentProfileId, composerEditing, composerSource, generationFallbackAgent, createFromDraft, fillComposer, focusRequirement, generateRequirementMeta, projectId, t, updateRequirement, editingTitle],
   )
 
   /** 取消发送：主进程掐通道（abort fetch / kill agent），发出去的文本原样退回输入框。 */
@@ -517,11 +523,11 @@ export function RequirementsPage() {
   // 胶囊上要说清「点发送到底会用哪个模型/Agent」，取值规则与主进程生成通道共用一套 helper。
   const composerTargets = useMemo(
     () => ({
-      cli: resolveRequirementCliTarget(composerAgentProfiles, composerAgentProfileId || configuredDispatchAgent || undefined),
+      cli: resolveRequirementCliTarget(composerAgentProfiles, composerAgentProfileId || generationFallbackAgent),
       model: resolveRequirementModelTarget(aiCommit),
       none: resolveRequirementManualTarget(),
     }),
-    [aiCommit, composerAgentProfileId, composerAgentProfiles, configuredDispatchAgent],
+    [aiCommit, composerAgentProfileId, composerAgentProfiles, generationFallbackAgent],
   )
 
   const handleOpenComposerSourceSettings = useCallback(
@@ -606,6 +612,11 @@ export function RequirementsPage() {
     if (!viewedRequirement || !dispatch?.launched) return
     const targetProjectId = dispatch.targetProjectId || projectId
     if (!targetProjectId) return
+    // 内置 Agent 派发已经绑定 threadId，直接跳会话；外部 CLI 才需要现扫现认。
+    if (dispatch.mechanism === 'local-agent' && dispatch.threadId) {
+      navigate(`/project/${targetProjectId}/agent`, { state: { focusThreadId: dispatch.threadId } })
+      return
+    }
     setDispatchSessionJump({ requirementId: viewedRequirement.id, state: 'busy' })
     try {
       const match = await window.electronAPI.matchAgentHistoryDispatch({ projectId: targetProjectId, dispatchId: viewedRequirement.id })
@@ -623,11 +634,23 @@ export function RequirementsPage() {
   const handleConfirmDispatch = useCallback(
     async ({ agent, targetProjectId }: { agent: string; targetProjectId: string }) => {
       if (!projectId || !dispatch.requirement) return
-      const result = await dispatchRequirement({ projectId, id: dispatch.requirement.id, agent, targetProjectId })
+      const via = agent === REQUIREMENT_LOCAL_AGENT_ID ? 'local-agent' : undefined
+      const result = await dispatchRequirement({ projectId, id: dispatch.requirement.id, agent, targetProjectId, via })
       if (!result) return
       setDispatch((prev) => ({ ...prev, result }))
     },
     [dispatch.requirement, dispatchRequirement, projectId],
+  )
+
+  /** 派发成功后直接跳到内置 Agent 的绑定会话（目标项目可能不是当前项目）。 */
+  const handleOpenLocalAgentSession = useCallback(
+    (threadId: string) => {
+      const targetProjectId = dispatch.result?.requirement?.dispatch?.targetProjectId || dispatch.requirement?.dispatch?.targetProjectId || projectId
+      if (!targetProjectId) return
+      setDispatch({ open: false, requirement: null, prompt: '', loading: false, result: null })
+      navigate(`/project/${targetProjectId}/agent`, { state: { focusThreadId: threadId } })
+    },
+    [dispatch.requirement, dispatch.result, navigate, projectId],
   )
 
   const handleEditorSubmit = useCallback(
@@ -690,6 +713,13 @@ export function RequirementsPage() {
   )
 
   const profileNames = useMemo(() => [...new Set(aiRuntimeProfiles.map((profile) => profile.command || profile.cli || 'claude'))], [aiRuntimeProfiles])
+  // 内置 Agent 通道是否可用：开关打开且至少有一个可用模型（优先 Active）。
+  const localAgentModel = useMemo(() => {
+    const enabled = localAgentConfig.models.filter((model) => model.enabled !== false)
+    return enabled.find((model) => model.id === localAgentConfig.activeModelId) ?? enabled[0] ?? null
+  }, [localAgentConfig])
+  const localAgentAvailable = localAgentConfig.enabled && Boolean(localAgentModel)
+  const localAgentModelName = localAgentModel ? localAgentModel.name || localAgentModel.model || null : null
 
   if (!project || !projectId) {
     return <div className="flex h-full items-center justify-center text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>
@@ -900,7 +930,7 @@ export function RequirementsPage() {
                       handleSelectRequirement(item.id)
                     }}
                   >
-                    <span className={`h-2.5 w-2.5 rounded-full ${requirementDotClass(item.status)}`} />
+                    <span className={`h-2.5 w-2.5 rounded-full ${requirementStatusDotClass(item.status)}`} />
                   </SidebarRailItem>
                 ))}
               </CollapsedSidebarRail>
@@ -951,9 +981,12 @@ export function RequirementsPage() {
         defaultProjectId={projectId}
         busy={busyId !== null && busyId === dispatch.requirement?.id}
         result={dispatch.result}
+        localAgentAvailable={localAgentAvailable}
+        localAgentModelName={localAgentModelName}
         onRefreshPrompt={() => void handleRefreshPrompt()}
         onCopy={(prompt) => void copyText(prompt)}
         onDispatch={handleConfirmDispatch}
+        onOpenLocalAgentSession={handleOpenLocalAgentSession}
         onSetDefaultAgent={handleSetDefaultDispatchAgent}
         onClose={() => setDispatch({ open: false, requirement: null, prompt: '', loading: false, result: null })}
         t={t}

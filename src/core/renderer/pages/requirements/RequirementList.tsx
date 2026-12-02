@@ -1,5 +1,5 @@
 import { Check, Moon, Send } from 'lucide-react'
-import type { RequirementDayBucket } from '../../../shared/requirement/requirement.rules'
+import { REQUIREMENT_LOCAL_AGENT_ID, type RequirementDayBucket } from '../../../shared/requirement/requirement.rules'
 import type { RequirementStatus, RequirementSummary } from '../../../shared/types/requirement'
 import { Tooltip } from '../../components/ui/tooltip'
 import type { InterpolationValues } from '../../i18n/messages'
@@ -98,7 +98,7 @@ export function RequirementList({ groups, activeId, busyId, loading, totalCount,
                         ))}
                         {item.dispatchAgent && (
                           <span className="rounded-full border border-[color:var(--color-border)]/60 bg-[color:var(--color-card)]/70 px-1.5 py-0.5">
-                            {item.dispatchAgent}
+                            {item.dispatchAgent === REQUIREMENT_LOCAL_AGENT_ID ? t('requirement.dispatch.localAgent') : item.dispatchAgent}
                             {item.dispatchedAt ? ` · ${requirementScheduleLabel(item.dispatchedAt, t)}` : ''}
                           </span>
                         )}

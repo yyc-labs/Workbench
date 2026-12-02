@@ -162,7 +162,12 @@ export function FilePreviewPage() {
     void window.electronAPI.consumePendingFilePreviewOpen().then((request) => {
       if (request) requestOpen(request.path, { refreshHistory: true })
     })
-    return window.electronAPI.onFilePreviewOpenRequested((request) => requestOpen(request.path, { refreshHistory: true }))
+    // 事件已在本页处理，顺手清掉主进程的待处理路径：
+    // 拖拽/关联打开走的是「先写 pending 再推事件」，页面已挂载时若不清，下次进入预览页会重复打开旧请求。
+    return window.electronAPI.onFilePreviewOpenRequested((request) => {
+      requestOpen(request.path, { refreshHistory: true })
+      void window.electronAPI.consumePendingFilePreviewOpen()
+    })
   }, [requestOpen])
 
   useEffect(() => {

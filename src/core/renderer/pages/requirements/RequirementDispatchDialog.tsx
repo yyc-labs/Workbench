@@ -1,6 +1,7 @@
 import { ChevronDown, ClipboardCopy, RefreshCw, Send } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BUILTIN_AGENT_LAUNCH_IDS, builtinAgentLaunchTemplate } from '../../../shared/agentHistory/agentLaunch'
+import { REQUIREMENT_LOCAL_AGENT_ID } from '../../../shared/requirement/requirement.rules'
 import type { AiRuntimeProfile } from '../../../shared/types'
 import type { Requirement, RequirementDispatchResult } from '../../../shared/types/requirement'
 import { ModalShell } from '../../components/ModalShell'
@@ -22,9 +23,14 @@ type RequirementDispatchDialogProps = {
   defaultProjectId: string
   busy: boolean
   result: RequirementDispatchResult | null
+  /** 内置 Agent 通道是否可用（开启且至少有一个可用模型）。 */
+  localAgentAvailable: boolean
+  /** 内置 Agent 当前模型展示名，仅用于胶囊副标。 */
+  localAgentModelName: string | null
   onRefreshPrompt: () => void
   onCopy: (prompt: string) => void
   onDispatch: (args: { agent: string; targetProjectId: string }) => Promise<void>
+  onOpenLocalAgentSession: (threadId: string) => void
   onSetDefaultAgent: (agent: string) => void
   onClose: () => void
   t: (key: string, values?: InterpolationValues) => string
@@ -36,7 +42,29 @@ type RequirementDispatchDialogProps = {
  * 自定义配置档里非 provider 的命令保留为兜底组。
  * 常用 Agent 可以固化成全局默认，弹窗里仍可临时改选。
  */
-export function RequirementDispatchDialog({ open, requirement, prompt, loadingPrompt, profiles, providerAvailability, projects, defaultAgent, configuredDefaultAgent, defaultProjectId, busy, result, onRefreshPrompt, onCopy, onDispatch, onSetDefaultAgent, onClose, t }: RequirementDispatchDialogProps) {
+export function RequirementDispatchDialog({
+  open,
+  requirement,
+  prompt,
+  loadingPrompt,
+  profiles,
+  providerAvailability,
+  projects,
+  defaultAgent,
+  configuredDefaultAgent,
+  defaultProjectId,
+  busy,
+  result,
+  localAgentAvailable,
+  localAgentModelName,
+  onRefreshPrompt,
+  onCopy,
+  onDispatch,
+  onOpenLocalAgentSession,
+  onSetDefaultAgent,
+  onClose,
+  t,
+}: RequirementDispatchDialogProps) {
   const [agent, setAgent] = useState(defaultAgent)
   const [targetProjectId, setTargetProjectId] = useState(defaultProjectId)
   const [customExpanded, setCustomExpanded] = useState(false)
@@ -44,10 +72,11 @@ export function RequirementDispatchDialog({ open, requirement, prompt, loadingPr
   // 整串命中内置拉起模板的配置档不再重复出现在自定义组（如 command 恰好是 'claude'）。
   const customNames = [...new Set(profiles.map((profile) => profile.command || profile.cli || 'claude'))].filter((name) => !builtinAgentLaunchTemplate(name))
   const projectOptions: ComboboxOption[] = projects.length > 1 ? projects.map((project) => ({ value: project.id, label: project.name })) : []
-  const isAvailable = (id: string) => providerAvailability[id] !== false
-  const knownOptions = [...BUILTIN_AGENT_LAUNCH_IDS, ...customNames]
+  const isAvailable = (id: string) => (id === REQUIREMENT_LOCAL_AGENT_ID ? localAgentAvailable : providerAvailability[id] !== false)
+  const knownOptions = [REQUIREMENT_LOCAL_AGENT_ID, ...BUILTIN_AGENT_LAUNCH_IDS, ...customNames]
+  // 没配置默认值时沿用「第一个可用的内置 CLI」，避免内置 Agent 悄悄改变既有默认；都不可用时再落到内置 Agent。
   const firstAvailableProvider = BUILTIN_AGENT_LAUNCH_IDS.find((id) => isAvailable(id))
-  const preferredDefaultAgent = configuredDefaultAgent && knownOptions.includes(configuredDefaultAgent) ? configuredDefaultAgent : (firstAvailableProvider ?? defaultAgent)
+  const preferredDefaultAgent = configuredDefaultAgent && knownOptions.includes(configuredDefaultAgent) && isAvailable(configuredDefaultAgent) ? configuredDefaultAgent : (firstAvailableProvider ?? (localAgentAvailable ? REQUIREMENT_LOCAL_AGENT_ID : defaultAgent))
 
   useEffect(() => {
     if (!open) return
@@ -56,25 +85,26 @@ export function RequirementDispatchDialog({ open, requirement, prompt, loadingPr
     setCustomExpanded(false)
   }, [open, preferredDefaultAgent, defaultProjectId])
 
-  const renderPill = (name: string, options?: { disabled?: boolean; disabledHint?: string }) => {
-    const isDefault = name === preferredDefaultAgent
-    const selected = agent === name
+  const renderPill = (value: string, label: string, options?: { disabled?: boolean; disabledHint?: string; sublabel?: string | null }) => {
+    const isDefault = value === preferredDefaultAgent
+    const selected = agent === value
     return (
-      <span key={name} className="inline-flex items-center gap-1">
+      <span key={value} className="inline-flex items-center gap-1">
         <button
           type="button"
-          onClick={() => setAgent(name)}
+          onClick={() => setAgent(value)}
           disabled={options?.disabled}
-          title={options?.disabled ? options.disabledHint : name}
-          aria-label={options?.disabled ? `${name} · ${options.disabledHint ?? ''}` : name}
+          title={options?.disabled ? options.disabledHint : label}
+          aria-label={options?.disabled ? `${label} · ${options.disabledHint ?? ''}` : label}
           className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors ${selected ? 'bg-primary text-white' : 'bg-[color:var(--color-muted)] text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'} ${options?.disabled ? 'cursor-not-allowed opacity-45' : ''}`}
         >
-          {name}
+          {label}
+          {options?.sublabel && <span className={`max-w-[120px] truncate text-[10px] ${selected ? 'text-white/70' : 'opacity-70'}`}>{options.sublabel}</span>}
           {options?.disabled && <span className="text-[10px] opacity-80">{options.disabledHint}</span>}
           {isDefault && <span className={`rounded-full px-1.5 py-px text-[10px] ${selected ? 'bg-white/25 text-white' : 'bg-[color:var(--color-primary)]/12 text-[color:var(--color-primary)]'}`}>{t('requirement.dispatch.defaultBadge')}</span>}
         </button>
         {!isDefault && !options?.disabled && (
-          <button type="button" onClick={() => onSetDefaultAgent(name)} title={t('requirement.dispatch.setDefault')} className="text-[11px] text-[color:var(--color-muted-foreground)] underline-offset-2 transition-colors hover:text-[color:var(--color-foreground)] hover:underline">
+          <button type="button" onClick={() => onSetDefaultAgent(value)} title={t('requirement.dispatch.setDefault')} className="text-[11px] text-[color:var(--color-muted-foreground)] underline-offset-2 transition-colors hover:text-[color:var(--color-foreground)] hover:underline">
             {t('requirement.dispatch.setDefault')}
           </button>
         )}
@@ -95,7 +125,11 @@ export function RequirementDispatchDialog({ open, requirement, prompt, loadingPr
             <h4 className="text-[11px] font-medium uppercase tracking-wide text-[color:var(--color-muted-foreground)]">{t('requirement.dispatch.agent')}</h4>
             <span className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('requirement.dispatch.defaultHint')}</span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">{BUILTIN_AGENT_LAUNCH_IDS.map((id) => renderPill(id, isAvailable(id) ? undefined : { disabled: true, disabledHint: t('requirement.dispatch.unavailable') }))}</div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {renderPill(REQUIREMENT_LOCAL_AGENT_ID, t('requirement.dispatch.localAgent'), localAgentAvailable ? { sublabel: localAgentModelName } : { disabled: true, disabledHint: t('requirement.dispatch.localAgentUnavailable') })}
+            {BUILTIN_AGENT_LAUNCH_IDS.map((id) => renderPill(id, id, isAvailable(id) ? undefined : { disabled: true, disabledHint: t('requirement.dispatch.unavailable') }))}
+          </div>
+          {agent === REQUIREMENT_LOCAL_AGENT_ID && <p className="text-[11px] leading-relaxed text-[color:var(--color-muted-foreground)]">{t('requirement.dispatch.localAgentHint')}</p>}
           {customNames.length > 0 && (
             <div className="space-y-1.5 pt-1">
               <div className="flex items-center justify-between gap-2">
@@ -106,10 +140,10 @@ export function RequirementDispatchDialog({ open, requirement, prompt, loadingPr
                 </button>
               </div>
               {customExpanded ? (
-                <div className="flex flex-wrap items-center gap-1.5">{customNames.map((name) => renderPill(name))}</div>
+                <div className="flex flex-wrap items-center gap-1.5">{customNames.map((name) => renderPill(name, name))}</div>
               ) : (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {customNames.includes(agent) && renderPill(agent)}
+                  {customNames.includes(agent) && renderPill(agent, agent)}
                   {!customNames.includes(agent) && (
                     <button type="button" onClick={() => setCustomExpanded(true)} className="inline-flex items-center gap-1.5 rounded-full bg-[color:var(--color-muted)] px-3 py-1.5 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]">
                       {t('requirement.dispatch.customSection')}
@@ -159,7 +193,18 @@ export function RequirementDispatchDialog({ open, requirement, prompt, loadingPr
             </button>
           </div>
           <pre className="min-h-[160px] max-h-[300px] flex-1 overflow-auto whitespace-pre-wrap rounded-xl bg-[color:var(--color-muted)]/45 px-3 py-2 text-[11px] leading-relaxed text-[color:var(--color-foreground)]">{prompt}</pre>
-          {result && <p className={`shrink-0 text-[11px] leading-relaxed ${result.ok ? 'text-[color:var(--color-success)]' : 'text-[color:var(--color-warning)]'}`}>{result.ok ? t('requirement.dispatch.ok') : `${t('requirement.dispatch.failed')} ${result.error ?? ''}`}</p>}
+          {result && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <p className={`text-[11px] leading-relaxed ${result.ok ? 'text-[color:var(--color-success)]' : 'text-[color:var(--color-warning)]'}`}>
+                {result.ok ? (result.mechanism === 'local-agent' ? t('requirement.dispatch.localAgentOk') : t('requirement.dispatch.ok')) : `${t('requirement.dispatch.failed')} ${result.error ?? ''}`}
+              </p>
+              {result.ok && result.threadId && (
+                <button type="button" onClick={() => result.threadId && onOpenLocalAgentSession(result.threadId)} className="inline-flex items-center gap-1 text-[11px] text-[color:var(--color-primary)] hover:underline">
+                  {t('requirement.dispatch.openAgentSession')}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center justify-end gap-2">
@@ -177,7 +222,7 @@ export function RequirementDispatchDialog({ open, requirement, prompt, loadingPr
             className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[color:var(--color-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busy ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-            {t('requirement.dispatch.confirm')}
+            {agent === REQUIREMENT_LOCAL_AGENT_ID ? t('requirement.dispatch.confirmLocalAgent') : t('requirement.dispatch.confirm')}
           </button>
         </div>
       </div>

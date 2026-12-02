@@ -52,6 +52,35 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     promptNotes: ['Never overwrite a file you have not read in this run; read_file returns the sha256 you must pass back.', 'If read_file reports truncated, read the remaining line ranges before rewriting the whole file; never overwrite content you have not seen.'],
   },
   {
+    name: 'ask_user',
+    source: 'builtin',
+    description:
+      'Ask the user to settle concrete readings of the request. Send all the questions you need in one call (at most 5); each question offers 2-6 options and can allow multiple picks. Use it once, before doing the work, when the readings would lead to different code; the chosen options come back verbatim, one list per question.',
+    parameters: {
+      type: 'object',
+      properties: {
+        questions: {
+          type: 'array',
+          description: 'One entry per decision you need settled, in the order you want them asked.',
+          items: {
+            type: 'object',
+            properties: {
+              question: { type: 'string', description: 'The decision, phrased in the user’s language.' },
+              options: { type: 'array', items: { type: 'string' }, description: '2-6 candidate readings in the user’s language, ordered by preference: put the option you recommend first.' },
+              multiple: { type: 'boolean', description: 'Allow more than one option to be picked for this question.' },
+            },
+            required: ['question', 'options'],
+          },
+        },
+      },
+      required: ['questions'],
+    },
+    promptNotes: [
+      'When the request is genuinely ambiguous and the readings change the implementation, ask once — group every open decision into one call, mark multiple when several options can hold at the same time — instead of re-reading the codebase to guess.',
+      'Order every question’s options by your preference and put the recommended one first; the user sees it marked as recommended.',
+    ],
+  },
+  {
     name: 'search_text',
     source: 'builtin',
     description: 'Search the project for an exact text query. Returns file:line:column and a short excerpt.',

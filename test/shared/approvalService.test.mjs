@@ -70,3 +70,25 @@ test('list exposes pending requests in insertion order', () => {
     ['npm test', 'git status'],
   )
 })
+
+test('question requests carry multiple questions and resolve with per-question answers', async () => {
+  const { service, events } = setup()
+  const questions = [
+    { question: '拖进哪里？', options: ['拖进主窗口', '拖进文件树'] },
+    { question: '保留哪些改动？', options: ['只保留标记', '保留两边'], multiple: true },
+  ]
+  const decision = service.request({ source: 'local-agent', kind: 'question', command: '拖进哪里？', cwd: '.', timeoutSec: 0, questions, context: { projectId: 'p1', runId: 'r1' } })
+  assert.equal(events[0].request.kind, 'question')
+  assert.deepEqual(events[0].request.questions, questions)
+  assert.equal(service.respond('a-1', true, false, [['拖进文件树'], ['只保留标记', '保留两边']]), true)
+  assert.deepEqual(await decision, { approved: true, remember: false, answers: [['拖进文件树'], ['只保留标记', '保留两边']] })
+  assert.deepEqual(events.at(-1), { kind: 'resolved', id: 'a-1', approved: true, remember: false, answers: [['拖进文件树'], ['只保留标记', '保留两边']] })
+})
+
+test('command decisions keep the previous shape without an answer field', async () => {
+  const { service, events } = setup()
+  const decision = service.request(commandInput())
+  service.respond('a-1', true)
+  assert.deepEqual(await decision, { approved: true, remember: false })
+  assert.deepEqual(events.at(-1), { kind: 'resolved', id: 'a-1', approved: true, remember: false })
+})

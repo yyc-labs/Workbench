@@ -317,6 +317,18 @@ export interface ChatCompletionInput {
   onStreamSnapshot?: (snapshot: LlmStreamSnapshot) => void
 }
 
+/**
+ * 思考内容只在构建请求时并入正文位：上游兼容端点普遍不认识 reasoning 字段，直接发会被拒；
+ * 而模型若看不到自己的推理，就会反复重查同一批文件来重建结论。
+ */
+export function buildWireMessages(messages: LlmChatMessage[]): Array<Record<string, unknown>> {
+  return messages.map((message) => {
+    const { reasoning, ...rest } = message
+    if (!reasoning?.trim()) return rest
+    return { ...rest, content: rest.content.trim() ? `${reasoning}\n\n${rest.content}` : reasoning }
+  })
+}
+
 export async function requestChatCompletion(input: ChatCompletionInput): Promise<LlmChatResult> {
   if (input.model.protocol !== 'openai_chat') {
     throw new Error(`Local Agent currently supports openai_chat models only (got ${input.model.protocol}).`)
@@ -325,6 +337,7 @@ export async function requestChatCompletion(input: ChatCompletionInput): Promise
   const apiKey = resolveApiKey(input.model)
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   if (apiKey) headers.authorization = `Bearer ${apiKey}`
+  const wireMessages = buildWireMessages(input.messages)
 
   const controller = new AbortController()
   const onAbort = () => controller.abort()
@@ -340,7 +353,7 @@ export async function requestChatCompletion(input: ChatCompletionInput): Promise
       signal: controller.signal,
       body: JSON.stringify({
         model: input.model.model,
-        messages: input.messages,
+        messages: wireMessages,
         tools: input.tools.length > 0 ? input.tools : undefined,
         tool_choice: input.tools.length > 0 ? 'auto' : undefined,
         temperature: input.model.temperature,

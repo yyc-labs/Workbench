@@ -147,6 +147,7 @@ test('requirement files round-trip through frontmatter', () => {
       mechanism: 'startup-file',
       launched: true,
       packagePath: '/repo/.yworkbench/requirements/req-1.md',
+      threadId: 'thread-7',
       dispatchedAt: 1_700_000_000_500,
     },
     contentMd: '## 目标\n\n链接 [docs/x.md](docs/x.md)\n',
@@ -165,8 +166,19 @@ test('requirement files round-trip through frontmatter', () => {
   assert.equal(parsed.dispatch.targetProjectId, 'p2')
   assert.equal(parsed.dispatch.mechanism, 'startup-file')
   assert.equal(parsed.dispatch.launched, true)
+  assert.equal(parsed.dispatch.threadId, 'thread-7')
   assert.equal(parsed.contentMd, '## 目标\n\n链接 [docs/x.md](docs/x.md)')
   assert.deepEqual(parsed.links, [{ label: 'docs/x.md', href: 'docs/x.md' }])
+})
+
+test('built-in agent dispatch keeps its mechanism and bound thread id', () => {
+  const parsed = frontmatter.parseRequirementFile('---\nid: req-3\ntitle: 内置派发\nstatus: dispatched\ndispatchAgent: "local-agent"\ndispatchMechanism: local-agent\ndispatchLaunched: true\ndispatchThread: "thread-3"\n---\n正文', {
+    projectId: 'p1',
+    fallbackId: 'req-3',
+  })
+  assert.equal(parsed.dispatch.mechanism, 'local-agent')
+  assert.equal(parsed.dispatch.threadId, 'thread-3')
+  assert.equal(parsed.status, 'dispatched')
 })
 
 test('hand-edited files tolerate missing and unknown fields', () => {

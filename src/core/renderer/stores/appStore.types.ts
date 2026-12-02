@@ -399,7 +399,7 @@ export interface AppState {
   applyLocalAgentEvent: (event: LocalAgentRunEvent) => void
   clearLocalAgentThread: () => void
   loadApprovals: () => Promise<ApprovalRequest[]>
-  respondApproval: (id: string, approved: boolean, remember?: boolean) => Promise<boolean>
+  respondApproval: (id: string, approved: boolean, remember?: boolean, answers?: string[][]) => Promise<boolean>
   applyApprovalEvent: (event: ApprovalEvent) => void
   startAgentDemo: (input: StartAgentDemoInput) => void
   exitAgentDemo: () => void

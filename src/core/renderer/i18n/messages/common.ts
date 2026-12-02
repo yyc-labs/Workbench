@@ -238,8 +238,8 @@ export const commonMessages = {
     home: {
       emptyTitle: 'Add a project folder',
       emptyDescription: 'Drop a folder or browse to get started. The launcher keeps the workspace quiet and close at hand.',
-      dragTitle: 'Drop project folders anywhere',
-      dragDescription: 'Release to add to your workspace',
+      dragTitle: 'Drop project folders or files anywhere',
+      dragDescription: 'Folders are added as projects, files open in file preview right away',
       supportedStacks: 'Node.js · Python · Android · Vite · Next.js · Django · more',
       countProjects: '{count} project | {count} projects',
       countRuntimesActive: '{count} runtime active | {count} runtimes active',
@@ -491,8 +491,8 @@ export const commonMessages = {
     home: {
       emptyTitle: '添加项目文件夹',
       emptyDescription: '拖入文件夹，或通过浏览开始。启动器会让工作区保持安静且触手可及。',
-      dragTitle: '把项目文件夹拖到任意位置',
-      dragDescription: '松开即可添加到工作区',
+      dragTitle: '把项目文件夹或文件拖到任意位置',
+      dragDescription: '文件夹会添加为项目，文件会直接打开预览',
       supportedStacks: 'Node.js · Python · Android · Vite · Next.js · Django · 更多',
       countProjects: '{count} 个项目',
       countRuntimesActive: '{count} 个运行时活跃',

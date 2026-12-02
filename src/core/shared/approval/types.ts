@@ -1,12 +1,21 @@
 /** 公共审批通道：任何需要用户确认的动作都经主进程统一广播给窗口并回收决定。 */
 export type ApprovalSource = 'local-agent' | 'app-tool' | 'cli'
 
-export type ApprovalKind = 'command'
+export type ApprovalKind = 'command' | 'question'
 
 export interface ApprovalContext {
   projectId?: string
   runId?: string
   threadId?: string
+}
+
+export interface ApprovalQuestion {
+  /** 展示给用户的问题文本。 */
+  question: string
+  /** 候选答案，至少两个。 */
+  options: string[]
+  /** 允许多选（复选）；默认单选。 */
+  multiple?: boolean
 }
 
 export interface ApprovalRequest {
@@ -19,6 +28,8 @@ export interface ApprovalRequest {
   timeoutSec: number
   createdAt: number
   context?: ApprovalContext
+  /** kind='question'：Agent 拿不准的取舍，一次可以问多题。 */
+  questions?: ApprovalQuestion[]
 }
 
 export interface ApprovalRequestInput {
@@ -29,14 +40,17 @@ export interface ApprovalRequestInput {
   cwd: string
   timeoutSec: number
   context?: ApprovalContext
+  questions?: ApprovalQuestion[]
 }
 
-export type ApprovalEvent = { kind: 'requested'; request: ApprovalRequest } | { kind: 'resolved'; id: string; approved: boolean; remember?: boolean }
+export type ApprovalEvent = { kind: 'requested'; request: ApprovalRequest } | { kind: 'resolved'; id: string; approved: boolean; remember?: boolean; answers?: string[][] }
 
 /** 审批结果：remember 表示请求方可在当前运行内记住该命令，后续同命令不再询问。 */
 export interface ApprovalDecision {
   approved: boolean
   remember: boolean
+  /** kind='question'：按提问顺序逐题回填，每项是该题选中的原文（单选 1 条、多选多条）。 */
+  answers?: string[][]
 }
 
 export interface ApprovalRespondRequest {
@@ -44,6 +58,8 @@ export interface ApprovalRespondRequest {
   approved: boolean
   /** 仅 local-agent 命令审批使用：本次运行内不再询问相同命令。 */
   remember?: boolean
+  /** 仅 kind='question' 使用：按提问顺序逐题回填的选中原文。 */
+  answers?: string[][]
 }
 
 /** 演示用：只创建内存级审批请求，不执行任何命令。 */

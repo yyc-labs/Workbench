@@ -74,7 +74,6 @@ export function SettingsLocalAgentPanel() {
   const [draft, setDraft] = useState<ModelDraft>(() => draftFromModel(null))
   const [deleteTarget, setDeleteTarget] = useState<LocalAgentModelConfig | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const [maxSteps, setMaxSteps] = useState(String(config.maxSteps))
   const [compressionThreshold, setCompressionThreshold] = useState(String(config.compression.thresholdPercent))
   const [compressionKeep, setCompressionKeep] = useState(String(config.compression.keepPercent))
   const [notice, setNotice] = useState<string | null>(null)
@@ -83,10 +82,6 @@ export function SettingsLocalAgentPanel() {
   useEffect(() => {
     void loadConfig()
   }, [loadConfig])
-
-  useEffect(() => {
-    setMaxSteps(String(config.maxSteps))
-  }, [config.maxSteps])
 
   useEffect(() => {
     setCompressionThreshold(String(config.compression.thresholdPercent))
@@ -172,12 +167,6 @@ export function SettingsLocalAgentPanel() {
     } finally {
       setImporting(null)
     }
-  }
-
-  const commitMaxSteps = async () => {
-    const value = Math.min(100, Math.max(1, Math.trunc(Number(maxSteps) || config.maxSteps)))
-    setMaxSteps(String(value))
-    if (value !== config.maxSteps) await persist({ ...config, maxSteps: value })
   }
 
   const persistCompression = async (patch: Partial<LocalAgentCompressionConfig>) => {
@@ -313,26 +302,6 @@ export function SettingsLocalAgentPanel() {
         <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.writeSafetyTitle')}</h3>
         <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.writeSafetyNote')}</p>
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
-          <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.maxSteps')}</span>
-            <Input
-              type="number"
-              min={1}
-              max={100}
-              value={maxSteps}
-              onChange={(event) => setMaxSteps(event.target.value)}
-              onBlur={() => {
-                void commitMaxSteps()
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  void commitMaxSteps()
-                }
-              }}
-            />
-            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.maxStepsHint')}</span>
-          </label>
           <div>
             <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.commandPolicy')}</span>
             <div className="quiet-control inline-flex items-center gap-1 rounded-full p-1">

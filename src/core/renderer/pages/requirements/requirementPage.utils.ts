@@ -32,6 +32,22 @@ export function requirementStatusLabel(status: RequirementStatus, t: Translator)
   return t(`requirement.status.${status}`)
 }
 
+/** 折叠轨 / 列表行首的状态点，只借用语义色 token。 */
+export function requirementStatusDotClass(status: RequirementStatus): string {
+  switch (status) {
+    case 'dispatched':
+      return 'bg-[color:var(--color-primary)]'
+    case 'verifying':
+      return 'bg-[color:var(--color-warning)]'
+    case 'done':
+      return 'bg-[color:var(--color-success)]'
+    case 'scheduled':
+      return 'bg-[color:var(--color-foreground)]/40'
+    default:
+      return 'bg-[color:var(--color-muted-foreground)]/40'
+  }
+}
+
 export function requirementPriorityLabel(priority: RequirementPriority, t: Translator): string {
   return t(`requirement.priority.${priority}`)
 }

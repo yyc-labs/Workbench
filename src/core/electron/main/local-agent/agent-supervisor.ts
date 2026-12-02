@@ -98,7 +98,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
           // worker 自行结束（取消/异常）时，回收公共通道里的挂起项。
           dependencies.approvals.discard(message.event.approvalId)
         }
-        if (message.event.kind === 'status' && (message.event.status === 'success' || message.event.status === 'failed' || message.event.status === 'cancelled' || message.event.status === 'undone' || message.event.status === 'max-steps')) {
+        if (message.event.kind === 'status' && (message.event.status === 'success' || message.event.status === 'failed' || message.event.status === 'cancelled' || message.event.status === 'undone' || message.event.status === 'stalled')) {
           handle.activeRunId = null
           handle.lastFinalRunId = message.event.runId
           for (const approvalId of handle.approvals.keys()) dependencies.approvals.discard(approvalId)
@@ -133,7 +133,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
         void dependencies.approvals.request(approval).then((decision) => {
           handle.approvals.delete(approval.id)
           try {
-            handle.child.postMessage({ type: 'approval-response', approvalId: approval.id, approved: decision.approved, remember: decision.remember } satisfies LocalAgentMainToWorker)
+            handle.child.postMessage({ type: 'approval-response', approvalId: approval.id, approved: decision.approved, remember: decision.remember, answers: decision.answers } satisfies LocalAgentMainToWorker)
           } catch {
             // worker 已退出：审批结果无人接收也无副作用。
           }
@@ -308,17 +308,6 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     return true
   }
 
-  /** 设置变更即时下发到已启动的 worker，正在跑的一轮也会按新上限继续。 */
-  function updateMaxSteps(maxSteps: number): void {
-    for (const handle of workers.values()) {
-      try {
-        handle.child.postMessage({ type: 'config-update', maxSteps } satisfies LocalAgentMainToWorker)
-      } catch {
-        // worker 已退出。
-      }
-    }
-  }
-
   function hasActiveRun(projectId: string): boolean {
     const handle = workers.get(projectId)
     return Boolean(handle && (handle.activeRunId || handle.pendingStart))
@@ -335,7 +324,6 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
   return {
     start,
     cancel,
-    updateMaxSteps,
     hasActiveRun,
     disposeAll,
   }

@@ -114,10 +114,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   async function saveConfig(config: LocalAgentConfig): Promise<LocalAgentConfig> {
     const saved = await dependencies.updateConfig({ localAgent: normalizeLocalAgentConfig(config) })
-    const normalized = normalizeLocalAgentConfig(saved.localAgent)
-    // maxSteps 等运行参数即时下发给已启动的 worker，无需等下一轮。
-    supervisor.updateMaxSteps(normalized.maxSteps)
-    return normalized
+    return normalizeLocalAgentConfig(saved.localAgent)
   }
 
   function resolveCompressionModel(config: LocalAgentConfig, latest: LocalAgentRunSummary): LocalAgentModelConfig | null {
@@ -218,6 +215,11 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     return await repository.getThread(projectId, threadId)
   }
 
+  /** 落盘的模型侧上下文：就是每次请求裁剪后真正送出的那份。 */
+  async function getRunContext(projectId: string, runId: string): Promise<LocalAgentChatMessage[]> {
+    return (await repository.readContext(projectId, runId)) ?? []
+  }
+
   async function startRun(request: LocalAgentStartRunRequest): Promise<LocalAgentStartRunResult> {
     const config = getConfig()
     if (!config.enabled) return { ok: false, error: 'Local Agent is disabled.' }
@@ -251,7 +253,6 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
     const workerRequest: LocalAgentWorkerStartRequest = {
       model,
-      maxSteps: config.maxSteps,
       maxFileWriteBytes: config.maxFileWriteBytes,
       commandPolicy: config.commandPolicy,
       exclusions: resolveExclusions(),
@@ -387,6 +388,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     importModels,
     listRuns,
     getThread,
+    getRunContext,
     startRun,
     cancelRun,
     compressContext,

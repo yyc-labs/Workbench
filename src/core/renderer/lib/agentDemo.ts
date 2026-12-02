@@ -137,7 +137,6 @@ export async function runToolCallDemo(input: ToolDemoInput): Promise<void> {
         modelName: 'Demo',
         model: 'local-preview',
         step: 0,
-        maxSteps: 0,
         startedAt: now,
         endedAt: null,
         error: null,
@@ -146,7 +145,6 @@ export async function runToolCallDemo(input: ToolDemoInput): Promise<void> {
       }
   const messages: LocalAgentMessage[] = existing ? existing.messages.map((message) => ({ ...message, tool: message.tool ? { ...message.tool } : undefined })) : []
   const blocks = buildBlocks(input.turnIndex, input.labels)
-  summary.maxSteps = Math.max(summary.step + blocks.filter((block) => block.kind === 'tool').length, summary.maxSteps)
 
   const detail = (): LocalAgentRunDetail => ({
     summary: { ...summary },

@@ -19,12 +19,12 @@ export function createApprovalService(options: ApprovalServiceOptions) {
   const createId = options.createId ?? (() => randomUUID())
   const pending = new Map<string, PendingApproval>()
 
-  function settle(id: string, approved: boolean, remember = false): boolean {
+  function settle(id: string, approved: boolean, remember = false, answers?: string[][]): boolean {
     const entry = pending.get(id)
     if (!entry) return false
     pending.delete(id)
-    const decision: ApprovalDecision = { approved, remember: approved && remember }
-    options.emitEvent({ kind: 'resolved', id, approved: decision.approved, remember: decision.remember })
+    const decision: ApprovalDecision = { approved, remember: approved && remember, ...(answers !== undefined ? { answers } : {}) }
+    options.emitEvent({ kind: 'resolved', id, approved: decision.approved, remember: decision.remember, ...(answers !== undefined ? { answers } : {}) })
     entry.resolve(decision)
     return true
   }
@@ -41,8 +41,8 @@ export function createApprovalService(options: ApprovalServiceOptions) {
     return decision
   }
 
-  function respond(id: string, approved: boolean, remember = false): boolean {
-    return settle(id, approved, remember)
+  function respond(id: string, approved: boolean, remember = false, answers?: string[][]): boolean {
+    return settle(id, approved, remember, answers)
   }
 
   /** 请求方自行结束时回收挂起项（worker 取消/崩溃），界面按“已取消”收起审批卡。 */

@@ -1,6 +1,7 @@
+import type { ApprovalQuestion } from '../../../shared/approval/types'
+import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
 import {
   accumulateLocalAgentUsage,
-  DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW,
   type LocalAgentCommandPolicy,
   type LocalAgentContextBreakdown,
   type LocalAgentLocale,
@@ -22,7 +23,17 @@ import type { LocalAgentAppToolResult, LocalAgentRunCommandResult } from './prot
 import { executeLocalAgentTool, LOCAL_AGENT_TOOL_DEFINITIONS } from './tools'
 import { isReadOnlyLocalAgentTool } from './tools/specs'
 
-const MAX_CONTEXT_CHARS = 120_000
+/** 护栏：连续多少步没有任何写盘或命令，判定为无进展。 */
+const STALL_STEP_LIMIT = 8
+
+/** 同一工具 + 同一参数重复到第几次开始提醒。 */
+const REPEAT_NUDGE_AT = 3
+
+/** 重复到第几次直接收尾：每步都有产出但一直转圈的任务，靠无进展判定抓不到。 */
+const REPEAT_STOP_AT = 5
+
+/** 提醒次数上限；超过后强制收尾。 */
+const MAX_NUDGES = 2
 
 /** usage 对象通常很小；异常大的自定义字段只留键名，避免日志行膨胀。 */
 const MAX_RAW_USAGE_CHARS = 4_096
@@ -31,7 +42,7 @@ const TOOL_DEFINITION_TOKENS = estimateTextTokens(JSON.stringify(LOCAL_AGENT_TOO
 
 function estimateMessageTokens(message: LlmChatMessage): number {
   const toolArgs = message.tool_calls?.reduce((sum, call) => sum + estimateTextTokens(call.function.arguments), 0) ?? 0
-  return estimateTextTokens(message.content) + toolArgs + 4
+  return estimateTextTokens(message.content) + estimateTextTokens(message.reasoning ?? '') + toolArgs + 4
 }
 
 function boundedRawUsage(raw: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
@@ -70,8 +81,6 @@ export interface ReactLoopOptions {
   projectPath: string
   locale: LocalAgentLocale
   model: LocalAgentModelConfig
-  /** 每步读取一次：设置页调大后，正在跑的运行也能继续。 */
-  getMaxSteps: () => number
   maxFileWriteBytes: number
   commandPolicy: LocalAgentCommandPolicy
   exclusions: AgentExclusions
@@ -84,11 +93,25 @@ export interface ReactLoopOptions {
   updateMessage: (message: LocalAgentMessage) => Promise<void>
   /** 流式增量预览：只推送界面，不落盘；同一 id 的消息在结束时由 updateMessage 落库。 */
   emitMessagePreview: (message: LocalAgentMessage) => void
-  setStatus: (status: LocalAgentRunStatus, extra?: { step?: number; error?: string | null; contextTokens?: number; usage?: LocalAgentUsageSummary; contextBreakdown?: LocalAgentContextBreakdown; compressedMessages?: number }) => Promise<void>
+  setStatus: (
+    status: LocalAgentRunStatus,
+    extra?: {
+      step?: number
+      error?: string | null
+      contextTokens?: number
+      usage?: LocalAgentUsageSummary
+      contextBreakdown?: LocalAgentContextBreakdown
+      compressedMessages?: number
+      sentMessages?: number
+      totalMessages?: number
+    },
+  ) => Promise<void>
   /** 自动上下文压缩；主进程按设置决定是否传入。 */
   compression?: { thresholdPercent: number; keepPercent: number; model: LocalAgentModelConfig }
   journal: (type: string, data?: Record<string, unknown>) => Promise<void>
   requestApproval: (input: { command: string; cwd: string; timeoutSec: number }) => Promise<boolean>
+  /** 需求有歧义时向用户提问（可多题、可选多选）；按顺序返回每题选中原文，跳过返回 null。 */
+  askUser: (input: { questions: ApprovalQuestion[] }) => Promise<string[][] | null>
   runCommand: (input: { command: string; cwdAbsolute: string; timeoutSec: number }) => Promise<LocalAgentRunCommandResult>
   callAppTool: (name: string, args: Record<string, unknown>) => Promise<LocalAgentAppToolResult>
   recordChange: (change: Omit<LocalAgentRunChange, 'seq'>, backupContent: string | null) => Promise<void>
@@ -97,19 +120,22 @@ export interface ReactLoopOptions {
 }
 
 function messageChars(message: LlmChatMessage): number {
-  return message.content.length + (message.tool_calls?.reduce((sum, call) => sum + call.function.arguments.length + call.function.name.length, 0) ?? 0)
+  return message.content.length + (message.reasoning?.length ?? 0) + (message.tool_calls?.reduce((sum, call) => sum + call.function.arguments.length + call.function.name.length, 0) ?? 0)
 }
 
-/** 控制上下文体积：保留 system + 原始诉求，其余从尾部回填，且不从 tool 结果中间切断。 */
-function trimMessages(messages: LlmChatMessage[]): LlmChatMessage[] {
+/**
+ * 控制上下文体积：保留 system + 原始诉求，其余从尾部回填，且不从 tool 结果中间切断。
+ * 丢弃以「整轮」为单位——切在半段思考中间比不给更糟，模型会读到一段没有结论的自言自语。
+ */
+function trimMessages(messages: LlmChatMessage[], maxChars: number): LlmChatMessage[] {
   if (messages.length <= 2) return messages
   const total = messages.reduce((sum, message) => sum + messageChars(message), 0)
-  if (total <= MAX_CONTEXT_CHARS) return messages
+  if (total <= maxChars) return messages
   let used = messageChars(messages[0]) + messageChars(messages[1])
   let cut = 2
   for (let index = messages.length - 1; index >= 2; index -= 1) {
     const next = used + messageChars(messages[index])
-    if (next > MAX_CONTEXT_CHARS) break
+    if (next > maxChars) break
     used = next
     cut = index
   }
@@ -152,6 +178,18 @@ function sanitizePriorContext(input: LlmChatMessage[]): LlmChatMessage[] {
   return result
 }
 
+/** 运行态就先亮出目标（命令 / 路径）：等执行完才补，审批刚通过的那一段卡片是空白的。 */
+function peekToolTarget(rawArgs: string): string | undefined {
+  try {
+    const args = JSON.parse(rawArgs || '{}') as Record<string, unknown>
+    if (typeof args.command === 'string' && args.command.trim()) return args.command
+    if (typeof args.path === 'string' && args.path.trim()) return args.path
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
 function parseToolArguments(raw: string): Record<string, unknown> {
   try {
     const parsed = JSON.parse(raw || '{}') as unknown
@@ -162,7 +200,27 @@ function parseToolArguments(raw: string): Record<string, unknown> {
   }
 }
 
-export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'success' | 'cancelled' | 'max-steps'> {
+/** 工具调用指纹：参数按键名排序后序列化，避免格式差异让重复调用看起来像新调用。 */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([key, item]) => `${key}:${stableStringify(item)}`)
+      .join(',')}}`
+  }
+  return typeof value === 'string' ? value : String(value)
+}
+
+function toolCallSignature(name: string, rawArgs: string): string {
+  try {
+    return `${name}:${stableStringify(JSON.parse(rawArgs || '{}'))}`
+  } catch {
+    return `${name}:${rawArgs.trim()}`
+  }
+}
+
+export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'success' | 'cancelled' | 'stalled'> {
   const messages: LlmChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...sanitizePriorContext(options.priorMessages ?? []), { role: 'user', content: options.userPrompt }]
   let step = 0
   /** 最近一次主请求的真实输入用量：达到阈值时先压缩再发请求。 */
@@ -171,6 +229,10 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   let usageTotals: LocalAgentUsageSummary | undefined
   /** 流式消息暂存槽（0 号位）：成功收尾清空；失败/取消时在 finally 落库，保留已生成的部分内容。 */
   const streamingSlot: LocalAgentMessage[] = []
+  /** 护栏状态：无进展步数、已提醒次数、每个工具调用指纹的出现次数。均为本轮运行态，续聊重新计。 */
+  let stalledSteps = 0
+  let nudgeCount = 0
+  const callSignatures = new Map<string, number>()
 
   /** 落库失败只记日志，不改变工具/模型调用本身的结果（曾经把落盘竞态误报成工具失败）。 */
   const persistMessage = async (message: LocalAgentMessage): Promise<void> => {
@@ -187,13 +249,14 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   }
 
   const compression = options.compression
-  const compressionWindow = options.model.contextWindow && options.model.contextWindow > 0 ? options.model.contextWindow : DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW
+  /** 裁剪、压缩阈值、界面计量条共用同一份生效上限，避免「显示 4% 而实际已贴边」。 */
+  const contextBudget = resolveLocalAgentContextBudget(options.model.contextWindow)
 
-  /** 上一次请求的输入接近窗口阈值时，先把早期上下文摘要掉再发请求。 */
+  /** 上一次请求的输入接近生效上限时，先把早期上下文摘要掉再发请求。 */
   const maybeCompressContext = async (): Promise<void> => {
     if (!compression || lastInputTokens === undefined) return
-    if (lastInputTokens < (compressionWindow * compression.thresholdPercent) / 100) return
-    const plan = planContextCompression(messages.slice(1), { contextWindow: compressionWindow, keepPercent: compression.keepPercent })
+    if (lastInputTokens < (contextBudget.usableTokens * compression.thresholdPercent) / 100) return
+    const plan = planContextCompression(messages.slice(1), { contextWindow: contextBudget.usableTokens, keepPercent: compression.keepPercent })
     if (!plan) return
     await options.journal('context.compress.start', { headMessages: plan.head.length, tailMessages: plan.tail.length, inputTokens: lastInputTokens })
     try {
@@ -226,12 +289,6 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   try {
     while (true) {
       if (options.signal.aborted) return 'cancelled'
-      const maxSteps = options.getMaxSteps()
-      if (step >= maxSteps) {
-        // 软停：不判失败，保留上下文，用户回一句话即可在新一轮里继续。
-        await options.journal('run.max-steps', { step, maxSteps })
-        return 'max-steps'
-      }
       step += 1
       await options.setStatus('running', { step })
       await maybeCompressContext()
@@ -242,7 +299,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       let lastToolName: string | undefined
       let previewEmits = 0
       let response: LlmChatResult
-      const requestMessages = trimMessages(messages)
+      const requestMessages = trimMessages(messages, contextBudget.maxChars)
       const historyTokens = requestMessages.slice(1, Math.max(1, requestMessages.length - 1)).reduce((sum, message) => sum + estimateMessageTokens(message), 0)
       const systemPromptTokens = estimateTextTokens(requestMessages[0]?.content ?? '')
       const currentInputTokens = estimateTextTokens(options.userPrompt)
@@ -321,11 +378,16 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         previewEmits,
         contextBreakdown,
       })
-      if (response.usage) {
-        lastInputTokens = response.usage.inputTokens
-        usageTotals = accumulateLocalAgentUsage(usageTotals, response.usage)
-        await options.setStatus('running', { step, contextTokens: response.usage.inputTokens + response.usage.outputTokens, usage: usageTotals, contextBreakdown })
-      }
+      const totals = response.usage ? accumulateLocalAgentUsage(usageTotals, response.usage) : null
+      if (response.usage) lastInputTokens = response.usage.inputTokens
+      if (totals) usageTotals = totals
+      // 送出条数小于本地条数，说明这一轮请求被裁剪过；界面据此能看出「它在反复读已经读过的东西」。
+      await options.setStatus('running', {
+        step,
+        sentMessages: requestMessages.length,
+        totalMessages: messages.length,
+        ...(response.usage && totals ? { contextTokens: response.usage.inputTokens + response.usage.outputTokens, usage: totals, contextBreakdown } : {}),
+      })
 
       if (response.content.trim() || response.reasoning?.trim()) {
         const assistantMessage: LocalAgentMessage = stepPreview ?? {
@@ -343,28 +405,37 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         await options.journal('assistant.message', { messageId: assistantMessage.id, contentLength: response.content.length, reasoningLength: response.reasoning?.length ?? 0 })
       }
 
+      const reasoningForModel = response.reasoning?.trim() ? response.reasoning : undefined
+
       if (response.toolCalls.length === 0) {
-        if (!response.content.trim()) throw new Error('The model returned neither text nor tool calls.')
-        messages.push({ role: 'assistant', content: response.content })
+        // 只出思考、不出正文的模型很常见：思考就是它这一轮说的话，用它收尾而不是报错。
+        if (!response.content.trim() && !reasoningForModel) throw new Error('The model returned neither text nor tool calls.')
+        messages.push({ role: 'assistant', content: response.content, ...(reasoningForModel ? { reasoning: reasoningForModel } : {}) })
         return 'success'
       }
 
       messages.push({
         role: 'assistant',
         content: response.content,
+        ...(reasoningForModel ? { reasoning: reasoningForModel } : {}),
         tool_calls: response.toolCalls.map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } })),
       })
 
       const toolCalls = response.toolCalls
-      const buildToolMessage = (call: LlmToolCall): LocalAgentMessage => ({
-        id: `tool-${call.id}-${Date.now()}`,
-        role: 'tool',
-        content: '',
-        at: Date.now(),
-        tool: { callId: call.id, name: call.name, source: 'builtin', status: 'running' },
-      })
+      const buildToolMessage = (call: LlmToolCall): LocalAgentMessage => {
+        const target = peekToolTarget(call.arguments)
+        return {
+          id: `tool-${call.id}-${Date.now()}`,
+          role: 'tool',
+          content: '',
+          at: Date.now(),
+          tool: { callId: call.id, name: call.name, source: 'builtin', status: 'running', ...(target ? { target } : {}) },
+        }
+      }
 
       const executeToolCall = async (call: LlmToolCall, toolMessage: LocalAgentMessage): Promise<LlmChatMessage> => {
+        const signature = toolCallSignature(call.name, call.arguments)
+        callSignatures.set(signature, (callSignatures.get(signature) ?? 0) + 1)
         await options.journal('tool.call', { callId: call.id, name: call.name, argsPreview: safeArgsPreview(call.name, call.arguments) })
         const startedAt = Date.now()
         try {
@@ -379,6 +450,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             exclusions: options.exclusions,
             signal: options.signal,
             requestApproval: options.requestApproval,
+            askUser: options.askUser,
             runCommand: options.runCommand,
             callAppTool: options.callAppTool,
           })
@@ -450,6 +522,29 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           messages.push(await executeToolCall(call, toolMessage))
         }
       }
+
+      // 护栏：撤掉步数上限后，只读循环没有别的代价出口，这里给它一个自动出口。
+      const productive = toolCalls.some((call) => !isReadOnlyLocalAgentTool(call.name))
+      stalledSteps = productive ? 0 : stalledSteps + 1
+      const repeatCount = Math.max(0, ...toolCalls.map((call) => callSignatures.get(toolCallSignature(call.name, call.arguments)) ?? 0))
+      if (stalledSteps >= STALL_STEP_LIMIT || repeatCount >= REPEAT_NUDGE_AT) {
+        await options.journal('guardrail.hit', { step, stalledSteps, repeatCount, nudgeCount })
+        if (repeatCount >= REPEAT_STOP_AT || nudgeCount >= MAX_NUDGES) {
+          await options.journal('run.stalled', { step, stalledSteps, repeatCount })
+          await options.emitMessage({ id: `system-stall-${Date.now()}`, role: 'system', content: translateMain(options.locale, 'localAgent.stall.stopped', { step: String(step) }), at: Date.now() })
+          await options.setStatus('stalled', { step })
+          return 'stalled'
+        }
+        nudgeCount += 1
+        // 提醒后重新给一个完整窗口，避免刚提醒就再触发。
+        stalledSteps = 0
+        const nudge = translateMain(options.locale, repeatCount >= REPEAT_NUDGE_AT ? 'localAgent.stall.nudgeRepeat' : 'localAgent.stall.nudgeStalled', {
+          times: String(repeatCount),
+          steps: String(STALL_STEP_LIMIT),
+        })
+        messages.push({ role: 'system', content: nudge })
+        await options.emitMessage({ id: `system-stall-nudge-${Date.now()}`, role: 'system', content: nudge, at: Date.now() })
+      }
     }
   } finally {
     const pendingStream = streamingSlot[0]
@@ -459,7 +554,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
     }
     if (options.onContext) {
       try {
-        await options.onContext(trimMessages(messages))
+        await options.onContext(trimMessages(messages, contextBudget.maxChars))
       } catch {
         // context persistence is best-effort
       }

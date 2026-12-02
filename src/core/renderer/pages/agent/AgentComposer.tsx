@@ -25,10 +25,13 @@ type AgentComposerProps = {
   disabledHint?: string
   /** 最近一次模型调用的上下文占用（tokens）；无数据时不显示用量。 */
   contextTokens?: number | null
-  /** 当前模型的上下文窗口（tokens）。 */
-  contextWindow?: number
-  /** 运行中的步数进度；非运行态传 null。 */
-  runStep?: { current: number; max: number } | null
+  /** 本次真正生效的上下文上限（tokens）；由 resolveLocalAgentContextBudget 从名义窗口派生，与主进程裁剪同源。 */
+  contextBudget?: number
+  /** 最近一次请求实际送出的消息条数 / 消息总条数；被裁剪时不相等。 */
+  sentMessages?: number
+  totalMessages?: number
+  /** 运行中的步数；非运行态传 null。 */
+  runningStep?: number | null
   /** 最近一次模型调用的上下文构成；无数据时只显示简单用量。 */
   contextBreakdown?: LocalAgentContextBreakdown | null
   /** 手动压缩入口（上下文卡片的按钮）。 */
@@ -67,7 +70,7 @@ type ContextCompressProps = {
   canCompress?: boolean
 }
 
-function ContextBreakdownCard({ breakdown, total, percent, anchor, onCompress, compressing = false, canCompress = false }: { breakdown: LocalAgentContextBreakdown; total: number; percent: number; anchor: ContextCardAnchor } & ContextCompressProps) {
+function ContextBreakdownCard({ breakdown, total, percent, anchor, sent, sentOf, onCompress, compressing = false, canCompress = false }: { breakdown: LocalAgentContextBreakdown; total: number; percent: number; anchor: ContextCardAnchor; sent?: number; sentOf?: number } & ContextCompressProps) {
   const { t } = useI18n()
   return (
     <div
@@ -99,6 +102,7 @@ function ContextBreakdownCard({ breakdown, total, percent, anchor, onCompress, c
           </div>
         ))}
       </div>
+      {sent !== undefined && sentOf !== undefined && sent < sentOf ? <div className="mt-2 text-[11px] leading-4 text-[color:var(--color-warning)]">{t('localAgent.context.sentMessages', { sent: String(sent), total: String(sentOf) })}</div> : null}
       {onCompress ? (
         <button
           type="button"
@@ -114,7 +118,7 @@ function ContextBreakdownCard({ breakdown, total, percent, anchor, onCompress, c
   )
 }
 
-function ContextMeter({ used, total, breakdown, onCompress, compressing, canCompress }: { used: number; total: number; breakdown?: LocalAgentContextBreakdown | null } & ContextCompressProps) {
+function ContextMeter({ used, total, breakdown, sent, sentOf, onCompress, compressing, canCompress }: { used: number; total: number; breakdown?: LocalAgentContextBreakdown | null; sent?: number; sentOf?: number } & ContextCompressProps) {
   const { t } = useI18n()
   const percent = Math.min(100, Math.max(0, Math.round((used / Math.max(total, 1)) * 100)))
   const tone = percent >= 95 ? 'var(--color-destructive)' : percent >= 80 ? 'var(--color-warning)' : 'var(--color-muted-foreground)'
@@ -170,7 +174,7 @@ function ContextMeter({ used, total, breakdown, onCompress, compressing, canComp
           {formatTokenCount(used)}/{formatTokenCount(total)}
         </span>
       </button>
-      {open && hasBreakdown && breakdown && anchor ? createPortal(<ContextBreakdownCard breakdown={breakdown} total={total} percent={percent} anchor={anchor} onCompress={onCompress} compressing={compressing} canCompress={canCompress} />, document.body) : null}
+      {open && hasBreakdown && breakdown && anchor ? createPortal(<ContextBreakdownCard breakdown={breakdown} total={total} percent={percent} anchor={anchor} sent={sent} sentOf={sentOf} onCompress={onCompress} compressing={compressing} canCompress={canCompress} />, document.body) : null}
     </>
   )
 }
@@ -193,8 +197,10 @@ export function AgentComposer({
   disabled = false,
   disabledHint,
   contextTokens = null,
-  contextWindow,
-  runStep = null,
+  contextBudget,
+  sentMessages,
+  totalMessages,
+  runningStep = null,
   contextBreakdown = null,
   onCompressContext,
   compressingContext = false,
@@ -267,11 +273,11 @@ export function AgentComposer({
             >
               <Plus className="h-4 w-4" strokeWidth={1.8} />
             </button>
-            {active && runStep ? <span className="shrink-0 text-[11px] tabular-nums text-[color:var(--color-muted-foreground)]">{t('localAgent.stepProgress', { current: String(runStep.current), max: String(runStep.max) })}</span> : null}
+            {active && runningStep !== null ? <span className="shrink-0 text-[11px] tabular-nums text-[color:var(--color-muted-foreground)]">{t('localAgent.stepProgress', { current: String(runningStep) })}</span> : null}
             {disabledHint ? <span className="truncate text-[11px] text-[color:var(--color-muted-foreground)]">{disabledHint}</span> : null}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {contextTokens !== null && contextWindow ? <ContextMeter used={contextTokens} total={contextWindow} breakdown={contextBreakdown} onCompress={onCompressContext} compressing={compressingContext} canCompress={canCompressContext} /> : null}
+            {contextTokens !== null && contextBudget ? <ContextMeter used={contextTokens} total={contextBudget} breakdown={contextBreakdown} sent={sentMessages} sentOf={totalMessages} onCompress={onCompressContext} compressing={compressingContext} canCompress={canCompressContext} /> : null}
             {modelOptions.length > 0 ? (
               <Select ariaLabel={t('localAgent.model')} value={modelId} options={modelOptions} onChange={onModelChange} textSize="xs" matchTriggerWidth={false} minDropdownWidth={220} triggerClassName="h-7 px-2.5 text-[11px]" />
             ) : (

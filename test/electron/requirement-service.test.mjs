@@ -133,6 +133,35 @@ test('dispatch marks dispatched only when the runtime actually starts', async ()
   assert.match(degraded.error, /Runtime launcher is unavailable/)
 })
 
+test('dispatch via the built-in agent binds the chat id instead of launching a CLI', async () => {
+  const calls = []
+  const { service } = makeService({
+    startLocalAgentRun: async (input) => {
+      calls.push(input)
+      return { ok: true, threadId: input.threadId ?? 'thread-new' }
+    },
+  })
+  const created = await service.create({ projectId: 'p1', title: '内置派发' })
+  const result = await service.dispatch({ projectId: 'p1', id: created.id, agent: 'local-agent', via: 'local-agent', threadId: 'thread-9' })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.mechanism, 'local-agent')
+  assert.equal(result.threadId, 'thread-9')
+  assert.equal(result.requirement.status, 'dispatched')
+  assert.equal(result.requirement.dispatch.threadId, 'thread-9')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].threadId, 'thread-9')
+  assert.match(calls[0].prompt, new RegExp(created.id))
+
+  const failing = makeService({ startLocalAgentRun: async () => ({ ok: false, error: 'no model' }) })
+  const second = await failing.service.create({ projectId: 'p1', title: '内置失败' })
+  const failed = await failing.service.dispatch({ projectId: 'p1', id: second.id, agent: 'local-agent', via: 'local-agent' })
+  assert.equal(failed.ok, false)
+  assert.equal(failed.mechanism, 'manual')
+  assert.equal(failed.error, 'no model')
+  assert.equal(failed.requirement.dispatch.threadId, undefined)
+})
+
 test('previewPrompt matches what dispatch sends', async () => {
   const { service } = makeService({ startTargetRuntime: async () => true })
   const created = await service.create({ projectId: 'p1', title: '对齐 prompt', contentMd: '正文' })

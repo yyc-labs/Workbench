@@ -136,6 +136,7 @@ function DetailAiCommitPanel({
   const [commitUndo, setCommitUndo] = useState<CommitUndoState | null>(null)
   const [commitUndoRemainingMs, setCommitUndoRemainingMs] = useState(0)
   const [commitUndoRunning, setCommitUndoRunning] = useState(false)
+  const [reuseCommitTitle, setReuseCommitTitle] = useState('')
   const [workflowConfirmAck, setWorkflowConfirmAck] = useState(false)
   const [lastDiffFilePath, setLastDiffFilePath] = useState<string | null>(null)
   const [structureActiveIndex, setStructureActiveIndex] = useState<number | null>(null)
@@ -186,6 +187,10 @@ function DetailAiCommitPanel({
     snapshotCheckedAt: gitSnapshot?.checkedAt ?? 0,
     disabled: !gitSnapshot?.isGitRepository || isGitSnapshotChecking,
   })
+  const lookupCommitSubject = (hash?: string) => {
+    const hit = hash ? historyCommits.find((item) => item.hash === hash || (item.hash.length >= 7 && hash.startsWith(item.hash))) : undefined
+    return hit?.subject ?? historyCommits[0]?.subject ?? ''
+  }
   const commitHistoryItems = useMemo(
     () =>
       buildCommitHistoryDisplayItems(historyCommits, {
@@ -454,6 +459,7 @@ function DetailAiCommitPanel({
     if (activePane === 'aicommit') return
     setCommitUndo(null)
     setCommitUndoRemainingMs(0)
+    setReuseCommitTitle('')
     setLastDiffFilePath(null)
     setMergeSearchValue('')
     setOperationConfirm(null)
@@ -753,11 +759,15 @@ function DetailAiCommitPanel({
   const runUndoCommit = async () => {
     if (!commitUndo || commitUndoRunning || !gitSnapshot) return
     const traceStartedAt = beginGitTraceTiming()
+    const reuseSubject = lookupCommitSubject(commitUndo.expectedHead)
     setCommitUndoRunning(true)
     try {
       const result = await window.electronAPI.runGitOperation({ repoRoot: commitUndo.repoRoot, operation: 'undo-commit', expectedHead: commitUndo.expectedHead })
       appendOperationLog(result)
-      if (result.ok) setCommitUndo(null)
+      if (result.ok) {
+        setCommitUndo(null)
+        if (reuseSubject) setReuseCommitTitle(reuseSubject)
+      }
     } catch (error) {
       const output = error instanceof Error ? error.message : String(error)
       appendOperationLog({ repoRoot: commitUndo.repoRoot, operation: 'undo-commit', ok: false, checkedAt: Date.now(), command: '', output, exitCode: null, error: output })
@@ -1084,6 +1094,8 @@ function DetailAiCommitPanel({
           if (!pendingOperation) return
           setOperationConfirm(null)
           if (pendingOperation === 'undo-ai-commit') {
+            const reuseSubject = lookupCommitSubject(aiCommitUndo?.afterHead)
+            if (reuseSubject) setReuseCommitTitle(reuseSubject)
             void onUndoAiCommit()
             return
           }
@@ -1153,6 +1165,16 @@ function DetailAiCommitPanel({
         open={commitModalOpen}
         stagedFileCount={stagedFileCount}
         onCopyPrompt={onCopyCommitPrompt}
+        reuseTitle={reuseCommitTitle}
+        onInsertReuseTitle={() => {
+          if (!reuseCommitTitle) return
+          setCommitMessage((prev) => {
+            const trimmed = prev.trim()
+            if (!trimmed) return reuseCommitTitle
+            if (trimmed.includes(reuseCommitTitle)) return prev
+            return `${reuseCommitTitle}\n\n${prev}`
+          })
+        }}
       />
       <DetailAiCommitOperationConfirmModal
         confirmAckPassed={!gitWorkflowRunner.pendingConfirmation?.exactMatch || workflowConfirmAck}
