@@ -752,7 +752,7 @@ function DetailAiCommitPanel({
       confirmLabel: t('detail.operationConfirmUndoCommitConfirm'),
       cancelLabel: t('detail.operationConfirmUndoCommitCancel'),
       helperText: t('detail.operationConfirmUndoCommitHelper'),
-      riskLevel: 'high',
+      riskLevel: 'normal',
     })
   }
 

@@ -31,10 +31,10 @@ export function DetailAiCommitMessageModal({ blockedReason, commitError, commitM
     if (!open) setPromptCopyState('idle')
   }, [open])
 
-  // 打开时按当前内容选模式：已有文本走文字输入（如 AI 生成结果回填），空框默认粘贴 JSON。
+  // 打开时按当前内容选模式：已有文本走文字输入（如 AI 生成结果回填），撤回后带可复用标题也走文字输入，空框默认粘贴 JSON。
   useEffect(() => {
     if (!open) return
-    setInputMode(commitMessage.trim() ? 'text' : 'json')
+    setInputMode(commitMessage.trim() || reuseTitle ? 'text' : 'json')
     setJsonDraft('')
   }, [open])
 
