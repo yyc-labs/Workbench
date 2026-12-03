@@ -35,9 +35,10 @@ export class AgentToolError extends Error {
 
 /** Agent 侧路径一律为项目内相对 POSIX 路径；拒绝盘符、UNC、绝对路径与 `..`。 */
 export function normalizeAgentRelativePath(input: unknown): string {
+  if (input === undefined || input === null) throw new AgentToolError('INVALID_ARGS', 'path is required', { missing: ['path'] })
   if (typeof input !== 'string') throw new AgentToolError('INVALID_ARGS', 'path must be a string')
   const value = input.trim().replace(/\\/g, '/')
-  if (!value) throw new AgentToolError('INVALID_ARGS', 'path is required')
+  if (!value) throw new AgentToolError('INVALID_ARGS', 'path is required', { missing: ['path'] })
   if (/^[A-Za-z]:\//.test(value) || value.startsWith('//') || value.startsWith('/')) {
     throw new AgentToolError('PATH_INVALID', 'absolute paths are not allowed; use a project-relative path')
   }

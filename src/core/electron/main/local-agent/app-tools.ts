@@ -2,9 +2,11 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { nativeImage } from 'electron'
 import type { RunTask, RunTaskProgressEvent } from '../../../shared/runTasks'
+import type { BrowserAgentService } from '../browser-agent/browser-agent-service'
 import type { GitService } from '../git/git-service'
 import type { RequirementService } from '../requirement/requirementService'
 import type { TranscriptService } from '../transcript/transcriptService'
+import { isUserHomePath } from './file-access'
 import { imageFormatFromPath, inspectImageHeader, MAX_OUTPUT_IMAGE_DIMENSION, MAX_SOURCE_IMAGE_BYTES, MAX_SOURCE_IMAGE_PIXELS } from './image-format'
 import { encodeImageWithinBudget, resizeToFit } from './image-normalize'
 import type { LocalAgentAppToolExecutor, LocalAgentAppToolInput, LocalAgentAppToolResult } from './protocol'
@@ -26,6 +28,7 @@ interface AppToolDependencies {
   requirementService: RequirementService
   transcriptService: TranscriptService
   runTasks: RunTaskToolDeps
+  browserAgent: BrowserAgentService
 }
 
 function truncate(text: string): string {
@@ -139,7 +142,10 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
 
   async function listRunTasks(input: LocalAgentAppToolInput): Promise<LocalAgentAppToolResult> {
     const { tasks, fromConfig } = deps.runTasks.listTasks(input.projectId, input.projectPath)
-    if (tasks.length === 0) return failure('NO_RUN_TASKS', 'This project has no run tasks configured.')
+    // 「没配置任务」是正常状态：返回成功 + 空列表，别让模型和界面把它当工具失败。
+    if (tasks.length === 0) {
+      return { ok: true, summary: 'No run tasks configured.', data: { ok: true, fromConfig, tasks: [] } }
+    }
     const states = deps.runTasks.getState(input.projectId)?.tasks ?? {}
     const lines = tasks.map((task) => {
       const state = states[task.id]
@@ -287,7 +293,7 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
         // 附件已不存在：跳过该白名单项。
       }
     }
-    if (!insideProject && !allowlisted) return failure('PATH_DENIED', `${rawPath} is outside the project and not attached to this message.`)
+    if (!insideProject && !allowlisted && !isUserHomePath(realPath)) return failure('PATH_DENIED', `${rawPath} is outside the project and home directory, and not attached to this message.`)
 
     const extensionFormat = imageFormatFromPath(realPath)
     if (!extensionFormat) return failure('UNSUPPORTED_FILE', 'Only PNG and JPEG images can be read.')
@@ -323,7 +329,28 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
     }
   }
 
+  async function runBrowserTool(input: LocalAgentAppToolInput): Promise<LocalAgentAppToolResult> {
+    const outcome = await deps.browserAgent.executeTool({
+      name: input.name,
+      args: input.args,
+      projectId: input.projectId,
+      projectPath: input.projectPath,
+      threadId: input.threadId,
+      runId: input.runId,
+    })
+    return {
+      ok: outcome.ok,
+      summary: outcome.summary,
+      ...(outcome.detail ? { detail: outcome.detail } : {}),
+      ...(outcome.data ? { data: outcome.data } : {}),
+      ...(outcome.error ? { error: outcome.error } : {}),
+      ...(outcome.code ? { code: outcome.code } : {}),
+      ...(outcome.image ? { image: outcome.image } : {}),
+    }
+  }
+
   function dispatch(input: LocalAgentAppToolInput): Promise<LocalAgentAppToolResult> {
+    if (input.name.startsWith('browser_')) return runBrowserTool(input)
     switch (input.name) {
       case 'app_read_image':
         return readImage(input)

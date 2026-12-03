@@ -64,7 +64,7 @@ export const commonMessages = {
       sidebarItem: 'Sidebar item',
       notOpened: 'Not opened',
       recentlyOpened: 'Recently opened',
-      removeFromRecent: 'Clear last-opened record',
+      moveToBottom: 'Move to bottom of list',
       noFolders: 'No folders',
       noTags: 'No tags',
       folders: 'Folders',
@@ -243,6 +243,7 @@ export const commonMessages = {
       supportedStacks: 'Node.js · Python · Android · Vite · Next.js · Django · more',
       countProjects: '{count} project | {count} projects',
       countRuntimesActive: '{count} runtime active | {count} runtimes active',
+      recentProjectsRailTitle: 'Recent projects',
       projectPagesTitle: 'Project pages',
       quickActions: {
         title: 'Quick Actions',
@@ -317,7 +318,7 @@ export const commonMessages = {
       sidebarItem: '侧边栏',
       notOpened: '未打开',
       recentlyOpened: '最近打开',
-      removeFromRecent: '清除打开记录',
+      moveToBottom: '移到列表底部',
       noFolders: '暂无文件夹',
       noTags: '暂无标签',
       folders: '文件夹',
@@ -496,6 +497,7 @@ export const commonMessages = {
       supportedStacks: 'Node.js · Python · Android · Vite · Next.js · Django · 更多',
       countProjects: '{count} 个项目',
       countRuntimesActive: '{count} 个运行时活跃',
+      recentProjectsRailTitle: '最近项目',
       projectPagesTitle: '项目页面',
       quickActions: {
         title: '快捷操作',

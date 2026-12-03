@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { LocalAgentChatMessage, LocalAgentJournalEntry, LocalAgentMessage, LocalAgentRunChange, LocalAgentRunDetail, LocalAgentRunSummary } from '../../../shared/localAgent/types'
+import type { LocalAgentDiagnosticEntry, LocalAgentDiagnosticRecord } from './diagnostics'
 import type { LocalAgentWorkerStartRequest } from './protocol'
 
 export type StoredRunRecord = {
@@ -24,6 +25,7 @@ export type StoredQueuedRequest = {
  *     changes.jsonl    每轮文件改动记录（只追加，按 runId 分组）
  *     messages.jsonl   消息 upsert 记录（只追加，按 message.id 合并）
  *     events.jsonl     审计日志（只追加，按 runId 过滤 + seq 去重）
+ *     diagnostics.jsonl 失败/异常收录（只追加，按 runId 过滤；完整工具参数）
  *     contexts/<runId>.json       该轮真正送出的上下文快照
  *     backups/<runId>-<seq>.json  撤销用文件备份
  *     queue/<runId>.json          排队启动快照
@@ -161,6 +163,7 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
   const changesFile = (projectId: string, threadId: string): string => path.join(threadDir(projectId, threadId), 'changes.jsonl')
   const messagesFile = (projectId: string, threadId: string): string => path.join(threadDir(projectId, threadId), 'messages.jsonl')
   const journalFile = (projectId: string, threadId: string): string => path.join(threadDir(projectId, threadId), 'events.jsonl')
+  const diagnosticsFile = (projectId: string, threadId: string): string => path.join(threadDir(projectId, threadId), 'diagnostics.jsonl')
   const contextPath = (projectId: string, threadId: string, runId: string): string => path.join(threadDir(projectId, threadId), 'contexts', `${safePathSegment(runId, 'run')}.json`)
   const backupPath = (projectId: string, threadId: string, runId: string, seq: number): string => path.join(threadDir(projectId, threadId), 'backups', `${safePathSegment(runId, 'run')}-${seq}.json`)
   const queuedRequestPath = (projectId: string, threadId: string, runId: string): string => path.join(threadDir(projectId, threadId), 'queue', `${safePathSegment(runId, 'run')}.json`)
@@ -357,6 +360,21 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
     return (await readThreadJournal(projectId, safePathSegment(threadId, 'thread'))).get(runId) ?? []
   }
 
+  /** 失败/异常收录：线程级追加，不参与运行状态；找不到 run 时静默丢弃。 */
+  async function appendDiagnostic(projectId: string, runId: string, entry: LocalAgentDiagnosticEntry): Promise<void> {
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) return
+    const record: LocalAgentDiagnosticRecord = { ...entry, at: Date.now(), runId, threadId, projectId }
+    await appendJsonLines(diagnosticsFile(projectId, threadId), [JSON.stringify(record)])
+  }
+
+  async function readDiagnostics(projectId: string, runId: string): Promise<LocalAgentDiagnosticRecord[]> {
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) return []
+    const lines = await readJsonLines<LocalAgentDiagnosticRecord>(diagnosticsFile(projectId, threadId))
+    return lines.filter((line) => line?.runId === runId)
+  }
+
   async function readRun(projectId: string, runId: string): Promise<LocalAgentRunDetail | null> {
     const record = await readRunRecord(projectId, runId)
     if (!record) return null
@@ -456,6 +474,8 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
     readContext,
     appendJournal,
     readJournal,
+    appendDiagnostic,
+    readDiagnostics,
     readRun,
     listRuns,
     getThread,

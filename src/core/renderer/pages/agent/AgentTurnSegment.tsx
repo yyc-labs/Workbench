@@ -1,5 +1,5 @@
 import { Check, CheckCircle2, ChevronDown, Copy, Loader2 } from 'lucide-react'
-import { memo, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { memo, type RefObject, useEffect, useRef, useState } from 'react'
 import type { LocalAgentMessage, LocalAgentRunStatus, LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
 import { Tooltip } from '../../components/ui/tooltip'
@@ -59,6 +59,92 @@ const AssistantMarkdown = memo(function AssistantMarkdown({ content, components,
   )
 })
 
+type FoldEntry = { kind: 'reasoning'; key: string; text: string; streaming?: boolean } | { kind: 'tools'; key: string; messages: LocalAgentMessage[] }
+
+/** 一个用户轮的助手产出按消息顺序切块：工作过程（思考 + 工具）折叠，正文直接渲染。 */
+type SegmentBlock = { kind: 'fold'; key: string; entries: FoldEntry[] } | { kind: 'content'; key: string; message: LocalAgentMessage }
+
+type AgentWorkFoldProps = {
+  entries: FoldEntry[]
+  /** 这段工作过程仍在产出：头部显示进行中，不自动收起。 */
+  working: boolean
+  /** 这是该轮末尾且运行仍活跃：工具组先不折叠，等下一步。 */
+  active: boolean
+  /** 尾段正在生成参数的工具预览卡。 */
+  streamTool: LocalAgentToolInfo | null
+}
+
+/** 一段工作过程：只装思考与工具调用；正文出现在两段折叠之间。 */
+function AgentWorkFold({ entries, working, active, streamTool }: AgentWorkFoldProps) {
+  const { t } = useI18n()
+  const tools = entries.flatMap((entry) => (entry.kind === 'tools' ? entry.messages.flatMap((message) => (message.tool ? [message.tool] : [])) : []))
+  const runningTools = tools.filter((tool) => tool.status === 'running' || tool.status === 'waiting-approval')
+  const reasoningChars = entries.reduce((sum, entry) => sum + (entry.kind === 'reasoning' ? entry.text.length : 0), 0)
+  const reasoningStreaming = entries.some((entry) => entry.kind === 'reasoning' && entry.streaming)
+
+  const [open, setOpen] = useState(working)
+  // 只记“用户手动收起”：收起后不再自动展开；用户再展开则恢复默认开合逻辑。
+  const userCollapsedRef = useRef(false)
+  useEffect(() => {
+    if (userCollapsedRef.current) return
+    if (working) {
+      setOpen(true)
+      return
+    }
+    const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [working])
+
+  // 工作过程限高后自己吸底：运行中跟随最新产出，用户向上翻看时不打扰。
+  const foldScrollRef = useRef<HTMLDivElement | null>(null)
+  const foldStickToBottomRef = useRef(true)
+  useEffect(() => {
+    const element = foldScrollRef.current
+    if (!element || !open || !working || !foldStickToBottomRef.current) return
+    element.scrollTop = element.scrollHeight
+  })
+
+  const runningLabel = runningTools.length > 0 ? t('localAgent.toolGroup.current', { tools: runningTools.map((tool) => t(`localAgent.tools.${tool.name}.title`)).join(' · ') }) : reasoningStreaming ? t('localAgent.reasoning.active') : t('localAgent.workLog.active')
+  const lastEntryIndex = entries.length - 1
+
+  return (
+    <div>
+      <button
+        type="button"
+        className={`relative -ml-2.5 inline-flex max-w-full items-center gap-2 rounded-full px-2.5 py-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]/60 ${working ? 'agent-run-sweep overflow-hidden' : ''}`}
+        onClick={() => {
+          const next = !open
+          userCollapsedRef.current = !next
+          setOpen(next)
+        }}
+        aria-expanded={open}
+      >
+        {working ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[color:var(--color-primary)]" strokeWidth={2} /> : <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-success)]" strokeWidth={1.8} />}
+        <span className="min-w-0 max-w-[520px] truncate text-xs font-medium text-[color:var(--color-foreground)]">{working ? runningLabel : t('localAgent.workLog.title')}</span>
+        {tools.length > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.workLog.tools', { count: String(tools.length) })}</span> : null}
+        {reasoningChars > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.reasoning.chars', { count: String(reasoningChars) })}</span> : null}
+        <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)] transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
+      </button>
+      <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
+        <div className="min-h-0 overflow-hidden">
+          <div
+            ref={foldScrollRef}
+            onScroll={() => {
+              const element = foldScrollRef.current
+              if (!element) return
+              foldStickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+            }}
+            className="ml-1.5 mt-1.5 max-h-[min(48vh,420px)] space-y-2 overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
+          >
+            {entries.map((entry, index) => (entry.kind === 'tools' ? <AgentToolRunGroup key={entry.key} messages={entry.messages} active={active && index === lastEntryIndex} /> : <AgentReasoning key={entry.key} text={entry.text} streaming={entry.streaming ?? false} />))}
+            {streamTool ? <AgentToolCard key={`stream-${streamTool.callId}`} tool={streamTool} flat /> : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** 助手元信息卡的数据：状态 / 耗时 / 模型调用次数，来自该轮 run summary。 */
 export type AgentTurnSegmentMeta = {
   status: LocalAgentRunStatus
@@ -85,8 +171,8 @@ type AgentTurnSegmentProps = {
 }
 
 /**
- * 一个用户轮的助手产出：正文之前的所有东西（思考、工具调用、中间说明）收进同一个折叠，
- * 只把最终正文留在折叠外，避免每一步各占一行把会话拉得很长。
+ * 一个用户轮的助手产出：思考和工具调用按「工作过程」分段折叠，
+ * 正文（含中间说明）直接渲染在折叠之间；只有思考与工具进折叠。
  */
 export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, components, previewRootRef, trailing, live, streamTool, meta = null, running = false, forceMeta = false }: AgentTurnSegmentProps) {
   const { t } = useI18n()
@@ -109,28 +195,6 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
   const working = runningTools.length > 0 || Boolean(streamTool) || (active && !bodyContent)
   // 模型未结束且还没有正文时，思考也属于工作过程：收进折叠，随折叠开合。
   const liveReasoning = working && outsideReasoning ? outsideReasoning : ''
-
-  const [open, setOpen] = useState(working)
-  // 只记“用户手动收起”：收起后不再自动展开；用户再展开则恢复默认开合逻辑。
-  const userCollapsedRef = useRef(false)
-  useEffect(() => {
-    if (userCollapsedRef.current) return
-    if (working) {
-      setOpen(true)
-      return
-    }
-    const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
-    return () => clearTimeout(timer)
-  }, [working])
-
-  // 工作过程限高后自己吸底：运行中跟随最新产出，用户向上翻看时不打扰。
-  const foldScrollRef = useRef<HTMLDivElement | null>(null)
-  const foldStickToBottomRef = useRef(true)
-  useEffect(() => {
-    const element = foldScrollRef.current
-    if (!element || !open || !working || !foldStickToBottomRef.current) return
-    element.scrollTop = element.scrollHeight
-  })
 
   // 助手消息元信息：最新一条常驻，历史消息悬浮显示（只有时间 + 复制）。
   const [copied, setCopied] = useState(false)
@@ -155,83 +219,56 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
   }
   const metaTime = metaAt !== null ? <span className="cursor-default text-[12px] tabular-nums">{formatAgentMessageTime(metaAt)}</span> : null
 
-  // 大折叠内部继续沿用原来的小折叠：每条思考一块、每组连续工具调用一块。
-  type FoldEntry = { kind: 'reasoning'; key: string; text: string; streaming?: boolean } | { kind: 'content'; key: string; message: LocalAgentMessage } | { kind: 'tools'; key: string; messages: LocalAgentMessage[] }
-  const entries: FoldEntry[] = []
-  let foldReasoningChars = 0
+  // 工作过程只装思考与工具调用；正文（含中间说明）从折叠里断开，直接渲染。
+  const blocks: SegmentBlock[] = []
+  // 末尾仍是折叠就续写，否则新起一段工作过程；正文块天然把前后两段折叠隔开。
+  const appendFoldEntry = (entry: FoldEntry) => {
+    const tail = blocks[blocks.length - 1]
+    if (tail && tail.kind === 'fold') {
+      tail.entries.push(entry)
+      return
+    }
+    blocks.push({ kind: 'fold', key: `fold-${entry.key}`, entries: [entry] })
+  }
   for (const message of messages) {
     if (message.role === 'tool') {
       if (!message.tool) continue
-      const last = entries[entries.length - 1]
-      if (last?.kind === 'tools') last.messages.push(message)
-      else entries.push({ kind: 'tools', key: `tools-${message.id}`, messages: [message] })
+      const tail = blocks[blocks.length - 1]
+      const lastEntry = tail?.kind === 'fold' ? tail.entries[tail.entries.length - 1] : undefined
+      if (lastEntry?.kind === 'tools') {
+        lastEntry.messages.push(message)
+        continue
+      }
+      appendFoldEntry({ kind: 'tools', key: `tools-${message.id}`, messages: [message] })
       continue
     }
     if (message.role !== 'assistant') continue
     if (message.id === finalAssistant?.id) {
-      if (bodyReasoning) {
-        foldReasoningChars += bodyReasoning.length
-        entries.push({ kind: 'reasoning', key: `${message.id}-reasoning`, text: bodyReasoning })
-      } else if (liveReasoning) {
-        foldReasoningChars += liveReasoning.length
-        entries.push({ kind: 'reasoning', key: `${message.id}-reasoning`, text: revealedReasoning, streaming: reasoningGrowing })
-      }
+      if (bodyReasoning) appendFoldEntry({ kind: 'reasoning', key: `${message.id}-reasoning`, text: bodyReasoning })
+      else if (liveReasoning) appendFoldEntry({ kind: 'reasoning', key: `${message.id}-reasoning`, text: revealedReasoning, streaming: reasoningGrowing })
       continue
     }
-    if (message.reasoning?.trim()) {
-      foldReasoningChars += message.reasoning.length
-      entries.push({ kind: 'reasoning', key: `${message.id}-reasoning`, text: message.reasoning })
-    }
-    if (message.content.trim()) entries.push({ kind: 'content', key: `${message.id}-content`, message })
+    if (message.reasoning?.trim()) appendFoldEntry({ kind: 'reasoning', key: `${message.id}-reasoning`, text: message.reasoning })
+    if (message.content.trim()) blocks.push({ kind: 'content', key: `${message.id}-content`, message })
   }
-
-  const lastEntryIndex = entries.length - 1
-  const foldItems: ReactNode[] = entries.map((entry, index) => {
-    if (entry.kind === 'tools') return <AgentToolRunGroup key={entry.key} messages={entry.messages} active={live && index === lastEntryIndex} />
-    if (entry.kind === 'reasoning') return <AgentReasoning key={entry.key} text={entry.text} streaming={entry.streaming ?? false} />
-    return <AssistantMarkdown key={entry.key} content={entry.message.content} components={components} previewRootRef={previewRootRef} streaming={false} />
-  })
-  if (streamTool) foldItems.push(<AgentToolCard key={`stream-${streamTool.callId}`} tool={streamTool} flat />)
-
-  const runningLabel = runningTools.length > 0 ? t('localAgent.toolGroup.current', { tools: runningTools.map((tool) => t(`localAgent.tools.${tool.name}.title`)).join(' · ') }) : reasoningGrowing ? t('localAgent.reasoning.active') : t('localAgent.workLog.active')
+  // 正在生成参数的工具预览卡属于末尾工作过程；末尾没有折叠时单独起一段。
+  if (streamTool && blocks[blocks.length - 1]?.kind !== 'fold') {
+    blocks.push({ kind: 'fold', key: `fold-stream-${streamTool.callId}`, entries: [] })
+  }
+  const lastBlockIndex = blocks.length - 1
 
   return (
     <div className="group/segment flex min-w-0 flex-col gap-1.5">
-      {foldItems.length > 0 ? (
-        <div>
-          <button
-            type="button"
-            className={`relative -ml-2.5 inline-flex max-w-full items-center gap-2 rounded-full px-2.5 py-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]/60 ${working ? 'agent-run-sweep overflow-hidden' : ''}`}
-            onClick={() => {
-              const next = !open
-              userCollapsedRef.current = !next
-              setOpen(next)
-            }}
-            aria-expanded={open}
-          >
-            {working ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[color:var(--color-primary)]" strokeWidth={2} /> : <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-success)]" strokeWidth={1.8} />}
-            <span className="min-w-0 max-w-[520px] truncate text-xs font-medium text-[color:var(--color-foreground)]">{working ? runningLabel : t('localAgent.workLog.title')}</span>
-            {tools.length > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.workLog.tools', { count: String(tools.length) })}</span> : null}
-            {foldReasoningChars > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.reasoning.chars', { count: String(foldReasoningChars) })}</span> : null}
-            <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)] transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
-          </button>
-          <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
-            <div className="min-h-0 overflow-hidden">
-              <div
-                ref={foldScrollRef}
-                onScroll={() => {
-                  const element = foldScrollRef.current
-                  if (!element) return
-                  foldStickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
-                }}
-                className="ml-1.5 mt-1.5 max-h-[min(48vh,420px)] space-y-2 overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
-              >
-                {foldItems}
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {blocks.map((block, index) => {
+        if (block.kind === 'content') {
+          return <AssistantMarkdown key={block.key} content={block.message.content} components={components} previewRootRef={previewRootRef} streaming={false} />
+        }
+        const isTail = index === lastBlockIndex
+        const foldRunning = block.entries.some((entry) => entry.kind === 'tools' && entry.messages.some((message) => message.tool && (message.tool.status === 'running' || message.tool.status === 'waiting-approval')))
+        // 末尾折叠在模型还没写正文时保持“进行中”；正文一开始输出就按工作结束处理。
+        const foldWorking = foldRunning || (isTail && (Boolean(streamTool) || (active && !bodyContent)))
+        return <AgentWorkFold key={block.key} entries={block.entries} working={foldWorking} active={isTail && active} streamTool={isTail ? streamTool : null} />
+      })}
       {revealedReasoning && !liveReasoning ? <AgentReasoning text={revealedReasoning} streaming={reasoningGrowing} /> : null}
       {revealedBody ? <AssistantMarkdown content={revealedBody} components={components} previewRootRef={previewRootRef} streaming={bodyGrowing} /> : null}
       {metaTime ? (

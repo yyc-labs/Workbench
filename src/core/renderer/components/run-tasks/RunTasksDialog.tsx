@@ -1,6 +1,5 @@
 import { Check, CircleStop, ClipboardCopy, FilePlus2, HelpCircle, ListTree, Pencil, Play, Power, PowerOff, RefreshCw, Sparkles, SquareDashed, SquareTerminal, Trash2, TriangleAlert } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { buildRunTaskSkillPrompt } from '../../../shared/runTaskSkill'
 import type { RunTask, RunTaskProgressEvent } from '../../../shared/runTasks'
 import { getEffectiveRunTasks, getRunTaskStateUrls, runTaskProcessKey } from '../../../shared/runTasks'
 import type { ProjectInfo } from '../../../shared/types'
@@ -11,6 +10,7 @@ import { ModalShell } from '../ModalShell'
 import { RunTaskDetectDialog } from './RunTaskDetectDialog'
 import { RunTaskEditDialog } from './RunTaskEditDialog'
 import { RunTaskSkillDialog } from './RunTaskSkillDialog'
+import { buildRunTaskSkillPrompt } from './runTaskSkillPrompt'
 import { isRunTaskActive, runTaskDotClass, runTaskReadinessSummary, runTaskStateBadgeClass } from './runTasks.helpers'
 
 type RunTasksDialogProps = {

@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowUp, Check, Copy, FileText, Folder, FolderOpen, Loader2, Plus, Square, X } from 'lucide-react'
+import { AlertCircle, ArrowUp, Check, Copy, FileText, Folder, FolderOpen, Globe, Loader2, Plus, Square, X } from 'lucide-react'
 import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { LocalAgentCommandPolicy, LocalAgentContextBreakdown, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentSendWhileRunning } from '../../../shared/localAgent/types'
@@ -78,6 +78,11 @@ type AgentComposerProps = {
   /** 命令审批模式（输入框内的三档预设）；对下一条消息生效。 */
   approvalPolicy?: LocalAgentCommandPolicy
   onApprovalPolicyChange?: (policy: AgentApprovalPreset) => void
+  /** 浏览器总开关开启时，显示「打开浏览器」入口（用户有头打开，Agent 会接管）。 */
+  browserEnabled?: boolean
+  /** 正在等待 Agent 当前动作结束后打开/迁移浏览器。 */
+  browserOpening?: boolean
+  onOpenBrowser?: () => void
   /** 演示模式：不绑定真实模型，隐藏模型选择，发送只进入队列。 */
   demoMode?: boolean
   /** 输入框占位文案覆盖（演示场景用）。 */
@@ -306,6 +311,9 @@ export function AgentComposer({
   onModelChange,
   onManageModels,
   onOpenCapabilities,
+  browserEnabled = false,
+  browserOpening = false,
+  onOpenBrowser,
   queuedMessages = [],
   sendWhileRunning = 'queue',
   onQueuedSendNow,
@@ -669,6 +677,19 @@ export function AgentComposer({
               </button>
             )}
             {approvalPolicy && onApprovalPolicyChange ? <AgentApprovalMode policy={approvalPolicy} onChange={onApprovalPolicyChange} /> : null}
+            {browserEnabled && onOpenBrowser && !demoMode ? (
+              <Tooltip content={t(browserOpening ? 'localAgent.browser.pill.opening' : 'localAgent.browser.pill.open')}>
+                <button
+                  type="button"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:cursor-default disabled:hover:bg-transparent"
+                  onClick={onOpenBrowser}
+                  disabled={browserOpening}
+                  aria-label={t(browserOpening ? 'localAgent.browser.pill.opening' : 'localAgent.browser.pill.open')}
+                >
+                  {browserOpening ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.8} /> : <Globe className="h-4 w-4" strokeWidth={1.8} />}
+                </button>
+              </Tooltip>
+            ) : null}
             {disabledHint ? <span className="truncate text-[11px] text-[color:var(--color-muted-foreground)]">{disabledHint}</span> : null}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">

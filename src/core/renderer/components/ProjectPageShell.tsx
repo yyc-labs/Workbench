@@ -44,6 +44,8 @@ export function useProjectHeaderCollapsed(): [boolean, (collapsed: boolean) => v
 
 interface ProjectPageShellProps {
   title: string
+  /** 标题悬浮提示：项目绝对路径。 */
+  titleTooltip?: string
   /** Badge rendered as a sibling of the title (e.g. run status). */
   titleBadge?: ReactNode
   onBack: () => void
@@ -66,10 +68,10 @@ interface ProjectPageShellProps {
  * ProjectRouteHeader into the app window chrome (see AppHeaderSlotTarget), so
  * this shell only lays out page content below the chrome.
  */
-export function ProjectPageShell({ title, titleBadge, onBack, activePane, onPreloadPane, onSelectPane, actions, contentClassName, onContextMenu, children }: ProjectPageShellProps) {
+export function ProjectPageShell({ title, titleTooltip, titleBadge, onBack, activePane, onPreloadPane, onSelectPane, actions, contentClassName, onContextMenu, children }: ProjectPageShellProps) {
   return (
     <div className="relative flex h-full flex-col" onContextMenu={onContextMenu}>
-      <ProjectRouteHeader title={title} titleBadge={titleBadge} onBack={onBack} activePane={activePane} onPreloadPane={onPreloadPane} onSelectPane={onSelectPane} actions={actions} />
+      <ProjectRouteHeader title={title} titleTooltip={titleTooltip} titleBadge={titleBadge} onBack={onBack} activePane={activePane} onPreloadPane={onPreloadPane} onSelectPane={onSelectPane} actions={actions} />
 
       <div className="min-h-0 flex-1 px-6 pb-6 pt-3 sm:px-8">
         <div className={contentClassName}>{children}</div>

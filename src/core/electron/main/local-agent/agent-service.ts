@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { isActiveLocalAgentStatus, serializeLocalAgentRunInterruption, type LocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
+import { isActiveLocalAgentStatus, type LocalAgentRunInterruption, serializeLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentCheckpointPreview, LocalAgentCheckpointRestoreResult } from '../../../shared/localAgent/types'
 import {
   DEFAULT_LOCAL_AGENT_CONFIG,
@@ -38,11 +38,12 @@ import type { AppConfig } from '../../../shared/types'
 import type { ApprovalService } from '../approval/approval-service'
 import { translateMain } from '../mainI18n'
 import { EXCLUDED_DIRECTORIES, EXCLUDED_FILES } from '../project-file/shared'
+import { isBackgroundAccessAllowed } from '../wsl-background-access'
 import { createLocalAgentSupervisor } from './agent-supervisor'
 import { captureRunCheckpoint, previewCheckpointRestore, pruneOrphanCheckpoints, restoreCheckpointFiles } from './checkpoint'
 import { buildCompressionRequest, buildSummaryMessage, estimateMessagesTokens, planContextCompression, rescaleUsageAfterCompression } from './context-compression'
 import { resolveContinuationContext, runReachedModel } from './continuation-context'
-import { type AgentExclusions, deleteTextFile, readTextState, writeTextFile } from './file-ops'
+import { type AgentExclusions, deleteAbsoluteTextFile, deleteTextFile, readAbsoluteTextState, readTextState, writeAbsoluteTextFile, writeTextFile } from './file-ops'
 import { decodeImageDataUrl, normalizeImageForModel } from './image-normalize'
 import { requestChatCompletion } from './llm-client'
 import type { LocalAgentAppToolExecutor, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from './protocol'
@@ -207,6 +208,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     }
     for (const project of dependencies.loadConfig().projects) {
       try {
+        // 启动清理是后台行为：休眠 WSL 项目留到被显式打开后再处理，UNC 一碰就会冷启动。
+        if (!isBackgroundAccessAllowed(project.path)) continue
         const id = projectIdFromPath(project.path)
         const live = liveRunIds.get(id)
         await pruneOrphanCheckpoints(project.path, (runId) => live?.has(runId) ?? false)
@@ -313,9 +316,35 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
           continue
         }
         // 派发前捕获 git 基线：只管命令侧副作用，文件工具改动仍归 undo journal。
-        const capture = await captureRunCheckpoint(projectPath, runId).catch(() => ({}) as Awaited<ReturnType<typeof captureRunCheckpoint>>)
+        const capture = await captureRunCheckpoint(projectPath, runId).catch(
+          (error) =>
+            ({
+              checkpointSkipped: 'capture-failed',
+              checkpointError: error instanceof Error ? error.message : String(error),
+            }) as Awaited<ReturnType<typeof captureRunCheckpoint>>,
+        )
         if (Object.keys(capture).length > 0) {
           await repository.saveRunRecord({ ...record.summary, ...capture }, record.changes).catch(() => undefined)
+        }
+        if (capture.checkpointSkipped === 'capture-failed') {
+          const message = capture.checkpointError ?? 'Git checkpoint capture failed.'
+          await repository
+            .appendJournal(projectId, runId, 'checkpoint.failed', {
+              reason: capture.checkpointSkipped,
+              error: message,
+              baselineHead: capture.baselineHead ?? null,
+            })
+            .catch(() => undefined)
+          await repository
+            .appendDiagnostic(projectId, runId, {
+              kind: 'checkpoint-failed',
+              severity: 'error',
+              message,
+              code: capture.checkpointSkipped,
+              projectPath,
+              extra: { baselineHead: capture.baselineHead ?? null },
+            })
+            .catch(() => undefined)
         }
         const request: LocalAgentWorkerStartRequest = {
           ...snapshot.request,
@@ -503,6 +532,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       commandAllowPatterns: [...config.commandAllowPatterns],
       commandDenyPatterns: [...config.commandDenyPatterns],
       exclusions: resolveExclusions(),
+      browserEnabled: config.browser.enabled,
       prompt,
       attachments,
       files,
@@ -603,7 +633,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
     for (const change of [...detail.changes].reverse()) {
       try {
-        const current = await readTextState(projectPath, change.path)
+        const absolute = change.scope === 'absolute'
+        const current = absolute ? await readAbsoluteTextState(change.path) : await readTextState(projectPath, change.path)
         if (!current) {
           skipped.push({ path: change.path, reason: 'file is missing' })
           continue
@@ -613,7 +644,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
           continue
         }
         if (change.kind === 'create') {
-          await deleteTextFile(projectPath, change.path)
+          if (absolute) await deleteAbsoluteTextFile(change.path)
+          else await deleteTextFile(projectPath, change.path)
           reverted.push(change.path)
           continue
         }
@@ -622,7 +654,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
           skipped.push({ path: change.path, reason: 'backup is missing' })
           continue
         }
-        await writeTextFile(projectPath, change.path, backup.content)
+        if (absolute) await writeAbsoluteTextFile(change.path, backup.content)
+        else await writeTextFile(projectPath, change.path, backup.content)
         reverted.push(change.path)
       } catch (error) {
         skipped.push({ path: change.path, reason: errorMessage(error) })
@@ -664,7 +697,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     let modified: string | null = null
     let drifted = true
     try {
-      const current = await readTextState(firstDetail.summary.projectPath, lastChange.path)
+      const current = lastChange.scope === 'absolute' ? await readAbsoluteTextState(lastChange.path) : await readTextState(firstDetail.summary.projectPath, lastChange.path)
       if (current) {
         modified = current.content
         drifted = current.sha256 !== lastChange.afterSha

@@ -424,7 +424,7 @@ function GlobalRecentProjectsDrawerHost() {
     },
     [updateLastOpened, navigate],
   )
-  const handleRemoveProject = useCallback(
+  const handleMoveProjectToBottom = useCallback(
     (projectId: string) => {
       void clearProjectLastOpened(projectId)
     },
@@ -456,7 +456,7 @@ function GlobalRecentProjectsDrawerHost() {
         </button>
       </div> */}
 
-      <RecentProjectsDrawer open={open} currentProjectId={currentProjectId} onClose={closeDrawer} onSelectProject={handleSelectProject} onRemoveProject={handleRemoveProject} onEditProjectMetadata={setMetaDialogProjectId} />
+      <RecentProjectsDrawer open={open} currentProjectId={currentProjectId} onClose={closeDrawer} onSelectProject={handleSelectProject} onMoveToBottom={handleMoveProjectToBottom} onEditProjectMetadata={setMetaDialogProjectId} />
 
       {metaDialogProjectId && <RecentProjectsMetaDialogHost projectId={metaDialogProjectId} onClose={closeMetaDialog} />}
     </>

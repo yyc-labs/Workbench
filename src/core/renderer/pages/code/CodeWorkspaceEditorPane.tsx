@@ -334,7 +334,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
                 {t('codeWorkspace.split')}
               </button>
             </div>
-            <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={effectiveMarkdownPreviewMode} editorRef={editorRef} previewScrollRef={previewScrollRef} />
+            <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={effectiveMarkdownPreviewMode} previewScrollRef={previewScrollRef} onRevealSourceLine={(lineNumber) => editorRef.current?.revealPosition(lineNumber)} />
             <button type="button" className="code-editor-preview-mode-btn" onClick={() => void handleCopyMarkdown()} title={markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}>
               {markdownCopyStatus === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {markdownCopyStatus === 'copied' ? t('codeWorkspace.copyMarkdownCopied') : markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}

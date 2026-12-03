@@ -1,8 +1,9 @@
 import { type UtilityProcess, utilityProcess } from 'electron'
 import type { ApprovalRequest } from '../../../shared/approval/types'
-import type { LocalAgentCommandPolicySnapshot, LocalAgentInterjectionInput, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
 import type { LocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
+import type { LocalAgentCommandPolicySnapshot, LocalAgentInterjectionInput, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
 import type { ApprovalService } from '../approval/approval-service'
+import { resolveSkillsRoot } from '../skill/skills-root'
 import type { LocalAgentAppToolExecutor, LocalAgentMainToWorker, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest, LocalAgentWorkerToMain } from './protocol'
 
 const READY_TIMEOUT_MS = 15_000
@@ -24,6 +25,8 @@ type WorkerHandle = {
   readySettled: boolean
   readyTimer: NodeJS.Timeout | null
   activeRunId: string | null
+  /** 当前 run 所属会话；浏览器标签页归属按它保持跨轮次连续。 */
+  activeThreadId: string | null
   lastFinalRunId: string | null
   pendingStart: PendingStart | null
   approvals: Map<string, ApprovalRequest>
@@ -95,6 +98,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       case 'start-result':
         if (message.ok && handle.lastFinalRunId !== message.runId) {
           handle.activeRunId = message.runId
+          handle.activeThreadId = message.threadId
           if (handle.pendingPolicy) {
             try {
               handle.child.postMessage({ type: 'policy-update', runId: message.runId, policy: handle.pendingPolicy, ...(handle.pendingRetry ? { retry: handle.pendingRetry } : {}) } satisfies LocalAgentMainToWorker)
@@ -131,7 +135,14 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       case 'app-tool-call': {
         const { callId, name, args } = message
         void dependencies.appTools
-          .execute({ projectId: handle.projectId, projectPath: handle.projectPath, runId: handle.activeRunId ?? '', name, args })
+          .execute({
+            projectId: handle.projectId,
+            projectPath: handle.projectPath,
+            runId: handle.activeRunId ?? '',
+            threadId: handle.activeThreadId ?? undefined,
+            name,
+            args,
+          })
           .then((result) => {
             try {
               handle.child.postMessage({ type: 'app-tool-result', callId, result } satisfies LocalAgentMainToWorker)
@@ -274,6 +285,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       readySettled: false,
       readyTimer: null,
       activeRunId: null,
+      activeThreadId: null,
       lastFinalRunId: null,
       pendingStart: null,
       approvals: new Map(),
@@ -294,7 +306,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
 
     child.on('message', (message: LocalAgentWorkerToMain) => handleMessage(handle, message))
     child.on('exit', (code) => handleExit(handle, code))
-    child.postMessage({ type: 'init', init: { userDataPath: dependencies.getUserDataPath(), projectId, projectPath } } satisfies LocalAgentMainToWorker)
+    child.postMessage({ type: 'init', init: { userDataPath: dependencies.getUserDataPath(), projectId, projectPath, skillsRoot: resolveSkillsRoot() } } satisfies LocalAgentMainToWorker)
     workers.set(projectId, handle)
     return handle
   }

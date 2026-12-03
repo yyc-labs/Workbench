@@ -161,3 +161,41 @@ test('legacy per-run layout migrates into one thread append log', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('diagnostics append to the thread file and stay scoped to their run', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-diagnostics-'))
+  try {
+    const repository = createLocalAgentRunRepository(() => root)
+    await repository.createRun({ summary: buildSummary(), changes: [] })
+    await repository.createRun({ summary: buildSummary({ id: 'run2' }), changes: [] })
+
+    await repository.appendDiagnostic('proj1', 'run1', {
+      kind: 'tool-failed',
+      severity: 'error',
+      message: 'path is required',
+      projectPath: 'D:/work/demo',
+      step: 3,
+      tool: 'write_file',
+      callId: 'call-1',
+      code: 'INVALID_ARGS',
+      args: { content: 'body', mode: 'overwrite' },
+    })
+    await repository.appendDiagnostic('proj1', 'run1', { kind: 'run-failed', severity: 'error', message: 'boom' })
+    await repository.appendDiagnostic('proj1', 'run2', { kind: 'model-retry', severity: 'warn', message: 'retry 1/2' })
+    // 找不到 run 的收录直接丢弃，不制造孤儿会话目录。
+    await repository.appendDiagnostic('proj1', 'missing-run', { kind: 'tool-failed', severity: 'error', message: 'ignored' })
+
+    const run1 = await repository.readDiagnostics('proj1', 'run1')
+    const run2 = await repository.readDiagnostics('proj1', 'run2')
+    assert.equal(run1.length, 2)
+    assert.equal(run2.length, 1)
+    assert.equal(run1[0].runId, 'run1')
+    assert.equal(run1[0].threadId, 'thread1')
+    assert.equal(run1[0].kind, 'tool-failed')
+    assert.deepEqual(run1[0].args, { content: 'body', mode: 'overwrite' })
+    assert.equal(typeof run1[0].at, 'number')
+    assert.equal(existsSync(join(root, 'local-agent', 'threads', 'proj1', 'thread1', 'diagnostics.jsonl')), true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -14,6 +14,18 @@
       "compatibleCliRange": ">=1.0"
     },
     {
+      "id": "run-tasks",
+      "version": "1.0.0",
+      "summary": {
+        "zh": "运行任务配置：编写/更新 .yworkbench/run-tasks.json，让项目一键启动（依赖 DAG、就绪判定）。",
+        "en": "Run tasks configuration: author or update .yworkbench/run-tasks.json for one-click project startup (dependency DAG, readiness)."
+      },
+      "entry": "run-tasks/SKILL.md",
+      "files": ["run-tasks/SKILL.md", "run-tasks/SKILL.zh.md"],
+      "agents": ["codex", "claude"],
+      "compatibleCliRange": ">=1.0"
+    },
+    {
       "id": "transcript-import",
       "version": "2.0.0",
       "summary": {

@@ -1,53 +1,84 @@
-import { ArrowLeft, FilePenLine, FilePlus2, Folder, FolderTree, RefreshCw } from 'lucide-react'
+import { ArrowLeft, FilePenLine, FilePlus2, Folder, FolderTree } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { LocalAgentChangeDiffResult, LocalAgentRunDetail } from '../../../shared/localAgent/types'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { fileNameFromRelativePath } from '../../lib/projectPaths'
-import { useAppStore } from '../../stores/appStore'
-import { endProjectPathDrag, writeProjectPathsToDataTransfer } from '../code/code.treeDrag'
 import { parentDirectory } from '../code/code.helpers'
+import { endProjectPathDrag, writeProjectPathsToDataTransfer } from '../code/code.treeDrag'
 import { FileViewerOpenButton } from '../code/viewers/fileViewerShared'
 import { DetailGitDiffEditor } from '../detail/DetailGitDiffEditor'
 import { ToolbarPopover } from '../sessions/ToolbarPopover'
-import { isLocalAgentRunActive } from './agent.ui'
 import { AgentFileCard } from './AgentFileCard'
+import { isLocalAgentRunActive } from './agent.ui'
 import { type AggregatedSessionChange, aggregateSessionChanges } from './agentRail.changes'
 
-type AgentChangesRailProps = {
+type AgentChangesListProps = {
   projectId: string
-  projectPath: string
   /** 当前会话的全部轮次；无会话时传空数组。 */
   turns: LocalAgentRunDetail[]
   selectedThreadId: string | null
+  onSelect: (change: AggregatedSessionChange) => void
 }
 
-type DiffState = 'loading' | 'ready' | 'error'
-
-/** 右 rail「审阅」：本会话 Agent 编辑过的文件列表，点开看「首次写入前 vs 当前磁盘」的 diff。 */
-export function AgentChangesRail({ projectId, projectPath, turns, selectedThreadId }: AgentChangesRailProps) {
+/** 概览「审阅」分区内容：本会话 Agent 编辑过的文件卡片列表（限高与折叠由分区容器负责）。 */
+export function AgentChangesList({ projectId, turns, selectedThreadId, onSelect }: AgentChangesListProps) {
   const { t } = useI18n()
-  const loadThread = useAppStore((state) => state.loadLocalAgentThread)
   const changes = useMemo(() => aggregateSessionChanges(projectId, turns), [projectId, turns])
   const latestTurn = turns[turns.length - 1] ?? null
   const running = latestTurn ? isLocalAgentRunActive(latestTurn.summary.status) : false
 
-  const [selected, setSelected] = useState<AggregatedSessionChange | null>(null)
+  return (
+    <div className="space-y-1.5 px-2 pb-3 pt-1">
+      {!selectedThreadId ? (
+        <SectionEmpty icon={<FilePenLine className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />} title={t('localAgent.rail.reviewNoThread')} hint={t('localAgent.rail.reviewNoThreadHint')} />
+      ) : changes.length === 0 ? (
+        <SectionEmpty icon={<FilePenLine className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />} title={t('localAgent.rail.reviewEmpty')} hint={running ? t('localAgent.rail.reviewRunning') : t('localAgent.rail.reviewEmptyHint')} />
+      ) : (
+        changes.map((change) => {
+          const Icon = change.kind === 'create' ? FilePlus2 : FilePenLine
+          return (
+            <AgentFileCard
+              key={change.path}
+              path={change.path}
+              draggable={change.scope !== 'absolute'}
+              tone="review"
+              icon={<Icon className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" strokeWidth={1.7} />}
+              onClick={() => onSelect(change)}
+              trailing={
+                <>
+                  {change.scope === 'absolute' ? <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.rail.externalTag')}</span> : null}
+                  {change.undone ? <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.undone')}</span> : null}
+                  <span className="text-[10px] tabular-nums text-[color:var(--color-success)]">+{change.added}</span>
+                  <span className="text-[10px] tabular-nums text-[color:var(--color-destructive)]">-{change.removed}</span>
+                </>
+              }
+            />
+          )
+        })
+      )}
+    </div>
+  )
+}
+
+type AgentReviewDetailProps = {
+  projectId: string
+  projectPath: string
+  turns: LocalAgentRunDetail[]
+  selected: AggregatedSessionChange
+  onSelect: (change: AggregatedSessionChange) => void
+  onBack: () => void
+}
+
+type DiffState = 'loading' | 'ready' | 'error'
+
+/** 审阅详情（整栏钻取）：首次写入前 vs 当前磁盘的 diff。 */
+export function AgentReviewDetail({ projectId, projectPath, turns, selected, onSelect, onBack }: AgentReviewDetailProps) {
+  const changes = useMemo(() => aggregateSessionChanges(projectId, turns), [projectId, turns])
   const [diff, setDiff] = useState<LocalAgentChangeDiffResult | null>(null)
   const [diffState, setDiffState] = useState<DiffState>('loading')
 
-  // 运行中 store 只 patch changeCount，changes 明细要重拉线程才会出现新文件。
-  const changeCountSignal = latestTurn?.summary.changeCount ?? 0
-  const prevSignalRef = useRef<number | null>(null)
   useEffect(() => {
-    const prev = prevSignalRef.current
-    prevSignalRef.current = changeCountSignal
-    if (prev === null || prev === changeCountSignal || !selectedThreadId) return
-    void loadThread(projectId, selectedThreadId)
-  }, [changeCountSignal, loadThread, projectId, selectedThreadId])
-
-  useEffect(() => {
-    if (!selected) return
     let cancelled = false
     setDiffState('loading')
     const startedAt = Date.now()
@@ -70,58 +101,16 @@ export function AgentChangesRail({ projectId, projectPath, turns, selectedThread
     }
   }, [projectId, selected])
 
-  if (selected) {
-    return <ChangeDiffView projectId={projectId} projectPath={projectPath} selected={selected} diff={diff} diffState={diffState} changes={changes} onSelect={setSelected} onBack={() => setSelected(null)} />
-  }
+  return <ChangeDiffView projectId={projectId} projectPath={projectPath} selected={selected} diff={diff} diffState={diffState} changes={changes} onSelect={onSelect} onBack={onBack} />
+}
 
+function SectionEmpty({ icon, title, hint }: { icon: ReactNode; title: string; hint: string }) {
   return (
-    <section className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-1.5 px-3 pb-1.5 pt-3">
-        <FilePenLine className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} />
-        <span className="min-w-0 truncate text-xs font-semibold text-[color:var(--color-foreground)]">{t('localAgent.rail.reviewTitle')}</span>
-        <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{changes.length}</span>
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          <Tooltip content={t('localAgent.rail.refresh')} delayMs={80}>
-            <button
-              type="button"
-              disabled={!selectedThreadId}
-              aria-label={t('localAgent.rail.refresh')}
-              onClick={() => selectedThreadId && void loadThread(projectId, selectedThreadId)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:opacity-35"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${running ? 'animate-spin' : ''}`} />
-            </button>
-          </Tooltip>
-        </div>
-      </div>
-
-      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2 pb-3 pt-1">
-        {!selectedThreadId ? (
-          <RailEmpty icon={<FilePenLine className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />} title={t('localAgent.rail.reviewNoThread')} hint={t('localAgent.rail.reviewNoThreadHint')} />
-        ) : changes.length === 0 ? (
-          <RailEmpty icon={<FilePenLine className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />} title={t('localAgent.rail.reviewEmpty')} hint={running ? t('localAgent.rail.reviewRunning') : t('localAgent.rail.reviewEmptyHint')} />
-        ) : (
-          changes.map((change) => {
-            const Icon = change.kind === 'create' ? FilePlus2 : FilePenLine
-            return (
-              <AgentFileCard
-                key={change.path}
-                path={change.path}
-                icon={<Icon className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} />}
-                onClick={() => setSelected(change)}
-                trailing={
-                  <>
-                    {change.undone ? <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.undone')}</span> : null}
-                    <span className="text-[10px] tabular-nums text-[color:var(--color-success)]">+{change.added}</span>
-                    <span className="text-[10px] tabular-nums text-[color:var(--color-destructive)]">-{change.removed}</span>
-                  </>
-                }
-              />
-            )
-          })
-        )}
-      </div>
-    </section>
+    <div className="flex flex-col items-center gap-1 px-3 py-4 text-center">
+      {icon}
+      <p className="text-[11px] text-[color:var(--color-foreground)]">{title}</p>
+      <p className="text-[10px] leading-relaxed text-[color:var(--color-muted-foreground)]">{hint}</p>
+    </div>
   )
 }
 
@@ -184,12 +173,16 @@ function ChangeDiffView({ projectId, projectPath, selected, diff, diffState, cha
           </button>
         </Tooltip>
         <span
-          draggable
-          onDragStart={(event) => {
-            if (writeProjectPathsToDataTransfer(event.dataTransfer, [filePath]) === 0) event.preventDefault()
-          }}
-          onDragEnd={endProjectPathDrag}
-          className="min-w-0 flex-1 cursor-grab truncate font-mono text-[11px] text-[color:var(--color-foreground)] active:cursor-grabbing"
+          draggable={selected.scope !== 'absolute'}
+          onDragStart={
+            selected.scope !== 'absolute'
+              ? (event) => {
+                  if (writeProjectPathsToDataTransfer(event.dataTransfer, [filePath]) === 0) event.preventDefault()
+                }
+              : undefined
+          }
+          onDragEnd={selected.scope !== 'absolute' ? endProjectPathDrag : undefined}
+          className={`min-w-0 flex-1 truncate font-mono text-[11px] text-[color:var(--color-foreground)] ${selected.scope !== 'absolute' ? 'cursor-grab active:cursor-grabbing' : ''}`}
           title={filePath}
         >
           {filePath}
@@ -206,7 +199,7 @@ function ChangeDiffView({ projectId, projectPath, selected, diff, diffState, cha
             <FolderTree className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
-        {projectPath ? <FileViewerOpenButton projectPath={projectPath} relativePath={filePath} iconOnly /> : null}
+        {projectPath && selected.scope !== 'absolute' ? <FileViewerOpenButton projectPath={projectPath} relativePath={filePath} iconOnly /> : null}
       </div>
 
       <ToolbarPopover open={foldersOpen} onClose={() => setFoldersOpen(false)} anchorRef={foldersAnchorRef} width={300} maxHeight={430} placement="left-top">
@@ -228,11 +221,15 @@ function ChangeDiffView({ projectId, projectPath, selected, diff, diffState, cha
                   <button
                     key={change.path}
                     type="button"
-                    draggable
-                    onDragStart={(event) => {
-                      if (writeProjectPathsToDataTransfer(event.dataTransfer, [change.path]) === 0) event.preventDefault()
-                    }}
-                    onDragEnd={endProjectPathDrag}
+                    draggable={change.scope !== 'absolute'}
+                    onDragStart={
+                      change.scope !== 'absolute'
+                        ? (event) => {
+                            if (writeProjectPathsToDataTransfer(event.dataTransfer, [change.path]) === 0) event.preventDefault()
+                          }
+                        : undefined
+                    }
+                    onDragEnd={change.scope !== 'absolute' ? endProjectPathDrag : undefined}
                     onClick={() => {
                       onSelect(change)
                       setFoldersOpen(false)

@@ -1,6 +1,6 @@
-import { TextLayer } from 'pdfjs-dist'
+import type { PageViewport, PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import * as pdfjsLib from 'pdfjs-dist'
-import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
+import { TextLayer } from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
@@ -13,7 +13,6 @@ const ZOOM_STEP = 0.1
 const MIN_SCALE = 0.25
 const MAX_SCALE = 5
 const RESIZE_DEBOUNCE_MS = 150
-const PDF_ZOOM_STORAGE_KEY = 'yyc-workbench.pdf-zoom'
 
 let loadingTask: PDFDocumentLoadingTask | null = null
 let pdfDocument: PDFDocumentProxy | null = null
@@ -26,23 +25,6 @@ let theme: 'light' | 'dark' = 'dark'
 let renderedScale: number | null = null
 let previewScale = 1
 let zoomNeedsRender = false
-
-function readStoredZoom(): number | null {
-  try {
-    const value = Number.parseFloat(window.localStorage.getItem(PDF_ZOOM_STORAGE_KEY) ?? '')
-    return Number.isFinite(value) && value >= MIN_SCALE && value <= MAX_SCALE ? value : null
-  } catch {
-    return null
-  }
-}
-
-function storeZoom(scale: number): void {
-  try {
-    window.localStorage.setItem(PDF_ZOOM_STORAGE_KEY, String(scale))
-  } catch {
-    // PDF rendering remains usable when storage is unavailable.
-  }
-}
 
 function postToParent(message: unknown): void {
   window.parent.postMessage(message, '*')
@@ -209,13 +191,12 @@ async function openPdf(data: Uint8Array): Promise<void> {
     loadingTask = task
     const doc = await task.promise
     pdfDocument = doc
+    // 打开文档即自适应窗口宽度；之后用户手动缩放不再跟随。
     currentScale = 'fit-width'
     renderedScale = null
     zoomNeedsRender = false
     const firstPage = await doc.getPage(1)
-    const storedZoom = readStoredZoom()
-    currentScale = storedZoom ?? 'fit-width'
-    resolvedScale = storedZoom ?? computeFitWidthScale(firstPage)
+    resolvedScale = computeFitWidthScale(firstPage)
     previewScale = resolvedScale
     await renderDocument(resolvedScale)
   } catch (error) {
@@ -247,7 +228,6 @@ function zoomBy(delta: number, anchor: { x: number; y: number }): void {
   if (next === base) return
   currentScale = next
   resolvedScale = next
-  storeZoom(next)
   renderToken += 1
   applyZoomPreview(next, anchor)
   zoomNeedsRender = true
@@ -274,12 +254,27 @@ function dispose(): void {
   pagesEl.replaceChildren()
 }
 
+/** 自适应窗口宽度：回到 fit-width 模式，之后窗口变化继续跟随。 */
+async function fitToWidth(): Promise<void> {
+  if (!pdfDocument || disposed) return
+  currentScale = 'fit-width'
+  zoomNeedsRender = false
+  const firstPage = await pdfDocument.getPage(1)
+  if (disposed) return
+  resolvedScale = computeFitWidthScale(firstPage)
+  previewScale = resolvedScale
+  await renderDocument(resolvedScale)
+}
+
 window.addEventListener('message', (event) => {
   const message = event.data
   if (!message || typeof message.type !== 'string') return
   switch (message.type) {
     case 'pdf:open':
       void openPdf(message.data)
+      break
+    case 'pdf:fit':
+      void fitToWidth()
       break
     case 'pdf:theme':
       theme = message.theme === 'dark' ? 'dark' : 'light'
@@ -311,10 +306,25 @@ window.addEventListener('keyup', (event) => {
 
 scrollEl.addEventListener('wheel', handleWheel, { passive: false })
 
-// In fit-width mode reflow the whole stack when the container resizes.
+// In fit-width mode the stack follows the container. Apply a CSS-zoom preview
+// immediately (ResizeObserver runs before paint, so leaving fullscreen never
+// shows a stale page size for a frame), then re-render crisply once resizing
+// settles.
 const resizeObserver = new ResizeObserver(() => {
   if (currentScale !== 'fit-width' || !pdfDocument || disposed) return
   if (resizeTimer !== null) window.clearTimeout(resizeTimer)
+
+  void (async () => {
+    const doc = pdfDocument
+    if (!doc) return
+    const firstPage = await doc.getPage(1)
+    if (disposed || currentScale !== 'fit-width') return
+    const nextScale = computeFitWidthScale(firstPage)
+    if (!renderedScale || Math.abs(nextScale - previewScale) < 0.005) return
+    resolvedScale = nextScale
+    applyZoomPreview(nextScale, { x: 0, y: 0 })
+  })()
+
   resizeTimer = window.setTimeout(() => {
     resizeTimer = null
     if (disposed || !pdfDocument) return

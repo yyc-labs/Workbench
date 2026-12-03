@@ -1,17 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { FolderOpen, Search, Trash2, X } from 'lucide-react'
+import { ArrowDownToLine, FolderOpen, Search, X } from 'lucide-react'
+import { type CSSProperties, memo, type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ProjectInfo } from '../../shared/types'
+import { useI18n } from '../i18n'
 import { middleTruncatePath, projectDisplayName } from '../lib/projectDisplay'
-import type { AiCommitStatus, CliTool, ProjectInfo } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
-import { CardContextMenu, type CardContextMenuInfo } from './CardContextMenu'
+import { ProjectContextMenu } from './ProjectContextMenu'
 import { ProjectMetaDialog } from './ProjectMetaDialog'
 import { RunTasksDialog } from './run-tasks/RunTasksDialog'
 import { Input } from './ui/input'
-import { isTmuxRuntimeEntry } from '../lib/runtimePresentation'
-import { useI18n } from '../i18n'
-import { useProjectDocLinks } from '../pages/detail/useProjectDocLinks'
-import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
 
 type RecentProjectDrawerCardProps = {
   project: RecentProjectListItem
@@ -21,7 +17,7 @@ type RecentProjectDrawerCardProps = {
   style?: CSSProperties
   onHoverProject: (projectId: string) => void
   onSelectProject: (projectId: string) => void
-  onRemoveProject: (projectId: string) => void
+  onMoveToBottom: (projectId: string) => void
   onOpenContextMenu: (projectId: string, x: number, y: number) => void
 }
 
@@ -30,7 +26,7 @@ type RecentProjectsDrawerProps = {
   currentProjectId?: string
   onClose: () => void
   onSelectProject: (projectId: string) => void
-  onRemoveProject: (projectId: string) => void
+  onMoveToBottom: (projectId: string) => void
   onEditProjectMetadata: (projectId: string) => void
 }
 
@@ -40,16 +36,6 @@ type ContextMenuState = {
   projectId: string
   x: number
   y: number
-}
-
-type RecentProjectsContextMenuProps = {
-  contextMenu: ContextMenuState
-  project: ProjectInfo
-  onClose: () => void
-  onRequestCloseDrawer: () => void
-  onEditMetadata: (projectId: string) => void
-  /** 右键"启动/停止项目"按钮时打开运行命令配置弹窗;由抽屉层持有弹窗状态,避免菜单关闭卸载组件导致弹窗消失。 */
-  onOpenRunConfig: () => void
 }
 
 export type RecentProjectsMetaDialogHostProps = {
@@ -88,7 +74,7 @@ function fuzzyMatchProject(project: RecentProjectListItem, query: string): boole
   })
 }
 
-const RecentProjectDrawerCard = memo(function RecentProjectDrawerCard({ project, isContextActive, isKeyboardActive, style, onHoverProject, onSelectProject, onRemoveProject, onOpenContextMenu }: RecentProjectDrawerCardProps) {
+const RecentProjectDrawerCard = memo(function RecentProjectDrawerCard({ project, isContextActive, isKeyboardActive, style, onHoverProject, onSelectProject, onMoveToBottom, onOpenContextMenu }: RecentProjectDrawerCardProps) {
   const { t, formatDateTime } = useI18n()
 
   return (
@@ -113,197 +99,10 @@ const RecentProjectDrawerCard = memo(function RecentProjectDrawerCard({ project,
           <span>{project.lastOpened ? formatDateTime(project.lastOpened) : t('common.notOpened')}</span>
         </span>
       </button>
-      <button type="button" className="recent-project-drawer-remove" title={t('common.removeFromRecent')} onClick={() => onRemoveProject(project.id)}>
-        <Trash2 className="h-3.5 w-3.5" />
+      <button type="button" className="recent-project-drawer-move-bottom" title={t('common.moveToBottom')} onClick={() => onMoveToBottom(project.id)}>
+        <ArrowDownToLine className="h-3.5 w-3.5" />
       </button>
     </div>
-  )
-})
-
-const RecentProjectsContextMenu = memo(function RecentProjectsContextMenu({ contextMenu, project, onClose, onRequestCloseDrawer, onEditMetadata, onOpenRunConfig }: RecentProjectsContextMenuProps) {
-  const navigate = useNavigate()
-  const updateLastOpened = useAppStore((s) => s.updateLastOpened)
-  const stopProject = useAppStore((s) => s.stopProject)
-  const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
-  const stopAllRunTasks = useAppStore((s) => s.stopAllRunTasks)
-  const startRuntime = useAppStore((s) => s.startRuntime)
-  const stopRuntime = useAppStore((s) => s.stopRuntime)
-  const openTerminal = useAppStore((s) => s.openTerminal)
-  const setProjectCli = useAppStore((s) => s.setProjectCli)
-  const setProjectAiRuntimeProfile = useAppStore((s) => s.setProjectAiRuntimeProfile)
-  const togglePin = useAppStore((s) => s.togglePin)
-  const devStatus = useAppStore((s) => s.processes[project.id]?.status ?? 'stopped')
-  const runTaskStates = useAppStore((s) => s.runTaskStates[project.id])
-  const session = useAppStore((s) => s.sessions[project.id])
-  const runtimeEntry = useAppStore((s) => s.runtimeEntries[project.id])
-  const aiEnvironmentMode = useAppStore((s) => s.config.aiEnvironment?.mode)
-  const aiRuntimeProfilesConfig = useAppStore((s) => s.config.aiRuntimeProfiles ?? [])
-  const activeAiRuntimeProfileId = useAppStore((s) => s.config.activeAiRuntimeProfileId)
-  const [isOpeningTerminal, setIsOpeningTerminal] = useState(false)
-  const [isStartingRuntime, setIsStartingRuntime] = useState(false)
-  const [isStoppingRuntime, setIsStoppingRuntime] = useState(false)
-
-  const aiRuntimeProfiles = aiRuntimeProfilesConfig.length > 0 ? aiRuntimeProfilesConfig : defaultAiRuntimeProfiles()
-  const defaultRuntimeProfile = resolveAiRuntimeProfile(aiRuntimeProfiles, activeAiRuntimeProfileId)
-  const defaultRuntimeProfileLabel = getAiRuntimeProfileLabel(defaultRuntimeProfile)
-  const defaultRuntimeProfileCli: CliTool = getAiRuntimeProfileCli(defaultRuntimeProfile)
-  const hasProjectAiRuntimeOverride = Boolean(project.aiRuntimeProfileId?.trim() || project.cli)
-  const currentRuntimeProfileId = resolveProjectAiRuntimeProfileId(project, activeAiRuntimeProfileId)
-  const currentRuntimeProfile = resolveAiRuntimeProfile(aiRuntimeProfiles, currentRuntimeProfileId, project.cli)
-  const currentRuntimeProfileLabel = getAiRuntimeProfileLabel(currentRuntimeProfile, project.cli)
-  const currentCli: CliTool = getAiRuntimeProfileCli(currentRuntimeProfile, project.cli)
-  const isDevRunning = devStatus === 'running'
-  const isDevStopping = devStatus === 'stopping'
-  const hasActiveRunTasks = Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.state === 'starting' || item.state === 'waiting' || item.state === 'ready' || item.state === 'running' || item.state === 'stopping'))
-  const isAnyRunTaskStopping = Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.state === 'stopping'))
-  // The context menu reflects the unified run-task pipeline, not the legacy
-  // bare-process state alone.
-  const isMenuDevRunning = isDevRunning || hasActiveRunTasks
-  const isMenuDevStopping = isDevStopping || isAnyRunTaskStopping
-  const isRuntimeAttached = session?.status === 'attached'
-  const isRuntimeDetached = session?.status === 'detached'
-  const isRuntimeActive = isRuntimeAttached || isRuntimeDetached
-  const usesTmuxRuntime = isTmuxRuntimeEntry(runtimeEntry, aiEnvironmentMode)
-  const aiCommitStatus: AiCommitStatus = 'idle'
-  const { docMenuItems, docLinkTagOptions, defaultDocLink, handleOpenDocMenuItem } = useProjectDocLinks({ project })
-  const info: CardContextMenuInfo = {
-    items: docMenuItems.map((item) => ({
-      ...item,
-      onOpen: () => handleActionAndCloseDrawer(() => handleOpenDocMenuItem(item.linkId ?? '')),
-    })),
-    tagOptions: docLinkTagOptions,
-    onOpenDefault: defaultDocLink ? () => handleActionAndCloseDrawer(() => handleOpenDocMenuItem(defaultDocLink.id)) : undefined,
-  }
-
-  const handleSelectAiRuntimeProfile = useCallback(
-    (profileId: string) => {
-      void setProjectAiRuntimeProfile(project.id, profileId)
-    },
-    [project.id, setProjectAiRuntimeProfile],
-  )
-
-  const handleUseAiRuntimeProfileOnce = useCallback(
-    async (profileId: string) => {
-      await startRuntime(project.id, profileId || defaultRuntimeProfile.id)
-    },
-    [defaultRuntimeProfile.id, project.id, startRuntime],
-  )
-
-  const handleSwitchAndUseAiRuntimeProfile = useCallback(
-    async (profileId: string) => {
-      await setProjectAiRuntimeProfile(project.id, profileId)
-      await startRuntime(project.id, profileId || defaultRuntimeProfile.id)
-    },
-    [defaultRuntimeProfile.id, project.id, setProjectAiRuntimeProfile, startRuntime],
-  )
-
-  const handleSwitchCli = useCallback(() => {
-    const currentIndex = aiRuntimeProfiles.findIndex((profile) => profile.id === currentRuntimeProfile.id)
-    const nextProfile = aiRuntimeProfiles[(currentIndex + 1 + aiRuntimeProfiles.length) % aiRuntimeProfiles.length]
-    if (nextProfile) {
-      void setProjectAiRuntimeProfile(project.id, nextProfile.id)
-      return
-    }
-    void setProjectCli(project.id, currentCli === 'codex' ? 'claude' : 'codex')
-  }, [aiRuntimeProfiles, currentCli, currentRuntimeProfile.id, project.id, setProjectAiRuntimeProfile, setProjectCli])
-
-  const handleOpenTerminal = useCallback(async () => {
-    if (isOpeningTerminal) return
-    setIsOpeningTerminal(true)
-    try {
-      await openTerminal(project.id, session?.status)
-    } finally {
-      window.setTimeout(() => setIsOpeningTerminal(false), 400)
-    }
-  }, [isOpeningTerminal, openTerminal, project.id, session?.status])
-
-  const handleStartRuntime = useCallback(async () => {
-    if (isStartingRuntime) return
-    setIsStartingRuntime(true)
-    try {
-      await startRuntime(project.id)
-    } finally {
-      setIsStartingRuntime(false)
-    }
-  }, [isStartingRuntime, project.id, startRuntime])
-
-  const handleStopRuntime = useCallback(async () => {
-    if (isStoppingRuntime) return
-    setIsStoppingRuntime(true)
-    try {
-      await stopRuntime(project.id)
-    } finally {
-      setIsStoppingRuntime(false)
-    }
-  }, [isStoppingRuntime, project.id, stopRuntime])
-
-  const handleActionAndCloseDrawer = useCallback(
-    async (action: () => void | Promise<unknown>) => {
-      await action()
-      onRequestCloseDrawer()
-    },
-    [onRequestCloseDrawer],
-  )
-
-  // Unified start/stop: everything goes through the run-task pipeline.
-  const handleStartProjectTasks = useCallback(() => {
-    void startAllRunTasks(project.id, project.path)
-  }, [project.id, project.path, startAllRunTasks])
-
-  const handleStopProjectTasks = useCallback(() => {
-    void (async () => {
-      await stopAllRunTasks(project.id)
-      await stopProject(project.id)
-    })()
-  }, [project.id, stopAllRunTasks, stopProject])
-
-  return (
-    <CardContextMenu
-      x={contextMenu.x}
-      y={contextMenu.y}
-      zIndex={20002}
-      onClose={onClose}
-      isRuntimeActive={isRuntimeActive}
-      usesTmuxRuntime={usesTmuxRuntime}
-      isDevRunning={isMenuDevRunning}
-      isDevStopping={isMenuDevStopping}
-      isOpeningTerminal={isOpeningTerminal}
-      isStartingRuntime={isStartingRuntime}
-      isStoppingRuntime={isStoppingRuntime}
-      currentCli={currentCli}
-      defaultRuntimeProfileLabel={defaultRuntimeProfileLabel}
-      defaultRuntimeProfileCli={defaultRuntimeProfileCli}
-      isUsingDefaultAiRuntimeProfile={!hasProjectAiRuntimeOverride}
-      currentRuntimeProfileLabel={currentRuntimeProfileLabel}
-      currentRuntimeProfileId={currentRuntimeProfile.id}
-      aiRuntimeProfiles={aiRuntimeProfiles}
-      isPinned={project.pinned}
-      onStartRuntime={() => handleActionAndCloseDrawer(handleStartRuntime)}
-      onStopRuntime={() => handleActionAndCloseDrawer(handleStopRuntime)}
-      onOpenTerminal={() => handleActionAndCloseDrawer(handleOpenTerminal)}
-      onSwitchCli={() => handleActionAndCloseDrawer(handleSwitchCli)}
-      onSelectAiRuntimeProfile={(profileId) => handleActionAndCloseDrawer(() => handleSelectAiRuntimeProfile(profileId))}
-      onUseAiRuntimeProfile={(profileId) => handleActionAndCloseDrawer(() => handleUseAiRuntimeProfileOnce(profileId))}
-      onSwitchAndUseAiRuntimeProfile={(profileId) => handleActionAndCloseDrawer(() => handleSwitchAndUseAiRuntimeProfile(profileId))}
-      onStartProject={() => handleActionAndCloseDrawer(handleStartProjectTasks)}
-      onStopProject={() => handleActionAndCloseDrawer(handleStopProjectTasks)}
-      aiCommitStatus={aiCommitStatus}
-      onOpenFolder={() => handleActionAndCloseDrawer(() => window.electronAPI.openFolder(project.path))}
-      onOpenPathTerminal={() => handleActionAndCloseDrawer(() => window.electronAPI.openPathTerminal(project.path))}
-      onOpenVsCode={() => handleActionAndCloseDrawer(() => window.electronAPI.openInVsCode(project.path))}
-      onTogglePin={() => handleActionAndCloseDrawer(() => togglePin(project.id))}
-      onEditMetadata={() => {
-        onEditMetadata(project.id)
-        onRequestCloseDrawer()
-      }}
-      onOpenRunTasks={onOpenRunConfig}
-      onOpenPane={(pane) => {
-        updateLastOpened(project.id)
-        navigate(`/project/${project.id}/${pane}`)
-        onRequestCloseDrawer()
-      }}
-      info={info}
-    />
   )
 })
 
@@ -323,7 +122,7 @@ export const RecentProjectsMetaDialogHost = memo(function RecentProjectsMetaDial
 
 // Memoized: the host re-renders on every route change; stable host callbacks
 // + memo keep the drawer (and its project cards) from re-rendering with it.
-export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, currentProjectId, onClose, onSelectProject, onRemoveProject, onEditProjectMetadata }: RecentProjectsDrawerProps) {
+export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, currentProjectId, onClose, onSelectProject, onMoveToBottom, onEditProjectMetadata }: RecentProjectsDrawerProps) {
   const { t } = useI18n()
   const [shouldRender, setShouldRender] = useState(open)
   const [visible, setVisible] = useState(open)
@@ -608,7 +407,7 @@ export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, c
                       isKeyboardActive={index === activeIndex}
                       onHoverProject={handleHoverProject}
                       onSelectProject={onSelectProject}
-                      onRemoveProject={onRemoveProject}
+                      onMoveToBottom={onMoveToBottom}
                       onOpenContextMenu={handleOpenContextMenu}
                     />
                   )
@@ -617,16 +416,7 @@ export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, c
             ) : (
               <div id="recent-project-drawer-list" role="listbox" className="recent-project-drawer-list">
                 {visibleProjects.map((project, index) => (
-                  <RecentProjectDrawerCard
-                    key={project.id}
-                    project={project}
-                    isContextActive={contextMenuProjectId === project.id}
-                    isKeyboardActive={index === activeIndex}
-                    onHoverProject={handleHoverProject}
-                    onSelectProject={onSelectProject}
-                    onRemoveProject={onRemoveProject}
-                    onOpenContextMenu={handleOpenContextMenu}
-                  />
+                  <RecentProjectDrawerCard key={project.id} project={project} isContextActive={contextMenuProjectId === project.id} isKeyboardActive={index === activeIndex} onHoverProject={handleHoverProject} onSelectProject={onSelectProject} onMoveToBottom={onMoveToBottom} onOpenContextMenu={handleOpenContextMenu} />
                 ))}
               </div>
             )}
@@ -634,7 +424,7 @@ export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, c
         </div>
       </aside>
 
-      {contextMenu && contextMenuProject && <RecentProjectsContextMenu contextMenu={contextMenu} project={contextMenuProject} onClose={handleCloseContextMenu} onRequestCloseDrawer={onClose} onEditMetadata={onEditProjectMetadata} onOpenRunConfig={handleOpenRunConfig} />}
+      {contextMenu && contextMenuProject && <ProjectContextMenu project={contextMenuProject} x={contextMenu.x} y={contextMenu.y} zIndex={20002} onClose={handleCloseContextMenu} onActionComplete={onClose} onEditMetadata={onEditProjectMetadata} onOpenRunConfig={handleOpenRunConfig} />}
 
       {runConfigOpen && runConfigProject && <RunTasksDialog project={runConfigProject} open onClose={closeRunConfigDialog} baseZIndex={20010} />}
     </>

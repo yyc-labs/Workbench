@@ -33,6 +33,7 @@ export type SettingsActionsSlice = Pick<
   | 'setStartupDefaultFilter'
   | 'setGestureHistoryStepDistance'
   | 'setComponentGapDistance'
+  | 'setHomeRecentRailCount'
   | 'setSearchQuery'
   | 'setHomeClassifierFilter'
   | 'resetHomeToStartupDefault'
@@ -327,6 +328,16 @@ export const createSettingsActionsSlice: StateCreator<AppState, [], [], Settings
       config: {
         ...state.config,
         componentGapDistance: updated.componentGapDistance,
+      },
+    }))
+  },
+
+  setHomeRecentRailCount: async (count) => {
+    const updated = await window.electronAPI.setConfig({ homeRecentRailCount: count })
+    set((state) => ({
+      config: {
+        ...state.config,
+        homeRecentRailCount: updated.homeRecentRailCount,
       },
     }))
   },

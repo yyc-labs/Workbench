@@ -75,7 +75,7 @@ export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenCo
           className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:opacity-40"
           onClick={() => setCheckpointOpen(true)}
           disabled={!canRestoreCheckpoint}
-          title={t(summary.checkpointSkipped === 'not-a-git-repo' ? 'localAgent.checkpoint.notGit' : 'localAgent.checkpoint.title')}
+          title={t(summary.checkpointSkipped === 'not-a-git-repo' ? 'localAgent.checkpoint.notGit' : summary.checkpointSkipped === 'capture-failed' ? 'localAgent.checkpoint.failed' : 'localAgent.checkpoint.title')}
           aria-label={t('localAgent.checkpoint.title')}
         >
           <History className="h-4 w-4" strokeWidth={1.8} />

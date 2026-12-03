@@ -1,21 +1,29 @@
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
-import type { LocalAgentAppToolResult } from '../protocol'
+import path from 'node:path'
+import { resolveFileAccess } from '../file-access'
 import { resolveReadableFilePath } from '../file-ops'
 import { imageFormatFromPath, inspectImageHeader, MAX_SOURCE_IMAGE_BYTES, MAX_SOURCE_IMAGE_PIXELS, mimeTypeForImageFormat } from '../image-format'
 import { AgentToolError } from '../path-utils'
+import type { LocalAgentAppToolResult } from '../protocol'
 import type { BuiltinToolResult } from './file-tools'
 
 /** 每个 run 通过 read_image 真正注入上下文的图片上限（重复读取不计数）。 */
 export const MAX_IMAGES_PER_RUN = 6
 /** 注入图片的输出字节总量上限：6 张大图也不至于把请求体撑爆。 */
 export const MAX_IMAGE_TOTAL_BYTES = 8 * 1024 * 1024
+/** 浏览器截图独立预算：每轮最多 8 张、共 8MB（不占 read_image 的 6 张额度）。 */
+export const MAX_BROWSER_SCREENSHOTS_PER_RUN = 8
+export const MAX_BROWSER_SCREENSHOT_BYTES = 8 * 1024 * 1024
 
 export interface AgentImageAccess {
   /** 已注入上下文的图片内容 sha256（含用户本次消息附带的图片）。 */
   injectedHashes: Set<string>
   usedCount: number
   usedBytes: number
+  /** 浏览器截图预算（独立于 read_image 的张数/字节额度）。 */
+  screenshotCount: number
+  screenshotBytes: number
   supportsVision: boolean
   /** 把处理后的图片落盘到会话附件目录，返回绝对路径。 */
   save: (input: { id: string; mimeType: string; dataUrl: string }) => Promise<string>
@@ -23,6 +31,8 @@ export interface AgentImageAccess {
 
 export interface AgentImageToolContext {
   readableAbsolutePaths: readonly string[]
+  /** 本应用 local-agent 存储根目录：可读。 */
+  localAgentStorageDir?: string
   callAppTool: (name: string, args: Record<string, unknown>) => Promise<LocalAgentAppToolResult>
   imageAccess: AgentImageAccess
 }
@@ -38,39 +48,56 @@ export async function readImage(projectPath: string, args: Record<string, unknow
   }
   const rawPath = typeof args.path === 'string' ? args.path.trim() : ''
   if (!rawPath) throw new AgentToolError('INVALID_ARGS', 'path is required')
-  const resolved = await resolveReadableFilePath(projectPath, rawPath, context.readableAbsolutePaths)
-  const extensionFormat = imageFormatFromPath(resolved.absolute)
+  let absolute: string
+  let label: string
+  if (path.isAbsolute(rawPath)) {
+    // 与文本读取同一套范围：项目、用户主目录、本轮附件（绝对路径一律按 realpath 校验）。
+    const access = await resolveFileAccess(rawPath, 'read', {
+      projectPath,
+      localAgentStorageDir: context.localAgentStorageDir,
+      attachmentPaths: context.readableAbsolutePaths,
+    })
+    if (access.kind === 'deny') throw new AgentToolError('PATH_DENIED', access.reason)
+    if (access.kind === 'approval') throw new AgentToolError('PATH_DENIED', 'reading outside the project and home directory is not allowed')
+    absolute = access.target
+    label = access.displayPath
+  } else {
+    const resolved = await resolveReadableFilePath(projectPath, rawPath, [])
+    absolute = resolved.absolute
+    label = resolved.label
+  }
+  const extensionFormat = imageFormatFromPath(absolute)
   if (!extensionFormat) throw new AgentToolError('UNSUPPORTED_FILE', 'read_image supports only PNG and JPEG files')
 
   let stat
   try {
-    stat = await fs.stat(resolved.absolute)
+    stat = await fs.stat(absolute)
   } catch (error) {
     throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
   }
-  if (!stat.isFile()) throw new AgentToolError('INVALID_ARGS', `${resolved.label} is not a regular file`)
-  if (stat.size > MAX_SOURCE_IMAGE_BYTES) throw new AgentToolError('TOO_LARGE', `${resolved.label} is larger than ${Math.round(MAX_SOURCE_IMAGE_BYTES / (1024 * 1024))}MB`)
+  if (!stat.isFile()) throw new AgentToolError('INVALID_ARGS', `${label} is not a regular file`)
+  if (stat.size > MAX_SOURCE_IMAGE_BYTES) throw new AgentToolError('TOO_LARGE', `${label} is larger than ${Math.round(MAX_SOURCE_IMAGE_BYTES / (1024 * 1024))}MB`)
 
-  const buffer = await fs.readFile(resolved.absolute)
+  const buffer = await fs.readFile(absolute)
   const header = inspectImageHeader(buffer)
-  if (!header) throw new AgentToolError('UNSUPPORTED_FILE', `${resolved.label} is not a valid PNG/JPEG file`)
-  if (header.format !== extensionFormat) throw new AgentToolError('UNSUPPORTED_FILE', `${resolved.label} extension does not match its content`)
-  if (header.width * header.height > MAX_SOURCE_IMAGE_PIXELS) throw new AgentToolError('TOO_LARGE', `${resolved.label} is larger than ${MAX_SOURCE_IMAGE_PIXELS} pixels`)
+  if (!header) throw new AgentToolError('UNSUPPORTED_FILE', `${label} is not a valid PNG/JPEG file`)
+  if (header.format !== extensionFormat) throw new AgentToolError('UNSUPPORTED_FILE', `${label} extension does not match its content`)
+  if (header.width * header.height > MAX_SOURCE_IMAGE_PIXELS) throw new AgentToolError('TOO_LARGE', `${label} is larger than ${MAX_SOURCE_IMAGE_PIXELS} pixels`)
 
   const contentHash = sha256(buffer)
   if (access.injectedHashes.has(contentHash)) {
     return {
       ok: true,
-      summary: `${resolved.label} is already in the conversation`,
-      detail: `${resolved.label}\nThis image was already read or attached, so it is not added again.`,
-      data: { ok: true, path: resolved.label, duplicate: true },
+      summary: `${label} is already in the conversation`,
+      detail: `${label}\nThis image was already read or attached, so it is not added again.`,
+      data: { ok: true, path: label, duplicate: true },
     }
   }
   if (access.usedCount >= MAX_IMAGES_PER_RUN) {
     throw new AgentToolError('REJECTED', `image budget reached (${MAX_IMAGES_PER_RUN} per run); ask the user to attach the remaining images to a message instead`)
   }
 
-  const result = await context.callAppTool('app_read_image', { path: resolved.absolute, allowedAbsolutePaths: [...context.readableAbsolutePaths] })
+  const result = await context.callAppTool('app_read_image', { path: absolute, allowedAbsolutePaths: [...context.readableAbsolutePaths] })
   if (!result.ok) throw new AgentToolError('FILE_ERROR', result.error ?? result.summary)
   const data = (result.data ?? {}) as { dataUrl?: unknown; mimeType?: unknown; bytes?: unknown; width?: unknown; height?: unknown }
   if (typeof data.dataUrl !== 'string' || typeof data.mimeType !== 'string' || typeof data.bytes !== 'number' || typeof data.width !== 'number' || typeof data.height !== 'number') {
@@ -87,9 +114,9 @@ export async function readImage(projectPath: string, args: Record<string, unknow
   const mimeType = data.mimeType || mimeTypeForImageFormat(header.format)
   return {
     ok: true,
-    summary: `Read image ${resolved.label} (${data.width}×${data.height})`,
-    detail: `${resolved.label}\n${data.width}×${data.height} · ${Math.max(1, Math.round(data.bytes / 1024))}KB · images ${access.usedCount}/${MAX_IMAGES_PER_RUN}`,
-    data: { ok: true, path: resolved.label, width: data.width, height: data.height, mimeType },
-    image: { path: imagePath, label: resolved.label, mimeType, width: data.width, height: data.height, sha256: contentHash },
+    summary: `Read image ${label} (${data.width}×${data.height})`,
+    detail: `${label}\n${data.width}×${data.height} · ${Math.max(1, Math.round(data.bytes / 1024))}KB · images ${access.usedCount}/${MAX_IMAGES_PER_RUN}`,
+    data: { ok: true, path: label, width: data.width, height: data.height, mimeType },
+    image: { path: imagePath, label, mimeType, width: data.width, height: data.height, sha256: contentHash },
   }
 }

@@ -52,6 +52,7 @@ export function ProjectTreeActionOverlays({ projectPath, actions, onRevealDirect
           onOpenTerminal={() => actions.handleOpenTreeNodeTerminal(searchMenuPayload.relativePath, searchMenuPayload.nodeKind)}
           onCopyName={() => actions.handleCopyTreeNodeName(searchMenuPayload.nodeName)}
           onCopyRelativePath={() => actions.handleCopyTreeNodeRelativePath(searchMenuPayload.relativePath)}
+          onCopyAbsolutePath={() => actions.handleCopyTreeNodeAbsolutePath(searchMenuPayload.relativePath)}
           onCopyRelativePathWithoutSlashes={() => actions.handleCopyTreeNodeRelativePathWithoutSlashes(searchMenuPayload.relativePath)}
           onCopyFileToClipboard={() => void actions.handleCopyTreeNodeToClipboard(searchMenuPayload.relativePath)}
           onZipFolder={(zipName) => actions.handleZipTreeNode(searchMenuPayload.relativePath, searchMenuPayload.nodeName, zipName)}

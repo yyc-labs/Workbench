@@ -97,6 +97,7 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
         projectId: init.projectId,
         projectPath: init.projectPath,
         userDataPath: init.userDataPath,
+        skillsRoot: init.skillsRoot,
         emitEvent: (event) => post({ type: 'event', event }),
         postApproval: (approval) => post({ type: 'approval-request', approval }),
         callAppTool,

@@ -1,5 +1,6 @@
 import { type IpcRendererEvent, ipcRenderer } from 'electron'
 import type { ApprovalEvent } from '../../shared/approval/types'
+import type { LocalAgentBrowserStatus } from '../../shared/browserAgent/types'
 import type { WindowStateEvent } from '../../shared/electronApi'
 import type { LocalAgentRunEvent } from '../../shared/localAgent/types'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
@@ -87,6 +88,8 @@ export function createSubscriptionApi() {
     onAgentHookEvent: (cb: (data: AgentHookEnvelope) => void) => subscribeIpcEvent(IPC.AGENT_HOOK_EVENT, cb),
 
     onLocalAgentEvent: (cb: (data: LocalAgentRunEvent) => void) => subscribeIpcEvent(IPC.LOCAL_AGENT_EVENT, cb),
+
+    onBrowserAgentStatus: (cb: (data: LocalAgentBrowserStatus) => void) => subscribeIpcEvent(IPC.BROWSER_AGENT_STATUS, cb),
 
     onApprovalEvent: (cb: (data: ApprovalEvent) => void) => subscribeIpcEvent(IPC.APPROVAL_EVENT, cb),
 

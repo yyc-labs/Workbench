@@ -1544,9 +1544,17 @@ samp {
   background: var(--color-card);
 }
 
+/* 首页项目列：右侧「最近项目」悬浮卡在窄窗口占用的横向空间，由内容列动态避让；宽窗口归零。 */
+@media (min-width: 1100px) {
+  .home-list-avoid-rail {
+    padding-right: min(260px, max(0px, calc(clamp(24px, 4vw, 56px) + 1316px - 100vw)));
+  }
+}
+
+/* 首页正文左偏：左侧留呼吸、右侧让位给最近项目轨道。 */
 .content-breathe {
-  width: min(100%, 1120px);
-  margin-inline: auto;
+  max-width: 1120px;
+  margin-inline: clamp(24px, 4vw, 56px) auto;
   padding: 44px 48px 56px;
 }
 

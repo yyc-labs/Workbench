@@ -16,8 +16,14 @@ function makeProject() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'agent-edits-'))
 }
 
-async function run(dir, name, args) {
-  return await executeFileTool(name, args, dir, MAX_WRITE, EXCLUSIONS, 'en-US')
+async function run(dir, name, args, overrides = {}) {
+  return await executeFileTool(name, args, {
+    projectPath: dir,
+    maxFileWriteBytes: MAX_WRITE,
+    exclusions: EXCLUSIONS,
+    locale: 'en-US',
+    ...overrides,
+  })
 }
 
 /** 错误路径以 AgentToolError 抛出（由 react-loop 捕获成失败工具卡），这里还原成返回形态方便断言。 */

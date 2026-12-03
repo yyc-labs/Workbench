@@ -1,4 +1,5 @@
 import type { ApprovalRequest } from '../approval/types'
+import { DEFAULT_LOCAL_AGENT_BROWSER_CONFIG, type LocalAgentBrowserConfig, normalizeLocalAgentBrowserConfig } from '../browserAgent/types'
 import type { AiGatewayProviderConfig } from '../types/gateway'
 
 /** 本地 Agent 模型协议：Phase 1 只接通 OpenAI Chat（DeepSeek 等兼容端点）。 */
@@ -88,6 +89,8 @@ export interface LocalAgentConfig {
   imageTokenEstimate: number
   /** 网络请求级失败（未产生部分流）的自动重连次数与间隔。 */
   retry: LocalAgentRetryConfig
+  /** 内置浏览器（外部 Edge + CDP）能力配置。 */
+  browser: LocalAgentBrowserConfig
 }
 
 export type LocalAgentRunStatus = 'queued' | 'running' | 'waiting-approval' | 'retrying' | 'success' | 'failed' | 'cancelled' | 'undone' | 'stalled'
@@ -171,6 +174,12 @@ export interface LocalAgentToolInfo {
   shell?: string
   /** update_plan 工具卡的结构化计划快照（渲染成清单，而不是 JSON detail）。 */
   plan?: LocalAgentPlanItem[]
+  /** 工具产出的图片（read_image / browser_screenshot）：落盘路径与尺寸，供卡片缩略图查看。 */
+  imagePath?: string
+  imageMimeType?: string
+  imageWidth?: number
+  imageHeight?: number
+  imageLabel?: string
 }
 
 export type LocalAgentPlanStatus = 'pending' | 'in_progress' | 'done'
@@ -302,9 +311,15 @@ export interface LocalAgentSteerResult {
   messageId?: string
 }
 
+/** 改动归属：project=项目内相对路径；absolute=项目外绝对路径。 */
+export type LocalAgentChangeScope = 'project' | 'absolute'
+
 export interface LocalAgentRunChange {
   /** 写入时的日志序号，撤销时用它定位备份。 */
   seq: number
+  /** 旧记录缺省视为 project。 */
+  scope?: LocalAgentChangeScope
+  /** project 为相对路径；absolute 为绝对路径。 */
   path: string
   kind: 'create' | 'overwrite'
   beforeSha: string | null
@@ -360,6 +375,8 @@ export interface LocalAgentRunSummary {
   untrackedAtStart?: string[]
   untrackedTruncated?: boolean
   checkpointSkipped?: 'not-a-git-repo' | 'capture-failed'
+  /** checkpoint 捕获失败原因（git 输出），仅 capture-failed 时有值。 */
+  checkpointError?: string
 }
 
 /** checkpoint 恢复预览：只列工作区将发生变化的文件。 */
@@ -555,6 +572,7 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   maxGlobalConcurrentRuns: DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS,
   imageTokenEstimate: DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
   retry: DEFAULT_LOCAL_AGENT_RETRY_CONFIG,
+  browser: { ...DEFAULT_LOCAL_AGENT_BROWSER_CONFIG },
 }
 
 /** Phase 1 可用工具：文件读写/搜索 + 终端命令（命令默认逐次审批）。 */
@@ -563,6 +581,7 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'read_file', source: 'builtin', available: true, parallelizable: true },
   /** 读图片：结果只回文本，图片经后续合成 user 消息进入上下文；不可并发。 */
   { name: 'read_image', source: 'builtin', available: true, requiresVision: true },
+  { name: 'read_skill', source: 'builtin', available: true, parallelizable: true },
   { name: 'search_text', source: 'builtin', available: true, parallelizable: true },
   { name: 'ask_user', source: 'builtin', available: true },
   { name: 'update_plan', source: 'builtin', available: true },
@@ -577,6 +596,22 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'app_stop_run_task', source: 'app', available: true },
   { name: 'app_get_run_task_output', source: 'app', available: true, parallelizable: true },
   { name: 'app_capture_snapshot', source: 'app', available: false },
+  { name: 'browser_navigate', source: 'app', available: true },
+  { name: 'browser_open_file', source: 'app', available: true },
+  { name: 'browser_snapshot', source: 'app', available: true },
+  { name: 'browser_click', source: 'app', available: true },
+  { name: 'browser_type', source: 'app', available: true },
+  { name: 'browser_press_key', source: 'app', available: true },
+  { name: 'browser_select_option', source: 'app', available: true },
+  { name: 'browser_hover', source: 'app', available: true },
+  { name: 'browser_scroll', source: 'app', available: true },
+  { name: 'browser_wait_for', source: 'app', available: true },
+  { name: 'browser_screenshot', source: 'app', available: true, requiresVision: true },
+  { name: 'browser_tabs', source: 'app', available: true },
+  { name: 'browser_close', source: 'app', available: true },
+  /** 预留：JS 执行与下载管理首版不开放。 */
+  { name: 'browser_eval', source: 'app', available: false },
+  { name: 'browser_download', source: 'app', available: false },
   { name: 'ext_mcp_tool', source: 'external', available: false },
   { name: 'ext_http_request', source: 'external', available: false },
 ]
@@ -640,7 +675,7 @@ export function normalizeLocalAgentModel(value: unknown): LocalAgentModelConfig 
 }
 
 export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
-  if (!value || typeof value !== 'object') return { ...DEFAULT_LOCAL_AGENT_CONFIG, models: [] }
+  if (!value || typeof value !== 'object') return { ...DEFAULT_LOCAL_AGENT_CONFIG, models: [], browser: { ...DEFAULT_LOCAL_AGENT_BROWSER_CONFIG } }
   const record = value as Record<string, unknown>
   const seen = new Set<string>()
   const models: LocalAgentModelConfig[] = []
@@ -670,6 +705,7 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
     maxGlobalConcurrentRuns: clampNumber(record.maxGlobalConcurrentRuns, DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS),
     imageTokenEstimate: clampNumber(record.imageTokenEstimate, DEFAULT_LOCAL_AGENT_IMAGE_TOKENS, MIN_LOCAL_AGENT_IMAGE_TOKENS, MAX_LOCAL_AGENT_IMAGE_TOKENS),
     retry: normalizeLocalAgentRetryConfig(record.retry),
+    browser: normalizeLocalAgentBrowserConfig(record.browser),
   }
 }
 

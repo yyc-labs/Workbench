@@ -1,4 +1,4 @@
-import { Copy, Focus, RefreshCw, Zap } from 'lucide-react'
+import { Copy, Focus, RefreshCw, Scan, Zap } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DocxPreviewErrorReason } from '../../../../../shared/types'
 import { toast } from '../../../../components/ui/toast'
@@ -64,6 +64,7 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
   const activeRequestIdRef = useRef<string | null>(null)
   const [mode, setMode] = useState<DocxMode>(readStoredMode)
   const [reloadKey, setReloadKey] = useState(0)
+  const [fitSignal, setFitSignal] = useState(0)
   const [quickPhase, setQuickPhase] = useState<QuickPhase>({ kind: 'loading' })
   const [precisePhase, setPrecisePhase] = useState<PrecisePhase>({ kind: 'loading' })
   const [isFullscreen, setIsFullscreen] = useState(false)
@@ -171,6 +172,11 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
       actions={
         <>
           {modeSwitch}
+          <Tooltip content={t('codeWorkspace.viewerFitWindow')} interactive={false}>
+            <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={() => setFitSignal((value) => value + 1)}>
+              <Scan className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
           <Tooltip content={t('codeWorkspace.pdfRefresh')} interactive={false}>
             <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={handleRetry}>
               <RefreshCw className="h-3.5 w-3.5" />
@@ -182,7 +188,7 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
     >
       {mode === 'quick' ? (
         quickPhase.kind === 'ready' ? (
-          <DocxQuickPreviewView data={quickPhase.base64} relativePath={relativePath} reloadKey={reloadKey} onRetry={handleRetry} onUsePrecise={switchToPrecise} />
+          <DocxQuickPreviewView data={quickPhase.base64} relativePath={relativePath} reloadKey={reloadKey} onRetry={handleRetry} onUsePrecise={switchToPrecise} fitSignal={fitSignal} />
         ) : quickPhase.kind === 'error' ? (
           <div className="code-file-viewer-unsupported code-file-viewer--center max-w-xl">
             <h2 className="code-file-viewer-unsupported-title">{t('codeWorkspace.docxErrorTitle')}</h2>
@@ -204,7 +210,7 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
         )
       ) : precisePhase.kind === 'pdf' ? (
         <div className="code-file-viewer-pdf-viewport">
-          <PdfDocumentSurface src={precisePhase.pdfBase64} ariaLabel={relativePath} reloadKey={reloadKey} onReady={handleSurfaceReady} onError={handleSurfaceError} onEscape={handleSurfaceEscape} />
+          <PdfDocumentSurface src={precisePhase.pdfBase64} ariaLabel={relativePath} reloadKey={reloadKey} fitSignal={fitSignal} onReady={handleSurfaceReady} onError={handleSurfaceError} onEscape={handleSurfaceEscape} />
           {surfaceLoading || surfaceError ? (
             <div className="code-file-viewer-pdf-overlay">
               <FileViewerState loading={surfaceLoading} error={surfaceError ? t('codeWorkspace.pdfLoadFailed') : undefined} />

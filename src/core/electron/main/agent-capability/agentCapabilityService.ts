@@ -12,6 +12,7 @@ import { createWslEnvironment, listWslDistros, toWslPath } from '../../../infras
 import type { AgentCapabilityActionRequest, AgentCapabilityActionResult, AgentCapabilityCliPackageInfo, AgentCapabilityEnvOption, AgentCapabilityMatrixRequest, AgentCapabilityMatrixResult, AgentCapabilityScope, AgentCapabilitySkillDocRequest, AgentCapabilitySkillDocResult } from '../../../shared/agentCapability/types'
 import { toAgentCapabilitySkillRow } from '../../../shared/agentCapability/types'
 import { AGENT_SKILL_TARGETS, findAgentSkillTarget } from '../../../shared/agentSkillTargets'
+import { skillsRootCandidates } from '../skill/skills-root'
 
 /**
  * 「Agent 能力」主进程服务（docs/todo/22 §11）：只装配 application 用例并注入
@@ -24,15 +25,6 @@ const APP_ID = 'com.yaoyuchen.yyc'
 /** 随包 CLI 安装目录：打包后在 resources/yworkbench，开发态在仓库 out/yworkbench。 */
 function cliPackageDir(): string {
   return app.isPackaged ? path.join(process.resourcesPath, 'yworkbench') : path.join(app.getAppPath(), 'out', 'yworkbench')
-}
-
-function skillsRootCandidates(): string[] {
-  const candidates: string[] = []
-  const override = process.env.YWORKBENCH_SKILLS_ROOT
-  if (override) candidates.push(toPosix(override))
-  if (app.isPackaged) candidates.push(toPosix(path.join(process.resourcesPath, 'skills')))
-  candidates.push(toPosix(path.join(app.getAppPath(), 'skills')))
-  return Array.from(new Set(candidates))
 }
 
 async function resolveEnvironment(envId: string): Promise<EnvironmentAdapter> {

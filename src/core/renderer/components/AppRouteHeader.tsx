@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { AppHeaderPortal, AppHeaderSlotTarget } from '../app/AppHeaderSlots'
 import { useWindowDrag } from '../app/useWindowDrag'
 import { useI18n } from '../i18n'
+import { Tooltip } from './ui/tooltip'
 
 /** 居中内容与右端操作之间至少保留的间距，小于它即视为将要重叠。 */
 const CARD_PANEL_GAP = 8
@@ -19,6 +20,8 @@ export type AppRouteCardContent = {
 
 type AppRouteHeaderProps = {
   title: string
+  /** 标题悬浮提示（项目页传绝对路径）；缺省用标题名。 */
+  titleTooltip?: string
   /** 标题旁的状态徽标（如运行状态、未保存）。 */
   titleBadge?: ReactNode
   /** 标题前的路由图标。 */
@@ -41,7 +44,7 @@ type AppRouteHeaderProps = {
  * 应用级路由头部：身份区 portal 到窗口标题栏，页面操作收进标题下方的
  * 悬浮卡，所有路由共用同一套 36px 头部高度与展开/收起语义。
  */
-export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, cardLabel, cardOpen, onCardOpenChange, renderCard, persistent = false }: AppRouteHeaderProps) {
+export function AppRouteHeader({ title, titleTooltip, titleBadge, icon, onBack, backLabel, cardLabel, cardOpen, onCardOpenChange, renderCard, persistent = false }: AppRouteHeaderProps) {
   const { t } = useI18n()
   const resolvedBackLabel = backLabel ?? t('common.back')
   const resolvedCardLabel = cardLabel ?? t('common.projectActions')
@@ -179,8 +182,14 @@ export function AppRouteHeader({ title, titleBadge, icon, onBack, backLabel, car
           {icon}
 
           <div className="flex min-w-0 flex-1 items-center gap-2 self-stretch" onMouseEnter={hasCard && !persistent ? () => setOpen(true) : undefined}>
-            <h1 className="min-w-0 max-w-[200px] truncate text-[13px] font-semibold tracking-[-0.01em] text-[color:var(--color-foreground)]" title={title}>
-              {title}
+            <h1 className="min-w-0 max-w-[200px] truncate text-[13px] font-semibold tracking-[-0.01em] text-[color:var(--color-foreground)]" title={titleTooltip ? undefined : title}>
+              {titleTooltip ? (
+                <Tooltip content={titleTooltip} side="bottom" className="block min-w-0">
+                  <span className="block truncate">{title}</span>
+                </Tooltip>
+              ) : (
+                title
+              )}
             </h1>
             {titleBadge}
             <AppHeaderSlotTarget slot="meta" className="window-titlebar__meta" />

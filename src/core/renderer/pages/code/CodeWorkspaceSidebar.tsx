@@ -57,6 +57,7 @@ type CodeWorkspaceSidebarProps = {
   onChangeFileSearchQuery: (nextValue: string) => void
   onCopyTreeNodeName: (nodeName: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onCopyTreeNodeRelativePath: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
+  onCopyTreeNodeAbsolutePath: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onCopyTreeNodeRelativePathWithoutSlashes: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onCopyTreeNodePathWithLineNumber?: (relativePath: string, lineNumber: number) => void | Promise<void>
   onCopyTreeNodeToClipboard?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
@@ -144,6 +145,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
   onChangeFileSearchQuery,
   onCopyTreeNodeName,
   onCopyTreeNodeRelativePath,
+  onCopyTreeNodeAbsolutePath,
   onCopyTreeNodeRelativePathWithoutSlashes,
   onCopyTreeNodePathWithLineNumber,
   onCopyTreeNodeToClipboard,
@@ -292,6 +294,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
             onSearchInFolder={onSearchInTreeNodeFolder}
             onCopyNodeName={onCopyTreeNodeName}
             onCopyNodeRelativePath={onCopyTreeNodeRelativePath}
+            onCopyNodeAbsolutePath={onCopyTreeNodeAbsolutePath}
             onCopyNodeRelativePathWithoutSlashes={onCopyTreeNodeRelativePathWithoutSlashes}
             onCopyNodeToClipboard={onCopyTreeNodeToClipboard}
             onZipNodeFolder={onZipTreeNodeFolder}
@@ -441,6 +444,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
           onSearchInFolder={onSearchInTreeNodeFolder}
           onCopyNodeName={onCopyTreeNodeName}
           onCopyNodeRelativePath={onCopyTreeNodeRelativePath}
+          onCopyNodeAbsolutePath={onCopyTreeNodeAbsolutePath}
           onCopyNodeRelativePathWithoutSlashes={onCopyTreeNodeRelativePathWithoutSlashes}
           onCopyNodePathWithLineNumber={onCopyTreeNodePathWithLineNumber}
           onCopyNodeToClipboard={onCopyTreeNodeToClipboard}

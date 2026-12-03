@@ -5,9 +5,9 @@ import type { TranscriptSession, TranscriptSessionSummary, TranscriptViewerMode 
 import { MonacoTextViewer } from '../../components/MonacoTextViewer'
 import { ProjectRouteHeader } from '../../components/ProjectRouteHeader'
 import { Button } from '../../components/ui/button'
+import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import type { InterpolationValues, MessageKey, ResolvedLocale, SettingsSectionMessageKey } from '../../i18n/messages'
 import { projectDisplayName } from '../../lib/projectDisplay'
-import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { inferLanguageFromRelativePath } from '../code/code.helpers'
 import { MARKDOWN_BASE_REMARK_PLUGINS } from '../code/code.markdownInlineSvg'
@@ -57,6 +57,7 @@ export function TranscriptPageHeader({ project, navigateToPane, onOpenManualImpo
   return (
     <ProjectRouteHeader
       title={projectDisplayName(project)}
+      titleTooltip={project.path}
       titleBadge={
         isActive ? (
           <span

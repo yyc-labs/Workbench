@@ -11,6 +11,8 @@ type PdfDocumentSurfaceProps = {
   ariaLabel: string
   /** 变化时向 iframe 重发 pdf:open（宿主刷新按钮语义）。 */
   reloadKey?: number
+  /** 递增信号：请求渲染面切到自适应窗口宽度（宿主“自适应”按钮语义）。 */
+  fitSignal?: number
   onReady?: () => void
   onError?: () => void
   onEscape?: () => void
@@ -23,9 +25,10 @@ type PdfDocumentSurfaceProps = {
  *
  * 不使用 Chromium 内置 PDF viewer：Electron 42 沙箱 renderer 崩溃（见 FilePdfViewer 注释）。
  */
-export function PdfDocumentSurface({ src, ariaLabel, reloadKey = 0, onReady, onError, onEscape }: PdfDocumentSurfaceProps) {
+export function PdfDocumentSurface({ src, ariaLabel, reloadKey = 0, fitSignal = 0, onReady, onError, onEscape }: PdfDocumentSurfaceProps) {
   const theme = useEffectiveTheme()
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const lastFitSignalRef = useRef(fitSignal)
   usePreviewIframeMouseGestureBridge(iframeRef)
 
   const viewerSrc = useMemo(() => new URL('pdf-viewer.html', window.location.href).href, [])
@@ -45,6 +48,13 @@ export function PdfDocumentSurface({ src, ariaLabel, reloadKey = 0, onReady, onE
   useEffect(() => {
     postToFrame({ type: 'pdf:theme', theme })
   }, [theme, postToFrame])
+
+  // 自适应按钮：只在信号变化后转发，挂载时的初始值不触发（保留已存缩放）。
+  useEffect(() => {
+    if (lastFitSignalRef.current === fitSignal) return
+    lastFitSignalRef.current = fitSignal
+    postToFrame({ type: 'pdf:fit' })
+  }, [fitSignal, postToFrame])
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {

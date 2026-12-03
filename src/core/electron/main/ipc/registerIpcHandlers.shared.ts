@@ -10,6 +10,7 @@ import type { AiCommitService } from '../ai-commit/ai-commit-service'
 import type { AiConnectionService } from '../ai-connection/ai-connection-service'
 import type { AiGatewayService } from '../ai-gateway/gateway-service'
 import type { ApprovalService } from '../approval/approval-service'
+import type { BrowserAgentService } from '../browser-agent/browser-agent-service'
 import type { BrowserAiService } from '../browser-ai/browserAiService'
 import type { CalendarService } from '../calendar/calendar-service'
 import type { CalendarUpdater } from '../calendar/calendar-updater'
@@ -75,6 +76,7 @@ export type RegisterIpcHandlersDependencies = {
   emitRunTaskProgress: (event: RunTaskProgressEvent) => void
   learningService: LearningService
   localAgentService: LocalAgentService
+  browserAgentService: BrowserAgentService
   shellPool: ShellPoolManager
   approvalService: ApprovalService
   skillService: SkillService

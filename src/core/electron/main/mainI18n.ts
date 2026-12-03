@@ -79,6 +79,14 @@ const mainMessages = {
       model: {
         fallback: 'The primary model failed. Switched to {model} for the rest of this run.',
       },
+      stall: {
+        nudgeStalled: 'You have spent {steps} steps reading and searching without changing anything. Stop re-reading files you already opened: make the edit now, or state plainly what is blocking you.',
+        nudgeRepeat: 'You have called the same tool with the same arguments {times} times. That information is already in this conversation — decide from it and act instead of searching again.',
+        stopped: 'Stopped after {step} steps: this run kept re-reading the project without making changes. Reply here with a narrower instruction to continue.',
+        nudgePlan: 'Your published plan still has unfinished items: {items}. Continue with them or update the plan to match reality.',
+        planOpenExit: 'The run finished but {count} plan item(s) are still open. Ask the agent to continue, or adjust the plan.',
+        repeatHint: 'The agent repeated the same read/search call {times} times. This is only a notice — the run continues; interrupt it or add a more specific instruction if this is unintended.',
+      },
     },
     browserScreenshot: {
       triggerLabel: 'Screenshot',
@@ -175,6 +183,14 @@ const mainMessages = {
       },
       model: {
         fallback: '主模型请求失败，本次运行改用 {model} 继续。',
+      },
+      stall: {
+        nudgeStalled: '你已经连续 {steps} 步只在读和搜，没有任何改动。不要再重读已经打开过的文件：现在就动手改，或者明确说清你被什么卡住了。',
+        nudgeRepeat: '你已经用相同的参数调用同一个工具 {times} 次。这些信息这轮对话里已经有了，请据此决定并动手，不要再检索。',
+        stopped: '已在第 {step} 步停止：这次运行一直在重复读取项目内容而没有改动。在本对话里回一句更具体的指示即可继续。',
+        nudgePlan: '你发布的计划还有未完成项：{items}。请继续执行，或更新计划以反映实际变化。',
+        planOpenExit: '运行已结束，但计划还有 {count} 项未完成。可以让它继续，或调整计划。',
+        repeatHint: 'Agent 已连续 {times} 次用相同参数执行同一个读取/搜索操作。这里只做提示，不打断运行；如果不需要，可以停止或补充更具体的指示。',
       },
     },
     browserScreenshot: {

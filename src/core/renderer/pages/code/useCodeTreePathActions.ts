@@ -104,6 +104,13 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
     [copyWithToast],
   )
 
+  const handleCopyTreeNodeAbsolutePath = useCallback(
+    (relativePath: string) => {
+      void copyWithToast(joinProjectPath(projectPath, relativePath))
+    },
+    [copyWithToast, projectPath],
+  )
+
   const handleCopyTreeNodeRelativePathWithoutSlashes = useCallback(
     (relativePath: string) => {
       void copyWithToast(removeRelativePathSlashes(relativePath))
@@ -456,6 +463,7 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
     handleCopyTreeNodeToClipboard,
     handleCopyTreeNodeName,
     handleCopyTreeNodeRelativePath,
+    handleCopyTreeNodeAbsolutePath,
     handleCopyTreeNodeRelativePathWithoutSlashes,
     handleCopyTreeNodePathWithLineNumber,
     handleCopyTreeNodeZipToClipboard,

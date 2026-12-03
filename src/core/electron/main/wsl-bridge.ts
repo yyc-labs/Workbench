@@ -95,19 +95,6 @@ class WslBridge {
     }
   }
 
-  /**
-   * True when a host path lives on a `\\wsl.localhost\<distro>` / `\\wsl$\<distro>`
-   * share whose distro is not currently running. Background sweeps (startup scans,
-   * backfill queues, watchers) must skip such paths: any fs touch on the UNC
-   * auto-starts the distro VM.
-   */
-  isWslUncAsleep(pathValue: string): boolean {
-    if (process.platform !== 'win32') return false
-    const match = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]+([^\\/]+)/i.exec(pathValue)
-    if (!match) return false
-    return !this.isDistroRunning(match[1])
-  }
-
   private detectShell(): string {
     if (this._shellDetected) return this._shell ?? 'sh'
     this._shellDetected = true

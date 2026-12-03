@@ -296,6 +296,15 @@ export interface AiConnectionElectronApi {
   testAiConnection: (input: AiConnectionTestRequest) => Promise<AiConnectionTestResult>
 }
 
+export interface BrowserAgentElectronApi {
+  getBrowserAgentStatus: () => Promise<import('./browserAgent/types').LocalAgentBrowserStatus>
+  focusBrowserAgent: () => Promise<boolean>
+  closeBrowserAgent: () => Promise<boolean>
+  openBrowserAgentStandalone: () => Promise<import('./browserAgent/types').LocalAgentBrowserOperationResult>
+  closeBrowserAgentStandalone: () => Promise<boolean>
+  testBrowserAgentConnection: () => Promise<import('./browserAgent/types').LocalAgentBrowserTestResult>
+}
+
 export interface LocalAgentElectronApi {
   getLocalAgentConfig: () => Promise<import('./localAgent/types').LocalAgentConfig>
   saveLocalAgentConfig: (config: import('./localAgent/types').LocalAgentConfig) => Promise<import('./localAgent/types').LocalAgentConfig>
@@ -658,6 +667,7 @@ export interface SubscriptionElectronApi {
   onAiCommitStatus: ElectronApiSubscription<AiCommitStatusEvent>
   onAgentHookEvent: ElectronApiSubscription<AgentHookEnvelope>
   onLocalAgentEvent: ElectronApiSubscription<import('./localAgent/types').LocalAgentRunEvent>
+  onBrowserAgentStatus: ElectronApiSubscription<import('./browserAgent/types').LocalAgentBrowserStatus>
   onApprovalEvent: ElectronApiSubscription<import('./approval/types').ApprovalEvent>
   onTranscriptImported: ElectronApiSubscription<TranscriptImportedEvent>
   onTranscriptFilesChanged: ElectronApiSubscription<TranscriptFilesChangedEvent>
@@ -681,6 +691,7 @@ export type ElectronApi = CoreElectronApi &
   AgentLogsElectronApi &
   AiConnectionElectronApi &
   LocalAgentElectronApi &
+  BrowserAgentElectronApi &
   ApprovalElectronApi &
   AiGatewayElectronApi &
   GitElectronApi &

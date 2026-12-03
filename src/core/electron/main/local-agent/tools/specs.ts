@@ -1,3 +1,4 @@
+import { LOCAL_AGENT_SKILL_IDS } from '../../../../shared/localAgent/skills'
 import { LOCAL_AGENT_TOOL_DESCRIPTORS } from '../../../../shared/localAgent/types'
 import { normalizeAgentRelativePath } from '../path-utils'
 
@@ -21,18 +22,18 @@ export interface LocalAgentToolSpec {
 
 const PATH_PROPERTY = {
   type: 'string',
-  description: 'Project-relative POSIX path, e.g. "src/index.ts". Never absolute.',
+  description: 'Project-relative POSIX path, e.g. "src/index.ts", or an absolute path inside the permitted scope (project, home directory, files attached to this message).',
 }
 
 export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
   {
     name: 'list_files',
     source: 'builtin',
-    description: 'List files and directories inside the project. Use this to discover the layout before reading.',
+    description: 'List files and directories inside the project, or an absolute directory in the permitted scope (home directory or an attached folder). Use this to discover the layout before reading.',
     parameters: {
       type: 'object',
       properties: {
-        path: { ...PATH_PROPERTY, description: 'Directory to list; omit or "." for the project root.' },
+        path: { ...PATH_PROPERTY, description: 'Directory to list; omit or "." for the project root, or pass an absolute directory path.' },
         depth: { type: 'integer', description: 'Recursion depth 1-4 (default 2).' },
       },
       required: [],
@@ -46,7 +47,7 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     parameters: {
       type: 'object',
       properties: {
-        path: { ...PATH_PROPERTY, description: 'Project-relative POSIX path. Absolute paths are accepted only for files the user attached from outside the project.' },
+        path: { ...PATH_PROPERTY, description: 'Project-relative path for project files, or an absolute path for files in the home directory or attached to this message.' },
         startLine: { type: 'integer', description: '1-based first line (optional).' },
         endLine: { type: 'integer', description: '1-based last line (optional).' },
       },
@@ -55,17 +56,17 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     promptNotes: [
       'Never overwrite a file you have not read in this run; read_file returns the sha256 you must pass back.',
       'If read_file reports truncated, read the remaining line ranges before rewriting the whole file; never overwrite content you have not seen.',
-      'Absolute paths are readable only for files the user attached to a message; everything else must use project-relative paths, and only project files can be written.',
+      'Absolute paths are readable across the project, the home directory, and files attached to a message; writes outside the project and home directory need user approval, and binary files must be changed by writing a script and running it with run_command.',
     ],
   },
   {
     name: 'read_image',
     source: 'builtin',
-    description: 'View a PNG or JPEG image inside the project (screenshots, UI mockups, logos, photos). The tool returns a short text result; the image itself is added to the conversation so you can see it from the next turn on. Only PNG and JPEG are supported.',
+    description: 'View a PNG or JPEG image inside the project, the home directory, or attached to this message (screenshots, UI mockups, logos, photos). The tool returns a short text result; the image itself is added to the conversation so you can see it from the next turn on. Only PNG and JPEG are supported.',
     parameters: {
       type: 'object',
       properties: {
-        path: { ...PATH_PROPERTY, description: 'Project-relative POSIX path to a PNG/JPEG image. Absolute paths are accepted only for image files the user attached from outside the project.' },
+        path: { ...PATH_PROPERTY, description: 'Project-relative path for project images, or an absolute path for images in the home directory or attached to this message.' },
       },
       required: ['path'],
     },
@@ -75,6 +76,20 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
       'Read images only when they matter to the task: each one stays in the context and costs tokens, and repeated reads of the same image are deduplicated.',
       'If read_image reports a budget or format error, explain it to the user instead of retrying variants.',
     ],
+  },
+  {
+    name: 'read_skill',
+    source: 'builtin',
+    description: 'Load a bundled instruction skill on demand. Skills ship with the app (they are not project files); call this when the task clearly matches one, read its SKILL.md first and follow it. Pass file only to read a Markdown reference file the skill points to.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', enum: [...LOCAL_AGENT_SKILL_IDS], description: 'Skill id listed in the system prompt.' },
+        file: { type: 'string', description: 'Optional Markdown path relative to the skill directory, e.g. "references/protocol.md". Defaults to the skill entry (SKILL.md).' },
+      },
+      required: ['id'],
+    },
+    promptNotes: ['Skills are bundled instruction packs, not project files; read_skill is the only way to load them.', 'Read the skill entry (SKILL.md) first and follow it; read a reference file only when the skill points you to it, and never read the same skill file twice in one run.'],
   },
   {
     name: 'ask_user',
@@ -108,11 +123,12 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
   {
     name: 'search_text',
     source: 'builtin',
-    description: 'Search the project for a text query (exact by default, regex with regex=true). Returns file:line:column and a short excerpt; files_only lists matching paths.',
+    description: 'Search the project (or an absolute directory in the permitted scope such as the home directory) for a text query (exact by default, regex with regex=true). Returns file:line:column and a short excerpt; files_only lists matching paths.',
     parameters: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Text to search for (regex pattern when regex=true).' },
+        path: { ...PATH_PROPERTY, description: 'Optional directory to search: project-relative or an absolute directory path. Defaults to the project root.' },
         includeGlobs: { type: 'array', items: { type: 'string' }, description: 'Optional include globs, e.g. ["src/**/*.ts"].' },
         caseSensitive: { type: 'boolean' },
         regex: { type: 'boolean', description: 'Treat query as a regular expression (default false = exact text).' },
@@ -152,7 +168,8 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
   {
     name: 'write_file',
     source: 'builtin',
-    description: 'Create or overwrite a text file. Overwrite requires expectedSha256 from a prior read_file; if the sha differs the write is rejected and you must re-read. Prefer replace_in_file for small edits.',
+    description:
+      'Create or overwrite a text file (project-relative or absolute within the permitted scope; writes outside the project and home directory ask the user for approval). Overwrite requires expectedSha256 from a prior read_file; if the sha differs the write is rejected and you must re-read. Every overwrite is backed up before writing and can be undone. Prefer replace_in_file for small edits.',
     parameters: {
       type: 'object',
       properties: {
@@ -163,13 +180,17 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
       },
       required: ['path', 'content', 'mode'],
     },
-    promptNotes: ['Use write_file only for full rewrites or new files; if a write is rejected with FILE_CHANGED, re-read the file and retry with the new sha256.', 'Writes to different files sent in the same response run in parallel; batch independent files together instead of one file per step.'],
+    promptNotes: [
+      'Use write_file only for full rewrites or new files; if a write is rejected with FILE_CHANGED, re-read the file and retry with the new sha256.',
+      'Writes to different files sent in the same response run in parallel; batch independent files together instead of one file per step.',
+      'Binary files cannot be written directly: write a small script and run it with run_command instead.',
+    ],
   },
   {
     name: 'replace_in_file',
     source: 'builtin',
     description:
-      'Replace text in one file. Pass either a single oldText/newText pair or an edits array applied in order (batch several replacements in one call). Every oldText must match exactly once. Requires expectedSha256 from a prior read_file; if the file changed on disk the call fails with FILE_CHANGED and you must re-read.',
+      'Replace text in one file (project-relative or absolute within the permitted scope; writes outside the project and home directory ask the user for approval). Pass either a single oldText/newText pair or an edits array applied in order (batch several replacements in one call). Every oldText must match exactly once. Requires expectedSha256 from a prior read_file; if the file changed on disk the call fails with FILE_CHANGED and you must re-read. Every edit is backed up before writing and can be undone.',
     parameters: {
       type: 'object',
       properties: {
@@ -298,6 +319,177 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     },
     promptNotes: ['Use app_get_run_task_output instead of tailing logs with run_command.'],
   },
+  {
+    name: 'browser_navigate',
+    source: 'app',
+    description: 'Open an http(s) URL in the shared browser session and wait for the page to load. Local project HTML files must use browser_open_file instead.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Absolute http(s) URL without credentials.' },
+      },
+      required: ['url'],
+    },
+    promptNotes: [
+      'Browser workflow: browser_navigate → browser_snapshot → act with the [eN] refs from that snapshot. Never invent refs or use CSS selectors.',
+      'The page changes after navigation or dynamic updates: if an action fails with STALE_REF, call browser_snapshot again before acting.',
+      'Use browser_wait_for instead of guessing delays, and browser_screenshot only when visual layout matters.',
+      'You may be working inside a visible browser window shared with the user. Only tabs you opened are yours; never try to inspect or control the user’s own tabs.',
+    ],
+  },
+  {
+    name: 'browser_open_file',
+    source: 'app',
+    description: 'Open a project-local HTML file (.html/.htm) in the shared browser. Paths are project-relative; files outside the project are rejected.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { ...PATH_PROPERTY, description: 'Project-relative path to an .html or .htm file.' },
+        hash: { type: 'string', description: 'Optional anchor without #.' },
+      },
+      required: ['path'],
+    },
+    promptNotes: ['Use browser_open_file for static project HTML. Pages opened with file:// cannot use ES modules or fetch; run the project dev server with app_start_run_task and browse localhost for those.', 'Do not try to open file:// URLs through browser_navigate; it only accepts http(s).'],
+  },
+  {
+    name: 'browser_snapshot',
+    source: 'app',
+    description: 'Return a compact accessibility-style tree of the active page. Interactive elements carry [eN] refs used by click/type/select; the result is truncated when very large.',
+    parameters: {
+      type: 'object',
+      properties: {},
+      required: [],
+    },
+    promptNotes: ['Call browser_snapshot after every navigation and after actions that change the page structure; refs from an older snapshot become stale.'],
+  },
+  {
+    name: 'browser_click',
+    source: 'app',
+    description: 'Click an element by its [eN] ref from browser_snapshot, or by an accessibility role plus visible name. The role/name fallback is used when the ref is stale and only clicks when exactly one visible element matches.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string', description: 'Element ref like e12 from browser_snapshot (preferred).' },
+        role: { type: 'string', description: 'Accessibility role for the fallback, e.g. button, link, textbox, checkbox, tab.' },
+        name: { type: 'string', description: 'Visible accessible name for the fallback, e.g. "Sign in".' },
+        doubleClick: { type: 'boolean', description: 'Double click when true.' },
+      },
+      required: [],
+    },
+    promptNotes: ['Prefer [eN] refs from the most recent snapshot. When you know a stable role and visible name, passing them as role/name lets the click survive a stale ref.', 'The role/name fallback refuses to click when several visible elements match, so fall back to a fresh browser_snapshot in that case.'],
+  },
+  {
+    name: 'browser_type',
+    source: 'app',
+    description: 'Replace the value of a textbox/combobox (or contenteditable) identified by an [eN] ref; optionally submit with Enter or the form submit button.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string', description: 'Element ref like e7 from browser_snapshot.' },
+        text: { type: 'string', description: 'Text to fill (use empty string to clear).' },
+        submit: { type: 'string', enum: ['enter', 'click'], description: 'Optional submit action after typing.' },
+      },
+      required: ['ref', 'text'],
+    },
+    promptNotes: ['Never type passwords, API keys or other secrets unless the user explicitly provided them for this task.'],
+  },
+  {
+    name: 'browser_press_key',
+    source: 'app',
+    description: 'Press a keyboard key on the active page (for example Enter, Escape, ArrowDown).',
+    parameters: {
+      type: 'object',
+      properties: { key: { type: 'string', description: 'Playwright key name.' } },
+      required: ['key'],
+    },
+  },
+  {
+    name: 'browser_select_option',
+    source: 'app',
+    description: 'Select one or more options in a native <select> identified by an [eN] ref.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string', description: 'Select element ref.' },
+        values: { type: 'array', items: { type: 'string' }, description: 'Option values or labels to select.' },
+      },
+      required: ['ref', 'values'],
+    },
+  },
+  {
+    name: 'browser_hover',
+    source: 'app',
+    description: 'Hover an element by ref to reveal menus or tooltips.',
+    parameters: {
+      type: 'object',
+      properties: { ref: { type: 'string', description: 'Element ref.' } },
+      required: ['ref'],
+    },
+  },
+  {
+    name: 'browser_scroll',
+    source: 'app',
+    description: 'Scroll the active page up/down by an amount, or jump to top/bottom.',
+    parameters: {
+      type: 'object',
+      properties: {
+        direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'], description: 'Scroll direction.' },
+        amount: { type: 'integer', description: 'Pixels for up/down (50-10000, default 600).' },
+      },
+      required: ['direction'],
+    },
+  },
+  {
+    name: 'browser_wait_for',
+    source: 'app',
+    description: 'Wait until text is visible, a ref becomes visible, or a load state is reached.',
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Visible text to wait for.' },
+        ref: { type: 'string', description: 'Element ref to wait for.' },
+        loadState: { type: 'string', enum: ['load', 'domcontentloaded', 'networkidle'] },
+        timeoutMs: { type: 'integer', description: '100-30000, default 10000.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'browser_screenshot',
+    source: 'app',
+    description: 'Capture the viewport (or an element) as an image added to the conversation. Use it when layout or visual state matters.',
+    parameters: {
+      type: 'object',
+      properties: {
+        fullPage: { type: 'boolean', description: 'Capture the full scrollable page.' },
+        ref: { type: 'string', description: 'Capture only this element.' },
+      },
+      required: [],
+    },
+    requiresVision: true,
+    promptNotes: ['Screenshots stay in the context and cost tokens; take one when visual layout matters, otherwise rely on browser_snapshot.'],
+  },
+  {
+    name: 'browser_tabs',
+    source: 'app',
+    description: 'List, open, switch or close browser tabs owned by this conversation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'new', 'select', 'close'], description: 'Tab operation (default list).' },
+        tabId: { type: 'string', description: 'Tab id for select/close.' },
+        url: { type: 'string', description: 'Optional http(s) URL for action=new.' },
+      },
+      required: [],
+    },
+    promptNotes: ['Tabs are per conversation; do not assume tabs opened by other conversations exist.'],
+  },
+  {
+    name: 'browser_close',
+    source: 'app',
+    description: 'Close every tab owned by this conversation. The browser process exits when idle.',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
 ]
 
 export const LOCAL_AGENT_TOOL_SPEC_BY_NAME: ReadonlyMap<string, LocalAgentToolSpec> = new Map(LOCAL_AGENT_TOOL_SPECS.map((spec) => [spec.name, spec]))
@@ -382,22 +574,28 @@ export type OpenAiToolDefinition = {
   }
 }
 
-/** 发给模型的 tools 定义；promptNotes 不进入请求体。 */
-export function localAgentToolDefinitionsForModel(supportsVision: boolean): readonly OpenAiToolDefinition[] {
-  return LOCAL_AGENT_TOOL_SPECS.filter((spec) => !spec.requiresVision || supportsVision).map((spec) => ({
+function isSpecAvailable(spec: LocalAgentToolSpec, supportsVision: boolean, browserEnabled: boolean): boolean {
+  if (spec.requiresVision && !supportsVision) return false
+  if (spec.name.startsWith('browser_') && !browserEnabled) return false
+  return true
+}
+
+/** 发给模型的 tools 定义；promptNotes 不进入请求体。浏览器工具按总开关整体下发给模型。 */
+export function localAgentToolDefinitionsForModel(supportsVision: boolean, browserEnabled = false): readonly OpenAiToolDefinition[] {
+  return LOCAL_AGENT_TOOL_SPECS.filter((spec) => isSpecAvailable(spec, supportsVision, browserEnabled)).map((spec) => ({
     type: 'function',
     function: { name: spec.name, description: spec.description, parameters: spec.parameters },
   }))
 }
 
-/** 全量定义（含视觉工具），供不支持按模型过滤的调用方使用。 */
-export const LOCAL_AGENT_TOOL_DEFINITIONS: readonly OpenAiToolDefinition[] = localAgentToolDefinitionsForModel(true)
+/** 全量定义（含视觉/浏览器工具），供不支持按模型过滤的调用方使用。 */
+export const LOCAL_AGENT_TOOL_DEFINITIONS: readonly OpenAiToolDefinition[] = localAgentToolDefinitionsForModel(true, true)
 
 /** 系统提示词里的工具规则段落，由注册表派生，新增工具不需要再改提示词。 */
-export function buildLocalAgentToolPromptSection(supportsVision = true): string {
+export function buildLocalAgentToolPromptSection(supportsVision = true, browserEnabled = false): string {
   const blocks: string[] = []
   for (const spec of LOCAL_AGENT_TOOL_SPECS) {
-    if (spec.requiresVision && !supportsVision) continue
+    if (!isSpecAvailable(spec, supportsVision, browserEnabled)) continue
     if (!spec.promptNotes?.length) continue
     blocks.push([`${spec.name}:`, ...spec.promptNotes.map((note) => `- ${note}`)].join('\n'))
   }

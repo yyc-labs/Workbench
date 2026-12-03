@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw, Scan } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Tooltip } from '../../../components/ui/tooltip'
 import { useI18n } from '../../../i18n'
@@ -21,6 +21,7 @@ export function FilePdfViewer({ src, projectPath, relativePath }: FilePdfViewerP
   const [error, setError] = useState<string | null>(null)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [fitSignal, setFitSignal] = useState(0)
 
   // src 变化（切换文件）时重置状态，渲染面内部会重发 pdf:open。
   // biome-ignore lint/correctness/useExhaustiveDependencies: src 变化本身即触发信号，effect 体无需引用。
@@ -50,6 +51,11 @@ export function FilePdfViewer({ src, projectPath, relativePath }: FilePdfViewerP
       onFullscreenChange={setIsFullscreen}
       actions={
         <>
+          <Tooltip content={t('codeWorkspace.viewerFitWindow')} interactive={false}>
+            <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={() => setFitSignal((value) => value + 1)}>
+              <Scan className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
           <Tooltip content={t('codeWorkspace.pdfRefresh')} interactive={false}>
             <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={handleReload}>
               <RefreshCw className="h-3.5 w-3.5" />
@@ -60,7 +66,7 @@ export function FilePdfViewer({ src, projectPath, relativePath }: FilePdfViewerP
       }
     >
       <div className="code-file-viewer-pdf-viewport">
-        <PdfDocumentSurface src={src} ariaLabel={relativePath} reloadKey={refreshKey} onReady={handleReady} onError={handleError} onEscape={handleEscape} />
+        <PdfDocumentSurface src={src} ariaLabel={relativePath} reloadKey={refreshKey} fitSignal={fitSignal} onReady={handleReady} onError={handleError} onEscape={handleEscape} />
         {isLoading || error ? (
           <div className="code-file-viewer-pdf-overlay">
             <FileViewerState loading={isLoading} error={error ?? undefined} />

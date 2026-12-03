@@ -6,6 +6,7 @@ import type { LocalAgentRunPhase } from '../../../shared/localAgent/runLifecycle
 import {
   accumulateLocalAgentUsage,
   DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
+  type LocalAgentChangeScope,
   type LocalAgentCommandPolicySnapshot,
   type LocalAgentContextBreakdown,
   type LocalAgentErrorCode,
@@ -26,31 +27,27 @@ import { translateMain } from '../mainI18n'
 import { mapWithConcurrency } from './concurrency'
 import { distributeContextTokens, estimateTextTokens } from './context-breakdown'
 import { buildCompressionRequest, buildSummaryMessage, planContextCompression } from './context-compression'
+import { diagnosticArgs, type LocalAgentDiagnosticEntry } from './diagnostics'
 import type { AgentExclusions } from './file-ops'
 import { type LlmChatMessage, type LlmChatResult, LlmRequestError, type LlmToolCall, requestChatCompletion } from './llm-client'
 import { appendPartialAssistantMessage } from './partial-message'
 import { AgentToolError } from './path-utils'
 import type { LocalAgentAppToolResult, LocalAgentRunCommandResult } from './protocol'
-import { executeLocalAgentTool, LOCAL_AGENT_TOOL_DEFINITIONS } from './tools'
+import { executeLocalAgentTool } from './tools'
 import type { AgentImageAccess } from './tools/image-tools'
 import { isReadOnlyLocalAgentTool, localAgentToolDefinitionsForModel, planLocalAgentToolCalls } from './tools/specs'
 
 /** 护栏：连续多少步没有任何写盘或命令，判定为无进展。 */
 const STALL_STEP_LIMIT = 8
 
-/** 同一工具 + 同一参数重复到第几次开始提醒。 */
+/** 读取/搜索类调用重复到第几次给一条轻提示（不打断运行）。 */
 const REPEAT_NUDGE_AT = 3
 
-/** 重复到第几次直接收尾：每步都有产出但一直转圈的任务，靠无进展判定抓不到。 */
-const REPEAT_STOP_AT = 5
-
-/** 提醒次数上限；超过后强制收尾。 */
+/** 停滞提醒次数上限；超过后强制收尾。 */
 const MAX_NUDGES = 2
 
 /** usage 对象通常很小；异常大的自定义字段只留键名，避免日志行膨胀。 */
 const MAX_RAW_USAGE_CHARS = 4_096
-
-const TOOL_DEFINITION_TOKENS = estimateTextTokens(JSON.stringify(LOCAL_AGENT_TOOL_DEFINITIONS))
 
 function estimateMessageTokens(message: LlmChatMessage, imageTokens: number): number {
   const toolArgs = message.tool_calls?.reduce((sum, call) => sum + estimateTextTokens(call.function.arguments), 0) ?? 0
@@ -114,6 +111,10 @@ export interface ReactLoopOptions {
   /** 请求级自动重连前通知（界面展示「Xs 后重连 k/N」并留审计）。 */
   onRetry?: (notice: { attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode }) => void
   exclusions: AgentExclusions
+  /** 浏览器总开关：关闭时 browser_* 工具定义不下发。 */
+  browserEnabled?: boolean
+  /** 随包 skills 根目录：read_skill 按需读取白名单技能。 */
+  skillsRoot: string | null
   systemPrompt: string
   userPrompt: string
   /** 用户消息附带的图片（已落盘）；请求前转 data URL，上下文只保留路径。 */
@@ -151,14 +152,22 @@ export interface ReactLoopOptions {
   /** 自动上下文压缩；主进程按设置决定是否传入。 */
   compression?: { thresholdPercent: number; keepPercent: number; model: LocalAgentModelConfig }
   journal: (type: string, data?: Record<string, unknown>) => Promise<void>
+  /** 失败/异常收录（线程级 diagnostics.jsonl）；写失败不影响运行。 */
+  recordDiagnostic?: (entry: LocalAgentDiagnosticEntry) => Promise<void>
   requestApproval: (input: { command: string; cwd: string; timeoutSec: number; danger?: boolean; shell?: string }) => Promise<boolean>
+  /** 项目/主目录之外的写入审批；拒绝时写入直接失败。 */
+  requestFileWrite: (input: { path: string }) => Promise<boolean>
+  /** 写前备份：先落备份再写盘，返回改动 seq（撤销时定位备份）。 */
+  prepareWrite: (input: { path: string; scope: LocalAgentChangeScope; backupContent: string | null }) => Promise<number>
+  /** 本应用 local-agent 存储根目录：文件工具只读。 */
+  localAgentStorageDir: string
   /** 需求有歧义时向用户提问（可多题、可选多选）；按顺序返回每题选中原文，跳过返回 null。 */
   askUser: (input: { questions: ApprovalQuestion[] }) => Promise<string[][] | null>
   runCommand: (input: { command: string; cwdAbsolute: string; timeoutSec: number }) => Promise<LocalAgentRunCommandResult>
   callAppTool: (name: string, args: Record<string, unknown>) => Promise<LocalAgentAppToolResult>
   /** read_image 落盘（会话级附件）；缺失时该工具不可用。 */
   saveImageAttachment?: (input: { id: string; mimeType: string; dataUrl: string }) => Promise<string>
-  recordChange: (change: Omit<LocalAgentRunChange, 'seq'>, backupContent: string | null) => Promise<void>
+  recordChange: (change: LocalAgentRunChange) => Promise<void>
   /** 运行结束时保存完整上下文，供下一轮续聊回放。 */
   onContext?: (messages: LlmChatMessage[]) => Promise<void>
 }
@@ -228,6 +237,7 @@ function peekToolTarget(rawArgs: string): string | undefined {
     const args = JSON.parse(rawArgs || '{}') as Record<string, unknown>
     if (typeof args.command === 'string' && args.command.trim()) return args.command
     if (typeof args.path === 'string' && args.path.trim()) return args.path
+    if (typeof args.id === 'string' && args.id.trim()) return args.id
     return undefined
   } catch {
     return undefined
@@ -319,6 +329,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         // 用户附带的图片已经实际进入上下文，同样占用“注入图片数”的额度。
         usedCount: userImages.length,
         usedBytes: 0,
+        screenshotCount: 0,
+        screenshotBytes: 0,
         supportsVision: false,
         save: options.saveImageAttachment,
       }
@@ -348,6 +360,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   let stalledSteps = 0
   let nudgeCount = 0
   const callSignatures = new Map<string, number>()
+  /** 已提示过的重复读取指纹：每个 run 只提示一次，不重复刷屏。 */
+  const repeatHintedSignatures = new Set<string>()
   /** 当前 run 实际使用的模型：主模型请求级失败并成功回退后，后续步骤固定用回退模型，避免每步重复失败。 */
   let activeModel = options.model
   /** 最近一次 update_plan 快照：nudge 与收尾提示引用它（闭包赋值，读取走函数避免控制流收窄）。 */
@@ -359,10 +373,19 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
     try {
       await options.updateMessage(message)
     } catch (error) {
+      const errorText = (error instanceof Error ? error.message : String(error)).slice(0, 500)
       await options
         .journal('message.persist-failed', {
           messageId: message.id,
-          message: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+          message: errorText,
+        })
+        .catch(() => undefined)
+      await options
+        .recordDiagnostic?.({
+          kind: 'persist-failed',
+          severity: 'error',
+          message: errorText,
+          extra: { messageId: message.id },
         })
         .catch(() => undefined)
     }
@@ -470,13 +493,27 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           requestChatCompletion({
             model,
             messages: hydratedMessages,
-            tools: localAgentToolDefinitionsForModel(model.supportsVision === true),
+            tools: localAgentToolDefinitionsForModel(model.supportsVision === true, options.browserEnabled === true),
             signal: options.signal,
             retry: options.getRetryConfig?.(),
             onRetry: (notice) => {
               const errorCode = retryErrorCode(notice.status)
               // delayMs=0 表示等待结束、正在发起下一次请求：只更新界面，不重复记审计。
-              if (notice.delayMs > 0) void options.journal('model.retry', { step, attempt: notice.attempt, maxRetries: notice.maxRetries, delayMs: notice.delayMs, status: notice.status ?? null, errorCode }).catch(() => undefined)
+              if (notice.delayMs > 0) {
+                void options.journal('model.retry', { step, attempt: notice.attempt, maxRetries: notice.maxRetries, delayMs: notice.delayMs, status: notice.status ?? null, errorCode }).catch(() => undefined)
+                void options
+                  .recordDiagnostic?.({
+                    kind: 'model-retry',
+                    severity: 'warn',
+                    message: `retry ${notice.attempt}/${notice.maxRetries} in ${notice.delayMs}ms`,
+                    step,
+                    code: errorCode,
+                    errorCode,
+                    retryAttempts: notice.attempt,
+                    extra: { status: notice.status ?? null },
+                  })
+                  .catch(() => undefined)
+              }
               options.onRetry?.({ attempt: notice.attempt, maxRetries: notice.maxRetries, delayMs: notice.delayMs, errorCode })
             },
             onStreamSnapshot: (snapshot) => {
@@ -521,6 +558,17 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           const canFallback = Boolean(fallback && fallback.id !== activeModel.id && failure && failure.kind !== 'aborted' && !failure.partialStream && !options.signal.aborted)
           if (!canFallback || !fallback) throw error
           await options.journal('model.fallback', { step, from: activeModel.model, to: fallback.model, kind: failure?.kind ?? 'unknown' })
+          await options
+            .recordDiagnostic?.({
+              kind: 'model-fallback',
+              severity: 'warn',
+              message: `fallback ${activeModel.model} -> ${fallback.model}`,
+              step,
+              code: failure?.kind ?? 'unknown',
+              retryAttempts: failure?.retries ?? 0,
+              extra: { from: activeModel.model, to: fallback.model, status: failure?.status ?? null },
+            })
+            .catch(() => undefined)
           await options.emitMessage({ id: `system-fallback-${Date.now()}`, role: 'system', content: translateMain(options.locale, 'localAgent.model.fallback', { model: fallback.name || fallback.model }), at: Date.now() })
           stepPreview = null
           streamingSlot.length = 0
@@ -529,6 +577,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         }
       } catch (error) {
         const failure = error instanceof LlmRequestError ? error : null
+        const failureMessage = (error instanceof Error ? error.message : String(error)).slice(0, 2_000)
         await options
           .journal('model.error', {
             step,
@@ -537,12 +586,31 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             retried: failure?.retried ?? false,
             durationMs: failure?.durationMs ?? null,
             bodyExcerpt: failure?.bodyExcerpt ?? null,
-            message: (error instanceof Error ? error.message : String(error)).slice(0, 2_000),
+            message: failureMessage,
+          })
+          .catch(() => undefined)
+        await options
+          .recordDiagnostic?.({
+            kind: 'model-error',
+            severity: 'error',
+            message: failureMessage,
+            step,
+            code: failure?.kind ?? 'unknown',
+            retryAttempts: failure?.retries ?? 0,
+            durationMs: failure?.durationMs,
+            extra: {
+              status: failure?.status ?? null,
+              retried: failure?.retried ?? false,
+              partialStream: failure?.partialStream ?? false,
+              bodyExcerpt: failure?.bodyExcerpt ?? null,
+            },
+            stack: failure ? undefined : error instanceof Error ? error.stack : undefined,
           })
           .catch(() => undefined)
         throw error
       }
-      const contextBreakdown = response.usage ? distributeContextTokens({ systemPrompt: systemPromptTokens, tools: TOOL_DEFINITION_TOKENS, messages: historyTokens, currentInput: currentInputTokens }, response.usage.inputTokens) : undefined
+      const toolDefinitionTokens = estimateTextTokens(JSON.stringify(localAgentToolDefinitionsForModel(activeModel.supportsVision === true, options.browserEnabled === true)))
+      const contextBreakdown = response.usage ? distributeContextTokens({ systemPrompt: systemPromptTokens, tools: toolDefinitionTokens, messages: historyTokens, currentInput: currentInputTokens }, response.usage.inputTokens) : undefined
       await options.journal('model.response', {
         step,
         finishReason: response.finishReason,
@@ -634,7 +702,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           const args = parseToolArguments(call.arguments)
           // 同文件组内后续编辑沿用前一次落盘的 sha，模型原始参数仍保持基线不变。
           if (expectedShaOverride && call.name === 'replace_in_file') args.expectedSha256 = expectedShaOverride
-          const target = typeof args.path === 'string' ? args.path : typeof args.command === 'string' ? args.command : undefined
+          const target = typeof args.path === 'string' ? args.path : typeof args.command === 'string' ? args.command : typeof args.url === 'string' ? args.url : typeof args.ref === 'string' ? args.ref : typeof args.id === 'string' ? args.id : undefined
           toolMessage.tool!.target = target
           // 策略在命令发起瞬间读取一次：运行中热更新只影响之后发起的工具调用。
           const policy = options.getCommandPolicy()
@@ -650,8 +718,12 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             exclusions: options.exclusions,
             signal: options.signal,
             shellLabel: options.shellLabel,
+            skillsRoot: options.skillsRoot,
             readableAbsolutePaths: userFiles.filter((file) => file.kind !== 'directory' && !file.relativePath).map((file) => file.path),
             requestApproval: options.requestApproval,
+            requestFileWrite: options.requestFileWrite,
+            prepareWrite: options.prepareWrite,
+            localAgentStorageDir: options.localAgentStorageDir,
             askUser: options.askUser,
             runCommand: options.runCommand,
             callAppTool: options.callAppTool,
@@ -664,24 +736,21 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             latestPlan = result.data.plan as LocalAgentPlanItem[]
             toolMessage.tool!.plan = latestPlan
           }
-          toolMessage.tool!.durationMs = Date.now() - startedAt
+          const executionMs = typeof result.data?.durationMs === 'number' ? result.data.durationMs : undefined
+          toolMessage.tool!.durationMs = executionMs ?? Date.now() - startedAt
+          if (result.image) {
+            toolMessage.tool!.imagePath = result.image.path
+            toolMessage.tool!.imageMimeType = result.image.mimeType
+            toolMessage.tool!.imageWidth = result.image.width
+            toolMessage.tool!.imageHeight = result.image.height
+            toolMessage.tool!.imageLabel = result.image.label
+          }
           if (call.name === 'run_command' && options.shellLabel) toolMessage.tool!.shell = options.shellLabel
           if (typeof result.data?.exitCode === 'number' || result.data?.exitCode === null) {
             toolMessage.tool!.exitCode = (result.data?.exitCode as number | null) ?? null
           }
           if (result.change) {
-            await options.recordChange(
-              {
-                path: result.change.path,
-                kind: result.change.kind,
-                beforeSha: result.change.beforeSha,
-                afterSha: result.change.afterSha,
-                added: result.change.added,
-                removed: result.change.removed,
-                at: Date.now(),
-              },
-              result.change.backupContent,
-            )
+            await options.recordChange({ ...result.change, at: Date.now() })
           }
           await persistMessage(toolMessage)
           await options.journal('tool.result', {
@@ -693,11 +762,34 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             durationMs: toolMessage.tool!.durationMs,
             ...(result.image ? { imagePath: result.image.path, imageSha256: result.image.sha256, imageWidth: result.image.width, imageHeight: result.image.height } : {}),
           })
+          if (!result.ok) {
+            await options
+              .recordDiagnostic?.({
+                kind: 'tool-failed',
+                severity: 'error',
+                message: result.summary,
+                projectPath: options.projectPath,
+                step,
+                tool: call.name,
+                callId: call.id,
+                code: result.code ?? 'UNKNOWN',
+                args: diagnosticArgs(call.arguments),
+                target: toolMessage.tool?.target,
+                durationMs: toolMessage.tool!.durationMs,
+                extra: {
+                  exitCode: result.data?.exitCode ?? null,
+                  timedOut: result.data?.timedOut ?? false,
+                  cancelled: result.data?.cancelled ?? false,
+                  ...(result.data?.truncated !== undefined ? { truncated: result.data.truncated } : {}),
+                },
+              })
+              .catch(() => undefined)
+          }
           // 工具结果只回文本；图片在整轮 tool 结果回填完后，用一条合成 user 消息送进上下文。
           const imageMessage: LlmChatMessage | null = result.image
             ? {
                 role: 'user',
-                content: `[Image read via read_image: ${result.image.label} (${result.image.width}×${result.image.height})]`,
+                content: `[Image added to the conversation: ${result.image.label} (${result.image.width}×${result.image.height})]`,
                 images: [{ path: result.image.path, mimeType: result.image.mimeType, width: result.image.width, height: result.image.height }],
                 synthetic: 'read_image',
               }
@@ -719,6 +811,23 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             error: toolError.message,
             durationMs: toolMessage.tool!.durationMs,
           })
+          await options
+            .recordDiagnostic?.({
+              kind: toolError.code === 'REJECTED' ? 'tool-rejected' : error instanceof AgentToolError ? 'tool-failed' : 'tool-exception',
+              severity: toolError.code === 'REJECTED' ? 'warn' : 'error',
+              message: toolError.message,
+              projectPath: options.projectPath,
+              step,
+              tool: call.name,
+              callId: call.id,
+              code: toolError.code,
+              args: diagnosticArgs(call.arguments),
+              target: toolMessage.tool?.target,
+              durationMs: toolMessage.tool!.durationMs,
+              ...(toolError.data ? { extra: toolError.data } : {}),
+              stack: error instanceof AgentToolError ? undefined : error instanceof Error ? error.stack : undefined,
+            })
+            .catch(() => undefined)
           return { message: { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, code: toolError.code, error: toolError.message, ...(toolError.data ?? {}) }) }, imageMessage: null }
         }
       }
@@ -774,11 +883,34 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       // 护栏：撤掉步数上限后，只读循环没有别的代价出口，这里给它一个自动出口。
       const productive = toolCalls.some((call) => !isReadOnlyLocalAgentTool(call.name))
       stalledSteps = productive ? 0 : stalledSteps + 1
-      const repeatCount = Math.max(0, ...toolCalls.map((call) => callSignatures.get(toolCallSignature(call.name, call.arguments)) ?? 0))
-      if (stalledSteps >= STALL_STEP_LIMIT || repeatCount >= REPEAT_NUDGE_AT) {
-        await options.journal('guardrail.hit', { step, stalledSteps, repeatCount, nudgeCount })
-        if (repeatCount >= REPEAT_STOP_AT || nudgeCount >= MAX_NUDGES) {
-          await options.journal('run.stalled', { step, stalledSteps, repeatCount })
+      // 重复只监视读取/搜索：重复点击、输入等页面交互可能是正常操作，不参与护栏。
+      let repeatCount = 0
+      let repeatSignature = ''
+      for (const call of toolCalls) {
+        if (!isReadOnlyLocalAgentTool(call.name)) continue
+        const signature = toolCallSignature(call.name, call.arguments)
+        const count = callSignatures.get(signature) ?? 0
+        if (count > repeatCount) {
+          repeatCount = count
+          repeatSignature = signature
+        }
+      }
+      // 轻提示：只在界面留一条说明，不写进模型上下文、不打断运行。
+      if (repeatCount >= REPEAT_NUDGE_AT && repeatSignature && !repeatHintedSignatures.has(repeatSignature)) {
+        repeatHintedSignatures.add(repeatSignature)
+        await options.journal('guardrail.repeat-hint', { step, repeatCount })
+        await options.emitMessage({
+          id: `system-repeat-hint-${Date.now()}`,
+          role: 'system',
+          content: translateMain(options.locale, 'localAgent.stall.repeatHint', { times: String(repeatCount) }),
+          at: Date.now(),
+        })
+      }
+
+      if (stalledSteps >= STALL_STEP_LIMIT) {
+        await options.journal('guardrail.hit', { step, stalledSteps, nudgeCount })
+        if (nudgeCount >= MAX_NUDGES) {
+          await options.journal('run.stalled', { step, stalledSteps })
           await options.emitMessage({ id: `system-stall-${Date.now()}`, role: 'system', content: translateMain(options.locale, 'localAgent.stall.stopped', { step: String(step) }), at: Date.now() })
           await options.setStatus('stalled', { step })
           return 'stalled'
@@ -786,10 +918,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         nudgeCount += 1
         // 提醒后重新给一个完整窗口，避免刚提醒就再触发。
         stalledSteps = 0
-        const nudgeBase = translateMain(options.locale, repeatCount >= REPEAT_NUDGE_AT ? 'localAgent.stall.nudgeRepeat' : 'localAgent.stall.nudgeStalled', {
-          times: String(repeatCount),
-          steps: String(STALL_STEP_LIMIT),
-        })
+        const nudgeBase = translateMain(options.locale, 'localAgent.stall.nudgeStalled', { steps: String(STALL_STEP_LIMIT) })
         // 有公开计划时提醒引用未完成项，把模型拉回计划而不是自由发挥。
         const unfinished = currentPlan().filter((item) => item.status !== 'done')
         const nudge =

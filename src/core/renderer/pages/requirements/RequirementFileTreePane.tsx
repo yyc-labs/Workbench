@@ -133,6 +133,7 @@ export function RequirementFileTreePane({ projectId, projectPath, tree, locateRe
           onOpenNodeTerminal={actions.handleOpenTreeNodeTerminal}
           onCopyNodeName={actions.handleCopyTreeNodeName}
           onCopyNodeRelativePath={actions.handleCopyTreeNodeRelativePath}
+          onCopyNodeAbsolutePath={actions.handleCopyTreeNodeAbsolutePath}
           onCopyNodeRelativePathWithoutSlashes={actions.handleCopyTreeNodeRelativePathWithoutSlashes}
           onCopyNodeToClipboard={(relativePath) => {
             void actions.handleCopyTreeNodeToClipboard(relativePath)

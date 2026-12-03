@@ -1,11 +1,13 @@
+import { createHash } from 'node:crypto'
 import type { ApprovalQuestion } from '../../../../shared/approval/types'
 import { resolveCommandDecision } from '../../../../shared/localAgent/commandPolicy'
-import type { LocalAgentCommandPolicy, LocalAgentLocale } from '../../../../shared/localAgent/types'
+import type { LocalAgentChangeScope, LocalAgentCommandPolicy, LocalAgentLocale } from '../../../../shared/localAgent/types'
 import type { AgentExclusions } from '../file-ops'
 import { AgentToolError, resolveProjectCwd } from '../path-utils'
 import type { LocalAgentAppToolResult, LocalAgentRunCommandResult } from '../protocol'
 import { type BuiltinToolResult, executeFileTool } from './file-tools'
-import { type AgentImageAccess, readImage } from './image-tools'
+import { type AgentImageAccess, MAX_BROWSER_SCREENSHOT_BYTES, MAX_BROWSER_SCREENSHOTS_PER_RUN, readImage } from './image-tools'
+import { readSkillTool } from './skill-tools'
 import { LOCAL_AGENT_TOOL_SPEC_BY_NAME } from './specs'
 
 export { buildLocalAgentToolPromptSection, LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS } from './specs'
@@ -22,8 +24,16 @@ export interface LocalAgentToolContext {
   commandDenyPatterns: readonly string[]
   exclusions: AgentExclusions
   signal: AbortSignal
-  /** 用户本次运行显式附带的项目外文件：read_file 允许用绝对路径读取。 */
+  /** 用户本次运行显式附带的项目外文件：读写均放行。 */
   readableAbsolutePaths?: readonly string[]
+  /** 本应用 local-agent 存储根目录：文件工具只读。 */
+  localAgentStorageDir?: string
+  /** 项目/主目录之外的写入审批；拒绝时写入直接失败。 */
+  requestFileWrite?: (input: { path: string }) => Promise<boolean>
+  /** 写前备份：先落备份再写盘，返回改动 seq。 */
+  prepareWrite?: (input: { path: string; scope: LocalAgentChangeScope; backupContent: string | null }) => Promise<number>
+  /** 随包 skills 根目录；read_skill 按需读取白名单技能。 */
+  skillsRoot: string | null
   /** read_image 的额度、去重与落盘通道；由主循环按 run 维护。 */
   imageAccess?: AgentImageAccess
   /** 命令实际使用的 shell 标签（pwsh / bash (WSL)），随审批卡与工具卡展示。 */
@@ -128,11 +138,41 @@ async function runAppTool(name: string, args: Record<string, unknown>, context: 
     const detail = result.code ? `[${result.code}] ${result.error ?? result.summary}` : (result.error ?? result.summary)
     throw new AgentToolError('APP_TOOL_FAILED', detail, result.code ? { appToolCode: result.code } : undefined)
   }
+  const image = await injectAppToolImage(result.image, context.imageAccess)
   return {
     ok: true,
     summary: result.summary,
     detail: result.detail ?? '',
     data: result.data ?? { ok: true, summary: result.summary },
+    ...(image ? { image } : {}),
+  }
+}
+
+/** app 工具（目前是浏览器截图）回传的图片：独立预算、落盘后由主循环注入上下文。 */
+async function injectAppToolImage(image: { dataUrl: string; mimeType: string; width: number; height: number; label?: string } | undefined, access: AgentImageAccess | undefined): Promise<NonNullable<BuiltinToolResult['image']> | null> {
+  if (!image) return null
+  if (!access) throw new AgentToolError('REJECTED', 'image injection is not available in this run')
+  if (!access.supportsVision) throw new AgentToolError('REJECTED', 'the current model has no vision support; tell the user to switch models')
+  const base64 = image.dataUrl.slice(image.dataUrl.indexOf(',') + 1)
+  if (!base64) throw new AgentToolError('INVALID_ARGS', 'the image payload is empty')
+  const buffer = Buffer.from(base64, 'base64')
+  if (access.screenshotCount >= MAX_BROWSER_SCREENSHOTS_PER_RUN) {
+    throw new AgentToolError('REJECTED', `screenshot budget reached (${MAX_BROWSER_SCREENSHOTS_PER_RUN} per run); describe the page with browser_snapshot instead`)
+  }
+  if (access.screenshotBytes + buffer.byteLength > MAX_BROWSER_SCREENSHOT_BYTES) {
+    throw new AgentToolError('REJECTED', `screenshot size budget reached (${Math.round(MAX_BROWSER_SCREENSHOT_BYTES / (1024 * 1024))}MB per run); take fewer or smaller screenshots`)
+  }
+  const sha = createHash('sha256').update(buffer).digest('hex')
+  const imagePath = await access.save({ id: `shot-${sha.slice(0, 16)}`, mimeType: image.mimeType, dataUrl: image.dataUrl })
+  access.screenshotCount += 1
+  access.screenshotBytes += buffer.byteLength
+  return {
+    path: imagePath,
+    label: image.label ?? 'page screenshot',
+    mimeType: image.mimeType,
+    width: image.width,
+    height: image.height,
+    sha256: sha,
   }
 }
 
@@ -169,12 +209,23 @@ export async function executeLocalAgentTool(name: string, args: Record<string, u
     if (!context.imageAccess) throw new AgentToolError('UNKNOWN_TOOL', 'read_image is not available in this run')
     return await readImage(context.projectPath, args, {
       readableAbsolutePaths: context.readableAbsolutePaths ?? [],
+      localAgentStorageDir: context.localAgentStorageDir,
       callAppTool: context.callAppTool,
       imageAccess: context.imageAccess,
     })
   }
+  if (name === 'read_skill') return await readSkillTool(args, context)
   if (name === 'run_command') return await runCommandTool(args, context)
   if (name === 'ask_user') return await askUserTool(args, context)
   if (name === 'update_plan') return await updatePlanTool(args)
-  return await executeFileTool(name, args, context.projectPath, context.maxFileWriteBytes, context.exclusions, context.locale, context.readableAbsolutePaths)
+  return await executeFileTool(name, args, {
+    projectPath: context.projectPath,
+    maxFileWriteBytes: context.maxFileWriteBytes,
+    exclusions: context.exclusions,
+    locale: context.locale,
+    attachmentPaths: context.readableAbsolutePaths ?? [],
+    localAgentStorageDir: context.localAgentStorageDir,
+    requestFileWrite: context.requestFileWrite,
+    prepareWrite: context.prepareWrite,
+  })
 }

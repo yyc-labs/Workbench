@@ -6,6 +6,8 @@ export interface LocalAgentWorkerInit {
   userDataPath: string
   projectId: string
   projectPath: string
+  /** 随包 skills 根目录；开发/打包都可能缺失，缺失时技能工具不可用。 */
+  skillsRoot: string | null
 }
 
 export interface LocalAgentWorkerStartRequest {
@@ -17,6 +19,8 @@ export interface LocalAgentWorkerStartRequest {
   commandAllowPatterns: string[]
   commandDenyPatterns: string[]
   exclusions: AgentExclusions
+  /** 浏览器总开关：关闭时不向模型下发 browser_* 工具。 */
+  browserEnabled?: boolean
   prompt: string
   /** 已落盘的图片附件（只带路径引用）。 */
   attachments?: LocalAgentImageAttachment[]
@@ -54,6 +58,8 @@ export interface LocalAgentAppToolInput {
   projectId: string
   projectPath: string
   runId: string
+  /** 会话 id：浏览器标签页归属等需要跨轮次保持的资源按它划分。 */
+  threadId?: string
   name: string
   args: Record<string, unknown>
 }
@@ -65,6 +71,14 @@ export interface LocalAgentAppToolResult {
   data?: Record<string, unknown>
   error?: string
   code?: string
+  /** app 工具产生的图片（例如浏览器截图）：由 worker 落盘并注入上下文。 */
+  image?: {
+    dataUrl: string
+    mimeType: string
+    width: number
+    height: number
+    label?: string
+  }
 }
 
 export interface LocalAgentAppToolExecutor {

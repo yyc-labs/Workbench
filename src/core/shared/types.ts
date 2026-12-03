@@ -7,6 +7,7 @@ import type { RequirementGenerationSource } from './types/requirement'
 import type { RuntimeSessionInfo, TmuxSessionInfo } from './types/runtime'
 import type { TranscriptSession, TranscriptSourceType, TranscriptViewerMode } from './types/transcript'
 
+export type { FilePreviewBinaryReadResult, FilePreviewHistoryEntry, FilePreviewKind, FilePreviewOpenRequest, FilePreviewReadResult, FilePreviewWriteResult } from './types/filePreview'
 export type {
   AiGatewayClientBinding,
   AiGatewayClientBindingBackup,
@@ -40,7 +41,6 @@ export type {
   MarkdownDocumentReadResult,
   MarkdownDocumentWriteResult,
 } from './types/markdownDocument'
-export type { FilePreviewBinaryReadResult, FilePreviewHistoryEntry, FilePreviewKind, FilePreviewOpenRequest, FilePreviewReadResult, FilePreviewWriteResult } from './types/filePreview'
 export type { ProjectType } from './types/project'
 export type {
   Requirement,
@@ -1917,6 +1917,8 @@ export interface AppConfig {
   gestureHistoryStepDistance?: number
   /** 页面组件（侧栏/内容面板）之间的间隔距离 px：0 = 紧靠式（分隔线分界），默认 12。与 renderer 的 --component-gap 同链路。 */
   componentGapDistance?: number
+  /** 首页右侧「最近项目」轨道展示条数，默认 10，范围 1–20。 */
+  homeRecentRailCount?: number
   /** 需求池派发的全局默认偏好：常用 Agent 固定时不必每次重选。 */
   requirementDispatch?: RequirementDispatchConfig
   /** AI Runtime / AI Commit execution environment selection */

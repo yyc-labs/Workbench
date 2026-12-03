@@ -825,6 +825,7 @@ export function CodeWorkspacePanel({
     handleCopyTreeNodeToClipboard,
     handleCopyTreeNodeName,
     handleCopyTreeNodeRelativePath,
+    handleCopyTreeNodeAbsolutePath,
     handleCopyTreeNodeRelativePathWithoutSlashes,
     handleCopyTreeNodePathWithLineNumber,
     handleCopyTreeNodeZipToClipboard,
@@ -1098,6 +1099,7 @@ export function CodeWorkspacePanel({
                 onChangeFileSearchQuery={handleFileSearchQueryChange}
                 onCopyTreeNodeName={handleCopyTreeNodeName}
                 onCopyTreeNodeRelativePath={handleCopyTreeNodeRelativePath}
+                onCopyTreeNodeAbsolutePath={handleCopyTreeNodeAbsolutePath}
                 onCopyTreeNodeRelativePathWithoutSlashes={handleCopyTreeNodeRelativePathWithoutSlashes}
                 onCopyTreeNodePathWithLineNumber={handleCopyTreeNodePathWithLineNumber}
                 onCopyTreeNodeToClipboard={handleCopyTreeNodeToClipboard}
@@ -1253,6 +1255,7 @@ export function CodeWorkspacePanel({
           onSearchInFolder={() => handleSearchInFolder(folderSearchContextMenuPayload.relativePath, folderSearchContextMenuPayload.nodeKind)}
           onCopyName={() => handleCopyTreeNodeName(folderSearchContextMenuPayload.nodeName)}
           onCopyRelativePath={() => handleCopyTreeNodeRelativePath(folderSearchContextMenuPayload.relativePath)}
+          onCopyAbsolutePath={() => handleCopyTreeNodeAbsolutePath(folderSearchContextMenuPayload.relativePath)}
           onCopyRelativePathWithoutSlashes={() => handleCopyTreeNodeRelativePathWithoutSlashes(folderSearchContextMenuPayload.relativePath)}
           onCopyFileToClipboard={() => void handleCopyTreeNodeToClipboard(folderSearchContextMenuPayload.relativePath)}
           onZipFolder={(zipName) => handleZipNodeFolderFromMenu(folderSearchContextMenuPayload.relativePath, folderSearchContextMenuPayload.nodeName, zipName)}

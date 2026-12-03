@@ -33,6 +33,7 @@ export interface CheckpointCapture {
   untrackedAtStart?: string[]
   untrackedTruncated?: boolean
   checkpointSkipped?: 'not-a-git-repo' | 'capture-failed'
+  checkpointError?: string
 }
 
 /** run 派发前捕获：stash create 有输出用工作区快照，干净仓库退基 HEAD，两种情况都能恢复。 */
@@ -40,10 +41,12 @@ export async function captureRunCheckpoint(projectPath: string, runId: string): 
   const head = await runGit(projectPath, ['rev-parse', 'HEAD'])
   if (!head.ok) return { checkpointSkipped: 'not-a-git-repo' }
   const stash = await runGit(projectPath, ['stash', 'create'])
-  const snapshotSha = stash.ok && stash.stdout ? stash.stdout : head.stdout
+  // 干净仓库 stash create 成功但没有输出；失败通常意味着冲突/索引异常，退回 HEAD 会丢工作区语义。
+  if (!stash.ok) return { checkpointSkipped: 'capture-failed', baselineHead: head.stdout, checkpointError: stash.stderr || 'git stash create failed' }
+  const snapshotSha = stash.stdout || head.stdout
   const ref = checkpointRefName(runId)
-  const updated = await runGit(projectPath, ['update-ref', ref, snapshotSha, 'local-agent run checkpoint'])
-  if (!updated.ok) return { checkpointSkipped: 'capture-failed', baselineHead: head.stdout }
+  const updated = await runGit(projectPath, ['update-ref', '-m', 'local-agent run checkpoint', ref, snapshotSha])
+  if (!updated.ok) return { checkpointSkipped: 'capture-failed', baselineHead: head.stdout, checkpointError: updated.stderr || 'git update-ref failed' }
   const others = await runGit(projectPath, ['ls-files', '--others', '--exclude-standard', '-z'])
   const list = others.ok ? others.stdout.split('\0').filter(Boolean) : []
   const truncated = list.length > MAX_UNTRACKED_LIST

@@ -1,5 +1,5 @@
 import { AlertCircle, ArrowDown, BotMessageSquare, Check, ChevronDown, Copy, FileText, Folder, Loader2, Pencil, RefreshCw } from 'lucide-react'
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { parseLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { Tooltip } from '../../components/ui/tooltip'
@@ -11,7 +11,7 @@ import { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
 import { AgentImageLightbox } from './AgentImageLightbox'
 import { AgentTurnSegment, type AgentTurnSegmentMeta } from './AgentTurnSegment'
-import { AgentTurnTimeline, type AgentTurnFailure, type AgentTurnTimelineItem } from './AgentTurnTimeline'
+import { type AgentTurnFailure, AgentTurnTimeline, type AgentTurnTimelineItem } from './AgentTurnTimeline'
 import { formatAgentMessageTime } from './agent.ui'
 
 type AgentConversationProps = {
@@ -31,6 +31,8 @@ type AgentConversationProps = {
   railCollapsed?: boolean
   /** 用户消息「编辑」：把内容填入输入框（不自动发送）。 */
   onEditUserMessage?: (content: string) => void
+  /** 点用户消息里的文件附件：在工作区右栏打开（文件预览 / 文件夹定位）。 */
+  onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void
 }
 
 /** 已落盘图片按需读回 data URL 展示；乐观回显自带 dataUrl 时直接用，读失败静默（附件可能被清理）。 */
@@ -60,26 +62,43 @@ function AttachmentThumb({ attachment }: { attachment: LocalAgentImageAttachment
   )
 }
 
-function FileMessageChip({ file }: { file: LocalAgentFileAttachment }) {
+/** 用户消息里的文件附件：项目内路径可点击，在工作区右栏打开（文件预览 / 文件夹定位）。 */
+function FileMessageChip({ file, onOpen }: { file: LocalAgentFileAttachment; onOpen?: (file: LocalAgentFileAttachment) => void }) {
   const { t } = useI18n()
   const isDirectory = file.kind === 'directory'
+  const canOpen = Boolean(onOpen && file.relativePath)
+  const chipClassName = `inline-flex h-8 max-w-[280px] items-center gap-1.5 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/55 px-2.5 text-left text-[11px] text-[color:var(--color-foreground)] ${canOpen ? 'cursor-pointer transition-colors hover:border-[color:var(--color-primary)]/45 hover:bg-[color:var(--color-accent)]' : ''}`
+  const chipContent = (
+    <>
+      {isDirectory ? <Folder className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} /> : <FileText className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} />}
+      <span className="truncate">
+        {file.name}
+        {isDirectory ? '/' : ''}
+      </span>
+      {file.relativePath ? null : <span className="shrink-0 text-[10px] text-[color:var(--color-warning)]">{t('localAgent.fileOutsideProject')}</span>}
+    </>
+  )
   return (
     <Tooltip content={<span className="block break-all font-mono">{file.path}</span>} className="min-w-0">
-      <span className="inline-flex h-8 max-w-[280px] items-center gap-1.5 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/55 px-2.5 text-[11px] text-[color:var(--color-foreground)]">
-        {isDirectory ? <Folder className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} /> : <FileText className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} />}
-        <span className="truncate">
-          {file.name}
-          {isDirectory ? '/' : ''}
-        </span>
-        {file.relativePath ? null : <span className="shrink-0 text-[10px] text-[color:var(--color-warning)]">{t('localAgent.fileOutsideProject')}</span>}
-      </span>
+      {canOpen ? (
+        <button type="button" className={chipClassName} aria-label={file.name} onClick={() => onOpen?.(file)}>
+          {chipContent}
+        </button>
+      ) : (
+        <span className={chipClassName}>{chipContent}</span>
+      )}
     </Tooltip>
   )
 }
 
-function UserMessage({ message, pending = false, onEdit, forceMeta = false }: { message: LocalAgentMessage; pending?: boolean; onEdit?: (content: string) => void; forceMeta?: boolean }) {
+const USER_BUBBLE_COLLAPSED_HEIGHT = 120
+
+function UserMessage({ message, pending = false, onEdit, onOpenAttachmentFile, forceMeta = false }: { message: LocalAgentMessage; pending?: boolean; onEdit?: (content: string) => void; onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void; forceMeta?: boolean }) {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [overflowing, setOverflowing] = useState(false)
+  const bubbleRef = useRef<HTMLDivElement | null>(null)
   const content = message.content.trim()
 
   useEffect(() => {
@@ -88,12 +107,45 @@ function UserMessage({ message, pending = false, onEdit, forceMeta = false }: { 
     return () => window.clearTimeout(timer)
   }, [copied])
 
+  // scrollHeight 在 max-height 裁剪下仍返回完整内容高度，用它判断是否需要折叠入口。
+  useLayoutEffect(() => {
+    const element = bubbleRef.current
+    if (!element) return
+    const measure = () => setOverflowing(element.scrollHeight > USER_BUBBLE_COLLAPSED_HEIGHT + 1)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
   const copyMessage = () => {
     void navigator.clipboard
       .writeText(message.content)
       .then(() => setCopied(true))
       .catch(() => undefined)
   }
+
+  const toggleExpanded = () => {
+    const selection = window.getSelection()
+    const anchor = selection?.anchorNode
+    if (selection && !selection.isCollapsed && anchor && bubbleRef.current?.contains(anchor)) return
+    setExpanded((value) => !value)
+  }
+
+  // 只有溢出时才把气泡变成可交互折叠控件；其余时候保持普通文本，避免读屏误报按钮。
+  const bubbleInteractionProps = overflowing
+    ? {
+        role: 'button' as const,
+        tabIndex: 0,
+        'aria-expanded': expanded,
+        onClick: toggleExpanded,
+        onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          toggleExpanded()
+        },
+      }
+    : {}
 
   return (
     <div data-agent-message-id={message.id} className={`group flex scroll-mt-6 flex-col items-end gap-1 ${pending ? 'agent-echo-enter' : ''}`}>
@@ -107,11 +159,27 @@ function UserMessage({ message, pending = false, onEdit, forceMeta = false }: { 
       {message.files?.length ? (
         <div className="flex max-w-[78%] flex-wrap justify-end gap-1.5">
           {message.files.map((file) => (
-            <FileMessageChip key={file.id} file={file} />
+            <FileMessageChip key={file.id} file={file} onOpen={onOpenAttachmentFile} />
           ))}
         </div>
       ) : null}
-      {message.content.trim() ? <div className="max-w-[78%] rounded-[20px] bg-[color:var(--color-accent)]/55 px-4 py-3 text-sm leading-6 text-[color:var(--color-foreground)] whitespace-pre-wrap break-words">{message.content}</div> : null}
+      {message.content.trim() ? (
+        <Tooltip content={t(expanded ? 'localAgent.messageActions.collapse' : 'localAgent.messageActions.expand')} disabled={!overflowing} delayMs={120} interactive={false} className="flex max-w-[78%]">
+          <div
+            ref={bubbleRef}
+            {...bubbleInteractionProps}
+            className={`relative min-w-0 rounded-[20px] bg-[color:var(--color-accent)]/55 px-4 py-3 text-sm leading-6 text-[color:var(--color-foreground)] whitespace-pre-wrap break-words ${overflowing ? 'cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/35' : ''} ${overflowing && !expanded ? 'overflow-hidden' : ''}`}
+            style={overflowing && !expanded ? { maxHeight: USER_BUBBLE_COLLAPSED_HEIGHT } : undefined}
+          >
+            {message.content}
+            {overflowing && !expanded ? (
+              <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 flex h-10 items-end justify-center pb-1" style={{ background: 'linear-gradient(to top, color-mix(in srgb, var(--color-accent) 55%, var(--color-background)), transparent)' }}>
+                <ChevronDown className="h-3.5 w-3.5 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
+              </span>
+            ) : null}
+          </div>
+        </Tooltip>
+      ) : null}
       {!pending ? (
         <div className={`flex items-center gap-1.5 pr-1 text-[11px] text-[color:var(--color-muted-foreground)] ${forceMeta ? 'opacity-100' : 'opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100'}`}>
           {content && onEdit ? (
@@ -280,7 +348,7 @@ function AgentRetryLine({ retry }: { retry: LocalAgentRetryState }) {
   )
 }
 
-export function AgentConversation({ detail, projectPath, approvalPending = false, pendingReply = false, pendingMessageId = null, timeline, onOpenFile, railCollapsed = false, onEditUserMessage }: AgentConversationProps) {
+export function AgentConversation({ detail, projectPath, approvalPending = false, pendingReply = false, pendingMessageId = null, timeline, onOpenFile, onOpenAttachmentFile, railCollapsed = false, onEditUserMessage }: AgentConversationProps) {
   const { t } = useI18n()
   const themeMode = useEffectiveTheme()
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -451,7 +519,7 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     const hit = turnFailureByAnchor.get(anchorId)
     return hit ? <TurnFailureBlock key={`failure-${anchorId}`} failure={hit.failure} durationMs={hit.durationMs} /> : null
   }
-  // 一个用户轮内的助手产出合并成一段：正文前的思考与工具都收进同一折叠。
+  // 一个用户轮内的助手产出合并成一段：思考与工具按工作过程分段折叠，正文直接渲染。
   const flushSegment = (segment: LocalAgentMessage[], meta: AgentTurnSegmentMeta | null, anchorId: string | null) => {
     if (segment.length > 0) {
       const isTrailing = segment[segment.length - 1].id === trailingVisibleId
@@ -482,7 +550,7 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
       segment = []
       segmentMeta = turnMetaByAnchor.get(message.id) ?? null
       segmentAnchorId = message.id
-      blocks.push(<UserMessage key={message.id} message={message} pending={message.id === pendingMessageId} onEdit={onEditUserMessage} forceMeta={message.id === locatedMessageId} />)
+      blocks.push(<UserMessage key={message.id} message={message} pending={message.id === pendingMessageId} onEdit={onEditUserMessage} onOpenAttachmentFile={onOpenAttachmentFile} forceMeta={message.id === locatedMessageId} />)
       continue
     }
     if (message.role === 'system') {

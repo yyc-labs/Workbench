@@ -42,9 +42,9 @@ import { capabilityManager } from './capability-manager'
 import { defaultClaudeBashrcConfig, normalizeClaudeBashrcConfig } from './claude-bashrc'
 import { normalizeCodeSession } from './config/config-code-session'
 import { migrateConfigDocument } from './config/config-migrations'
-import { isDestructiveEmptyWorkspaceSnapshot } from './config/config-workspace-guard'
 import { atomicWriteJson, backupCorruptConfigSync } from './config/config-persistence'
 import { DEFAULT_QUICK_ACTIONS, normalizeQuickActions } from './config/config-quick-actions'
+import { isDestructiveEmptyWorkspaceSnapshot } from './config/config-workspace-guard'
 import { createWorkspacePersistenceCoordinator, flushWithOutcome, WORKSPACE_PERSISTENCE_FLUSH_TIMEOUT_MS, type WorkspacePersistenceFlushOutcome, type WorkspacePersistenceStatus } from './config/workspace-persistence'
 
 const CONFIG_FILE = 'project-launcher-config.json'
@@ -68,6 +68,9 @@ const MAX_GESTURE_HISTORY_STEP_DISTANCE = 160
 export const DEFAULT_COMPONENT_GAP_DISTANCE = 12
 const MIN_COMPONENT_GAP_DISTANCE = 0
 const MAX_COMPONENT_GAP_DISTANCE = 24
+export const DEFAULT_HOME_RECENT_RAIL_COUNT = 10
+const MIN_HOME_RECENT_RAIL_COUNT = 1
+const MAX_HOME_RECENT_RAIL_COUNT = 20
 const DEFAULT_AGENT_HOOK_CONFIG: NonNullable<AppConfig['agentHooks']> = {
   enabled: true,
   host: '0.0.0.0',
@@ -166,6 +169,7 @@ const DEFAULT_CONFIG: AppConfig = {
   startupDefaultFilter: undefined,
   gestureHistoryStepDistance: DEFAULT_GESTURE_HISTORY_STEP_DISTANCE,
   componentGapDistance: DEFAULT_COMPONENT_GAP_DISTANCE,
+  homeRecentRailCount: DEFAULT_HOME_RECENT_RAIL_COUNT,
   aiEnvironment: undefined,
   aiRuntimeProfiles: defaultAiRuntimeProfiles(),
   activeAiRuntimeProfileId: defaultAiRuntimeProfileIdForCli('claude'),
@@ -803,6 +807,12 @@ function normalizeComponentGapDistance(value: unknown): number {
   return Math.min(MAX_COMPONENT_GAP_DISTANCE, Math.max(MIN_COMPONENT_GAP_DISTANCE, Math.round(parsed)))
 }
 
+function normalizeHomeRecentRailCount(value: unknown): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
+  if (!Number.isFinite(parsed)) return DEFAULT_HOME_RECENT_RAIL_COUNT
+  return Math.min(MAX_HOME_RECENT_RAIL_COUNT, Math.max(MIN_HOME_RECENT_RAIL_COUNT, Math.round(parsed)))
+}
+
 type FilePreviewLimits = Pick<AppConfig, 'imagePreviewLimitMb' | 'pdfPreviewLimitMb' | 'audioPreviewLimitMb' | 'videoPreviewLimitMb' | 'docxPreviewLimitMb'>
 
 /** 归一化四类预览上限；旧版单一 filePreviewLimitMb 不再继承，统一使用约定默认值。 */
@@ -1100,6 +1110,7 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
     gitChangedFilesLimit: Object.prototype.hasOwnProperty.call(partial, 'gitChangedFilesLimit') ? normalizeGitChangedFilesLimit(partial.gitChangedFilesLimit) : normalizeGitChangedFilesLimit(current.gitChangedFilesLimit),
     gestureHistoryStepDistance: Object.prototype.hasOwnProperty.call(partial, 'gestureHistoryStepDistance') ? normalizeGestureHistoryStepDistance(partial.gestureHistoryStepDistance) : normalizeGestureHistoryStepDistance(current.gestureHistoryStepDistance),
     componentGapDistance: Object.prototype.hasOwnProperty.call(partial, 'componentGapDistance') ? normalizeComponentGapDistance(partial.componentGapDistance) : normalizeComponentGapDistance(current.componentGapDistance),
+    homeRecentRailCount: Object.prototype.hasOwnProperty.call(partial, 'homeRecentRailCount') ? normalizeHomeRecentRailCount(partial.homeRecentRailCount) : normalizeHomeRecentRailCount(current.homeRecentRailCount),
     imagePreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'imagePreviewLimitMb') ? partial.imagePreviewLimitMb : current.imagePreviewLimitMb, DEFAULT_IMAGE_PREVIEW_LIMIT_MB),
     pdfPreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'pdfPreviewLimitMb') ? partial.pdfPreviewLimitMb : current.pdfPreviewLimitMb, DEFAULT_PDF_PREVIEW_LIMIT_MB),
     audioPreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'audioPreviewLimitMb') ? partial.audioPreviewLimitMb : current.audioPreviewLimitMb, DEFAULT_AUDIO_PREVIEW_LIMIT_MB),

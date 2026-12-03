@@ -10,6 +10,7 @@ import { Select } from '../../components/ui/select'
 import { Slider } from '../../components/ui/slider'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
+import { LocalAgentBrowserSettings } from './LocalAgentBrowserSettings'
 
 type ModelDraft = {
   id: string
@@ -670,6 +671,8 @@ export function SettingsLocalAgentPanel() {
           </label>
         </div>
       </section>
+
+      <LocalAgentBrowserSettings config={config} onPersist={persist} />
 
       <ModalShell open={editorOpen} onClose={() => setEditorOpen(false)} widthClassName="max-w-[560px]" ariaLabel={t('localAgent.settings.editModel')}>
         <div className="max-h-[min(80vh,760px)] overflow-y-auto px-5 py-5">

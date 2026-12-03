@@ -1,17 +1,18 @@
 import { useCallback, useState } from 'react'
 
-export type AgentRailTab = 'changes' | 'outputs' | 'files' | 'requirements'
+/** 右栏只剩两个 tab：概览（需求/产出/审阅分区）与工作区文件。 */
+export type AgentRailTab = 'overview' | 'files'
 
-export const AGENT_RAIL_TABS: readonly AgentRailTab[] = ['changes', 'outputs', 'files', 'requirements']
+export const AGENT_RAIL_TABS: readonly AgentRailTab[] = ['overview', 'files']
 
 const STORAGE_KEY = 'app:agent-rail-tab'
 
+/** 旧的 changes/outputs/requirements 统一并入 overview，files 保持不变。 */
 function readStoredTab(): AgentRailTab {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
-    return AGENT_RAIL_TABS.includes(raw as AgentRailTab) ? (raw as AgentRailTab) : 'changes'
+    return window.localStorage.getItem(STORAGE_KEY) === 'files' ? 'files' : 'overview'
   } catch {
-    return 'changes'
+    return 'overview'
   }
 }
 

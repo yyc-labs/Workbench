@@ -34,6 +34,13 @@ export function toWindowsPath(wslPath: string): string {
   return wslPath
 }
 
+/** UNC 路径里的发行版名：\\wsl.localhost\Ubuntu\home\... → Ubuntu；非 WSL UNC 返回 null。 */
+export function wslDistroFromUncPath(pathValue: string): string | null {
+  const match = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]+([^\\/]+)/i.exec(pathValue)
+  const distro = match?.[1]?.trim()
+  return distro ? distro : null
+}
+
 function parseDistroLines(raw: Buffer, encoding: BufferEncoding): string[] {
   return raw
     .toString(encoding)

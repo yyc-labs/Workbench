@@ -30,6 +30,13 @@ test('app_list_run_tasks lists configured tasks with state and url', async () =>
   assert.match(result.detail, /dev \[ready · http:\/\/localhost:3000\]/)
 })
 
+test('app_list_run_tasks returns success with an empty list when nothing is configured', async () => {
+  const result = await executor({ listTasks: () => ({ tasks: [], fromConfig: true }) }).execute(input('app_list_run_tasks'))
+  assert.equal(result.ok, true)
+  assert.match(result.summary, /No run tasks configured/)
+  assert.deepEqual(result.data.tasks, [])
+})
+
 test('app_start_run_task reuses a running task and reports failure', async () => {
   const already = await executor().execute(input('app_start_run_task', { taskId: 'dev' }))
   assert.equal(already.ok, true)

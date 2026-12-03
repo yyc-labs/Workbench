@@ -3,6 +3,8 @@ import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
 /** 会话内同一文件多次写入后的聚合产出：original 取最早一次备份，drift 校验取最晚一次 afterSha。 */
 export interface AggregatedSessionChange {
   path: string
+  /** project=项目内相对路径；absolute=项目外绝对路径。 */
+  scope: 'project' | 'absolute'
   kind: 'create' | 'overwrite'
   firstRunId: string
   firstSeq: number
@@ -37,6 +39,7 @@ export function aggregateSessionChanges(projectId: string, turns: LocalAgentRunD
       }
       byPath.set(change.path, {
         path: change.path,
+        scope: change.scope === 'absolute' ? 'absolute' : 'project',
         kind: change.kind,
         firstRunId: turn.summary.id,
         firstSeq: change.seq,

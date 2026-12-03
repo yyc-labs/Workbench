@@ -4,8 +4,8 @@ import { shallow } from 'zustand/shallow'
 import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
 import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
-import { useI18n } from '../../i18n'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
+import { useI18n } from '../../i18n'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { useAppStore } from '../../stores/appStore'
@@ -55,6 +55,7 @@ export function SessionsPage() {
   return (
     <ProjectPageShell
       title={project ? projectDisplayName(project) : t('common.workspace')}
+      titleTooltip={project?.path}
       onBack={goBack}
       activePane="sessions"
       onPreloadPane={preloadProjectPane}

@@ -1,20 +1,20 @@
-import { useEffect, useMemo, useState, type RefObject } from 'react'
 import { ListTree } from 'lucide-react'
+import { type RefObject, useEffect, useMemo, useState } from 'react'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import type { ParsedMarkdownDocument } from './code.frontmatterParser'
-import type { MonacoCodeEditorHandle } from './MonacoCodeEditor'
-import type { MarkdownPreviewMode } from './code.workspace.types'
 import { extractMarkdownHeadings, revealMarkdownPreviewSourceLine } from './code.markdownShared'
+import type { MarkdownPreviewMode } from './code.workspace.types'
 
 type CodeMarkdownTocButtonProps = {
   parsedMarkdownDoc: ParsedMarkdownDocument | null
   previewMode: MarkdownPreviewMode
-  editorRef: RefObject<MonacoCodeEditorHandle>
+  /** 源码视图跳转：代码页是编辑器，右 rail 是只读 Monaco 视图，具体落点由调用方决定。 */
+  onRevealSourceLine: (lineNumber: number) => void
   previewScrollRef: RefObject<HTMLDivElement>
 }
 
-export function CodeMarkdownTocButton({ parsedMarkdownDoc, previewMode, editorRef, previewScrollRef }: CodeMarkdownTocButtonProps) {
+export function CodeMarkdownTocButton({ parsedMarkdownDoc, previewMode, onRevealSourceLine, previewScrollRef }: CodeMarkdownTocButtonProps) {
   const { t } = useI18n()
   const [suppressPopover, setSuppressPopover] = useState(false)
 
@@ -31,7 +31,7 @@ export function CodeMarkdownTocButton({ parsedMarkdownDoc, previewMode, editorRe
   const jumpToHeading = (lineNumber: number) => {
     const previewContainer = previewMode === 'edit' ? null : previewScrollRef.current
     const revealed = previewContainer ? revealMarkdownPreviewSourceLine(previewContainer, lineNumber) : false
-    if (!revealed) editorRef.current?.revealPosition(lineNumber)
+    if (!revealed) onRevealSourceLine(lineNumber)
     setSuppressPopover(true)
   }
 

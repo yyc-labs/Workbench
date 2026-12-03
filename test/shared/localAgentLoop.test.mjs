@@ -58,6 +58,9 @@ function baseOptions(overrides) {
         journaled.push({ type, data })
       },
       requestApproval: async () => false,
+      requestFileWrite: async () => false,
+      prepareWrite: async () => 0,
+      localAgentStorageDir: '',
       askUser: async () => null,
       callAppTool: async () => ({ ok: true, summary: '' }),
       recordChange: async () => undefined,

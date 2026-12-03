@@ -2,6 +2,7 @@ import { getAiRuntimeProfileCli } from '../../../shared/aiRuntimeProfiles'
 import { isLikelyWslEntrypointPath, shouldUseWslForRuntimeEntrypoint } from '../../../shared/runtimeEntrypoint'
 import type { AiCommitConfig, AiEnvironmentConfig, AiExecutionMode, AiRuntimeProfile, AppConfig, Capability, RuntimeDiagnostics, RuntimeSessionInfo } from '../../../shared/types'
 import { resolveWslVsCodeTarget } from '../shell/openers'
+import { isWslDistroRunning } from '../wsl-background-access'
 import { wslBridge } from '../wsl-bridge'
 import { availableModesForCapability, migrateLegacyEnvironment } from './platform-detector'
 import type { AiCommitLaunchPlan, AiExecutionProvider, ProviderContext, RuntimeLaunchPlan } from './provider-types'
@@ -210,7 +211,7 @@ export class AiEnvironmentController {
       // getShell() execs inside the distro and would cold-start WSL; only probe
       // when it is already running, otherwise keep the default bash (launch
       // paths pass literal bash in their wsl.exe args).
-      wslShell: wslBridge.isDistroRunning(wslDistro) ? wslBridge.getShell() : capability.wslShell || 'bash',
+      wslShell: isWslDistroRunning(wslDistro) ? wslBridge.getShell() : capability.wslShell || 'bash',
     }
     this.setCapability(nextCapability)
     return nextCapability

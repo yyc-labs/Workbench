@@ -29,6 +29,7 @@ import { AgentsWorkspaceSidebar } from '../agents/AgentsWorkspaceSidebar'
 import { isOpenRequirementStatus } from '../requirements/requirementPage.utils'
 import { SessionProjectContextMenu } from '../sessions/SessionProjectContextMenu'
 import type { AgentApprovalPreset } from './AgentApprovalMode'
+import { AgentBrowserPill } from './AgentBrowserPill'
 import { AgentCapabilitiesDialog } from './AgentCapabilitiesDialog'
 import { AgentChangesDialog } from './AgentChangesDialog'
 import { AgentComposer } from './AgentComposer'
@@ -44,14 +45,14 @@ import { AgentRunHeader } from './AgentRunHeader'
 import { AgentRunStatsDialog } from './AgentRunStatsDialog'
 import { AgentSettingsPane } from './AgentSettingsPane'
 import { AgentStatusPill } from './AgentStatusPill'
-import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
-import type { AgentWorkspaceFilesFocusRequest } from './AgentWorkspaceFilesRail'
 import type { AgentTurnTimelineItem } from './AgentTurnTimeline'
+import type { AgentWorkspaceFilesFocusRequest } from './AgentWorkspaceFilesRail'
+import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
 import { appendEchoMessage, buildPendingEchoDetail, EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
+import { useAgentRightRailTab } from './agentRailTab'
 import { useAgentComposerAttachments } from './useAgentComposerAttachments'
 import { useAgentMessageSend } from './useAgentMessageSend'
 import { useAgentRequirements } from './useAgentRequirements'
-import { useAgentRightRailTab } from './agentRailTab'
 
 export type AgentWorkspaceMode = 'project' | 'global'
 
@@ -728,64 +729,90 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     [demoApproval, respondApproval],
   )
 
+  const [browserOpening, setBrowserOpening] = useState(false)
+  const handleOpenBrowser = useCallback(async () => {
+    if (browserOpening) return
+    setBrowserOpening(true)
+    try {
+      const result = await window.electronAPI.openBrowserAgentStandalone()
+      if (result.ok) {
+        if (result.message === 'already-open') toast.info(t('localAgent.browser.pill.alreadyOpen'))
+        return
+      }
+      if (result.errorCode === 'BROWSER_PROFILE_LOCKED') toast.error(t('localAgent.browser.errors.BROWSER_PROFILE_LOCKED'))
+      else if (result.errorCode === 'BROWSER_NOT_INSTALLED') toast.error(t('localAgent.browser.errors.BROWSER_NOT_INSTALLED'))
+      else toast.error(result.message ?? t('localAgent.browser.pill.openFailed'))
+    } catch {
+      toast.error(t('localAgent.browser.pill.openFailed'))
+    } finally {
+      setBrowserOpening(false)
+    }
+  }, [browserOpening, t])
+
   const composerElement = (
-    <AgentComposer
-      projectName={composerProjectName}
-      projectPath={chatProject?.path ?? null}
-      storagePath={storagePath}
-      value={prompt}
-      onChange={setPrompt}
-      {...composerAttachmentProps}
-      runMeta={runMeta}
-      focusRequestToken={composerFocusToken}
-      onOpenAttachmentFile={handleOpenAttachmentFile}
-      approvalPolicy={config.commandPolicy}
-      onApprovalPolicyChange={handleApprovalPolicyChange}
-      onSend={() => {
-        void handleSend()
-      }}
-      onStop={() => {
-        void handleStop()
-      }}
-      modelId={modelId}
-      modelOptions={modelOptions}
-      onModelChange={setModelId}
-      onManageModels={openAgentSettings}
-      onOpenCapabilities={() => setCapabilitiesOpen(true)}
-      active={active}
-      queuedMessages={queuedMessages}
-      sendWhileRunning={config.sendWhileRunning}
-      onQueuedSendNow={(id) => {
-        void handleQueuedSendNow(id)
-      }}
-      onQueuedRemove={(id) => {
-        if (pendingKey) removeQueuedMessage(pendingKey, id)
-      }}
-      onQueuedRetry={(id) => {
-        if (pendingKey) updateQueuedMessage(pendingKey, id, { error: undefined })
-      }}
-      onQueuedEdit={(id, patch) => {
-        if (pendingKey) updateQueuedMessage(pendingKey, id, patch)
-      }}
-      onQueuedMove={(fromId, toId) => {
-        if (pendingKey) moveQueuedMessage(pendingKey, fromId, toId)
-      }}
-      busy={starting}
-      error={startError}
-      disabled={otherThreadRunning}
-      disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
-      contextTokens={contextTokens}
-      contextBreakdown={contextBreakdown}
-      onCompressContext={handleCompressContext}
-      compressingContext={compressingContext}
-      canCompressContext={Boolean(latestTurn && !active)}
-      contextBudget={contextBudget.usableTokens}
-      contextWindow={contextBudget.window}
-      contextCompressThresholdPercent={config.compression.enabled ? config.compression.thresholdPercent : undefined}
-      sentMessages={latestTurn?.summary.sentMessages}
-      totalMessages={latestTurn?.summary.totalMessages}
-      autoFocus={!activeThread}
-    />
+    <>
+      <AgentBrowserPill threadId={activeThread?.threadId ?? null} />
+      <AgentComposer
+        projectName={composerProjectName}
+        projectPath={chatProject?.path ?? null}
+        storagePath={storagePath}
+        value={prompt}
+        onChange={setPrompt}
+        {...composerAttachmentProps}
+        runMeta={runMeta}
+        focusRequestToken={composerFocusToken}
+        onOpenAttachmentFile={handleOpenAttachmentFile}
+        approvalPolicy={config.commandPolicy}
+        onApprovalPolicyChange={handleApprovalPolicyChange}
+        onSend={() => {
+          void handleSend()
+        }}
+        onStop={() => {
+          void handleStop()
+        }}
+        modelId={modelId}
+        modelOptions={modelOptions}
+        onModelChange={setModelId}
+        onManageModels={openAgentSettings}
+        onOpenCapabilities={() => setCapabilitiesOpen(true)}
+        browserEnabled={config.browser.enabled}
+        browserOpening={browserOpening}
+        onOpenBrowser={() => void handleOpenBrowser()}
+        active={active}
+        queuedMessages={queuedMessages}
+        sendWhileRunning={config.sendWhileRunning}
+        onQueuedSendNow={(id) => {
+          void handleQueuedSendNow(id)
+        }}
+        onQueuedRemove={(id) => {
+          if (pendingKey) removeQueuedMessage(pendingKey, id)
+        }}
+        onQueuedRetry={(id) => {
+          if (pendingKey) updateQueuedMessage(pendingKey, id, { error: undefined })
+        }}
+        onQueuedEdit={(id, patch) => {
+          if (pendingKey) updateQueuedMessage(pendingKey, id, patch)
+        }}
+        onQueuedMove={(fromId, toId) => {
+          if (pendingKey) moveQueuedMessage(pendingKey, fromId, toId)
+        }}
+        busy={starting}
+        error={startError}
+        disabled={otherThreadRunning}
+        disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
+        contextTokens={contextTokens}
+        contextBreakdown={contextBreakdown}
+        onCompressContext={handleCompressContext}
+        compressingContext={compressingContext}
+        canCompressContext={Boolean(latestTurn && !active)}
+        contextBudget={contextBudget.usableTokens}
+        contextWindow={contextBudget.window}
+        contextCompressThresholdPercent={config.compression.enabled ? config.compression.thresholdPercent : undefined}
+        sentMessages={latestTurn?.summary.sentMessages}
+        totalMessages={latestTurn?.summary.totalMessages}
+        autoFocus={!activeThread}
+      />
+    </>
   )
 
   const leftSidebarCollapsedItems = () =>
@@ -920,6 +947,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 pendingMessageId={echoMessage?.id ?? null}
                 timeline={timelineTurns}
                 onOpenFile={focusRailFile}
+                onOpenAttachmentFile={handleOpenAttachmentFile}
                 railCollapsed={railCollapsed}
                 onEditUserMessage={handleEditUserMessage}
               />
@@ -945,7 +973,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         ) : pendingDetail ? (
           <>
             <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>
-              <AgentConversation detail={pendingDetail} projectPath={pendingDetail.summary.projectPath || (chatProject?.path ?? '')} approvalPending={false} pendingReply pendingMessageId={pendingDetail.messages[0]?.id ?? null} />
+              <AgentConversation detail={pendingDetail} projectPath={pendingDetail.summary.projectPath || (chatProject?.path ?? '')} approvalPending={false} pendingReply pendingMessageId={pendingDetail.messages[0]?.id ?? null} onOpenAttachmentFile={handleOpenAttachmentFile} />
             </div>
             <div className="px-6 pb-6 pt-3">{composerElement}</div>
           </>
@@ -1089,6 +1117,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   return (
     <ProjectPageShell
       title={chatProject ? projectDisplayName(chatProject) : t('common.workspace')}
+      titleTooltip={chatProject?.path}
       onBack={goBack}
       activePane="agent"
       onPreloadPane={preloadProjectPane}

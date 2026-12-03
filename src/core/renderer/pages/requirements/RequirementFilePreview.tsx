@@ -1,34 +1,76 @@
-import { FileCode2, FolderOpen } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ProjectFileReadResult } from '../../../shared/types'
-import { MonacoTextViewer } from '../../components/MonacoTextViewer'
+import { Check, Code2, Copy, Eye, FileCode2, FolderOpen } from 'lucide-react'
+import { createElement, useEffect, useMemo, useRef, useState } from 'react'
+import type { ProjectFileNodeKind, ProjectFileReadResult } from '../../../shared/types'
+import { MonacoTextViewer, type MonacoTextViewerHandle } from '../../components/MonacoTextViewer'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import type { InterpolationValues } from '../../i18n/messages'
+import { CodeMarkdownTocButton } from '../code/CodeMarkdownTocButton'
+import { copyTextToClipboard } from '../code/code.clipboard'
+import { parseMarkdownDocument } from '../code/code.frontmatterParser'
+import { buildYycWorkbenchPreviewUrl } from '../code/code.helpers'
 import { createMarkdownComponents } from '../code/code.markdown'
 import { resolveMarkdownLinkTargetWithRootFallback } from '../code/code.markdownLinkTarget'
+import { EditorRunToolbar } from '../code/EditorRunToolbar'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
+import { useEditorRunActions } from '../code/useEditorRunActions'
+import { FileDocxViewer } from '../code/viewers/docx/FileDocxViewer'
+import { FileCsvViewer } from '../code/viewers/FileCsvViewer'
+import { FileExcludedViewer } from '../code/viewers/FileExcludedViewer'
+import { FileHtmlViewer } from '../code/viewers/FileHtmlViewer'
 import { FileImageViewer } from '../code/viewers/FileImageViewer'
+import { FileMediaViewer } from '../code/viewers/FileMediaViewer'
+import { FilePdfViewer } from '../code/viewers/FilePdfViewer'
+import { FileUnsupportedViewer } from '../code/viewers/FileUnsupportedViewer'
+import { resolveViewer } from '../code/viewers/fileViewers'
 
 type PreviewState = 'loading' | 'ready' | 'error'
+type MarkdownViewMode = 'preview' | 'source'
+type CopyStatus = 'idle' | 'copied' | 'error'
 
 type RequirementFilePreviewProps = {
+  projectId: string
   projectPath: string
   relativePath: string
+  /** 树里点开的排除条目：给目录/文件解释视图，不读取内容。 */
+  excludedNodeKind?: ProjectFileNodeKind | null
   /** 树里点开目录/无预览能力的文件时给出的兜底动作。 */
   onRevealFolder: (relativePath: string) => void
   onOpenInCodePage: (relativePath: string) => void
+  /** 预览内导航（Markdown 链接 / .yscene 交互跳转）；缺省回落到 onOpenInCodePage。 */
+  onOpenFile?: (relativePath: string) => void
   t: (key: string, values?: InterpolationValues) => string
 }
 
-/** 只读预览：文本走 Monaco、Markdown 走渲染、图片走查看器，其余类型给「去代码页」入口。 */
-export function RequirementFilePreview({ projectPath, relativePath, onRevealFolder, onOpenInCodePage, t }: RequirementFilePreviewProps) {
+/**
+ * 项目文件只读预览：与代码页共用同一套查看器（文本 Monaco、Markdown 预览/源码、图片、CSV、PDF、
+ * DOCX、HTML、音视频、排除条目、场景），每种类型自带自己的工具栏按钮。
+ */
+export function RequirementFilePreview({ projectId, projectPath, relativePath, excludedNodeKind = null, onRevealFolder, onOpenInCodePage, onOpenFile, t }: RequirementFilePreviewProps) {
   const effectiveTheme = useEffectiveTheme()
   const monacoTheme = effectiveTheme === 'dark' ? 'vs-dark' : 'vs'
   const [state, setState] = useState<PreviewState>('loading')
   const [result, setResult] = useState<ProjectFileReadResult | null>(null)
   const [errorMessage, setErrorMessage] = useState('')
+  const [markdownMode, setMarkdownMode] = useState<MarkdownViewMode>('preview')
+  const [markdownCopyStatus, setMarkdownCopyStatus] = useState<CopyStatus>('idle')
+  const [htmlSource, setHtmlSource] = useState('')
+  const previewScrollRef = useRef<HTMLDivElement | null>(null)
+  const textViewerRef = useRef<MonacoTextViewerHandle | null>(null)
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件时重置视图状态（路径变化即触发）
+  useEffect(() => {
+    setMarkdownMode('preview')
+    setMarkdownCopyStatus('idle')
+    setHtmlSource('')
+  }, [projectPath, relativePath])
 
   useEffect(() => {
+    if (excludedNodeKind) {
+      setResult(null)
+      setState('ready')
+      setErrorMessage('')
+      return
+    }
     if (!projectPath || !relativePath) return
     let cancelled = false
     setState('loading')
@@ -41,6 +83,7 @@ export function RequirementFilePreview({ projectPath, relativePath, onRevealFold
         if (cancelled) return
         console.log(`[file-preview:diag] read end ${relativePath} +${Date.now() - startedAt}ms kind=${read.kind}`)
         setResult(read)
+        if (read.kind === 'html') setHtmlSource(read.content)
         setState('ready')
       })
       .catch((error) => {
@@ -52,10 +95,25 @@ export function RequirementFilePreview({ projectPath, relativePath, onRevealFold
     return () => {
       cancelled = true
     }
-  }, [projectPath, relativePath])
+  }, [projectPath, relativePath, excludedNodeKind])
 
-  const previewRootRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (markdownCopyStatus === 'idle') return
+    const timer = window.setTimeout(() => setMarkdownCopyStatus('idle'), 1600)
+    return () => window.clearTimeout(timer)
+  }, [markdownCopyStatus])
 
+  const file = result
+  const markdownSource = file?.kind === 'markdown' ? file.content : ''
+  const parsedMarkdownDoc = useMemo(() => (markdownSource ? parseMarkdownDocument(markdownSource) : null), [markdownSource])
+  const { runActions, runAction } = useEditorRunActions({
+    projectId,
+    projectPath,
+    activeRelativePath: excludedNodeKind ? null : relativePath,
+    editorValue: file?.content ?? '',
+  })
+
+  const openLinkedFile = onOpenFile ?? onOpenInCodePage
   const markdownComponents = useMemo(
     () =>
       createMarkdownComponents({
@@ -66,12 +124,16 @@ export function RequirementFilePreview({ projectPath, relativePath, onRevealFold
         onProjectFileLinkClick: (linkPath, rootRelativeFallback) => {
           void resolveMarkdownLinkTargetWithRootFallback(projectPath, linkPath, rootRelativeFallback).then((target) => {
             if (target.kind !== 'file') return
-            onOpenInCodePage(target.relativePath)
+            openLinkedFile(target.relativePath)
           })
         },
       }),
-    [onOpenInCodePage, projectPath, relativePath, effectiveTheme],
+    [openLinkedFile, projectPath, relativePath, effectiveTheme],
   )
+
+  if (excludedNodeKind) {
+    return <FileExcludedViewer nodeKind={excludedNodeKind} projectPath={projectPath} relativePath={relativePath} />
+  }
 
   if (state === 'loading') {
     return <p className="flex h-full items-center justify-center text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</p>
@@ -87,8 +149,12 @@ export function RequirementFilePreview({ projectPath, relativePath, onRevealFold
     )
   }
 
-  const file = result
   if (!file) return null
+
+  const RegisteredViewer = resolveViewer(relativePath)?.component ?? null
+  if (RegisteredViewer) {
+    return <div className="h-full min-h-0">{createElement(RegisteredViewer, { source: file.content, projectPath, relativePath, monacoTheme, onOpenFile: openLinkedFile })}</div>
+  }
 
   if (file.kind === 'image') {
     const dataUrl = file.encoding === 'base64' ? `data:${file.mimeType ?? 'image/png'};base64,${file.content}` : ''
@@ -96,12 +162,84 @@ export function RequirementFilePreview({ projectPath, relativePath, onRevealFold
     return <FileImageViewer src={dataUrl} projectPath={projectPath} relativePath={relativePath} monacoTheme={monacoTheme} />
   }
 
+  if (file.kind === 'pdf' && file.encoding === 'base64') {
+    return <FilePdfViewer src={`data:${file.mimeType ?? 'application/pdf'};base64,${file.content}`} projectPath={projectPath} relativePath={relativePath} />
+  }
+
+  if ((file.kind === 'video' || file.kind === 'audio') && file.encoding === 'base64') {
+    return <FileMediaViewer dataUrl={`data:${file.mimeType ?? ''};base64,${file.content}`} kind={file.kind} projectPath={projectPath} relativePath={relativePath} />
+  }
+
+  if (file.kind === 'docx') {
+    return <FileDocxViewer projectPath={projectPath} relativePath={relativePath} />
+  }
+
+  if (file.kind === 'csv') {
+    return <FileCsvViewer sourceText={file.content} projectPath={projectPath} relativePath={relativePath} monacoTheme={monacoTheme} />
+  }
+
+  if (file.kind === 'html') {
+    return (
+      <FileHtmlViewer
+        previewUrl={buildYycWorkbenchPreviewUrl(projectId, relativePath, effectiveTheme === 'dark' ? 'dark' : 'light')}
+        sourceHtml={htmlSource}
+        projectPath={projectPath}
+        relativePath={relativePath}
+        monacoTheme={monacoTheme}
+        activeLanguage={file.language || 'html'}
+        onChange={setHtmlSource}
+        onSave={() => undefined}
+      />
+    )
+  }
+
+  if (file.kind === 'unsupported') {
+    return <FileUnsupportedViewer size={file.size} mtimeMs={file.mtimeMs} projectPath={projectPath} relativePath={relativePath} unsupportedReason={file.unsupportedReason} />
+  }
+
   if (file.kind === 'markdown') {
     return (
-      <div ref={previewRootRef} className="requirements-markdown-body requirements-markdown-body--roomy h-full min-h-0 overflow-y-auto">
-        <article className="code-markdown-content">
-          <MarkdownPreviewSurface content={file.content} components={markdownComponents} forceRenderAllBlocks previewRootRef={previewRootRef} />
-        </article>
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="code-editor-preview-toolbar flex-wrap gap-y-1">
+          <span className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.markdown')}</span>
+          <div className="code-editor-preview-toolbar-actions">
+            <div className="code-editor-preview-mode-group">
+              <button type="button" className={`code-editor-preview-mode-btn ${markdownMode === 'preview' ? 'is-active' : ''}`} onClick={() => setMarkdownMode('preview')} title={t('codeWorkspace.preview')}>
+                <Eye className="h-3.5 w-3.5" />
+                {t('codeWorkspace.preview')}
+              </button>
+              <button type="button" className={`code-editor-preview-mode-btn ${markdownMode === 'source' ? 'is-active' : ''}`} onClick={() => setMarkdownMode('source')} title={t('codeWorkspace.sourceView')}>
+                <Code2 className="h-3.5 w-3.5" />
+                {t('codeWorkspace.sourceView')}
+              </button>
+            </div>
+            <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={markdownMode === 'preview' ? 'preview' : 'edit'} previewScrollRef={previewScrollRef} onRevealSourceLine={(lineNumber) => textViewerRef.current?.revealPosition(lineNumber)} />
+            <button
+              type="button"
+              className="code-editor-preview-mode-btn"
+              onClick={() => {
+                void copyTextToClipboard(file.content).then((copied) => setMarkdownCopyStatus(copied ? 'copied' : 'error'))
+              }}
+              title={markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}
+            >
+              {markdownCopyStatus === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {markdownCopyStatus === 'copied' ? t('codeWorkspace.copyMarkdownCopied') : markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}
+            </button>
+          </div>
+        </div>
+        {markdownMode === 'source' ? (
+          <div className="min-h-0 flex-1">
+            <MonacoTextViewer ref={textViewerRef} value={file.content} filePath={relativePath} language={file.language || 'markdown'} readOnly focusOnReveal={false} modelNamespace="requirements-file-preview" stickyScroll />
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1">
+            <div ref={previewScrollRef} className="requirements-markdown-body requirements-markdown-body--roomy h-full min-h-0 overflow-y-auto">
+              <article className="code-markdown-content">
+                <MarkdownPreviewSurface content={file.content} components={markdownComponents} forceRenderAllBlocks previewRootRef={previewScrollRef} />
+              </article>
+            </div>
+          </div>
+        )}
       </div>
     )
   }
@@ -126,5 +264,14 @@ export function RequirementFilePreview({ projectPath, relativePath, onRevealFold
     )
   }
 
-  return <MonacoTextViewer value={file.content} filePath={relativePath} language={file.language || 'plaintext'} readOnly focusOnReveal={false} modelNamespace="requirements-file-preview" stickyScroll />
+  return (
+    <div className="relative h-full min-h-0">
+      {runActions.length > 0 ? (
+        <div className="pointer-events-none absolute right-3 top-2 z-20">
+          <EditorRunToolbar actions={runActions} onRunAction={runAction} />
+        </div>
+      ) : null}
+      <MonacoTextViewer ref={textViewerRef} value={file.content} filePath={relativePath} language={file.language || 'plaintext'} readOnly focusOnReveal={false} modelNamespace="requirements-file-preview" stickyScroll />
+    </div>
+  )
 }

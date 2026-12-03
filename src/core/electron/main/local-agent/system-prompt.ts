@@ -1,4 +1,5 @@
 import { type AgentExclusions, listDirectoryEntries, readTextState } from './file-ops'
+import { readLocalAgentSkillCatalog } from './skills'
 import { buildLocalAgentToolPromptSection } from './tools/specs'
 
 const MAX_AGENTS_MD_CHARS = 16_000
@@ -36,10 +37,11 @@ async function buildProjectOverview(projectPath: string, exclusions: AgentExclus
   }
 }
 
-export async function buildLocalAgentSystemPrompt(projectPath: string, exclusions?: AgentExclusions, shellLabel?: string, options?: { supportsVision?: boolean }): Promise<string> {
+export async function buildLocalAgentSystemPrompt(projectPath: string, exclusions?: AgentExclusions, shellLabel?: string, options?: { supportsVision?: boolean; browserEnabled?: boolean; skillsRoot?: string | null }): Promise<string> {
   const rules = await readProjectAgentsRules(projectPath)
   const overview = exclusions ? await buildProjectOverview(projectPath, exclusions) : null
   const supportsVision = options?.supportsVision === true
+  const skills = await readLocalAgentSkillCatalog(options?.skillsRoot ?? null)
   const sections = [
     'You are the built-in coding agent of this desktop workspace. You operate inside a single project directory and complete the user request end-to-end.',
     '',
@@ -55,11 +57,20 @@ export async function buildLocalAgentSystemPrompt(projectPath: string, exclusion
             : '- run_command executes in PowerShell 7 (pwsh), non-interactive. Use PowerShell syntax: `;` or `&&` to chain commands, `$env:NAME=value` for environment variables, and PowerShell-native parameter style. Do not assume cmd.exe or Windows PowerShell 5.1-only syntax.',
         ]
       : []),
+    ...(skills.length > 0
+      ? [
+          '',
+          'Skills (bundled instruction packs, read on demand):',
+          '- Call read_skill with the matching id when the task clearly matches one of these; they are not project files.',
+          '- Read the skill entry (SKILL.md) first and follow it; load a reference file only when the skill points you to it.',
+          ...skills.map((skill) => `- ${skill.id}: ${skill.summary.en}`),
+        ]
+      : []),
     '',
-    '- Never write inside .git or directories excluded by project settings. Do not print secrets or API keys.',
+    '- Writes inside the project or home directory proceed directly; writes elsewhere (system directories, other drives) require user approval, and .git internals are limited to hooks/, info/, config and description. Never write into directories excluded by project settings. Do not print secrets or API keys.',
     '',
     'Tool rules (generated from the tool registry):',
-    buildLocalAgentToolPromptSection(supportsVision),
+    buildLocalAgentToolPromptSection(supportsVision, options?.browserEnabled === true),
     '',
     'Behaviour:',
     '- Batch independent read-only calls (list/read/search and app read tools) in a single response so they run in parallel.',

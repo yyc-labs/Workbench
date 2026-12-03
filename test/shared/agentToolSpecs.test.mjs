@@ -25,7 +25,7 @@ test('model tool definitions are derived from specs without prompt notes', () =>
 })
 
 test('system prompt section is generated from prompt notes', () => {
-  const section = buildLocalAgentToolPromptSection(true)
+  const section = buildLocalAgentToolPromptSection(true, true)
   for (const spec of LOCAL_AGENT_TOOL_SPECS) {
     if (!spec.promptNotes?.length) continue
     assert.ok(section.includes(`${spec.name}:`), `prompt section missing ${spec.name}`)
@@ -36,15 +36,28 @@ test('system prompt section is generated from prompt notes', () => {
 })
 
 test('vision-only tools are filtered out for models without vision', () => {
-  const withVision = localAgentToolDefinitionsForModel(true).map((definition) => definition.function.name)
-  const withoutVision = localAgentToolDefinitionsForModel(false).map((definition) => definition.function.name)
+  const withVision = localAgentToolDefinitionsForModel(true, true).map((definition) => definition.function.name)
+  const withoutVision = localAgentToolDefinitionsForModel(false, true).map((definition) => definition.function.name)
   assert.ok(withVision.includes('read_image'))
+  assert.ok(withVision.includes('browser_screenshot'))
   assert.ok(!withoutVision.includes('read_image'))
-  assert.equal(withoutVision.length, withVision.length - 1)
+  assert.ok(!withoutVision.includes('browser_screenshot'))
+  assert.equal(withoutVision.length, withVision.length - 2)
 
-  const sectionWithoutVision = buildLocalAgentToolPromptSection(false)
+  const sectionWithoutVision = buildLocalAgentToolPromptSection(false, true)
   assert.ok(!sectionWithoutVision.includes('read_image:'))
   assert.ok(sectionWithoutVision.includes('read_file:'))
+})
+
+test('browser tools are hidden entirely when the browser is disabled', () => {
+  const enabled = localAgentToolDefinitionsForModel(false, true).map((definition) => definition.function.name)
+  const disabled = localAgentToolDefinitionsForModel(false, false).map((definition) => definition.function.name)
+  assert.ok(enabled.includes('browser_navigate'))
+  assert.ok(disabled.every((name) => !name.startsWith('browser_')))
+
+  const section = buildLocalAgentToolPromptSection(false, false)
+  assert.ok(!section.includes('browser_navigate:'))
+  assert.ok(section.includes('read_file:'))
 })
 
 test('every tool descriptor has a title and description in both locales', () => {

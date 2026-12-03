@@ -33,6 +33,14 @@ function entrySummary(entry: LocalAgentJournalEntry): string {
       return `${data.approved ? 'approved' : 'rejected'}${data.remember ? ' · remember' : ''}`
     case 'approval.auto':
       return `auto · ${String(data.command ?? '')}`
+    case 'model.retry':
+      return `step ${String(data.step ?? '')} · retry ${String(data.attempt ?? '')}/${String(data.maxRetries ?? '')}${data.errorCode ? ` · ${String(data.errorCode)}` : ''}`
+    case 'model.fallback':
+      return `step ${String(data.step ?? '')} · ${String(data.from ?? '')} -> ${String(data.to ?? '')}`
+    case 'model.error':
+      return `step ${String(data.step ?? '')} · ${String(data.kind ?? '')}${data.status ? ` · ${String(data.status)}` : ''}`
+    case 'checkpoint.failed':
+      return `${String(data.reason ?? '')} · ${String(data.error ?? '')}`
     case 'run.persist-failed':
     case 'message.persist-failed':
       return `${String(data.file ?? '')} ${String(data.message ?? '')}`.trim()

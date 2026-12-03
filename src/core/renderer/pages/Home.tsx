@@ -9,6 +9,7 @@ import type { ProjectPane } from '../lib/projectPaneNavigation'
 import { useAppStore } from '../stores/appStore'
 import { HomeEmptyState } from './home/HomeEmptyState'
 import { HomeProjectsContent } from './home/HomeProjectsContent'
+import { HomeRecentProjectsRail } from './home/HomeRecentProjectsRail'
 import { HomeToolbar } from './home/HomeToolbar'
 import type { EnvGroup, EnvGroupKey } from './home/home.types'
 
@@ -263,24 +264,27 @@ export function HomePage() {
           }}
         />
       ) : (
-        <HomeProjectsContent
-          folders={folders}
-          tags={tags}
-          configStartupDefaultFilter={config.startupDefaultFilter}
-          classifierFilter={classifierFilter}
-          classifierCounts={classifierCounts}
-          setClassifierFilter={setClassifierFilter}
-          reorderFolders={reorderFolders}
-          reorderTags={reorderTags}
-          setStartupDefaultFilter={setStartupDefaultFilter}
-          pinnedProjects={pinnedProjects}
-          recentProjects={recentProjects}
-          groupedRecentProjects={groupedRecentProjects}
-          filteredProjectsCount={filteredProjects.length}
-          runningCount={runningCount}
-          onSelect={handleSelect}
-          searchQuery={searchQuery}
-        />
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <HomeProjectsContent
+            folders={folders}
+            tags={tags}
+            configStartupDefaultFilter={config.startupDefaultFilter}
+            classifierFilter={classifierFilter}
+            classifierCounts={classifierCounts}
+            setClassifierFilter={setClassifierFilter}
+            reorderFolders={reorderFolders}
+            reorderTags={reorderTags}
+            setStartupDefaultFilter={setStartupDefaultFilter}
+            pinnedProjects={pinnedProjects}
+            recentProjects={recentProjects}
+            groupedRecentProjects={groupedRecentProjects}
+            filteredProjectsCount={filteredProjects.length}
+            runningCount={runningCount}
+            onSelect={handleSelect}
+            searchQuery={searchQuery}
+          />
+          <HomeRecentProjectsRail projects={projects} onSelect={handleSelect} />
+        </div>
       )}
 
       <WorkspaceManagerDialog open={workspaceDialogOpen} folders={folders} tags={tags} onClose={() => setWorkspaceDialogOpen(false)} onCreateFolder={createFolder} onRenameFolder={renameFolder} onRemoveFolder={removeFolder} onCreateTag={createTag} onRenameTag={renameTag} onRemoveTag={removeTag} />

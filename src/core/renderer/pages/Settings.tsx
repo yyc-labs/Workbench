@@ -6,8 +6,8 @@ import type { AppCacheLocationConfig, AppCacheLocationInfo, AppLocale, BrowserDa
 import { AppRouteHeader } from '../components/AppRouteHeader'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Input } from '../components/ui/input'
-import { useI18n } from '../i18n'
 import { useBackToPreviousRoute } from '../hooks/useBackToPreviousRoute'
+import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/appStore'
 import { SettingsProcessesPanel } from './settings/processes/SettingsProcessesPanel'
 import { SettingsAboutPanel } from './settings/SettingsAboutPanel'
@@ -32,7 +32,7 @@ import { SettingsSidebar } from './settings/SettingsSidebar'
 import { SettingsStartupLogsPanel } from './settings/SettingsStartupLogsPanel'
 import { SettingsTabbedPage } from './settings/SettingsTabbedPage'
 import { SettingsTranscriptPanel } from './settings/SettingsTranscriptPanel'
-import { DEFAULT_SETTINGS_SECTION, resolveSettingsRoute, isSettingsRoute, type ThemeMode } from './settings/settings.types'
+import { DEFAULT_SETTINGS_SECTION, isSettingsRoute, resolveSettingsRoute, type ThemeMode } from './settings/settings.types'
 
 const DEFAULT_CACHE_LOCATION: AppCacheLocationConfig = { mode: 'default' }
 
@@ -69,6 +69,7 @@ export function SettingsPage() {
   const setShortcutPreferences = useAppStore((s) => s.setShortcutPreferences)
   const setGestureHistoryStepDistance = useAppStore((s) => s.setGestureHistoryStepDistance)
   const setComponentGapDistance = useAppStore((s) => s.setComponentGapDistance)
+  const setHomeRecentRailCount = useAppStore((s) => s.setHomeRecentRailCount)
   const [theme, setTheme] = useState<ThemeMode>(config.theme)
   const [locale, setLocale] = useState<NonNullable<AppLocale>>(config.locale ?? 'system')
   const [launchOnLogin, setLaunchOnLogin] = useState(config.launchOnLogin ?? false)
@@ -395,6 +396,7 @@ export function SettingsPage() {
                   closeWindowBehavior={closeWindowBehavior}
                   codeFileExclusions={codeFileExclusions}
                   componentGapDistance={config.componentGapDistance ?? 12}
+                  homeRecentRailCount={config.homeRecentRailCount ?? 10}
                   codeTreeAutoLoadFileLimit={config.codeTreeAutoLoadFileLimit ?? 4000}
                   imagePreviewLimitMb={config.imagePreviewLimitMb ?? 10}
                   pdfPreviewLimitMb={config.pdfPreviewLimitMb ?? 3}
@@ -410,6 +412,7 @@ export function SettingsPage() {
                   onLaunchOnLoginDisplayModeChange={handleLaunchOnLoginDisplayModeChange}
                   onCloseWindowBehaviorChange={handleCloseWindowBehaviorChange}
                   onComponentGapDistanceChange={setComponentGapDistance}
+                  onHomeRecentRailCountChange={setHomeRecentRailCount}
                   onCodeFileExclusionsChange={handleCodeFileExclusionsChange}
                   onCodeTreeAutoLoadFileLimitChange={handleCodeTreeAutoLoadFileLimitChange}
                   onFilePreviewLimitsChange={setFilePreviewLimits}

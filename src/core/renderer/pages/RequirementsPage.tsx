@@ -759,6 +759,7 @@ export function RequirementsPage() {
         <div className="mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1560px] flex-col gap-3">
           <ProjectRouteHeader
             title={projectDisplayName(project)}
+            titleTooltip={project.path}
             onBack={goBack}
             activePane="requirements"
             onPreloadPane={preloadProjectPane}
@@ -843,6 +844,7 @@ export function RequirementsPage() {
                   )
                 ) : viewTarget?.kind === 'file' ? (
                   <RequirementFilePreview
+                    projectId={projectId}
                     projectPath={project.path}
                     relativePath={viewTarget.id}
                     onRevealFolder={(relativePath) => revealFolder(relativePath)}

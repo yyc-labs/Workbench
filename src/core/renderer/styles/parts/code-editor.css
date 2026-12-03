@@ -46,7 +46,7 @@
 .code-markdown-toc-popover {
   white-space: normal;
   padding: 6px;
-  background: color-mix(in srgb, var(--color-popover) 90%, transparent);
+  background: color-mix(in srgb, var(--color-popover) 98%, transparent);
 }
 
 .code-markdown-toc-list {

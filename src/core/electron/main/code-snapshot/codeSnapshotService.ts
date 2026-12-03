@@ -1,10 +1,10 @@
 import { buildLineAnchor } from '../../../shared/codeSnapshot/objectKey'
 import type { BackfillCodeSnapshotResult, CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotExportResult, CodeSnapshotGcResult, CodeSnapshotReadFallback, CodeSnapshotSummary, ProjectSnapshotStats } from '../../../shared/codeSnapshot/types'
 import type { TranscriptReference, TranscriptSourceType } from '../../../shared/types'
-import { wslBridge } from '../wsl-bridge'
+import { isBackgroundAccessAllowed } from '../wsl-background-access'
 import { createCodeSnapshotBackfillQueue } from './backfill-queue'
 import { createCodeSnapshotCaptureService } from './capture-service'
-import { createCodeSnapshotGcService, type CodeSnapshotGcService } from './gc'
+import { type CodeSnapshotGcService, createCodeSnapshotGcService } from './gc'
 import { createGitBaselinePlanner, type GitBaselineReader } from './git-baseline'
 import { createObjectStore, type ObjectStore } from './object-store'
 import { createCodeSnapshotResolveService } from './resolve-service'
@@ -84,7 +84,7 @@ export function createCodeSnapshotService(deps: CodeSnapshotServiceDependencies)
         index,
         capture: captureService,
         hasProject: (projectId) => Boolean(deps.getProjectPathById(projectId)),
-        isWslAsleep: (projectId) => wslBridge.isWslUncAsleep(deps.getProjectPathById(projectId) ?? ''),
+        isWslAsleep: (projectId) => !isBackgroundAccessAllowed(deps.getProjectPathById(projectId) ?? ''),
       })
       gcService = createCodeSnapshotGcService({ index, objects })
       return { index, objects }

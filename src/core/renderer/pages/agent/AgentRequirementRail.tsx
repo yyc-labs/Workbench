@@ -1,4 +1,4 @@
-import { ClipboardCopy, ExternalLink, FileText, ListChecks, RefreshCw, Send, X } from 'lucide-react'
+import { ClipboardCopy, ExternalLink, FileText, Send, X } from 'lucide-react'
 import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react'
 import { REQUIREMENT_LOCAL_AGENT_ID } from '../../../shared/requirement/requirement.rules'
 import type { Requirement, RequirementStatus, RequirementSummary } from '../../../shared/types/requirement'
@@ -35,7 +35,7 @@ export function renderAgentRequirementRailItems(items: RequirementSummary[], onE
 
 type RequirementFilter = 'open' | 'all'
 
-type AgentRequirementRailProps = {
+type AgentRequirementSectionProps = {
   projectId: string
   projectPath: string
   /** 当前选中的内置 Agent 会话；派发会作为该会话的新一轮发送，为空则新建。 */
@@ -58,24 +58,13 @@ function agentLabel(agent: string | null, localAgentLabel: string): string | nul
   return agent === REQUIREMENT_LOCAL_AGENT_ID ? localAgentLabel : agent
 }
 
-function IconAction({ label, icon, onClick, spinning }: { label: string; icon: React.ReactNode; onClick: () => void; spinning?: boolean }) {
-  return (
-    <Tooltip content={label} delayMs={ROW_ACTION_TIP_DELAY_MS}>
-      <button type="button" onClick={onClick} aria-label={label} className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]">
-        <span className={spinning ? 'animate-spin' : undefined}>{icon}</span>
-      </button>
-    </Tooltip>
-  )
-}
-
-/** Agent 页右栏的需求池：行内只留摘要与派发动作，正文在侧向悬浮卡片里看。 */
-export function AgentRequirementRail({ projectId, projectPath, selectedThreadId, modelId, dispatchBlockedHint, onOpenThread, onOpenPage }: AgentRequirementRailProps) {
+/** 概览「需求」分区内容：行内只留摘要与派发动作，正文在侧向悬浮卡片里看（分区头与折叠由容器负责）。 */
+export function AgentRequirementSection({ projectId, projectPath, selectedThreadId, modelId, dispatchBlockedHint, onOpenThread, onOpenPage }: AgentRequirementSectionProps) {
   const { t, formatDateTime } = useI18n()
   const summaries = useAppStore((state) => state.requirementSummariesByProjectId[projectId] ?? EMPTY_SUMMARIES)
   const listStatus = useAppStore((state) => state.requirementListStatusByProjectId[projectId] ?? 'idle')
   const busyId = useAppStore((state) => state.requirementBusyId)
   const requirementDetails = useAppStore((state) => state.requirementDetails)
-  const loadProjectRequirements = useAppStore((state) => state.loadProjectRequirements)
   const openRequirement = useAppStore((state) => state.openRequirement)
   const dispatchRequirement = useAppStore((state) => state.dispatchRequirement)
 
@@ -137,18 +126,8 @@ export function AgentRequirementRail({ projectId, projectPath, selectedThreadId,
   )
 
   return (
-    <section className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-1.5 px-3 pb-1.5 pt-3">
-        <ListChecks className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} />
-        <span className="min-w-0 truncate text-xs font-semibold text-[color:var(--color-foreground)]">{t('localAgent.requirements.title')}</span>
-        <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{openCount}</span>
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          <IconAction label={t('requirement.action.refresh')} icon={<RefreshCw className="h-3.5 w-3.5" />} spinning={listStatus === 'loading'} onClick={() => void loadProjectRequirements(projectId)} />
-          <IconAction label={t('localAgent.requirements.openPage')} icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => onOpenPage()} />
-        </div>
-      </div>
-
-      <div className="px-3 pb-2">
+    <>
+      <div className="sticky top-0 z-10 bg-[color:var(--color-card-solid)] px-3 pb-2">
         <div className="quiet-control inline-flex items-center gap-0.5 rounded-full p-0.5" role="tablist" aria-label={t('localAgent.requirements.filterLabel')}>
           {(['open', 'all'] as const).map((value) => {
             const active = filter === value
@@ -173,13 +152,13 @@ export function AgentRequirementRail({ projectId, projectPath, selectedThreadId,
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2 pb-3">
-        {listStatus !== 'ready' && summaries.length === 0 && <p className="px-2 py-6 text-center text-[11px] text-[color:var(--color-muted-foreground)]">{t('common.loading')}</p>}
+      <div className="space-y-1.5 px-2 pb-3">
+        {listStatus !== 'ready' && summaries.length === 0 && <p className="px-2 py-4 text-center text-[11px] text-[color:var(--color-muted-foreground)]">{t('common.loading')}</p>}
         {listStatus === 'ready' && visible.length === 0 && (
-          <div className="flex h-full flex-col items-center justify-center gap-1.5 px-5 text-center">
+          <div className="flex flex-col items-center gap-1 px-3 py-4 text-center">
             <FileText className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />
-            <p className="text-xs text-[color:var(--color-foreground)]">{filter === 'open' ? t('localAgent.requirements.empty') : t('localAgent.requirements.emptyAll')}</p>
-            <p className="text-[11px] leading-relaxed text-[color:var(--color-muted-foreground)]">{t('localAgent.requirements.emptyHint')}</p>
+            <p className="text-[11px] text-[color:var(--color-foreground)]">{filter === 'open' ? t('localAgent.requirements.empty') : t('localAgent.requirements.emptyAll')}</p>
+            <p className="text-[10px] leading-relaxed text-[color:var(--color-muted-foreground)]">{t('localAgent.requirements.emptyHint')}</p>
           </div>
         )}
 
@@ -192,7 +171,7 @@ export function AgentRequirementRail({ projectId, projectPath, selectedThreadId,
           return (
             <div
               key={item.id}
-              className={`flex items-start gap-1.5 rounded-[14px] border px-2 py-1.5 transition-colors ${active ? 'border-[color:var(--color-primary)]/45 bg-[color:var(--color-accent)]/45' : 'border-[color:var(--color-border)]/60 bg-[color:var(--color-card)]/55 hover:bg-[color:var(--color-accent)]/35'}`}
+              className={`flex items-start gap-1.5 rounded-[14px] border px-2 py-1.5 transition-colors ${active ? 'border-[color:var(--color-ref-violet)]/45 bg-[color:var(--color-ref-violet)]/16' : 'border-[color:var(--color-ref-violet)]/22 bg-[color:var(--color-ref-violet)]/10 hover:border-[color:var(--color-ref-violet)]/38 hover:bg-[color:var(--color-ref-violet)]/14'}`}
             >
               <button type="button" onClick={(event) => handleOpenDetail(item.id, event.currentTarget)} className="min-w-0 flex-1 text-left">
                 <div className="flex items-start gap-1.5">
@@ -253,7 +232,7 @@ export function AgentRequirementRail({ projectId, projectPath, selectedThreadId,
           <div className="flex h-40 items-center justify-center text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>
         )}
       </ToolbarPopover>
-    </section>
+    </>
   )
 }
 

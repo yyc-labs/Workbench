@@ -434,7 +434,7 @@
   color: var(--color-muted-foreground);
 }
 
-.recent-project-drawer-remove {
+.recent-project-drawer-move-bottom {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -452,13 +452,13 @@
     background-color 130ms var(--spring);
 }
 
-.recent-project-drawer-item:hover .recent-project-drawer-remove,
-.recent-project-drawer-item.is-keyboard-active .recent-project-drawer-remove,
-.recent-project-drawer-item:focus-within .recent-project-drawer-remove {
+.recent-project-drawer-item:hover .recent-project-drawer-move-bottom,
+.recent-project-drawer-item.is-keyboard-active .recent-project-drawer-move-bottom,
+.recent-project-drawer-item:focus-within .recent-project-drawer-move-bottom {
   opacity: 1;
 }
 
-.recent-project-drawer-remove:hover {
-  color: var(--color-destructive);
-  background: var(--color-destructive-background);
+.recent-project-drawer-move-bottom:hover {
+  color: var(--color-foreground);
+  background: var(--color-accent);
 }

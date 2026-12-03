@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import { basename } from 'path'
 import type { AiShell, RuntimeDiagnostics, RuntimeSessionInfo } from '../../../../shared/types'
 import { tmuxManager } from '../../tmux-manager'
+import { isWslDistroRunning } from '../../wsl-background-access'
 import { wslBridge } from '../../wsl-bridge'
 import type { AiExecutionProvider, ProviderContext } from '../provider-types'
 import { buildEnvPrefix, buildProfileAwareSessionName, buildProfileCommandLine, buildRuntimeProfileEnv, quoteBashSingle } from '../runtime-profile-launch'
@@ -127,7 +128,7 @@ export const windowsWslProvider: AiExecutionProvider = {
 
   async listRuntimeSessions(context): Promise<RuntimeSessionInfo[]> {
     // Background refreshes must not wake the WSL VM: no running distro means no tmux sessions to report.
-    if (!wslBridge.isDistroRunning(context.config.wslDistro || context.capability.wslDistro)) return []
+    if (!isWslDistroRunning(context.config.wslDistro || context.capability.wslDistro)) return []
     if (!(await wslBridge.hasTmux())) return []
     const sessions = await tmuxManager.listLauncherSessions()
     return sessions.map((item) => ({
@@ -140,7 +141,7 @@ export const windowsWslProvider: AiExecutionProvider = {
   },
 
   async stopRuntimeSession(context, sessionName: string): Promise<boolean> {
-    if (!wslBridge.isDistroRunning(context.config.wslDistro || context.capability.wslDistro)) return false
+    if (!isWslDistroRunning(context.config.wslDistro || context.capability.wslDistro)) return false
     if (!(await wslBridge.hasTmux())) return false
     return tmuxManager.killSession(sessionName)
   },

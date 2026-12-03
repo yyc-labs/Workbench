@@ -30,6 +30,8 @@ interface CodeTreeContextMenuProps {
   onSearchInFolder?: ContextMenuAction
   onCopyName: ContextMenuAction
   onCopyRelativePath: ContextMenuAction
+  /** 复制节点绝对路径（file 与 directory 共用）。 */
+  onCopyAbsolutePath: ContextMenuAction
   onCopyRelativePathWithoutSlashes: ContextMenuAction
   /** #11-1：复制带行号的路径（仅搜索结果 match 行由调用方传入）。 */
   onCopyPathWithLineNumber?: ContextMenuAction
@@ -127,6 +129,7 @@ export function CodeTreeContextMenu({
   onSearchInFolder,
   onCopyName,
   onCopyRelativePath,
+  onCopyAbsolutePath,
   onCopyRelativePathWithoutSlashes,
   onCopyPathWithLineNumber,
   onCopyFileToClipboard,
@@ -230,6 +233,7 @@ export function CodeTreeContextMenu({
   const copyItems: ContextCascaderSection['items'] = [
     { id: 'copy-name', label: nodeKind === 'directory' ? t('codeFileTree.copyDirectoryName') : t('codeFileTree.copyFileName'), icon: actionIcon(Copy, 'muted'), onSelect: onCopyName },
     { id: 'copy-relative-path', label: t('codeFileTree.copyRelativePath'), icon: actionIcon(Copy, 'muted'), onSelect: onCopyRelativePath },
+    { id: 'copy-absolute-path', label: t('codeFileTree.copyAbsolutePath'), icon: actionIcon(Copy, 'muted'), onSelect: onCopyAbsolutePath },
     { id: 'copy-relative-path-without-slashes', label: t('codeFileTree.copyRelativePathWithoutSlashes'), icon: actionIcon(Copy, 'muted'), onSelect: onCopyRelativePathWithoutSlashes },
   ]
   if (onCopyPathWithLineNumber) {

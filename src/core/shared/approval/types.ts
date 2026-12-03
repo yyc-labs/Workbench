@@ -1,7 +1,7 @@
 /** 公共审批通道：任何需要用户确认的动作都经主进程统一广播给窗口并回收决定。 */
 export type ApprovalSource = 'local-agent' | 'app-tool' | 'cli'
 
-export type ApprovalKind = 'command' | 'question'
+export type ApprovalKind = 'command' | 'question' | 'file-write'
 
 export interface ApprovalContext {
   projectId?: string
@@ -22,7 +22,7 @@ export interface ApprovalRequest {
   id: string
   source: ApprovalSource
   kind: ApprovalKind
-  /** 需要用户确认的命令/动作正文。 */
+  /** 需要用户确认的命令/动作正文；kind='file-write' 时是目标绝对路径。 */
   command: string
   cwd: string
   timeoutSec: number

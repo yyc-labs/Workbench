@@ -9,8 +9,8 @@ import { ProjectHeaderActions } from '../components/ProjectHeaderActions'
 import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../components/ProjectPageShell'
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
-import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
 import { useBackToPreviousRoute } from '../hooks/useBackToPreviousRoute'
+import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
 import { useI18n } from '../i18n'
 import { projectDisplayName } from '../lib/projectDisplay'
 import { loadCodeWorkspacePanelModule, loadDetailAiCommitPaneHostModule, preloadProjectPane } from '../lib/projectPagePreload'
@@ -395,6 +395,7 @@ export function DetailPage() {
   return (
     <ProjectPageShell
       title={projectDisplayName(project)}
+      titleTooltip={project.path}
       titleBadge={
         isActive ? (
           <div

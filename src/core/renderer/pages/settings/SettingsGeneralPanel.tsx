@@ -16,6 +16,7 @@ type GeneralPanelProps = {
   closeWindowBehavior: CloseWindowBehavior
   codeFileExclusions: ProjectFileExclusionsConfig
   componentGapDistance: number
+  homeRecentRailCount: number
   codeTreeAutoLoadFileLimit: number
   imagePreviewLimitMb: number
   pdfPreviewLimitMb: number
@@ -31,6 +32,7 @@ type GeneralPanelProps = {
   onLaunchOnLoginDisplayModeChange: (mode: LaunchOnLoginDisplayMode) => void | Promise<void>
   onCloseWindowBehaviorChange: (behavior: CloseWindowBehavior) => void | Promise<void>
   onComponentGapDistanceChange: (distance: number) => void | Promise<void>
+  onHomeRecentRailCountChange: (count: number) => void | Promise<void>
   onCodeFileExclusionsChange: (exclusions: ProjectFileExclusionsConfig) => void | Promise<void>
   onCodeTreeAutoLoadFileLimitChange: (limit: number) => void | Promise<void>
   onFilePreviewLimitsChange: (limits: { imagePreviewLimitMb?: number; pdfPreviewLimitMb?: number; audioPreviewLimitMb?: number; videoPreviewLimitMb?: number; docxPreviewLimitMb?: number }) => void | Promise<void>
@@ -102,6 +104,24 @@ function ComponentGapControl({ distance, onCommit }: { distance: number; onCommi
   )
 }
 
+function HomeRecentRailCountControl({ count, onCommit }: { count: number; onCommit: (count: number) => void }) {
+  const { t } = useI18n()
+  const [draft, setDraft] = useState(count)
+
+  useEffect(() => setDraft(count), [count])
+
+  return (
+    <div className="mt-6 max-w-md">
+      <div className="mb-2 flex items-baseline justify-between">
+        <span className="text-sm font-medium text-[color:var(--color-foreground)]">{t('settings.general.homeRecentRailCountLabel')}</span>
+        <span className="text-xs tabular-nums text-[color:var(--color-muted-foreground)]">{draft}</span>
+      </div>
+      <Slider min={1} max={20} step={1} value={draft} aria-label={t('settings.general.homeRecentRailCountLabel')} onValueChange={setDraft} onValueCommit={(value) => onCommit(value)} />
+      <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.general.homeRecentRailCountHint')}</p>
+    </div>
+  )
+}
+
 function SettingsGeneralPanel({
   theme,
   locale,
@@ -110,6 +130,7 @@ function SettingsGeneralPanel({
   closeWindowBehavior,
   codeFileExclusions,
   componentGapDistance,
+  homeRecentRailCount,
   codeTreeAutoLoadFileLimit,
   imagePreviewLimitMb,
   pdfPreviewLimitMb,
@@ -125,6 +146,7 @@ function SettingsGeneralPanel({
   onLaunchOnLoginDisplayModeChange,
   onCloseWindowBehaviorChange,
   onComponentGapDistanceChange,
+  onHomeRecentRailCountChange,
   onCodeFileExclusionsChange,
   onCodeTreeAutoLoadFileLimitChange,
   onFilePreviewLimitsChange,
@@ -151,6 +173,7 @@ function SettingsGeneralPanel({
         )}
         <ThemeSegmentedControl value={theme} onChange={onThemeChange} />
         <ComponentGapControl distance={componentGapDistance} onCommit={(value) => void onComponentGapDistanceChange(value)} />
+        <HomeRecentRailCountControl count={homeRecentRailCount} onCommit={(value) => void onHomeRecentRailCountChange(value)} />
       </div>
 
       <div>

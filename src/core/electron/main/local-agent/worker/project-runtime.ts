@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
 import type { ApprovalDecision, ApprovalQuestion, ApprovalRequest } from '../../../../shared/approval/types'
 import { resolveCommandDecision } from '../../../../shared/localAgent/commandPolicy'
 import { canLocalAgentTransition, canSteerLocalAgentRun, isTerminalLocalAgentStatus, type LocalAgentRunPhase } from '../../../../shared/localAgent/runLifecycle'
@@ -18,6 +19,7 @@ import type {
 } from '../../../../shared/localAgent/types'
 import { DEFAULT_LOCAL_AGENT_RETRY_CONFIG, normalizeLocalAgentRetryConfig } from '../../../../shared/localAgent/types'
 import { resolveProjectShellTarget } from '../command-runner'
+import type { LocalAgentDiagnosticEntry } from '../diagnostics'
 import { LlmRequestError } from '../llm-client'
 import type { LocalAgentAppToolResult, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from '../protocol'
 import { runLocalAgentLoop } from '../react-loop'
@@ -25,6 +27,8 @@ import { createLocalAgentRunRepository } from '../run-repository'
 import { buildLocalAgentSystemPrompt } from '../system-prompt'
 
 const MAX_PROMPT_CHARS = 20_000
+/** 这些结果码代表命令没有真正执行（用户拒绝/策略拦截/参数不合法），不计入 commandCount。 */
+const NON_EXECUTED_COMMAND_CODES = new Set(['REJECTED', 'COMMAND_BLOCKED', 'INVALID_ARGS'])
 
 type PendingApproval = {
   resolve: (decision: ApprovalDecision) => void
@@ -68,6 +72,8 @@ export interface ProjectRuntimeOptions {
   projectId: string
   projectPath: string
   userDataPath: string
+  /** 随包 skills 根目录；用于系统提示词技能目录与 read_skill。 */
+  skillsRoot: string | null
   emitEvent: (event: LocalAgentRunEvent) => void
   postApproval: (approval: ApprovalRequest) => void
   /** 转发给主进程执行 app 工具（需求/转录/Git 服务在 main）。 */
@@ -172,6 +178,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       summary.untrackedAtStart = existing.summary.untrackedAtStart
       summary.untrackedTruncated = existing.summary.untrackedTruncated
       summary.checkpointSkipped = existing.summary.checkpointSkipped
+      summary.checkpointError = existing.summary.checkpointError
     }
     await repository.saveRunRecord(summary, existing?.changes ?? [])
     await repository.appendJournal(projectId, runId, 'run.started', {
@@ -208,6 +215,10 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
   async function execute(run: RunHandle, request: LocalAgentWorkerStartRequest, prompt: string): Promise<void> {
     const { id: runId } = run.summary
     const journal = async (type: string, data: Record<string, unknown> = {}) => repository.appendJournal(projectId, runId, type, data)
+    /** 失败收录：写入线程级 diagnostics.jsonl；任何失败都只吞掉，不影响运行。 */
+    const recordDiagnostic = async (entry: LocalAgentDiagnosticEntry): Promise<void> => {
+      await repository.appendDiagnostic(projectId, runId, { ...entry, projectPath }).catch(() => undefined)
+    }
     const setStatus = async (
       status: LocalAgentRunStatus,
       extra: {
@@ -227,6 +238,13 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       // 生命周期闸门：非法转移丢弃并留审计（同态更新放行，step 更新是合法的 running→running）。
       if (!canLocalAgentTransition(prev, status)) {
         await journal('run.bad-transition', { from: prev, to: status }).catch(() => undefined)
+        await recordDiagnostic({
+          kind: 'bad-transition',
+          severity: 'warn',
+          message: `${prev} -> ${status}`,
+          step: run.summary.step,
+          extra: { from: prev, to: status },
+        })
         return
       }
       const terminal = isTerminalLocalAgentStatus(status)
@@ -282,6 +300,12 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         await repository.saveMessages(projectId, runId, snapshot)
       } catch (error) {
         await journal('run.persist-failed', { file: 'messages.json', message: errorMessage(error).slice(0, 500) }).catch(() => undefined)
+        await recordDiagnostic({
+          kind: 'persist-failed',
+          severity: 'error',
+          message: errorMessage(error),
+          extra: { file: 'messages.jsonl' },
+        })
       }
     }
     const emitMessage = async (message: LocalAgentMessage): Promise<void> => {
@@ -311,8 +335,10 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         at: message.at,
       })
     }
-    const recordChange = async (change: Omit<LocalAgentRunChange, 'seq'>, backupContent: string | null): Promise<void> => {
-      const entry = await journal('write.applied', {
+    const recordChange = async (change: LocalAgentRunChange): Promise<void> => {
+      await journal('write.applied', {
+        seq: change.seq,
+        scope: change.scope ?? 'project',
         path: change.path,
         kind: change.kind,
         beforeSha: change.beforeSha,
@@ -320,12 +346,17 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         added: change.added,
         removed: change.removed,
       })
-      if (backupContent !== null) await repository.saveBackup(projectId, runId, entry.seq, change.path, backupContent)
-      run.changes.push({ ...change, seq: entry.seq })
+      run.changes.push(change)
       run.summary.changeCount = run.changes.length
       // changes.jsonl 只追加：先落改动记录，再落 summary 的 upsert。
-      await repository.appendRunChange(projectId, runId, { ...change, seq: entry.seq })
+      await repository.appendRunChange(projectId, runId, change)
       await repository.saveRunRecord(run.summary, run.changes)
+    }
+    /** 写前备份：先分配 seq 并落备份，工具随后才写盘；备份失败则写入不会发生。 */
+    const prepareWrite = async (input: { path: string; scope: LocalAgentRunChange['scope']; backupContent: string | null }): Promise<number> => {
+      const entry = await journal('write.prepare', { path: input.path, scope: input.scope ?? 'project', hasBackup: input.backupContent !== null })
+      if (input.backupContent !== null) await repository.saveBackup(projectId, runId, entry.seq, input.path, input.backupContent)
+      return entry.seq
     }
     /** 挂起等待公共审批通道的决定；命令确认与向用户提问共用这一条链路（同一挂起表、同一取消回收）。 */
     const awaitDecision = async (approval: ApprovalRequest): Promise<ApprovalDecision> => {
@@ -386,6 +417,27 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       return decision.approved
     }
 
+    /** 项目/主目录之外的写入需用户确认；同一路径本次运行内可记住。 */
+    const requestFileWrite = async (input: { path: string }): Promise<boolean> => {
+      const key = `file\u0000${input.path}`
+      if (run.allowlist.has(key)) {
+        await journal('approval.auto', { path: input.path, kind: 'file-write' })
+        return true
+      }
+      const decision = await awaitDecision({
+        id: randomUUID(),
+        source: 'local-agent',
+        kind: 'file-write',
+        command: input.path,
+        cwd: path.dirname(input.path),
+        timeoutSec: 0,
+        createdAt: Date.now(),
+        context: { projectId, runId, threadId: run.summary.threadId },
+      })
+      if (decision.approved && decision.remember) run.allowlist.add(key)
+      return decision.approved
+    }
+
     /** 需求有歧义时把选择权交回用户：按提问顺序返回每题选中的原文，跳过或取消返回 null。 */
     const askUser = async (input: { questions: ApprovalQuestion[] }): Promise<string[][] | null> => {
       const decision = await awaitDecision({
@@ -433,7 +485,11 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
 
     try {
       const shellLabel = resolveProjectShellTarget(projectPath, request.wslDistro).useWsl ? 'bash (WSL)' : 'pwsh'
-      const systemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, { supportsVision: request.model.supportsVision === true })
+      const systemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, {
+        supportsVision: request.model.supportsVision === true,
+        browserEnabled: request.browserEnabled === true,
+        skillsRoot: options.skillsRoot,
+      })
       const outcome = await runLocalAgentLoop({
         projectId,
         runId,
@@ -447,6 +503,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         getRetryConfig: () => run.retry,
         onRetry: (notice) => emit({ kind: 'retry', projectId, runId, ...notice }),
         exclusions: request.exclusions,
+        browserEnabled: request.browserEnabled === true,
+        skillsRoot: options.skillsRoot,
         systemPrompt,
         userPrompt: prompt,
         userAttachments: request.attachments,
@@ -464,9 +522,19 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         emitMessagePreview,
         setStatus,
         journal: async (type, data) => {
-          await journal(type, data ?? {})
+          const payload = data ?? {}
+          // 命令计数只统计真正执行的命令：被拒绝/策略拦截/参数不合法的调用没有产生执行。
+          if (type === 'tool.result' && payload.name === 'run_command' && !NON_EXECUTED_COMMAND_CODES.has(String(payload.code ?? ''))) {
+            run.summary.commandCount = (run.summary.commandCount ?? 0) + 1
+            await repository.saveRunRecord(run.summary, run.changes).catch(() => undefined)
+          }
+          await journal(type, payload)
         },
+        recordDiagnostic,
         requestApproval,
+        requestFileWrite,
+        prepareWrite,
+        localAgentStorageDir: path.join(options.userDataPath, 'local-agent'),
         askUser,
         runCommand,
         callAppTool,
@@ -478,6 +546,14 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       })
       run.phase = 'finalizing'
       const finalStatus: LocalAgentRunStatus = run.abort.signal.aborted ? 'cancelled' : outcome === 'stalled' ? 'stalled' : 'success'
+      if (finalStatus === 'stalled') {
+        await recordDiagnostic({
+          kind: 'run-stalled',
+          severity: 'warn',
+          message: `stalled at step ${run.summary.step}`,
+          step: run.summary.step,
+        })
+      }
       await journal('run.finished', { status: finalStatus, step: run.summary.step })
       await setStatus(finalStatus)
     } catch (error) {
@@ -487,6 +563,18 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       const message = cancelled ? null : errorMessage(error)
       const errorCode = cancelled ? undefined : failureErrorCode(error)
       const retryAttempts = cancelled ? 0 : error instanceof LlmRequestError ? error.retries : 0
+      if (!cancelled) {
+        await recordDiagnostic({
+          kind: 'run-failed',
+          severity: 'error',
+          message: message ?? 'Agent run failed.',
+          step: run.summary.step,
+          code: errorCode ?? 'unknown',
+          errorCode,
+          retryAttempts,
+          stack: error instanceof Error ? error.stack : undefined,
+        })
+      }
       await journal('run.finished', { status, error: message, step: run.summary.step, ...(errorCode ? { errorCode } : {}), ...(retryAttempts > 0 ? { retryAttempts } : {}) }).catch(() => undefined)
       await setStatus(status, { error: message, ...(errorCode ? { errorCode } : {}), ...(retryAttempts > 0 ? { retryAttempts } : {}) }).catch(() => undefined)
     } finally {

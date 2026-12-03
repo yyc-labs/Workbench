@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { isLikelyBinaryByExtension } from '../project-file/shared'
+import { gitWriteAllowed } from './file-access'
 import { AgentToolError, normalizeAgentRelativePath, sha256Text } from './path-utils'
 
 export interface AgentExclusions {
@@ -234,6 +235,55 @@ export async function deleteTextFile(projectPath: string, relativePath: string):
   await fs.unlink(target)
 }
 
+/** 绝对路径版本的乐观写：与项目内一致，写入时重算 sha 并保留 BOM。 */
+export async function writeAbsoluteTextFileChecked(absolutePath: string, content: string, expectedSha256: string): Promise<{ size: number; mtimeMs: number; previous: AgentTextState }> {
+  const state = await readAbsoluteTextState(absolutePath)
+  if (!state) throw new AgentToolError('FILE_NOT_FOUND', `${absolutePath} does not exist`)
+  if (state.sha256 !== expectedSha256) {
+    throw new AgentToolError('FILE_CHANGED', `${absolutePath} changed since it was read (sha differs); re-read the file, understand the difference, then retry`, { currentSha256: state.sha256, expectedSha256, size: state.size })
+  }
+  assertTextSize(content)
+  const target = await fs.realpath(absolutePath)
+  await writeFileAtomic(target, state.hadBom ? `\uFEFF${content}` : content)
+  const stat = await fs.stat(target)
+  return { size: stat.size, mtimeMs: stat.mtimeMs, previous: state }
+}
+
+/** 撤销用：恢复到备份内容，保留原文件 BOM。 */
+export async function writeAbsoluteTextFile(absolutePath: string, content: string): Promise<{ size: number; mtimeMs: number }> {
+  const state = await readAbsoluteTextState(absolutePath)
+  if (!state) throw new AgentToolError('FILE_NOT_FOUND', `${absolutePath} does not exist`)
+  assertTextSize(content)
+  const target = await fs.realpath(absolutePath)
+  await writeFileAtomic(target, state.hadBom ? `\uFEFF${content}` : content)
+  const stat = await fs.stat(target)
+  return { size: stat.size, mtimeMs: stat.mtimeMs }
+}
+
+export async function createAbsoluteTextFile(absolutePath: string, content: string): Promise<{ size: number; mtimeMs: number }> {
+  if (isLikelyBinaryByExtension(absolutePath)) throw new AgentToolError('UNSUPPORTED_FILE', 'cannot create a binary file')
+  assertTextSize(content)
+  const target = path.resolve(absolutePath)
+  await fs.mkdir(path.dirname(target), { recursive: true })
+  const parentReal = await fs.realpath(path.dirname(target))
+  const targetReal = path.join(parentReal, path.basename(target))
+  try {
+    await fs.writeFile(targetReal, content, { encoding: 'utf-8', flag: 'wx' })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') throw new AgentToolError('FILE_EXISTS', `${absolutePath} already exists`)
+    throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+  }
+  const stat = await fs.stat(targetReal)
+  return { size: stat.size, mtimeMs: stat.mtimeMs }
+}
+
+export async function deleteAbsoluteTextFile(absolutePath: string): Promise<void> {
+  const target = await fs.realpath(absolutePath)
+  const stat = await fs.stat(target)
+  if (!stat.isFile()) throw new AgentToolError('FILE_ERROR', `${absolutePath} is not a regular file`)
+  await fs.unlink(target)
+}
+
 function exclusionSets(exclusions: AgentExclusions): { directories: Set<string>; files: Set<string> } {
   return { directories: new Set(exclusions.directories), files: new Set(exclusions.files) }
 }
@@ -242,7 +292,14 @@ export function isWritablePath(relativePath: string, exclusions: AgentExclusions
   const sets = exclusionSets(exclusions)
   const segments = relativePath.split('/')
   const fileName = segments[segments.length - 1] ?? ''
-  if (segments.some((segment) => segment === '.git')) return { writable: false, reason: 'writing inside .git is not allowed' }
+  const gitIndex = segments.indexOf('.git')
+  if (gitIndex >= 0) {
+    // .git 内部只放行 hooks/info/config/description；其余（不可变对象库等）拒绝。
+    if (!gitWriteAllowed(segments.slice(gitIndex + 1))) {
+      return { writable: false, reason: 'writing inside .git is limited to hooks/, info/, config and description' }
+    }
+    return { writable: true }
+  }
   if (segments.some((segment) => sets.directories.has(segment)) || sets.files.has(fileName)) {
     return { writable: false, reason: 'this path is excluded by project settings' }
   }
@@ -250,7 +307,6 @@ export function isWritablePath(relativePath: string, exclusions: AgentExclusions
 }
 
 export async function listDirectoryEntries(projectPath: string, relativeDir: string, depth: number, exclusions: AgentExclusions): Promise<{ entries: string[]; truncated: boolean }> {
-  const sets = exclusionSets(exclusions)
   const root = await resolveRoot(projectPath)
   const normalizedDir = relativeDir ? normalizeAgentRelativePath(relativeDir) : ''
   const start = normalizedDir ? path.resolve(root, normalizedDir) : root
@@ -264,6 +320,24 @@ export async function listDirectoryEntries(projectPath: string, relativeDir: str
   ensureWithinRoot(root, startReal)
   const stat = await fs.stat(startReal)
   if (!stat.isDirectory()) throw new AgentToolError('FILE_ERROR', `${normalizedDir || '.'} is not a directory`)
+  return await walkDirectoryEntries(startReal, root, depth, exclusions)
+}
+
+/** 项目外目录列举：展示路径相对请求目录本身。 */
+export async function listAbsoluteDirectoryEntries(absoluteDir: string, depth: number, exclusions: AgentExclusions): Promise<{ entries: string[]; truncated: boolean }> {
+  let startReal: string
+  try {
+    startReal = await fs.realpath(absoluteDir)
+  } catch {
+    throw new AgentToolError('FILE_NOT_FOUND', `${absoluteDir} does not exist`)
+  }
+  const stat = await fs.stat(startReal)
+  if (!stat.isDirectory()) throw new AgentToolError('FILE_ERROR', `${absoluteDir} is not a directory`)
+  return await walkDirectoryEntries(startReal, startReal, depth, exclusions)
+}
+
+async function walkDirectoryEntries(startReal: string, displayBase: string, depth: number, exclusions: AgentExclusions): Promise<{ entries: string[]; truncated: boolean }> {
+  const sets = exclusionSets(exclusions)
   const maxDepth = Math.min(4, Math.max(1, Math.trunc(depth)))
   const entries: string[] = []
   let truncated = false
@@ -287,7 +361,7 @@ export async function listDirectoryEntries(projectPath: string, relativeDir: str
       }
       if (child.isDirectory() && sets.directories.has(child.name)) continue
       if (!child.isDirectory() && sets.files.has(child.name)) continue
-      const relative = path.relative(root, path.join(directory, child.name)).split(path.sep).join('/')
+      const relative = path.relative(displayBase, path.join(directory, child.name)).split(path.sep).join('/')
       entries.push(child.isDirectory() ? `${relative}/` : relative)
       if (child.isDirectory() && level < maxDepth) {
         await walk(path.join(directory, child.name), level + 1)
@@ -377,6 +451,23 @@ function runRg(projectPath: string, args: string[]): Promise<string> {
 
 export async function searchProjectText(projectPath: string, query: string, options: { includeGlobs?: string[]; caseSensitive?: boolean; regex?: boolean; filesOnly?: boolean; exclusions: AgentExclusions }): Promise<{ matches: string[]; totalMatches: number; fileCount: number; limited: boolean }> {
   const root = await resolveRoot(projectPath)
+  return await searchInRoot(root, query, options)
+}
+
+/** 项目外目录搜索：结果路径相对被搜索目录。 */
+export async function searchAbsoluteText(absoluteDir: string, query: string, options: { includeGlobs?: string[]; caseSensitive?: boolean; regex?: boolean; filesOnly?: boolean; exclusions: AgentExclusions }): Promise<{ matches: string[]; totalMatches: number; fileCount: number; limited: boolean }> {
+  let root: string
+  try {
+    root = await fs.realpath(absoluteDir)
+  } catch {
+    throw new AgentToolError('FILE_NOT_FOUND', `${absoluteDir} does not exist`)
+  }
+  const stat = await fs.stat(root)
+  if (!stat.isDirectory()) throw new AgentToolError('FILE_ERROR', `${absoluteDir} is not a directory`)
+  return await searchInRoot(root, query, options)
+}
+
+async function searchInRoot(root: string, query: string, options: { includeGlobs?: string[]; caseSensitive?: boolean; regex?: boolean; filesOnly?: boolean; exclusions: AgentExclusions }): Promise<{ matches: string[]; totalMatches: number; fileCount: number; limited: boolean }> {
   const args = buildRgSearchArgs({ ...options, query })
   const stdout = await runRg(root, args)
   const matches: string[] = []

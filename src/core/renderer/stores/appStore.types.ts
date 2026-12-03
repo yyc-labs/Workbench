@@ -527,6 +527,8 @@ export interface AppState {
   setGestureHistoryStepDistance: (distance: number) => Promise<void>
   /** 组件间隔距离 px（0 = 紧靠式布局）。 */
   setComponentGapDistance: (distance: number) => Promise<void>
+  /** 首页最近项目轨道展示条数（1–20，默认 10）。 */
+  setHomeRecentRailCount: (count: number) => Promise<void>
   createFolder: (name: string, color?: string) => Promise<void>
   renameFolder: (folderId: string, name: string) => Promise<void>
   removeFolder: (folderId: string) => Promise<void>

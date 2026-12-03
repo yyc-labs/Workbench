@@ -41,6 +41,7 @@ interface CodeFileTreeProps {
   onSearchInFolder?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onCopyNodeName: (nodeName: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onCopyNodeRelativePath: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
+  onCopyNodeAbsolutePath: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onCopyNodeRelativePathWithoutSlashes: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   /** 复制带行号的路径：仅命中行右键（payload 携带 lineNumber）时由菜单条件渲染。 */
   onCopyNodePathWithLineNumber?: (relativePath: string, lineNumber: number) => void | Promise<void>
@@ -398,6 +399,7 @@ export const CodeFileTree = memo(function CodeFileTree({
   onSearchInFolder,
   onCopyNodeName,
   onCopyNodeRelativePath,
+  onCopyNodeAbsolutePath,
   onCopyNodeRelativePathWithoutSlashes,
   onCopyNodePathWithLineNumber,
   onCopyNodeToClipboard,
@@ -430,8 +432,6 @@ export const CodeFileTree = memo(function CodeFileTree({
   const hasNodes = useMemo(() => nodes.length > 0, [nodes])
   const treeRef = useRef<TreeApi<ProjectFileNode> | null>(null)
   const handledLocateRequestTokenRef = useRef(0)
-  // Shift 区间锚点（arborist 未暴露 anchor getter，自行维护；§6.2）。
-  const anchorIdRef = useRef<string | null>(null)
   // scope 变化清理优先于 active 同步（C1）：记录已处理的 selectionScopeKey。
   const lastScopeKeyRef = useRef(selectionScopeKey)
   // 本 effect 实例是否已完成一次 selection 同步（帧重试期间不重复写树，避免覆盖用户多选）。
@@ -489,10 +489,9 @@ export const CodeFileTree = memo(function CodeFileTree({
     setContextMenuSnapshot(null)
   }, [])
 
-  // 无修饰键点击的统一语义：取消全部选中并清 Shift 锚点（用户 2026-10-22 修订）。
+  // 无修饰键点击的统一语义：取消全部选中（用户 2026-10-22 修订）。
   // 与 Escape 退出多选同效；空集合时跳过，避免无谓的树状态写入。
   const clearSelectionOnPlainClick = useCallback(() => {
-    anchorIdRef.current = null
     const tree = treeRef.current
     if (tree && tree.selectedIds.size > 0) {
       tree.deselectAll()
@@ -514,22 +513,39 @@ export const CodeFileTree = memo(function CodeFileTree({
       const modifier = event.ctrlKey || event.metaKey
 
       if (modifier) {
-        // Ctrl/Cmd：toggle 选中，anchor = 目标；不打开文件、不展开/折叠目录。
+        // Ctrl/Cmd：toggle 选中；不打开文件、不展开/折叠目录。
         const currentIds = tree ? tree.selectedIds : new Set<string>()
         const nextIds = toggleSelectionId(currentIds, id)
         tree?.setSelection({ ids: [...nextIds], anchor: id, mostRecent: id })
-        anchorIdRef.current = id
         return
       }
 
       if (event.shiftKey) {
-        // Shift：锚点到目标的可见区间整体替换（H6）；不动锚点；锚点失效回退单选并重置。
+        // Shift：以「最近的已命中可见行」为起点，与目标行取闭区间并并入现有选择（已命中的不清除）。
+        // 当前没有可见命中行时回退到当前激活文件；连激活文件也没有则只命中目标行。
+        const selectedIds = tree ? tree.selectedIds : new Set<string>()
         const visibleIds = tree ? tree.visibleNodes.map((item) => item.id) : []
-        const anchor = anchorIdRef.current
-        const anchorValid = anchor != null && visibleIds.includes(anchor)
-        const rangeIds = getVisibleRangeIds(visibleIds, anchorValid ? anchor : null, id)
-        tree?.setSelection({ ids: rangeIds, anchor: anchorValid ? anchor : id, mostRecent: id })
-        if (!anchorValid) anchorIdRef.current = id
+        const targetIndex = visibleIds.indexOf(id)
+        let nearestId: string | null = null
+        let nearestIndex = Number.POSITIVE_INFINITY
+        let nearestDistance = Number.POSITIVE_INFINITY
+        for (const selectedId of selectedIds) {
+          const index = visibleIds.indexOf(selectedId)
+          if (index < 0) continue
+          const distance = Math.abs(index - targetIndex)
+          // 距离相同取上方（更靠前）行，结果稳定。
+          if (distance < nearestDistance || (distance === nearestDistance && index < nearestIndex)) {
+            nearestId = selectedId
+            nearestIndex = index
+            nearestDistance = distance
+          }
+        }
+        const activeId = activeRelativePath && visibleIds.includes(activeRelativePath) ? activeRelativePath : null
+        const rangeStart = nearestId ?? activeId
+        const rangeIds = getVisibleRangeIds(visibleIds, rangeStart, id)
+        const nextIds = new Set(selectedIds)
+        for (const rangeId of rangeIds) nextIds.add(rangeId)
+        tree?.setSelection({ ids: [...nextIds], anchor: rangeStart ?? id, mostRecent: id })
         return
       }
 
@@ -546,7 +562,7 @@ export const CodeFileTree = memo(function CodeFileTree({
       // 普通单击文件：先取消全部选中，再走原打开流。
       onSelectFile(id, flatFileListMode ? (flatListLineTarget ?? undefined) : undefined)
     },
-    [clearSelectionOnPlainClick, flatFileListMode, flatListLineTarget, handleToggleDirectory, onSelectExcluded, onSelectFile],
+    [activeRelativePath, clearSelectionOnPlainClick, flatFileListMode, flatListLineTarget, handleToggleDirectory, onSelectExcluded, onSelectFile],
   )
 
   const handleContainerKeyDown = useCallback(
@@ -557,7 +573,6 @@ export const CodeFileTree = memo(function CodeFileTree({
       // 仅当交互焦点属于文件树时退出多选（currentTarget 即容器 div，无需 ref）。
       if (!(document.activeElement instanceof Node) || !event.currentTarget.contains(document.activeElement)) return
       event.stopPropagation()
-      anchorIdRef.current = null
       treeRef.current?.deselectAll()
     },
     [contextMenu],
@@ -713,7 +728,6 @@ export const CodeFileTree = memo(function CodeFileTree({
     const scopeChanged = selectionScopeKey !== lastScopeKeyRef.current
     if (scopeChanged) {
       lastScopeKeyRef.current = selectionScopeKey
-      anchorIdRef.current = null
       selectionSyncedRef.current = false
       setContextMenu(null)
       setContextMenuSnapshot(null)
@@ -938,6 +952,7 @@ export const CodeFileTree = memo(function CodeFileTree({
           onSearchFoldersInFolder={onSearchFoldersInFolder ? () => onSearchFoldersInFolder(contextMenu) : undefined}
           onCopyName={() => onCopyNodeName(contextMenu.nodeName, contextMenu.nodeKind)}
           onCopyRelativePath={() => onCopyNodeRelativePath(contextMenu.relativePath, contextMenu.nodeKind)}
+          onCopyAbsolutePath={() => onCopyNodeAbsolutePath(contextMenu.relativePath, contextMenu.nodeKind)}
           onCopyRelativePathWithoutSlashes={() => onCopyNodeRelativePathWithoutSlashes(contextMenu.relativePath, contextMenu.nodeKind)}
           onCopyPathWithLineNumber={onCopyNodePathWithLineNumber && contextMenu.lineNumber != null ? () => onCopyNodePathWithLineNumber(contextMenu.relativePath, contextMenu.lineNumber!) : undefined}
           onCopyFileToClipboard={onCopyNodeToClipboard ? () => onCopyNodeToClipboard(contextMenu.relativePath, contextMenu.nodeKind) : undefined}

@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronRight, FileText, FolderTree, Image, ListTodo, ListTree, Loader2, PencilLine, Play, ScrollText, Search, Square, Terminal } from 'lucide-react'
+import { AppWindow, ArrowDown, Camera, ChevronDown, ChevronRight, ChevronsUpDown, FileCode2, FileText, FolderTree, Globe, Hand, Image, Keyboard, ListTodo, ListTree, Loader2, MousePointerClick, PencilLine, Play, ScrollText, Search, Square, Terminal, Timer, Type, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
+import { AgentImageLightbox } from './AgentImageLightbox'
 import { localAgentToolStatusKey } from './agent.ui'
 
 const TOOL_ICONS = {
@@ -17,6 +18,19 @@ const TOOL_ICONS = {
   app_start_run_task: Play,
   app_stop_run_task: Square,
   app_get_run_task_output: ScrollText,
+  browser_navigate: Globe,
+  browser_open_file: FileCode2,
+  browser_snapshot: ListTree,
+  browser_click: MousePointerClick,
+  browser_type: Type,
+  browser_press_key: Keyboard,
+  browser_select_option: ChevronsUpDown,
+  browser_hover: Hand,
+  browser_scroll: ArrowDown,
+  browser_wait_for: Timer,
+  browser_screenshot: Camera,
+  browser_tabs: AppWindow,
+  browser_close: X,
 } as const
 
 function toolIcon(name: string) {
@@ -43,6 +57,36 @@ function formatToolDuration(durationMs: number): string {
   if (durationMs < 1000) return `${Math.max(1, Math.round(durationMs))}ms`
   if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`
   return `${Math.floor(durationMs / 60_000)}m ${Math.round((durationMs % 60_000) / 1000)}s`
+}
+
+/** 工具产出的图片（截图/read_image）：缩略图点击后用现有灯箱查看大图。 */
+function ToolImageThumb({ tool }: { tool: LocalAgentToolInfo }) {
+  const { t } = useI18n()
+  const [src, setSrc] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!tool.imagePath) return
+    let cancelled = false
+    void window.electronAPI
+      .readLocalImageAsDataUrl(tool.imagePath)
+      .then((dataUrl) => {
+        if (!cancelled) setSrc(dataUrl)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [tool.imagePath])
+  if (!src) return null
+  const label = tool.imageLabel ?? t('localAgent.viewImage')
+  return (
+    <>
+      <button type="button" className="block cursor-zoom-in overflow-hidden rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40 text-left" onClick={() => setOpen(true)} title={t('localAgent.viewImage')} aria-label={t('localAgent.viewImage')}>
+        <img src={src} alt={label} className="max-h-[180px] max-w-[320px] object-contain" draggable={false} />
+      </button>
+      <AgentImageLightbox preview={open ? { src, name: label } : null} onClose={() => setOpen(false)} />
+    </>
+  )
 }
 
 export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAgentToolInfo; startedAt?: number; flat?: boolean }) {
@@ -82,6 +126,11 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
           {hasDetail ? expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" /> : null}
         </span>
       </button>
+      {tool.imagePath ? (
+        <div className="px-3 pb-2">
+          <ToolImageThumb tool={tool} />
+        </div>
+      ) : null}
       {expanded && hasDetail ? <pre className="max-h-[420px] overflow-auto border-t border-[color:var(--color-border)] px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] whitespace-pre-wrap">{tool.detail}</pre> : null}
     </div>
   )

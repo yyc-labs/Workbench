@@ -553,6 +553,8 @@ export const settingsMessages = {
         componentGapLabel: 'Component gap (px)',
         componentGapHint: 'Space between sidebars, cards and content panels. Range 0–24.',
         componentGapFlushHint: '0 px: panels sit flush and are separated by a divider line.',
+        homeRecentRailCountLabel: 'Recent project rail items',
+        homeRecentRailCountHint: 'Number of recent projects shown in the floating rail on the right side of the home page. Range 1–20; the rail hides in narrow windows.',
         fileTreeAutoLoadLimitLabel: 'File tree auto-load limit (files)',
         fileTreeAutoLoadLimitHint:
           'Projects within the limit load the file tree automatically; larger ones ask for a manual load. Reference: ≤1000 — small projects, loads instantly; 4000 (default) — fits most repositories; 10000 — large monorepos, noticeably slower first scan and more memory; 20000 — ceiling, raise temporarily only for very large repos. Range 500–20000.',
@@ -1748,6 +1750,8 @@ export const settingsMessages = {
         componentGapLabel: '组件间隔（px）',
         componentGapHint: '侧栏、卡片与内容面板之间的间隔。范围 0–24。',
         componentGapFlushHint: '0 px：面板紧靠，以分隔线分界（紧靠式）。',
+        homeRecentRailCountLabel: '首页最近项目轨道条数',
+        homeRecentRailCountHint: '首页右侧悬浮轨道展示的最近项目数量。范围 1–20；窗口较窄时轨道会自动隐藏。',
         fileTreeAutoLoadLimitLabel: '文件树自动加载上限（文件数）',
         fileTreeAutoLoadLimitHint: '不超过上限的项目会自动加载目录树，超出后需手动加载。参考：1000 以内 — 小型项目，打开即加载；4000（默认）— 适合大多数仓库；10000 — 大型 monorepo，首次扫描与内存占用明显增加；20000 — 上限，仅建议超大型仓库临时调高。范围 500–20000。',
         imagePreviewLimitLabel: '图片预览大小上限（MB）',

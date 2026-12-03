@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
-import { createPortal } from 'react-dom'
 import { Camera, CircleAlert, Code2, Crop, Eye, Globe, History, Loader2, Monitor, RefreshCw, Smartphone, Square } from 'lucide-react'
+import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { dropdownSurfaceClassName, dropdownSurfaceStyle, useDropdownLayer } from '../../../components/ui/dropdown'
 import { toast } from '../../../components/ui/toast'
 import { Tooltip } from '../../../components/ui/tooltip'
@@ -391,6 +391,7 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
                   createPortal(
                     <div
                       ref={captureMenuRef}
+                      data-floating-layer="true"
                       className={dropdownSurfaceClassName}
                       style={{
                         ...dropdownSurfaceStyle,
@@ -575,6 +576,7 @@ function HtmlPreviewUrlPopover({ url, history, onNavigate }: HtmlPreviewUrlPopov
         createPortal(
           <div
             ref={popoverRef}
+            data-floating-layer="true"
             className="fixed rounded-[14px] p-2"
             style={{
               top: layout.top,

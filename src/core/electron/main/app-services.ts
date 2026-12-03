@@ -6,6 +6,7 @@ import path, { dirname, join } from 'node:path'
 import { app, BrowserWindow, dialog, Notification, shell } from 'electron'
 import { agentLaunchCli, buildAgentLaunchProfile } from '../../shared/agentHistory/agentLaunch'
 import { isCliTool } from '../../shared/aiRuntimeProfiles'
+import { DEFAULT_LOCAL_AGENT_BROWSER_CONFIG } from '../../shared/browserAgent/types'
 import { DEFAULT_LOCAL_AGENT_CONFIG, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { projectIdFromPath } from '../../shared/rules'
 import { getEffectiveRunTasks } from '../../shared/runTasks'
@@ -28,6 +29,7 @@ import { AiEnvironmentController } from './ai-environment/environment-controller
 import { createAiGatewayService } from './ai-gateway/gateway-service'
 import { resolveAppResourcePath } from './app-resource-path'
 import { createApprovalService } from './approval/approval-service'
+import { createBrowserAgentService } from './browser-agent/browser-agent-service'
 import { createBrowserAiService, createDefaultBrowserAiRepository } from './browser-ai/browserAiService'
 import { createCalendarService, readBuiltinYearCalendar } from './calendar/calendar-service'
 import { createCalendarUpdater } from './calendar/calendar-updater'
@@ -150,6 +152,16 @@ export function createAppServices(options: AppServicesOptions) {
         options.getMainWindow()?.focus()
       })
       notification.show()
+    },
+  })
+  // 内置 Agent 浏览器：外部 Edge + CDP，独立实例与独立 profile，不复用 browser-ai 的运行态。
+  const browserAgentService = createBrowserAgentService({
+    getUserDataPath: options.getUserDataPath,
+    getConfig: () => options.loadConfig().localAgent?.browser ?? { ...DEFAULT_LOCAL_AGENT_BROWSER_CONFIG },
+    emitStatus: (status) => {
+      for (const view of BrowserWindow.getAllWindows()) {
+        if (!view.isDestroyed()) view.webContents.send(IPC.BROWSER_AGENT_STATUS, status)
+      }
     },
   })
   const packagedLocalAgentWorkerPath = join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'localAgentWorker.js')
@@ -275,6 +287,7 @@ export function createAppServices(options: AppServicesOptions) {
     gitService,
     requirementService,
     transcriptService,
+    browserAgent: browserAgentService,
     runTasks: {
       listTasks: (projectId, projectPath) => {
         const service = options.getRunTaskService()
@@ -526,6 +539,7 @@ export function createAppServices(options: AppServicesOptions) {
     approvalService,
     shellPool,
     localAgentService,
+    browserAgentService,
     transcriptService,
     requirementService,
     codeSnapshotService,
