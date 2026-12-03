@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { isActiveLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
+import { isActiveLocalAgentStatus, serializeLocalAgentRunInterruption, type LocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentCheckpointPreview, LocalAgentCheckpointRestoreResult } from '../../../shared/localAgent/types'
 import {
   DEFAULT_LOCAL_AGENT_CONFIG,
@@ -18,6 +18,7 @@ import {
   type LocalAgentLocale,
   type LocalAgentMessage,
   type LocalAgentModelConfig,
+  type LocalAgentRunContextView,
   type LocalAgentRunDetail,
   type LocalAgentRunEvent,
   type LocalAgentRunStatus,
@@ -25,6 +26,7 @@ import {
   type LocalAgentStartRunRequest,
   type LocalAgentStartRunResult,
   type LocalAgentSteerResult,
+  type LocalAgentStoragePaths,
   type LocalAgentUndoResult,
   localAgentModelFromGatewayProvider,
   normalizeLocalAgentConfig,
@@ -37,10 +39,12 @@ import { EXCLUDED_DIRECTORIES, EXCLUDED_FILES } from '../project-file/shared'
 import { createLocalAgentSupervisor } from './agent-supervisor'
 import { captureRunCheckpoint, previewCheckpointRestore, pruneOrphanCheckpoints, restoreCheckpointFiles } from './checkpoint'
 import { buildCompressionRequest, buildSummaryMessage, estimateMessagesTokens, planContextCompression, rescaleUsageAfterCompression } from './context-compression'
+import { resolveContinuationContext, runReachedModel } from './continuation-context'
 import { type AgentExclusions, deleteTextFile, readTextState, writeTextFile } from './file-ops'
 import { requestChatCompletion } from './llm-client'
 import type { LocalAgentAppToolExecutor, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from './protocol'
 import { createLocalAgentRunRepository } from './run-repository'
+import { migrateLegacyLocalAgentStorage } from './storage-migration'
 
 export interface LocalAgentServiceDependencies {
   getUserDataPath: () => string
@@ -69,20 +73,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function buildLegacyContext(messages: LocalAgentMessage[]): LocalAgentChatMessage[] {
-  const context: LocalAgentChatMessage[] = []
-  for (const message of messages) {
-    if (message.role === 'user' || message.role === 'assistant') {
-      if (message.content.trim()) context.push({ role: message.role, content: message.content.slice(0, 8_000) })
-      continue
-    }
-    if (message.role === 'tool' && message.tool) {
-      context.push({ role: 'assistant', content: `[tool ${message.tool.name}] ${message.tool.summary ?? ''}`.slice(0, 4_000) })
-    }
-  }
-  return context.slice(-40)
-}
-
 function buildRunTitle(prompt: string): string {
   const line = prompt
     .split(/\r?\n/)
@@ -99,12 +89,25 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   const activeProjectRuns = new Map<string, string>()
   const pumpingProjects = new Set<string>()
 
+  /** 中断会把仍处于 running/waiting-approval 的工具调用落成 interrupted，避免历史里一直转圈。 */
+  async function markRunMessagesInterrupted(projectId: string, runId: string): Promise<void> {
+    const messages = await repository.readMessages(projectId, runId)
+    let changed = false
+    const next = messages.map((message) => {
+      if (!message.tool) return message
+      if (message.tool.status !== 'running' && message.tool.status !== 'waiting-approval') return message
+      changed = true
+      return { ...message, tool: { ...message.tool, status: 'interrupted' as const } }
+    })
+    if (changed) await repository.saveMessages(projectId, runId, next)
+  }
+
   const supervisor = createLocalAgentSupervisor({
     workerPath: dependencies.workerPath,
     getUserDataPath: dependencies.getUserDataPath,
     emitEvent: dependencies.emitEvent,
-    onInterrupted: (projectId, runId, reason) => {
-      void markInterrupted(projectId, runId, reason)
+    onInterrupted: (projectId, runId, interruption) => {
+      void markInterrupted(projectId, runId, interruption)
     },
     onRunTerminal: (projectId, runId) => {
       if (activeProjectRuns.get(projectId) === runId) activeProjectRuns.delete(projectId)
@@ -117,15 +120,20 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     releaseShells: dependencies.releaseShells,
   })
 
-  // 应用重启后内存里的运行已不存在：把遗留的活动态标记为中断；queued 项保留并重建队列索引。
-  void (async () => {
+  // 应用重启后内存里的运行已不存在：先迁移旧「每轮一目录」布局，再把遗留活动态标记为中断、重建队列索引。
+  let readyPromise: Promise<void> | null = null
+  const ensureReady = (): Promise<void> => (readyPromise ??= bootstrap())
+  async function bootstrap(): Promise<void> {
+    await migrateLegacyLocalAgentStorage(repository).catch(() => undefined)
     const runs = await repository.listRuns()
     const interruptedProjects = new Set<string>()
     for (const run of runs) {
       if (run.status !== 'running' && run.status !== 'waiting-approval' && run.status !== 'retrying') continue
       const record = await repository.readRunRecord(run.projectId, run.id)
       if (!record) continue
-      await repository.saveRunRecord({ ...run, status: 'failed', error: 'Interrupted by app restart.', endedAt: Date.now(), pendingApproval: undefined }, record.changes)
+      await repository.saveRunRecord({ ...run, status: 'failed', error: serializeLocalAgentRunInterruption({ kind: 'app-restart' }), endedAt: Date.now(), pendingApproval: undefined }, record.changes)
+      await markRunMessagesInterrupted(run.projectId, run.id).catch(() => undefined)
+      await repository.appendJournal(run.projectId, run.id, 'run.interrupted', { kind: 'app-restart' }).catch(() => undefined)
       interruptedProjects.add(run.projectId)
     }
     const queuedRuns = runs.filter((run) => run.status === 'queued').sort((a, b) => (a.queuePosition ?? 0) - (b.queuePosition ?? 0) || a.startedAt - b.startedAt)
@@ -153,17 +161,20 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
         // ignore malformed projects or missing git
       }
     }
-  })().catch(() => undefined)
+  }
+  void ensureReady().catch(() => undefined)
 
-  async function markInterrupted(projectId: string, runId: string, reason: string): Promise<void> {
+  async function markInterrupted(projectId: string, runId: string, interruption: LocalAgentRunInterruption): Promise<void> {
     try {
       const record = await repository.readRunRecord(projectId, runId)
       if (!record) return
       if (record.summary.status !== 'running' && record.summary.status !== 'waiting-approval' && record.summary.status !== 'retrying') return
-      const summary: LocalAgentRunSummary = { ...record.summary, status: 'failed', error: reason, endedAt: Date.now(), pendingApproval: undefined }
+      const error = serializeLocalAgentRunInterruption(interruption)
+      const summary: LocalAgentRunSummary = { ...record.summary, status: 'failed', error, endedAt: Date.now(), pendingApproval: undefined }
       await repository.saveRunRecord(summary, record.changes)
-      await repository.appendJournal(projectId, runId, 'run.worker-exit', { error: reason })
-      dependencies.emitEvent({ kind: 'status', projectId, runId, status: 'failed', step: summary.step, error: reason, changeCount: summary.changeCount })
+      await markRunMessagesInterrupted(projectId, runId).catch(() => undefined)
+      await repository.appendJournal(projectId, runId, 'run.interrupted', { kind: interruption.kind, ...(interruption.kind === 'worker-exit' && interruption.code !== undefined ? { code: interruption.code } : {}) }).catch(() => undefined)
+      dependencies.emitEvent({ kind: 'status', projectId, runId, status: 'failed', step: summary.step, error, changeCount: summary.changeCount })
       if (activeProjectRuns.get(projectId) === runId) activeProjectRuns.delete(projectId)
       schedulePumpAfterTerminal(projectId)
     } catch {
@@ -179,7 +190,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     const saved = await dependencies.updateConfig({ localAgent: normalizeLocalAgentConfig(config) })
     const normalized = normalizeLocalAgentConfig(saved.localAgent)
     // 正在跑的 run 立即换用新策略：只影响之后发起的命令，已挂起的审批保持原决定流程。
-    supervisor.applyPolicy({ commandPolicy: normalized.commandPolicy, commandAllowPatterns: [...normalized.commandAllowPatterns], commandDenyPatterns: [...normalized.commandDenyPatterns] })
+    supervisor.applyPolicy({ commandPolicy: normalized.commandPolicy, commandAllowPatterns: [...normalized.commandAllowPatterns], commandDenyPatterns: [...normalized.commandDenyPatterns] }, normalized.retry)
     return normalized
   }
 
@@ -213,13 +224,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   /** 续聊上下文在派发时计算（入队时算会把排队期间的线程新历史漏掉）。 */
   async function resolvePriorMessages(projectId: string, threadId: string | undefined): Promise<LocalAgentChatMessage[] | undefined> {
-    if (!threadId) return undefined
-    const threadRuns = (await repository.listRuns(projectId)).filter((run) => (run.threadId ?? run.id) === threadId && run.status !== 'queued').sort((a, b) => b.startedAt - a.startedAt)
-    const latestRun = threadRuns[0]
-    if (!latestRun) return undefined
-    const stored = await repository.readContext(projectId, latestRun.id)
-    // 只丢弃首条系统提示词（每轮会重新生成）；压缩摘要也是 system 消息，必须保留。
-    return stored ? stored.filter((message, index) => !(message.role === 'system' && index === 0)) : buildLegacyContext(await repository.readMessages(projectId, latestRun.id))
+    return await resolveContinuationContext(repository, projectId, threadId)
   }
 
   /**
@@ -262,6 +267,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
         const request: LocalAgentWorkerStartRequest = {
           ...snapshot.request,
           runId,
+          // 排队期间可能改过重连设置：派发时用最新值，不必等下一轮。
+          retry: getConfig().retry,
           priorMessages: await resolvePriorMessages(projectId, record.summary.threadId),
         }
         // 先占槽再派发：同一事件循环内不会有第二个 pump 通过检查。
@@ -370,19 +377,33 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   }
 
   async function listRuns(projectId?: string): Promise<LocalAgentRunSummary[]> {
+    await ensureReady()
     return await repository.listRuns(projectId)
   }
 
   async function getThread(projectId: string, threadId: string): Promise<LocalAgentRunDetail[]> {
+    await ensureReady()
     return await repository.getThread(projectId, threadId)
   }
 
-  /** 落盘的模型侧上下文：就是每次请求裁剪后真正送出的那份。 */
-  async function getRunContext(projectId: string, runId: string): Promise<LocalAgentChatMessage[]> {
-    return (await repository.readContext(projectId, runId)) ?? []
+  /** 会话落盘位置（排查用）：一个会话一套目录（消息/上下文/审计日志都在里面）。 */
+  function getStoragePaths(projectId: string, threadId: string | null): LocalAgentStoragePaths {
+    return {
+      threadDir: threadId ? repository.threadDir(projectId, threadId) : null,
+      runDir: null,
+    }
+  }
+
+  /** 落盘的模型侧上下文：就是每次请求裁剪后真正送出的那份；未送达的轮次也展示当时组装的内容并标注。 */
+  async function getRunContext(projectId: string, runId: string): Promise<LocalAgentRunContextView> {
+    await ensureReady()
+    const stored = (await repository.readContext(projectId, runId)) ?? []
+    const messages = await repository.readMessages(projectId, runId)
+    return { messages: stored, delivered: runReachedModel(messages) }
   }
 
   async function startRun(request: LocalAgentStartRunRequest): Promise<LocalAgentStartRunResult> {
+    await ensureReady()
     const config = getConfig()
     if (!config.enabled) return { ok: false, error: 'Local Agent is disabled.' }
     const projectPath = projectPathFor(request.projectId)
@@ -467,6 +488,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       preferredShell: dependencies.getPreferredShell?.(),
       locale: dependencies.getLocale(),
       compression,
+      retry: config.retry,
     }
 
     const position = (queueIndex.get(request.projectId)?.length ?? 0) + 1
@@ -495,8 +517,12 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     const list = queueIndex.get(request.projectId) ?? []
     list.push(runId)
     queueIndex.set(request.projectId, list)
-    dependencies.emitEvent({ kind: 'status', projectId: request.projectId, runId, status: 'queued', step: 0, changeCount: 0 })
+    // pump 同步阶段会直接取走可派发的 run：只有真留在队列里等待的才广播 queued，
+    // 否则空闲发送时渲染层会先闪一帧“排队”卡片，等 running 事件到达又消失。
     void pump(request.projectId)
+    if (queueIndex.get(request.projectId)?.includes(runId)) {
+      dependencies.emitEvent({ kind: 'status', projectId: request.projectId, runId, status: 'queued', step: 0, changeCount: 0 })
+    }
     return { ok: true, runId, threadId }
   }
 
@@ -515,6 +541,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   }
 
   async function undoRun(projectId: string, runId: string): Promise<LocalAgentUndoResult> {
+    await ensureReady()
     if (projectActive(projectId)) {
       return { ok: false, reverted: [], skipped: [], error: 'This project still has an active run.' }
     }
@@ -566,6 +593,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   /** 右栏审阅：取「首次写入前备份 vs 当前磁盘内容」，供 diff 展示；projectPath 一律以 run 记录为准。 */
   async function getChangeDiff(projectId: string, firstRunId: string, firstSeq: number, lastRunId: string, lastSeq: number): Promise<LocalAgentChangeDiffResult> {
+    await ensureReady()
     const startedAt = Date.now()
     const failed = (error: string): LocalAgentChangeDiffResult => ({ ok: false, error, path: '', kind: 'overwrite', original: '', backupMissing: false, modified: null, drifted: false })
     const lastDetail = await repository.readRun(projectId, lastRunId)
@@ -605,13 +633,25 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   /** 手动压缩：把线程最近一轮的上下文早期部分摘要掉，写回 context.json 并留审计。 */
   async function compressContext(request: { projectId: string; threadId: string }): Promise<LocalAgentCompressResult> {
+    await ensureReady()
     if (projectActive(request.projectId)) return { ok: false, errorCode: 'active-run', error: 'The project still has an active run.' }
     const config = getConfig()
     const threadRuns = (await repository.listRuns(request.projectId)).filter((run) => (run.threadId ?? run.id) === request.threadId && run.status !== 'queued').sort((a, b) => b.startedAt - a.startedAt)
-    const latest = threadRuns[0]
-    if (!latest) return { ok: false, errorCode: 'run-not-found', error: 'Run not found.' }
-    const stored = await repository.readContext(request.projectId, latest.id)
-    if (!stored || stored.length === 0) return { ok: false, errorCode: 'no-context', error: 'No saved context to compress.' }
+    if (threadRuns.length === 0) return { ok: false, errorCode: 'run-not-found', error: 'Run not found.' }
+    // 与续聊同源：跳过从未拿到模型响应的轮次，压缩最近一份真正送出的上下文。
+    let latest: LocalAgentRunSummary | null = null
+    let stored: LocalAgentChatMessage[] | null = null
+    for (const run of threadRuns) {
+      const messages = await repository.readMessages(request.projectId, run.id)
+      if (!messages.some((message) => message.role === 'assistant' || message.role === 'tool')) continue
+      const context = await repository.readContext(request.projectId, run.id)
+      if (context && context.length > 0) {
+        latest = run
+        stored = context
+        break
+      }
+    }
+    if (!latest || !stored) return { ok: false, errorCode: 'no-context', error: 'No saved context to compress.' }
     const systemMessage = stored[0]?.role === 'system' ? stored[0] : undefined
     const conversation = systemMessage ? stored.slice(1) : stored
     const model = resolveCompressionModel(config, latest)
@@ -679,6 +719,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   /** checkpoint 恢复预览：只列工作区将变化的文件与运行期间新增的未跟踪文件。 */
   async function previewCheckpoint(projectId: string, runId: string): Promise<LocalAgentCheckpointPreview> {
+    await ensureReady()
     const guard = await guardCheckpoint(projectId, runId)
     if ('error' in guard) return { ok: false, error: guard.error, files: [], newUntracked: [] }
     return await previewCheckpointRestore(guard.projectPath, guard.record.summary.checkpointRef as string, guard.record.summary.untrackedAtStart ?? [], guard.record.changes)
@@ -686,6 +727,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   /** 恢复只动工作区（--worktree），不动暂存区与 HEAD；未跟踪文件按勾选逐个删除。 */
   async function restoreCheckpoint(projectId: string, runId: string, paths: string[], removeUntracked: string[]): Promise<LocalAgentCheckpointRestoreResult> {
+    await ensureReady()
     const guard = await guardCheckpoint(projectId, runId)
     if ('error' in guard) return { ok: false, restored: [], removed: [], skipped: [], error: guard.error }
     const result = await restoreCheckpointFiles(guard.projectPath, guard.record.summary.checkpointRef as string, paths, removeUntracked)
@@ -695,6 +737,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   /** 撤回排队项：终态化 + 删快照，幂等（重复调用或已派发时返回 not-queued，不动运行中的 run）。 */
   async function removeQueued(projectId: string, runId: string): Promise<{ ok: boolean; reason?: string }> {
+    await ensureReady()
     const record = await repository.readRunRecord(projectId, runId)
     if (!record) return { ok: false, reason: 'not-found' }
     if (record.summary.status !== 'queued') return { ok: false, reason: 'not-queued' }
@@ -711,6 +754,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   /** 置顶排队项：移到队首并把 position 落盘（重启恢复按持久化的顺序）。 */
   async function promoteQueued(projectId: string, runId: string): Promise<{ ok: boolean; reason?: string }> {
+    await ensureReady()
     const queue = queueIndex.get(projectId)
     if (!queue?.includes(runId)) return { ok: false, reason: 'not-queued' }
     const next = [runId, ...queue.filter((item) => item !== runId)]
@@ -736,6 +780,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     listRuns,
     getThread,
     getRunContext,
+    getStoragePaths,
     startRun,
     cancelRun,
     steerRun,

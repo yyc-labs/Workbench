@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { LocalAgentRunStatus } from '../../../shared/localAgent/types'
+import type { LocalAgentErrorCode, LocalAgentRunStatus } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
 import { fileNameFromRelativePath } from '../../lib/projectPaths'
+
+/** 该轮失败信息：只在本轮失败时有值，用于在对话流中就地渲染失败卡。 */
+export type AgentTurnFailure = {
+  status: LocalAgentRunStatus
+  error: string | null
+  errorCode?: LocalAgentErrorCode
+  retryAttempts?: number
+  step: number
+  changeCount: number
+  /** 这轮从未拿到模型响应：这条用户消息不会进入后续对话上下文。 */
+  notDelivered?: boolean
+}
 
 export type AgentTurnTimelineItem = {
   /** 轮次唯一 key（run id）。 */
@@ -18,6 +30,8 @@ export type AgentTurnTimelineItem = {
   durationMs: number | null
   /** 模型调用次数（usage.calls，缺失时按助手消息数估算）。 */
   modelCalls: number
+  /** 失败详情（含分类与自动重试次数）；非失败轮次为空。 */
+  failure?: AgentTurnFailure
 }
 
 type AgentTurnTimelineProps = {
@@ -91,9 +105,11 @@ export function AgentTurnTimeline({ items, onLocate, onOpenFile, railCollapsed =
                 cancelHide()
                 setActiveId(item.id)
               }}
-              onClick={() => {
+              onClick={(event) => {
                 cancelHide()
                 setActiveId(null)
+                // 鼠标点击后主动失焦：窗口最小化再恢复会重新对已聚焦元素触发 focus，导致预览卡被再次弹出。
+                if (event.detail > 0) event.currentTarget.blur()
                 onLocate(item.anchorMessageId)
               }}
               className="group pointer-events-auto flex h-3.5 w-6 items-center justify-end"

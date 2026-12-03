@@ -2,6 +2,7 @@ import { Activity, Eye, GitCompare, History, ScrollText, Undo2 } from 'lucide-re
 import { useState } from 'react'
 import type { LocalAgentRunStatus, LocalAgentRunSummary } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
+import { useAppStore } from '../../stores/appStore'
 import { AgentCheckpointRestoreDialog } from './AgentCheckpointRestoreDialog'
 import { AgentStatusPill } from './AgentStatusPill'
 import { isLocalAgentRunFinal } from './agent.ui'
@@ -20,6 +21,7 @@ type AgentRunHeaderProps = {
 export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenContext, onOpenStats, onUndo, title, status }: AgentRunHeaderProps) {
   const { t } = useI18n()
   const [checkpointOpen, setCheckpointOpen] = useState(false)
+  const retrying = useAppStore((s) => Boolean(s.localAgentRetryByRunId[summary.id]))
   const canUndo = isLocalAgentRunFinal(summary.status) && (summary.changeCount ?? 0) > 0
   const canRestoreCheckpoint = isLocalAgentRunFinal(summary.status) && Boolean(summary.checkpointRef)
   return (
@@ -27,7 +29,7 @@ export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenCo
       <div className="min-w-0 max-w-[760px] flex-1">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-[color:var(--color-foreground)]">{title ?? summary.title ?? t('localAgent.runTitleFallback')}</h2>
-          <AgentStatusPill status={status ?? summary.status} className="shrink-0 whitespace-nowrap" />
+          <AgentStatusPill status={retrying ? 'retrying' : (status ?? summary.status)} className="shrink-0 whitespace-nowrap" />
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1">

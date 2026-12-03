@@ -177,8 +177,8 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
         }
 
         const isBinaryKind = result.kind === 'image' || result.kind === 'pdf' || result.kind === 'video' || result.kind === 'audio'
-        // docx 高保真预览在主进程内部转换（docx-preview-service），读取链路只返回 kind，
-        // 不构造 binary data URL（默认路径零双读，18 号计划 v2⑦）。
+        // docx 预览由 FileDocxViewer 自带双模式（默认快速预览按需读取源文件，精准渲染在主进程转换），
+        // 读取链路只返回 kind，不构造 binary data URL。
         const isNonEditableKind = isBinaryKind || result.kind === 'docx'
         const isUnsupportedKind = result.kind === 'unsupported'
 

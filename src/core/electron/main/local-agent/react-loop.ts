@@ -8,12 +8,14 @@ import {
   DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
   type LocalAgentCommandPolicySnapshot,
   type LocalAgentContextBreakdown,
+  type LocalAgentErrorCode,
   type LocalAgentFileAttachment,
   type LocalAgentImageAttachment,
   type LocalAgentLocale,
   type LocalAgentMessage,
   type LocalAgentModelConfig,
   type LocalAgentPlanItem,
+  type LocalAgentRetryConfig,
   type LocalAgentRunChange,
   type LocalAgentRunStatus,
   type LocalAgentToolStreamProgress,
@@ -25,11 +27,12 @@ import { distributeContextTokens, estimateTextTokens } from './context-breakdown
 import { buildCompressionRequest, buildSummaryMessage, planContextCompression } from './context-compression'
 import type { AgentExclusions } from './file-ops'
 import { type LlmChatMessage, type LlmChatResult, LlmRequestError, type LlmToolCall, requestChatCompletion } from './llm-client'
+import { appendPartialAssistantMessage } from './partial-message'
 import { AgentToolError } from './path-utils'
 import type { LocalAgentAppToolResult, LocalAgentRunCommandResult } from './protocol'
 import { executeLocalAgentTool, LOCAL_AGENT_TOOL_DEFINITIONS } from './tools'
 import type { AgentImageAccess } from './tools/image-tools'
-import { isReadOnlyLocalAgentTool, localAgentToolDefinitionsForModel } from './tools/specs'
+import { isReadOnlyLocalAgentTool, localAgentToolDefinitionsForModel, planLocalAgentToolCalls } from './tools/specs'
 
 /** 护栏：连续多少步没有任何写盘或命令，判定为无进展。 */
 const STALL_STEP_LIMIT = 8
@@ -81,8 +84,18 @@ function streamToolProgress(toolCalls: ReadonlyArray<{ id: string; name: string;
   return undefined
 }
 
-/** 只读工具并发执行的上限。 */
+/** 工具调用并发执行的上限（只读一轮，或写盘分组之间）。 */
 const MAX_PARALLEL_TOOL_CALLS = 4
+
+/** 一次工具调用的执行结果；写盘工具带回落盘后的 sha，用于同文件组内接续校验。 */
+type ExecutedToolCall = { message: LlmChatMessage; imageMessage: LlmChatMessage | null; sha256?: string }
+
+/** 重连提示里的失败归因：界面据此显示「网络波动 / 服务限流 / 服务端错误」。 */
+function retryErrorCode(status: number | undefined): LocalAgentErrorCode {
+  if (status === 429) return 'rate-limit'
+  if (typeof status === 'number' && status >= 500) return 'server'
+  return 'network'
+}
 
 export interface ReactLoopOptions {
   projectId: string
@@ -95,6 +108,10 @@ export interface ReactLoopOptions {
   maxFileWriteBytes: number
   /** 每个工具调用发起时读取一次：主进程可在运行中热更新命令策略。 */
   getCommandPolicy: () => LocalAgentCommandPolicySnapshot
+  /** 每次模型请求前读取一次：主进程可在运行中热更新重连次数/间隔。 */
+  getRetryConfig?: () => LocalAgentRetryConfig
+  /** 请求级自动重连前通知（界面展示「Xs 后重连 k/N」并留审计）。 */
+  onRetry?: (notice: { attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode }) => void
   exclusions: AgentExclusions
   systemPrompt: string
   userPrompt: string
@@ -361,7 +378,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
     if (!plan) return
     await options.journal('context.compress.start', { headMessages: plan.head.length, tailMessages: plan.tail.length, inputTokens: lastInputTokens })
     try {
-      const response = await requestChatCompletion({ model: compression.model, messages: buildCompressionRequest(plan.head), tools: [], signal: options.signal, timeoutMs: 120_000 })
+      const response = await requestChatCompletion({ model: compression.model, messages: buildCompressionRequest(plan.head), tools: [], signal: options.signal, timeoutMs: 120_000, retry: options.getRetryConfig?.() })
       const summary = response.content.trim()
       if (!summary) return
       messages.splice(0, messages.length, messages[0], buildSummaryMessage(summary), ...plan.tail)
@@ -419,6 +436,13 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             messages: hydratedMessages,
             tools: localAgentToolDefinitionsForModel(model.supportsVision === true),
             signal: options.signal,
+            retry: options.getRetryConfig?.(),
+            onRetry: (notice) => {
+              const errorCode = retryErrorCode(notice.status)
+              // delayMs=0 表示等待结束、正在发起下一次请求：只更新界面，不重复记审计。
+              if (notice.delayMs > 0) void options.journal('model.retry', { step, attempt: notice.attempt, maxRetries: notice.maxRetries, delayMs: notice.delayMs, status: notice.status ?? null, errorCode }).catch(() => undefined)
+              options.onRetry?.({ attempt: notice.attempt, maxRetries: notice.maxRetries, delayMs: notice.delayMs, errorCode })
+            },
             onStreamSnapshot: (snapshot) => {
               const now = Date.now()
               const tool = streamToolProgress(snapshot.toolCalls)
@@ -565,13 +589,15 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         }
       }
 
-      const executeToolCall = async (call: LlmToolCall, toolMessage: LocalAgentMessage): Promise<{ message: LlmChatMessage; imageMessage: LlmChatMessage | null }> => {
+      const executeToolCall = async (call: LlmToolCall, toolMessage: LocalAgentMessage, expectedShaOverride?: string): Promise<ExecutedToolCall> => {
         const signature = toolCallSignature(call.name, call.arguments)
         callSignatures.set(signature, (callSignatures.get(signature) ?? 0) + 1)
         await options.journal('tool.call', { callId: call.id, name: call.name, argsPreview: safeArgsPreview(call.name, call.arguments) })
         const startedAt = Date.now()
         try {
           const args = parseToolArguments(call.arguments)
+          // 同文件组内后续编辑沿用前一次落盘的 sha，模型原始参数仍保持基线不变。
+          if (expectedShaOverride && call.name === 'replace_in_file') args.expectedSha256 = expectedShaOverride
           const target = typeof args.path === 'string' ? args.path : typeof args.command === 'string' ? args.command : undefined
           toolMessage.tool!.target = target
           // 策略在命令发起瞬间读取一次：运行中热更新只影响之后发起的工具调用。
@@ -640,7 +666,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
                 synthetic: 'read_image',
               }
             : null
-          return { message: { role: 'tool', tool_call_id: call.id, content: JSON.stringify(result.data ?? { ok: result.ok, summary: result.summary }) }, imageMessage }
+          const resultSha256 = typeof result.data?.sha256 === 'string' ? result.data.sha256 : undefined
+          return { message: { role: 'tool', tool_call_id: call.id, content: JSON.stringify(result.data ?? { ok: result.ok, summary: result.summary }) }, imageMessage, ...(resultSha256 ? { sha256: resultSha256 } : {}) }
         } catch (error) {
           const toolError = error instanceof AgentToolError ? error : new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
           toolMessage.tool!.status = toolError.code === 'REJECTED' ? 'rejected' : 'failed'
@@ -660,14 +687,29 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         }
       }
 
-      if (toolCalls.length > 1 && toolCalls.every((call) => isReadOnlyLocalAgentTool(call.name))) {
-        // 全是只读调用：先按顺序亮出运行态，再并发执行，结果按原顺序回填给模型。
+      const parallelPlan = planLocalAgentToolCalls(toolCalls)
+      if (parallelPlan) {
+        // 只读整批并发；写盘按目标文件分组：不同文件并发，同文件编辑在组内按调用顺序叠加。
         const toolMessages = toolCalls.map(buildToolMessage)
         for (const toolMessage of toolMessages) await options.emitMessage(toolMessage)
-        const results = await mapWithConcurrency(toolCalls, MAX_PARALLEL_TOOL_CALLS, async (call, index) => {
-          if (options.signal.aborted) return null
-          return await executeToolCall(call, toolMessages[index])
-        })
+        const results: Array<ExecutedToolCall | null> = toolCalls.map(() => null)
+        if (parallelPlan.mode === 'read-only') {
+          const settled = await mapWithConcurrency(toolCalls, MAX_PARALLEL_TOOL_CALLS, async (call, index) => {
+            if (options.signal.aborted) return null
+            return await executeToolCall(call, toolMessages[index])
+          })
+          for (let index = 0; index < settled.length; index += 1) results[index] = settled[index]
+        } else {
+          await mapWithConcurrency(parallelPlan.groups, MAX_PARALLEL_TOOL_CALLS, async (group) => {
+            let expectedSha = group.baseSha || undefined
+            for (const index of group.indexes) {
+              if (options.signal.aborted) return
+              const result = await executeToolCall(toolCalls[index], toolMessages[index], expectedSha)
+              results[index] = result
+              if (result.sha256) expectedSha = result.sha256
+            }
+          })
+        }
         if (options.signal.aborted) return 'cancelled'
         const imageMessages: LlmChatMessage[] = []
         for (const result of results) {
@@ -730,7 +772,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   } finally {
     const pendingStream = streamingSlot[0]
     streamingSlot.length = 0
-    if (pendingStream && (pendingStream.content.trim() || pendingStream.reasoning?.trim())) {
+    if (pendingStream && appendPartialAssistantMessage(messages, pendingStream)) {
+      // 取消/中断时请求完成路径没走到：先把部分产出并进上下文，再落库给界面回看。
       await options.updateMessage({ ...pendingStream, stream: undefined }).catch(() => undefined)
     }
     if (options.onContext) {

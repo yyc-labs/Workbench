@@ -8,7 +8,7 @@ import { DocxPreviewController, type EngineCandidate, type FileSystemAdapter, MA
 import { ensureWithinRoot, normalizeRelativeInput, openValidatedFileHandle, ProjectFileServiceError, resolveRoot, validateRelativePathLooksSafe } from './shared'
 
 /**
- * DOCX 高保真预览服务（18 号计划）：LibreOffice headless 转 PDF。
+ * DOCX 精准渲染服务（18 号计划）：LibreOffice headless 转 PDF。
  * 核心逻辑在 docx-preview-core.ts（可注入、可单测），本文件只做 Electron 接线：
  * 路径解析复用 project-file 防护链，临时目录/缓存目录沿用 temp 与 userData 先例。
  */
@@ -73,7 +73,7 @@ export function cancelDocxPreview(requestId: string): void {
   getController().cancel(requestId)
 }
 
-/** 手动基础预览按需读取原始 DOCX（v2⑦）：走同防护链 + docxPreviewLimitMb 上限。 */
+/** 快速预览按需读取原始 DOCX：走同防护链 + docxPreviewLimitMb 上限。 */
 export async function readDocxSource(projectPath: string, relativePath: string): Promise<ProjectDocxSourceResult> {
   const opened = await openValidatedFileHandle(projectPath, relativePath)
   const { fileHandle, stat, normalizedRelativePath } = opened

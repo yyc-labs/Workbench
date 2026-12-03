@@ -4,6 +4,7 @@ import type { ElectronApi } from '../../shared/electronApi'
 import type {
   LocalAgentCompressResult,
   LocalAgentConfig,
+  LocalAgentErrorCode,
   LocalAgentFileAttachment,
   LocalAgentImageAttachment,
   LocalAgentImportResult,
@@ -162,6 +163,9 @@ import type { FilePreviewActive, FilePreviewDisplayMode } from './appStore.fileP
 /** 手动压缩的流式摘要进度；只用于界面预览。 */
 export type LocalAgentCompressProgress = { projectId: string; threadId: string; content: string }
 
+/** 请求级自动重连的界面状态：收到 retry 事件写入，链路恢复或终态时清除。 */
+export type LocalAgentRetryState = { attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode /** 下一次重试的绝对时间（delayMs=0 时为 null）。 */; until: number | null }
+
 declare global {
   interface Window {
     electronAPI: ElectronApi
@@ -240,6 +244,8 @@ export interface AppState {
   localAgentCompressProgress: LocalAgentCompressProgress | null
   /** 输入框待发送队列：key = `${projectId}:${threadId}`，每项是一条完整的新消息。 */
   localAgentPendingMessages: Record<string, LocalAgentQueuedMessage[]>
+  /** 各 run 的自动重连状态（key = runId）；只在运行中短暂存在。 */
+  localAgentRetryByRunId: Record<string, LocalAgentRetryState>
   approvalRequests: ApprovalRequest[]
   approvalsLoaded: boolean
   agentDemoDetail: LocalAgentRunDetail | null

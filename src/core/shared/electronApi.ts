@@ -302,7 +302,8 @@ export interface LocalAgentElectronApi {
   importLocalAgentModels: (source: import('./localAgent/types').LocalAgentImportSource) => Promise<import('./localAgent/types').LocalAgentImportResult>
   listLocalAgentRuns: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentRunSummary[]>
   getLocalAgentThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentRunDetail[]>
-  getLocalAgentRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentChatMessage[]>
+  getLocalAgentRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentRunContextView>
+  getLocalAgentStoragePaths: (projectId: string, threadId: string | null) => Promise<import('./localAgent/types').LocalAgentStoragePaths>
   startLocalAgentRun: (request: import('./localAgent/types').LocalAgentStartRunRequest) => Promise<import('./localAgent/types').LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string) => Promise<boolean>
   steerLocalAgentRun: (projectId: string, runId: string, text: string) => Promise<import('./localAgent/types').LocalAgentSteerResult>
@@ -392,10 +393,10 @@ export interface ProjectFileElectronApi {
   copyProjectFileToClipboard: (projectPath: string, fileRelativePath: string) => Promise<{ name: string; size: number }>
   copyProjectEntriesToClipboard: (projectPath: string, entries: ProjectFileArchiveEntry[]) => Promise<{ name: string; count: number }>
   copyProjectEntriesZipToClipboard: (projectPath: string, entries: ProjectFileArchiveEntry[], zipName?: string) => Promise<{ name: string; size: number }>
-  /** DOCX 高保真预览：主进程 LibreOffice 转 PDF（快照 + 缓存 + 串行队列）。requestId 用于取消排队中任务。 */
+  /** DOCX 精准渲染：主进程 LibreOffice 转 PDF（快照 + 缓存 + 串行队列）。requestId 用于取消排队中任务。 */
   docxPreview: (projectPath: string, relativePath: string, requestId?: string) => Promise<DocxPreviewResult>
   cancelDocxPreview: (requestId: string) => Promise<void>
-  /** 手动基础预览按需读取原始 DOCX（仅 fallback 路径使用）。 */
+  /** 快速预览按需读取原始 DOCX（默认路径使用，受 docxPreviewLimitMb 限制）。 */
   readDocxSource: (projectPath: string, relativePath: string) => Promise<ProjectDocxSourceResult>
 }
 

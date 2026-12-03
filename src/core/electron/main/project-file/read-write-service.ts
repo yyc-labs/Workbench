@@ -47,8 +47,9 @@ export async function readProjectFile(projectPath: string, relativePath: string)
     }
 
     if (kind === 'docx') {
-      // 高保真预览由主进程内部转换（docx-preview-service），读取链路只返回 kind 供 renderer 分流，
-      // 不再把源文件读成 base64（默认路径零双读）；源文件上限在转换服务内按 docxPreviewLimitMb 执行。
+      // docx 预览有两条路径（快速预览按需经 readDocxSource 读取；精准渲染在主进程转换），
+      // 读取链路只返回 kind 供 renderer 分流，不把源文件读成 base64；
+      // 源文件上限由读取/转换服务按 docxPreviewLimitMb 执行。
       return {
         relativePath: normalizedRelativePath,
         content: '',

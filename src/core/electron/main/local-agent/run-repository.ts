@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { LocalAgentChatMessage, LocalAgentJournalEntry, LocalAgentMessage, LocalAgentRunChange, LocalAgentRunDetail, LocalAgentRunSummary } from '../../../shared/localAgent/types'
 import type { LocalAgentWorkerStartRequest } from './protocol'
 
-type StoredRunRecord = {
+export type StoredRunRecord = {
   summary: LocalAgentRunSummary
   changes: LocalAgentRunChange[]
 }
@@ -16,13 +16,37 @@ export type StoredQueuedRequest = {
   createdAt: number
 }
 
+/**
+ * 一个会话（thread）= 一套追加日志：
+ *
+ *   threads/<projectId>/<threadId>/
+ *     runs.jsonl       每轮 summary 的 upsert 记录（只追加，读时取每个 runId 的最后一条）
+ *     changes.jsonl    每轮文件改动记录（只追加，按 runId 分组）
+ *     messages.jsonl   消息 upsert 记录（只追加，按 message.id 合并）
+ *     events.jsonl     审计日志（只追加，按 runId 过滤 + seq 去重）
+ *     contexts/<runId>.json       该轮真正送出的上下文快照
+ *     backups/<runId>-<seq>.json  撤销用文件备份
+ *     queue/<runId>.json          排队启动快照
+ *     attachments/                会话级图片附件
+ */
 const seqCache = new Map<string, number>()
+/** 每个 run 最近一次落盘的消息内容指纹（sha1）：追加日志只写变化的行，缓存本身不占大内存。 */
+const messageWriteCache = new Map<string, Map<string, string>>()
 
 const ATTACHMENT_EXTENSION: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }
 const MAX_ATTACHMENT_BYTES = 12 * 1024 * 1024
 
+type RunRecordLine = { runId: string; summary: LocalAgentRunSummary }
+type ChangeRecordLine = { runId: string; change: LocalAgentRunChange }
+type MessageRecordLine = { runId: string; message: LocalAgentMessage }
+type JournalLine = LocalAgentJournalEntry & { runId: string }
+
 function safePathSegment(value: string, fallback: string): string {
   return value.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || fallback
+}
+
+function messageFingerprint(message: LocalAgentMessage): string {
+  return createHash('sha1').update(JSON.stringify(message)).digest('hex')
 }
 
 function decodeImageAttachment(attachment: { id: string; mimeType: string; dataUrl: string }): { buffer: Buffer; extension: string } {
@@ -87,91 +111,250 @@ async function readJson<T>(filePath: string): Promise<T | null> {
   }
 }
 
-async function countLines(filePath: string): Promise<number> {
+/** JSONL 追加：一次写入多行，单次 append 减少跨进程交错窗口；损坏/半行读取时跳过。 */
+async function appendJsonLines(filePath: string, lines: string[]): Promise<void> {
+  if (lines.length === 0) return
+  await queueWrite(filePath, async () => {
+    await fs.mkdir(path.dirname(filePath), { recursive: true })
+    await fs.appendFile(filePath, `${lines.join('\n')}\n`, 'utf8')
+  })
+}
+
+async function readJsonLines<T>(filePath: string): Promise<T[]> {
   try {
     const raw = await fs.readFile(filePath, 'utf8')
-    if (!raw) return 0
-    return raw.split('\n').filter(Boolean).length
+    if (!raw) return []
+    const out: T[] = []
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue
+      try {
+        out.push(JSON.parse(line) as T)
+      } catch {
+        // 半行/损坏行：跳过，不影响后续记录。
+      }
+    }
+    return out
   } catch {
-    return 0
+    return []
   }
 }
 
-export function createLocalAgentRunRepository(getUserDataPath: () => string) {
-  const runsRoot = (): string => path.join(getUserDataPath(), 'local-agent', 'runs')
-  const threadsRoot = (): string => path.join(getUserDataPath(), 'local-agent', 'threads')
-  const projectRoot = (projectId: string): string => path.join(runsRoot(), projectId)
-  const runDir = (projectId: string, runId: string): string => path.join(projectRoot(projectId), runId)
-  const threadDir = (projectId: string, threadId: string): string => path.join(threadsRoot(), safePathSegment(projectId, 'project'), safePathSegment(threadId, 'thread'))
-  const recordPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'run.json')
-  const messagesPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'messages.json')
-  const journalPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'events.jsonl')
-  const contextPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'context.json')
-  const backupsDir = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'backups')
-  const queuedRequestPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'queued-request.json')
+/** 迁移时改写旧绝对附件路径：只做完整字符串匹配，不碰文件正文。 */
+export function rewriteStoredPaths<T>(value: T, replacements: Map<string, string>): T {
+  if (typeof value === 'string') return (replacements.get(value) ?? value) as T
+  if (Array.isArray(value)) return value.map((item) => rewriteStoredPaths(item, replacements)) as T
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) out[key] = rewriteStoredPaths(item, replacements)
+    return out as T
+  }
+  return value
+}
 
-  async function createRun(record: StoredRunRecord): Promise<void> {
-    await writeJsonAtomic(recordPath(record.summary.projectId, record.summary.id), record)
-    await writeJsonAtomic(messagesPath(record.summary.projectId, record.summary.id), [])
-    seqCache.set(runKey(record.summary.projectId, record.summary.id), 0)
+export function createLocalAgentRunRepository(getUserDataPath: () => string) {
+  const rootDir = (): string => path.join(getUserDataPath(), 'local-agent')
+  const threadsRoot = (): string => path.join(rootDir(), 'threads')
+  const legacyRunsRoot = (): string => path.join(rootDir(), 'runs')
+  const projectThreadsDir = (projectId: string): string => path.join(threadsRoot(), safePathSegment(projectId, 'project'))
+  const threadDir = (projectId: string, threadId: string): string => path.join(projectThreadsDir(projectId), safePathSegment(threadId, 'thread'))
+  const runsFile = (projectId: string, threadId: string): string => path.join(threadDir(projectId, threadId), 'runs.jsonl')
+  const changesFile = (projectId: string, threadId: string): string => path.join(threadDir(projectId, threadId), 'changes.jsonl')
+  const messagesFile = (projectId: string, threadId: string): string => path.join(threadDir(projectId, threadId), 'messages.jsonl')
+  const journalFile = (projectId: string, threadId: string): string => path.join(threadDir(projectId, threadId), 'events.jsonl')
+  const contextPath = (projectId: string, threadId: string, runId: string): string => path.join(threadDir(projectId, threadId), 'contexts', `${safePathSegment(runId, 'run')}.json`)
+  const backupPath = (projectId: string, threadId: string, runId: string, seq: number): string => path.join(threadDir(projectId, threadId), 'backups', `${safePathSegment(runId, 'run')}-${seq}.json`)
+  const queuedRequestPath = (projectId: string, threadId: string, runId: string): string => path.join(threadDir(projectId, threadId), 'queue', `${safePathSegment(runId, 'run')}.json`)
+
+  /** runId → threadId 缓存：worker 启动时显式登记；主进程读取时按项目扫描一次即可命中。 */
+  const threadByRun = new Map<string, string>()
+
+  function rememberRunThread(projectId: string, runId: string, threadId: string): void {
+    threadByRun.set(runKey(projectId, runId), threadId)
   }
 
-  async function saveRunRecord(summary: LocalAgentRunSummary, changes: LocalAgentRunChange[]): Promise<void> {
-    await writeJsonAtomic(recordPath(summary.projectId, summary.id), { summary, changes } satisfies StoredRunRecord)
+  function threadIdOf(summary: LocalAgentRunSummary): string {
+    return summary.threadId ?? summary.id
+  }
+
+  async function listThreadFolders(projectId: string): Promise<string[]> {
+    return await fs
+      .readdir(projectThreadsDir(projectId), { withFileTypes: true })
+      .then((entries) => entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name))
+      .catch(() => [] as string[])
+  }
+
+  async function listProjectIds(): Promise<string[]> {
+    return await fs
+      .readdir(threadsRoot(), { withFileTypes: true })
+      .then((entries) => entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name))
+      .catch(() => [] as string[])
+  }
+
+  async function readThreadSummaries(projectId: string, threadFolder: string): Promise<LocalAgentRunSummary[]> {
+    const lines = await readJsonLines<RunRecordLine>(path.join(projectThreadsDir(projectId), threadFolder, 'runs.jsonl'))
+    const byRun = new Map<string, LocalAgentRunSummary>()
+    for (const line of lines) {
+      const summary = line?.summary
+      if (!summary?.id) continue
+      byRun.set(summary.id, summary)
+      rememberRunThread(projectId, summary.id, threadIdOf(summary))
+    }
+    return [...byRun.values()]
+  }
+
+  async function resolveThreadId(projectId: string, runId: string): Promise<string | null> {
+    const cached = threadByRun.get(runKey(projectId, runId))
+    if (cached) return cached
+    for (const folder of await listThreadFolders(projectId)) {
+      const summaries = await readThreadSummaries(projectId, folder)
+      const hit = summaries.find((summary) => summary.id === runId)
+      if (hit) return threadIdOf(hit)
+    }
+    return null
+  }
+
+  async function readThreadChanges(projectId: string, threadFolder: string): Promise<Map<string, LocalAgentRunChange[]>> {
+    const lines = await readJsonLines<ChangeRecordLine>(path.join(projectThreadsDir(projectId), threadFolder, 'changes.jsonl'))
+    const byRun = new Map<string, Map<number, LocalAgentRunChange>>()
+    for (const line of lines) {
+      if (!line?.runId || !line.change) continue
+      const bySeq = byRun.get(line.runId) ?? new Map<number, LocalAgentRunChange>()
+      bySeq.set(line.change.seq, line.change)
+      byRun.set(line.runId, bySeq)
+    }
+    const out = new Map<string, LocalAgentRunChange[]>()
+    for (const [runId, bySeq] of byRun)
+      out.set(
+        runId,
+        [...bySeq.values()].sort((a, b) => a.seq - b.seq),
+      )
+    return out
+  }
+
+  async function readThreadMessages(projectId: string, threadFolder: string): Promise<Map<string, LocalAgentMessage[]>> {
+    const lines = await readJsonLines<MessageRecordLine>(path.join(projectThreadsDir(projectId), threadFolder, 'messages.jsonl'))
+    const byRunMessage = new Map<string, Map<string, LocalAgentMessage>>()
+    for (const line of lines) {
+      if (!line?.runId || !line.message?.id) continue
+      const messages = byRunMessage.get(line.runId) ?? new Map<string, LocalAgentMessage>()
+      // Map 保留首次出现的位置，值取最后一次 upsert。
+      messages.set(line.message.id, line.message)
+      byRunMessage.set(line.runId, messages)
+    }
+    const out = new Map<string, LocalAgentMessage[]>()
+    for (const [runId, messages] of byRunMessage) out.set(runId, [...messages.values()])
+    return out
+  }
+
+  async function readThreadJournal(projectId: string, threadFolder: string): Promise<Map<string, LocalAgentJournalEntry[]>> {
+    const lines = await readJsonLines<JournalLine>(path.join(projectThreadsDir(projectId), threadFolder, 'events.jsonl'))
+    const byRun = new Map<string, Map<number, LocalAgentJournalEntry>>()
+    for (const line of lines) {
+      if (!line?.runId || typeof line.seq !== 'number') continue
+      const bySeq = byRun.get(line.runId) ?? new Map<number, LocalAgentJournalEntry>()
+      const { runId: _runId, ...entry } = line
+      bySeq.set(line.seq, entry)
+      byRun.set(line.runId, bySeq)
+    }
+    const out = new Map<string, LocalAgentJournalEntry[]>()
+    for (const [runId, bySeq] of byRun)
+      out.set(
+        runId,
+        [...bySeq.values()].sort((a, b) => a.seq - b.seq),
+      )
+    return out
+  }
+
+  async function createRun(record: StoredRunRecord): Promise<void> {
+    const { summary } = record
+    const threadId = threadIdOf(summary)
+    rememberRunThread(summary.projectId, summary.id, threadId)
+    await appendJsonLines(runsFile(summary.projectId, threadId), [JSON.stringify({ runId: summary.id, summary } satisfies RunRecordLine)])
+    seqCache.set(runKey(summary.projectId, summary.id), 0)
+    messageWriteCache.delete(runKey(summary.projectId, summary.id))
+  }
+
+  /** changes 走 changes.jsonl（recordChange 时追加），这里只落 summary 的 upsert。 */
+  async function saveRunRecord(summary: LocalAgentRunSummary, _changes: LocalAgentRunChange[]): Promise<void> {
+    const threadId = threadIdOf(summary)
+    rememberRunThread(summary.projectId, summary.id, threadId)
+    await appendJsonLines(runsFile(summary.projectId, threadId), [JSON.stringify({ runId: summary.id, summary } satisfies RunRecordLine)])
+  }
+
+  async function appendRunChange(projectId: string, runId: string, change: LocalAgentRunChange): Promise<void> {
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) throw new Error('Run not found.')
+    await appendJsonLines(changesFile(projectId, threadId), [JSON.stringify({ runId, change } satisfies ChangeRecordLine)])
   }
 
   async function readRunRecord(projectId: string, runId: string): Promise<StoredRunRecord | null> {
-    return await readJson<StoredRunRecord>(recordPath(projectId, runId))
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) return null
+    const folder = safePathSegment(threadId, 'thread')
+    const summary = (await readThreadSummaries(projectId, folder)).find((item) => item.id === runId)
+    if (!summary) return null
+    const changes = (await readThreadChanges(projectId, folder)).get(runId) ?? []
+    return { summary, changes }
   }
 
   async function saveMessages(projectId: string, runId: string, messages: LocalAgentMessage[]): Promise<void> {
-    await writeJsonAtomic(messagesPath(projectId, runId), messages)
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) throw new Error('Run not found.')
+    const key = runKey(projectId, runId)
+    let cache = messageWriteCache.get(key)
+    if (!cache) {
+      cache = new Map()
+      for (const message of await readMessages(projectId, runId)) cache.set(message.id, messageFingerprint(message))
+      messageWriteCache.set(key, cache)
+    }
+    const lines: string[] = []
+    for (const message of messages) {
+      const fingerprint = messageFingerprint(message)
+      if (cache.get(message.id) === fingerprint) continue
+      cache.set(message.id, fingerprint)
+      lines.push(JSON.stringify({ runId, message } satisfies MessageRecordLine))
+    }
+    await appendJsonLines(messagesFile(projectId, threadId), lines)
   }
 
   async function readMessages(projectId: string, runId: string): Promise<LocalAgentMessage[]> {
-    return (await readJson<LocalAgentMessage[]>(messagesPath(projectId, runId))) ?? []
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) return []
+    return (await readThreadMessages(projectId, safePathSegment(threadId, 'thread'))).get(runId) ?? []
   }
 
   async function saveContext(projectId: string, runId: string, messages: LocalAgentChatMessage[]): Promise<void> {
-    await writeJsonAtomic(contextPath(projectId, runId), messages)
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) throw new Error('Run not found.')
+    await writeJsonAtomic(contextPath(projectId, threadId, runId), messages)
   }
 
   async function readContext(projectId: string, runId: string): Promise<LocalAgentChatMessage[] | null> {
-    const messages = await readJson<LocalAgentChatMessage[]>(contextPath(projectId, runId))
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) return null
+    const messages = await readJson<LocalAgentChatMessage[]>(contextPath(projectId, threadId, runId))
     return Array.isArray(messages) ? messages : null
   }
 
-  async function appendJournal(projectId: string, runId: string, type: string, data: Record<string, unknown> = {}): Promise<LocalAgentJournalEntry> {
+  async function appendJournal(projectId: string, runId: string, type: string, data: Record<string, unknown> = {}, meta: { ts?: number; seq?: number } = {}): Promise<LocalAgentJournalEntry> {
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) throw new Error('Run not found.')
     const key = runKey(projectId, runId)
     let seq = seqCache.get(key)
     if (seq === undefined) {
-      seq = await countLines(journalPath(projectId, runId))
-      seqCache.set(key, seq)
+      const lines = await readJsonLines<JournalLine>(journalFile(projectId, threadId))
+      seq = lines.reduce((max, line) => (line.runId === runId && typeof line.seq === 'number' ? Math.max(max, line.seq) : max), 0)
     }
-    const entry: LocalAgentJournalEntry = { seq: seq + 1, ts: Date.now(), type, ...data }
-    seqCache.set(key, entry.seq)
-    await fs.mkdir(runDir(projectId, runId), { recursive: true })
-    await fs.appendFile(journalPath(projectId, runId), `${JSON.stringify(entry)}\n`, 'utf8')
+    const entry: LocalAgentJournalEntry = { seq: meta.seq ?? seq + 1, ts: meta.ts ?? Date.now(), type, ...data }
+    seqCache.set(key, Math.max(seq, entry.seq))
+    await appendJsonLines(journalFile(projectId, threadId), [JSON.stringify({ runId, ...entry } satisfies JournalLine)])
     return entry
   }
 
   async function readJournal(projectId: string, runId: string): Promise<LocalAgentJournalEntry[]> {
-    try {
-      const raw = await fs.readFile(journalPath(projectId, runId), 'utf8')
-      return raw
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => {
-          try {
-            return JSON.parse(line) as LocalAgentJournalEntry
-          } catch {
-            return null
-          }
-        })
-        .filter((entry): entry is LocalAgentJournalEntry => Boolean(entry))
-    } catch {
-      return []
-    }
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) return []
+    return (await readThreadJournal(projectId, safePathSegment(threadId, 'thread'))).get(runId) ?? []
   }
 
   async function readRun(projectId: string, runId: string): Promise<LocalAgentRunDetail | null> {
@@ -186,71 +369,69 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
   }
 
   async function listRuns(projectId?: string): Promise<LocalAgentRunSummary[]> {
-    const summaries: LocalAgentRunSummary[] = []
-    const projectIds = projectId
-      ? [projectId]
-      : await fs
-          .readdir(runsRoot(), { withFileTypes: true })
-          .then((entries) => entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name))
-          .catch(() => [] as string[])
+    const projectIds = projectId ? [projectId] : await listProjectIds()
+    const byRun = new Map<string, LocalAgentRunSummary>()
     for (const id of projectIds) {
-      const runIds = await fs
-        .readdir(projectRoot(id), { withFileTypes: true })
-        .then((entries) => entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name))
-        .catch(() => [] as string[])
-      for (const runId of runIds) {
-        const record = await readRunRecord(id, runId)
-        if (record?.summary) summaries.push(record.summary)
+      for (const folder of await listThreadFolders(id)) {
+        for (const summary of await readThreadSummaries(id, folder)) {
+          if (!byRun.has(summary.id)) byRun.set(summary.id, summary)
+        }
       }
     }
-    return summaries.sort((a, b) => b.startedAt - a.startedAt)
+    return [...byRun.values()].sort((a, b) => b.startedAt - a.startedAt)
   }
 
   async function getThread(projectId: string, threadId: string): Promise<LocalAgentRunDetail[]> {
-    const runs = (await listRuns(projectId)).filter((run) => (run.threadId ?? run.id) === threadId).sort((a, b) => a.startedAt - b.startedAt)
-    const details: LocalAgentRunDetail[] = []
-    for (const run of runs) {
-      const detail = await readRun(projectId, run.id)
-      if (detail) details.push(detail)
-    }
-    return details
+    const folder = safePathSegment(threadId, 'thread')
+    const summaries = (await readThreadSummaries(projectId, folder)).filter((summary) => threadIdOf(summary) === threadId).sort((a, b) => a.startedAt - b.startedAt)
+    if (summaries.length === 0) return []
+    const changes = await readThreadChanges(projectId, folder)
+    const messages = await readThreadMessages(projectId, folder)
+    const journal = await readThreadJournal(projectId, folder)
+    return summaries.map((summary) => ({
+      summary,
+      changes: changes.get(summary.id) ?? [],
+      messages: messages.get(summary.id) ?? [],
+      journal: journal.get(summary.id) ?? [],
+    }))
   }
 
   async function saveBackup(projectId: string, runId: string, seq: number, filePath: string, content: string): Promise<void> {
-    await writeJsonAtomic(path.join(backupsDir(projectId, runId), `${seq}.json`), { path: filePath, content })
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) throw new Error('Run not found.')
+    await writeJsonAtomic(backupPath(projectId, threadId, runId, seq), { path: filePath, content })
   }
 
   async function readBackup(projectId: string, runId: string, seq: number): Promise<{ path: string; content: string } | null> {
-    return await readJson<{ path: string; content: string }>(path.join(backupsDir(projectId, runId), `${seq}.json`))
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) return null
+    return await readJson<{ path: string; content: string }>(backupPath(projectId, threadId, runId, seq))
   }
 
   async function saveQueuedRequest(projectId: string, runId: string, value: StoredQueuedRequest): Promise<void> {
-    await writeJsonAtomic(queuedRequestPath(projectId, runId), value)
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) throw new Error('Run not found.')
+    await writeJsonAtomic(queuedRequestPath(projectId, threadId, runId), value)
   }
 
   async function readQueuedRequest(projectId: string, runId: string): Promise<StoredQueuedRequest | null> {
-    return await readJson<StoredQueuedRequest>(queuedRequestPath(projectId, runId))
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) return null
+    return await readJson<StoredQueuedRequest>(queuedRequestPath(projectId, threadId, runId))
   }
 
   async function deleteQueuedRequest(projectId: string, runId: string): Promise<void> {
-    await queueWrite(queuedRequestPath(projectId, runId), async () => {
-      await fs.rm(queuedRequestPath(projectId, runId), { force: true })
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) return
+    const target = queuedRequestPath(projectId, threadId, runId)
+    await queueWrite(target, async () => {
+      await fs.rm(target, { force: true })
     })
-  }
-
-  /** 图片附件落在 run 目录下，消息/上下文只存路径；返回绝对路径。 */
-  async function saveImageAttachment(projectId: string, runId: string, attachment: { id: string; mimeType: string; dataUrl: string }): Promise<string> {
-    const { buffer, extension } = decodeImageAttachment(attachment)
-    const dir = path.join(runDir(projectId, runId), 'attachments')
-    await fs.mkdir(dir, { recursive: true })
-    const filePath = path.join(dir, `${safePathSegment(attachment.id, 'image')}.${extension}`)
-    await fs.writeFile(filePath, buffer)
-    return filePath
   }
 
   /**
    * 会话级图片附件：历史的 messages/context/journal 只引用路径，图片必须活得比单次 run 久，
-   * 因此落在 threads/<project>/<threadId>/attachments 而不是 run 目录。
+   * 因此落在 threads/<project>/<threadId>/attachments。
    */
   async function saveThreadImageAttachment(projectId: string, threadId: string, attachment: { id: string; mimeType: string; dataUrl: string }): Promise<string> {
     const { buffer, extension } = decodeImageAttachment(attachment)
@@ -262,10 +443,12 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
   }
 
   return {
-    runDir,
     threadDir,
+    legacyRunsRoot,
+    rememberRunThread,
     createRun,
     saveRunRecord,
+    appendRunChange,
     readRunRecord,
     saveMessages,
     readMessages,
@@ -281,7 +464,6 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
     saveQueuedRequest,
     readQueuedRequest,
     deleteQueuedRequest,
-    saveImageAttachment,
     saveThreadImageAttachment,
   }
 }

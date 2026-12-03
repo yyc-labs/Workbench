@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, FileText, FolderTree, Image, ListTodo, ListTree, Loader2, PencilLine, Play, ScrollText, Search, Square, Terminal } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
 import { localAgentToolStatusKey } from './agent.ui'
@@ -45,11 +45,21 @@ function formatToolDuration(durationMs: number): string {
   return `${Math.floor(durationMs / 60_000)}m ${Math.round((durationMs % 60_000) / 1000)}s`
 }
 
-export function AgentToolCard({ tool, flat = false }: { tool: LocalAgentToolInfo; flat?: boolean }) {
+export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAgentToolInfo; startedAt?: number; flat?: boolean }) {
   const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
   const Icon = toolIcon(tool.name)
   const hasDetail = Boolean(tool.detail)
+  // 运行中的卡没有 durationMs：按消息创建时间本地走表，让用户知道已经跑了多久。
+  const ticking = tool.status === 'running' && startedAt !== undefined
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!ticking) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 100)
+    return () => window.clearInterval(timer)
+  }, [ticking])
+  const elapsedMs = typeof tool.durationMs === 'number' ? tool.durationMs : ticking ? Math.max(0, now - (startedAt ?? now)) : null
   return (
     <div className={flat ? 'rounded-[12px] bg-[color:var(--color-accent)]/30' : 'rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/60'}>
       <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left" onClick={() => hasDetail && setExpanded((current) => !current)} aria-expanded={hasDetail ? expanded : undefined}>
@@ -68,7 +78,7 @@ export function AgentToolCard({ tool, flat = false }: { tool: LocalAgentToolInfo
           {tool.summary ? <span className="mt-0.5 line-clamp-2 block text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.summary}</span> : null}
         </span>
         <span className="flex shrink-0 items-center gap-1 text-[10px] text-[color:var(--color-muted-foreground)]">
-          {typeof tool.durationMs === 'number' ? <span>{formatToolDuration(tool.durationMs)}</span> : null}
+          {elapsedMs !== null ? <span className={`tabular-nums${ticking ? ' text-[color:var(--color-primary)]' : ''}`}>{formatToolDuration(elapsedMs)}</span> : null}
           {hasDetail ? expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" /> : null}
         </span>
       </button>

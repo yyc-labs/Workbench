@@ -38,6 +38,8 @@ function entrySummary(entry: LocalAgentJournalEntry): string {
       return `${String(data.file ?? '')} ${String(data.message ?? '')}`.trim()
     case 'run.finished':
       return `${String(data.status ?? '')}${data.error ? ` · ${String(data.error)}` : ''}`
+    case 'run.interrupted':
+      return `${String(data.kind ?? '')}${typeof data.code === 'number' ? ` · code ${data.code}` : ''}`
     case 'run.undo':
       return `${Array.isArray(data.reverted) ? data.reverted.length : 0} reverted`
     default:

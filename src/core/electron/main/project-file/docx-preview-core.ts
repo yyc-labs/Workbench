@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import type { DocxPreviewErrorReason } from '../../../shared/types'
 
 /**
- * DOCX 高保真预览核心（18 号计划）：LibreOffice headless 转 PDF + 内容寻址缓存。
+ * DOCX 精准渲染核心（18 号计划）：LibreOffice headless 转 PDF + 内容寻址缓存。
  *
  * 本模块保持纯逻辑、零 Electron 依赖：文件系统、进程执行、引擎候选、限制值
  * 全部通过构造注入，主进程侧的 Electron 接线在 docx-preview-service.ts，

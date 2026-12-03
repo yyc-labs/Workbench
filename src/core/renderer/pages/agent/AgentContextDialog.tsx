@@ -13,9 +13,39 @@ function roleKey(role: LocalAgentChatMessage['role']): string {
   return `localAgent.contextView.roles.${role}`
 }
 
+/** 骨架卡的行宽，模拟不同消息的正文字数。 */
+const SKELETON_CARDS = [
+  ['94%', '86%', '62%'],
+  ['90%', '74%', '88%', '40%'],
+  ['96%', '58%'],
+  ['92%', '84%', '66%', '48%'],
+] as const
+
+function ContextMessagesSkeleton({ label }: { label: string }) {
+  return (
+    <div role="status" aria-label={label} className="flex flex-col gap-2">
+      {SKELETON_CARDS.map((lines, index) => (
+        <div key={lines.join('-')} className="rounded-[12px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/20 px-3 py-2">
+          <div className="flex items-center gap-2">
+            <span className="git-panel-skeleton h-3.5 w-12 rounded-full" />
+            <span className="git-panel-skeleton h-3 w-16 rounded-full" />
+            {index % 2 === 0 ? <span className="git-panel-skeleton h-3 w-24 rounded-full" /> : null}
+          </div>
+          <div className="mt-2.5 flex flex-col gap-1.5">
+            {lines.map((width) => (
+              <span key={width} className="git-panel-skeleton h-2.5 rounded-full" style={{ width }} />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function AgentContextDialog({ open, onClose, summary }: AgentContextDialogProps) {
   const { t } = useI18n()
   const [messages, setMessages] = useState<LocalAgentChatMessage[]>([])
+  const [delivered, setDelivered] = useState(true)
   const [loading, setLoading] = useState(false)
   const projectId = summary?.projectId
   const runId = summary?.id
@@ -26,11 +56,16 @@ export function AgentContextDialog({ open, onClose, summary }: AgentContextDialo
     setLoading(true)
     window.electronAPI
       .getLocalAgentRunContext(projectId, runId)
-      .then((list) => {
-        if (!cancelled) setMessages(list)
+      .then((view) => {
+        if (cancelled) return
+        setMessages(view.messages)
+        setDelivered(view.delivered)
       })
       .catch(() => {
-        if (!cancelled) setMessages([])
+        if (!cancelled) {
+          setMessages([])
+          setDelivered(true)
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -46,17 +81,18 @@ export function AgentContextDialog({ open, onClose, summary }: AgentContextDialo
 
   return (
     <ModalShell open={open} onClose={onClose} widthClassName="max-w-[860px]" ariaLabel={t('localAgent.contextView.title')}>
-      <div className="flex max-h-[min(80vh,780px)] flex-col">
+      <div className="flex h-[min(80vh,780px)] flex-col">
         <div className="border-b border-[color:var(--color-border)] px-5 py-4">
           <h2 className="text-lg font-semibold tracking-[-0.02em] text-[color:var(--color-foreground)]">{t('localAgent.contextView.title')}</h2>
           <p className="mt-1 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">
             {t('localAgent.contextView.hint')}
             {typeof sent === 'number' && typeof total === 'number' ? <span className={sent < total ? 'ml-1.5 text-[color:var(--color-warning)]' : 'ml-1.5'}>{t('localAgent.context.sentMessages', { sent: String(sent), total: String(total) })}</span> : null}
           </p>
+          {!loading && messages.length > 0 && !delivered ? <p className="mt-2 rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/30 px-3 py-2 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.contextView.undelivered')}</p> : null}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {loading ? (
-            <p className="py-8 text-center text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</p>
+            <ContextMessagesSkeleton label={t('common.loading')} />
           ) : messages.length === 0 ? (
             <p className="py-8 text-center text-xs text-[color:var(--color-muted-foreground)]">{active ? t('localAgent.contextView.pending') : t('localAgent.contextView.empty')}</p>
           ) : (

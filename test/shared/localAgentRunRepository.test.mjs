@@ -36,17 +36,16 @@ test('concurrent saves of the same run never fail on Windows rename races', asyn
     await repository.appendJournal('p1', 'run-1', 'run.started', { title: 't' })
 
     const messages = Array.from({ length: 40 }, (_, index) => ({ id: `m-${index}`, role: 'assistant', content: `第 ${index} 步`, at: index }))
-    // 并行工具调用的 updateMessage 会并发落盘同一个 messages.json。
+    // 并行工具调用的 updateMessage 会并发追加同一个会话的 messages.jsonl。
     await Promise.all(messages.map((message) => repository.saveMessages('p1', 'run-1', [message])))
     await Promise.all(Array.from({ length: 20 }, () => repository.saveRunRecord(summary(), [])))
 
     const stored = await repository.readMessages('p1', 'run-1')
-    assert.equal(stored.length, 1)
-    assert.equal(stored[0].role, 'assistant')
-    assert.ok(stored[0].id.startsWith('m-'))
+    assert.equal(stored.length, 40)
+    assert.deepEqual(new Set(stored.map((message) => message.id)).size, 40)
 
-    const runDir = repository.runDir('p1', 'run-1')
-    const entries = await fs.readdir(runDir)
+    const threadDir = repository.threadDir('p1', 'run-1')
+    const entries = await fs.readdir(threadDir)
     assert.deepEqual(
       entries.filter((entry) => entry.includes('.tmp-')),
       [],
@@ -56,15 +55,14 @@ test('concurrent saves of the same run never fail on Windows rename races', asyn
   }
 })
 
-test('thread image attachments live outside the run directory so history keeps working', async () => {
+test('thread image attachments live in the thread directory so history keeps working', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
   try {
     const repository = createLocalAgentRunRepository(() => root)
     const dataUrl = `data:image/png;base64,${Buffer.from([1, 2, 3, 4]).toString('base64')}`
     const filePath = await repository.saveThreadImageAttachment('p1', 'thread-1', { id: 'img-a', mimeType: 'image/png', dataUrl })
 
-    assert.ok(filePath.startsWith(repository.threadDir('p1', 'thread-1')))
-    assert.ok(!filePath.startsWith(repository.runDir('p1', 'run-1')))
+    assert.ok(filePath.startsWith(path.join(repository.threadDir('p1', 'thread-1'), 'attachments')))
     const bytes = await fs.readFile(filePath)
     assert.deepEqual([...bytes], [1, 2, 3, 4])
 
@@ -81,6 +79,7 @@ test('session history keeps resolving thread image attachments after a restart',
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
   try {
     const repository = createLocalAgentRunRepository(() => root)
+    await repository.createRun({ summary: summary(), changes: [] })
     const filePath = await repository.saveThreadImageAttachment('p1', 'thread-1', { id: 'img-a', mimeType: 'image/png', dataUrl: `data:image/png;base64,${Buffer.from([7, 7, 7]).toString('base64')}` })
     await repository.saveMessages('p1', 'run-1', [{ id: 'user-1', role: 'user', content: '', at: 1, attachments: [{ id: 'img-a', name: 'a.png', mimeType: 'image/png', width: 1, height: 1, path: filePath }] }])
 

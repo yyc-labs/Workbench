@@ -18,14 +18,15 @@ export function AgentToolRunGroup({ messages, active = false }: AgentToolRunGrou
   const runningTools = tools.filter((tool) => tool.status === 'running' || tool.status === 'waiting-approval')
   const running = runningTools.length > 0
   const [open, setOpen] = useState(running)
-  const userToggledRef = useRef(false)
+  // 只记“用户手动收起”：收起后不再自动展开；用户再展开则恢复默认开合逻辑。
+  const userCollapsedRef = useRef(false)
 
   useEffect(() => {
+    if (userCollapsedRef.current) return
     if (running) {
       setOpen(true)
       return
     }
-    if (userToggledRef.current) return
     // 运行未结束时不折叠：否则在下一步工具调用到达前会先收起再展开。
     if (active) return
     const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
@@ -40,8 +41,9 @@ export function AgentToolRunGroup({ messages, active = false }: AgentToolRunGrou
         type="button"
         className={`relative inline-flex max-w-full items-center gap-2 rounded-full px-2.5 py-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]/60 ${running ? 'agent-run-sweep overflow-hidden' : ''}`}
         onClick={() => {
-          userToggledRef.current = true
-          setOpen((current) => !current)
+          const next = !open
+          userCollapsedRef.current = !next
+          setOpen(next)
         }}
         aria-expanded={open}
       >
@@ -54,7 +56,7 @@ export function AgentToolRunGroup({ messages, active = false }: AgentToolRunGrou
       </button>
       <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
         <div className="min-h-0 overflow-hidden">
-          <div className="ml-4 mt-1.5 space-y-1.5 border-l border-[color:var(--color-border)] pl-3">{messages.map((message) => (message.tool ? <AgentToolCard key={message.id} tool={message.tool} flat /> : null))}</div>
+          <div className="ml-4 mt-1.5 space-y-1.5 border-l border-[color:var(--color-border)] pl-3">{messages.map((message) => (message.tool ? <AgentToolCard key={message.id} tool={message.tool} startedAt={message.at} flat /> : null))}</div>
         </div>
       </div>
     </div>

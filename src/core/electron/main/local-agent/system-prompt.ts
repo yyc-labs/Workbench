@@ -63,6 +63,7 @@ export async function buildLocalAgentSystemPrompt(projectPath: string, exclusion
     '',
     'Behaviour:',
     '- Batch independent read-only calls (list/read/search and app read tools) in a single response so they run in parallel.',
+    '- Batch writes in a single response: different files run in parallel, and multiple replace_in_file calls on the same file are applied in order (same read sha). Prefer one write per file and combine same-file edits into one edits array.',
     '- For tasks with three or more distinct steps, publish a plan with update_plan first and refresh it as items finish, so the user can follow progress without reading the whole transcript.',
     '- Once you know which files matter, read all of them in one response instead of one file per step. Re-read a file only after you edited it or an edit failed.',
     '- Finish the planned edits before running checks, so each verification pass covers a whole batch of changes.',

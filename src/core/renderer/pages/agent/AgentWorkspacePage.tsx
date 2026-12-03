@@ -138,7 +138,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [activeThread, setActiveThread] = useState<ActiveThread | null>(null)
   const [modelId, setModelId] = useState('')
   const [startError, setStartError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
   const [journalOpen, setJournalOpen] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
@@ -154,6 +153,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [railExpandToken, setRailExpandToken] = useState(0)
   const [railCollapsed, setRailCollapsed] = useState(false)
   const [composerFocusToken, setComposerFocusToken] = useState(0)
+  // 输入框顶部右侧的复制入口：复制当前会话的落盘目录，供排查时直接定位。
+  const [storagePath, setStoragePath] = useState<string | null>(null)
   const filesFocusSeqRef = useRef(0)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const focusSearchFrameRef = useRef<number | null>(null)
@@ -185,6 +186,27 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const expectedKey = activeThread ? localAgentThreadKey(activeThread.projectId, activeThread.threadId) : null
   const activeTurns = expectedKey && threadKey === expectedKey ? threadTurns : []
   const latestTurn = activeTurns[activeTurns.length - 1] ?? null
+  const latestRunId = latestTurn?.summary.id ?? null
+  const activeProjectIdForStorage = activeThread?.projectId ?? null
+  const activeThreadIdForStorage = activeThread?.threadId ?? null
+  useEffect(() => {
+    if (!activeProjectIdForStorage || !latestRunId) {
+      setStoragePath(null)
+      return
+    }
+    let cancelled = false
+    void window.electronAPI
+      .getLocalAgentStoragePaths(activeProjectIdForStorage, activeThreadIdForStorage)
+      .then((paths) => {
+        if (!cancelled) setStoragePath(paths.threadDir ?? paths.runDir)
+      })
+      .catch(() => {
+        if (!cancelled) setStoragePath(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeProjectIdForStorage, activeThreadIdForStorage, latestRunId])
   const pendingKey = activeThread ? localAgentPendingKey(activeThread.projectId, activeThread.threadId) : null
   const queuedMessages = pendingKey ? (pendingMessages[pendingKey] ?? EMPTY_QUEUED_MESSAGES) : EMPTY_QUEUED_MESSAGES
 
@@ -230,6 +252,19 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           status: turn.summary.status,
           durationMs: turn.summary.endedAt ? Math.max(0, turn.summary.endedAt - turn.summary.startedAt) : null,
           modelCalls: turn.summary.usage?.calls ?? turn.messages.filter((message) => message.role === 'assistant').length,
+          ...(turn.summary.status === 'failed'
+            ? {
+                failure: {
+                  status: turn.summary.status,
+                  error: turn.summary.error,
+                  ...(turn.summary.errorCode ? { errorCode: turn.summary.errorCode } : {}),
+                  ...(typeof turn.summary.retryAttempts === 'number' ? { retryAttempts: turn.summary.retryAttempts } : {}),
+                  step: turn.summary.step,
+                  changeCount: turn.summary.changeCount,
+                  notDelivered: !turn.messages.some((message) => message.role === 'assistant' || message.role === 'tool'),
+                },
+              }
+            : {}),
         }
       }),
     [activeTurns],
@@ -257,7 +292,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     queuedMessages,
     composerDraftKey,
     setStartError,
-    setNotice,
     onStarted: onRunStarted,
   })
   const displayDetail = appendEchoMessage(mergedDetail, echoMessage)
@@ -279,7 +313,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           : starting
             ? t('localAgent.requirements.startingHint')
             : null
-  const contextBudget = resolveLocalAgentContextBudget(config.models.find((model) => model.id === modelId)?.contextWindow).usableTokens
+  const contextBudget = resolveLocalAgentContextBudget(config.models.find((model) => model.id === modelId)?.contextWindow)
   const contextTokens = activeThreadSummary?.contextTokens ?? latestTurn?.summary.contextTokens ?? null
   const contextBreakdown = latestTurn?.summary.contextBreakdown ?? null
   // 运行摘要放到输入框项目名同一行右侧（模型名不再显示）。
@@ -302,7 +336,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     setActiveThread(null)
     setPrompt('')
     setStartError(null)
-    setNotice(null)
     clearEcho()
     if (fixedProjectId) void loadRuns(fixedProjectId)
   }, [isGlobal, fixedProjectId, loadRuns, clearEcho, setPrompt])
@@ -370,7 +403,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const resetComposerState = useCallback(() => {
     setPrompt('')
     setStartError(null)
-    setNotice(null)
     clearEcho()
   }, [setPrompt, clearEcho])
 
@@ -561,11 +593,13 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     setUndoBusy(false)
     setUndoOpen(false)
     if (!result.ok) {
-      setNotice(result.error ? t('localAgent.undoFailed', { error: result.error }) : t('localAgent.undoNothing'))
+      if (result.error) toast.warning(t('localAgent.undoFailed', { error: result.error }))
+      else toast.info(t('localAgent.undoNothing'))
       return
     }
     const skipped = result.skipped.length > 0 ? ` · ${t('localAgent.undoSkipped', { count: String(result.skipped.length) })}` : ''
-    setNotice(result.reverted.length === 0 ? t('localAgent.undoNothing') : `${t('localAgent.undoDone', { count: String(result.reverted.length) })}${skipped}`)
+    if (result.reverted.length === 0) toast.info(t('localAgent.undoNothing'))
+    else toast.success(`${t('localAgent.undoDone', { count: String(result.reverted.length) })}${skipped}`)
   }, [chatProjectId, latestTurn, undoRun, t])
 
   // 对话区域右键：打开当前会话所属项目的右键卡片（输入框/侧栏不受影响）。
@@ -638,7 +672,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       clearEcho()
     }
     setStartError(null)
-    setNotice(null)
     const demoProjectId = currentProjectId ?? ''
     const demoProjectPath = currentProjectId ? (projectById.get(currentProjectId)?.path ?? '') : ''
     startAgentDemo({
@@ -696,6 +729,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const composerElement = (
     <AgentComposer
       projectName={composerProjectName}
+      projectPath={chatProject?.path ?? null}
+      storagePath={storagePath}
       value={prompt}
       onChange={setPrompt}
       {...composerAttachmentProps}
@@ -727,8 +762,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       onQueuedRetry={(id) => {
         if (pendingKey) updateQueuedMessage(pendingKey, id, { error: undefined })
       }}
-      onQueuedEdit={(id, next) => {
-        if (pendingKey) updateQueuedMessage(pendingKey, id, { prompt: next })
+      onQueuedEdit={(id, patch) => {
+        if (pendingKey) updateQueuedMessage(pendingKey, id, patch)
       }}
       onQueuedMove={(fromId, toId) => {
         if (pendingKey) moveQueuedMessage(pendingKey, fromId, toId)
@@ -742,7 +777,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       onCompressContext={handleCompressContext}
       compressingContext={compressingContext}
       canCompressContext={Boolean(latestTurn && !active)}
-      contextBudget={contextBudget}
+      contextBudget={contextBudget.usableTokens}
+      contextWindow={contextBudget.window}
+      contextCompressThresholdPercent={config.compression.enabled ? config.compression.thresholdPercent : undefined}
       sentMessages={latestTurn?.summary.sentMessages}
       totalMessages={latestTurn?.summary.totalMessages}
       autoFocus={!activeThread}
@@ -830,6 +867,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               <AgentComposer
                 demoMode
                 projectName={t('localAgent.demo.title')}
+                projectPath={chatProject?.path ?? null}
                 value={prompt}
                 onChange={setPrompt}
                 attachments={attachments}
@@ -837,10 +875,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 onRemoveAttachment={composerAttachmentProps.onRemoveAttachment}
                 queuedMessages={demoQueuedMessages}
                 sendWhileRunning="queue"
-                queueModeText={t('localAgent.demo.queueMode')}
                 placeholderOverride={t('localAgent.demo.queuePlaceholder')}
                 onQueuedRemove={(id) => removeQueuedMessage(AGENT_DEMO_QUEUE_KEY, id)}
-                onQueuedEdit={(id, next) => updateQueuedMessage(AGENT_DEMO_QUEUE_KEY, id, { prompt: next })}
+                onQueuedEdit={(id, patch) => updateQueuedMessage(AGENT_DEMO_QUEUE_KEY, id, patch)}
                 onQueuedMove={(fromId, toId) => moveQueuedMessage(AGENT_DEMO_QUEUE_KEY, fromId, toId)}
                 onSend={handleDemoSend}
                 onStop={() => undefined}
@@ -872,14 +909,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               onOpenStats={() => setStatsOpen(true)}
               onUndo={() => setUndoOpen(true)}
             />
-            {notice ? (
-              <div className="flex items-center justify-between gap-2 border-b border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40 px-6 py-2 text-[11px] text-[color:var(--color-foreground)]">
-                <span className="min-w-0 truncate">{notice}</span>
-                <button type="button" className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]" onClick={() => setNotice(null)} aria-label={t('common.close')}>
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            ) : null}
             <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>
               <AgentConversation
                 detail={displayDetail}
@@ -907,7 +936,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               {approval?.kind === 'question' ? <AgentQuestionPanel key={approval.id} request={approval} onDecision={handleApprovalDecision} /> : null}
               <AgentQueueRail projectId={chatProjectId} onSelectThread={(threadId) => void openThreadById(threadId)} />
               <AgentPlanBar plan={planSource?.plan ?? null} active={planSource ? isLocalAgentRunActive(planSource.status) : false} />
-              {composerElement}
+              {/* 提问卡出现时隐藏输入框，把纵向空间留给问题与对话。 */}
+              {approval?.kind === 'question' ? null : composerElement}
             </div>
           </>
         ) : pendingDetail ? (

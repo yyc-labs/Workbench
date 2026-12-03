@@ -1,5 +1,6 @@
 import type { StateCreator } from 'zustand'
 import { type LocalAgentRunDetail, type LocalAgentRunEvent, type LocalAgentRunStatus, type LocalAgentRunSummary, type LocalAgentStartRunRequest, type LocalAgentStartRunResult, type LocalAgentUndoResult, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
+import { loadPersistedAgentSendQueue, persistAgentSendQueue } from '../lib/agentSendQueueStorage'
 import type { AppState } from './appStore.types'
 
 export type LocalAgentSlice = Pick<
@@ -13,6 +14,7 @@ export type LocalAgentSlice = Pick<
   | 'localAgentQueueByProjectId'
   | 'localAgentCompressProgress'
   | 'localAgentPendingMessages'
+  | 'localAgentRetryByRunId'
   | 'enqueueLocalAgentMessage'
   | 'prependLocalAgentMessage'
   | 'moveLocalAgentQueuedMessage'
@@ -112,6 +114,8 @@ function statusPatchFromEvent(event: Extract<LocalAgentRunEvent, { kind: 'status
   const patch: Partial<LocalAgentRunSummary> = { status: event.status }
   if (typeof event.step === 'number') patch.step = event.step
   if (event.error !== undefined) patch.error = event.error
+  if (event.errorCode !== undefined) patch.errorCode = event.errorCode
+  if (typeof event.retryAttempts === 'number') patch.retryAttempts = event.retryAttempts
   if (typeof event.changeCount === 'number') patch.changeCount = event.changeCount
   if (event.contextTokens !== undefined) patch.contextTokens = event.contextTokens
   if (event.contextBreakdown !== undefined) patch.contextBreakdown = event.contextBreakdown
@@ -131,7 +135,8 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
   localAgentBusyProjectId: null,
   localAgentQueueByProjectId: {},
   localAgentCompressProgress: null,
-  localAgentPendingMessages: {},
+  localAgentPendingMessages: loadPersistedAgentSendQueue(),
+  localAgentRetryByRunId: {},
 
   loadLocalAgentConfig: async () => {
     const config = await window.electronAPI.getLocalAgentConfig()
@@ -196,42 +201,45 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
 
   enqueueLocalAgentMessage: (message) => {
     const key = localAgentPendingKey(message.projectId, message.threadId)
-    set((state) => ({
-      localAgentPendingMessages: { ...state.localAgentPendingMessages, [key]: [...(state.localAgentPendingMessages[key] ?? []), message] },
-    }))
+    const pending = get().localAgentPendingMessages
+    const next = { ...pending, [key]: [...(pending[key] ?? []), message] }
+    set({ localAgentPendingMessages: next })
+    persistAgentSendQueue(next)
   },
 
   prependLocalAgentMessage: (message) => {
     const key = localAgentPendingKey(message.projectId, message.threadId)
-    set((state) => ({
-      localAgentPendingMessages: { ...state.localAgentPendingMessages, [key]: [message, ...(state.localAgentPendingMessages[key] ?? [])] },
-    }))
+    const pending = get().localAgentPendingMessages
+    const next = { ...pending, [key]: [message, ...(pending[key] ?? [])] }
+    set({ localAgentPendingMessages: next })
+    persistAgentSendQueue(next)
   },
 
   moveLocalAgentQueuedMessage: (key, fromId, toId) => {
-    set((state) => {
-      const list = state.localAgentPendingMessages[key]
-      if (!list) return state
-      const from = list.findIndex((item) => item.id === fromId)
-      const to = list.findIndex((item) => item.id === toId)
-      if (from < 0 || to < 0 || from === to) return state
-      const next = [...list]
-      const [moved] = next.splice(from, 1)
-      next.splice(to, 0, moved)
-      return { localAgentPendingMessages: { ...state.localAgentPendingMessages, [key]: next } }
-    })
+    const pending = get().localAgentPendingMessages
+    const list = pending[key]
+    if (!list) return
+    const from = list.findIndex((item) => item.id === fromId)
+    const to = list.findIndex((item) => item.id === toId)
+    if (from < 0 || to < 0 || from === to) return
+    const nextList = [...list]
+    const [moved] = nextList.splice(from, 1)
+    nextList.splice(to, 0, moved)
+    const next = { ...pending, [key]: nextList }
+    set({ localAgentPendingMessages: next })
+    persistAgentSendQueue(next)
   },
 
   removeLocalAgentQueuedMessage: (key, id) => {
-    set((state) => {
-      const list = state.localAgentPendingMessages[key]
-      if (!list) return state
-      const next = list.filter((item) => item.id !== id)
-      const map = { ...state.localAgentPendingMessages }
-      if (next.length > 0) map[key] = next
-      else delete map[key]
-      return { localAgentPendingMessages: map }
-    })
+    const pending = get().localAgentPendingMessages
+    const list = pending[key]
+    if (!list) return
+    const nextList = list.filter((item) => item.id !== id)
+    const next = { ...pending }
+    if (nextList.length > 0) next[key] = nextList
+    else delete next[key]
+    set({ localAgentPendingMessages: next })
+    persistAgentSendQueue(next)
   },
 
   takeLocalAgentQueuedMessage: (key) => {
@@ -242,13 +250,12 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
   },
 
   updateLocalAgentQueuedMessage: (key, id, patch) => {
-    set((state) => {
-      const list = state.localAgentPendingMessages[key]
-      if (!list) return state
-      return {
-        localAgentPendingMessages: { ...state.localAgentPendingMessages, [key]: list.map((item) => (item.id === id ? { ...item, ...patch } : item)) },
-      }
-    })
+    const pending = get().localAgentPendingMessages
+    const list = pending[key]
+    if (!list) return
+    const next = { ...pending, [key]: list.map((item) => (item.id === id ? { ...item, ...patch } : item)) }
+    set({ localAgentPendingMessages: next })
+    persistAgentSendQueue(next)
   },
 
   refreshLocalAgentQueue: async (projectId) => {
@@ -312,12 +319,29 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
         return { localAgentCompressProgress: { projectId: event.projectId, threadId: event.threadId, content: event.content } }
       }
 
+      if (event.kind === 'retry') {
+        return {
+          localAgentRetryByRunId: {
+            ...state.localAgentRetryByRunId,
+            [event.runId]: {
+              attempt: event.attempt,
+              maxRetries: event.maxRetries,
+              delayMs: event.delayMs,
+              errorCode: event.errorCode,
+              until: event.delayMs > 0 ? Date.now() + event.delayMs : null,
+            },
+          },
+        }
+      }
+
       if (event.kind === 'status') {
         const patch = statusPatchFromEvent(event)
         // 队列镜像随状态事件维护：queued 入列，离开 queued 即出列（终态/派发都覆盖）。
         const queue = state.localAgentQueueByProjectId[event.projectId] ?? []
         const nextQueue = event.status === 'queued' ? (queue.includes(event.runId) ? queue : [...queue, event.runId]) : queue.filter((item) => item !== event.runId)
         const queueChanged = nextQueue !== queue
+        // 任何状态推进都意味着重连等待结束（成功继续或被终态接管）。
+        const retryMap = event.runId in state.localAgentRetryByRunId ? Object.fromEntries(Object.entries(state.localAgentRetryByRunId).filter(([id]) => id !== event.runId)) : state.localAgentRetryByRunId
         return {
           localAgentRuns: patchRunList(state.localAgentRuns, event.runId, patch),
           localAgentRunsByProjectId: {
@@ -326,18 +350,23 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
           },
           localAgentThreadTurns: threadMatches ? patchThreadTurns(state.localAgentThreadTurns, event.runId, patch) : state.localAgentThreadTurns,
           localAgentQueueByProjectId: queueChanged ? { ...state.localAgentQueueByProjectId, [event.projectId]: nextQueue } : state.localAgentQueueByProjectId,
+          ...(retryMap !== state.localAgentRetryByRunId ? { localAgentRetryByRunId: retryMap } : {}),
         }
       }
 
       if (event.kind === 'message') {
+        const retryMap = event.runId in state.localAgentRetryByRunId ? Object.fromEntries(Object.entries(state.localAgentRetryByRunId).filter(([id]) => id !== event.runId)) : state.localAgentRetryByRunId
         return {
           localAgentThreadTurns: threadMatches ? upsertThreadMessage(state.localAgentThreadTurns, event.runId, event.message) : state.localAgentThreadTurns,
+          ...(retryMap !== state.localAgentRetryByRunId ? { localAgentRetryByRunId: retryMap } : {}),
         }
       }
 
       if (event.kind === 'message-delta') {
+        const retryMap = event.runId in state.localAgentRetryByRunId ? Object.fromEntries(Object.entries(state.localAgentRetryByRunId).filter(([id]) => id !== event.runId)) : state.localAgentRetryByRunId
         return {
           localAgentThreadTurns: threadMatches ? patchStreamingMessage(state.localAgentThreadTurns, event.runId, event) : state.localAgentThreadTurns,
+          ...(retryMap !== state.localAgentRetryByRunId ? { localAgentRetryByRunId: retryMap } : {}),
         }
       }
 
@@ -345,5 +374,5 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
     })
   },
 
-  clearLocalAgentThread: () => set({ localAgentThreadTurns: [], localAgentThreadKey: null }),
+  clearLocalAgentThread: () => set({ localAgentThreadTurns: [], localAgentThreadKey: null, localAgentRetryByRunId: {} }),
 })

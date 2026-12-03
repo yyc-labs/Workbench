@@ -1,14 +1,17 @@
-import { AlertCircle, ArrowDown, BotMessageSquare, Check, ChevronDown, Copy, FileText, Folder, Loader2, Pencil } from 'lucide-react'
+import { AlertCircle, ArrowDown, BotMessageSquare, Check, ChevronDown, Copy, FileText, Folder, Loader2, Pencil, RefreshCw } from 'lucide-react'
 import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { parseLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
+import { useAppStore } from '../../stores/appStore'
+import type { LocalAgentRetryState } from '../../stores/appStore.types'
 import { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
 import { AgentImageLightbox } from './AgentImageLightbox'
 import { AgentTurnSegment, type AgentTurnSegmentMeta } from './AgentTurnSegment'
-import { AgentTurnTimeline, type AgentTurnTimelineItem } from './AgentTurnTimeline'
+import { AgentTurnTimeline, type AgentTurnFailure, type AgentTurnTimelineItem } from './AgentTurnTimeline'
 import { formatAgentMessageTime } from './agent.ui'
 
 type AgentConversationProps = {
@@ -197,6 +200,86 @@ function CompressDivider({ message, components, previewRootRef }: { message: Loc
   )
 }
 
+/** 旧记录没有 errorCode：按错误原文尽力归类（网络/超时），其余交给通用文案。 */
+function deriveErrorCode(errorCode: string | undefined, error: string | null | undefined): string | undefined {
+  if (errorCode) return errorCode
+  const text = error?.toLowerCase() ?? ''
+  if (!text) return undefined
+  if (/fetch failed|econnreset|econnrefused|etimedout|enotfound|socket hang up|getaddrinfo|eai_again|network/.test(text)) return 'network'
+  if (/timed?\s?out|timeout/.test(text)) return 'timeout'
+  return undefined
+}
+
+/** 单轮失败卡：紧跟在失败轮次的产出之后渲染（成功的历史轮次不受影响）。 */
+function TurnFailureBlock({ failure, durationMs }: { failure: AgentTurnFailure; durationMs: number | null }) {
+  const { t } = useI18n()
+  const interruption = parseLocalAgentRunInterruption(failure.error)
+  const text = (() => {
+    const error = failure.error
+    if (!error) return ''
+    if (interruption?.kind === 'app-restart') return t('localAgent.runError.appRestart')
+    if (interruption?.kind === 'worker-exit') {
+      return typeof interruption.code === 'number' ? t('localAgent.runError.workerExit', { code: String(interruption.code) }) : t('localAgent.runError.workerExitUnknown')
+    }
+    return error
+  })()
+  const duration = (() => {
+    if (durationMs === null) return ''
+    const totalSeconds = Math.max(0, Math.round(durationMs / 1000))
+    const minutes = Math.floor(totalSeconds / 60)
+    const seconds = totalSeconds % 60
+    return minutes > 0 ? t('localAgent.messageMeta.durationMinutes', { minutes: String(minutes), seconds: String(seconds) }) : t('localAgent.messageMeta.durationSeconds', { seconds: String(seconds) })
+  })()
+  const hasProgress = failure.step > 0 || failure.changeCount > 0
+  // 失败标题按分类本地化；未知/旧记录仍回落到通用「运行失败」。
+  const code = deriveErrorCode(failure.errorCode, failure.error)
+  const titleKey = interruption ? 'localAgent.runInterrupted' : code ? `localAgent.runFailure.${code}` : 'localAgent.runFailed'
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[color:var(--color-destructive)]">
+        <AlertCircle className="h-3.5 w-3.5" strokeWidth={1.8} />
+        {t(titleKey)}
+      </span>
+      <p className="whitespace-pre-wrap break-words text-sm leading-7 text-[color:var(--color-foreground)]">{text}</p>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[color:var(--color-muted-foreground)]">
+        {hasProgress ? (
+          <>
+            <span>{t('localAgent.stepProgress', { current: String(failure.step) })}</span>
+            <span>{t('localAgent.changeCount', { count: String(failure.changeCount) })}</span>
+          </>
+        ) : (
+          <span>{t('localAgent.runFailureMeta.none')}</span>
+        )}
+        {(failure.retryAttempts ?? 0) > 0 ? <span>{t('localAgent.runFailure.retried', { count: String(failure.retryAttempts) })}</span> : null}
+        {duration ? <span>{t('localAgent.runFailureMeta.duration', { duration })}</span> : null}
+      </div>
+      {failure.notDelivered ? <span className="text-[10.5px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.runFailure.notDelivered')}</span> : null}
+    </div>
+  )
+}
+
+/** 自动重连状态行：自己走秒，避免每 250ms 触发整个对话重渲染。 */
+function AgentRetryLine({ retry }: { retry: LocalAgentRetryState }) {
+  const { t } = useI18n()
+  const { until } = retry
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!until) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 250)
+    return () => window.clearInterval(timer)
+  }, [until])
+  const remaining = until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0
+  return (
+    <div className={`relative inline-flex max-w-full items-center gap-2 self-start rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-card)]/70 px-3 py-1.5 text-[11px] text-[color:var(--color-muted-foreground)] ${remaining > 0 ? 'agent-run-sweep overflow-hidden' : ''}`}>
+      <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[color:var(--color-primary)] [animation-duration:1.6s]" strokeWidth={1.8} />
+      <span className="shrink-0 font-medium text-[color:var(--color-foreground)]">{t(`localAgent.retry.reason.${retry.errorCode}`)}</span>
+      <span className="h-2.5 w-px shrink-0 bg-[color:var(--color-border)]" aria-hidden="true" />
+      <span className="min-w-0 truncate tabular-nums">{remaining > 0 ? t('localAgent.retry.waiting', { seconds: String(remaining), attempt: String(retry.attempt), max: String(retry.maxRetries) }) : t('localAgent.retry.connecting', { attempt: String(retry.attempt), max: String(retry.maxRetries) })}</span>
+    </div>
+  )
+}
+
 export function AgentConversation({ detail, projectPath, approvalPending = false, pendingReply = false, pendingMessageId = null, timeline, onOpenFile, railCollapsed = false, onEditUserMessage }: AgentConversationProps) {
   const { t } = useI18n()
   const themeMode = useEffectiveTheme()
@@ -214,7 +297,15 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     for (const item of timeline ?? []) map.set(item.anchorMessageId, { status: item.status, durationMs: item.durationMs, modelCalls: item.modelCalls })
     return map
   }, [timeline])
+  // 失败卡跟着失败的那一轮走：中间轮失败、后面的轮次成功时也能就地看到原因。
+  const turnFailureByAnchor = useMemo(() => {
+    const map = new Map<string, { failure: AgentTurnFailure; durationMs: number | null }>()
+    for (const item of timeline ?? []) if (item.failure) map.set(item.anchorMessageId, { failure: item.failure, durationMs: item.durationMs })
+    return map
+  }, [timeline])
   const status = detail?.summary.status
+  // 自动重连只作用于当前展示的这一轮 run；收到消息/状态推进后由 store 清除。
+  const retryState = useAppStore((s) => (detail ? s.localAgentRetryByRunId[detail.summary.id] : undefined))
 
   useEffect(() => {
     const element = scrollRef.current
@@ -334,28 +425,53 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
       }
     : null
   const runActive = status === 'running' || status === 'waiting-approval'
+  // 失败轮次里的遗留工具态按 interrupted 展示：按轮判定，不依赖整个对话的最新状态。
+  const failedMessageIds = new Set<string>()
+  let trackingAnchor: string | null = null
+  for (const message of detail.messages) {
+    if (message.role === 'user') {
+      trackingAnchor = message.id
+      continue
+    }
+    if (message.role === 'system') {
+      trackingAnchor = null
+      continue
+    }
+    if (trackingAnchor && turnFailureByAnchor.has(trackingAnchor)) failedMessageIds.add(message.id)
+  }
 
   const blocks: ReactNode[] = []
   // update_plan 只作为输入框上方的计划条展示，不进对话流；计数与工具分组一并排除。
-  const visibleMessages = detail.messages.filter((message) => !(message.role === 'tool' && message.tool?.name === 'update_plan'))
+  const visibleMessages = detail.messages
+    .filter((message) => !(message.role === 'tool' && message.tool?.name === 'update_plan'))
+    .map((message) => ((failedMessageIds.has(message.id) || (!timeline?.length && status === 'failed')) && message.tool && (message.tool.status === 'running' || message.tool.status === 'waiting-approval') ? { ...message, tool: { ...message.tool, status: 'interrupted' as const } } : message))
   const trailingVisibleId = visibleMessages[visibleMessages.length - 1]?.id
+  const renderTurnFailure = (anchorId: string | null): ReactNode => {
+    if (!anchorId) return null
+    const hit = turnFailureByAnchor.get(anchorId)
+    return hit ? <TurnFailureBlock key={`failure-${anchorId}`} failure={hit.failure} durationMs={hit.durationMs} /> : null
+  }
   // 一个用户轮内的助手产出合并成一段：正文前的思考与工具都收进同一折叠。
   const flushSegment = (segment: LocalAgentMessage[], meta: AgentTurnSegmentMeta | null, anchorId: string | null) => {
-    if (segment.length === 0) return
-    const isTrailing = segment[segment.length - 1].id === trailingVisibleId
-    blocks.push(
-      <AgentTurnSegment
-        key={`turn-${segment[0].id}`}
-        messages={segment}
-        components={components}
-        previewRootRef={scrollRef}
-        trailing={isTrailing}
-        live={isTrailing && runActive && !approvalPending}
-        streamTool={isTrailing ? streamToolInfo : null}
-        meta={meta}
-        forceMeta={anchorId !== null && anchorId === locatedMessageId}
-      />,
-    )
+    if (segment.length > 0) {
+      const isTrailing = segment[segment.length - 1].id === trailingVisibleId
+      blocks.push(
+        <AgentTurnSegment
+          key={`turn-${segment[0].id}`}
+          messages={segment}
+          components={components}
+          previewRootRef={scrollRef}
+          trailing={isTrailing}
+          live={isTrailing && runActive && !approvalPending}
+          running={isTrailing && runActive}
+          streamTool={isTrailing ? streamToolInfo : null}
+          meta={meta}
+          forceMeta={anchorId !== null && anchorId === locatedMessageId}
+        />,
+      )
+    }
+    const failure = renderTurnFailure(anchorId)
+    if (failure) blocks.push(failure)
   }
   let segment: LocalAgentMessage[] = []
   let segmentMeta: AgentTurnSegmentMeta | null = null
@@ -381,22 +497,22 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     segment.push(message)
   }
   flushSegment(segment, segmentMeta, segmentAnchorId)
+  // 最新一轮失败若已就地渲染（timeline 提供了该轮失败信息），不再重复显示底部兜底卡。
+  const latestFailureInline = (timeline ?? []).some((item) => item.id === detail.summary.id && Boolean(item.failure))
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-6 py-6 [scrollbar-gutter:stable_both-edges]">
         <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
           {blocks}
-          {status === 'failed' && detail.summary.error ? (
-            <div className="flex flex-col gap-1.5 rounded-[18px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive)]/10 px-4 py-3">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[color:var(--color-destructive)]">
-                <AlertCircle className="h-3.5 w-3.5" strokeWidth={1.8} />
-                {t('localAgent.runFailed')}
-              </span>
-              <p className="whitespace-pre-wrap break-words text-sm leading-6 text-[color:var(--color-foreground)]">{detail.summary.error}</p>
-            </div>
+          {status === 'failed' && !latestFailureInline && detail.summary.error ? (
+            <TurnFailureBlock
+              failure={{ status: 'failed', error: detail.summary.error, errorCode: detail.summary.errorCode, retryAttempts: detail.summary.retryAttempts, step: detail.summary.step, changeCount: detail.summary.changeCount }}
+              durationMs={detail.summary.endedAt ? Math.max(0, detail.summary.endedAt - detail.summary.startedAt) : null}
+            />
           ) : null}
-          {!approvalPending && !streamTool && !streamingTail && (status === 'running' || pendingReply) ? (
+          {retryState && status === 'running' ? <AgentRetryLine retry={retryState} /> : null}
+          {!approvalPending && !streamTool && !streamingTail && !retryState && (status === 'running' || pendingReply) ? (
             <div className="agent-pending-reply flex min-w-0 items-center gap-2 text-[11px] text-[color:var(--color-muted-foreground)]">
               <span className="agent-pending-dots flex items-center gap-1" aria-hidden="true">
                 <span />

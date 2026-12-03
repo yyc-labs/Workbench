@@ -17,7 +17,7 @@ import {
   parseTokenField,
   readErrorMessage,
   resolveApiKey,
-  retryDelayMs,
+  resolveRetryPolicy,
   sleep,
 } from './providers/shared'
 
@@ -25,8 +25,6 @@ export type { ChatCompletionInput, ChatStreamToolCall, LlmChatMessage, LlmChatRe
 export { asRecord, createSseDataReader, LlmRequestError, logBodyExcerpt, parseMaybeJson, parseTokenField, readErrorMessage, resolveApiKey } from './providers/shared'
 
 const DEFAULT_TIMEOUT_MS = 180_000
-/** 仅「尚未收到任何流内容」的请求级失败才自动重试。 */
-const MAX_REQUEST_RETRIES = 2
 
 export function createChatStreamState() {
   return {
@@ -234,6 +232,7 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
   else input.signal.addEventListener('abort', onAbort, { once: true })
   const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   const startedAt = Date.now()
+  const { maxRetries, intervalMs } = resolveRetryPolicy(input.retry)
 
   const send = (includeUsageOption: boolean): Promise<Response> =>
     fetch(endpoint, {
@@ -253,6 +252,7 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
     })
 
   let retried = false
+  let retries = 0
   try {
     // 请求级重试只发生在「连接/状态」阶段；一旦进入流式（可能已有内容）就不再重发，避免内容拼接与工具歧义。
     let response: Response | null = null
@@ -262,9 +262,14 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
         attemptResponse = await send(true)
       } catch (error) {
         if (input.signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error
-        if (attempt < MAX_REQUEST_RETRIES) {
-          if ((await sleep(retryDelayMs(attempt, null), input.signal)) === 'aborted') throw error
+        if (attempt < maxRetries) {
+          const delayMs = intervalMs
+          input.onRetry?.({ attempt: attempt + 1, maxRetries, delayMs })
+          if ((await sleep(delayMs, input.signal)) === 'aborted') throw error
+          // 等待结束、真正发出下一次请求：通知界面从「Xs 后重连」切到「正在重连」。
+          input.onRetry?.({ attempt: attempt + 1, maxRetries, delayMs: 0 })
           retried = true
+          retries += 1
           continue
         }
         throw error
@@ -283,14 +288,19 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
         }
         raw = await attemptResponse.text()
       }
-      if (isRetryableStatus(attemptResponse.status) && attempt < MAX_REQUEST_RETRIES) {
-        if ((await sleep(retryDelayMs(attempt, attemptResponse.headers.get('retry-after')), input.signal)) === 'aborted') {
-          throw new LlmRequestError(readErrorMessage(parseMaybeJson(raw), attemptResponse.status), { kind: 'http', status: attemptResponse.status, retried, bodyExcerpt: logBodyExcerpt(raw), durationMs: Date.now() - startedAt })
+      if (isRetryableStatus(attemptResponse.status) && attempt < maxRetries) {
+        const retryAfter = Number(attemptResponse.headers.get('retry-after'))
+        const delayMs = attemptResponse.headers.get('retry-after') && Number.isFinite(retryAfter) && retryAfter >= 0 ? Math.min(10_000, Math.round(retryAfter * 1000)) : intervalMs
+        input.onRetry?.({ attempt: attempt + 1, maxRetries, delayMs, status: attemptResponse.status })
+        if ((await sleep(delayMs, input.signal)) === 'aborted') {
+          throw new LlmRequestError(readErrorMessage(parseMaybeJson(raw), attemptResponse.status), { kind: 'http', status: attemptResponse.status, retried, retries, bodyExcerpt: logBodyExcerpt(raw), durationMs: Date.now() - startedAt })
         }
+        input.onRetry?.({ attempt: attempt + 1, maxRetries, delayMs: 0, status: attemptResponse.status })
         retried = true
+        retries += 1
         continue
       }
-      throw new LlmRequestError(readErrorMessage(parseMaybeJson(raw), attemptResponse.status), { kind: 'http', status: attemptResponse.status, retried, bodyExcerpt: logBodyExcerpt(raw), durationMs: Date.now() - startedAt })
+      throw new LlmRequestError(readErrorMessage(parseMaybeJson(raw), attemptResponse.status), { kind: 'http', status: attemptResponse.status, retried, retries, bodyExcerpt: logBodyExcerpt(raw), durationMs: Date.now() - startedAt })
     }
 
     const contentType = response.headers.get('content-type') ?? ''
@@ -342,8 +352,8 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
       }
     } catch (error) {
       const streamedSomething = Boolean(state.content || state.reasoning || state.toolCalls.size)
-      if (input.signal.aborted) throw new LlmRequestError('cancelled', { kind: 'aborted', retried, durationMs: Date.now() - startedAt, partialStream: streamedSomething })
-      throw new LlmRequestError(error instanceof Error ? error.message : String(error), { kind: 'network', retried, durationMs: Date.now() - startedAt, partialStream: streamedSomething })
+      if (input.signal.aborted) throw new LlmRequestError('cancelled', { kind: 'aborted', retried, retries, durationMs: Date.now() - startedAt, partialStream: streamedSomething })
+      throw new LlmRequestError(error instanceof Error ? error.message : String(error), { kind: 'network', retried, retries, durationMs: Date.now() - startedAt, partialStream: streamedSomething })
     }
     // 收尾：补上流末尾没有换行的最后一行 data。
     feed('\n')
@@ -363,9 +373,9 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
   } catch (error) {
     if (error instanceof LlmRequestError) throw error
     const durationMs = Date.now() - startedAt
-    if (input.signal.aborted) throw new LlmRequestError('cancelled', { kind: 'aborted', retried, durationMs })
-    if (error instanceof Error && error.name === 'AbortError') throw new LlmRequestError(`model request timed out after ${Math.round((input.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000)}s`, { kind: 'timeout', retried, durationMs })
-    throw new LlmRequestError(error instanceof Error ? error.message : String(error), { kind: 'network', retried, durationMs })
+    if (input.signal.aborted) throw new LlmRequestError('cancelled', { kind: 'aborted', retried, retries, durationMs })
+    if (error instanceof Error && error.name === 'AbortError') throw new LlmRequestError(`model request timed out after ${Math.round((input.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000)}s`, { kind: 'timeout', retried, retries, durationMs })
+    throw new LlmRequestError(error instanceof Error ? error.message : String(error), { kind: 'network', retried, retries, durationMs })
   } finally {
     clearTimeout(timer)
     input.signal.removeEventListener('abort', onAbort)

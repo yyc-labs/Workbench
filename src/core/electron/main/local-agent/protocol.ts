@@ -1,5 +1,5 @@
 import type { ApprovalRequest } from '../../../shared/approval/types'
-import type { LocalAgentChatMessage, LocalAgentCommandPolicy, LocalAgentCommandPolicySnapshot, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentLocale, LocalAgentModelConfig, LocalAgentRunEvent } from '../../../shared/localAgent/types'
+import type { LocalAgentChatMessage, LocalAgentCommandPolicy, LocalAgentCommandPolicySnapshot, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentLocale, LocalAgentModelConfig, LocalAgentRetryConfig, LocalAgentRunEvent } from '../../../shared/localAgent/types'
 import type { AgentExclusions } from './file-ops'
 
 export interface LocalAgentWorkerInit {
@@ -34,6 +34,8 @@ export interface LocalAgentWorkerStartRequest {
   compression?: { thresholdPercent: number; keepPercent: number; model: LocalAgentModelConfig }
   /** 主进程预分配的 runId（排队项调度时沿用记录 id）；为空时 worker 自行生成。 */
   runId?: string
+  /** 请求级自动重连次数/间隔；缺省用默认值。 */
+  retry?: LocalAgentRetryConfig
 }
 
 export type LocalAgentMainToWorker =
@@ -41,8 +43,8 @@ export type LocalAgentMainToWorker =
   | { type: 'start'; request: LocalAgentWorkerStartRequest }
   | { type: 'cancel'; runId?: string }
   | { type: 'steer'; requestId: string; runId?: string; text: string }
-  /** 运行中热更新命令策略：只作用于之后发起的命令，挂起审批不受影响。 */
-  | { type: 'policy-update'; runId?: string; policy: LocalAgentCommandPolicySnapshot }
+  /** 运行中热更新命令策略/重连配置：只作用于之后发起的命令与请求。 */
+  | { type: 'policy-update'; runId?: string; policy: LocalAgentCommandPolicySnapshot; retry?: LocalAgentRetryConfig }
   | { type: 'approval-response'; approvalId: string; approved: boolean; remember?: boolean; answers?: string[][] }
   | { type: 'app-tool-result'; callId: string; result: LocalAgentAppToolResult }
   | { type: 'run-command-result'; callId: string; result: LocalAgentRunCommandResult }

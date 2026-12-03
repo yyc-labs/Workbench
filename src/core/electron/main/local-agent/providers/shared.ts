@@ -1,4 +1,4 @@
-import type { LocalAgentChatMessage, LocalAgentModelConfig, LocalAgentTokenUsage } from '../../../../shared/localAgent/types'
+import type { LocalAgentChatMessage, LocalAgentModelConfig, LocalAgentRetryConfig, LocalAgentTokenUsage } from '../../../../shared/localAgent/types'
 
 /** Provider 适配层共享件：类型、错误与 SSE 工具。llm-client 与各协议适配器都从这里取，避免模块环。 */
 
@@ -42,17 +42,20 @@ export class LlmRequestError extends Error {
   readonly kind: LlmRequestFailureKind
   readonly status?: number
   readonly retried: boolean
+  /** 实际发生过的重试次数（不含首次请求）。 */
+  readonly retries: number
   readonly bodyExcerpt?: string
   readonly durationMs: number
   /** 已经产生了部分流式内容（正文/思考）后中断：不可安全重发，调用方按「保留部分结果」处理。 */
   readonly partialStream: boolean
 
-  constructor(message: string, info: { kind: LlmRequestFailureKind; status?: number; retried?: boolean; bodyExcerpt?: string; durationMs: number; partialStream?: boolean }) {
+  constructor(message: string, info: { kind: LlmRequestFailureKind; status?: number; retried?: boolean; retries?: number; bodyExcerpt?: string; durationMs: number; partialStream?: boolean }) {
     super(message)
     this.name = 'LlmRequestError'
     this.kind = info.kind
     this.status = info.status
     this.retried = info.retried ?? false
+    this.retries = info.retries ?? 0
     this.bodyExcerpt = info.bodyExcerpt
     this.durationMs = info.durationMs
     this.partialStream = info.partialStream ?? false
@@ -107,6 +110,9 @@ export interface LlmStreamSnapshot {
   toolCalls: ReadonlyArray<{ id: string; name: string; arguments: number; target?: string }>
 }
 
+/** 重试通知：仅在真正等待下一次请求前回调，用于界面「连接波动，Xs 后重连（k/N）」。 */
+export type LlmRetryNotice = { attempt: number; maxRetries: number; delayMs: number; status?: number }
+
 export interface ChatCompletionInput {
   model: LocalAgentModelConfig
   messages: LlmChatMessage[]
@@ -114,6 +120,17 @@ export interface ChatCompletionInput {
   signal: AbortSignal
   timeoutMs?: number
   onStreamSnapshot?: (snapshot: LlmStreamSnapshot) => void
+  /** 请求级自动重连配置；缺省用默认 2 次 / 3s。 */
+  retry?: LocalAgentRetryConfig
+  onRetry?: (notice: LlmRetryNotice) => void
+}
+
+/** 把配置收敛到合法范围；调用方每次请求前读取，支持运行中热更新。 */
+export function resolveRetryPolicy(retry: LocalAgentRetryConfig | undefined): { maxRetries: number; intervalMs: number } {
+  return {
+    maxRetries: Math.min(10, Math.max(0, Math.trunc(retry?.maxRetries ?? 2))),
+    intervalMs: Math.min(30_000, Math.max(1_000, Math.trunc(retry?.intervalMs ?? 3_000))),
+  }
 }
 
 /** 解析结果（不含耗时字段，由调用方补 timing）。 */
@@ -139,13 +156,6 @@ export function createSseDataReader(onPayload: (payload: string) => boolean): (c
       }
     }
   }
-}
-
-/** 429/5xx 且未收到任何流内容时才允许自动重试；指数退避并尊重 Retry-After。 */
-export function retryDelayMs(attempt: number, retryAfterHeader: string | null): number {
-  const seconds = Number(retryAfterHeader)
-  if (retryAfterHeader && Number.isFinite(seconds) && seconds >= 0) return Math.min(10_000, Math.round(seconds * 1000))
-  return attempt === 0 ? 1_000 : 3_000
 }
 
 export function isRetryableStatus(status: number): boolean {

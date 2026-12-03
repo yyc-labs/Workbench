@@ -78,6 +78,8 @@ type AgentTurnSegmentProps = {
   streamTool: LocalAgentToolInfo | null
   /** 该轮 run 的统计；悬停时间查看。 */
   meta?: AgentTurnSegmentMeta | null
+  /** 该段属于仍在进行的 run：元信息（时间/复制/统计）等结束后再显示。 */
+  running?: boolean
   /** 时间线定位落地时强制露出元信息（平时只有最新段常驻、其余 hover）。 */
   forceMeta?: boolean
 }
@@ -86,7 +88,7 @@ type AgentTurnSegmentProps = {
  * 一个用户轮的助手产出：正文之前的所有东西（思考、工具调用、中间说明）收进同一个折叠，
  * 只把最终正文留在折叠外，避免每一步各占一行把会话拉得很长。
  */
-export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, components, previewRootRef, trailing, live, streamTool, meta = null, forceMeta = false }: AgentTurnSegmentProps) {
+export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, components, previewRootRef, trailing, live, streamTool, meta = null, running = false, forceMeta = false }: AgentTurnSegmentProps) {
   const { t } = useI18n()
   const lastMessage = messages[messages.length - 1]
   const finalAssistant = lastMessage?.role === 'assistant' ? lastMessage : null
@@ -105,18 +107,30 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
   const runningTools = tools.filter((tool) => tool.status === 'running' || tool.status === 'waiting-approval')
   // 还在产出（跑工具/生成参数/等待下一步）时不折；正文一开始输出就按“工作结束”处理。
   const working = runningTools.length > 0 || Boolean(streamTool) || (active && !bodyContent)
+  // 模型未结束且还没有正文时，思考也属于工作过程：收进折叠，随折叠开合。
+  const liveReasoning = working && outsideReasoning ? outsideReasoning : ''
 
   const [open, setOpen] = useState(working)
-  const userToggledRef = useRef(false)
+  // 只记“用户手动收起”：收起后不再自动展开；用户再展开则恢复默认开合逻辑。
+  const userCollapsedRef = useRef(false)
   useEffect(() => {
+    if (userCollapsedRef.current) return
     if (working) {
       setOpen(true)
       return
     }
-    if (userToggledRef.current) return
     const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
     return () => clearTimeout(timer)
   }, [working])
+
+  // 工作过程限高后自己吸底：运行中跟随最新产出，用户向上翻看时不打扰。
+  const foldScrollRef = useRef<HTMLDivElement | null>(null)
+  const foldStickToBottomRef = useRef(true)
+  useEffect(() => {
+    const element = foldScrollRef.current
+    if (!element || !open || !working || !foldStickToBottomRef.current) return
+    element.scrollTop = element.scrollHeight
+  })
 
   // 助手消息元信息：最新一条常驻，历史消息悬浮显示（只有时间 + 复制）。
   const [copied, setCopied] = useState(false)
@@ -142,7 +156,7 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
   const metaTime = metaAt !== null ? <span className="cursor-default text-[12px] tabular-nums">{formatAgentMessageTime(metaAt)}</span> : null
 
   // 大折叠内部继续沿用原来的小折叠：每条思考一块、每组连续工具调用一块。
-  type FoldEntry = { kind: 'reasoning'; key: string; text: string } | { kind: 'content'; key: string; message: LocalAgentMessage } | { kind: 'tools'; key: string; messages: LocalAgentMessage[] }
+  type FoldEntry = { kind: 'reasoning'; key: string; text: string; streaming?: boolean } | { kind: 'content'; key: string; message: LocalAgentMessage } | { kind: 'tools'; key: string; messages: LocalAgentMessage[] }
   const entries: FoldEntry[] = []
   let foldReasoningChars = 0
   for (const message of messages) {
@@ -158,6 +172,9 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
       if (bodyReasoning) {
         foldReasoningChars += bodyReasoning.length
         entries.push({ kind: 'reasoning', key: `${message.id}-reasoning`, text: bodyReasoning })
+      } else if (liveReasoning) {
+        foldReasoningChars += liveReasoning.length
+        entries.push({ kind: 'reasoning', key: `${message.id}-reasoning`, text: revealedReasoning, streaming: reasoningGrowing })
       }
       continue
     }
@@ -171,7 +188,7 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
   const lastEntryIndex = entries.length - 1
   const foldItems: ReactNode[] = entries.map((entry, index) => {
     if (entry.kind === 'tools') return <AgentToolRunGroup key={entry.key} messages={entry.messages} active={live && index === lastEntryIndex} />
-    if (entry.kind === 'reasoning') return <AgentReasoning key={entry.key} text={entry.text} streaming={false} />
+    if (entry.kind === 'reasoning') return <AgentReasoning key={entry.key} text={entry.text} streaming={entry.streaming ?? false} />
     return <AssistantMarkdown key={entry.key} content={entry.message.content} components={components} previewRootRef={previewRootRef} streaming={false} />
   })
   if (streamTool) foldItems.push(<AgentToolCard key={`stream-${streamTool.callId}`} tool={streamTool} flat />)
@@ -186,8 +203,9 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
             type="button"
             className={`relative -ml-2.5 inline-flex max-w-full items-center gap-2 rounded-full px-2.5 py-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]/60 ${working ? 'agent-run-sweep overflow-hidden' : ''}`}
             onClick={() => {
-              userToggledRef.current = true
-              setOpen((current) => !current)
+              const next = !open
+              userCollapsedRef.current = !next
+              setOpen(next)
             }}
             aria-expanded={open}
           >
@@ -199,15 +217,25 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
           </button>
           <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
             <div className="min-h-0 overflow-hidden">
-              <div className="ml-1.5 mt-1.5 space-y-2 border-l border-[color:var(--color-border)] pl-3">{foldItems}</div>
+              <div
+                ref={foldScrollRef}
+                onScroll={() => {
+                  const element = foldScrollRef.current
+                  if (!element) return
+                  foldStickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+                }}
+                className="ml-1.5 mt-1.5 max-h-[min(48vh,420px)] space-y-2 overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
+              >
+                {foldItems}
+              </div>
             </div>
           </div>
         </div>
       ) : null}
-      {revealedReasoning ? <AgentReasoning text={revealedReasoning} streaming={reasoningGrowing} /> : null}
+      {revealedReasoning && !liveReasoning ? <AgentReasoning text={revealedReasoning} streaming={reasoningGrowing} /> : null}
       {revealedBody ? <AssistantMarkdown content={revealedBody} components={components} previewRootRef={previewRootRef} streaming={bodyGrowing} /> : null}
       {metaTime ? (
-        <div className={`flex items-center gap-1.5 self-start text-[11px] text-[color:var(--color-muted-foreground)] transition-opacity ${trailing || forceMeta ? 'opacity-100' : 'opacity-0 group-hover/segment:opacity-100 group-focus-within/segment:opacity-100'}`}>
+        <div className={`flex items-center gap-1.5 self-start text-[11px] text-[color:var(--color-muted-foreground)] transition-opacity ${forceMeta ? 'opacity-100' : running ? 'hidden' : trailing ? 'opacity-100' : 'opacity-0 group-hover/segment:opacity-100 group-focus-within/segment:opacity-100'}`}>
           {bodyContent ? (
             <button
               type="button"

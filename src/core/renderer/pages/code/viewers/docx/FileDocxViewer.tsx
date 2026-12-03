@@ -1,20 +1,23 @@
-import { Copy, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Copy, Focus, RefreshCw, Zap } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DocxPreviewErrorReason } from '../../../../../shared/types'
 import { toast } from '../../../../components/ui/toast'
 import { Tooltip } from '../../../../components/ui/tooltip'
 import { useI18n } from '../../../../i18n'
 import { FileViewerOpenButton, FileViewerShell, FileViewerState } from '../fileViewerShared'
 import { PdfDocumentSurface } from '../PdfDocumentSurface'
-import { DocxPreviewFallbackView } from './DocxPreviewFallbackView'
+import { DocxQuickPreviewView } from './DocxQuickPreviewView'
 
 type FileDocxViewerProps = {
   projectPath: string
   relativePath: string
 }
 
-type DocxPhase = { kind: 'loading' } | { kind: 'pdf'; pdfBase64: string } | { kind: 'engine-missing' } | { kind: 'error'; reason: DocxPreviewErrorReason } | { kind: 'fallback'; base64: string | null }
+type DocxMode = 'quick' | 'precise'
+type QuickPhase = { kind: 'loading' } | { kind: 'ready'; base64: string } | { kind: 'error' }
+type PrecisePhase = { kind: 'loading' } | { kind: 'pdf'; pdfBase64: string } | { kind: 'engine-missing' } | { kind: 'error'; reason: DocxPreviewErrorReason }
 
+const DOCX_MODE_STORAGE_KEY = 'workbench.docx-viewer-mode'
 const WINGET_INSTALL_COMMAND = 'winget install -e --id TheDocumentFoundation.LibreOffice --source winget'
 const LIBREOFFICE_DOWNLOAD_URL = 'https://www.libreoffice.org/download/'
 const LIBREOFFICE_MIRROR_URL = 'https://mirrors.tuna.tsinghua.edu.cn/libreoffice/'
@@ -30,84 +33,99 @@ const ERROR_REASON_KEYS: Record<DocxPreviewErrorReason, string> = {
   cancelled: 'codeWorkspace.docxErrorConversionFailed',
 }
 
-// 「改用基础预览」的本会话记忆（D1）：切换文件再回来不再重复询问。
-const fallbackSessionKeys = new Set<string>()
+/** 渲染模式是全局偏好：谁上次切到精准渲染，后续文件默认继续用精准渲染。 */
+function readStoredMode(): DocxMode {
+  try {
+    return window.localStorage.getItem(DOCX_MODE_STORAGE_KEY) === 'precise' ? 'precise' : 'quick'
+  } catch {
+    return 'quick'
+  }
+}
+
+function storeMode(mode: DocxMode): void {
+  try {
+    window.localStorage.setItem(DOCX_MODE_STORAGE_KEY, mode)
+  } catch {
+    // 隐私模式等场景写不进去时只影响下次默认值，不影响本次切换。
+  }
+}
 
 /**
- * Word（.docx）高保真预览（18 号计划）：主进程 LibreOffice 转 PDF，
- * 复用 PdfDocumentSurface 渲染；本组件自持 FileViewerShell 与工具栏，
- * 不嵌套 FilePdfViewer（双 Shell）。引擎缺失给安装引导，转换失败给
- * 明确错误 + 重试，基础预览只能手动触发（禁止静默 fallback）。
+ * Word（.docx）预览：双模式并列。
+ * - 快速预览（默认）：renderer 内 docx-preview 直接渲染，打开即显示，不依赖外部引擎；
+ *   复杂版式与 Word 可能有差异。
+ * - 精准渲染：主进程 LibreOffice headless 转 PDF，复用 PdfDocumentSurface；
+ *   缺失引擎时给安装引导，转换失败给明确错误 + 重试。
+ * 两种模式共用 FileViewerShell、刷新与全屏；模式选择写入 localStorage 记住。
  */
 export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProps) {
   const { t } = useI18n()
-  const sessionKey = useMemo(() => `${projectPath}\u0000${relativePath}`, [projectPath, relativePath])
   const requestSeqRef = useRef(0)
   const activeRequestIdRef = useRef<string | null>(null)
-  const fallbackBase64Ref = useRef<string | null>(null)
-  const [phase, setPhase] = useState<DocxPhase>({ kind: 'loading' })
+  const [mode, setMode] = useState<DocxMode>(readStoredMode)
   const [reloadKey, setReloadKey] = useState(0)
+  const [quickPhase, setQuickPhase] = useState<QuickPhase>({ kind: 'loading' })
+  const [precisePhase, setPrecisePhase] = useState<PrecisePhase>({ kind: 'loading' })
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [surfaceLoading, setSurfaceLoading] = useState(false)
   const [surfaceError, setSurfaceError] = useState(false)
 
-  const enterFallback = useCallback(async () => {
-    fallbackSessionKeys.add(sessionKey)
-    const seq = ++requestSeqRef.current
-    activeRequestIdRef.current = null
-    setSurfaceLoading(false)
-    setSurfaceError(false)
-    if (fallbackBase64Ref.current) {
-      setPhase({ kind: 'fallback', base64: fallbackBase64Ref.current })
-      return
-    }
-    setPhase({ kind: 'fallback', base64: null })
-    try {
-      const source = await window.electronAPI.readDocxSource(projectPath, relativePath)
-      if (requestSeqRef.current !== seq) return
-      fallbackBase64Ref.current = source.base64
-      setPhase({ kind: 'fallback', base64: source.base64 })
-    } catch {
-      if (requestSeqRef.current !== seq) return
-      setPhase({ kind: 'error', reason: 'conversion-failed' })
-    }
-  }, [projectPath, relativePath, sessionKey])
+  const handleModeChange = useCallback((next: DocxMode) => {
+    setMode(next)
+    storeMode(next)
+  }, [])
 
-  // 请求转换（v2⑤）：切换文件/刷新时取消上一次排队中任务，过期响应丢弃。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadKey 仅作为重试触发信号，sessionKey 与路径参数等价。
+  // 快速预览：renderer 侧直接解析 OOXML，只按需读取原始 DOCX。
   useEffect(() => {
-    if (fallbackSessionKeys.has(sessionKey)) {
-      void enterFallback()
-      return undefined
+    if (mode !== 'quick') return undefined
+    let disposed = false
+    const seq = ++requestSeqRef.current
+    setQuickPhase({ kind: 'loading' })
+    void (async () => {
+      try {
+        const source = await window.electronAPI.readDocxSource(projectPath, relativePath)
+        if (disposed || requestSeqRef.current !== seq) return
+        setQuickPhase({ kind: 'ready', base64: source.base64 })
+      } catch {
+        if (!disposed && requestSeqRef.current === seq) setQuickPhase({ kind: 'error' })
+      }
+    })()
+    return () => {
+      disposed = true
     }
+  }, [mode, projectPath, relativePath, reloadKey])
+
+  // 精准渲染：主进程转换；切换文件/刷新时取消上一次排队中任务，过期响应丢弃。
+  useEffect(() => {
+    if (mode !== 'precise') return undefined
     let disposed = false
     const seq = ++requestSeqRef.current
     const requestId = crypto.randomUUID()
     activeRequestIdRef.current = requestId
     setSurfaceLoading(false)
     setSurfaceError(false)
-    setPhase({ kind: 'loading' })
+    setPrecisePhase({ kind: 'loading' })
     void (async () => {
       try {
         const result = await window.electronAPI.docxPreview(projectPath, relativePath, requestId)
         if (disposed || requestSeqRef.current !== seq) return
         if (result.status === 'ok') {
           setSurfaceLoading(true)
-          setPhase({ kind: 'pdf', pdfBase64: result.pdfBase64 })
+          setPrecisePhase({ kind: 'pdf', pdfBase64: result.pdfBase64 })
         } else if (result.status === 'engine-missing') {
-          setPhase({ kind: 'engine-missing' })
+          setPrecisePhase({ kind: 'engine-missing' })
         } else {
-          setPhase({ kind: 'error', reason: result.reason })
+          setPrecisePhase({ kind: 'error', reason: result.reason })
         }
       } catch {
-        if (!disposed && requestSeqRef.current === seq) setPhase({ kind: 'error', reason: 'conversion-failed' })
+        if (!disposed && requestSeqRef.current === seq) setPrecisePhase({ kind: 'error', reason: 'conversion-failed' })
       }
     })()
     return () => {
       disposed = true
       if (activeRequestIdRef.current) void window.electronAPI.cancelDocxPreview(activeRequestIdRef.current)
     }
-  }, [projectPath, relativePath, sessionKey, reloadKey, enterFallback])
+  }, [mode, projectPath, relativePath, reloadKey])
 
   const handleRetry = useCallback(() => setReloadKey((value) => value + 1), [])
   const handleSurfaceReady = useCallback(() => setSurfaceLoading(false), [])
@@ -116,6 +134,8 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
     setSurfaceError(true)
   }, [])
   const handleSurfaceEscape = useCallback(() => setIsFullscreen(false), [])
+  const switchToPrecise = useCallback(() => handleModeChange('precise'), [handleModeChange])
+  const switchToQuick = useCallback(() => handleModeChange('quick'), [handleModeChange])
 
   const handleCopyWinget = useCallback(async () => {
     try {
@@ -126,42 +146,72 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
     }
   }, [t])
 
+  const modeSwitch = (
+    <div className="code-docx-mode-switch" role="group" aria-label={t('codeWorkspace.docxModeSwitchLabel')}>
+      <Tooltip content={t('codeWorkspace.docxModeQuickHint')} interactive={false}>
+        <button type="button" className={`code-docx-mode-switch-btn ${mode === 'quick' ? 'is-active' : ''}`} aria-pressed={mode === 'quick'} onClick={() => handleModeChange('quick')}>
+          <Zap className="h-3 w-3" />
+          {t('codeWorkspace.docxModeQuick')}
+        </button>
+      </Tooltip>
+      <Tooltip content={t('codeWorkspace.docxModePreciseHint')} interactive={false}>
+        <button type="button" className={`code-docx-mode-switch-btn ${mode === 'precise' ? 'is-active' : ''}`} aria-pressed={mode === 'precise'} onClick={() => handleModeChange('precise')}>
+          <Focus className="h-3 w-3" />
+          {t('codeWorkspace.docxModePrecise')}
+        </button>
+      </Tooltip>
+    </div>
+  )
+
   return (
     <FileViewerShell
       title={relativePath}
-      isFullscreen={phase.kind === 'pdf' ? isFullscreen : undefined}
-      onFullscreenChange={phase.kind === 'pdf' ? setIsFullscreen : undefined}
+      isFullscreen={isFullscreen}
+      onFullscreenChange={setIsFullscreen}
       actions={
         <>
-          {phase.kind === 'pdf' ? (
-            <Tooltip content={t('codeWorkspace.pdfRefresh')} interactive={false}>
-              <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={handleRetry}>
-                <RefreshCw className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-          ) : null}
+          {modeSwitch}
+          <Tooltip content={t('codeWorkspace.pdfRefresh')} interactive={false}>
+            <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={handleRetry}>
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
           <FileViewerOpenButton projectPath={projectPath} relativePath={relativePath} />
         </>
       }
     >
-      {phase.kind === 'pdf' ? (
+      {mode === 'quick' ? (
+        quickPhase.kind === 'ready' ? (
+          <DocxQuickPreviewView data={quickPhase.base64} relativePath={relativePath} reloadKey={reloadKey} onRetry={handleRetry} onUsePrecise={switchToPrecise} />
+        ) : quickPhase.kind === 'error' ? (
+          <div className="code-file-viewer-unsupported code-file-viewer--center max-w-xl">
+            <h2 className="code-file-viewer-unsupported-title">{t('codeWorkspace.docxErrorTitle')}</h2>
+            <p className="code-file-viewer-unsupported-hint">{t('codeWorkspace.docxSourceReadFailed')}</p>
+            <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.docxQuickErrorHint')}</p>
+            <div className="mt-5 flex items-center gap-3">
+              <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={handleRetry}>
+                {t('codeWorkspace.docxRetry')}
+              </button>
+              <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={switchToPrecise}>
+                {t('codeWorkspace.docxSwitchToPrecise')}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="code-file-viewer-unsupported code-file-viewer--center">
+            <p className="code-file-viewer-unsupported-hint">{t('codeWorkspace.docxQuickRendering')}</p>
+          </div>
+        )
+      ) : precisePhase.kind === 'pdf' ? (
         <div className="code-file-viewer-pdf-viewport">
-          <PdfDocumentSurface src={phase.pdfBase64} ariaLabel={relativePath} reloadKey={reloadKey} onReady={handleSurfaceReady} onError={handleSurfaceError} onEscape={handleSurfaceEscape} />
+          <PdfDocumentSurface src={precisePhase.pdfBase64} ariaLabel={relativePath} reloadKey={reloadKey} onReady={handleSurfaceReady} onError={handleSurfaceError} onEscape={handleSurfaceEscape} />
           {surfaceLoading || surfaceError ? (
             <div className="code-file-viewer-pdf-overlay">
               <FileViewerState loading={surfaceLoading} error={surfaceError ? t('codeWorkspace.pdfLoadFailed') : undefined} />
             </div>
           ) : null}
         </div>
-      ) : phase.kind === 'fallback' ? (
-        phase.base64 ? (
-          <DocxPreviewFallbackView data={phase.base64} relativePath={relativePath} />
-        ) : (
-          <div className="code-file-viewer-unsupported code-file-viewer--center">
-            <FileViewerState loading />
-          </div>
-        )
-      ) : phase.kind === 'engine-missing' ? (
+      ) : precisePhase.kind === 'engine-missing' ? (
         <div className="code-file-viewer-unsupported code-file-viewer--center max-w-xl">
           <h2 className="code-file-viewer-unsupported-title">{t('codeWorkspace.docxEngineMissingTitle')}</h2>
           <p className="code-file-viewer-unsupported-hint">{t('codeWorkspace.docxEngineMissingDescription')}</p>
@@ -191,21 +241,21 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
             <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={handleRetry}>
               {t('codeWorkspace.docxRecheck')}
             </button>
-            <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={() => void enterFallback()}>
-              {t('codeWorkspace.docxUseBasicPreview')}
+            <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={switchToQuick}>
+              {t('codeWorkspace.docxSwitchToQuick')}
             </button>
           </div>
         </div>
-      ) : phase.kind === 'error' ? (
+      ) : precisePhase.kind === 'error' ? (
         <div className="code-file-viewer-unsupported code-file-viewer--center">
           <h2 className="code-file-viewer-unsupported-title">{t('codeWorkspace.docxErrorTitle')}</h2>
-          <p className="code-file-viewer-unsupported-hint">{t(ERROR_REASON_KEYS[phase.reason])}</p>
+          <p className="code-file-viewer-unsupported-hint">{t(ERROR_REASON_KEYS[precisePhase.reason])}</p>
           <div className="mt-5 flex items-center gap-3">
             <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={handleRetry}>
               {t('codeWorkspace.docxRetry')}
             </button>
-            <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={() => void enterFallback()}>
-              {t('codeWorkspace.docxUseBasicPreview')}
+            <button type="button" className="code-editor-preview-mode-btn inline-flex items-center gap-1.5" onClick={switchToQuick}>
+              {t('codeWorkspace.docxSwitchToQuick')}
             </button>
           </div>
         </div>

@@ -129,7 +129,7 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
       return
     }
     case 'policy-update': {
-      runtime?.updatePolicy(message.runId, message.policy)
+      runtime?.updatePolicy(message.runId, message.policy, message.retry)
       return
     }
     case 'approval-response': {

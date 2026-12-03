@@ -14,7 +14,8 @@ type AgentReasoningProps = {
 export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
   const { t } = useI18n()
   const [open, setOpen] = useState(streaming)
-  const userToggledRef = useRef(false)
+  // 只记“用户手动收起”：收起后不再自动展开；用户再展开则恢复默认开合逻辑。
+  const userCollapsedRef = useRef(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
   const [tailPhase, setTailPhase] = useState<'active' | 'settling' | 'off'>(streaming ? 'active' : 'off')
@@ -34,12 +35,12 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
   }, [streaming])
 
   useEffect(() => {
+    if (userCollapsedRef.current) return
     if (streaming) {
       setOpen(true)
       stickToBottomRef.current = true
       return
     }
-    if (userToggledRef.current) return
     const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
     return () => clearTimeout(timer)
   }, [streaming])
@@ -57,8 +58,9 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
         type="button"
         className="-ml-2 inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-1 text-left transition-colors hover:bg-[color:var(--color-accent)]/60"
         onClick={() => {
-          userToggledRef.current = true
-          setOpen((current) => !current)
+          const next = !open
+          userCollapsedRef.current = !next
+          setOpen(next)
         }}
         aria-expanded={open}
       >

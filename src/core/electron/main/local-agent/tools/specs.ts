@@ -1,4 +1,5 @@
 import { LOCAL_AGENT_TOOL_DESCRIPTORS } from '../../../../shared/localAgent/types'
+import { normalizeAgentRelativePath } from '../path-utils'
 
 /**
  * 本地 Agent 工具注册表（单一事实来源）：
@@ -162,7 +163,7 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
       },
       required: ['path', 'content', 'mode'],
     },
-    promptNotes: ['Use write_file only for full rewrites or new files; if a write is rejected with FILE_CHANGED, re-read the file and retry with the new sha256.'],
+    promptNotes: ['Use write_file only for full rewrites or new files; if a write is rejected with FILE_CHANGED, re-read the file and retry with the new sha256.', 'Writes to different files sent in the same response run in parallel; batch independent files together instead of one file per step.'],
   },
   {
     name: 'replace_in_file',
@@ -182,6 +183,7 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     },
     promptNotes: [
       'Prefer replace_in_file for small edits; batch every edit to the same file into one edits array instead of many calls.',
+      'Independent files can be edited in parallel in one response: send one replace_in_file per file rather than one file per step.',
       'oldText must appear exactly once, so include enough surrounding context.',
       'On FILE_CHANGED, re-read the file, understand the difference, then retry; never force-overwrite content you have not seen.',
     ],
@@ -306,6 +308,69 @@ const READ_ONLY_TOOL_NAMES = new Set(LOCAL_AGENT_TOOL_DESCRIPTORS.filter((tool) 
 /** 同一轮全是只读调用时可以并发执行。 */
 export function isReadOnlyLocalAgentTool(name: string): boolean {
   return READ_ONLY_TOOL_NAMES.has(name)
+}
+
+/** 写盘工具：按目标文件分组执行；不同文件并发，同文件编辑在组内串行。 */
+const PARALLEL_WRITE_TOOL_NAMES = new Set(['write_file', 'replace_in_file'])
+
+type ParallelWriteCall = { name: string; path: string; expectedSha256: string }
+
+function parseParallelWriteCall(call: { name: string; arguments: string }): ParallelWriteCall | null {
+  if (!PARALLEL_WRITE_TOOL_NAMES.has(call.name)) return null
+  try {
+    const args = JSON.parse(call.arguments) as { path?: unknown; expectedSha256?: unknown }
+    return {
+      name: call.name,
+      path: normalizeAgentRelativePath(args.path).toLowerCase(),
+      expectedSha256: typeof args.expectedSha256 === 'string' ? args.expectedSha256.trim() : '',
+    }
+  } catch {
+    return null
+  }
+}
+
+export type LocalAgentParallelWriteGroup = {
+  /** 原始调用下标，组内按顺序执行。 */
+  indexes: number[]
+  /** 同文件多调用共享的基线 sha（不同文件的单调用组为空串）。 */
+  baseSha: string
+}
+
+export type LocalAgentParallelPlan = { mode: 'read-only' } | { mode: 'writes'; groups: LocalAgentParallelWriteGroup[] }
+
+/**
+ * 同一轮是否可并发，以及写盘调用如何分组。
+ * 同文件的多处 replace_in_file 基于同一基线（expectedSha256 相同）时可同批提交：
+ * 组内按顺序在前一次结果上继续应用，不同文件之间真正并发。
+ */
+export function planLocalAgentToolCalls(toolCalls: ReadonlyArray<{ name: string; arguments: string }>): LocalAgentParallelPlan | null {
+  if (toolCalls.length < 2) return null
+  if (toolCalls.every((call) => isReadOnlyLocalAgentTool(call.name))) return { mode: 'read-only' }
+  if (!toolCalls.every((call) => PARALLEL_WRITE_TOOL_NAMES.has(call.name))) return null
+  const byPath = new Map<string, { calls: ParallelWriteCall[]; indexes: number[] }>()
+  for (let index = 0; index < toolCalls.length; index += 1) {
+    const parsed = parseParallelWriteCall(toolCalls[index])
+    if (!parsed) return null
+    const entry = byPath.get(parsed.path) ?? { calls: [], indexes: [] }
+    entry.calls.push(parsed)
+    entry.indexes.push(index)
+    byPath.set(parsed.path, entry)
+  }
+  const groups: LocalAgentParallelWriteGroup[] = []
+  for (const entry of byPath.values()) {
+    if (entry.calls.length > 1) {
+      const [first] = entry.calls
+      if (first.name !== 'replace_in_file' || !first.expectedSha256) return null
+      if (!entry.calls.every((call) => call.name === 'replace_in_file' && call.expectedSha256 === first.expectedSha256)) return null
+    }
+    groups.push({ indexes: entry.indexes, baseSha: entry.calls.length > 1 ? entry.calls[0].expectedSha256 : '' })
+  }
+  return { mode: 'writes', groups }
+}
+
+/** 同一轮的工具调用是否可以并发：全只读，或全部为文件写入（同文件编辑按基线串行叠加）。 */
+export function canRunLocalAgentToolCallsInParallel(toolCalls: ReadonlyArray<{ name: string; arguments: string }>): boolean {
+  return planLocalAgentToolCalls(toolCalls) !== null
 }
 
 export type OpenAiToolDefinition = {

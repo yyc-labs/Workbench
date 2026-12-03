@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS, buildLocalAgentToolPromptSection, localAgentToolDefinitionsForModel } = loadTsModule('src/core/electron/main/local-agent/tools/specs.ts')
+const { LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS, buildLocalAgentToolPromptSection, canRunLocalAgentToolCallsInParallel, localAgentToolDefinitionsForModel, planLocalAgentToolCalls } = loadTsModule('src/core/electron/main/local-agent/tools/specs.ts')
 const { LOCAL_AGENT_TOOL_DESCRIPTORS } = loadTsModule('src/core/shared/localAgent/types.ts')
 const { localAgentMessages } = loadTsModule('src/core/renderer/i18n/messages/localAgent.ts')
 
@@ -57,4 +57,85 @@ test('every tool descriptor has a title and description in both locales', () => 
       assert.ok(entry.description?.trim(), `${locale} is missing localAgent.tools.${descriptor.name}.description`)
     }
   }
+})
+
+test('read-only batches and write batches run in parallel', () => {
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'read_file', arguments: '{"path":"src/a.ts"}' },
+      { name: 'search_text', arguments: '{"query":"agent"}' },
+    ]),
+    true,
+  )
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'write_file', arguments: '{"path":"src/a.ts","content":"a","mode":"create"}' },
+      { name: 'replace_in_file', arguments: '{"path":"src/b.ts","expectedSha256":"x","oldText":"a","newText":"b"}' },
+    ]),
+    true,
+  )
+})
+
+test('same-file edits on the same base run in one batch', () => {
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'replace_in_file', arguments: '{"path":"src/a.ts","expectedSha256":"base","oldText":"line1","newText":"LINE1"}' },
+      { name: 'replace_in_file', arguments: '{"path":"./src/a.ts","expectedSha256":"base","oldText":"line9","newText":"LINE9"}' },
+      { name: 'replace_in_file', arguments: '{"path":"SRC/A.ts","expectedSha256":"base","oldText":"line12","newText":"LINE12"}' },
+    ]),
+    true,
+  )
+})
+
+test('write plan groups same-file calls in original order', () => {
+  const plan = planLocalAgentToolCalls([
+    { name: 'replace_in_file', arguments: '{"path":"src/a.ts","expectedSha256":"base","oldText":"a","newText":"A"}' },
+    { name: 'write_file', arguments: '{"path":"src/b.ts","content":"b","mode":"create"}' },
+    { name: 'replace_in_file', arguments: '{"path":"./src/a.ts","expectedSha256":"base","oldText":"c","newText":"C"}' },
+  ])
+  assert.deepEqual(plan, {
+    mode: 'writes',
+    groups: [
+      { indexes: [0, 2], baseSha: 'base' },
+      { indexes: [1], baseSha: '' },
+    ],
+  })
+})
+
+test('conflicting writes, mixed read/write, and unparsable args stay serial', () => {
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'replace_in_file', arguments: '{"path":"src/a.ts","expectedSha256":"base","oldText":"a","newText":"b"}' },
+      { name: 'replace_in_file', arguments: '{"path":"src/a.ts","expectedSha256":"other","oldText":"c","newText":"d"}' },
+    ]),
+    false,
+  )
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'replace_in_file', arguments: '{"path":"src/a.ts","expectedSha256":"base","oldText":"a","newText":"b"}' },
+      { name: 'write_file', arguments: '{"path":"src/a.ts","content":"b","mode":"overwrite","expectedSha256":"base"}' },
+    ]),
+    false,
+  )
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'write_file', arguments: '{"path":"src/a.ts","content":"a","mode":"create"}' },
+      { name: 'write_file', arguments: '{"path":"src/a.ts","content":"b","mode":"overwrite","expectedSha256":"base"}' },
+    ]),
+    false,
+  )
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'read_file', arguments: '{"path":"src/a.ts"}' },
+      { name: 'write_file', arguments: '{"path":"src/b.ts","content":"b","mode":"create"}' },
+    ]),
+    false,
+  )
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'write_file', arguments: '{"path":"src/a.ts","content":"a","mode":"create"}' },
+      { name: 'write_file', arguments: 'not json' },
+    ]),
+    false,
+  )
 })

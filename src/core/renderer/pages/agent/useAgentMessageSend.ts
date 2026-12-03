@@ -1,5 +1,6 @@
 import { useCallback } from 'react'
 import type { LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentRunDetail } from '../../../shared/localAgent/types'
+import { toast } from '../../components/ui/toast'
 import { clearAgentComposerAttachmentsDraft, clearAgentComposerDraft } from '../../hooks/useAgentDraft'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
@@ -24,7 +25,6 @@ type UseAgentMessageSendInput = {
   queuedMessages: LocalAgentQueuedMessage[]
   composerDraftKey: string
   setStartError: (message: string | null) => void
-  setNotice: (message: string | null) => void
   /** start 成功后由页面决定选中哪个会话（项目页/独立页的选择状态不同）。 */
   onStarted: (result: { projectId: string; threadId: string }) => void
 }
@@ -33,7 +33,7 @@ type UseAgentMessageSendInput = {
  * 两个 Agent 入口共用的发送编排：运行中注入/排队、空闲 start、乐观回显与草稿清理。
  * 页面只保留各自的会话选择状态与渲染外壳。
  */
-export function useAgentMessageSend({ projectId, threadId, turns, modelId, prompt, setPrompt, attachments, setAttachments, files = [], setFiles, active, latestTurn, queuedMessages, composerDraftKey, setStartError, setNotice, onStarted }: UseAgentMessageSendInput) {
+export function useAgentMessageSend({ projectId, threadId, turns, modelId, prompt, setPrompt, attachments, setAttachments, files = [], setFiles, active, latestTurn, queuedMessages, composerDraftKey, setStartError, onStarted }: UseAgentMessageSendInput) {
   const { t } = useI18n()
   const startRun = useAppStore((s) => s.startLocalAgentRun)
   const steerRun = useAppStore((s) => s.steerLocalAgentRun)
@@ -62,7 +62,6 @@ export function useAgentMessageSend({ projectId, threadId, turns, modelId, promp
       setFiles?.(sentFiles)
     }
     setStartError(null)
-    setNotice(null)
     // 运行中或已有待发送消息：统一走输入框队列（默认等本轮结束，可单条立即发送）。
     if (active || queuedMessages.length > 0) {
       if (!threadId) return
@@ -70,7 +69,7 @@ export function useAgentMessageSend({ projectId, threadId, turns, modelId, promp
         const steered = await steerRun(projectId, latestTurn.summary.id, text)
         if (steered.accepted) {
           clearDraft()
-          setNotice(t('localAgent.sendQueue.injected'))
+          toast.info(t('localAgent.sendQueue.injected'))
           return
         }
       }
@@ -85,7 +84,7 @@ export function useAgentMessageSend({ projectId, threadId, turns, modelId, promp
         createdAt: Date.now(),
       })
       clearDraft()
-      setNotice(t(active && sendWhileRunning === 'interject' && (sentAttachments.length > 0 || sentFiles.length > 0) ? 'localAgent.sendQueue.attachmentsQueued' : 'localAgent.sendQueue.queued'))
+      toast.info(t(active && sendWhileRunning === 'interject' && (sentAttachments.length > 0 || sentFiles.length > 0) ? 'localAgent.sendQueue.attachmentsQueued' : 'localAgent.sendQueue.queued'))
       return
     }
     // 先清空输入并回显用户消息，再等 start IPC：失败时把草稿与附件原样还回去。
@@ -108,7 +107,7 @@ export function useAgentMessageSend({ projectId, threadId, turns, modelId, promp
     // 新会话的回显需要从“无会话”挂到真实 threadId 上，随后由 worker 落盘消息接管。
     bindThread(echoId, result.threadId)
     onStarted({ projectId, threadId: result.threadId })
-  }, [projectId, threadId, modelId, prompt, attachments, files, active, queuedMessages.length, latestTurn, sendWhileRunning, composerDraftKey, setPrompt, setAttachments, setFiles, setStartError, setNotice, startRun, steerRun, enqueueMessage, beginEcho, bindThread, clearEcho, onStarted, t])
+  }, [projectId, threadId, modelId, prompt, attachments, files, active, queuedMessages.length, latestTurn, sendWhileRunning, composerDraftKey, setPrompt, setAttachments, setFiles, setStartError, startRun, steerRun, enqueueMessage, beginEcho, bindThread, clearEcho, onStarted, t])
 
   return { starting, echoMessage, handleSend, clearEcho }
 }

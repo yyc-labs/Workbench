@@ -52,12 +52,18 @@ export type LocalAgentLocale = 'zh-CN' | 'en-US'
 
 export interface LocalAgentCompressionConfig {
   enabled: boolean
-  /** 最近一次真实 inputTokens 占窗口的百分比达到该值时触发自动压缩。 */
+  /** 最近一次真实 inputTokens 占可用预算（窗口 × 70%）的百分比达到该值时触发自动压缩。 */
   thresholdPercent: number
   /** 压缩时按窗口比例保留最近上下文，至少保留最近一轮。 */
   keepPercent: number
   /** 摘要请求使用的模型；为空时沿用本轮对话模型。 */
   modelId?: string
+}
+
+/** 请求级自动重连：固定间隔；429/5xx 仍优先服务端 Retry-After。 */
+export interface LocalAgentRetryConfig {
+  maxRetries: number
+  intervalMs: number
 }
 
 export interface LocalAgentConfig {
@@ -80,9 +86,14 @@ export interface LocalAgentConfig {
   maxGlobalConcurrentRuns: number
   /** 单张图片在上下文估算中的 token 数（视觉模型按像素计费，这里只用于本地预算）。 */
   imageTokenEstimate: number
+  /** 网络请求级失败（未产生部分流）的自动重连次数与间隔。 */
+  retry: LocalAgentRetryConfig
 }
 
 export type LocalAgentRunStatus = 'queued' | 'running' | 'waiting-approval' | 'retrying' | 'success' | 'failed' | 'cancelled' | 'undone' | 'stalled'
+
+/** 运行失败分类：只用于界面文案与重连提示，未知错误仍展示原文。 */
+export type LocalAgentErrorCode = 'network' | 'timeout' | 'auth' | 'rate-limit' | 'server' | 'http' | 'unknown'
 
 /** 单次模型调用返回的 token 用量（不同协议字段已归一）。 */
 export interface LocalAgentTokenUsage {
@@ -129,7 +140,7 @@ export function accumulateLocalAgentUsage(current: LocalAgentUsageSummary | unde
 
 export type LocalAgentToolSource = 'builtin' | 'app' | 'external'
 
-export type LocalAgentToolStatus = 'running' | 'success' | 'failed' | 'rejected' | 'waiting-approval'
+export type LocalAgentToolStatus = 'running' | 'success' | 'failed' | 'rejected' | 'waiting-approval' | 'interrupted'
 
 export interface LocalAgentToolDescriptor {
   name: string
@@ -300,6 +311,10 @@ export interface LocalAgentRunSummary {
   startedAt: number
   endedAt: number | null
   error: string | null
+  /** 失败分类；旧记录为空。 */
+  errorCode?: LocalAgentErrorCode
+  /** 终态前自动重连实际发生的次数。 */
+  retryAttempts?: number
   changeCount: number
   commandCount: number
   /** 最近一次模型调用的上下文占用（input+output tokens）；未上报时为空。 */
@@ -387,6 +402,8 @@ export type LocalAgentRunEvent =
       status: LocalAgentRunStatus
       step?: number
       error?: string | null
+      errorCode?: LocalAgentErrorCode
+      retryAttempts?: number
       changeCount?: number
       contextTokens?: number | null
       contextBreakdown?: LocalAgentContextBreakdown | null
@@ -409,6 +426,8 @@ export type LocalAgentRunEvent =
       at: number
     }
   | { kind: 'approval-resolved'; projectId: string; runId: string; approvalId: string; approved: boolean }
+  /** 请求级自动重连：第 attempt 次重试前推送，界面据此展示「k/N 次、Xs 后重连」。 */
+  | { kind: 'retry'; projectId: string; runId: string; attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode }
   /** 手动压缩的摘要流式进度：只用于界面预览，不落盘。 */
   | { kind: 'compress-progress'; projectId: string; threadId: string; content: string }
 
@@ -445,6 +464,19 @@ export interface LocalAgentUndoResult {
   error?: string
 }
 
+/** 会话落盘位置（排查用）：一个会话一套目录，消息/审计/上下文/备份都在里面。 */
+export interface LocalAgentStoragePaths {
+  threadDir: string | null
+  /** 旧布局的轮次目录；新布局下为 null。 */
+  runDir: string | null
+}
+
+/** 上下文查看结果：delivered=false 表示该轮请求没有送达模型，展示的是当时组装、准备发送的内容。 */
+export interface LocalAgentRunContextView {
+  messages: LocalAgentChatMessage[]
+  delivered: boolean
+}
+
 export type LocalAgentImportSource = 'gateway' | 'ai-commit'
 
 export interface LocalAgentImportResult {
@@ -468,6 +500,16 @@ export const MAX_LOCAL_AGENT_COMPRESSION_KEEP = 50
 export const DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 2
 export const MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 1
 export const MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 4
+export const DEFAULT_LOCAL_AGENT_RETRY_MAX_RETRIES = 2
+export const MIN_LOCAL_AGENT_RETRY_MAX_RETRIES = 0
+export const MAX_LOCAL_AGENT_RETRY_MAX_RETRIES = 10
+export const DEFAULT_LOCAL_AGENT_RETRY_INTERVAL_MS = 3_000
+export const MIN_LOCAL_AGENT_RETRY_INTERVAL_MS = 1_000
+export const MAX_LOCAL_AGENT_RETRY_INTERVAL_MS = 30_000
+export const DEFAULT_LOCAL_AGENT_RETRY_CONFIG: LocalAgentRetryConfig = {
+  maxRetries: DEFAULT_LOCAL_AGENT_RETRY_MAX_RETRIES,
+  intervalMs: DEFAULT_LOCAL_AGENT_RETRY_INTERVAL_MS,
+}
 
 /** 单张图片的本地上下文估算（≈1568px 视觉块的经验值）；仅用于预算与压缩触发，不影响上游计费。 */
 export const DEFAULT_LOCAL_AGENT_IMAGE_TOKENS = 1_105
@@ -494,6 +536,7 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   compression: DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG,
   maxGlobalConcurrentRuns: DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS,
   imageTokenEstimate: DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
+  retry: DEFAULT_LOCAL_AGENT_RETRY_CONFIG,
 }
 
 /** Phase 1 可用工具：文件读写/搜索 + 终端命令（命令默认逐次审批）。 */
@@ -608,6 +651,15 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
     compression: normalizeLocalAgentCompressionConfig(record.compression),
     maxGlobalConcurrentRuns: clampNumber(record.maxGlobalConcurrentRuns, DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS),
     imageTokenEstimate: clampNumber(record.imageTokenEstimate, DEFAULT_LOCAL_AGENT_IMAGE_TOKENS, MIN_LOCAL_AGENT_IMAGE_TOKENS, MAX_LOCAL_AGENT_IMAGE_TOKENS),
+    retry: normalizeLocalAgentRetryConfig(record.retry),
+  }
+}
+
+export function normalizeLocalAgentRetryConfig(value: unknown): LocalAgentRetryConfig {
+  const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  return {
+    maxRetries: clampNumber(record.maxRetries, DEFAULT_LOCAL_AGENT_RETRY_MAX_RETRIES, MIN_LOCAL_AGENT_RETRY_MAX_RETRIES, MAX_LOCAL_AGENT_RETRY_MAX_RETRIES),
+    intervalMs: clampNumber(record.intervalMs, DEFAULT_LOCAL_AGENT_RETRY_INTERVAL_MS, MIN_LOCAL_AGENT_RETRY_INTERVAL_MS, MAX_LOCAL_AGENT_RETRY_INTERVAL_MS),
   }
 }
 

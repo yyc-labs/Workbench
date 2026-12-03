@@ -13,7 +13,7 @@ type FilePdfViewerProps = {
 
 /**
  * PDF 预览：FileViewerShell（工具栏）+ PdfDocumentSurface（iframe 渲染面）。
- * 渲染面已提取为独立组件，DOCX 高保真预览复用同一渲染面（18 号计划 v2④）。
+ * 渲染面已提取为独立组件，DOCX 精准渲染复用同一渲染面（18 号计划 v2④）。
  */
 export function FilePdfViewer({ src, projectPath, relativePath }: FilePdfViewerProps) {
   const { t } = useI18n()

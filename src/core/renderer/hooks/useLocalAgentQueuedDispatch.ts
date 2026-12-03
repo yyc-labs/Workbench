@@ -10,11 +10,15 @@ import { useAppStore } from '../stores/appStore'
 export function useLocalAgentQueuedDispatch(): void {
   const queues = useAppStore((s) => s.localAgentPendingMessages)
   const runs = useAppStore((s) => s.localAgentRuns)
+  const runsByProjectId = useAppStore((s) => s.localAgentRunsByProjectId)
   const startRun = useAppStore((s) => s.startLocalAgentRun)
+  const loadRuns = useAppStore((s) => s.loadLocalAgentRuns)
   const takeMessage = useAppStore((s) => s.takeLocalAgentQueuedMessage)
   const prependMessage = useAppStore((s) => s.prependLocalAgentMessage)
   /** key → 已派发的 runId（或 pending 占位）：该 run 结束前不推进下一条。 */
   const dispatchedRef = useRef(new Map<string, string>())
+  /** 正在补拉运行快照的项目：避免同一项目重复触发。 */
+  const loadingProjectsRef = useRef(new Set<string>())
   /** 派发结果回来后强制再跑一轮：极快结束的 run 可能赶在 runId 落位前就发了终态事件。 */
   const [tick, setTick] = useState(0)
 
@@ -28,6 +32,16 @@ export function useLocalAgentQueuedDispatch(): void {
         // 已发出的 run 还没同步到列表：继续等；结束（含 undone）才轮到下一条。
         if (!run || !isTerminalLocalAgentStatus(run.status)) continue
         dispatchedRef.current.delete(key)
+      }
+      // 队列会从本地存储恢复：该项目的运行快照还没拉过时先补拉，避免把仍在跑的运行误判为空闲。
+      if (!runsByProjectId[head.projectId]) {
+        if (!loadingProjectsRef.current.has(head.projectId)) {
+          loadingProjectsRef.current.add(head.projectId)
+          void loadRuns(head.projectId)
+            .catch(() => undefined)
+            .finally(() => loadingProjectsRef.current.delete(head.projectId))
+        }
+        continue
       }
       const projectBusy = runs.some((item) => item.projectId === head.projectId && !isTerminalLocalAgentStatus(item.status))
       if (projectBusy) continue
@@ -59,5 +73,5 @@ export function useLocalAgentQueuedDispatch(): void {
           prependMessage({ ...message, error: error instanceof Error ? error.message : String(error) })
         })
     }
-  }, [queues, runs, startRun, takeMessage, prependMessage, tick])
+  }, [queues, runs, runsByProjectId, startRun, loadRuns, takeMessage, prependMessage, tick])
 }

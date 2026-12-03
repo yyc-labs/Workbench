@@ -1,5 +1,5 @@
 import { ipcRenderer } from 'electron'
-import type { LocalAgentChatMessage, LocalAgentConfig, LocalAgentImportResult, LocalAgentImportSource, LocalAgentRunDetail, LocalAgentRunSummary, LocalAgentStartRunRequest, LocalAgentStartRunResult, LocalAgentUndoResult } from '../../shared/localAgent/types'
+import type { LocalAgentChatMessage, LocalAgentConfig, LocalAgentImportResult, LocalAgentImportSource, LocalAgentRunContextView, LocalAgentRunDetail, LocalAgentRunSummary, LocalAgentStartRunRequest, LocalAgentStartRunResult, LocalAgentStoragePaths, LocalAgentUndoResult } from '../../shared/localAgent/types'
 import { IPC } from '../main/ipc'
 
 export function createLocalAgentInvokeApi() {
@@ -14,7 +14,9 @@ export function createLocalAgentInvokeApi() {
 
     getLocalAgentThread: (projectId: string, threadId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_GET_THREAD, projectId, threadId) as Promise<LocalAgentRunDetail[]>,
 
-    getLocalAgentRunContext: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_GET_RUN_CONTEXT, projectId, runId) as Promise<LocalAgentChatMessage[]>,
+    getLocalAgentRunContext: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_GET_RUN_CONTEXT, projectId, runId) as Promise<LocalAgentRunContextView>,
+
+    getLocalAgentStoragePaths: (projectId: string, threadId: string | null) => ipcRenderer.invoke(IPC.LOCAL_AGENT_STORAGE_PATHS, projectId, threadId) as Promise<LocalAgentStoragePaths>,
 
     startLocalAgentRun: (request: LocalAgentStartRunRequest) => ipcRenderer.invoke(IPC.LOCAL_AGENT_START_RUN, request) as Promise<LocalAgentStartRunResult>,
 

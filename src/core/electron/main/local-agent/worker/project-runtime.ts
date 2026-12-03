@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto'
 import type { ApprovalDecision, ApprovalQuestion, ApprovalRequest } from '../../../../shared/approval/types'
 import { resolveCommandDecision } from '../../../../shared/localAgent/commandPolicy'
 import { canLocalAgentTransition, canSteerLocalAgentRun, isTerminalLocalAgentStatus, type LocalAgentRunPhase } from '../../../../shared/localAgent/runLifecycle'
-import type { LocalAgentCommandPolicySnapshot, LocalAgentContextBreakdown, LocalAgentMessage, LocalAgentModelConfig, LocalAgentRunChange, LocalAgentRunEvent, LocalAgentRunStatus, LocalAgentRunSummary, LocalAgentUsageSummary } from '../../../../shared/localAgent/types'
+import type { LocalAgentCommandPolicySnapshot, LocalAgentContextBreakdown, LocalAgentErrorCode, LocalAgentMessage, LocalAgentModelConfig, LocalAgentRetryConfig, LocalAgentRunChange, LocalAgentRunEvent, LocalAgentRunStatus, LocalAgentRunSummary, LocalAgentUsageSummary } from '../../../../shared/localAgent/types'
+import { DEFAULT_LOCAL_AGENT_RETRY_CONFIG, normalizeLocalAgentRetryConfig } from '../../../../shared/localAgent/types'
 import { resolveProjectShellTarget } from '../command-runner'
+import { LlmRequestError } from '../llm-client'
 import type { LocalAgentAppToolResult, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from '../protocol'
 import { runLocalAgentLoop } from '../react-loop'
 import { createLocalAgentRunRepository } from '../run-repository'
@@ -34,6 +36,19 @@ type RunHandle = {
   interjections: string[]
   /** 运行中的命令策略：可被 policy-update 热替换；每个工具调用发起时读取。 */
   policy: LocalAgentCommandPolicySnapshot
+  /** 运行中的重连配置：每个模型请求发起前读取，支持热更新。 */
+  retry: LocalAgentRetryConfig
+}
+
+function failureErrorCode(error: unknown): LocalAgentErrorCode | undefined {
+  if (!(error instanceof LlmRequestError)) return error ? 'unknown' : undefined
+  if (error.kind === 'network') return 'network'
+  if (error.kind === 'timeout') return 'timeout'
+  if (error.kind === 'aborted') return undefined
+  if (error.status === 401 || error.status === 403) return 'auth'
+  if (error.status === 429) return 'rate-limit'
+  if (typeof error.status === 'number' && error.status >= 500) return 'server'
+  return 'http'
 }
 
 export interface ProjectRuntimeOptions {
@@ -100,6 +115,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     const runId = request.runId ?? `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`
     if (runs.has(runId)) return { ok: false, error: 'Run id already exists in this worker.' }
     const threadId = request.threadId ?? runId
+    // 新布局按会话定位追加日志：worker 进程先登记映射，避免为每个 run 扫描目录。
+    repository.rememberRunThread(projectId, runId, threadId)
     const summary: LocalAgentRunSummary = {
       id: runId,
       threadId,
@@ -117,7 +134,19 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       changeCount: 0,
       commandCount: 0,
     }
-    const run: RunHandle = { summary, changes: [], messages: [], abort: new AbortController(), approvals: new Map(), allowlist: new Set(), terminalApplied: false, phase: null, interjections: [], policy: normalizePolicySnapshot(request) }
+    const run: RunHandle = {
+      summary,
+      changes: [],
+      messages: [],
+      abort: new AbortController(),
+      approvals: new Map(),
+      allowlist: new Set(),
+      terminalApplied: false,
+      phase: null,
+      interjections: [],
+      policy: normalizePolicySnapshot(request),
+      retry: normalizeLocalAgentRetryConfig(request.retry ?? DEFAULT_LOCAL_AGENT_RETRY_CONFIG),
+    }
     // 主进程入队时已建记录（携带标题等）：沿用并升级为 running，避免双份标题规则，也不重置序号。
     const existing = await repository.readRunRecord(projectId, runId)
     if (existing) {
@@ -171,6 +200,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       extra: {
         step?: number
         error?: string | null
+        errorCode?: LocalAgentErrorCode
+        retryAttempts?: number
         contextTokens?: number
         usage?: LocalAgentUsageSummary
         contextBreakdown?: LocalAgentContextBreakdown
@@ -192,6 +223,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       }
       if (typeof extra.step === 'number') run.summary.step = extra.step
       if (extra.error !== undefined) run.summary.error = extra.error
+      if (extra.errorCode !== undefined) run.summary.errorCode = extra.errorCode
+      if (typeof extra.retryAttempts === 'number') run.summary.retryAttempts = extra.retryAttempts
       if (typeof extra.contextTokens === 'number') run.summary.contextTokens = extra.contextTokens
       if (extra.usage) run.summary.usage = extra.usage
       if (extra.contextBreakdown) run.summary.contextBreakdown = extra.contextBreakdown
@@ -214,6 +247,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         status,
         step: run.summary.step,
         error: run.summary.error,
+        errorCode: run.summary.errorCode,
+        retryAttempts: run.summary.retryAttempts,
         changeCount: run.summary.changeCount,
         contextTokens: run.summary.contextTokens,
         contextBreakdown: run.summary.contextBreakdown,
@@ -275,6 +310,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       if (backupContent !== null) await repository.saveBackup(projectId, runId, entry.seq, change.path, backupContent)
       run.changes.push({ ...change, seq: entry.seq })
       run.summary.changeCount = run.changes.length
+      // changes.jsonl 只追加：先落改动记录，再落 summary 的 upsert。
+      await repository.appendRunChange(projectId, runId, { ...change, seq: entry.seq })
       await repository.saveRunRecord(run.summary, run.changes)
     }
     /** 挂起等待公共审批通道的决定；命令确认与向用户提问共用这一条链路（同一挂起表、同一取消回收）。 */
@@ -394,6 +431,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         compression: request.compression,
         maxFileWriteBytes: request.maxFileWriteBytes,
         getCommandPolicy: () => run.policy,
+        getRetryConfig: () => run.retry,
+        onRetry: (notice) => emit({ kind: 'retry', projectId, runId, ...notice }),
         exclusions: request.exclusions,
         systemPrompt,
         userPrompt: prompt,
@@ -433,8 +472,10 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       const cancelled = run.abort.signal.aborted || errorMessage(error) === 'cancelled'
       const status: LocalAgentRunStatus = cancelled ? 'cancelled' : 'failed'
       const message = cancelled ? null : errorMessage(error)
-      await journal('run.finished', { status, error: message, step: run.summary.step }).catch(() => undefined)
-      await setStatus(status, { error: message }).catch(() => undefined)
+      const errorCode = cancelled ? undefined : failureErrorCode(error)
+      const retryAttempts = cancelled ? 0 : error instanceof LlmRequestError ? error.retries : 0
+      await journal('run.finished', { status, error: message, step: run.summary.step, ...(errorCode ? { errorCode } : {}), ...(retryAttempts > 0 ? { retryAttempts } : {}) }).catch(() => undefined)
+      await setStatus(status, { error: message, ...(errorCode ? { errorCode } : {}), ...(retryAttempts > 0 ? { retryAttempts } : {}) }).catch(() => undefined)
     } finally {
       releaseSlot(runId)
       runs.delete(runId)
@@ -454,9 +495,13 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
   }
 
   /** 运行中热更新命令策略：替换策略对象，并按新策略重判挂起的命令审批；已发起的命令不受影响。 */
-  function updatePolicy(runId: string | undefined, policy: LocalAgentCommandPolicySnapshot): boolean {
+  function updatePolicy(runId: string | undefined, policy: LocalAgentCommandPolicySnapshot, retry?: LocalAgentRetryConfig): boolean {
     const run = runId ? runs.get(runId) : activeRunId ? runs.get(activeRunId) : undefined
     if (!run) return false
+    if (retry) {
+      run.retry = normalizeLocalAgentRetryConfig(retry)
+      void repository.appendJournal(projectId, run.summary.id, 'run.retry-config', { maxRetries: run.retry.maxRetries, intervalMs: run.retry.intervalMs }).catch(() => undefined)
+    }
     const next = normalizePolicySnapshot(policy)
     const previous = run.policy.commandPolicy
     run.policy = next

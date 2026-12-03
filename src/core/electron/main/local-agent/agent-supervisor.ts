@@ -1,6 +1,7 @@
 import { type UtilityProcess, utilityProcess } from 'electron'
 import type { ApprovalRequest } from '../../../shared/approval/types'
-import type { LocalAgentCommandPolicySnapshot, LocalAgentRunEvent, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
+import type { LocalAgentCommandPolicySnapshot, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
+import type { LocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { ApprovalService } from '../approval/approval-service'
 import type { LocalAgentAppToolExecutor, LocalAgentMainToWorker, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest, LocalAgentWorkerToMain } from './protocol'
 
@@ -34,13 +35,15 @@ type WorkerHandle = {
   steers: Map<string, (result: { accepted: boolean; reason?: string }) => void>
   /** worker 启动窗口内到达的策略更新：start-result 后补发，避免启动瞬间的切换丢失。 */
   pendingPolicy: LocalAgentCommandPolicySnapshot | null
+  /** 启动窗口内到达的重连配置；与策略一起补发。 */
+  pendingRetry: LocalAgentRetryConfig | null
 }
 
 export interface LocalAgentSupervisorDependencies {
   workerPath: string
   getUserDataPath: () => string
   emitEvent: (event: LocalAgentRunEvent) => void
-  onInterrupted: (projectId: string, runId: string, reason: string) => void
+  onInterrupted: (projectId: string, runId: string, interruption: LocalAgentRunInterruption) => void
   /** 首次观察到某 run 进入终态：服务层据此释放占槽并推进队列（worker 已保证终态事件只发一次）。 */
   onRunTerminal?: (projectId: string, runId: string) => void
   /** 公共审批通道：worker 的审批请求经主进程广播给窗口并回收决定。 */
@@ -94,11 +97,12 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
           handle.activeRunId = message.runId
           if (handle.pendingPolicy) {
             try {
-              handle.child.postMessage({ type: 'policy-update', runId: message.runId, policy: handle.pendingPolicy } satisfies LocalAgentMainToWorker)
+              handle.child.postMessage({ type: 'policy-update', runId: message.runId, policy: handle.pendingPolicy, ...(handle.pendingRetry ? { retry: handle.pendingRetry } : {}) } satisfies LocalAgentMainToWorker)
             } catch {
               // worker 已退出：这条 run 会按启动失败/中断处理，丢掉策略补发即可。
             }
             handle.pendingPolicy = null
+            handle.pendingRetry = null
           }
         } else if (message.ok) {
           // start-result 晚于终态事件到达：槽位没有登记，但服务层的占槽记录必须释放，否则队列卡死。
@@ -238,7 +242,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     }
     if (handle.pendingStart) resolveDropPendingStart(handle, { ok: false, error: 'Agent worker exited unexpectedly.' })
     if (!handle.expectedExit && handle.activeRunId) {
-      dependencies.onInterrupted(handle.projectId, handle.activeRunId, `Agent worker exited unexpectedly (code ${code}).`)
+      dependencies.onInterrupted(handle.projectId, handle.activeRunId, { kind: 'worker-exit', code })
     }
     for (const approvalId of handle.approvals.keys()) dependencies.approvals.discard(approvalId)
     handle.approvals.clear()
@@ -278,6 +282,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       commands: new Map(),
       steers: new Map(),
       pendingPolicy: null,
+      pendingRetry: null,
     }
     handle.readyTimer = setTimeout(() => {
       if (handle.readySettled) return
@@ -353,18 +358,21 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     })
   }
 
-  /** 把最新命令策略推给所有在跑的 worker；启动中的 worker 先暂存，start-result 后补发。 */
-  function applyPolicy(policy: LocalAgentCommandPolicySnapshot): void {
+  /** 把最新命令策略/重连配置推给所有在跑的 worker；启动中的 worker 先暂存，start-result 后补发。 */
+  function applyPolicy(policy: LocalAgentCommandPolicySnapshot, retry?: LocalAgentRetryConfig): void {
     for (const handle of workers.values()) {
       if (handle.activeRunId) {
         try {
-          handle.child.postMessage({ type: 'policy-update', runId: handle.activeRunId, policy } satisfies LocalAgentMainToWorker)
+          handle.child.postMessage({ type: 'policy-update', runId: handle.activeRunId, policy, ...(retry ? { retry } : {}) } satisfies LocalAgentMainToWorker)
         } catch {
           // worker 正在退出，运行侧自然不会再发起新命令。
         }
         continue
       }
-      if (handle.pendingStart) handle.pendingPolicy = policy
+      if (handle.pendingStart) {
+        handle.pendingPolicy = policy
+        if (retry) handle.pendingRetry = retry
+      }
     }
   }
 

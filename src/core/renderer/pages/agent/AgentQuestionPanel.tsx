@@ -1,4 +1,4 @@
-import { ArrowUp, Check, ChevronLeft, ChevronRight, HelpCircle } from 'lucide-react'
+import { ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, HelpCircle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { ApprovalQuestion, ApprovalRequest } from '../../../shared/approval/types'
 import { Input } from '../../components/ui/input'
@@ -25,6 +25,8 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
   const [index, setIndex] = useState(() => stored?.index ?? 0)
   const [answers, setAnswers] = useState<DraftAnswer[]>(() => stored?.answers ?? questions.map(() => ({ selected: [], draft: '' })))
   const [submitting, setSubmitting] = useState(false)
+  // 提问卡可折叠：收起时只留标题与当前问题摘要，把纵向空间让给对话。
+  const [collapsed, setCollapsed] = useState(false)
 
   // 作答进度按审批 id 落本地存储：界面重载后同一张问题卡接着选。
   useEffect(() => {
@@ -82,7 +84,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
   }
 
   return (
-    <div className="mx-auto mb-2.5 w-full max-w-[720px] overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px]">
+    <div className="mx-auto mb-2.5 w-full max-w-[840px] overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px]">
       <div className="flex flex-col gap-2.5 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
           <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-primary)]" strokeWidth={1.8} />
@@ -99,118 +101,136 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
           >
             {t('localAgent.approval.questionSkip')}
           </button>
-        </div>
-
-        {questions.length > 1 ? (
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist">
-            {questions.map((item, position) => {
-              const active = position === index
-              const done = answered[position]
-              return (
-                <button
-                  key={`${position}-${item.question}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className={`inline-flex h-6 min-w-6 items-center justify-center rounded-full border px-2 text-[10px] font-medium tabular-nums transition-colors ${
-                    active
-                      ? 'border-[color:var(--color-primary)]/50 bg-[color:var(--color-primary)]/10 text-[color:var(--color-foreground)]'
-                      : done
-                        ? 'border-[color:var(--color-border)] text-[color:var(--color-foreground)]'
-                        : 'border-dashed border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]'
-                  }`}
-                  onClick={() => setIndex(position)}
-                  disabled={submitting}
-                >
-                  {done && !active ? <Check className="h-2.5 w-2.5" strokeWidth={3} /> : position + 1}
-                </button>
-              )
-            })}
-          </div>
-        ) : null}
-
-        {current ? (
-          <>
-            <p className="text-[12px] leading-6 whitespace-pre-wrap text-[color:var(--color-foreground)]">
-              {current.question}
-              {current.multiple ? <span className="ml-1.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.approval.questionMultipleHint')}</span> : null}
-            </p>
-            <div className="flex flex-col gap-1.5" role={current.multiple ? 'group' : 'radiogroup'}>
-              {current.options.map((option, position) => {
-                const active = (answers[index]?.selected ?? []).includes(option)
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    role={current.multiple ? 'checkbox' : 'radio'}
-                    aria-checked={active}
-                    className={`inline-flex min-h-8 w-full items-center gap-2 rounded-[10px] border px-3 py-1.5 text-left text-[11px] leading-5 transition-colors disabled:opacity-50 ${
-                      active ? 'border-[color:var(--color-primary)]/40 bg-[color:var(--color-primary)]/10 text-[color:var(--color-foreground)]' : 'border-[color:var(--color-border)] text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]'
-                    }`}
-                    onClick={() => toggleOption(option)}
-                    disabled={submitting}
-                  >
-                    <span className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center border ${current.multiple ? 'rounded-[4px]' : 'rounded-full'} ${active ? 'border-[color:var(--color-primary)] bg-[color:var(--color-primary)] text-white' : 'border-[color:var(--color-border)] text-transparent'}`}>
-                      <Check className="h-2.5 w-2.5" strokeWidth={3} />
-                    </span>
-                    <span className="min-w-0">{option}</span>
-                    {position === 0 ? <span className="ml-auto shrink-0 rounded-full bg-[color:var(--color-primary)]/10 px-1.5 py-0.5 text-[9px] font-medium text-[color:var(--color-primary)]">{t('localAgent.approval.questionRecommended')}</span> : null}
-                  </button>
-                )
-              })}
-            </div>
-          </>
-        ) : null}
-
-        <div className="flex items-center gap-2">
-          <Input
-            className="h-9"
-            textSize="xs"
-            value={answers[index]?.draft ?? ''}
-            onChange={(event) => changeDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                confirmCurrent()
-              }
-            }}
-            placeholder={t('localAgent.approval.customPlaceholder')}
-            autoFocus
-            disabled={submitting}
-          />
-          {questions.length > 1 ? (
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-40"
-                onClick={() => setIndex((position) => Math.max(0, position - 1))}
-                disabled={index === 0 || submitting}
-                title={t('localAgent.approval.questionPrev')}
-                aria-label={t('localAgent.approval.questionPrev')}
-              >
-                <ChevronLeft className="h-4 w-4" strokeWidth={1.8} />
-              </button>
-              <button
-                type="button"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-40"
-                onClick={() => setIndex((position) => Math.min(questions.length - 1, position + 1))}
-                disabled={index === questions.length - 1 || submitting}
-                title={t('localAgent.approval.questionNext')}
-                aria-label={t('localAgent.approval.questionNext')}
-              >
-                <ChevronRight className="h-4 w-4" strokeWidth={1.8} />
-              </button>
-            </div>
-          ) : null}
           <button
             type="button"
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3.5 text-[11px] font-medium text-white transition-colors hover:bg-primary-hover disabled:bg-[color:var(--color-accent)] disabled:text-[color:var(--color-muted-foreground)]"
-            onClick={submit}
-            disabled={submitting || !allAnswered}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            onClick={() => setCollapsed((value) => !value)}
+            aria-expanded={!collapsed}
+            aria-label={t(collapsed ? 'localAgent.showDetail' : 'localAgent.hideDetail')}
+            title={t(collapsed ? 'localAgent.showDetail' : 'localAgent.hideDetail')}
           >
-            <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
-            {t('localAgent.approval.questionSubmit')}
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-300 ${collapsed ? '' : 'rotate-180'}`} strokeWidth={1.8} />
           </button>
+        </div>
+
+        {collapsed && current ? <p className="truncate text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{current.question}</p> : null}
+
+        <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${collapsed ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'}`}>
+          <div className="min-h-0 overflow-hidden">
+            <div className="flex flex-col gap-2.5">
+              {questions.length > 1 ? (
+                <div className="flex flex-wrap items-center gap-1.5" role="tablist">
+                  {questions.map((item, position) => {
+                    const active = position === index
+                    const done = answered[position]
+                    return (
+                      <button
+                        key={`${position}-${item.question}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        className={`inline-flex h-6 min-w-6 items-center justify-center rounded-full border px-2 text-[10px] font-medium tabular-nums transition-colors ${
+                          active
+                            ? 'border-[color:var(--color-primary)]/50 bg-[color:var(--color-primary)]/10 text-[color:var(--color-foreground)]'
+                            : done
+                              ? 'border-[color:var(--color-border)] text-[color:var(--color-foreground)]'
+                              : 'border-dashed border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]'
+                        }`}
+                        onClick={() => setIndex(position)}
+                        disabled={submitting}
+                      >
+                        {done && !active ? <Check className="h-2.5 w-2.5" strokeWidth={3} /> : position + 1}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : null}
+
+              {current ? (
+                <>
+                  <p className="text-[12px] leading-6 whitespace-pre-wrap text-[color:var(--color-foreground)]">
+                    {current.question}
+                    {current.multiple ? <span className="ml-1.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.approval.questionMultipleHint')}</span> : null}
+                  </p>
+                  <div className="flex flex-col gap-1.5" role={current.multiple ? 'group' : 'radiogroup'}>
+                    {current.options.map((option, position) => {
+                      const active = (answers[index]?.selected ?? []).includes(option)
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          role={current.multiple ? 'checkbox' : 'radio'}
+                          aria-checked={active}
+                          className={`inline-flex min-h-8 w-full items-center gap-2 rounded-[10px] border px-3 py-1.5 text-left text-[11px] leading-5 transition-colors disabled:opacity-50 ${
+                            active ? 'border-[color:var(--color-primary)]/40 bg-[color:var(--color-primary)]/10 text-[color:var(--color-foreground)]' : 'border-[color:var(--color-border)] text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]'
+                          }`}
+                          onClick={() => toggleOption(option)}
+                          disabled={submitting}
+                        >
+                          <span className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center border ${current.multiple ? 'rounded-[4px]' : 'rounded-full'} ${active ? 'border-[color:var(--color-primary)] bg-[color:var(--color-primary)] text-white' : 'border-[color:var(--color-border)] text-transparent'}`}>
+                            <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                          </span>
+                          <span className="min-w-0">{option}</span>
+                          {position === 0 ? <span className="ml-auto shrink-0 rounded-full bg-[color:var(--color-primary)]/10 px-1.5 py-0.5 text-[9px] font-medium text-[color:var(--color-primary)]">{t('localAgent.approval.questionRecommended')}</span> : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </>
+              ) : null}
+
+              <div className="flex items-center gap-2">
+                <Input
+                  className="h-9"
+                  textSize="xs"
+                  value={answers[index]?.draft ?? ''}
+                  onChange={(event) => changeDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      confirmCurrent()
+                    }
+                  }}
+                  placeholder={t('localAgent.approval.customPlaceholder')}
+                  autoFocus
+                  disabled={submitting}
+                />
+                {questions.length > 1 ? (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-40"
+                      onClick={() => setIndex((position) => Math.max(0, position - 1))}
+                      disabled={index === 0 || submitting}
+                      title={t('localAgent.approval.questionPrev')}
+                      aria-label={t('localAgent.approval.questionPrev')}
+                    >
+                      <ChevronLeft className="h-4 w-4" strokeWidth={1.8} />
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-40"
+                      onClick={() => setIndex((position) => Math.min(questions.length - 1, position + 1))}
+                      disabled={index === questions.length - 1 || submitting}
+                      title={t('localAgent.approval.questionNext')}
+                      aria-label={t('localAgent.approval.questionNext')}
+                    >
+                      <ChevronRight className="h-4 w-4" strokeWidth={1.8} />
+                    </button>
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3.5 text-[11px] font-medium text-white transition-colors hover:bg-primary-hover disabled:bg-[color:var(--color-accent)] disabled:text-[color:var(--color-muted-foreground)]"
+                  onClick={submit}
+                  disabled={submitting || !allAnswered}
+                >
+                  <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
+                  {t('localAgent.approval.questionSubmit')}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

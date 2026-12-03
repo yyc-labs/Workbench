@@ -18,7 +18,7 @@ type PdfDocumentSurfaceProps = {
 
 /**
  * PDF 文档渲染面（iframe + pdf-viewer.html + postMessage 协议），从 FilePdfViewer
- * 提取的最小组件（18 号计划 v2④）：DOCX 高保真预览复用同一渲染面，宿主自持
+ * 提取的最小组件（18 号计划 v2④）：DOCX 精准渲染复用同一渲染面，宿主自持
  * FileViewerShell 与工具栏，本组件只负责文档加载、主题同步与滚轮缩放手势。
  *
  * 不使用 Chromium 内置 PDF viewer：Electron 42 沙箱 renderer 崩溃（见 FilePdfViewer 注释）。

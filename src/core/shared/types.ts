@@ -2132,12 +2132,12 @@ export interface ProjectFileStatResult {
   mtimeMs: number
 }
 
-/** DOCX 高保真预览（主进程 LibreOffice 转 PDF）的错误原因。cancelled 仅在 renderer 主动取消排队任务时返回，调用方应直接丢弃。 */
+/** DOCX 精准渲染（主进程 LibreOffice 转 PDF）的错误原因。cancelled 仅在 renderer 主动取消排队任务时返回，调用方应直接丢弃。 */
 export type DocxPreviewErrorReason = 'timeout' | 'conversion-failed' | 'output-missing' | 'source-changed' | 'source-too-large' | 'output-too-large' | 'queue-full' | 'cancelled'
 
 export type DocxPreviewResult = { status: 'ok'; pdfBase64: string; fromCache: boolean } | { status: 'engine-missing' } | { status: 'error'; reason: DocxPreviewErrorReason }
 
-/** 手动基础预览按需读取的原始 DOCX（仅 fallback 路径使用，默认高保真路径不读取源文件）。 */
+/** 快速预览按需读取的原始 DOCX（默认路径使用，受 docxPreviewLimitMb 限制）。 */
 export interface ProjectDocxSourceResult {
   relativePath: string
   base64: string

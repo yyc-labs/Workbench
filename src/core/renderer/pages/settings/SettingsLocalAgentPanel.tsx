@@ -87,6 +87,8 @@ export function SettingsLocalAgentPanel() {
   const [compressionKeep, setCompressionKeep] = useState(String(config.compression.keepPercent))
   const [maxGlobal, setMaxGlobal] = useState(String(config.maxGlobalConcurrentRuns))
   const [imageTokens, setImageTokens] = useState(String(config.imageTokenEstimate))
+  const [retryCount, setRetryCount] = useState(String(config.retry.maxRetries))
+  const [retryIntervalSec, setRetryIntervalSec] = useState(String(Math.max(1, Math.round(config.retry.intervalMs / 1000))))
   const [trustDialogOpen, setTrustDialogOpen] = useState(false)
   const [trustIntent, setTrustIntent] = useState<'policy' | 'full'>('policy')
   const [allowText, setAllowText] = useState(config.commandAllowPatterns.join('\n'))
@@ -113,6 +115,14 @@ export function SettingsLocalAgentPanel() {
   useEffect(() => {
     setImageTokens(String(config.imageTokenEstimate))
   }, [config.imageTokenEstimate])
+
+  useEffect(() => {
+    setRetryCount(String(config.retry.maxRetries))
+  }, [config.retry.maxRetries])
+
+  useEffect(() => {
+    setRetryIntervalSec(String(Math.max(1, Math.round(config.retry.intervalMs / 1000))))
+  }, [config.retry.intervalMs])
 
   useEffect(() => {
     setAllowText(config.commandAllowPatterns.join('\n'))
@@ -266,6 +276,22 @@ export function SettingsLocalAgentPanel() {
     const value = Math.min(8_000, Math.max(100, Math.trunc(Number(imageTokens) || config.imageTokenEstimate)))
     setImageTokens(String(value))
     if (value !== config.imageTokenEstimate) await persist({ ...config, imageTokenEstimate: value })
+  }
+
+  const persistRetry = async (patch: Partial<LocalAgentConfig['retry']>) => {
+    await persist({ ...config, retry: { ...config.retry, ...patch } })
+  }
+
+  const commitRetryCount = async () => {
+    const value = Math.min(10, Math.max(0, Math.trunc(Number(retryCount) || 0)))
+    setRetryCount(String(value))
+    if (value !== config.retry.maxRetries) await persistRetry({ maxRetries: value })
+  }
+
+  const commitRetryInterval = async () => {
+    const seconds = Math.min(30, Math.max(1, Math.trunc(Number(retryIntervalSec) || 3)))
+    setRetryIntervalSec(String(seconds))
+    if (seconds * 1000 !== config.retry.intervalMs) await persistRetry({ intervalMs: seconds * 1000 })
   }
 
   return (
@@ -478,6 +504,53 @@ export function SettingsLocalAgentPanel() {
           </div>
         </div>
         <span className="mt-2 block text-[10px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.commandRulesHint')}</span>
+      </section>
+
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.retryTitle')}</h3>
+        <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.retryNote')}</p>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.retryCount')}</span>
+            <Input
+              type="number"
+              min={0}
+              max={10}
+              value={retryCount}
+              onChange={(event) => setRetryCount(event.target.value)}
+              onBlur={() => {
+                void commitRetryCount()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitRetryCount()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.retryCountHint')}</span>
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.retryInterval')}</span>
+            <Input
+              type="number"
+              min={1}
+              max={30}
+              value={retryIntervalSec}
+              onChange={(event) => setRetryIntervalSec(event.target.value)}
+              onBlur={() => {
+                void commitRetryInterval()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitRetryInterval()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.retryIntervalHint')}</span>
+          </label>
+        </div>
       </section>
 
       <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>

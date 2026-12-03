@@ -517,6 +517,41 @@
   z-index: 1;
 }
 
+/* DOCX 双模式切换：快速预览 / 精准渲染。 */
+.code-docx-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-card) 94%, transparent);
+}
+
+.code-docx-mode-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--color-muted-foreground);
+  transition:
+    background-color 120ms var(--spring),
+    color 120ms var(--spring);
+}
+
+.code-docx-mode-switch-btn:hover:not(.is-active) {
+  color: var(--color-foreground);
+}
+
+.code-docx-mode-switch-btn.is-active {
+  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  color: var(--color-primary);
+}
+
 /* ── YScene 场景预览 ─────────────────────────────────────────────── */
 
 .scene-viewer-body {
