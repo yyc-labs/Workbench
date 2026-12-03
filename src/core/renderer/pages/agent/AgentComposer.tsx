@@ -1,12 +1,15 @@
-import { AlertCircle, ArrowUp, Clock3, FolderOpen, GripVertical, Loader2, Pencil, Plus, Square, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { AlertCircle, ArrowUp, Clock3, FileText, Folder, FolderOpen, GripVertical, Loader2, Pencil, Plus, Square, X } from 'lucide-react'
+import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { LocalAgentCommandPolicy, LocalAgentContextBreakdown, LocalAgentImageAttachment, LocalAgentSendWhileRunning } from '../../../shared/localAgent/types'
+import type { LocalAgentCommandPolicy, LocalAgentContextBreakdown, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentSendWhileRunning } from '../../../shared/localAgent/types'
 import { Select, type SelectOption } from '../../components/ui/select'
 import { Textarea } from '../../components/ui/textarea'
+import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
+import { isProjectPathDragActive, PROJECT_PATH_DRAG_MIME, readProjectPathsFromDataTransfer } from '../code/code.treeDrag'
 import { AgentApprovalMode, type AgentApprovalPreset } from './AgentApprovalMode'
+import { AgentImageLightbox, type AgentImagePreviewState } from './AgentImageLightbox'
 import { imageFilesFromDataTransfer } from './agentImage'
 
 type AgentComposerProps = {
@@ -19,6 +22,18 @@ type AgentComposerProps = {
   attachments?: LocalAgentImageAttachment[]
   onAttachFiles?: (files: File[]) => void
   onRemoveAttachment?: (id: string) => void
+  /** 粘贴/拖入的文件（只记路径）：项目内传相对路径，项目外本次运行只读放行。 */
+  fileAttachments?: LocalAgentFileAttachment[]
+  onAttachFilePaths?: (paths: string[]) => void
+  /** 从项目文件树拖入（相对路径、目录带尾斜杠）：由页面拼成绝对路径后再走文件附件管道。 */
+  onAttachProjectPaths?: (relativePaths: string[]) => void
+  /** 项目名同一行的右侧运行摘要（步数 / 改动数等）。 */
+  runMeta?: string | null
+  /** 递增 token：外部把内容填入输入框后请求聚焦光标到末尾（如编辑历史消息）。 */
+  focusRequestToken?: number
+  /** 点击已附加的文件/文件夹：由页面决定打开右 rail 预览或定位。 */
+  onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void
+  onRemoveFile?: (id: string) => void
   /** 运行中发送：默认排队，等当前 run 结束后自动发送。 */
   queuedMessages?: LocalAgentQueuedMessage[]
   sendWhileRunning?: LocalAgentSendWhileRunning
@@ -45,8 +60,6 @@ type AgentComposerProps = {
   /** 最近一次请求实际送出的消息条数 / 消息总条数；被裁剪时不相等。 */
   sentMessages?: number
   totalMessages?: number
-  /** 运行中的步数；非运行态传 null。 */
-  runningStep?: number | null
   /** 最近一次模型调用的上下文构成；无数据时只显示简单用量。 */
   contextBreakdown?: LocalAgentContextBreakdown | null
   /** 手动压缩入口（上下文卡片的按钮）。 */
@@ -212,6 +225,13 @@ export function AgentComposer({
   attachments = [],
   onAttachFiles,
   onRemoveAttachment,
+  fileAttachments = [],
+  onAttachFilePaths,
+  onAttachProjectPaths,
+  runMeta,
+  focusRequestToken = 0,
+  onOpenAttachmentFile,
+  onRemoveFile,
   modelId,
   modelOptions,
   onModelChange,
@@ -234,7 +254,6 @@ export function AgentComposer({
   contextBudget,
   sentMessages,
   totalMessages,
-  runningStep = null,
   contextBreakdown = null,
   onCompressContext,
   compressingContext = false,
@@ -251,6 +270,9 @@ export function AgentComposer({
   const [editingQueuedText, setEditingQueuedText] = useState('')
   const [draggingQueuedId, setDraggingQueuedId] = useState<string | null>(null)
   const [dragOverQueuedId, setDragOverQueuedId] = useState<string | null>(null)
+  const [fileDragActive, setFileDragActive] = useState(false)
+  const dragOverLoggedRef = useRef(false)
+  const [imagePreview, setImagePreview] = useState<AgentImagePreviewState | null>(null)
   const queuedEditRef = useRef<HTMLTextAreaElement | null>(null)
 
   // 进入编辑时把光标放到文字末尾并滚到末尾，避免在开头插入。
@@ -267,19 +289,139 @@ export function AgentComposer({
   }, [editingQueuedId])
   const saveQueuedEdit = (item: LocalAgentQueuedMessage) => {
     const next = editingQueuedText.trim()
-    if (!next && !item.attachments?.length) return
+    if (!next && !item.attachments?.length && !item.files?.length) return
     onQueuedEdit?.(item.id, next)
     setEditingQueuedId(null)
   }
   const anyQueuedSending = queuedMessages.some((item) => item.sending)
-  const canSend = Boolean(value.trim() || attachments.length) && !busy && !disabled && (demoMode || (Boolean(modelId) && modelOptions.length > 0))
-  const queueActionLabel = active && sendWhileRunning === 'interject' && attachments.length === 0 ? t('localAgent.sendQueue.sendNow') : t('localAgent.sendQueue.send')
+  const canSend = Boolean(value.trim() || attachments.length || fileAttachments.length) && !busy && !disabled && (demoMode || (Boolean(modelId) && modelOptions.length > 0))
+  const queueActionLabel = active && sendWhileRunning === 'interject' && attachments.length === 0 && fileAttachments.length === 0 ? t('localAgent.sendQueue.sendNow') : t('localAgent.sendQueue.send')
+
+  const handleFileDrop = (event: DragEvent<HTMLDivElement>) => {
+    const data = event.dataTransfer
+    if (!data || disabled) return
+    console.log('[agent-drop] composer drop', {
+      disabled,
+      types: Array.from(data.types),
+      customPayload: data.getData(PROJECT_PATH_DRAG_MIME).length,
+      fileCount: Array.from(data.files ?? []).length,
+    })
+    // 树拖拽的自定义 MIME 在 dragover 阶段可能读不到 types，统一在 drop 阶段按载荷分流。
+    const encodedProjectPaths = data.getData(PROJECT_PATH_DRAG_MIME)
+    if (encodedProjectPaths) {
+      event.preventDefault()
+      event.stopPropagation()
+      setFileDragActive(false)
+      const projectPaths = readProjectPathsFromDataTransfer(data)
+      if (projectPaths.length > 0) {
+        if (!onAttachProjectPaths) console.warn('[agent-drop] onAttachProjectPaths is not wired for this composer')
+        onAttachProjectPaths?.(projectPaths)
+      }
+      return
+    }
+    const droppedFiles = Array.from(data.files)
+    if (droppedFiles.length === 0) {
+      // 普通文本/内部拖拽：不拦截，保留浏览器默认行为。
+      setFileDragActive(false)
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    setFileDragActive(false)
+    const imageFiles: File[] = []
+    const paths: string[] = []
+    const entries = Array.from(data.items ?? []).map((item) => {
+      try {
+        return item.webkitGetAsEntry?.() ?? null
+      } catch {
+        return null
+      }
+    })
+    for (const [index, file] of droppedFiles.entries()) {
+      const filePath = window.electronAPI.getPathForFile?.(file) ?? ''
+      // 系统拖入的目录同样带尾斜杠：与树拖拽共用「目录」约定，交给页面按目录挂载。
+      if (filePath) paths.push(entries[index]?.isDirectory ? `${filePath}/` : filePath)
+      else if (file.type.startsWith('image/')) imageFiles.push(file)
+    }
+    if (imageFiles.length > 0) onAttachFiles?.(imageFiles)
+    if (paths.length > 0) onAttachFilePaths?.(paths)
+  }
+
+  // 回调存 ref：页面每次渲染都会传新函数，监听器只挂一次，避免流式期间反复解绑重绑。
+  const attachFilesRef = useRef(onAttachFiles)
+  attachFilesRef.current = onAttachFiles
+  const attachPathsRef = useRef(onAttachFilePaths)
+  attachPathsRef.current = onAttachFilePaths
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
+
+  /**
+   * 粘贴统一走窗口级监听：
+   * - 焦点不在输入框时也能接住（拖拽可以在整块区域生效，粘贴也应该可以）；
+   * - 资源管理器复制的文件优先按文件处理（Chromium 可能同时带上文件名字符串）；
+   * - 带文字仍按文本粘贴（Office 等来源会同步带位图，编码会卡窗口）。
+   */
+  useEffect(() => {
+    const readPastedPaths = (data: DataTransfer): string[] => {
+      const paths = new Set<string>()
+      for (const file of Array.from(data.files ?? [])) {
+        let filePath = ''
+        try {
+          filePath = window.electronAPI.getPathForFile?.(file) ?? (file as File & { path?: string }).path ?? ''
+        } catch {
+          filePath = ''
+        }
+        if (filePath) paths.add(filePath)
+      }
+      if (paths.size === 0) {
+        for (const filePath of window.electronAPI.readClipboardFilePaths?.() ?? []) {
+          if (filePath) paths.add(filePath)
+        }
+      }
+      return [...paths]
+    }
+
+    const listener = (event: ClipboardEvent) => {
+      if (disabledRef.current) return
+      const data = event.clipboardData
+      if (!data) return
+      if (attachPathsRef.current) {
+        const paths = readPastedPaths(data)
+        if (paths.length > 0) {
+          event.preventDefault()
+          attachPathsRef.current(paths)
+          return
+        }
+      }
+      if (data.getData('text/plain').trim()) return
+      const images = imageFilesFromDataTransfer(data)
+      if (images.length > 0 && attachFilesRef.current) {
+        event.preventDefault()
+        attachFilesRef.current(images)
+      }
+    }
+    window.addEventListener('paste', listener)
+    return () => window.removeEventListener('paste', listener)
+  }, [])
 
   useEffect(() => {
     if (!autoFocus) return
     const frame = requestAnimationFrame(() => textareaRef.current?.focus())
     return () => cancelAnimationFrame(frame)
   }, [autoFocus])
+
+  // 编辑历史消息填入内容后聚焦到末尾：等这次渲染写入 value 再取长度。
+  useEffect(() => {
+    if (!focusRequestToken) return
+    const frame = requestAnimationFrame(() => {
+      const element = textareaRef.current
+      if (!element) return
+      element.focus()
+      const end = element.value.length
+      element.setSelectionRange(end, end)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [focusRequestToken])
 
   useEffect(() => {
     const el = textareaRef.current
@@ -289,26 +431,70 @@ export function AgentComposer({
   }, [value])
 
   return (
-    <div className="mx-auto w-full max-w-[960px]">
-      <div className="rounded-[26px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] px-2.5 pb-2 pt-2 shadow-[0_18px_50px_-32px_rgba(0,0,0,0.5)]">
-        {projectName ? (
+    <div className="mx-auto w-full max-w-[840px]">
+      <div
+        className="relative rounded-[26px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] px-2.5 pb-2 pt-2 shadow-[0_18px_50px_-32px_rgba(0,0,0,0.5)]"
+        onDragEnter={(event) => {
+          console.log('[agent-drop] composer dragenter', {
+            disabled,
+            types: Array.from(event.dataTransfer?.types ?? []),
+            marker: isProjectPathDragActive(),
+          })
+        }}
+        onDragOver={(event) => {
+          if (disabled) return
+          const types = Array.from(event.dataTransfer?.types ?? [])
+          if (!dragOverLoggedRef.current) {
+            dragOverLoggedRef.current = true
+            console.log('[agent-drop] composer dragover', { types, marker: isProjectPathDragActive() })
+          }
+          // 自定义 MIME 在部分环境 dragover 阶段读不到 types：一律放行 drop，交付时再按载荷分流。
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+          setFileDragActive(types.includes('Files') || types.includes(PROJECT_PATH_DRAG_MIME) || isProjectPathDragActive())
+        }}
+        onDragLeave={(event) => {
+          const next = event.relatedTarget as Node | null
+          if (next && event.currentTarget.contains(next)) return
+          dragOverLoggedRef.current = false
+          setFileDragActive(false)
+        }}
+        onDrop={(event) => {
+          dragOverLoggedRef.current = false
+          handleFileDrop(event)
+        }}
+      >
+        {fileDragActive ? (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[26px] border-2 border-dashed border-[color:var(--color-primary)]/45 bg-[color:var(--color-primary)]/5">
+            <span className="rounded-full bg-[color:var(--color-popover)] px-3 py-1 text-[11px] font-medium text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)]">{t('localAgent.dropFilesHint')}</span>
+          </div>
+        ) : null}
+        {projectName || runMeta ? (
           <div className="flex flex-wrap items-center gap-1.5 px-1 pt-0.5 pb-1">
-            <span className="inline-flex h-6 max-w-[260px] items-center gap-1.5 rounded-full text-[11px] font-medium text-[color:var(--color-muted-foreground)]">
-              <FolderOpen className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
-              <span className="truncate">{projectName}</span>
-            </span>
+            {projectName ? (
+              <span className="inline-flex h-6 max-w-[260px] items-center gap-1.5 rounded-full text-[11px] font-medium text-[color:var(--color-muted-foreground)]">
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                <span className="truncate">{projectName}</span>
+              </span>
+            ) : null}
+            {runMeta ? <span className="ml-auto shrink-0 text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{runMeta}</span> : null}
           </div>
         ) : null}
 
-        {attachments.length > 0 ? (
-          <div className="flex flex-wrap gap-2 px-1 pt-1">
+        {attachments.length > 0 || fileAttachments.length > 0 ? (
+          <div className="flex flex-wrap items-start gap-2 px-1 pt-1">
             {attachments.map((attachment) => (
-              <div key={attachment.id} className="group relative h-14 w-14 overflow-hidden rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40">
-                <img src={attachment.dataUrl} alt={attachment.name} className="h-full w-full object-cover" draggable={false} />
+              <div key={attachment.id} className="group relative">
+                <div className="h-14 w-14 overflow-hidden rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40">
+                  <button type="button" className="block h-full w-full cursor-zoom-in" title={attachment.name} aria-label={attachment.name} onClick={() => attachment.dataUrl && setImagePreview({ src: attachment.dataUrl, name: attachment.name })}>
+                    <img src={attachment.dataUrl} alt={attachment.name} className="h-full w-full object-cover" draggable={false} />
+                  </button>
+                </div>
                 {onRemoveAttachment ? (
                   <button
                     type="button"
-                    className="absolute right-0.5 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-black/55 text-white opacity-0 transition-opacity group-hover:opacity-100"
+                    className="absolute -right-1.5 -top-1.5 z-10 inline-flex h-4 w-4 items-center justify-center rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-popover)] text-[color:var(--color-muted-foreground)] opacity-0 shadow-[0_2px_6px_rgba(0,0,0,0.12)] transition-opacity hover:text-[color:var(--color-foreground)] group-hover:opacity-100"
                     onClick={() => onRemoveAttachment(attachment.id)}
                     title={t('localAgent.removeImage')}
                     aria-label={t('localAgent.removeImage')}
@@ -318,6 +504,45 @@ export function AgentComposer({
                 ) : null}
               </div>
             ))}
+            {fileAttachments.map((attachment) => {
+              const isDirectory = attachment.kind === 'directory'
+              const canOpen = Boolean(onOpenAttachmentFile && attachment.relativePath)
+              return (
+                <div key={attachment.id} className={`group relative flex h-14 max-w-[240px] items-center gap-2 rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40 px-2.5 transition-colors ${canOpen ? 'hover:border-[color:var(--color-primary)]/45' : ''}`}>
+                  <button
+                    type="button"
+                    aria-disabled={!canOpen}
+                    onClick={() => {
+                      if (canOpen) onOpenAttachmentFile?.(attachment)
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    aria-label={attachment.name}
+                  >
+                    {isDirectory ? <Folder className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} /> : <FileText className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} />}
+                    <Tooltip content={<span className="block break-all font-mono">{attachment.path}</span>} className="min-w-0 flex-1">
+                      <span className="block min-w-0">
+                        <span className="block truncate text-[11.5px] leading-4 text-[color:var(--color-foreground)]">
+                          {attachment.name}
+                          {isDirectory ? '/' : ''}
+                        </span>
+                        <span className={`block truncate text-[10px] leading-4 ${attachment.relativePath ? 'text-[color:var(--color-muted-foreground)]' : 'text-[color:var(--color-warning)]'}`}>{attachment.relativePath ?? t('localAgent.fileOutsideProject')}</span>
+                      </span>
+                    </Tooltip>
+                  </button>
+                  {onRemoveFile ? (
+                    <button
+                      type="button"
+                      className="absolute -right-1.5 -top-1.5 z-10 inline-flex h-4 w-4 items-center justify-center rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-popover)] text-[color:var(--color-muted-foreground)] opacity-0 shadow-[0_2px_6px_rgba(0,0,0,0.12)] transition-opacity hover:text-[color:var(--color-foreground)] group-hover:opacity-100"
+                      onClick={() => onRemoveFile(attachment.id)}
+                      title={t('localAgent.removeFile')}
+                      aria-label={t('localAgent.removeFile')}
+                    >
+                      <X className="h-2.5 w-2.5" strokeWidth={2.4} />
+                    </button>
+                  ) : null}
+                </div>
+              )
+            })}
           </div>
         ) : null}
 
@@ -398,11 +623,24 @@ export function AgentComposer({
                       <div className="flex items-start gap-1.5">
                         <GripVertical className="mt-0.5 h-3 w-3 shrink-0 cursor-grab text-[color:var(--color-muted-foreground)]/50 opacity-60 transition-opacity group-hover:opacity-90" strokeWidth={1.8} />
                         <div className="min-w-0 flex-1">
-                          <div className="line-clamp-2 text-[11.5px] leading-4 text-[color:var(--color-foreground)]">{item.prompt || t('localAgent.sendQueue.imageOnly')}</div>
+                          <div className="line-clamp-2 text-[11.5px] leading-4 text-[color:var(--color-foreground)]">{item.prompt || t(item.attachments?.length ? 'localAgent.sendQueue.imageOnly' : 'localAgent.sendQueue.filesOnly')}</div>
                           {item.attachments?.length ? (
                             <div className="mt-1 flex gap-1">
                               {item.attachments.map((attachment) => (
                                 <img key={attachment.id} src={attachment.dataUrl} alt={attachment.name} className="h-6 w-6 rounded-[5px] border border-[color:var(--color-border)] object-cover" draggable={false} />
+                              ))}
+                            </div>
+                          ) : null}
+                          {item.files?.length ? (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {item.files.map((file) => (
+                                <span key={file.id} className="inline-flex max-w-[160px] items-center gap-1 rounded-full bg-[color:var(--color-card)]/60 px-1.5 py-0.5 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]" title={file.path}>
+                                  {file.kind === 'directory' ? <Folder className="h-3 w-3 shrink-0" strokeWidth={1.7} /> : <FileText className="h-3 w-3 shrink-0" strokeWidth={1.7} />}
+                                  <span className="truncate">
+                                    {file.name}
+                                    {file.kind === 'directory' ? '/' : ''}
+                                  </span>
+                                </span>
                               ))}
                             </div>
                           ) : null}
@@ -437,8 +675,8 @@ export function AgentComposer({
                             <button
                               type="button"
                               className="rounded-full px-1 text-[10.5px] font-medium text-[color:var(--color-primary)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-40"
-                              disabled={!active || Boolean(item.attachments?.length) || anyQueuedSending}
-                              title={!active ? t('localAgent.sendQueue.autoHint') : item.attachments?.length ? t('localAgent.sendQueue.attachmentsHint') : t('localAgent.sendQueue.sendNowHint')}
+                              disabled={!active || Boolean(item.attachments?.length) || Boolean(item.files?.length) || anyQueuedSending}
+                              title={!active ? t('localAgent.sendQueue.autoHint') : item.attachments?.length || item.files?.length ? t('localAgent.sendQueue.attachmentsHint') : t('localAgent.sendQueue.sendNowHint')}
                               onClick={() => onQueuedSendNow(item.id)}
                             >
                               {t('localAgent.sendQueue.sendNow')}
@@ -469,15 +707,6 @@ export function AgentComposer({
           ref={textareaRef}
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          onPaste={(event) => {
-            if (disabled || !onAttachFiles) return
-            // 带文字一律按文本粘贴：Office 等来源会同时携带位图，同步编码整张图会卡住窗口。
-            if (event.clipboardData.getData('text/plain').trim()) return
-            const files = imageFilesFromDataTransfer(event.clipboardData)
-            if (files.length === 0) return
-            event.preventDefault()
-            onAttachFiles(files)
-          }}
           placeholder={placeholderOverride ?? t(active ? (sendWhileRunning === 'interject' ? 'localAgent.interjectPlaceholder' : 'localAgent.sendQueue.placeholder') : 'localAgent.inputPlaceholder')}
           textSize="sm"
           rows={2}
@@ -515,7 +744,6 @@ export function AgentComposer({
               </button>
             )}
             {approvalPolicy && onApprovalPolicyChange ? <AgentApprovalMode policy={approvalPolicy} onChange={onApprovalPolicyChange} /> : null}
-            {active && runningStep !== null ? <span className="shrink-0 text-[11px] tabular-nums text-[color:var(--color-muted-foreground)]">{t('localAgent.stepProgress', { current: String(runningStep) })}</span> : null}
             {disabledHint ? <span className="truncate text-[11px] text-[color:var(--color-muted-foreground)]">{disabledHint}</span> : null}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -546,6 +774,7 @@ export function AgentComposer({
           </div>
         </div>
       </div>
+      <AgentImageLightbox preview={imagePreview} onClose={() => setImagePreview(null)} />
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { Children, Fragment, isValidElement, type ReactNode, useRef } from 'react'
+import { Children, Fragment, isValidElement, type ReactNode, useEffect, useRef } from 'react'
 import { CollapsedSidebarRail } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
 import { type ProjectSidebarPane, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
@@ -22,6 +22,10 @@ type AgentWorkspaceSidebarFrameProps = {
   minRestWidth?: number
   /** 折叠轨内容；列表项可调用 expand 让整栏展开。 */
   collapsedItems: (expand: () => void) => ReactNode
+  /** 递增 token：外部动作（如点输入框附件）要求展开侧栏，例如在折叠态下打开右 rail 查看文件。 */
+  expandToken?: number
+  /** 折叠态变化回调：页面用它把折叠轨宽度让给覆盖在其下的内容（如对话轮次时间线）。 */
+  onCollapsedChange?: (collapsed: boolean) => void
   children: ReactNode
 }
 
@@ -29,7 +33,7 @@ type AgentWorkspaceSidebarFrameProps = {
  * Agent 工作区侧栏外壳：项目页与全局页共用同一套折叠/拖宽逻辑。
  * 展开时与内容区之间是悬浮分隔线（hover 浮出折叠钮，按住可拖），折叠时换成 72px 悬浮轨。
  */
-export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, minWidth, maxWidth, minRestWidth, collapsedItems, children }: AgentWorkspaceSidebarFrameProps) {
+export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, minWidth, maxWidth, minRestWidth, expandToken = 0, onCollapsedChange, collapsedItems, children }: AgentWorkspaceSidebarFrameProps) {
   const { t } = useI18n()
   const sidebar = useProjectSidebar({ pane, side, defaultWidth, minWidth, maxWidth, minRestWidth })
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -40,6 +44,15 @@ export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, 
     },
   })
   const expand = () => sidebar.setCollapsed(false)
+
+  useEffect(() => {
+    if (!expandToken) return
+    sidebar.setCollapsed(false)
+  }, [expandToken, sidebar.setCollapsed])
+
+  useEffect(() => {
+    onCollapsedChange?.(sidebar.collapsed)
+  }, [onCollapsedChange, sidebar.collapsed])
 
   if (sidebar.collapsed) {
     // 没有可列出的条目时 CollapsedSidebarRail 自身只会渲染中间的展开按钮卡，样式与正常折叠态一致。

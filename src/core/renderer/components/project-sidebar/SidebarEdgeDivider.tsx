@@ -57,7 +57,7 @@ export function SidebarEdgeDivider({ side = 'left', collapsed, isResizing = fals
   return (
     <div className="group relative z-10 w-px shrink-0" role="separator" aria-orientation="vertical">
       <div
-        className={`absolute inset-y-0 -left-1 -right-1 cursor-col-resize touch-none ${collapsed ? 'pointer-events-none' : ''}`}
+        className={`absolute inset-y-0 -left-2 -right-2 cursor-col-resize touch-none ${collapsed ? 'pointer-events-none' : ''}`}
         onPointerDown={(event) => {
           if (collapsed) return
           onStartResize(event)

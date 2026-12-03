@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { isLikelyBinaryByExtension } from '../project-file/shared'
@@ -29,6 +29,50 @@ function ensureWithinRoot(rootRealPath: string, targetRealPath: string): void {
   if (targetRealPath === rootRealPath) return
   if (targetRealPath.startsWith(`${rootRealPath}${path.sep}`)) return
   throw new AgentToolError('PATH_DENIED', 'target path is outside the project root')
+}
+
+function normalizeForCompare(value: string): string {
+  const resolved = path.resolve(value)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+/** 读图片用：项目内相对路径，或本次附件白名单里的绝对路径；都按 realpath 校验，防符号链接逃逸。 */
+export async function resolveReadableFilePath(projectPath: string, rawPath: string, allowlist: readonly string[]): Promise<{ absolute: string; label: string }> {
+  if (path.isAbsolute(rawPath)) {
+    let real: string
+    try {
+      real = await fs.realpath(rawPath)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new AgentToolError('FILE_NOT_FOUND', `${rawPath} does not exist`)
+      throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+    }
+    let matched = false
+    for (const entry of allowlist) {
+      try {
+        if (normalizeForCompare(await fs.realpath(entry)) === normalizeForCompare(real)) {
+          matched = true
+          break
+        }
+      } catch {
+        // 附件已被移动/删除：跳过该白名单项。
+      }
+    }
+    if (!matched) throw new AgentToolError('PATH_DENIED', 'absolute paths are only readable for files the user attached to this message')
+    return { absolute: real, label: rawPath }
+  }
+  const relative = normalizeAgentRelativePath(rawPath)
+  const root = await resolveRoot(projectPath)
+  const candidate = path.resolve(root, relative)
+  ensureWithinRoot(root, candidate)
+  let target: string
+  try {
+    target = await fs.realpath(candidate)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new AgentToolError('FILE_NOT_FOUND', `${relative} does not exist`)
+    throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+  }
+  ensureWithinRoot(root, target)
+  return { absolute: target, label: relative }
 }
 
 async function resolveRoot(projectPath: string): Promise<string> {
@@ -75,11 +119,15 @@ export async function readTextState(projectPath: string, relativePath: string): 
     throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
   }
   ensureWithinRoot(root, target)
+  return await readTextStateFromTarget(target, relative)
+}
+
+async function readTextStateFromTarget(target: string, label: string): Promise<AgentTextState> {
   const stat = await fs.stat(target)
-  if (!stat.isFile()) throw new AgentToolError('FILE_ERROR', `${relative} is not a regular file`)
-  if (stat.size > MAX_AGENT_TEXT_BYTES) throw new AgentToolError('TOO_LARGE', `${relative} is larger than ${MAX_AGENT_TEXT_BYTES} bytes`)
+  if (!stat.isFile()) throw new AgentToolError('FILE_ERROR', `${label} is not a regular file`)
+  if (stat.size > MAX_AGENT_TEXT_BYTES) throw new AgentToolError('TOO_LARGE', `${label} is larger than ${MAX_AGENT_TEXT_BYTES} bytes`)
   const buffer = await fs.readFile(target)
-  if (buffer.includes(0)) throw new AgentToolError('UNSUPPORTED_FILE', `${relative} is not a text file`)
+  if (buffer.includes(0)) throw new AgentToolError('UNSUPPORTED_FILE', `${label} is not a text file`)
   const hadBom = buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
   const content = buffer.toString('utf8')
   const normalizedContent = hadBom && content.charCodeAt(0) === 0xfeff ? content.slice(1) : content
@@ -91,6 +139,18 @@ export async function readTextState(projectPath: string, relativePath: string): 
     totalLines: normalizedContent.split('\n').length,
     hadBom,
   }
+}
+
+/** 用户本次运行显式附带的项目外文件：按绝对路径只读；白名单由调用方（文件工具）校验。 */
+export async function readAbsoluteTextState(absolutePath: string): Promise<AgentTextState | null> {
+  let target: string
+  try {
+    target = await fs.realpath(absolutePath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+  }
+  return await readTextStateFromTarget(target, absolutePath)
 }
 
 export async function writeTextFile(projectPath: string, relativePath: string, content: string, expectedMtimeMs?: number): Promise<{ size: number; mtimeMs: number }> {

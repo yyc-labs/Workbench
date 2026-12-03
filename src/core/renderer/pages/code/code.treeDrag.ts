@@ -5,6 +5,31 @@
  */
 export const PROJECT_PATH_DRAG_MIME = 'application/x-yworkbench-project-paths'
 
+/** 拖拽期间的宿主标记：dragover 阶段读不到自定义 MIME 时，落点仍能认出「这是文件树拖拽」。 */
+const PROJECT_PATH_DRAG_ATTRIBUTE = 'data-project-path-drag'
+let dragEndCleanupBound = false
+
+export function beginProjectPathDrag(): void {
+  if (typeof document === 'undefined') return
+  document.documentElement.setAttribute(PROJECT_PATH_DRAG_ATTRIBUTE, '')
+  if (!dragEndCleanupBound && typeof window !== 'undefined') {
+    dragEndCleanupBound = true
+    // 拖拽在任何落点结束/取消都会清标记，避免残留影响后续普通文本拖拽。
+    window.addEventListener('dragend', endProjectPathDrag, true)
+    window.addEventListener('drop', endProjectPathDrag, true)
+  }
+}
+
+export function endProjectPathDrag(): void {
+  if (typeof document === 'undefined') return
+  document.documentElement.removeAttribute(PROJECT_PATH_DRAG_ATTRIBUTE)
+}
+
+export function isProjectPathDragActive(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.documentElement.hasAttribute(PROJECT_PATH_DRAG_ATTRIBUTE)
+}
+
 /** 单次拖拽最多带多少条路径，避免巨型选区把 dataTransfer 撑爆。 */
 const MAX_DRAG_PATHS = 200
 
@@ -34,6 +59,7 @@ function normalizePathList(paths: readonly string[]): string[] {
 export function writeProjectPathsToDataTransfer(dataTransfer: DataTransferLike, paths: readonly string[]): number {
   const normalized = normalizePathList(paths)
   if (normalized.length === 0) return 0
+  beginProjectPathDrag()
   dataTransfer.effectAllowed = 'copy'
   dataTransfer.setData(PROJECT_PATH_DRAG_MIME, JSON.stringify(normalized))
   // text/plain 兜底：拖到系统应用或本仓库外的落点时仍是可读的路径列表。

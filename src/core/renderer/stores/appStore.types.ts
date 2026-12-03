@@ -1,7 +1,20 @@
 import type { ApprovalEvent, ApprovalRequest } from '../../shared/approval/types'
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
-import type { LocalAgentCompressResult, LocalAgentConfig, LocalAgentImageAttachment, LocalAgentImportResult, LocalAgentImportSource, LocalAgentRunDetail, LocalAgentRunEvent, LocalAgentRunSummary, LocalAgentStartRunRequest, LocalAgentStartRunResult, LocalAgentUndoResult } from '../../shared/localAgent/types'
+import type {
+  LocalAgentCompressResult,
+  LocalAgentConfig,
+  LocalAgentFileAttachment,
+  LocalAgentImageAttachment,
+  LocalAgentImportResult,
+  LocalAgentImportSource,
+  LocalAgentRunDetail,
+  LocalAgentRunEvent,
+  LocalAgentRunSummary,
+  LocalAgentStartRunRequest,
+  LocalAgentStartRunResult,
+  LocalAgentUndoResult,
+} from '../../shared/localAgent/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from '../../shared/runTasks'
 import type { ShellPoolSlotSnapshot, ShellPoolTranscriptEntry } from '../../shared/shellPool'
 import type {
@@ -163,6 +176,7 @@ export interface LocalAgentQueuedMessage {
   modelId: string
   prompt: string
   attachments?: LocalAgentImageAttachment[]
+  files?: LocalAgentFileAttachment[]
   createdAt: number
   /** 自动派发失败的原因；非空时暂停自动重试，等用户处理。 */
   error?: string

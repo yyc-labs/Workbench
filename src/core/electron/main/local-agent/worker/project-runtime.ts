@@ -92,7 +92,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
   async function start(request: LocalAgentWorkerStartRequest): Promise<{ ok: true; runId: string; threadId: string } | { ok: false; error: string }> {
     if (activeRunId) return { ok: false, error: 'This project already has a running Agent.' }
     const prompt = request.prompt.trim()
-    if (!prompt && !request.attachments?.length) return { ok: false, error: 'Prompt is required.' }
+    if (!prompt && !request.attachments?.length && !request.files?.length) return { ok: false, error: 'Prompt is required.' }
     if (prompt.length > MAX_PROMPT_CHARS) return { ok: false, error: `Prompt is longer than ${MAX_PROMPT_CHARS} characters.` }
     const model: LocalAgentModelConfig = request.model
     if (!model.baseUrl.trim() || !model.model.trim()) return { ok: false, error: 'Model base URL or model name is missing.' }
@@ -146,7 +146,14 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     activeRunId = runId
     emit({ kind: 'status', projectId, runId, status: 'running', step: 0, changeCount: 0 })
 
-    const userMessage: LocalAgentMessage = { id: `user-${Date.now()}`, role: 'user', content: prompt, at: Date.now(), ...(request.attachments?.length ? { attachments: request.attachments } : {}) }
+    const userMessage: LocalAgentMessage = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      content: prompt,
+      at: Date.now(),
+      ...(request.attachments?.length ? { attachments: request.attachments } : {}),
+      ...(request.files?.length ? { files: request.files } : {}),
+    }
     run.messages.push(userMessage)
     await repository.saveMessages(projectId, runId, run.messages)
     await repository.appendJournal(projectId, runId, 'user.message', { messageId: userMessage.id, contentLength: prompt.length })
@@ -376,7 +383,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
 
     try {
       const shellLabel = resolveProjectShellTarget(projectPath, request.wslDistro).useWsl ? 'bash (WSL)' : 'pwsh'
-      const systemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel)
+      const systemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, { supportsVision: request.model.supportsVision === true })
       const outcome = await runLocalAgentLoop({
         projectId,
         runId,
@@ -391,6 +398,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         systemPrompt,
         userPrompt: prompt,
         userAttachments: request.attachments,
+        userFiles: request.files,
         imageTokenEstimate: request.imageTokenEstimate,
         shellLabel,
         priorMessages: request.priorMessages,
@@ -410,6 +418,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         askUser,
         runCommand,
         callAppTool,
+        saveImageAttachment: async ({ id, mimeType, dataUrl }) => repository.saveThreadImageAttachment(projectId, run.summary.threadId ?? run.summary.id, { id, mimeType, dataUrl }),
         recordChange,
         onContext: async (messages) => {
           await repository.saveContext(projectId, runId, messages)

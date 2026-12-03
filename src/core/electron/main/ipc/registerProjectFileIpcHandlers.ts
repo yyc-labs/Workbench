@@ -54,15 +54,28 @@ export function registerProjectFileIpcHandlers(projectTreeWatcher: ProjectTreeWa
   })
 
   ipcMain.handle(IPC.PROJECT_FILE_TREE, async (_event, projectPath: string, options?: ProjectFileTreeOptions) => {
-    return withProjectFileErrors(() => listProjectFiles(projectPath, options))
+    // 诊断日志：定位「文件树一直加载」是 IPC 挂起还是渲染层状态机卡住。
+    const startedAt = Date.now()
+    console.log(`[project-file:diag] tree start ${projectPath} invalidateCache=${Boolean(options?.invalidateCache)}`)
+    const result = await withProjectFileErrors(() => listProjectFiles(projectPath, options))
+    console.log(`[project-file:diag] tree end ${projectPath} +${Date.now() - startedAt}ms`)
+    return result
   })
 
   ipcMain.handle(IPC.PROJECT_FILE_TREE_DIRECTORY, async (_event, projectPath: string, directoryRelativePath: string | null) => {
-    return withProjectFileErrors(() => listProjectDirectoryFiles(projectPath, directoryRelativePath))
+    const startedAt = Date.now()
+    console.log(`[project-file:diag] tree-dir start ${projectPath} ::${directoryRelativePath ?? ''}`)
+    const result = await withProjectFileErrors(() => listProjectDirectoryFiles(projectPath, directoryRelativePath))
+    console.log(`[project-file:diag] tree-dir end ${projectPath} ::${directoryRelativePath ?? ''} +${Date.now() - startedAt}ms`)
+    return result
   })
 
   ipcMain.handle(IPC.PROJECT_FILE_SEARCH, async (_event, projectPath: string, query: string, folderRelativePath?: string) => {
-    return withProjectFileErrors(() => searchProjectFiles(projectPath, query, folderRelativePath))
+    const startedAt = Date.now()
+    console.log(`[project-file:diag] search start ${projectPath} q=${query} folder=${folderRelativePath ?? '/'}`)
+    const result = await withProjectFileErrors(() => searchProjectFiles(projectPath, query, folderRelativePath))
+    console.log(`[project-file:diag] search end ${projectPath} q=${query} +${Date.now() - startedAt}ms`)
+    return result
   })
 
   ipcMain.handle(IPC.PROJECT_FILE_SEARCH_DIRECTORIES, async (_event, projectPath: string, query: string, folderRelativePath?: string) => {

@@ -14,6 +14,8 @@ export interface LocalAgentToolSpec {
   parameters: Record<string, unknown>
   /** 注入系统提示词的工具规则；没有则只出现在 tools 定义里。 */
   promptNotes?: readonly string[]
+  /** 需要模型支持视觉才能使用；按当前模型能力过滤工具定义与提示词。 */
+  requiresVision?: boolean
 }
 
 const PATH_PROPERTY = {
@@ -43,13 +45,35 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     parameters: {
       type: 'object',
       properties: {
-        path: PATH_PROPERTY,
+        path: { ...PATH_PROPERTY, description: 'Project-relative POSIX path. Absolute paths are accepted only for files the user attached from outside the project.' },
         startLine: { type: 'integer', description: '1-based first line (optional).' },
         endLine: { type: 'integer', description: '1-based last line (optional).' },
       },
       required: ['path'],
     },
-    promptNotes: ['Never overwrite a file you have not read in this run; read_file returns the sha256 you must pass back.', 'If read_file reports truncated, read the remaining line ranges before rewriting the whole file; never overwrite content you have not seen.'],
+    promptNotes: [
+      'Never overwrite a file you have not read in this run; read_file returns the sha256 you must pass back.',
+      'If read_file reports truncated, read the remaining line ranges before rewriting the whole file; never overwrite content you have not seen.',
+      'Absolute paths are readable only for files the user attached to a message; everything else must use project-relative paths, and only project files can be written.',
+    ],
+  },
+  {
+    name: 'read_image',
+    source: 'builtin',
+    description: 'View a PNG or JPEG image inside the project (screenshots, UI mockups, logos, photos). The tool returns a short text result; the image itself is added to the conversation so you can see it from the next turn on. Only PNG and JPEG are supported.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { ...PATH_PROPERTY, description: 'Project-relative POSIX path to a PNG/JPEG image. Absolute paths are accepted only for image files the user attached from outside the project.' },
+      },
+      required: ['path'],
+    },
+    requiresVision: true,
+    promptNotes: [
+      'read_image accepts only PNG and JPEG; do not attempt SVG, WebP, GIF or AVIF.',
+      'Read images only when they matter to the task: each one stays in the context and costs tokens, and repeated reads of the same image are deduplicated.',
+      'If read_image reports a budget or format error, explain it to the user instead of retrying variants.',
+    ],
   },
   {
     name: 'ask_user',
@@ -294,15 +318,21 @@ export type OpenAiToolDefinition = {
 }
 
 /** 发给模型的 tools 定义；promptNotes 不进入请求体。 */
-export const LOCAL_AGENT_TOOL_DEFINITIONS: readonly OpenAiToolDefinition[] = LOCAL_AGENT_TOOL_SPECS.map((spec) => ({
-  type: 'function',
-  function: { name: spec.name, description: spec.description, parameters: spec.parameters },
-}))
+export function localAgentToolDefinitionsForModel(supportsVision: boolean): readonly OpenAiToolDefinition[] {
+  return LOCAL_AGENT_TOOL_SPECS.filter((spec) => !spec.requiresVision || supportsVision).map((spec) => ({
+    type: 'function',
+    function: { name: spec.name, description: spec.description, parameters: spec.parameters },
+  }))
+}
+
+/** 全量定义（含视觉工具），供不支持按模型过滤的调用方使用。 */
+export const LOCAL_AGENT_TOOL_DEFINITIONS: readonly OpenAiToolDefinition[] = localAgentToolDefinitionsForModel(true)
 
 /** 系统提示词里的工具规则段落，由注册表派生，新增工具不需要再改提示词。 */
-export function buildLocalAgentToolPromptSection(): string {
+export function buildLocalAgentToolPromptSection(supportsVision = true): string {
   const blocks: string[] = []
   for (const spec of LOCAL_AGENT_TOOL_SPECS) {
+    if (spec.requiresVision && !supportsVision) continue
     if (!spec.promptNotes?.length) continue
     blocks.push([`${spec.name}:`, ...spec.promptNotes.map((note) => `- ${note}`)].join('\n'))
   }

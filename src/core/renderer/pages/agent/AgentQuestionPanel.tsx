@@ -82,7 +82,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
   }
 
   return (
-    <div className="mx-auto mb-2.5 w-full max-w-[780px] overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px]">
+    <div className="mx-auto mb-2.5 w-full max-w-[720px] overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px]">
       <div className="flex flex-col gap-2.5 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
           <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-primary)]" strokeWidth={1.8} />

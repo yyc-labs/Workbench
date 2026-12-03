@@ -36,6 +36,7 @@ export const IPC = {
   LOCAL_AGENT_CANCEL_RUN: 'local-agent:cancel-run',
   LOCAL_AGENT_COMPRESS_CONTEXT: 'local-agent:compress-context',
   LOCAL_AGENT_UNDO_RUN: 'local-agent:undo-run',
+  LOCAL_AGENT_CHANGE_DIFF: 'local-agent:change-diff',
   LOCAL_AGENT_CHECKPOINT_PREVIEW: 'local-agent:checkpoint-preview',
   LOCAL_AGENT_CHECKPOINT_RESTORE: 'local-agent:checkpoint-restore',
   LOCAL_AGENT_STEER_RUN: 'local-agent:steer-run',

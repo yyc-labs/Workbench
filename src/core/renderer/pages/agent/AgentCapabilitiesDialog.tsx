@@ -54,6 +54,7 @@ export function AgentCapabilitiesDialog({ open, onClose }: AgentCapabilitiesDial
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
                         {tool.available && tool.parallelizable ? <span className="rounded-full bg-[color:var(--color-accent)] px-2 py-0.5 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.parallelizable')}</span> : null}
+                        {tool.available && tool.requiresVision ? <span className="rounded-full bg-[color:var(--color-accent)] px-2 py-0.5 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.visionRequired')}</span> : null}
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${tool.available ? 'bg-[color:var(--color-success)]/15 text-[color:var(--color-success)]' : 'bg-[color:var(--color-accent)] text-[color:var(--color-muted-foreground)]'}`}>
                           {tool.available ? t('localAgent.available') : t('localAgent.reserved')}
                         </span>

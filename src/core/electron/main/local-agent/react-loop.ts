@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import type { ApprovalQuestion } from '../../../shared/approval/types'
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
@@ -7,6 +8,7 @@ import {
   DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
   type LocalAgentCommandPolicySnapshot,
   type LocalAgentContextBreakdown,
+  type LocalAgentFileAttachment,
   type LocalAgentImageAttachment,
   type LocalAgentLocale,
   type LocalAgentMessage,
@@ -26,7 +28,8 @@ import { type LlmChatMessage, type LlmChatResult, LlmRequestError, type LlmToolC
 import { AgentToolError } from './path-utils'
 import type { LocalAgentAppToolResult, LocalAgentRunCommandResult } from './protocol'
 import { executeLocalAgentTool, LOCAL_AGENT_TOOL_DEFINITIONS } from './tools'
-import { isReadOnlyLocalAgentTool } from './tools/specs'
+import type { AgentImageAccess } from './tools/image-tools'
+import { isReadOnlyLocalAgentTool, localAgentToolDefinitionsForModel } from './tools/specs'
 
 /** 护栏：连续多少步没有任何写盘或命令，判定为无进展。 */
 const STALL_STEP_LIMIT = 8
@@ -97,6 +100,8 @@ export interface ReactLoopOptions {
   userPrompt: string
   /** 用户消息附带的图片（已落盘）；请求前转 data URL，上下文只保留路径。 */
   userAttachments?: LocalAgentImageAttachment[]
+  /** 用户消息附带引用的文件；项目外文件只对本次运行放行读取。 */
+  userFiles?: LocalAgentFileAttachment[]
   /** 单张图片在本地上下文估算中的 token 数。 */
   imageTokenEstimate?: number
   /** 命令执行 shell 标签（pwsh / bash (WSL)）：写入工具卡与审批卡。 */
@@ -133,6 +138,8 @@ export interface ReactLoopOptions {
   askUser: (input: { questions: ApprovalQuestion[] }) => Promise<string[][] | null>
   runCommand: (input: { command: string; cwdAbsolute: string; timeoutSec: number }) => Promise<LocalAgentRunCommandResult>
   callAppTool: (name: string, args: Record<string, unknown>) => Promise<LocalAgentAppToolResult>
+  /** read_image 落盘（会话级附件）；缺失时该工具不可用。 */
+  saveImageAttachment?: (input: { id: string; mimeType: string; dataUrl: string }) => Promise<string>
   recordChange: (change: Omit<LocalAgentRunChange, 'seq'>, backupContent: string | null) => Promise<void>
   /** 运行结束时保存完整上下文，供下一轮续聊回放。 */
   onContext?: (messages: LlmChatMessage[]) => Promise<void>
@@ -259,10 +266,58 @@ async function hydrateImages(input: LlmChatMessage[]): Promise<LlmChatMessage[]>
   )
 }
 
+/** 附件文件清单仅进模型侧提示，不写进落盘的消息正文；外部文件靠只读白名单配合 read_file。 */
+function buildUserFileContext(files: LocalAgentFileAttachment[]): string {
+  const folders = files.filter((file) => file.kind === 'directory')
+  const regularFiles = files.filter((file) => file.kind !== 'directory')
+  const sections: string[] = []
+  if (regularFiles.length > 0) {
+    const lines = regularFiles.map((file) => {
+      const size = file.size ? ` · ${file.size} bytes` : ''
+      return file.relativePath ? `- ${file.relativePath}${size}` : `- ${file.path}${size} (outside the project; read_file accepts this absolute path in this run)`
+    })
+    sections.push(['[Attached files]', 'The user attached these files to this message. Read them with read_file when you need their contents.', ...lines].join('\n'))
+  }
+  if (folders.length > 0) {
+    const lines = folders.map((folder) => `- ${folder.relativePath ?? folder.path}/`)
+    sections.push(['[Attached folders]', 'The user attached these folders to this message. Browse them with list_files, then read files inside with read_file.', ...lines].join('\n'))
+  }
+  return sections.join('\n\n')
+}
+
+function sha256Buffer(buffer: Buffer): string {
+  return createHash('sha256').update(buffer).digest('hex')
+}
+
 export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'success' | 'cancelled' | 'stalled'> {
   const imageTokenValue = options.imageTokenEstimate ?? DEFAULT_LOCAL_AGENT_IMAGE_TOKENS
   const userImages = (options.userAttachments ?? []).flatMap((attachment) => (attachment.path ? [{ path: attachment.path, mimeType: attachment.mimeType, width: attachment.width, height: attachment.height }] : []))
-  const messages: LlmChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...sanitizePriorContext(options.priorMessages ?? []), { role: 'user', content: options.userPrompt, ...(userImages.length ? { images: userImages } : {}) }]
+  const userFiles = options.userFiles ?? []
+  /** read_image 的运行级状态：去重（用户附件已进入上下文）、张数/字节预算、落盘通道。 */
+  const imageAccess: AgentImageAccess | null = options.saveImageAttachment
+    ? {
+        injectedHashes: new Set<string>(),
+        // 用户附带的图片已经实际进入上下文，同样占用“注入图片数”的额度。
+        usedCount: userImages.length,
+        usedBytes: 0,
+        supportsVision: false,
+        save: options.saveImageAttachment,
+      }
+    : null
+  if (imageAccess) {
+    for (const image of userImages) {
+      try {
+        const buffer = await fs.readFile(image.path)
+        imageAccess.injectedHashes.add(sha256Buffer(buffer))
+        imageAccess.usedBytes += buffer.byteLength
+      } catch {
+        // 附件被清理：不参与去重，read_image 仍可按路径重新读取。
+      }
+    }
+  }
+  const userFileContext = buildUserFileContext(userFiles)
+  const userPrompt = userFileContext ? [options.userPrompt.trim(), userFileContext].filter(Boolean).join('\n\n') : options.userPrompt
+  const messages: LlmChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...sanitizePriorContext(options.priorMessages ?? []), { role: 'user', content: userPrompt, ...(userImages.length ? { images: userImages } : {}) }]
   let step = 0
   /** 最近一次主请求的真实输入用量：达到阈值时先压缩再发请求。 */
   let lastInputTokens: number | undefined
@@ -356,13 +411,13 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       const hydratedMessages = await hydrateImages(requestMessages)
       const historyTokens = requestMessages.slice(1, Math.max(1, requestMessages.length - 1)).reduce((sum, message) => sum + estimateMessageTokens(message, imageTokenValue), 0)
       const systemPromptTokens = estimateTextTokens(requestMessages[0]?.content ?? '')
-      const currentInputTokens = estimateTextTokens(options.userPrompt)
+      const currentInputTokens = estimateTextTokens(userPrompt)
       try {
         const issueRequest = (model: LocalAgentModelConfig) =>
           requestChatCompletion({
             model,
             messages: hydratedMessages,
-            tools: LOCAL_AGENT_TOOL_DEFINITIONS,
+            tools: localAgentToolDefinitionsForModel(model.supportsVision === true),
             signal: options.signal,
             onStreamSnapshot: (snapshot) => {
               const now = Date.now()
@@ -510,7 +565,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         }
       }
 
-      const executeToolCall = async (call: LlmToolCall, toolMessage: LocalAgentMessage): Promise<LlmChatMessage> => {
+      const executeToolCall = async (call: LlmToolCall, toolMessage: LocalAgentMessage): Promise<{ message: LlmChatMessage; imageMessage: LlmChatMessage | null }> => {
         const signature = toolCallSignature(call.name, call.arguments)
         callSignatures.set(signature, (callSignatures.get(signature) ?? 0) + 1)
         await options.journal('tool.call', { callId: call.id, name: call.name, argsPreview: safeArgsPreview(call.name, call.arguments) })
@@ -521,6 +576,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           toolMessage.tool!.target = target
           // 策略在命令发起瞬间读取一次：运行中热更新只影响之后发起的工具调用。
           const policy = options.getCommandPolicy()
+          // 视觉能力按“当前生效模型”判定（回退模型可能不支持视觉）。
+          if (imageAccess) imageAccess.supportsVision = activeModel.supportsVision === true
           const result = await executeLocalAgentTool(call.name, args, {
             projectPath: options.projectPath,
             locale: options.locale,
@@ -531,10 +588,12 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             exclusions: options.exclusions,
             signal: options.signal,
             shellLabel: options.shellLabel,
+            readableAbsolutePaths: userFiles.filter((file) => file.kind !== 'directory' && !file.relativePath).map((file) => file.path),
             requestApproval: options.requestApproval,
             askUser: options.askUser,
             runCommand: options.runCommand,
             callAppTool: options.callAppTool,
+            ...(imageAccess ? { imageAccess } : {}),
           })
           toolMessage.tool!.status = result.ok ? 'success' : 'failed'
           toolMessage.tool!.summary = result.summary
@@ -570,8 +629,18 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             code: result.code ?? null,
             summary: result.summary,
             durationMs: toolMessage.tool!.durationMs,
+            ...(result.image ? { imagePath: result.image.path, imageSha256: result.image.sha256, imageWidth: result.image.width, imageHeight: result.image.height } : {}),
           })
-          return { role: 'tool', tool_call_id: call.id, content: JSON.stringify(result.data ?? { ok: result.ok, summary: result.summary }) }
+          // 工具结果只回文本；图片在整轮 tool 结果回填完后，用一条合成 user 消息送进上下文。
+          const imageMessage: LlmChatMessage | null = result.image
+            ? {
+                role: 'user',
+                content: `[Image read via read_image: ${result.image.label} (${result.image.width}×${result.image.height})]`,
+                images: [{ path: result.image.path, mimeType: result.image.mimeType, width: result.image.width, height: result.image.height }],
+                synthetic: 'read_image',
+              }
+            : null
+          return { message: { role: 'tool', tool_call_id: call.id, content: JSON.stringify(result.data ?? { ok: result.ok, summary: result.summary }) }, imageMessage }
         } catch (error) {
           const toolError = error instanceof AgentToolError ? error : new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
           toolMessage.tool!.status = toolError.code === 'REJECTED' ? 'rejected' : 'failed'
@@ -587,7 +656,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             error: toolError.message,
             durationMs: toolMessage.tool!.durationMs,
           })
-          return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, code: toolError.code, error: toolError.message, ...(toolError.data ?? {}) }) }
+          return { message: { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, code: toolError.code, error: toolError.message, ...(toolError.data ?? {}) }) }, imageMessage: null }
         }
       }
 
@@ -600,14 +669,25 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           return await executeToolCall(call, toolMessages[index])
         })
         if (options.signal.aborted) return 'cancelled'
-        for (const message of results) if (message) messages.push(message)
+        const imageMessages: LlmChatMessage[] = []
+        for (const result of results) {
+          if (!result) continue
+          messages.push(result.message)
+          if (result.imageMessage) imageMessages.push(result.imageMessage)
+        }
+        messages.push(...imageMessages)
       } else {
+        const imageMessages: LlmChatMessage[] = []
         for (const call of toolCalls) {
           if (options.signal.aborted) return 'cancelled'
           const toolMessage = buildToolMessage(call)
           await options.emitMessage(toolMessage)
-          messages.push(await executeToolCall(call, toolMessage))
+          const result = await executeToolCall(call, toolMessage)
+          messages.push(result.message)
+          if (result.imageMessage) imageMessages.push(result.imageMessage)
         }
+        // 必须等当前轮所有 tool 结果都回填，再追加合成图片消息，避免打断 tool_call/tool_result 配对。
+        messages.push(...imageMessages)
       }
 
       // 工具结果已全部回填：这是注入 steering 的协议安全点（下一轮请求前消费）。

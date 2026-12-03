@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto'
+import type { Stats } from 'node:fs'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
 import { isActiveLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentCheckpointPreview, LocalAgentCheckpointRestoreResult } from '../../../shared/localAgent/types'
 import {
   DEFAULT_LOCAL_AGENT_CONFIG,
   DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW,
+  type LocalAgentChangeDiffResult,
   type LocalAgentChatMessage,
   type LocalAgentCompressResult,
   type LocalAgentConfig,
+  type LocalAgentFileAttachment,
   type LocalAgentImageAttachment,
   type LocalAgentImportResult,
   type LocalAgentImportSource,
@@ -57,6 +62,7 @@ export interface LocalAgentServiceDependencies {
 export type LocalAgentService = ReturnType<typeof createLocalAgentService>
 
 const MAX_IMAGE_ATTACHMENTS = 4
+const MAX_FILE_ATTACHMENTS = 10
 const SUPPORTED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
 
 function errorMessage(error: unknown): string {
@@ -387,23 +393,57 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     if (!model.baseUrl.trim() || !model.model.trim()) return { ok: false, error: 'Model base URL or model name is missing.' }
     const prompt = request.prompt.trim()
     const sourceAttachments = Array.isArray(request.attachments) ? request.attachments : []
-    if (!prompt && sourceAttachments.length === 0) return { ok: false, error: 'Prompt is required.' }
+    const sourceFiles = Array.isArray(request.files) ? request.files : []
+    if (!prompt && sourceAttachments.length === 0 && sourceFiles.length === 0) return { ok: false, error: 'Prompt is required.' }
     if (prompt.length > 20_000) return { ok: false, error: 'Prompt is longer than 20000 characters.' }
     if (sourceAttachments.length > MAX_IMAGE_ATTACHMENTS) return { ok: false, error: `At most ${MAX_IMAGE_ATTACHMENTS} images per message.` }
     const unsupported = sourceAttachments.find((item) => !item.dataUrl || !SUPPORTED_IMAGE_MIME.has(item.mimeType))
     if (unsupported) return { ok: false, error: 'Unsupported image attachment. Use PNG, JPEG or WebP.' }
+    if (sourceFiles.length > MAX_FILE_ATTACHMENTS) return { ok: false, error: `At most ${MAX_FILE_ATTACHMENTS} files per message.` }
+
+    const files: LocalAgentFileAttachment[] = []
+    const seenFilePaths = new Set<string>()
+    for (const item of sourceFiles) {
+      const rawPath = typeof item?.path === 'string' ? item.path.trim() : ''
+      if (!rawPath || !path.isAbsolute(rawPath)) return { ok: false, error: `Invalid file path: ${rawPath || '(empty)'}` }
+      if (seenFilePaths.has(rawPath)) continue
+      seenFilePaths.add(rawPath)
+      const kind: 'file' | 'directory' = item.kind === 'directory' ? 'directory' : 'file'
+      let stat: Stats
+      try {
+        stat = await fs.stat(rawPath)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { ok: false, error: `File not found: ${rawPath}` }
+        return { ok: false, error: errorMessage(error) }
+      }
+      if (kind === 'directory' ? !stat.isDirectory() : !stat.isFile()) return { ok: false, error: kind === 'directory' ? `Not a folder: ${rawPath}` : `Not a file: ${rawPath}` }
+      // 项目内只传相对路径（模型按项目约定读）；项目外保留绝对路径，仅本次运行只读放行。
+      const relative = path.relative(projectPath, rawPath)
+      const inside = Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative)
+      // 目录只能浏览项目内的：list_files 不接受项目外绝对路径。
+      if (kind === 'directory' && !inside) return { ok: false, error: `Folders must be inside the project: ${rawPath}` }
+      files.push({
+        id: item.id || `file-${randomUUID().slice(0, 8)}`,
+        name: item.name || path.basename(rawPath),
+        path: rawPath,
+        relativePath: inside ? relative.split(path.sep).join('/') : null,
+        ...(kind === 'directory' ? { kind: 'directory' as const } : {}),
+        size: kind === 'directory' ? undefined : stat.size,
+      })
+    }
 
     const runId = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`
+    const threadId = request.threadId?.trim() || runId
     const attachments: LocalAgentImageAttachment[] = []
     for (const item of sourceAttachments) {
       try {
-        const attachmentPath = await repository.saveImageAttachment(request.projectId, runId, { id: item.id, mimeType: item.mimeType, dataUrl: item.dataUrl as string })
+        // 会话级附件：历史消息/上下文只记路径，图片必须比单次 run 活得久。
+        const attachmentPath = await repository.saveThreadImageAttachment(request.projectId, threadId, { id: item.id, mimeType: item.mimeType, dataUrl: item.dataUrl as string })
         attachments.push({ id: item.id, name: item.name || item.id, mimeType: item.mimeType, width: item.width, height: item.height, path: attachmentPath })
       } catch (error) {
         return { ok: false, error: errorMessage(error) }
       }
     }
-    const threadId = request.threadId?.trim() || runId
     const compressionConfig = config.compression
     const compressionModel = (compressionConfig.modelId ? config.models.find((item) => item.id === compressionConfig.modelId && item.enabled !== false) : undefined) ?? model
     const compression = compressionConfig.enabled ? { thresholdPercent: compressionConfig.thresholdPercent, keepPercent: compressionConfig.keepPercent, model: compressionModel } : undefined
@@ -418,6 +458,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       exclusions: resolveExclusions(),
       prompt,
       attachments,
+      files,
       imageTokenEstimate: config.imageTokenEstimate,
       threadId,
       runId,
@@ -434,7 +475,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       threadId,
       projectId: request.projectId,
       projectPath,
-      title: buildRunTitle(prompt || attachments[0]?.name || 'Image'),
+      title: buildRunTitle(prompt || attachments[0]?.name || files[0]?.name || 'Image'),
       status: 'queued',
       modelId: model.id,
       modelName: model.name,
@@ -521,6 +562,45 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     await repository.saveRunRecord(detail.summary, detail.changes)
     dependencies.emitEvent({ kind: 'status', projectId, runId, status: 'undone', step: detail.summary.step, error: detail.summary.error })
     return { ok: true, reverted, skipped }
+  }
+
+  /** 右栏审阅：取「首次写入前备份 vs 当前磁盘内容」，供 diff 展示；projectPath 一律以 run 记录为准。 */
+  async function getChangeDiff(projectId: string, firstRunId: string, firstSeq: number, lastRunId: string, lastSeq: number): Promise<LocalAgentChangeDiffResult> {
+    const startedAt = Date.now()
+    const failed = (error: string): LocalAgentChangeDiffResult => ({ ok: false, error, path: '', kind: 'overwrite', original: '', backupMissing: false, modified: null, drifted: false })
+    const lastDetail = await repository.readRun(projectId, lastRunId)
+    if (!lastDetail) return failed('Run not found.')
+    const lastChange = lastDetail.changes.find((change) => change.seq === lastSeq)
+    if (!lastChange) return failed('Change not found in run.')
+    const firstDetail = firstRunId === lastRunId ? lastDetail : await repository.readRun(projectId, firstRunId)
+    if (!firstDetail) return failed('Run not found.')
+    const firstChange = firstDetail.changes.find((change) => change.seq === firstSeq)
+    if (!firstChange) return failed('Change not found in run.')
+    if (firstChange.path !== lastChange.path) return failed('Change paths do not match.')
+
+    let original = ''
+    let backupMissing = false
+    if (firstChange.kind === 'overwrite') {
+      const backup = await repository.readBackup(projectId, firstRunId, firstSeq)
+      if (backup) original = backup.content
+      else backupMissing = true
+    }
+
+    let modified: string | null = null
+    let drifted = true
+    try {
+      const current = await readTextState(firstDetail.summary.projectPath, lastChange.path)
+      if (current) {
+        modified = current.content
+        drifted = current.sha256 !== lastChange.afterSha
+      }
+    } catch (error) {
+      modified = null
+      drifted = true
+      console.log(`[local-agent:diag] change-diff read-current failed ${lastChange.path}: ${errorMessage(error)}`)
+    }
+    console.log(`[local-agent:diag] change-diff done ${lastChange.path} +${Date.now() - startedAt}ms backupMissing=${backupMissing} drifted=${drifted} modifiedNull=${modified === null}`)
+    return { ok: true, path: lastChange.path, kind: firstChange.kind, original, backupMissing, modified, drifted }
   }
 
   /** 手动压缩：把线程最近一轮的上下文早期部分摘要掉，写回 context.json 并留审计。 */
@@ -661,6 +741,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     steerRun,
     compressContext,
     undoRun,
+    getChangeDiff,
     previewCheckpoint,
     restoreCheckpoint,
     hasActiveRun: projectActive,

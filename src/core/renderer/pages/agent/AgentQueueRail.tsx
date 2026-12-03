@@ -34,7 +34,7 @@ export function AgentQueueRail({ projectId, onSelectThread }: Props) {
   const currentKey = threadKey ? localAgentThreadKey(projectId, threadKey.split(':')[1] ?? '') : null
 
   return (
-    <div className="mx-auto w-full max-w-[960px] px-1 pb-2">
+    <div className="mx-auto w-full max-w-[720px] px-1 pb-2">
       <div className="rounded-[18px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/70 px-3 py-2">
         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[color:var(--color-muted-foreground)]">
           <ListOrdered className="h-3.5 w-3.5" strokeWidth={1.8} />

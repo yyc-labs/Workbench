@@ -5,10 +5,11 @@ import { Tree } from 'react-arborist'
 import type { ProjectFileContentMatch, ProjectFileNode, ProjectFileNodeKind } from '../../../shared/types'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
+import { CodeFileTreeSkeleton } from './CodeFileTreeSkeleton'
 import { CodeTreeContextMenu, type CodeTreeContextMenuPayload } from './CodeTreeContextMenu'
 import { getSharedDndManager } from './code.dndManager'
 import { defaultSelectedZipName } from './code.pathActions'
-import { writeProjectPathsToDataTransfer } from './code.treeDrag'
+import { endProjectPathDrag, writeProjectPathsToDataTransfer } from './code.treeDrag'
 import { buildContextMenuSnapshot, buildNodeLookup, buildValidIdSet, type CodeTreeContextMenuSnapshot, collectFlatResultIds, collectNodeIdsInTreeOrder, getVisibleRangeIds, planActiveSync, toggleSelectionId } from './code.treeSelection'
 import type { FileSearchLineTarget } from './code.types'
 
@@ -70,6 +71,8 @@ interface CodeFileTreeProps {
   onSelectedCountChange?: (count: number) => void
   /** 行可拖出（文件与目录）：多选时拖走整个选中集合，否则拖走当前行；载荷是项目相对路径，目录带尾斜杠（见 code.treeDrag）。 */
   draggableNodes?: boolean
+  /** 调用方已用覆盖层接管空态（加载/错误/空）：树内不再重复渲染空态文案，避免半透明覆盖层后透出。 */
+  suppressEmptyState?: boolean
   /**
    * 外部指定的选中集合（数组引用变化时写一次树，之后不再回写）：
    * 供没有树内交互入口的复用页把「引用胶囊」映射成行高亮。null/undefined = 不干预。
@@ -109,11 +112,14 @@ interface TreeSize {
   height: number
 }
 
-function useContainerSize() {
+function useContainerSize(containerMounted: boolean) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [size, setSize] = useState<TreeSize>({ width: 0, height: 0 })
 
   useLayoutEffect(() => {
+    // 容器只在有节点时渲染：挂载时 nodes 为空则 ref 尚不存在，必须等 containerMounted 翻转后
+    // 重新测量，否则 size 永远为 0，界面卡在「准备文件树」占位。
+    if (!containerMounted) return
     const container = containerRef.current
     if (!container) return
     let frameId = 0
@@ -147,7 +153,7 @@ function useContainerSize() {
       window.removeEventListener('resize', updateSize)
       observer.disconnect()
     }
-  }, [])
+  }, [containerMounted])
 
   return { containerRef, size }
 }
@@ -299,13 +305,20 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, act
   const handleRowDragStart = (event: ReactDragEvent<HTMLElement>) => {
     const selected = [...(node.tree.selectedIds ?? [])].filter((id): id is string => typeof id === 'string' && !id.endsWith(DIRECTORY_PLACEHOLDER_SUFFIX))
     const paths = isSelected && selected.length > 1 ? selected : [data.relativePath]
-    if (writeProjectPathsToDataTransfer(event.dataTransfer, toDragPathEntries(nodeLookup, paths)) === 0) event.preventDefault()
+    const entries = toDragPathEntries(nodeLookup, paths)
+    const written = writeProjectPathsToDataTransfer(event.dataTransfer, entries)
+    console.log('[agent-drop] tree dragstart', { written, entries, types: Array.from(event.dataTransfer.types) })
+    if (written === 0) event.preventDefault()
   }
   const rowButton = (
     <button
       type="button"
       draggable={draggableNodes && !isExcluded}
       onDragStart={handleRowDragStart}
+      onDragEnd={(event) => {
+        endProjectPathDrag()
+        console.log('[agent-drop] tree dragend', { dropEffect: event.dataTransfer?.dropEffect })
+      }}
       className={`code-tree-row ${isActive ? 'code-tree-row--active' : ''} ${isSelected ? 'code-tree-row--selected' : ''} ${isExcluded ? 'code-tree-row--excluded' : ''} ${locatedFolderPath === data.relativePath ? 'code-tree-row--located' : ''}`}
       style={{ paddingLeft: 10 }}
       onClick={handleRowAreaClick}
@@ -406,6 +419,7 @@ export const CodeFileTree = memo(function CodeFileTree({
   onSelectedCountChange,
   draggableNodes = false,
   selectedRelativePaths = null,
+  suppressEmptyState = false,
   onCopySelectedRelativePaths,
   onCopySelectedAbsolutePaths,
   onCopySelectedNames,
@@ -431,7 +445,7 @@ export const CodeFileTree = memo(function CodeFileTree({
   const previousActivePathRef = useRef(activeRelativePath)
   const suppressFollowScrollRef = useRef(false)
   const suppressFollowScrollTimerRef = useRef<number | null>(null)
-  const { containerRef, size } = useContainerSize()
+  const { containerRef, size } = useContainerSize(hasNodes)
   const [contextMenu, setContextMenu] = useState<CodeTreeContextMenuPayload | null>(null)
   // 右键菜单打开时生成的不可变快照（§5.2）：菜单存续期间不受树选择变化影响。
   const [contextMenuSnapshot, setContextMenuSnapshot] = useState<CodeTreeContextMenuSnapshot | null>(null)
@@ -857,6 +871,7 @@ export const CodeFileTree = memo(function CodeFileTree({
   )
 
   if (!hasNodes) {
+    if (suppressEmptyState) return null
     return <div className="code-panel-empty text-xs text-[color:var(--color-muted-foreground)]">{t('codeFileTree.noFilesAvailable')}</div>
   }
 
@@ -865,7 +880,7 @@ export const CodeFileTree = memo(function CodeFileTree({
     // 容器层不再恢复 active 单选——选中与 active 彻底分离（用户 2026-10-22 决策）。
     <div ref={containerRef} className="code-tree-virtual-wrap" onKeyDown={handleContainerKeyDown}>
       {isMeasuring ? (
-        <div className="code-panel-empty text-xs text-[color:var(--color-muted-foreground)]">{t('codeFileTree.preparingFileTree')}</div>
+        <CodeFileTreeSkeleton label={t('codeFileTree.preparingFileTree')} />
       ) : (
         <Tree<ProjectFileNode>
           key={flatFileListMode ? 'code-file-tree-flat' : 'code-file-tree-nested'}

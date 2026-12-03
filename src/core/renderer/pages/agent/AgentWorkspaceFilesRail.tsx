@@ -1,0 +1,381 @@
+import { ArrowLeft, FolderOpen, FolderTree, RefreshCw, Search } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ProjectFileNode } from '../../../shared/types'
+import { Tooltip } from '../../components/ui/tooltip'
+import { useI18n } from '../../i18n'
+import { CodeFileTree } from '../code/CodeFileTree'
+import { CodeFileTreeSkeleton } from '../code/CodeFileTreeSkeleton'
+import { endProjectPathDrag, writeProjectPathsToDataTransfer } from '../code/code.treeDrag'
+import { parentDirectory } from '../code/code.helpers'
+import { DebouncedSearchInput } from '../code/DebouncedSearchInput'
+import { ProjectTreeActionOverlays } from '../code/ProjectTreeActionOverlays'
+import { useCodeTreePathActions } from '../code/useCodeTreePathActions'
+import { RequirementFilePreview } from '../requirements/RequirementFilePreview'
+import { useRequirementFileTree } from '../requirements/useRequirementFileTree'
+import { ToolbarPopover } from '../sessions/ToolbarPopover'
+
+type AgentWorkspaceFilesRailProps = {
+  projectId: string
+  projectPath: string
+  /** 外部聚焦请求：文件=直接打开预览；文件夹=树内展开并定位高亮（token 单调递增）。 */
+  focusRequest?: AgentWorkspaceFilesFocusRequest | null
+  /** 请求被消费后通知页面清空，避免切换 tab/重挂载时重放。 */
+  onFocusConsumed?: (token: number) => void
+}
+
+export type AgentWorkspaceFilesFocusRequest = {
+  relativePath: string
+  kind: 'file' | 'directory'
+  token: number
+}
+
+/**
+ * 右 rail「工作区文件」：筛选框 + 文件树 + 只读预览（drill-in）。
+ * 树与代码页完全同款：CodeFileTree + useProjectTreeExplorer 共享数据层 + useCodeTreePathActions
+ * 完整右键动作（复制/zip/终端/脚本/按名搜索/定位）；树常驻挂载，预览态只隐藏不卸载。
+ */
+export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest = null, onFocusConsumed }: AgentWorkspaceFilesRailProps) {
+  const { t } = useI18n()
+  const tree = useRequirementFileTree({ projectPath })
+  const [query, setQuery] = useState('')
+  const [searchNodes, setSearchNodes] = useState<ProjectFileNode[] | null>(null)
+  const [isSearching, setIsSearching] = useState(false)
+  const [previewPath, setPreviewPath] = useState<string | null>(null)
+  // 刷新 = 直接重新获取：树重拉 + 当前预览文件重读（靠 key 重挂载走 readProjectFile）。
+  const [refreshNonce, setRefreshNonce] = useState(0)
+  const [locateFolderRequest, setLocateFolderRequest] = useState<{ relativePath: string; token: number } | null>(null)
+  const locateTokenRef = useRef(0)
+  // 预览头「文件树」弹卡：不离开预览即可切文件；打开时先把当前文件所在目录展开。
+  const [fileTreeOpen, setFileTreeOpen] = useState(false)
+  const fileTreeAnchorRef = useRef<HTMLButtonElement | null>(null)
+  // 输入框附件点击带来的聚焦请求：文件夹需要等树就绪后再展开定位。
+  const lastFocusTokenRef = useRef(0)
+  const [pendingFolderFocus, setPendingFolderFocus] = useState<{ relativePath: string; token: number } | null>(null)
+
+  const flatMode = query.trim().length > 0
+  const selectionScopeKey = `agent-rail:${projectId}:${flatMode ? query.trim() : 'tree'}`
+
+  const actions = useCodeTreePathActions({
+    isNarrowViewport: false,
+    openContentSearchMatch: (relativePath) => setPreviewPath(relativePath),
+    openFile: (relativePath) => setPreviewPath(relativePath),
+    openExcludedEntry: (relativePath) => setPreviewPath(relativePath),
+    openFileWithTreeLocate: (relativePath) => setPreviewPath(relativePath),
+    projectId,
+    projectPath,
+    selectionScopeKey,
+    setActiveContentSearchLocation: () => undefined,
+    setIsExplorerOpen: () => undefined,
+  })
+
+  useEffect(() => {
+    const trimmed = query.trim()
+    if (!trimmed || !projectPath) {
+      setSearchNodes(null)
+      setIsSearching(false)
+      return
+    }
+    let cancelled = false
+    setIsSearching(true)
+    const startedAt = Date.now()
+    console.log(`[agent-rail-tree] search start q=${trimmed}`)
+    void window.electronAPI
+      .searchProjectFiles(projectPath, trimmed)
+      .then((nodes) => {
+        if (cancelled) return
+        console.log(`[agent-rail-tree] search done q=${trimmed} +${Date.now() - startedAt}ms count=${nodes.length}`)
+        setSearchNodes(nodes)
+        setIsSearching(false)
+      })
+      .catch((error) => {
+        if (cancelled) return
+        console.warn(`[agent-rail-tree] search failed q=${trimmed} +${Date.now() - startedAt}ms`, error)
+        setSearchNodes([])
+        setIsSearching(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [projectPath, query, refreshNonce])
+
+  const requestLocateFolder = useCallback((relativePath: string) => {
+    locateTokenRef.current += 1
+    setLocateFolderRequest({ relativePath, token: locateTokenRef.current })
+  }, [])
+
+  // 外部聚焦请求（输入框附件点击）：文件直接进预览；文件夹挂起，等树加载完再展开定位。
+  useEffect(() => {
+    if (!focusRequest || focusRequest.token === lastFocusTokenRef.current) return
+    lastFocusTokenRef.current = focusRequest.token
+    onFocusConsumed?.(focusRequest.token)
+    if (focusRequest.kind === 'file') {
+      setPendingFolderFocus(null)
+      setPreviewPath(focusRequest.relativePath)
+      return
+    }
+    setPreviewPath(null)
+    setQuery('')
+    setPendingFolderFocus({ relativePath: focusRequest.relativePath, token: focusRequest.token })
+  }, [focusRequest, onFocusConsumed])
+
+  useEffect(() => {
+    if (!pendingFolderFocus) return
+    if (tree.status === 'idle' || tree.status === 'loading') return
+    if (tree.status === 'error') {
+      setPendingFolderFocus(null)
+      return
+    }
+    const { relativePath } = pendingFolderFocus
+    setPendingFolderFocus(null)
+    void (async () => {
+      await tree.revealRelativePath(relativePath, 'directory')
+      requestLocateFolder(relativePath)
+    })()
+  }, [pendingFolderFocus, tree, requestLocateFolder])
+
+  const handleRefresh = useCallback(() => {
+    console.log(`[agent-rail-tree] refresh clicked status=${tree.status} isRefreshing=${tree.isRefreshing} isSearching=${isSearching}`)
+    void tree.refreshTree()
+    setRefreshNonce((prev) => prev + 1)
+  }, [tree, isSearching])
+
+  const handleToggleFileTree = useCallback(() => {
+    if (!fileTreeOpen && previewPath) void tree.revealRelativePath(previewPath, 'file')
+    setFileTreeOpen((prev) => !prev)
+  }, [fileTreeOpen, previewPath, tree])
+
+  // 回到树列表（预览关闭）时弹卡没有锚点场景，一并收起。
+  useEffect(() => {
+    if (!previewPath) setFileTreeOpen(false)
+  }, [previewPath])
+
+  // 诊断日志：状态每次迁移打一条；进入 busy 后 10s 未脱困打 warn。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 仅做诊断快照，依赖即采样字段
+  useEffect(() => {
+    console.log(`[agent-rail-tree] state status=${tree.status} isRefreshing=${tree.isRefreshing} nodes=${tree.nodes.length} expanded=${tree.expandedDirectories.size} flat=${flatMode} searching=${isSearching} error=${tree.error ?? ''}`)
+    if (tree.status !== 'loading' && !isSearching) return
+    const timer = window.setTimeout(() => {
+      console.warn(`[agent-rail-tree] busy >10s status=${tree.status} isRefreshing=${tree.isRefreshing} searching=${isSearching} flat=${flatMode}`)
+    }, 10_000)
+    return () => window.clearTimeout(timer)
+  }, [tree.status, tree.isRefreshing, tree.nodes.length, tree.expandedDirectories.size, tree.error, flatMode, isSearching])
+
+  /** 右键「定位所在文件夹」：与代码页同语义——根下文件滚到顶，其余展开并闪烁定位父目录。 */
+  const locateNodeFolderInTree = useCallback(
+    async (relativePath: string) => {
+      const normalized = relativePath.trim()
+      if (!normalized) return
+      const folderPath = parentDirectory(normalized)
+      if (!folderPath) {
+        requestLocateFolder('')
+        return
+      }
+      await tree.revealRelativePath(folderPath, 'directory')
+      requestLocateFolder(folderPath)
+    },
+    [requestLocateFolder, tree],
+  )
+
+  const revealDirectoryInTree = useCallback(
+    async (relativePath: string) => {
+      await tree.revealRelativePath(relativePath, 'directory')
+      requestLocateFolder(relativePath)
+    },
+    [requestLocateFolder, tree],
+  )
+
+  const visibleNodes = flatMode ? (searchNodes ?? []) : tree.nodes
+  const hasContent = visibleNodes.length > 0
+  const showLoading = !flatMode && !hasContent && (tree.status === 'loading' || tree.status === 'idle')
+  const showError = !flatMode && !hasContent && tree.status === 'error'
+  const showTreeEmpty = !flatMode && !hasContent && tree.status === 'ready'
+  const showNoResults = flatMode && !isSearching && visibleNodes.length === 0
+
+  return (
+    <section className="flex h-full min-h-0 w-full flex-col">
+      {previewPath ? (
+        <div className="flex shrink-0 items-center gap-1 px-2.5 pb-1.5 pt-3">
+          <Tooltip content={t('localAgent.rail.back')} delayMs={80}>
+            <button
+              type="button"
+              aria-label={t('localAgent.rail.back')}
+              onClick={() => setPreviewPath(null)}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+          <span
+            draggable
+            onDragStart={(event) => {
+              if (writeProjectPathsToDataTransfer(event.dataTransfer, [previewPath]) === 0) event.preventDefault()
+            }}
+            onDragEnd={endProjectPathDrag}
+            className="min-w-0 flex-1 cursor-grab truncate font-mono text-[11px] text-[color:var(--color-foreground)] active:cursor-grabbing"
+            title={previewPath}
+          >
+            {previewPath}
+          </span>
+          <Tooltip content={t('localAgent.rail.openFileTree')} delayMs={80}>
+            <button
+              ref={fileTreeAnchorRef}
+              type="button"
+              aria-label={t('localAgent.rail.openFileTree')}
+              aria-expanded={fileTreeOpen}
+              onClick={handleToggleFileTree}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            >
+              <FolderTree className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+          <Tooltip content={t('localAgent.rail.refreshTree')} delayMs={80}>
+            <button
+              type="button"
+              aria-label={t('localAgent.rail.refreshTree')}
+              onClick={handleRefresh}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${tree.isRefreshing ? 'animate-spin' : ''}`} />
+            </button>
+          </Tooltip>
+        </div>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1 px-2.5 pb-1.5 pt-3">
+          <DebouncedSearchInput
+            placeholder={t('localAgent.rail.filterFiles')}
+            debounceMs={250}
+            onQueryChange={(value) => {
+              setQuery(value)
+              setPreviewPath(null)
+            }}
+            leadingIcon={<Search className="ml-1 h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />}
+            inputClassName="quiet-control h-8 w-full rounded-full px-2 text-[11px]"
+          />
+          <Tooltip content={t('localAgent.rail.refreshTree')} delayMs={80}>
+            <button
+              type="button"
+              aria-label={t('localAgent.rail.refreshTree')}
+              onClick={handleRefresh}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${tree.isRefreshing ? 'animate-spin' : ''}`} />
+            </button>
+          </Tooltip>
+        </div>
+      )}
+
+      {/* 容器靠 .code-tree-virtual-wrap 的 flex:1 撑高，父层必须是 flex-col；预览态用 hidden 保树状态。 */}
+      <div className={`relative min-h-0 flex-1 flex-col ${previewPath ? 'hidden' : 'flex'}`}>
+        <CodeFileTree
+          nodes={visibleNodes}
+          projectPath={projectPath}
+          selectionScopeKey={selectionScopeKey}
+          suppressEmptyState
+          expandedDirectories={tree.expandedDirectories}
+          onToggleDirectory={tree.toggleDirectory}
+          flatFileListMode={flatMode}
+          activeRelativePath={previewPath ?? ''}
+          draggableNodes
+          locateFolderRequest={locateFolderRequest}
+          onLocateNodeFolder={(relativePath) => {
+            void locateNodeFolderInTree(relativePath)
+          }}
+          onSearchFoldersInFolder={actions.handleSearchFoldersInFolder}
+          onSelectFile={(relativePath) => setPreviewPath(relativePath)}
+          onSelectExcluded={actions.handleSelectExcluded}
+          onOpenNodeFolder={actions.handleOpenTreeNodeFolder}
+          onOpenNodeTerminal={actions.handleOpenTreeNodeTerminal}
+          onCopyNodeName={actions.handleCopyTreeNodeName}
+          onCopyNodeRelativePath={actions.handleCopyTreeNodeRelativePath}
+          onCopyNodeRelativePathWithoutSlashes={actions.handleCopyTreeNodeRelativePathWithoutSlashes}
+          onCopyNodeToClipboard={(relativePath) => {
+            void actions.handleCopyTreeNodeToClipboard(relativePath)
+          }}
+          onZipNodeFolder={(relativePath, nodeName, zipName) => {
+            void actions.handleZipTreeNode(relativePath, nodeName, zipName)
+          }}
+          onCopyNodeZipToClipboard={(relativePath, nodeName) => {
+            void actions.handleCopyTreeNodeZipToClipboard(relativePath, nodeName)
+          }}
+          onRunNodeScriptInSystemTerminal={actions.handleExecuteScriptInSystemTerminal}
+          onRunNodeScriptInEmbeddedTerminal={actions.handleExecuteScriptInEmbeddedTerminal}
+          onResolveNodeRunnableScript={actions.resolveTreeNodeRunnableScript}
+          onFindNodeFilesByName={actions.handleFindTreeNodeFilesByName}
+          onCopySelectedRelativePaths={actions.handleCopySelectedRelativePaths}
+          onCopySelectedAbsolutePaths={actions.handleCopySelectedAbsolutePaths}
+          onCopySelectedNames={actions.handleCopySelectedNames}
+          onCopySelectedFiles={actions.handleCopySelectedFiles}
+          onCopySelectedZipToClipboard={actions.handleCopySelectedZipToClipboard}
+        />
+
+        {showLoading || isSearching ? (
+          <div className="absolute inset-0 bg-[color:var(--color-background-sunken)]/54 backdrop-blur-[5px]">
+            <CodeFileTreeSkeleton label={t('requirement.tree.loading')} />
+          </div>
+        ) : showError ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center">
+            <p className="text-xs leading-relaxed text-[color:var(--color-destructive)]">{tree.error ?? t('requirement.tree.error')}</p>
+            <button type="button" onClick={() => void tree.refreshTree()} className="mt-1 inline-flex items-center gap-1 rounded-full border border-[color:var(--color-border)] px-2.5 py-1 text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]">
+              <RefreshCw className="h-3 w-3" />
+              {t('requirement.tree.retry')}
+            </button>
+          </div>
+        ) : showTreeEmpty || showNoResults ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center">
+            <FolderOpen className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />
+            <p className="text-xs leading-relaxed text-[color:var(--color-muted-foreground)]">{showNoResults ? t('localAgent.rail.noSearchResults') : t('requirement.tree.empty')}</p>
+          </div>
+        ) : null}
+      </div>
+
+      {previewPath ? (
+        <div className="min-h-0 flex-1 px-2 pb-2">
+          <RequirementFilePreview
+            key={`${previewPath}:${refreshNonce}`}
+            projectPath={projectPath}
+            relativePath={previewPath}
+            onRevealFolder={(relativePath) => {
+              void window.electronAPI.revealProjectFileInFileManager(projectPath, relativePath)
+            }}
+            onOpenInCodePage={(relativePath) => {
+              void window.electronAPI.openProjectFilePath(projectPath, relativePath)
+            }}
+            t={t}
+          />
+        </div>
+      ) : null}
+
+      {previewPath ? (
+        <ToolbarPopover open={fileTreeOpen} onClose={() => setFileTreeOpen(false)} anchorRef={fileTreeAnchorRef} width={320} maxHeight={430} placement="left-top">
+          <div className="flex shrink-0 items-center gap-1.5 px-3 pb-1 pt-2.5">
+            <FolderTree className="h-3.5 w-3.5 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
+            <span className="text-xs font-semibold text-[color:var(--color-foreground)]">{t('localAgent.rail.tabFiles')}</span>
+          </div>
+          <div className="flex min-h-0 flex-col px-1 pb-1.5" style={{ height: 350 }}>
+            <CodeFileTree
+              nodes={tree.nodes}
+              projectPath={projectPath}
+              selectionScopeKey={`${selectionScopeKey}:picker`}
+              expandedDirectories={tree.expandedDirectories}
+              onToggleDirectory={tree.toggleDirectory}
+              activeRelativePath={previewPath}
+              draggableNodes
+              onSelectFile={(relativePath) => {
+                setPreviewPath(relativePath)
+                setFileTreeOpen(false)
+              }}
+              onSelectExcluded={actions.handleSelectExcluded}
+              onOpenNodeFolder={actions.handleOpenTreeNodeFolder}
+              onOpenNodeTerminal={actions.handleOpenTreeNodeTerminal}
+              onCopyNodeName={actions.handleCopyTreeNodeName}
+              onCopyNodeRelativePath={actions.handleCopyTreeNodeRelativePath}
+              onCopyNodeRelativePathWithoutSlashes={actions.handleCopyTreeNodeRelativePathWithoutSlashes}
+            />
+          </div>
+        </ToolbarPopover>
+      ) : null}
+
+      <ProjectTreeActionOverlays projectPath={projectPath} actions={actions} onRevealDirectory={(relativePath) => void revealDirectoryInTree(relativePath)} onOpenFileFromSearch={(relativePath) => setPreviewPath(relativePath)} />
+    </section>
+  )
+}

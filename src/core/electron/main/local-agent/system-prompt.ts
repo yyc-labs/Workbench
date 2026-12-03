@@ -36,9 +36,10 @@ async function buildProjectOverview(projectPath: string, exclusions: AgentExclus
   }
 }
 
-export async function buildLocalAgentSystemPrompt(projectPath: string, exclusions?: AgentExclusions, shellLabel?: string): Promise<string> {
+export async function buildLocalAgentSystemPrompt(projectPath: string, exclusions?: AgentExclusions, shellLabel?: string, options?: { supportsVision?: boolean }): Promise<string> {
   const rules = await readProjectAgentsRules(projectPath)
   const overview = exclusions ? await buildProjectOverview(projectPath, exclusions) : null
+  const supportsVision = options?.supportsVision === true
   const sections = [
     'You are the built-in coding agent of this desktop workspace. You operate inside a single project directory and complete the user request end-to-end.',
     '',
@@ -58,7 +59,7 @@ export async function buildLocalAgentSystemPrompt(projectPath: string, exclusion
     '- Never write inside .git or directories excluded by project settings. Do not print secrets or API keys.',
     '',
     'Tool rules (generated from the tool registry):',
-    buildLocalAgentToolPromptSection(),
+    buildLocalAgentToolPromptSection(supportsVision),
     '',
     'Behaviour:',
     '- Batch independent read-only calls (list/read/search and app read tools) in a single response so they run in parallel.',

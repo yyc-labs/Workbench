@@ -251,6 +251,8 @@ export interface CoreElectronApi {
   getPathForFile: (file: File) => string
   readClipboardImagePngBase64: () => string | null
   readClipboardText: () => string
+  /** 系统剪贴板里复制的文件绝对路径（资源管理器复制 → 粘贴）。 */
+  readClipboardFilePaths: () => string[]
   consumeTranscriptCaptureInitialText: () => Promise<TranscriptCaptureInitialText>
   captureWindowRectToPngBase64: (rect: WindowCaptureRect) => Promise<string>
   writeClipboardImagePngBase64: (pngBase64: string) => Promise<boolean>
@@ -309,6 +311,7 @@ export interface LocalAgentElectronApi {
   promoteLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
   compressLocalAgentContext: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentCompressResult>
   undoLocalAgentRun: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentUndoResult>
+  getLocalAgentChangeDiff: (projectId: string, firstRunId: string, firstSeq: number, lastRunId: string, lastSeq: number) => Promise<import('./localAgent/types').LocalAgentChangeDiffResult>
   previewLocalAgentCheckpoint: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentCheckpointPreview>
   restoreLocalAgentCheckpoint: (projectId: string, runId: string, paths: string[], removeUntracked: string[]) => Promise<import('./localAgent/types').LocalAgentCheckpointRestoreResult>
 }

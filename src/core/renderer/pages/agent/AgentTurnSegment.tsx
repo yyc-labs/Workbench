@@ -1,0 +1,247 @@
+import { Check, CheckCircle2, ChevronDown, Copy, Loader2 } from 'lucide-react'
+import { memo, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import type { LocalAgentMessage, LocalAgentRunStatus, LocalAgentToolInfo } from '../../../shared/localAgent/types'
+import { useI18n } from '../../i18n'
+import { Tooltip } from '../../components/ui/tooltip'
+import type { createMarkdownComponents } from '../code/code.markdown'
+import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
+import { AgentReasoning } from './AgentReasoning'
+import { AgentToolCard } from './AgentToolCard'
+import { AgentToolRunGroup } from './AgentToolRunGroup'
+import { formatAgentMessageTime, localAgentStatusLabelKey } from './agent.ui'
+import { useStreamReveal } from './agent.reveal'
+import { rehypeStreamTail, STREAM_TAIL_SETTLE_MS } from './agent.streamTail'
+
+/** 插件数组保持同一引用，避免 settling 阶段触发 Markdown 重新解析、把尾部 span 重新挂载。 */
+const STREAM_TAIL_REHYPE_PLUGINS = [rehypeStreamTail]
+
+/** 文本停止增长多久后认定“这一段落写完了”：工具参数生成期间文字不再变化，尾部应收回实色。 */
+const STREAM_GROWTH_IDLE_MS = 600
+
+/** 工作过程折叠的自动收起延迟，与工具组/思考块保持一致。 */
+const AUTO_COLLAPSE_DELAY_MS = 900
+
+type MarkdownComponents = ReturnType<typeof createMarkdownComponents>
+
+function useStreamGrowth(length: number, active: boolean): boolean {
+  const [growing, setGrowing] = useState(active)
+  useEffect(() => {
+    if (!active) {
+      setGrowing(false)
+      return
+    }
+    setGrowing(true)
+    const timer = window.setTimeout(() => setGrowing(false), STREAM_GROWTH_IDLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [active, length])
+  return growing
+}
+
+const AssistantMarkdown = memo(function AssistantMarkdown({ content, components, previewRootRef, streaming }: { content: string; components: MarkdownComponents; previewRootRef: RefObject<HTMLDivElement | null>; streaming: boolean }) {
+  const [tailPhase, setTailPhase] = useState<'active' | 'settling' | 'off'>(streaming ? 'active' : 'off')
+
+  // 结束后先保留 span 让 CSS 把渐隐平滑收回实色，再卸载；重新开始流式则立即恢复。
+  useEffect(() => {
+    if (streaming) {
+      setTailPhase('active')
+      return
+    }
+    setTailPhase((current) => (current === 'active' ? 'settling' : current))
+    const timer = setTimeout(() => setTailPhase('off'), STREAM_TAIL_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [streaming])
+
+  const extraRehypePlugins = tailPhase === 'off' ? undefined : STREAM_TAIL_REHYPE_PLUGINS
+  return (
+    <article className={`agent-markdown code-markdown-content text-sm leading-7 text-[color:var(--color-foreground)] ${tailPhase === 'settling' ? 'agent-stream-tail-settling' : ''}`}>
+      <MarkdownPreviewSurface components={components} content={content} previewRootRef={previewRootRef} extraRehypePlugins={extraRehypePlugins} />
+    </article>
+  )
+})
+
+/** 助手元信息卡的数据：状态 / 耗时 / 模型调用次数，来自该轮 run summary。 */
+export type AgentTurnSegmentMeta = {
+  status: LocalAgentRunStatus
+  durationMs: number | null
+  modelCalls: number
+}
+
+type AgentTurnSegmentProps = {
+  messages: LocalAgentMessage[]
+  components: MarkdownComponents
+  previewRootRef: RefObject<HTMLDivElement | null>
+  /** 这段消息仍处于运行末尾：之后可能继续追加工具与正文。 */
+  trailing: boolean
+  /** 运行进行中（且没有审批占位）：尾段上的流式反馈需要保持活跃。 */
+  live: boolean
+  /** 尾段正在生成参数的工具预览卡。 */
+  streamTool: LocalAgentToolInfo | null
+  /** 该轮 run 的统计；悬停时间查看。 */
+  meta?: AgentTurnSegmentMeta | null
+  /** 时间线定位落地时强制露出元信息（平时只有最新段常驻、其余 hover）。 */
+  forceMeta?: boolean
+}
+
+/**
+ * 一个用户轮的助手产出：正文之前的所有东西（思考、工具调用、中间说明）收进同一个折叠，
+ * 只把最终正文留在折叠外，避免每一步各占一行把会话拉得很长。
+ */
+export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, components, previewRootRef, trailing, live, streamTool, meta = null, forceMeta = false }: AgentTurnSegmentProps) {
+  const { t } = useI18n()
+  const lastMessage = messages[messages.length - 1]
+  const finalAssistant = lastMessage?.role === 'assistant' ? lastMessage : null
+  const bodyContent = finalAssistant?.content.trim() ? finalAssistant.content : ''
+  // 有正文时，这条消息的思考算“正文之前的产出”，一起进折叠；没有正文时思考就是这一轮的答复，单独展示。
+  const bodyReasoning = bodyContent && finalAssistant?.reasoning?.trim() ? finalAssistant.reasoning : ''
+  const outsideReasoning = finalAssistant && !bodyContent && finalAssistant.reasoning?.trim() ? finalAssistant.reasoning : ''
+
+  const active = trailing && live
+  const bodyGrowing = useStreamGrowth(bodyContent.length, active && Boolean(bodyContent))
+  const revealedBody = useStreamReveal(bodyContent, bodyGrowing)
+  const reasoningGrowing = useStreamGrowth(outsideReasoning.length, active && Boolean(outsideReasoning))
+  const revealedReasoning = useStreamReveal(outsideReasoning, reasoningGrowing)
+
+  const tools = messages.flatMap((message) => (message.tool ? [message.tool] : []))
+  const runningTools = tools.filter((tool) => tool.status === 'running' || tool.status === 'waiting-approval')
+  // 还在产出（跑工具/生成参数/等待下一步）时不折；正文一开始输出就按“工作结束”处理。
+  const working = runningTools.length > 0 || Boolean(streamTool) || (active && !bodyContent)
+
+  const [open, setOpen] = useState(working)
+  const userToggledRef = useRef(false)
+  useEffect(() => {
+    if (working) {
+      setOpen(true)
+      return
+    }
+    if (userToggledRef.current) return
+    const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [working])
+
+  // 助手消息元信息：最新一条常驻，历史消息悬浮显示（只有时间 + 复制）。
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1500)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+  const copyBody = () => {
+    void navigator.clipboard
+      .writeText(bodyContent)
+      .then(() => setCopied(true))
+      .catch(() => undefined)
+  }
+  const metaAt = finalAssistant?.at ?? lastMessage?.at ?? null
+  const formatDuration = (ms: number | null): string => {
+    if (ms === null) return '—'
+    const totalSeconds = Math.max(0, Math.round(ms / 1000))
+    const minutes = Math.floor(totalSeconds / 60)
+    const seconds = totalSeconds % 60
+    return minutes > 0 ? t('localAgent.messageMeta.durationMinutes', { minutes: String(minutes), seconds: String(seconds) }) : t('localAgent.messageMeta.durationSeconds', { seconds: String(seconds) })
+  }
+  const metaTime = metaAt !== null ? <span className="cursor-default text-[12px] tabular-nums">{formatAgentMessageTime(metaAt)}</span> : null
+
+  // 大折叠内部继续沿用原来的小折叠：每条思考一块、每组连续工具调用一块。
+  type FoldEntry = { kind: 'reasoning'; key: string; text: string } | { kind: 'content'; key: string; message: LocalAgentMessage } | { kind: 'tools'; key: string; messages: LocalAgentMessage[] }
+  const entries: FoldEntry[] = []
+  let foldReasoningChars = 0
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      if (!message.tool) continue
+      const last = entries[entries.length - 1]
+      if (last?.kind === 'tools') last.messages.push(message)
+      else entries.push({ kind: 'tools', key: `tools-${message.id}`, messages: [message] })
+      continue
+    }
+    if (message.role !== 'assistant') continue
+    if (message.id === finalAssistant?.id) {
+      if (bodyReasoning) {
+        foldReasoningChars += bodyReasoning.length
+        entries.push({ kind: 'reasoning', key: `${message.id}-reasoning`, text: bodyReasoning })
+      }
+      continue
+    }
+    if (message.reasoning?.trim()) {
+      foldReasoningChars += message.reasoning.length
+      entries.push({ kind: 'reasoning', key: `${message.id}-reasoning`, text: message.reasoning })
+    }
+    if (message.content.trim()) entries.push({ kind: 'content', key: `${message.id}-content`, message })
+  }
+
+  const lastEntryIndex = entries.length - 1
+  const foldItems: ReactNode[] = entries.map((entry, index) => {
+    if (entry.kind === 'tools') return <AgentToolRunGroup key={entry.key} messages={entry.messages} active={live && index === lastEntryIndex} />
+    if (entry.kind === 'reasoning') return <AgentReasoning key={entry.key} text={entry.text} streaming={false} />
+    return <AssistantMarkdown key={entry.key} content={entry.message.content} components={components} previewRootRef={previewRootRef} streaming={false} />
+  })
+  if (streamTool) foldItems.push(<AgentToolCard key={`stream-${streamTool.callId}`} tool={streamTool} flat />)
+
+  const runningLabel = runningTools.length > 0 ? t('localAgent.toolGroup.current', { tools: runningTools.map((tool) => t(`localAgent.tools.${tool.name}.title`)).join(' · ') }) : reasoningGrowing ? t('localAgent.reasoning.active') : t('localAgent.workLog.active')
+
+  return (
+    <div className="group/segment flex min-w-0 flex-col gap-1.5">
+      {foldItems.length > 0 ? (
+        <div>
+          <button
+            type="button"
+            className={`relative -ml-2.5 inline-flex max-w-full items-center gap-2 rounded-full px-2.5 py-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]/60 ${working ? 'agent-run-sweep overflow-hidden' : ''}`}
+            onClick={() => {
+              userToggledRef.current = true
+              setOpen((current) => !current)
+            }}
+            aria-expanded={open}
+          >
+            {working ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[color:var(--color-primary)]" strokeWidth={2} /> : <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-success)]" strokeWidth={1.8} />}
+            <span className="min-w-0 max-w-[520px] truncate text-xs font-medium text-[color:var(--color-foreground)]">{working ? runningLabel : t('localAgent.workLog.title')}</span>
+            {tools.length > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.workLog.tools', { count: String(tools.length) })}</span> : null}
+            {foldReasoningChars > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.reasoning.chars', { count: String(foldReasoningChars) })}</span> : null}
+            <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)] transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
+          </button>
+          <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
+            <div className="min-h-0 overflow-hidden">
+              <div className="ml-1.5 mt-1.5 space-y-2 border-l border-[color:var(--color-border)] pl-3">{foldItems}</div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {revealedReasoning ? <AgentReasoning text={revealedReasoning} streaming={reasoningGrowing} /> : null}
+      {revealedBody ? <AssistantMarkdown content={revealedBody} components={components} previewRootRef={previewRootRef} streaming={bodyGrowing} /> : null}
+      {metaTime ? (
+        <div className={`flex items-center gap-1.5 self-start text-[11px] text-[color:var(--color-muted-foreground)] transition-opacity ${trailing || forceMeta ? 'opacity-100' : 'opacity-0 group-hover/segment:opacity-100 group-focus-within/segment:opacity-100'}`}>
+          {bodyContent ? (
+            <button
+              type="button"
+              onClick={copyBody}
+              title={copied ? t('common.copied') : t('localAgent.messageActions.copy')}
+              aria-label={t('localAgent.messageActions.copy')}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-[color:var(--color-success)]" strokeWidth={2} /> : <Copy className="h-3.5 w-3.5" strokeWidth={1.8} />}
+            </button>
+          ) : null}
+          {meta ? (
+            <Tooltip
+              delayMs={120}
+              interactive={false}
+              contentClassName="agent-message-meta-tooltip"
+              content={
+                <div className="grid min-w-[120px] grid-cols-[auto_1fr] gap-x-4 gap-y-0.5">
+                  <span className="text-[color:var(--color-muted-foreground)]">{t('localAgent.stats.status')}</span>
+                  <span className="text-right font-medium text-[color:var(--color-foreground)]">{t(localAgentStatusLabelKey(meta.status))}</span>
+                  <span className="text-[color:var(--color-muted-foreground)]">{t('localAgent.stats.duration')}</span>
+                  <span className="text-right tabular-nums text-[color:var(--color-foreground)]">{formatDuration(meta.durationMs)}</span>
+                  <span className="text-[color:var(--color-muted-foreground)]">{t('localAgent.stats.model')}</span>
+                  <span className="text-right tabular-nums text-[color:var(--color-foreground)]">{meta.modelCalls}</span>
+                </div>
+              }
+            >
+              {metaTime}
+            </Tooltip>
+          ) : (
+            metaTime
+          )}
+        </div>
+      ) : null}
+    </div>
+  )
+})

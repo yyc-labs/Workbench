@@ -61,22 +61,26 @@ export async function compressImageForAgent(file: File): Promise<LocalAgentImage
   }
 }
 
-/** 从剪贴板/拖拽事件里取出图片文件；同时扫 files 与 items（截图常只出现在 items 里）。 */
+/** 从剪贴板/拖拽事件里取出图片文件；优先用 files，只有它为空时才回退 items（截图常只出现在 items 里）。 */
 export function imageFilesFromDataTransfer(data: DataTransfer | null): File[] {
   if (!data) return []
   const files: File[] = []
   const seen = new Set<string>()
   const push = (file: File | null) => {
     if (!file || !SUPPORTED_MIME.has(file.type === 'image/jpg' ? 'image/jpeg' : file.type)) return
-    const key = `${file.name}\u0000${file.size}\u0000${file.lastModified}`
+    // 同一张图在 files 与 items 里名字/大小/类型一致，但 lastModified 可能不同：不按时间去重，否则 Windows 截图会粘成两张。
+    const key = `${file.type}\u0000${file.size}\u0000${file.name}`
     if (seen.has(key)) return
     seen.add(key)
     files.push(file)
   }
   for (const file of Array.from(data.files)) push(file)
-  for (const item of Array.from(data.items ?? [])) {
-    if (item.kind !== 'file' || !item.type.startsWith('image/')) continue
-    push(item.getAsFile())
+  // Chromium 把剪贴板里的同一张图同时放进 files 和 items；files 有内容时不再扫 items，避免重复附件。
+  if (files.length === 0) {
+    for (const item of Array.from(data.items ?? [])) {
+      if (item.kind !== 'file' || !item.type.startsWith('image/')) continue
+      push(item.getAsFile())
+    }
   }
   return files
 }

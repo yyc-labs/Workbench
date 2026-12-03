@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { clipboard, ipcRenderer, webUtils } from 'electron'
 import type {
   AgentHookEnvelope,
@@ -95,6 +96,35 @@ export function createCoreInvokeApi() {
         return clipboard.readText()
       } catch {
         return ''
+      }
+    },
+
+    /** 资源管理器里复制的文件：Chromium 不把路径放进 paste 事件，只能回读系统剪贴板。 */
+    readClipboardFilePaths: (): string[] => {
+      try {
+        if (process.platform === 'win32') {
+          const wideFormat = clipboard.availableFormats().find((format) => format.toLowerCase() === 'filenamew')
+          if (!wideFormat) return []
+          const buffer = clipboard.readBuffer(wideFormat)
+          if (!buffer || buffer.length === 0) return []
+          return buffer
+            .toString('utf16le')
+            .split('\u0000')
+            .map((item) => item.trim())
+            .filter(Boolean)
+        }
+        if (process.platform === 'darwin') {
+          const url = clipboard.read('public.file-url')
+          return url ? [fileURLToPath(url)] : []
+        }
+        const uriList = clipboard.read('text/uri-list')
+        return uriList
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.startsWith('file://'))
+          .map((line) => fileURLToPath(line))
+      } catch {
+        return []
       }
     },
 

@@ -19,6 +19,7 @@ export function registerLocalAgentIpcHandlers(deps: RegisterIpcHandlersDependenc
   ipcMain.handle(IPC.LOCAL_AGENT_PROMOTE_QUEUED, (_event, projectId: string, runId: string) => service.promoteQueued(projectId, runId))
   ipcMain.handle(IPC.LOCAL_AGENT_COMPRESS_CONTEXT, (_event, projectId: string, threadId: string) => service.compressContext({ projectId, threadId }))
   ipcMain.handle(IPC.LOCAL_AGENT_UNDO_RUN, (_event, projectId: string, runId: string) => service.undoRun(projectId, runId))
+  ipcMain.handle(IPC.LOCAL_AGENT_CHANGE_DIFF, (_event, projectId: string, firstRunId: string, firstSeq: number, lastRunId: string, lastSeq: number) => service.getChangeDiff(projectId, firstRunId, firstSeq, lastRunId, lastSeq))
   ipcMain.handle(IPC.LOCAL_AGENT_CHECKPOINT_PREVIEW, (_event, projectId: string, runId: string) => service.previewCheckpoint(projectId, runId))
   ipcMain.handle(IPC.LOCAL_AGENT_CHECKPOINT_RESTORE, (_event, projectId: string, runId: string, paths: string[], removeUntracked: string[]) => service.restoreCheckpoint(projectId, runId, paths, removeUntracked))
 }

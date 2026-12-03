@@ -21,6 +21,8 @@ export interface LocalAgentModelConfig {
   extendedThinking?: 'off' | 'enabled'
   /** 模型上下文窗口（tokens）；缺省用 DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW。 */
   contextWindow?: number
+  /** 是否支持视觉输入（可读图片）；默认 false，按具体模型手动勾选，不按协议推断。 */
+  supportsVision?: boolean
   source?: LocalAgentModelSource
   importedFrom?: string
   enabled?: boolean
@@ -136,6 +138,8 @@ export interface LocalAgentToolDescriptor {
   requiresApproval?: boolean
   /** 只读工具：同一轮全是只读调用时可并发执行。 */
   parallelizable?: boolean
+  /** 需要模型支持视觉才能使用（例如 read_image）。 */
+  requiresVision?: boolean
 }
 
 export interface LocalAgentToolInfo {
@@ -182,6 +186,8 @@ export interface LocalAgentChatMessage {
   images?: Array<{ path: string; mimeType: string; width?: number; height?: number }>
   /** 仅请求瞬间存在的图片数据（由路径读取生成）；落盘上下文前必须移除。 */
   imageData?: Array<{ mimeType: string; dataUrl: string }>
+  /** 合成消息来源标记（例如 read_image 读取后补的图片消息），用于与真实用户输入区分。 */
+  synthetic?: 'read_image'
   tool_call_id?: string
   tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>
 }
@@ -210,6 +216,19 @@ export interface LocalAgentImageAttachment {
   dataUrl?: string
 }
 
+/** 文件附件：项目内文件用相对路径，项目外文件只记绝对路径（本次运行只读放行）。 */
+export interface LocalAgentFileAttachment {
+  id: string
+  name: string
+  /** 绝对路径；项目外文件靠它放行读取。 */
+  path: string
+  /** 项目内相对 POSIX 路径；项目外文件为 null。 */
+  relativePath: string | null
+  size?: number
+  /** 目录引用：只作为路径提示，模型用 list_files 浏览；缺省 = 文件。 */
+  kind?: 'file' | 'directory'
+}
+
 export interface LocalAgentMessage {
   id: string
   role: LocalAgentMessageRole
@@ -217,6 +236,8 @@ export interface LocalAgentMessage {
   at: number
   /** 用户消息附带的图片（已落盘，按路径展示）。 */
   attachments?: LocalAgentImageAttachment[]
+  /** 用户消息附带引用的文件（不复制，只记路径）。 */
+  files?: LocalAgentFileAttachment[]
   tool?: LocalAgentToolInfo
   /** 模型思考内容（reasoning）；随最终消息落盘，可在历史里回看。 */
   reasoning?: string
@@ -228,6 +249,22 @@ export interface LocalAgentMessage {
   compressSummary?: string
   /** 记录来源：通过 steering 在运行中注入的用户补充（界面不再单独标注）。 */
   interjection?: boolean
+}
+
+/** 右栏审阅：单个会话产出文件的「首次写入前 vs 当前磁盘」diff 数据。 */
+export interface LocalAgentChangeDiffResult {
+  ok: boolean
+  error?: string
+  path: string
+  kind: 'create' | 'overwrite'
+  /** Agent 首次写入前的内容；create 时为空串。 */
+  original: string
+  /** overwrite 但备份文件缺失（老 run / 清理过 userData）。 */
+  backupMissing: boolean
+  /** 当前磁盘文本内容；文件缺失、过大或非文本时为 null。 */
+  modified: string | null
+  /** 磁盘内容与最后一次写入的 afterSha 不一致（Agent 之后被外部修改，或已撤销回滚）。 */
+  drifted: boolean
 }
 
 /** steering 注入的回执：accepted=false 时界面回填草稿并提示原因。 */
@@ -383,6 +420,8 @@ export interface LocalAgentStartRunRequest {
   prompt: string
   /** 粘贴的图片（已由渲染层压缩）；文本与图片至少有一项。 */
   attachments?: LocalAgentImageAttachment[]
+  /** 粘贴/拖入的文件（只记路径，不复制）；项目外文件对本次运行只读放行。 */
+  files?: LocalAgentFileAttachment[]
 }
 
 export type LocalAgentStartRunResult = { ok: true; runId: string; threadId: string } | { ok: false; error: string }
@@ -461,6 +500,8 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
 export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] = [
   { name: 'list_files', source: 'builtin', available: true, parallelizable: true },
   { name: 'read_file', source: 'builtin', available: true, parallelizable: true },
+  /** 读图片：结果只回文本，图片经后续合成 user 消息进入上下文；不可并发。 */
+  { name: 'read_image', source: 'builtin', available: true, requiresVision: true },
   { name: 'search_text', source: 'builtin', available: true, parallelizable: true },
   { name: 'ask_user', source: 'builtin', available: true },
   { name: 'update_plan', source: 'builtin', available: true },
@@ -529,6 +570,8 @@ export function normalizeLocalAgentModel(value: unknown): LocalAgentModelConfig 
     maxTokens: normalizeOptionalNumber(record.maxTokens, 1, 1_000_000),
     extendedThinking: record.extendedThinking === 'enabled' ? 'enabled' : undefined,
     contextWindow: normalizeOptionalNumber(record.contextWindow, MIN_LOCAL_AGENT_CONTEXT_WINDOW, MAX_LOCAL_AGENT_CONTEXT_WINDOW),
+    // 老配置没有该字段：按 false 迁移，不因为协议是 openai_chat 就假定支持视觉。
+    supportsVision: record.supportsVision === true,
     source,
     importedFrom: normalizeOptionalString(record.importedFrom),
     enabled: record.enabled === false ? false : true,

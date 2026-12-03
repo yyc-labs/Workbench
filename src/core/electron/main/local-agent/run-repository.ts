@@ -21,6 +21,20 @@ const seqCache = new Map<string, number>()
 const ATTACHMENT_EXTENSION: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }
 const MAX_ATTACHMENT_BYTES = 12 * 1024 * 1024
 
+function safePathSegment(value: string, fallback: string): string {
+  return value.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || fallback
+}
+
+function decodeImageAttachment(attachment: { id: string; mimeType: string; dataUrl: string }): { buffer: Buffer; extension: string } {
+  const match = /^data:([^;,]+);base64,(.+)$/.exec(attachment.dataUrl)
+  if (!match) throw new Error('Invalid image data URL.')
+  const extension = ATTACHMENT_EXTENSION[attachment.mimeType]
+  if (!extension) throw new Error('Unsupported image type. Use PNG, JPEG or WebP.')
+  const buffer = Buffer.from(match[2], 'base64')
+  if (buffer.byteLength > MAX_ATTACHMENT_BYTES) throw new Error('Image attachment is too large.')
+  return { buffer, extension }
+}
+
 /** 同一文件的写入串行化：并行工具调用会并发落盘，Windows 上 rm+rename 回退不是原子的。 */
 const writeQueues = new Map<string, Promise<unknown>>()
 
@@ -85,8 +99,10 @@ async function countLines(filePath: string): Promise<number> {
 
 export function createLocalAgentRunRepository(getUserDataPath: () => string) {
   const runsRoot = (): string => path.join(getUserDataPath(), 'local-agent', 'runs')
+  const threadsRoot = (): string => path.join(getUserDataPath(), 'local-agent', 'threads')
   const projectRoot = (projectId: string): string => path.join(runsRoot(), projectId)
   const runDir = (projectId: string, runId: string): string => path.join(projectRoot(projectId), runId)
+  const threadDir = (projectId: string, threadId: string): string => path.join(threadsRoot(), safePathSegment(projectId, 'project'), safePathSegment(threadId, 'thread'))
   const recordPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'run.json')
   const messagesPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'messages.json')
   const journalPath = (projectId: string, runId: string): string => path.join(runDir(projectId, runId), 'events.jsonl')
@@ -224,22 +240,30 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
 
   /** 图片附件落在 run 目录下，消息/上下文只存路径；返回绝对路径。 */
   async function saveImageAttachment(projectId: string, runId: string, attachment: { id: string; mimeType: string; dataUrl: string }): Promise<string> {
-    const match = /^data:([^;,]+);base64,(.+)$/.exec(attachment.dataUrl)
-    if (!match) throw new Error('Invalid image data URL.')
-    const extension = ATTACHMENT_EXTENSION[attachment.mimeType]
-    if (!extension) throw new Error('Unsupported image type. Use PNG, JPEG or WebP.')
-    const buffer = Buffer.from(match[2], 'base64')
-    if (buffer.byteLength > MAX_ATTACHMENT_BYTES) throw new Error('Image attachment is too large.')
+    const { buffer, extension } = decodeImageAttachment(attachment)
     const dir = path.join(runDir(projectId, runId), 'attachments')
     await fs.mkdir(dir, { recursive: true })
-    const safeId = attachment.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || 'image'
-    const filePath = path.join(dir, `${safeId}.${extension}`)
+    const filePath = path.join(dir, `${safePathSegment(attachment.id, 'image')}.${extension}`)
+    await fs.writeFile(filePath, buffer)
+    return filePath
+  }
+
+  /**
+   * 会话级图片附件：历史的 messages/context/journal 只引用路径，图片必须活得比单次 run 久，
+   * 因此落在 threads/<project>/<threadId>/attachments 而不是 run 目录。
+   */
+  async function saveThreadImageAttachment(projectId: string, threadId: string, attachment: { id: string; mimeType: string; dataUrl: string }): Promise<string> {
+    const { buffer, extension } = decodeImageAttachment(attachment)
+    const dir = path.join(threadDir(projectId, threadId), 'attachments')
+    await fs.mkdir(dir, { recursive: true })
+    const filePath = path.join(dir, `${safePathSegment(attachment.id, 'image')}.${extension}`)
     await fs.writeFile(filePath, buffer)
     return filePath
   }
 
   return {
     runDir,
+    threadDir,
     createRun,
     saveRunRecord,
     readRunRecord,
@@ -258,6 +282,7 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
     readQueuedRequest,
     deleteQueuedRequest,
     saveImageAttachment,
+    saveThreadImageAttachment,
   }
 }
 

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, FileText, FolderTree, ListTodo, ListTree, Loader2, PencilLine, Play, ScrollText, Search, Square, Terminal } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText, FolderTree, Image, ListTodo, ListTree, Loader2, PencilLine, Play, ScrollText, Search, Square, Terminal } from 'lucide-react'
 import { useState } from 'react'
 import type { LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
@@ -7,6 +7,7 @@ import { localAgentToolStatusKey } from './agent.ui'
 const TOOL_ICONS = {
   list_files: FolderTree,
   read_file: FileText,
+  read_image: Image,
   search_text: Search,
   write_file: PencilLine,
   replace_in_file: PencilLine,

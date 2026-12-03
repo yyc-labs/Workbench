@@ -66,6 +66,27 @@
   animation: agent-compress-in 320ms ease-out both;
 }
 
+/* 时间线定位：滚到某一轮后扫一次光，和工具运行中的扫光同款。 */
+.agent-message-locate-flash {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+}
+
+.agent-message-locate-flash::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 16%, transparent) 50%, transparent 100%);
+  animation: git-panel-shimmer 900ms ease-in-out 1;
+  pointer-events: none;
+}
+
+[data-theme="dark"] .agent-message-locate-flash::after {
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 26%, transparent) 50%, transparent 100%);
+}
+
 .agent-pending-dots span {
   width: 5px;
   height: 5px;
@@ -1101,6 +1122,14 @@ body.gesture-active .modal-overlay-backdrop {
 /* Bridge tooltips mirror native `title`; they should never steal hover from the target. */
 .app-title-tooltip-content {
   pointer-events: none;
+}
+
+/* 消息元信息统计卡：比默认 tooltip 更宽松的内边距与行距（标签灰、值右对齐）。 */
+.agent-message-meta-tooltip {
+  min-width: 144px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  white-space: normal;
 }
 
 /* Toast notifications */

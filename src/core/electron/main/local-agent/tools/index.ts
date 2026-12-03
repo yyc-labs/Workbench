@@ -5,6 +5,7 @@ import type { AgentExclusions } from '../file-ops'
 import { AgentToolError, resolveProjectCwd } from '../path-utils'
 import type { LocalAgentAppToolResult, LocalAgentRunCommandResult } from '../protocol'
 import { type BuiltinToolResult, executeFileTool } from './file-tools'
+import { type AgentImageAccess, readImage } from './image-tools'
 import { LOCAL_AGENT_TOOL_SPEC_BY_NAME } from './specs'
 
 export { buildLocalAgentToolPromptSection, LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS } from './specs'
@@ -21,6 +22,10 @@ export interface LocalAgentToolContext {
   commandDenyPatterns: readonly string[]
   exclusions: AgentExclusions
   signal: AbortSignal
+  /** 用户本次运行显式附带的项目外文件：read_file 允许用绝对路径读取。 */
+  readableAbsolutePaths?: readonly string[]
+  /** read_image 的额度、去重与落盘通道；由主循环按 run 维护。 */
+  imageAccess?: AgentImageAccess
   /** 命令实际使用的 shell 标签（pwsh / bash (WSL)），随审批卡与工具卡展示。 */
   shellLabel?: string
   requestApproval: (input: { command: string; cwd: string; timeoutSec: number; danger?: boolean; shell?: string }) => Promise<boolean>
@@ -160,8 +165,16 @@ export async function executeLocalAgentTool(name: string, args: Record<string, u
   const spec = LOCAL_AGENT_TOOL_SPEC_BY_NAME.get(name)
   if (!spec) throw new AgentToolError('UNKNOWN_TOOL', `unknown tool: ${name}`)
   if (spec.source === 'app') return await runAppTool(name, args, context)
+  if (name === 'read_image') {
+    if (!context.imageAccess) throw new AgentToolError('UNKNOWN_TOOL', 'read_image is not available in this run')
+    return await readImage(context.projectPath, args, {
+      readableAbsolutePaths: context.readableAbsolutePaths ?? [],
+      callAppTool: context.callAppTool,
+      imageAccess: context.imageAccess,
+    })
+  }
   if (name === 'run_command') return await runCommandTool(args, context)
   if (name === 'ask_user') return await askUserTool(args, context)
   if (name === 'update_plan') return await updatePlanTool(args)
-  return await executeFileTool(name, args, context.projectPath, context.maxFileWriteBytes, context.exclusions, context.locale)
+  return await executeFileTool(name, args, context.projectPath, context.maxFileWriteBytes, context.exclusions, context.locale, context.readableAbsolutePaths)
 }

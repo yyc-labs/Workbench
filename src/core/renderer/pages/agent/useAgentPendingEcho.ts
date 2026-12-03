@@ -15,8 +15,9 @@ export function isEchoMessage(real: LocalAgentMessage, echo: LocalAgentMessage):
   if (real.role !== 'user' || real.id === echo.id) return false
   if (real.at < echo.at - 1_500) return false
   if (echo.content) return real.content === echo.content
-  const echoAttachments = (echo.attachments ?? []).map((item) => item.id).join('|')
-  return echoAttachments.length > 0 && (real.attachments ?? []).map((item) => item.id).join('|') === echoAttachments
+  const ids = (message: LocalAgentMessage) => [...(message.attachments ?? []).map((item) => `img:${item.id}`), ...(message.files ?? []).map((item) => `file:${item.id}`)].join('|')
+  const echoIds = ids(echo)
+  return echoIds.length > 0 && ids(real) === echoIds
 }
 
 type UseAgentPendingEchoInput = {

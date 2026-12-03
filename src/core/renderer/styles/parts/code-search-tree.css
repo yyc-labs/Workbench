@@ -763,6 +763,39 @@
   --scrollbar-edge-gap: 0px;
 }
 
+.code-tree-skeleton {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 8px 10px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.code-tree-skeleton-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+}
+
+.code-tree-skeleton-icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+}
+
+.code-tree-skeleton-bar {
+  height: 8px;
+  max-width: 100%;
+  border-radius: 999px;
+}
+
 .code-tree-virtual-list {
   overflow-x: hidden !important;
 }

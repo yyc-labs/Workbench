@@ -41,6 +41,7 @@ export function useLocalAgentQueuedDispatch(): void {
           modelId: message.modelId,
           prompt: message.prompt,
           ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+          ...(message.files?.length ? { files: message.files } : {}),
         },
         { loadThread: false },
       )

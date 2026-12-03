@@ -33,15 +33,19 @@ export function RequirementFilePreview({ projectPath, relativePath, onRevealFold
     let cancelled = false
     setState('loading')
     setErrorMessage('')
+    const startedAt = Date.now()
+    console.log(`[file-preview:diag] read start ${relativePath}`)
     void window.electronAPI
       .readProjectFile(projectPath, relativePath)
       .then((read) => {
         if (cancelled) return
+        console.log(`[file-preview:diag] read end ${relativePath} +${Date.now() - startedAt}ms kind=${read.kind}`)
         setResult(read)
         setState('ready')
       })
       .catch((error) => {
         if (cancelled) return
+        console.warn(`[file-preview:diag] read failed ${relativePath} +${Date.now() - startedAt}ms`, error)
         setErrorMessage(error instanceof Error ? error.message : String(error))
         setState('error')
       })

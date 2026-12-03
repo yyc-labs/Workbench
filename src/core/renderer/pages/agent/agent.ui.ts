@@ -34,6 +34,13 @@ export function buildPendingEchoDetail(message: LocalAgentMessage | null, meta: 
   }
 }
 
+/** 消息元信息时间：紧凑的 MM/DD HH:mm（不带年份）。 */
+export function formatAgentMessageTime(at: number): string {
+  const date = new Date(at)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 export function localAgentStatusLabelKey(status: LocalAgentRunStatus): string {
   switch (status) {
     case 'running':

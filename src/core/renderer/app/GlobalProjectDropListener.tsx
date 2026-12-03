@@ -101,7 +101,7 @@ function GlobalProjectDropListener() {
 
   return (
     <div
-      className="fixed inset-0 z-[10001] flex items-center justify-center drag-overlay-border border-4 border-dashed rounded-none"
+      className="pointer-events-none fixed inset-0 z-[10001] flex items-center justify-center drag-overlay-border border-4 border-dashed rounded-none"
       style={{
         backgroundColor: 'color-mix(in srgb, var(--color-primary) 10%, transparent)',
         borderColor: 'color-mix(in srgb, var(--color-primary) 28%, transparent)',

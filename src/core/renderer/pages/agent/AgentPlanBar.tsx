@@ -63,7 +63,7 @@ export function AgentPlanBar({ plan, active }: AgentPlanBarProps) {
   const allDone = done === plan.length
 
   return (
-    <div className="mx-auto flex w-full max-w-[960px] items-center pb-2">
+    <div className="mx-auto flex w-full max-w-[840px] items-center pb-2">
       <button
         ref={triggerRef}
         type="button"

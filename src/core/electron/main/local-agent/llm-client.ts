@@ -203,7 +203,7 @@ function streamToolSnapshot(state: ReturnType<typeof createChatStreamState>): Ll
  */
 export function buildWireMessages(messages: LlmChatMessage[]): Array<Record<string, unknown>> {
   return messages.map((message) => {
-    const { reasoning, thinkingBlocks: _thinkingBlocks, images: _images, imageData, ...rest } = message
+    const { reasoning, thinkingBlocks: _thinkingBlocks, images: _images, imageData, synthetic: _synthetic, ...rest } = message
     const text = reasoning?.trim() ? (rest.content.trim() ? `${reasoning}\n\n${rest.content}` : reasoning) : rest.content
     // 带图消息用 content blocks：文本 + image_url；纯文本仍是字符串。
     if (imageData?.length) {

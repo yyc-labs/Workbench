@@ -1,8 +1,11 @@
+import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { nativeImage, type NativeImage } from 'electron'
 import type { RunTask, RunTaskProgressEvent } from '../../../shared/runTasks'
 import type { GitService } from '../git/git-service'
 import type { RequirementService } from '../requirement/requirementService'
 import type { TranscriptService } from '../transcript/transcriptService'
+import { imageFormatFromPath, inspectImageHeader, MAX_OUTPUT_IMAGE_BYTES, MAX_OUTPUT_IMAGE_DIMENSION, MAX_SOURCE_IMAGE_BYTES, MAX_SOURCE_IMAGE_PIXELS, mimeTypeForImageFormat } from './image-format'
 import type { LocalAgentAppToolExecutor, LocalAgentAppToolInput, LocalAgentAppToolResult } from './protocol'
 
 const MAX_OUTPUT_CHARS = 12_000
@@ -233,8 +236,116 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
     }
   }
 
+  function normalizeForCompare(filePath: string): string {
+    const resolved = path.resolve(filePath)
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+
+  function resizeToFit(image: NativeImage, maxEdge: number): NativeImage {
+    const size = image.getSize()
+    const scale = Math.min(1, maxEdge / Math.max(size.width, size.height))
+    if (scale >= 1) return image
+    return image.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)), quality: 'good' })
+  }
+
+  /**
+   * 读图片的图片数据：worker 负责选择目标，这里再做一遍独立安全校验（路径归属、realpath、文件类型、像素/字节上限），
+   * 然后缩到 1568 长边并按格式编码，返回 dataUrl（不落盘，由 worker 决定存到哪）。
+   */
+  async function readImage(input: LocalAgentAppToolInput): Promise<LocalAgentAppToolResult> {
+    const rawPath = typeof input.args.path === 'string' ? input.args.path.trim() : ''
+    if (!rawPath || !path.isAbsolute(rawPath)) return failure('INVALID_ARGS', 'path must be an absolute path.')
+    let realPath: string
+    try {
+      realPath = await fs.realpath(rawPath)
+    } catch {
+      return failure('FILE_NOT_FOUND', `File not found: ${rawPath}`)
+    }
+    let stat
+    try {
+      stat = await fs.stat(realPath)
+    } catch (error) {
+      return failure('FILE_ERROR', error instanceof Error ? error.message : String(error))
+    }
+    if (!stat.isFile()) return failure('INVALID_ARGS', `${rawPath} is not a regular file.`)
+    if (stat.size > MAX_SOURCE_IMAGE_BYTES) return failure('TOO_LARGE', `Image is larger than ${Math.round(MAX_SOURCE_IMAGE_BYTES / (1024 * 1024))}MB.`)
+
+    // 独立归属校验：项目根目录内，或调用方登记的本次附件白名单（都比 realpath，防符号链接逃逸）。
+    const projectReal = await (async () => {
+      try {
+        return await fs.realpath(input.projectPath)
+      } catch {
+        return path.resolve(input.projectPath)
+      }
+    })()
+    const normalizedReal = normalizeForCompare(realPath)
+    const insideProject = normalizedReal === normalizeForCompare(projectReal) || normalizedReal.startsWith(`${normalizeForCompare(projectReal)}${path.sep}`)
+    const allowlist = Array.isArray(input.args.allowedAbsolutePaths) ? (input.args.allowedAbsolutePaths as unknown[]).filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : []
+    let allowlisted = false
+    for (const entry of allowlist) {
+      try {
+        const entryReal = await fs.realpath(entry)
+        if (normalizeForCompare(entryReal) === normalizedReal) {
+          allowlisted = true
+          break
+        }
+      } catch {
+        // 附件已不存在：跳过该白名单项。
+      }
+    }
+    if (!insideProject && !allowlisted) return failure('PATH_DENIED', `${rawPath} is outside the project and not attached to this message.`)
+
+    const extensionFormat = imageFormatFromPath(realPath)
+    if (!extensionFormat) return failure('UNSUPPORTED_FILE', 'Only PNG and JPEG images can be read.')
+    let buffer: Buffer
+    try {
+      buffer = await fs.readFile(realPath)
+    } catch (error) {
+      return failure('FILE_ERROR', error instanceof Error ? error.message : String(error))
+    }
+    if (buffer.byteLength > MAX_SOURCE_IMAGE_BYTES) return failure('TOO_LARGE', `Image is larger than ${Math.round(MAX_SOURCE_IMAGE_BYTES / (1024 * 1024))}MB.`)
+    const header = inspectImageHeader(buffer)
+    if (!header) return failure('UNSUPPORTED_FILE', `${rawPath} is not a valid PNG/JPEG file.`)
+    if (header.format !== extensionFormat) return failure('UNSUPPORTED_FILE', `${rawPath} extension does not match its content.`)
+    if (header.width * header.height > MAX_SOURCE_IMAGE_PIXELS) return failure('TOO_LARGE', `Image is larger than ${MAX_SOURCE_IMAGE_PIXELS} pixels.`)
+
+    let image = nativeImage.createFromBuffer(buffer)
+    if (image.isEmpty()) return failure('UNSUPPORTED_FILE', `${rawPath} could not be decoded.`)
+    image = resizeToFit(image, MAX_OUTPUT_IMAGE_DIMENSION)
+    let mimeType = mimeTypeForImageFormat(header.format)
+    // 截图/透明图优先保 PNG；超过输出上限再转 JPEG，仍超限就再降一档。
+    let output = header.format === 'png' ? image.toPNG() : image.toJPEG(85)
+    if (output.byteLength > MAX_OUTPUT_IMAGE_BYTES && header.format === 'png') {
+      mimeType = 'image/jpeg'
+      output = image.toJPEG(82)
+    }
+    if (output.byteLength > MAX_OUTPUT_IMAGE_BYTES) {
+      image = resizeToFit(image, 1_024)
+      mimeType = 'image/jpeg'
+      output = image.toJPEG(75)
+    }
+    if (output.byteLength > MAX_OUTPUT_IMAGE_BYTES) return failure('TOO_LARGE', 'Image is still too large after compression.')
+    const finalSize = image.getSize()
+    return {
+      ok: true,
+      summary: `Read image ${path.basename(realPath)} (${finalSize.width}×${finalSize.height})`,
+      data: {
+        ok: true,
+        dataUrl: `data:${mimeType};base64,${output.toString('base64')}`,
+        mimeType,
+        bytes: output.byteLength,
+        width: finalSize.width,
+        height: finalSize.height,
+        sourceWidth: header.width,
+        sourceHeight: header.height,
+      },
+    }
+  }
+
   function dispatch(input: LocalAgentAppToolInput): Promise<LocalAgentAppToolResult> {
     switch (input.name) {
+      case 'app_read_image':
+        return readImage(input)
       case 'app_git_diff':
         return gitDiff(input)
       case 'app_read_requirement':

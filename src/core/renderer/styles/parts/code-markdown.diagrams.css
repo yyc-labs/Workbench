@@ -13,9 +13,17 @@
 
 .code-markdown-content th,
 .code-markdown-content td {
-  /* 不在单词内部断行：min-content 保留完整单词宽度，仅整词放不下时才兜底断行。 */
+  /* anywhere 会参与 min-content 计算：长路径/行内代码等不可断词也能收缩，
+     表格因此不会被内容强行撑宽（break-word 不改变 min-content，仍会顶出去）。 */
   word-break: normal;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* 单元格里的行内代码自带 pre-wrap + break-word，这里同样允许任意位置断开。 */
+.code-markdown-content th .code-markdown-inline-code,
+.code-markdown-content td .code-markdown-inline-code {
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .code-markdown-content tbody tr:hover {

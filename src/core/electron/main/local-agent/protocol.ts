@@ -1,5 +1,5 @@
 import type { ApprovalRequest } from '../../../shared/approval/types'
-import type { LocalAgentChatMessage, LocalAgentCommandPolicy, LocalAgentCommandPolicySnapshot, LocalAgentImageAttachment, LocalAgentLocale, LocalAgentModelConfig, LocalAgentRunEvent } from '../../../shared/localAgent/types'
+import type { LocalAgentChatMessage, LocalAgentCommandPolicy, LocalAgentCommandPolicySnapshot, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentLocale, LocalAgentModelConfig, LocalAgentRunEvent } from '../../../shared/localAgent/types'
 import type { AgentExclusions } from './file-ops'
 
 export interface LocalAgentWorkerInit {
@@ -20,6 +20,8 @@ export interface LocalAgentWorkerStartRequest {
   prompt: string
   /** 已落盘的图片附件（只带路径引用）。 */
   attachments?: LocalAgentImageAttachment[]
+  /** 用户附带引用的文件；项目外文件对本次运行只读放行。 */
+  files?: LocalAgentFileAttachment[]
   /** 单张图片在本地上下文估算中的 token 数。 */
   imageTokenEstimate?: number
   threadId?: string

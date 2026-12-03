@@ -24,14 +24,11 @@ export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenCo
   const canRestoreCheckpoint = isLocalAgentRunFinal(summary.status) && Boolean(summary.checkpointRef)
   return (
     <div className="flex items-center gap-2 border-b border-[color:var(--color-border)] px-6 py-3">
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 max-w-[760px] flex-1">
         <div className="flex min-w-0 items-center gap-2">
-          <h2 className="truncate text-sm font-semibold text-[color:var(--color-foreground)]">{title ?? summary.title ?? t('localAgent.runTitleFallback')}</h2>
-          <AgentStatusPill status={status ?? summary.status} />
+          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-[color:var(--color-foreground)]">{title ?? summary.title ?? t('localAgent.runTitleFallback')}</h2>
+          <AgentStatusPill status={status ?? summary.status} className="shrink-0 whitespace-nowrap" />
         </div>
-        <p className="mt-0.5 truncate text-[11px] text-[color:var(--color-muted-foreground)]">
-          {summary.modelName || summary.model} · {t('localAgent.stepProgress', { current: String(summary.step) })} · {t('localAgent.changeCount', { count: String(summary.changeCount) })}
-        </p>
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <button

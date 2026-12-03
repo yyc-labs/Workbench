@@ -103,13 +103,22 @@ export function FileViewerShell({ title, actions, children, canFullscreen = true
   const isFullscreen = controlledFullscreen ?? uncontrolledFullscreen
   const viewerRef = useRef<HTMLDivElement>(null)
 
-  // Collapse the overlay when leaving the code route. The shell stays mounted
-  // inside the always-present code pane (which is only hidden via CSS when
-  // another pane is active), so switching panes/pages would otherwise leave a
-  // fullscreen layer stuck on top of the whole window.
+  // Collapse the overlay when the route changes while fullscreen (e.g. the code
+  // pane stays mounted across pane switches, so a leftover fixed layer would
+  // otherwise stay on top of the whole window). Tracking the entry path instead
+  // of hardcoding the code route keeps fullscreen usable in other hosts such as
+  // the agent right-rail file preview.
+  const fullscreenEntryPathRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!isFullscreen) return
-    if (/^\/project\/[^/]+\/code$/.test(location.pathname)) return
+    if (!isFullscreen) {
+      fullscreenEntryPathRef.current = null
+      return
+    }
+    if (fullscreenEntryPathRef.current === null) {
+      fullscreenEntryPathRef.current = location.pathname
+      return
+    }
+    if (location.pathname === fullscreenEntryPathRef.current) return
     setUncontrolledFullscreen(false)
     onFullscreenChange?.(false)
   }, [location.pathname, isFullscreen, onFullscreenChange])
@@ -195,13 +204,15 @@ export function FileViewerShell({ title, actions, children, canFullscreen = true
 type FileViewerOpenButtonProps = {
   projectPath: string
   relativePath: string
+  /** 只显示图标（右 rail 等窄头部用），文案退到 tooltip。 */
+  iconOnly?: boolean
 }
 
 /**
  * Opens the underlying project file with the system default application.
  * On failure a restrained inline error is shown next to the button.
  */
-export function FileViewerOpenButton({ projectPath, relativePath }: FileViewerOpenButtonProps) {
+export function FileViewerOpenButton({ projectPath, relativePath, iconOnly = false }: FileViewerOpenButtonProps) {
   const { t } = useI18n()
   const [error, setError] = useState<string | null>(null)
 
@@ -217,18 +228,33 @@ export function FileViewerOpenButton({ projectPath, relativePath }: FileViewerOp
 
   return (
     <>
-      <Tooltip content={t('codeWorkspace.previewOpenInSystem')} interactive={false}>
-        <button
-          type="button"
-          className="code-editor-preview-mode-btn inline-flex items-center gap-1.5"
-          onClick={() => {
-            void handleOpen()
-          }}
-        >
-          <ExternalLink className="h-3.5 w-3.5" />
-          <span>{t('codeWorkspace.previewOpenInSystem')}</span>
-        </button>
-      </Tooltip>
+      {iconOnly ? (
+        <Tooltip content={t('codeWorkspace.previewOpenInSystem')} interactive={false} delayMs={80}>
+          <button
+            type="button"
+            aria-label={t('codeWorkspace.previewOpenInSystem')}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            onClick={() => {
+              void handleOpen()
+            }}
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      ) : (
+        <Tooltip content={t('codeWorkspace.previewOpenInSystem')} interactive={false}>
+          <button
+            type="button"
+            className="code-editor-preview-mode-btn inline-flex items-center gap-1.5"
+            onClick={() => {
+              void handleOpen()
+            }}
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            <span>{t('codeWorkspace.previewOpenInSystem')}</span>
+          </button>
+        </Tooltip>
+      )}
       {error ? <span className="code-file-viewer-error">{error}</span> : null}
     </>
   )

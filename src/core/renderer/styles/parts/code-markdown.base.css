@@ -135,6 +135,20 @@
   margin: 0.75em 0;
 }
 
+/* 表格外层滚动容器（MarkdownPreviewSurface 统一包一层）：真遇到不可断内容时
+   在容器内部横向滚动，避免把整块预览/页面布局撑宽。 */
+.code-markdown-table-scroll {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: 0.75em 0;
+}
+
+.code-markdown-table-scroll > table {
+  margin: 0;
+}
+
 .code-markdown-content ul,
 .code-markdown-content ol {
   padding-left: 1.35em;

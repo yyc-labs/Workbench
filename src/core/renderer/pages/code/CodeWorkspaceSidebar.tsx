@@ -5,6 +5,7 @@ import { memo, useCallback, useMemo, useState } from 'react'
 import type { ProjectFileContentSearchResponse, ProjectFileNodeKind } from '../../../shared/types'
 import { useI18n } from '../../i18n'
 import { CodeFileTree } from './CodeFileTree'
+import { CodeFileTreeSkeleton } from './CodeFileTreeSkeleton'
 import type { CodeTreeContextMenuPayload } from './CodeTreeContextMenu'
 import { ContentSearchHoverCard } from './ContentSearchHoverCard'
 import { contentSearchScopeKey } from './code.contentSearchScope'
@@ -262,11 +263,11 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
             </div>
           </div>
         ) : tree.status === 'loading' || tree.status === 'idle' ? (
-          <div className="code-panel-empty text-xs text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.loadingFiles')}</div>
+          <CodeFileTreeSkeleton label={t('codeWorkspace.loadingFiles')} />
         ) : tree.status === 'error' ? (
           <div className="code-panel-empty text-xs text-[color:var(--color-destructive)]">{tree.error ?? t('codeWorkspace.failedToLoadFileTree')}</div>
         ) : hasSearchQuery && isSearchingFiles ? (
-          <div className="code-panel-empty text-xs text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.searchingFiles')}</div>
+          <CodeFileTreeSkeleton label={t('codeWorkspace.searchingFiles')} />
         ) : hasSearchQuery && fileSearchError ? (
           <div className="code-panel-empty text-xs text-[color:var(--color-destructive)]">{fileSearchError}</div>
         ) : hasSearchQuery && treeNodesForView.length === 0 ? (

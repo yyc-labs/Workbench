@@ -22,6 +22,7 @@ type ModelDraft = {
   temperature: string
   maxTokens: string
   extendedThinking: boolean
+  supportsVision: boolean
   contextWindow: string
   enabled: boolean
   source: LocalAgentModelConfig['source']
@@ -40,6 +41,7 @@ function draftFromModel(model: LocalAgentModelConfig | null): ModelDraft {
     temperature: model?.temperature !== undefined ? String(model.temperature) : '',
     maxTokens: model?.maxTokens !== undefined ? String(model.maxTokens) : '',
     extendedThinking: model?.extendedThinking === 'enabled',
+    supportsVision: model?.supportsVision === true,
     contextWindow: model?.contextWindow !== undefined ? String(model.contextWindow) : '',
     enabled: model?.enabled !== false,
     source: model?.source ?? 'manual',
@@ -161,6 +163,7 @@ export function SettingsLocalAgentPanel() {
       temperature: Number.isFinite(temperature) && draft.temperature.trim() ? Math.min(2, Math.max(0, temperature)) : undefined,
       maxTokens: Number.isFinite(maxTokens) && draft.maxTokens.trim() ? Math.min(1_000_000, Math.max(1, Math.trunc(maxTokens))) : undefined,
       extendedThinking: draft.protocol === 'anthropic_messages' && draft.extendedThinking ? 'enabled' : undefined,
+      supportsVision: draft.supportsVision,
       contextWindow: draft.contextWindow.trim() && Number.isFinite(contextWindow) ? Math.min(MAX_LOCAL_AGENT_CONTEXT_WINDOW, Math.max(MIN_LOCAL_AGENT_CONTEXT_WINDOW, Math.trunc(contextWindow))) : undefined,
       enabled: draft.enabled,
       source: draft.source,
@@ -675,6 +678,11 @@ export function SettingsLocalAgentPanel() {
                 <span className="text-[10px] font-normal text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.extendedThinkingHint')}</span>
               </label>
             ) : null}
+            <label className="mt-1 inline-flex items-start gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
+              <Checkbox className="mt-0.5 h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={draft.supportsVision} onChange={() => setDraft({ ...draft, supportsVision: !draft.supportsVision })} />
+              {t('localAgent.settings.supportsVision')}
+              <span className="text-[10px] font-normal leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.supportsVisionHint')}</span>
+            </label>
           </div>
           <div className="mt-5 flex justify-end gap-2">
             <button type="button" className="quiet-control inline-flex h-9 items-center rounded-full px-4 text-sm font-medium" onClick={() => setEditorOpen(false)}>

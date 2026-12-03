@@ -32,6 +32,8 @@ export function createLocalAgentInvokeApi() {
 
     undoLocalAgentRun: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_UNDO_RUN, projectId, runId) as Promise<LocalAgentUndoResult>,
 
+    getLocalAgentChangeDiff: (projectId: string, firstRunId: string, firstSeq: number, lastRunId: string, lastSeq: number) => ipcRenderer.invoke(IPC.LOCAL_AGENT_CHANGE_DIFF, projectId, firstRunId, firstSeq, lastRunId, lastSeq) as Promise<import('../../shared/localAgent/types').LocalAgentChangeDiffResult>,
+
     previewLocalAgentCheckpoint: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_CHECKPOINT_PREVIEW, projectId, runId) as Promise<import('../../shared/localAgent/types').LocalAgentCheckpointPreview>,
 
     restoreLocalAgentCheckpoint: (projectId: string, runId: string, paths: string[], removeUntracked: string[]) => ipcRenderer.invoke(IPC.LOCAL_AGENT_CHECKPOINT_RESTORE, projectId, runId, paths, removeUntracked) as Promise<import('../../shared/localAgent/types').LocalAgentCheckpointRestoreResult>,

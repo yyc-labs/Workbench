@@ -1,6 +1,8 @@
+import path from 'node:path'
 import type { LocalAgentLocale } from '../../../../shared/localAgent/types'
 import { translateMain } from '../../mainI18n'
-import { type AgentExclusions, createTextFile, isWritablePath, listDirectoryEntries, readTextState, searchProjectText, writeTextFileChecked } from '../file-ops'
+import { isLikelyBinaryByExtension } from '../../project-file/shared'
+import { type AgentExclusions, type AgentTextState, createTextFile, isWritablePath, listDirectoryEntries, readAbsoluteTextState, readTextState, searchProjectText, writeTextFileChecked } from '../file-ops'
 import { AgentToolError, buildTextDiff, normalizeAgentRelativePath, sha256Text } from '../path-utils'
 
 const MAX_READ_CONTENT_CHARS = 40_000
@@ -13,6 +15,15 @@ export interface BuiltinToolResult {
   summary: string
   detail?: string
   data?: Record<string, unknown>
+  /** read_image 专用：已落盘的图片引用，由主循环补一条合成 user 消息带进上下文。 */
+  image?: {
+    path: string
+    label: string
+    mimeType: string
+    width: number
+    height: number
+    sha256: string
+  }
   change?: {
     path: string
     kind: 'create' | 'overwrite'
@@ -47,10 +58,34 @@ async function listFiles(projectPath: string, args: Record<string, unknown>, exc
   }
 }
 
-async function readFile(projectPath: string, args: Record<string, unknown>): Promise<BuiltinToolResult> {
-  const relativePath = normalizeAgentRelativePath(args.path)
-  const state = await readTextState(projectPath, relativePath)
-  if (!state) throw new AgentToolError('FILE_NOT_FOUND', `${relativePath} does not exist`)
+/** 项目外文件只允许读取用户本次消息里明确附带的那些；比较按平台归一。 */
+function isReadableAbsolutePath(target: string, allowlist: readonly string[]): boolean {
+  if (allowlist.length === 0) return false
+  const normalize = (value: string) => {
+    const resolved = path.resolve(value)
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+  const key = normalize(target)
+  return allowlist.some((item) => normalize(item) === key)
+}
+
+async function readFile(projectPath: string, args: Record<string, unknown>, readableAbsolutePaths: readonly string[]): Promise<BuiltinToolResult> {
+  const rawPath = typeof args.path === 'string' ? args.path.trim() : ''
+  if (!rawPath) throw new AgentToolError('INVALID_ARGS', 'path is required')
+  let label: string
+  let state: AgentTextState | null
+  if (path.isAbsolute(rawPath)) {
+    if (!isReadableAbsolutePath(rawPath, readableAbsolutePaths)) {
+      throw new AgentToolError('PATH_DENIED', 'absolute paths are only readable for files the user attached to this message; use a project-relative path')
+    }
+    if (isLikelyBinaryByExtension(rawPath)) throw new AgentToolError('UNSUPPORTED_FILE', `${rawPath} is not a text file`)
+    label = rawPath
+    state = await readAbsoluteTextState(rawPath)
+  } else {
+    label = normalizeAgentRelativePath(rawPath)
+    state = await readTextState(projectPath, label)
+  }
+  if (!state) throw new AgentToolError('FILE_NOT_FOUND', `${label} does not exist`)
   const requestedStart = Number(args.startLine)
   const requestedEnd = Number(args.endLine)
   const hasRange = Number.isFinite(requestedStart) || Number.isFinite(requestedEnd)
@@ -71,10 +106,10 @@ async function readFile(projectPath: string, args: Record<string, unknown>): Pro
   }
   return {
     ok: true,
-    summary: `Read ${relativePath} (lines ${startLine}-${endLine} of ${totalLines}${truncated ? ', truncated' : ''})`,
+    summary: `Read ${label} (lines ${startLine}-${endLine} of ${totalLines}${truncated ? ', truncated' : ''})`,
     detail: truncateDetail(content),
     data: {
-      path: relativePath,
+      path: label,
       sha256: state.sha256,
       size: state.size,
       mtimeMs: state.mtimeMs,
@@ -215,12 +250,12 @@ async function replaceInFile(projectPath: string, args: Record<string, unknown>,
   }
 }
 
-export async function executeFileTool(name: string, args: Record<string, unknown>, projectPath: string, maxFileWriteBytes: number, exclusions: AgentExclusions, locale: LocalAgentLocale = 'en-US'): Promise<BuiltinToolResult> {
+export async function executeFileTool(name: string, args: Record<string, unknown>, projectPath: string, maxFileWriteBytes: number, exclusions: AgentExclusions, locale: LocalAgentLocale = 'en-US', readableAbsolutePaths: readonly string[] = []): Promise<BuiltinToolResult> {
   switch (name) {
     case 'list_files':
       return await listFiles(projectPath, args, exclusions)
     case 'read_file':
-      return await readFile(projectPath, args)
+      return await readFile(projectPath, args, readableAbsolutePaths)
     case 'search_text':
       return await searchText(projectPath, args, exclusions, locale)
     case 'write_file':

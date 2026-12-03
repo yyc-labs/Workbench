@@ -1,35 +1,15 @@
-import { AlertCircle, ArrowDown, BotMessageSquare, ChevronDown, Loader2 } from 'lucide-react'
-import { memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import type { LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
+import { AlertCircle, ArrowDown, BotMessageSquare, Check, ChevronDown, Copy, FileText, Folder, Loader2, Pencil } from 'lucide-react'
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
+import { Tooltip } from '../../components/ui/tooltip'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
 import { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
-import { AgentReasoning } from './AgentReasoning'
-import { AgentToolCard } from './AgentToolCard'
-import { AgentToolRunGroup } from './AgentToolRunGroup'
-import { useStreamReveal } from './agent.reveal'
-import { rehypeStreamTail, STREAM_TAIL_SETTLE_MS } from './agent.streamTail'
-
-/** 插件数组保持同一引用，避免 settling 阶段触发 Markdown 重新解析、把尾部 span 重新挂载。 */
-const STREAM_TAIL_REHYPE_PLUGINS = [rehypeStreamTail]
-
-/** 文本停止增长多久后认定“这一段落写完了”：工具参数生成期间文字不再变化，尾部应收回实色。 */
-const STREAM_GROWTH_IDLE_MS = 600
-
-function useStreamGrowth(length: number, active: boolean): boolean {
-  const [growing, setGrowing] = useState(active)
-  useEffect(() => {
-    if (!active) {
-      setGrowing(false)
-      return
-    }
-    setGrowing(true)
-    const timer = window.setTimeout(() => setGrowing(false), STREAM_GROWTH_IDLE_MS)
-    return () => window.clearTimeout(timer)
-  }, [active, length])
-  return growing
-}
+import { AgentImageLightbox } from './AgentImageLightbox'
+import { AgentTurnSegment, type AgentTurnSegmentMeta } from './AgentTurnSegment'
+import { AgentTurnTimeline, type AgentTurnTimelineItem } from './AgentTurnTimeline'
+import { formatAgentMessageTime } from './agent.ui'
 
 type AgentConversationProps = {
   detail: LocalAgentRunDetail | null
@@ -40,55 +20,20 @@ type AgentConversationProps = {
   pendingReply?: boolean
   /** 乐观回显的消息 id：气泡带入场上浮动画。 */
   pendingMessageId?: string | null
+  /** 轮次时间线（右侧刻度 + 悬停预览卡）；不传则不显示。 */
+  timeline?: AgentTurnTimelineItem[]
+  /** 时间线卡片里点改动文件：打开右栏预览。 */
+  onOpenFile?: (relativePath: string) => void
+  /** 右 rail 折叠时，时间线让开 72px 折叠轨，停在展开按钮左侧。 */
+  railCollapsed?: boolean
+  /** 用户消息「编辑」：把内容填入输入框（不自动发送）。 */
+  onEditUserMessage?: (content: string) => void
 }
-
-const AssistantMarkdown = memo(function AssistantMarkdown({ content, components, previewRootRef, streaming }: { content: string; components: ReturnType<typeof createMarkdownComponents>; previewRootRef: RefObject<HTMLDivElement | null>; streaming: boolean }) {
-  const [tailPhase, setTailPhase] = useState<'active' | 'settling' | 'off'>(streaming ? 'active' : 'off')
-
-  // 结束后先保留 span 让 CSS 把渐隐平滑收回实色，再卸载；重新开始流式则立即恢复。
-  useEffect(() => {
-    if (streaming) {
-      setTailPhase('active')
-      return
-    }
-    setTailPhase((current) => (current === 'active' ? 'settling' : current))
-    const timer = setTimeout(() => setTailPhase('off'), STREAM_TAIL_SETTLE_MS)
-    return () => clearTimeout(timer)
-  }, [streaming])
-
-  const extraRehypePlugins = tailPhase === 'off' ? undefined : STREAM_TAIL_REHYPE_PLUGINS
-  return (
-    <article className={`agent-markdown code-markdown-content text-sm leading-7 text-[color:var(--color-foreground)] ${tailPhase === 'settling' ? 'agent-stream-tail-settling' : ''}`}>
-      <MarkdownPreviewSurface components={components} content={content} previewRootRef={previewRootRef} extraRehypePlugins={extraRehypePlugins} />
-    </article>
-  )
-})
-
-type AssistantTurnProps = {
-  message: LocalAgentMessage
-  components: ReturnType<typeof createMarkdownComponents>
-  previewRootRef: RefObject<HTMLDivElement | null>
-  active: boolean
-}
-
-/** 思考与正文各自按“最近是否还在增长”决定要不要显示流式尾巴，工具参数生成期间会收回实色。 */
-const AssistantTurn = memo(function AssistantTurn({ message, components, previewRootRef, active }: AssistantTurnProps) {
-  const contentGrowing = useStreamGrowth(message.content.length, active && Boolean(message.content.trim()))
-  const reasoningGrowing = useStreamGrowth(message.reasoning?.length ?? 0, active && Boolean(message.reasoning?.trim()))
-  // 上游可能一次给一大块：按追赶速度逐字显示，仍然保留流式手感。
-  const revealedContent = useStreamReveal(message.content, contentGrowing)
-  const revealedReasoning = useStreamReveal(message.reasoning ?? '', reasoningGrowing)
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      {message.reasoning?.trim() ? <AgentReasoning text={revealedReasoning} streaming={reasoningGrowing} /> : null}
-      {message.content.trim() ? <AssistantMarkdown content={revealedContent} components={components} previewRootRef={previewRootRef} streaming={contentGrowing} /> : null}
-    </div>
-  )
-})
 
 /** 已落盘图片按需读回 data URL 展示；乐观回显自带 dataUrl 时直接用，读失败静默（附件可能被清理）。 */
 function AttachmentThumb({ attachment }: { attachment: LocalAgentImageAttachment }) {
   const [src, setSrc] = useState<string | null>(attachment.dataUrl ?? null)
+  const [previewOpen, setPreviewOpen] = useState(false)
   useEffect(() => {
     if (attachment.dataUrl || !attachment.path) return
     let cancelled = false
@@ -103,15 +48,52 @@ function AttachmentThumb({ attachment }: { attachment: LocalAgentImageAttachment
     }
   }, [attachment.path, attachment.dataUrl])
   return (
-    <div className="h-24 w-24 overflow-hidden rounded-[12px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40" title={attachment.name}>
-      {src ? <img src={src} alt={attachment.name} className="h-full w-full object-cover" draggable={false} /> : null}
-    </div>
+    <>
+      <button type="button" disabled={!src} className="h-24 w-24 cursor-zoom-in overflow-hidden rounded-[12px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40 disabled:cursor-default" title={attachment.name} aria-label={attachment.name} onClick={() => src && setPreviewOpen(true)}>
+        {src ? <img src={src} alt={attachment.name} className="h-full w-full object-cover" draggable={false} /> : null}
+      </button>
+      <AgentImageLightbox preview={previewOpen && src ? { src, name: attachment.name } : null} onClose={() => setPreviewOpen(false)} />
+    </>
   )
 }
 
-function UserMessage({ message, pending = false }: { message: LocalAgentMessage; pending?: boolean }) {
+function FileMessageChip({ file }: { file: LocalAgentFileAttachment }) {
+  const { t } = useI18n()
+  const isDirectory = file.kind === 'directory'
   return (
-    <div className={`flex flex-col items-end gap-1 ${pending ? 'agent-echo-enter' : ''}`}>
+    <Tooltip content={<span className="block break-all font-mono">{file.path}</span>} className="min-w-0">
+      <span className="inline-flex h-8 max-w-[280px] items-center gap-1.5 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/55 px-2.5 text-[11px] text-[color:var(--color-foreground)]">
+        {isDirectory ? <Folder className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} /> : <FileText className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} />}
+        <span className="truncate">
+          {file.name}
+          {isDirectory ? '/' : ''}
+        </span>
+        {file.relativePath ? null : <span className="shrink-0 text-[10px] text-[color:var(--color-warning)]">{t('localAgent.fileOutsideProject')}</span>}
+      </span>
+    </Tooltip>
+  )
+}
+
+function UserMessage({ message, pending = false, onEdit, forceMeta = false }: { message: LocalAgentMessage; pending?: boolean; onEdit?: (content: string) => void; forceMeta?: boolean }) {
+  const { t } = useI18n()
+  const [copied, setCopied] = useState(false)
+  const content = message.content.trim()
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1500)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+
+  const copyMessage = () => {
+    void navigator.clipboard
+      .writeText(message.content)
+      .then(() => setCopied(true))
+      .catch(() => undefined)
+  }
+
+  return (
+    <div data-agent-message-id={message.id} className={`group flex scroll-mt-6 flex-col items-end gap-1 ${pending ? 'agent-echo-enter' : ''}`}>
       {message.attachments?.length ? (
         <div className="flex max-w-[78%] flex-wrap justify-end gap-2">
           {message.attachments.map((attachment) => (
@@ -119,7 +101,41 @@ function UserMessage({ message, pending = false }: { message: LocalAgentMessage;
           ))}
         </div>
       ) : null}
+      {message.files?.length ? (
+        <div className="flex max-w-[78%] flex-wrap justify-end gap-1.5">
+          {message.files.map((file) => (
+            <FileMessageChip key={file.id} file={file} />
+          ))}
+        </div>
+      ) : null}
       {message.content.trim() ? <div className="max-w-[78%] rounded-[20px] bg-[color:var(--color-accent)]/55 px-4 py-3 text-sm leading-6 text-[color:var(--color-foreground)] whitespace-pre-wrap break-words">{message.content}</div> : null}
+      {!pending ? (
+        <div className={`flex items-center gap-1.5 pr-1 text-[11px] text-[color:var(--color-muted-foreground)] ${forceMeta ? 'opacity-100' : 'opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100'}`}>
+          {content && onEdit ? (
+            <button
+              type="button"
+              onClick={() => onEdit(message.content)}
+              title={t('localAgent.messageActions.edit')}
+              aria-label={t('localAgent.messageActions.edit')}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            >
+              <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} />
+            </button>
+          ) : null}
+          {content ? (
+            <button
+              type="button"
+              onClick={copyMessage}
+              title={copied ? t('common.copied') : t('localAgent.messageActions.copy')}
+              aria-label={t('localAgent.messageActions.copy')}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-[color:var(--color-success)]" strokeWidth={2} /> : <Copy className="h-3.5 w-3.5" strokeWidth={1.8} />}
+            </button>
+          ) : null}
+          <span className="ml-0.5 text-[12px] tabular-nums">{formatAgentMessageTime(message.at)}</span>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -181,14 +197,23 @@ function CompressDivider({ message, components, previewRootRef }: { message: Loc
   )
 }
 
-export function AgentConversation({ detail, projectPath, approvalPending = false, pendingReply = false, pendingMessageId = null }: AgentConversationProps) {
+export function AgentConversation({ detail, projectPath, approvalPending = false, pendingReply = false, pendingMessageId = null, timeline, onOpenFile, railCollapsed = false, onEditUserMessage }: AgentConversationProps) {
   const { t } = useI18n()
   const themeMode = useEffectiveTheme()
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const scrollLockRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const metaRevealTimerRef = useRef<number | null>(null)
   const [showScrollButton, setShowScrollButton] = useState(false)
+  // 时间线定位落地时，连带把该轮平时 hover 才显示的元信息亮出来。
+  const [locatedMessageId, setLocatedMessageId] = useState<string | null>(null)
   const components = useMemo(() => createMarkdownComponents({ activeRelativePath: null, enableMarkdownSyntaxHighlight: true, projectPath, themeMode }), [projectPath, themeMode])
+  // 每轮用户消息 id → 该轮 run 统计（助手元信息卡：状态/耗时/模型调用）。
+  const turnMetaByAnchor = useMemo(() => {
+    const map = new Map<string, AgentTurnSegmentMeta>()
+    for (const item of timeline ?? []) map.set(item.anchorMessageId, { status: item.status, durationMs: item.durationMs, modelCalls: item.modelCalls })
+    return map
+  }, [timeline])
   const status = detail?.summary.status
 
   useEffect(() => {
@@ -215,6 +240,7 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
   useEffect(() => {
     return () => {
       if (scrollLockRef.current !== null) clearTimeout(scrollLockRef.current)
+      if (metaRevealTimerRef.current !== null) clearTimeout(metaRevealTimerRef.current)
     }
   }, [])
 
@@ -237,6 +263,49 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     }, 450)
     element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
   }
+
+  /** 时间线定位：滚到某一轮的用户消息；进入视口后才扫一次光提示落点。 */
+  const scrollToTurn = useCallback((messageId: string) => {
+    const element = scrollRef.current?.querySelector<HTMLElement>(`[data-agent-message-id="${CSS.escape(messageId)}"]`)
+    if (!element) return
+    element.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const revealFlash = () => {
+      element.classList.remove('agent-message-locate-flash')
+      void element.offsetWidth
+      element.classList.add('agent-message-locate-flash')
+      window.setTimeout(() => element.classList.remove('agent-message-locate-flash'), 1300)
+      // 元信息和扫光一起出现，结束后自然回到 hover 显示。
+      setLocatedMessageId(messageId)
+      if (metaRevealTimerRef.current !== null) clearTimeout(metaRevealTimerRef.current)
+      metaRevealTimerRef.current = window.setTimeout(() => {
+        metaRevealTimerRef.current = null
+        setLocatedMessageId(null)
+      }, 1400)
+    }
+    const root = scrollRef.current
+    if (!root || typeof IntersectionObserver === 'undefined') {
+      revealFlash()
+      return
+    }
+    let done = false
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (done || !entries.some((entry) => entry.isIntersecting)) return
+        done = true
+        observer.disconnect()
+        revealFlash()
+      },
+      { root, threshold: 0 },
+    )
+    observer.observe(element)
+    // 兜底：目标过高或滚动被夹住时，稍后也给一次反馈。
+    window.setTimeout(() => {
+      if (done) return
+      done = true
+      observer.disconnect()
+      revealFlash()
+    }, 900)
+  }, [])
 
   if (!detail) {
     return (
@@ -269,40 +338,55 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
   const blocks: ReactNode[] = []
   // update_plan 只作为输入框上方的计划条展示，不进对话流；计数与工具分组一并排除。
   const visibleMessages = detail.messages.filter((message) => !(message.role === 'tool' && message.tool?.name === 'update_plan'))
-  let index = 0
-  while (index < visibleMessages.length) {
-    const message = visibleMessages[index]
-    if (message.role === 'tool' && message.tool) {
-      const group: LocalAgentMessage[] = []
-      while (index < visibleMessages.length && visibleMessages[index].role === 'tool' && visibleMessages[index].tool) {
-        group.push(visibleMessages[index])
-        index += 1
-      }
-      const trailing = index >= visibleMessages.length
-      blocks.push(<AgentToolRunGroup key={`tools-${group[0].id}`} messages={group} active={trailing && runActive} />)
+  const trailingVisibleId = visibleMessages[visibleMessages.length - 1]?.id
+  // 一个用户轮内的助手产出合并成一段：正文前的思考与工具都收进同一折叠。
+  const flushSegment = (segment: LocalAgentMessage[], meta: AgentTurnSegmentMeta | null, anchorId: string | null) => {
+    if (segment.length === 0) return
+    const isTrailing = segment[segment.length - 1].id === trailingVisibleId
+    blocks.push(
+      <AgentTurnSegment
+        key={`turn-${segment[0].id}`}
+        messages={segment}
+        components={components}
+        previewRootRef={scrollRef}
+        trailing={isTrailing}
+        live={isTrailing && runActive && !approvalPending}
+        streamTool={isTrailing ? streamToolInfo : null}
+        meta={meta}
+        forceMeta={anchorId !== null && anchorId === locatedMessageId}
+      />,
+    )
+  }
+  let segment: LocalAgentMessage[] = []
+  let segmentMeta: AgentTurnSegmentMeta | null = null
+  let segmentAnchorId: string | null = null
+  for (const message of visibleMessages) {
+    if (message.role === 'user') {
+      flushSegment(segment, segmentMeta, segmentAnchorId)
+      segment = []
+      segmentMeta = turnMetaByAnchor.get(message.id) ?? null
+      segmentAnchorId = message.id
+      blocks.push(<UserMessage key={message.id} message={message} pending={message.id === pendingMessageId} onEdit={onEditUserMessage} forceMeta={message.id === locatedMessageId} />)
       continue
     }
-    if (message.role === 'system' && message.content.trim()) {
+    if (message.role === 'system') {
+      if (!message.content.trim()) continue
+      flushSegment(segment, segmentMeta, segmentAnchorId)
+      segment = []
+      segmentMeta = null
+      segmentAnchorId = null
       blocks.push(<CompressDivider key={message.id} message={message} components={components} previewRootRef={scrollRef} />)
-    } else if (message.role === 'user') {
-      blocks.push(<UserMessage key={message.id} message={message} pending={message.id === pendingMessageId} />)
-    } else if (message.role === 'assistant' && (message.content.trim() || message.reasoning?.trim())) {
-      const active = status === 'running' && !approvalPending && message.id === trailingMessage?.id
-      blocks.push(<AssistantTurn key={message.id} message={message} components={components} previewRootRef={scrollRef} active={active} />)
+      continue
     }
-    index += 1
+    segment.push(message)
   }
+  flushSegment(segment, segmentMeta, segmentAnchorId)
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+      <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-6 py-6 [scrollbar-gutter:stable_both-edges]">
         <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
           {blocks}
-          {streamToolInfo ? (
-            <div className="ml-4 border-l border-[color:var(--color-border)] pl-3">
-              <AgentToolCard tool={streamToolInfo} flat />
-            </div>
-          ) : null}
           {status === 'failed' && detail.summary.error ? (
             <div className="flex flex-col gap-1.5 rounded-[18px] border border-[color:var(--color-destructive)]/25 bg-[color:var(--color-destructive)]/10 px-4 py-3">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[color:var(--color-destructive)]">
@@ -324,6 +408,7 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
           ) : null}
         </div>
       </div>
+      {timeline && timeline.length > 0 ? <AgentTurnTimeline items={timeline} railCollapsed={railCollapsed} onLocate={scrollToTurn} onOpenFile={(relativePath) => onOpenFile?.(relativePath)} /> : null}
       {showScrollButton ? (
         <button
           type="button"
