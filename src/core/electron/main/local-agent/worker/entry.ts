@@ -124,7 +124,7 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
       return
     }
     case 'steer': {
-      const result = runtime?.steer(message.runId, message.text) ?? { accepted: false as const, reason: 'no-active-run' as const }
+      const result = runtime?.steer(message.runId, { messageId: message.messageId, text: message.text, attachments: message.attachments, files: message.files }) ?? { accepted: false as const, reason: 'no-active-run' as const }
       post({ type: 'steer-result', requestId: message.requestId, accepted: result.accepted, ...(result.reason ? { reason: result.reason } : {}) })
       return
     }

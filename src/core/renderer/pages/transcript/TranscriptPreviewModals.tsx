@@ -1,7 +1,7 @@
 import { X } from 'lucide-react'
 import { type CSSProperties, memo, type Ref, type RefObject, useRef } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
+import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { ContentCaptureButton } from '../../components/ContentCaptureButton'
 import { ModalShell } from '../../components/ModalShell'

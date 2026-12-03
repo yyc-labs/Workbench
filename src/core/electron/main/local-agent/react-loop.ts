@@ -11,6 +11,7 @@ import {
   type LocalAgentErrorCode,
   type LocalAgentFileAttachment,
   type LocalAgentImageAttachment,
+  type LocalAgentInterjectionInput,
   type LocalAgentLocale,
   type LocalAgentMessage,
   type LocalAgentModelConfig,
@@ -129,7 +130,7 @@ export interface ReactLoopOptions {
   /** 运行内相位上报（不落库）：steering 准入与调度用。 */
   setPhase?: (phase: LocalAgentRunPhase) => void
   /** 一次性取走运行中注入的用户补充（在每次模型请求前调用；返回后队列清空）。 */
-  drainInterjections?: () => string[]
+  drainInterjections?: () => LocalAgentInterjectionInput[]
   emitMessage: (message: LocalAgentMessage) => Promise<void>
   updateMessage: (message: LocalAgentMessage) => Promise<void>
   /** 流式增量预览：只推送界面，不落盘；同一 id 的消息在结束时由 updateMessage 落库。 */
@@ -309,7 +310,8 @@ function sha256Buffer(buffer: Buffer): string {
 export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'success' | 'cancelled' | 'stalled'> {
   const imageTokenValue = options.imageTokenEstimate ?? DEFAULT_LOCAL_AGENT_IMAGE_TOKENS
   const userImages = (options.userAttachments ?? []).flatMap((attachment) => (attachment.path ? [{ path: attachment.path, mimeType: attachment.mimeType, width: attachment.width, height: attachment.height }] : []))
-  const userFiles = options.userFiles ?? []
+  // run 内可变副本：插话带入的文件要并进后续工具调用的读取白名单。
+  const userFiles: LocalAgentFileAttachment[] = [...(options.userFiles ?? [])]
   /** read_image 的运行级状态：去重（用户附件已进入上下文）、张数/字节预算、落盘通道。 */
   const imageAccess: AgentImageAccess | null = options.saveImageAttachment
     ? {
@@ -412,9 +414,43 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       await maybeCompressContext()
       // steering 注入点：tool 结果总在此前全部回填，user 消息插在两次 assistant 之间协议安全。
       for (const interjection of options.drainInterjections?.() ?? []) {
-        messages.push({ role: 'user', content: interjection })
-        await options.emitMessage({ id: `user-steer-${step}-${Date.now()}`, role: 'user', content: interjection, at: Date.now(), interjection: true })
-        await options.journal('run.steer.consumed', { step, length: interjection.length })
+        const attachments: LocalAgentImageAttachment[] = []
+        for (const image of interjection.attachments) {
+          if (!options.saveImageAttachment) break
+          const dataUrl = image.dataUrl ?? ''
+          if (!dataUrl) continue
+          try {
+            const filePath = await options.saveImageAttachment({ id: image.id, mimeType: image.mimeType, dataUrl })
+            attachments.push({ id: image.id, name: image.name, mimeType: image.mimeType, width: image.width, height: image.height, path: filePath })
+            // read_image 预算对齐：插话图片也算已注入。
+            if (imageAccess) {
+              const buffer = await fs.readFile(filePath)
+              imageAccess.injectedHashes.add(sha256Buffer(buffer))
+              imageAccess.usedCount += 1
+              imageAccess.usedBytes += buffer.byteLength
+            }
+          } catch {
+            await options.journal('run.steer.image-failed', { step, imageId: image.id }).catch(() => undefined)
+          }
+        }
+        // 文件引用并入 run 内清单：后续工具调用即可读取（项目外文件只读放行）。
+        for (const file of interjection.files) {
+          if (!userFiles.some((item) => item.path === file.path)) userFiles.push(file)
+        }
+        const fileContext = buildUserFileContext(interjection.files)
+        const modelContent = fileContext ? [interjection.text.trim(), fileContext].filter(Boolean).join('\n\n') : interjection.text
+        const images = attachments.flatMap((item) => (item.path ? [{ path: item.path, mimeType: item.mimeType, width: item.width, height: item.height }] : []))
+        messages.push({ role: 'user', content: modelContent, ...(images.length ? { images } : {}) })
+        await options.emitMessage({
+          id: interjection.messageId,
+          role: 'user',
+          content: interjection.text,
+          at: Date.now(),
+          interjection: true,
+          ...(attachments.length ? { attachments } : {}),
+          ...(interjection.files.length ? { files: interjection.files } : {}),
+        })
+        await options.journal('run.steer.consumed', { step, length: interjection.text.length, images: attachments.length, files: interjection.files.length })
       }
       options.setPhase?.('model-streaming')
       await options.journal('model.request', { step, messageCount: messages.length, model: activeModel.model })

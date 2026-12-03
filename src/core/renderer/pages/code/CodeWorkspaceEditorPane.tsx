@@ -2,7 +2,7 @@ import { Check, ChevronDown, ChevronUp, Code2, Columns2, Copy, Eye, FileText, Re
 import { type CSSProperties, createElement, memo, type Ref, type RefObject, useEffect, useRef, useState } from 'react'
 import type { Components } from 'react-markdown'
 import ReactMarkdown from 'react-markdown'
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
+import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import type { ProjectFileNodeKind, ProjectFilePreviewKind, ProjectFileUnsupportedReason, TranscriptFileReference } from '../../../shared/types'
 import { ContentCaptureButton, getContentCaptureLabel } from '../../components/ContentCaptureButton'

@@ -527,12 +527,14 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     async (id: string) => {
       if (!chatProjectId || !pendingKey || !latestTurn || !active) return
       const item = queuedMessages.find((message) => message.id === id)
-      if (!item || item.attachments?.length || item.sending) return
+      if (!item || item.sending) return
       setStartError(null)
       updateQueuedMessage(pendingKey, id, { sending: true, sendingAt: Date.now(), error: undefined })
-      const result = await steerRun(chatProjectId, latestTurn.summary.id, item.prompt)
+      const result = await steerRun(chatProjectId, latestTurn.summary.id, { text: item.prompt, attachments: item.attachments, files: item.files })
       if (!result.accepted) {
-        updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, error: t('localAgent.sendQueue.injectFailed') })
+        updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, steerMessageId: undefined, error: t('localAgent.sendQueue.injectFailed') })
+      } else if (result.messageId) {
+        updateQueuedMessage(pendingKey, id, { steerMessageId: result.messageId })
       }
     },
     [chatProjectId, pendingKey, latestTurn, active, queuedMessages, steerRun, updateQueuedMessage, t],
@@ -546,9 +548,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     if (sendingItems.length === 0) return
     const messages = activeTurns.flatMap((turn) => turn.messages)
     for (const item of sendingItems) {
-      const delivered = messages.some((message) => message.role === 'user' && message.interjection === true && message.at >= (item.sendingAt ?? 0) && message.content.trim() === item.prompt.trim())
+      const delivered = item.steerMessageId ? messages.some((message) => message.id === item.steerMessageId) : messages.some((message) => message.role === 'user' && message.interjection === true && message.at >= (item.sendingAt ?? 0) && message.content.trim() === item.prompt.trim())
       if (delivered) removeQueuedMessage(pendingKey, item.id)
-      else if (!active) updateQueuedMessage(pendingKey, item.id, { sending: false, sendingAt: undefined })
+      else if (!active) updateQueuedMessage(pendingKey, item.id, { sending: false, sendingAt: undefined, steerMessageId: undefined })
     }
   }, [activeTurns, queuedMessages, active, pendingKey, removeQueuedMessage, updateQueuedMessage])
 

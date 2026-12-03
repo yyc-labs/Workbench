@@ -15,6 +15,7 @@ import {
   type LocalAgentImageAttachment,
   type LocalAgentImportResult,
   type LocalAgentImportSource,
+  type LocalAgentInterjectionInput,
   type LocalAgentLocale,
   type LocalAgentMessage,
   type LocalAgentModelConfig,
@@ -25,6 +26,7 @@ import {
   type LocalAgentRunSummary,
   type LocalAgentStartRunRequest,
   type LocalAgentStartRunResult,
+  type LocalAgentSteerInput,
   type LocalAgentSteerResult,
   type LocalAgentStoragePaths,
   type LocalAgentUndoResult,
@@ -41,6 +43,7 @@ import { captureRunCheckpoint, previewCheckpointRestore, pruneOrphanCheckpoints,
 import { buildCompressionRequest, buildSummaryMessage, estimateMessagesTokens, planContextCompression, rescaleUsageAfterCompression } from './context-compression'
 import { resolveContinuationContext, runReachedModel } from './continuation-context'
 import { type AgentExclusions, deleteTextFile, readTextState, writeTextFile } from './file-ops'
+import { decodeImageDataUrl, normalizeImageForModel } from './image-normalize'
 import { requestChatCompletion } from './llm-client'
 import type { LocalAgentAppToolExecutor, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from './protocol'
 import { createLocalAgentRunRepository } from './run-repository'
@@ -79,6 +82,56 @@ function buildRunTitle(prompt: string): string {
     .map((value) => value.trim())
     .find(Boolean)
   return (line ?? 'Agent run').slice(0, 80)
+}
+
+/** 文件附件归一化：startRun 与 steerRun 共用，保证两处校验一致。 */
+async function resolveMessageFiles(projectPath: string, sourceFiles: LocalAgentFileAttachment[]): Promise<{ ok: true; files: LocalAgentFileAttachment[] } | { ok: false; error: string }> {
+  if (sourceFiles.length > MAX_FILE_ATTACHMENTS) return { ok: false, error: `At most ${MAX_FILE_ATTACHMENTS} files per message.` }
+  const files: LocalAgentFileAttachment[] = []
+  const seenFilePaths = new Set<string>()
+  for (const item of sourceFiles) {
+    const rawPath = typeof item?.path === 'string' ? item.path.trim() : ''
+    if (!rawPath || !path.isAbsolute(rawPath)) return { ok: false, error: `Invalid file path: ${rawPath || '(empty)'}` }
+    if (seenFilePaths.has(rawPath)) continue
+    seenFilePaths.add(rawPath)
+    const kind: 'file' | 'directory' = item.kind === 'directory' ? 'directory' : 'file'
+    let stat: Stats
+    try {
+      stat = await fs.stat(rawPath)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { ok: false, error: `File not found: ${rawPath}` }
+      return { ok: false, error: errorMessage(error) }
+    }
+    if (kind === 'directory' ? !stat.isDirectory() : !stat.isFile()) return { ok: false, error: kind === 'directory' ? `Not a folder: ${rawPath}` : `Not a file: ${rawPath}` }
+    // 项目内只传相对路径（模型按项目约定读）；项目外保留绝对路径，仅本次运行只读放行。
+    const relative = path.relative(projectPath, rawPath)
+    const inside = Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative)
+    // 目录只能浏览项目内的：list_files 不接受项目外绝对路径。
+    if (kind === 'directory' && !inside) return { ok: false, error: `Folders must be inside the project: ${rawPath}` }
+    files.push({
+      id: item.id || `file-${randomUUID().slice(0, 8)}`,
+      name: item.name || path.basename(rawPath),
+      path: rawPath,
+      relativePath: inside ? relative.split(path.sep).join('/') : null,
+      ...(kind === 'directory' ? { kind: 'directory' as const } : {}),
+      size: kind === 'directory' ? undefined : stat.size,
+    })
+  }
+  return { ok: true, files }
+}
+
+/** 图片附件在主进程内归一化：仅超限重编码，未超限原样分发。 */
+function normalizeImageAttachment(item: LocalAgentImageAttachment): LocalAgentImageAttachment {
+  const { buffer } = decodeImageDataUrl(item.dataUrl ?? '')
+  const normalized = normalizeImageForModel({ buffer, mimeType: item.mimeType, width: item.width, height: item.height })
+  if (!normalized.changed) return item
+  return {
+    ...item,
+    mimeType: normalized.mimeType,
+    dataUrl: `data:${normalized.mimeType};base64,${normalized.buffer.toString('base64')}`,
+    width: normalized.width ?? item.width,
+    height: normalized.height ?? item.height,
+  }
 }
 
 export function createLocalAgentService(dependencies: LocalAgentServiceDependencies) {
@@ -420,47 +473,20 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     if (sourceAttachments.length > MAX_IMAGE_ATTACHMENTS) return { ok: false, error: `At most ${MAX_IMAGE_ATTACHMENTS} images per message.` }
     const unsupported = sourceAttachments.find((item) => !item.dataUrl || !SUPPORTED_IMAGE_MIME.has(item.mimeType))
     if (unsupported) return { ok: false, error: 'Unsupported image attachment. Use PNG, JPEG or WebP.' }
-    if (sourceFiles.length > MAX_FILE_ATTACHMENTS) return { ok: false, error: `At most ${MAX_FILE_ATTACHMENTS} files per message.` }
 
-    const files: LocalAgentFileAttachment[] = []
-    const seenFilePaths = new Set<string>()
-    for (const item of sourceFiles) {
-      const rawPath = typeof item?.path === 'string' ? item.path.trim() : ''
-      if (!rawPath || !path.isAbsolute(rawPath)) return { ok: false, error: `Invalid file path: ${rawPath || '(empty)'}` }
-      if (seenFilePaths.has(rawPath)) continue
-      seenFilePaths.add(rawPath)
-      const kind: 'file' | 'directory' = item.kind === 'directory' ? 'directory' : 'file'
-      let stat: Stats
-      try {
-        stat = await fs.stat(rawPath)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { ok: false, error: `File not found: ${rawPath}` }
-        return { ok: false, error: errorMessage(error) }
-      }
-      if (kind === 'directory' ? !stat.isDirectory() : !stat.isFile()) return { ok: false, error: kind === 'directory' ? `Not a folder: ${rawPath}` : `Not a file: ${rawPath}` }
-      // 项目内只传相对路径（模型按项目约定读）；项目外保留绝对路径，仅本次运行只读放行。
-      const relative = path.relative(projectPath, rawPath)
-      const inside = Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative)
-      // 目录只能浏览项目内的：list_files 不接受项目外绝对路径。
-      if (kind === 'directory' && !inside) return { ok: false, error: `Folders must be inside the project: ${rawPath}` }
-      files.push({
-        id: item.id || `file-${randomUUID().slice(0, 8)}`,
-        name: item.name || path.basename(rawPath),
-        path: rawPath,
-        relativePath: inside ? relative.split(path.sep).join('/') : null,
-        ...(kind === 'directory' ? { kind: 'directory' as const } : {}),
-        size: kind === 'directory' ? undefined : stat.size,
-      })
-    }
+    const filesResult = await resolveMessageFiles(projectPath, sourceFiles)
+    if (!filesResult.ok) return { ok: false, error: filesResult.error }
+    const files = filesResult.files
 
     const runId = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`
     const threadId = request.threadId?.trim() || runId
     const attachments: LocalAgentImageAttachment[] = []
     for (const item of sourceAttachments) {
       try {
+        const attachment = normalizeImageAttachment(item)
         // 会话级附件：历史消息/上下文只记路径，图片必须比单次 run 活得久。
-        const attachmentPath = await repository.saveThreadImageAttachment(request.projectId, threadId, { id: item.id, mimeType: item.mimeType, dataUrl: item.dataUrl as string })
-        attachments.push({ id: item.id, name: item.name || item.id, mimeType: item.mimeType, width: item.width, height: item.height, path: attachmentPath })
+        const attachmentPath = await repository.saveThreadImageAttachment(request.projectId, threadId, { id: attachment.id, mimeType: attachment.mimeType, dataUrl: attachment.dataUrl as string })
+        attachments.push({ id: attachment.id, name: attachment.name || attachment.id, mimeType: attachment.mimeType, width: attachment.width, height: attachment.height, path: attachmentPath })
       } catch (error) {
         return { ok: false, error: errorMessage(error) }
       }
@@ -530,14 +556,35 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     return supervisor.cancel(projectId, runId)
   }
 
-  /** D1 steering：把补充指示转发给 worker，等它的准入回执。 */
-  async function steerRun(projectId: string, runId: string, text: string): Promise<LocalAgentSteerResult> {
-    const clean = text.trim()
-    if (!clean || clean.length > 8_000) return { accepted: false, reason: 'invalid' }
-    const result = await supervisor.steer(projectId, runId, clean)
+  /** D1 steering：把补充指示（文本 + 图片/文件附件）转发给 worker，等它的准入回执。 */
+  async function steerRun(projectId: string, runId: string, input: LocalAgentSteerInput): Promise<LocalAgentSteerResult> {
+    const projectPath = projectPathFor(projectId)
+    if (!projectPath) return { accepted: false, reason: 'invalid' }
+    const clean = input.text.trim()
+    const attachments = Array.isArray(input.attachments) ? input.attachments : []
+    const sourceFiles = Array.isArray(input.files) ? input.files : []
+    if (!clean && attachments.length === 0 && sourceFiles.length === 0) return { accepted: false, reason: 'invalid' }
+    if (clean.length > 8_000) return { accepted: false, reason: 'invalid' }
+    if (attachments.length > MAX_IMAGE_ATTACHMENTS) return { accepted: false, reason: 'invalid' }
+    if (attachments.some((item) => !item.dataUrl || !SUPPORTED_IMAGE_MIME.has(item.mimeType))) return { accepted: false, reason: 'invalid' }
+    let normalizedAttachments: LocalAgentImageAttachment[]
+    try {
+      normalizedAttachments = attachments.map(normalizeImageAttachment)
+    } catch {
+      return { accepted: false, reason: 'invalid' }
+    }
+    const normalized = await resolveMessageFiles(projectPath, sourceFiles)
+    if (!normalized.ok) return { accepted: false, reason: 'invalid' }
+    const payload: LocalAgentInterjectionInput = {
+      messageId: `user-steer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      text: clean,
+      attachments: normalizedAttachments,
+      files: normalized.files,
+    }
+    const result = await supervisor.steer(projectId, runId, payload)
     const knownReasons: readonly string[] = ['no-active-run', 'finalizing', 'invalid', 'timeout', 'no-worker']
     const reason = result.reason && knownReasons.includes(result.reason) ? (result.reason as LocalAgentSteerResult['reason']) : undefined
-    return { accepted: result.accepted, ...(reason ? { reason } : {}) }
+    return { accepted: result.accepted, ...(reason ? { reason } : {}), ...(result.accepted && result.messageId ? { messageId: result.messageId } : {}) }
   }
 
   async function undoRun(projectId: string, runId: string): Promise<LocalAgentUndoResult> {

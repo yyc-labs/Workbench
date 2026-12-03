@@ -2,12 +2,21 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'electron-vite'
 import { resolve } from 'path'
+import type { ESBuildOptions } from 'vite'
 
 const DEV_SERVER_PORT = 24681
 const PREVIEW_SERVER_PORT = 24682
 
-export default defineConfig({
+// 打包时摘掉调试日志与 debugger；dev 下保留（electron-vite dev 走 serve 命令，三个进程都不套用）。
+// 只去 log/info/debug，warn/error 保留，避免生产问题失去唯一的排查线索。
+const PRODUCTION_ESBUILD: ESBuildOptions = {
+  pure: ['console.log', 'console.info', 'console.debug'],
+  drop: ['debugger'],
+}
+
+export default defineConfig(({ command }) => ({
   main: {
+    esbuild: command === 'build' ? PRODUCTION_ESBUILD : undefined,
     build: {
       outDir: 'out/main',
       rollupOptions: {
@@ -20,6 +29,7 @@ export default defineConfig({
     },
   },
   preload: {
+    esbuild: command === 'build' ? PRODUCTION_ESBUILD : undefined,
     build: {
       outDir: 'out/preload',
       rollupOptions: {
@@ -34,6 +44,7 @@ export default defineConfig({
     // renderer was moved from src/renderer to src/core/renderer
     root: resolve(__dirname, 'src/core/renderer'),
     plugins: [react(), tailwindcss()],
+    esbuild: command === 'build' ? PRODUCTION_ESBUILD : undefined,
     server: {
       port: DEV_SERVER_PORT,
       strictPort: true,
@@ -57,4 +68,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

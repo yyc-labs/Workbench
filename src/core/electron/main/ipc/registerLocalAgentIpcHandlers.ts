@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron'
-import type { LocalAgentConfig, LocalAgentImportSource, LocalAgentStartRunRequest } from '../../../shared/localAgent/types'
+import type { LocalAgentConfig, LocalAgentImportSource, LocalAgentStartRunRequest, LocalAgentSteerInput } from '../../../shared/localAgent/types'
 import { IPC } from '../ipc'
 import type { RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
@@ -14,7 +14,7 @@ export function registerLocalAgentIpcHandlers(deps: RegisterIpcHandlersDependenc
   ipcMain.handle(IPC.LOCAL_AGENT_STORAGE_PATHS, (_event, projectId: string, threadId: string | null) => service.getStoragePaths(projectId, threadId))
   ipcMain.handle(IPC.LOCAL_AGENT_START_RUN, (_event, request: LocalAgentStartRunRequest) => service.startRun(request))
   ipcMain.handle(IPC.LOCAL_AGENT_CANCEL_RUN, (_event, projectId: string) => service.cancelRun(projectId))
-  ipcMain.handle(IPC.LOCAL_AGENT_STEER_RUN, (_event, projectId: string, runId: string, text: string) => service.steerRun(projectId, runId, text))
+  ipcMain.handle(IPC.LOCAL_AGENT_STEER_RUN, (_event, projectId: string, runId: string, input: LocalAgentSteerInput) => service.steerRun(projectId, runId, input))
   ipcMain.handle(IPC.LOCAL_AGENT_LIST_QUEUED, (_event, projectId: string) => service.listQueued(projectId))
   ipcMain.handle(IPC.LOCAL_AGENT_REMOVE_QUEUED, (_event, projectId: string, runId: string) => service.removeQueued(projectId, runId))
   ipcMain.handle(IPC.LOCAL_AGENT_PROMOTE_QUEUED, (_event, projectId: string, runId: string) => service.promoteQueued(projectId, runId))

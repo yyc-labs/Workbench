@@ -65,8 +65,8 @@ export function useAgentMessageSend({ projectId, threadId, turns, modelId, promp
     // 运行中或已有待发送消息：统一走输入框队列（默认等本轮结束，可单条立即发送）。
     if (active || queuedMessages.length > 0) {
       if (!threadId) return
-      if (active && latestTurn && sendWhileRunning === 'interject' && sentAttachments.length === 0 && sentFiles.length === 0) {
-        const steered = await steerRun(projectId, latestTurn.summary.id, text)
+      if (active && latestTurn && sendWhileRunning === 'interject') {
+        const steered = await steerRun(projectId, latestTurn.summary.id, { text, attachments: sentAttachments, files: sentFiles })
         if (steered.accepted) {
           clearDraft()
           toast.info(t('localAgent.sendQueue.injected'))
@@ -84,7 +84,7 @@ export function useAgentMessageSend({ projectId, threadId, turns, modelId, promp
         createdAt: Date.now(),
       })
       clearDraft()
-      toast.info(t(active && sendWhileRunning === 'interject' && (sentAttachments.length > 0 || sentFiles.length > 0) ? 'localAgent.sendQueue.attachmentsQueued' : 'localAgent.sendQueue.queued'))
+      toast.info(t('localAgent.sendQueue.queued'))
       return
     }
     // 先清空输入并回显用户消息，再等 start IPC：失败时把草稿与附件原样还回去。

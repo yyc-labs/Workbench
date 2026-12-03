@@ -1,6 +1,6 @@
 import { type UtilityProcess, utilityProcess } from 'electron'
 import type { ApprovalRequest } from '../../../shared/approval/types'
-import type { LocalAgentCommandPolicySnapshot, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
+import type { LocalAgentCommandPolicySnapshot, LocalAgentInterjectionInput, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
 import type { LocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { ApprovalService } from '../approval/approval-service'
 import type { LocalAgentAppToolExecutor, LocalAgentMainToWorker, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest, LocalAgentWorkerToMain } from './protocol'
@@ -32,7 +32,7 @@ type WorkerHandle = {
   /** In-flight run_command executions (AbortController per call). */
   commands: Map<string, AbortController>
   /** In-flight steer acknowledgements: requestId -> resolve. */
-  steers: Map<string, (result: { accepted: boolean; reason?: string }) => void>
+  steers: Map<string, (result: { accepted: boolean; reason?: string; messageId?: string }) => void>
   /** worker 启动窗口内到达的策略更新：start-result 后补发，避免启动瞬间的切换丢失。 */
   pendingPolicy: LocalAgentCommandPolicySnapshot | null
   /** 启动窗口内到达的重连配置；与策略一起补发。 */
@@ -335,23 +335,23 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
   }
 
   /** 转发 steering 注入并等 worker 回执；worker 失联时 5s 超时按拒收处理。 */
-  function steer(projectId: string, runId: string | undefined, text: string): Promise<{ accepted: boolean; reason?: string }> {
+  function steer(projectId: string, runId: string | undefined, input: LocalAgentInterjectionInput): Promise<{ accepted: boolean; reason?: string; messageId?: string }> {
     const handle = workers.get(projectId)
     if (!handle) return Promise.resolve({ accepted: false, reason: 'no-worker' })
     const requestId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     return new Promise((resolve) => {
       let settled = false
-      const settle = (result: { accepted: boolean; reason?: string }) => {
+      const settle = (result: { accepted: boolean; reason?: string; messageId?: string }) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         handle.steers.delete(requestId)
-        resolve(result)
+        resolve(result.accepted ? { ...result, messageId: input.messageId } : result)
       }
       const timer = setTimeout(() => settle({ accepted: false, reason: 'timeout' }), 5_000)
       handle.steers.set(requestId, settle)
       try {
-        handle.child.postMessage({ type: 'steer', requestId, runId, text } satisfies LocalAgentMainToWorker)
+        handle.child.postMessage({ type: 'steer', requestId, runId, messageId: input.messageId, text: input.text, attachments: input.attachments, files: input.files } satisfies LocalAgentMainToWorker)
       } catch {
         settle({ accepted: false, reason: 'no-worker' })
       }

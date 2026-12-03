@@ -42,7 +42,7 @@ export type LocalAgentMainToWorker =
   | { type: 'init'; init: LocalAgentWorkerInit }
   | { type: 'start'; request: LocalAgentWorkerStartRequest }
   | { type: 'cancel'; runId?: string }
-  | { type: 'steer'; requestId: string; runId?: string; text: string }
+  | { type: 'steer'; requestId: string; runId?: string; messageId: string; text: string; attachments: LocalAgentImageAttachment[]; files: LocalAgentFileAttachment[] }
   /** 运行中热更新命令策略/重连配置：只作用于之后发起的命令与请求。 */
   | { type: 'policy-update'; runId?: string; policy: LocalAgentCommandPolicySnapshot; retry?: LocalAgentRetryConfig }
   | { type: 'approval-response'; approvalId: string; approved: boolean; remember?: boolean; answers?: string[][] }

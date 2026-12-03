@@ -205,8 +205,8 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
     void attachResolvedInputs(paths, images)
   }
 
-  const interjectHint = (item: LocalAgentQueuedMessage) => (!active ? t('localAgent.sendQueue.autoHint') : item.attachments?.length || item.files?.length ? t('localAgent.sendQueue.attachmentsHint') : t('localAgent.sendQueue.sendNowHint'))
-  const interjectDisabled = (item: LocalAgentQueuedMessage) => !active || Boolean(item.attachments?.length) || Boolean(item.files?.length) || anySending
+  const interjectHint = () => (!active ? t('localAgent.sendQueue.autoHint') : t('localAgent.sendQueue.sendNowHint'))
+  const interjectDisabled = (item: LocalAgentQueuedMessage) => !active || item.sending || anySending
   const toggleCollapsed = () => {
     if (items.length < 2) return
     if (window.getSelection()?.toString()) return
@@ -418,7 +418,7 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
                               {t('localAgent.sendQueue.retry')}
                             </button>
                           ) : onSendNow ? (
-                            <Tooltip content={interjectHint(item)} delayMs={120} interactive={false}>
+                            <Tooltip content={interjectHint()} delayMs={120} interactive={false}>
                               <button
                                 type="button"
                                 className="inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[10.5px] font-medium text-[color:var(--color-primary)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-40"

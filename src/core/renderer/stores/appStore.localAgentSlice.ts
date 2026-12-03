@@ -195,8 +195,8 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
     return await window.electronAPI.cancelLocalAgentRun(projectId)
   },
 
-  steerLocalAgentRun: async (projectId, runId, text) => {
-    return await window.electronAPI.steerLocalAgentRun(projectId, runId, text)
+  steerLocalAgentRun: async (projectId, runId, input) => {
+    return await window.electronAPI.steerLocalAgentRun(projectId, runId, input)
   },
 
   enqueueLocalAgentMessage: (message) => {

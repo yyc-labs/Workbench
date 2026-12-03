@@ -190,6 +190,8 @@ export interface LocalAgentQueuedMessage {
   sending?: boolean
   /** 发起注入的时间：只匹配此后的对话消息，避免同文重复消息误判。 */
   sendingAt?: number
+  /** 「插话」受理后返回的消息 id；只用于运行期送达确认。 */
+  steerMessageId?: string
 }
 
 export interface AppState {
@@ -439,7 +441,7 @@ export interface AppState {
   loadLocalAgentThread: (projectId: string, threadId: string) => Promise<LocalAgentRunDetail[]>
   startLocalAgentRun: (request: LocalAgentStartRunRequest, options?: { loadThread?: boolean }) => Promise<LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string) => Promise<boolean>
-  steerLocalAgentRun: (projectId: string, runId: string, text: string) => Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>
+  steerLocalAgentRun: (projectId: string, runId: string, input: import('../../shared/localAgent/types').LocalAgentSteerInput) => Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>
   refreshLocalAgentQueue: (projectId: string) => Promise<string[]>
   removeQueuedLocalAgentRun: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
   promoteQueuedLocalAgentRun: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>

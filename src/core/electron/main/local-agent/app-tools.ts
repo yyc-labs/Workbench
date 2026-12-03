@@ -1,11 +1,12 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { nativeImage, type NativeImage } from 'electron'
+import { nativeImage } from 'electron'
 import type { RunTask, RunTaskProgressEvent } from '../../../shared/runTasks'
 import type { GitService } from '../git/git-service'
 import type { RequirementService } from '../requirement/requirementService'
 import type { TranscriptService } from '../transcript/transcriptService'
-import { imageFormatFromPath, inspectImageHeader, MAX_OUTPUT_IMAGE_BYTES, MAX_OUTPUT_IMAGE_DIMENSION, MAX_SOURCE_IMAGE_BYTES, MAX_SOURCE_IMAGE_PIXELS, mimeTypeForImageFormat } from './image-format'
+import { imageFormatFromPath, inspectImageHeader, MAX_OUTPUT_IMAGE_DIMENSION, MAX_SOURCE_IMAGE_BYTES, MAX_SOURCE_IMAGE_PIXELS } from './image-format'
+import { encodeImageWithinBudget, resizeToFit } from './image-normalize'
 import type { LocalAgentAppToolExecutor, LocalAgentAppToolInput, LocalAgentAppToolResult } from './protocol'
 
 const MAX_OUTPUT_CHARS = 12_000
@@ -241,13 +242,6 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved
   }
 
-  function resizeToFit(image: NativeImage, maxEdge: number): NativeImage {
-    const size = image.getSize()
-    const scale = Math.min(1, maxEdge / Math.max(size.width, size.height))
-    if (scale >= 1) return image
-    return image.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)), quality: 'good' })
-  }
-
   /**
    * 读图片的图片数据：worker 负责选择目标，这里再做一遍独立安全校验（路径归属、realpath、文件类型、像素/字节上限），
    * 然后缩到 1568 长边并按格式编码，返回 dataUrl（不落盘，由 worker 决定存到哪）。
@@ -309,33 +303,20 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
     if (header.format !== extensionFormat) return failure('UNSUPPORTED_FILE', `${rawPath} extension does not match its content.`)
     if (header.width * header.height > MAX_SOURCE_IMAGE_PIXELS) return failure('TOO_LARGE', `Image is larger than ${MAX_SOURCE_IMAGE_PIXELS} pixels.`)
 
-    let image = nativeImage.createFromBuffer(buffer)
+    const image = nativeImage.createFromBuffer(buffer)
     if (image.isEmpty()) return failure('UNSUPPORTED_FILE', `${rawPath} could not be decoded.`)
-    image = resizeToFit(image, MAX_OUTPUT_IMAGE_DIMENSION)
-    let mimeType = mimeTypeForImageFormat(header.format)
-    // 截图/透明图优先保 PNG；超过输出上限再转 JPEG，仍超限就再降一档。
-    let output = header.format === 'png' ? image.toPNG() : image.toJPEG(85)
-    if (output.byteLength > MAX_OUTPUT_IMAGE_BYTES && header.format === 'png') {
-      mimeType = 'image/jpeg'
-      output = image.toJPEG(82)
-    }
-    if (output.byteLength > MAX_OUTPUT_IMAGE_BYTES) {
-      image = resizeToFit(image, 1_024)
-      mimeType = 'image/jpeg'
-      output = image.toJPEG(75)
-    }
-    if (output.byteLength > MAX_OUTPUT_IMAGE_BYTES) return failure('TOO_LARGE', 'Image is still too large after compression.')
-    const finalSize = image.getSize()
+    const encoded = encodeImageWithinBudget(resizeToFit(image, MAX_OUTPUT_IMAGE_DIMENSION), header.format)
+    if (!encoded) return failure('TOO_LARGE', 'Image is still too large after compression.')
     return {
       ok: true,
-      summary: `Read image ${path.basename(realPath)} (${finalSize.width}×${finalSize.height})`,
+      summary: `Read image ${path.basename(realPath)} (${encoded.width}×${encoded.height})`,
       data: {
         ok: true,
-        dataUrl: `data:${mimeType};base64,${output.toString('base64')}`,
-        mimeType,
-        bytes: output.byteLength,
-        width: finalSize.width,
-        height: finalSize.height,
+        dataUrl: `data:${encoded.mimeType};base64,${encoded.buffer.toString('base64')}`,
+        mimeType: encoded.mimeType,
+        bytes: encoded.buffer.byteLength,
+        width: encoded.width,
+        height: encoded.height,
         sourceWidth: header.width,
         sourceHeight: header.height,
       },

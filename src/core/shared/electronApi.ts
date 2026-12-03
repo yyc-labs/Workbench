@@ -306,7 +306,7 @@ export interface LocalAgentElectronApi {
   getLocalAgentStoragePaths: (projectId: string, threadId: string | null) => Promise<import('./localAgent/types').LocalAgentStoragePaths>
   startLocalAgentRun: (request: import('./localAgent/types').LocalAgentStartRunRequest) => Promise<import('./localAgent/types').LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string) => Promise<boolean>
-  steerLocalAgentRun: (projectId: string, runId: string, text: string) => Promise<import('./localAgent/types').LocalAgentSteerResult>
+  steerLocalAgentRun: (projectId: string, runId: string, input: import('./localAgent/types').LocalAgentSteerInput) => Promise<import('./localAgent/types').LocalAgentSteerResult>
   listLocalAgentQueued: (projectId: string) => Promise<string[]>
   removeLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
   promoteLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>

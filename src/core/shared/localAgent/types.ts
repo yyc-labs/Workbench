@@ -278,10 +278,28 @@ export interface LocalAgentChangeDiffResult {
   drifted: boolean
 }
 
+/** renderer → main：插话载荷；图片 dataUrl 只在传输瞬间存在。 */
+export interface LocalAgentSteerInput {
+  text: string
+  attachments?: LocalAgentImageAttachment[]
+  /** 文件引用（不复制）；主进程按 startRun 同一规则归一化后再下发。 */
+  files?: LocalAgentFileAttachment[]
+}
+
+/** worker 内部：已受理、等待在模型请求前消费的插话。 */
+export interface LocalAgentInterjectionInput {
+  messageId: string
+  text: string
+  attachments: LocalAgentImageAttachment[]
+  files: LocalAgentFileAttachment[]
+}
+
 /** steering 注入的回执：accepted=false 时界面回填草稿并提示原因。 */
 export interface LocalAgentSteerResult {
   accepted: boolean
   reason?: 'no-active-run' | 'finalizing' | 'invalid' | 'timeout' | 'no-worker'
+  /** 受理时返回注入消息 id，渲染层按它确认送达。 */
+  messageId?: string
 }
 
 export interface LocalAgentRunChange {

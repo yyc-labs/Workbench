@@ -102,7 +102,7 @@ export function loadPersistedAgentSendQueue(): Record<string, LocalAgentQueuedMe
   }
 }
 
-/** 全量重写队列快照；运行期字段（sending/sendingAt）与演示队列不落盘。 */
+/** 全量重写队列快照；运行期字段（sending/sendingAt/steerMessageId）与演示队列不落盘。 */
 export function persistAgentSendQueue(queue: Record<string, LocalAgentQueuedMessage[]>): void {
   if (typeof window === 'undefined') return
   const snapshot = buildSnapshot(queue, true)
@@ -137,7 +137,7 @@ function buildSnapshot(queue: Record<string, LocalAgentQueuedMessage[]>, keepIma
       const files = item.files?.length ? item.files : undefined
       // 纯图片消息的图片放不进存储时不落盘，避免刷新后变成空消息被误发。
       if (!item.prompt.trim() && imagesDropped && !files) continue
-      items.push({ ...item, attachments: attachments.length > 0 ? attachments : undefined, files, sending: undefined, sendingAt: undefined })
+      items.push({ ...item, attachments: attachments.length > 0 ? attachments : undefined, files, sending: undefined, sendingAt: undefined, steerMessageId: undefined })
     }
     if (items.length > 0) stored[key] = items
   }

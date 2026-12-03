@@ -2,7 +2,20 @@ import { randomUUID } from 'node:crypto'
 import type { ApprovalDecision, ApprovalQuestion, ApprovalRequest } from '../../../../shared/approval/types'
 import { resolveCommandDecision } from '../../../../shared/localAgent/commandPolicy'
 import { canLocalAgentTransition, canSteerLocalAgentRun, isTerminalLocalAgentStatus, type LocalAgentRunPhase } from '../../../../shared/localAgent/runLifecycle'
-import type { LocalAgentCommandPolicySnapshot, LocalAgentContextBreakdown, LocalAgentErrorCode, LocalAgentMessage, LocalAgentModelConfig, LocalAgentRetryConfig, LocalAgentRunChange, LocalAgentRunEvent, LocalAgentRunStatus, LocalAgentRunSummary, LocalAgentUsageSummary } from '../../../../shared/localAgent/types'
+import type {
+  LocalAgentCommandPolicySnapshot,
+  LocalAgentContextBreakdown,
+  LocalAgentErrorCode,
+  LocalAgentInterjectionInput,
+  LocalAgentMessage,
+  LocalAgentModelConfig,
+  LocalAgentRetryConfig,
+  LocalAgentRunChange,
+  LocalAgentRunEvent,
+  LocalAgentRunStatus,
+  LocalAgentRunSummary,
+  LocalAgentUsageSummary,
+} from '../../../../shared/localAgent/types'
 import { DEFAULT_LOCAL_AGENT_RETRY_CONFIG, normalizeLocalAgentRetryConfig } from '../../../../shared/localAgent/types'
 import { resolveProjectShellTarget } from '../command-runner'
 import { LlmRequestError } from '../llm-client'
@@ -33,7 +46,7 @@ type RunHandle = {
   /** 运行内相位（不落库）：steering 准入用。 */
   phase: LocalAgentRunPhase | null
   /** D1 steering 队列：主进程注入、下一轮模型请求前消费。 */
-  interjections: string[]
+  interjections: LocalAgentInterjectionInput[]
   /** 运行中的命令策略：可被 policy-update 热替换；每个工具调用发起时读取。 */
   policy: LocalAgentCommandPolicySnapshot
   /** 运行中的重连配置：每个模型请求发起前读取，支持热更新。 */
@@ -483,14 +496,18 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
   }
 
   /** D1 steering：只入队，不承诺打断当前流/工具；finalizing 之后拒收，绝不静默丢消息。 */
-  function steer(runId: string | undefined, text: string): { accepted: boolean; reason?: 'no-active-run' | 'finalizing' | 'invalid' } {
+  function steer(runId: string | undefined, input: LocalAgentInterjectionInput): { accepted: boolean; reason?: 'no-active-run' | 'finalizing' | 'invalid' } {
     const run = runId ? runs.get(runId) : activeRunId ? runs.get(activeRunId) : undefined
     if (!run) return { accepted: false, reason: 'no-active-run' }
     if (!canSteerLocalAgentRun(run.summary.status, run.phase)) return { accepted: false, reason: 'finalizing' }
-    const clean = text.trim()
-    if (!clean || clean.length > 8_000) return { accepted: false, reason: 'invalid' }
-    run.interjections.push(clean)
-    void repository.appendJournal(projectId, run.summary.id, 'run.steer', { length: clean.length, phase: run.phase }).catch(() => undefined)
+    const clean = input.text.trim()
+    const attachments = Array.isArray(input.attachments) ? input.attachments : []
+    const files = Array.isArray(input.files) ? input.files : []
+    if (!clean && attachments.length === 0 && files.length === 0) return { accepted: false, reason: 'invalid' }
+    if (clean.length > 8_000) return { accepted: false, reason: 'invalid' }
+    if (!input.messageId) return { accepted: false, reason: 'invalid' }
+    run.interjections.push({ messageId: input.messageId, text: clean, attachments, files })
+    void repository.appendJournal(projectId, run.summary.id, 'run.steer', { length: clean.length, images: attachments.length, files: files.length, phase: run.phase }).catch(() => undefined)
     return { accepted: true }
   }
 

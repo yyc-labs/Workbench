@@ -22,7 +22,7 @@ export function createLocalAgentInvokeApi() {
 
     cancelLocalAgentRun: (projectId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_CANCEL_RUN, projectId) as Promise<boolean>,
 
-    steerLocalAgentRun: (projectId: string, runId: string, text: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_STEER_RUN, projectId, runId, text) as Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>,
+    steerLocalAgentRun: (projectId: string, runId: string, input: import('../../shared/localAgent/types').LocalAgentSteerInput) => ipcRenderer.invoke(IPC.LOCAL_AGENT_STEER_RUN, projectId, runId, input) as Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>,
 
     listLocalAgentQueued: (projectId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_LIST_QUEUED, projectId) as Promise<string[]>,
 
