@@ -180,6 +180,11 @@ function paginateSections(container: HTMLElement): void {
     const contentLimit = (pageHeight - padTop - padBottom) * zoomRatio
     if (!(contentLimit > 0)) continue
 
+    // 分页以“当前最后一页”为锚点逐页向后串联：克隆源必须是当前 section，
+    // 插入位置必须是当前 section 之后。若固定用首个 section，页眉页脚之外还会把
+    // 已经分出去的 article 再深拷贝一份（整页内容重复），并且第 3 页起会被插到
+    // 第 2 页前面（页序反向）。
+    let currentSection: HTMLElement = section
     let currentArticle: HTMLElement = article
     for (let iteration = 0; iteration < PAGE_SPLIT_MAX_ITERATIONS; iteration += 1) {
       const children = Array.from(currentArticle.children) as HTMLElement[]
@@ -199,8 +204,8 @@ function paginateSections(container: HTMLElement): void {
       }
       if (splitIndex === -1) break
 
-      const newSection = section.cloneNode(false) as HTMLElement
-      for (const child of Array.from(section.children)) {
+      const newSection = currentSection.cloneNode(false) as HTMLElement
+      for (const child of Array.from(currentSection.children)) {
         if (child === currentArticle) continue
         // 页眉/页脚随分页复制（页码域在库中被渲染为静态文本，多页同号是已知局限）。
         newSection.appendChild(child.cloneNode(true))
@@ -210,7 +215,8 @@ function paginateSections(container: HTMLElement): void {
       for (const element of children.slice(splitIndex)) {
         newArticle.appendChild(element)
       }
-      section.parentElement?.insertBefore(newSection, section.nextSibling)
+      currentSection.parentElement?.insertBefore(newSection, currentSection.nextSibling)
+      currentSection = newSection
       currentArticle = newArticle
     }
   }

@@ -1,5 +1,5 @@
 import type { ApprovalRequest } from '../../../shared/approval/types'
-import type { LocalAgentChatMessage, LocalAgentCommandPolicy, LocalAgentCommandPolicySnapshot, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentLocale, LocalAgentModelConfig, LocalAgentRetryConfig, LocalAgentRunEvent } from '../../../shared/localAgent/types'
+import type { LocalAgentChatMessage, LocalAgentCommandPolicy, LocalAgentCommandPolicySnapshot, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentLocale, LocalAgentModelConfig, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentRuntimeSettings } from '../../../shared/localAgent/types'
 import type { AgentExclusions } from './file-ops'
 
 export interface LocalAgentWorkerInit {
@@ -8,6 +8,27 @@ export interface LocalAgentWorkerInit {
   projectPath: string
   /** 随包 skills 根目录；开发/打包都可能缺失，缺失时技能工具不可用。 */
   skillsRoot: string | null
+}
+
+export interface LocalAgentPromptPlan {
+  mode: 'reuse' | 'rebuild'
+  /** mode=reuse：会话创建时冻结的完整 system prompt。 */
+  systemPrompt?: string
+  /** mode=reuse：会话创建时冻结的工具定义 JSON。 */
+  toolsJson?: string
+  /** mode=rebuild：嵌入新 system prompt 的线程初始 AGENTS.md 快照；null 表示没有规则。 */
+  agentsMdContent?: string | null
+}
+
+export interface LocalAgentAgentsMdDelivery {
+  hash: string
+  /** 有值表示本次运行确实交付了这份内容（更新块或重建后的 system）。 */
+  content?: string
+}
+
+/** 运行中可热更新的图片预算。 */
+export interface LocalAgentImageLimitUpdate {
+  maxPerRun: number
 }
 
 export interface LocalAgentWorkerStartRequest {
@@ -19,8 +40,10 @@ export interface LocalAgentWorkerStartRequest {
   commandAllowPatterns: string[]
   commandDenyPatterns: string[]
   exclusions: AgentExclusions
-  /** 浏览器总开关：关闭时不向模型下发 browser_* 工具。 */
+  /** 浏览器总开关：新会话据此构建冻结前缀；子 Agent 始终读取 runtimeSettings。 */
   browserEnabled?: boolean
+  /** 子 Agent 启动时使用：浏览器开关、递归深度、独立模型；运行中可热更新。 */
+  runtimeSettings?: LocalAgentRuntimeSettings
   prompt: string
   /** 已落盘的图片附件（只带路径引用）。 */
   attachments?: LocalAgentImageAttachment[]
@@ -28,8 +51,16 @@ export interface LocalAgentWorkerStartRequest {
   files?: LocalAgentFileAttachment[]
   /** 单张图片在本地上下文估算中的 token 数。 */
   imageTokenEstimate?: number
+  /** read_image 每 run 的注入图片上限；缺省用默认值。 */
+  maxImagesPerRun?: number
   threadId?: string
   priorMessages?: LocalAgentChatMessage[]
+  /** 撤销 / checkpoint 恢复提示：拼进本轮 user 消息，避免改动 system 前缀破坏提示缓存。 */
+  revertNotice?: string
+  /** system prompt 冻结计划：复用线程快照，或按当前内容重建。 */
+  systemPromptPlan?: LocalAgentPromptPlan
+  /** 本 run 送达模型后记录的 AGENTS.md 版本基线。 */
+  agentsMdDelivered?: LocalAgentAgentsMdDelivery
   wslDistro: string
   preferredShell?: string
   /** 已由主进程解析的语言，用于工具结果摘要文案。 */
@@ -45,10 +76,10 @@ export interface LocalAgentWorkerStartRequest {
 export type LocalAgentMainToWorker =
   | { type: 'init'; init: LocalAgentWorkerInit }
   | { type: 'start'; request: LocalAgentWorkerStartRequest }
-  | { type: 'cancel'; runId?: string }
+  | { type: 'cancel'; runId: string }
   | { type: 'steer'; requestId: string; runId?: string; messageId: string; text: string; attachments: LocalAgentImageAttachment[]; files: LocalAgentFileAttachment[] }
-  /** 运行中热更新命令策略/重连配置：只作用于之后发起的命令与请求。 */
-  | { type: 'policy-update'; runId?: string; policy: LocalAgentCommandPolicySnapshot; retry?: LocalAgentRetryConfig }
+  /** 运行中热更新命令策略/重连配置/子 Agent 设置/图片预算：只作用于之后发起的命令、请求与 read_image。 */
+  | { type: 'policy-update'; runId?: string; policy: LocalAgentCommandPolicySnapshot; retry?: LocalAgentRetryConfig; runtime?: LocalAgentRuntimeSettings; images?: LocalAgentImageLimitUpdate }
   | { type: 'approval-response'; approvalId: string; approved: boolean; remember?: boolean; answers?: string[][] }
   | { type: 'app-tool-result'; callId: string; result: LocalAgentAppToolResult }
   | { type: 'run-command-result'; callId: string; result: LocalAgentRunCommandResult }
@@ -60,6 +91,8 @@ export interface LocalAgentAppToolInput {
   runId: string
   /** 会话 id：浏览器标签页归属等需要跨轮次保持的资源按它划分。 */
   threadId?: string
+  /** 浏览器标签归属：主 Agent 用会话 id，子 Agent 用独立 scope，避免并行子代理抢同一个标签。 */
+  browserScopeId?: string
   name: string
   args: Record<string, unknown>
 }
@@ -116,7 +149,7 @@ export type LocalAgentWorkerToMain =
   | { type: 'start-result'; ok: true; runId: string; threadId: string }
   | { type: 'start-result'; ok: false; error: string }
   | { type: 'approval-request'; approval: ApprovalRequest }
-  | { type: 'app-tool-call'; callId: string; name: string; args: Record<string, unknown> }
+  | { type: 'app-tool-call'; callId: string; runId: string; threadId: string; browserScopeId?: string; name: string; args: Record<string, unknown> }
   | { type: 'run-command'; callId: string; request: LocalAgentRunCommandRequest }
   | { type: 'run-command-cancel'; callId: string }
   | { type: 'steer-result'; requestId: string; accepted: boolean; reason?: string }

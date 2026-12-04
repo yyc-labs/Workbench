@@ -18,9 +18,13 @@ export function createLocalAgentInvokeApi() {
 
     getLocalAgentStoragePaths: (projectId: string, threadId: string | null) => ipcRenderer.invoke(IPC.LOCAL_AGENT_STORAGE_PATHS, projectId, threadId) as Promise<LocalAgentStoragePaths>,
 
+    getLocalAgentThreadPromptStatus: (projectId: string, threadId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_THREAD_PROMPT_STATUS, projectId, threadId) as Promise<import('../../shared/localAgent/types').LocalAgentThreadPromptStatus>,
+
+    readLocalAgentSubagentTranscript: (filePath: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_SUBAGENT_TRANSCRIPT, filePath) as Promise<import('../../shared/localAgent/types').LocalAgentSubagentTranscript | null>,
+
     startLocalAgentRun: (request: LocalAgentStartRunRequest) => ipcRenderer.invoke(IPC.LOCAL_AGENT_START_RUN, request) as Promise<LocalAgentStartRunResult>,
 
-    cancelLocalAgentRun: (projectId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_CANCEL_RUN, projectId) as Promise<boolean>,
+    cancelLocalAgentRun: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_CANCEL_RUN, projectId, runId) as Promise<boolean>,
 
     steerLocalAgentRun: (projectId: string, runId: string, input: import('../../shared/localAgent/types').LocalAgentSteerInput) => ipcRenderer.invoke(IPC.LOCAL_AGENT_STEER_RUN, projectId, runId, input) as Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>,
 

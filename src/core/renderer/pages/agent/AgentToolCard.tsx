@@ -1,9 +1,12 @@
-import { AppWindow, ArrowDown, Camera, ChevronDown, ChevronRight, ChevronsUpDown, FileCode2, FileText, FolderTree, Globe, Hand, Image, Keyboard, ListTodo, ListTree, Loader2, MousePointerClick, PencilLine, Play, ScrollText, Search, Square, Terminal, Timer, Type, X } from 'lucide-react'
+import { AppWindow, ArrowDown, Bot, Camera, ChevronDown, ChevronRight, ChevronsUpDown, FileCode2, FileText, FolderTree, Globe, Hand, Image, Keyboard, ListTodo, ListTree, Loader2, MousePointerClick, PencilLine, Play, ScrollText, Search, Square, Terminal, Timer, Type, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { LocalAgentToolInfo } from '../../../shared/localAgent/types'
+import type { LocalAgentSubagentTranscript, LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
 import { AgentImageLightbox } from './AgentImageLightbox'
 import { localAgentToolStatusKey } from './agent.ui'
+
+/** 运行超过这个时长仍没有结果时，提示可去右栏看实时 shell。 */
+const SHELL_HINT_THRESHOLD_MS = 10_000
 
 const TOOL_ICONS = {
   list_files: FolderTree,
@@ -13,6 +16,7 @@ const TOOL_ICONS = {
   write_file: PencilLine,
   replace_in_file: PencilLine,
   run_command: Terminal,
+  run_subagent: Bot,
   update_plan: ListTodo,
   app_list_run_tasks: ListTree,
   app_start_run_task: Play,
@@ -89,11 +93,64 @@ function ToolImageThumb({ tool }: { tool: LocalAgentToolInfo }) {
   )
 }
 
+/** 子 Agent 轨迹：按需读取落盘文件，只做只读时间线，不进入模型上下文。 */
+function SubagentTrace({ path }: { path: string }) {
+  const { t } = useI18n()
+  const [transcript, setTranscript] = useState<LocalAgentSubagentTranscript | null>(null)
+  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    void window.electronAPI
+      .readLocalAgentSubagentTranscript(path)
+      .then((value) => {
+        if (!cancelled) {
+          setTranscript(value)
+          setLoading(false)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [path])
+  if (loading) return <p className="border-t border-[color:var(--color-border)] px-3 py-2 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceLoading')}</p>
+  if (!transcript || transcript.messages.length === 0) return <p className="border-t border-[color:var(--color-border)] px-3 py-2 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceEmpty')}</p>
+  const steps = transcript.messages.filter((message) => message.role !== 'user').length
+  return (
+    <div className="border-t border-[color:var(--color-border)] px-3 py-2">
+      <div className="mb-1.5 flex items-center gap-2 text-[11px] font-medium text-[color:var(--color-foreground)]">
+        <span>{t('localAgent.subagent.traceTitle')}</span>
+        <span className="text-[10px] font-normal tabular-nums text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceSteps', { count: String(steps) })}</span>
+      </div>
+      <div className="max-h-[320px] space-y-1 overflow-auto">
+        {transcript.messages
+          .filter((message) => message.role !== 'user')
+          .map((message) => (
+            <div key={message.id} className="text-[11px] leading-5">
+              {message.tool ? (
+                <div className="flex min-w-0 items-center gap-2 text-[color:var(--color-muted-foreground)]">
+                  <span className="shrink-0 font-mono">{message.tool.name}</span>
+                  <span className="shrink-0 text-[10px]">{t(localAgentToolStatusKey(message.tool.status))}</span>
+                  <span className="min-w-0 flex-1 truncate">{message.tool.summary ?? message.tool.target ?? ''}</span>
+                </div>
+              ) : message.content.trim() ? (
+                <p className={`line-clamp-4 whitespace-pre-wrap ${message.role === 'assistant' ? 'text-[color:var(--color-foreground)]/85' : 'text-[color:var(--color-muted-foreground)]'}`}>{message.content}</p>
+              ) : null}
+            </div>
+          ))}
+      </div>
+    </div>
+  )
+}
+
 export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAgentToolInfo; startedAt?: number; flat?: boolean }) {
   const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
   const Icon = toolIcon(tool.name)
-  const hasDetail = Boolean(tool.detail)
+  const hasDetail = Boolean(tool.detail) || Boolean(tool.subagent?.transcriptPath)
   // 运行中的卡没有 durationMs：按消息创建时间本地走表，让用户知道已经跑了多久。
   const ticking = tool.status === 'running' && startedAt !== undefined
   const [now, setNow] = useState(() => Date.now())
@@ -104,34 +161,89 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
     return () => window.clearInterval(timer)
   }, [ticking])
   const elapsedMs = typeof tool.durationMs === 'number' ? tool.durationMs : ticking ? Math.max(0, now - (startedAt ?? now)) : null
+  // 命令长时间没结束时给一个轻提示入口：不自动展开，用户点了才切到右栏 Shell。
+  const showShellHint = tool.name === 'run_command' && tool.status === 'running' && (elapsedMs ?? 0) >= SHELL_HINT_THRESHOLD_MS
   return (
     <div className={flat ? 'rounded-[12px] bg-[color:var(--color-accent)]/30' : 'rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/60'}>
-      <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left" onClick={() => hasDetail && setExpanded((current) => !current)} aria-expanded={hasDetail ? expanded : undefined}>
-        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-accent)]/70 text-[color:var(--color-foreground)]">
+      <button type="button" className={`flex w-full gap-2 px-3 py-2 text-left ${tool.name === 'run_subagent' ? 'items-start' : 'items-center'}`} onClick={() => hasDetail && setExpanded((current) => !current)} aria-expanded={hasDetail ? expanded : undefined}>
+        <span className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-accent)]/70 text-[color:var(--color-foreground)]${tool.name === 'run_subagent' ? ' mt-0.5' : ''}`}>
           <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
-            <span className="shrink-0">{t(`localAgent.tools.${tool.name}.title`)}</span>
-            {tool.status === 'running' ? <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} /> : null}
-            <span className={`shrink-0 text-[10px] ${statusColor(tool.status)}`}>{t(localAgentToolStatusKey(tool.status))}</span>
-            {tool.shell ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{tool.shell}</span> : null}
-            {tool.exitCode !== undefined && tool.exitCode !== null ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">exit {tool.exitCode}</span> : null}
-          </span>
-          {tool.target ? <span className="mt-0.5 line-clamp-2 block font-mono text-[11px] leading-4 break-all text-[color:var(--color-muted-foreground)]">{tool.target}</span> : null}
-          {tool.summary ? <span className="mt-0.5 line-clamp-2 block text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.summary}</span> : null}
+          {tool.name === 'run_subagent' ? (
+            <>
+              <span className="flex items-center gap-2 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">
+                <span className="shrink-0 tracking-wide">{t('localAgent.subagent.cardLabel')}</span>
+                {tool.status === 'running' ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.8} /> : null}
+                <span className={`shrink-0 ${statusColor(tool.status)}`}>{t(localAgentToolStatusKey(tool.status))}</span>
+                {tool.subagent ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px tabular-nums">{t('localAgent.subagent.traceSteps', { count: String(tool.subagent.steps) })}</span> : null}
+              </span>
+              <span className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-[12px] leading-[18px] text-[color:var(--color-foreground)]">{tool.target ?? tool.detail ?? ''}</span>
+              {tool.detail && tool.status !== 'running' ? (
+                <span className="mt-0.5 flex gap-1 text-[12px] leading-[18px] text-[color:var(--color-muted-foreground)]">
+                  <span className={`shrink-0 ${statusColor(tool.status)}`}>{tool.status === 'success' ? '✓' : '!'}</span>
+                  <span className="line-clamp-2 whitespace-pre-wrap break-words">{tool.detail}</span>
+                </span>
+              ) : tool.subagent?.status === 'running' && tool.subagent.currentTool ? (
+                <span className="mt-0.5 block text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.currentTool', { tool: tool.subagent.currentTool })}</span>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <span className="flex items-center gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
+                <span className="shrink-0">{t(`localAgent.tools.${tool.name}.title`)}</span>
+                {tool.status === 'running' ? <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} /> : null}
+                <span className={`shrink-0 text-[10px] ${statusColor(tool.status)}`}>{t(localAgentToolStatusKey(tool.status))}</span>
+                {tool.shell ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{tool.shell}</span> : null}
+                {tool.exitCode !== undefined && tool.exitCode !== null ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">exit {tool.exitCode}</span> : null}
+              </span>
+              {tool.target ? <span className="mt-0.5 line-clamp-2 font-mono text-[11px] leading-4 break-all text-[color:var(--color-muted-foreground)]">{tool.target}</span> : null}
+              {tool.summary ? <span className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.summary}</span> : null}
+            </>
+          )}
         </span>
         <span className="flex shrink-0 items-center gap-1 text-[10px] text-[color:var(--color-muted-foreground)]">
           {elapsedMs !== null ? <span className={`tabular-nums${ticking ? ' text-[color:var(--color-primary)]' : ''}`}>{formatToolDuration(elapsedMs)}</span> : null}
           {hasDetail ? expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" /> : null}
         </span>
       </button>
+      {showShellHint ? (
+        <div className="px-3 pb-2">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-full bg-[color:var(--color-accent)]/60 px-2 py-1 text-[10px] text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
+            onClick={() => window.dispatchEvent(new CustomEvent('app:open-agent-shell-rail'))}
+          >
+            <Terminal className="h-3 w-3" />
+            <span>{t('localAgent.viewShell')}</span>
+            <span className="text-[color:var(--color-muted-foreground)]">· {t('localAgent.viewShellHint', { seconds: String(SHELL_HINT_THRESHOLD_MS / 1000) })}</span>
+          </button>
+        </div>
+      ) : null}
       {tool.imagePath ? (
         <div className="px-3 pb-2">
           <ToolImageThumb tool={tool} />
         </div>
       ) : null}
-      {expanded && hasDetail ? <pre className="max-h-[420px] overflow-auto border-t border-[color:var(--color-border)] px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] whitespace-pre-wrap">{tool.detail}</pre> : null}
+      {expanded && tool.name === 'run_subagent' ? (
+        <div>
+          {tool.detail ? (
+            <section className="border-t border-[color:var(--color-border)] px-3 py-2">
+              <div className="mb-1 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceReport')}</div>
+              <div className="max-h-[320px] overflow-auto overscroll-contain whitespace-pre-wrap break-words text-[12px] leading-5 text-[color:var(--color-foreground)]">{tool.detail}</div>
+            </section>
+          ) : null}
+          {tool.subagent?.transcriptPath ? <SubagentTrace path={tool.subagent.transcriptPath} /> : null}
+          {tool.target ? (
+            <section className="border-t border-[color:var(--color-border)] px-3 py-2">
+              <div className="mb-1 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceGoal')}</div>
+              <div className="max-h-[160px] overflow-auto overscroll-contain whitespace-pre-wrap break-words text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{tool.target}</div>
+            </section>
+          ) : null}
+        </div>
+      ) : expanded && tool.detail ? (
+        <pre className="max-h-[420px] overflow-auto border-t border-[color:var(--color-border)] px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] whitespace-pre-wrap">{tool.detail}</pre>
+      ) : null}
     </div>
   )
 }

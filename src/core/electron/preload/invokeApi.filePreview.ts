@@ -13,5 +13,8 @@ export function createFilePreviewInvokeApi() {
     clearFilePreviewHistory: () => ipcRenderer.invoke(IPC.FILE_PREVIEW_HISTORY_CLEAR),
     consumePendingFilePreviewOpen: () => ipcRenderer.invoke(IPC.FILE_PREVIEW_CONSUME_PENDING),
     routeFilePreviewOpen: (filePath: string) => ipcRenderer.invoke(IPC.FILE_PREVIEW_ROUTE_OPEN, filePath),
+    planDroppedPaths: (paths: string[]) => ipcRenderer.invoke(IPC.FILE_PREVIEW_PLAN_DROP, paths),
+    previewFilePreviewDocx: (filePath: string, requestId?: string) => ipcRenderer.invoke(IPC.FILE_PREVIEW_DOCX_PREVIEW, filePath, requestId),
+    readFilePreviewDocxSource: (filePath: string) => ipcRenderer.invoke(IPC.FILE_PREVIEW_DOCX_READ_SOURCE, filePath),
   }
 }

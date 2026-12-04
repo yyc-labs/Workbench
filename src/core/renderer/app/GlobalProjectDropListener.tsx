@@ -1,8 +1,8 @@
 import { FolderPlus } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { DroppedPathPlan } from '../../shared/types'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/appStore'
-import { planDroppedPaths } from './projectDropRouting'
 
 function GlobalProjectDropListener() {
   const { t } = useI18n()
@@ -65,9 +65,16 @@ function GlobalProjectDropListener() {
         if (path) droppedPaths.push(path)
       }
 
-      // 拖入可直接预览的文件（Markdown、文本、代码、CSV、HTML、图片、PDF、音视频）时，
-      // 直接打开全局文件预览页并展示该文件；其余路径（项目文件夹）仍按原有逻辑添加为项目。
-      const { previewPath, projectPaths } = planDroppedPaths(droppedPaths)
+      // 按文件系统类型分流：目录添加为项目，普通文件（含预览页暂不支持的格式）一律进全局文件预览。
+      let plan: DroppedPathPlan
+      try {
+        plan = await window.electronAPI.planDroppedPaths(droppedPaths)
+      } catch (error) {
+        console.error('[GlobalProjectDropListener] drop plan failed:', error)
+        return
+      }
+
+      const previewPath = plan.filePaths[0]
       if (previewPath) {
         try {
           // 交给主进程统一路由：存在文件预览独立窗口时定向到独立窗口，否则在主窗口打开预览页。
@@ -77,7 +84,7 @@ function GlobalProjectDropListener() {
         }
       }
 
-      for (const path of projectPaths) {
+      for (const path of plan.directoryPaths) {
         try {
           await addProject(path)
         } catch (error) {

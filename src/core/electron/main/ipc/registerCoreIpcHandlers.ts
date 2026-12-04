@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, type IpcMainInvokeEvent, ipcMain, nativeImage, nativeTheme } from 'electron'
 import type { AiCommitAgentModelsRequest, AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoCloseReason, AiCommitUndoResult, AppConfig, CodexSettingsSaveResult } from '../../../shared/types'
+import type { TaskbarBadgePayload } from '../../../shared/electronApi'
 import { cleanupLegacyBrowserCaches, getBrowserDataMaintenanceInfo } from '../browser-data-maintenance'
 import { describeAppCacheLocation, rememberAppCacheLocation } from '../cache-location'
 import { normalizeClaudeBashrcConfig, readClaudeBashrcConfig, writeClaudeBashrcConfig } from '../claude-bashrc'
@@ -322,6 +323,21 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
     if (!currentWindow || currentWindow.isMaximized()) return false
     if (!Number.isFinite(x) || !Number.isFinite(y)) return false
     currentWindow.setPosition(Math.round(x), Math.round(y))
+    return true
+  })
+
+  // Windows 任务栏没有数字徽标 API：渲染层把数字画成 PNG，这里盖到主窗口的 overlay 图标上。
+  ipcMain.handle(IPC.WINDOW_TASKBAR_BADGE, (_event, payload: TaskbarBadgePayload) => {
+    if (process.platform !== 'win32') return false
+    const currentWindow = deps.getMainWindow()
+    if (!currentWindow || currentWindow.isDestroyed()) return false
+    if (!payload || payload.count <= 0 || !payload.dataUrl) {
+      currentWindow.setOverlayIcon(null, '')
+      return true
+    }
+    const image = nativeImage.createFromDataURL(payload.dataUrl)
+    if (image.isEmpty()) return false
+    currentWindow.setOverlayIcon(image, payload.description ?? '')
     return true
   })
 

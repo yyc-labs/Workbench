@@ -1,15 +1,14 @@
 import { FileType2 } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate, Route, MemoryRouter as Router, Routes } from 'react-router-dom'
+import { TerminalWindowEffects } from './app/AppGlobalEffects'
 import { AppHeaderSlotsProvider } from './app/AppHeaderSlots'
 import { AppWindowTitleBar, WindowTitleSync } from './app/AppWindowTitleBar'
-import { TerminalWindowEffects } from './app/AppGlobalEffects'
-import { TerminalCollectionPanel } from './components/terminal-collection/TerminalCollectionPanel'
-import { ProjectsRunTasksRail } from './components/terminal-collection/ProjectsRunTasksRail'
 import { resolveTheme } from './app/windowTitle'
+import { ProjectsRunTasksRail } from './components/terminal-collection/ProjectsRunTasksRail'
+import { TerminalCollectionPanel } from './components/terminal-collection/TerminalCollectionPanel'
 import { useI18n } from './i18n'
 import { loadFilePreviewPageModule, loadGlobalAgentsPageModule, loadLearningCenterPageModule } from './lib/projectPagePreload'
-import { isPreviewableFilePath } from '../shared/filePreviewRules'
 import { useAppStore } from './stores/appStore'
 
 const LearningCenterPage = lazy(() => loadLearningCenterPageModule().then((module) => ({ default: module.LearningCenterPage })))
@@ -77,15 +76,19 @@ function AgentsWindowEventsBridge() {
   const applyLocalAgentEvent = useAppStore((state) => state.applyLocalAgentEvent)
   const applyApprovalEvent = useAppStore((state) => state.applyApprovalEvent)
   const loadApprovals = useAppStore((state) => state.loadApprovals)
+  const requestAgentOpenThread = useAppStore((state) => state.requestAgentOpenThread)
   useEffect(() => {
     void loadApprovals()
     const disposeLocalAgent = window.electronAPI.onLocalAgentEvent(applyLocalAgentEvent)
     const disposeApproval = window.electronAPI.onApprovalEvent(applyApprovalEvent)
+    // 先收下目标再交给页面消费：窗口懒加载/页面未挂载时也不会丢。
+    const disposeOpenThread = window.electronAPI.onApprovalOpenThread(requestAgentOpenThread)
     return () => {
       disposeLocalAgent()
       disposeApproval()
+      disposeOpenThread()
     }
-  }, [applyLocalAgentEvent, applyApprovalEvent, loadApprovals])
+  }, [applyLocalAgentEvent, applyApprovalEvent, loadApprovals, requestAgentOpenThread])
   return null
 }
 
@@ -116,9 +119,10 @@ function AppViewWindowApp({ viewPath }: { viewPath: '/learning' | '/preview' | '
 }
 
 /**
- * 独立窗口的通用文件拖拽接收：命中 matcher 的文件路径交给 open 回调。
+ * 独立窗口的文件拖拽接收：按文件系统类型分流，目录在这里不添加项目，
+ * 第一个普通文件（含预览页暂不支持的格式）交给 open 回调。
  */
-function ViewWindowDropListener({ matcher, open, title, description }: { matcher: (path: string) => boolean; open: (path: string) => void; title: string; description: string }) {
+function ViewWindowDropListener({ open, title, description }: { open: (path: string) => void; title: string; description: string }) {
   const [isDragOver, setIsDragOver] = useState(false)
   const isDragOverRef = useRef(false)
   const dragHeartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -166,12 +170,18 @@ function ViewWindowDropListener({ matcher, open, title, description }: { matcher
 
       const api = window.electronAPI
       const getPathForFile = typeof api.getPathForFile === 'function' ? api.getPathForFile : undefined
+      const droppedPaths: string[] = []
       for (const file of files) {
         const fileWithPath = file as File & { path?: string }
         const path = (getPathForFile?.(fileWithPath) || fileWithPath.path || '').trim()
-        if (path && matcher(path)) {
-          open(path)
-        }
+        if (path) droppedPaths.push(path)
+      }
+      try {
+        const plan = await api.planDroppedPaths(droppedPaths)
+        const filePath = plan.filePaths[0]
+        if (filePath) open(filePath)
+      } catch (error) {
+        console.error('[ViewWindowDropListener] drop plan failed:', error)
       }
     }
 
@@ -184,7 +194,7 @@ function ViewWindowDropListener({ matcher, open, title, description }: { matcher
       window.removeEventListener('blur', stopDragTracking)
       stopDragTracking()
     }
-  }, [matcher, open, setDragOverlay, stopDragTracking])
+  }, [open, setDragOverlay, stopDragTracking])
 
   if (!isDragOver) return null
 
@@ -210,7 +220,7 @@ function ViewWindowDropListener({ matcher, open, title, description }: { matcher
 function FilePreviewWindowDropListener() {
   const { t } = useI18n()
   const openFilePreview = useAppStore((state) => state.openFilePreview)
-  return <ViewWindowDropListener title={t('filePreview.dropToOpen')} description={t('filePreview.dropDescription')} matcher={isPreviewableFilePath} open={(path) => void openFilePreview(path, { refreshHistory: true })} />
+  return <ViewWindowDropListener title={t('filePreview.dropToOpen')} description={t('filePreview.dropDescription')} open={(path) => void openFilePreview(path, { refreshHistory: true })} />
 }
 
 export function LearningCenterWindowApp() {

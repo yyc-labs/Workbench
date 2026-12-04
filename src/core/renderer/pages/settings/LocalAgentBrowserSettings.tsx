@@ -1,6 +1,6 @@
-import { ExternalLink, Monitor, PlugZap, Square } from 'lucide-react'
+import { ExternalLink, Monitor, PlugZap, RotateCcw, Square } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { LocalAgentBrowserConfig, LocalAgentBrowserStatus } from '../../../shared/browserAgent/types'
+import type { LocalAgentBrowserConfig, LocalAgentBrowserRestorePolicy, LocalAgentBrowserStatus } from '../../../shared/browserAgent/types'
 import { MAX_BROWSER_IDLE_CLOSE_MINUTES, MAX_BROWSER_SCREENSHOT_QUALITY, MAX_BROWSER_TABS_PER_THREAD } from '../../../shared/browserAgent/types'
 import type { LocalAgentConfig } from '../../../shared/localAgent/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
@@ -13,10 +13,23 @@ type Props = {
   onPersist: (next: LocalAgentConfig) => Promise<void>
 }
 
+function RestorePolicyBadge({ policy }: { policy: LocalAgentBrowserRestorePolicy | null }) {
+  const { t } = useI18n()
+  if (!policy) return null
+  const native = policy === 'native'
+  return (
+    <span className="inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[10px] text-[color:var(--color-muted-foreground)]" style={{ borderColor: 'var(--color-border)' }} title={t(native ? 'localAgent.settings.browserRestoreNativeHint' : 'localAgent.settings.browserRestoreSnapshotHint')}>
+      <RotateCcw className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+      {t('localAgent.settings.browserRestorePolicy')}: {t(native ? 'localAgent.settings.browserRestoreNative' : 'localAgent.settings.browserRestoreSnapshot')}
+    </span>
+  )
+}
+
 export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
   const { t } = useI18n()
   const browser = config.browser
   const [status, setStatus] = useState<LocalAgentBrowserStatus | null>(null)
+  const [restorePolicy, setRestorePolicy] = useState<LocalAgentBrowserRestorePolicy | null>(null)
   const [trustOpen, setTrustOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -61,6 +74,33 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
     return () => {
       disposed = true
       dispose()
+    }
+  }, [])
+
+  /** 恢复策略由浏览器 profile 的偏好决定；回到窗口时刷新，用户在外面改了也能看到。 */
+  const refreshRestorePolicy = () => {
+    void window.electronAPI
+      .getBrowserAgentRestorePolicy()
+      .then(setRestorePolicy)
+      .catch(() => undefined)
+  }
+
+  useEffect(() => {
+    let disposed = false
+    const load = () => {
+      void window.electronAPI
+        .getBrowserAgentRestorePolicy()
+        .then((policy) => {
+          if (!disposed) setRestorePolicy(policy)
+        })
+        .catch(() => undefined)
+    }
+    load()
+    const onFocus = () => load()
+    window.addEventListener('focus', onFocus)
+    return () => {
+      disposed = true
+      window.removeEventListener('focus', onFocus)
     }
   }, [])
 
@@ -136,6 +176,7 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
       setNotice(error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
+      refreshRestorePolicy()
     }
   }
 
@@ -145,6 +186,7 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
       await window.electronAPI.closeBrowserAgentStandalone()
     } finally {
       setBusy(false)
+      refreshRestorePolicy()
     }
   }
 
@@ -206,16 +248,22 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
                 <Monitor className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
                 {t('localAgent.settings.browserStandaloneActive')}
               </span>
-              <button type="button" className="quiet-control inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium" onClick={() => void closeStandaloneNow()} disabled={busy}>
-                <Square className="h-3 w-3" strokeWidth={1.8} />
-                {t('localAgent.settings.browserCloseStandalone')}
-              </button>
+              <span className="flex shrink-0 items-center gap-2">
+                <RestorePolicyBadge policy={restorePolicy} />
+                <button type="button" className="quiet-control inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium" onClick={() => void closeStandaloneNow()} disabled={busy}>
+                  <Square className="h-3 w-3" strokeWidth={1.8} />
+                  {t('localAgent.settings.browserCloseStandalone')}
+                </button>
+              </span>
             </div>
           ) : (
-            <button type="button" className="quiet-control mt-2 inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium" onClick={() => void openStandaloneNow()} disabled={busy}>
-              <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.8} />
-              {t('localAgent.settings.browserStandalone')}
-            </button>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button type="button" className="quiet-control inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium" onClick={() => void openStandaloneNow()} disabled={busy}>
+                <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.8} />
+                {t('localAgent.settings.browserStandalone')}
+              </button>
+              <RestorePolicyBadge policy={restorePolicy} />
+            </div>
           )}
           <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserStandaloneHint')}</span>
         </div>

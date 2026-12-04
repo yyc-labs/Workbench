@@ -208,8 +208,17 @@ async function writeFileAtomic(target: string, content: string): Promise<void> {
 }
 
 export async function createTextFile(projectPath: string, relativePath: string, content: string): Promise<{ size: number; mtimeMs: number }> {
+  return await createProjectTextFile(projectPath, relativePath, content, false)
+}
+
+/** 撤销删除专用：按备份内容重建，不套用二进制扩展名限制（备份时已确认是文本）。 */
+export async function restoreProjectTextFile(projectPath: string, relativePath: string, content: string): Promise<{ size: number; mtimeMs: number }> {
+  return await createProjectTextFile(projectPath, relativePath, content, true)
+}
+
+async function createProjectTextFile(projectPath: string, relativePath: string, content: string, allowBinaryExtension: boolean): Promise<{ size: number; mtimeMs: number }> {
   const relative = normalizeAgentRelativePath(relativePath)
-  if (isLikelyBinaryByExtension(relative)) throw new AgentToolError('UNSUPPORTED_FILE', 'cannot create a binary file')
+  if (!allowBinaryExtension && isLikelyBinaryByExtension(relative)) throw new AgentToolError('UNSUPPORTED_FILE', 'cannot create a binary file')
   assertTextSize(content)
   const root = await resolveRoot(projectPath)
   const target = path.resolve(root, relative)
@@ -261,7 +270,16 @@ export async function writeAbsoluteTextFile(absolutePath: string, content: strin
 }
 
 export async function createAbsoluteTextFile(absolutePath: string, content: string): Promise<{ size: number; mtimeMs: number }> {
-  if (isLikelyBinaryByExtension(absolutePath)) throw new AgentToolError('UNSUPPORTED_FILE', 'cannot create a binary file')
+  return await createAbsoluteFile(absolutePath, content, false)
+}
+
+/** 撤销删除专用：与 restoreProjectTextFile 同理。 */
+export async function restoreAbsoluteTextFile(absolutePath: string, content: string): Promise<{ size: number; mtimeMs: number }> {
+  return await createAbsoluteFile(absolutePath, content, true)
+}
+
+async function createAbsoluteFile(absolutePath: string, content: string, allowBinaryExtension: boolean): Promise<{ size: number; mtimeMs: number }> {
+  if (!allowBinaryExtension && isLikelyBinaryByExtension(absolutePath)) throw new AgentToolError('UNSUPPORTED_FILE', 'cannot create a binary file')
   assertTextSize(content)
   const target = path.resolve(absolutePath)
   await fs.mkdir(path.dirname(target), { recursive: true })
@@ -282,6 +300,139 @@ export async function deleteAbsoluteTextFile(absolutePath: string): Promise<void
   const stat = await fs.stat(target)
   if (!stat.isFile()) throw new AgentToolError('FILE_ERROR', `${absolutePath} is not a regular file`)
   await fs.unlink(target)
+}
+
+/**
+ * 删除探测：用 lstat 判定，最终组件是符号链接时不跟目标（删除的应是链接本身）。
+ * 文本文件返回可备份内容；二进制/超大/链接返回 null 并记录原因。
+ */
+export type AgentDeleteProbe =
+  | {
+      kind: 'file'
+      size: number
+      mtimeMs: number
+      /** true = 路径本身是符号链接/目录联接，删除只移除链接。 */
+      isSymlink: boolean
+      content: string | null
+      sha256: string | null
+      lines: number
+      backupSkipped?: 'binary' | 'too-large' | 'link'
+    }
+  | { kind: 'directory'; empty: boolean; entries: number; mtimeMs: number }
+
+async function probeDeleteTarget(target: string): Promise<AgentDeleteProbe> {
+  const stat = await fs.lstat(target)
+  if (stat.isSymbolicLink()) {
+    return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, isSymlink: true, content: null, sha256: null, lines: 0, backupSkipped: 'link' }
+  }
+  if (stat.isDirectory()) {
+    const entries = await fs.readdir(target)
+    return { kind: 'directory', empty: entries.length === 0, entries: entries.length, mtimeMs: stat.mtimeMs }
+  }
+  if (!stat.isFile()) {
+    return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, isSymlink: false, content: null, sha256: null, lines: 0, backupSkipped: 'binary' }
+  }
+  if (stat.size > MAX_AGENT_TEXT_BYTES) {
+    return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, isSymlink: false, content: null, sha256: null, lines: 0, backupSkipped: 'too-large' }
+  }
+  const buffer = await fs.readFile(target)
+  if (buffer.includes(0)) {
+    return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, isSymlink: false, content: null, sha256: null, lines: 0, backupSkipped: 'binary' }
+  }
+  const content = buffer.toString('utf8')
+  return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, isSymlink: false, content, sha256: sha256Text(content), lines: content.split('\n').length }
+}
+
+/**
+ * 删除目标解析：只解析父目录的真实路径（防止目录符号链接逃逸），保留最终组件本身。
+ * 这样符号链接会被当作链接删除，目标文件不受影响；悬空链接也能正常识别。
+ */
+async function resolveDeleteTargetInRoot(projectPath: string, relativePath: string): Promise<{ target: string; relative: string }> {
+  const relative = normalizeAgentRelativePath(relativePath)
+  const root = await resolveRoot(projectPath)
+  const candidate = path.resolve(root, relative)
+  ensureWithinRoot(root, candidate)
+  let parentReal: string
+  try {
+    parentReal = await fs.realpath(path.dirname(candidate))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new AgentToolError('FILE_NOT_FOUND', `${relative} does not exist`)
+    throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+  }
+  ensureWithinRoot(root, parentReal)
+  const target = path.join(parentReal, path.basename(candidate))
+  try {
+    await fs.lstat(target)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new AgentToolError('FILE_NOT_FOUND', `${relative} does not exist`)
+    throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+  }
+  return { target, relative }
+}
+
+async function resolveAbsoluteDeleteTarget(absolutePath: string): Promise<string> {
+  const resolved = path.resolve(absolutePath)
+  let parentReal: string
+  try {
+    parentReal = await fs.realpath(path.dirname(resolved))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new AgentToolError('FILE_NOT_FOUND', `${absolutePath} does not exist`)
+    throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+  }
+  const target = path.join(parentReal, path.basename(resolved))
+  try {
+    await fs.lstat(target)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new AgentToolError('FILE_NOT_FOUND', `${absolutePath} does not exist`)
+    throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
+  }
+  return target
+}
+
+/** 项目内删除前探测（绝对路径同样的规则）：不存在直接报错，不静默当成功。 */
+export async function probeProjectDeletion(projectPath: string, relativePath: string): Promise<AgentDeleteProbe> {
+  const { target } = await resolveDeleteTargetInRoot(projectPath, relativePath)
+  return await probeDeleteTarget(target)
+}
+
+export async function probeAbsoluteDeletion(absolutePath: string): Promise<AgentDeleteProbe> {
+  return await probeDeleteTarget(await resolveAbsoluteDeleteTarget(absolutePath))
+}
+
+/** Windows 上目录符号链接/联接不能用 unlink 移除，退回 rmdir（只移除链接本身）。 */
+async function removeEntry(target: string, probe: AgentDeleteProbe): Promise<void> {
+  if (probe.kind === 'directory') {
+    await fs.rmdir(target)
+    return
+  }
+  if (!probe.isSymlink) {
+    await fs.unlink(target)
+    return
+  }
+  try {
+    await fs.unlink(target)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EISDIR')) {
+      try {
+        await fs.rmdir(target)
+        return
+      } catch {
+        // 退回 rmdir 也失败时抛出原始 unlink 错误，保留可读信息。
+      }
+    }
+    throw error
+  }
+}
+
+/** 删除文件或空目录；非空目录必须拒绝（递归删除只能走 run_command 的审批路径）。 */
+export async function deleteProjectEntry(projectPath: string, relativePath: string, probe: AgentDeleteProbe): Promise<void> {
+  const { target } = await resolveDeleteTargetInRoot(projectPath, relativePath)
+  await removeEntry(target, probe)
+}
+
+export async function deleteAbsoluteEntry(absolutePath: string, probe: AgentDeleteProbe): Promise<void> {
+  await removeEntry(await resolveAbsoluteDeleteTarget(absolutePath), probe)
 }
 
 function exclusionSets(exclusions: AgentExclusions): { directories: Set<string>; files: Set<string> } {

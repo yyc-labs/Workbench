@@ -1,4 +1,4 @@
-import { ArrowLeft, FilePenLine, FilePlus2, Folder, FolderTree } from 'lucide-react'
+import { ArrowLeft, FilePenLine, FilePlus2, Folder, FolderTree, Trash2 } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { LocalAgentChangeDiffResult, LocalAgentRunDetail } from '../../../shared/localAgent/types'
 import { Tooltip } from '../../components/ui/tooltip'
@@ -36,7 +36,7 @@ export function AgentChangesList({ projectId, turns, selectedThreadId, onSelect 
         <SectionEmpty icon={<FilePenLine className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />} title={t('localAgent.rail.reviewEmpty')} hint={running ? t('localAgent.rail.reviewRunning') : t('localAgent.rail.reviewEmptyHint')} />
       ) : (
         changes.map((change) => {
-          const Icon = change.kind === 'create' ? FilePlus2 : FilePenLine
+          const Icon = change.kind === 'create' ? FilePlus2 : change.kind === 'delete' ? Trash2 : FilePenLine
           return (
             <AgentFileCard
               key={change.path}
@@ -48,6 +48,11 @@ export function AgentChangesList({ projectId, turns, selectedThreadId, onSelect 
               trailing={
                 <>
                   {change.scope === 'absolute' ? <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.rail.externalTag')}</span> : null}
+                  {change.subagent ? (
+                    <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]" title={change.subagent.goal}>
+                      {t('localAgent.subagent.changeTag')}
+                    </span>
+                  ) : null}
                   {change.undone ? <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.undone')}</span> : null}
                   <span className="text-[10px] tabular-nums text-[color:var(--color-success)]">+{change.added}</span>
                   <span className="text-[10px] tabular-nums text-[color:var(--color-destructive)]">-{change.removed}</span>

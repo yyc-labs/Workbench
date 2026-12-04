@@ -1,7 +1,18 @@
 import { Check, Download, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { LocalAgentCompressionConfig, LocalAgentConfig, LocalAgentImportSource, LocalAgentModelConfig } from '../../../shared/localAgent/types'
-import { MAX_LOCAL_AGENT_CONTEXT_WINDOW, MIN_LOCAL_AGENT_CONTEXT_WINDOW } from '../../../shared/localAgent/types'
+import {
+  MAX_LOCAL_AGENT_CONTEXT_WINDOW,
+  MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS,
+  MAX_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE,
+  MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
+  MAX_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
+  MIN_LOCAL_AGENT_CONTEXT_WINDOW,
+  MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS,
+  MIN_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE,
+  MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
+  MIN_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
+} from '../../../shared/localAgent/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ModalShell } from '../../components/ModalShell'
 import { Checkbox } from '../../components/ui/checkbox'
@@ -87,7 +98,10 @@ export function SettingsLocalAgentPanel() {
   const [compressionThreshold, setCompressionThreshold] = useState(String(config.compression.thresholdPercent))
   const [compressionKeep, setCompressionKeep] = useState(String(config.compression.keepPercent))
   const [maxGlobal, setMaxGlobal] = useState(String(config.maxGlobalConcurrentRuns))
+  const [maxSubagentDepth, setMaxSubagentDepth] = useState(String(config.maxSubagentDepth))
   const [imageTokens, setImageTokens] = useState(String(config.imageTokenEstimate))
+  const [maxImagesPerMessage, setMaxImagesPerMessage] = useState(String(config.maxImagesPerMessage))
+  const [maxImagesPerRun, setMaxImagesPerRun] = useState(String(config.maxImagesPerRun))
   const [retryCount, setRetryCount] = useState(String(config.retry.maxRetries))
   const [retryIntervalSec, setRetryIntervalSec] = useState(String(Math.max(1, Math.round(config.retry.intervalMs / 1000))))
   const [trustDialogOpen, setTrustDialogOpen] = useState(false)
@@ -114,8 +128,20 @@ export function SettingsLocalAgentPanel() {
   }, [config.maxGlobalConcurrentRuns])
 
   useEffect(() => {
+    setMaxSubagentDepth(String(config.maxSubagentDepth))
+  }, [config.maxSubagentDepth])
+
+  useEffect(() => {
     setImageTokens(String(config.imageTokenEstimate))
   }, [config.imageTokenEstimate])
+
+  useEffect(() => {
+    setMaxImagesPerMessage(String(config.maxImagesPerMessage))
+  }, [config.maxImagesPerMessage])
+
+  useEffect(() => {
+    setMaxImagesPerRun(String(config.maxImagesPerRun))
+  }, [config.maxImagesPerRun])
 
   useEffect(() => {
     setRetryCount(String(config.retry.maxRetries))
@@ -268,15 +294,33 @@ export function SettingsLocalAgentPanel() {
   }
 
   const commitMaxGlobal = async () => {
-    const value = Math.min(4, Math.max(1, Math.trunc(Number(maxGlobal) || config.maxGlobalConcurrentRuns)))
+    const value = Math.min(MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, Math.max(MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, Math.trunc(Number(maxGlobal) || config.maxGlobalConcurrentRuns)))
     setMaxGlobal(String(value))
     if (value !== config.maxGlobalConcurrentRuns) await persist({ ...config, maxGlobalConcurrentRuns: value })
+  }
+
+  const commitMaxSubagentDepth = async () => {
+    const value = Math.min(MAX_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, Math.max(MIN_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, Math.trunc(Number(maxSubagentDepth) || config.maxSubagentDepth)))
+    setMaxSubagentDepth(String(value))
+    if (value !== config.maxSubagentDepth) await persist({ ...config, maxSubagentDepth: value })
   }
 
   const commitImageTokens = async () => {
     const value = Math.min(8_000, Math.max(100, Math.trunc(Number(imageTokens) || config.imageTokenEstimate)))
     setImageTokens(String(value))
     if (value !== config.imageTokenEstimate) await persist({ ...config, imageTokenEstimate: value })
+  }
+
+  const commitMaxImagesPerMessage = async () => {
+    const value = Math.min(MAX_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE, Math.max(MIN_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE, Math.trunc(Number(maxImagesPerMessage) || config.maxImagesPerMessage)))
+    setMaxImagesPerMessage(String(value))
+    if (value !== config.maxImagesPerMessage) await persist({ ...config, maxImagesPerMessage: value })
+  }
+
+  const commitMaxImagesPerRun = async () => {
+    const value = Math.min(MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN, Math.max(MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN, Math.trunc(Number(maxImagesPerRun) || config.maxImagesPerRun)))
+    setMaxImagesPerRun(String(value))
+    if (value !== config.maxImagesPerRun) await persist({ ...config, maxImagesPerRun: value })
   }
 
   const persistRetry = async (patch: Partial<LocalAgentConfig['retry']>) => {
@@ -293,6 +337,64 @@ export function SettingsLocalAgentPanel() {
     const seconds = Math.min(30, Math.max(1, Math.trunc(Number(retryIntervalSec) || 3)))
     setRetryIntervalSec(String(seconds))
     if (seconds * 1000 !== config.retry.intervalMs) await persistRetry({ intervalMs: seconds * 1000 })
+  }
+
+  const visionModels = config.models.filter((model) => model.supportsVision === true)
+  const textModels = config.models.filter((model) => model.supportsVision !== true)
+
+  const renderModelCard = (model: LocalAgentModelConfig) => {
+    const active = config.activeModelId === model.id
+    const enabled = model.enabled !== false
+    return (
+      <div key={model.id} className={`flex flex-wrap items-center gap-3 rounded-[18px] border px-4 py-3 ${active ? 'border-[color:var(--color-primary)]/30 bg-[color:var(--color-card)]' : 'border-[color:var(--color-border)] bg-[color:var(--color-card)]/50'}`}>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate text-sm font-medium text-[color:var(--color-foreground)]">{model.name || model.model || model.id}</span>
+            <span className="rounded-full bg-[color:var(--color-accent)] px-1.5 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{model.protocol}</span>
+            {model.source && model.source !== 'manual' ? <span className="rounded-full bg-[color:var(--color-primary)]/10 px-1.5 py-0.5 text-[10px] text-[color:var(--color-primary)]">{model.source === 'import-gateway' ? 'gateway' : 'ai-commit'}</span> : null}
+            {active ? <span className="rounded-full bg-[color:var(--color-success)]/15 px-1.5 py-0.5 text-[10px] text-[color:var(--color-success)]">{t('localAgent.settings.active')}</span> : null}
+            {!enabled ? <span className="rounded-full bg-[color:var(--color-accent)] px-1.5 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.disabled')}</span> : null}
+          </div>
+          <div className="mt-0.5 truncate font-mono text-[11px] text-[color:var(--color-muted-foreground)]">
+            {model.baseUrl} · {model.model || '—'}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            className="inline-flex h-7 items-center rounded-full px-2 text-[11px] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            onClick={() => {
+              if (!active) void handleSetActive(model.id)
+            }}
+            disabled={active}
+          >
+            <Check className="mr-1 h-3 w-3" />
+            {t('localAgent.settings.setActive')}
+          </button>
+          <button type="button" className="inline-flex h-7 items-center rounded-full px-2 text-[11px] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={() => void handleToggleEnabled(model)}>
+            {enabled ? t('localAgent.settings.disabled') : t('localAgent.settings.enabled')}
+          </button>
+          <button
+            type="button"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+            onClick={() => openEdit(model)}
+            title={t('localAgent.settings.editModel')}
+            aria-label={t('localAgent.settings.editModel')}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-destructive)]/10 hover:text-[color:var(--color-destructive)]"
+            onClick={() => setDeleteTarget(model)}
+            title={t('localAgent.settings.delete')}
+            aria-label={t('localAgent.settings.delete')}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -343,62 +445,23 @@ export function SettingsLocalAgentPanel() {
         {config.models.length === 0 ? (
           <p className="mt-3 rounded-[16px] border border-dashed border-[color:var(--color-border)] px-4 py-6 text-center text-xs text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.modelsEmpty')}</p>
         ) : (
-          <div className="mt-3 space-y-2">
-            {config.models.map((model) => {
-              const active = config.activeModelId === model.id
-              const enabled = model.enabled !== false
-              return (
-                <div key={model.id} className={`flex flex-wrap items-center gap-3 rounded-[18px] border px-4 py-3 ${active ? 'border-[color:var(--color-primary)]/30 bg-[color:var(--color-card)]' : 'border-[color:var(--color-border)] bg-[color:var(--color-card)]/50'}`}>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-sm font-medium text-[color:var(--color-foreground)]">{model.name || model.model || model.id}</span>
-                      <span className="rounded-full bg-[color:var(--color-accent)] px-1.5 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{model.protocol}</span>
-                      {model.source && model.source !== 'manual' ? <span className="rounded-full bg-[color:var(--color-primary)]/10 px-1.5 py-0.5 text-[10px] text-[color:var(--color-primary)]">{model.source === 'import-gateway' ? 'gateway' : 'ai-commit'}</span> : null}
-                      {active ? <span className="rounded-full bg-[color:var(--color-success)]/15 px-1.5 py-0.5 text-[10px] text-[color:var(--color-success)]">{t('localAgent.settings.active')}</span> : null}
-                      {!enabled ? <span className="rounded-full bg-[color:var(--color-accent)] px-1.5 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.disabled')}</span> : null}
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-[color:var(--color-muted-foreground)]">
-                      {model.baseUrl} · {model.model || '—'}
-                    </div>
+          <>
+            <p className="mt-3 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.modelsCacheHint')}</p>
+            {[
+              { key: 'vision', label: t('localAgent.settings.modelsGroupVision'), models: visionModels },
+              { key: 'text', label: t('localAgent.settings.modelsGroupText'), models: textModels },
+            ]
+              .filter((group) => group.models.length > 0)
+              .map((group) => (
+                <div key={group.key} className="mt-4">
+                  <div className="flex items-baseline justify-between gap-2 px-1">
+                    <span className="text-[11px] font-semibold text-[color:var(--color-muted-foreground)]">{group.label}</span>
+                    <span className="text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{group.models.length}</span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      className="inline-flex h-7 items-center rounded-full px-2 text-[11px] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-                      onClick={() => {
-                        if (!active) void handleSetActive(model.id)
-                      }}
-                      disabled={active}
-                    >
-                      <Check className="mr-1 h-3 w-3" />
-                      {t('localAgent.settings.setActive')}
-                    </button>
-                    <button type="button" className="inline-flex h-7 items-center rounded-full px-2 text-[11px] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={() => void handleToggleEnabled(model)}>
-                      {enabled ? t('localAgent.settings.disabled') : t('localAgent.settings.enabled')}
-                    </button>
-                    <button
-                      type="button"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-                      onClick={() => openEdit(model)}
-                      title={t('localAgent.settings.editModel')}
-                      aria-label={t('localAgent.settings.editModel')}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-destructive)]/10 hover:text-[color:var(--color-destructive)]"
-                      onClick={() => setDeleteTarget(model)}
-                      title={t('localAgent.settings.delete')}
-                      aria-label={t('localAgent.settings.delete')}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                  <div className="mt-2 space-y-2">{group.models.map(renderModelCard)}</div>
                 </div>
-              )
-            })}
-          </div>
+              ))}
+          </>
         )}
         {modelOptions.length === 0 ? <p className="mt-2 text-[11px] text-[color:var(--color-warning)]">{t('localAgent.settings.noModelsHint')}</p> : null}
         {modelOptions.length > 1 ? (
@@ -459,8 +522,8 @@ export function SettingsLocalAgentPanel() {
             <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.maxGlobalRuns')}</span>
             <Input
               type="number"
-              min={1}
-              max={4}
+              min={MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS}
+              max={MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS}
               value={maxGlobal}
               onChange={(event) => setMaxGlobal(event.target.value)}
               onBlur={() => {
@@ -555,6 +618,46 @@ export function SettingsLocalAgentPanel() {
       </section>
 
       <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.subagentTitle')}</h3>
+        <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.subagentNote')}</p>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.maxSubagentDepth')}</span>
+            <Input
+              type="number"
+              min={MIN_LOCAL_AGENT_MAX_SUBAGENT_DEPTH}
+              max={MAX_LOCAL_AGENT_MAX_SUBAGENT_DEPTH}
+              value={maxSubagentDepth}
+              onChange={(event) => setMaxSubagentDepth(event.target.value)}
+              onBlur={() => {
+                void commitMaxSubagentDepth()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitMaxSubagentDepth()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.maxSubagentDepthHint')}</span>
+          </label>
+          <div>
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.subagentModel')}</span>
+            <Select
+              ariaLabel={t('localAgent.settings.subagentModel')}
+              value={config.subagentModelId ?? ''}
+              options={[{ value: '', label: t('localAgent.settings.subagentModelFollow') }, ...modelOptions]}
+              onChange={(value) => void persist({ ...config, subagentModelId: value || undefined })}
+              textSize="xs"
+              triggerClassName="h-8 w-full text-[11px]"
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.subagentModelHint')}</span>
+          </div>
+        </div>
+        <p className="mt-3 text-[10px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.subagentFreezeHint')}</p>
+      </section>
+
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.sendWhileRunningTitle')}</h3>
         <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.sendWhileRunningNote')}</p>
         <div className="mt-4 quiet-control inline-flex items-center gap-1 rounded-full p-1">
@@ -572,6 +675,73 @@ export function SettingsLocalAgentPanel() {
           ))}
         </div>
         <span className="mt-2 block text-[10px] leading-5 text-[color:var(--color-muted-foreground)]">{t(config.sendWhileRunning === 'queue' ? 'localAgent.settings.sendWhileRunningQueueHint' : 'localAgent.settings.sendWhileRunningInterjectHint')}</span>
+      </section>
+
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.imagesTitle')}</h3>
+        <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.imagesNote')}</p>
+        <div className="mt-4 grid gap-4 sm:grid-cols-3">
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.maxImagesPerMessage')}</span>
+            <Input
+              type="number"
+              min={MIN_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE}
+              max={MAX_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE}
+              value={maxImagesPerMessage}
+              onChange={(event) => setMaxImagesPerMessage(event.target.value)}
+              onBlur={() => {
+                void commitMaxImagesPerMessage()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitMaxImagesPerMessage()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.maxImagesPerMessageHint')}</span>
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.maxImagesPerRun')}</span>
+            <Input
+              type="number"
+              min={MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN}
+              max={MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN}
+              value={maxImagesPerRun}
+              onChange={(event) => setMaxImagesPerRun(event.target.value)}
+              onBlur={() => {
+                void commitMaxImagesPerRun()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitMaxImagesPerRun()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.maxImagesPerRunHint')}</span>
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.imageTokenEstimate')}</span>
+            <Input
+              type="number"
+              min={100}
+              max={8000}
+              value={imageTokens}
+              onChange={(event) => setImageTokens(event.target.value)}
+              onBlur={() => {
+                void commitImageTokens()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitImageTokens()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.imageTokenEstimateHint')}</span>
+          </label>
+        </div>
       </section>
 
       <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
@@ -649,26 +819,6 @@ export function SettingsLocalAgentPanel() {
             />
             <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.compressionModelHint')}</span>
           </div>
-          <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.imageTokenEstimate')}</span>
-            <Input
-              type="number"
-              min={100}
-              max={8000}
-              value={imageTokens}
-              onChange={(event) => setImageTokens(event.target.value)}
-              onBlur={() => {
-                void commitImageTokens()
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  void commitImageTokens()
-                }
-              }}
-            />
-            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.imageTokenEstimateHint')}</span>
-          </label>
         </div>
       </section>
 

@@ -1,5 +1,5 @@
-import path from 'node:path'
 import { lstat, realpath } from 'node:fs/promises'
+import path from 'node:path'
 import { classifyFilePreviewPath } from '../../../shared/filePreviewRules'
 import type { FilePreviewKind } from '../../../shared/types'
 
@@ -22,12 +22,23 @@ export function maxFileSizeForKind(kind: FilePreviewKind): number {
   return FILE_PREVIEW_MAX_TEXT_SIZE
 }
 
-export async function resolveFilePreviewPath(filePath: string): Promise<{ resolved: string; kind: FilePreviewKind }> {
+export type FilePreviewTarget = {
+  resolved: string
+  /** 无后缀白名单命中的文件返回 null，由预览页展示「暂不支持预览」。 */
+  kind: FilePreviewKind | null
+}
+
+/** 只做路径与文件类型解析：任何普通文件（含不支持预览的类型）都能通过。 */
+export async function resolveFilePreviewTarget(filePath: string): Promise<FilePreviewTarget> {
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) throw new Error('File preview path must be absolute.')
-  const kind = filePreviewKindOfPath(filePath)
-  if (!kind) throw new Error('This file type has no preview available.')
   const resolved = await realpath(path.resolve(filePath))
   const stats = await lstat(resolved)
   if (!stats.isFile()) throw new Error('File preview path is not a regular file.')
-  return { resolved, kind }
+  return { resolved, kind: filePreviewKindOfPath(resolved) }
+}
+
+export async function resolveFilePreviewPath(filePath: string): Promise<{ resolved: string; kind: FilePreviewKind }> {
+  const target = await resolveFilePreviewTarget(filePath)
+  if (!target.kind) throw new Error('This file type has no preview available.')
+  return { resolved: target.resolved, kind: target.kind }
 }

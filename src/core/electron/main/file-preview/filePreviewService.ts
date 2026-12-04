@@ -1,10 +1,10 @@
-import path from 'node:path'
-import { dialog, shell, type BrowserWindow, type OpenDialogOptions } from 'electron'
 import { readFile, stat, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { type BrowserWindow, dialog, type OpenDialogOptions, shell } from 'electron'
 import { FILE_PREVIEW_EXTENSION_GROUPS, FILE_PREVIEW_TEXT_KINDS } from '../../../shared/filePreviewRules'
 import type { FilePreviewBinaryReadResult, FilePreviewHistoryEntry, FilePreviewKind, FilePreviewReadResult, FilePreviewWriteResult } from '../../../shared/types'
-import { maxFileSizeForKind, normalizeFilePreviewPath, resolveFilePreviewPath } from './filePreviewExtensions'
-import { FilePreviewRepository } from './filePreviewRepository'
+import { maxFileSizeForKind, normalizeFilePreviewPath, resolveFilePreviewPath, resolveFilePreviewTarget } from './filePreviewExtensions'
+import type { FilePreviewRepository } from './filePreviewRepository'
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   '.png': 'image/png',
@@ -56,10 +56,15 @@ export class FilePreviewService {
   }
 
   async read(filePath: string): Promise<FilePreviewReadResult> {
-    const { resolved, kind } = await resolveFilePreviewPath(filePath)
+    const target = await resolveFilePreviewTarget(filePath)
+    const resolved = target.resolved
+    // 白名单外仍按普通文件打开预览页，由页面展示「暂不支持预览」+ 系统打开入口。
+    const kind: FilePreviewKind = target.kind ?? 'unsupported'
     const fileStats = await stat(resolved)
-    const limit = maxFileSizeForKind(kind)
-    if (fileStats.size > limit) throw new Error(`File exceeds the ${Math.round(limit / (1024 * 1024))} MiB preview limit.`)
+    if (kind !== 'unsupported' && kind !== 'docx') {
+      const limit = maxFileSizeForKind(kind)
+      if (fileStats.size > limit) throw new Error(`File exceeds the ${Math.round(limit / (1024 * 1024))} MiB preview limit.`)
+    }
     let content: string | null = null
     if (FILE_PREVIEW_TEXT_KINDS.has(kind)) {
       const buffer = await readFile(resolved)
@@ -80,7 +85,7 @@ export class FilePreviewService {
 
   async readBinary(filePath: string): Promise<FilePreviewBinaryReadResult> {
     const { resolved, kind } = await resolveFilePreviewPath(filePath)
-    if (FILE_PREVIEW_TEXT_KINDS.has(kind)) throw new Error('Text previews should use the text read channel.')
+    if (FILE_PREVIEW_TEXT_KINDS.has(kind) || kind === 'docx') throw new Error('Text previews should use the text read channel.')
     const fileStats = await stat(resolved)
     const limit = maxFileSizeForKind(kind)
     if (fileStats.size > limit) throw new Error(`File exceeds the ${Math.round(limit / (1024 * 1024))} MiB preview limit.`)
@@ -106,7 +111,7 @@ export class FilePreviewService {
   }
 
   async openInSystem(filePath: string): Promise<boolean> {
-    const { resolved } = await resolveFilePreviewPath(filePath)
+    const { resolved } = await resolveFilePreviewTarget(filePath)
     const error = await shell.openPath(resolved)
     return !error
   }

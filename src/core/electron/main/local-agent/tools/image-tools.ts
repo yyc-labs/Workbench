@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN } from '../../../../shared/localAgent/types'
 import { resolveFileAccess } from '../file-access'
 import { resolveReadableFilePath } from '../file-ops'
 import { imageFormatFromPath, inspectImageHeader, MAX_SOURCE_IMAGE_BYTES, MAX_SOURCE_IMAGE_PIXELS, mimeTypeForImageFormat } from '../image-format'
@@ -8,8 +9,8 @@ import { AgentToolError } from '../path-utils'
 import type { LocalAgentAppToolResult } from '../protocol'
 import type { BuiltinToolResult } from './file-tools'
 
-/** 每个 run 通过 read_image 真正注入上下文的图片上限（重复读取不计数）。 */
-export const MAX_IMAGES_PER_RUN = 6
+/** 默认每 run 注入图片上限（重复读取不计数）；设置可覆盖。 */
+export const MAX_IMAGES_PER_RUN = DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN
 /** 注入图片的输出字节总量上限：6 张大图也不至于把请求体撑爆。 */
 export const MAX_IMAGE_TOTAL_BYTES = 8 * 1024 * 1024
 /** 浏览器截图独立预算：每轮最多 8 张、共 8MB（不占 read_image 的 6 张额度）。 */
@@ -21,6 +22,8 @@ export interface AgentImageAccess {
   injectedHashes: Set<string>
   usedCount: number
   usedBytes: number
+  /** 当前上限（可在运行中热更新）；缺省用 MAX_IMAGES_PER_RUN。 */
+  getMaxImagesPerRun?: () => number
   /** 浏览器截图预算（独立于 read_image 的张数/字节额度）。 */
   screenshotCount: number
   screenshotBytes: number
@@ -93,8 +96,9 @@ export async function readImage(projectPath: string, args: Record<string, unknow
       data: { ok: true, path: label, duplicate: true },
     }
   }
-  if (access.usedCount >= MAX_IMAGES_PER_RUN) {
-    throw new AgentToolError('REJECTED', `image budget reached (${MAX_IMAGES_PER_RUN} per run); ask the user to attach the remaining images to a message instead`)
+  const maxImagesPerRun = access.getMaxImagesPerRun?.() ?? MAX_IMAGES_PER_RUN
+  if (access.usedCount >= maxImagesPerRun) {
+    throw new AgentToolError('REJECTED', `image budget reached (${maxImagesPerRun} per run); ask the user to attach the remaining images to a message instead`)
   }
 
   const result = await context.callAppTool('app_read_image', { path: absolute, allowedAbsolutePaths: [...context.readableAbsolutePaths] })
@@ -115,7 +119,7 @@ export async function readImage(projectPath: string, args: Record<string, unknow
   return {
     ok: true,
     summary: `Read image ${label} (${data.width}×${data.height})`,
-    detail: `${label}\n${data.width}×${data.height} · ${Math.max(1, Math.round(data.bytes / 1024))}KB · images ${access.usedCount}/${MAX_IMAGES_PER_RUN}`,
+    detail: `${label}\n${data.width}×${data.height} · ${Math.max(1, Math.round(data.bytes / 1024))}KB · images ${access.usedCount}/${maxImagesPerRun}`,
     data: { ok: true, path: label, width: data.width, height: data.height, mimeType },
     image: { path: imagePath, label, mimeType, width: data.width, height: data.height, sha256: contentHash },
   }

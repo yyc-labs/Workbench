@@ -47,6 +47,19 @@ export async function ensureBrowserAgentProfile(profilePath: string): Promise<vo
   await mkdir(profilePath, { recursive: true })
 }
 
+/** 用户是否在该 profile 里开启了 Chromium 自带的“恢复上次会话”。 */
+export async function readNativeSessionRestore(profilePath: string): Promise<boolean> {
+  for (const filePath of [join(profilePath, 'Default', 'Preferences'), join(profilePath, 'Preferences')]) {
+    try {
+      const parsed = JSON.parse(await readFile(filePath, 'utf8')) as { session?: { restore_on_startup?: unknown } }
+      if (parsed?.session?.restore_on_startup === 1) return true
+    } catch {
+      // 文件不存在或损坏：继续看下一个候选位置。
+    }
+  }
+  return false
+}
+
 export async function readEdgeSession(userDataPath: string): Promise<EdgeSessionRecord | null> {
   try {
     const raw = await readFile(resolveBrowserAgentSessionPath(userDataPath), 'utf8')
@@ -143,7 +156,22 @@ export function resolveBrowserExecutable(explicitPath?: string): string | null {
 }
 
 export function buildAgentEdgeArgs(input: { port: number; profilePath: string; headless: boolean }): string[] {
-  return ['--new-window', '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${input.port}`, `--user-data-dir=${input.profilePath}`, `--disk-cache-size=${CACHE_DIR_SIZE_BYTES}`, ...(input.headless ? ['--headless=new'] : [])]
+  return [
+    '--new-window',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--hide-crash-restore-bubble',
+    '--remote-debugging-address=127.0.0.1',
+    `--remote-debugging-port=${input.port}`,
+    `--user-data-dir=${input.profilePath}`,
+    `--disk-cache-size=${CACHE_DIR_SIZE_BYTES}`,
+    // 窗口最小化/被遮挡时不要节流渲染与计时器，否则 Playwright 的 visible/stable 检查会一直超时。
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    '--disable-features=CalculateNativeWinOcclusion',
+    ...(input.headless ? ['--headless=new'] : []),
+  ]
 }
 
 export async function findFreeLoopbackPort(): Promise<number> {

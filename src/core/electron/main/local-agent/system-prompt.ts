@@ -5,14 +5,20 @@ import { buildLocalAgentToolPromptSection } from './tools/specs'
 const MAX_AGENTS_MD_CHARS = 16_000
 const MAX_OVERVIEW_ENTRIES = 200
 
-async function readProjectAgentsRules(projectPath: string): Promise<string | null> {
+function normalizeAgentsMd(content: string | null | undefined): string | null {
+  if (content === undefined || content === null) return null
+  // 统一换行，避免仅 CRLF/LF 差异就触发一次“规则更新”。
+  const trimmed = content.replace(/\r\n?/g, '\n').trim()
+  if (!trimmed) return null
+  return trimmed.length > MAX_AGENTS_MD_CHARS ? `${trimmed.slice(0, MAX_AGENTS_MD_CHARS)}\n… (truncated)` : trimmed
+}
+
+/** 读取并规范化项目 AGENTS.md；主进程派发与 worker 重建共用同一份内容口径。 */
+export async function readProjectAgentsMd(projectPath: string): Promise<string | null> {
   for (const fileName of ['AGENTS.md', 'AGENT.md']) {
     try {
       const state = await readTextState(projectPath, fileName)
-      if (state && state.content.trim()) {
-        const content = state.content.trim()
-        return content.length > MAX_AGENTS_MD_CHARS ? `${content.slice(0, MAX_AGENTS_MD_CHARS)}\n… (truncated)` : content
-      }
+      if (state) return normalizeAgentsMd(state.content)
     } catch {
       // ignore missing or unreadable rule files
     }
@@ -37,8 +43,9 @@ async function buildProjectOverview(projectPath: string, exclusions: AgentExclus
   }
 }
 
-export async function buildLocalAgentSystemPrompt(projectPath: string, exclusions?: AgentExclusions, shellLabel?: string, options?: { supportsVision?: boolean; browserEnabled?: boolean; skillsRoot?: string | null }): Promise<string> {
-  const rules = await readProjectAgentsRules(projectPath)
+export async function buildLocalAgentSystemPrompt(projectPath: string, exclusions?: AgentExclusions, shellLabel?: string, options?: { supportsVision?: boolean; browserEnabled?: boolean; allowSubagent?: boolean; allowAskUser?: boolean; skillsRoot?: string | null; agentsMdContent?: string | null }): Promise<string> {
+  // undefined = 重新读磁盘；null/空串 = 明确没有规则（重建快照时由调用方传入）。
+  const rules = options?.agentsMdContent !== undefined ? normalizeAgentsMd(options.agentsMdContent) : await readProjectAgentsMd(projectPath)
   const overview = exclusions ? await buildProjectOverview(projectPath, exclusions) : null
   const supportsVision = options?.supportsVision === true
   const skills = await readLocalAgentSkillCatalog(options?.skillsRoot ?? null)
@@ -67,10 +74,17 @@ export async function buildLocalAgentSystemPrompt(projectPath: string, exclusion
         ]
       : []),
     '',
-    '- Writes inside the project or home directory proceed directly; writes elsewhere (system directories, other drives) require user approval, and .git internals are limited to hooks/, info/, config and description. Never write into directories excluded by project settings. Do not print secrets or API keys.',
+    '- Writes inside the project, the home directory or the system temp directory proceed directly; writes elsewhere (system directories, other drives) require user approval, and .git internals are limited to hooks/, info/, config and description. Never write into directories excluded by project settings. Do not print secrets or API keys.',
     '',
     'Tool rules (generated from the tool registry):',
-    buildLocalAgentToolPromptSection(supportsVision, options?.browserEnabled === true),
+    buildLocalAgentToolPromptSection(supportsVision, options?.browserEnabled === true, options?.allowSubagent !== false, options?.allowAskUser !== false),
+    '',
+    'Concurrent runs and file conflicts:',
+    '- Other runs of this project, the user’s editor, git operations and formatters share the same working tree. There are no locks: each write is checked against the sha you read, and a mismatch returns FILE_CHANGED (create returns FILE_EXISTS).',
+    '- On a conflict, re-read the file and compare it with the version you last saw: where did the other side change text, and does that fall inside the region this task is editing?',
+    '- If the change is outside the region this task edits and your edit still applies cleanly: apply only your own task edit, leave the external change untouched (do not revert, fix, merge or discard it, even if it looks wrong), and report it in the final summary instead of interrupting the run. Every decision about that change belongs to the user.',
+    '- If the change touches a file this task is meant to modify, or overlaps your edit: never re-apply silently and never overwrite content you have not read — call ask_user. State the file, what changed externally and the edit you still need, and offer concrete choices (apply my edit on top of the new content / keep the new content and drop my edit / skip this file / stop so the user can explain). The run pauses until the user answers.',
+    '- If the same file conflicts again right after you re-read it, another writer is active on it: stop retrying and ask the user.',
     '',
     'Behaviour:',
     '- Batch independent read-only calls (list/read/search and app read tools) in a single response so they run in parallel.',
@@ -83,6 +97,14 @@ export async function buildLocalAgentSystemPrompt(projectPath: string, exclusion
     '- When the task is complete, answer with a concise summary of what changed and any follow-up the user should know. Reply in the user’s language.',
     '- If you cannot complete a step, explain the blocker instead of silently stopping.',
   ]
+  // 固定规则全部在前；项目自带的 AGENTS.md 快照放最后（会话内可能变化的内容尽量靠下）。
+  sections.push(
+    '',
+    'AGENTS.md updates:',
+    '- The AGENTS.md rules embedded in this system prompt are the snapshot taken when this conversation started.',
+    '- Later user messages may carry an "AGENTS.md update" block. Treat it as authoritative project configuration: apply updates in order, and the latest version wins, including rules it removes.',
+    '- Do not keep following a rule that a later update replaced or removed.',
+  )
   if (rules) {
     sections.push('', 'Project rules from AGENTS.md (follow them):', rules)
   }

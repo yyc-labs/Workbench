@@ -367,28 +367,47 @@ export function FileViewerShell({ title, actions, children, canFullscreen = true
   )
 }
 
-type FileViewerOpenButtonProps = {
-  projectPath: string
-  relativePath: string
-  /** 只显示图标（右 rail 等窄头部用），文案退到 tooltip。 */
-  iconOnly?: boolean
-}
+type FileViewerOpenButtonProps =
+  | {
+      projectPath: string
+      relativePath: string
+      filePath?: undefined
+      iconOnly?: boolean
+    }
+  | {
+      /** 全局文件预览（/preview）里的绝对路径：不在项目根目录内，直接交给系统打开。 */
+      filePath: string
+      projectPath?: undefined
+      relativePath?: undefined
+      iconOnly?: boolean
+    }
 
 /**
  * Opens the underlying project file with the system default application.
  * On failure a restrained inline error is shown next to the button.
  */
-export function FileViewerOpenButton({ projectPath, relativePath, iconOnly = false }: FileViewerOpenButtonProps) {
+export function FileViewerOpenButton(props: FileViewerOpenButtonProps) {
   const { t } = useI18n()
+  const { iconOnly = false } = props
+  const displayPath = props.filePath ?? props.relativePath
   const [error, setError] = useState<string | null>(null)
 
   const handleOpen = async () => {
     setError(null)
-    const result = await window.electronAPI.openProjectFilePath(projectPath, relativePath)
+    if (props.filePath) {
+      const ok = await window.electronAPI.openFilePreviewInSystem(props.filePath)
+      if (!ok) {
+        const message = t('codeWorkspace.previewOpenFailed')
+        setError(message)
+        console.warn(`[file-preview] failed to open "${displayPath}" with system app: ${message}`)
+      }
+      return
+    }
+    const result = await window.electronAPI.openProjectFilePath(props.projectPath ?? '', props.relativePath ?? '')
     if (!result.ok) {
       const message = result.error || t('codeWorkspace.previewOpenFailed')
       setError(message)
-      console.warn(`[file-preview] failed to open "${relativePath}" with system app: ${message}`)
+      console.warn(`[file-preview] failed to open "${displayPath}" with system app: ${message}`)
     }
   }
 

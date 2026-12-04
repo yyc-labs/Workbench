@@ -1,4 +1,8 @@
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 import { app, BrowserWindow, nativeTheme, type Rectangle, screen } from 'electron'
+import { isPreviewableFilePath } from '../../shared/filePreviewRules'
+import type { LocalAgentOpenThreadRequest } from '../../shared/localAgent/types'
 import { projectIdFromPath } from '../../shared/rules'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
 import type { BrowserScreenshotViewerPayload, Capability, ProjectFileExternalChangeEvent, ProjectTreeChangedEvent, TranscriptCaptureInitialText, TranscriptFilesChangedEvent, TranscriptImportedEvent } from '../../shared/types'
@@ -42,6 +46,7 @@ import { BROWSER_SCREENSHOT_DOCK_SIZE, BROWSER_SCREENSHOT_WINDOW_HEIGHT, BROWSER
 import { createTranscriptCaptureWindow, TRANSCRIPT_CAPTURE_WINDOW_HEIGHT, TRANSCRIPT_CAPTURE_WINDOW_WIDTH } from './window/createTranscriptCaptureWindow'
 import { applyWindowBackground, createWindow } from './window/createWindow'
 import { registerGlobalShortcuts, unregisterGlobalShortcuts } from './window/globalShortcuts'
+import { ensureWindowsNotificationShortcut, resolveWindowsAppUserModelId } from './window/notificationIdentity'
 import { captureTranscriptCaptureInitialText, readTranscriptCaptureClipboardText } from './window/transcriptCaptureSelection'
 import { registerWebContentsSecurityPolicy } from './window/webContentsSecurity'
 import { ensureWindowVisible } from './window/windowFocus'
@@ -107,6 +112,7 @@ const services = createAppServices({
   },
   getRunTaskService: () => runTaskService,
   navigateMainWindow,
+  openApprovalTarget: routeApprovalTarget,
   ensureWindowVisible: () => {
     ensureWindowVisible(mainWindow)
   },
@@ -219,6 +225,11 @@ function createMainWindow(): void {
   })
 
   processManager?.setOutputWindow(mainWindow)
+
+  // 审批/提问触发的任务栏闪烁在窗口获得焦点后停止（Windows 一般会自动停，这里显式兜底）。
+  mainWindow.on('focus', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(false)
+  })
 
   if (shouldUseTrayLifecycle) {
     mainWindow.on('close', (event) => {
@@ -651,10 +662,12 @@ function hasAppViewWindow(viewPath: string): Promise<boolean> {
 /**
  * 全局文件预览打开请求的路由：优先送到已存在的预览独立窗口，否则回落到主窗口。
  * 事件定向送达后立即清空待处理路径，避免主窗口后续挂载预览页面时重复消费造成双开。
+ * 拖拽落点已按文件系统类型校验过是普通文件，因此允许不支持的格式进入预览页（显示「暂不支持预览」）。
  */
-function routeFilePreviewOpenRequest(filePath: string): void {
-  if (!parseFilePreviewOpenRequest([filePath])) return
-  filePreviewOpenRequestStore.setFromArgv([filePath])
+function routeFilePreviewOpenRequest(filePath: string, options: { allowUnsupported?: boolean } = {}): void {
+  if (!filePath || !path.isAbsolute(filePath) || !existsSync(filePath)) return
+  if (!options.allowUnsupported && !isPreviewableFilePath(filePath)) return
+  filePreviewOpenRequestStore.set(filePath)
 
   const previewViewWindow = appViewWindows.get('/preview')
   if (previewViewWindow && !previewViewWindow.isDestroyed() && !previewViewWindow.webContents.isLoading()) {
@@ -726,6 +739,27 @@ function navigateMainWindow(pathname: string): void {
   }
 
   send()
+}
+
+/**
+ * 审批/提问的「去处理」路由：独立 Agents 窗口开着就聚焦并把目标会话送过去；
+ * 否则回到主窗口——有项目走项目内 Agent 页，没有项目（demo/全局）走 /agents。
+ */
+function routeApprovalTarget(target: LocalAgentOpenThreadRequest): void {
+  const agentsWindow = appViewWindows.get('/agents')
+  if (agentsWindow && !agentsWindow.isDestroyed()) {
+    ensureWindowVisible(agentsWindow)
+    const send = () => {
+      if (!agentsWindow.isDestroyed()) agentsWindow.webContents.send(IPC.APPROVAL_OPEN_THREAD_EVENT, target)
+    }
+    if (agentsWindow.webContents.isLoading()) {
+      agentsWindow.webContents.once('did-finish-load', send)
+      return
+    }
+    send()
+    return
+  }
+  navigateMainWindow(target.projectId ? `/project/${target.projectId}/agent` : '/agents')
 }
 
 function openMainWindowFromTray(): void {
@@ -866,12 +900,16 @@ registerAppLifecycle(app, {
 
 // ── startup ──────────────────────────────────────────────
 
-if (process.platform === 'win32' && app.isPackaged) {
-  app.setAppUserModelId('com.yaoyuchen.yyc')
+// Windows 通知身份必须在 ready 前设定；dev 用独立 AUMID，避免和安装版的通知分组混在一起。
+if (process.platform === 'win32') {
+  app.setAppUserModelId(resolveWindowsAppUserModelId())
 }
 
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return
+
+  // 只有隐藏到托盘时系统通知才有意义：开始菜单快捷方式决定 toast 是否能弹横幅。
+  ensureWindowsNotificationShortcut()
 
   // 早期安装包抢注了 cmd/html/图片等的系统默认关联，启动时静默修复回原生行为；
   // 同时把本应用注册为这些后缀「打开方式」的候选（不抢默认双击）。
@@ -964,6 +1002,7 @@ app.whenReady().then(async () => {
               runtimeService,
               processPortService,
               runTaskService,
+              openApprovalTarget: routeApprovalTarget,
               emitRunTaskProgress,
               learningService,
               skillService,

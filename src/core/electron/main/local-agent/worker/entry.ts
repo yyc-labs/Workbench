@@ -20,12 +20,12 @@ function post(message: LocalAgentWorkerToMain): void {
   parentPort?.postMessage(message)
 }
 
-/** app 工具在主进程执行：发请求并等待结果。 */
-function callAppTool(name: string, args: Record<string, unknown>): Promise<LocalAgentAppToolResult> {
+/** app 工具在主进程执行：发请求并等待结果；带上调用方 run/thread 与浏览器 scope，供并发运行归属。 */
+function callAppTool(name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string }): Promise<LocalAgentAppToolResult> {
   return new Promise<LocalAgentAppToolResult>((resolve) => {
     const callId = randomUUID()
     pendingAppToolCalls.set(callId, { resolve })
-    post({ type: 'app-tool-call', callId, name, args })
+    post({ type: 'app-tool-call', callId, runId: context.runId, threadId: context.threadId, ...(context.browserScopeId ? { browserScopeId: context.browserScopeId } : {}), name, args })
   })
 }
 
@@ -130,7 +130,7 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
       return
     }
     case 'policy-update': {
-      runtime?.updatePolicy(message.runId, message.policy, message.retry)
+      runtime?.updatePolicy(message.runId, message.policy, message.retry, message.runtime, message.images)
       return
     }
     case 'approval-response': {

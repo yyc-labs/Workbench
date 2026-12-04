@@ -7,6 +7,12 @@ export interface ApprovalContext {
   projectId?: string
   runId?: string
   threadId?: string
+  /** kind='file-write' 的操作类型：写入或删除，决定审批文案。 */
+  fileOperation?: 'write' | 'delete'
+  /** 删除无法备份（二进制/超大/链接）时为 true，提示不可撤销。 */
+  permanent?: boolean
+  /** 该审批由子 Agent 发起时的归属信息，界面据此标注来源。 */
+  subagent?: { callId: string; goal: string; depth: number }
 }
 
 export interface ApprovalQuestion {

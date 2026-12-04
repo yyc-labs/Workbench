@@ -1,11 +1,13 @@
-import { FilePenLine, FilePlus2, FolderTree, Layers } from 'lucide-react'
+import { Bot, FilePenLine, FilePlus2, FolderTree, Layers, SquareTerminal, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
+import type { ShellPoolSlotSnapshot } from '../../../shared/shellPool'
 import type { RequirementSummary } from '../../../shared/types/requirement'
 import { SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { useI18n } from '../../i18n'
 import { AgentOverviewRail } from './AgentOverviewRail'
 import { renderAgentRequirementRailItems } from './AgentRequirementRail'
+import { AgentShellRail } from './AgentShellRail'
 import { type AgentWorkspaceFilesFocusRequest, AgentWorkspaceFilesRail } from './AgentWorkspaceFilesRail'
 import { aggregateSessionChanges } from './agentRail.changes'
 import type { AgentRailTab } from './agentRailTab'
@@ -27,13 +29,14 @@ type AgentRightRailProps = {
   onFilesFocusConsumed?: (token: number) => void
 }
 
-/** Agent 右栏功能区：概览（需求/产出/审阅三分区）与工作区文件。 */
+/** Agent 右栏功能区：概览（需求/产出/审阅三分区）、工作区文件与实时 Shell 池。 */
 export function AgentRightRail({ tab, onTabChange, projectId, projectPath, turns, selectedThreadId, modelId, dispatchBlockedHint, onOpenThread, onOpenPage, filesFocusRequest = null, onFilesFocusConsumed }: AgentRightRailProps) {
   const { t } = useI18n()
 
   const tabs: Array<{ value: AgentRailTab; label: string; icon: ReactNode }> = [
     { value: 'overview', label: t('localAgent.rail.tabOverview'), icon: <Layers className="h-3.5 w-3.5" strokeWidth={1.8} /> },
     { value: 'files', label: t('localAgent.rail.tabFiles'), icon: <FolderTree className="h-3.5 w-3.5" strokeWidth={1.8} /> },
+    { value: 'shell', label: t('localAgent.rail.tabShell'), icon: <SquareTerminal className="h-3.5 w-3.5" strokeWidth={1.8} /> },
   ]
 
   return (
@@ -62,6 +65,7 @@ export function AgentRightRail({ tab, onTabChange, projectId, projectPath, turns
       <div className="min-h-0 flex-1">
         {tab === 'overview' ? <AgentOverviewRail key={`${projectId}:${selectedThreadId ?? 'none'}`} projectId={projectId} projectPath={projectPath} turns={turns} selectedThreadId={selectedThreadId} modelId={modelId} dispatchBlockedHint={dispatchBlockedHint} onOpenThread={onOpenThread} onOpenPage={onOpenPage} /> : null}
         {tab === 'files' ? <AgentWorkspaceFilesRail key={projectId} projectId={projectId} projectPath={projectPath} focusRequest={filesFocusRequest} onFocusConsumed={onFilesFocusConsumed} /> : null}
+        {tab === 'shell' ? <AgentShellRail projectId={projectId} /> : null}
       </div>
     </section>
   )
@@ -72,15 +76,25 @@ type CollapsedRailItemsInput = {
   requirementItems: RequirementSummary[]
   turns: LocalAgentRunDetail[]
   projectId: string
+  /** 当前项目的常驻 Agent shell slots；Shell tab 折叠时显示前几个。 */
+  shellSlots?: readonly ShellPoolSlotSnapshot[]
   onExpand: () => void
 }
 
 /**
- * 折叠轨条目：概览按「需求 → 产出 → 审阅」聚合（各区带自己的色系），最多 8 条。
+ * 折叠轨条目：概览按「需求 → 产出 → 审阅」聚合（各区带自己的色系），最多 8 条；
+ * Shell tab 列出前 3 个 slot。
  * 必须返回元素数组而不是组件节点——空列表要让 CollapsedSidebarRail 真的数到 0，只留展开按钮卡。
  */
-export function renderAgentRightRailCollapsedItems({ tab, requirementItems, turns, projectId, onExpand }: CollapsedRailItemsInput): ReactNode[] {
+export function renderAgentRightRailCollapsedItems({ tab, requirementItems, turns, projectId, shellSlots = [], onExpand }: CollapsedRailItemsInput): ReactNode[] {
   if (tab === 'files') return []
+  if (tab === 'shell') {
+    return shellSlots.slice(0, 3).map((slot) => (
+      <SidebarRailItem key={slot.slotKey} label={`${slot.shell} #${slot.slotId}`} tooltipSide="left" onClick={onExpand}>
+        <Bot className={`h-3.5 w-3.5 ${slot.status === 'busy' ? 'text-[color:var(--color-primary)]' : slot.status === 'idle' ? 'text-[color:var(--color-success)]' : 'text-[color:var(--color-warning)]'}`} strokeWidth={1.8} />
+      </SidebarRailItem>
+    ))
+  }
   const changes = aggregateSessionChanges(projectId, turns)
   const outputs = changes.filter((change) => change.kind === 'create' && !change.undone).slice(0, 3)
   const review = changes.slice(0, 2)
@@ -92,7 +106,7 @@ export function renderAgentRightRailCollapsedItems({ tab, requirementItems, turn
       </SidebarRailItem>
     )),
     ...review.map((change) => {
-      const Icon = change.kind === 'create' ? FilePlus2 : FilePenLine
+      const Icon = change.kind === 'create' ? FilePlus2 : change.kind === 'delete' ? Trash2 : FilePenLine
       return (
         <SidebarRailItem key={`rev:${change.path}`} label={change.path} tooltipSide="left" onClick={onExpand}>
           <Icon className="h-3.5 w-3.5 text-[color:var(--color-warning)]" strokeWidth={1.8} />

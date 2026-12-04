@@ -1,4 +1,4 @@
-import { FilePenLine, FilePlus2 } from 'lucide-react'
+import { FilePenLine, FilePlus2, Trash2 } from 'lucide-react'
 import type { LocalAgentRunChange } from '../../../shared/localAgent/types'
 import { ModalShell } from '../../components/ModalShell'
 import { useI18n } from '../../i18n'
@@ -23,11 +23,16 @@ export function AgentChangesDialog({ open, onClose, changes }: AgentChangesDialo
           ) : (
             <div className="space-y-1.5">
               {changes.map((change) => {
-                const Icon = change.kind === 'create' ? FilePlus2 : FilePenLine
+                const Icon = change.kind === 'create' ? FilePlus2 : change.kind === 'delete' ? Trash2 : FilePenLine
                 return (
                   <div key={`${change.seq}-${change.path}`} className="flex items-center gap-3 rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/60 px-3 py-2.5">
                     <Icon className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
                     <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[color:var(--color-foreground)]">{change.path}</span>
+                    {change.subagent ? (
+                      <span className="shrink-0 rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]" title={change.subagent.goal}>
+                        {t('localAgent.subagent.changeTag')}
+                      </span>
+                    ) : null}
                     <span className="shrink-0 text-[10px] text-[color:var(--color-success)]">{t('localAgent.changesDialog.added', { count: String(change.added) })}</span>
                     <span className="shrink-0 text-[10px] text-[color:var(--color-destructive)]">{t('localAgent.changesDialog.removed', { count: String(change.removed) })}</span>
                   </div>

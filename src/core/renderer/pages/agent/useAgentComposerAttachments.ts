@@ -2,8 +2,9 @@ import { useCallback } from 'react'
 import type { LocalAgentFileAttachment, LocalAgentImageAttachment } from '../../../shared/localAgent/types'
 import { useAgentComposerAttachmentsDraft } from '../../hooks/useAgentDraft'
 import { useI18n } from '../../i18n'
+import { useAppStore } from '../../stores/appStore'
 import { MAX_AGENT_FILES, prepareAttachedPaths, resolveProjectDragPaths } from './agentFiles'
-import { compressImageForAgent, MAX_AGENT_IMAGES } from './agentImage'
+import { compressImageForAgent } from './agentImage'
 
 type UseAgentComposerAttachmentsOptions = {
   /** 草稿桶：项目 + 会话。 */
@@ -20,13 +21,14 @@ type UseAgentComposerAttachmentsOptions = {
  */
 export function useAgentComposerAttachments({ draftKey, projectPath, setStartError }: UseAgentComposerAttachmentsOptions) {
   const { t } = useI18n()
+  const maxImages = useAppStore((s) => s.localAgentConfig.maxImagesPerMessage)
   const [attachments, setAttachments, fileAttachments, setFileAttachments] = useAgentComposerAttachmentsDraft(draftKey)
 
   const handleAttachFiles = useCallback(
     async (files: File[]) => {
-      const room = MAX_AGENT_IMAGES - attachments.length
+      const room = maxImages - attachments.length
       if (room <= 0) {
-        setStartError(t('localAgent.imageLimit', { count: String(MAX_AGENT_IMAGES) }))
+        setStartError(t('localAgent.imageLimit', { count: String(maxImages) }))
         return
       }
       const compressed = await Promise.all(files.slice(0, room).map((file) => compressImageForAgent(file)))
@@ -36,9 +38,9 @@ export function useAgentComposerAttachments({ draftKey, projectPath, setStartErr
         return
       }
       setStartError(null)
-      setAttachments((previous) => [...previous, ...accepted].slice(0, MAX_AGENT_IMAGES))
+      setAttachments((previous) => [...previous, ...accepted].slice(0, maxImages))
     },
-    [attachments.length, setStartError, t],
+    [attachments.length, maxImages, setStartError, t],
   )
 
   const handleAttachFilePaths = useCallback(

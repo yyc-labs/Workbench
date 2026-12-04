@@ -29,7 +29,7 @@ export interface LocalAgentToolContext {
   /** 本应用 local-agent 存储根目录：文件工具只读。 */
   localAgentStorageDir?: string
   /** 项目/主目录之外的写入审批；拒绝时写入直接失败。 */
-  requestFileWrite?: (input: { path: string }) => Promise<boolean>
+  requestFileWrite?: (input: { path: string; operation?: 'write' | 'delete'; permanent?: boolean }) => Promise<boolean>
   /** 写前备份：先落备份再写盘，返回改动 seq。 */
   prepareWrite?: (input: { path: string; scope: LocalAgentChangeScope; backupContent: string | null }) => Promise<number>
   /** 随包 skills 根目录；read_skill 按需读取白名单技能。 */

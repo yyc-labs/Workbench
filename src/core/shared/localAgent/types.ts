@@ -67,6 +67,14 @@ export interface LocalAgentRetryConfig {
   intervalMs: number
 }
 
+/** 运行中可热更新的子 Agent 设置：按“启动时当前设置”生效，不影响主对话冻结前缀。 */
+export interface LocalAgentRuntimeSettings {
+  browserEnabled: boolean
+  maxSubagentDepth: number
+  /** 已解析的子 Agent 模型；缺省跟随父 run 的模型。 */
+  subagentModel?: LocalAgentModelConfig
+}
+
 export interface LocalAgentConfig {
   enabled: boolean
   /** 独立维护的 Agent 模型清单；导入只复制凭据，不与网关配置联动。 */
@@ -85,8 +93,16 @@ export interface LocalAgentConfig {
   compression: LocalAgentCompressionConfig
   /** 全局同时占槽（running/waiting-approval/retrying）的 run 上限；项目内恒为 1。 */
   maxGlobalConcurrentRuns: number
+  /** 子 Agent 最大递归层数：主 Agent 为 0；0 表示禁用子 Agent。 */
+  maxSubagentDepth: number
+  /** 子 Agent 使用的模型；为空时跟随父 run 的模型。 */
+  subagentModelId?: string
   /** 单张图片在上下文估算中的 token 数（视觉模型按像素计费，这里只用于本地预算）。 */
   imageTokenEstimate: number
+  /** 用户单条消息最多可附带的图片数。 */
+  maxImagesPerMessage: number
+  /** 每个 run 内 read_image 注入上下文的图片上限（用户附带的图片同样占额度）。 */
+  maxImagesPerRun: number
   /** 网络请求级失败（未产生部分流）的自动重连次数与间隔。 */
   retry: LocalAgentRetryConfig
   /** 内置浏览器（外部 Edge + CDP）能力配置。 */
@@ -180,6 +196,50 @@ export interface LocalAgentToolInfo {
   imageWidth?: number
   imageHeight?: number
   imageLabel?: string
+  /** run_subagent：子 Agent 的目标、进度与最终报告。 */
+  subagent?: LocalAgentSubagentInfo
+}
+
+/** 子 Agent 在父工具卡上的运行摘要。 */
+export interface LocalAgentSubagentInfo {
+  callId: string
+  goal: string
+  /** 子 Agent 深度：主 Agent 为 0。 */
+  depth: number
+  steps: number
+  /** 子 Agent 当前/最近使用的工具，运行中卡片展示。 */
+  currentTool?: string
+  status: 'running' | 'success' | 'failed' | 'cancelled' | 'stalled'
+  /** 子 Agent 本次调用累计的 token 用量。 */
+  usage?: LocalAgentUsageSummary
+  /** 完整轨迹落盘位置；界面按需读取，不进入父上下文。 */
+  transcriptPath?: string
+}
+
+/** 子 Agent 完整轨迹（只读回看，不进入任何模型上下文）。 */
+export interface LocalAgentSubagentTranscript {
+  callId: string
+  goal: string
+  context?: string
+  depth: number
+  model: string
+  startedAt: number
+  endedAt?: number
+  status: 'running' | 'success' | 'failed' | 'cancelled' | 'stalled'
+  messages: LocalAgentMessage[]
+}
+
+/** 当前会话冻结的工具/提示词状态：设置变化只影响新对话，界面据此提示。 */
+export interface LocalAgentThreadPromptStatus {
+  projectId: string
+  threadId: string
+  frozen: boolean
+  frozenBrowserEnabled?: boolean
+  currentBrowserEnabled: boolean
+  frozenSubagentEnabled?: boolean
+  currentSubagentEnabled: boolean
+  /** 主对话的工具/技能设置与当前设置不一致，将在新对话生效。 */
+  changed: boolean
 }
 
 export type LocalAgentPlanStatus = 'pending' | 'in_progress' | 'done'
@@ -276,7 +336,7 @@ export interface LocalAgentChangeDiffResult {
   ok: boolean
   error?: string
   path: string
-  kind: 'create' | 'overwrite'
+  kind: 'create' | 'overwrite' | 'delete'
   /** Agent 首次写入前的内容；create 时为空串。 */
   original: string
   /** overwrite 但备份文件缺失（老 run / 清理过 userData）。 */
@@ -321,12 +381,17 @@ export interface LocalAgentRunChange {
   scope?: LocalAgentChangeScope
   /** project 为相对路径；absolute 为绝对路径。 */
   path: string
-  kind: 'create' | 'overwrite'
+  kind: 'create' | 'overwrite' | 'delete'
+  /** delete 时的条目类型：目录撤销时重建，链接无法恢复。 */
+  entryKind?: 'file' | 'directory' | 'link'
   beforeSha: string | null
+  /** delete 时为描述删除后不存在的空串。 */
   afterSha: string
   added: number
   removed: number
   at: number
+  /** 该改动由子 Agent 发起时记录来源；主 Agent 的改动没有该字段。 */
+  subagent?: { callId: string; goal: string; depth: number }
 }
 
 export interface LocalAgentRunSummary {
@@ -354,6 +419,8 @@ export interface LocalAgentRunSummary {
   contextTokens?: number | null
   /** 本次运行累计的 token 用量（含缓存/推理 token 与调用次数）；旧记录为空。 */
   usage?: LocalAgentUsageSummary
+  /** 本次运行启动的子 Agent 调用次数（含嵌套）。 */
+  subagentCount?: number
   /** 最近一次模型调用的上下文构成；上游未返回 usage 时为空。 */
   contextBreakdown?: LocalAgentContextBreakdown | null
   /** 最近一次请求实际送出的消息条数；被裁剪时小于 totalMessages。 */
@@ -363,6 +430,19 @@ export interface LocalAgentRunSummary {
   /** 本次运行触发过多少次上下文压缩。 */
   compressionCount?: number
   undoneAt?: number | null
+  /** 撤销时实际恢复的文件；下一轮派发时据此提醒模型工作区已回退。 */
+  undoReverted?: string[]
+  /** 撤销时无法恢复的文件及原因。 */
+  undoSkipped?: Array<{ path: string; reason: string }>
+  /** 该 run 送达模型时，模型已知的 AGENTS.md 版本（冻结 prompt 的增量更新基线）。 */
+  agentsMdDeliveredHash?: string
+  /** 仅在该 run 交付了新内容（更新块或重建 system）时记录。 */
+  agentsMdDeliveredContent?: string
+  /** 最近一次 Git checkpoint 恢复的时间与结果；下一轮派发时提醒模型。 */
+  checkpointRestoredAt?: number | null
+  checkpointRestoredPaths?: string[]
+  checkpointRemovedUntracked?: string[]
+  checkpointRestoreSkipped?: Array<{ path: string; reason: string }>
   /** 等待用户确认的命令；页面刷新后据此恢复审批卡。 */
   pendingApproval?: ApprovalRequest
   /** 排队序号（仅 queued 期间有意义）；重启恢复队列按它排序。 */
@@ -434,6 +514,8 @@ export type LocalAgentRunEvent =
       kind: 'status'
       projectId: string
       runId: string
+      /** 所属会话；角标按会话记未读完成，旧记录回落为 runId。 */
+      threadId?: string
       status: LocalAgentRunStatus
       step?: number
       error?: string | null
@@ -479,6 +561,12 @@ export interface LocalAgentStartRunRequest {
 }
 
 export type LocalAgentStartRunResult = { ok: true; runId: string; threadId: string } | { ok: false; error: string }
+
+/** 审批/提问 toast 的目标会话：项目为空表示全局（demo/无项目）入口。 */
+export interface LocalAgentOpenThreadRequest {
+  projectId?: string
+  threadId?: string
+}
 
 export type LocalAgentCompressErrorCode = 'active-run' | 'run-not-found' | 'no-context' | 'no-model' | 'nothing-to-compress' | 'empty-summary' | 'failed'
 
@@ -532,9 +620,12 @@ export const MAX_LOCAL_AGENT_COMPRESSION_THRESHOLD = 95
 export const DEFAULT_LOCAL_AGENT_COMPRESSION_KEEP = 20
 export const MIN_LOCAL_AGENT_COMPRESSION_KEEP = 5
 export const MAX_LOCAL_AGENT_COMPRESSION_KEEP = 50
-export const DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 2
+export const DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 4
 export const MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 1
-export const MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 4
+export const MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 12
+export const DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH = 2
+export const MIN_LOCAL_AGENT_MAX_SUBAGENT_DEPTH = 0
+export const MAX_LOCAL_AGENT_MAX_SUBAGENT_DEPTH = 6
 export const DEFAULT_LOCAL_AGENT_RETRY_MAX_RETRIES = 2
 export const MIN_LOCAL_AGENT_RETRY_MAX_RETRIES = 0
 export const MAX_LOCAL_AGENT_RETRY_MAX_RETRIES = 10
@@ -550,6 +641,13 @@ export const DEFAULT_LOCAL_AGENT_RETRY_CONFIG: LocalAgentRetryConfig = {
 export const DEFAULT_LOCAL_AGENT_IMAGE_TOKENS = 1_105
 export const MIN_LOCAL_AGENT_IMAGE_TOKENS = 100
 export const MAX_LOCAL_AGENT_IMAGE_TOKENS = 8_000
+
+export const DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE = 4
+export const MIN_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE = 1
+export const MAX_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE = 10
+export const DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN = 6
+export const MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN = 1
+export const MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN = 20
 
 export const DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG: LocalAgentCompressionConfig = {
   enabled: true,
@@ -570,7 +668,11 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   maxFileWriteBytes: DEFAULT_LOCAL_AGENT_MAX_FILE_WRITE_BYTES,
   compression: DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG,
   maxGlobalConcurrentRuns: DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS,
+  maxSubagentDepth: DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
+  subagentModelId: undefined,
   imageTokenEstimate: DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
+  maxImagesPerMessage: DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE,
+  maxImagesPerRun: DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
   retry: DEFAULT_LOCAL_AGENT_RETRY_CONFIG,
   browser: { ...DEFAULT_LOCAL_AGENT_BROWSER_CONFIG },
 }
@@ -585,8 +687,10 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'search_text', source: 'builtin', available: true, parallelizable: true },
   { name: 'ask_user', source: 'builtin', available: true },
   { name: 'update_plan', source: 'builtin', available: true },
+  { name: 'run_subagent', source: 'builtin', available: true, parallelizable: true },
   { name: 'write_file', source: 'builtin', available: true },
   { name: 'replace_in_file', source: 'builtin', available: true },
+  { name: 'delete_file', source: 'builtin', available: true },
   { name: 'run_command', source: 'builtin', available: true, requiresApproval: true },
   { name: 'app_read_requirement', source: 'app', available: true, parallelizable: true },
   { name: 'app_search_transcripts', source: 'app', available: true, parallelizable: true },
@@ -691,6 +795,8 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
   const activeModelId = requestedActive && models.some((model) => model.id === requestedActive) ? requestedActive : models[0]?.id
   const requestedFallback = normalizeOptionalString(record.fallbackModelId)
   const fallbackModelId = requestedFallback && requestedFallback !== activeModelId && models.some((model) => model.id === requestedFallback) ? requestedFallback : undefined
+  const requestedSubagentModel = normalizeOptionalString(record.subagentModelId)
+  const subagentModelId = requestedSubagentModel && models.some((model) => model.id === requestedSubagentModel) ? requestedSubagentModel : undefined
   return {
     enabled: record.enabled === false ? false : true,
     models,
@@ -703,7 +809,11 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
     maxFileWriteBytes: clampNumber(record.maxFileWriteBytes, DEFAULT_LOCAL_AGENT_MAX_FILE_WRITE_BYTES, MIN_LOCAL_AGENT_MAX_FILE_WRITE_BYTES, MAX_LOCAL_AGENT_MAX_FILE_WRITE_BYTES),
     compression: normalizeLocalAgentCompressionConfig(record.compression),
     maxGlobalConcurrentRuns: clampNumber(record.maxGlobalConcurrentRuns, DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS),
+    maxSubagentDepth: clampNumber(record.maxSubagentDepth, DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, MIN_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, MAX_LOCAL_AGENT_MAX_SUBAGENT_DEPTH),
+    subagentModelId,
     imageTokenEstimate: clampNumber(record.imageTokenEstimate, DEFAULT_LOCAL_AGENT_IMAGE_TOKENS, MIN_LOCAL_AGENT_IMAGE_TOKENS, MAX_LOCAL_AGENT_IMAGE_TOKENS),
+    maxImagesPerMessage: clampNumber(record.maxImagesPerMessage, DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE, MIN_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE, MAX_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE),
+    maxImagesPerRun: clampNumber(record.maxImagesPerRun, DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN, MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN, MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN),
     retry: normalizeLocalAgentRetryConfig(record.retry),
     browser: normalizeLocalAgentBrowserConfig(record.browser),
   }

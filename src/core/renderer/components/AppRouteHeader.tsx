@@ -66,7 +66,7 @@ export function AppRouteHeader({ title, titleTooltip, titleBadge, icon, onBack, 
   const card = renderCard?.(closeCard) ?? null
   const hasCard = Boolean(card?.start || card?.center || card?.end)
 
-  // 悬浮只负责展开；指针离开不收起，只有点击卡片以外的区域才关闭。
+  // 点击卡片以外的区域、再点触发按钮或按 Esc 时立即关闭。
   // 卡片内动作弹出的浮层（链接列表、文件快取等）用 portal 挂在 body 上，且只拦截
   // pointerdown，所以这里同样用 pointerdown 判定，避免浮层内点击时先卸载头部卡片。
   useEffect(() => {
@@ -97,10 +97,11 @@ export function AppRouteHeader({ title, titleTooltip, titleBadge, icon, onBack, 
     }
   }, [open, persistent, setOpen])
 
-  // 悬浮打开后，指针离开窗口上五分之二（或卡片及其弹出层）并停留超过 1 秒
-  // 才收起卡片；短暂穿过外部区域后又回到悬浮区则继续保留。
-  // 指针从未经过顶部区域时不触发，避免键盘打开（如 Ctrl+K）后被一次误移关闭。
+  // 悬浮打开后，指针在卡片里（含面板间空隙）或窗口上部 2/5（悬浮区）内都不进入
+  // 关闭计时；移出后停留超过 1 秒才自动收起。计时器到点时按指针当前位置再判一次，
+  // 期间回到卡片、悬浮区或卡片弹出的浮层（快捷卡、下拉菜单等）上即取消关闭。
   const hoverArmedRef = useRef(false)
+  const hoverPointRef = useRef<{ x: number; y: number } | null>(null)
   useEffect(() => {
     hoverArmedRef.current = false
     if (!open || persistent) return
@@ -112,22 +113,40 @@ export function AppRouteHeader({ title, titleTooltip, titleBadge, icon, onBack, 
       closeTimer = null
     }
 
+    // 卡片优先：指针在卡片区（含面板间空隙）里就永不进入关闭判定，与所在高度无关。
+    // 卡片容器是 pointer-events:none，只能按坐标矩形判断，看事件目标会漏掉面板间空隙。
+    const isPointInCard = (x: number, y: number) => {
+      const cardRoot = cardRef.current
+      if (!cardRoot) return false
+      const rect = cardRoot.getBoundingClientRect()
+      return rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top - 4 && y <= rect.bottom + 4
+    }
+
+    const isInsideHoverZone = (x: number, y: number, target?: EventTarget | null) => {
+      if (isPointInCard(x, y)) return true
+      // 窗口上部 2/5 视为悬浮区：指针在这里面时不启动自动收起计时。
+      if (y <= (window.innerHeight * 2) / 5) return true
+      // 卡片弹出的 body 浮层（快捷卡、搜索/下拉等）可能伸到 2/5 以下，必须带
+      // data-app-route-card-extension 才能被认作卡片的一部分；新增头部弹层时不要漏标记。
+      return target instanceof Element && Boolean(target.closest('[data-app-route-card-extension], [role="menu"], [role="listbox"]'))
+    }
+
     const onPointerMove = (event: PointerEvent) => {
-      const target = event.target
-      const insideCard = target instanceof Element && Boolean(target.closest('.app-route-card'))
-      if (insideCard || event.clientY <= (window.innerHeight * 2) / 5) {
+      hoverPointRef.current = { x: event.clientX, y: event.clientY }
+      if (isInsideHoverZone(event.clientX, event.clientY, event.target)) {
         hoverArmedRef.current = true
         clearCloseTimer()
         return
       }
-      if (!hoverArmedRef.current) return
-      // 卡片按钮弹出的浮层（链接列表、快捷操作等）虽在页面中部，仍属悬浮态。
-      if (target instanceof Element && target.closest('[data-app-route-card-extension], [role="menu"], [role="listbox"]')) {
-        clearCloseTimer()
-        return
-      }
-      if (closeTimer) return
-      closeTimer = setTimeout(() => setOpen(false), 1000)
+      // 指针从未进入过悬浮区时不计时：避免键盘打开（如 Ctrl+K）后被一次误移就关掉。
+      if (!hoverArmedRef.current || closeTimer) return
+      closeTimer = setTimeout(() => {
+        closeTimer = null
+        // 到点时按指针当前实际位置再判一次，避免计时期间指针已回到卡片/悬浮区仍被关闭。
+        const point = hoverPointRef.current
+        if (point && isInsideHoverZone(point.x, point.y, document.elementFromPoint(point.x, point.y))) return
+        setOpen(false)
+      }, 1000)
     }
 
     window.addEventListener('pointermove', onPointerMove, { passive: true })

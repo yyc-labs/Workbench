@@ -11,15 +11,16 @@ import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
 import type { FilePreviewDisplayMode } from '../../stores/appStore.filePreviewSlice'
 import { splitMarkdownFrontmatterRaw } from '../code/code.frontmatterParser'
-import { FilePreviewCodeSurface, FilePreviewCsvSurface, FilePreviewHtmlSurface, FilePreviewImageSurface, FilePreviewMediaSurface, FilePreviewPdfSurface, useFilePreviewBinarySource, type FilePreviewCodeSurfaceHandle } from './filePreviewViewers'
+import { FileDocxViewer } from '../code/viewers/docx/FileDocxViewer'
 import { FilePreviewFindBar } from './FilePreviewFindBar'
+import { FilePreviewCodeSurface, type FilePreviewCodeSurfaceHandle, FilePreviewCsvSurface, FilePreviewHtmlSurface, FilePreviewImageSurface, FilePreviewMediaSurface, FilePreviewPdfSurface, useFilePreviewBinarySource } from './filePreviewViewers'
 import { MarkdownDocumentReadOnlyPreview } from './MarkdownDocumentReadOnlyPreview'
 import { MarkdownDocumentRichEditorLazy } from './MarkdownDocumentRichEditor.lazy'
 import { MarkdownDocumentSourceEditor } from './MarkdownDocumentSourceEditor'
 import { MarkdownFormatCascader } from './MarkdownFormatCascader'
 import { MarkdownFrontmatterMetaEditor } from './MarkdownFrontmatterMetaEditor'
-import { getMarkdownDocumentSelectionContext } from './markdownDocumentCommands'
-import { useFilePreviewFind, type FilePreviewFindTarget } from './useFilePreviewFind'
+import type { getMarkdownDocumentSelectionContext } from './markdownDocumentCommands'
+import { type FilePreviewFindTarget, useFilePreviewFind } from './useFilePreviewFind'
 import { useMarkdownDocumentScrollSync } from './useMarkdownDocumentScrollSync'
 
 const FILE_PREVIEW_SIDEBAR_COLLAPSED_STORAGE_KEY = 'app:file-preview-sidebar-collapsed'
@@ -284,6 +285,26 @@ export function FilePreviewPage() {
 
   const renderContent = () => {
     if (!active) return null
+    if (active.kind === 'docx')
+      return (
+        // 内容区是横向 flex：FileViewer 根节点按内容宽度收缩，需外层纵向 flex 撑满，自适应才会按整块宽度计算。
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <FileDocxViewer filePath={active.path} displayName={displayName} />
+        </div>
+      )
+    if (active.kind === 'unsupported') {
+      return (
+        <div className="file-preview-state">
+          <FileText className="h-8 w-8" strokeWidth={1.5} />
+          <p className="text-sm text-[color:var(--color-foreground)]">{t('filePreview.unsupportedTitle')}</p>
+          <p className="max-w-sm text-center text-xs leading-5">{t('filePreview.unsupportedHint')}</p>
+          <Button size="sm" variant="outline" className="mt-1 gap-1.5 rounded-full" onClick={() => void window.electronAPI.openFilePreviewInSystem(active.path)}>
+            <ExternalLink className="h-3.5 w-3.5" />
+            {t('filePreview.openInSystem')}
+          </Button>
+        </div>
+      )
+    }
     if (active.kind === 'image') return <FilePreviewImageSurface binary={binary} displayName={displayName} />
     if (active.kind === 'pdf') return <FilePreviewPdfSurface binary={binary} displayName={displayName} reloadKey={reloadNonce} />
     if (active.kind === 'video' || active.kind === 'audio') return <FilePreviewMediaSurface binary={binary} kind={active.kind} reloadKey={reloadNonce} />

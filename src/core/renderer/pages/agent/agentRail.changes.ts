@@ -5,7 +5,8 @@ export interface AggregatedSessionChange {
   path: string
   /** project=项目内相对路径；absolute=项目外绝对路径。 */
   scope: 'project' | 'absolute'
-  kind: 'create' | 'overwrite'
+  /** create=会话内首次是新建；overwrite=覆盖；delete=删除（会话内首次动到它就是删除）。 */
+  kind: 'create' | 'overwrite' | 'delete'
   firstRunId: string
   firstSeq: number
   lastRunId: string
@@ -14,6 +15,8 @@ export interface AggregatedSessionChange {
   removed: number
   at: number
   undone: boolean
+  /** 该文件最近一次改动由子 Agent 发起时记录来源。 */
+  subagent?: { callId: string; goal: string; depth: number }
 }
 
 /**
@@ -35,6 +38,7 @@ export function aggregateSessionChanges(projectId: string, turns: LocalAgentRunD
         existing.lastRunId = turn.summary.id
         existing.lastSeq = change.seq
         existing.undone = undone
+        if (change.subagent) existing.subagent = change.subagent
         continue
       }
       byPath.set(change.path, {
@@ -49,6 +53,7 @@ export function aggregateSessionChanges(projectId: string, turns: LocalAgentRunD
         removed: change.removed,
         at: change.at,
         undone,
+        ...(change.subagent ? { subagent: change.subagent } : {}),
       })
     }
   }

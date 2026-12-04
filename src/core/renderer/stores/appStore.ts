@@ -3,6 +3,7 @@ import { defaultAiRuntimeProfileIdForCli, defaultAiRuntimeProfiles } from '../..
 import { PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS } from '../../shared/projectDocLinks'
 import { createAgentDemoSlice } from './appStore.agentDemoSlice'
 import { createApprovalSlice } from './appStore.approvalSlice'
+import { createAttentionSlice } from './appStore.attentionSlice'
 import { createBrowserAiActionsSlice } from './appStore.browserAiSlice'
 import { createCodeSnapshotActionsSlice } from './appStore.codeSnapshotSlice'
 import { createDocLinkLibraryActionsSlice } from './appStore.docLinkLibrarySlice'
@@ -92,6 +93,7 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   ...createBrowserAiActionsSlice(...args),
   ...createLocalAgentSlice(...args),
   ...createApprovalSlice(...args),
+  ...createAttentionSlice(...args),
   ...createAgentDemoSlice(...args),
   ...createSkillActionsSlice(...args),
   ...createFilePreviewActionsSlice(...args),

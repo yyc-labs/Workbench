@@ -36,6 +36,9 @@ import { DEFAULT_SETTINGS_SECTION, isSettingsRoute, resolveSettingsRoute, type T
 
 const DEFAULT_CACHE_LOCATION: AppCacheLocationConfig = { mode: 'default' }
 
+/** 设置页的各分区共用一次后退：header 返回直接回到进入设置前的大路由。 */
+const SETTINGS_ROUTE_SKIP_PREFIXES = ['/settings'] as const
+
 type SettingsConfirmDialogState = { type: 'restart' } | { type: 'migration-confirm' } | { type: 'migration-restart' } | { type: 'install-cache-warning'; nextLocation: AppCacheLocationConfig } | { type: 'cleanup'; rootPath: string | null }
 
 function toErrorMessage(error: unknown): string {
@@ -45,7 +48,7 @@ function toErrorMessage(error: unknown): string {
 export function SettingsPage() {
   const { section: sectionParam } = useParams<{ section?: string }>()
   const navigate = useNavigate()
-  const goBack = useBackToPreviousRoute('/')
+  const goBack = useBackToPreviousRoute('/', SETTINGS_ROUTE_SKIP_PREFIXES)
   const [searchParams] = useSearchParams()
   const startupLogsInitialProjectId = searchParams.get('project')
   const config = useAppStore((s) => s.config)

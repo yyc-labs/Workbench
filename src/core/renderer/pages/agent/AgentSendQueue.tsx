@@ -5,10 +5,11 @@ import type { LocalAgentFileAttachment, LocalAgentImageAttachment } from '../../
 import { Textarea } from '../../components/ui/textarea'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
+import { useAppStore } from '../../stores/appStore'
 import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
 import { isProjectPathDragActive, PROJECT_PATH_DRAG_MIME, readProjectPathsFromDataTransfer } from '../code/code.treeDrag'
 import { MAX_AGENT_FILES, prepareAttachedPaths, resolveProjectDragPaths } from './agentFiles'
-import { compressImageForAgent, imageFilesFromDataTransfer, MAX_AGENT_IMAGES } from './agentImage'
+import { compressImageForAgent, imageFilesFromDataTransfer } from './agentImage'
 
 /** 队列项编辑保存的补丁：附件数组缺省即清空。 */
 export type AgentQueuedMessageEditPatch = {
@@ -32,6 +33,7 @@ type AgentSendQueueProps = {
 /** 输入框上方的排队消息卡：消息内容即主体，动作常显；整行可点收起/展开，折叠开关在卡片顶部居中。 */
 export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove, onRetry, onEdit, onMove }: AgentSendQueueProps) {
   const { t } = useI18n()
+  const maxImages = useAppStore((s) => s.localAgentConfig.maxImagesPerMessage)
   const [collapsed, setCollapsed] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingText, setEditingText] = useState('')
@@ -111,9 +113,9 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
 
   const mergeEditImages = async (files: File[]) => {
     if (files.length === 0) return
-    const room = MAX_AGENT_IMAGES - editingAttachments.length
+    const room = maxImages - editingAttachments.length
     if (room <= 0) {
-      setEditError(t('localAgent.imageLimit', { count: String(MAX_AGENT_IMAGES) }))
+      setEditError(t('localAgent.imageLimit', { count: String(maxImages) }))
       return
     }
     const compressed = await Promise.all(files.slice(0, room).map((file) => compressImageForAgent(file)))
@@ -123,7 +125,7 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
       return
     }
     setEditError(null)
-    setEditingAttachments((previous) => [...previous, ...accepted].slice(0, MAX_AGENT_IMAGES))
+    setEditingAttachments((previous) => [...previous, ...accepted].slice(0, maxImages))
   }
 
   /** 路径/图片统一入队：路径走 prepareAttachedPaths（图片自动转压缩），再合并进编辑附件。 */

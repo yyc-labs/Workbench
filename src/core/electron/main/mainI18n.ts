@@ -66,6 +66,10 @@ const mainMessages = {
       notification: {
         title: 'Approval needed',
         body: 'The agent wants to run: {command}',
+        questionTitle: 'The agent needs your decision',
+        questionBody: 'Choose an answer so the run can continue: {command}',
+        fileWriteTitle: 'File write needs approval',
+        fileWriteBody: 'The agent wants to write: {command}',
       },
     },
     localAgent: {
@@ -75,6 +79,10 @@ const mainMessages = {
       },
       context: {
         compressed: 'Compressed {count} earlier messages',
+      },
+      subagent: {
+        finished: 'Sub-agent finished in {steps} step(s)',
+        failed: 'Sub-agent failed',
       },
       model: {
         fallback: 'The primary model failed. Switched to {model} for the rest of this run.',
@@ -86,6 +94,13 @@ const mainMessages = {
         nudgePlan: 'Your published plan still has unfinished items: {items}. Continue with them or update the plan to match reality.',
         planOpenExit: 'The run finished but {count} plan item(s) are still open. Ask the agent to continue, or adjust the plan.',
         repeatHint: 'The agent repeated the same read/search call {times} times. This is only a notice — the run continues; interrupt it or add a more specific instruction if this is unintended.',
+      },
+      revert: {
+        notice: '[App note] The user reverted file changes from earlier runs:\n{lines}\nThose edits are no longer in the working tree. Re-read the affected files before assuming their previous content.',
+        undoLine: '- Undo of "{title}": restored {restored}; skipped {skipped} file(s).',
+        checkpointLine: '- Git checkpoint restore for "{title}": restored {restored}; removed {removed} untracked file(s); skipped {skipped} file(s).',
+        morePaths: '{paths} (+{count} more)',
+        none: 'none',
       },
     },
     browserScreenshot: {
@@ -171,6 +186,10 @@ const mainMessages = {
       notification: {
         title: '需要你的确认',
         body: 'Agent 想执行：{command}',
+        questionTitle: 'Agent 需要你拿主意',
+        questionBody: '选一个答案，这次运行才能继续：{command}',
+        fileWriteTitle: '需要确认文件写入',
+        fileWriteBody: 'Agent 想写入：{command}',
       },
     },
     localAgent: {
@@ -180,6 +199,10 @@ const mainMessages = {
       },
       context: {
         compressed: '已压缩 {count} 条早期消息',
+      },
+      subagent: {
+        finished: '子代理完成，共 {steps} 步',
+        failed: '子代理失败',
       },
       model: {
         fallback: '主模型请求失败，本次运行改用 {model} 继续。',
@@ -191,6 +214,13 @@ const mainMessages = {
         nudgePlan: '你发布的计划还有未完成项：{items}。请继续执行，或更新计划以反映实际变化。',
         planOpenExit: '运行已结束，但计划还有 {count} 项未完成。可以让它继续，或调整计划。',
         repeatHint: 'Agent 已连续 {times} 次用相同参数执行同一个读取/搜索操作。这里只做提示，不打断运行；如果不需要，可以停止或补充更具体的指示。',
+      },
+      revert: {
+        notice: '[应用提示] 用户已撤销之前运行的文件改动：\n{lines}\n这些改动已经不在工作区里了。在假设文件仍是之前的内容之前，请重新读取相关文件。',
+        undoLine: '- 撤销「{title}」：已恢复 {restored}；跳过 {skipped} 个文件。',
+        checkpointLine: '- 恢复「{title}」的 Git 基线：已恢复 {restored}；删除 {removed} 个未跟踪文件；跳过 {skipped} 个文件。',
+        morePaths: '{paths}（另有 {count} 个）',
+        none: '无',
       },
     },
     browserScreenshot: {

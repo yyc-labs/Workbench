@@ -55,6 +55,7 @@ import type {
   CodexSettingsSnapshot,
   DocLinkLibraryFile,
   DocxPreviewResult,
+  DroppedPathPlan,
   FilePreviewBinaryReadResult,
   FilePreviewHistoryEntry,
   FilePreviewOpenRequest,
@@ -225,6 +226,13 @@ export type OpenSshTerminalResult = {
   reason?: 'invalid-input' | 'windows-host-required' | 'wsl-not-installed' | 'wsl-distro-unavailable' | 'wsl-bash-unavailable' | 'wsl-expect-unavailable' | 'terminal-launch-failed'
 }
 
+/** 任务栏角标：数字由渲染层绘制成 PNG，主进程只负责盖 overlay 图标。 */
+export type TaskbarBadgePayload = {
+  count: number
+  dataUrl: string | null
+  description?: string
+}
+
 export interface CoreElectronApi {
   detectProjects: (path: string) => Promise<ProjectInfo | null>
   startProcess: (id: string, cmd: string, cwd: string, useWsl?: boolean, initialSize?: { cols: number; rows: number }) => Promise<boolean>
@@ -265,6 +273,7 @@ export interface CoreElectronApi {
   closeWindow: () => Promise<boolean>
   isWindowMaximized: () => Promise<boolean>
   setWindowPosition: (x: number, y: number) => Promise<boolean>
+  setTaskbarBadge: (payload: TaskbarBadgePayload) => Promise<boolean>
   openAppViewWindow: (viewPath: AppViewPath) => Promise<boolean>
   hasAppViewWindow: (viewPath: AppViewPath) => Promise<boolean>
   navigateMainWindow: (path: string) => Promise<boolean>
@@ -298,6 +307,7 @@ export interface AiConnectionElectronApi {
 
 export interface BrowserAgentElectronApi {
   getBrowserAgentStatus: () => Promise<import('./browserAgent/types').LocalAgentBrowserStatus>
+  getBrowserAgentRestorePolicy: () => Promise<import('./browserAgent/types').LocalAgentBrowserRestorePolicy>
   focusBrowserAgent: () => Promise<boolean>
   closeBrowserAgent: () => Promise<boolean>
   openBrowserAgentStandalone: () => Promise<import('./browserAgent/types').LocalAgentBrowserOperationResult>
@@ -313,8 +323,10 @@ export interface LocalAgentElectronApi {
   getLocalAgentThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentRunDetail[]>
   getLocalAgentRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentRunContextView>
   getLocalAgentStoragePaths: (projectId: string, threadId: string | null) => Promise<import('./localAgent/types').LocalAgentStoragePaths>
+  getLocalAgentThreadPromptStatus: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentThreadPromptStatus>
+  readLocalAgentSubagentTranscript: (filePath: string) => Promise<import('./localAgent/types').LocalAgentSubagentTranscript | null>
   startLocalAgentRun: (request: import('./localAgent/types').LocalAgentStartRunRequest) => Promise<import('./localAgent/types').LocalAgentStartRunResult>
-  cancelLocalAgentRun: (projectId: string) => Promise<boolean>
+  cancelLocalAgentRun: (projectId: string, runId: string) => Promise<boolean>
   steerLocalAgentRun: (projectId: string, runId: string, input: import('./localAgent/types').LocalAgentSteerInput) => Promise<import('./localAgent/types').LocalAgentSteerResult>
   listLocalAgentQueued: (projectId: string) => Promise<string[]>
   removeLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
@@ -330,6 +342,8 @@ export interface ApprovalElectronApi {
   listApprovals: () => Promise<import('./approval/types').ApprovalRequest[]>
   respondApproval: (request: import('./approval/types').ApprovalRespondRequest) => Promise<boolean>
   requestDemoApproval: (input: import('./approval/types').ApprovalDemoRequestInput) => Promise<import('./approval/types').ApprovalDecision>
+  /** 审批/提问 toast 的跳转：优先独立 Agents 窗口，其次项目内 Agent 页。 */
+  openApprovalTarget: (target: import('./localAgent/types').LocalAgentOpenThreadRequest) => Promise<boolean>
 }
 
 export interface AiGatewayElectronApi {
@@ -429,6 +443,12 @@ export interface FilePreviewElectronApi {
   consumePendingFilePreviewOpen: () => Promise<FilePreviewOpenRequest | null>
   /** 把打开请求交给主进程统一路由：存在预览独立窗口时定向送达，否则回落到主窗口。 */
   routeFilePreviewOpen: (filePath: string) => Promise<boolean>
+  /** 全局拖放分流：按文件系统类型（非后缀）返回普通文件与项目目录。 */
+  planDroppedPaths: (paths: string[]) => Promise<DroppedPathPlan>
+  /** 全局预览的 DOCX 精准渲染（与项目内共用 LibreOffice 转换队列）。 */
+  previewFilePreviewDocx: (filePath: string, requestId?: string) => Promise<DocxPreviewResult>
+  /** 全局预览的 DOCX 快速预览源文件读取（受 docxPreviewLimitMb 限制）。 */
+  readFilePreviewDocxSource: (filePath: string) => Promise<ProjectDocxSourceResult>
 }
 
 export interface DocLinkLibraryElectronApi {
@@ -669,6 +689,7 @@ export interface SubscriptionElectronApi {
   onLocalAgentEvent: ElectronApiSubscription<import('./localAgent/types').LocalAgentRunEvent>
   onBrowserAgentStatus: ElectronApiSubscription<import('./browserAgent/types').LocalAgentBrowserStatus>
   onApprovalEvent: ElectronApiSubscription<import('./approval/types').ApprovalEvent>
+  onApprovalOpenThread: ElectronApiSubscription<import('./localAgent/types').LocalAgentOpenThreadRequest>
   onTranscriptImported: ElectronApiSubscription<TranscriptImportedEvent>
   onTranscriptFilesChanged: ElectronApiSubscription<TranscriptFilesChangedEvent>
   onRequirementFilesChanged: ElectronApiSubscription<RequirementFilesChangedEvent>

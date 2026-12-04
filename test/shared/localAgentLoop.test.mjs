@@ -46,6 +46,7 @@ function baseOptions(overrides) {
       maxFileWriteBytes: 1024,
       getCommandPolicy: () => ({ commandPolicy: 'ask', commandAllowPatterns: [], commandDenyPatterns: [] }),
       exclusions: { directories: [], files: [] },
+      tools: [],
       wslDistro: 'Ubuntu',
       systemPrompt: 'system',
       userPrompt: 'user',
@@ -250,4 +251,85 @@ test('running tool messages expose the command or path before the result lands',
   await runLocalAgentLoop(options)
   const running = emitted.find((message) => message.role === 'tool' && message.tool?.status === 'running')
   assert.equal(running.tool.target, 'src/a.ts')
+})
+
+test('revert notice is appended inside the user message and prior history keeps its order', async () => {
+  const batches = []
+  stubChatCompletion((_callNumber, input) => {
+    batches.push(input.messages.map((message) => ({ ...message })))
+    return reply({ content: 'done' })
+  })
+  const prior = [
+    { role: 'user', content: 'first request' },
+    { role: 'assistant', content: 'first answer' },
+  ]
+  const { options } = baseOptions({ priorMessages: prior, userPrompt: 'do it', revertNotice: '[App note] the user reverted the last run' })
+
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  const sent = batches[0]
+  assert.equal(sent[0].role, 'system')
+  assert.equal(sent[0].content, 'system')
+  assert.deepEqual(
+    sent.slice(1, 3).map((message) => message.content),
+    ['first request', 'first answer'],
+  )
+  const userMessage = sent[sent.length - 1]
+  assert.equal(userMessage.role, 'user')
+  assert.equal(userMessage.content, 'do it\n\n[App note] the user reverted the last run')
+})
+
+test('run_subagent returns only the child report and records its usage on the parent run', async () => {
+  const calls = stubChatCompletion((callNumber) => (callNumber === 1 ? reply({ toolCalls: [{ id: 'c1', name: 'run_subagent', arguments: JSON.stringify({ goal: 'find the entry point', context: 'src/' }) }] }) : reply({ content: 'done', usage: { inputTokens: 10, outputTokens: 5 } })))
+  const persisted = []
+  const statuses = []
+  const requests = []
+  const { options } = baseOptions({
+    maxSubagentDepth: 2,
+    subagentDepth: 0,
+    runSubagent: async (input) => {
+      requests.push(input)
+      input.onProgress({ step: 1, toolName: 'search_text', toolStatus: 'running' })
+      return {
+        ok: true,
+        answer: 'Entry point is src/main.ts.',
+        steps: 3,
+        status: 'success',
+        usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 0, reasoningTokens: 0, cacheWriteInputTokens: 0, calls: 2 },
+        transcriptPath: '/tmp/subagent.json',
+      }
+    },
+    updateMessage: async (message) => persisted.push({ ...message, tool: message.tool ? { ...message.tool } : null }),
+    setStatus: async (_status, extra) => statuses.push(extra ?? {}),
+  })
+
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  assert.equal(requests[0].goal, 'find the entry point')
+  assert.equal(requests[0].context, 'src/')
+  const toolResult = calls[1].messages.find((message) => message.role === 'tool')
+  assert.match(toolResult.content, /Entry point is src\/main\.ts\./)
+  const finalTool = persisted.filter((message) => message.role === 'tool').at(-1)
+  assert.equal(finalTool.tool.subagent.status, 'success')
+  assert.equal(finalTool.tool.subagent.steps, 3)
+  assert.equal(finalTool.tool.subagent.transcriptPath, '/tmp/subagent.json')
+  const lastUsage = statuses.filter((extra) => extra.usage).at(-1)
+  // 父请求 10 input + 子 Agent 100 input：成本记在父 run 上。
+  assert.equal(lastUsage.usage.inputTokens, 110)
+  assert.equal(lastUsage.usage.calls, 3)
+})
+
+test('sub-agents cannot ask the user directly', async () => {
+  const calls = stubChatCompletion((callNumber) => (callNumber === 1 ? reply({ toolCalls: [{ id: 'c1', name: 'ask_user', arguments: JSON.stringify({ questions: [{ question: 'which one?', options: ['a', 'b'] }] }) }] }) : reply({ content: 'done' })))
+  let asked = false
+  const { options } = baseOptions({
+    allowAskUser: false,
+    askUser: async () => {
+      asked = true
+      return null
+    },
+  })
+
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  assert.equal(asked, false)
+  const toolResult = calls[1].messages.find((message) => message.role === 'tool')
+  assert.match(toolResult.content, /cannot ask the user directly/)
 })

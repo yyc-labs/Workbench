@@ -22,7 +22,7 @@ export interface LocalAgentToolSpec {
 
 const PATH_PROPERTY = {
   type: 'string',
-  description: 'Project-relative POSIX path, e.g. "src/index.ts", or an absolute path inside the permitted scope (project, home directory, files attached to this message).',
+  description: 'Project-relative POSIX path, e.g. "src/index.ts", or an absolute path inside the permitted scope (project, home directory, system temp directory, files attached to this message).',
 }
 
 export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
@@ -56,7 +56,7 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     promptNotes: [
       'Never overwrite a file you have not read in this run; read_file returns the sha256 you must pass back.',
       'If read_file reports truncated, read the remaining line ranges before rewriting the whole file; never overwrite content you have not seen.',
-      'Absolute paths are readable across the project, the home directory, and files attached to a message; writes outside the project and home directory need user approval, and binary files must be changed by writing a script and running it with run_command.',
+      'Absolute paths are readable across the project, the home directory, the system temp directory and files attached to a message; writes elsewhere need user approval, and binary files must be changed by writing a script and run_command.',
     ],
   },
   {
@@ -95,7 +95,7 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     name: 'ask_user',
     source: 'builtin',
     description:
-      'Ask the user to settle concrete readings of the request. Send all the questions you need in one call (at most 5); each question offers 2-6 options and can allow multiple picks. Use it once, before doing the work, when the readings would lead to different code; the chosen options come back verbatim, one list per question.',
+      'Ask the user to settle concrete decisions. Send all the questions you need in one call (at most 5); each question offers 2-6 options and can allow multiple picks. Use it before starting when the readings of the request would lead to different code, or mid-run when an external file change conflicts with a core edit; the run waits for the answer. The chosen options come back verbatim, one list per question.',
     parameters: {
       type: 'object',
       properties: {
@@ -118,6 +118,27 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     promptNotes: [
       'When the request is genuinely ambiguous and the readings change the implementation, ask once — group every open decision into one call, mark multiple when several options can hold at the same time — instead of re-reading the codebase to guess.',
       'Order every question’s options by your preference and put the recommended one first; the user sees it marked as recommended.',
+      'Mid-run, use ask_user when a write conflict touches a file this task is meant to modify or overlaps your edit: name the file, describe what changed externally, state the edit you still need, and offer concrete resolutions the user can pick.',
+    ],
+  },
+  {
+    name: 'run_subagent',
+    source: 'builtin',
+    description:
+      'Delegate a self-contained task to a sub-agent. The sub-agent is a full agent with its own context and the current toolset (files, commands, browser, app tools); only its final report returns to this conversation. Use it to keep large intermediate results out of this context, or to explore several directions independently.',
+    parameters: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: 'Complete, self-contained task instruction. The sub-agent cannot see this conversation, so include what it needs.' },
+        context: { type: 'string', description: 'Optional background: known paths, prior findings, constraints or decisions the sub-agent should honour.' },
+      },
+      required: ['goal'],
+    },
+    promptNotes: [
+      'The sub-agent starts a fresh context and cannot see this conversation: put everything it needs into goal and context.',
+      'It cannot ask the user directly. Settle decisions in goal/context up front; if its report raises a question, ask the user yourself with ask_user.',
+      'Use it when exploration would flood this context (broad codebase searches, long logs, multi-page browsing) or when several independent directions can run in parallel. Ask for a concise report with file paths or URLs.',
+      'Sub-agents can write files and run commands under the same approvals; their changes appear in this run’s change list and undo.',
     ],
   },
   {
@@ -169,7 +190,7 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     name: 'write_file',
     source: 'builtin',
     description:
-      'Create or overwrite a text file (project-relative or absolute within the permitted scope; writes outside the project and home directory ask the user for approval). Overwrite requires expectedSha256 from a prior read_file; if the sha differs the write is rejected and you must re-read. Every overwrite is backed up before writing and can be undone. Prefer replace_in_file for small edits.',
+      'Create or overwrite a text file (project-relative or absolute within the permitted scope: project, home directory, system temp directory and attached files; other locations ask the user for approval). Overwrite requires expectedSha256 from a prior read_file; if the sha differs the write is rejected and you must re-read. Every overwrite is backed up before writing and can be undone. Prefer replace_in_file for small edits.',
     parameters: {
       type: 'object',
       properties: {
@@ -181,7 +202,9 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
       required: ['path', 'content', 'mode'],
     },
     promptNotes: [
-      'Use write_file only for full rewrites or new files; if a write is rejected with FILE_CHANGED, re-read the file and retry with the new sha256.',
+      'Use write_file only for full rewrites or new files.',
+      'On FILE_CHANGED, re-read and compare: if the external change is outside the region this task edits, preserve it in the new content and report it in the final summary without touching it further; if the file is one this task is meant to modify or the change overlaps your edit, use ask_user instead of overwriting.',
+      'On FILE_EXISTS in create mode, another writer created this path: read it, then use ask_user to decide whether to keep it, merge, or overwrite.',
       'Writes to different files sent in the same response run in parallel; batch independent files together instead of one file per step.',
       'Binary files cannot be written directly: write a small script and run it with run_command instead.',
     ],
@@ -190,7 +213,7 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     name: 'replace_in_file',
     source: 'builtin',
     description:
-      'Replace text in one file (project-relative or absolute within the permitted scope; writes outside the project and home directory ask the user for approval). Pass either a single oldText/newText pair or an edits array applied in order (batch several replacements in one call). Every oldText must match exactly once. Requires expectedSha256 from a prior read_file; if the file changed on disk the call fails with FILE_CHANGED and you must re-read. Every edit is backed up before writing and can be undone.',
+      'Replace text in one file (project-relative or absolute within the permitted scope: project, home directory, system temp directory and attached files; other locations ask the user for approval). Pass either a single oldText/newText pair or an edits array applied in order (batch several replacements in one call). Every oldText must match exactly once. Requires expectedSha256 from a prior read_file; if the file changed on disk the call fails with FILE_CHANGED and you must re-read. Every edit is backed up before writing and can be undone.',
     parameters: {
       type: 'object',
       properties: {
@@ -206,7 +229,25 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
       'Prefer replace_in_file for small edits; batch every edit to the same file into one edits array instead of many calls.',
       'Independent files can be edited in parallel in one response: send one replace_in_file per file rather than one file per step.',
       'oldText must appear exactly once, so include enough surrounding context.',
-      'On FILE_CHANGED, re-read the file, understand the difference, then retry; never force-overwrite content you have not seen.',
+      'On FILE_CHANGED, re-read and compare: re-apply your edit when the external change is outside the region this task edits, leaving that change untouched and reporting it in the final summary; if the file is one this task is meant to modify or the change overlaps your edit, use ask_user instead of retrying; never force-overwrite content you have not seen. If the same file conflicts twice, stop and ask.',
+    ],
+  },
+  {
+    name: 'delete_file',
+    source: 'builtin',
+    description:
+      'Delete one file or one empty directory inside the permitted scope (project, home directory, system temp directory). Text files are backed up first so the delete can be undone; deleting a binary or oversized file cannot be undone and asks for approval. A symbolic link is removed as a link, leaving its target untouched. Non-empty directories are rejected (use run_command when a recursive delete is really needed). Never delete files the user did not ask about.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { ...PATH_PROPERTY, description: 'Project-relative path, or an absolute path inside the permitted scope (project, home directory, system temp directory).' },
+      },
+      required: ['path'],
+    },
+    promptNotes: [
+      'Delete only files this task created or that the user explicitly asked to remove, and prefer the system temp directory for throwaway artifacts.',
+      'Deleting a binary or oversized file cannot be undone and asks for approval; do it only when the user explicitly asked to remove that file.',
+      'A symbolic link is deleted as a link; its target is not touched. A non-empty directory needs run_command with user approval.',
     ],
   },
   {
@@ -226,6 +267,7 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     },
     promptNotes: [
       'run_command may ask for user approval depending on the risk policy; explain why in the reason field. If it fails with COMMAND_BLOCKED, never retry a reworded or split variant of the same operation — use ask_user to ask the human to run it manually.',
+      'In the default auto policy only destructive commands (delete, kill, force push, publishing, privilege escalation) ask for approval; normal commands run directly.',
       'Command-caused file changes are not covered by the undo log, so prefer file tools for edits.',
       'Long-running processes (dev servers, watchers, docker compose up) must use app_start_run_task instead; run_command is for one-shot foreground commands.',
       'The shell is non-interactive: never run commands that wait for stdin (e.g. `python -`, `Read-Host`, interactive CLIs).',
@@ -360,7 +402,10 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
       properties: {},
       required: [],
     },
-    promptNotes: ['Call browser_snapshot after every navigation and after actions that change the page structure; refs from an older snapshot become stale.'],
+    promptNotes: [
+      'Call browser_snapshot after every navigation and after actions that change the page structure; refs from an older snapshot become stale.',
+      'The tree is returned in data.snapshot and carries [eN] refs. Use those refs for click/type/select. If a page returns no refs, or an action fails with STALE_REF, fall back to role plus the visible accessible name (for example role "button", name "7").',
+    ],
   },
   {
     name: 'browser_click',
@@ -574,28 +619,30 @@ export type OpenAiToolDefinition = {
   }
 }
 
-function isSpecAvailable(spec: LocalAgentToolSpec, supportsVision: boolean, browserEnabled: boolean): boolean {
+function isSpecAvailable(spec: LocalAgentToolSpec, supportsVision: boolean, browserEnabled: boolean, allowSubagent: boolean, allowAskUser: boolean): boolean {
   if (spec.requiresVision && !supportsVision) return false
   if (spec.name.startsWith('browser_') && !browserEnabled) return false
+  if (spec.name === 'run_subagent' && !allowSubagent) return false
+  if (spec.name === 'ask_user' && !allowAskUser) return false
   return true
 }
 
 /** 发给模型的 tools 定义；promptNotes 不进入请求体。浏览器工具按总开关整体下发给模型。 */
-export function localAgentToolDefinitionsForModel(supportsVision: boolean, browserEnabled = false): readonly OpenAiToolDefinition[] {
-  return LOCAL_AGENT_TOOL_SPECS.filter((spec) => isSpecAvailable(spec, supportsVision, browserEnabled)).map((spec) => ({
+export function localAgentToolDefinitionsForModel(supportsVision: boolean, browserEnabled = false, allowSubagent = true, allowAskUser = true): readonly OpenAiToolDefinition[] {
+  return LOCAL_AGENT_TOOL_SPECS.filter((spec) => isSpecAvailable(spec, supportsVision, browserEnabled, allowSubagent, allowAskUser)).map((spec) => ({
     type: 'function',
     function: { name: spec.name, description: spec.description, parameters: spec.parameters },
   }))
 }
 
-/** 全量定义（含视觉/浏览器工具），供不支持按模型过滤的调用方使用。 */
-export const LOCAL_AGENT_TOOL_DEFINITIONS: readonly OpenAiToolDefinition[] = localAgentToolDefinitionsForModel(true, true)
+/** 全量定义（含视觉/浏览器/子代理工具），供不支持按模型过滤的调用方使用。 */
+export const LOCAL_AGENT_TOOL_DEFINITIONS: readonly OpenAiToolDefinition[] = localAgentToolDefinitionsForModel(true, true, true, true)
 
 /** 系统提示词里的工具规则段落，由注册表派生，新增工具不需要再改提示词。 */
-export function buildLocalAgentToolPromptSection(supportsVision = true, browserEnabled = false): string {
+export function buildLocalAgentToolPromptSection(supportsVision = true, browserEnabled = false, allowSubagent = true, allowAskUser = true): string {
   const blocks: string[] = []
   for (const spec of LOCAL_AGENT_TOOL_SPECS) {
-    if (!isSpecAvailable(spec, supportsVision, browserEnabled)) continue
+    if (!isSpecAvailable(spec, supportsVision, browserEnabled, allowSubagent, allowAskUser)) continue
     if (!spec.promptNotes?.length) continue
     blocks.push([`${spec.name}:`, ...spec.promptNotes.map((note) => `- ${note}`)].join('\n'))
   }

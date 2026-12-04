@@ -1,5 +1,5 @@
 import { CheckCircle2, ChevronDown, Loader2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LocalAgentMessage } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
 import { AgentToolCard } from './AgentToolCard'
@@ -34,6 +34,19 @@ export function AgentToolRunGroup({ messages, active = false }: AgentToolRunGrou
   }, [running, active])
 
   const label = running ? t('localAgent.toolGroup.current', { tools: runningTools.map((tool) => t(`localAgent.tools.${tool.name}.title`)).join(' · ') }) : t('localAgent.toolGroup.done', { count: String(tools.length) })
+  // 折叠后别只剩一个数字：按工具类型给出“做了什么”的摘要，最多 3 类，其余用 +N。
+  const breakdown = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const tool of tools) counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1)
+    return [...counts.entries()].sort((left, right) => right[1] - left[1])
+  }, [tools])
+  const failedCount = tools.filter((tool) => tool.status === 'failed' || tool.status === 'rejected' || tool.status === 'interrupted').length
+  const doneLabel = useMemo(() => {
+    if (breakdown.length === 0) return label
+    const shown = breakdown.slice(0, 3).map(([name, count]) => `${t(`localAgent.tools.${name}.title`)} ×${count}`)
+    const rest = breakdown.length - Math.min(3, breakdown.length)
+    return rest > 0 ? `${shown.join(' · ')} · +${rest}` : shown.join(' · ')
+  }, [breakdown, label, t])
 
   return (
     <div>
@@ -48,7 +61,8 @@ export function AgentToolRunGroup({ messages, active = false }: AgentToolRunGrou
         aria-expanded={open}
       >
         {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[color:var(--color-primary)]" strokeWidth={2} /> : <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-success)]" strokeWidth={1.8} />}
-        <span className="min-w-0 max-w-[520px] truncate text-xs font-medium text-[color:var(--color-foreground)]">{label}</span>
+        <span className="min-w-0 max-w-[520px] truncate text-xs font-medium text-[color:var(--color-foreground)]">{running ? label : doneLabel}</span>
+        {failedCount > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-warning)]">{t('localAgent.toolGroup.failed', { count: String(failedCount) })}</span> : null}
         <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">
           {tools.filter((tool) => tool.status === 'success').length}/{tools.length}
         </span>

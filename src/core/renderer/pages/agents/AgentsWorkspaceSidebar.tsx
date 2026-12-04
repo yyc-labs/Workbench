@@ -1,8 +1,9 @@
-import { FolderOpen, Search, Settings, Sparkles, SquarePen } from 'lucide-react'
-import { useMemo } from 'react'
+import { FolderOpen, Plus, Search, Settings, Sparkles, SquarePen } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import type { LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import { sortProjectsByRecency } from '../../../shared/terminals'
 import type { ProjectInfo } from '../../../shared/types'
+import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { AgentHistoryList } from '../agent/AgentHistoryList'
@@ -14,7 +15,8 @@ type AgentsWorkspaceSidebarProps = {
   threads: LocalAgentThreadSummary[]
   currentProjectId?: string | null
   selectedThreadId: string | null
-  onSelectProject?: (projectId: string) => void
+  /** 项目行右侧的悬浮「新对话」：在该项目下开新会话。 */
+  onNewChatInProject?: (projectId: string) => void
   onNewChat: () => void
   onOpenThread: (thread: LocalAgentThreadSummary) => void
   onOpenDemo?: () => void
@@ -24,7 +26,7 @@ type AgentsWorkspaceSidebarProps = {
   onSearch?: () => void
 }
 
-export function AgentsWorkspaceSidebar({ mode = 'global', projects = [], threads, currentProjectId = null, selectedThreadId, onSelectProject, onNewChat, onOpenThread, onOpenDemo, demoActive = false, demoRunning = false, onOpenSettings, onSearch }: AgentsWorkspaceSidebarProps) {
+export function AgentsWorkspaceSidebar({ mode = 'global', projects = [], threads, currentProjectId = null, selectedThreadId, onNewChatInProject, onNewChat, onOpenThread, onOpenDemo, demoActive = false, demoRunning = false, onOpenSettings, onSearch }: AgentsWorkspaceSidebarProps) {
   const { t } = useI18n()
   const isGlobal = mode === 'global'
 
@@ -43,10 +45,19 @@ export function AgentsWorkspaceSidebar({ mode = 'global', projects = [], threads
     for (const list of map.values()) list.sort((a, b) => b.updatedAt - a.updatedAt)
     return map
   }, [threads])
+  // 项目行各自展开/收起，可同时展开多个；不是单开互斥的手风琴。
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set())
+  const toggleProject = (projectId: string) => {
+    setExpandedProjects((previous) => {
+      const next = new Set(previous)
+      if (next.has(projectId)) next.delete(projectId)
+      else next.add(projectId)
+      return next
+    })
+  }
 
   // 与「最近项目」卡片同一口径：按最近打开倒序；默认就平铺全部项目。
   const sortedProjects = useMemo(() => sortProjectsByRecency(projects), [projects])
-  const selectedProjectThreads = currentProjectId ? (threadsByProject.get(currentProjectId) ?? []) : []
   const recentThreads = useMemo(() => [...threads].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40), [threads])
 
   return (
@@ -84,16 +95,38 @@ export function AgentsWorkspaceSidebar({ mode = 'global', projects = [], threads
               <div className="flex flex-col gap-0.5">
                 {sortedProjects.map((project) => {
                   const selected = project.id === currentProjectId
+                  const expanded = expandedProjects.has(project.id)
+                  const projectThreads = threadsByProject.get(project.id) ?? []
+                  const busy = threads.some((thread) => thread.projectId === project.id && (thread.status === 'running' || thread.status === 'waiting-approval'))
                   return (
                     <div key={project.id}>
-                      <button type="button" onClick={() => onSelectProject?.(project.id)} className={`flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors ${selected ? 'bg-[color:var(--color-accent)]/70' : 'hover:bg-[color:var(--color-accent)]/50'}`}>
-                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
-                        <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--color-foreground)]">{projectDisplayName(project)}</span>
-                        {threads.some((thread) => thread.projectId === project.id && (thread.status === 'running' || thread.status === 'waiting-approval')) ? <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary" /> : null}
-                      </button>
-                      {selected ? (
+                      <div className={`group/project relative flex items-center rounded-[10px] transition-colors ${selected ? 'bg-[color:var(--color-accent)]/70' : 'hover:bg-[color:var(--color-accent)]/50'}`}>
+                        <button type="button" onClick={() => toggleProject(project.id)} aria-expanded={expanded} className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] py-1.5 pl-2 pr-8 text-left">
+                          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
+                          <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--color-foreground)]">{projectDisplayName(project)}</span>
+                          {busy ? <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary" /> : null}
+                        </button>
+                        {onNewChatInProject ? (
+                          <Tooltip
+                            content={t('localAgent.newChat')}
+                            side="right"
+                            delayMs={80}
+                            className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 opacity-0 transition-opacity group-hover/project:pointer-events-auto group-hover/project:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100"
+                          >
+                            <button
+                              type="button"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                              aria-label={t('localAgent.newChat')}
+                              onClick={() => onNewChatInProject(project.id)}
+                            >
+                              <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            </button>
+                          </Tooltip>
+                        ) : null}
+                      </div>
+                      {expanded ? (
                         <div className="mb-1 pl-5">
-                          {selectedProjectThreads.length > 0 ? <AgentHistoryList threads={selectedProjectThreads.slice(0, 6)} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} compact /> : <div className="px-2 py-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.noChats')}</div>}
+                          {projectThreads.length > 0 ? <AgentHistoryList threads={projectThreads.slice(0, 6)} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} compact /> : <div className="px-2 py-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.noChats')}</div>}
                         </div>
                       ) : null}
                     </div>

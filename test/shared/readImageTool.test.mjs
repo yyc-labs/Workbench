@@ -111,6 +111,26 @@ test('enforces the per-run image budget', async () => {
   }
 })
 
+test('honors the runtime image budget getter', async () => {
+  const root = await makeProject()
+  try {
+    const blocked = makeAccess({ usedCount: 2, getMaxImagesPerRun: () => 2 })
+    await assert.rejects(
+      () => readImage(root, { path: 'logo.png' }, makeContext(blocked.access)),
+      (error) => {
+        assert.equal(error.code, 'REJECTED')
+        return true
+      },
+    )
+    const allowed = makeAccess({ usedCount: 2, getMaxImagesPerRun: () => 3 })
+    const result = await readImage(root, { path: 'logo.png' }, makeContext(allowed.access))
+    assert.equal(result.ok, true)
+    assert.equal(allowed.access.usedCount, 3)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('models without vision are rejected even if the tool is called', async () => {
   const root = await makeProject()
   try {
@@ -128,19 +148,23 @@ test('models without vision are rejected even if the tool is called', async () =
   }
 })
 
-test('absolute paths require the attachment allowlist', async () => {
+test('absolute paths outside project, home and temp need the attachment allowlist', async () => {
   const root = await makeProject()
   try {
+    const outside = path.join(path.dirname(os.homedir()), 'agent-image-outside', 'logo.png')
     const { access } = makeAccess()
-    const absolute = path.join(root, 'logo.png')
     await assert.rejects(
-      () => readImage(root, { path: absolute }, makeContext(access)),
+      () => readImage(root, { path: outside }, makeContext(access)),
       (error) => {
         assert.equal(error.code, 'PATH_DENIED')
         return true
       },
     )
-    const allowed = await readImage(root, { path: absolute }, makeContext(access, { readableAbsolutePaths: [absolute] }))
+    const absolute = path.join(root, 'logo.png')
+    // 系统临时目录与项目/主目录同一套免审批范围，不需要附件白名单。
+    const tempAllowed = await readImage(root, { path: absolute }, makeContext(makeAccess().access))
+    assert.equal(tempAllowed.ok, true)
+    const allowed = await readImage(root, { path: absolute }, makeContext(makeAccess().access, { readableAbsolutePaths: [absolute] }))
     assert.equal(allowed.ok, true)
   } finally {
     await fs.rm(root, { recursive: true, force: true })

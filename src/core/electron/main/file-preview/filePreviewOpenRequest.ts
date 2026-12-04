@@ -1,5 +1,5 @@
-import path from 'node:path'
 import { existsSync } from 'node:fs'
+import path from 'node:path'
 import { isPreviewableFilePath } from '../../../shared/filePreviewRules'
 import { normalizeFilePreviewPath } from './filePreviewExtensions'
 
@@ -16,6 +16,10 @@ export function parseFilePreviewOpenRequest(argv: readonly string[]): string | n
 
 export class FilePreviewOpenRequestStore {
   private pendingPath: string | null = null
+
+  set(filePath: string): void {
+    this.pendingPath = filePath
+  }
 
   setFromArgv(argv: readonly string[]): string | null {
     const path = parseFilePreviewOpenRequest(argv)

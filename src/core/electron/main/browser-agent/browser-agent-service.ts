@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { nativeImage } from 'electron'
 import type { Browser, BrowserContext, Locator, Page } from 'playwright-core'
-import type { LocalAgentBrowserConfig, LocalAgentBrowserErrorCode, LocalAgentBrowserOperationResult, LocalAgentBrowserStatus, LocalAgentBrowserTabInfo, LocalAgentBrowserTestResult } from '../../../shared/browserAgent/types'
+import type { LocalAgentBrowserConfig, LocalAgentBrowserErrorCode, LocalAgentBrowserOperationResult, LocalAgentBrowserRestorePolicy, LocalAgentBrowserStatus, LocalAgentBrowserTabInfo, LocalAgentBrowserTestResult } from '../../../shared/browserAgent/types'
 import { evaluateBrowserNavigation, isRestorableBrowserTabUrl } from '../../../shared/browserAgent/urlPolicy'
 import { MAX_OUTPUT_IMAGE_BYTES, MAX_OUTPUT_IMAGE_DIMENSION } from '../local-agent/image-format'
 import { resizeToFit } from '../local-agent/image-normalize'
@@ -18,6 +18,7 @@ import {
   probeCdp,
   readEdgeSession,
   readLastTabs,
+  readNativeSessionRestore,
   resolveBrowserAgentProfilePath,
   resolveBrowserExecutable,
   spawnAgentEdge,
@@ -42,6 +43,8 @@ export interface BrowserAgentToolInput {
   projectPath: string
   threadId?: string
   runId?: string
+  /** 标签归属 scope：主 Agent 缺省用会话 id，子 Agent 用独立 scope；同一 scope 内共享活动标签。 */
+  scopeId?: string
 }
 
 export interface BrowserToolImage {
@@ -78,6 +81,8 @@ class BrowserToolError extends Error {
 }
 
 type ThreadEntry = {
+  /** 界面/持久化使用的会话归属；scope 内部键可能是子 Agent 的独立会话。 */
+  threadId: string
   pages: Page[]
   activePageId: string | null
   idleTimer: NodeJS.Timeout | null
@@ -104,6 +109,18 @@ function shortUrl(url: string): string {
     return `${parsed.host}${path}`.slice(0, 160)
   } catch {
     return url.slice(0, 160)
+  }
+}
+
+/** 标签去重用的归一化 URL：忽略 hash 与末尾斜杠，避免同一页被开两遍。 */
+function comparableUrl(value: string): string {
+  try {
+    const url = new URL(value)
+    url.hash = ''
+    const path = url.pathname.replace(/\/+$/, '') || '/'
+    return `${url.protocol}//${url.host}${path}${url.search}`
+  } catch {
+    return value.trim()
   }
 }
 
@@ -140,7 +157,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   /** 当前连接的浏览器归属：agent=Agent 自管；user=用户共享窗口。 */
   let browserOwner: 'agent' | 'user' | null = null
   let initialized: Promise<void>
-  let lastActingThreadId: string | null = null
+  let lastActingScopeId: string | null = null
   const projectPathByThread = new Map<string, string>()
   let pageSeq = 0
   let statusTimer: NodeJS.Timeout | null = null
@@ -151,7 +168,8 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   const threadEntries = new Map<string, ThreadEntry>()
   const pagesById = new Map<string, Page>()
   const pageIdByPage = new WeakMap<Page, string>()
-  const pageThread = new WeakMap<Page, string>()
+  /** 标签所属的内部 scope 键（并发子 Agent 各自一组标签）。 */
+  const pageScope = new WeakMap<Page, string>()
   const pageEpoch = new WeakMap<Page, number>()
   const snapshotEpoch = new WeakMap<Page, number>()
   const pageTitle = new WeakMap<Page, string>()
@@ -162,11 +180,11 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   function getStatus(): LocalAgentBrowserStatus {
     const cfg = config()
     const tabs: LocalAgentBrowserTabInfo[] = []
-    for (const [threadId, entry] of threadEntries) {
+    for (const entry of threadEntries.values()) {
       for (const page of entry.pages) {
         const id = pageIdByPage.get(page)
         if (!id || page.isClosed()) continue
-        tabs.push({ id, threadId, title: pageTitle.get(page) ?? '', url: page.url(), active: entry.activePageId === id })
+        tabs.push({ id, threadId: entry.threadId, title: pageTitle.get(page) ?? '', url: page.url(), active: entry.activePageId === id })
       }
     }
     const mode = isUserBrowserAlive() ? 'user' : browser?.isConnected() ? 'agent' : 'idle'
@@ -193,11 +211,11 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     return false
   }
 
-  function getEntry(threadId: string): ThreadEntry {
-    let entry = threadEntries.get(threadId)
+  function getEntry(scopeId: string, threadId = scopeId): ThreadEntry {
+    let entry = threadEntries.get(scopeId)
     if (!entry) {
-      entry = { pages: [], activePageId: null, idleTimer: null }
-      threadEntries.set(threadId, entry)
+      entry = { threadId, pages: [], activePageId: null, idleTimer: null }
+      threadEntries.set(scopeId, entry)
     }
     return entry
   }
@@ -218,9 +236,9 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     if (!id) return
     pagesById.delete(id)
     pageIdByPage.delete(page)
-    const threadId = pageThread.get(page)
-    if (threadId) {
-      const entry = threadEntries.get(threadId)
+    const scopeId = pageScope.get(page)
+    if (scopeId) {
+      const entry = threadEntries.get(scopeId)
       if (entry) {
         entry.pages = entry.pages.filter((item) => item !== page)
         if (entry.activePageId === id) {
@@ -234,15 +252,15 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     scheduleTabsPersist()
   }
 
-  function registerPage(page: Page, threadId: string, activate = true): void {
+  function registerPage(page: Page, scopeId: string, threadId: string, activate = true): void {
     if (pageIdByPage.has(page)) return
     pageSeq += 1
     const id = `tab-${pageSeq}`
     pageIdByPage.set(page, id)
     pagesById.set(id, page)
-    pageThread.set(page, threadId)
+    pageScope.set(page, scopeId)
     pageEpoch.set(page, 0)
-    const entry = getEntry(threadId)
+    const entry = getEntry(scopeId, threadId)
     entry.pages.push(page)
     if (activate) entry.activePageId = id
     page.on('dialog', (dialog) => {
@@ -270,14 +288,14 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       if (pageIdByPage.has(page)) return
       // 只接管由 Agent 页面弹出来的新窗口；用户自己 Ctrl+T/点链接开的新标签对 Agent 不可见。
       const opener = await page.opener().catch(() => null)
-      const openerThread = opener ? pageThread.get(opener) : undefined
-      if (!opener || !openerThread) return
-      const entry = threadEntries.get(openerThread)
+      const openerScope = opener ? pageScope.get(opener) : undefined
+      if (!opener || !openerScope) return
+      const entry = threadEntries.get(openerScope)
       if (entry && entry.pages.length >= config().maxTabsPerThread) {
         void page.close().catch(() => undefined)
         return
       }
-      registerPage(page, openerThread)
+      registerPage(page, openerScope, entry?.threadId ?? openerScope)
       requestStatus()
     })()
   }
@@ -348,20 +366,20 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     return pages.length
   }
 
-  async function ensureThreadPage(threadId: string): Promise<Page> {
+  async function ensureThreadPage(scopeId: string, ownerThreadId = scopeId): Promise<Page> {
     const ctx = await ensureContext()
-    lastActingThreadId = threadId
+    lastActingScopeId = scopeId
     clearBrowserExitTimer()
-    const entry = getEntry(threadId)
-    const active = activePageFor(threadId)
+    const entry = getEntry(scopeId, ownerThreadId)
+    const active = activePageFor(scopeId)
     if (active) {
-      scheduleIdle(threadId)
+      scheduleIdle(scopeId)
       return active
     }
     const existing = entry.pages.find((page) => !page.isClosed())
     if (existing) {
       entry.activePageId = pageIdByPage.get(existing) ?? null
-      scheduleIdle(threadId)
+      scheduleIdle(scopeId)
       return existing
     }
     if (entry.pages.length >= config().maxTabsPerThread) {
@@ -369,24 +387,24 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       if (oldest) await oldest.close().catch(() => undefined)
     }
     const page = await ctx.newPage()
-    if (!pageIdByPage.has(page)) registerPage(page, threadId)
+    if (!pageIdByPage.has(page)) registerPage(page, scopeId, ownerThreadId)
     entry.activePageId = pageIdByPage.get(page) ?? null
-    scheduleIdle(threadId)
+    scheduleIdle(scopeId)
     return page
   }
 
-  async function createThreadPage(threadId: string): Promise<Page> {
+  async function createThreadPage(scopeId: string, ownerThreadId = scopeId): Promise<Page> {
     const ctx = await ensureContext()
-    lastActingThreadId = threadId
+    lastActingScopeId = scopeId
     clearBrowserExitTimer()
-    const entry = getEntry(threadId)
+    const entry = getEntry(scopeId, ownerThreadId)
     if (entry.pages.filter((page) => !page.isClosed()).length >= config().maxTabsPerThread) {
       throw new BrowserToolError('ACTION_FAILED', `Tab limit reached (${config().maxTabsPerThread}). Close a tab first.`)
     }
     const page = await ctx.newPage()
-    if (!pageIdByPage.has(page)) registerPage(page, threadId)
+    if (!pageIdByPage.has(page)) registerPage(page, scopeId, ownerThreadId)
     entry.activePageId = pageIdByPage.get(page) ?? null
-    scheduleIdle(threadId)
+    scheduleIdle(scopeId)
     requestStatus()
     return page
   }
@@ -445,13 +463,13 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   /** 关闭/迁移前的标签快照：只记录 Agent 自己拥有且已导航的页面。 */
   function captureTabsSnapshot(): PersistedBrowserTab[] {
     const tabs: PersistedBrowserTab[] = []
-    for (const [threadId, entry] of threadEntries) {
-      const projectPath = projectPathByThread.get(threadId) ?? ''
+    for (const entry of threadEntries.values()) {
+      const projectPath = projectPathByThread.get(entry.threadId) ?? ''
       for (const page of entry.pages) {
         if (page.isClosed()) continue
         const url = page.url()
         if (!url || url === 'about:blank') continue
-        tabs.push({ threadId, projectPath, url, active: entry.activePageId === pageIdByPage.get(page) })
+        tabs.push({ threadId: entry.threadId, projectPath, url, active: entry.activePageId === pageIdByPage.get(page) })
         if (tabs.length >= 40) return tabs
       }
     }
@@ -483,6 +501,14 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   /** 把快照里的标签在可见窗口里重开：保留会话归属与当前标签，页面状态由导航重建。 */
   async function restoreTabs(ctx: BrowserContext, tabs: readonly PersistedBrowserTab[]): Promise<void> {
     if (tabs.length === 0) return
+    const existingUrls = new Set(
+      ctx
+        .pages()
+        .filter((page) => !page.isClosed())
+        .map((page) => page.url())
+        .filter((url) => url && url !== 'about:blank')
+        .map(comparableUrl),
+    )
     const grouped = new Map<string, PersistedBrowserTab[]>()
     for (const tab of tabs) {
       const list = grouped.get(tab.threadId) ?? []
@@ -492,12 +518,14 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     for (const [threadId, group] of grouped) {
       const entry = getEntry(threadId)
       for (const tab of group.slice(0, config().maxTabsPerThread)) {
+        const key = comparableUrl(tab.url)
+        // 浏览器自身恢复的标签（或本组已重开的）先占位，避免重复开页。
+        if (existingUrls.has(key)) continue
         if (!(await isRestorableUrl(tab.url, tab.projectPath))) continue
-        // 浏览器可能已按“恢复上次会话”开过同一 URL：直接复用，避免重复标签。
-        if (ctx.pages().some((page) => !page.isClosed() && page.url() === tab.url)) continue
+        existingUrls.add(key)
         const page = await ctx.newPage().catch(() => null)
         if (!page) continue
-        registerPage(page, threadId, tab.active)
+        registerPage(page, threadId, threadId, tab.active)
         if (tab.active) entry.activePageId = pageIdByPage.get(page) ?? entry.activePageId
         void page.goto(tab.url, { waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => undefined)
       }
@@ -513,18 +541,18 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
    * 等浏览器自己恢复完上次会话：profile 若开了“继续上次会话”，启动时会先出现一批标签，
    * 我们据此跳过重复恢复；只有空白/新标签页时才按 last-tabs 补开。
    */
-  async function waitForRestoredPages(ctx: BrowserContext): Promise<void> {
+  async function waitForRestoredPages(ctx: BrowserContext, waitForPages = false): Promise<void> {
     const startedAt = Date.now()
     let lastCount = -1
     let quietSince = Date.now()
-    while (Date.now() - startedAt < 2_500) {
+    while (Date.now() - startedAt < 3_500) {
       const count = ctx.pages().filter((page) => !page.isClosed() && isRestorableBrowserTabUrl(page.url())).length
       if (count !== lastCount) {
         lastCount = count
         quietSince = Date.now()
-      } else if (count > 0 && Date.now() - quietSince >= 600) {
+      } else if (count > 0 && Date.now() - quietSince >= 900) {
         return
-      } else if (count === 0 && Date.now() - startedAt >= 800) {
+      } else if (count === 0 && !waitForPages && Date.now() - startedAt >= 800) {
         return
       }
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 200))
@@ -539,16 +567,17 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     const used = new Set<number>()
     for (const page of ctx.pages()) {
       if (page.isClosed()) continue
-      const url = page.url()
-      if (!url || url === 'about:blank') continue
-      const index = remembered.findIndex((tab, i) => !used.has(i) && tab.url === url)
+      const rawUrl = page.url()
+      if (!rawUrl || rawUrl === 'about:blank') continue
+      const url = comparableUrl(rawUrl)
+      const index = remembered.findIndex((tab, i) => !used.has(i) && comparableUrl(tab.url) === url)
       if (index < 0) continue
       used.add(index)
       const tab = remembered[index]
       const entry = getEntry(tab.threadId)
       if (entry.pages.length >= config().maxTabsPerThread) continue
       projectPathByThread.set(tab.threadId, tab.projectPath)
-      registerPage(page, tab.threadId, tab.active)
+      registerPage(page, tab.threadId, tab.threadId, tab.active)
       if (tab.active) entry.activePageId = pageIdByPage.get(page) ?? entry.activePageId
     }
     for (const entry of threadEntries.values()) {
@@ -685,18 +714,123 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     }
   }
 
-  async function runAction(threadId: string, projectPath: string, action: (page: Page) => Promise<BrowserToolOutcome>): Promise<BrowserToolOutcome> {
+  async function runAction(scopeId: string, ownerThreadId: string, projectPath: string, action: (page: Page) => Promise<BrowserToolOutcome>): Promise<BrowserToolOutcome> {
     const startedAt = Date.now()
-    const page = await ensureThreadPage(threadId)
+    const page = await ensureThreadPage(scopeId, ownerThreadId)
     try {
+      // 后台标签/最小化窗口会被节流：动作前先把目标页提为活动标签。
+      await page.bringToFront().catch(() => undefined)
       const outcome = await action(page)
       await guardPage(page, projectPath)
       refreshTitle(page)
       if (outcome.detail === undefined) outcome.detail = `${shortUrl(page.url())} · ${formatDuration(Date.now() - startedAt)}`
       return outcome
     } finally {
-      scheduleIdle(threadId)
+      scheduleIdle(scopeId)
       requestStatus()
+    }
+  }
+
+  /** Playwright 可操作性超时：窗口最小化/被遮挡、后台标签节流、元素持续动画都会触发。 */
+  function isActionabilityTimeout(error: unknown): boolean {
+    if (!(error instanceof Error)) return false
+    if (error.name === 'TimeoutError') return true
+    return /waiting for element to be visible|element is not stable|outside of the viewport|element is not enabled|element is not visible/i.test(error.message)
+  }
+
+  const lastWindowCheck = new WeakMap<Page, number>()
+
+  /** 最小化窗口会让 Chromium 暂停渲染帧；动作前尽量恢复成普通窗口（headless/旧内核忽略失败）。 */
+  async function ensureInteractiveWindow(page: Page): Promise<void> {
+    const now = Date.now()
+    if (now - (lastWindowCheck.get(page) ?? 0) < 2_000) return
+    lastWindowCheck.set(page, now)
+    try {
+      const session = await page.context().newCDPSession(page)
+      try {
+        const info = (await session.send('Browser.getWindowForTarget', {})) as { windowId?: number; bounds?: { windowState?: string } }
+        if (info?.bounds?.windowState === 'minimized' && typeof info.windowId === 'number') {
+          await session.send('Browser.setWindowBounds', { windowId: info.windowId, bounds: { windowState: 'normal' } })
+        }
+      } finally {
+        await session.detach().catch(() => undefined)
+      }
+    } catch {
+      // 不支持 Browser 域时忽略，后续强制点击仍可继续。
+    }
+  }
+
+  async function clickLocator(locator: Locator, page: Page, options: { timeout: number; clickCount?: number }): Promise<void> {
+    await ensureInteractiveWindow(page)
+    try {
+      await locator.click(options)
+      return
+    } catch (error) {
+      if (!isActionabilityTimeout(error)) throw error
+      const usable = (await locator.isVisible().catch(() => false)) && (await locator.isEnabled().catch(() => false))
+      if (!usable) throw error
+      try {
+        await locator.click({ ...options, force: true, timeout: Math.min(options.timeout, 3_000) })
+        return
+      } catch {
+        await locator.evaluate((element) => (element as HTMLElement).click())
+      }
+    }
+  }
+
+  async function fillLocator(locator: Locator, page: Page, text: string): Promise<void> {
+    await ensureInteractiveWindow(page)
+    try {
+      await locator.fill(text, { timeout: ACTION_TIMEOUT_MS })
+      return
+    } catch (error) {
+      if (!isActionabilityTimeout(error)) throw error
+      const usable = (await locator.isVisible().catch(() => false)) && (await locator.isEnabled().catch(() => false))
+      if (!usable) throw error
+      try {
+        await locator.fill(text, { force: true, timeout: Math.min(ACTION_TIMEOUT_MS, 3_000) })
+        return
+      } catch {
+        await locator.evaluate((element, value) => {
+          const input = element as HTMLInputElement
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+          input.focus()
+          if (setter) setter.call(input, value)
+          else input.value = value
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+          input.dispatchEvent(new Event('change', { bubbles: true }))
+        }, text)
+      }
+    }
+  }
+
+  async function selectLocator(locator: Locator, page: Page, values: string[]): Promise<string[]> {
+    await ensureInteractiveWindow(page)
+    try {
+      return await locator.selectOption(values, { timeout: ACTION_TIMEOUT_MS })
+    } catch (error) {
+      if (!isActionabilityTimeout(error)) throw error
+      try {
+        return await locator.selectOption(values, { force: true, timeout: Math.min(ACTION_TIMEOUT_MS, 3_000) })
+      } catch {
+        return await locator.evaluate((element, next) => {
+          const select = element as HTMLSelectElement
+          for (const option of Array.from(select.options)) option.selected = next.includes(option.value) || next.includes(option.label)
+          select.dispatchEvent(new Event('input', { bubbles: true }))
+          select.dispatchEvent(new Event('change', { bubbles: true }))
+          return next
+        }, values)
+      }
+    }
+  }
+
+  async function hoverLocator(locator: Locator, page: Page): Promise<void> {
+    await ensureInteractiveWindow(page)
+    try {
+      await locator.hover({ timeout: ACTION_TIMEOUT_MS })
+    } catch (error) {
+      if (!isActionabilityTimeout(error)) throw error
+      await locator.hover({ force: true, timeout: Math.min(ACTION_TIMEOUT_MS, 3_000) })
     }
   }
 
@@ -708,8 +842,8 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     return { ok: false, code: isTimeout ? 'ACTION_TIMEOUT' : 'ACTION_FAILED', summary: message, error: message }
   }
 
-  async function listTabs(threadId: string): Promise<LocalAgentBrowserTabInfo[]> {
-    const entry = getEntry(threadId)
+  async function listTabs(scopeId: string): Promise<LocalAgentBrowserTabInfo[]> {
+    const entry = getEntry(scopeId)
     const tabs: LocalAgentBrowserTabInfo[] = []
     for (const page of entry.pages) {
       if (page.isClosed()) continue
@@ -719,7 +853,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
         .title()
         .then((title) => pageTitle.set(page, title.trim().slice(0, 200)))
         .catch(() => undefined)
-      tabs.push({ id, threadId, title: pageTitle.get(page) ?? '', url: page.url(), active: entry.activePageId === id })
+      tabs.push({ id, threadId: entry.threadId, title: pageTitle.get(page) ?? '', url: page.url(), active: entry.activePageId === id })
     }
     return tabs
   }
@@ -728,15 +862,16 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     const cfg = config()
     if (!cfg.enabled) return { ok: false, code: 'BROWSER_DISABLED', summary: 'The browser is disabled in settings.', error: 'The browser is disabled in settings.' }
     const threadId = input.threadId || input.runId || 'default'
+    const scopeId = input.scopeId || threadId
     if (input.projectPath) projectPathByThread.set(threadId, input.projectPath)
-    lastActingThreadId = threadId
+    lastActingScopeId = scopeId
     const args = input.args ?? {}
     try {
       switch (input.name) {
         case 'browser_navigate': {
           const decision = evaluateBrowserNavigation(readString(args, 'url'), cfg)
           if (!decision.ok) return { ok: false, code: decision.code, summary: decision.reason, error: decision.reason }
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             const response = await page.goto(decision.url.toString(), { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS })
             await page.waitForTimeout(300)
             return { ok: true, summary: `${(await page.title()).trim() || '(untitled)'} · ${shortUrl(page.url())}`, data: { url: page.url(), title: await page.title(), status: response?.status() ?? null } }
@@ -744,14 +879,14 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
         }
         case 'browser_open_file': {
           const target = await resolveProjectHtmlTarget(input.projectPath, readString(args, 'path'), readString(args, 'hash') || undefined)
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             await page.goto(target.fileUrl, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS })
             await page.waitForTimeout(200)
             return { ok: true, summary: `Opened ${readString(args, 'path')}`, data: { url: page.url(), title: await page.title(), local: true } }
           })
         }
         case 'browser_snapshot': {
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             const payload = await page.evaluate(collectBrowserSnapshot, 400)
             snapshotEpoch.set(page, pageEpoch.get(page) ?? 0)
             pageTitle.set(page, payload.title)
@@ -760,7 +895,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
               ok: true,
               summary: `${serialized.nodeCount} nodes · ${shortUrl(payload.url)}`,
               detail: serialized.text,
-              data: { url: payload.url, title: payload.title, nodeCount: serialized.nodeCount, truncated: serialized.truncated },
+              data: { url: payload.url, title: payload.title, nodeCount: serialized.nodeCount, truncated: serialized.truncated, snapshot: serialized.text },
             }
           })
         }
@@ -769,7 +904,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           const role = readString(args, 'role')
           const name = readString(args, 'name')
           if (!ref && !(role && name)) throw new BrowserToolError('INVALID_ARGS', 'Provide ref, or role and name together')
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             let locator: Locator | null = null
             let refError: BrowserToolError | null = null
             if (ref) {
@@ -792,7 +927,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
               }
             }
             const label = (await locator.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 80)
-            await locator.click({ timeout: ACTION_TIMEOUT_MS, clickCount: args.doubleClick === true ? 2 : 1 })
+            await clickLocator(locator, page, { timeout: ACTION_TIMEOUT_MS, clickCount: args.doubleClick === true ? 2 : 1 })
             await page.waitForTimeout(150)
             const suffix = fallback ? ` (by ${role} "${name}")` : ''
             return { ok: true, summary: label ? `Clicked "${label}"${suffix}` : `Clicked ${ref || `${role} "${name}"`}${suffix}`, data: { url: page.url(), ref: ref || null, role: role || null, name: name || null, fallback } }
@@ -801,14 +936,14 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
         case 'browser_type': {
           const ref = readString(args, 'ref')
           const text = typeof args.text === 'string' ? args.text : ''
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             const locator = await locatorFor(page, ref)
-            await locator.fill(text, { timeout: ACTION_TIMEOUT_MS })
+            await fillLocator(locator, page, text)
             const submit = readString(args, 'submit')
             if (submit === 'enter') await locator.press('Enter')
             else if (submit === 'click') {
               const submitButton = page.locator('form button[type="submit"], form input[type="submit"]').first()
-              if ((await submitButton.count()) > 0) await submitButton.click({ timeout: ACTION_TIMEOUT_MS })
+              if ((await submitButton.count()) > 0) await clickLocator(submitButton, page, { timeout: ACTION_TIMEOUT_MS })
               else await locator.press('Enter')
             }
             return { ok: true, summary: `Typed ${text.length} chars into ${ref}`, data: { url: page.url(), ref, submitted: Boolean(submit) } }
@@ -817,7 +952,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
         case 'browser_press_key': {
           const key = readString(args, 'key')
           if (!key) throw new BrowserToolError('INVALID_ARGS', 'key is required')
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             await page.keyboard.press(key)
             await page.waitForTimeout(100)
             return { ok: true, summary: `Pressed ${key}`, data: { url: page.url() } }
@@ -827,17 +962,17 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           const ref = readString(args, 'ref')
           const values = Array.isArray(args.values) ? args.values.filter((value): value is string => typeof value === 'string') : []
           if (values.length === 0) throw new BrowserToolError('INVALID_ARGS', 'values is required')
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             const locator = await locatorFor(page, ref)
-            const selected = await locator.selectOption(values, { timeout: ACTION_TIMEOUT_MS })
+            const selected = await selectLocator(locator, page, values)
             return { ok: true, summary: `Selected ${selected.join(', ') || values.join(', ')}`, data: { url: page.url(), ref, values } }
           })
         }
         case 'browser_hover': {
           const ref = readString(args, 'ref')
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             const locator = await locatorFor(page, ref)
-            await locator.hover({ timeout: ACTION_TIMEOUT_MS })
+            await hoverLocator(locator, page)
             await page.waitForTimeout(150)
             return { ok: true, summary: `Hovered ${ref}`, data: { url: page.url() } }
           })
@@ -845,7 +980,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
         case 'browser_scroll': {
           const direction = readString(args, 'direction') || 'down'
           const amount = readNumber(args, 'amount', DEFAULT_SCROLL_AMOUNT, 50, 10_000)
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             const delta = direction === 'up' ? -amount : amount
             if (direction === 'top') await page.evaluate(() => window.scrollTo(0, 0))
             else if (direction === 'bottom') await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
@@ -859,7 +994,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           const ref = readString(args, 'ref')
           const loadState = readString(args, 'loadState')
           const timeoutMs = readNumber(args, 'timeoutMs', WAIT_TIMEOUT_MS, 100, MAX_WAIT_TIMEOUT_MS)
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             if (ref) {
               const locator = await locatorFor(page, ref)
               await locator.waitFor({ state: 'visible', timeout: timeoutMs })
@@ -877,7 +1012,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           })
         }
         case 'browser_screenshot': {
-          return await runAction(threadId, input.projectPath, async (page) => {
+          return await runAction(scopeId, threadId, input.projectPath, async (page) => {
             const ref = readString(args, 'ref')
             const buffer = ref ? await (await locatorFor(page, ref)).screenshot({ timeout: 10_000 }) : await page.screenshot({ fullPage: args.fullPage === true, timeout: 20_000, animations: 'disabled' })
             const image = encodeScreenshot(buffer, cfg)
@@ -896,28 +1031,28 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
             const url = readString(args, 'url')
             const decision = url ? evaluateBrowserNavigation(url, cfg) : null
             if (decision && !decision.ok) return { ok: false, code: decision.code, summary: decision.reason, error: decision.reason }
-            const page = await createThreadPage(threadId)
+            const page = await createThreadPage(scopeId, threadId)
             if (decision?.ok) await page.goto(decision.url.toString(), { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS })
-            return { ok: true, summary: decision?.ok ? `Opened tab ${shortUrl(page.url())}` : 'Opened a new tab', data: { url: page.url(), tabs: await listTabs(threadId) } }
+            return { ok: true, summary: decision?.ok ? `Opened tab ${shortUrl(page.url())}` : 'Opened a new tab', data: { url: page.url(), tabs: await listTabs(scopeId) } }
           }
           if (action === 'select' || action === 'close') {
             const tabId = readString(args, 'tabId')
-            const entry = getEntry(threadId)
+            const entry = getEntry(scopeId)
             const page = entry.pages.find((item) => pageIdByPage.get(item) === tabId && !item.isClosed())
             if (!page) return { ok: false, code: 'TAB_NOT_FOUND', summary: `Tab ${tabId || '(missing tabId)'} was not found.`, error: 'Tab not found.' }
             if (action === 'select') {
               entry.activePageId = tabId
               await page.bringToFront().catch(() => undefined)
-              return { ok: true, summary: `Switched to ${pageTitle.get(page) ?? shortUrl(page.url())}`, data: { url: page.url(), tabs: await listTabs(threadId) } }
+              return { ok: true, summary: `Switched to ${pageTitle.get(page) ?? shortUrl(page.url())}`, data: { url: page.url(), tabs: await listTabs(scopeId) } }
             }
             await page.close().catch(() => undefined)
-            return { ok: true, summary: 'Tab closed', data: { tabs: await listTabs(threadId) } }
+            return { ok: true, summary: 'Tab closed', data: { tabs: await listTabs(scopeId) } }
           }
-          const tabs = await listTabs(threadId)
+          const tabs = await listTabs(scopeId)
           return { ok: true, summary: `${tabs.length} tab(s)`, detail: tabs.map((tab) => `${tab.active ? '*' : ' '} ${tab.id} · ${tab.title || '(untitled)'} · ${shortUrl(tab.url)}`).join('\n'), data: { tabs } }
         }
         case 'browser_close': {
-          const closed = await closeThreadPages(threadId)
+          const closed = await closeThreadPages(scopeId)
           return { ok: true, summary: closed > 0 ? `Closed ${closed} tab(s)` : 'No tabs to close', data: { closed } }
         }
         case 'browser_eval':
@@ -930,7 +1065,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     } catch (error) {
       return mapError(error)
     } finally {
-      scheduleIdle(threadId)
+      scheduleIdle(scopeId)
       requestStatus()
     }
   }
@@ -947,7 +1082,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   }
 
   async function focusAgentWindow(): Promise<boolean> {
-    const page = (lastActingThreadId ? activePageFor(lastActingThreadId) : null) ?? [...pagesById.values()].find((item) => !item.isClosed())
+    const page = (lastActingScopeId ? activePageFor(lastActingScopeId) : null) ?? [...pagesById.values()].find((item) => !item.isClosed())
     if (!page) return false
     try {
       await page.bringToFront()
@@ -982,15 +1117,17 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     if (!executablePath) return { ok: false, errorCode: 'BROWSER_NOT_INSTALLED', message: 'Microsoft Edge or Google Chrome was not found.' }
     const userDataPath = deps.getUserDataPath()
     const profile = profilePath()
-    await ensureBrowserAgentProfile(profile)
     const captured = captureTabsSnapshot()
-    const toRestore = captured.length > 0 ? captured : await readLastTabs(userDataPath)
+    const remembered = captured.length > 0 ? captured : await readLastTabs(userDataPath)
     if (browser || agentChild) {
       await persistCurrentTabs()
       await stopAgentBrowser()
       // 等 Chromium 释放 profile 的单实例锁，避免窗口被转发进正在退出的进程。
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 400))
     }
+    await ensureBrowserAgentProfile(profile)
+    // 用户开了 Chromium 自带的“恢复上次会话”时以它为准，避免我们和它各恢复一遍。
+    const nativeRestore = await readNativeSessionRestore(profile)
     const port = await findFreeLoopbackPort()
     const child = spawnAgentEdge(executablePath, buildAgentEdgeArgs({ port, profilePath: profile, headless: false }), false)
     userBrowserPid = child.pid
@@ -1008,9 +1145,12 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       const connection = await connectOverCdp(port)
       setupConnection(connection, 'user')
       // 先让浏览器把自带会话恢复出来，再按 URL 归位已有标签，最后只补缺失的。
-      await waitForRestoredPages(connection.context)
+      // 用户开了原生恢复时多等一会儿：避免它恢复得慢、我们抢先兜底又造成重复。
+      await waitForRestoredPages(connection.context, nativeRestore)
       await adoptExistingPages(connection.context)
-      await restoreTabs(connection.context, toRestore)
+      const nativeRestoredPages = connection.context.pages().filter((page) => !page.isClosed() && isRestorableBrowserTabUrl(page.url())).length
+      // 用户开启了原生恢复且确实恢复出了页面：完全跳过我们的快照；没恢复出页面时才兜底。
+      await restoreTabs(connection.context, nativeRestore && nativeRestoredPages > 0 ? [] : remembered)
       requestStatus()
       return { ok: true }
     } catch (error) {
@@ -1090,9 +1230,14 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     await clearEdgeSession(deps.getUserDataPath())
   })()
 
+  async function getRestorePolicy(): Promise<LocalAgentBrowserRestorePolicy> {
+    return (await readNativeSessionRestore(profilePath())) ? 'native' : 'snapshot'
+  }
+
   return {
     executeTool,
     getStatus,
+    getRestorePolicy,
     focusAgentWindow,
     closeAgentBrowser,
     openStandalone,

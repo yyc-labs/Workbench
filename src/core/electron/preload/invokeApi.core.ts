@@ -20,6 +20,7 @@ import type {
   LegacyUserDataMigrationResult,
   TranscriptCaptureInitialText,
 } from '../../shared/types'
+import type { TaskbarBadgePayload } from '../../shared/electronApi'
 import { IPC } from '../main/ipc'
 
 export function createCoreInvokeApi() {
@@ -151,6 +152,8 @@ export function createCoreInvokeApi() {
     isWindowMaximized: () => ipcRenderer.invoke(IPC.WINDOW_IS_MAXIMIZED),
 
     setWindowPosition: (x: number, y: number) => ipcRenderer.invoke(IPC.WINDOW_SET_POSITION, x, y) as Promise<boolean>,
+
+    setTaskbarBadge: (payload: TaskbarBadgePayload) => ipcRenderer.invoke(IPC.WINDOW_TASKBAR_BADGE, payload) as Promise<boolean>,
 
     openAppViewWindow: (viewPath: AppViewPath) => ipcRenderer.invoke(IPC.WINDOW_OPEN_APP_VIEW, viewPath) as Promise<boolean>,
 

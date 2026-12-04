@@ -1,4 +1,4 @@
-import { RefreshCw, Search, Settings, Sparkles, SquarePen, X } from 'lucide-react'
+import { Info, RefreshCw, Search, Settings, Sparkles, SquarePen, X } from 'lucide-react'
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
@@ -111,6 +111,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const threadKey = useAppStore((s) => s.localAgentThreadKey)
   const approvalRequests = useAppStore((s) => s.approvalRequests)
   const approvalsLoaded = useAppStore((s) => s.approvalsLoaded)
+  const pendingOpenThread = useAppStore((s) => s.pendingAgentOpenThread)
+  const consumeAgentOpenThread = useAppStore((s) => s.consumeAgentOpenThread)
   const loadRuns = useAppStore((s) => s.loadLocalAgentRuns)
   const loadConfig = useAppStore((s) => s.loadLocalAgentConfig)
   const loadWorkspaceConfig = useAppStore((s) => s.loadConfig)
@@ -127,6 +129,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const compressProgress = useAppStore((s) => s.localAgentCompressProgress)
   const undoRun = useAppStore((s) => s.undoLocalAgentRun)
   const clearThread = useAppStore((s) => s.clearLocalAgentThread)
+  const shellPoolSlots = useAppStore((s) => s.shellPoolSlots)
   // 演示会话放在 store：切换路由/页面卸载时继续跑，审批和系统通知照常触发。
   const demoDetail = useAppStore((s) => s.agentDemoDetail)
   const startAgentDemo = useAppStore((s) => s.startAgentDemo)
@@ -137,6 +140,25 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [refreshing, setRefreshing] = useState(false)
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(() => (isGlobal ? readStoredProjectId() : null))
   const [activeThread, setActiveThread] = useState<ActiveThread | null>(null)
+  const [frozenSettingsChanged, setFrozenSettingsChanged] = useState(false)
+  useEffect(() => {
+    if (!activeThread) {
+      setFrozenSettingsChanged(false)
+      return
+    }
+    let cancelled = false
+    void window.electronAPI
+      .getLocalAgentThreadPromptStatus(activeThread.projectId, activeThread.threadId)
+      .then((status) => {
+        if (!cancelled) setFrozenSettingsChanged(status.changed)
+      })
+      .catch(() => {
+        if (!cancelled) setFrozenSettingsChanged(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeThread, config.browser.enabled, config.maxSubagentDepth])
   const [modelId, setModelId] = useState('')
   const [startError, setStartError] = useState<string | null>(null)
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
@@ -161,8 +183,19 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const focusSearchFrameRef = useRef<number | null>(null)
   const handledFocusThreadRef = useRef<string | null>(null)
 
+  // 工具卡超时提示「查看 Shell」：切到右栏 Shell 并确保 rail 展开。
+  useEffect(() => {
+    const openShellRail = () => {
+      setRailTab('shell')
+      setRailExpandToken((token) => token + 1)
+    }
+    window.addEventListener('app:open-agent-shell-rail', openShellRail)
+    return () => window.removeEventListener('app:open-agent-shell-rail', openShellRail)
+  }, [setRailTab])
+
   const chatProjectId = activeThread?.projectId ?? (isGlobal ? currentProjectId : fixedProjectId) ?? ''
   const projectById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects])
+  const projectShellSlots = useMemo(() => Object.values(shellPoolSlots).filter((slot) => slot.projectId === chatProjectId && slot.status !== 'dead'), [chatProjectId, shellPoolSlots])
   const chatProject = chatProjectId ? (projectById.get(chatProjectId) ?? null) : null
   const composerDraftKey = agentComposerDraftKey(chatProjectId, activeThread?.threadId)
   const [prompt, setPrompt] = useAgentComposerDraft(composerDraftKey)
@@ -299,21 +332,10 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const echoModel = config.models.find((item) => item.id === modelId)
   const pendingDetail = buildPendingEchoDetail(echoMessage, { projectId: chatProjectId, projectPath: chatProject?.path ?? '', modelId, modelName: echoModel?.name ?? '', model: echoModel?.model ?? '' })
   const approval = latestTurn ? (approvalRequests.find((request) => request.context?.runId === latestTurn.summary.id) ?? (approvalsLoaded ? null : (latestTurn.summary.pendingApproval ?? null))) : null
-  const otherThreadRunning = useMemo(() => threads.some((thread) => thread.projectId === chatProjectId && thread.id !== activeThread?.threadId && isLocalAgentRunActive(thread.status)), [threads, chatProjectId, activeThread])
   const requirementSummaries = useAppStore((s) => (chatProjectId ? (s.requirementSummariesByProjectId[chatProjectId] ?? EMPTY_REQUIREMENT_SUMMARIES) : EMPTY_REQUIREMENT_SUMMARIES))
   const openRequirementItems = useMemo(() => requirementSummaries.filter((item) => isOpenRequirementStatus(item.status)), [requirementSummaries])
   const hasLocalAgentModel = config.models.some((model) => model.enabled !== false)
-  const requirementsDispatchBlockedHint = !config.enabled
-    ? t('localAgent.requirements.disabled')
-    : !hasLocalAgentModel
-      ? t('localAgent.requirements.noModel')
-      : active
-        ? t('localAgent.requirements.runningHint')
-        : otherThreadRunning
-          ? t('localAgent.projectBusy')
-          : starting
-            ? t('localAgent.requirements.startingHint')
-            : null
+  const requirementsDispatchBlockedHint = !config.enabled ? t('localAgent.requirements.disabled') : !hasLocalAgentModel ? t('localAgent.requirements.noModel') : active ? t('localAgent.requirements.runningHint') : starting ? t('localAgent.requirements.startingHint') : null
   const contextBudget = resolveLocalAgentContextBudget(config.models.find((model) => model.id === modelId)?.contextWindow)
   const contextTokens = activeThreadSummary?.contextTokens ?? latestTurn?.summary.contextTokens ?? null
   const contextBreakdown = latestTurn?.summary.contextBreakdown ?? null
@@ -439,7 +461,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     [isGlobal, exitAgentDemo, resetComposerState, config.models],
   )
 
-  const handleSelectProject = useCallback(
+  const handleNewChatInProject = useCallback(
     (nextProjectId: string) => {
       setSettingsOpen(false)
       exitAgentDemo()
@@ -497,6 +519,14 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     })
   }, [focusThreadId, fixedProjectId, openThreadById, navigate, location.pathname])
 
+  // 审批/提问 toast 被主进程路由到独立 Agents 窗口：消费待处理目标，切到对应项目的会话。
+  useEffect(() => {
+    if (!isGlobal || !pendingOpenThread) return
+    const target = consumeAgentOpenThread()
+    if (!target?.threadId) return
+    void openThreadById(target.threadId, target.projectId)
+  }, [isGlobal, pendingOpenThread, consumeAgentOpenThread, openThreadById])
+
   const handleOpenRequirementsPage = useCallback(
     (requirementId?: string) => {
       if (!chatProjectId) return
@@ -519,9 +549,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   )
 
   const handleStop = useCallback(async () => {
-    if (!chatProjectId) return
-    await cancelRun(chatProjectId)
-  }, [chatProjectId, cancelRun])
+    if (!chatProjectId || !latestRunId) return
+    await cancelRun(chatProjectId, latestRunId)
+  }, [chatProjectId, latestRunId, cancelRun])
 
   /** 队列项「立即发送」：注入当前 run 的下一步；不接受（已收尾）时保留在队列里等自动发送。 */
   const handleQueuedSendNow = useCallback(
@@ -752,6 +782,12 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const composerElement = (
     <>
       <AgentBrowserPill threadId={activeThread?.threadId ?? null} />
+      {frozenSettingsChanged ? (
+        <div className="mx-auto mb-1 flex w-full max-w-[840px] items-center gap-1.5 px-2 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">
+          <Info className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+          <span>{t('localAgent.frozenSettingsChanged')}</span>
+        </div>
+      ) : null}
       <AgentComposer
         projectName={composerProjectName}
         projectPath={chatProject?.path ?? null}
@@ -798,8 +834,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         }}
         busy={starting}
         error={startError}
-        disabled={otherThreadRunning}
-        disabledHint={otherThreadRunning ? t('localAgent.projectBusy') : undefined}
         contextTokens={contextTokens}
         contextBreakdown={contextBreakdown}
         onCompressContext={handleCompressContext}
@@ -852,7 +886,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             threads={filteredThreads}
             currentProjectId={currentProjectId}
             selectedThreadId={activeThread?.threadId ?? null}
-            onSelectProject={handleSelectProject}
+            onNewChatInProject={handleNewChatInProject}
             onNewChat={handleNewChat}
             onOpenThread={handleSelectThread}
             onOpenDemo={startDemo}
@@ -999,7 +1033,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           minRestWidth={760}
           expandToken={railExpandToken}
           onCollapsedChange={setRailCollapsed}
-          collapsedItems={(expand) => renderAgentRightRailCollapsedItems({ tab: railTab, requirementItems: openRequirementItems, turns: activeTurns, projectId: chatProjectId, onExpand: expand })}
+          collapsedItems={(expand) => renderAgentRightRailCollapsedItems({ tab: railTab, requirementItems: openRequirementItems, turns: activeTurns, projectId: chatProjectId, shellSlots: projectShellSlots, onExpand: expand })}
         >
           <AgentRightRail
             tab={railTab}

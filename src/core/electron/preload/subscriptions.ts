@@ -2,7 +2,7 @@ import { type IpcRendererEvent, ipcRenderer } from 'electron'
 import type { ApprovalEvent } from '../../shared/approval/types'
 import type { LocalAgentBrowserStatus } from '../../shared/browserAgent/types'
 import type { WindowStateEvent } from '../../shared/electronApi'
-import type { LocalAgentRunEvent } from '../../shared/localAgent/types'
+import type { LocalAgentOpenThreadRequest, LocalAgentRunEvent } from '../../shared/localAgent/types'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
 import type { ShellPoolEvent } from '../../shared/shellPool'
 import type {
@@ -92,6 +92,8 @@ export function createSubscriptionApi() {
     onBrowserAgentStatus: (cb: (data: LocalAgentBrowserStatus) => void) => subscribeIpcEvent(IPC.BROWSER_AGENT_STATUS, cb),
 
     onApprovalEvent: (cb: (data: ApprovalEvent) => void) => subscribeIpcEvent(IPC.APPROVAL_EVENT, cb),
+
+    onApprovalOpenThread: (cb: (data: LocalAgentOpenThreadRequest) => void) => subscribeIpcEvent(IPC.APPROVAL_OPEN_THREAD_EVENT, cb),
 
     onTranscriptImported: (cb: (data: TranscriptImportedEvent) => void) => subscribeIpcEvent(IPC.TRANSCRIPT_IMPORTED, cb),
 

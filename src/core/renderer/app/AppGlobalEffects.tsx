@@ -19,6 +19,7 @@ import { runtimeManager } from '../runtime/RuntimeManager'
 import { useAppStore } from '../stores/appStore'
 import { GlobalProjectDropListener } from './GlobalProjectDropListener'
 import { RouteCatalogDialogHost } from './RouteCatalogDialog'
+import { TaskbarAttentionSync } from './TaskbarAttentionSync'
 import { resolveTheme } from './windowTitle'
 
 function ThemeSync() {
@@ -606,50 +607,85 @@ function isAgentPath(pathname: string): boolean {
   return pathname === '/agents' || /^\/project\/[^/]+\/agent\/?$/.test(pathname)
 }
 
-function approvalTargetPath(request: ApprovalRequest): string {
-  if (isDemoApproval(request)) return '/agents'
-  return request.context?.projectId ? `/project/${request.context.projectId}/agent` : '/agents'
+function approvalTarget(request: ApprovalRequest): { projectId?: string; threadId?: string } {
+  if (isDemoApproval(request)) return {}
+  return { projectId: request.context?.projectId, threadId: request.context?.threadId }
+}
+
+/** 审批/提问是否已经在当前屏幕上（对应会话的内联卡），是的话不再重复弹 toast。 */
+function isApprovalVisible(request: ApprovalRequest, pathname: string, viewedThreadKey: string | null): boolean {
+  if (isDemoApproval(request)) return pathname === '/agents'
+  if (!isAgentPath(pathname)) return false
+  const projectId = request.context?.projectId
+  const threadId = request.context?.threadId
+  if (!projectId || !threadId) return false
+  return viewedThreadKey === `${projectId}:${threadId}`
 }
 
 function ApprovalEventsListener() {
   const applyApprovalEvent = useAppStore((s) => s.applyApprovalEvent)
   const loadApprovals = useAppStore((s) => s.loadApprovals)
+  const viewedThreadKey = useAppStore((s) => s.localAgentThreadKey)
   const { t } = useI18n()
   const location = useLocation()
-  const navigate = useNavigate()
   const pathnameRef = useRef(location.pathname)
   pathnameRef.current = location.pathname
+  const viewedThreadKeyRef = useRef(viewedThreadKey)
+  viewedThreadKeyRef.current = viewedThreadKey
   const toastIdsRef = useRef(new Map<string, number>())
+  const toastRequestsRef = useRef(new Map<string, ApprovalRequest>())
 
   useEffect(() => {
+    const dismissApprovalToast = (id: string) => {
+      toastRequestsRef.current.delete(id)
+      const toastId = toastIdsRef.current.get(id)
+      if (toastId === undefined) return
+      toast.dismiss(toastId)
+      toastIdsRef.current.delete(id)
+    }
+
     void loadApprovals()
     const dispose = window.electronAPI.onApprovalEvent((event) => {
       applyApprovalEvent(event)
       if (event.kind === 'requested') {
-        // Agent 页内已经有审批卡，不再重复弹 toast。
-        if (isAgentPath(pathnameRef.current) || toastIdsRef.current.has(event.request.id)) return
+        // 正在看的会话用内联卡；其它会话（以及不在 Agent 页时）保持常驻 toast，未确认前不消失。
+        if (isApprovalVisible(event.request, pathnameRef.current, viewedThreadKeyRef.current)) return
+        if (toastIdsRef.current.has(event.request.id)) return
         const command = event.request.command.length > 120 ? `${event.request.command.slice(0, 120)}…` : event.request.command
         const toastId = toast.warning(t('localAgent.approval.toastTitle'), {
           description: command,
           durationMs: 0,
           actionLabel: t('localAgent.approval.toastAction'),
           actionVariant: 'primary',
-          onAction: () => navigate(approvalTargetPath(event.request)),
+          onAction: () => {
+            // 主进程决定落到已打开的独立 Agents 窗口，还是主窗口的项目 Agent 页。
+            void window.electronAPI.openApprovalTarget(approvalTarget(event.request))
+          },
         })
         toastIdsRef.current.set(event.request.id, toastId)
+        toastRequestsRef.current.set(event.request.id, event.request)
         return
       }
-      const toastId = toastIdsRef.current.get(event.id)
-      if (toastId === undefined) return
-      toast.dismiss(toastId)
-      toastIdsRef.current.delete(event.id)
+      dismissApprovalToast(event.id)
     })
     return () => {
       dispose()
       for (const toastId of toastIdsRef.current.values()) toast.dismiss(toastId)
       toastIdsRef.current.clear()
+      toastRequestsRef.current.clear()
     }
-  }, [applyApprovalEvent, loadApprovals, navigate, t])
+  }, [applyApprovalEvent, loadApprovals, t])
+
+  // 用户已经进到对应会话（内联卡可见）就收起常驻 toast；没确认的审批/提问仍留在卡片里。
+  useEffect(() => {
+    for (const [id, request] of toastRequestsRef.current) {
+      if (!isApprovalVisible(request, location.pathname, viewedThreadKey)) continue
+      const toastId = toastIdsRef.current.get(id)
+      if (toastId !== undefined) toast.dismiss(toastId)
+      toastIdsRef.current.delete(id)
+      toastRequestsRef.current.delete(id)
+    }
+  }, [location.pathname, viewedThreadKey])
 
   return null
 }
@@ -688,6 +724,7 @@ export function AppGlobalEffects() {
       <RuntimeStateListener />
       <LocalAgentEventsListener />
       <ApprovalEventsListener />
+      <TaskbarAttentionSync />
       <SessionPoller />
       <RouteHistoryRecorder />
       <WheelAxisScroll />

@@ -7,7 +7,7 @@ import { app, BrowserWindow, dialog, Notification, shell } from 'electron'
 import { agentLaunchCli, buildAgentLaunchProfile } from '../../shared/agentHistory/agentLaunch'
 import { isCliTool } from '../../shared/aiRuntimeProfiles'
 import { DEFAULT_LOCAL_AGENT_BROWSER_CONFIG } from '../../shared/browserAgent/types'
-import { DEFAULT_LOCAL_AGENT_CONFIG, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
+import { DEFAULT_LOCAL_AGENT_CONFIG, type LocalAgentOpenThreadRequest, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { projectIdFromPath } from '../../shared/rules'
 import { getEffectiveRunTasks } from '../../shared/runTasks'
 import type { AiRuntimeProfile, AppConfig, BrowserScreenshotViewerPayload, Capability, TranscriptImportedEvent } from '../../shared/types'
@@ -84,6 +84,8 @@ export type AppServicesOptions = {
   /** RunTaskService is assembled after app-services; quick actions and agent tools need it lazily. */
   getRunTaskService: () => Pick<RunTaskService, 'restart' | 'restartAll' | 'getConfig' | 'start' | 'stop' | 'getState' | 'getTaskOutput'> | null
   navigateMainWindow: (pathname: string) => void
+  /** 审批/提问跳转：已打开独立 Agents 窗口就送过去，否则走项目内 Agent 页。 */
+  openApprovalTarget: (target: LocalAgentOpenThreadRequest) => void
   ensureWindowVisible: () => void
   loadConfig: () => AppConfig
   updateConfig: (patch: Partial<AppConfig>) => Promise<AppConfig>
@@ -136,20 +138,39 @@ export function createAppServices(options: AppServicesOptions) {
       for (const view of BrowserWindow.getAllWindows()) {
         if (!view.isDestroyed()) view.webContents.send(IPC.APPROVAL_EVENT, event)
       }
+      // 最后一个挂起审批处理完就停止任务栏闪烁；还有别的审批就继续闪。
+      if (event.kind === 'resolved' && approvalService.list().length === 0) {
+        const mainWindow = options.getMainWindow()
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(false)
+      }
     },
     notifyRequest: (request) => {
-      if (!Notification.isSupported()) return
       const mainWindow = options.getMainWindow()
-      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return
+      const windowAlive = Boolean(mainWindow && !mainWindow.isDestroyed())
+      const focused = Boolean(windowAlive && mainWindow?.isFocused())
+      const anyAppWindowFocused = Boolean(BrowserWindow.getFocusedWindow())
+      const visible = Boolean(windowAlive && mainWindow?.isVisible())
+      const minimized = Boolean(windowAlive && mainWindow?.isMinimized())
+      // 窗口可见或最小化：闪任务栏等用户回来处理；隐藏到托盘时没有任务栏按钮，只能发系统通知。
+      if (windowAlive && mainWindow && !focused && (visible || minimized)) mainWindow.flashFrame(true)
+      const hiddenToTray = !windowAlive || (!visible && !minimized)
+      if (!hiddenToTray || anyAppWindowFocused) return
+      if (!Notification.isSupported()) return
       const locale = options.getLocale()
       const command = request.command.length > 140 ? `${request.command.slice(0, 140)}…` : request.command
+      const keys =
+        request.kind === 'question'
+          ? { title: 'approval.notification.questionTitle', body: 'approval.notification.questionBody' }
+          : request.kind === 'file-write'
+            ? { title: 'approval.notification.fileWriteTitle', body: 'approval.notification.fileWriteBody' }
+            : { title: 'approval.notification.title', body: 'approval.notification.body' }
       const notification = new Notification({
-        title: translateMain(locale, 'approval.notification.title'),
-        body: translateMain(locale, 'approval.notification.body', { command }),
+        title: translateMain(locale, keys.title),
+        body: translateMain(locale, keys.body, { command }),
+        silent: false,
       })
       notification.on('click', () => {
-        options.ensureWindowVisible()
-        options.getMainWindow()?.focus()
+        options.openApprovalTarget({ projectId: request.context?.projectId, threadId: request.context?.threadId })
       })
       notification.show()
     },

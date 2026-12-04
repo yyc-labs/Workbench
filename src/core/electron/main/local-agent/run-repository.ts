@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { LocalAgentChatMessage, LocalAgentJournalEntry, LocalAgentMessage, LocalAgentRunChange, LocalAgentRunDetail, LocalAgentRunSummary } from '../../../shared/localAgent/types'
+import type { LocalAgentChatMessage, LocalAgentJournalEntry, LocalAgentMessage, LocalAgentRunChange, LocalAgentRunDetail, LocalAgentRunSummary, LocalAgentSubagentTranscript } from '../../../shared/localAgent/types'
 import type { LocalAgentDiagnosticEntry, LocalAgentDiagnosticRecord } from './diagnostics'
+import { type LocalAgentLockedPrompt, type LocalAgentPromptSnapshot, lockPromptSnapshot, normalizePromptSnapshot } from './prompt-snapshot'
 import type { LocalAgentWorkerStartRequest } from './protocol'
 
 export type StoredRunRecord = {
@@ -29,6 +30,7 @@ export type StoredQueuedRequest = {
  *     contexts/<runId>.json       该轮真正送出的上下文快照
  *     backups/<runId>-<seq>.json  撤销用文件备份
  *     queue/<runId>.json          排队启动快照
+ *     prompt.json                 按能力组冻结的 system prompt 变体 + AGENTS.md 初始快照
  *     attachments/                会话级图片附件
  */
 const seqCache = new Map<string, number>()
@@ -167,6 +169,8 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
   const contextPath = (projectId: string, threadId: string, runId: string): string => path.join(threadDir(projectId, threadId), 'contexts', `${safePathSegment(runId, 'run')}.json`)
   const backupPath = (projectId: string, threadId: string, runId: string, seq: number): string => path.join(threadDir(projectId, threadId), 'backups', `${safePathSegment(runId, 'run')}-${seq}.json`)
   const queuedRequestPath = (projectId: string, threadId: string, runId: string): string => path.join(threadDir(projectId, threadId), 'queue', `${safePathSegment(runId, 'run')}.json`)
+  const promptSnapshotPath = (projectId: string, threadId: string): string => path.join(threadDir(projectId, threadId), 'prompt.json')
+  const subagentTranscriptPath = (projectId: string, threadId: string, runId: string, callId: string): string => path.join(threadDir(projectId, threadId), 'subagents', `${safePathSegment(runId, 'run')}__${safePathSegment(callId, 'call')}.json`)
 
   /** runId → threadId 缓存：worker 启动时显式登记；主进程读取时按项目扫描一次即可命中。 */
   const threadByRun = new Map<string, string>()
@@ -438,6 +442,36 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
     return await readJson<StoredQueuedRequest>(queuedRequestPath(projectId, threadId, runId))
   }
 
+  async function readPromptSnapshot(projectId: string, threadId: string): Promise<LocalAgentPromptSnapshot | null> {
+    const value = await readJson<unknown>(promptSnapshotPath(projectId, threadId))
+    return normalizePromptSnapshot(value)
+  }
+
+  async function savePromptLock(projectId: string, threadId: string, input: { initialContent: string; initialHash: string; locked: LocalAgentLockedPrompt }): Promise<void> {
+    const current = await readPromptSnapshot(projectId, threadId).catch(() => null)
+    const merged = lockPromptSnapshot(current, input)
+    await fs.mkdir(threadDir(projectId, threadId), { recursive: true })
+    await writeJsonAtomic(promptSnapshotPath(projectId, threadId), merged)
+  }
+
+  /** 子 Agent 完整轨迹：只用于界面回看，不进入父上下文。 */
+  async function saveSubagentTranscript(projectId: string, threadId: string, runId: string, transcript: LocalAgentSubagentTranscript): Promise<string> {
+    const target = subagentTranscriptPath(projectId, threadId, runId, transcript.callId)
+    await fs.mkdir(path.dirname(target), { recursive: true })
+    await writeJsonAtomic(target, transcript)
+    return target
+  }
+
+  function isSubagentTranscriptPath(filePath: string): boolean {
+    const resolved = path.resolve(filePath)
+    return resolved.startsWith(`${path.resolve(threadsRoot())}${path.sep}`)
+  }
+
+  async function readSubagentTranscript(filePath: string): Promise<LocalAgentSubagentTranscript | null> {
+    if (!isSubagentTranscriptPath(filePath)) return null
+    return await readJson<LocalAgentSubagentTranscript>(filePath)
+  }
+
   async function deleteQueuedRequest(projectId: string, runId: string): Promise<void> {
     const threadId = await resolveThreadId(projectId, runId)
     if (!threadId) return
@@ -484,6 +518,10 @@ export function createLocalAgentRunRepository(getUserDataPath: () => string) {
     saveQueuedRequest,
     readQueuedRequest,
     deleteQueuedRequest,
+    readPromptSnapshot,
+    savePromptLock,
+    saveSubagentTranscript,
+    readSubagentTranscript,
     saveThreadImageAttachment,
   }
 }

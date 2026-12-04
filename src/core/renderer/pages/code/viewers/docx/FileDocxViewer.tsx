@@ -8,10 +8,15 @@ import { FileViewerOpenButton, FileViewerShell, FileViewerState } from '../fileV
 import { PdfDocumentSurface } from '../PdfDocumentSurface'
 import { DocxQuickPreviewView } from './DocxQuickPreviewView'
 
-type FileDocxViewerProps = {
-  projectPath: string
-  relativePath: string
-}
+type FileDocxViewerProps =
+  | { projectPath: string; relativePath: string; filePath?: undefined; displayName?: undefined }
+  | {
+      /** 全局文件预览（/preview）：任意绝对路径，不在项目根目录内。 */
+      filePath: string
+      displayName: string
+      projectPath?: undefined
+      relativePath?: undefined
+    }
 
 type DocxMode = 'quick' | 'precise'
 type QuickPhase = { kind: 'loading' } | { kind: 'ready'; base64: string } | { kind: 'error' }
@@ -58,8 +63,12 @@ function storeMode(mode: DocxMode): void {
  *   缺失引擎时给安装引导，转换失败给明确错误 + 重试。
  * 两种模式共用 FileViewerShell、刷新与全屏；模式选择写入 localStorage 记住。
  */
-export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProps) {
+export function FileDocxViewer(props: FileDocxViewerProps) {
   const { t } = useI18n()
+  const standaloneFilePath = props.filePath
+  const title = props.filePath ? props.displayName : (props.relativePath ?? '')
+  const projectPath = props.projectPath ?? ''
+  const relativePath = props.relativePath ?? ''
   const requestSeqRef = useRef(0)
   const activeRequestIdRef = useRef<string | null>(null)
   const [mode, setMode] = useState<DocxMode>(readStoredMode)
@@ -84,7 +93,7 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
     setQuickPhase({ kind: 'loading' })
     void (async () => {
       try {
-        const source = await window.electronAPI.readDocxSource(projectPath, relativePath)
+        const source = standaloneFilePath ? await window.electronAPI.readFilePreviewDocxSource(standaloneFilePath) : await window.electronAPI.readDocxSource(projectPath, relativePath)
         if (disposed || requestSeqRef.current !== seq) return
         setQuickPhase({ kind: 'ready', base64: source.base64 })
       } catch {
@@ -94,7 +103,7 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
     return () => {
       disposed = true
     }
-  }, [mode, projectPath, relativePath, reloadKey])
+  }, [mode, standaloneFilePath, projectPath, relativePath, reloadKey])
 
   // 精准渲染：主进程转换；切换文件/刷新时取消上一次排队中任务，过期响应丢弃。
   useEffect(() => {
@@ -108,7 +117,7 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
     setPrecisePhase({ kind: 'loading' })
     void (async () => {
       try {
-        const result = await window.electronAPI.docxPreview(projectPath, relativePath, requestId)
+        const result = standaloneFilePath ? await window.electronAPI.previewFilePreviewDocx(standaloneFilePath, requestId) : await window.electronAPI.docxPreview(projectPath, relativePath, requestId)
         if (disposed || requestSeqRef.current !== seq) return
         if (result.status === 'ok') {
           setSurfaceLoading(true)
@@ -126,7 +135,7 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
       disposed = true
       if (activeRequestIdRef.current) void window.electronAPI.cancelDocxPreview(activeRequestIdRef.current)
     }
-  }, [mode, projectPath, relativePath, reloadKey])
+  }, [mode, standaloneFilePath, projectPath, relativePath, reloadKey])
 
   const handleRetry = useCallback(() => setReloadKey((value) => value + 1), [])
   const handleSurfaceReady = useCallback(() => setSurfaceLoading(false), [])
@@ -166,7 +175,7 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
 
   return (
     <FileViewerShell
-      title={relativePath}
+      title={title}
       isFullscreen={isFullscreen}
       onFullscreenChange={setIsFullscreen}
       actions={
@@ -182,13 +191,13 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
           </Tooltip>
-          <FileViewerOpenButton projectPath={projectPath} relativePath={relativePath} />
+          <FileViewerOpenButton {...(standaloneFilePath ? { filePath: standaloneFilePath } : { projectPath, relativePath })} />
         </>
       }
     >
       {mode === 'quick' ? (
         quickPhase.kind === 'ready' ? (
-          <DocxQuickPreviewView data={quickPhase.base64} relativePath={relativePath} reloadKey={reloadKey} onRetry={handleRetry} onUsePrecise={switchToPrecise} fitSignal={fitSignal} />
+          <DocxQuickPreviewView data={quickPhase.base64} relativePath={title} reloadKey={reloadKey} onRetry={handleRetry} onUsePrecise={switchToPrecise} fitSignal={fitSignal} />
         ) : quickPhase.kind === 'error' ? (
           <div className="code-file-viewer-unsupported code-file-viewer--center max-w-xl">
             <h2 className="code-file-viewer-unsupported-title">{t('codeWorkspace.docxErrorTitle')}</h2>
@@ -210,7 +219,7 @@ export function FileDocxViewer({ projectPath, relativePath }: FileDocxViewerProp
         )
       ) : precisePhase.kind === 'pdf' ? (
         <div className="code-file-viewer-pdf-viewport">
-          <PdfDocumentSurface src={precisePhase.pdfBase64} ariaLabel={relativePath} reloadKey={reloadKey} fitSignal={fitSignal} onReady={handleSurfaceReady} onError={handleSurfaceError} onEscape={handleSurfaceEscape} />
+          <PdfDocumentSurface src={precisePhase.pdfBase64} ariaLabel={title} reloadKey={reloadKey} fitSignal={fitSignal} onReady={handleSurfaceReady} onError={handleSurfaceError} onEscape={handleSurfaceEscape} />
           {surfaceLoading || surfaceError ? (
             <div className="code-file-viewer-pdf-overlay">
               <FileViewerState loading={surfaceLoading} error={surfaceError ? t('codeWorkspace.pdfLoadFailed') : undefined} />

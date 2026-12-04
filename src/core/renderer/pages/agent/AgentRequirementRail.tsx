@@ -42,7 +42,7 @@ type AgentRequirementSectionProps = {
   selectedThreadId: string | null
   /** 当前会话使用的模型；派发沿用它，避免和界面选择不一致。 */
   modelId: string
-  /** 有值时禁止派发（例如项目已有运行中的会话），内容直接作为提示展示。 */
+  /** 有值时禁止派发（例如当前会话仍在运行），内容直接作为提示展示。 */
   dispatchBlockedHint: string | null
   /** targetProjectId 仅在跨项目派发时给出：绑定会话可能在目标项目里。 */
   onOpenThread: (threadId: string, targetProjectId?: string) => void

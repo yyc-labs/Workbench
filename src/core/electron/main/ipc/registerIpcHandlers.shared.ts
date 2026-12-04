@@ -79,6 +79,8 @@ export type RegisterIpcHandlersDependencies = {
   browserAgentService: BrowserAgentService
   shellPool: ShellPoolManager
   approvalService: ApprovalService
+  /** 审批/提问的跳转：已开独立 Agents 窗口就送过去，否则导航主窗口。 */
+  openApprovalTarget: (target: import('../../../shared/localAgent/types').LocalAgentOpenThreadRequest) => void
   skillService: SkillService
   transcriptService: TranscriptService
   requirementService: RequirementService
@@ -90,7 +92,7 @@ export type RegisterIpcHandlersDependencies = {
   markdownDocumentService: MarkdownDocumentService
   filePreviewService: FilePreviewService
   filePreviewOpenRequestStore: FilePreviewOpenRequestStore
-  routeFilePreviewOpen: (filePath: string) => void
+  routeFilePreviewOpen: (filePath: string, options?: { allowUnsupported?: boolean }) => void
   docLinkLibraryService: DocLinkLibraryService
   quickActionService: QuickActionService
   calendarService: CalendarService

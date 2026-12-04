@@ -55,6 +55,46 @@ function patternEncoded() {
   return { pattern: /-\w*enc\w*\s+[a-z0-9+/=]{12,}/i, reason: 'encoded-command' }
 }
 
+/** critical 级关键模式：用于解析失败时对原文做破坏性扫描，避免复杂写法绕过分级。 */
+const RAW_CRITICAL_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
+  { pattern: /\b(sudo|doas|runas)\b/, reason: 'privilege-escalation' },
+  { pattern: /\bmkfs(?:\.\w+)?\b|\b(fdisk|parted|diskpart)\b/i, reason: 'disk-destruction' },
+  { pattern: /\bdd\b[^\n]*of=\/dev\//i, reason: 'raw-device-write' },
+  { pattern: /\b(shutdown|reboot)\b/i, reason: 'machine-control' },
+  { pattern: /\breg(?:\.exe)?\s+delete\b/i, reason: 'registry-delete' },
+  { pattern: /\bformat\s+[a-z]:/i, reason: 'disk-destruction' },
+]
+
+/** dangerous 级破坏性模式：未解析命令只靠它保留审批，不再一律升级为审批。 */
+const RAW_DANGEROUS_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
+  { pattern: /\b(rm|unlink|del|erase|rmdir|rd|remove-item)\b/i, reason: 'file-delete' },
+  { pattern: /\b(kill|killall|pkill|taskkill|stop-process)\b/i, reason: 'process-kill' },
+  { pattern: /\bgit\s+(reset\s+--hard|clean\s+-[a-z]*[fdx]|branch\s+-D|tag\s+-[ad]|stash\s+(?:drop|clear)|checkout\s+\.)/i, reason: 'git-destructive' },
+  { pattern: /\bgit\s+push\b[^\n]*(--force|-f\b)/i, reason: 'git-push-force' },
+  { pattern: /\b(chmod|chown)\b/i, reason: 'fs-permission' },
+  { pattern: /\b(npm|pnpm|yarn|bun)\s+(publish|unpublish|deprecate)\b/i, reason: 'package-publish' },
+  { pattern: /\b(docker|podman)\s+(rm|rmi|kill|stop|prune)\b/i, reason: 'container-destructive' },
+  { pattern: /\b(dropdb|dropuser|mysqladmin)\b/i, reason: 'database-destructive' },
+  { pattern: /\b(kubectl|helm)\s+(delete|drain)\b/i, reason: 'cluster-destructive' },
+  // 管道进 shell 与编码命令：实际执行内容不可审计，保持审批。
+  { pattern: /[|&]\s*(sh|bash|zsh|ps1?|pwsh(?:\.exe)?|cmd(?:\.exe)?)(\s|$)/i, reason: 'pipe-to-shell' },
+  patternEncoded(),
+]
+
+/**
+ * 原文破坏性扫描：命令因变量/重定向/引号等原因解析不了时，仍然要把破坏性意图识别出来。
+ * 只识别明确的删除/提权/发布类命令，未命中就保持 mutating（自动档可直接执行）。
+ */
+function scanRawDestructive(command: string): { level: AgentCommandRiskLevel; reason: string } | null {
+  for (const item of RAW_CRITICAL_PATTERNS) {
+    if (item.pattern.test(command)) return { level: 'critical', reason: item.reason }
+  }
+  for (const item of RAW_DANGEROUS_PATTERNS) {
+    if (item.pattern.test(command)) return { level: 'dangerous', reason: item.reason }
+  }
+  return null
+}
+
 /** 手写分段：引号内的分隔符不算分段（避免 "rm -rf a && b" 这类误拆）。 */
 export function parseCommandSegments(command: string): { segments: string[]; parsed: boolean; reason?: string } {
   const segments: string[] = []
@@ -281,14 +321,20 @@ function classifySegment(tokens: string[]): { level: AgentCommandRiskLevel; reas
 export function classifyAgentCommand(command: string): CommandClassification {
   const raw = command.trim()
   if (!raw) return { level: 'safe', parsed: false, reason: 'empty-command' }
+  // 解析不了的写法（变量展开/重定向/子 shell 等）：不做语法分级，但保留原文破坏性扫描。
+  const unparsed = (reason: string): CommandClassification => {
+    const scan = scanRawDestructive(raw)
+    if (scan) return { level: scan.level, parsed: false, reason: `${reason};${scan.reason}` }
+    return { level: 'mutating', parsed: false, reason }
+  }
   for (const marker of UNPARSEABLE_MARKERS) {
-    if (raw.includes(marker.marker)) return { level: 'mutating', parsed: false, reason: marker.reason }
+    if (raw.includes(marker.marker)) return unparsed(marker.reason)
   }
   for (const item of UNPARSEABLE_PATTERNS) {
-    if (item.pattern.test(raw)) return { level: 'mutating', parsed: false, reason: item.reason }
+    if (item.pattern.test(raw)) return unparsed(item.reason)
   }
   const split = parseCommandSegments(raw)
-  if (!split.parsed) return { level: 'mutating', parsed: false, reason: split.reason ?? 'parse-failed' }
+  if (!split.parsed) return unparsed(split.reason ?? 'parse-failed')
   if (split.segments.length === 0) return { level: 'safe', parsed: false, reason: 'empty-segments' }
 
   const rank: Record<AgentCommandRiskLevel, number> = { safe: 0, mutating: 1, dangerous: 2, critical: 3 }
@@ -322,8 +368,9 @@ function matchesAnyPattern(command: string, patterns: readonly string[] | undefi
  * 执行决策合成：
  * - disabled 由调用方直接拒绝，不在这里表达。
  * - full 档：除 critical 外不再询问；用户 deny 规则仍可降回审批。
- * - auto 档（大胆档）：safe/mutating（含未识别的可执行文件）直接执行；
- *   只有 dangerous（破坏性命令）和解析不了的复杂命令审批（标红）；critical 拒绝。
+ * - auto 档（默认档）：除 dangerous（破坏性命令）和 critical 外一律自动执行；
+ *   解析不了的写法（变量/重定向/子 shell）只在原文命中破坏性模式时才审批，
+ *   避免日常命令（echo $env:TEMP、git log > out.txt、管道过滤）被反复拦截。
  * - ask 档：除 critical 外一律审批；用户 allow 可把明确解析的 safe/mutating 提升到 auto。
  * - 用户 allow 只能把「parsed 且非 dangerous/critical」的审批提升到 auto；deny 可把 auto 降回审批；两者都不能触碰 critical。
  */
@@ -339,8 +386,6 @@ export function resolveCommandDecision(input: CommandDecisionInput): CommandDeci
   if (input.policy === 'full') {
     decision = denyHit ? 'ask' : 'auto'
   } else if (input.policy === 'ask') {
-    decision = 'ask'
-  } else if (!parsed) {
     decision = 'ask'
   } else if (level === 'dangerous') {
     decision = 'ask'

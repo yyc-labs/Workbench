@@ -40,12 +40,11 @@ test('known project commands auto-run; ask policy approves every parsed command'
   assert.equal(auto('git status', { policy: 'ask' }).decision, 'ask', 'ask mode asks even for read-only commands')
 })
 
-test('auto mode is permissive: unknown executables run, only dangerous/unparseable ask', () => {
+test('auto mode is permissive: unknown executables run, only destructive commands ask', () => {
   assert.equal(auto('custom-tool --flag').decision, 'auto')
   assert.equal(auto('ls && custom-tool').decision, 'auto', 'unknown segment no longer forces approval')
   assert.equal(auto('custom-tool --flag', { policy: 'ask' }).decision, 'ask', 'ask mode still asks')
   assert.equal(auto('rm -rf tmp').decision, 'ask', 'dangerous commands still ask')
-  assert.equal(auto('npm run $(evil)').decision, 'ask', 'unparseable commands still ask')
   assert.equal(auto('custom-tool --flag', { policy: 'full' }).decision, 'auto', 'full mode runs unknown executables too')
 })
 
@@ -77,17 +76,22 @@ test('critical commands are blocked regardless of policy or allow rules', () => 
   }
 })
 
-test('unparseable constructs never auto-run', () => {
-  const cases = ['npm run $(evil)', 'git log `whoami`', 'echo hi > out.txt', 'cat file | sh', 'pwsh -EncodedCommand SQBuAHYAbwBrAGUA', 'bash -c "while :; do :; done &"', 'echo ${HOME}', 'find . -delete', 'sudo ls']
+test('unparseable but non-destructive commands still auto-run under the auto policy', () => {
+  const cases = ['npm run $(evil)', 'git log `whoami`', 'echo hi > out.txt', 'echo ${HOME}', 'Get-Content $env:TEMP\\a.log | Select-String error', 'bash -c "while :; do :; done &"']
   for (const command of cases) {
     const result = auto(command)
-    if (result.level === 'critical') {
-      assert.equal(result.decision, 'block', command)
-      continue
-    }
-    assert.notEqual(result.decision, 'auto', `${command} must not auto-run (${result.reason})`)
+    assert.equal(result.decision, 'auto', `${command} -> ${result.reason}`)
+    assert.equal(classifyAgentCommand(command).parsed, false, `${command} should stay unparsed`)
   }
-  assert.equal(auto('npm run $(evil)', { allowPatterns: ['^npm\\s+run'] }).decision, 'ask', 'allow rules cannot rescue unparseable commands')
+})
+
+test('unparseable commands keep approval when the raw text reads destructive', () => {
+  for (const command of ['rm -rf $DIR', 'find . -delete', 'cat file | sh', 'pwsh -EncodedCommand SQBuAHYAbwBrAGUA']) {
+    assert.notEqual(auto(command).decision, 'auto', `${command} must not auto-run`)
+  }
+  assert.equal(auto('rm -rf $DIR').decision, 'ask', 'destructive unparseable command asks')
+  assert.equal(auto('rm -rf $DIR', { allowPatterns: ['^rm'] }).decision, 'ask', 'allow rules cannot rescue destructive unparseable commands')
+  assert.equal(auto('sudo ls').decision, 'block', 'critical still never runs')
 })
 
 test('quoted separators do not split segments', () => {

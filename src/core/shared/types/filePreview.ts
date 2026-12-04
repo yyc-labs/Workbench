@@ -1,4 +1,10 @@
-export type FilePreviewKind = 'markdown' | 'text' | 'csv' | 'html' | 'image' | 'pdf' | 'video' | 'audio'
+export type FilePreviewKind = 'markdown' | 'text' | 'csv' | 'html' | 'docx' | 'image' | 'pdf' | 'video' | 'audio' | 'unsupported'
+
+/** 全局拖放分流：按文件系统类型（而不是后缀）把落点分成可预览文件和项目目录。 */
+export type DroppedPathPlan = {
+  filePaths: string[]
+  directoryPaths: string[]
+}
 
 export type FilePreviewHistoryEntry = {
   path: string

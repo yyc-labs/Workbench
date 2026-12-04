@@ -43,6 +43,9 @@ export interface LocalAgentBrowserStatus {
   standalonePid?: number
 }
 
+/** 标签恢复策略：native=跟随浏览器自带“恢复上次会话”；snapshot=使用应用自己的 last-tabs 快照。 */
+export type LocalAgentBrowserRestorePolicy = 'native' | 'snapshot'
+
 export interface LocalAgentBrowserTestResult {
   ok: boolean
   executablePath?: string
@@ -83,7 +86,7 @@ export type LocalAgentBrowserErrorCode =
   | 'CANCELLED'
 
 export const DEFAULT_LOCAL_AGENT_BROWSER_CONFIG: LocalAgentBrowserConfig = {
-  enabled: false,
+  enabled: true,
   headless: true,
   executablePath: undefined,
   profileName: 'default',
@@ -137,7 +140,8 @@ export function normalizeLocalAgentBrowserConfig(value: unknown): LocalAgentBrow
   const record = value as Record<string, unknown>
   const executablePath = typeof record.executablePath === 'string' && record.executablePath.trim() ? record.executablePath.trim() : undefined
   return {
-    enabled: record.enabled === true,
+    // 缺省开启；只有用户显式关闭才保持关闭。
+    enabled: record.enabled !== false,
     headless: record.headless !== false,
     executablePath,
     profileName: normalizeLocalAgentBrowserProfileName(record.profileName),

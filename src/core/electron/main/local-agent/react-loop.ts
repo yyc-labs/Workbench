@@ -34,8 +34,9 @@ import { appendPartialAssistantMessage } from './partial-message'
 import { AgentToolError } from './path-utils'
 import type { LocalAgentAppToolResult, LocalAgentRunCommandResult } from './protocol'
 import { executeLocalAgentTool } from './tools'
+import type { BuiltinToolResult } from './tools/file-tools'
 import type { AgentImageAccess } from './tools/image-tools'
-import { isReadOnlyLocalAgentTool, localAgentToolDefinitionsForModel, planLocalAgentToolCalls } from './tools/specs'
+import { isReadOnlyLocalAgentTool, type OpenAiToolDefinition, planLocalAgentToolCalls } from './tools/specs'
 
 /** 护栏：连续多少步没有任何写盘或命令，判定为无进展。 */
 const STALL_STEP_LIMIT = 8
@@ -88,6 +89,46 @@ const MAX_PARALLEL_TOOL_CALLS = 4
 /** 一次工具调用的执行结果；写盘工具带回落盘后的 sha，用于同文件组内接续校验。 */
 type ExecutedToolCall = { message: LlmChatMessage; imageMessage: LlmChatMessage | null; sha256?: string }
 
+/** 子 Agent 运行进度（只更新父工具卡，不进入父上下文）。 */
+export interface LocalAgentSubagentProgress {
+  step: number
+  toolName?: string
+  toolStatus?: string
+}
+
+export interface LocalAgentSubagentRequest {
+  callId: string
+  goal: string
+  context?: string
+  depth: number
+  onProgress: (progress: LocalAgentSubagentProgress) => void
+}
+
+export interface LocalAgentSubagentResult {
+  ok: boolean
+  answer: string
+  error?: string
+  code?: string
+  steps: number
+  status: 'success' | 'failed' | 'cancelled' | 'stalled'
+  usage?: LocalAgentUsageSummary
+  transcriptPath?: string
+}
+
+/** 合并子 Agent 汇总用量（父 run 的成本展示用，不进入父上下文计量）。 */
+function combineUsage(current: LocalAgentUsageSummary | undefined, extra: LocalAgentUsageSummary | undefined): LocalAgentUsageSummary | undefined {
+  if (!extra) return current
+  if (!current) return extra
+  return {
+    inputTokens: current.inputTokens + extra.inputTokens,
+    outputTokens: current.outputTokens + extra.outputTokens,
+    cachedInputTokens: current.cachedInputTokens + extra.cachedInputTokens,
+    reasoningTokens: current.reasoningTokens + extra.reasoningTokens,
+    cacheWriteInputTokens: current.cacheWriteInputTokens + extra.cacheWriteInputTokens,
+    calls: current.calls + extra.calls,
+  }
+}
+
 /** 重连提示里的失败归因：界面据此显示「网络波动 / 服务限流 / 服务端错误」。 */
 function retryErrorCode(status: number | undefined): LocalAgentErrorCode {
   if (status === 429) return 'rate-limit'
@@ -111,18 +152,30 @@ export interface ReactLoopOptions {
   /** 请求级自动重连前通知（界面展示「Xs 后重连 k/N」并留审计）。 */
   onRetry?: (notice: { attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode }) => void
   exclusions: AgentExclusions
-  /** 浏览器总开关：关闭时 browser_* 工具定义不下发。 */
-  browserEnabled?: boolean
+  /** 本 run 固定的工具面：与 system prompt 同属一个能力组，主/备模型共用。 */
+  tools: readonly OpenAiToolDefinition[]
+  /** 子 Agent 递归深度上限（主 Agent 为 0，默认 0 表示不提供子 Agent）。 */
+  maxSubagentDepth?: number
+  /** 当前 Agent 的递归深度：子 Agent 运行内部复用同一循环。 */
+  subagentDepth?: number
+  /** 子 Agent 不直接向用户提问：交给父 Agent 统一询问。 */
+  allowAskUser?: boolean
+  /** 启动子 Agent；缺失时 run_subagent 调用被拒绝。 */
+  runSubagent?: (input: LocalAgentSubagentRequest) => Promise<LocalAgentSubagentResult>
   /** 随包 skills 根目录：read_skill 按需读取白名单技能。 */
   skillsRoot: string | null
   systemPrompt: string
   userPrompt: string
+  /** 撤销 / checkpoint 恢复提示：拼在本轮 user 消息开头，保持 system 前缀稳定。 */
+  revertNotice?: string
   /** 用户消息附带的图片（已落盘）；请求前转 data URL，上下文只保留路径。 */
   userAttachments?: LocalAgentImageAttachment[]
   /** 用户消息附带引用的文件；项目外文件只对本次运行放行读取。 */
   userFiles?: LocalAgentFileAttachment[]
   /** 单张图片在本地上下文估算中的 token 数。 */
   imageTokenEstimate?: number
+  /** read_image 每 run 的注入上限；每次调用时读取，支持运行中热更新。 */
+  getMaxImagesPerRun?: () => number
   /** 命令执行 shell 标签（pwsh / bash (WSL)）：写入工具卡与审批卡。 */
   shellLabel?: string
   /** 续聊时回放的历史模型消息（不含 system）。 */
@@ -156,7 +209,7 @@ export interface ReactLoopOptions {
   recordDiagnostic?: (entry: LocalAgentDiagnosticEntry) => Promise<void>
   requestApproval: (input: { command: string; cwd: string; timeoutSec: number; danger?: boolean; shell?: string }) => Promise<boolean>
   /** 项目/主目录之外的写入审批；拒绝时写入直接失败。 */
-  requestFileWrite: (input: { path: string }) => Promise<boolean>
+  requestFileWrite: (input: { path: string; operation?: 'write' | 'delete'; permanent?: boolean }) => Promise<boolean>
   /** 写前备份：先落备份再写盘，返回改动 seq（撤销时定位备份）。 */
   prepareWrite: (input: { path: string; scope: LocalAgentChangeScope; backupContent: string | null }) => Promise<number>
   /** 本应用 local-agent 存储根目录：文件工具只读。 */
@@ -237,6 +290,7 @@ function peekToolTarget(rawArgs: string): string | undefined {
     const args = JSON.parse(rawArgs || '{}') as Record<string, unknown>
     if (typeof args.command === 'string' && args.command.trim()) return args.command
     if (typeof args.path === 'string' && args.path.trim()) return args.path
+    if (typeof args.goal === 'string' && args.goal.trim()) return args.goal
     if (typeof args.id === 'string' && args.id.trim()) return args.id
     return undefined
   } catch {
@@ -319,6 +373,8 @@ function sha256Buffer(buffer: Buffer): string {
 
 export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'success' | 'cancelled' | 'stalled'> {
   const imageTokenValue = options.imageTokenEstimate ?? DEFAULT_LOCAL_AGENT_IMAGE_TOKENS
+  // 工具面随 run 固定：请求体与 token 估算共用同一份序列化结果。
+  const toolDefinitionsJson = JSON.stringify(options.tools)
   const userImages = (options.userAttachments ?? []).flatMap((attachment) => (attachment.path ? [{ path: attachment.path, mimeType: attachment.mimeType, width: attachment.width, height: attachment.height }] : []))
   // run 内可变副本：插话带入的文件要并进后续工具调用的读取白名单。
   const userFiles: LocalAgentFileAttachment[] = [...(options.userFiles ?? [])]
@@ -329,6 +385,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         // 用户附带的图片已经实际进入上下文，同样占用“注入图片数”的额度。
         usedCount: userImages.length,
         usedBytes: 0,
+        ...(options.getMaxImagesPerRun ? { getMaxImagesPerRun: options.getMaxImagesPerRun } : {}),
         screenshotCount: 0,
         screenshotBytes: 0,
         supportsVision: false,
@@ -348,12 +405,17 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   }
   const userFileContext = buildUserFileContext(userFiles)
   const userPrompt = userFileContext ? [options.userPrompt.trim(), userFileContext].filter(Boolean).join('\n\n') : options.userPrompt
-  const messages: LlmChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...sanitizePriorContext(options.priorMessages ?? []), { role: 'user', content: userPrompt, ...(userImages.length ? { images: userImages } : {}) }]
+  // 回退提示追加在本轮 user 消息末尾：用户原文、文件引用与历史消息的相对顺序都不变，system 前缀也不动。
+  const requestPrompt = options.revertNotice?.trim() ? [userPrompt, options.revertNotice.trim()].filter((item) => item.trim()).join('\n\n') : userPrompt
+  const messages: LlmChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...sanitizePriorContext(options.priorMessages ?? []), { role: 'user', content: requestPrompt, ...(userImages.length ? { images: userImages } : {}) }]
   let step = 0
   /** 最近一次主请求的真实输入用量：达到阈值时先压缩再发请求。 */
   let lastInputTokens: number | undefined
   /** 本次运行累计 token 用量（含缓存/推理），随运行记录落盘。 */
   let usageTotals: LocalAgentUsageSummary | undefined
+  /** 子 Agent 的累计用量：只并入父 run 的成本展示，不进入父上下文。 */
+  let subagentUsageTotals: LocalAgentUsageSummary | undefined
+  const totalUsage = (): LocalAgentUsageSummary | undefined => combineUsage(usageTotals, subagentUsageTotals)
   /** 流式消息暂存槽（0 号位）：成功收尾清空；失败/取消时在 finally 落库，保留已生成的部分内容。 */
   const streamingSlot: LocalAgentMessage[] = []
   /** 护栏状态：无进展步数、已提醒次数、每个工具调用指纹的出现次数。均为本轮运行态，续聊重新计。 */
@@ -412,7 +474,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       await options.setStatus('running', {
         step,
         compressedMessages: plan.head.length,
-        ...(response.usage && usageTotals ? { usage: usageTotals, contextTokens: response.usage.inputTokens + response.usage.outputTokens } : {}),
+        ...(response.usage && usageTotals ? { usage: totalUsage(), contextTokens: response.usage.inputTokens + response.usage.outputTokens } : {}),
       })
       await options.emitMessage({ id: `system-compress-${Date.now()}`, role: 'system', content: translateMain(options.locale, 'localAgent.context.compressed', { count: plan.head.length }), at: Date.now(), compressSummary: summary })
       await options.journal('context.compress', {
@@ -487,13 +549,13 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       const hydratedMessages = await hydrateImages(requestMessages)
       const historyTokens = requestMessages.slice(1, Math.max(1, requestMessages.length - 1)).reduce((sum, message) => sum + estimateMessageTokens(message, imageTokenValue), 0)
       const systemPromptTokens = estimateTextTokens(requestMessages[0]?.content ?? '')
-      const currentInputTokens = estimateTextTokens(userPrompt)
+      const currentInputTokens = estimateTextTokens(requestPrompt)
       try {
         const issueRequest = (model: LocalAgentModelConfig) =>
           requestChatCompletion({
             model,
             messages: hydratedMessages,
-            tools: localAgentToolDefinitionsForModel(model.supportsVision === true, options.browserEnabled === true),
+            tools: options.tools,
             signal: options.signal,
             retry: options.getRetryConfig?.(),
             onRetry: (notice) => {
@@ -609,7 +671,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           .catch(() => undefined)
         throw error
       }
-      const toolDefinitionTokens = estimateTextTokens(JSON.stringify(localAgentToolDefinitionsForModel(activeModel.supportsVision === true, options.browserEnabled === true)))
+      const toolDefinitionTokens = estimateTextTokens(toolDefinitionsJson)
       const contextBreakdown = response.usage ? distributeContextTokens({ systemPrompt: systemPromptTokens, tools: toolDefinitionTokens, messages: historyTokens, currentInput: currentInputTokens }, response.usage.inputTokens) : undefined
       await options.journal('model.response', {
         step,
@@ -639,7 +701,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         step,
         sentMessages: requestMessages.length,
         totalMessages: messages.length,
-        ...(response.usage && totals ? { contextTokens: response.usage.inputTokens + response.usage.outputTokens, usage: totals, contextBreakdown } : {}),
+        ...(response.usage && totals ? { contextTokens: response.usage.inputTokens + response.usage.outputTokens, usage: totalUsage(), contextBreakdown } : {}),
       })
 
       if (response.content.trim() || response.reasoning?.trim()) {
@@ -702,33 +764,97 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           const args = parseToolArguments(call.arguments)
           // 同文件组内后续编辑沿用前一次落盘的 sha，模型原始参数仍保持基线不变。
           if (expectedShaOverride && call.name === 'replace_in_file') args.expectedSha256 = expectedShaOverride
-          const target = typeof args.path === 'string' ? args.path : typeof args.command === 'string' ? args.command : typeof args.url === 'string' ? args.url : typeof args.ref === 'string' ? args.ref : typeof args.id === 'string' ? args.id : undefined
+          if (call.name === 'ask_user' && options.allowAskUser === false) {
+            throw new AgentToolError('REJECTED', 'sub-agents cannot ask the user directly; stop and put the question and candidate options in your final report so the parent agent can ask')
+          }
+          const target = typeof args.path === 'string' ? args.path : typeof args.command === 'string' ? args.command : typeof args.goal === 'string' ? args.goal : typeof args.url === 'string' ? args.url : typeof args.ref === 'string' ? args.ref : typeof args.id === 'string' ? args.id : undefined
           toolMessage.tool!.target = target
+
+          /** 子 Agent：复用完整循环，只把最终报告和进度带回父上下文。 */
+          const runSubagentTool = async (): Promise<BuiltinToolResult> => {
+            const goal = typeof args.goal === 'string' ? args.goal.trim() : ''
+            if (!goal) throw new AgentToolError('INVALID_ARGS', 'goal is required')
+            const context = typeof args.context === 'string' ? args.context.trim() : undefined
+            const depth = (options.subagentDepth ?? 0) + 1
+            const maxDepth = options.maxSubagentDepth ?? 0
+            if (depth > maxDepth) throw new AgentToolError('REJECTED', `maximum sub-agent depth (${maxDepth}) reached`)
+            if (!options.runSubagent) throw new AgentToolError('REJECTED', 'sub-agents are disabled in this run')
+            toolMessage.tool!.subagent = { callId: call.id, goal, depth, steps: 0, status: 'running' }
+            let lastProgressAt = 0
+            let result: LocalAgentSubagentResult
+            try {
+              result = await options.runSubagent({
+                callId: call.id,
+                goal,
+                ...(context ? { context } : {}),
+                depth,
+                onProgress: (progress) => {
+                  const info = toolMessage.tool!.subagent
+                  if (!info) return
+                  info.steps = progress.step
+                  if (progress.toolName) info.currentTool = progress.toolName
+                  const now = Date.now()
+                  if (now - lastProgressAt < 500) return
+                  lastProgressAt = now
+                  void options.updateMessage(toolMessage).catch(() => undefined)
+                },
+              })
+            } catch (error) {
+              if (toolMessage.tool!.subagent) toolMessage.tool!.subagent.status = 'failed'
+              throw error
+            }
+            if (result.usage) subagentUsageTotals = combineUsage(subagentUsageTotals, result.usage)
+            toolMessage.tool!.subagent = {
+              callId: call.id,
+              goal,
+              depth,
+              steps: result.steps,
+              status: result.status,
+              ...(result.usage ? { usage: result.usage } : {}),
+              ...(result.transcriptPath ? { transcriptPath: result.transcriptPath } : {}),
+            }
+            return {
+              ok: result.ok,
+              ...(result.ok ? {} : { code: result.code ?? 'SUBAGENT_FAILED' }),
+              summary: result.ok ? translateMain(options.locale, 'localAgent.subagent.finished', { steps: String(result.steps) }) : translateMain(options.locale, 'localAgent.subagent.failed'),
+              detail: result.answer || result.error || '',
+              data: {
+                ok: result.ok,
+                answer: result.answer,
+                steps: result.steps,
+                ...(result.error ? { error: result.error } : {}),
+              },
+            }
+          }
+
           // 策略在命令发起瞬间读取一次：运行中热更新只影响之后发起的工具调用。
           const policy = options.getCommandPolicy()
           // 视觉能力按“当前生效模型”判定（回退模型可能不支持视觉）。
           if (imageAccess) imageAccess.supportsVision = activeModel.supportsVision === true
-          const result = await executeLocalAgentTool(call.name, args, {
-            projectPath: options.projectPath,
-            locale: options.locale,
-            maxFileWriteBytes: options.maxFileWriteBytes,
-            commandPolicy: policy.commandPolicy,
-            commandAllowPatterns: policy.commandAllowPatterns,
-            commandDenyPatterns: policy.commandDenyPatterns,
-            exclusions: options.exclusions,
-            signal: options.signal,
-            shellLabel: options.shellLabel,
-            skillsRoot: options.skillsRoot,
-            readableAbsolutePaths: userFiles.filter((file) => file.kind !== 'directory' && !file.relativePath).map((file) => file.path),
-            requestApproval: options.requestApproval,
-            requestFileWrite: options.requestFileWrite,
-            prepareWrite: options.prepareWrite,
-            localAgentStorageDir: options.localAgentStorageDir,
-            askUser: options.askUser,
-            runCommand: options.runCommand,
-            callAppTool: options.callAppTool,
-            ...(imageAccess ? { imageAccess } : {}),
-          })
+          const result =
+            call.name === 'run_subagent'
+              ? await runSubagentTool()
+              : await executeLocalAgentTool(call.name, args, {
+                  projectPath: options.projectPath,
+                  locale: options.locale,
+                  maxFileWriteBytes: options.maxFileWriteBytes,
+                  commandPolicy: policy.commandPolicy,
+                  commandAllowPatterns: policy.commandAllowPatterns,
+                  commandDenyPatterns: policy.commandDenyPatterns,
+                  exclusions: options.exclusions,
+                  signal: options.signal,
+                  shellLabel: options.shellLabel,
+                  skillsRoot: options.skillsRoot,
+                  readableAbsolutePaths: userFiles.filter((file) => file.kind !== 'directory' && !file.relativePath).map((file) => file.path),
+                  requestApproval: options.requestApproval,
+                  requestFileWrite: options.requestFileWrite,
+                  prepareWrite: options.prepareWrite,
+                  localAgentStorageDir: options.localAgentStorageDir,
+                  askUser: options.askUser,
+                  runCommand: options.runCommand,
+                  callAppTool: options.callAppTool,
+                  ...(imageAccess ? { imageAccess } : {}),
+                })
           toolMessage.tool!.status = result.ok ? 'success' : 'failed'
           toolMessage.tool!.summary = result.summary
           toolMessage.tool!.detail = result.detail
@@ -833,12 +959,14 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       }
 
       const parallelPlan = planLocalAgentToolCalls(toolCalls)
-      if (parallelPlan) {
+      // 多个子 Agent 互相独立：整批并发，各自有独立上下文；写冲突仍按文件 sha 与审批处理。
+      const parallelSubagents = toolCalls.length > 1 && toolCalls.every((call) => call.name === 'run_subagent')
+      if (parallelPlan || parallelSubagents) {
         // 只读整批并发；写盘按目标文件分组：不同文件并发，同文件编辑在组内按调用顺序叠加。
         const toolMessages = toolCalls.map(buildToolMessage)
         for (const toolMessage of toolMessages) await options.emitMessage(toolMessage)
         const results: Array<ExecutedToolCall | null> = toolCalls.map(() => null)
-        if (parallelPlan.mode === 'read-only') {
+        if (!parallelPlan || parallelPlan.mode === 'read-only') {
           const settled = await mapWithConcurrency(toolCalls, MAX_PARALLEL_TOOL_CALLS, async (call, index) => {
             if (options.signal.aborted) return null
             return await executeToolCall(call, toolMessages[index])

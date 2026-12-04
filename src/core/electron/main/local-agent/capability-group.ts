@@ -1,0 +1,51 @@
+import { createHash } from 'node:crypto'
+import { localAgentToolDefinitionsForModel, type OpenAiToolDefinition } from './tools/specs'
+
+/** 系统提示词版本：提示词/工具规则结构变化时递增，线程快照据此重建。 */
+export const AGENT_PROMPT_REVISION = 3
+
+/**
+ * 能力组：tools 与 system prompt 只在组内保持一致。
+ * 组内切换模型/重试不重建；跨组（换视觉能力、浏览器开关、shell、提示词版本）才允许重建一次。
+ */
+export interface LocalAgentCapabilityGroup {
+  promptRevision: number
+  shellLabel?: string
+  supportsVision: boolean
+  browserEnabled: boolean
+}
+
+export interface LocalAgentToolSurface {
+  definitions: readonly OpenAiToolDefinition[]
+  /** 请求里实际下发的工具定义序列化结果：同一组内逐字节一致，缓存前缀据此稳定。 */
+  json: string
+  hash: string
+}
+
+const toolSurfaceCache = new Map<string, LocalAgentToolSurface>()
+
+export function resolveCapabilityGroup(input: { shellLabel?: string; supportsVision: boolean; browserEnabled: boolean; promptRevision?: number }): LocalAgentCapabilityGroup {
+  return {
+    promptRevision: input.promptRevision ?? AGENT_PROMPT_REVISION,
+    ...(input.shellLabel ? { shellLabel: input.shellLabel } : {}),
+    supportsVision: input.supportsVision === true,
+    browserEnabled: input.browserEnabled === true,
+  }
+}
+
+/** 组键保持旧版 capabilityKey 的序列化形状，历史快照可直接识别。 */
+export function capabilityGroupKey(group: LocalAgentCapabilityGroup): string {
+  return JSON.stringify({ v: group.promptRevision, shell: group.shellLabel ?? '', vision: group.supportsVision, browser: group.browserEnabled })
+}
+
+/** 工具面只依赖视觉/浏览器/子代理/提问可用性；shell 与提示词版本只影响 system prompt。 */
+export function capabilityGroupToolSurface(group: Pick<LocalAgentCapabilityGroup, 'supportsVision' | 'browserEnabled'>, allowSubagent = true, allowAskUser = true): LocalAgentToolSurface {
+  const cacheKey = `${group.supportsVision ? 1 : 0}:${group.browserEnabled ? 1 : 0}:${allowSubagent ? 1 : 0}:${allowAskUser ? 1 : 0}`
+  const cached = toolSurfaceCache.get(cacheKey)
+  if (cached) return cached
+  const definitions = localAgentToolDefinitionsForModel(group.supportsVision, group.browserEnabled, allowSubagent, allowAskUser)
+  const json = JSON.stringify(definitions)
+  const surface: LocalAgentToolSurface = { definitions, json, hash: createHash('sha256').update(json).digest('hex') }
+  toolSurfaceCache.set(cacheKey, surface)
+  return surface
+}

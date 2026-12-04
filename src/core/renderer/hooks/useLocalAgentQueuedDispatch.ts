@@ -4,8 +4,8 @@ import { useAppStore } from '../stores/appStore'
 
 /**
  * 输入框待发送队列的派发器（全局挂载一次）：
- * 同一项目空闲后取队首作为一个新的 run 发出；前一条 run 未结束（含 queued/running/审批中）不推进，
- * 保证「等对话结束再发」的 FIFO 语义；失败时把消息放回队首并带上错误，暂停自动重试。
+ * 同一会话空闲后取队首作为一个新的 run 发出；该会话前一条 run 未结束（含 queued/running/审批中）不推进，
+ * 保证「等本轮结束再发」的 FIFO 语义（其他会话并行不影响）；失败时把消息放回队首并带上错误，暂停自动重试。
  */
 export function useLocalAgentQueuedDispatch(): void {
   const queues = useAppStore((s) => s.localAgentPendingMessages)
@@ -43,8 +43,8 @@ export function useLocalAgentQueuedDispatch(): void {
         }
         continue
       }
-      const projectBusy = runs.some((item) => item.projectId === head.projectId && !isTerminalLocalAgentStatus(item.status))
-      if (projectBusy) continue
+      const threadBusy = runs.some((item) => item.projectId === head.projectId && (item.threadId ?? item.id) === head.threadId && !isTerminalLocalAgentStatus(item.status))
+      if (threadBusy) continue
       const message = takeMessage(key)
       if (!message) continue
       dispatchedRef.current.set(key, `pending:${message.id}`)

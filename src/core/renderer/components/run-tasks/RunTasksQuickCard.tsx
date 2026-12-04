@@ -195,8 +195,10 @@ function RunTasksQuickCardInner({ project, onOpenManager, children }: RunTasksQu
       {children}
       {show
         ? createPortal(
+            // 标记为头部卡片的 body 弹层：头部悬浮关闭判定据此把浮层内部视为卡片内。
             <div
               ref={cardRef}
+              data-app-route-card-extension=""
               className="fixed flex flex-col overflow-hidden rounded-[16px]"
               style={{
                 top: layout.top,

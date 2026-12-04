@@ -2,8 +2,27 @@ import path from 'node:path'
 import type { LocalAgentChangeScope, LocalAgentLocale, LocalAgentRunChange } from '../../../../shared/localAgent/types'
 import { translateMain } from '../../mainI18n'
 import { isLikelyBinaryByExtension } from '../../project-file/shared'
-import { resolveFileAccess } from '../file-access'
-import { type AgentExclusions, type AgentTextState, createAbsoluteTextFile, createTextFile, isWritablePath, listAbsoluteDirectoryEntries, listDirectoryEntries, readAbsoluteTextState, readTextState, searchAbsoluteText, searchProjectText, writeAbsoluteTextFileChecked, writeTextFileChecked } from '../file-ops'
+import { isSystemTempPath, resolveFileAccess } from '../file-access'
+import {
+  type AgentDeleteProbe,
+  type AgentExclusions,
+  type AgentTextState,
+  createAbsoluteTextFile,
+  createTextFile,
+  deleteAbsoluteEntry,
+  deleteProjectEntry,
+  isWritablePath,
+  listAbsoluteDirectoryEntries,
+  listDirectoryEntries,
+  probeAbsoluteDeletion,
+  probeProjectDeletion,
+  readAbsoluteTextState,
+  readTextState,
+  searchAbsoluteText,
+  searchProjectText,
+  writeAbsoluteTextFileChecked,
+  writeTextFileChecked,
+} from '../file-ops'
 import { AgentToolError, buildTextDiff, normalizeAgentRelativePath, sha256Text } from '../path-utils'
 
 const MAX_READ_CONTENT_CHARS = 40_000
@@ -38,8 +57,8 @@ export interface FileToolContext {
   attachmentPaths?: readonly string[]
   /** 本应用 local-agent 存储根目录：只读。 */
   localAgentStorageDir?: string
-  /** 项目/主目录之外的写入审批；缺省视为不可审批。 */
-  requestFileWrite?: (input: { path: string }) => Promise<boolean>
+  /** 项目/主目录/临时目录之外的写入审批，以及不可备份删除的确认；缺省视为不可审批。 */
+  requestFileWrite?: (input: { path: string; operation?: 'write' | 'delete'; permanent?: boolean }) => Promise<boolean>
   /** 写前备份：先落备份再写盘，返回改动 seq；缺省（单测）返回 0。 */
   prepareWrite?: (input: { path: string; scope: LocalAgentChangeScope; backupContent: string | null }) => Promise<number>
 }
@@ -83,6 +102,11 @@ async function resolveWritePath(rawPath: string, context: FileToolContext): Prom
       if (!(await context.requestFileWrite({ path: access.displayPath }))) {
         throw new AgentToolError('REJECTED', 'the user rejected this write')
       }
+      // 审批通过：直接按绝对路径写入；此前 approvals 分支不能落到下面的 allow 断言。
+      if (isLikelyBinaryByExtension(access.displayPath)) {
+        throw new AgentToolError('UNSUPPORTED_FILE', `${access.displayPath} looks like a binary file; write a small script and run it with run_command instead`)
+      }
+      return { scope: 'absolute', path: access.displayPath, target: access.target }
     }
     if (access.kind !== 'allow') throw new AgentToolError('PATH_DENIED', 'this path cannot be written')
     if (isLikelyBinaryByExtension(access.displayPath)) {
@@ -101,6 +125,47 @@ async function resolveWritePath(rawPath: string, context: FileToolContext): Prom
   const check = isWritablePath(relative, context.exclusions)
   if (!check.writable) throw new AgentToolError('PATH_DENIED', check.reason ?? 'this path cannot be written')
   return { scope: 'project', path: relative }
+}
+
+interface ResolvedDeletePath extends ResolvedToolPath {
+  /** 超出免审批范围，需要一次用户确认。 */
+  requiresApproval: boolean
+}
+
+/**
+ * 删除路径判定：与写入同一套可达范围，但最终组件不跟随符号链接（删除的是链接本身）。
+ * 需要审批时只标记，不在这里询问——不可备份的删除要合并成同一次确认。
+ */
+async function resolveDeletePath(rawPath: string, context: FileToolContext): Promise<ResolvedDeletePath> {
+  if (path.isAbsolute(rawPath)) {
+    const access = await resolveFileAccess(rawPath, 'delete', accessInput(context), { followFinalSymlink: false })
+    if (access.kind === 'deny') throw new AgentToolError('PATH_DENIED', access.reason)
+    if (access.kind === 'approval') {
+      return { scope: 'absolute', path: access.displayPath, target: access.target, requiresApproval: true }
+    }
+    if (access.scope === 'project') {
+      // 项目内绝对路径仍需排除目录/.git 规则，不能借绝对路径绕过。
+      const relative = path.relative(context.projectPath, access.target).split(path.sep).join('/')
+      const check = isWritablePath(relative, context.exclusions)
+      if (!check.writable) throw new AgentToolError('PATH_DENIED', check.reason ?? 'this path cannot be deleted')
+      return { scope: 'project', path: relative, requiresApproval: false }
+    }
+    return { scope: 'absolute', path: access.displayPath, target: access.target, requiresApproval: false }
+  }
+  const relative = normalizeAgentRelativePath(rawPath)
+  const check = isWritablePath(relative, context.exclusions)
+  if (!check.writable) throw new AgentToolError('PATH_DENIED', check.reason ?? 'this path cannot be deleted')
+  return { scope: 'project', path: relative, requiresApproval: false }
+}
+
+/** 删除前二次探测的一致性判定：内容/链接属性/目录内容任一变化都视为文件已被改动。 */
+function sameDeletionProbe(before: AgentDeleteProbe, after: AgentDeleteProbe): boolean {
+  if (before.kind !== after.kind) return false
+  if (before.kind === 'directory') return after.kind === 'directory' && before.empty === after.empty && before.entries === after.entries
+  if (after.kind !== 'file') return false
+  if (before.isSymlink !== after.isSymlink) return false
+  if (before.sha256 !== null && after.sha256 !== null) return before.sha256 === after.sha256
+  return before.size === after.size && before.mtimeMs === after.mtimeMs
 }
 
 async function readTargetState(target: ResolvedToolPath, context: FileToolContext): Promise<AgentTextState | null> {
@@ -332,6 +397,60 @@ async function replaceInFile(args: Record<string, unknown>, context: FileToolCon
   }
 }
 
+async function deleteFile(args: Record<string, unknown>, context: FileToolContext): Promise<BuiltinToolResult> {
+  const rawPath = requirePathArg(args)
+  if (!rawPath) throw new AgentToolError('INVALID_ARGS', 'path is required')
+  const target = await resolveDeletePath(rawPath, context)
+  const label = target.path
+  const absolute = target.scope === 'absolute'
+  // 越界删除先确认，避免在用户批准前就读取范围外的文件内容。
+  if (target.requiresApproval) {
+    if (!context.requestFileWrite) {
+      throw new AgentToolError('PATH_DENIED', 'this delete needs user approval, which is unavailable in this run')
+    }
+    if (!(await context.requestFileWrite({ path: label, operation: 'delete' }))) {
+      throw new AgentToolError('REJECTED', 'the user rejected this delete')
+    }
+  }
+  const probe = absolute ? await probeAbsoluteDeletion(target.target as string) : await probeProjectDeletion(context.projectPath, label)
+  if (probe.kind === 'directory' && !probe.empty) {
+    throw new AgentToolError('DIRECTORY_NOT_EMPTY', `${label} is a non-empty directory; deleting it recursively needs run_command and user approval`, { entries: probe.entries })
+  }
+  // 项目/主目录内的二进制或超大文件删了不可撤销，单独确认一次；临时目录保持免确认。
+  const permanent = probe.kind === 'file' && !probe.isSymlink && probe.content === null && !(absolute && isSystemTempPath(target.target as string))
+  if (!target.requiresApproval && permanent) {
+    if (!context.requestFileWrite) {
+      throw new AgentToolError('PATH_DENIED', 'deleting a file that cannot be backed up needs user approval, which is unavailable in this run')
+    }
+    const approvalPath = absolute ? label : path.resolve(context.projectPath, label)
+    if (!(await context.requestFileWrite({ path: approvalPath, operation: 'delete', permanent: true }))) {
+      throw new AgentToolError('REJECTED', 'the user rejected this delete')
+    }
+  }
+  // 审批期间文件可能被外部/其他 run 改写：删除前重新探测，内容变了就停，避免备份与删掉的内容不一致。
+  const latest = absolute ? await probeAbsoluteDeletion(target.target as string) : await probeProjectDeletion(context.projectPath, label)
+  if (!sameDeletionProbe(probe, latest)) {
+    throw new AgentToolError('FILE_CHANGED', `${label} changed before it could be deleted; inspect it and retry`, {
+      ...(latest.kind === 'file' && latest.sha256 ? { currentSha256: latest.sha256 } : {}),
+    })
+  }
+  // 先落备份（文本文件）再删：删除同样进改动列表，可撤销；二进制/超大/链接无法备份，撤销时会被跳过。
+  const seq = await prepareChange({ path: label, scope: target.scope, backupContent: probe.kind === 'file' ? probe.content : null }, context)
+  if (absolute) await deleteAbsoluteEntry(target.target as string, probe)
+  else await deleteProjectEntry(context.projectPath, label, probe)
+  const removedLines = probe.kind === 'file' ? probe.lines : 0
+  const undoable = probe.kind === 'directory' || (probe.kind === 'file' && !probe.isSymlink && probe.content !== null)
+  const undoNote = undoable ? '' : probe.kind === 'file' && probe.isSymlink ? ' (link; undo unavailable)' : probe.kind === 'file' && probe.backupSkipped === 'too-large' ? ' (too large; undo unavailable)' : ' (binary; undo unavailable)'
+  const entryKind = probe.kind === 'directory' ? 'directory' : probe.isSymlink ? 'link' : 'file'
+  return {
+    ok: true,
+    summary: `Deleted ${label}${probe.kind === 'directory' ? '/' : ''}${undoNote}`,
+    detail: `deleted ${probe.kind === 'directory' ? 'empty directory' : probe.isSymlink ? 'symbolic link' : 'file'} ${label}`,
+    data: { ok: true, path: label, kind: probe.kind, entryKind, undoable },
+    change: { seq, scope: target.scope, path: label, kind: 'delete', entryKind, beforeSha: probe.kind === 'file' ? probe.sha256 : null, afterSha: '', added: 0, removed: removedLines },
+  }
+}
+
 export async function executeFileTool(name: string, args: Record<string, unknown>, context: FileToolContext): Promise<BuiltinToolResult> {
   switch (name) {
     case 'list_files':
@@ -344,6 +463,8 @@ export async function executeFileTool(name: string, args: Record<string, unknown
       return await writeFile(args, context)
     case 'replace_in_file':
       return await replaceInFile(args, context)
+    case 'delete_file':
+      return await deleteFile(args, context)
     default:
       throw new AgentToolError('UNKNOWN_TOOL', `unknown tool: ${name}`)
   }

@@ -6,8 +6,6 @@ const MAX_DIMENSION = 1_568
 const MAX_DATA_URL_CHARS = 4_200_000
 const SUPPORTED_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
 
-export const MAX_AGENT_IMAGES = 4
-
 function drawScaled(bitmap: ImageBitmap, width: number, height: number): HTMLCanvasElement | null {
   const canvas = document.createElement('canvas')
   canvas.width = width

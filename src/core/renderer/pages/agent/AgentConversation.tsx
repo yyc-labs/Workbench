@@ -216,25 +216,44 @@ function CompressDivider({ message, components, previewRootRef }: { message: Loc
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const streamRef = useRef<HTMLDivElement | null>(null)
+  // 摘要流式面板同样只在用户贴底时跟随，向上翻看时不打扰。
+  const streamStickToBottomRef = useRef(true)
   const pending = message.pending === true
   const summary = message.compressSummary?.trim() ?? ''
   const expandable = Boolean(summary) && !pending
+  // 系统提示（护栏提醒等）单行显示：按实际可用宽度截断，不允许把对话撑出横向滚动。
+  const contentRef = useRef<HTMLSpanElement | null>(null)
+  const [contentTruncated, setContentTruncated] = useState(false)
 
   useEffect(() => {
-    if (!pending) return
+    const element = contentRef.current
+    if (!element) return
+    const measure = () => setContentTruncated(element.scrollWidth > element.clientWidth + 1)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [message.content])
+
+  useEffect(() => {
+    if (!pending || !streamStickToBottomRef.current) return
     const element = streamRef.current
     if (element) element.scrollTop = element.scrollHeight
   }, [pending, summary])
 
   const row = (
     <>
-      <span className="h-px flex-1 bg-[color:var(--color-border)]" />
-      <span className="inline-flex shrink-0 items-center gap-1.5">
-        {pending ? <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.8} /> : null}
-        {message.content}
-        {expandable ? <ChevronDown className={`h-3 w-3 transition-transform ${open ? 'rotate-180' : ''}`} strokeWidth={1.8} /> : null}
+      <span className="h-px min-w-8 flex-1 bg-[color:var(--color-border)]" />
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        {pending ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.8} /> : null}
+        <Tooltip content={<span className="block whitespace-pre-wrap break-words">{message.content}</span>} disabled={!contentTruncated} interactive={false} className="min-w-0">
+          <span ref={contentRef} className="block min-w-0 truncate">
+            {message.content}
+          </span>
+        </Tooltip>
+        {expandable ? <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} strokeWidth={1.8} /> : null}
       </span>
-      <span className="h-px flex-1 bg-[color:var(--color-border)]" />
+      <span className="h-px min-w-8 flex-1 bg-[color:var(--color-border)]" />
     </>
   )
   const panelClassName = 'ml-1.5 max-h-[min(40vh,240px)] overflow-y-auto border-l border-[color:var(--color-border)] pl-3'
@@ -254,7 +273,15 @@ function CompressDivider({ message, components, previewRootRef }: { message: Loc
         <div className={`agent-compress-divider relative flex items-center gap-3 py-1 text-[11px] text-[color:var(--color-muted-foreground)] ${pending ? 'agent-compress-divider--pending' : ''}`}>{row}</div>
       )}
       {pending && summary ? (
-        <div ref={streamRef} className={`${panelClassName} text-xs leading-6 whitespace-pre-wrap break-words text-[color:var(--color-muted-foreground)]`}>
+        <div
+          ref={streamRef}
+          onScroll={() => {
+            const element = streamRef.current
+            if (!element) return
+            streamStickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+          }}
+          className={`${panelClassName} text-xs leading-6 whitespace-pre-wrap break-words text-[color:var(--color-muted-foreground)]`}
+        >
           {summary}
         </div>
       ) : expandable && open ? (
@@ -354,6 +381,8 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const scrollLockRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // 用户是否停在底部：只有贴底时才跟随新内容，向上翻看历史时不打扰。
+  const stickToBottomRef = useRef(true)
   const metaRevealTimerRef = useRef<number | null>(null)
   const [showScrollButton, setShowScrollButton] = useState(false)
   // 时间线定位落地时，连带把该轮平时 hover 才显示的元信息亮出来。
@@ -378,6 +407,8 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
   useEffect(() => {
     const element = scrollRef.current
     if (!element) return
+    // 切换会话或开始新一轮时定位到最新，并重新进入跟随状态。
+    stickToBottomRef.current = true
     element.scrollTop = element.scrollHeight
     setShowScrollButton(false)
   }, [detail?.summary.id])
@@ -388,9 +419,8 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     const content = contentRef.current
     if (!element || !content || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
-      const fromBottom = element.scrollHeight - element.scrollTop - element.clientHeight
-      if (fromBottom < 180) element.scrollTop = element.scrollHeight
-      if (scrollLockRef.current === null) setShowScrollButton(fromBottom > 240)
+      if (stickToBottomRef.current) element.scrollTop = element.scrollHeight
+      if (scrollLockRef.current === null) setShowScrollButton(element.scrollHeight - element.scrollTop - element.clientHeight > 240)
     })
     observer.observe(content)
     return () => observer.disconnect()
@@ -406,7 +436,9 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
   const handleScroll = () => {
     const element = scrollRef.current
     if (!element || scrollLockRef.current !== null) return
-    setShowScrollButton(element.scrollHeight - element.scrollTop - element.clientHeight > 240)
+    const fromBottom = element.scrollHeight - element.scrollTop - element.clientHeight
+    stickToBottomRef.current = fromBottom < 48
+    setShowScrollButton(fromBottom > 240)
   }
 
   // 平滑滚动期间会连续触发 onScroll；短暂锁住按钮状态，避免点完又闪回来。
@@ -418,7 +450,10 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     scrollLockRef.current = setTimeout(() => {
       scrollLockRef.current = null
       const current = scrollRef.current
-      if (current) setShowScrollButton(current.scrollHeight - current.scrollTop - current.clientHeight > 240)
+      if (!current) return
+      const fromBottom = current.scrollHeight - current.scrollTop - current.clientHeight
+      stickToBottomRef.current = fromBottom < 48
+      setShowScrollButton(fromBottom > 240)
     }, 450)
     element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
   }
@@ -427,6 +462,8 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
   const scrollToTurn = useCallback((messageId: string) => {
     const element = scrollRef.current?.querySelector<HTMLElement>(`[data-agent-message-id="${CSS.escape(messageId)}"]`)
     if (!element) return
+    // 时间线定位是主动离开底部，定位期间不跟随新内容。
+    stickToBottomRef.current = false
     element.scrollIntoView({ behavior: 'smooth', block: 'start' })
     const revealFlash = () => {
       element.classList.remove('agent-message-locate-flash')

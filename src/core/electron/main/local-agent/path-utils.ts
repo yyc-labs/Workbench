@@ -12,6 +12,7 @@ export type AgentToolErrorCode =
   | 'FILE_CHANGED'
   | 'NO_MATCH'
   | 'MULTIPLE_MATCHES'
+  | 'DIRECTORY_NOT_EMPTY'
   | 'TOO_LARGE'
   | 'FILE_ERROR'
   | 'INVALID_REGEX'

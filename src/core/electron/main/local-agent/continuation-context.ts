@@ -22,6 +22,19 @@ export function runReachedModel(messages: LocalAgentMessage[]): boolean {
 }
 
 /**
+ * 挑出需要提醒模型的撤销记录：只取在「最近一次真正送达模型的 run 启动之后」被撤销的轮次。
+ * 更早撤销的轮次已经包含在那次送达的上下文快照里，不再重复注入。
+ */
+export function selectUndoNoticeRuns<T extends { status: string; startedAt: number; endedAt: number | null; undoneAt?: number | null }>(runs: readonly T[], latestDeliveredStartedAt: number): T[] {
+  return runs.filter((run) => run.status === 'undone' && (run.undoneAt ?? run.endedAt ?? 0) >= latestDeliveredStartedAt)
+}
+
+/** checkpoint 恢复同理：只提醒最近一次送达模型之后发生的恢复。 */
+export function selectCheckpointNoticeRuns<T extends { checkpointRestoredAt?: number | null }>(runs: readonly T[], latestDeliveredStartedAt: number): T[] {
+  return runs.filter((run) => (run.checkpointRestoredAt ?? 0) >= latestDeliveredStartedAt)
+}
+
+/**
  * 续聊上下文来源：从最新轮往前，取最近一个真正送达过模型的轮次。
  * 「送达」的判定是落盘消息里存在助手/工具产出——首次请求就失败或未产生任何模型输出的轮次会被跳过，
  * 避免把没送出去的用户消息当成历史，也避免它挤掉更早的真实历史。

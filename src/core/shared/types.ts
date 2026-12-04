@@ -7,7 +7,7 @@ import type { RequirementGenerationSource } from './types/requirement'
 import type { RuntimeSessionInfo, TmuxSessionInfo } from './types/runtime'
 import type { TranscriptSession, TranscriptSourceType, TranscriptViewerMode } from './types/transcript'
 
-export type { FilePreviewBinaryReadResult, FilePreviewHistoryEntry, FilePreviewKind, FilePreviewOpenRequest, FilePreviewReadResult, FilePreviewWriteResult } from './types/filePreview'
+export type { DroppedPathPlan, FilePreviewBinaryReadResult, FilePreviewHistoryEntry, FilePreviewKind, FilePreviewOpenRequest, FilePreviewReadResult, FilePreviewWriteResult } from './types/filePreview'
 export type {
   AiGatewayClientBinding,
   AiGatewayClientBindingBackup,

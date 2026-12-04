@@ -15,16 +15,21 @@ import type {
   LocalAgentRunEvent,
   LocalAgentRunStatus,
   LocalAgentRunSummary,
+  LocalAgentRuntimeSettings,
+  LocalAgentSubagentTranscript,
   LocalAgentUsageSummary,
 } from '../../../../shared/localAgent/types'
-import { DEFAULT_LOCAL_AGENT_RETRY_CONFIG, normalizeLocalAgentRetryConfig } from '../../../../shared/localAgent/types'
+import { DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN, DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, DEFAULT_LOCAL_AGENT_RETRY_CONFIG, normalizeLocalAgentRetryConfig } from '../../../../shared/localAgent/types'
+import { capabilityGroupKey, capabilityGroupToolSurface, resolveCapabilityGroup } from '../capability-group'
 import { resolveProjectShellTarget } from '../command-runner'
 import type { LocalAgentDiagnosticEntry } from '../diagnostics'
 import { LlmRequestError } from '../llm-client'
-import type { LocalAgentAppToolResult, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from '../protocol'
-import { runLocalAgentLoop } from '../react-loop'
+import { sha256Text } from '../path-utils'
+import type { LocalAgentAppToolResult, LocalAgentImageLimitUpdate, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from '../protocol'
+import { type LocalAgentSubagentRequest, type LocalAgentSubagentResult, runLocalAgentLoop } from '../react-loop'
 import { createLocalAgentRunRepository } from '../run-repository'
-import { buildLocalAgentSystemPrompt } from '../system-prompt'
+import { buildLocalAgentSystemPrompt, readProjectAgentsMd } from '../system-prompt'
+import type { OpenAiToolDefinition } from '../tools/specs'
 
 const MAX_PROMPT_CHARS = 20_000
 /** 这些结果码代表命令没有真正执行（用户拒绝/策略拦截/参数不合法），不计入 commandCount。 */
@@ -55,6 +60,10 @@ type RunHandle = {
   policy: LocalAgentCommandPolicySnapshot
   /** 运行中的重连配置：每个模型请求发起前读取，支持热更新。 */
   retry: LocalAgentRetryConfig
+  /** 子 Agent 启动时读取的当前设置（浏览器/深度/独立模型），运行中可热更新。 */
+  runtimeSettings: LocalAgentRuntimeSettings
+  /** read_image 每 run 的注入图片上限；运行中可被设置热更新。 */
+  maxImagesPerRun: number
 }
 
 function failureErrorCode(error: unknown): LocalAgentErrorCode | undefined {
@@ -76,8 +85,8 @@ export interface ProjectRuntimeOptions {
   skillsRoot: string | null
   emitEvent: (event: LocalAgentRunEvent) => void
   postApproval: (approval: ApprovalRequest) => void
-  /** 转发给主进程执行 app 工具（需求/转录/Git 服务在 main）。 */
-  callAppTool: (name: string, args: Record<string, unknown>) => Promise<LocalAgentAppToolResult>
+  /** 转发给主进程执行 app 工具（需求/转录/Git 服务在 main）；并发运行下按调用方 run 归属。 */
+  callAppTool: (name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string }) => Promise<LocalAgentAppToolResult>
   /** 转发给主进程执行已审批命令（shell pool，一次性 runner 兜底）。 */
   runCommand: (request: LocalAgentRunCommandRequest, signal: AbortSignal) => Promise<LocalAgentRunCommandResult>
 }
@@ -111,20 +120,14 @@ function normalizePolicySnapshot(input: LocalAgentCommandPolicySnapshot): LocalA
 export function createProjectRuntime(options: ProjectRuntimeOptions) {
   const repository = createLocalAgentRunRepository(() => options.userDataPath)
   const { projectId, projectPath } = options
-  /** 预留并行扩展点：按 runId 管理运行句柄；本期调度闸门是 activeRunId 单槽（maxPerProject=1）。 */
+  /** 同一项目可并行多个 run：按 runId 管理句柄，线程内串行由主进程调度保证。 */
   const runs = new Map<string, RunHandle>()
-  let activeRunId: string | null = null
 
   function emit(event: LocalAgentRunEvent): void {
     options.emitEvent(event)
   }
 
-  function releaseSlot(runId: string): void {
-    if (activeRunId === runId) activeRunId = null
-  }
-
   async function start(request: LocalAgentWorkerStartRequest): Promise<{ ok: true; runId: string; threadId: string } | { ok: false; error: string }> {
-    if (activeRunId) return { ok: false, error: 'This project already has a running Agent.' }
     const prompt = request.prompt.trim()
     if (!prompt && !request.attachments?.length && !request.files?.length) return { ok: false, error: 'Prompt is required.' }
     if (prompt.length > MAX_PROMPT_CHARS) return { ok: false, error: `Prompt is longer than ${MAX_PROMPT_CHARS} characters.` }
@@ -165,6 +168,11 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       interjections: [],
       policy: normalizePolicySnapshot(request),
       retry: normalizeLocalAgentRetryConfig(request.retry ?? DEFAULT_LOCAL_AGENT_RETRY_CONFIG),
+      runtimeSettings: request.runtimeSettings ?? {
+        browserEnabled: request.browserEnabled === true,
+        maxSubagentDepth: DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
+      },
+      maxImagesPerRun: request.maxImagesPerRun ?? DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
     }
     // 主进程入队时已建记录（携带标题等）：沿用并升级为 running，避免双份标题规则，也不重置序号。
     const existing = await repository.readRunRecord(projectId, runId)
@@ -192,8 +200,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       locale: request.locale ?? null,
     })
     runs.set(runId, run)
-    activeRunId = runId
-    emit({ kind: 'status', projectId, runId, status: 'running', step: 0, changeCount: 0 })
+    emit({ kind: 'status', projectId, runId, threadId: run.summary.threadId ?? runId, status: 'running', step: 0, changeCount: 0 })
 
     const userMessage: LocalAgentMessage = {
       id: `user-${Date.now()}`,
@@ -268,13 +275,13 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         run.summary.pendingApproval = undefined
         run.terminalApplied = true
       }
-      // 占槽释放发生在终态落库之后、事件发出之前：主进程收到终态即可调度下一个排队任务。
+      // 终态落库在事件发出之前：主进程收到终态即可调度下一个排队任务。
       await repository.saveRunRecord(run.summary, run.changes)
-      if (terminal) releaseSlot(runId)
       emit({
         kind: 'status',
         projectId,
         runId,
+        threadId: run.summary.threadId ?? runId,
         status,
         step: run.summary.step,
         error: run.summary.error,
@@ -341,6 +348,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         scope: change.scope ?? 'project',
         path: change.path,
         kind: change.kind,
+        ...(change.entryKind ? { entryKind: change.entryKind } : {}),
         beforeSha: change.beforeSha,
         afterSha: change.afterSha,
         added: change.added,
@@ -388,85 +396,99 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         else run.abort.signal.addEventListener('abort', onAbort, { once: true })
       })
       await journal('approval.result', { approvalId: approval.id, kind: approval.kind, approved: decision.approved, remember: decision.remember, answers: decision.answers ?? null })
-      run.summary.pendingApproval = undefined
+      if (run.summary.pendingApproval?.id === approval.id) run.summary.pendingApproval = undefined
       emit({ kind: 'approval-resolved', projectId, runId, approvalId: approval.id, approved: decision.approved })
-      await setStatus('running')
+      // 并行子 Agent 可能同时挂起多个审批：还有未决项时保持 waiting-approval。
+      if (run.approvals.size === 0) await setStatus('running')
       return decision
     }
 
-    const requestApproval = async (input: { command: string; cwd: string; timeoutSec: number; danger?: boolean; shell?: string }): Promise<boolean> => {
-      const key = `${input.cwd}\u0000${input.command}`
-      if (run.allowlist.has(key)) {
-        await journal('approval.auto', { command: input.command, cwd: input.cwd })
-        return true
-      }
-      const decision = await awaitDecision({
-        id: randomUUID(),
-        source: 'local-agent',
-        kind: 'command',
-        command: input.command,
-        cwd: input.cwd,
-        timeoutSec: input.timeoutSec,
-        createdAt: Date.now(),
-        context: { projectId, runId, threadId: run.summary.threadId },
-        danger: input.danger,
-        shell: input.shell,
-      })
-      // 危险级命令不接受「不再询问」：每次都要显式确认。
-      if (decision.approved && decision.remember && !input.danger) run.allowlist.add(key)
-      return decision.approved
-    }
-
-    /** 项目/主目录之外的写入需用户确认；同一路径本次运行内可记住。 */
-    const requestFileWrite = async (input: { path: string }): Promise<boolean> => {
-      const key = `file\u0000${input.path}`
-      if (run.allowlist.has(key)) {
-        await journal('approval.auto', { path: input.path, kind: 'file-write' })
-        return true
-      }
-      const decision = await awaitDecision({
-        id: randomUUID(),
-        source: 'local-agent',
-        kind: 'file-write',
-        command: input.path,
-        cwd: path.dirname(input.path),
-        timeoutSec: 0,
-        createdAt: Date.now(),
-        context: { projectId, runId, threadId: run.summary.threadId },
-      })
-      if (decision.approved && decision.remember) run.allowlist.add(key)
-      return decision.approved
-    }
-
-    /** 需求有歧义时把选择权交回用户：按提问顺序返回每题选中的原文，跳过或取消返回 null。 */
-    const askUser = async (input: { questions: ApprovalQuestion[] }): Promise<string[][] | null> => {
-      const decision = await awaitDecision({
-        id: randomUUID(),
-        source: 'local-agent',
-        kind: 'question',
-        command: input.questions.map((item) => item.question).join(' / '),
-        cwd: '.',
-        timeoutSec: 0,
-        createdAt: Date.now(),
-        context: { projectId, runId, threadId: run.summary.threadId },
-        questions: input.questions,
-      })
-      return decision.approved ? (decision.answers ?? null) : null
-    }
-
-    const callAppTool = (name: string, args: Record<string, unknown>): Promise<LocalAgentAppToolResult> =>
-      new Promise<LocalAgentAppToolResult>((resolve, reject) => {
-        if (run.abort.signal.aborted) {
-          reject(new Error('cancelled'))
-          return
+    /** 审批/提问工具：子 Agent 复用同一通道，只额外标注来源。 */
+    const buildDecisionTools = (subagent?: { callId: string; goal: string; depth: number }) => {
+      const approvalContext = { projectId, runId, threadId: run.summary.threadId, ...(subagent ? { subagent } : {}) }
+      const requestApproval = async (input: { command: string; cwd: string; timeoutSec: number; danger?: boolean; shell?: string }): Promise<boolean> => {
+        const key = `${input.cwd}\u0000${input.command}`
+        if (run.allowlist.has(key)) {
+          await journal('approval.auto', { command: input.command, cwd: input.cwd })
+          return true
         }
-        const onAbort = () => reject(new Error('cancelled'))
-        run.abort.signal.addEventListener('abort', onAbort, { once: true })
-        options
-          .callAppTool(name, args)
-          .then(resolve, reject)
-          .finally(() => run.abort.signal.removeEventListener('abort', onAbort))
-      })
+        const decision = await awaitDecision({
+          id: randomUUID(),
+          source: 'local-agent',
+          kind: 'command',
+          command: input.command,
+          cwd: input.cwd,
+          timeoutSec: input.timeoutSec,
+          createdAt: Date.now(),
+          context: approvalContext,
+          danger: input.danger,
+          shell: input.shell,
+        })
+        // 危险级命令不接受「不再询问」：每次都要显式确认。
+        if (decision.approved && decision.remember && !input.danger) run.allowlist.add(key)
+        return decision.approved
+      }
+
+      /** 越界写入/删除、以及不可备份删除的确认；同一操作+路径本次运行内可记住。 */
+      const requestFileWrite = async (input: { path: string; operation?: 'write' | 'delete'; permanent?: boolean }): Promise<boolean> => {
+        const operation = input.operation ?? 'write'
+        const key = `file\u0000${operation}\u0000${input.path}`
+        if (run.allowlist.has(key)) {
+          await journal('approval.auto', { path: input.path, kind: 'file-write', operation })
+          return true
+        }
+        const decision = await awaitDecision({
+          id: randomUUID(),
+          source: 'local-agent',
+          kind: 'file-write',
+          command: input.path,
+          cwd: path.dirname(input.path),
+          timeoutSec: 0,
+          createdAt: Date.now(),
+          context: { ...approvalContext, fileOperation: operation, ...(input.permanent ? { permanent: true } : {}) },
+        })
+        if (decision.approved && decision.remember) run.allowlist.add(key)
+        return decision.approved
+      }
+
+      /** 需求有歧义时把选择权交回用户：按提问顺序返回每题选中的原文，跳过或取消返回 null。 */
+      const askUser = async (input: { questions: ApprovalQuestion[] }): Promise<string[][] | null> => {
+        const decision = await awaitDecision({
+          id: randomUUID(),
+          source: 'local-agent',
+          kind: 'question',
+          command: input.questions.map((item) => item.question).join(' / '),
+          cwd: '.',
+          timeoutSec: 0,
+          createdAt: Date.now(),
+          context: approvalContext,
+          questions: input.questions,
+        })
+        return decision.approved ? (decision.answers ?? null) : null
+      }
+
+      return { requestApproval, requestFileWrite, askUser }
+    }
+
+    const { requestApproval, requestFileWrite, askUser } = buildDecisionTools()
+
+    /** 主 Agent 用会话级浏览器 scope；子 Agent 传入自己的 scope，避免并行子代理互相导航同一个标签。 */
+    const callAppToolFor =
+      (browserScopeId?: string) =>
+      (name: string, args: Record<string, unknown>): Promise<LocalAgentAppToolResult> =>
+        new Promise<LocalAgentAppToolResult>((resolve, reject) => {
+          if (run.abort.signal.aborted) {
+            reject(new Error('cancelled'))
+            return
+          }
+          const onAbort = () => reject(new Error('cancelled'))
+          run.abort.signal.addEventListener('abort', onAbort, { once: true })
+          options
+            .callAppTool(name, args, { runId, threadId: run.summary.threadId ?? runId, ...(browserScopeId ? { browserScopeId } : {}) })
+            .then(resolve, reject)
+            .finally(() => run.abort.signal.removeEventListener('abort', onAbort))
+        })
+    const callAppTool = callAppToolFor()
 
     const runCommand = (input: { command: string; cwdAbsolute: string; timeoutSec: number }): Promise<LocalAgentRunCommandResult> =>
       options.runCommand(
@@ -483,13 +505,251 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         run.abort.signal,
       )
 
+    /** 改动/备份分配串行化：并行子 Agent 同时写盘时，seq 必须按落盘顺序分配。 */
+    let changeTail: Promise<unknown> = Promise.resolve()
+    const withChangeLock = <T>(task: () => Promise<T>): Promise<T> => {
+      const next = changeTail.then(task, task)
+      changeTail = next.then(
+        () => undefined,
+        () => undefined,
+      )
+      return next
+    }
+
+    /**
+     * 完整子 Agent：复用主循环与全部工具，独立上下文；只把最终报告与进度带回父 run。
+     * 工具面/AGENTS/技能按“启动时当前设置”读取，因此不破坏父对话的冻结前缀。
+     */
+    const runChild = async (input: LocalAgentSubagentRequest): Promise<LocalAgentSubagentResult> => {
+      const settings = run.runtimeSettings
+      if (input.depth > settings.maxSubagentDepth) {
+        return { ok: false, status: 'failed', code: 'SUBAGENT_DEPTH', error: `maximum sub-agent depth (${settings.maxSubagentDepth}) reached`, answer: '', steps: 0 }
+      }
+      const threadId = run.summary.threadId ?? runId
+      const shellLabel = resolveProjectShellTarget(projectPath, request.wslDistro).useWsl ? 'bash (WSL)' : 'pwsh'
+      const childModel = settings.subagentModel ?? request.model
+      const allowSubagent = input.depth < settings.maxSubagentDepth
+      const childGroup = resolveCapabilityGroup({
+        shellLabel,
+        supportsVision: childModel.supportsVision === true,
+        browserEnabled: settings.browserEnabled,
+      })
+      const childTools = capabilityGroupToolSurface(childGroup, allowSubagent, false)
+      const childAgentsMd = await readProjectAgentsMd(projectPath).catch(() => null)
+      const childSystemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, {
+        supportsVision: childGroup.supportsVision,
+        browserEnabled: childGroup.browserEnabled,
+        allowSubagent,
+        allowAskUser: false,
+        skillsRoot: options.skillsRoot,
+        agentsMdContent: childAgentsMd,
+      })
+      const childPrompt = [
+        'You are a sub-agent launched by another agent inside this desktop workspace. Complete the goal independently and finish with a concise report for the parent agent; only your final message is returned to it, so include the findings, file paths or URLs it needs.',
+        'You cannot ask the user directly. If the goal is ambiguous or you need a decision, do not guess silently: stop and include the exact question(s) and candidate options in your final report so the parent agent can ask the user.',
+        'If a nested sub-agent reports a question, carry it into your own report the same way instead of deciding for the user.',
+        '',
+        `Goal:\n${input.goal}`,
+        ...(input.context ? ['', `Context:\n${input.context}`] : []),
+      ].join('\n')
+
+      const transcript: LocalAgentSubagentTranscript = {
+        callId: input.callId,
+        goal: input.goal,
+        ...(input.context ? { context: input.context } : {}),
+        depth: input.depth,
+        model: childModel.model,
+        startedAt: Date.now(),
+        status: 'running',
+        messages: [{ id: `subagent-user-${input.callId}`, role: 'user', content: input.goal, at: Date.now() }],
+      }
+      let transcriptPath: string | undefined
+      let transcriptTimer: NodeJS.Timeout | null = null
+      let transcriptChain: Promise<void> = Promise.resolve()
+      const flushTranscript = (): Promise<void> => {
+        if (transcriptTimer) {
+          clearTimeout(transcriptTimer)
+          transcriptTimer = null
+        }
+        const snapshot = JSON.parse(JSON.stringify(transcript)) as LocalAgentSubagentTranscript
+        transcriptChain = transcriptChain
+          .then(async () => {
+            transcriptPath = await repository.saveSubagentTranscript(projectId, threadId, runId, snapshot)
+          })
+          .catch(() => undefined)
+        return transcriptChain
+      }
+      const scheduleTranscript = (): void => {
+        if (transcriptTimer) return
+        transcriptTimer = setTimeout(() => {
+          transcriptTimer = null
+          void flushTranscript()
+        }, 500)
+      }
+      let childSteps = 0
+      let childUsage: LocalAgentUsageSummary | undefined
+      let childAnswer = ''
+      const childToolsForApprovals = buildDecisionTools({ callId: input.callId, goal: input.goal, depth: input.depth })
+      const upsertTranscriptMessage = (message: LocalAgentMessage): void => {
+        const index = transcript.messages.findIndex((item) => item.id === message.id)
+        const snapshot = { ...message }
+        if (index >= 0) transcript.messages[index] = snapshot
+        else transcript.messages.push(snapshot)
+        if (message.role === 'assistant' && message.content.trim()) childAnswer = message.content
+        scheduleTranscript()
+        input.onProgress({ step: childSteps, ...(message.tool?.name ? { toolName: message.tool.name } : {}), ...(message.tool?.status ? { toolStatus: message.tool.status } : {}) })
+      }
+      const childSetStatus: typeof setStatus = async (_status, extra = {}) => {
+        if (extra.usage) childUsage = extra.usage
+        if (typeof extra.step === 'number') childSteps = extra.step
+        input.onProgress({ step: childSteps })
+      }
+
+      run.summary.subagentCount = (run.summary.subagentCount ?? 0) + 1
+      void repository.saveRunRecord(run.summary, run.changes).catch(() => undefined)
+      void repository.appendJournal(projectId, runId, 'subagent.start', { callId: input.callId, depth: input.depth, goal: input.goal.slice(0, 200), model: childModel.model }).catch(() => undefined)
+
+      let status: LocalAgentSubagentResult['status'] = 'failed'
+      let errorText: string | undefined
+      try {
+        const outcome = await runLocalAgentLoop({
+          projectId,
+          runId,
+          projectPath,
+          locale: request.locale ?? 'en-US',
+          model: childModel,
+          ...(childModel.id === request.model.id && request.fallback ? { fallback: request.fallback } : {}),
+          compression: request.compression,
+          maxFileWriteBytes: request.maxFileWriteBytes,
+          getCommandPolicy: () => run.policy,
+          getRetryConfig: () => run.retry,
+          onRetry: (notice) => emit({ kind: 'retry', projectId, runId, ...notice }),
+          exclusions: request.exclusions,
+          tools: childTools.definitions,
+          maxSubagentDepth: settings.maxSubagentDepth,
+          subagentDepth: input.depth,
+          allowAskUser: false,
+          runSubagent: (nested) => runChild(nested),
+          skillsRoot: options.skillsRoot,
+          systemPrompt: childSystemPrompt,
+          userPrompt: childPrompt,
+          imageTokenEstimate: request.imageTokenEstimate,
+          getMaxImagesPerRun: () => run.maxImagesPerRun,
+          shellLabel,
+          signal: run.abort.signal,
+          emitMessage: async (message) => {
+            upsertTranscriptMessage(message)
+          },
+          updateMessage: async (message) => {
+            upsertTranscriptMessage(message)
+          },
+          emitMessagePreview: () => undefined,
+          setStatus: childSetStatus,
+          journal: async (type, data) => {
+            await repository.appendJournal(projectId, runId, `subagent.${type}`, { ...(data ?? {}), subagentCallId: input.callId, depth: input.depth }).catch(() => undefined)
+          },
+          recordDiagnostic: async (entry) => {
+            await repository.appendDiagnostic(projectId, runId, { ...entry, extra: { ...(entry.extra ?? {}), subagentCallId: input.callId, depth: input.depth } }).catch(() => undefined)
+          },
+          requestApproval: childToolsForApprovals.requestApproval,
+          requestFileWrite: childToolsForApprovals.requestFileWrite,
+          prepareWrite: (value) => withChangeLock(() => prepareWrite(value)),
+          localAgentStorageDir: path.join(options.userDataPath, 'local-agent'),
+          askUser: childToolsForApprovals.askUser,
+          runCommand,
+          callAppTool: callAppToolFor(`${threadId}::sub::${input.callId}`),
+          saveImageAttachment: async ({ id, mimeType, dataUrl }) => repository.saveThreadImageAttachment(projectId, threadId, { id, mimeType, dataUrl }),
+          recordChange: async (change) => withChangeLock(() => recordChange({ ...change, subagent: { callId: input.callId, goal: input.goal, depth: input.depth } })),
+        })
+        const aborted = run.abort.signal.aborted
+        status = aborted ? 'cancelled' : outcome === 'stalled' ? 'stalled' : 'success'
+        if (aborted) errorText = 'cancelled'
+      } catch (error) {
+        status = run.abort.signal.aborted || errorMessage(error) === 'cancelled' ? 'cancelled' : 'failed'
+        errorText = status === 'cancelled' ? 'cancelled' : errorMessage(error)
+      }
+      transcript.status = status
+      transcript.endedAt = Date.now()
+      await flushTranscript()
+      void repository.appendJournal(projectId, runId, 'subagent.finish', { callId: input.callId, depth: input.depth, status, steps: childSteps, answerLength: childAnswer.length, usage: childUsage ?? null }).catch(() => undefined)
+      return {
+        ok: status === 'success',
+        status,
+        answer: childAnswer,
+        ...(errorText ? { error: errorText } : {}),
+        steps: childSteps,
+        ...(childUsage ? { usage: childUsage } : {}),
+        ...(transcriptPath ? { transcriptPath } : {}),
+      }
+    }
+
+    const recordAgentsMdDelivery = (): void => {
+      const delivered = request.agentsMdDelivered
+      if (!delivered) return
+      if (!run.messages.some((message) => message.role === 'assistant' || message.role === 'tool')) return
+      run.summary.agentsMdDeliveredHash = delivered.hash
+      if (delivered.content !== undefined) run.summary.agentsMdDeliveredContent = delivered.content
+    }
+
     try {
       const shellLabel = resolveProjectShellTarget(projectPath, request.wslDistro).useWsl ? 'bash (WSL)' : 'pwsh'
-      const systemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, {
+      const maxSubagentDepth = run.runtimeSettings.maxSubagentDepth
+      const allowSubagent = maxSubagentDepth > 0
+      const group = resolveCapabilityGroup({
+        shellLabel,
         supportsVision: request.model.supportsVision === true,
         browserEnabled: request.browserEnabled === true,
-        skillsRoot: options.skillsRoot,
       })
+      const plan = request.systemPromptPlan
+      let systemPrompt = ''
+      let tools: readonly OpenAiToolDefinition[] = []
+      let reused = false
+      if (plan?.mode === 'reuse' && plan.systemPrompt && plan.toolsJson) {
+        try {
+          const frozenTools = JSON.parse(plan.toolsJson) as unknown
+          if (Array.isArray(frozenTools)) {
+            systemPrompt = plan.systemPrompt
+            tools = frozenTools as readonly OpenAiToolDefinition[]
+            reused = true
+          }
+        } catch {
+          // 冻结的工具定义损坏：按新会话重新冻结一次，避免整轮无法运行。
+        }
+      }
+      if (!reused) {
+        // 会话创建（或旧快照升级）：用当前设置构建完整前缀并锁定，之后不再随设置变化。
+        // 只有 rebuild 计划才携带线程初始 AGENTS；复用快照损坏时退回读盘规则，已有初始快照不会被覆盖。
+        const rebuildAgentsMd = plan?.mode === 'rebuild' ? (plan.agentsMdContent ?? null) : undefined
+        systemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, {
+          supportsVision: group.supportsVision,
+          browserEnabled: group.browserEnabled,
+          allowSubagent,
+          skillsRoot: options.skillsRoot,
+          ...(rebuildAgentsMd !== undefined ? { agentsMdContent: rebuildAgentsMd } : {}),
+        })
+        const toolSurface = capabilityGroupToolSurface(group, allowSubagent)
+        tools = toolSurface.definitions
+        if (plan) {
+          const initial = rebuildAgentsMd ?? ''
+          await repository
+            .savePromptLock(projectId, run.summary.threadId ?? runId, {
+              initialContent: initial,
+              initialHash: sha256Text(initial),
+              locked: {
+                groupKey: capabilityGroupKey(group),
+                systemPrompt,
+                toolsJson: toolSurface.json,
+                toolsHash: toolSurface.hash,
+                shellLabel,
+                supportsVision: group.supportsVision,
+                browserEnabled: group.browserEnabled,
+                allowSubagent,
+                createdAt: Date.now(),
+              },
+            })
+            .catch(() => undefined)
+        }
+      }
       const outcome = await runLocalAgentLoop({
         projectId,
         runId,
@@ -503,13 +763,18 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         getRetryConfig: () => run.retry,
         onRetry: (notice) => emit({ kind: 'retry', projectId, runId, ...notice }),
         exclusions: request.exclusions,
-        browserEnabled: request.browserEnabled === true,
+        tools,
+        maxSubagentDepth,
+        subagentDepth: 0,
+        runSubagent: runChild,
         skillsRoot: options.skillsRoot,
         systemPrompt,
         userPrompt: prompt,
+        revertNotice: request.revertNotice,
         userAttachments: request.attachments,
         userFiles: request.files,
         imageTokenEstimate: request.imageTokenEstimate,
+        getMaxImagesPerRun: () => run.maxImagesPerRun,
         shellLabel,
         priorMessages: request.priorMessages,
         signal: run.abort.signal,
@@ -555,6 +820,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         })
       }
       await journal('run.finished', { status: finalStatus, step: run.summary.step })
+      recordAgentsMdDelivery()
       await setStatus(finalStatus)
     } catch (error) {
       run.phase = 'finalizing'
@@ -576,16 +842,16 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         })
       }
       await journal('run.finished', { status, error: message, step: run.summary.step, ...(errorCode ? { errorCode } : {}), ...(retryAttempts > 0 ? { retryAttempts } : {}) }).catch(() => undefined)
+      recordAgentsMdDelivery()
       await setStatus(status, { error: message, ...(errorCode ? { errorCode } : {}), ...(retryAttempts > 0 ? { retryAttempts } : {}) }).catch(() => undefined)
     } finally {
-      releaseSlot(runId)
       runs.delete(runId)
     }
   }
 
   /** D1 steering：只入队，不承诺打断当前流/工具；finalizing 之后拒收，绝不静默丢消息。 */
   function steer(runId: string | undefined, input: LocalAgentInterjectionInput): { accepted: boolean; reason?: 'no-active-run' | 'finalizing' | 'invalid' } {
-    const run = runId ? runs.get(runId) : activeRunId ? runs.get(activeRunId) : undefined
+    const run = runId ? runs.get(runId) : undefined
     if (!run) return { accepted: false, reason: 'no-active-run' }
     if (!canSteerLocalAgentRun(run.summary.status, run.phase)) return { accepted: false, reason: 'finalizing' }
     const clean = input.text.trim()
@@ -600,9 +866,22 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
   }
 
   /** 运行中热更新命令策略：替换策略对象，并按新策略重判挂起的命令审批；已发起的命令不受影响。 */
-  function updatePolicy(runId: string | undefined, policy: LocalAgentCommandPolicySnapshot, retry?: LocalAgentRetryConfig): boolean {
-    const run = runId ? runs.get(runId) : activeRunId ? runs.get(activeRunId) : undefined
-    if (!run) return false
+  function updatePolicy(runId: string | undefined, policy: LocalAgentCommandPolicySnapshot, retry?: LocalAgentRetryConfig, runtimeSettings?: LocalAgentRuntimeSettings, images?: LocalAgentImageLimitUpdate): boolean {
+    const targets = runId ? [runs.get(runId)] : [...runs.values()]
+    const active = targets.filter((run): run is RunHandle => Boolean(run))
+    if (active.length === 0) return false
+    for (const run of active) {
+      if (runtimeSettings) run.runtimeSettings = runtimeSettings
+      if (images && Number.isFinite(images.maxPerRun)) {
+        run.maxImagesPerRun = Math.max(1, Math.trunc(images.maxPerRun))
+        void repository.appendJournal(projectId, run.summary.id, 'run.image-limit', { maxImagesPerRun: run.maxImagesPerRun }).catch(() => undefined)
+      }
+      applyPolicyToRun(run, policy, retry)
+    }
+    return true
+  }
+
+  function applyPolicyToRun(run: RunHandle, policy: LocalAgentCommandPolicySnapshot, retry?: LocalAgentRetryConfig): void {
     if (retry) {
       run.retry = normalizeLocalAgentRetryConfig(retry)
       void repository.appendJournal(projectId, run.summary.id, 'run.retry-config', { maxRetries: run.retry.maxRetries, intervalMs: run.retry.intervalMs }).catch(() => undefined)
@@ -633,11 +912,10 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       void journal('approval.policy-recheck', { approvalId, policy: next.commandPolicy, approved, level: decision.level, reason: decision.reason })
       pending.resolve({ approved, remember: false })
     }
-    return true
   }
 
-  function cancel(runId?: string): boolean {
-    const target = runId ? runs.get(runId) : activeRunId ? runs.get(activeRunId) : undefined
+  function cancel(runId: string | undefined): boolean {
+    const target = runId ? runs.get(runId) : undefined
     if (!target) return false
     target.abort.abort()
     for (const [approvalId, pending] of target.approvals) {
@@ -648,16 +926,18 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
   }
 
   function resolveApproval(approvalId: string, approved: boolean, remember = false, answers?: string[][]): boolean {
-    const run = activeRunId ? runs.get(activeRunId) : undefined
-    const pending = run?.approvals.get(approvalId)
-    if (!pending || !run) return false
-    run.approvals.delete(approvalId)
-    pending.resolve({ approved, remember: approved && remember, ...(answers !== undefined ? { answers } : {}) })
-    return true
+    for (const run of runs.values()) {
+      const pending = run.approvals.get(approvalId)
+      if (!pending) continue
+      run.approvals.delete(approvalId)
+      pending.resolve({ approved, remember: approved && remember, ...(answers !== undefined ? { answers } : {}) })
+      return true
+    }
+    return false
   }
 
   function isActive(): boolean {
-    return activeRunId !== null
+    return runs.size > 0
   }
 
   function dispose(): void {

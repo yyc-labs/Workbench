@@ -1,11 +1,11 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { FILE_PREVIEW_BINARY_KINDS } from '../../../shared/filePreviewRules'
 import { MonacoTextViewer, type MonacoTextViewerHandle } from '../../components/MonacoTextViewer'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import { useI18n } from '../../i18n'
 import { base64ToUint8Array } from '../../lib/bytes'
 import { pinSvgImageIntrinsicSize } from '../../lib/svgImageIntrinsicSize'
-import { FILE_PREVIEW_TEXT_KINDS } from '../../../shared/filePreviewRules'
 import type { FilePreviewActive } from '../../stores/appStore.filePreviewSlice'
 import { inferLanguageFromRelativePath } from '../code/code.helpers'
 import { parseDelimited } from '../code/viewers/csvParser'
@@ -23,7 +23,7 @@ export type FilePreviewBinarySource = {
 /** 图片/PDF/音视频二进制加载：IPC 取 base64，转 blob URL 供媒体标签使用。 */
 export function useFilePreviewBinarySource(active: FilePreviewActive | null): FilePreviewBinarySource {
   const path = active?.path ?? null
-  const needsBinary = Boolean(active && !FILE_PREVIEW_TEXT_KINDS.has(active.kind))
+  const needsBinary = Boolean(active && FILE_PREVIEW_BINARY_KINDS.has(active.kind))
   const [attempt, setAttempt] = useState(0)
   const [loading, setLoading] = useState(needsBinary)
   const [payload, setPayload] = useState<{ base64: string; mimeType: string } | null>(null)

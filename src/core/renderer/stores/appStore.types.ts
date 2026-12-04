@@ -9,6 +9,7 @@ import type {
   LocalAgentImageAttachment,
   LocalAgentImportResult,
   LocalAgentImportSource,
+  LocalAgentOpenThreadRequest,
   LocalAgentRunDetail,
   LocalAgentRunEvent,
   LocalAgentRunSummary,
@@ -248,6 +249,14 @@ export interface AppState {
   localAgentPendingMessages: Record<string, LocalAgentQueuedMessage[]>
   /** 各 run 的自动重连状态（key = runId）；只在运行中短暂存在。 */
   localAgentRetryByRunId: Record<string, LocalAgentRetryState>
+  /** 未看过的完成运行：key = `${projectId}:${threadId}`，value = runId 列表（按会话收纳）。 */
+  agentUnreadRunsByThread: Record<string, string[]>
+  markAgentRunUnread: (threadKey: string, runId: string) => void
+  clearAgentUnreadThread: (threadKey: string) => void
+  /** 独立 Agents 窗口待消费的跳转目标（审批/提问 toast 由主进程路由过来）。 */
+  pendingAgentOpenThread: LocalAgentOpenThreadRequest | null
+  requestAgentOpenThread: (target: LocalAgentOpenThreadRequest) => void
+  consumeAgentOpenThread: () => LocalAgentOpenThreadRequest | null
   approvalRequests: ApprovalRequest[]
   approvalsLoaded: boolean
   agentDemoDetail: LocalAgentRunDetail | null
@@ -440,7 +449,7 @@ export interface AppState {
   loadLocalAgentRuns: (projectId?: string) => Promise<LocalAgentRunSummary[]>
   loadLocalAgentThread: (projectId: string, threadId: string) => Promise<LocalAgentRunDetail[]>
   startLocalAgentRun: (request: LocalAgentStartRunRequest, options?: { loadThread?: boolean }) => Promise<LocalAgentStartRunResult>
-  cancelLocalAgentRun: (projectId: string) => Promise<boolean>
+  cancelLocalAgentRun: (projectId: string, runId: string) => Promise<boolean>
   steerLocalAgentRun: (projectId: string, runId: string, input: import('../../shared/localAgent/types').LocalAgentSteerInput) => Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>
   refreshLocalAgentQueue: (projectId: string) => Promise<string[]>
   removeQueuedLocalAgentRun: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>

@@ -14,8 +14,10 @@ import {
   listProjectFiles,
   openProjectFileInSystem,
   previewDocxFile,
+  previewStandaloneDocxFile,
   readDocxSource,
   readProjectFile,
+  readStandaloneDocxSource,
   revealProjectFileInFileManager,
   searchProjectContent,
   searchProjectDirectories,
@@ -114,6 +116,15 @@ export function registerProjectFileIpcHandlers(projectTreeWatcher: ProjectTreeWa
 
   ipcMain.handle(IPC.PROJECT_FILE_DOCX_READ_SOURCE, async (_event, projectPath: string, relativePath: string) => {
     return withProjectFileErrors(() => readDocxSource(projectPath, relativePath))
+  })
+
+  // 全局文件预览（.docx 不是项目内文件）：任意绝对路径，按同一套大小限制/转换队列处理。
+  ipcMain.handle(IPC.FILE_PREVIEW_DOCX_PREVIEW, async (_event, filePath: string, requestId?: string) => {
+    return withProjectFileErrors(() => previewStandaloneDocxFile(filePath, requestId))
+  })
+
+  ipcMain.handle(IPC.FILE_PREVIEW_DOCX_READ_SOURCE, async (_event, filePath: string) => {
+    return withProjectFileErrors(() => readStandaloneDocxSource(filePath))
   })
 
   ipcMain.handle(IPC.PROJECT_FILE_OPEN_PATH, async (_event, projectPath: string, relativePath: string) => {

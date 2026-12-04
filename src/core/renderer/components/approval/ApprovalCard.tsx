@@ -20,19 +20,28 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
   const rememberId = useId()
   const danger = request.danger === true
   const fileWrite = request.kind === 'file-write'
-  const canRemember = Boolean(request.context?.runId) && !isDemoApproval(request) && !danger
-  const title = fileWrite ? t('localAgent.approval.fileWriteTitle') : t(danger ? 'localAgent.approval.dangerTitle' : 'localAgent.approval.title')
-  const description = fileWrite ? t('localAgent.approval.fileWriteDescription') : t(danger ? 'localAgent.approval.dangerDescription' : 'localAgent.approval.description')
-  const acceptLabel = fileWrite ? t('localAgent.approval.allowWrite') : t('localAgent.approval.run')
+  const fileDelete = fileWrite && request.context?.fileOperation === 'delete'
+  const permanent = fileDelete && request.context?.permanent === true
+  const dangerLike = danger || permanent
+  // 不可撤销的删除不提供「本次不再询问」。
+  const canRemember = Boolean(request.context?.runId) && !isDemoApproval(request) && !dangerLike
+  const title = fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentTitle' : 'localAgent.approval.fileDeleteTitle') : 'localAgent.approval.fileWriteTitle') : t(danger ? 'localAgent.approval.dangerTitle' : 'localAgent.approval.title')
+  const description = fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentDescription' : 'localAgent.approval.fileDeleteDescription') : 'localAgent.approval.fileWriteDescription') : t(danger ? 'localAgent.approval.dangerDescription' : 'localAgent.approval.description')
+  const acceptLabel = fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.allowDeletePermanent' : 'localAgent.approval.allowDelete') : 'localAgent.approval.allowWrite') : t('localAgent.approval.run')
   const rememberLabel = fileWrite ? t('localAgent.approval.rememberPath') : t('localAgent.approval.rememberRun')
   return (
-    <div className={`mx-auto w-full max-w-[780px] overflow-hidden rounded-[20px] border bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px] ${danger ? 'border-[color:var(--color-destructive)]/45' : 'border-[color:var(--color-border)]'}`}>
+    <div className={`mx-auto w-full max-w-[780px] overflow-hidden rounded-[20px] border bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px] ${dangerLike ? 'border-[color:var(--color-destructive)]/45' : 'border-[color:var(--color-border)]'}`}>
       <div className="flex flex-col gap-2.5 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
-          <ShieldAlert className={`h-3.5 w-3.5 shrink-0 ${danger ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-warning)]'}`} strokeWidth={1.8} />
-          <span className={`shrink-0 text-xs font-semibold ${danger ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-foreground)]'}`}>{title}</span>
+          <ShieldAlert className={`h-3.5 w-3.5 shrink-0 ${dangerLike ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-warning)]'}`} strokeWidth={1.8} />
+          <span className={`shrink-0 text-xs font-semibold ${dangerLike ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-foreground)]'}`}>{title}</span>
           {request.timeoutSec > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.approval.timeout', { seconds: request.timeoutSec })}</span> : null}
           {request.shell ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{request.shell}</span> : null}
+          {request.context?.subagent ? (
+            <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]" title={request.context.subagent.goal}>
+              {t('localAgent.subagent.changeTag')}
+            </span>
+          ) : null}
           <span className="ml-auto min-w-0 truncate font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{request.cwd}</span>
         </div>
         <pre className="max-h-40 overflow-auto rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/35 px-3 py-2 font-mono text-[12px] leading-5 whitespace-pre-wrap break-words text-[color:var(--color-foreground)]">{request.command}</pre>

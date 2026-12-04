@@ -70,10 +70,6 @@ interface PendingExecution {
   settled: boolean
 }
 
-function quotePowerShellSingle(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`
-}
-
 function quoteBashSingle(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
@@ -117,13 +113,19 @@ function buildPowerShellInitLine(): string {
   ].join('; ')
 }
 
-function buildPowerShellCommandLine(input: { command: string; cwdAbsolute: string; token: string }): string {
+export function buildPowerShellCommandLine(input: { command: string; cwdAbsolute: string; token: string }): string {
+  // Every line written to `pwsh -Command -` must stay ASCII: pwsh decodes stdin
+  // with the console input code page (GB2312 on zh-CN), so an inline non-ASCII
+  // cwd corrupts the parse and leaves the shell waiting on an unterminated
+  // statement forever. Command and cwd are both passed as base64.
   const b64 = Buffer.from(input.command, 'utf8').toString('base64')
+  const cwdB64 = Buffer.from(input.cwdAbsolute, 'utf8').toString('base64')
   const keys = RESTORED_ENV_KEYS.map((key) => `'${key}'`).join(',')
   const restoreEnv = `foreach($__k in @(${keys})){ $__v = Get-Variable -Name ('__base_' + $__k) -ValueOnly -ErrorAction SilentlyContinue; [Environment]::SetEnvironmentVariable($__k, $__v) }`
+  const setCwd = `$__cwd=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${cwdB64}')); Set-Location -LiteralPath $__cwd`
   const run = `& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))))`
   const tail = [`[Console]::Out.WriteLine('${STDOUT_MARKER_PREFIX}:${input.token}:' + $__code)`, '[Console]::Out.Flush()', `[Console]::Error.WriteLine('${STDERR_MARKER_PREFIX}:${input.token}')`, '[Console]::Error.Flush()'].join('; ')
-  return `$global:LASTEXITCODE=0; $__ok=$true; ${restoreEnv}; try { Set-Location -LiteralPath ${quotePowerShellSingle(input.cwdAbsolute)}; & { $ErrorActionPreference='Stop'; ${run} }; $__ok=$? } catch { $__ok=$false; [Console]::Error.WriteLine($_.Exception.Message) }; $__code = if($global:LASTEXITCODE -ne 0){[int]$global:LASTEXITCODE}elseif(-not $__ok){1}else{0}; ${tail}`
+  return `$global:LASTEXITCODE=0; $__ok=$true; ${restoreEnv}; try { ${setCwd}; & { $ErrorActionPreference='Stop'; ${run} }; $__ok=$? } catch { $__ok=$false; [Console]::Error.WriteLine($_.Exception.Message) }; $__code = if($global:LASTEXITCODE -ne 0){[int]$global:LASTEXITCODE}elseif(-not $__ok){1}else{0}; ${tail}`
 }
 
 function buildBashCommandLine(input: { command: string; cwdAbsolute: string; token: string }): string {
@@ -291,6 +293,9 @@ export class ShellSlot {
     const startedAt = Date.now()
     this.currentCommand = input.command
     this.currentCwd = input.cwdAbsolute
+    // Snapshot lastUsedAt doubles as the busy start time: the rail shows how long
+    // a command has been running while status is busy.
+    this.lastUsedAt = startedAt
     this.setStatus('busy')
     this.events.onCommand(input.command, input.cwdAbsolute)
 

@@ -69,6 +69,43 @@ export async function previewDocxFile(projectPath: string, relativePath: string,
   return getController().preview(sourceRealPath, requestId)
 }
 
+/** 全局文件预览（任意绝对路径）：只校验绝对路径 + 普通文件，不走项目根目录防护链。 */
+async function resolveStandaloneDocxRealPath(filePath: string): Promise<string> {
+  if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) throw new ProjectFileServiceError('DOCX path must be absolute.')
+  const realPath = await fs.realpath(filePath)
+  const stats = await fs.stat(realPath)
+  if (!stats.isFile()) throw new ProjectFileServiceError('DOCX path is not a regular file.')
+  return realPath
+}
+
+export async function previewStandaloneDocxFile(filePath: string, requestId?: string): Promise<DocxPreviewResult> {
+  const sourceRealPath = await resolveStandaloneDocxRealPath(filePath)
+  return getController().preview(sourceRealPath, requestId)
+}
+
+/** 全局文件预览的快速预览读取：与 readDocxSource 同一份 docxPreviewLimitMb 限制。 */
+export async function readStandaloneDocxSource(filePath: string): Promise<ProjectDocxSourceResult> {
+  const sourceRealPath = await resolveStandaloneDocxRealPath(filePath)
+  const fileHandle = await fs.open(sourceRealPath, 'r')
+  try {
+    const stat = await fileHandle.stat()
+    const config = loadConfig()
+    const limitBytes = (config.docxPreviewLimitMb ?? DEFAULT_DOCX_PREVIEW_LIMIT_MB) * 1024 * 1024
+    if (stat.size > limitBytes) {
+      throw new ProjectFileServiceError('DOCX file exceeds the preview size limit.')
+    }
+    const buffer = await fileHandle.readFile()
+    return {
+      relativePath: path.basename(sourceRealPath),
+      base64: buffer.toString('base64'),
+      size: buffer.byteLength,
+      mtimeMs: stat.mtimeMs,
+    }
+  } finally {
+    await fileHandle.close().catch(() => undefined)
+  }
+}
+
 export function cancelDocxPreview(requestId: string): void {
   getController().cancel(requestId)
 }

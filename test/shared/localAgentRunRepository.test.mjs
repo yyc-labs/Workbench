@@ -75,6 +75,54 @@ test('thread image attachments live in the thread directory so history keeps wor
   }
 })
 
+test('prompt snapshots upgrade legacy files and keep the thread initial AGENTS baseline', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
+  try {
+    const repository = createLocalAgentRunRepository(() => root)
+    const legacyKey = JSON.stringify({ v: 2, shell: 'pwsh', vision: true, browser: false })
+    const threadDir = repository.threadDir('p1', 'thread-1')
+    await fs.mkdir(threadDir, { recursive: true })
+    await fs.writeFile(path.join(threadDir, 'prompt.json'), JSON.stringify({ version: 2, agentsMdInitialContent: 'A', agentsMdInitialHash: 'hash-a', variants: { [legacyKey]: { systemPrompt: 'legacy-sys', toolsHash: '', createdAt: 1 } } }), 'utf8')
+
+    const legacy = await repository.readPromptSnapshot('p1', 'thread-1')
+    assert.equal(legacy.version, 3)
+    assert.equal(legacy.locked, null)
+    assert.equal(legacy.agentsMdInitialContent, 'A')
+
+    // 锁定前缀写入时 initial 以磁盘为准，不被调用方传入的当前内容覆盖。
+    await repository.savePromptLock('p1', 'thread-1', {
+      initialContent: 'CURRENT',
+      initialHash: 'current',
+      locked: { groupKey: legacyKey, systemPrompt: 'frozen-sys', toolsJson: '[]', toolsHash: 't', supportsVision: true, browserEnabled: true, allowSubagent: true, createdAt: 2 },
+    })
+    const stored = await repository.readPromptSnapshot('p1', 'thread-1')
+    assert.equal(stored.agentsMdInitialContent, 'A')
+    assert.equal(stored.agentsMdInitialHash, 'hash-a')
+    assert.equal(stored.locked.systemPrompt, 'frozen-sys')
+    assert.equal(stored.locked.toolsJson, '[]')
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('subagent transcripts are stored per run and reject paths outside the agent storage', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
+  try {
+    const repository = createLocalAgentRunRepository(() => root)
+    const transcript = { callId: 'call-1', goal: 'explore', depth: 1, model: 'm', startedAt: 1, status: 'running', messages: [{ id: 'm1', role: 'assistant', content: 'report', at: 1 }] }
+    const filePath = await repository.saveSubagentTranscript('p1', 'thread-1', 'run-1', transcript)
+    const stored = await repository.readSubagentTranscript(filePath)
+    assert.equal(stored.callId, 'call-1')
+    assert.equal(stored.messages[0].content, 'report')
+
+    const outside = path.join(root, 'outside.json')
+    await fs.writeFile(outside, JSON.stringify(transcript), 'utf8')
+    assert.equal(await repository.readSubagentTranscript(outside), null)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('session history keeps resolving thread image attachments after a restart', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
   try {
