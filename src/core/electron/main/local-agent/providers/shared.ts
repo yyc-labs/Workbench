@@ -1,4 +1,5 @@
-import type { LocalAgentChatMessage, LocalAgentModelConfig, LocalAgentRetryConfig, LocalAgentTokenUsage } from '../../../../shared/localAgent/types'
+import { formatLocalAgentToolParamValue, localAgentToolParamKeys } from '../../../../shared/localAgent/tool-params'
+import type { LocalAgentChatMessage, LocalAgentModelConfig, LocalAgentRetryConfig, LocalAgentTokenUsage, LocalAgentToolParam } from '../../../../shared/localAgent/types'
 
 /** Provider 适配层共享件：类型、错误与 SSE 工具。llm-client 与各协议适配器都从这里取，避免模块环。 */
 
@@ -103,11 +104,52 @@ export interface ChatStreamToolCall {
   arguments: string
 }
 
-/** 流式快照：正文/思考为完整累计值，工具参数只给进度（参数本身不预览）。 */
+/** 流式快照：正文/思考为完整累计值，工具参数只给进度与已能解析出的关键参数。 */
 export interface LlmStreamSnapshot {
   content: string
   reasoning: string
-  toolCalls: ReadonlyArray<{ id: string; name: string; arguments: number; target?: string }>
+  toolCalls: ReadonlyArray<{ id: string; name: string; arguments: number; target?: string; params?: LocalAgentToolParam[] }>
+}
+
+/** 流式预览最多亮几个参数：够看出「在读哪个文件 / 跑什么命令」即可。 */
+const STREAM_PARAM_LIMIT = 2
+
+/** 参数是尚未闭合的 JSON：按摘要顺序用正则尽力抠出标量值，抠不到的等下一块。 */
+export function extractStreamToolParams(name: string, args: string): LocalAgentToolParam[] {
+  const params: LocalAgentToolParam[] = []
+  if (!args) return params
+  for (const key of localAgentToolParamKeys(name)) {
+    if (params.length >= STREAM_PARAM_LIMIT) break
+    const match = new RegExp(`"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*"|true|false|-?\\d+(?:\\.\\d+)?)`).exec(args)
+    if (!match) continue
+    const literal = match[1]
+    let raw: unknown = literal
+    if (literal.startsWith('"')) {
+      try {
+        raw = JSON.parse(literal)
+      } catch {
+        raw = literal.slice(1)
+      }
+    } else if (literal === 'true' || literal === 'false') {
+      raw = literal === 'true'
+    } else {
+      raw = Number(literal)
+    }
+    const value = formatLocalAgentToolParamValue(key, raw)
+    if (value) params.push({ name: key, value })
+  }
+  return params
+}
+
+/** 流式快照里的单条工具调用：参数只给字符数，外加能从半成品参数里解析出的摘要。 */
+export function streamToolCallSnapshot(call: ChatStreamToolCall): LlmStreamSnapshot['toolCalls'][number] {
+  const params = extractStreamToolParams(call.name, call.arguments)
+  return {
+    id: call.id,
+    name: call.name,
+    arguments: call.arguments.length,
+    ...(params.length > 0 ? { target: params[0].value, params } : {}),
+  }
 }
 
 /** 重试通知：仅在真正等待下一次请求前回调，用于界面「连接波动，Xs 后重连（k/N）」。 */

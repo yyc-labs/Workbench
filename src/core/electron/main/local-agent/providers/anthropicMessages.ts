@@ -1,5 +1,5 @@
 import type { LocalAgentModelConfig, LocalAgentTokenUsage } from '../../../../shared/localAgent/types'
-import { type ChatCompletionInput, type ChatStreamToolCall, createSseDataReader, isRetryableStatus, type LlmChatResult, LlmRequestError, type LlmStreamSnapshot, logBodyExcerpt, type ParsedChatResult, parseMaybeJson, readErrorMessage, resolveApiKey, resolveRetryPolicy, sleep } from './shared'
+import { type ChatCompletionInput, type ChatStreamToolCall, createSseDataReader, isRetryableStatus, type LlmChatResult, LlmRequestError, type LlmStreamSnapshot, logBodyExcerpt, type ParsedChatResult, parseMaybeJson, readErrorMessage, resolveApiKey, resolveRetryPolicy, sleep, streamToolCallSnapshot } from './shared'
 
 /**
  * Anthropic Messages 适配器（独立模块，主循环零协议分支）：
@@ -290,7 +290,7 @@ export async function requestAnthropicCompletion(input: ChatCompletionInput): Pr
       const parsed = parseAnthropicBody(parseMaybeJson(await response.text()), 200)
       const durationMs = Date.now() - startedAt
       if (parsed.content || parsed.reasoning) {
-        input.onStreamSnapshot?.({ content: parsed.content, reasoning: parsed.reasoning ?? '', toolCalls: parsed.toolCalls.map((call, index) => ({ id: call.id, name: call.name, arguments: call.arguments.length, target: undefined })) })
+        input.onStreamSnapshot?.({ content: parsed.content, reasoning: parsed.reasoning ?? '', toolCalls: parsed.toolCalls.map(streamToolCallSnapshot) })
       }
       return { ...parsed, durationMs, firstTokenMs: durationMs, firstContentMs: parsed.content ? durationMs : null, firstReasoningMs: null, streamChunks: 0, streamMaxGapMs: 0 }
     }
@@ -322,7 +322,7 @@ export async function requestAnthropicCompletion(input: ChatCompletionInput): Pr
         if (state.content && firstContentAt === null) firstContentAt = now
         if (state.reasoning && firstReasoningAt === null) firstReasoningAt = now
         if (input.onStreamSnapshot) {
-          const toolCalls = [...state.toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => ({ id: call.id, name: call.name, arguments: call.arguments.length, target: undefined }))
+          const toolCalls = [...state.toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => streamToolCallSnapshot(call))
           const signature = `${state.content.length}|${state.reasoning.length}|${toolCalls.map((call) => `${call.name}:${call.arguments}`).join(',')}`
           if (signature !== notifiedSignature) {
             notifiedSignature = signature

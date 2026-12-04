@@ -19,6 +19,7 @@ import {
   resolveApiKey,
   resolveRetryPolicy,
   sleep,
+  streamToolCallSnapshot,
 } from './providers/shared'
 
 export type { ChatCompletionInput, ChatStreamToolCall, LlmChatMessage, LlmChatResult, LlmRequestFailureKind, LlmStreamSnapshot, LlmToolCall, ParsedChatResult } from './providers/shared'
@@ -169,30 +170,9 @@ function parseChatCompletionBody(body: unknown, status: number): ParsedChatResul
   }
 }
 
-/** 参数是尚未闭合的 JSON，用正则尽力抠出首个目标字段；抠不到就等下一块。 */
-function extractStreamToolTarget(name: string, args: string): string | undefined {
-  const keys = name === 'run_command' ? ['command'] : name === 'search_text' ? ['path', 'query'] : ['path']
-  for (const key of keys) {
-    const match = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`).exec(args)
-    if (!match) continue
-    try {
-      return JSON.parse(`"${match[1]}"`) as string
-    } catch {
-      return match[1]
-    }
-  }
-  return undefined
-}
-
+/** 流式预览的工具进度：参数只给字符数，外加能从半成品参数里解析出的摘要。 */
 function streamToolSnapshot(state: ReturnType<typeof createChatStreamState>): LlmStreamSnapshot['toolCalls'] {
-  return [...state.toolCalls.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([, call]) => ({
-      id: call.id,
-      name: call.name,
-      arguments: call.arguments.length,
-      target: extractStreamToolTarget(call.name, call.arguments),
-    }))
+  return [...state.toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => streamToolCallSnapshot(call))
 }
 
 /**
@@ -311,7 +291,7 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
         input.onStreamSnapshot?.({
           content: parsed.content,
           reasoning: parsed.reasoning ?? '',
-          toolCalls: parsed.toolCalls.map((call) => ({ id: call.id, name: call.name, arguments: call.arguments.length, target: extractStreamToolTarget(call.name, call.arguments) })),
+          toolCalls: parsed.toolCalls.map(streamToolCallSnapshot),
         })
       }
       return { ...parsed, durationMs, firstTokenMs: durationMs, firstContentMs: parsed.content ? durationMs : null, firstReasoningMs: null, streamChunks: 0, streamMaxGapMs: 0 }

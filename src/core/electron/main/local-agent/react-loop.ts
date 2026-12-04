@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import type { ApprovalQuestion } from '../../../shared/approval/types'
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
 import type { LocalAgentRunPhase } from '../../../shared/localAgent/runLifecycle'
+import { summarizeLocalAgentToolParams } from '../../../shared/localAgent/tool-params'
 import {
   accumulateLocalAgentUsage,
   DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
@@ -20,6 +21,7 @@ import {
   type LocalAgentRetryConfig,
   type LocalAgentRunChange,
   type LocalAgentRunStatus,
+  type LocalAgentToolParam,
   type LocalAgentToolStreamProgress,
   type LocalAgentUsageSummary,
 } from '../../../shared/localAgent/types'
@@ -65,7 +67,7 @@ function boundedRawUsage(raw: Record<string, unknown> | undefined): Record<strin
 /** 流式预览的推送间隔；落库仍只有结束时一次。 */
 const STREAM_PREVIEW_INTERVAL_MS = 90
 
-function streamToolProgress(toolCalls: ReadonlyArray<{ id: string; name: string; arguments: number; target?: string }>): LocalAgentToolStreamProgress | undefined {
+function streamToolProgress(toolCalls: ReadonlyArray<{ id: string; name: string; arguments: number; target?: string; params?: LocalAgentToolParam[] }>): LocalAgentToolStreamProgress | undefined {
   for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
     const call = toolCalls[index]
     if (call.name) {
@@ -74,6 +76,7 @@ function streamToolProgress(toolCalls: ReadonlyArray<{ id: string; name: string;
         arguments: call.arguments,
         ...(call.id ? { callId: call.id } : {}),
         ...(call.target ? { target: call.target } : {}),
+        ...(call.params?.length ? { params: call.params } : {}),
       }
     }
   }
@@ -292,6 +295,15 @@ function peekToolTarget(rawArgs: string): string | undefined {
     return undefined
   } catch {
     return undefined
+  }
+}
+
+/** 运行态的参数摘要：参数此时已完整到达，解析失败就当没有，不影响执行。 */
+function peekToolParams(name: string, rawArgs: string): LocalAgentToolParam[] {
+  try {
+    return summarizeLocalAgentToolParams(name, JSON.parse(rawArgs || '{}'))
+  } catch {
+    return []
   }
 }
 
@@ -743,12 +755,13 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       options.setPhase?.('tool-executing')
       const buildToolMessage = (call: LlmToolCall): LocalAgentMessage => {
         const target = peekToolTarget(call.arguments)
+        const params = peekToolParams(call.name, call.arguments)
         return {
           id: `tool-${call.id}-${Date.now()}`,
           role: 'tool',
           content: '',
           at: Date.now(),
-          tool: { callId: call.id, name: call.name, source: 'builtin', status: 'running', ...(target ? { target } : {}) },
+          tool: { callId: call.id, name: call.name, source: 'builtin', status: 'running', ...(target ? { target } : {}), ...(params.length > 0 ? { params } : {}) },
         }
       }
 

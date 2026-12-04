@@ -172,6 +172,14 @@ export interface LocalAgentToolDescriptor {
   requiresVision?: boolean
 }
 
+/** 工具调用的关键参数摘要：第一条即目标，时间线用一行小字展示（运行中也能看见）。 */
+export interface LocalAgentToolParam {
+  /** 参数名，原样展示：技术标识，不参与翻译。 */
+  name: string
+  /** 已压成单行的参数值；超长按字符截断。 */
+  value: string
+}
+
 export interface LocalAgentToolInfo {
   callId: string
   name: string
@@ -183,6 +191,8 @@ export interface LocalAgentToolInfo {
   detail?: string
   /** 目标文件相对路径或命令文本。 */
   target?: string
+  /** 关键参数摘要（第一条即目标）：工具还没结束时也有内容，不必只看状态和耗时。 */
+  params?: LocalAgentToolParam[]
   durationMs?: number
   exitCode?: number | null
   errorCode?: string
@@ -281,6 +291,8 @@ export interface LocalAgentToolStreamProgress {
   callId?: string
   /** 从已生成的参数里尽力解析出的目标（文件路径 / 命令），解析不到为空。 */
   target?: string
+  /** 从半成品参数里已能解析出的关键参数：参数还在生成时卡片就不空。 */
+  params?: LocalAgentToolParam[]
 }
 
 /** 图片附件：渲染层粘贴后预压缩；dataUrl 只在发送瞬间存在，落盘只保留 path。 */

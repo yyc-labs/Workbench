@@ -1,16 +1,16 @@
 import { Check, CheckCircle2, ChevronDown, Copy, Loader2 } from 'lucide-react'
 import { memo, type RefObject, useEffect, useRef, useState } from 'react'
 import type { LocalAgentMessage, LocalAgentRunStatus, LocalAgentToolInfo } from '../../../shared/localAgent/types'
-import { useI18n } from '../../i18n'
 import { Tooltip } from '../../components/ui/tooltip'
+import { useI18n } from '../../i18n'
 import type { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
 import { AgentReasoning } from './AgentReasoning'
 import { AgentToolCard } from './AgentToolCard'
 import { AgentToolRunGroup } from './AgentToolRunGroup'
-import { formatAgentMessageTime, localAgentStatusLabelKey } from './agent.ui'
 import { useStreamReveal } from './agent.reveal'
 import { rehypeStreamTail, STREAM_TAIL_SETTLE_MS } from './agent.streamTail'
+import { formatAgentMessageTime, localAgentStatusLabelKey } from './agent.ui'
 
 /** 插件数组保持同一引用，避免 settling 阶段触发 Markdown 重新解析、把尾部 span 重新挂载。 */
 const STREAM_TAIL_REHYPE_PLUGINS = [rehypeStreamTail]
@@ -104,7 +104,15 @@ function AgentWorkFold({ entries, working, active, streamTool }: AgentWorkFoldPr
     element.scrollTop = element.scrollHeight
   })
 
-  const runningLabel = runningTools.length > 0 ? t('localAgent.toolGroup.current', { tools: runningTools.map((tool) => t(`localAgent.tools.${tool.name}.title`)).join(' · ') }) : reasoningStreaming ? t('localAgent.reasoning.active') : t('localAgent.workLog.active')
+  const runningLabel =
+    runningTools.length > 0
+      ? t('localAgent.toolGroup.current', { tools: runningTools.map((tool) => t(`localAgent.tools.${tool.name}.title`)).join(' · ') })
+      : streamTool
+        ? // 参数还在生成：工具还没落地，但已经知道是哪一个，先说清楚。
+          t('localAgent.toolGroup.current', { tools: t(`localAgent.tools.${streamTool.name}.title`) })
+        : reasoningStreaming
+          ? t('localAgent.reasoning.active')
+          : t('localAgent.workLog.active')
   const lastEntryIndex = entries.length - 1
 
   return (

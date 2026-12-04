@@ -526,6 +526,7 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
         source: 'builtin',
         status: 'running',
         ...(streamTool.target ? { target: streamTool.target } : {}),
+        ...(streamTool.params?.length ? { params: streamTool.params } : {}),
         summary: t('localAgent.toolStream.preparing', { chars: String(streamTool.arguments) }),
       }
     : null

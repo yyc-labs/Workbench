@@ -1,6 +1,6 @@
 import { AppWindow, ArrowDown, Bot, Camera, ChevronDown, ChevronRight, ChevronsUpDown, FileCode2, FileText, FolderTree, Globe, Hand, Image, Keyboard, ListTodo, ListTree, Loader2, MousePointerClick, PencilLine, Play, ScrollText, Search, Square, Terminal, Timer, Type, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { LocalAgentSubagentTranscript, LocalAgentToolInfo } from '../../../shared/localAgent/types'
+import type { LocalAgentSubagentTranscript, LocalAgentToolInfo, LocalAgentToolParam } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
 import { AgentImageLightbox } from './AgentImageLightbox'
 import { localAgentToolStatusKey } from './agent.ui'
@@ -91,6 +91,20 @@ function ToolImageThumb({ tool }: { tool: LocalAgentToolInfo }) {
       </button>
       <AgentImageLightbox preview={open ? { src, name: label } : null} onClose={() => setOpen(false)} />
     </>
+  )
+}
+
+/** 工具调用的关键参数：一行小字，参数名淡、值实。运行中也看得见这次调用在做什么。 */
+function ToolParamLine({ params }: { params: LocalAgentToolParam[] }) {
+  return (
+    <span className="mt-0.5 line-clamp-2 font-mono text-[11px] leading-4 break-all text-[color:var(--color-muted-foreground)]">
+      {params.map((param, index) => (
+        <span key={param.name}>
+          {index > 0 ? <span className="px-0.5 opacity-40">·</span> : null}
+          <span className="opacity-60">{param.name}</span> <span className="text-[color:var(--color-foreground)]/80">{param.value}</span>
+        </span>
+      ))}
+    </span>
   )
 }
 
@@ -198,7 +212,7 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
                 {tool.shell ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{tool.shell}</span> : null}
                 {tool.exitCode !== undefined && tool.exitCode !== null ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">exit {tool.exitCode}</span> : null}
               </span>
-              {tool.target ? <span className="mt-0.5 line-clamp-2 font-mono text-[11px] leading-4 break-all text-[color:var(--color-muted-foreground)]">{tool.target}</span> : null}
+              {tool.params?.length ? <ToolParamLine params={tool.params} /> : tool.target ? <span className="mt-0.5 line-clamp-2 font-mono text-[11px] leading-4 break-all text-[color:var(--color-muted-foreground)]">{tool.target}</span> : null}
               {tool.summary ? <span className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.summary}</span> : null}
             </>
           )}

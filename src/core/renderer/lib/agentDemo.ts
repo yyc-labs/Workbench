@@ -1,5 +1,5 @@
 import type { ApprovalContext, ApprovalRequest } from '../../shared/approval/types'
-import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentRunSummary } from '../../shared/localAgent/types'
+import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentRunSummary, LocalAgentToolParam } from '../../shared/localAgent/types'
 
 /** 演示会话固定 thread id：用于把演示审批和真实运行的审批区分开。 */
 export const DEMO_THREAD_ID = 'demo-thread'
@@ -60,6 +60,8 @@ type DemoBlock =
       kind: 'tool'
       name: string
       target: string
+      /** 关键参数摘要：演示也按真实工具卡的密度展示。 */
+      params?: LocalAgentToolParam[]
       summary: string
       detail: string
       delayMs: number
@@ -70,28 +72,79 @@ type DemoBlock =
 type DemoToolBlock = Extract<DemoBlock, { kind: 'tool' }>
 
 const TOOL_EXAMPLES = {
-  listFiles: { kind: 'tool', name: 'list_files', target: '.', summary: 'Listed 14 entries', detail: 'src/\ndocs/\npackage.json\nREADME.md\nAGENTS.md', delayMs: 650 },
+  listFiles: { kind: 'tool', name: 'list_files', params: [{ name: 'path', value: '.' }], target: '.', summary: 'Listed 14 entries', detail: 'src/\ndocs/\npackage.json\nREADME.md\nAGENTS.md', delayMs: 650 },
   readApp: {
     kind: 'tool',
     name: 'read_file',
     target: 'src/App.tsx',
+    params: [{ name: 'path', value: 'src/App.tsx' }],
     summary: 'Read src/App.tsx (lines 1-60 of 182)',
     detail: 'import { useEffect } from \'react\'\n\nexport function App() {\n  useEffect(() => {\n    // boot\n  }, [])\n\n  return <main className="app-shell" />\n}',
     delayMs: 850,
   },
-  readNote: { kind: 'tool', name: 'read_file', target: 'docs/agent-demo.md', summary: 'Read docs/agent-demo.md (lines 1-8 of 8)', detail: '# Agent demo\nThis file is part of a local UI preview.\nNo files were written to disk.', delayMs: 600 },
+  readNote: { kind: 'tool', name: 'read_file', target: 'docs/agent-demo.md', params: [{ name: 'path', value: 'docs/agent-demo.md' }], summary: 'Read docs/agent-demo.md (lines 1-8 of 8)', detail: '# Agent demo\nThis file is part of a local UI preview.\nNo files were written to disk.', delayMs: 600 },
   searchAgent: {
     kind: 'tool',
     name: 'search_text',
     target: 'agent',
+    params: [
+      { name: 'path', value: 'src' },
+      { name: 'query', value: 'agent' },
+    ],
     summary: '12 matches in 4 files',
     detail: 'src/agents/runner.ts:42: export function runAgent() {\nsrc/agents/types.ts:7: export interface AgentRun {\nREADME.md:18: ## Agent',
     delayMs: 750,
   },
-  searchNote: { kind: 'tool', name: 'search_text', target: 'agent-demo', summary: '3 matches in 2 files', detail: 'docs/agent-demo.md:1: # Agent demo\nREADME.md:22: See docs/agent-demo.md', delayMs: 600 },
-  replaceApp: { kind: 'tool', name: 'replace_in_file', target: 'src/App.tsx', summary: 'Edited src/App.tsx (+2/-1)', detail: '-  return <main className="app-shell" />\n+  return <main className="app-shell" data-agent="ready" />\n+  // demo only', delayMs: 800 },
-  writeNote: { kind: 'tool', name: 'write_file', target: 'docs/agent-demo.md', summary: 'Created docs/agent-demo.md (+4)', detail: '+ # Agent demo\n+ This file is part of a local UI preview.\n+ No files were written to disk.', delayMs: 700 },
-  runTests: { kind: 'tool', name: 'run_command', target: 'npm test -- --runInBand', summary: 'exit 0 in 1.3s', detail: 'PASS  src/agents/runner.test.ts\nPASS  src/agents/tools.test.ts\nTests: 18 passed, 18 total', delayMs: 700, exitCode: 0, requiresApproval: true },
+  searchNote: {
+    kind: 'tool',
+    name: 'search_text',
+    target: 'agent-demo',
+    params: [
+      { name: 'path', value: 'docs' },
+      { name: 'query', value: 'agent-demo' },
+    ],
+    summary: '3 matches in 2 files',
+    detail: 'docs/agent-demo.md:1: # Agent demo\nREADME.md:22: See docs/agent-demo.md',
+    delayMs: 600,
+  },
+  replaceApp: {
+    kind: 'tool',
+    name: 'replace_in_file',
+    target: 'src/App.tsx',
+    params: [
+      { name: 'path', value: 'src/App.tsx' },
+      { name: 'edits', value: '2' },
+    ],
+    summary: 'Edited src/App.tsx (+2/-1)',
+    detail: '-  return <main className="app-shell" />\n+  return <main className="app-shell" data-agent="ready" />\n+  // demo only',
+    delayMs: 800,
+  },
+  writeNote: {
+    kind: 'tool',
+    name: 'write_file',
+    target: 'docs/agent-demo.md',
+    params: [
+      { name: 'path', value: 'docs/agent-demo.md' },
+      { name: 'mode', value: 'create' },
+    ],
+    summary: 'Created docs/agent-demo.md (+4)',
+    detail: '+ # Agent demo\n+ This file is part of a local UI preview.\n+ No files were written to disk.',
+    delayMs: 700,
+  },
+  runTests: {
+    kind: 'tool',
+    name: 'run_command',
+    target: 'npm test -- --runInBand',
+    params: [
+      { name: 'command', value: 'npm test -- --runInBand' },
+      { name: 'timeoutSec', value: '120' },
+    ],
+    summary: 'exit 0 in 1.3s',
+    detail: 'PASS  src/agents/runner.test.ts\nPASS  src/agents/tools.test.ts\nTests: 18 passed, 18 total',
+    delayMs: 700,
+    exitCode: 0,
+    requiresApproval: true,
+  },
 } satisfies Record<string, DemoToolBlock>
 
 function buildBlocks(turnIndex: number, labels: ToolDemoLabels): DemoBlock[] {
@@ -238,7 +291,7 @@ export async function runToolCallDemo(input: ToolDemoInput): Promise<void> {
       role: 'tool',
       content: '',
       at: Date.now(),
-      tool: { callId: id, name: block.name, source: 'builtin', status: 'running', target: block.target },
+      tool: { callId: id, name: block.name, source: 'builtin', status: 'running', target: block.target, ...(block.params ? { params: block.params } : {}) },
     })
     await sleep(block.delayMs)
     if (input.isCancelled()) return
