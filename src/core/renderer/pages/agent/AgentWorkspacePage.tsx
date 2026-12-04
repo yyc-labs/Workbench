@@ -661,13 +661,13 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     [projectById],
   )
 
-  /** 右 rail 聚焦：文件直接预览，文件夹在树里展开并定位高亮。 */
+  /** 右 rail 聚焦：文件直接预览（带行号时定位到该行），文件夹在树里展开并定位高亮。 */
   const focusRailFile = useCallback(
-    (relativePath: string, kind: 'file' | 'directory' = 'file') => {
+    (relativePath: string, kind: 'file' | 'directory' = 'file', line: number | null = null) => {
       setRailTab('files')
       setRailExpandToken((previous) => previous + 1)
       filesFocusSeqRef.current += 1
-      setFilesFocusRequest({ relativePath, kind, token: filesFocusSeqRef.current })
+      setFilesFocusRequest({ relativePath, kind, line: kind === 'file' ? line : null, token: filesFocusSeqRef.current })
     },
     [setRailTab],
   )
@@ -676,6 +676,14 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     (file: LocalAgentFileAttachment) => {
       if (!file.relativePath) return
       focusRailFile(file.relativePath, file.kind === 'directory' ? 'directory' : 'file')
+    },
+    [focusRailFile],
+  )
+
+  /** 对话正文里的文件引用：文件预览，带行号时定位。保持引用稳定，避免 Markdown 组件重建重新解析。 */
+  const handleOpenConversationFile = useCallback(
+    (relativePath: string, line?: number | null) => {
+      focusRailFile(relativePath, 'file', line ?? null)
     },
     [focusRailFile],
   )
@@ -998,7 +1006,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 pendingReply={Boolean(echoMessage)}
                 pendingMessageId={echoMessage?.id ?? null}
                 timeline={timelineTurns}
-                onOpenFile={focusRailFile}
+                onOpenFile={handleOpenConversationFile}
                 onOpenAttachmentFile={handleOpenAttachmentFile}
                 railCollapsed={railCollapsed}
                 onEditUserMessage={handleEditUserMessage}

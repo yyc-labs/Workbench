@@ -10,6 +10,7 @@ import { parseMarkdownDocument } from '../code/code.frontmatterParser'
 import { buildYycWorkbenchPreviewUrl } from '../code/code.helpers'
 import { createMarkdownComponents } from '../code/code.markdown'
 import { resolveMarkdownLinkTargetWithRootFallback } from '../code/code.markdownLinkTarget'
+import { revealMarkdownPreviewSourceLine } from '../code/code.markdownShared'
 import { EditorRunToolbar } from '../code/EditorRunToolbar'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
 import { useEditorRunActions } from '../code/useEditorRunActions'
@@ -33,6 +34,8 @@ type RequirementFilePreviewProps = {
   relativePath: string
   /** 树里点开的排除条目：给目录/文件解释视图，不读取内容。 */
   excludedNodeKind?: ProjectFileNodeKind | null
+  /** 外部引用带的行号：打开后定位并高亮该行（token 变更时重新定位）。 */
+  revealLine?: { line: number; token: number } | null
   /** 树里点开目录/无预览能力的文件时给出的兜底动作。 */
   onRevealFolder: (relativePath: string) => void
   onOpenInCodePage: (relativePath: string) => void
@@ -45,7 +48,7 @@ type RequirementFilePreviewProps = {
  * 项目文件只读预览：与代码页共用同一套查看器（文本 Monaco、Markdown 预览/源码、图片、CSV、PDF、
  * DOCX、HTML、音视频、排除条目、场景），每种类型自带自己的工具栏按钮。
  */
-export function RequirementFilePreview({ projectId, projectPath, relativePath, excludedNodeKind = null, onRevealFolder, onOpenInCodePage, onOpenFile, t }: RequirementFilePreviewProps) {
+export function RequirementFilePreview({ projectId, projectPath, relativePath, excludedNodeKind = null, revealLine = null, onRevealFolder, onOpenInCodePage, onOpenFile, t }: RequirementFilePreviewProps) {
   const effectiveTheme = useEffectiveTheme()
   const monacoTheme = effectiveTheme === 'dark' ? 'vs-dark' : 'vs'
   const [state, setState] = useState<PreviewState>('loading')
@@ -56,6 +59,8 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
   const [htmlSource, setHtmlSource] = useState('')
   const previewScrollRef = useRef<HTMLDivElement | null>(null)
   const textViewerRef = useRef<MonacoTextViewerHandle | null>(null)
+  /** 已定位过的 revealLine 令牌：避免无关重渲染/手动切视图时重复跳转。 */
+  const revealAppliedTokenRef = useRef<number | null>(null)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件时重置视图状态（路径变化即触发）
   useEffect(() => {
@@ -102,6 +107,27 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
     const timer = window.setTimeout(() => setMarkdownCopyStatus('idle'), 1600)
     return () => window.clearTimeout(timer)
   }, [markdownCopyStatus])
+
+  // 引用里的 `path:行号`：内容就绪后定位。Markdown 先在预览里滚到对应块，
+  // 块没渲染时（如表内/折叠区）回落到源码视图定位；其余文本走 Monaco 只读视图定位 + 行高亮。
+  useEffect(() => {
+    if (!revealLine || state !== 'ready' || !result) return
+    // 同一个令牌只定位一次：用户手动切预览/源码不会把自己拉回之前那行。
+    if (revealAppliedTokenRef.current === revealLine.token) return
+    const line = revealLine.line
+    if (result.kind === 'markdown' && markdownMode === 'preview') {
+      const container = previewScrollRef.current
+      if (!container || !revealMarkdownPreviewSourceLine(container, line)) {
+        setMarkdownMode('source')
+        return
+      }
+      revealAppliedTokenRef.current = revealLine.token
+      return
+    }
+    textViewerRef.current?.revealPosition(line)
+    textViewerRef.current?.highlightLine(line)
+    revealAppliedTokenRef.current = revealLine.token
+  }, [revealLine, markdownMode, result, state])
 
   const file = result
   const markdownSource = file?.kind === 'markdown' ? file.content : ''

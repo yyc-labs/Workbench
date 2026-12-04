@@ -5,6 +5,7 @@ import type { LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMes
 import { Tooltip } from '../../components/ui/tooltip'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
+import { parseProjectFileRefHref } from '../../lib/markdownProjectFileLink'
 import { useAppStore } from '../../stores/appStore'
 import type { LocalAgentRetryState } from '../../stores/appStore.types'
 import { createMarkdownComponents } from '../code/code.markdown'
@@ -25,8 +26,8 @@ type AgentConversationProps = {
   pendingMessageId?: string | null
   /** 轮次时间线（右侧刻度 + 悬停预览卡）；不传则不显示。 */
   timeline?: AgentTurnTimelineItem[]
-  /** 时间线卡片里点改动文件：打开右栏预览。 */
-  onOpenFile?: (relativePath: string) => void
+  /** 正文引用/时间线改动文件：打开右栏预览；引用带行号时一并定位。 */
+  onOpenFile?: (relativePath: string, line?: number | null) => void
   /** 右 rail 折叠时，时间线让开 72px 折叠轨，停在展开按钮左侧。 */
   railCollapsed?: boolean
   /** 用户消息「编辑」：把内容填入输入框（不自动发送）。 */
@@ -387,7 +388,38 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
   const [showScrollButton, setShowScrollButton] = useState(false)
   // 时间线定位落地时，连带把该轮平时 hover 才显示的元信息亮出来。
   const [locatedMessageId, setLocatedMessageId] = useState<string | null>(null)
-  const components = useMemo(() => createMarkdownComponents({ activeRelativePath: null, enableMarkdownSyntaxHighlight: true, projectPath, themeMode }), [projectPath, themeMode])
+  // 滚动状态更新合并到帧：滚动事件每秒几十次，每次都 setState 会让整段会话重渲染。
+  const scrollFrameRef = useRef<number | null>(null)
+  const followFrameRef = useRef<number | null>(null)
+  /** 我们自己写入的 scrollTop：滚动事件仍停在这里，就不是用户在翻看历史。 */
+  const autoScrollTopRef = useRef<number | null>(null)
+  // 正文里可识别的位置都能落到工作区：内联引用（修正后的 `path:行号`）走 transcript-ref 协议，
+  // 模型自己写的 Markdown 相对链接走项目文件点击，两者最终都交给 onOpenFile（右 rail 预览）。
+  const handleInternalLinkClick = useCallback(
+    (href: string) => {
+      const target = parseProjectFileRefHref(href)
+      if (target) onOpenFile?.(target.relativePath, target.line)
+    },
+    [onOpenFile],
+  )
+  const handleProjectFileLinkClick = useCallback(
+    (relativePath: string, _rootRelativeFallback?: string | null, line?: number) => {
+      onOpenFile?.(relativePath, line ?? null)
+    },
+    [onOpenFile],
+  )
+  const components = useMemo(
+    () =>
+      createMarkdownComponents({
+        activeRelativePath: null,
+        enableMarkdownSyntaxHighlight: true,
+        onInternalLinkClick: handleInternalLinkClick,
+        onProjectFileLinkClick: handleProjectFileLinkClick,
+        projectPath,
+        themeMode,
+      }),
+    [handleInternalLinkClick, handleProjectFileLinkClick, projectPath, themeMode],
+  )
   // 每轮用户消息 id → 该轮 run 统计（助手元信息卡：状态/耗时/模型调用）。
   const turnMetaByAnchor = useMemo(() => {
     const map = new Map<string, AgentTurnSegmentMeta>()
@@ -404,41 +436,85 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
   // 自动重连只作用于当前展示的这一轮 run；收到消息/状态推进后由 store 清除。
   const retryState = useAppStore((s) => (detail ? s.localAgentRetryByRunId[detail.summary.id] : undefined))
 
-  useEffect(() => {
+  /** 贴底按钮只在翻转时更新：值没变就不重渲染整段会话。 */
+  const applyScrollState = (fromBottom: number) => {
+    const next = fromBottom > 240
+    setShowScrollButton((current) => (current === next ? current : next))
+  }
+
+  /** 立刻贴底，并记住这次写入，后面的滚动事件不会把它误判成用户在翻看历史。 */
+  const stickToBottom = () => {
     const element = scrollRef.current
     if (!element) return
+    element.scrollTop = element.scrollHeight
+    autoScrollTopRef.current = element.scrollTop
+  }
+
+  useEffect(() => {
     // 切换会话或开始新一轮时定位到最新，并重新进入跟随状态。
     stickToBottomRef.current = true
-    element.scrollTop = element.scrollHeight
+    stickToBottom()
     setShowScrollButton(false)
   }, [detail?.summary.id])
 
   // 逐字展示会持续改变内容高度（不只是消息事件），用 ResizeObserver 跟随，避免新字停在视口外。
   useEffect(() => {
-    const element = scrollRef.current
     const content = contentRef.current
-    if (!element || !content || typeof ResizeObserver === 'undefined') return
+    if (!content || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current) element.scrollTop = element.scrollHeight
-      if (scrollLockRef.current === null) setShowScrollButton(element.scrollHeight - element.scrollTop - element.clientHeight > 240)
+      // 回调里只排队不测量：连续增长时同步布局会拖慢滚动，也会踩 ResizeObserver 循环告警。
+      if (followFrameRef.current !== null) return
+      followFrameRef.current = window.requestAnimationFrame(() => {
+        followFrameRef.current = null
+        if (stickToBottomRef.current) stickToBottom()
+        const element = scrollRef.current
+        if (element && scrollLockRef.current === null) applyScrollState(element.scrollHeight - element.scrollTop - element.clientHeight)
+      })
     })
     observer.observe(content)
     return () => observer.disconnect()
   }, [detail?.summary.id])
 
+  // 发消息是最强的「请跟着我」信号：哪怕此前在翻历史，也立刻回到最新。
+  const lastUserMessageId = useMemo(() => {
+    const messages = detail?.messages ?? []
+    for (let index = messages.length - 1; index >= 0; index -= 1) if (messages[index].role === 'user') return messages[index].id
+    return null
+  }, [detail?.messages])
+
+  useEffect(() => {
+    if (!lastUserMessageId) return
+    stickToBottomRef.current = true
+    setShowScrollButton(false)
+    stickToBottom()
+  }, [lastUserMessageId])
+
   useEffect(() => {
     return () => {
       if (scrollLockRef.current !== null) clearTimeout(scrollLockRef.current)
       if (metaRevealTimerRef.current !== null) clearTimeout(metaRevealTimerRef.current)
+      if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current)
+      if (followFrameRef.current !== null) window.cancelAnimationFrame(followFrameRef.current)
     }
   }, [])
 
   const handleScroll = () => {
-    const element = scrollRef.current
-    if (!element || scrollLockRef.current !== null) return
-    const fromBottom = element.scrollHeight - element.scrollTop - element.clientHeight
-    stickToBottomRef.current = fromBottom < 48
-    setShowScrollButton(fromBottom > 240)
+    if (scrollFrameRef.current !== null) return
+    scrollFrameRef.current = window.requestAnimationFrame(() => {
+      scrollFrameRef.current = null
+      const element = scrollRef.current
+      if (!element || scrollLockRef.current !== null) return
+      // 自己刚写到这里的滚动（含浏览器滚动锚定的补偿）不算用户离开底部：
+      // 否则流式输出会把自己顶出跟随状态，然后就再也不跟了。这个豁免只作用于紧随其后的这一次事件。
+      const auto = autoScrollTopRef.current
+      if (auto !== null) {
+        autoScrollTopRef.current = null
+        if (Math.abs(element.scrollTop - auto) <= 2) return
+      }
+      const fromBottom = element.scrollHeight - element.scrollTop - element.clientHeight
+      stickToBottomRef.current = fromBottom < 48
+      applyScrollState(fromBottom)
+    })
   }
 
   // 平滑滚动期间会连续触发 onScroll；短暂锁住按钮状态，避免点完又闪回来。
@@ -453,7 +529,9 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
       if (!current) return
       const fromBottom = current.scrollHeight - current.scrollTop - current.clientHeight
       stickToBottomRef.current = fromBottom < 48
-      setShowScrollButton(fromBottom > 240)
+      // 已经贴底：把这次落点记成自动滚动，避免解锁瞬间的滚动事件把它当成用户离开。
+      autoScrollTopRef.current = stickToBottomRef.current ? current.scrollTop : null
+      applyScrollState(fromBottom)
     }, 450)
     element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
   }
@@ -566,6 +644,7 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
           key={`turn-${segment[0].id}`}
           messages={segment}
           components={components}
+          projectPath={projectPath}
           previewRootRef={scrollRef}
           trailing={isTrailing}
           live={isTrailing && runActive && !approvalPending}
@@ -608,7 +687,15 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-6 py-6 [scrollbar-gutter:stable_both-edges]">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        onWheel={(event) => {
+          // 用户向上滚就是主动离开底部：立刻生效，否则流式输出的下一次跟随会把他顶回底部。
+          if (event.deltaY < 0) stickToBottomRef.current = false
+        }}
+        className="min-h-0 flex-1 overflow-y-auto px-6 py-6 [overflow-anchor:none] [overscroll-behavior:contain] [scrollbar-gutter:stable_both-edges]"
+      >
         <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
           {blocks}
           {status === 'failed' && !latestFailureInline && detail.summary.error ? (

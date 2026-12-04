@@ -24,6 +24,9 @@ export const PROJECT_FILE_REF_SCHEME = 'transcript-ref://inline/'
 
 const PROTECTED_REGION_PATTERN = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g
 const MARKDOWN_LINK_SPAN_PATTERN = /!?\[[^\]\n]*\]\([^()\s]+\)/g
+// 行内代码参与识别时只保护围栏块：模型习惯用反引号写路径，整段 `` `src/a.ts:12` `` 应当可点。
+const FENCED_REGION_PATTERN = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g
+const INLINE_CODE_SPAN_PATTERN = /`([^`\n]*)`/g
 // 与 agentHistoryFileLinks 同构：Windows 盘符绝对路径优先，`https://` 会被首alternation
 // 连 `s:` 一起吞掉从而命中 `://` 排除，避免把 URL 域名误判成相对路径。
 const FILE_PATH_TOKEN_PATTERN = /(?:[A-Za-z]:[\\/][\w.\-\\/]+|[\w.-]+(?:[\\/][\w.-]+)+)(?::(\d{1,7}))?(?::(\d{1,7}))?/g
@@ -33,6 +36,11 @@ export type MarkdownFileRefTarget = {
   relativePath: string
   line: number | null
   column: number | null
+}
+
+export type InlineFileLinkOptions = {
+  /** 行内代码里的「整段就是一个路径」也参与识别（AI 对话正文常用反引号写路径）。 */
+  includeInlineCode?: boolean
 }
 
 function cleanToken(raw: string): string {
@@ -69,10 +77,28 @@ export function localAbsolutePathFromFileUrl(href: string): string | null {
   }
 }
 
-/** 从文本中提取项目文件 token 候选（跳过围栏/行内代码；链接内的 label 也一并收集用于 stat 复用）。 */
-export function extractInlineFileLinkTokens(text: string): Array<{ token: string; path: string; line: number | null; column: number | null }> {
+/** 行内代码内容「整段就是一个项目文件路径」时解析成 token；夹杂其他内容一律不认。 */
+function parseInlineCodeToken(content: string): { token: string; path: string; line: number | null; column: number | null } | null {
+  const raw = content.trim()
+  if (!raw) return null
+  const matches = [...raw.matchAll(FILE_PATH_TOKEN_PATTERN)]
+  if (matches.length !== 1) return null
+  const match = matches[0]
+  if ((match.index ?? 0) !== 0) return null
+  const token = cleanToken(match[0])
+  if (token !== raw) return null
+  const suffix = `${match[1] ? `:${match[1]}` : ''}${match[2] ? `:${match[2]}` : ''}`
+  const path = cleanToken(match[0].slice(0, match[0].length - suffix.length))
+  if (!looksLikeFilePath(path)) return null
+  return { token, path, line: match[1] ? Number(match[1]) : null, column: match[2] ? Number(match[2]) : null }
+}
+
+/** 从文本中提取项目文件 token 候选（跳过围栏代码，默认也跳过行内代码；链接内的 label 也一并收集用于 stat 复用）。 */
+export function extractInlineFileLinkTokens(text: string, options: InlineFileLinkOptions = {}): Array<{ token: string; path: string; line: number | null; column: number | null }> {
   if (!text) return []
-  const stripped = text.replace(PROTECTED_REGION_PATTERN, ' ')
+  const includeInlineCode = options.includeInlineCode === true
+  const withoutFences = includeInlineCode ? text.replace(FENCED_REGION_PATTERN, ' ') : text
+  const stripped = includeInlineCode ? withoutFences.replace(INLINE_CODE_SPAN_PATTERN, ' ') : text.replace(PROTECTED_REGION_PATTERN, ' ')
   const seen = new Set<string>()
   const tokens: Array<{ token: string; path: string; line: number | null; column: number | null }> = []
   for (const match of stripped.matchAll(FILE_PATH_TOKEN_PATTERN)) {
@@ -86,15 +112,26 @@ export function extractInlineFileLinkTokens(text: string): Array<{ token: string
     const column = match[2] ? Number(match[2]) : null
     tokens.push({ token: raw, path, line, column })
   }
+  if (includeInlineCode) {
+    for (const match of withoutFences.matchAll(INLINE_CODE_SPAN_PATTERN)) {
+      const parsed = parseInlineCodeToken(match[1] ?? '')
+      if (!parsed || seen.has(parsed.token)) continue
+      seen.add(parsed.token)
+      tokens.push(parsed)
+    }
+  }
   return tokens
 }
 
 /**
  * 把已验证的 `path[:line]` 纯文本 token 替换为内联引用链接。
- * 围栏/行内代码与已有 Markdown 链接（含 transcript-ref:// 整行引用）保持原样。
+ * 围栏代码与已有 Markdown 链接（含 transcript-ref:// 整行引用）保持原样；
+ * 开了 includeInlineCode 时，整段就是一个路径的行内代码会被去掉反引号后改成链接。
  */
-export function inlineProjectFileLinkTokens(text: string, resolved: ReadonlyMap<string, MarkdownFileRefTarget>): string {
+export function inlineProjectFileLinkTokens(text: string, resolved: ReadonlyMap<string, MarkdownFileRefTarget>, options: InlineFileLinkOptions = {}): string {
   if (!text || resolved.size === 0) return text
+  const includeInlineCode = options.includeInlineCode === true
+  const regionPattern = includeInlineCode ? FENCED_REGION_PATTERN : PROTECTED_REGION_PATTERN
   let result = ''
   let cursor = 0
 
@@ -107,6 +144,20 @@ export function inlineProjectFileLinkTokens(text: string, resolved: ReadonlyMap<
     for (const match of region.matchAll(MARKDOWN_LINK_SPAN_PATTERN)) {
       const matchIndex = match.index ?? 0
       protectedSpans.push({ start: matchIndex, end: matchIndex + match[0].length })
+    }
+
+    // 行内代码：整个 span 替换（连反引号一起去掉），只认「整段就是一个路径」的那些。
+    if (includeInlineCode) {
+      for (const match of region.matchAll(INLINE_CODE_SPAN_PATTERN)) {
+        const matchIndex = match.index ?? 0
+        const spanEnd = matchIndex + match[0].length
+        if (protectedSpans.some((span) => matchIndex < span.end && spanEnd > span.start)) continue
+        protectedSpans.push({ start: matchIndex, end: spanEnd })
+        const parsed = parseInlineCodeToken(match[1] ?? '')
+        const target = parsed ? resolved.get(parsed.token) : undefined
+        if (!parsed || !target) continue
+        replacements.push({ start: matchIndex, end: spanEnd, replacement: `[${parsed.token}](${buildProjectFileRefHref(target.relativePath, target.line)})` })
+      }
     }
 
     for (const match of region.matchAll(FILE_PATH_TOKEN_PATTERN)) {
@@ -130,7 +181,7 @@ export function inlineProjectFileLinkTokens(text: string, resolved: ReadonlyMap<
     return out + region.slice(spanCursor)
   }
 
-  for (const match of text.matchAll(PROTECTED_REGION_PATTERN)) {
+  for (const match of text.matchAll(regionPattern)) {
     const regionStart = match.index ?? 0
     const regionEnd = regionStart + match[0].length
     result += processPlainRegion(cursor, regionStart) + text.slice(regionStart, regionEnd)

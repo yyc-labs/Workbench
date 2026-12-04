@@ -11,6 +11,7 @@ import { AgentToolRunGroup } from './AgentToolRunGroup'
 import { useStreamReveal } from './agent.reveal'
 import { rehypeStreamTail, STREAM_TAIL_SETTLE_MS } from './agent.streamTail'
 import { formatAgentMessageTime, localAgentStatusLabelKey } from './agent.ui'
+import { useAgentBodyFileLinkMarkdown } from './useAgentBodyFileLinks'
 
 /** 插件数组保持同一引用，避免 settling 阶段触发 Markdown 重新解析、把尾部 span 重新挂载。 */
 const STREAM_TAIL_REHYPE_PLUGINS = [rehypeStreamTail]
@@ -37,7 +38,9 @@ function useStreamGrowth(length: number, active: boolean): boolean {
   return growing
 }
 
-const AssistantMarkdown = memo(function AssistantMarkdown({ content, components, previewRootRef, streaming }: { content: string; components: MarkdownComponents; previewRootRef: RefObject<HTMLDivElement | null>; streaming: boolean }) {
+const AssistantMarkdown = memo(function AssistantMarkdown({ content, components, projectPath, previewRootRef, streaming }: { content: string; components: MarkdownComponents; projectPath: string; previewRootRef: RefObject<HTMLDivElement | null>; streaming: boolean }) {
+  // 正文里的项目相对路径（`path:行号`）校验存在后变为可点内联引用，点击在右 rail 工作区打开。
+  const linkedContent = useAgentBodyFileLinkMarkdown(projectPath, content)
   const [tailPhase, setTailPhase] = useState<'active' | 'settling' | 'off'>(streaming ? 'active' : 'off')
 
   // 结束后先保留 span 让 CSS 把渐隐平滑收回实色，再卸载；重新开始流式则立即恢复。
@@ -54,7 +57,7 @@ const AssistantMarkdown = memo(function AssistantMarkdown({ content, components,
   const extraRehypePlugins = tailPhase === 'off' ? undefined : STREAM_TAIL_REHYPE_PLUGINS
   return (
     <article className={`agent-markdown code-markdown-content text-sm leading-7 text-[color:var(--color-foreground)] ${tailPhase === 'settling' ? 'agent-stream-tail-settling' : ''}`}>
-      <MarkdownPreviewSurface components={components} content={content} previewRootRef={previewRootRef} extraRehypePlugins={extraRehypePlugins} />
+      <MarkdownPreviewSurface components={components} content={linkedContent} previewRootRef={previewRootRef} extraRehypePlugins={extraRehypePlugins} />
     </article>
   )
 })
@@ -163,6 +166,8 @@ export type AgentTurnSegmentMeta = {
 type AgentTurnSegmentProps = {
   messages: LocalAgentMessage[]
   components: MarkdownComponents
+  /** 正文内联文件引用需要在项目内校验存在性。 */
+  projectPath: string
   previewRootRef: RefObject<HTMLDivElement | null>
   /** 这段消息仍处于运行末尾：之后可能继续追加工具与正文。 */
   trailing: boolean
@@ -182,7 +187,7 @@ type AgentTurnSegmentProps = {
  * 一个用户轮的助手产出：思考和工具调用按「工作过程」分段折叠，
  * 正文（含中间说明）直接渲染在折叠之间；只有思考与工具进折叠。
  */
-export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, components, previewRootRef, trailing, live, streamTool, meta = null, running = false, forceMeta = false }: AgentTurnSegmentProps) {
+export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, components, projectPath, previewRootRef, trailing, live, streamTool, meta = null, running = false, forceMeta = false }: AgentTurnSegmentProps) {
   const { t } = useI18n()
   const lastMessage = messages[messages.length - 1]
   const finalAssistant = lastMessage?.role === 'assistant' ? lastMessage : null
@@ -269,7 +274,7 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
     <div className="group/segment flex min-w-0 flex-col gap-1.5">
       {blocks.map((block, index) => {
         if (block.kind === 'content') {
-          return <AssistantMarkdown key={block.key} content={block.message.content} components={components} previewRootRef={previewRootRef} streaming={false} />
+          return <AssistantMarkdown key={block.key} content={block.message.content} components={components} projectPath={projectPath} previewRootRef={previewRootRef} streaming={false} />
         }
         const isTail = index === lastBlockIndex
         const foldRunning = block.entries.some((entry) => entry.kind === 'tools' && entry.messages.some((message) => message.tool && (message.tool.status === 'running' || message.tool.status === 'waiting-approval')))
@@ -278,7 +283,7 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
         return <AgentWorkFold key={block.key} entries={block.entries} working={foldWorking} active={isTail && active} streamTool={isTail ? streamTool : null} />
       })}
       {revealedReasoning && !liveReasoning ? <AgentReasoning text={revealedReasoning} streaming={reasoningGrowing} /> : null}
-      {revealedBody ? <AssistantMarkdown content={revealedBody} components={components} previewRootRef={previewRootRef} streaming={bodyGrowing} /> : null}
+      {revealedBody ? <AssistantMarkdown content={revealedBody} components={components} projectPath={projectPath} previewRootRef={previewRootRef} streaming={bodyGrowing} /> : null}
       {metaTime ? (
         <div className={`flex items-center gap-1.5 self-start text-[11px] text-[color:var(--color-muted-foreground)] transition-opacity ${forceMeta ? 'opacity-100' : running ? 'hidden' : trailing ? 'opacity-100' : 'opacity-0 group-hover/segment:opacity-100 group-focus-within/segment:opacity-100'}`}>
           {bodyContent ? (

@@ -1,5 +1,5 @@
 import { ArrowLeft, FolderOpen, FolderTree, RefreshCw, Search } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectFileNode, ProjectFileNodeKind } from '../../../shared/types'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
@@ -26,6 +26,8 @@ type AgentWorkspaceFilesRailProps = {
 export type AgentWorkspaceFilesFocusRequest = {
   relativePath: string
   kind: 'file' | 'directory'
+  /** 引用里带的源码行号（`path:行号`）：文件预览打开后定位到该行。 */
+  line: number | null
   token: number
 }
 
@@ -42,6 +44,9 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
   const [searchNodes, setSearchNodes] = useState<ProjectFileNode[] | null>(null)
   const [isSearching, setIsSearching] = useState(false)
   const [previewPath, setPreviewPath] = useState<string | null>(null)
+  const [previewLine, setPreviewLine] = useState<number | null>(null)
+  // 同一文件连点两个不同行号时，行号本身会重复，用 token 保证每次都能重新定位。
+  const [revealToken, setRevealToken] = useState(0)
   const [previewExcludedKind, setPreviewExcludedKind] = useState<ProjectFileNodeKind | null>(null)
   // 刷新 = 直接重新获取：树重拉 + 当前预览文件重读（靠 key 重挂载走 readProjectFile）。
   const [refreshNonce, setRefreshNonce] = useState(0)
@@ -57,15 +62,20 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
   const flatMode = query.trim().length > 0
   const selectionScopeKey = `agent-rail:${projectId}:${flatMode ? query.trim() : 'tree'}`
 
-  const openPreview = useCallback((relativePath: string, excludedKind: ProjectFileNodeKind | null = null) => {
+  const openPreview = useCallback((relativePath: string, excludedKind: ProjectFileNodeKind | null = null, line: number | null = null) => {
     setPreviewExcludedKind(excludedKind)
     setPreviewPath(relativePath)
+    setPreviewLine(line)
+    if (line !== null) setRevealToken((token) => token + 1)
   }, [])
 
   const closePreview = useCallback(() => {
     setPreviewExcludedKind(null)
     setPreviewPath(null)
   }, [])
+
+  // 保证只在行号/定位令牌真正变化时换对象，否则每次渲染都会让预览重新跳回该行。
+  const revealLineRequest = useMemo(() => (previewLine === null ? null : { line: previewLine, token: revealToken }), [previewLine, revealToken])
 
   const actions = useCodeTreePathActions({
     isNarrowViewport: false,
@@ -122,7 +132,7 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
     onFocusConsumed?.(focusRequest.token)
     if (focusRequest.kind === 'file') {
       setPendingFolderFocus(null)
-      openPreview(focusRequest.relativePath)
+      openPreview(focusRequest.relativePath, null, focusRequest.line)
       return
     }
     closePreview()
@@ -317,9 +327,10 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
               }}
               onDragEnd={endProjectPathDrag}
               className="min-w-0 flex-1 cursor-grab truncate font-mono text-[11px] text-[color:var(--color-foreground)] active:cursor-grabbing"
-              title={previewPath}
+              title={previewLine ? `${previewPath}:${previewLine}` : previewPath}
             >
               {previewPath}
+              {previewLine ? <span className="text-[color:var(--color-muted-foreground)]">:{previewLine}</span> : null}
             </span>
             <Tooltip content={t('localAgent.rail.openFileTree')} delayMs={80}>
               <button
@@ -352,6 +363,7 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
               projectPath={projectPath}
               relativePath={previewPath}
               excludedNodeKind={previewExcludedKind}
+              revealLine={revealLineRequest}
               onRevealFolder={(relativePath) => {
                 void window.electronAPI.revealProjectFileInFileManager(projectPath, relativePath)
               }}

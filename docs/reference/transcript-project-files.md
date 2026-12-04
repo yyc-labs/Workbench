@@ -37,7 +37,7 @@ capturedAt: 2026-11-25T10:00:00Z   # 或 epoch 毫秒
 2. `main/transcript/transcriptFileScanner.ts`：先确保目录存在并落盘 `README.md` 约定说明；逐文件解析 → 现有 `buildTranscriptSession` 生成 `sourceType: 'project-file'` 会话 → 写入 userData 索引；内容未变跳过写盘；文件消失删除记录。
 3. `main/transcript/transcriptFilesWatcher.ts`：仿 `RunTaskConfigWatcher`，监听 `.yworkbench/transcripts`（不存在则退级监听 `.yworkbench`），500ms 去抖触发单项目重扫。
 4. IPC：启动全量扫描 + 打开转录页/点刷新调用 `transcript:rescan-files`（可带 projectId 限定范围）；变化后主进程推送 `transcript:files-changed` → 渲染层重拉列表。
-5. 渲染层（`renderer/lib/markdownProjectFileLink.ts` + `code.markdown.tsx` 的 `a` 组件）：转录页与 md 预览在显示时把句中 `path[:line]` 纯文本（含被第 1 步拍平的存量内容）经 `statProjectFile` 校验后转成 `transcript-ref://inline/<path>/<line>` 可点引用；转录页点击打开转录引用抽屉定位行，代码页 md 预览点击直接在编辑器打开并 reveal 到行。行号/路径变体与嵌套救援均走第 0 步的统一契约，入库数据不变。
+5. 渲染层（`renderer/lib/markdownProjectFileLink.ts` + `code.markdown.tsx` 的 `a` 组件）：转录页与 md 预览在显示时把句中 `path[:line]` 纯文本（含被第 1 步拍平的存量内容）经 `statProjectFile` 校验后转成 `transcript-ref://inline/<path>/<line>` 可点引用；转录页点击打开转录引用抽屉定位行，代码页 md 预览点击直接在编辑器打开并 reveal 到行，AI 对话页正文（`pages/agent/useAgentBodyFileLinks.ts`，同一套 token 规则 + `includeInlineCode` 行内代码识别，再加存在性缓存与流式防抖）点击切到右 rail「工作区文件」并预览该文件。行号/路径变体与嵌套救援均走第 0 步的统一契约，入库数据不变。
 6. **代码引用快照**（`main/code-snapshot/`）：扫描落盘一条 `project-file` 会话后，`onProjectFileSession → seedSession` 只把未抓过的引用登记成 pending，真正读盘由后台队列完成（全局并发闸 8、单趟 500、防抖 250ms、跨重启续跑）。快照按内容寻址存 `userData/code-snapshots/objects/`，元数据存同目录 `snapshots.db`，关联键是 `refKey = FNV-1a(sessionId + 相对路径 + 行锚点 + 同锚点序号)`——**正文里不写任何快照 ID**。git 项目走「HEAD 基线对象 + 文本 patch」，patch 重放校验不过或反而更大就退化成整文件对象；非 git 项目直接整文件对象。
 
 ## 已知边界
