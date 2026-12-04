@@ -84,7 +84,6 @@ export function useAgentMessageSend({ projectId, threadId, turns, modelId, promp
         createdAt: Date.now(),
       })
       clearDraft()
-      toast.info(t('localAgent.sendQueue.queued'))
       return
     }
     // 先清空输入并回显用户消息，再等 start IPC：失败时把草稿与附件原样还回去。

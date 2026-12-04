@@ -90,6 +90,8 @@ export type AppServicesOptions = {
   loadConfig: () => AppConfig
   updateConfig: (patch: Partial<AppConfig>) => Promise<AppConfig>
   getUserDataPath: () => string
+  /** 内置 Agent 会话数据根（home 下）：不随应用安装位置/版本迁移。 */
+  getLocalAgentDataRoot: () => string
   getLocale: () => MainLocale
   resolveLocale: (locale: AppConfig['locale']) => MainLocale
   emitRuntimeStateChanged: (payload: RuntimeStateChangedPayload) => void
@@ -199,6 +201,7 @@ export function createAppServices(options: AppServicesOptions) {
   let localAgentAppTools: LocalAgentAppToolExecutor | null = null
   const localAgentService = createLocalAgentService({
     getUserDataPath: options.getUserDataPath,
+    getLocalAgentDataRoot: options.getLocalAgentDataRoot,
     loadConfig: options.loadConfig,
     updateConfig: options.updateConfig,
     getWslDistro: () => options.getCapability()?.wslDistro || 'Ubuntu',

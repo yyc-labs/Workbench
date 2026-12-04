@@ -7,6 +7,7 @@ import { AgentToolError, resolveProjectCwd } from '../path-utils'
 import type { LocalAgentAppToolResult, LocalAgentRunCommandResult } from '../protocol'
 import { type BuiltinToolResult, executeFileTool } from './file-tools'
 import { type AgentImageAccess, MAX_BROWSER_SCREENSHOT_BYTES, MAX_BROWSER_SCREENSHOTS_PER_RUN, readImage } from './image-tools'
+import { memorySaveTool } from './memory-tools'
 import { readSkillTool } from './skill-tools'
 import { LOCAL_AGENT_TOOL_SPEC_BY_NAME } from './specs'
 
@@ -218,6 +219,7 @@ export async function executeLocalAgentTool(name: string, args: Record<string, u
   if (name === 'run_command') return await runCommandTool(args, context)
   if (name === 'ask_user') return await askUserTool(args, context)
   if (name === 'update_plan') return await updatePlanTool(args)
+  if (name === 'memory_save') return await memorySaveTool(args, context)
   return await executeFileTool(name, args, {
     projectPath: context.projectPath,
     maxFileWriteBytes: context.maxFileWriteBytes,

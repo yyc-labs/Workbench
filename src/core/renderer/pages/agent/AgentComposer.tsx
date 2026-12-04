@@ -71,6 +71,8 @@ type AgentComposerProps = {
   totalMessages?: number
   /** 最近一次模型调用的上下文构成；无数据时只显示简单用量。 */
   contextBreakdown?: LocalAgentContextBreakdown | null
+  /** 本轮还没回报用量：计量条里展示的是上一次的结果，降透明度，卡片顶部提示正在计算中。 */
+  contextCalculating?: boolean
   /** 手动压缩入口（上下文卡片的按钮）。 */
   onCompressContext?: () => void
   compressingContext?: boolean
@@ -135,10 +137,11 @@ function ContextBreakdownCard({
   anchor,
   sent,
   sentOf,
+  calculating = false,
   onCompress,
   compressing = false,
   canCompress = false,
-}: { used: number; breakdown: LocalAgentContextBreakdown; windowTokens: number; budget: number; percent: number; thresholdPercent?: number; anchor: ContextCardAnchor; sent?: number; sentOf?: number } & ContextCompressProps) {
+}: { used: number; breakdown: LocalAgentContextBreakdown | null; windowTokens: number; budget: number; percent: number; thresholdPercent?: number; anchor: ContextCardAnchor; sent?: number; sentOf?: number; calculating?: boolean } & ContextCompressProps) {
   const { t } = useI18n()
   const reservedPercent = Math.max(0, 100 - Math.round((budget / Math.max(windowTokens, 1)) * 100))
   const compressTrigger = thresholdPercent !== undefined ? Math.round((budget * thresholdPercent) / 100) : undefined
@@ -155,27 +158,37 @@ function ContextBreakdownCard({
         <span className="text-[11px] font-medium tabular-nums text-[color:var(--color-foreground)]">{percent}%</span>
       </div>
       <div className="mt-1 text-[11px] tabular-nums text-[color:var(--color-muted-foreground)]">{t('localAgent.context.usedSummary', { used: formatTokenCount(used), total: formatTokenCount(windowTokens) })}</div>
-      <div className="mt-3 flex h-2 gap-px overflow-hidden rounded-full bg-[color:var(--color-accent)]">
-        {CONTEXT_SEGMENTS.map((segment) => {
-          const tokens = breakdown[segment.key]
-          if (tokens <= 0) return null
-          // 条代表整个窗口上限，分段按占窗口比例落位；占比太小画不出像素的直接略过。
-          const share = (tokens / Math.max(windowTokens, 1)) * 100
-          if (share < 0.5) return null
-          return <span key={segment.key} className={segment.tone} style={{ width: `${share}%`, minWidth: 2 }} />
-        })}
-      </div>
-      <div className="mt-3 flex flex-col gap-2">
-        {CONTEXT_SEGMENTS.map((segment) => (
-          <div key={segment.key} className="flex items-center justify-between gap-2 text-[11px] leading-4">
-            <span className="inline-flex items-center gap-2 text-[color:var(--color-foreground)]">
-              <span className={`h-2 w-2 shrink-0 rounded-[3px] ${segment.tone}`} />
-              {t(`localAgent.context.${segment.key}`)}
-            </span>
-            <span className="tabular-nums text-[color:var(--color-muted-foreground)]">{formatContextPercent(breakdown[segment.key], windowTokens)}</span>
+      {calculating ? (
+        <div className="mt-2 inline-flex items-center gap-1.5 rounded-[8px] bg-[color:var(--color-accent)]/60 px-2 py-1 text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.8} />
+          <span>{t('localAgent.context.calculating')}</span>
+        </div>
+      ) : null}
+      {breakdown ? (
+        <>
+          <div className="mt-3 flex h-2 gap-px overflow-hidden rounded-full bg-[color:var(--color-accent)]">
+            {CONTEXT_SEGMENTS.map((segment) => {
+              const tokens = breakdown[segment.key]
+              if (tokens <= 0) return null
+              // 条代表整个窗口上限，分段按占窗口比例落位；占比太小画不出像素的直接略过。
+              const share = (tokens / Math.max(windowTokens, 1)) * 100
+              if (share < 0.5) return null
+              return <span key={segment.key} className={segment.tone} style={{ width: `${share}%`, minWidth: 2 }} />
+            })}
           </div>
-        ))}
-      </div>
+          <div className="mt-3 flex flex-col gap-2">
+            {CONTEXT_SEGMENTS.map((segment) => (
+              <div key={segment.key} className="flex items-center justify-between gap-2 text-[11px] leading-4">
+                <span className="inline-flex items-center gap-2 text-[color:var(--color-foreground)]">
+                  <span className={`h-2 w-2 shrink-0 rounded-[3px] ${segment.tone}`} />
+                  {t(`localAgent.context.${segment.key}`)}
+                </span>
+                <span className="tabular-nums text-[color:var(--color-muted-foreground)]">{formatContextPercent(breakdown[segment.key], windowTokens)}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : null}
       <div className="mt-3 rounded-[10px] bg-[color:var(--color-accent)]/60 px-2.5 py-2">
         <div className="flex items-center justify-between gap-2 text-[11px] leading-4">
           <span className="text-[color:var(--color-muted-foreground)]">{t('localAgent.context.windowLabel')}</span>
@@ -219,16 +232,19 @@ function ContextMeter({
   breakdown,
   sent,
   sentOf,
+  calculating = false,
   onCompress,
   compressing,
   canCompress,
-}: { used: number; windowTokens: number; budget: number; thresholdPercent?: number; breakdown?: LocalAgentContextBreakdown | null; sent?: number; sentOf?: number } & ContextCompressProps) {
+}: { used: number; windowTokens: number; budget: number; thresholdPercent?: number; breakdown?: LocalAgentContextBreakdown | null; sent?: number; sentOf?: number; calculating?: boolean } & ContextCompressProps) {
   const { t } = useI18n()
   // 外层展示「已用 / 设置窗口」；颜色阈值仍按真正生效的可用预算判定，贴边时才变色。
   const percent = Math.min(100, Math.max(0, Math.round((used / Math.max(windowTokens, 1)) * 100)))
   const pressure = Math.min(100, Math.max(0, Math.round((used / Math.max(budget, 1)) * 100)))
   const tone = pressure >= 95 ? 'var(--color-destructive)' : pressure >= 80 ? 'var(--color-warning)' : 'var(--color-muted-foreground)'
   const hasBreakdown = Boolean(breakdown && breakdown.inputTokens > 0)
+  // 正在计算中也允许展开：数字是旧的，但用户仍能看到上一次的分区明细。
+  const canOpen = hasBreakdown || calculating
   const [open, setOpen] = useState(false)
   const [anchor, setAnchor] = useState<ContextCardAnchor | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -267,11 +283,11 @@ function ContextMeter({
       <button
         ref={triggerRef}
         type="button"
-        className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-1.5 transition-colors hover:bg-[color:var(--color-accent)]/60"
+        className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-1.5 transition-colors hover:bg-[color:var(--color-accent)]/60 ${calculating ? 'opacity-60' : ''}`}
         aria-label={t('localAgent.context.title')}
-        aria-expanded={hasBreakdown ? open : undefined}
-        title={hasBreakdown ? undefined : t('localAgent.contextUsage', { used: formatTokenCount(used), total: formatTokenCount(windowTokens), percent: String(percent) })}
-        onClick={() => hasBreakdown && setOpen((current) => !current)}
+        aria-expanded={canOpen ? open : undefined}
+        title={canOpen ? undefined : t('localAgent.contextUsage', { used: formatTokenCount(used), total: formatTokenCount(windowTokens), percent: String(percent) })}
+        onClick={() => canOpen && setOpen((current) => !current)}
       >
         <span className="h-1.5 w-12 overflow-hidden rounded-full bg-[color:var(--color-accent)]">
           <span className="block h-full rounded-full transition-[width] duration-300" style={{ width: `${Math.max(percent, 8)}%`, background: tone }} />
@@ -281,8 +297,25 @@ function ContextMeter({
           <span className="ml-1 opacity-70">· {formatContextPercent(used, windowTokens)}</span>
         </span>
       </button>
-      {open && hasBreakdown && breakdown && anchor
-        ? createPortal(<ContextBreakdownCard used={used} breakdown={breakdown} windowTokens={windowTokens} budget={budget} percent={percent} thresholdPercent={thresholdPercent} anchor={anchor} sent={sent} sentOf={sentOf} onCompress={onCompress} compressing={compressing} canCompress={canCompress} />, document.body)
+      {open && canOpen && anchor
+        ? createPortal(
+            <ContextBreakdownCard
+              used={used}
+              breakdown={breakdown ?? null}
+              windowTokens={windowTokens}
+              budget={budget}
+              percent={percent}
+              thresholdPercent={thresholdPercent}
+              anchor={anchor}
+              sent={sent}
+              sentOf={sentOf}
+              calculating={calculating}
+              onCompress={onCompress}
+              compressing={compressing}
+              canCompress={canCompress}
+            />,
+            document.body,
+          )
         : null}
     </>
   )
@@ -334,6 +367,7 @@ export function AgentComposer({
   sentMessages,
   totalMessages,
   contextBreakdown = null,
+  contextCalculating = false,
   onCompressContext,
   compressingContext = false,
   canCompressContext = false,
@@ -700,6 +734,7 @@ export function AgentComposer({
                 budget={contextBudget}
                 thresholdPercent={contextCompressThresholdPercent}
                 breakdown={contextBreakdown}
+                calculating={contextCalculating}
                 sent={sentMessages}
                 sentOf={totalMessages}
                 onCompress={onCompressContext}

@@ -155,8 +155,9 @@ export function rewriteStoredPaths<T>(value: T, replacements: Map<string, string
   return value
 }
 
-export function createLocalAgentRunRepository(getUserDataPath: () => string) {
-  const rootDir = (): string => path.join(getUserDataPath(), 'local-agent')
+/** 数据根由调用方给定（home 下）：仓库不再自己拼接目录名，存储位置只有一个决定点。 */
+export function createLocalAgentRunRepository(getDataRootPath: () => string) {
+  const rootDir = (): string => getDataRootPath()
   const threadsRoot = (): string => path.join(rootDir(), 'threads')
   const legacyRunsRoot = (): string => path.join(rootDir(), 'runs')
   const projectThreadsDir = (projectId: string): string => path.join(threadsRoot(), safePathSegment(projectId, 'project'))

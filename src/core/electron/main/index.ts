@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { app, BrowserWindow, nativeTheme, type Rectangle, screen } from 'electron'
 import { isPreviewableFilePath } from '../../shared/filePreviewRules'
@@ -25,6 +26,7 @@ import { FilePreviewService } from './file-preview/filePreviewService'
 import { IPC } from './ipc'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
 import { isSilentAutostartLaunch, isWindowsAutostartLaunch, syncWindowsLaunchOnLogin } from './launchOnLogin'
+import { resolveLocalAgentDataRoot } from './local-agent/data-root'
 import { resolveMainLocale, translateMain } from './mainI18n'
 import { MarkdownDocumentRepository } from './markdown-document/markdownDocumentRepository'
 import { MarkdownDocumentService } from './markdown-document/markdownDocumentService'
@@ -119,6 +121,7 @@ const services = createAppServices({
   loadConfig,
   updateConfig,
   getUserDataPath: () => app.getPath('userData'),
+  getLocalAgentDataRoot: () => resolveLocalAgentDataRoot(os.homedir()),
   getLocale: () => resolveMainLocale(loadConfig().locale, app.getLocale()),
   resolveLocale: (locale) => resolveMainLocale(locale, app.getLocale()),
   emitRuntimeStateChanged,

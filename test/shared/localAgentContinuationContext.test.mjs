@@ -45,7 +45,7 @@ async function seedRun(repository, { id, startedAt, status = 'success', messages
 test('continuation skips runs that never reached the model, even when a leftover context snapshot exists', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-continuation-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => join(root, 'local-agent'))
     await seedRun(repository, {
       id: 'run-a',
       startedAt: 1000,
@@ -72,7 +72,7 @@ test('continuation skips runs that never reached the model, even when a leftover
 test('continuation uses the newest delivered run, including partial work after a mid-run failure', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-continuation-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => join(root, 'local-agent'))
     await seedRun(repository, {
       id: 'run-a',
       startedAt: 1000,
@@ -104,7 +104,7 @@ test('continuation uses the newest delivered run, including partial work after a
 test('continuation falls back to legacy messages when no delivered run has a context snapshot', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-continuation-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => join(root, 'local-agent'))
     await seedRun(repository, {
       id: 'run-a',
       startedAt: 1000,
@@ -125,7 +125,7 @@ test('continuation falls back to legacy messages when no delivered run has a con
 test('continuation returns nothing when no run ever reached the model', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-continuation-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => join(root, 'local-agent'))
     await seedRun(repository, { id: 'run-a', startedAt: 1000, status: 'failed', messages: [{ id: 'a-u', role: 'user', content: 'A失败', at: 1 }], context: [sys, user('A失败')] })
     await seedRun(repository, { id: 'run-b', startedAt: 2000, status: 'failed', messages: [{ id: 'b-u', role: 'user', content: 'B失败', at: 2 }] })
 

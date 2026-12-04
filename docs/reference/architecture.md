@@ -50,6 +50,30 @@ Transcript 模块负责导入、解析、持久化和浏览 AI 会话记录。�
 
 需求池把「怕忘的事」记成项目内的 Markdown 文件（`.yworkbench/requirements/`，目录自带 `.gitignore`，默认不进版本库），按 `待办 → 已排期 → 已派发 → 待验收 → 完成` 流转，并可一条一条派发给 AI Agent：主进程复用 agent-history handoff 的 Runtime 注入链，把指向需求文件的 prompt 作为 agent 的首轮输入；WSL 等无法自动拉起的目标降级为「复制 prompt 手动粘贴」。详见 [需求池](./requirement-pool.md)。
 
+### 内置 Agent 的会话数据
+
+内置 Agent 的会话记录（`threads/<projectId>/<threadId>/` 下的消息、上下文快照、审计日志、备份与附件）落在**用户 home**：`<home>/.yworkbench/local-agent/`。放在 home 而不是 userData，是为了让会话记录不随应用安装位置、版本升级或重装而迁移。解析只有一个决定点（`local-agent/data-root.ts` 的 `resolveLocalAgentDataRoot`），主进程与 worker 共用同一份取值。
+
+旧位置 `<userData>/local-agent` 保留为搬迁来源，**只读不写**。搬到 home 是设置页「会话数据位置」里的手动动作（`localAgentService.relocateStorage()` → `data-relocation.ts`）：只复制、不删除旧目录（留作回滚托底），重复执行只补齐缺失文件，全部成功才写 `relocation.json` 标记。
+
+旧目录可以清除，但**必须先备份**：设置页「备份并清除旧目录」（`data-cleanup.ts`）把整份数据复制到 `<home>/.yworkbench/local-agent-backups/<时间戳>/`，**校验备份文件数与来源一致后才删除**；备份或校验任何一步失败都保留旧目录。最近一次备份位置写入 dataRoot 的 `cleanup.json`，设置页始终显示可回退的路径。
+
+文件工具对该目录**能读、不能写**（`file-access.ts` 的 `localAgentStorageDir` 判定），避免一次误写改坏回放与撤销所依赖的历史；它现在是新位置的路径，不再指向 userData。
+
+### 内置 Agent 的记忆
+
+记忆是一份属于 Agent 的资料，不是检索库：**正文留在 Markdown 文件里，进系统提示词的只有标题索引**。项目记忆在 `<项目>/.yworkbench/memory/MEMORY.md`（目录自带 `.gitignore`，默认不进版本库），用户记忆在 `<home>/.yworkbench/agent-memory/MEMORY.md`（跨项目、跨 Windows/WSL 共用一份）。
+
+- 写入优先走 `memory_save` 工具（`local-agent/tools/memory-tools.ts`）：一次调用完成「同标题就地改、否则追加」，落盘前先写临时文件再 rename，并经 `prepareWrite` 进入改动列表（可撤销）。自行编辑文件当然仍然可行，工具只是把读—改—写这三步收成一步。
+- `memory_save` 落盘前过三道闸（规则与单测共用 `validateMemoryEntry`）：标题是一句话单行（换行会被当成两条记忆，直接拒绝）、正文不许代码块、命中密钥特征直接拒写且不回显原文。
+- **项目记忆直接写，用户记忆先问人**：`scope=user` 会经公共 `askUser` 通道弹确认卡（带将要写入的标题与正文），未批准就不落盘——一条错的全局偏好会静默影响所有项目，所以不给工具自行决定的余地。该路径是本应用自有的固定位置，不再叠加第二层路径审批。
+- 索引由 `system-prompt.ts` 在会话创建时读一次并冻结（与 AGENTS.md 同一机制），`local-agent/memory.ts` 用主进程 `fs` 直读，读取失败静默降级为空索引，不阻塞会话。
+- **记忆不追更新块，AGENTS.md 追**：`prompt-dispatch.ts` 的 `baselineHash` / `updateBlock` / marker 去重只服务 AGENTS.md，记忆没有对应字段——会话内记忆被改（含 `memory_save`）不会主动告知模型，而是靠索引那句「文件是权威、动手前先读文件」+ 模型自己 `read_file`。取舍：AGENTS.md 是硬规则，过期就会按旧规则写代码；记忆只是目录，逐条 diff 追更新会在长会话里堆出一串与 system 里那份索引并存的快照，噪声大于收益。
+- 文件结构与解析规则在 `shared/localAgent/memory.ts`：只有行首 `## ` 是结构，一节一条，标题即那条记忆，正文写理由/证据；**文件顺序就是优先级**（前 20 条进索引，每条截断到 120 字符），没有打分、没有命中统计。
+- 优先级：AGENTS.md 规则 > 项目记忆 > 用户记忆；提示词里写死，不靠代码仲裁。
+
+设计取舍与分期见 [23 · 本地 Agent 记忆系统](../todo/23-本地Agent记忆系统-plan.md)。
+
 ### Markdown 工作区
 
 Markdown 工作区支持 GFM、代码高亮、表格和 Mermaid 图表渲染，并逐步加强与项目文件及系统文件的关联。它既可以作为代码工作区中的预览能力，也可以作为独立的文档沉淀空间。

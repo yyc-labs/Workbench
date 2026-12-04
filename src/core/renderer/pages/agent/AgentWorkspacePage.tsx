@@ -338,8 +338,22 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const hasLocalAgentModel = config.models.some((model) => model.enabled !== false)
   const requirementsDispatchBlockedHint = !config.enabled ? t('localAgent.requirements.disabled') : !hasLocalAgentModel ? t('localAgent.requirements.noModel') : active ? t('localAgent.requirements.runningHint') : starting ? t('localAgent.requirements.startingHint') : null
   const contextBudget = resolveLocalAgentContextBudget(config.models.find((model) => model.id === modelId)?.contextWindow)
-  const contextTokens = activeThreadSummary?.contextTokens ?? latestTurn?.summary.contextTokens ?? null
-  const contextBreakdown = latestTurn?.summary.contextBreakdown ?? null
+  const freshContextTokens = activeThreadSummary?.contextTokens ?? latestTurn?.summary.contextTokens ?? null
+  // 本轮刚起跑、还没回报用量时，沿用最近一次真回报过的轮次：计量条不消失，只是标明是旧值。
+  const lastReportedContextTurn = useMemo(() => {
+    if (freshContextTokens !== null) return null
+    for (let index = activeTurns.length - 1; index >= 0; index -= 1) {
+      const tokens = activeTurns[index].summary.contextTokens
+      if (typeof tokens === 'number' && tokens > 0) return activeTurns[index]
+    }
+    return null
+  }, [activeTurns, freshContextTokens])
+  const contextTokens = freshContextTokens ?? lastReportedContextTurn?.summary.contextTokens ?? null
+  // 分区明细与实际送出条数跟同一份数据同源，避免旧百分比配新明细。
+  const contextReportTurn = freshContextTokens !== null ? latestTurn : lastReportedContextTurn
+  const contextBreakdown = contextReportTurn?.summary.contextBreakdown ?? null
+  // 只有运行中才提示「正在计算中」：已结束的轮次即便没回报用量，也不假装还在算。
+  const contextCalculating = active && freshContextTokens === null
   // 运行摘要放到输入框项目名同一行右侧（模型名不再显示）。
   const runMeta = latestTurn ? `${t('localAgent.stepProgress', { current: String(latestTurn.summary.step) })} · ${t('localAgent.changeCount', { count: String(latestTurn.summary.changeCount) })}` : null
   const modelOptions = useMemo<SelectOption[]>(() => config.models.filter((model) => model.enabled !== false).map((model) => ({ value: model.id, label: model.name || model.model || model.id })), [config.models])
@@ -860,14 +874,15 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         error={startError}
         contextTokens={contextTokens}
         contextBreakdown={contextBreakdown}
+        contextCalculating={contextCalculating}
         onCompressContext={handleCompressContext}
         compressingContext={compressingContext}
         canCompressContext={Boolean(latestTurn && !active)}
         contextBudget={contextBudget.usableTokens}
         contextWindow={contextBudget.window}
         contextCompressThresholdPercent={config.compression.enabled ? config.compression.thresholdPercent : undefined}
-        sentMessages={latestTurn?.summary.sentMessages}
-        totalMessages={latestTurn?.summary.totalMessages}
+        sentMessages={contextReportTurn?.summary.sentMessages}
+        totalMessages={contextReportTurn?.summary.totalMessages}
         autoFocus={!activeThread}
       />
     </>

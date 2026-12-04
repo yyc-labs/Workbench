@@ -28,7 +28,10 @@ import {
   type LocalAgentStartRunResult,
   type LocalAgentSteerInput,
   type LocalAgentSteerResult,
+  type LocalAgentStorageCleanupResult,
+  type LocalAgentStorageInfo,
   type LocalAgentStoragePaths,
+  type LocalAgentStorageRelocationResult,
   type LocalAgentThreadPromptStatus,
   type LocalAgentUndoResult,
   localAgentModelFromGatewayProvider,
@@ -52,12 +55,17 @@ import { sha256Text } from './path-utils'
 import { planPromptDispatch } from './prompt-dispatch'
 import type { LocalAgentAgentsMdDelivery, LocalAgentAppToolExecutor, LocalAgentPromptPlan, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from './protocol'
 import { findRunnableQueueIndex } from './run-queue'
+import { backupAndClearLegacyStorage, readLocalAgentCleanupState } from './data-cleanup'
+import { type LocalAgentStorageLocation, readLocalAgentStorageInfo, relocateLocalAgentStorage } from './data-relocation'
+import { resolveLegacyLocalAgentDataRoot } from './data-root'
 import { createLocalAgentRunRepository } from './run-repository'
 import { migrateLegacyLocalAgentStorage } from './storage-migration'
 import { readProjectAgentsMd } from './system-prompt'
 
 export interface LocalAgentServiceDependencies {
   getUserDataPath: () => string
+  /** 会话数据根（home 下）：会话记录主存储，不随应用安装位置/版本迁移。 */
+  getLocalAgentDataRoot: () => string
   loadConfig: () => AppConfig
   updateConfig: (patch: Partial<AppConfig>) => Promise<AppConfig>
   getWslDistro: () => string
@@ -150,7 +158,11 @@ async function lstatExists(target: string): Promise<boolean> {
 }
 
 export function createLocalAgentService(dependencies: LocalAgentServiceDependencies) {
-  const repository = createLocalAgentRunRepository(dependencies.getUserDataPath)
+  const repository = createLocalAgentRunRepository(dependencies.getLocalAgentDataRoot)
+  /** 正在执行的搬迁：并发调用复用它，避免两路同时复制同一批文件。 */
+  let relocationInFlight: Promise<LocalAgentStorageRelocationResult> | null = null
+  /** 正在执行的清除（备份 + 删除）：同样做并发合并，避免重复备份/重复删除。 */
+  let cleanupInFlight: Promise<LocalAgentStorageCleanupResult> | null = null
   /** 队列内存索引（projectId → runId 顺序）：磁盘 queued-request.json 才是事实来源，这里只是快速索引。 */
   const queueIndex = new Map<string, string[]>()
   /** 排队 run 的会话归属：pump 同步判断线程是否已有活动 run，保证同会话串行。 */
@@ -182,6 +194,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   const supervisor = createLocalAgentSupervisor({
     workerPath: dependencies.workerPath,
     getUserDataPath: dependencies.getUserDataPath,
+    getLocalAgentDataRoot: dependencies.getLocalAgentDataRoot,
     emitEvent: dependencies.emitEvent,
     onInterrupted: (projectId, runId, interruption) => {
       void markInterrupted(projectId, runId, interruption)
@@ -642,6 +655,47 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     }
   }
 
+  /** 会话数据的两个落点：新位置（home）与旧位置（userData）。 */
+  function storageLocation(): LocalAgentStorageLocation {
+    return {
+      dataRoot: dependencies.getLocalAgentDataRoot(),
+      legacyRoot: resolveLegacyLocalAgentDataRoot(dependencies.getUserDataPath()),
+    }
+  }
+
+  /** 落点总览：路径与会话数来自目录扫描，上次清除的备份位置来自 cleanup.json。 */
+  async function getStorageInfo(): Promise<LocalAgentStorageInfo> {
+    const location = storageLocation()
+    const [info, cleanup] = await Promise.all([readLocalAgentStorageInfo(location), readLocalAgentCleanupState(location.dataRoot)])
+    return cleanup ? { ...info, lastBackupPath: cleanup.backupPath, lastClearedAt: cleanup.at } : info
+  }
+
+  /**
+   * 把旧 userData 下的会话记录搬到 home：只复制不删除，可重复执行。
+   * 并发调用（连点、多窗口）复用同一次复制，避免两路同时判定“目标不存在”而重复写。
+   */
+  async function relocateStorage(): Promise<LocalAgentStorageRelocationResult> {
+    if (!relocationInFlight) {
+      relocationInFlight = relocateLocalAgentStorage(storageLocation()).finally(() => {
+        relocationInFlight = null
+      })
+    }
+    return await relocationInFlight
+  }
+
+  /**
+   * 清除旧目录：先把整份数据备份到 home，备份完整才删除。
+   * 备份或校验失败时旧目录会保留（ok=false 且 cleared=false），不会出现“删了没备份”的情况。
+   */
+  async function clearLegacyStorage(): Promise<LocalAgentStorageCleanupResult> {
+    if (!cleanupInFlight) {
+      cleanupInFlight = backupAndClearLegacyStorage(storageLocation()).finally(() => {
+        cleanupInFlight = null
+      })
+    }
+    return await cleanupInFlight
+  }
+
   /** 落盘的模型侧上下文：就是每次请求裁剪后真正送出的那份；未送达的轮次也展示当时组装的内容并标注。 */
   async function getRunContext(projectId: string, runId: string): Promise<LocalAgentRunContextView> {
     await ensureReady()
@@ -1087,6 +1141,9 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     getThread,
     getRunContext,
     getStoragePaths,
+    getStorageInfo,
+    relocateStorage,
+    clearLegacyStorage,
     startRun,
     cancelRun,
     steerRun,

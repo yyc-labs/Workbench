@@ -457,21 +457,29 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     setShowScrollButton(false)
   }, [detail?.summary.id])
 
-  // 逐字展示会持续改变内容高度（不只是消息事件），用 ResizeObserver 跟随，避免新字停在视口外。
+  // 贴底跟随要观察两个盒子，缺一个就会出现「被顶上去之后再不吸附」：
+  // - 内容盒：逐字输出、工具卡展开、图片落位，新内容会把自己长到视口外；
+  // - 滚动视口：底部区域（审批卡、计划条、待发送队列、输入框）长高时对话区变矮，
+  //   内容一像素没变、离底距离却变大了，这是布局变化把滚动条顶上去的那一类。
   useEffect(() => {
     const content = contentRef.current
-    if (!content || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
+    const viewport = scrollRef.current
+    if (!content || !viewport || typeof ResizeObserver === 'undefined') return
+    const schedule = () => {
       // 回调里只排队不测量：连续增长时同步布局会拖慢滚动，也会踩 ResizeObserver 循环告警。
       if (followFrameRef.current !== null) return
       followFrameRef.current = window.requestAnimationFrame(() => {
         followFrameRef.current = null
-        if (stickToBottomRef.current) stickToBottom()
         const element = scrollRef.current
-        if (element && scrollLockRef.current === null) applyScrollState(element.scrollHeight - element.scrollTop - element.clientHeight)
+        if (!element) return
+        // 平滑滚动期间不抢：落点由 scrollToBottom 的解锁时机统一校准。
+        if (stickToBottomRef.current && scrollLockRef.current === null) stickToBottom()
+        if (scrollLockRef.current === null) applyScrollState(element.scrollHeight - element.scrollTop - element.clientHeight)
       })
-    })
+    }
+    const observer = new ResizeObserver(schedule)
     observer.observe(content)
+    observer.observe(viewport)
     return () => observer.disconnect()
   }, [detail?.summary.id])
 
@@ -517,16 +525,20 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     })
   }
 
-  // 平滑滚动期间会连续触发 onScroll；短暂锁住按钮状态，避免点完又闪回来。
+  // 平滑滚动期间会连续触发 onScroll；短暂锁住跟随与按钮状态，避免点完又闪回来。
   const scrollToBottom = () => {
     const element = scrollRef.current
     if (!element) return
     setShowScrollButton(false)
+    // 点「回到最新」就是明确要求贴底：先把意图落下来，解锁时按这个意图校准。
+    stickToBottomRef.current = true
     if (scrollLockRef.current !== null) clearTimeout(scrollLockRef.current)
     scrollLockRef.current = setTimeout(() => {
       scrollLockRef.current = null
       const current = scrollRef.current
       if (!current) return
+      // 滚动途中可能有新内容把落点顶偏，也可能还没滚完：补到最新，保证点完就真的在底部。
+      if (stickToBottomRef.current) current.scrollTop = current.scrollHeight
       const fromBottom = current.scrollHeight - current.scrollTop - current.clientHeight
       stickToBottomRef.current = fromBottom < 48
       // 已经贴底：把这次落点记成自动滚动，避免解锁瞬间的滚动事件把它当成用户离开。
@@ -692,7 +704,8 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
         onScroll={handleScroll}
         onWheel={(event) => {
           // 用户向上滚就是主动离开底部：立刻生效，否则流式输出的下一次跟随会把他顶回底部。
-          if (event.deltaY < 0) stickToBottomRef.current = false
+          // 内容不满一屏时（scrollTop 已经是 0）滚轮不会移动，这时不该退出跟随。
+          if (event.deltaY < 0 && (scrollRef.current?.scrollTop ?? 0) > 0) stickToBottomRef.current = false
         }}
         className="min-h-0 flex-1 overflow-y-auto px-6 py-6 [overflow-anchor:none] [overscroll-behavior:contain] [scrollbar-gutter:stable_both-edges]"
       >

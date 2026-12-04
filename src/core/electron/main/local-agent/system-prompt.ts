@@ -1,4 +1,5 @@
 import { type AgentExclusions, listDirectoryEntries, readTextState } from './file-ops'
+import { buildLocalAgentMemorySection } from './memory'
 import { readLocalAgentSkillCatalog } from './skills'
 import { buildLocalAgentToolPromptSection } from './tools/specs'
 
@@ -97,6 +98,9 @@ export async function buildLocalAgentSystemPrompt(projectPath: string, exclusion
     '- When the task is complete, answer with a concise summary of what changed and any follow-up the user should know. Reply in the user’s language.',
     '- If you cannot complete a step, explain the blocker instead of silently stopping.',
   ]
+  // 记忆索引：项目记忆 + 用户记忆的标题清单。正文按需读文件，不进 system prompt。
+  // 放在 AGENTS.md 之前：项目规则优先于记忆，权威内容靠后。
+  sections.push('', await buildLocalAgentMemorySection(projectPath))
   // 固定规则全部在前；项目自带的 AGENTS.md 快照放最后（会话内可能变化的内容尽量靠下）。
   sections.push(
     '',

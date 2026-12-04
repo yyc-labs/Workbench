@@ -48,6 +48,8 @@ type WorkerHandle = {
 export interface LocalAgentSupervisorDependencies {
   workerPath: string
   getUserDataPath: () => string
+  /** 会话数据根（home 下）：随 init 交给 worker，repository 与文件工具只读闸都用它。 */
+  getLocalAgentDataRoot: () => string
   emitEvent: (event: LocalAgentRunEvent) => void
   onInterrupted: (projectId: string, runId: string, interruption: LocalAgentRunInterruption) => void
   /** 首次观察到某 run 进入终态：服务层据此释放占槽并推进队列（worker 已保证终态事件只发一次）。 */
@@ -326,7 +328,16 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
 
     child.on('message', (message: LocalAgentWorkerToMain) => handleMessage(handle, message))
     child.on('exit', (code) => handleExit(handle, code))
-    child.postMessage({ type: 'init', init: { userDataPath: dependencies.getUserDataPath(), projectId, projectPath, skillsRoot: resolveSkillsRoot() } } satisfies LocalAgentMainToWorker)
+    child.postMessage({
+      type: 'init',
+      init: {
+        userDataPath: dependencies.getUserDataPath(),
+        localAgentDataRoot: dependencies.getLocalAgentDataRoot(),
+        projectId,
+        projectPath,
+        skillsRoot: resolveSkillsRoot(),
+      },
+    } satisfies LocalAgentMainToWorker)
     workers.set(projectId, handle)
     return handle
   }

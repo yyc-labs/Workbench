@@ -31,7 +31,7 @@ function summary() {
 test('concurrent saves of the same run never fail on Windows rename races', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => path.join(root, 'local-agent'))
     await repository.createRun({ summary: summary(), changes: [] })
     await repository.appendJournal('p1', 'run-1', 'run.started', { title: 't' })
 
@@ -58,7 +58,7 @@ test('concurrent saves of the same run never fail on Windows rename races', asyn
 test('thread image attachments live in the thread directory so history keeps working', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => path.join(root, 'local-agent'))
     const dataUrl = `data:image/png;base64,${Buffer.from([1, 2, 3, 4]).toString('base64')}`
     const filePath = await repository.saveThreadImageAttachment('p1', 'thread-1', { id: 'img-a', mimeType: 'image/png', dataUrl })
 
@@ -78,7 +78,7 @@ test('thread image attachments live in the thread directory so history keeps wor
 test('prompt snapshots upgrade legacy files and keep the thread initial AGENTS baseline', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => path.join(root, 'local-agent'))
     const legacyKey = JSON.stringify({ v: 2, shell: 'pwsh', vision: true, browser: false })
     const threadDir = repository.threadDir('p1', 'thread-1')
     await fs.mkdir(threadDir, { recursive: true })
@@ -108,7 +108,7 @@ test('prompt snapshots upgrade legacy files and keep the thread initial AGENTS b
 test('subagent transcripts are stored per run and reject paths outside the agent storage', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => path.join(root, 'local-agent'))
     const transcript = { callId: 'call-1', goal: 'explore', depth: 1, model: 'm', startedAt: 1, status: 'running', messages: [{ id: 'm1', role: 'assistant', content: 'report', at: 1 }] }
     const filePath = await repository.saveSubagentTranscript('p1', 'thread-1', 'run-1', transcript)
     const stored = await repository.readSubagentTranscript(filePath)
@@ -126,13 +126,13 @@ test('subagent transcripts are stored per run and reject paths outside the agent
 test('session history keeps resolving thread image attachments after a restart', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => path.join(root, 'local-agent'))
     await repository.createRun({ summary: summary(), changes: [] })
     const filePath = await repository.saveThreadImageAttachment('p1', 'thread-1', { id: 'img-a', mimeType: 'image/png', dataUrl: `data:image/png;base64,${Buffer.from([7, 7, 7]).toString('base64')}` })
     await repository.saveMessages('p1', 'run-1', [{ id: 'user-1', role: 'user', content: '', at: 1, attachments: [{ id: 'img-a', name: 'a.png', mimeType: 'image/png', width: 1, height: 1, path: filePath }] }])
 
     // 模拟应用重启：新实例从磁盘读回消息，附件路径仍可访问。
-    const restarted = createLocalAgentRunRepository(() => root)
+    const restarted = createLocalAgentRunRepository(() => path.join(root, 'local-agent'))
     const messages = await restarted.readMessages('p1', 'run-1')
     assert.equal(messages[0].attachments?.[0]?.path, filePath)
     const bytes = await fs.readFile(messages[0].attachments[0].path)

@@ -81,6 +81,8 @@ export interface ProjectRuntimeOptions {
   projectId: string
   projectPath: string
   userDataPath: string
+  /** 会话数据根（home 下）：repository 落盘与文件工具的可达范围都以它为准。 */
+  localAgentDataRoot: string
   /** 随包 skills 根目录；用于系统提示词技能目录与 read_skill。 */
   skillsRoot: string | null
   emitEvent: (event: LocalAgentRunEvent) => void
@@ -118,7 +120,7 @@ function normalizePolicySnapshot(input: LocalAgentCommandPolicySnapshot): LocalA
 }
 
 export function createProjectRuntime(options: ProjectRuntimeOptions) {
-  const repository = createLocalAgentRunRepository(() => options.userDataPath)
+  const repository = createLocalAgentRunRepository(() => options.localAgentDataRoot)
   const { projectId, projectPath } = options
   /** 同一项目可并行多个 run：按 runId 管理句柄，线程内串行由主进程调度保证。 */
   const runs = new Map<string, RunHandle>()
@@ -654,7 +656,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           requestApproval: childToolsForApprovals.requestApproval,
           requestFileWrite: childToolsForApprovals.requestFileWrite,
           prepareWrite: (value) => withChangeLock(() => prepareWrite(value)),
-          localAgentStorageDir: path.join(options.userDataPath, 'local-agent'),
+          localAgentStorageDir: options.localAgentDataRoot,
           askUser: childToolsForApprovals.askUser,
           runCommand,
           callAppTool: callAppToolFor(`${threadId}::sub::${input.callId}`),
@@ -799,7 +801,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         requestApproval,
         requestFileWrite,
         prepareWrite,
-        localAgentStorageDir: path.join(options.userDataPath, 'local-agent'),
+        localAgentStorageDir: options.localAgentDataRoot,
         askUser,
         runCommand,
         callAppTool,

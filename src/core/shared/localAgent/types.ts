@@ -606,6 +606,48 @@ export interface LocalAgentStoragePaths {
   runDir: string | null
 }
 
+/** 会话数据落点总览：设置页展示与迁移结果共用。 */
+export interface LocalAgentStorageInfo {
+  /** 新位置：用户 home 下，不随应用安装位置/版本迁移。 */
+  dataRoot: string
+  /** 旧位置：userData 下，仅作为搬迁来源保留。 */
+  legacyRoot: string
+  /** 旧位置是否还存在（存在才值得搬迁）。 */
+  legacyExists: boolean
+  /** 新位置已有的会话数。 */
+  threadCount: number
+  /** 旧位置待搬迁的会话数。 */
+  legacyThreadCount: number
+  /** 上次搬迁完成时间；从未搬迁时缺省。 */
+  lastRelocatedAt?: number
+  /** 上次“备份并清除旧目录”的备份位置；从未清除时缺省。 */
+  lastBackupPath?: string
+  /** 上次清除旧目录的时间；从未清除时缺省。 */
+  lastClearedAt?: number
+}
+
+/** 一次性搬迁结果：只复制不删除，可重复执行。 */
+export interface LocalAgentStorageRelocationResult {
+  ok: boolean
+  copied: number
+  skipped: number
+  failed: Array<{ path: string; error: string }>
+  info: LocalAgentStorageInfo
+}
+
+/** 清除旧目录的结果：先备份、备份完整才删除。 */
+export interface LocalAgentStorageCleanupResult {
+  ok: boolean
+  /** 备份目录；没有旧目录可清时为 null。 */
+  backupPath: string | null
+  backedUpFiles: number
+  /** 旧目录是否已被删除；false 表示备份失败或删除失败而保留了下来。 */
+  cleared: boolean
+  failed: Array<{ path: string; error: string }>
+  error?: string
+  info: LocalAgentStorageInfo
+}
+
 /** 上下文查看结果：delivered=false 表示该轮请求没有送达模型，展示的是当时组装、准备发送的内容。 */
 export interface LocalAgentRunContextView {
   messages: LocalAgentChatMessage[]
@@ -704,6 +746,7 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'replace_in_file', source: 'builtin', available: true },
   { name: 'patch_file', source: 'builtin', available: true },
   { name: 'delete_file', source: 'builtin', available: true },
+  { name: 'memory_save', source: 'builtin', available: true },
   { name: 'run_command', source: 'builtin', available: true, requiresApproval: true },
   { name: 'app_read_requirement', source: 'app', available: true, parallelizable: true },
   { name: 'app_search_transcripts', source: 'app', available: true, parallelizable: true },

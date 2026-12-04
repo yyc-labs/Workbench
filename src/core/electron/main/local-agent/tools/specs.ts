@@ -298,6 +298,36 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     ],
   },
   {
+    name: 'memory_save',
+    source: 'builtin',
+    description: 'Save one durable memory entry: the title is the rule itself (one imperative sentence), the body carries why/evidence. Saving the same title again updates that entry in place. Project memory is local to this repository; user memory applies to every project and asks the user to confirm first.',
+    parameters: {
+      type: 'object',
+      properties: {
+        scope: {
+          type: 'string',
+          enum: ['project', 'user'],
+          description: 'project = this repository only. user = about the person, applies to every project (asks the user to confirm before writing).',
+        },
+        title: {
+          type: 'string',
+          description: 'The rule itself: one imperative sentence, at most 200 chars, no line breaks, no code.',
+        },
+        body: {
+          type: 'string',
+          description: 'Optional why/evidence in a few plain lines. No code blocks, no secrets, at most 2000 chars.',
+        },
+      },
+      required: ['scope', 'title'],
+    },
+    promptNotes: [
+      'memory_save writes the memory file for you: it creates the file and updates an entry with the same title in place. Prefer it over editing that file with write_file or patch_file.',
+      'Use scope "project" for facts about this repository. Use scope "user" only when the user asks you to remember a preference about themselves: it applies to every project and asks them to confirm before anything is written.',
+      'Save only durable facts the user asked you to remember or confirmed. A one-off task instruction is not memory, and a conclusion you inferred from the code is not memory until the user confirms it.',
+    ],
+  },
+
+  {
     name: 'run_command',
     source: 'builtin',
     description:

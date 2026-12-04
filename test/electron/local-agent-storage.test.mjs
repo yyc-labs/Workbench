@@ -37,7 +37,7 @@ function message(id, role, content, extra = {}) {
 test('thread storage appends messages, journal, changes and reads back the same contract', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-storage-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => join(root, 'local-agent'))
     const summary = buildSummary()
     await repository.createRun({ summary, changes: [] })
 
@@ -122,7 +122,7 @@ test('legacy per-run layout migrates into one thread append log', async () => {
     await writeFile(join(legacyRunDir, 'backups', '1.json'), JSON.stringify({ path: 'a.txt', content: 'old' }))
     await writeFile(join(legacyRunDir, 'queued-request.json'), JSON.stringify({ request: { runId: 'run1' }, position: 1, createdAt: 1 }))
 
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => join(root, 'local-agent'))
     await migrateLegacyLocalAgentStorage(repository)
 
     assert.equal(existsSync(legacyRunDir), false)
@@ -165,7 +165,7 @@ test('legacy per-run layout migrates into one thread append log', async () => {
 test('diagnostics append to the thread file and stay scoped to their run', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-diagnostics-'))
   try {
-    const repository = createLocalAgentRunRepository(() => root)
+    const repository = createLocalAgentRunRepository(() => join(root, 'local-agent'))
     await repository.createRun({ summary: buildSummary(), changes: [] })
     await repository.createRun({ summary: buildSummary({ id: 'run2' }), changes: [] })
 

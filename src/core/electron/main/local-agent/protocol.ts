@@ -4,6 +4,8 @@ import type { AgentExclusions } from './file-ops'
 
 export interface LocalAgentWorkerInit {
   userDataPath: string
+  /** 会话数据根（home 下）：worker 的 repository 与文件工具只读闸都以它为基准。 */
+  localAgentDataRoot: string
   projectId: string
   projectPath: string
   /** 随包 skills 根目录；开发/打包都可能缺失，缺失时技能工具不可用。 */
