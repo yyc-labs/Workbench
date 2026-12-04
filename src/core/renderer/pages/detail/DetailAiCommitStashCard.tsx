@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GitStashActionKind, GitStashEntry } from '../../../shared/types'
 import { ModalShell } from '../../components/ModalShell'
 import { Checkbox } from '../../components/ui/checkbox'
+import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
 import type { GitOperationKind, GitOperationResult } from './detail.types'
 
@@ -16,6 +17,10 @@ type DetailAiCommitStashCardProps = {
 }
 
 type ConfirmState = { entry: GitStashEntry; action: 'pop' | 'drop' }
+
+// 右栏 section 浮层（RailSectionPopover）用 zIndex 9998：卡片内弹窗必须高于它，
+// 否则从浮层里点「弹出/删除/暂存」打开的弹窗会被浮层压在下面，看着像没弹出来。
+const STASH_MODAL_Z_INDEX = 9999
 
 function formatStashDate(value?: string): string {
   if (!value) return ''
@@ -97,21 +102,39 @@ export function DetailAiCommitStashCard({ busy, enabled, hasStash, onOperationRe
     })
   }
 
+  // 失败只在 toast 与 Git 日志里反馈，卡片内不再重复提示（列表里那条记录还在本身就是 git 的结果）。
+  const reportActionFailure = (actionLabel: string, rawDetail: string) => {
+    const detail = (rawDetail || '').replace(/\r/g, '').trim()
+    const message = t('detail.stashListActionFailed', { action: actionLabel })
+    const preview = detail
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(' · ')
+      .slice(0, 160)
+    toast.error(message, { description: preview || undefined, durationMs: 6000 })
+  }
+
   const runAction = async (entry: GitStashEntry, action: GitStashActionKind) => {
     if (!repoRoot || pending) return
     const operation: GitOperationKind = action === 'apply' ? 'stash-apply' : action === 'pop' ? 'stash-pop' : 'stash-drop'
+    const actionLabel = action === 'apply' ? t('detail.stashListApply') : action === 'pop' ? t('detail.stashListPop') : t('detail.stashListDrop')
     setPending({ index: entry.index, action })
+    // 弹窗挡住的正是用户要看的冲突现场：动作一发起就收起，失败时也不留在屏幕上。
+    setConfirm(null)
     try {
       const result = await window.electronAPI.runGitStashAction({ repoRoot, index: entry.index, action })
       logStashResult(operation, result)
-      if (!result.ok) return
-      setConfirm(null)
-      await load()
-      onRefreshGitSnapshot()
+      if (!result.ok) reportActionFailure(actionLabel, result.error || result.output)
     } catch (actionError) {
       const message = actionError instanceof Error ? actionError.message : String(actionError)
       logStashResult(operation, { ok: false, output: message, error: message })
+      reportActionFailure(actionLabel, message)
     } finally {
+      // 成败都刷新：pop 因冲突失败时工作区已被写入冲突，列表与快照都要回到 git 的真实状态。
+      await load()
+      onRefreshGitSnapshot()
       setPending(null)
     }
   }
@@ -287,7 +310,7 @@ export function DetailAiCommitStashCard({ busy, enabled, hasStash, onOperationRe
           if (!saving) setSaveOpen(false)
         }}
         widthClassName="max-w-[420px]"
-        baseZIndex={1160}
+        baseZIndex={STASH_MODAL_Z_INDEX}
         ariaLabel={t('detail.stashListSaveTitle')}
       >
         {saveOpen && (
@@ -354,7 +377,7 @@ export function DetailAiCommitStashCard({ busy, enabled, hasStash, onOperationRe
           if (!confirmRunning) setConfirm(null)
         }}
         widthClassName="max-w-[400px]"
-        baseZIndex={1160}
+        baseZIndex={STASH_MODAL_Z_INDEX}
         ariaLabel={confirm?.action === 'drop' ? t('detail.stashListConfirmDropTitle') : t('detail.stashListConfirmPopTitle')}
       >
         {confirm && (

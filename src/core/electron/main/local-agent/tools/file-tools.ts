@@ -23,7 +23,8 @@ import {
   writeAbsoluteTextFileChecked,
   writeTextFileChecked,
 } from '../file-ops'
-import { AgentToolError, buildTextDiff, normalizeAgentRelativePath, sha256Text } from '../path-utils'
+import { AgentToolError, buildTextDiff, detectTextEol, normalizeAgentRelativePath, normalizeTextEol, sha256Bytes, toLfText, toLfTextWithIndexMap } from '../path-utils'
+import { applyFilePatch, parseFilePatchOps } from './patch-ops'
 
 const MAX_READ_CONTENT_CHARS = 40_000
 const MAX_READ_LINES = 600
@@ -77,6 +78,20 @@ function accessInput(context: FileToolContext) {
 
 function truncateDetail(value: string): string {
   return value.length > MAX_DETAIL_CHARS ? `${value.slice(0, MAX_DETAIL_CHARS)}\n… (${value.length - MAX_DETAIL_CHARS} more chars)` : value
+}
+
+/**
+ * 写盘前的两个纯函数辅助：内容按文件自身换行风格落盘（BOM 由 file-ops 保留），
+ * 回执里的 sha256 一律取「落盘字节」的哈希，与 read_file、撤销/drift 回读同一坐标系。
+ */
+function diskSha256(content: string, hadBom: boolean): string {
+  return sha256Bytes(Buffer.from(hadBom ? `\uFEFF${content}` : content, 'utf8'))
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  let count = 0
+  for (let index = haystack.indexOf(needle); index !== -1; index = haystack.indexOf(needle, index + needle.length)) count += 1
+  return count
 }
 
 async function resolveReadPath(rawPath: string, context: FileToolContext): Promise<ResolvedToolPath> {
@@ -158,6 +173,15 @@ async function resolveDeletePath(rawPath: string, context: FileToolContext): Pro
   return { scope: 'project', path: relative, requiresApproval: false }
 }
 
+/** 撤销不可用的原因（空字符串表示可撤销）：与 probe 记录的备份情况一一对应。 */
+function deleteUndoNote(probe: AgentDeleteProbe): string {
+  if (probe.kind === 'directory') return ''
+  if (probe.isSymlink) return ' (link; undo unavailable)'
+  if (probe.backupSkipped === 'too-large') return ' (too large; undo unavailable)'
+  if (probe.backupSkipped === 'encoding') return ' (non-UTF-8; undo unavailable)'
+  return probe.content === null ? ' (binary; undo unavailable)' : ''
+}
+
 /** 删除前二次探测的一致性判定：内容/链接属性/目录内容任一变化都视为文件已被改动。 */
 function sameDeletionProbe(before: AgentDeleteProbe, after: AgentDeleteProbe): boolean {
   if (before.kind !== after.kind) return false
@@ -212,19 +236,37 @@ async function readFile(args: Record<string, unknown>, context: FileToolContext)
   const requestedStart = Number(args.startLine)
   const requestedEnd = Number(args.endLine)
   const hasRange = Number.isFinite(requestedStart) || Number.isFinite(requestedEnd)
-  const allLines = state.content.split('\n')
-  const totalLines = allLines.length
+  const tail = args.tail === true
+  const requestedCount = Number(args.count)
+  const totalLines = state.totalLines
+  if (totalLines === 0) {
+    // 空文件没有任何行可读：回 startLine/endLine = 0，而不是「lines 1-1 of 0」这种看起来有内容的回执。
+    return { ok: true, summary: `Read ${label} (empty file)`, data: { path: label, sha256: state.sha256, size: state.size, mtimeMs: state.mtimeMs, totalLines, startLine: 0, endLine: 0, truncated: false, content: '' } }
+  }
+  // 越界读取不再静默回空内容：空字符串会让模型误以为文件是空的。
+  if (Number.isFinite(requestedStart) && Math.trunc(requestedStart) > totalLines) {
+    throw new AgentToolError('INVALID_ARGS', `${label} has ${totalLines} line(s); startLine=${Math.trunc(requestedStart)} is past the end of the file`, { totalLines, startLine: Math.trunc(requestedStart) })
+  }
   let startLine = Number.isFinite(requestedStart) ? Math.max(1, Math.trunc(requestedStart)) : 1
   let endLine = Number.isFinite(requestedEnd) ? Math.min(totalLines, Math.trunc(requestedEnd)) : startLine + MAX_READ_LINES - 1
-  if (!hasRange) {
+  if (tail) {
+    // 尾部窗口：查大文件收尾/追加场景时不必先花一次读取探 totalLines。
+    const windowSize = Number.isFinite(requestedCount) ? Math.min(MAX_READ_LINES, Math.max(1, Math.trunc(requestedCount))) : MAX_READ_LINES
+    endLine = Number.isFinite(requestedEnd) ? Math.min(totalLines, Math.max(1, Math.trunc(requestedEnd))) : totalLines
+    startLine = Math.max(1, endLine - windowSize + 1)
+  } else if (!hasRange) {
     startLine = 1
     endLine = Math.min(totalLines, MAX_READ_LINES)
   }
   if (endLine < startLine) endLine = startLine
-  let content = allLines.slice(startLine - 1, endLine).join('\n')
+  // 窗口读到文件末尾时把结尾换行带回来：content 才能原样回写，不会默默吃掉尾随换行。
+  const allLines = state.content.split('\n')
+  const sliceEnd = endLine >= totalLines && state.content.endsWith('\n') ? allLines.length : endLine
+  let content = allLines.slice(startLine - 1, sliceEnd).join('\n')
   let truncated = endLine < totalLines || content.length > MAX_READ_CONTENT_CHARS
   if (content.length > MAX_READ_CONTENT_CHARS) {
-    content = content.slice(0, MAX_READ_CONTENT_CHARS)
+    // 尾部读取要的是末尾，截断必须砍开头而不是砍结尾。
+    content = tail ? content.slice(content.length - MAX_READ_CONTENT_CHARS) : content.slice(0, MAX_READ_CONTENT_CHARS)
     truncated = true
   }
   return {
@@ -304,13 +346,15 @@ async function writeFile(args: Record<string, unknown>, context: FileToolContext
     if (current) throw new AgentToolError('FILE_EXISTS', `${label} already exists; read it and use mode=overwrite`)
     const seq = await prepareChange({ path: label, scope: target.scope, backupContent: null }, context)
     const written = target.scope === 'absolute' ? await createAbsoluteTextFile(target.target as string, content) : await createTextFile(context.projectPath, label, content)
+    // 磁盘字节哈希（新文件无 BOM，等于内容的 UTF-8 字节），与后续 read_file 回执同口径。
+    const createdSha256 = diskSha256(content, false)
     const diff = buildTextDiff(null, content)
     return {
       ok: true,
       summary: `Created ${label} (+${diff.added})`,
       detail: truncateDetail(diff.detail),
-      data: { ok: true, path: label, sha256: sha256Text(content), size: written.size },
-      change: { seq, scope: target.scope, path: label, kind: 'create', beforeSha: null, afterSha: sha256Text(content), added: diff.added, removed: 0 },
+      data: { ok: true, path: label, sha256: createdSha256, size: written.size },
+      change: { seq, scope: target.scope, path: label, kind: 'create', beforeSha: null, afterSha: createdSha256, added: diff.added, removed: 0 },
     }
   }
 
@@ -320,20 +364,23 @@ async function writeFile(args: Record<string, unknown>, context: FileToolContext
   if (current.sha256 !== expectedSha256) {
     throw new AgentToolError('FILE_CHANGED', `${label} changed since it was read; re-read the file, understand the difference, then retry`, { currentSha256: current.sha256, expectedSha256 })
   }
-  if (current.content === content) {
+  // 覆盖保留文件自身的换行风格：模型给 LF 也不会把整篇 CRLF 翻掉（BOM 由写盘层保留）。
+  const nextContent = normalizeTextEol(content, detectTextEol(current.content))
+  if (current.content === nextContent) {
     return { ok: true, summary: `${label} is unchanged`, data: { ok: true, path: label, sha256: current.sha256, unchanged: true } }
   }
+  const nextSha256 = diskSha256(nextContent, current.hadBom)
   // 写执行时再校验一次 sha（读→算 diff→写之间的窗口），并原子替换。
   const seq = await prepareChange({ path: label, scope: target.scope, backupContent: current.content }, context)
-  if (target.scope === 'absolute') await writeAbsoluteTextFileChecked(target.target as string, content, expectedSha256)
-  else await writeTextFileChecked(context.projectPath, label, content, expectedSha256)
-  const diff = buildTextDiff(current.content, content)
+  if (target.scope === 'absolute') await writeAbsoluteTextFileChecked(target.target as string, nextContent, expectedSha256)
+  else await writeTextFileChecked(context.projectPath, label, nextContent, expectedSha256)
+  const diff = buildTextDiff(current.content, nextContent)
   return {
     ok: true,
     summary: `Wrote ${label} (+${diff.added}/-${diff.removed})`,
     detail: truncateDetail(diff.detail),
-    data: { ok: true, path: label, sha256: sha256Text(content), added: diff.added, removed: diff.removed },
-    change: { seq, scope: target.scope, path: label, kind: 'overwrite', beforeSha: current.sha256, afterSha: sha256Text(content), added: diff.added, removed: diff.removed },
+    data: { ok: true, path: label, sha256: nextSha256, added: diff.added, removed: diff.removed },
+    change: { seq, scope: target.scope, path: label, kind: 'overwrite', beforeSha: current.sha256, afterSha: nextSha256, added: diff.added, removed: diff.removed },
   }
 }
 
@@ -372,18 +419,28 @@ async function replaceInFile(args: Record<string, unknown>, context: FileToolCon
     throw new AgentToolError('FILE_CHANGED', `${label} changed since it was read; re-read the file, understand the difference, then retry`, { currentSha256: current.sha256, expectedSha256 })
   }
   // 批量替换按序应用：每一处都必须恰好命中一次；任何一处失败整体不落盘（原子写）。
+  // 匹配走 LF 视图（oldText 写 LF 也能命中 CRLF 文件），写回统一用文件自身的换行风格。
+  const eol = detectTextEol(current.content)
   let work = current.content
   for (let index = 0; index < edits.length; index += 1) {
     const edit = edits[index]
-    const occurrenceCount = work.split(edit.oldText).length - 1
-    if (occurrenceCount === 0) throw new AgentToolError('NO_MATCH', `edits[${index}].oldText was not found in ${label}; read the file again and copy the exact text`, { editIndex: index })
+    const { text: lfWork, indexOf } = toLfTextWithIndexMap(work)
+    const lfOld = toLfText(edit.oldText)
+    const occurrenceCount = countOccurrences(lfWork, lfOld)
+    if (occurrenceCount === 0) throw new AgentToolError('NO_MATCH', `edits[${index}].oldText was not found in ${label}; read the file again and copy the exact text (CRLF/LF differences are tolerated, other whitespace is not)`, { editIndex: index })
     if (occurrenceCount > 1) throw new AgentToolError('MULTIPLE_MATCHES', `edits[${index}].oldText matched ${occurrenceCount} times in ${label}; include more surrounding context`, { editIndex: index, occurrenceCount })
-    work = work.replace(edit.oldText, edit.newText)
+    const matchedAt = lfWork.indexOf(lfOld)
+    const matchStart = indexOf[matchedAt]
+    const matchEnd = indexOf[matchedAt + lfOld.length - 1] + 1
+    // 命中从 CRLF 的 LF 开始时，把前面的 CR 一并纳入替换范围，避免留下悬空的 CR。
+    const start = matchStart > 0 && work[matchStart] === '\n' && work[matchStart - 1] === '\r' ? matchStart - 1 : matchStart
+    work = `${work.slice(0, start)}${normalizeTextEol(edit.newText, eol)}${work.slice(matchEnd)}`
   }
   if (work === current.content) {
     return { ok: true, summary: `${label} is unchanged`, data: { ok: true, path: label, sha256: current.sha256, unchanged: true } }
   }
   if (Buffer.byteLength(work, 'utf8') > context.maxFileWriteBytes) throw new AgentToolError('TOO_LARGE', 'content exceeds the configured write limit')
+  const nextSha256 = diskSha256(work, current.hadBom)
   const seq = await prepareChange({ path: label, scope: target.scope, backupContent: current.content }, context)
   if (target.scope === 'absolute') await writeAbsoluteTextFileChecked(target.target as string, work, expectedSha256)
   else await writeTextFileChecked(context.projectPath, label, work, expectedSha256)
@@ -392,8 +449,46 @@ async function replaceInFile(args: Record<string, unknown>, context: FileToolCon
     ok: true,
     summary: `Edited ${label} (${edits.length} replacement${edits.length === 1 ? '' : 's'}, +${diff.added}/-${diff.removed})`,
     detail: truncateDetail(diff.detail),
-    data: { ok: true, path: label, sha256: sha256Text(work), added: diff.added, removed: diff.removed, applied: edits.length },
-    change: { seq, scope: target.scope, path: label, kind: 'overwrite', beforeSha: current.sha256, afterSha: sha256Text(work), added: diff.added, removed: diff.removed },
+    data: { ok: true, path: label, sha256: nextSha256, added: diff.added, removed: diff.removed, applied: edits.length, eol: eol === '\r\n' ? 'CRLF' : 'LF' },
+    change: { seq, scope: target.scope, path: label, kind: 'overwrite', beforeSha: current.sha256, afterSha: nextSha256, added: diff.added, removed: diff.removed },
+  }
+}
+
+/**
+ * 局部补丁：只传增量，不传全文。
+ * 大文件的追加/按行号编辑走这里，正文留在主进程，模型上下文里只有改动本身。
+ */
+async function patchFile(args: Record<string, unknown>, context: FileToolContext): Promise<BuiltinToolResult> {
+  const rawPath = requirePathArg(args)
+  if (!rawPath) throw new AgentToolError('INVALID_ARGS', 'path is required')
+  const target = await resolveWritePath(rawPath, context)
+  const label = target.path
+  const ops = parseFilePatchOps(args.ops)
+  const expectedSha256 = typeof args.expectedSha256 === 'string' ? args.expectedSha256.trim() : ''
+  if (!expectedSha256) throw new AgentToolError('PRECONDITION_FAILED', `${label} requires expectedSha256; read the file first`)
+  const current = await readTargetState(target, context)
+  if (!current) throw new AgentToolError('FILE_NOT_FOUND', `${label} does not exist; use write_file mode=create for new files`)
+  if (current.sha256 !== expectedSha256) {
+    throw new AgentToolError('FILE_CHANGED', `${label} changed since it was read; re-read the file, understand the difference, then retry`, { currentSha256: current.sha256, expectedSha256 })
+  }
+  const patched = applyFilePatch(current.content, ops)
+  if (!patched.changed) {
+    return { ok: true, summary: `${label} is unchanged`, data: { ok: true, path: label, sha256: current.sha256, unchanged: true } }
+  }
+  if (Buffer.byteLength(patched.content, 'utf8') > context.maxFileWriteBytes) throw new AgentToolError('TOO_LARGE', 'content exceeds the configured write limit')
+  const seq = await prepareChange({ path: label, scope: target.scope, backupContent: current.content }, context)
+  if (target.scope === 'absolute') await writeAbsoluteTextFileChecked(target.target as string, patched.content, expectedSha256)
+  else await writeTextFileChecked(context.projectPath, label, patched.content, expectedSha256)
+  const diff = buildTextDiff(current.content, patched.content)
+  const totalLines = patched.totalLines
+  const eol = patched.eol === '\r\n' ? 'CRLF' : 'LF'
+  const nextSha256 = diskSha256(patched.content, current.hadBom)
+  return {
+    ok: true,
+    summary: `Patched ${label} (${ops.length} op${ops.length === 1 ? '' : 's'}, +${diff.added}/-${diff.removed}, now ${totalLines} lines, ${eol})`,
+    detail: truncateDetail(diff.detail),
+    data: { ok: true, path: label, sha256: nextSha256, added: diff.added, removed: diff.removed, applied: ops.length, totalLines, eol },
+    change: { seq, scope: target.scope, path: label, kind: 'overwrite', beforeSha: current.sha256, afterSha: nextSha256, added: diff.added, removed: diff.removed },
   }
 }
 
@@ -439,8 +534,8 @@ async function deleteFile(args: Record<string, unknown>, context: FileToolContex
   if (absolute) await deleteAbsoluteEntry(target.target as string, probe)
   else await deleteProjectEntry(context.projectPath, label, probe)
   const removedLines = probe.kind === 'file' ? probe.lines : 0
-  const undoable = probe.kind === 'directory' || (probe.kind === 'file' && !probe.isSymlink && probe.content !== null)
-  const undoNote = undoable ? '' : probe.kind === 'file' && probe.isSymlink ? ' (link; undo unavailable)' : probe.kind === 'file' && probe.backupSkipped === 'too-large' ? ' (too large; undo unavailable)' : ' (binary; undo unavailable)'
+  const undoNote = deleteUndoNote(probe)
+  const undoable = undoNote === ''
   const entryKind = probe.kind === 'directory' ? 'directory' : probe.isSymlink ? 'link' : 'file'
   return {
     ok: true,
@@ -463,6 +558,8 @@ export async function executeFileTool(name: string, args: Record<string, unknown
       return await writeFile(args, context)
     case 'replace_in_file':
       return await replaceInFile(args, context)
+    case 'patch_file':
+      return await patchFile(args, context)
     case 'delete_file':
       return await deleteFile(args, context)
     default:

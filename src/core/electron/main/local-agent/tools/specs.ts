@@ -50,11 +50,16 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
         path: { ...PATH_PROPERTY, description: 'Project-relative path for project files, or an absolute path for files in the home directory or attached to this message.' },
         startLine: { type: 'integer', description: '1-based first line (optional).' },
         endLine: { type: 'integer', description: '1-based last line (optional).' },
+        tail: { type: 'boolean', description: 'Read a window from the end of the file instead of the start (optional).' },
+        count: { type: 'integer', description: 'With tail: how many trailing lines to return (1-600, default 600).' },
       },
       required: ['path'],
     },
     promptNotes: [
       'Never overwrite a file you have not read in this run; read_file returns the sha256 you must pass back.',
+      'totalLines counts real lines: a trailing newline does not add an extra line and an empty file reports 0; a startLine past the end fails with INVALID_ARGS instead of returning empty content.',
+      'read_file and the write tools only accept UTF-8: other encodings (GBK/GB18030) fail with UNSUPPORTED_ENCODING, so convert the file to UTF-8 with a script and run_command instead of editing it in place.',
+      'Pass tail: true (with count for a small window) to see the end of a large file without spending a read on discovering totalLines.',
       'If read_file reports truncated, read the remaining line ranges before rewriting the whole file; never overwrite content you have not seen.',
       'Absolute paths are readable across the project, the home directory, the system temp directory and files attached to a message; writes elsewhere need user approval, and binary files must be changed by writing a script and run_command.',
     ],
@@ -203,6 +208,7 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     },
     promptNotes: [
       'Use write_file only for full rewrites or new files.',
+      "Overwriting keeps the file's existing EOL style (CRLF stays CRLF) and its BOM: pass content in either line ending and it is normalized to the file's own style before writing.",
       'On FILE_CHANGED, re-read and compare: if the external change is outside the region this task edits, preserve it in the new content and report it in the final summary without touching it further; if the file is one this task is meant to modify or the change overlaps your edit, use ask_user instead of overwriting.',
       'On FILE_EXISTS in create mode, another writer created this path: read it, then use ask_user to decide whether to keep it, merge, or overwrite.',
       'Writes to different files sent in the same response run in parallel; batch independent files together instead of one file per step.',
@@ -229,7 +235,48 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
       'Prefer replace_in_file for small edits; batch every edit to the same file into one edits array instead of many calls.',
       'Independent files can be edited in parallel in one response: send one replace_in_file per file rather than one file per step.',
       'oldText must appear exactly once, so include enough surrounding context.',
+      "Line endings are matched loosely: oldText may use LF even when the file is CRLF, and newText is always written with the file's own EOL and BOM.",
       'On FILE_CHANGED, re-read and compare: re-apply your edit when the external change is outside the region this task edits, leaving that change untouched and reporting it in the final summary; if the file is one this task is meant to modify or the change overlaps your edit, use ask_user instead of retrying; never force-overwrite content you have not seen. If the same file conflicts twice, stop and ask.',
+    ],
+  },
+  {
+    name: 'patch_file',
+    source: 'builtin',
+    description:
+      'Edit a text file by line number, or append to it, sending only the delta instead of the whole file content. Pass expectedSha256 from a prior read_file plus an ops array (append / insertBefore / insertAfter / replaceLines / deleteLines, at most 50 per call). Every line number refers to the version identified by expectedSha256, so the order of ops does not matter; all ops are validated first, and nothing is written if one fails. Overlapping ranges and an insert that falls inside a replaced range are rejected, and an empty file accepts only append. Prefer this over write_file / replace_in_file for large files, and for appending when the tail has no unique anchor. Requires expectedSha256; each patch is backed up before writing and can be undone.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: PATH_PROPERTY,
+        expectedSha256: { type: 'string', description: 'sha256 returned by read_file, for the exact version the line numbers refer to. Required.' },
+        ops: {
+          type: 'array',
+          maxItems: 50,
+          description: 'Edits against the same base version: line numbers are 1-based in that version and the order of ops does not change the result (append always lands at the end).',
+          items: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', enum: ['append', 'insertBefore', 'insertAfter', 'replaceLines', 'deleteLines'] },
+              line: { type: 'integer', description: '1-based anchor line for insertBefore / insertAfter.' },
+              startLine: { type: 'integer', description: '1-based first line for replaceLines / deleteLines.' },
+              endLine: { type: 'integer', description: '1-based last line (inclusive) for replaceLines / deleteLines.' },
+              content: { type: 'string', description: 'Text to insert or replace with; required for every type except deleteLines. Pass real line breaks: the file EOL style is applied automatically.' },
+            },
+            required: ['type'],
+          },
+        },
+      },
+      required: ['path', 'expectedSha256', 'ops'],
+    },
+    promptNotes: [
+      'Use patch_file for large files: it carries only the delta, so the file body never has to pass through the conversation.',
+      "Use type 'append' to add text at the end without inventing an anchor; the file's EOL style and trailing-newline state are preserved.",
+      'Line numbers refer to the version whose sha256 you pass: read the file (or the relevant range) first, and batch every edit to one file into a single ops array — separate patch_file calls on one file cannot be rebased onto each other, because a previous edit shifts the line numbers the next one would use. Within one ops array the order does not matter, so list hunks in whatever order you found them.',
+      'On an empty file only append works (there is no line to anchor on); use write_file mode=overwrite when you have the full content.',
+      'Anchor only on line numbers you actually saw in a read_file result for that version: when the read reported truncated: true, or you are reconstructing the file from memory of earlier steps, read the target range again first. A guessed line number that happens to be in range does not fail — it silently edits the wrong place.',
+      'patch_file calls on different files in one response run in parallel; each returns the new sha256 and totalLines, so you can keep patching without re-reading.',
+      'In the result, applied is how many ops actually ran, while added/removed are the line-level diff span between the old and new content: two hunks far apart report something like +8/-8 even when each changed a single line. Read applied for “how many ops”, and never treat added/removed as a change count.',
+      'An out-of-range line or two overlapping ranges fail the whole call without writing anything, so a rejected patch means your coordinates were wrong: re-read the region before retrying.',
     ],
   },
   {
@@ -547,8 +594,19 @@ export function isReadOnlyLocalAgentTool(name: string): boolean {
   return READ_ONLY_TOOL_NAMES.has(name)
 }
 
-/** 写盘工具：按目标文件分组执行；不同文件并发，同文件编辑在组内串行。 */
-const PARALLEL_WRITE_TOOL_NAMES = new Set(['write_file', 'replace_in_file'])
+/**
+ * 写盘工具：按目标文件分组执行；不同文件并发，同文件编辑在组内串行。
+ * 三个写工具都带 expectedSha256 且只改自己那一个路径，所以不同文件的写可以真并发。
+ */
+const PARALLEL_WRITE_TOOL_NAMES = new Set(['write_file', 'replace_in_file', 'patch_file'])
+
+/**
+ * 组内可沿用前一次落盘 sha 继续叠加的工具。只有 replace_in_file。
+ * 它按文本锚点定位，同文件多处编辑叠加后仍然对齐；patch_file 用的是行号，
+ * 前一次编辑一旦改变行数，后一次的坐标就错位——那会静静地改错行。
+ * 所以同文件多个 patch_file 不进组，退回串行：第二个调用以 FILE_CHANGED 明确失败。
+ */
+const REBASABLE_WRITE_TOOL_NAMES = new Set(['replace_in_file'])
 
 type ParallelWriteCall = { name: string; path: string; expectedSha256: string }
 
@@ -579,6 +637,7 @@ export type LocalAgentParallelPlan = { mode: 'read-only' } | { mode: 'writes'; g
  * 同一轮是否可并发，以及写盘调用如何分组。
  * 同文件的多处 replace_in_file 基于同一基线（expectedSha256 相同）时可同批提交：
  * 组内按顺序在前一次结果上继续应用，不同文件之间真正并发。
+ * patch_file 可参与分组（不同文件并发），但同文件多调用必须是 REBASABLE_WRITE_TOOL_NAMES 里的工具。
  */
 export function planLocalAgentToolCalls(toolCalls: ReadonlyArray<{ name: string; arguments: string }>): LocalAgentParallelPlan | null {
   if (toolCalls.length < 2) return null
@@ -597,8 +656,8 @@ export function planLocalAgentToolCalls(toolCalls: ReadonlyArray<{ name: string;
   for (const entry of byPath.values()) {
     if (entry.calls.length > 1) {
       const [first] = entry.calls
-      if (first.name !== 'replace_in_file' || !first.expectedSha256) return null
-      if (!entry.calls.every((call) => call.name === 'replace_in_file' && call.expectedSha256 === first.expectedSha256)) return null
+      if (!REBASABLE_WRITE_TOOL_NAMES.has(first.name) || !first.expectedSha256) return null
+      if (!entry.calls.every((call) => REBASABLE_WRITE_TOOL_NAMES.has(call.name) && call.expectedSha256 === first.expectedSha256)) return null
     }
     groups.push({ indexes: entry.indexes, baseSha: entry.calls.length > 1 ? entry.calls[0].expectedSha256 : '' })
   }

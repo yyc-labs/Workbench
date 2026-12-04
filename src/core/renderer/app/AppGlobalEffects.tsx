@@ -603,6 +603,18 @@ function LocalAgentEventsListener() {
   return null
 }
 
+/**
+ * 主进程送来的「去处理」目标（主窗口全局 Agents 页或独立 Agents 窗口）：先收进 store，
+ * 再由 Agents 页消费并切到对应项目的会话，保证页面未挂载/正在路由切换时目标不丢失。
+ */
+function AgentOpenThreadListener() {
+  const requestAgentOpenThread = useAppStore((s) => s.requestAgentOpenThread)
+
+  useEffect(() => window.electronAPI.onApprovalOpenThread(requestAgentOpenThread), [requestAgentOpenThread])
+
+  return null
+}
+
 function isAgentPath(pathname: string): boolean {
   return pathname === '/agents' || /^\/project\/[^/]+\/agent\/?$/.test(pathname)
 }
@@ -658,7 +670,7 @@ function ApprovalEventsListener() {
           actionLabel: t('localAgent.approval.toastAction'),
           actionVariant: 'primary',
           onAction: () => {
-            // 主进程决定落到已打开的独立 Agents 窗口，还是主窗口的项目 Agent 页。
+            // 主进程把独立 Agents 窗口或主窗口送到全局 Agents 页，并带上目标会话供页面打开。
             void window.electronAPI.openApprovalTarget(approvalTarget(event.request))
           },
         })
@@ -723,6 +735,7 @@ export function AppGlobalEffects() {
       <TranscriptImportListener />
       <RuntimeStateListener />
       <LocalAgentEventsListener />
+      <AgentOpenThreadListener />
       <ApprovalEventsListener />
       <TaskbarAttentionSync />
       <SessionPoller />

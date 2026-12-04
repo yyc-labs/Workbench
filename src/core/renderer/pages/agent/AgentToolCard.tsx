@@ -15,6 +15,7 @@ const TOOL_ICONS = {
   search_text: Search,
   write_file: PencilLine,
   replace_in_file: PencilLine,
+  patch_file: PencilLine,
   run_command: Terminal,
   run_subagent: Bot,
   update_plan: ListTodo,

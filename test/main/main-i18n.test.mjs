@@ -14,6 +14,7 @@ const REQUIRED_MAIN_KEYS = [
   'localAgent.search.limited',
   'localAgent.search.summary',
   'localAgent.stall.nudgeStalled',
+  'localAgent.stall.nudgeLast',
   'localAgent.stall.nudgeRepeat',
   'localAgent.stall.stopped',
   'localAgent.stall.nudgePlan',

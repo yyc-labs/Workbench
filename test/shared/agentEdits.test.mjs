@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -114,6 +115,122 @@ test('write_file overwrite rejects stale sha with FILE_CHANGED', async () => {
   const result = await attempt(dir, 'write_file', { path: 'src/f.ts', content: 'v3\n', mode: 'overwrite', expectedSha256: read.data.sha256 })
   assert.equal(result.ok, false)
   assert.equal(result.code, 'FILE_CHANGED')
+})
+
+test('read_file reports the disk-bytes sha256, not a re-encoded text hash', async () => {
+  const dir = makeProject()
+  const bomFile = path.join(dir, 'bom.txt')
+  fs.writeFileSync(bomFile, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('hello\n', 'utf8')]))
+  const read = await run(dir, 'read_file', { path: 'bom.txt' })
+  assert.equal(read.data.sha256, createHash('sha256').update(fs.readFileSync(bomFile)).digest('hex'))
+  assert.equal(read.data.content, 'hello\n', 'BOM stays out of the text the model sees')
+  assert.equal(read.data.totalLines, 1)
+  // 写回保留 BOM，且回执 sha 与落盘字节一致（撤销/drift 回读同一坐标系）。
+  const edited = await attempt(dir, 'replace_in_file', { path: 'bom.txt', oldText: 'hello', newText: 'HELLO', expectedSha256: read.data.sha256 })
+  assert.equal(edited.ok, true)
+  const bytes = fs.readFileSync(bomFile)
+  assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf])
+  assert.equal(bytes.toString('utf8').slice(1), 'HELLO\n')
+  assert.equal(edited.data.sha256, createHash('sha256').update(bytes).digest('hex'))
+  assert.equal(edited.change.afterSha, edited.data.sha256)
+})
+
+test('non-UTF-8 files are rejected instead of being written back as U+FFFD', async () => {
+  const dir = makeProject()
+  // 'hello 中文\n' 的 GBK 编码：按 UTF-8 解读会变成替换字符。
+  const gbk = Buffer.from([0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x20, 0xd6, 0xd0, 0xce, 0xc4, 0x0a])
+  const target = path.join(dir, 'legacy.txt')
+  fs.writeFileSync(target, gbk)
+  const read = await attempt(dir, 'read_file', { path: 'legacy.txt' })
+  assert.equal(read.ok, false)
+  assert.equal(read.code, 'UNSUPPORTED_ENCODING')
+  // 任何写工具都不会落到这个文件上：字节必须原样保留。
+  const write = await attempt(dir, 'write_file', { path: 'legacy.txt', content: 'x', mode: 'overwrite', expectedSha256: 'whatever' })
+  assert.equal(write.code, 'UNSUPPORTED_ENCODING')
+  assert.deepEqual([...fs.readFileSync(target)], [...gbk])
+})
+
+test('replace_in_file tolerates LF oldText in a CRLF file and writes CRLF', async () => {
+  const dir = makeProject()
+  const target = path.join(dir, 'crlf.txt')
+  fs.writeFileSync(target, 'alpha\r\nbeta\r\ngamma\r\n')
+  const read = await run(dir, 'read_file', { path: 'crlf.txt' })
+  const result = await attempt(dir, 'replace_in_file', { path: 'crlf.txt', expectedSha256: read.data.sha256, oldText: 'alpha\nbeta', newText: 'ALPHA\nBETA' })
+  assert.equal(result.ok, true)
+  assert.equal(result.data.eol, 'CRLF')
+  // 新内容跟着文件走 CRLF，未触碰的行字节不变，也就不会出现混合行尾。
+  assert.equal(fs.readFileSync(target, 'utf8'), 'ALPHA\r\nBETA\r\ngamma\r\n')
+})
+
+test('write_file overwrite keeps CRLF instead of flipping every line', async () => {
+  const dir = makeProject()
+  const target = path.join(dir, 'win.txt')
+  fs.writeFileSync(target, 'one\r\ntwo\r\n')
+  const read = await run(dir, 'read_file', { path: 'win.txt' })
+  const written = await attempt(dir, 'write_file', { path: 'win.txt', content: 'one\ntwo\nthree\n', mode: 'overwrite', expectedSha256: read.data.sha256 })
+  assert.equal(written.ok, true)
+  assert.equal(fs.readFileSync(target, 'utf8'), 'one\r\ntwo\r\nthree\r\n')
+  assert.equal(written.data.sha256, createHash('sha256').update(fs.readFileSync(target)).digest('hex'))
+})
+
+test('read_file counts real lines, keeps trailing newlines and refuses a startLine past the end', async () => {
+  const dir = makeProject()
+  await seed(dir, 'lines.txt', 'a\nb\nc\n')
+  const read = await run(dir, 'read_file', { path: 'lines.txt' })
+  assert.equal(read.data.totalLines, 3)
+  // content 仍带尾随换行：读回来的内容可以原样写回。
+  assert.equal(read.data.content, 'a\nb\nc\n')
+  const tail = await run(dir, 'read_file', { path: 'lines.txt', tail: true, count: 2 })
+  assert.equal(tail.data.startLine, 2)
+  assert.equal(tail.data.content, 'b\nc\n')
+  const past = await attempt(dir, 'read_file', { path: 'lines.txt', startLine: 10 })
+  assert.equal(past.code, 'INVALID_ARGS')
+})
+
+test('read_file reports an empty file as zero lines', async () => {
+  const dir = makeProject()
+  const created = await run(dir, 'write_file', { path: 'empty.txt', content: '', mode: 'create' })
+  assert.equal(created.ok, true)
+  const read = await run(dir, 'read_file', { path: 'empty.txt' })
+  assert.equal(read.data.totalLines, 0)
+  assert.equal(read.data.content, '')
+})
+
+test('a patch reports the sha256 of what actually landed on disk', async () => {
+  const dir = makeProject()
+  await seed(dir, 'src/p.ts', 'one\ntwo\nthree\n')
+  const read = await run(dir, 'read_file', { path: 'src/p.ts' })
+  const patched = await attempt(dir, 'patch_file', { path: 'src/p.ts', expectedSha256: read.data.sha256, ops: [{ type: 'replaceLines', startLine: 2, endLine: 2, content: 'TWO' }] })
+  assert.equal(patched.ok, true)
+  const bytes = fs.readFileSync(path.join(dir, 'src', 'p.ts'))
+  assert.equal(patched.data.sha256, createHash('sha256').update(bytes).digest('hex'))
+  assert.equal(patched.data.totalLines, 3)
+  // 回执的 sha 能直接当下一次写入的 expectedSha256。
+  const reread = await run(dir, 'read_file', { path: 'src/p.ts' })
+  assert.equal(reread.data.sha256, patched.data.sha256)
+})
+
+test('a patch reports the op count separately from the diff span', async () => {
+  const dir = makeProject()
+  // 10 行文件只改第 2、9 行：applied 是 2，但 added/removed 是首尾裁剪后的跨度 8/8。
+  const lines = Array.from({ length: 10 }, (_, index) => `L${index + 1}`).join('\n')
+  await seed(dir, 'span.txt', `${lines}\n`)
+  const read = await run(dir, 'read_file', { path: 'span.txt' })
+  const patched = await attempt(dir, 'patch_file', {
+    path: 'span.txt',
+    expectedSha256: read.data.sha256,
+    ops: [
+      { type: 'replaceLines', startLine: 2, endLine: 2, content: 'L2-changed' },
+      { type: 'replaceLines', startLine: 9, endLine: 9, content: 'L9-changed' },
+    ],
+  })
+  assert.equal(patched.ok, true)
+  assert.equal(patched.data.applied, 2)
+  // added/removed 衡量的是改动跨度，不是改动行数（更不是 op 数量）。
+  assert.equal(patched.data.added, 8)
+  assert.equal(patched.data.removed, 8)
+  const after = await run(dir, 'read_file', { path: 'span.txt' })
+  assert.equal(after.data.content, 'L1\nL2-changed\nL3\nL4\nL5\nL6\nL7\nL8\nL9-changed\nL10\n')
 })
 
 test('rg args toggle fixed-strings, regex and files-only', () => {

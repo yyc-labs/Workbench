@@ -38,14 +38,11 @@ import type { BuiltinToolResult } from './tools/file-tools'
 import type { AgentImageAccess } from './tools/image-tools'
 import { isReadOnlyLocalAgentTool, type OpenAiToolDefinition, planLocalAgentToolCalls } from './tools/specs'
 
-/** 护栏：连续多少步没有任何写盘或命令，判定为无进展。 */
-const STALL_STEP_LIMIT = 8
+/** 护栏：连续无进展（没有写盘或命令）到这些步数时提醒模型。第一档语气轻、第二档收紧，两档都进模型上下文；用完本轮不再提醒，也不中断。 */
+const STALL_NUDGE_STEPS: readonly number[] = [15, 30]
 
 /** 读取/搜索类调用重复到第几次给一条轻提示（不打断运行）。 */
 const REPEAT_NUDGE_AT = 3
-
-/** 停滞提醒次数上限；超过后强制收尾。 */
-const MAX_NUDGES = 2
 
 /** usage 对象通常很小；异常大的自定义字段只留键名，避免日志行膨胀。 */
 const MAX_RAW_USAGE_CHARS = 4_096
@@ -250,7 +247,7 @@ function trimMessages(messages: LlmChatMessage[], maxChars: number): LlmChatMess
 }
 
 function safeArgsPreview(name: string, raw: string): string {
-  if (name === 'write_file' || name === 'replace_in_file') return '[file content omitted]'
+  if (name === 'write_file' || name === 'replace_in_file' || name === 'patch_file') return '[file content omitted]'
   return raw.slice(0, 2_000)
 }
 
@@ -763,6 +760,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         try {
           const args = parseToolArguments(call.arguments)
           // 同文件组内后续编辑沿用前一次落盘的 sha，模型原始参数仍保持基线不变。
+          // 只对 replace_in_file生效：它靠文本锚点定位，叠加后仍对齐；
+          // patch_file 用行号，前一次编辑改变行数后坐标会错位，所以它不进同文件组（见 REBASABLE_WRITE_TOOL_NAMES）。
           if (expectedShaOverride && call.name === 'replace_in_file') args.expectedSha256 = expectedShaOverride
           if (call.name === 'ask_user' && options.allowAskUser === false) {
             throw new AgentToolError('REJECTED', 'sub-agents cannot ask the user directly; stop and put the question and candidate options in your final report so the parent agent can ask')
@@ -1008,7 +1007,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       // 工具结果已全部回填：这是注入 steering 的协议安全点（下一轮请求前消费）。
       options.setPhase?.('awaiting-interjection')
 
-      // 护栏：撤掉步数上限后，只读循环没有别的代价出口，这里给它一个自动出口。
+      // 护栏：撤掉步数上限后，只读循环没有任何代价出口；这里给它两次提醒，但不自行中断。
       const productive = toolCalls.some((call) => !isReadOnlyLocalAgentTool(call.name))
       stalledSteps = productive ? 0 : stalledSteps + 1
       // 重复只监视读取/搜索：重复点击、输入等页面交互可能是正常操作，不参与护栏。
@@ -1035,18 +1034,14 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         })
       }
 
-      if (stalledSteps >= STALL_STEP_LIMIT) {
-        await options.journal('guardrail.hit', { step, stalledSteps, nudgeCount })
-        if (nudgeCount >= MAX_NUDGES) {
-          await options.journal('run.stalled', { step, stalledSteps })
-          await options.emitMessage({ id: `system-stall-${Date.now()}`, role: 'system', content: translateMain(options.locale, 'localAgent.stall.stopped', { step: String(step) }), at: Date.now() })
-          await options.setStatus('stalled', { step })
-          return 'stalled'
-        }
+      // 提醒阶梯按累计无进展步数走：第 15 步轻提醒一次、第 30 步再收紧提醒一次，两档都进模型上下文，之后本轮不再提醒，运行继续。
+      const nextNudgeAt = STALL_NUDGE_STEPS[nudgeCount]
+      if (nextNudgeAt !== undefined && stalledSteps >= nextNudgeAt) {
         nudgeCount += 1
-        // 提醒后重新给一个完整窗口，避免刚提醒就再触发。
-        stalledSteps = 0
-        const nudgeBase = translateMain(options.locale, 'localAgent.stall.nudgeStalled', { steps: String(STALL_STEP_LIMIT) })
+        await options.journal('guardrail.hit', { step, stalledSteps, nudgeCount })
+        const lastNudge = nudgeCount >= STALL_NUDGE_STEPS.length
+        // 两档只调语气：第一档提醒「信息够了就收敛」，第二档才要求动手或说清卡点。
+        const nudgeBase = translateMain(options.locale, lastNudge ? 'localAgent.stall.nudgeLast' : 'localAgent.stall.nudgeStalled', { steps: String(nextNudgeAt) })
         // 有公开计划时提醒引用未完成项，把模型拉回计划而不是自由发挥。
         const unfinished = currentPlan().filter((item) => item.status !== 'done')
         const nudge =

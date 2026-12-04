@@ -17,6 +17,10 @@ type AgentsWorkspaceSidebarProps = {
   selectedThreadId: string | null
   /** 项目行右侧的悬浮「新对话」：在该项目下开新会话。 */
   onNewChatInProject?: (projectId: string) => void
+  /** 右键项目行：打开该项目在首页项目卡上的右键卡片（独立工作区窗口同样可用）。 */
+  onProjectContextMenu?: (project: ProjectInfo, position: { x: number; y: number }) => void
+  /** 右键会话行：卡片跟着会话所属项目走。 */
+  onThreadContextMenu?: (thread: LocalAgentThreadSummary, position: { x: number; y: number }) => void
   onNewChat: () => void
   onOpenThread: (thread: LocalAgentThreadSummary) => void
   onOpenDemo?: () => void
@@ -26,7 +30,23 @@ type AgentsWorkspaceSidebarProps = {
   onSearch?: () => void
 }
 
-export function AgentsWorkspaceSidebar({ mode = 'global', projects = [], threads, currentProjectId = null, selectedThreadId, onNewChatInProject, onNewChat, onOpenThread, onOpenDemo, demoActive = false, demoRunning = false, onOpenSettings, onSearch }: AgentsWorkspaceSidebarProps) {
+export function AgentsWorkspaceSidebar({
+  mode = 'global',
+  projects = [],
+  threads,
+  currentProjectId = null,
+  selectedThreadId,
+  onNewChatInProject,
+  onProjectContextMenu,
+  onThreadContextMenu,
+  onNewChat,
+  onOpenThread,
+  onOpenDemo,
+  demoActive = false,
+  demoRunning = false,
+  onOpenSettings,
+  onSearch,
+}: AgentsWorkspaceSidebarProps) {
   const { t } = useI18n()
   const isGlobal = mode === 'global'
 
@@ -85,7 +105,7 @@ export function AgentsWorkspaceSidebar({ mode = 'global', projects = [], threads
           <div className="shrink-0">
             <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.recent')}</div>
             <div className="max-h-[248px] overflow-y-auto">
-              <AgentHistoryList threads={recentThreads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} projectNameOf={projectNameOf} emptyText={t('localAgent.noChats')} />
+              <AgentHistoryList threads={recentThreads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} projectNameOf={projectNameOf} emptyText={t('localAgent.noChats')} onThreadContextMenu={onThreadContextMenu} />
             </div>
           </div>
 
@@ -100,7 +120,15 @@ export function AgentsWorkspaceSidebar({ mode = 'global', projects = [], threads
                   const busy = threads.some((thread) => thread.projectId === project.id && (thread.status === 'running' || thread.status === 'waiting-approval'))
                   return (
                     <div key={project.id}>
-                      <div className={`group/project relative flex items-center rounded-[10px] transition-colors ${selected ? 'bg-[color:var(--color-accent)]/70' : 'hover:bg-[color:var(--color-accent)]/50'}`}>
+                      <div
+                        className={`group/project relative flex items-center rounded-[10px] transition-colors ${selected ? 'bg-[color:var(--color-accent)]/70' : 'hover:bg-[color:var(--color-accent)]/50'}`}
+                        onContextMenu={(event) => {
+                          if (!onProjectContextMenu) return
+                          event.preventDefault()
+                          event.stopPropagation()
+                          onProjectContextMenu(project, { x: event.clientX, y: event.clientY })
+                        }}
+                      >
                         <button type="button" onClick={() => toggleProject(project.id)} aria-expanded={expanded} className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] py-1.5 pl-2 pr-8 text-left">
                           <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
                           <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--color-foreground)]">{projectDisplayName(project)}</span>
@@ -126,7 +154,11 @@ export function AgentsWorkspaceSidebar({ mode = 'global', projects = [], threads
                       </div>
                       {expanded ? (
                         <div className="mb-1 pl-5">
-                          {projectThreads.length > 0 ? <AgentHistoryList threads={projectThreads.slice(0, 6)} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} compact /> : <div className="px-2 py-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.noChats')}</div>}
+                          {projectThreads.length > 0 ? (
+                            <AgentHistoryList threads={projectThreads.slice(0, 6)} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} compact onThreadContextMenu={onThreadContextMenu} />
+                          ) : (
+                            <div className="px-2 py-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.noChats')}</div>
+                          )}
                         </div>
                       ) : null}
                     </div>
@@ -141,7 +173,7 @@ export function AgentsWorkspaceSidebar({ mode = 'global', projects = [], threads
         <div className="flex min-h-0 flex-1 flex-col px-2 pb-2">
           <div className="shrink-0 px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.recent')}</div>
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <AgentHistoryList threads={threads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} emptyText={t('localAgent.noChats')} />
+            <AgentHistoryList threads={threads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} emptyText={t('localAgent.noChats')} onThreadContextMenu={onThreadContextMenu} />
           </div>
         </div>
       )}

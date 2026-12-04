@@ -10,7 +10,7 @@ const { localAgentMessages } = loadTsModule('src/core/renderer/i18n/messages/loc
 test('tool specs have unique names and every app tool is registered', () => {
   const names = LOCAL_AGENT_TOOL_SPECS.map((spec) => spec.name)
   assert.equal(new Set(names).size, names.length)
-  for (const name of ['list_files', 'read_file', 'read_image', 'search_text', 'write_file', 'replace_in_file', 'run_command', 'ask_user', 'app_git_diff', 'app_read_requirement', 'app_search_transcripts', 'app_list_run_tasks', 'app_start_run_task', 'app_stop_run_task', 'app_get_run_task_output']) {
+  for (const name of ['list_files', 'read_file', 'read_image', 'search_text', 'write_file', 'replace_in_file', 'patch_file', 'run_command', 'ask_user', 'app_git_diff', 'app_read_requirement', 'app_search_transcripts', 'app_list_run_tasks', 'app_start_run_task', 'app_stop_run_task', 'app_get_run_task_output']) {
     assert.ok(names.includes(name), `missing tool spec: ${name}`)
   }
 })
@@ -70,6 +70,48 @@ test('every tool descriptor has a title and description in both locales', () => 
       assert.ok(entry.description?.trim(), `${locale} is missing localAgent.tools.${descriptor.name}.description`)
     }
   }
+})
+
+test('patch_file joins the write grouping so different files run in parallel', () => {
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'patch_file', arguments: '{"path":"src/a.ts","expectedSha256":"base","ops":[{"type":"append","content":"x"}]}' },
+      { name: 'write_file', arguments: '{"path":"src/b.ts","content":"b","mode":"create"}' },
+    ]),
+    true,
+  )
+  assert.deepEqual(
+    planLocalAgentToolCalls([
+      { name: 'patch_file', arguments: '{"path":"src/a.ts","expectedSha256":"base","ops":[{"type":"append","content":"x"}]}' },
+      { name: 'patch_file', arguments: '{"path":"src/b.ts","expectedSha256":"other","ops":[{"type":"append","content":"y"}]}' },
+    ]),
+    {
+      mode: 'writes',
+      groups: [
+        { indexes: [0], baseSha: '' },
+        { indexes: [1], baseSha: '' },
+      ],
+    },
+  )
+})
+
+test('two patch_file calls on one file stay serial instead of shifting line numbers', () => {
+  // patch 的坐标是行号：同文件叠加后行号会错位，所以必须退回串行，让第二个调用以 FILE_CHANGED 明确失败。
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'patch_file', arguments: '{"path":"src/a.ts","expectedSha256":"base","ops":[{"type":"append","content":"x"}]}' },
+      { name: 'patch_file', arguments: '{"path":"./src/a.ts","expectedSha256":"base","ops":[{"type":"deleteLines","startLine":1,"endLine":2}]}' },
+    ]),
+    false,
+  )
+  // 也不能靠同组的 replace_in_file 重算基线：patch 的行号依然基于旧版本。
+  assert.equal(
+    canRunLocalAgentToolCallsInParallel([
+      { name: 'patch_file', arguments: '{"path":"src/a.ts","expectedSha256":"base","ops":[{"type":"append","content":"x"}]}' },
+      { name: 'replace_in_file', arguments: '{"path":"src/a.ts","expectedSha256":"base","oldText":"a","newText":"b"}' },
+    ]),
+    false,
+  )
 })
 
 test('read-only batches and write batches run in parallel', () => {

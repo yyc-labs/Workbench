@@ -182,8 +182,9 @@ export function DocxQuickPreviewView({ data, relativePath, reloadKey, onRetry, o
     setIsLoading(true)
 
     void renderDocxIntoElement(docxData, canvas)
-      .then(() => {
-        if (cancelled) return
+      .then((committed) => {
+        // committed=false：本次渲染已被更新的请求（换文件/刷新）取代，由那一次负责收尾。
+        if (cancelled || !committed) return
         setIsLoading(false)
         applyFitZoom()
       })

@@ -28,7 +28,7 @@ test('only read-only tools are eligible for parallel execution', () => {
   for (const name of ['list_files', 'read_file', 'search_text', 'app_git_diff', 'app_read_requirement', 'app_search_transcripts']) {
     assert.equal(isReadOnlyLocalAgentTool(name), true, name)
   }
-  for (const name of ['write_file', 'replace_in_file', 'run_command', 'unknown_tool']) {
+  for (const name of ['write_file', 'replace_in_file', 'patch_file', 'run_command', 'unknown_tool']) {
     assert.equal(isReadOnlyLocalAgentTool(name), false, name)
   }
 })

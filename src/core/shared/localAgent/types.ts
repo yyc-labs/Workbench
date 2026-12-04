@@ -690,6 +690,7 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'run_subagent', source: 'builtin', available: true, parallelizable: true },
   { name: 'write_file', source: 'builtin', available: true },
   { name: 'replace_in_file', source: 'builtin', available: true },
+  { name: 'patch_file', source: 'builtin', available: true },
   { name: 'delete_file', source: 'builtin', available: true },
   { name: 'run_command', source: 'builtin', available: true, requiresApproval: true },
   { name: 'app_read_requirement', source: 'app', available: true, parallelizable: true },

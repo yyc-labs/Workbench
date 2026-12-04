@@ -1328,17 +1328,9 @@ body.monaco-find-widget-control-hover .workbench-hover-container {
   height: var(--scrollbar-size);
 }
 
+/* 轨道保持完全透明：滚动条悬浮在内容之上，不再切出一条灰色条带 */
 *::-webkit-scrollbar-track {
-  background: var(--scrollbar-track);
-  border-radius: 999px;
-}
-
-*::-webkit-scrollbar-track:vertical {
-  margin-block: var(--scrollbar-edge-gap);
-}
-
-*::-webkit-scrollbar-track:horizontal {
-  margin-inline: var(--scrollbar-edge-gap);
+  background: transparent;
 }
 
 *::-webkit-scrollbar-thumb {

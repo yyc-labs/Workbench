@@ -10,9 +10,11 @@ type AgentHistoryListProps = {
   compact?: boolean
   /** 跨项目列表传入项目名后缀；同项目列表不传。 */
   projectNameOf?: (thread: LocalAgentThreadSummary) => string | null
+  /** 右键会话行：打开该会话所属项目的右键卡片。 */
+  onThreadContextMenu?: (thread: LocalAgentThreadSummary, position: { x: number; y: number }) => void
 }
 
-export function AgentHistoryList({ threads, selectedThreadId, onSelectThread, emptyText, compact = false, projectNameOf }: AgentHistoryListProps) {
+export function AgentHistoryList({ threads, selectedThreadId, onSelectThread, emptyText, compact = false, projectNameOf, onThreadContextMenu }: AgentHistoryListProps) {
   const { t, formatDateTime } = useI18n()
   if (threads.length === 0) {
     return <div className="px-3 py-2 text-[11px] text-[color:var(--color-muted-foreground)]">{emptyText ?? t('localAgent.noChats')}</div>
@@ -27,6 +29,15 @@ export function AgentHistoryList({ threads, selectedThreadId, onSelectThread, em
             type="button"
             aria-current={selected ? 'true' : undefined}
             onClick={() => onSelectThread(thread)}
+            onContextMenu={
+              onThreadContextMenu
+                ? (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    onThreadContextMenu(thread, { x: event.clientX, y: event.clientY })
+                  }
+                : undefined
+            }
             className={`group flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors ${selected ? 'bg-[color:var(--color-accent)]/70' : 'hover:bg-[color:var(--color-accent)]/50'}`}
           >
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${localAgentStatusDotClass(thread.status)}`} />

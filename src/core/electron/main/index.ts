@@ -742,24 +742,36 @@ function navigateMainWindow(pathname: string): void {
 }
 
 /**
+ * 把目标审批/提问会话送进某个窗口：页面还没挂载时不会丢，renderer 侧 store 会先收下，
+ * 由 Agents 页在挂载后消费并切到对应项目的会话。
+ */
+function sendApprovalOpenThread(targetWindow: BrowserWindow, target: LocalAgentOpenThreadRequest): void {
+  if (targetWindow.isDestroyed()) return
+  const send = () => {
+    if (!targetWindow.isDestroyed()) targetWindow.webContents.send(IPC.APPROVAL_OPEN_THREAD_EVENT, target)
+  }
+  if (targetWindow.webContents.isLoading()) {
+    targetWindow.webContents.once('did-finish-load', send)
+    return
+  }
+  send()
+}
+
+/**
  * 审批/提问的「去处理」路由：独立 Agents 窗口开着就聚焦并把目标会话送过去；
- * 否则回到主窗口——有项目走项目内 Agent 页，没有项目（demo/全局）走 /agents。
+ * 否则统一回到主窗口的全局 Agents 页，并把目标会话一起送过去——
+ * 项目内的会话也在全局页打开（跨项目切换由页面消费 target.projectId 完成），
+ * 不再只是把主窗口丢到项目 Agent 页却不定位到具体会话。
  */
 function routeApprovalTarget(target: LocalAgentOpenThreadRequest): void {
   const agentsWindow = appViewWindows.get('/agents')
   if (agentsWindow && !agentsWindow.isDestroyed()) {
     ensureWindowVisible(agentsWindow)
-    const send = () => {
-      if (!agentsWindow.isDestroyed()) agentsWindow.webContents.send(IPC.APPROVAL_OPEN_THREAD_EVENT, target)
-    }
-    if (agentsWindow.webContents.isLoading()) {
-      agentsWindow.webContents.once('did-finish-load', send)
-      return
-    }
-    send()
+    sendApprovalOpenThread(agentsWindow, target)
     return
   }
-  navigateMainWindow(target.projectId ? `/project/${target.projectId}/agent` : '/agents')
+  navigateMainWindow('/agents')
+  if (mainWindow) sendApprovalOpenThread(mainWindow, target)
 }
 
 function openMainWindowFromTray(): void {

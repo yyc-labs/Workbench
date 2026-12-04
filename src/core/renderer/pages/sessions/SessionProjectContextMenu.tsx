@@ -9,7 +9,7 @@ import { useAppStore } from '../../stores/appStore'
 
 const DEFAULT_AI_RUNTIME_PROFILE_OPTION_VALUE = '__default_ai_runtime_profile__'
 
-type SessionProjectContextTarget = Pick<ProjectInfo, 'id' | 'path' | 'pinned' | 'aiRuntimeProfileId' | 'cli'>
+export type SessionProjectContextTarget = Pick<ProjectInfo, 'id' | 'path' | 'pinned' | 'aiRuntimeProfileId' | 'cli'>
 
 /** 会话页 / Agent 页复用首页项目卡的右键菜单：状态 flag 与动作组装对齐 ProjectCard。 */
 export function SessionProjectContextMenu({

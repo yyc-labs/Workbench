@@ -39,7 +39,9 @@ export const localAgentMessages = {
         view: 'Show execution plan',
       },
       stall: {
-        nudgeStalled: 'You have spent {steps} steps reading and searching without changing anything. Stop re-reading files you already opened: make the edit now, or state plainly what is blocking you.',
+        nudgeStalled:
+          'You have spent {steps} steps reading and searching — normal for a large project. If you already have enough information, wrap up with the conclusion or start the edit; if something is still missing, say what you are looking for and keep reading; if the request itself is unclear, ask the user with ask_user.',
+        nudgeLast: 'Still nothing changed after {steps} steps. This is the last reminder for this run: either make the edit now, state the result or the blocker in one sentence, or ask the user with ask_user when the request is still unclear.',
         nudgeRepeat: 'You have called the same tool with the same arguments {times} times. That information is already in this conversation — decide from it and act instead of searching again.',
         stopped: 'Stopped after {step} steps: this run kept re-reading the project without making changes. Reply here with a narrower instruction to continue.',
         nudgePlan: 'Your published plan still has unfinished items: {items}. Continue with them or update the plan to match reality.',
@@ -368,6 +370,7 @@ The first two passes are read-only. Every write is checked against the sha256 ca
         search_text: { title: 'Search text', description: 'Exact text search with file/line hits.' },
         write_file: { title: 'Write file', description: 'Create or overwrite a file with a sha256 precondition.' },
         replace_in_file: { title: 'Replace in file', description: 'Replace one exact occurrence after a sha256 check.' },
+        patch_file: { title: 'Patch file', description: 'Append or edit by line number after a sha256 check, sending only the delta.' },
         delete_file: { title: 'Delete file', description: 'Delete one file or empty directory after a backup.' },
         run_command: { title: 'Run command', description: 'Run a shell command after user approval.' },
         ask_user: { title: 'Ask user', description: 'Ask the user to pick between readings when the request is ambiguous.' },
@@ -741,7 +744,8 @@ The first two passes are read-only. Every write is checked against the sha256 ca
         view: '查看执行计划',
       },
       stall: {
-        nudgeStalled: '你已经连续 {steps} 步只在读和搜，没有任何改动。不要再重读已经打开过的文件：现在就动手改，或者明确说清你被什么卡住了。',
+        nudgeStalled: '你已经连续 {steps} 步只在读和搜。大项目里这很正常：如果信息已经够了，就尽早给结论或动手改；还缺什么就说清在找什么、继续读也可以；要是读法本来就不清楚，就直接问用户（ask_user）。',
+        nudgeLast: '已经连续 {steps} 步没有任何改动。这是本次运行的最后一次提醒：要么现在动手改，要么一句话说清结论或卡在哪里，要么还不清楚就直接问用户（ask_user）。',
         nudgeRepeat: '你已经用相同的参数调用同一个工具 {times} 次。这些信息这轮对话里已经有了，请据此决定并动手，不要再检索。',
         stopped: '已在第 {step} 步停止：这次运行一直在重复读取项目内容而没有改动。在本对话里回一句更具体的指示即可继续。',
         nudgePlan: '你发布的计划还有未完成项：{items}。请继续执行，或更新计划以反映实际变化。',
@@ -1070,6 +1074,7 @@ The first two passes are read-only. Every write is checked against the sha256 ca
         search_text: { title: '搜文本', description: '按精确文本检索并返回文件行号。' },
         write_file: { title: '写文件', description: '带 sha256 前置校验地新建或覆盖文件。' },
         replace_in_file: { title: '替换文本', description: '校验 sha256 后替换唯一一处文本。' },
+        patch_file: { title: '局部补丁', description: '校验 sha256 后按行号追加或编辑，只传增量、不回传全文。' },
         delete_file: { title: '删除文件', description: '先备份再删除单个文件或空目录。' },
         run_command: { title: '执行命令', description: '经用户确认后执行终端命令。' },
         ask_user: { title: '询问用户', description: '需求有歧义时让用户从几种读法里选一个。' },

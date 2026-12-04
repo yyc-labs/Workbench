@@ -2,9 +2,10 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { TextDecoder } from 'node:util'
 import { isLikelyBinaryByExtension } from '../project-file/shared'
 import { gitWriteAllowed } from './file-access'
-import { AgentToolError, normalizeAgentRelativePath, sha256Text } from './path-utils'
+import { AgentToolError, countTextLines, normalizeAgentRelativePath, sha256Bytes } from './path-utils'
 
 export interface AgentExclusions {
   directories: string[]
@@ -123,22 +124,36 @@ export async function readTextState(projectPath: string, relativePath: string): 
   return await readTextStateFromTarget(target, relative)
 }
 
+/**
+ * 严格 UTF-8 解码（BOM 由 TextDecoder 去掉）：解码失败返回 null。
+ * 不能用 buffer.toString('utf8') 兜底——GBK 文件会被换成 U+FFFD，再原样写回就等于静默毁掉正文。
+ */
+function decodeUtf8Strict(buffer: Buffer): string | null {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+  } catch {
+    return null
+  }
+}
+
 async function readTextStateFromTarget(target: string, label: string): Promise<AgentTextState> {
   const stat = await fs.stat(target)
   if (!stat.isFile()) throw new AgentToolError('FILE_ERROR', `${label} is not a regular file`)
   if (stat.size > MAX_AGENT_TEXT_BYTES) throw new AgentToolError('TOO_LARGE', `${label} is larger than ${MAX_AGENT_TEXT_BYTES} bytes`)
   const buffer = await fs.readFile(target)
   if (buffer.includes(0)) throw new AgentToolError('UNSUPPORTED_FILE', `${label} is not a text file`)
-  const hadBom = buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
-  const content = buffer.toString('utf8')
-  const normalizedContent = hadBom && content.charCodeAt(0) === 0xfeff ? content.slice(1) : content
+  const content = decodeUtf8Strict(buffer)
+  if (content === null) {
+    throw new AgentToolError('UNSUPPORTED_ENCODING', `${label} is not valid UTF-8 text (it may be GBK/GB18030); convert it to UTF-8 with a script and run_command before reading or editing`, { path: label })
+  }
   return {
-    content: normalizedContent,
-    sha256: sha256Text(normalizedContent),
+    content,
+    // 磁盘字节哈希：BOM 与换行风格都算在内，读、写、撤销、drift 回读都在同一坐标系上。
+    sha256: sha256Bytes(buffer),
     mtimeMs: stat.mtimeMs,
     size: stat.size,
-    totalLines: normalizedContent.split('\n').length,
-    hadBom,
+    totalLines: countTextLines(content),
+    hadBom: buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf,
   }
 }
 
@@ -316,7 +331,7 @@ export type AgentDeleteProbe =
       content: string | null
       sha256: string | null
       lines: number
-      backupSkipped?: 'binary' | 'too-large' | 'link'
+      backupSkipped?: 'binary' | 'too-large' | 'link' | 'encoding'
     }
   | { kind: 'directory'; empty: boolean; entries: number; mtimeMs: number }
 
@@ -339,8 +354,14 @@ async function probeDeleteTarget(target: string): Promise<AgentDeleteProbe> {
   if (buffer.includes(0)) {
     return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, isSymlink: false, content: null, sha256: null, lines: 0, backupSkipped: 'binary' }
   }
-  const content = buffer.toString('utf8')
-  return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, isSymlink: false, content, sha256: sha256Text(content), lines: content.split('\n').length }
+  const decoded = decodeUtf8Strict(buffer)
+  if (decoded === null) {
+    // 非 UTF-8 文本无法安全备份（按文本写回会破坏原始字节），只能当不可撤销处理。
+    return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, isSymlink: false, content: null, sha256: sha256Bytes(buffer), lines: 0, backupSkipped: 'encoding' }
+  }
+  // 备份内容保留 BOM：撤销路径按原样写回，字节要与删除前一致。
+  const content = buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf ? `\uFEFF${decoded}` : decoded
+  return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, isSymlink: false, content, sha256: sha256Bytes(buffer), lines: countTextLines(content) }
 }
 
 /**

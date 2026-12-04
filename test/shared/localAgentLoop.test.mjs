@@ -98,25 +98,41 @@ test('finishes with the model reasoning when it returns neither text nor tool ca
   assert.equal(calls.length, 1)
 })
 
-test('nudges identical repeated calls twice and then stops the run', async () => {
+test('an identical repeated read call gets one notice and keeps the run going', async () => {
   const emitted = []
   const calls = stubChatCompletion((callNumber) => (callNumber <= 6 ? reply({ toolCalls: [{ id: `c${callNumber}`, name: 'app_git_diff', arguments: '{}' }] }) : reply({ content: 'done' })))
   const { options } = baseOptions({ emitMessage: async (message) => emitted.push(message) })
 
-  assert.equal(await runLocalAgentLoop(options), 'stalled')
-  assert.equal(calls.length, 5)
-  assert.equal(emitted.filter((message) => message.id.startsWith('system-stall-nudge')).length, 2)
-  assert.equal(emitted.filter((message) => message.role === 'system' && !message.id.startsWith('system-stall-nudge')).length, 1)
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  assert.equal(calls.length, 7)
+  // 同一指纹只提示一次，而且提示不打断运行。
+  assert.equal(emitted.filter((message) => message.id.startsWith('system-repeat-hint')).length, 1)
+  assert.equal(emitted.filter((message) => message.id.startsWith('system-stall')).length, 0)
 })
 
-test('nudges after eight read-only steps and stops on the third trigger', async () => {
+test('reminds the model at 15 steps softly and again at 30, then stays quiet', async () => {
   const emitted = []
-  const calls = stubChatCompletion((callNumber) => (callNumber <= 30 ? reply({ toolCalls: [{ id: `c${callNumber}`, name: 'app_git_diff', arguments: JSON.stringify({ files: callNumber }) }] }) : reply({ content: 'done' })))
+  const calls = stubChatCompletion((callNumber) => (callNumber <= 45 ? reply({ toolCalls: [{ id: `c${callNumber}`, name: 'app_git_diff', arguments: JSON.stringify({ files: callNumber }) }] }) : reply({ content: 'done' })))
   const { options } = baseOptions({ emitMessage: async (message) => emitted.push(message) })
 
-  assert.equal(await runLocalAgentLoop(options), 'stalled')
-  assert.equal(calls.length, 24)
-  assert.equal(emitted.filter((message) => message.id.startsWith('system-stall-nudge')).length, 2)
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  assert.equal(calls.length, 46)
+  const nudges = emitted.filter((message) => message.id.startsWith('system-stall-nudge'))
+  // 只提醒两次：第一档语气轻（允许继续读），第二档收紧并声明是本轮最后一次；之后不再提醒，也不中断运行。
+  assert.equal(nudges.length, 2)
+  assert.match(nudges[0].content, /keep reading/)
+  // 第一档也把「读法不清楚就问用户」列为出口。
+  assert.match(nudges[0].content, /ask_user/)
+  assert.match(nudges[1].content, /last reminder/)
+  // 第二档也给出「还不清楚就问用户」这个出口。
+  assert.match(nudges[1].content, /ask_user/)
+  const sent = calls
+    .at(-1)
+    .messages.map((message) => message.content ?? '')
+    .join('\n')
+  // 两档都进模型上下文，不是只给界面看的提示。
+  assert.ok(sent.includes('keep reading'), 'the first reminder must reach the model')
+  assert.ok(sent.includes('last reminder'), 'the second reminder must reach the model')
 })
 
 test('productive steps keep the no-progress counter from firing', async () => {

@@ -229,7 +229,8 @@ test('delete_file backs up text files, removes empty directories and refuses non
     assert.equal(deleted.change.scope, 'absolute')
     assert.equal(deleted.change.seq, 3)
     assert.equal(deleted.change.beforeSha !== null, true)
-    assert.equal(deleted.change.removed, 3)
+    // 行数口径与 read_file 一致：'line1\nline2\n' 是 2 行，不把结尾换行算成第三行。
+    assert.equal(deleted.change.removed, 2)
     assert.deepEqual(backups, [{ written: target, scope: 'absolute', backupContent: 'line1\nline2\n' }])
     assert.equal(fs.existsSync(target), false)
 

@@ -222,24 +222,82 @@ function paginateSections(container: HTMLElement): void {
   }
 }
 
-export async function renderDocxIntoElement(data: Uint8Array, container: HTMLElement): Promise<void> {
-  // 先清空容器（含上一次渲染遗留的样式节点），避免重复渲染时样式累积。
-  container.replaceChildren()
+/**
+ * 每个容器上的渲染队列。同一容器上的渲染串行落地，并且只有「最新一次」请求
+ * 允许把结果写进容器 —— docx-preview 的 renderAsync 会先 innerHTML 清空容器
+ * 再 append，一次晚到的旧渲染就会把当前文档整篇覆盖回上一份文档（切换 docx
+ * 时表现为「新文档显示后又被之前的覆盖」）。
+ */
+type ContainerRenderQueue = {
+  latestToken: number
+  tail: Promise<void>
+}
+
+const containerRenderQueues = new WeakMap<HTMLElement, ContainerRenderQueue>()
+
+/**
+ * 离屏暂存节点：渲染期间挂在容器内（继承容器的 CSS zoom 与样式作用域，
+ * 分页测量结果与最终落地一致），但不可见、不参与容器布局。
+ */
+function createStagingNode(): HTMLElement {
+  const staging = document.createElement('div')
+  staging.setAttribute('aria-hidden', 'true')
+  staging.style.cssText = 'position:absolute;top:0;left:0;visibility:hidden;pointer-events:none;'
+  return staging
+}
+
+async function renderIntoStaging(data: Uint8Array, container: HTMLElement, isLatest: () => boolean): Promise<void> {
   const { data: normalizedData, linePitchPt } = await preprocessDocx(data)
-  await renderAsync(normalizedData, container, container, {
-    inWrapper: true,
-    breakPages: true,
-  })
+  if (!isLatest()) return
 
-  if (linePitchPt != null) {
-    // 近似 Word 网格行距：只作用于没有显式行距的段落（docx-preview 会把
-    // w:spacing 写成内联 line-height，优先级更高，不受影响）。max() 保证
-    // 字号大于网格的大标题不会被固定行高压扁。需在分页测量前注入，
-    // 行高变化会影响元素高度与分页位置。
-    const style = document.createElement('style')
-    style.textContent = `.docx-wrapper section.docx p { line-height: max(${linePitchPt}pt, 1.15em); }`
-    container.append(style)
+  const staging = createStagingNode()
+  container.append(staging)
+  try {
+    await renderAsync(normalizedData, staging, staging, {
+      inWrapper: true,
+      breakPages: true,
+    })
+
+    if (linePitchPt != null) {
+      // 近似 Word 网格行距：只作用于没有显式行距的段落（docx-preview 会把
+      // w:spacing 写成内联 line-height，优先级更高，不受影响）。max() 保证
+      // 字号大于网格的大标题不会被固定行高压扁。需在分页测量前注入，
+      // 行高变化会影响元素高度与分页位置。
+      const style = document.createElement('style')
+      style.textContent = `.docx-wrapper section.docx p { line-height: max(${linePitchPt}pt, 1.15em); }`
+      staging.append(style)
+    }
+
+    paginateSections(staging)
+
+    // 渲染期间可能又来了更新的请求（换文件/刷新）：此时丢弃本次结果，
+    // 绝不碰容器，避免旧文档盖住已经上线的新文档。
+    if (!isLatest()) return
+    // 一次性原子换入：先清空上一次渲染遗留的节点（含样式节点），再放入新内容。
+    container.replaceChildren(...Array.from(staging.childNodes))
+  } finally {
+    staging.remove()
   }
+}
 
-  paginateSections(container)
+/** 渲染 DOCX 到容器。返回 false 表示本次结果已被更新的请求取代、未写进容器。 */
+export async function renderDocxIntoElement(data: Uint8Array, container: HTMLElement): Promise<boolean> {
+  const queue = containerRenderQueues.get(container) ?? { latestToken: 0, tail: Promise.resolve() }
+  containerRenderQueues.set(container, queue)
+  const token = queue.latestToken + 1
+  queue.latestToken = token
+  const isLatest = () => containerRenderQueues.get(container) === queue && queue.latestToken === token
+
+  const task = queue.tail.then(async () => {
+    // 排队期间已被更新的请求取代：直接丢弃，连解析都不必做。
+    if (!isLatest()) return false
+    await renderIntoStaging(data, container, isLatest)
+    return isLatest()
+  })
+  // 队列本身不能被单次渲染失败拖死，后续请求仍要能接着跑。
+  queue.tail = task.then(
+    () => undefined,
+    () => undefined,
+  )
+  return task
 }

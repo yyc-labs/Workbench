@@ -27,7 +27,7 @@ import { localAgentPendingKey, localAgentThreadKey } from '../../stores/appStore
 import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
 import { AgentsWorkspaceSidebar } from '../agents/AgentsWorkspaceSidebar'
 import { isOpenRequirementStatus } from '../requirements/requirementPage.utils'
-import { SessionProjectContextMenu } from '../sessions/SessionProjectContextMenu'
+import { SessionProjectContextMenu, type SessionProjectContextTarget } from '../sessions/SessionProjectContextMenu'
 import type { AgentApprovalPreset } from './AgentApprovalMode'
 import { AgentBrowserPill } from './AgentBrowserPill'
 import { AgentCapabilitiesDialog } from './AgentCapabilitiesDialog'
@@ -170,7 +170,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [railTab, setRailTab] = useAgentRightRailTab()
   const [undoBusy, setUndoBusy] = useState(false)
   const [compressingContext, setCompressingContext] = useState(false)
-  const [conversationMenu, setConversationMenu] = useState<{ x: number; y: number } | null>(null)
+  // 项目右键卡片：对话区域取当前会话所属项目，独立工作区侧栏取被右键的那一行。
+  const [projectMenu, setProjectMenu] = useState<{ project: SessionProjectContextTarget; position: { x: number; y: number } } | null>(null)
   // 输入框附件点击 → 右 rail 聚焦（文件预览 / 文件夹树内高亮），折叠时同时展开 rail。
   const [filesFocusRequest, setFilesFocusRequest] = useState<AgentWorkspaceFilesFocusRequest | null>(null)
   const [railExpandToken, setRailExpandToken] = useState(0)
@@ -640,9 +641,24 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     (event: ReactMouseEvent<HTMLDivElement>) => {
       if (!chatProject || event.defaultPrevented) return
       event.preventDefault()
-      setConversationMenu({ x: event.clientX, y: event.clientY })
+      setProjectMenu({ project: chatProject, position: { x: event.clientX, y: event.clientY } })
     },
     [chatProject],
+  )
+
+  // 侧栏项目行右键：卡片归属被点的那一行，而不是当前会话所在项目。
+  const handleSidebarProjectContextMenu = useCallback((project: SessionProjectContextTarget, position: { x: number; y: number }) => {
+    setProjectMenu({ project, position })
+  }, [])
+
+  // 侧栏会话行右键：项目行与会话行共用同一张卡片，会话行取该会话所属项目。
+  const handleSidebarThreadContextMenu = useCallback(
+    (thread: LocalAgentThreadSummary, position: { x: number; y: number }) => {
+      const project = projectById.get(thread.projectId)
+      if (!project) return
+      setProjectMenu({ project, position })
+    },
+    [projectById],
   )
 
   /** 右 rail 聚焦：文件直接预览，文件夹在树里展开并定位高亮。 */
@@ -887,6 +903,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             currentProjectId={currentProjectId}
             selectedThreadId={activeThread?.threadId ?? null}
             onNewChatInProject={handleNewChatInProject}
+            onProjectContextMenu={handleSidebarProjectContextMenu}
+            onThreadContextMenu={handleSidebarThreadContextMenu}
             onNewChat={handleNewChat}
             onOpenThread={handleSelectThread}
             onOpenDemo={startDemo}
@@ -896,7 +914,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             onSearch={focusSearch}
           />
         ) : (
-          <AgentsWorkspaceSidebar mode="project" threads={threads} selectedThreadId={activeThread?.threadId ?? null} onNewChat={handleNewChat} onOpenThread={handleSelectThread} onOpenSettings={openAgentSettings} />
+          <AgentsWorkspaceSidebar mode="project" threads={threads} selectedThreadId={activeThread?.threadId ?? null} onNewChat={handleNewChat} onOpenThread={handleSelectThread} onOpenSettings={openAgentSettings} onThreadContextMenu={handleSidebarThreadContextMenu} />
         )}
       </AgentWorkspaceSidebarFrame>
 
@@ -1079,16 +1097,16 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         ackToken={latestTurn?.summary.id.slice(0, 8)}
         busy={undoBusy}
       />
-      {chatProject && conversationMenu ? (
+      {projectMenu ? (
         <SessionProjectContextMenu
-          project={chatProject}
+          project={projectMenu.project}
           activePane="agent"
-          position={conversationMenu}
-          onClose={() => setConversationMenu(null)}
+          position={projectMenu.position}
+          onClose={() => setProjectMenu(null)}
           {...(isGlobal
             ? {
                 onOpenPane: (pane: string) => {
-                  void window.electronAPI.navigateMainWindow(`/project/${chatProject.id}/${pane}`)
+                  void window.electronAPI.navigateMainWindow(`/project/${projectMenu.project.id}/${pane}`)
                 },
               }
             : {})}
