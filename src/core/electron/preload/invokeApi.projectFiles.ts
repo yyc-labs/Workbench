@@ -42,6 +42,11 @@ export function createProjectFileInvokeApi() {
 
     readProjectFile: (projectPath: string, relativePath: string) => ipcRenderer.invoke(IPC.PROJECT_FILE_READ, projectPath, relativePath),
 
+    // 二进制预览：流式 URL（图片/音视频）与字节（PDF）。
+    prepareProjectFileBinaryStream: (projectPath: string, relativePath: string) => ipcRenderer.invoke(IPC.PROJECT_FILE_PREPARE_STREAM, projectPath, relativePath),
+
+    readProjectFileBinaryBytes: (projectPath: string, relativePath: string) => ipcRenderer.invoke(IPC.PROJECT_FILE_READ_BYTES, projectPath, relativePath),
+
     statProjectFile: (projectPath: string, relativePath: string) => ipcRenderer.invoke(IPC.PROJECT_FILE_STAT, projectPath, relativePath),
 
     writeProjectFile: (projectPath: string, relativePath: string, content: string, expectedMtimeMs?: number) => ipcRenderer.invoke(IPC.PROJECT_FILE_WRITE, projectPath, relativePath, content, expectedMtimeMs),

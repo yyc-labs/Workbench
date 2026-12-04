@@ -20,12 +20,12 @@ function post(message: LocalAgentWorkerToMain): void {
   parentPort?.postMessage(message)
 }
 
-/** app 工具在主进程执行：发请求并等待结果；带上调用方 run/thread 与浏览器 scope，供并发运行归属。 */
-function callAppTool(name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string }): Promise<LocalAgentAppToolResult> {
+/** app 工具在主进程执行：发请求并等待结果；带上调用方 run/thread、浏览器 scope 与子代理标记，供并发运行归属与能力隔离。 */
+function callAppTool(name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string; subagent?: boolean }): Promise<LocalAgentAppToolResult> {
   return new Promise<LocalAgentAppToolResult>((resolve) => {
     const callId = randomUUID()
     pendingAppToolCalls.set(callId, { resolve })
-    post({ type: 'app-tool-call', callId, runId: context.runId, threadId: context.threadId, ...(context.browserScopeId ? { browserScopeId: context.browserScopeId } : {}), name, args })
+    post({ type: 'app-tool-call', callId, runId: context.runId, threadId: context.threadId, ...(context.browserScopeId ? { browserScopeId: context.browserScopeId } : {}), ...(context.subagent ? { subagent: true } : {}), name, args })
   })
 }
 
@@ -136,6 +136,10 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
     }
     case 'approval-response': {
       runtime?.resolveApproval(message.approvalId, message.approved, message.remember, message.answers)
+      return
+    }
+    case 'rename': {
+      runtime?.rename(message.runId, message.title, message.locked)
       return
     }
     case 'app-tool-result': {

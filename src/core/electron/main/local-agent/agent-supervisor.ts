@@ -1,7 +1,7 @@
 import { type UtilityProcess, utilityProcess } from 'electron'
 import type { ApprovalRequest } from '../../../shared/approval/types'
 import type { LocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
-import type { LocalAgentCommandPolicySnapshot, LocalAgentInterjectionInput, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentRuntimeSettings, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
+import type { LocalAgentCommandPolicySnapshot, LocalAgentInterjectionInput, LocalAgentLifecycleHookEvent, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentRuntimeSettings, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
 import type { ApprovalService } from '../approval/approval-service'
 import { resolveSkillsRoot } from '../skill/skills-root'
 import type { LocalAgentAppToolExecutor, LocalAgentImageLimitUpdate, LocalAgentMainToWorker, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest, LocalAgentWorkerToMain } from './protocol'
@@ -56,6 +56,8 @@ export interface LocalAgentSupervisorDependencies {
   onRunTerminal?: (projectId: string, runId: string) => void
   /** 公共审批通道：worker 的审批请求经主进程广播给窗口并回收决定。 */
   approvals: ApprovalService
+  /** 生命周期钩子（提问/审批/终态）：由装配层转发到 Agent Hook 网关，不参与运行编排。 */
+  onLifecycleEvent?: (event: LocalAgentLifecycleHookEvent) => void
   /** app 工具在主进程执行，worker 通过消息代理调用。 */
   appTools: LocalAgentAppToolExecutor
   /** Approved shell commands: shell pool first, one-shot runner as fallback. */
@@ -146,11 +148,22 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
             dependencies.approvals.discard(approvalId)
           }
           scheduleIdleShutdown(handle)
-          if (released) dependencies.onRunTerminal?.(handle.projectId, runId)
+          if (released) {
+            dependencies.onRunTerminal?.(handle.projectId, runId)
+            dependencies.onLifecycleEvent?.({
+              kind: 'run-finished',
+              projectId: handle.projectId,
+              projectPath: handle.projectPath,
+              runId,
+              ...(message.event.threadId ? { threadId: message.event.threadId } : {}),
+              status: message.event.status,
+              error: message.event.error ?? null,
+            })
+          }
         }
         return
       case 'app-tool-call': {
-        const { callId, runId, threadId, browserScopeId, name, args } = message
+        const { callId, runId, threadId, browserScopeId, subagent, name, args } = message
         void dependencies.appTools
           .execute({
             projectId: handle.projectId,
@@ -158,6 +171,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
             runId,
             threadId,
             ...(browserScopeId ? { browserScopeId } : {}),
+            ...(subagent ? { subagent: true } : {}),
             name,
             args,
           })
@@ -181,6 +195,12 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       case 'approval-request': {
         const approval = message.approval
         handle.approvals.set(approval.id, approval)
+        dependencies.onLifecycleEvent?.({
+          kind: approval.kind === 'question' ? 'ask-user' : 'approval',
+          projectId: handle.projectId,
+          projectPath: handle.projectPath,
+          approval,
+        })
         void dependencies.approvals.request(approval).then((decision) => {
           handle.approvals.delete(approval.id)
           try {
@@ -417,6 +437,17 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     }
   }
 
+  /** 重命名同步给在跑的 worker：worker 内存摘要会反复落盘，不同步会把新标题盖掉。locked 透传用户命名/AI 命名，决定是否上锁。 */
+  function rename(projectId: string, runId: string, title: string, locked: boolean): void {
+    const handle = workers.get(projectId)
+    if (!handle) return
+    try {
+      handle.child.postMessage({ type: 'rename', runId, title, locked } satisfies LocalAgentMainToWorker)
+    } catch {
+      // worker 已退出：磁盘记录已由服务层写好。
+    }
+  }
+
   function cancel(projectId: string, runId: string): boolean {
     const handle = workers.get(projectId)
     if (!handle) return false
@@ -449,6 +480,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
   return {
     start,
     cancel,
+    rename,
     steer,
     applyPolicy,
     hasActiveRun,

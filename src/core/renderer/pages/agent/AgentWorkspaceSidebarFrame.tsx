@@ -24,6 +24,8 @@ type AgentWorkspaceSidebarFrameProps = {
   collapsedItems: (expand: () => void) => ReactNode
   /** 递增 token：外部动作（如点输入框附件）要求展开侧栏，例如在折叠态下打开右 rail 查看文件。 */
   expandToken?: number
+  /** 递增 token：外部动作要求收起侧栏（如再点一次已经展开的改动卡片）。 */
+  collapseToken?: number
   /** 折叠态变化回调：页面用它把折叠轨宽度让给覆盖在其下的内容（如对话轮次时间线）。 */
   onCollapsedChange?: (collapsed: boolean) => void
   children: ReactNode
@@ -33,7 +35,7 @@ type AgentWorkspaceSidebarFrameProps = {
  * Agent 工作区侧栏外壳：项目页与全局页共用同一套折叠/拖宽逻辑。
  * 展开时与内容区之间是悬浮分隔线（hover 浮出折叠钮，按住可拖），折叠时换成 72px 悬浮轨。
  */
-export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, minWidth, maxWidth, minRestWidth, expandToken = 0, onCollapsedChange, collapsedItems, children }: AgentWorkspaceSidebarFrameProps) {
+export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, minWidth, maxWidth, minRestWidth, expandToken = 0, collapseToken = 0, onCollapsedChange, collapsedItems, children }: AgentWorkspaceSidebarFrameProps) {
   const { t } = useI18n()
   const sidebar = useProjectSidebar({ pane, side, defaultWidth, minWidth, maxWidth, minRestWidth })
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -49,6 +51,11 @@ export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, 
     if (!expandToken) return
     sidebar.setCollapsed(false)
   }, [expandToken, sidebar.setCollapsed])
+
+  useEffect(() => {
+    if (!collapseToken) return
+    sidebar.setCollapsed(true)
+  }, [collapseToken, sidebar.setCollapsed])
 
   useEffect(() => {
     onCollapsedChange?.(sidebar.collapsed)

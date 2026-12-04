@@ -6,6 +6,7 @@ export function createFilePreviewInvokeApi() {
     selectFilePreview: () => ipcRenderer.invoke(IPC.FILE_PREVIEW_SELECT),
     readFilePreview: (filePath: string) => ipcRenderer.invoke(IPC.FILE_PREVIEW_READ, filePath),
     readFilePreviewBinary: (filePath: string) => ipcRenderer.invoke(IPC.FILE_PREVIEW_READ_BINARY, filePath),
+    prepareFilePreviewStream: (filePath: string) => ipcRenderer.invoke(IPC.FILE_PREVIEW_PREPARE_STREAM, filePath),
     writeFilePreview: (filePath: string, content: string, expectedMtimeMs: number) => ipcRenderer.invoke(IPC.FILE_PREVIEW_WRITE, filePath, content, expectedMtimeMs),
     openFilePreviewInSystem: (filePath: string) => ipcRenderer.invoke(IPC.FILE_PREVIEW_OPEN_SYSTEM, filePath),
     listFilePreviewHistory: () => ipcRenderer.invoke(IPC.FILE_PREVIEW_HISTORY_LIST),

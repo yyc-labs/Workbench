@@ -57,6 +57,9 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
   const [markdownMode, setMarkdownMode] = useState<MarkdownViewMode>('preview')
   const [markdownCopyStatus, setMarkdownCopyStatus] = useState<CopyStatus>('idle')
   const [htmlSource, setHtmlSource] = useState('')
+  /** 图片/音视频的 `yyc-file://` 流式地址；PDF 则单独持字节（pdfjs 需要整份文档）。 */
+  const [binarySourceUrl, setBinarySourceUrl] = useState<string | null>(null)
+  const [binaryPdfBytes, setBinaryPdfBytes] = useState<Uint8Array | null>(null)
   const previewScrollRef = useRef<HTMLDivElement | null>(null)
   const textViewerRef = useRef<MonacoTextViewerHandle | null>(null)
   /** 已定位过的 revealLine 令牌：避免无关重渲染/手动切视图时重复跳转。 */
@@ -80,15 +83,26 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
     let cancelled = false
     setState('loading')
     setErrorMessage('')
+    setBinarySourceUrl(null)
+    setBinaryPdfBytes(null)
     const startedAt = Date.now()
     console.log(`[file-preview:diag] read start ${relativePath}`)
     void window.electronAPI
       .readProjectFile(projectPath, relativePath)
-      .then((read) => {
+      .then(async (read) => {
         if (cancelled) return
         console.log(`[file-preview:diag] read end ${relativePath} +${Date.now() - startedAt}ms kind=${read.kind}`)
         setResult(read)
         if (read.kind === 'html') setHtmlSource(read.content)
+        // 二进制预览不再随读取返回 base64：媒体拿流式 URL，PDF 拿字节。
+        if (read.kind === 'image' || read.kind === 'video' || read.kind === 'audio') {
+          const stream = await window.electronAPI.prepareProjectFileBinaryStream(projectPath, relativePath)
+          if (!cancelled) setBinarySourceUrl(stream.url)
+        } else if (read.kind === 'pdf') {
+          const bytes = await window.electronAPI.readProjectFileBinaryBytes(projectPath, relativePath)
+          if (!cancelled) setBinaryPdfBytes(bytes.bytes)
+        }
+        if (cancelled) return
         setState('ready')
       })
       .catch((error) => {
@@ -183,17 +197,17 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
   }
 
   if (file.kind === 'image') {
-    const dataUrl = file.encoding === 'base64' ? `data:${file.mimeType ?? 'image/png'};base64,${file.content}` : ''
-    if (!dataUrl) return null
-    return <FileImageViewer src={dataUrl} projectPath={projectPath} relativePath={relativePath} monacoTheme={monacoTheme} />
+    if (!binarySourceUrl) return null
+    return <FileImageViewer src={binarySourceUrl} projectPath={projectPath} relativePath={relativePath} monacoTheme={monacoTheme} />
   }
 
-  if (file.kind === 'pdf' && file.encoding === 'base64') {
-    return <FilePdfViewer src={`data:${file.mimeType ?? 'application/pdf'};base64,${file.content}`} projectPath={projectPath} relativePath={relativePath} />
+  if (file.kind === 'pdf') {
+    if (!binaryPdfBytes) return null
+    return <FilePdfViewer bytes={binaryPdfBytes} projectPath={projectPath} relativePath={relativePath} />
   }
 
-  if ((file.kind === 'video' || file.kind === 'audio') && file.encoding === 'base64') {
-    return <FileMediaViewer dataUrl={`data:${file.mimeType ?? ''};base64,${file.content}`} kind={file.kind} projectPath={projectPath} relativePath={relativePath} />
+  if ((file.kind === 'video' || file.kind === 'audio') && binarySourceUrl) {
+    return <FileMediaViewer src={binarySourceUrl} kind={file.kind} projectPath={projectPath} relativePath={relativePath} />
   }
 
   if (file.kind === 'docx') {

@@ -2,6 +2,7 @@ import { ArrowLeft, Camera, FilePlus2, Maximize2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
 import { Tooltip } from '../../components/ui/tooltip'
+import { FileIcon } from '../../components/FileIcon'
 import { useI18n } from '../../i18n'
 import { endProjectPathDrag, writeProjectPathsToDataTransfer } from '../code/code.treeDrag'
 import { RequirementFilePreview } from '../requirements/RequirementFilePreview'
@@ -137,7 +138,7 @@ export function AgentOutputsList({ projectId, turns, selectedThreadId, onSelect,
               path={change.path}
               draggable={change.scope !== 'absolute'}
               tone="output"
-              icon={<FilePlus2 className="h-4 w-4 shrink-0 text-[color:var(--color-success)]" strokeWidth={1.7} />}
+              icon={<FileIcon path={change.path} className="h-[18px] w-[18px] shrink-0" />}
               onClick={() => onSelect(change)}
               trailing={<span className="text-[10px] tabular-nums text-[color:var(--color-success)]">+{change.added}</span>}
             />

@@ -27,8 +27,12 @@ const mainMessages = {
     feishu: {
       unknownProject: 'Unknown Project',
       waitingApproval: 'Waiting for Approval',
+      waitingAnswer: 'Waiting for Your Answer',
+      runFailed: 'Run Failed',
       sessionEnded: 'Session Ended',
       completed: 'Completed',
+      builtinAgent: 'Built-in Agent',
+      detailLabel: 'Detail',
       agentLabel: 'Agent',
       eventLabel: 'Event',
       timeLabel: 'Time',
@@ -72,6 +76,16 @@ const mainMessages = {
         fileWriteBody: 'The agent wants to write: {command}',
       },
     },
+    hooks: {
+      desktop: {
+        completedTitle: 'Agent task completed',
+        completedBody: '{project} finished the run.',
+        failedTitle: 'Agent run failed',
+        failedBody: '{project} failed: {error}',
+        cancelledTitle: 'Agent run stopped',
+        cancelledBody: '{project} was cancelled.',
+      },
+    },
     localAgent: {
       search: {
         limited: 'Showing first {shown} of {total} matches',
@@ -96,6 +110,9 @@ const mainMessages = {
         nudgePlan: 'Your published plan still has unfinished items: {items}. Continue with them or update the plan to match reality.',
         planOpenExit: 'The run finished but {count} plan item(s) are still open. Ask the agent to continue, or adjust the plan.',
         repeatHint: 'The agent repeated the same read/search call {times} times. This is only a notice — the run continues; interrupt it or add a more specific instruction if this is unintended.',
+      },
+      threadTitle: {
+        reminder: 'You have not named this conversation yet. Call app_set_thread_title once with a short title for the user goal (noun phrase, same language as the user, at most 30 characters), then continue. Do not call it again later in this conversation.',
       },
       revert: {
         notice: '[App note] The user reverted file changes from earlier runs:\n{lines}\nThose edits are no longer in the working tree. Re-read the affected files before assuming their previous content.',
@@ -149,8 +166,12 @@ const mainMessages = {
     feishu: {
       unknownProject: '未知项目',
       waitingApproval: '等待确认',
+      waitingAnswer: '等待你的回答',
+      runFailed: '运行失败',
       sessionEnded: '会话结束',
       completed: '已完成',
+      builtinAgent: '内置 Agent',
+      detailLabel: '内容',
       agentLabel: 'Agent',
       eventLabel: '事件',
       timeLabel: '时间',
@@ -194,6 +215,16 @@ const mainMessages = {
         fileWriteBody: 'Agent 想写入：{command}',
       },
     },
+    hooks: {
+      desktop: {
+        completedTitle: 'Agent 任务完成',
+        completedBody: '{project} 已完成本轮运行。',
+        failedTitle: 'Agent 运行失败',
+        failedBody: '{project} 失败：{error}',
+        cancelledTitle: 'Agent 运行已停止',
+        cancelledBody: '{project} 已取消。',
+      },
+    },
     localAgent: {
       search: {
         limited: '显示前 {shown} 条，共 {total} 条',
@@ -217,6 +248,9 @@ const mainMessages = {
         nudgePlan: '你发布的计划还有未完成项：{items}。请继续执行，或更新计划以反映实际变化。',
         planOpenExit: '运行已结束，但计划还有 {count} 项未完成。可以让它继续，或调整计划。',
         repeatHint: 'Agent 已连续 {times} 次用相同参数执行同一个读取/搜索操作。这里只做提示，不打断运行；如果不需要，可以停止或补充更具体的指示。',
+      },
+      threadTitle: {
+        reminder: '你还没有给这个会话命名。请先用 app_set_thread_title 按用户目标起一个简短标题（名词短语、与用户同语言、不超过 30 字），然后继续；本会话之后不要再调用。',
       },
       revert: {
         notice: '[应用提示] 用户已撤销之前运行的文件改动：\n{lines}\n这些改动已经不在工作区里了。在假设文件仍是之前的内容之前，请重新读取相关文件。',

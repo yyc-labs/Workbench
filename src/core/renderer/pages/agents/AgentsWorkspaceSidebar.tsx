@@ -7,6 +7,11 @@ import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { AgentHistoryList } from '../agent/AgentHistoryList'
+import { AgentStatusIndicator } from '../agent/AgentStatusIndicator'
+import { localAgentStatusLabelKey } from '../agent/agent.ui'
+
+/** 项目展开后默认只列最近几个会话，避免一展开就把整栏顶高；其余收在「显示全部」里。 */
+const PROJECT_THREAD_PREVIEW_LIMIT = 6
 
 type AgentsWorkspaceSidebarProps = {
   /** global = 跨项目工作区；project = 单个项目 Agent 页。两者共用同一套侧栏壳与列表。 */
@@ -75,6 +80,16 @@ export function AgentsWorkspaceSidebar({
       return next
     })
   }
+  // 展开项目里「显示全部会话」的项目；默认每个项目只露预览条数。
+  const [fullThreadProjects, setFullThreadProjects] = useState<Set<string>>(() => new Set())
+  const toggleFullThreads = (projectId: string) => {
+    setFullThreadProjects((previous) => {
+      const next = new Set(previous)
+      if (next.has(projectId)) next.delete(projectId)
+      else next.add(projectId)
+      return next
+    })
+  }
 
   // 与「最近项目」卡片同一口径：按最近打开倒序；默认就平铺全部项目。
   const sortedProjects = useMemo(() => sortProjectsByRecency(projects), [projects])
@@ -117,11 +132,14 @@ export function AgentsWorkspaceSidebar({
                   const selected = project.id === currentProjectId
                   const expanded = expandedProjects.has(project.id)
                   const projectThreads = threadsByProject.get(project.id) ?? []
-                  const busy = threads.some((thread) => thread.projectId === project.id && (thread.status === 'running' || thread.status === 'waiting-approval'))
+                  const showAllThreads = fullThreadProjects.has(project.id)
+                  // 「在跑」交给卡片闪光表达，不再额外点一个蓝点；只有等确认时才多一枚提醒环。
+                  const live = projectThreads.some((thread) => thread.status === 'running' || thread.status === 'retrying')
+                  const awaitingApproval = projectThreads.some((thread) => thread.status === 'waiting-approval')
                   return (
                     <div key={project.id}>
                       <div
-                        className={`group/project relative flex items-center rounded-[10px] transition-colors ${selected ? 'bg-[color:var(--color-accent)]/70' : 'hover:bg-[color:var(--color-accent)]/50'}`}
+                        className={`group/project relative flex items-center rounded-[10px] transition-colors ${live ? 'agent-project-live-card' : ''} ${selected ? 'bg-[color:var(--color-accent)]/70' : 'hover:bg-[color:var(--color-accent)]/50'}`}
                         onContextMenu={(event) => {
                           if (!onProjectContextMenu) return
                           event.preventDefault()
@@ -132,7 +150,11 @@ export function AgentsWorkspaceSidebar({
                         <button type="button" onClick={() => toggleProject(project.id)} aria-expanded={expanded} className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] py-1.5 pl-2 pr-8 text-left">
                           <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
                           <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--color-foreground)]">{projectDisplayName(project)}</span>
-                          {busy ? <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary" /> : null}
+                          {awaitingApproval ? (
+                            <span className="flex shrink-0 items-center justify-center" title={t(localAgentStatusLabelKey('waiting-approval'))}>
+                              <AgentStatusIndicator status="waiting-approval" className="h-4 w-4" />
+                            </span>
+                          ) : null}
                         </button>
                         {onNewChatInProject ? (
                           <Tooltip
@@ -155,7 +177,22 @@ export function AgentsWorkspaceSidebar({
                       {expanded ? (
                         <div className="mb-1 pl-5">
                           {projectThreads.length > 0 ? (
-                            <AgentHistoryList threads={projectThreads.slice(0, 6)} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} compact onThreadContextMenu={onThreadContextMenu} />
+                            <>
+                              {/* 展开全部时仍然限高，超出在组内滚动，避免一个项目把整栏顶穿。 */}
+                              <div className={showAllThreads ? 'max-h-[248px] overflow-y-auto' : undefined}>
+                                <AgentHistoryList threads={showAllThreads ? projectThreads : projectThreads.slice(0, PROJECT_THREAD_PREVIEW_LIMIT)} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} compact onThreadContextMenu={onThreadContextMenu} />
+                              </div>
+                              {projectThreads.length > PROJECT_THREAD_PREVIEW_LIMIT ? (
+                                <button
+                                  type="button"
+                                  className="mt-0.5 flex w-full items-center rounded-[10px] px-2 py-1 text-left text-[10px] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/50 hover:text-[color:var(--color-foreground)]"
+                                  aria-expanded={showAllThreads}
+                                  onClick={() => toggleFullThreads(project.id)}
+                                >
+                                  {showAllThreads ? t('localAgent.hideAllChats') : t('localAgent.showAllChats', { count: projectThreads.length - PROJECT_THREAD_PREVIEW_LIMIT })}
+                                </button>
+                              ) : null}
+                            </>
                           ) : (
                             <div className="px-2 py-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.noChats')}</div>
                           )}

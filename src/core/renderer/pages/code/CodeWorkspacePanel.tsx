@@ -4,14 +4,14 @@ import { shallow } from 'zustand/shallow'
 import type { ProjectFileContentMatch, ProjectFileNodeKind, ProjectFileReadResult, TranscriptFileReference } from '../../../shared/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import type { ProjectPanePreload } from '../../components/ProjectPaneTabs'
-import { SidebarGestureHost } from '../../components/SidebarGestureHost'
-import { openUrlPopoverItem, type UrlPopoverItem } from '../../components/UrlPopover'
-import { useI18n } from '../../i18n'
-import { useAppStore } from '../../stores/appStore'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
+import { SidebarGestureHost } from '../../components/SidebarGestureHost'
+import { openUrlPopoverItem, type UrlPopoverItem } from '../../components/UrlPopover'
+import { useI18n } from '../../i18n'
+import { useAppStore } from '../../stores/appStore'
 import { CodeTreeContextMenu } from './CodeTreeContextMenu'
 import { CodeWorkspaceChrome } from './CodeWorkspaceChrome'
 import { CodeWorkspaceEditorPane } from './CodeWorkspaceEditorPane'
@@ -232,7 +232,7 @@ export function CodeWorkspacePanel({
     markOpenedFileInExplorerRef.current(result.relativePath)
     setCodeFileDrawerState((prev) => pushRecentCodeFilePath(prev, result.relativePath))
   }, [])
-  const { activeFile, activeKind, binaryDataUrl, editorValue, setEditorValue, activeRelativePath, isReading, saveStatus, discardUnsavedConfirm, resolveDiscardUnsavedConfirm, isDirty, openFile, openExcludedEntry, navigateFileHistory, handleSave, saveText } = useCodeFileState({
+  const { activeFile, activeKind, binarySourceUrl, binaryPdfBytes, editorValue, setEditorValue, activeRelativePath, isReading, saveStatus, discardUnsavedConfirm, resolveDiscardUnsavedConfirm, isDirty, openFile, openExcludedEntry, navigateFileHistory, handleSave, saveText } = useCodeFileState({
     projectId,
     projectPath,
     persistedLastCodeFile,
@@ -1158,7 +1158,8 @@ export function CodeWorkspacePanel({
               <CodeWorkspaceEditorPane
                 activeLanguage={activeLanguage}
                 activeRelativePath={activeRelativePath}
-                binaryDataUrl={binaryDataUrl}
+                binarySourceUrl={binarySourceUrl}
+                binaryPdfBytes={binaryPdfBytes}
                 closeCodePreview={closeCodePreview}
                 closeStructuredPreview={closeStructuredPreview}
                 codePreview={codePreview}

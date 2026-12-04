@@ -20,6 +20,37 @@ The gateway normalizes Claude Code and Codex CLI lifecycle payloads into
 `AgentHookEnvelope`, keeps the latest 200 events in memory, and broadcasts new
 events to the renderer over `agent-hook:event`.
 
+## Built-in Agent Lifecycle Hooks
+
+The built-in (local) agent does not go through HTTP. The main-process supervisor
+emits `LocalAgentLifecycleHookEvent` at three moments and `app-services` maps
+them into the same envelope stream via `AgentHookGateway.emitLocalEvent`
+(`src/core/electron/main/hooks/local-agent-lifecycle.ts`):
+
+- AskUser question before waiting for the user → `AskUser` / `question`
+- Command or file-write approval pending → `PermissionRequest` / `permission-request`
+- Run reached a terminal status → `Stop` (success), `StopFailure` / `RunStalled`
+  (failed), `RunCancelled` / `RunUndone` (session-end)
+
+Envelope `cwd` is the project path, `sessionId` the thread id, `turnId` the run
+id. The stream is gated by `agentHooks.localAgent.enabled` (default `true`) and
+configurable in Settings → Extensions → Agent Hooks.
+
+## Notification Channels
+
+The gateway event stream feeds two consumer channels, each with its own
+`notifyOn` event filter (`stop`, `stop-failure`, `session-end`,
+`permission-request`, `question`):
+
+- **Feishu** (`agentHooks.feishu`, default off): interactive card with
+  fallbacks to post/text.
+- **Desktop** (`agentHooks.desktop`, default on with `question` +
+  `permission-request`): system tray notifications via
+  `hooks/desktop-notifier.ts`. The existing approval-service tray toast was
+  folded into this channel for `source === 'local-agent'` approvals (taskbar
+  flashing stays in the approval service); app-tool and CLI approvals keep the
+  old inline toast. Notification clicks route to the matching Agent thread.
+
 ## Codex CLI
 
 Project-local Codex hooks are configured in `.codex/hooks.json`.

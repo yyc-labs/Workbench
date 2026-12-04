@@ -7,7 +7,7 @@ import { app, BrowserWindow, dialog, Notification, shell } from 'electron'
 import { agentLaunchCli, buildAgentLaunchProfile } from '../../shared/agentHistory/agentLaunch'
 import { isCliTool } from '../../shared/aiRuntimeProfiles'
 import { DEFAULT_LOCAL_AGENT_BROWSER_CONFIG } from '../../shared/browserAgent/types'
-import { DEFAULT_LOCAL_AGENT_CONFIG, type LocalAgentOpenThreadRequest, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
+import { DEFAULT_LOCAL_AGENT_CONFIG, type LocalAgentLifecycleHookEvent, type LocalAgentOpenThreadRequest, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { projectIdFromPath } from '../../shared/rules'
 import { getEffectiveRunTasks } from '../../shared/runTasks'
 import type { AiRuntimeProfile, AppConfig, BrowserScreenshotViewerPayload, Capability, TranscriptImportedEvent } from '../../shared/types'
@@ -37,7 +37,9 @@ import { createCodeSnapshotService } from './code-snapshot/codeSnapshotService'
 import { createGitBaselineReader } from './code-snapshot/git-baseline'
 import { createGitService } from './git/git-service'
 import { AgentHookGateway } from './hooks/agent-hook-gateway'
+import { DesktopNotifier, type DesktopNotifyPayload } from './hooks/desktop-notifier'
 import { FeishuNotifier } from './hooks/feishu-notifier'
+import { mapLocalAgentLifecycleEvent } from './hooks/local-agent-lifecycle'
 import { readTranscriptImportSkillFile } from './hooks/transcript-import-skill'
 import { IPC } from './ipc'
 import { createLearningRepository } from './learning/learningRepository'
@@ -155,6 +157,8 @@ export function createAppServices(options: AppServicesOptions) {
       const minimized = Boolean(windowAlive && mainWindow?.isMinimized())
       // 窗口可见或最小化：闪任务栏等用户回来处理；隐藏到托盘时没有任务栏按钮，只能发系统通知。
       if (windowAlive && mainWindow && !focused && (visible || minimized)) mainWindow.flashFrame(true)
+      // 内置 Agent 的审批/提问已作为钩子事件进入事件流，由桌面通知渠道统一处理（可在设置里开关/选事件），此处不再重复弹。
+      if (request.source === 'local-agent') return
       const hiddenToTray = !windowAlive || (!visible && !minimized)
       if (!hiddenToTray || anyAppWindowFocused) return
       if (!Notification.isSupported()) return
@@ -199,6 +203,8 @@ export function createAppServices(options: AppServicesOptions) {
   })
   // app 工具依赖需求/转录服务，服务创建顺序在其后：先留委托，装配完成后回填。
   let localAgentAppTools: LocalAgentAppToolExecutor | null = null
+  // 内置 Agent 生命周期钩子转发到 Hook 网关；网关创建顺序在服务之后，同样先留委托。
+  let localAgentHookSink: ((event: LocalAgentLifecycleHookEvent) => void) | null = null
   const localAgentService = createLocalAgentService({
     getUserDataPath: options.getUserDataPath,
     getLocalAgentDataRoot: options.getLocalAgentDataRoot,
@@ -226,6 +232,7 @@ export function createAppServices(options: AppServicesOptions) {
     warmShell: (projectId, projectPath, wslDistro, preferredShell) => shellPool.warm({ projectId, projectPath, wslDistro, preferredShell }),
     releaseShells: (projectId) => shellPool.releaseProject(projectId),
     getLocale: options.getLocale,
+    onLifecycleEvent: (event) => localAgentHookSink?.(event),
     emitEvent: (event) => {
       // Agent 运行事件要送达所有已挂载监听器的窗口（主窗口 + Agents 等独立视图窗口），否则独立窗口里运行状态与审批会失联。
       for (const view of BrowserWindow.getAllWindows()) {
@@ -264,6 +271,24 @@ export function createAppServices(options: AppServicesOptions) {
   const feishuNotifier = new FeishuNotifier({
     getConfig: () => options.loadConfig().agentHooks,
     getLocale: () => options.loadConfig().locale,
+  })
+  // 桌面通知器：与飞书并列，同为钩子事件流的消费者；本地 Agent 生命周期事件（含审批/提问）经此渠道弹系统通知。
+  const desktopNotifier = new DesktopNotifier({
+    getConfig: () => options.loadConfig().agentHooks,
+    getLocale: () => options.loadConfig().locale,
+    showNotification: (payload: DesktopNotifyPayload) => {
+      const mainWindow = options.getMainWindow()
+      const windowAlive = Boolean(mainWindow && !mainWindow.isDestroyed())
+      const visible = Boolean(windowAlive && mainWindow?.isVisible())
+      const minimized = Boolean(windowAlive && mainWindow?.isMinimized())
+      // 与原审批 toast 一致：仅在前台无聚焦窗口且主窗口隐藏到托盘时弹通知，其余场景靠任务栏闪烁。
+      if (BrowserWindow.getFocusedWindow()) return
+      if (visible || minimized) return
+      if (!Notification.isSupported()) return
+      const notification = new Notification({ title: payload.title, body: payload.body, silent: false })
+      notification.on('click', () => options.openApprovalTarget({ projectId: payload.target?.projectId, threadId: payload.target?.threadId }))
+      notification.show()
+    },
   })
   const transcriptShareService = createTranscriptShareService()
   const requirementService = createRequirementService({
@@ -312,6 +337,9 @@ export function createAppServices(options: AppServicesOptions) {
     requirementService,
     transcriptService,
     browserAgent: browserAgentService,
+    threadTitles: {
+      applyThreadTitle: (input) => localAgentService.applyThreadTitle(input.projectId, input.threadId, input.title, { locked: input.locked }),
+    },
     runTasks: {
       listTasks: (projectId, projectPath) => {
         const service = options.getRunTaskService()
@@ -454,6 +482,7 @@ export function createAppServices(options: AppServicesOptions) {
     onEvent: (event) => {
       options.getMainWindow()?.webContents.send(IPC.AGENT_HOOK_EVENT, event)
       void feishuNotifier.notifyIfNeeded(event).catch(() => undefined)
+      desktopNotifier.notifyIfNeeded(event)
     },
     listProjects: () => listTranscriptImportProjects(),
     onTranscriptImport: async (payload) => {
@@ -464,6 +493,10 @@ export function createAppServices(options: AppServicesOptions) {
     // dev 读仓库根 skills/...，packaged 读 resources/skills/...（随 extraResources 打包），读取失败时网关用内置兜底指令。
     transcriptSkillFileProvider: () => readTranscriptImportSkillFile([resolveAppResourcePath('skills', 'transcript-import', 'SKILL.md')]),
   })
+  localAgentHookSink = (event) => {
+    const spec = mapLocalAgentLifecycleEvent(event)
+    if (spec) agentHookGateway.emitLocalEvent(spec)
+  }
   const agentLogService = createAgentLogService({
     getAiGatewayLogs: () => aiGatewayService.getRecentLogDetails(),
     getAgentHookLogs: () => agentHookGateway.getRecentLogDetails(),

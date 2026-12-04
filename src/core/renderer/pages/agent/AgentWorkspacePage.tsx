@@ -34,7 +34,7 @@ import { AgentCapabilitiesDialog } from './AgentCapabilitiesDialog'
 import { AgentChangesDialog } from './AgentChangesDialog'
 import { AgentComposer } from './AgentComposer'
 import { AgentContextDialog } from './AgentContextDialog'
-import { AgentConversation } from './AgentConversation'
+import { AgentConversation, type AgentConversationFollowController } from './AgentConversation'
 import { AgentEmptyHero } from './AgentEmptyHero'
 import { AgentJournalDialog } from './AgentJournalDialog'
 import { AgentPlanBar } from './AgentPlanBar'
@@ -128,6 +128,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const compressContext = useAppStore((s) => s.compressLocalAgentContext)
   const compressProgress = useAppStore((s) => s.localAgentCompressProgress)
   const undoRun = useAppStore((s) => s.undoLocalAgentRun)
+  const renameThread = useAppStore((s) => s.renameLocalAgentThread)
   const clearThread = useAppStore((s) => s.clearLocalAgentThread)
   const shellPoolSlots = useAppStore((s) => s.shellPoolSlots)
   // 演示会话放在 store：切换路由/页面卸载时继续跑，审批和系统通知照常触发。
@@ -175,6 +176,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   // 输入框附件点击 → 右 rail 聚焦（文件预览 / 文件夹树内高亮），折叠时同时展开 rail。
   const [filesFocusRequest, setFilesFocusRequest] = useState<AgentWorkspaceFilesFocusRequest | null>(null)
   const [railExpandToken, setRailExpandToken] = useState(0)
+  const [railCollapseToken, setRailCollapseToken] = useState(0)
   const [railCollapsed, setRailCollapsed] = useState(false)
   const [composerFocusToken, setComposerFocusToken] = useState(0)
   // 输入框顶部右侧的复制入口：复制当前会话的落盘目录，供排查时直接定位。
@@ -205,6 +207,13 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     projectPath: chatProject?.path ?? null,
     setStartError,
   })
+  // 对话是否吸附在底部（null = 当前没有对话，不显示吸底锁）：由 AgentConversation 滚动时上报。
+  const [conversationPinnedToBottom, setConversationPinnedToBottom] = useState<boolean | null>(null)
+  // 吸底锁的反向控制：点锁后交给对话自己解除或重新贴底，状态再通过上报回流到 header。
+  const conversationFollowRef = useRef<AgentConversationFollowController | null>(null)
+  const toggleConversationPinnedToBottom = () => {
+    conversationFollowRef.current?.setPinnedToBottom(conversationPinnedToBottom !== true)
+  }
 
   const runs = isGlobal ? allProjectRuns : perProjectRuns
   const threads = useMemo(() => groupLocalAgentThreads(runs), [runs])
@@ -283,7 +292,13 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           anchorMessageId: userMessage?.id ?? turn.messages[0]?.id ?? turn.summary.id,
           title: (userMessage?.content ?? '').trim() || turn.summary.title,
           excerpt: (assistantMessage?.content ?? '').trim(),
-          changes: turn.changes.map((change) => ({ path: change.path, added: change.added, removed: change.removed })),
+          changes: turn.changes.map((change) => ({
+            path: change.path,
+            added: change.added,
+            removed: change.removed,
+            kind: change.kind,
+            ...(change.scope === 'absolute' ? { scope: 'absolute' as const } : {}),
+          })),
           status: turn.summary.status,
           durationMs: turn.summary.endedAt ? Math.max(0, turn.summary.endedAt - turn.summary.startedAt) : null,
           modelCalls: turn.summary.usage?.calls ?? turn.messages.filter((message) => message.role === 'assistant').length,
@@ -665,6 +680,17 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     setProjectMenu({ project, position })
   }, [])
 
+  // 会话重命名：写主进程后由 store 刷新列表；失败给一条 toast。
+  const handleRenameThread = useCallback(
+    async (next: string) => {
+      if (!activeThread) return { ok: false as const }
+      const result = await renameThread(activeThread.projectId, activeThread.threadId, next)
+      if (!result.ok) toast.error(t('localAgent.rename.failed'))
+      return result
+    },
+    [activeThread, renameThread, t],
+  )
+
   // 侧栏会话行右键：项目行与会话行共用同一张卡片，会话行取该会话所属项目。
   const handleSidebarThreadContextMenu = useCallback(
     (thread: LocalAgentThreadSummary, position: { x: number; y: number }) => {
@@ -701,6 +727,16 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     },
     [focusRailFile],
   )
+
+  /** 对话末尾的改动大卡片：同一入口切换右栏「概览」——没开就展开并切到概览，已经在概览就收起。 */
+  const handleOpenChangesOverview = useCallback(() => {
+    if (!railCollapsed && railTab === 'overview') {
+      setRailCollapseToken((token) => token + 1)
+      return
+    }
+    setRailTab('overview')
+    setRailExpandToken((previous) => previous + 1)
+  }, [railCollapsed, railTab, setRailTab])
 
   /** 右 rail 消费完聚焦请求后清空，避免切换 tab/重挂载时重放同一次点击。 */
   const handleFilesFocusConsumed = useCallback((token: number) => {
@@ -817,7 +853,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     }
   }, [browserOpening, t])
 
-  const composerElement = (
+  // 吸底锁跟着对话区的滚动状态走：没有对话（新对话页）时传 undefined，header 不挂锁。
+  const renderComposer = (pinnedToBottom?: boolean) => (
     <>
       <AgentBrowserPill threadId={activeThread?.threadId ?? null} />
       {frozenSettingsChanged ? (
@@ -834,6 +871,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         onChange={setPrompt}
         {...composerAttachmentProps}
         runMeta={runMeta}
+        pinnedToBottom={pinnedToBottom}
+        onTogglePinnedToBottom={toggleConversationPinnedToBottom}
         focusRequestToken={composerFocusToken}
         onOpenAttachmentFile={handleOpenAttachmentFile}
         approvalPolicy={config.commandPolicy}
@@ -1003,6 +1042,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               summary={latestTurn.summary}
               title={mergedDetail.summary.title}
               status={mergedDetail.summary.status}
+              titleLocked={activeThreadSummary?.titleLocked === true}
+              onRename={handleRenameThread}
               onOpenChanges={() => {
                 void openChanges()
               }}
@@ -1021,7 +1062,11 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 pendingReply={Boolean(echoMessage)}
                 pendingMessageId={echoMessage?.id ?? null}
                 timeline={timelineTurns}
+                onPinnedToBottomChange={setConversationPinnedToBottom}
+                followControllerRef={conversationFollowRef}
                 onOpenFile={handleOpenConversationFile}
+                onOpenChangesOverview={handleOpenChangesOverview}
+                changesOverviewOpen={!railCollapsed && railTab === 'overview'}
                 onOpenAttachmentFile={handleOpenAttachmentFile}
                 railCollapsed={railCollapsed}
                 onEditUserMessage={handleEditUserMessage}
@@ -1042,15 +1087,24 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               <AgentQueueRail projectId={chatProjectId} onSelectThread={(threadId) => void openThreadById(threadId)} />
               <AgentPlanBar plan={planSource?.plan ?? null} active={planSource ? isLocalAgentRunActive(planSource.status) : false} />
               {/* 提问卡出现时隐藏输入框，把纵向空间留给问题与对话。 */}
-              {approval?.kind === 'question' ? null : composerElement}
+              {approval?.kind === 'question' ? null : renderComposer(conversationPinnedToBottom ?? undefined)}
             </div>
           </>
         ) : pendingDetail ? (
           <>
             <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>
-              <AgentConversation detail={pendingDetail} projectPath={pendingDetail.summary.projectPath || (chatProject?.path ?? '')} approvalPending={false} pendingReply pendingMessageId={pendingDetail.messages[0]?.id ?? null} onOpenAttachmentFile={handleOpenAttachmentFile} />
+              <AgentConversation
+                detail={pendingDetail}
+                projectPath={pendingDetail.summary.projectPath || (chatProject?.path ?? '')}
+                approvalPending={false}
+                pendingReply
+                pendingMessageId={pendingDetail.messages[0]?.id ?? null}
+                onPinnedToBottomChange={setConversationPinnedToBottom}
+                followControllerRef={conversationFollowRef}
+                onOpenAttachmentFile={handleOpenAttachmentFile}
+              />
             </div>
-            <div className="px-6 pb-6 pt-3">{composerElement}</div>
+            <div className="px-6 pb-6 pt-3">{renderComposer(conversationPinnedToBottom ?? undefined)}</div>
           </>
         ) : activeThread ? (
           <div className="flex flex-1 items-center justify-center text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>
@@ -1059,7 +1113,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>
               <AgentEmptyHero projectName={emptyProjectName} />
             </div>
-            <div className="px-6 pb-6">{composerElement}</div>
+            <div className="px-6 pb-6">{renderComposer()}</div>
           </>
         )}
       </main>
@@ -1073,6 +1127,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           maxWidth={600}
           minRestWidth={760}
           expandToken={railExpandToken}
+          collapseToken={railCollapseToken}
           onCollapsedChange={setRailCollapsed}
           collapsedItems={(expand) => renderAgentRightRailCollapsedItems({ tab: railTab, requirementItems: openRequirementItems, turns: activeTurns, projectId: chatProjectId, shellSlots: projectShellSlots, onExpand: expand })}
         >
@@ -1099,7 +1154,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
   const overlays = (
     <>
-      <AgentCapabilitiesDialog open={capabilitiesOpen} onClose={() => setCapabilitiesOpen(false)} />
+      <AgentCapabilitiesDialog open={capabilitiesOpen} onClose={() => setCapabilitiesOpen(false)} onOpenSettings={() => void window.electronAPI.navigateMainWindow('/settings/hooks')} />
       <AgentJournalDialog open={journalOpen} onClose={() => setJournalOpen(false)} entries={mergedDetail?.journal ?? []} />
       <AgentContextDialog open={contextOpen} onClose={() => setContextOpen(false)} summary={mergedDetail?.summary ?? null} />
       <AgentRunStatsDialog open={statsOpen} onClose={() => setStatsOpen(false)} detail={mergedDetail} turns={activeTurns} />

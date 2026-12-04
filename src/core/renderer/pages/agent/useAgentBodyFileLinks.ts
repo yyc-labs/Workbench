@@ -9,6 +9,7 @@
  * - 未命中结果短期过期：Agent 常先写文件、后提到它，下一秒应能变成链接。
  */
 import { useEffect, useMemo, useState } from 'react'
+import { LruCache } from '../../../shared/lruCache'
 import { resolveCandidateRelativePath } from '../../lib/agentHistoryFileLinks'
 import { extractInlineFileLinkTokens, inlineProjectFileLinkTokens, type MarkdownFileRefTarget } from '../../lib/markdownProjectFileLink'
 
@@ -17,7 +18,9 @@ type FileExistence = { exists: boolean; checkedAt: number }
 /** 正文多写反引号（模型最常用 `` `src/a.ts:12` ``），行内代码里的整段路径也算引用。 */
 const LINK_OPTIONS = { includeInlineCode: true }
 
-const EXISTS_CACHE = new Map<string, FileExistence>()
+const EXISTS_CACHE_ENTRIES = 512
+const EXISTS_CACHE = new LruCache<string, FileExistence>(EXISTS_CACHE_ENTRIES)
+/** 命中的路径长期有效（文件存在），但没有上限时整个会话出现过的路径会全部留住，故统一套 LRU。 */
 const EXISTS_IN_FLIGHT = new Map<string, Promise<boolean>>()
 /** 未命中只留很短时间：文件可能刚被 Agent 写出来。 */
 const MISS_TTL_MS = 4_000

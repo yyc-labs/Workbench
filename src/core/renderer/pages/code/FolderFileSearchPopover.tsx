@@ -1,7 +1,8 @@
-import { FileText, Folder, Search } from 'lucide-react'
+import { Folder, Search } from 'lucide-react'
 import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ProjectFileNode } from '../../../shared/types'
+import { FileIcon } from '../../components/FileIcon'
 import { useI18n } from '../../i18n'
 import type { CodeTreeContextMenuPayload } from './CodeTreeContextMenu'
 import { DebouncedSearchInput } from './DebouncedSearchInput'
@@ -221,7 +222,7 @@ function FolderFileSearchPopoverInner({ x, y, bottomY, folderRelativePath, folde
                 onContextMenu={(event) => handleResultContextMenu(event, node)}
                 title={node.relativePath}
               >
-                {node.kind === 'directory' ? <Folder className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-warning)]" /> : <FileText className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" />}
+                {node.kind === 'directory' ? <Folder className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" /> : <FileIcon path={node.relativePath} className="h-4 w-4 shrink-0" />}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12px] text-[color:var(--color-foreground)]">{node.name}</span>
                   {subPath ? <span className="block truncate text-[10px] text-[color:var(--color-muted-foreground)]">{subPath}</span> : null}

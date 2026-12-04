@@ -2,6 +2,7 @@ import { BookOpen, Check, ChevronDown, Copy, Folder, SquareTerminal, Workflow, X
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { LOCAL_AGENT_TOOL_DESCRIPTORS } from '../../../shared/localAgent/types'
+import type { AgentHookEnvelope, AgentHookFeishuNotifyEvent, AgentHookGatewayStatus } from '../../../shared/types'
 import { ModalShell } from '../../components/ModalShell'
 import { dropdownSurfaceClassName, dropdownSurfaceStyle, resolveDropdownFallbackRect, resolveDropdownZIndex, useDropdownLayer } from '../../components/ui/dropdown'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
@@ -14,9 +15,11 @@ import { type AgentSkillPreview, type AgentSkillPreviewFile, buildAgentSkillPrev
 type AgentCapabilitiesDialogProps = {
   open: boolean
   onClose: () => void
+  /** 跳转「设置 → 钩子」：由页面层走跨窗口导航，独立 Agents 窗口内没有 /settings 路由。 */
+  onOpenSettings?: () => void
 }
 
-type CapabilityTab = 'skills' | 'tools'
+type CapabilityTab = 'skills' | 'tools' | 'hooks'
 
 const SOURCE_ORDER = ['builtin', 'app', 'external'] as const
 
@@ -303,7 +306,152 @@ function ToolsPanel({ browserEnabled }: { browserEnabled: boolean }) {
   )
 }
 
-export function AgentCapabilitiesDialog({ open, onClose }: AgentCapabilitiesDialogProps) {
+const HOOK_EVENT_ROWS: Array<{ event: AgentHookFeishuNotifyEvent; code: string; labelKey: string }> = [
+  { event: 'question', code: 'AskUser', labelKey: 'localAgent.hooksEventQuestion' },
+  { event: 'permission-request', code: 'PermissionRequest', labelKey: 'localAgent.hooksEventApproval' },
+  { event: 'stop', code: 'Stop', labelKey: 'localAgent.hooksEventCompleted' },
+  { event: 'stop-failure', code: 'StopFailure', labelKey: 'localAgent.hooksEventFailed' },
+  { event: 'session-end', code: 'RunCancelled', labelKey: 'localAgent.hooksEventEnded' },
+]
+
+function ChannelPill({ on, label }: { on: boolean; label: string }) {
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium ${on ? 'bg-[color:var(--color-success)]/15 text-[color:var(--color-success)]' : 'bg-[color:var(--color-accent)] text-[color:var(--color-muted-foreground)]'}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${on ? 'bg-[color:var(--color-success)]' : 'bg-[color:var(--color-muted-foreground)]/60'}`} />
+      {label}
+    </span>
+  )
+}
+
+function EventBadge({ on, label }: { on: boolean; label: string }) {
+  return <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${on ? 'bg-[color:var(--color-primary)]/12 text-[color:var(--color-primary)]' : 'text-[color:var(--color-muted-foreground)]/50 line-through decoration-[1px]'}`}>{label}</span>
+}
+
+function HooksPanel({ onOpenSettings }: { onOpenSettings?: () => void }) {
+  const { t } = useI18n()
+  const agentHooks = useAppStore((state) => state.config.agentHooks)
+  const [status, setStatus] = useState<AgentHookGatewayStatus | null>(null)
+  const [recentEvents, setRecentEvents] = useState<AgentHookEnvelope[]>([])
+
+  useEffect(() => {
+    let alive = true
+    void window.electronAPI
+      .getAgentHookStatus()
+      .then((next) => {
+        if (alive) setStatus(next)
+      })
+      .catch(() => undefined)
+    void window.electronAPI
+      .getAgentHookRecentEvents()
+      .then((events) => {
+        if (alive) setRecentEvents(events.slice(0, 6))
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const ingestEnabled = agentHooks?.localAgent?.enabled !== false
+  const desktop = agentHooks?.desktop
+  const feishu = agentHooks?.feishu
+  const desktopEnabled = desktop?.enabled !== false
+  const feishuEnabled = Boolean(feishu?.enabled)
+  const desktopEvents: AgentHookFeishuNotifyEvent[] = desktop?.notifyOn ?? ['question', 'permission-request']
+  // 与主进程 FeishuNotifier 一致：permission-request 始终参与飞书通知。
+  const feishuEvents = new Set<AgentHookFeishuNotifyEvent>([...(feishu?.notifyOn ?? []), 'permission-request'])
+
+  return (
+    <div className="h-full min-h-0 overflow-y-auto pr-1">
+      <div className="space-y-5">
+        <section>
+          <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.hooksChannelsTitle')}</h3>
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="rounded-[14px] border border-[color:var(--color-border)]/60 bg-[color:var(--color-card)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.hooksIngestTitle')}</span>
+                <ChannelPill on={ingestEnabled} label={ingestEnabled ? t('localAgent.hooksOn') : t('localAgent.hooksOff')} />
+              </div>
+              <p className="mt-1.5 line-clamp-2 text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.hooksIngestDescription')}</p>
+            </div>
+            <div className="rounded-[14px] border border-[color:var(--color-border)]/60 bg-[color:var(--color-card)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.hooksDesktopTitle')}</span>
+                <ChannelPill on={desktopEnabled} label={desktopEnabled ? t('localAgent.hooksOn') : t('localAgent.hooksOff')} />
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {HOOK_EVENT_ROWS.filter((row) => desktopEnabled && desktopEvents.includes(row.event)).map((row) => (
+                  <span key={row.event} className="rounded-full bg-[color:var(--color-accent)]/70 px-2 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">
+                    {t(row.labelKey)}
+                  </span>
+                ))}
+                {!(desktopEnabled && desktopEvents.length > 0) ? <span className="text-[11px] text-[color:var(--color-muted-foreground)]/70">{t('localAgent.hooksNone')}</span> : null}
+              </div>
+            </div>
+            <div className="rounded-[14px] border border-[color:var(--color-border)]/60 bg-[color:var(--color-card)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.hooksFeishuTitle')}</span>
+                <ChannelPill on={feishuEnabled} label={feishuEnabled ? t('localAgent.hooksOn') : t('localAgent.hooksOff')} />
+              </div>
+              <div className="mt-1.5 truncate font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{feishuEnabled && feishu?.receiveId ? `${feishu.receiveIdType}: ${feishu.receiveId}` : t('localAgent.hooksFeishuNotConfigured')}</div>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.hooksMatrixTitle')}</h3>
+          <div className="mt-2 space-y-1.5">
+            {HOOK_EVENT_ROWS.map((row) => (
+              <div key={row.event} className={`flex items-center justify-between gap-3 rounded-[14px] border border-[color:var(--color-border)]/60 px-3 py-2 ${ingestEnabled ? 'bg-[color:var(--color-card)]' : 'bg-[color:var(--color-card)]/40 opacity-70'}`}>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-medium text-[color:var(--color-foreground)]">{t(row.labelKey)}</div>
+                  <code className="mt-0.5 block truncate font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{row.code}</code>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <EventBadge on={ingestEnabled && desktopEnabled && desktopEvents.includes(row.event)} label={t('localAgent.hooksDesktopShort')} />
+                  <EventBadge on={ingestEnabled && feishuEnabled && feishuEvents.has(row.event)} label={t('localAgent.hooksFeishuShort')} />
+                </div>
+              </div>
+            ))}
+          </div>
+          {!ingestEnabled ? <p className="mt-2 text-[11px] leading-4 text-[color:var(--color-warning)]">{t('localAgent.hooksIngestOffHint')}</p> : null}
+        </section>
+
+        <section>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.hooksRecentTitle')}</h3>
+            {status?.running ? <span className="truncate font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{status.url}</span> : <ChannelPill on={false} label={t('localAgent.hooksGatewayStopped')} />}
+          </div>
+          {recentEvents.length === 0 ? (
+            <div className="mt-2 rounded-[14px] border border-[color:var(--color-border)]/50 px-3 py-4 text-center text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.hooksNoEvents')}</div>
+          ) : (
+            <div className="mt-2 space-y-1">
+              {recentEvents.map((event) => (
+                <div key={event.eventId} className="flex items-center justify-between gap-3 rounded-[12px] bg-[color:var(--color-accent)]/50 px-3 py-1.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="shrink-0 rounded-full bg-[color:var(--color-card)] px-2 py-0.5 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{event.provider === 'local-agent' ? t('localAgent.hooksProviderBuiltin') : event.provider}</span>
+                    <span className="truncate font-mono text-[11px] text-[color:var(--color-foreground)]">{event.providerEvent}</span>
+                  </div>
+                  <span className="shrink-0 text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{new Date(event.receivedAt).toLocaleTimeString()}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {onOpenSettings ? (
+          <div className="flex items-center justify-end pb-1">
+            <button type="button" onClick={onOpenSettings} className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[color:var(--color-accent)]/70 px-3 text-[11px] font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]">
+              {t('localAgent.hooksOpenSettings')}
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+export function AgentCapabilitiesDialog({ open, onClose, onOpenSettings }: AgentCapabilitiesDialogProps) {
   const { t } = useI18n()
   const locale = useLocale()
   const browserEnabled = useAppStore((state) => state.localAgentConfig.browser.enabled)
@@ -359,18 +507,21 @@ export function AgentCapabilitiesDialog({ open, onClose }: AgentCapabilitiesDial
             <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">
               {tab === 'skills'
                 ? t('localAgent.capabilitiesSkillsHint')
-                : t('localAgent.capabilitiesHint', {
-                    builtinAvailable: String(availability.builtin.available),
-                    builtinTotal: String(availability.builtin.total),
-                    appAvailable: String(availability.app.available),
-                    appTotal: String(availability.app.total),
-                  })}
+                : tab === 'hooks'
+                  ? t('localAgent.capabilitiesHooksHint')
+                  : t('localAgent.capabilitiesHint', {
+                      builtinAvailable: String(availability.builtin.available),
+                      builtinTotal: String(availability.builtin.total),
+                      appAvailable: String(availability.app.available),
+                      appTotal: String(availability.app.total),
+                    })}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <div role="tablist" aria-label={t('localAgent.capabilities')} className="inline-flex items-center rounded-full bg-[color:var(--color-accent)]/60 p-0.5">
               <SegmentedTab active={tab === 'skills'} onClick={() => setTab('skills')} label={`${t('localAgent.capabilitiesSkills')} ${previews.length}`} />
               <SegmentedTab active={tab === 'tools'} onClick={() => setTab('tools')} label={`${t('localAgent.capabilitiesTools')} ${LOCAL_AGENT_TOOL_DESCRIPTORS.length}`} />
+              <SegmentedTab active={tab === 'hooks'} onClick={() => setTab('hooks')} label={t('localAgent.capabilitiesHooks')} />
             </div>
             <button type="button" onClick={onClose} aria-label={t('common.close')} className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]">
               <X className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -395,6 +546,8 @@ export function AgentCapabilitiesDialog({ open, onClose }: AgentCapabilitiesDial
               }}
               onCopy={handleCopy}
             />
+          ) : tab === 'hooks' ? (
+            <HooksPanel onOpenSettings={onOpenSettings} />
           ) : (
             <ToolsPanel browserEnabled={browserEnabled} />
           )}

@@ -1,8 +1,10 @@
-import { AlertCircle, ArrowDown, BotMessageSquare, Check, ChevronDown, Copy, FileText, Folder, Loader2, Pencil, RefreshCw } from 'lucide-react'
-import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AlertCircle, ArrowDown, BotMessageSquare, Check, ChevronDown, Copy, Folder, Loader2, Pencil, RefreshCw } from 'lucide-react'
+import { isValidElement, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { parseLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
+import { FileIcon } from '../../components/FileIcon'
 import { Tooltip } from '../../components/ui/tooltip'
+import { useVirtualRows, VirtualRows } from '../../components/VirtualRows'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
 import { parseProjectFileRefHref } from '../../lib/markdownProjectFileLink'
@@ -11,9 +13,18 @@ import type { LocalAgentRetryState } from '../../stores/appStore.types'
 import { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
 import { AgentImageLightbox } from './AgentImageLightbox'
+import { AgentStatusIndicator } from './AgentStatusIndicator'
+import { AgentTurnChangesCard } from './AgentTurnChangesCard'
 import { AgentTurnSegment, type AgentTurnSegmentMeta } from './AgentTurnSegment'
 import { type AgentTurnFailure, AgentTurnTimeline, type AgentTurnTimelineItem } from './AgentTurnTimeline'
-import { formatAgentMessageTime } from './agent.ui'
+import { type AgentTurnChangedFile, aggregateTurnChangedFiles } from './agent.turnChanges'
+import { formatAgentMessageTime, formatAgentTurnDuration, isLocalAgentRunActive } from './agent.ui'
+
+/** 输入框 header 的吸底锁要反向控制对话：页面持有这个控制器，对话挂载后写入。 */
+export type AgentConversationFollowController = {
+  /** true = 立刻贴底并继续跟随；false = 停止跟随，保留当前阅读位置。 */
+  setPinnedToBottom: (pinned: boolean) => void
+}
 
 type AgentConversationProps = {
   detail: LocalAgentRunDetail | null
@@ -26,8 +37,16 @@ type AgentConversationProps = {
   pendingMessageId?: string | null
   /** 轮次时间线（右侧刻度 + 悬停预览卡）；不传则不显示。 */
   timeline?: AgentTurnTimelineItem[]
+  /** 是否吸附在对话底部：翻转时通知页面，输入框 header 据此显示吸底锁。 */
+  onPinnedToBottomChange?: (pinned: boolean) => void
+  /** 吸底锁的反向控制入口：页面传 ref，对话挂载后写入控制器（点锁即解锁/重新吸附）。 */
+  followControllerRef?: { current: AgentConversationFollowController | null }
   /** 正文引用/时间线改动文件：打开右栏预览；引用带行号时一并定位。 */
   onOpenFile?: (relativePath: string, line?: number | null) => void
+  /** 对话末尾的改动大卡片：打开右栏概览（审阅分区集中列出本轮改动）。 */
+  onOpenChangesOverview?: () => void
+  /** 右栏概览当前就是展开状态：卡片的点击语义变为收起。 */
+  changesOverviewOpen?: boolean
   /** 右 rail 折叠时，时间线让开 72px 折叠轨，停在展开按钮左侧。 */
   railCollapsed?: boolean
   /** 用户消息「编辑」：把内容填入输入框（不自动发送）。 */
@@ -71,7 +90,7 @@ function FileMessageChip({ file, onOpen }: { file: LocalAgentFileAttachment; onO
   const chipClassName = `inline-flex h-8 max-w-[280px] items-center gap-1.5 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/55 px-2.5 text-left text-[11px] text-[color:var(--color-foreground)] ${canOpen ? 'cursor-pointer transition-colors hover:border-[color:var(--color-primary)]/45 hover:bg-[color:var(--color-accent)]' : ''}`
   const chipContent = (
     <>
-      {isDirectory ? <Folder className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} /> : <FileText className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} />}
+      {isDirectory ? <Folder className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} /> : <FileIcon path={file.relativePath ?? file.name} className="h-4 w-4 shrink-0" />}
       <span className="truncate">
         {file.name}
         {isDirectory ? '/' : ''}
@@ -319,13 +338,7 @@ function TurnFailureBlock({ failure, durationMs }: { failure: AgentTurnFailure; 
     }
     return error
   })()
-  const duration = (() => {
-    if (durationMs === null) return ''
-    const totalSeconds = Math.max(0, Math.round(durationMs / 1000))
-    const minutes = Math.floor(totalSeconds / 60)
-    const seconds = totalSeconds % 60
-    return minutes > 0 ? t('localAgent.messageMeta.durationMinutes', { minutes: String(minutes), seconds: String(seconds) }) : t('localAgent.messageMeta.durationSeconds', { seconds: String(seconds) })
-  })()
+  const duration = durationMs === null ? '' : formatAgentTurnDuration(durationMs, t)
   const hasProgress = failure.step > 0 || failure.changeCount > 0
   // 失败标题按分类本地化；未知/旧记录仍回落到通用「运行失败」。
   const code = deriveErrorCode(failure.errorCode, failure.error)
@@ -354,7 +367,6 @@ function TurnFailureBlock({ failure, durationMs }: { failure: AgentTurnFailure; 
   )
 }
 
-/** 自动重连状态行：自己走秒，避免每 250ms 触发整个对话重渲染。 */
 function AgentRetryLine({ retry }: { retry: LocalAgentRetryState }) {
   const { t } = useI18n()
   const { until } = retry
@@ -376,7 +388,41 @@ function AgentRetryLine({ retry }: { retry: LocalAgentRetryState }) {
   )
 }
 
-export function AgentConversation({ detail, projectPath, approvalPending = false, pendingReply = false, pendingMessageId = null, timeline, onOpenFile, onOpenAttachmentFile, railCollapsed = false, onEditUserMessage }: AgentConversationProps) {
+/**
+ * 空态（未选回合）放在包装层：主体需要用到虚拟滚动 hook，而 hooks 不能出现在提前 return 之后。
+ */
+export function AgentConversation(props: AgentConversationProps) {
+  const { t } = useI18n()
+  if (!props.detail) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+        <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[color:var(--color-accent)] text-[color:var(--color-muted-foreground)]">
+          <BotMessageSquare className="h-5 w-5" strokeWidth={1.6} />
+        </span>
+        <p className="text-sm font-medium text-[color:var(--color-foreground)]">{t('localAgent.selectRun')}</p>
+        <p className="max-w-[320px] text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.selectRunHint')}</p>
+      </div>
+    )
+  }
+  return <AgentConversationBody {...props} detail={props.detail} />
+}
+
+function AgentConversationBody({
+  detail,
+  projectPath,
+  approvalPending = false,
+  pendingReply = false,
+  pendingMessageId = null,
+  timeline,
+  onPinnedToBottomChange,
+  followControllerRef,
+  onOpenFile,
+  onOpenChangesOverview,
+  changesOverviewOpen = false,
+  onOpenAttachmentFile,
+  railCollapsed = false,
+  onEditUserMessage,
+}: AgentConversationProps & { detail: LocalAgentRunDetail }) {
   const { t } = useI18n()
   const themeMode = useEffectiveTheme()
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -386,8 +432,26 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
   const stickToBottomRef = useRef(true)
   const metaRevealTimerRef = useRef<number | null>(null)
   const [showScrollButton, setShowScrollButton] = useState(false)
+  // 吸底锁提示：跟随状态只在翻转时上报，输入框 header 才不会跟着滚动事件重渲染。
+  // 回调存 ref：页面每次渲染都会传新函数，下面的 effect 不必因此重挂。
+  const pinnedToBottomRef = useRef(true)
+  const pinnedToBottomChangeRef = useRef(onPinnedToBottomChange)
+  pinnedToBottomChangeRef.current = onPinnedToBottomChange
+  const publishPinnedToBottom = (next: boolean, force = false) => {
+    if (!force && pinnedToBottomRef.current === next) return
+    pinnedToBottomRef.current = next
+    pinnedToBottomChangeRef.current?.(next)
+  }
+  /** 改变「跟随底部」意图的唯一入口：ref 与对外提示一起翻转。 */
+  const setFollowBottom = (next: boolean) => {
+    stickToBottomRef.current = next
+    publishPinnedToBottom(next)
+  }
   // 时间线定位落地时，连带把该轮平时 hover 才显示的元信息亮出来。
   const [locatedMessageId, setLocatedMessageId] = useState<string | null>(null)
+  /** 定位要用的“消息 → 块下标”，以及虚拟滚动实例：两者都在 render 后才有值，事件里按需读。 */
+  const blockIndexOfMessageRef = useRef<(messageId: string) => number>(() => -1)
+  const virtualizerRef = useRef<ReturnType<typeof useVirtualRows<ReactNode>>['virtualizer'] | null>(null)
   // 滚动状态更新合并到帧：滚动事件每秒几十次，每次都 setState 会让整段会话重渲染。
   const scrollFrameRef = useRef<number | null>(null)
   const followFrameRef = useRef<number | null>(null)
@@ -432,6 +496,15 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     for (const item of timeline ?? []) if (item.failure) map.set(item.anchorMessageId, { failure: item.failure, durationMs: item.durationMs })
     return map
   }, [timeline])
+  // 每轮结束后的改动大卡片：只在轮次跑完后出现，运行中不抢流式产出的位置。
+  const turnChangesByAnchor = useMemo(() => {
+    const map = new Map<string, AgentTurnChangedFile[]>()
+    for (const item of timeline ?? []) {
+      if (isLocalAgentRunActive(item.status)) continue
+      map.set(item.anchorMessageId, aggregateTurnChangedFiles(item.changes))
+    }
+    return map
+  }, [timeline])
   const status = detail?.summary.status
   // 自动重连只作用于当前展示的这一轮 run；收到消息/状态推进后由 store 清除。
   const retryState = useAppStore((s) => (detail ? s.localAgentRetryByRunId[detail.summary.id] : undefined))
@@ -453,6 +526,8 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
   useEffect(() => {
     // 切换会话或开始新一轮时定位到最新，并重新进入跟随状态。
     stickToBottomRef.current = true
+    // force 一次：页面上的初始状态是「未知」，挂载后要立刻显示成已吸附。
+    publishPinnedToBottom(true, true)
     stickToBottom()
     setShowScrollButton(false)
   }, [detail?.summary.id])
@@ -492,7 +567,7 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
 
   useEffect(() => {
     if (!lastUserMessageId) return
-    stickToBottomRef.current = true
+    setFollowBottom(true)
     setShowScrollButton(false)
     stickToBottom()
   }, [lastUserMessageId])
@@ -520,7 +595,7 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
         if (Math.abs(element.scrollTop - auto) <= 2) return
       }
       const fromBottom = element.scrollHeight - element.scrollTop - element.clientHeight
-      stickToBottomRef.current = fromBottom < 48
+      setFollowBottom(fromBottom < 48)
       applyScrollState(fromBottom)
     })
   }
@@ -531,7 +606,7 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     if (!element) return
     setShowScrollButton(false)
     // 点「回到最新」就是明确要求贴底：先把意图落下来，解锁时按这个意图校准。
-    stickToBottomRef.current = true
+    setFollowBottom(true)
     if (scrollLockRef.current !== null) clearTimeout(scrollLockRef.current)
     scrollLockRef.current = setTimeout(() => {
       scrollLockRef.current = null
@@ -540,7 +615,7 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
       // 滚动途中可能有新内容把落点顶偏，也可能还没滚完：补到最新，保证点完就真的在底部。
       if (stickToBottomRef.current) current.scrollTop = current.scrollHeight
       const fromBottom = current.scrollHeight - current.scrollTop - current.clientHeight
-      stickToBottomRef.current = fromBottom < 48
+      setFollowBottom(fromBottom < 48)
       // 已经贴底：把这次落点记成自动滚动，避免解锁瞬间的滚动事件把它当成用户离开。
       autoScrollTopRef.current = stickToBottomRef.current ? current.scrollTop : null
       applyScrollState(fromBottom)
@@ -548,14 +623,43 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
   }
 
+  // 吸底锁的反向控制：每次渲染刷新控制器，点锁时用到的就是最新的滚动状态。
+  useEffect(() => {
+    if (!followControllerRef) return
+    followControllerRef.current = {
+      setPinnedToBottom: (pinned) => {
+        // 重新吸附复用「回到最新」的平滑滚动与落点校准。
+        if (pinned) {
+          scrollToBottom()
+          return
+        }
+        // 解锁只改意图、不动阅读位置；顺手清掉可能在跑的贴底校准，否则它 450ms 后会把锁重新按回去。
+        if (scrollLockRef.current !== null) {
+          clearTimeout(scrollLockRef.current)
+          scrollLockRef.current = null
+        }
+        autoScrollTopRef.current = null
+        setFollowBottom(false)
+      },
+    }
+    return () => {
+      followControllerRef.current = null
+    }
+  })
+
   /** 时间线定位：滚到某一轮的用户消息；进入视口后才扫一次光提示落点。 */
   const scrollToTurn = useCallback((messageId: string) => {
-    const element = scrollRef.current?.querySelector<HTMLElement>(`[data-agent-message-id="${CSS.escape(messageId)}"]`)
-    if (!element) return
-    // 时间线定位是主动离开底部，定位期间不跟随新内容。
-    stickToBottomRef.current = false
-    element.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    const revealFlash = () => {
+    // 虚拟列表里目标行可能还没挂载：先按 index 滚过去，再逐帧等它出现。
+    setFollowBottom(false)
+    const index = blockIndexOfMessageRef.current(messageId)
+    if (index >= 0) virtualizerRef.current?.scrollToIndex(index, { align: 'start' })
+
+    const flash = (attempt: number) => {
+      const element = scrollRef.current?.querySelector<HTMLElement>(`[data-agent-message-id="${CSS.escape(messageId)}"]`)
+      if (!element) {
+        if (attempt < 12) window.requestAnimationFrame(() => flash(attempt + 1))
+        return
+      }
       element.classList.remove('agent-message-locate-flash')
       void element.offsetWidth
       element.classList.add('agent-message-locate-flash')
@@ -568,42 +672,8 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
         setLocatedMessageId(null)
       }, 1400)
     }
-    const root = scrollRef.current
-    if (!root || typeof IntersectionObserver === 'undefined') {
-      revealFlash()
-      return
-    }
-    let done = false
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (done || !entries.some((entry) => entry.isIntersecting)) return
-        done = true
-        observer.disconnect()
-        revealFlash()
-      },
-      { root, threshold: 0 },
-    )
-    observer.observe(element)
-    // 兜底：目标过高或滚动被夹住时，稍后也给一次反馈。
-    window.setTimeout(() => {
-      if (done) return
-      done = true
-      observer.disconnect()
-      revealFlash()
-    }, 900)
+    window.requestAnimationFrame(() => flash(0))
   }, [])
-
-  if (!detail) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-        <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[color:var(--color-accent)] text-[color:var(--color-muted-foreground)]">
-          <BotMessageSquare className="h-5 w-5" strokeWidth={1.6} />
-        </span>
-        <p className="text-sm font-medium text-[color:var(--color-foreground)]">{t('localAgent.selectRun')}</p>
-        <p className="max-w-[320px] text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.selectRunHint')}</p>
-      </div>
-    )
-  }
 
   const trailingMessage = detail.messages[detail.messages.length - 1]
   // 流式期间末尾是正在增长的 assistant 消息；此时用光标替代等待点，避免两套反馈并存。
@@ -642,13 +712,42 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
     .filter((message) => !(message.role === 'tool' && message.tool?.name === 'update_plan'))
     .map((message) => ((failedMessageIds.has(message.id) || (!timeline?.length && status === 'failed')) && message.tool && (message.tool.status === 'running' || message.tool.status === 'waiting-approval') ? { ...message, tool: { ...message.tool, status: 'interrupted' as const } } : message))
   const trailingVisibleId = visibleMessages[visibleMessages.length - 1]?.id
+  // 系统提示后紧跟的是什么，决定它是不是轮末：后面还有这一轮的产出（正文/工具）→ 一轮中间，
+  // 耗时留给后面的段落；后面是下一个用户消息或已到末尾 → 这一轮在这里结束。
+  const systemEndsTurn = new Map<string, boolean>()
+  visibleMessages.forEach((message, index) => {
+    if (message.role !== 'system') return
+    const next = visibleMessages.slice(index + 1).find((item) => item.role !== 'system')
+    systemEndsTurn.set(message.id, !next || next.role === 'user')
+  })
+  // 一轮只出一张失败卡：轮末与循环收尾都会尝试渲染，用 Set 去重。
+  const renderedFailureAnchors = new Set<string>()
+  // 改动卡片同理：系统提示切断的多段会在同一轮重复收尾，同一轮只挂一次。
+  const renderedChangeAnchors = new Set<string>()
   const renderTurnFailure = (anchorId: string | null): ReactNode => {
-    if (!anchorId) return null
+    if (!anchorId || renderedFailureAnchors.has(anchorId)) return null
     const hit = turnFailureByAnchor.get(anchorId)
-    return hit ? <TurnFailureBlock key={`failure-${anchorId}`} failure={hit.failure} durationMs={hit.durationMs} /> : null
+    if (!hit) return null
+    renderedFailureAnchors.add(anchorId)
+    return <TurnFailureBlock key={`failure-${anchorId}`} failure={hit.failure} durationMs={hit.durationMs} />
+  }
+  /** 该轮跑完后列出它改过的文件（整轮只出一张大卡片）；没有改动就没有这块。 */
+  const renderTurnChanges = (anchorId: string | null): ReactNode => {
+    if (!anchorId || renderedChangeAnchors.has(anchorId)) return null
+    const files = turnChangesByAnchor.get(anchorId)
+    if (!files || files.length === 0) return null
+    renderedChangeAnchors.add(anchorId)
+    return <AgentTurnChangesCard key={`changes-${anchorId}`} files={files} onOpen={onOpenChangesOverview} expanded={changesOverviewOpen} />
   }
   // 一个用户轮内的助手产出合并成一段：思考与工具按工作过程分段折叠，正文直接渲染。
-  const flushSegment = (segment: LocalAgentMessage[], meta: AgentTurnSegmentMeta | null, anchorId: string | null) => {
+  // 一轮被系统提示（停滞提醒、压缩摘要）切成多段时，每段都带上这一轮的耗时：
+  // 用户从哪一块看都能知道这轮花了多久；失败卡与改动卡则只在这一轮真正结束时各出一张。
+  // 每块自己的耗时 = 上一段边界 → 这一段边界（上一段首条/边界消息时间）；最后一块补到轮末，
+  // 于是同一轮各块相加正好等于整轮总耗时。
+  const flushSegment = (segment: LocalAgentMessage[], meta: AgentTurnSegmentMeta | null, anchorId: string | null, turnEnd = true, boundaryAt: number | null = null) => {
+    const turnEndAt = meta && meta.durationMs !== null && turnStartAt !== null ? turnStartAt + meta.durationMs : null
+    const endedAt = turnEnd ? (turnEndAt ?? boundaryAt) : boundaryAt
+    const segmentDurationMs = segmentStartAt !== null && endedAt !== null && endedAt > segmentStartAt ? endedAt - segmentStartAt : null
     if (segment.length > 0) {
       const isTrailing = segment[segment.length - 1].id === trailingVisibleId
       blocks.push(
@@ -663,39 +762,76 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
           running={isTrailing && runActive}
           streamTool={isTrailing ? streamToolInfo : null}
           meta={meta}
+          segmentDurationMs={segmentDurationMs}
+          showTurnTotal={turnEnd && turnSegmentCount > 0}
           forceMeta={anchorId !== null && anchorId === locatedMessageId}
         />,
       )
+      turnSegmentCount += 1
     }
+    if (segmentStartAt !== null && endedAt !== null && endedAt > segmentStartAt) segmentStartAt = endedAt
+    if (!turnEnd) return
     const failure = renderTurnFailure(anchorId)
     if (failure) blocks.push(failure)
+    const changes = renderTurnChanges(anchorId)
+    if (changes) blocks.push(changes)
   }
   let segment: LocalAgentMessage[] = []
   let segmentMeta: AgentTurnSegmentMeta | null = null
   let segmentAnchorId: string | null = null
+  // 分段耗时用的边界：turnStartAt 是本轮起点（首条用户消息时间），segmentStartAt 是当前这一块的起点，
+  // turnSegmentCount 记本轮已经切出几块（用于判断要不要额外标一次整轮总耗时）。
+  let turnStartAt: number | null = null
+  let segmentStartAt: number | null = null
+  let turnSegmentCount = 0
   for (const message of visibleMessages) {
     if (message.role === 'user') {
-      flushSegment(segment, segmentMeta, segmentAnchorId)
+      // 有自己 run 的用户消息才是新一轮开始；插队消息（user-steer）没有 run，属于当前还在跑的这一轮。
+      const ownMeta = turnMetaByAnchor.get(message.id) ?? null
+      flushSegment(segment, segmentMeta, segmentAnchorId, ownMeta !== null, message.at)
       segment = []
-      segmentMeta = turnMetaByAnchor.get(message.id) ?? null
-      segmentAnchorId = message.id
+      if (ownMeta) {
+        segmentMeta = ownMeta
+        segmentAnchorId = message.id
+        turnStartAt = message.at
+        turnSegmentCount = 0
+      } else if (segmentAnchorId === null) {
+        // 时间线尚未就绪（没有任何 run 信息）：仍按新的一轮起算。
+        segmentAnchorId = message.id
+        turnStartAt = message.at
+        turnSegmentCount = 0
+      }
+      segmentStartAt = message.at
       blocks.push(<UserMessage key={message.id} message={message} pending={message.id === pendingMessageId} onEdit={onEditUserMessage} onOpenAttachmentFile={onOpenAttachmentFile} forceMeta={message.id === locatedMessageId} />)
       continue
     }
     if (message.role === 'system') {
       if (!message.content.trim()) continue
-      flushSegment(segment, segmentMeta, segmentAnchorId)
+      // 系统提示（停滞提醒 / 压缩摘要）只切断渲染：是否结束这一轮由前后产出决定，
+      // 这里不能清空 segmentMeta / segmentAnchorId，否则分隔行之后的产出会丢掉耗时与失败归属。
+      const endsTurn = systemEndsTurn.get(message.id) ?? true
+      flushSegment(segment, segmentMeta, segmentAnchorId, endsTurn, message.at)
       segment = []
-      segmentMeta = null
-      segmentAnchorId = null
+      // 这一轮还会继续（后面还有本轮的产出）：下一块从这里起算。
+      if (!endsTurn) segmentStartAt = message.at
       blocks.push(<CompressDivider key={message.id} message={message} components={components} previewRootRef={scrollRef} />)
       continue
     }
     segment.push(message)
   }
-  flushSegment(segment, segmentMeta, segmentAnchorId)
+  flushSegment(segment, segmentMeta, segmentAnchorId, true, null)
   // 最新一轮失败若已就地渲染（timeline 提供了该轮失败信息），不再重复显示底部兜底卡。
   const latestFailureInline = (timeline ?? []).some((item) => item.id === detail.summary.id && Boolean(item.failure))
+  // 真虚拟滚动：只挂载视口内的块，块高由 measureElement 实测（正文流式变长/卡展开都会重测）。
+  const virtualRows = useVirtualRows({
+    scrollRef,
+    items: blocks,
+    getItemKey: (block, index) => (isValidElement(block) && block.key !== null ? String(block.key) : `block-${index}`),
+    estimateSize: () => 220,
+    gap: 20,
+  })
+  virtualizerRef.current = virtualRows.virtualizer
+  blockIndexOfMessageRef.current = (messageId) => blocks.findIndex((block) => isValidElement(block) && String(block.key) === messageId)
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -705,29 +841,27 @@ export function AgentConversation({ detail, projectPath, approvalPending = false
         onWheel={(event) => {
           // 用户向上滚就是主动离开底部：立刻生效，否则流式输出的下一次跟随会把他顶回底部。
           // 内容不满一屏时（scrollTop 已经是 0）滚轮不会移动，这时不该退出跟随。
-          if (event.deltaY < 0 && (scrollRef.current?.scrollTop ?? 0) > 0) stickToBottomRef.current = false
+          if (event.deltaY < 0 && (scrollRef.current?.scrollTop ?? 0) > 0) setFollowBottom(false)
         }}
         className="min-h-0 flex-1 overflow-y-auto px-6 py-6 [overflow-anchor:none] [overscroll-behavior:contain] [scrollbar-gutter:stable_both-edges]"
       >
-        <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
-          {blocks}
-          {status === 'failed' && !latestFailureInline && detail.summary.error ? (
-            <TurnFailureBlock
-              failure={{ status: 'failed', error: detail.summary.error, errorCode: detail.summary.errorCode, retryAttempts: detail.summary.retryAttempts, step: detail.summary.step, changeCount: detail.summary.changeCount }}
-              durationMs={detail.summary.endedAt ? Math.max(0, detail.summary.endedAt - detail.summary.startedAt) : null}
-            />
-          ) : null}
-          {retryState && status === 'running' ? <AgentRetryLine retry={retryState} /> : null}
-          {!approvalPending && !streamTool && !streamingTail && !retryState && (status === 'running' || pendingReply) ? (
-            <div className="agent-pending-reply flex min-w-0 items-center gap-2 text-[11px] text-[color:var(--color-muted-foreground)]">
-              <span className="agent-pending-dots flex items-center gap-1" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </span>
-              <span className="agent-pending-label">{t('localAgent.thinking')}</span>
-            </div>
-          ) : null}
+        <div ref={contentRef} className="mx-auto w-full max-w-[780px]">
+          <VirtualRows state={virtualRows} renderItem={(block) => block} />
+          <div className="mt-5 flex flex-col gap-5">
+            {status === 'failed' && !latestFailureInline && detail.summary.error ? (
+              <TurnFailureBlock
+                failure={{ status: 'failed', error: detail.summary.error, errorCode: detail.summary.errorCode, retryAttempts: detail.summary.retryAttempts, step: detail.summary.step, changeCount: detail.summary.changeCount }}
+                durationMs={detail.summary.endedAt ? Math.max(0, detail.summary.endedAt - detail.summary.startedAt) : null}
+              />
+            ) : null}
+            {retryState && status === 'running' ? <AgentRetryLine retry={retryState} /> : null}
+            {!approvalPending && !streamTool && !streamingTail && !retryState && (status === 'running' || pendingReply) ? (
+              <div className="agent-pending-reply flex min-w-0 items-center gap-2 text-[11px] text-[color:var(--color-muted-foreground)]">
+                <AgentStatusIndicator status="running" className="ml-1" />
+                <span className="agent-pending-label">{t('localAgent.thinking')}</span>
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
       {timeline && timeline.length > 0 ? <AgentTurnTimeline items={timeline} railCollapsed={railCollapsed} onLocate={scrollToTurn} onOpenFile={(relativePath) => onOpenFile?.(relativePath)} /> : null}

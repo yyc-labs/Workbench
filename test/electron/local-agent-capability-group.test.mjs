@@ -47,11 +47,28 @@ test('run_subagent is part of the surface only while depth allows it', () => {
   assert.notEqual(withSubagent.hash, withoutSubagent.hash)
 })
 
-test('sub-agents do not get the ask_user tool', () => {
+test('ask_user can be filtered out of a surface when a caller really wants it', () => {
   const group = { supportsVision: true, browserEnabled: false }
-  const parent = capabilityGroupToolSurface(group, true, true)
-  const child = capabilityGroupToolSurface(group, true, false)
-  assert.ok(parent.definitions.some((definition) => definition.function.name === 'ask_user'))
-  assert.ok(!child.definitions.some((definition) => definition.function.name === 'ask_user'))
-  assert.notEqual(parent.hash, child.hash)
+  const withAskUser = capabilityGroupToolSurface(group, true, true)
+  const withoutAskUser = capabilityGroupToolSurface(group, true, false)
+  assert.ok(withAskUser.definitions.some((definition) => definition.function.name === 'ask_user'))
+  assert.ok(!withoutAskUser.definitions.some((definition) => definition.function.name === 'ask_user'))
+  assert.notEqual(withAskUser.hash, withoutAskUser.hash)
+})
+
+test('sub-agents drop main-agent-only tools only once their prefix is reinjected', () => {
+  const group = { supportsVision: true, browserEnabled: false }
+  const parent = capabilityGroupToolSurface(group, true)
+  // 子代理刻意沿用与父代理相同的工具面（ask_user 靠执行层拒绝），前缀才能逐字节一致。
+  const reusedChild = capabilityGroupToolSurface(group, true)
+  const reinjectedChild = capabilityGroupToolSurface(group, true, true, false)
+  assert.equal(reusedChild.hash, parent.hash)
+  assert.ok(reusedChild.definitions.some((definition) => definition.function.name === 'ask_user'))
+  assert.ok(parent.definitions.some((definition) => definition.function.name === 'app_set_thread_title'))
+  // 前缀可复用：工具面不动，只靠执行层拒绝。
+  assert.ok(reusedChild.definitions.some((definition) => definition.function.name === 'app_set_thread_title'))
+  // 前缀本来就要重新注入：连定义一起摘掉，但 ask_user 不动。
+  assert.ok(!reinjectedChild.definitions.some((definition) => definition.function.name === 'app_set_thread_title'))
+  assert.ok(reinjectedChild.definitions.some((definition) => definition.function.name === 'ask_user'))
+  assert.notEqual(reusedChild.hash, reinjectedChild.hash)
 })

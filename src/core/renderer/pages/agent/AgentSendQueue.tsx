@@ -1,9 +1,10 @@
-import { CornerUpLeft, FileText, Folder, GripVertical, Loader2, Pencil, RotateCcw, Trash2, X } from 'lucide-react'
+import { CornerUpLeft, Folder, GripVertical, Loader2, Pencil, RotateCcw, Trash2, X } from 'lucide-react'
 import { type ClipboardEvent, useEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import type { LocalAgentFileAttachment, LocalAgentImageAttachment } from '../../../shared/localAgent/types'
 import { Textarea } from '../../components/ui/textarea'
 import { Tooltip } from '../../components/ui/tooltip'
+import { FileIcon } from '../../components/FileIcon'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
 import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
@@ -317,7 +318,7 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
                             ))}
                             {editingFiles.map((file) => (
                               <span key={file.id} className="inline-flex max-w-[180px] items-center gap-1 rounded-full bg-[color:var(--color-accent)]/60 px-1.5 py-0.5 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]" title={file.path}>
-                                {file.kind === 'directory' ? <Folder className="h-3 w-3 shrink-0" strokeWidth={1.7} /> : <FileText className="h-3 w-3 shrink-0" strokeWidth={1.7} />}
+                                {file.kind === 'directory' ? <Folder className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} /> : <FileIcon path={file.relativePath ?? file.name} className="h-3.5 w-3.5 shrink-0" />}
                                 <span className="truncate">
                                   {file.name}
                                   {file.kind === 'directory' ? '/' : ''}
@@ -394,7 +395,7 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
                           <div className="mt-1 flex flex-wrap gap-1">
                             {item.files.map((file) => (
                               <span key={file.id} className="inline-flex max-w-[160px] items-center gap-1 rounded-full bg-[color:var(--color-card)]/60 px-1.5 py-0.5 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]" title={file.path}>
-                                {file.kind === 'directory' ? <Folder className="h-3 w-3 shrink-0" strokeWidth={1.7} /> : <FileText className="h-3 w-3 shrink-0" strokeWidth={1.7} />}
+                                {file.kind === 'directory' ? <Folder className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} /> : <FileIcon path={file.relativePath ?? file.name} className="h-3.5 w-3.5 shrink-0" />}
                                 <span className="truncate">
                                   {file.name}
                                   {file.kind === 'directory' ? '/' : ''}

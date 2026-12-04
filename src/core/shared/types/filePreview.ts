@@ -28,7 +28,21 @@ export type FilePreviewReadResult = {
 export type FilePreviewBinaryReadResult = {
   path: string
   kind: FilePreviewKind
-  base64: string
+  /** 原始字节（结构化克隆传输，不走 base64，避免 1.33 倍膨胀与多份字符串副本）。 */
+  bytes: Uint8Array
+  mimeType: string
+  size: number
+  mtimeMs: number
+}
+
+/**
+ * 媒体预览的流式地址：主进程只签发一个 `yyc-file://` 令牌 URL，
+ * renderer 把它交给 <img>/<video>/<audio> 按需取字节（支持 Range），不再整读进内存。
+ */
+export type FilePreviewStreamResult = {
+  url: string
+  path: string
+  kind: FilePreviewKind
   mimeType: string
   size: number
   mtimeMs: number

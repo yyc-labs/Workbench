@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { LocalAgentChatMessage, LocalAgentJournalEntry, LocalAgentMessage, LocalAgentRunChange, LocalAgentRunDetail, LocalAgentRunSummary, LocalAgentSubagentTranscript } from '../../../shared/localAgent/types'
+import { LruCache } from '../../../shared/lruCache'
 import type { LocalAgentDiagnosticEntry, LocalAgentDiagnosticRecord } from './diagnostics'
 import { type LocalAgentLockedPrompt, type LocalAgentPromptSnapshot, lockPromptSnapshot, normalizePromptSnapshot } from './prompt-snapshot'
 import type { LocalAgentWorkerStartRequest } from './protocol'
@@ -33,9 +34,14 @@ export type StoredQueuedRequest = {
  *     prompt.json                 按能力组冻结的 system prompt 变体 + AGENTS.md 初始快照
  *     attachments/                会话级图片附件
  */
-const seqCache = new Map<string, number>()
+/** 常驻缓存上限：只保留最近活跃的 run，长会话项目不会单调增长。 */
+const MAX_CACHED_RUN_KEYS = 512
+/** 单个 run 的消息指纹上限：超长 run 下按最近写入淘汰，指纹只是「跳过相同行」的加速，丢了只会多写一次。 */
+const MAX_FINGERPRINTS_PER_RUN = 4000
+
+const seqCache = new LruCache<string, number>(MAX_CACHED_RUN_KEYS)
 /** 每个 run 最近一次落盘的消息内容指纹（sha1）：追加日志只写变化的行，缓存本身不占大内存。 */
-const messageWriteCache = new Map<string, Map<string, string>>()
+const messageWriteCache = new LruCache<string, LruCache<string, string>>(MAX_CACHED_RUN_KEYS)
 
 const ATTACHMENT_EXTENSION: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }
 const MAX_ATTACHMENT_BYTES = 12 * 1024 * 1024
@@ -173,8 +179,8 @@ export function createLocalAgentRunRepository(getDataRootPath: () => string) {
   const promptSnapshotPath = (projectId: string, threadId: string): string => path.join(threadDir(projectId, threadId), 'prompt.json')
   const subagentTranscriptPath = (projectId: string, threadId: string, runId: string, callId: string): string => path.join(threadDir(projectId, threadId), 'subagents', `${safePathSegment(runId, 'run')}__${safePathSegment(callId, 'call')}.json`)
 
-  /** runId → threadId 缓存：worker 启动时显式登记；主进程读取时按项目扫描一次即可命中。 */
-  const threadByRun = new Map<string, string>()
+  /** runId → threadId 缓存：worker 启动时显式登记；主进程读取时按项目扫描一次即可命中（LRU 兜住长会话）。 */
+  const threadByRun = new LruCache<string, string>(MAX_CACHED_RUN_KEYS)
 
   function rememberRunThread(projectId: string, runId: string, threadId: string): void {
     threadByRun.set(runKey(projectId, runId), threadId)
@@ -311,7 +317,7 @@ export function createLocalAgentRunRepository(getDataRootPath: () => string) {
     const key = runKey(projectId, runId)
     let cache = messageWriteCache.get(key)
     if (!cache) {
-      cache = new Map()
+      cache = new LruCache<string, string>(MAX_FINGERPRINTS_PER_RUN)
       for (const message of await readMessages(projectId, runId)) cache.set(message.id, messageFingerprint(message))
       messageWriteCache.set(key, cache)
     }
@@ -402,6 +408,12 @@ export function createLocalAgentRunRepository(getDataRootPath: () => string) {
       }
     }
     return [...byRun.values()].sort((a, b) => b.startedAt - a.startedAt)
+  }
+
+  /** 单个会话的 run 摘要（不含消息/改动/日志）：会话级标题等只要摘要，不必扫全项目所有会话目录。 */
+  async function listThreadRuns(projectId: string, threadId: string): Promise<LocalAgentRunSummary[]> {
+    const folder = safePathSegment(threadId, 'thread')
+    return (await readThreadSummaries(projectId, folder)).filter((summary) => threadIdOf(summary) === threadId).sort((a, b) => a.startedAt - b.startedAt)
   }
 
   async function getThread(projectId: string, threadId: string): Promise<LocalAgentRunDetail[]> {
@@ -513,6 +525,7 @@ export function createLocalAgentRunRepository(getDataRootPath: () => string) {
     readDiagnostics,
     readRun,
     listRuns,
+    listThreadRuns,
     getThread,
     saveBackup,
     readBackup,

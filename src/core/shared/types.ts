@@ -7,7 +7,7 @@ import type { RequirementGenerationSource } from './types/requirement'
 import type { RuntimeSessionInfo, TmuxSessionInfo } from './types/runtime'
 import type { TranscriptSession, TranscriptSourceType, TranscriptViewerMode } from './types/transcript'
 
-export type { DroppedPathPlan, FilePreviewBinaryReadResult, FilePreviewHistoryEntry, FilePreviewKind, FilePreviewOpenRequest, FilePreviewReadResult, FilePreviewWriteResult } from './types/filePreview'
+export type { DroppedPathPlan, FilePreviewBinaryReadResult, FilePreviewHistoryEntry, FilePreviewKind, FilePreviewOpenRequest, FilePreviewReadResult, FilePreviewStreamResult, FilePreviewWriteResult } from './types/filePreview'
 export type {
   AiGatewayClientBinding,
   AiGatewayClientBindingBackup,
@@ -497,7 +497,7 @@ export interface AiCommitUndoResult {
   undo?: AiCommitUndoState
 }
 
-export type AgentHookProvider = 'claude-code' | 'codex-cli' | 'unknown'
+export type AgentHookProvider = 'claude-code' | 'codex-cli' | 'local-agent' | 'unknown'
 
 export type AgentHookCanonicalEvent =
   | 'session-start'
@@ -523,9 +523,16 @@ export type AgentHookCanonicalEvent =
   | 'worktree-create'
   | 'worktree-remove'
   | 'teammate-idle'
+  | 'question'
   | 'unknown'
 
-export type AgentHookFeishuNotifyEvent = 'stop' | 'session-end' | 'permission-request'
+/** 可作为通知触发条件的钩子事件（飞书与桌面通知共用这份枚举）。 */
+export type AgentHookNotifyEvent = 'stop' | 'stop-failure' | 'session-end' | 'permission-request' | 'question'
+
+export const AGENT_HOOK_NOTIFY_EVENTS: readonly AgentHookNotifyEvent[] = ['stop', 'stop-failure', 'session-end', 'permission-request', 'question']
+
+/** 兼容旧命名：飞书触发事件与通用通知事件同一套枚举。 */
+export type AgentHookFeishuNotifyEvent = AgentHookNotifyEvent
 
 export interface AgentHookEnvelope {
   schemaVersion: 1
@@ -555,6 +562,15 @@ export interface AgentHookGatewayConfig {
     enabled?: boolean
     token?: string
     openViewerByDefault?: boolean
+  }
+  /** 内置 Agent 生命周期事件是否注入钩子事件流（提问/审批/完成），飞书与 Agent 日志共用。 */
+  localAgent?: {
+    enabled?: boolean
+  }
+  /** 桌面系统通知渠道：与飞书一样订阅钩子事件流，按 notifyOn 过滤。 */
+  desktop?: {
+    enabled?: boolean
+    notifyOn?: AgentHookFeishuNotifyEvent[]
   }
   feishu?: {
     enabled?: boolean

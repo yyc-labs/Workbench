@@ -8,6 +8,7 @@ export function registerFilePreviewIpcHandlers(service: FilePreviewService, open
   ipcMain.handle(IPC.FILE_PREVIEW_SELECT, () => service.select())
   ipcMain.handle(IPC.FILE_PREVIEW_READ, (_event, filePath: string) => service.read(filePath))
   ipcMain.handle(IPC.FILE_PREVIEW_READ_BINARY, (_event, filePath: string) => service.readBinary(filePath))
+  ipcMain.handle(IPC.FILE_PREVIEW_PREPARE_STREAM, (_event, filePath: string) => service.prepareStream(filePath))
   ipcMain.handle(IPC.FILE_PREVIEW_WRITE, (_event, filePath: string, content: string, expectedMtimeMs: number) => service.write(filePath, content, expectedMtimeMs))
   ipcMain.handle(IPC.FILE_PREVIEW_OPEN_SYSTEM, (_event, filePath: string) => service.openInSystem(filePath))
   ipcMain.handle(IPC.FILE_PREVIEW_HISTORY_LIST, () => service.listHistory())

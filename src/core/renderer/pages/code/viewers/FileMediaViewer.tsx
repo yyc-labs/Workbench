@@ -1,26 +1,14 @@
-import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { Loader2, Pause, Play, Volume2, VolumeX } from 'lucide-react'
+import { type CSSProperties, type RefObject, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../../i18n'
 import { FileViewerOpenButton, FileViewerShell } from './fileViewerShared'
 
 type FileMediaViewerProps = {
-  dataUrl: string
+  /** `yyc-file://` 流式地址：直接给 <video>/<audio>，不再解码 data URL。 */
+  src: string
   kind: 'video' | 'audio'
   projectPath: string
   relativePath: string
-}
-
-function decodeDataUrlToBlobUrl(dataUrl: string): { blobUrl: string; type: string } {
-  const [meta, payload] = dataUrl.split(',')
-  const type = meta?.replace('data:', '') ?? ''
-  if (!payload) throw new Error('missing base64 payload')
-  const binary = atob(payload)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i)
-  }
-  const blob = new Blob([bytes], { type })
-  return { blobUrl: URL.createObjectURL(blob), type }
 }
 
 function formatMediaTime(seconds: number): string {
@@ -111,56 +99,40 @@ function MediaControls({ mediaRef }: { mediaRef: RefObject<HTMLMediaElement | nu
   )
 }
 
-export function FileMediaViewer({ dataUrl, kind, projectPath, relativePath }: FileMediaViewerProps) {
+export function FileMediaViewer({ src, kind, projectPath, relativePath }: FileMediaViewerProps) {
   const { t } = useI18n()
   const mediaRef = useRef<HTMLMediaElement | null>(null)
-  const [blobUrl, setBlobUrl] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
-  const [error, setError] = useState<string | null>(null)
 
+  // 直接用流式地址：video 拖动进度依赖 Range，主进程按区间读取，不再整份进内存。
   useEffect(() => {
+    if (kind !== 'video') {
+      setReady(true)
+      return
+    }
     let active = true
-    let createdUrl: string | null = null
-    let probe: HTMLVideoElement | null = null
+    const probe = document.createElement('video')
+    probe.preload = 'metadata'
+    probe.muted = true
     const handleProbeReady = () => {
       if (active) setReady(true)
     }
-    try {
-      const { blobUrl: nextUrl } = decodeDataUrlToBlobUrl(dataUrl)
-      createdUrl = nextUrl
-      if (active) {
-        setBlobUrl(nextUrl)
-        setError(null)
-        if (kind === 'video') {
-          // 先用离屏探针读取元数据，拿到真实尺寸后再挂载 video 容器，避免 300x150 默认占位导致 UI 跳动。
-          setReady(false)
-          probe = document.createElement('video')
-          probe.preload = 'metadata'
-          probe.muted = true
-          probe.addEventListener('loadeddata', handleProbeReady)
-          probe.src = nextUrl
-        } else {
-          setReady(true)
-        }
-      }
-    } catch (err) {
-      if (active) {
-        setBlobUrl(null)
-        setReady(false)
-        setError(t(kind === 'video' ? 'codeWorkspace.videoNotPlayable' : 'codeWorkspace.audioNotPlayable'))
-      }
-    }
+    setReady(false)
+    probe.addEventListener('loadeddata', handleProbeReady)
+    probe.src = src
     return () => {
       active = false
-      if (probe) {
-        probe.removeEventListener('loadeddata', handleProbeReady)
-        probe.removeAttribute('src')
-        probe.load()
-      }
-      if (createdUrl) URL.revokeObjectURL(createdUrl)
-      setBlobUrl(null)
+      probe.removeEventListener('loadeddata', handleProbeReady)
+      probe.removeAttribute('src')
+      probe.load()
     }
-  }, [dataUrl, kind, t])
+  }, [src, kind])
+  const [error, setError] = useState<string | null>(null)
+
+  // 切换文件 / 刷新时清掉上一份的错误态（新地址可能就是好的）。
+  useEffect(() => {
+    setError(null)
+  }, [src])
 
   const playErrorMessage = t(kind === 'video' ? 'codeWorkspace.videoNotPlayable' : 'codeWorkspace.audioNotPlayable')
 
@@ -174,19 +146,19 @@ export function FileMediaViewer({ dataUrl, kind, projectPath, relativePath }: Fi
   return (
     <FileViewerShell title={relativePath} actions={<FileViewerOpenButton projectPath={projectPath} relativePath={relativePath} />}>
       {error ? <div className="code-file-viewer-error">{error}</div> : null}
-      {!error && blobUrl && kind === 'video' && !ready ? (
+      {!error && kind === 'video' && !ready ? (
         <div className="code-media-loading">
           <Loader2 className="h-4 w-4 animate-spin" />
         </div>
       ) : null}
-      {!error && blobUrl && ready ? (
+      {!error && ready ? (
         <div className={`code-file-viewer-media-shell${kind === 'audio' ? ' is-audio' : ''}`}>
           {kind === 'video' ? (
             <video
               ref={(el) => {
                 mediaRef.current = el
               }}
-              src={blobUrl}
+              src={src}
               className="code-file-viewer-media"
               playsInline
               onClick={toggleVideoPlay}
@@ -197,7 +169,7 @@ export function FileMediaViewer({ dataUrl, kind, projectPath, relativePath }: Fi
               ref={(el) => {
                 mediaRef.current = el
               }}
-              src={blobUrl}
+              src={src}
               className="code-file-viewer-audio"
               onError={() => setError(playErrorMessage)}
             />

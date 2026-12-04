@@ -1,8 +1,9 @@
-import { ChevronDown, ChevronRight, FileText, FileX2, Folder, FolderOpen, FolderX } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileX2, Folder, FolderOpen, FolderX } from 'lucide-react'
 import { memo, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { NodeRendererProps, TreeApi } from 'react-arborist'
 import { Tree } from 'react-arborist'
 import type { ProjectFileContentMatch, ProjectFileNode, ProjectFileNodeKind } from '../../../shared/types'
+import { FileIcon } from '../../components/FileIcon'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { CodeFileTreeSkeleton } from './CodeFileTreeSkeleton'
@@ -352,7 +353,7 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, act
           <Folder className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" />
         )
       ) : (
-        <FileText className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" />
+        <FileIcon path={data.relativePath} className="h-[18px] w-[18px] shrink-0" />
       )}
       {useHoverCard ? (
         <span className="block min-w-0 truncate">{rowLabel}</span>

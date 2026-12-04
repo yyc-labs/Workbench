@@ -21,7 +21,10 @@ export function useBackToPreviousRoute(fallback: string, skipPrefixes?: readonly
           return
         }
       }
-      navigate(fallback)
+      // 栈里找不到族外条目但页面明明是从别处导航进来的：说明记录栈与路由器脱节（如 store 重建）。
+      // 此时退回真实历史一格，好过传送到 fallback 让用户以为丢了上下文。
+      if (entries.length > 0 || index > 0) navigate(-1)
+      else navigate(fallback)
       return
     }
     if (index > 0) navigate(-1)

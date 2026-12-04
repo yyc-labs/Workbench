@@ -19,6 +19,7 @@ import { WORKSPACE_PERSISTENCE_FLUSH_TIMEOUT_MS } from './config/workspace-persi
 import { DocLinkLibraryRepository } from './doc-link-library/docLinkLibraryRepository'
 import { DocLinkLibrarySecretStore } from './doc-link-library/docLinkLibrarySecretStore'
 import { DocLinkLibraryService } from './doc-link-library/docLinkLibraryService'
+import { registerFileStreamHandler, registerFileStreamScheme } from './file-preview/file-stream-protocol'
 import { registerPreviewOpenWithCandidates, repairHijackedFileAssociations } from './file-preview/fileAssociationRepair'
 import { FilePreviewOpenRequestStore, parseFilePreviewOpenRequest } from './file-preview/filePreviewOpenRequest'
 import { FilePreviewRepository } from './file-preview/filePreviewRepository'
@@ -41,6 +42,7 @@ import { openTerminalAtPath } from './shell/openers'
 import { TranscriptFilesWatcher } from './transcript/transcriptFilesWatcher'
 import { TranscriptCaptureController } from './transcript-capture-controller'
 import { type AppTrayController, createAppTray } from './tray'
+import { applyRendererV8HeapLimits } from './v8-heap-limits'
 import { pasteTextToActiveWindow, prewarmActiveWindowPaste } from './window/activeWindowPaste'
 import { APP_VIEW_WINDOW_TITLES, createAppViewWindow } from './window/createAppViewWindow'
 import { createBrowserScreenshotViewerWindow } from './window/createBrowserScreenshotViewerWindow'
@@ -95,6 +97,10 @@ if (!gotSingleInstanceLock) {
 }
 
 registerYycWorkbenchScheme()
+// 媒体预览的 `yyc-file://` 流式协议（同样必须在任何窗口创建前注册 scheme）。
+registerFileStreamScheme()
+// renderer 侧 V8 上限：必须在第一个 BrowserWindow 创建前生效。
+applyRendererV8HeapLimits()
 // Must be registered before any window/webview exists so every WebContents
 // gets the popup policy (window.open → system browser, never a new window).
 registerWebContentsSecurityPolicy()
@@ -229,6 +235,9 @@ function createMainWindow(): void {
 
   processManager?.setOutputWindow(mainWindow)
 
+  // 隐藏/被遮挡时让 Chromium 真正节流 renderer 的定时器与合成（默认值，显式声明避免后续改动踩回去）。
+  mainWindow.webContents.setBackgroundThrottling(true)
+
   // 审批/提问触发的任务栏闪烁在窗口获得焦点后停止（Windows 一般会自动停，这里显式兜底）。
   mainWindow.on('focus', () => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(false)
@@ -249,8 +258,25 @@ function createMainWindow(): void {
 
     mainWindow.on('hide', () => {
       trayController?.ensure()
+      disposeAuxiliaryWindowsOnHide()
     })
   }
+}
+
+/**
+ * 主窗口隐藏到托盘 = 用户离开应用。此时把「只为当下这一次查看」而开的窗口销毁掉：
+ * 预览页（monaco/mermaid/pdfjs）与截图窗的 renderer 是全应用最重的那一堆，
+ * 留着隐藏等于常驻几百 MB；重新需要时再冷启动一次即可（只多一帧首屏）。
+ */
+function disposeAuxiliaryWindowsOnHide(): void {
+  const previewWindow = appViewWindows.get('/preview')
+  if (previewWindow) {
+    appViewWindows.delete('/preview')
+    if (!previewWindow.isDestroyed()) previewWindow.destroy()
+  }
+  if (browserScreenshotViewerWindow && !browserScreenshotViewerWindow.isDestroyed()) browserScreenshotViewerWindow.destroy()
+  if (browserScreenshotWindow && !browserScreenshotWindow.isDestroyed()) browserScreenshotWindow.destroy()
+  if (transcriptCaptureWindow && !transcriptCaptureWindow.isDestroyed()) transcriptCaptureWindow.destroy()
 }
 
 function positionTranscriptCaptureWindow(window: BrowserWindow): void {
@@ -1050,6 +1076,7 @@ app.whenReady().then(async () => {
           name: 'yyc-workbench-protocol',
           run: () => {
             registerYycWorkbenchHandler()
+            registerFileStreamHandler()
           },
         },
         {

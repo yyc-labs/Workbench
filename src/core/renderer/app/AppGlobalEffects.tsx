@@ -20,6 +20,7 @@ import { useAppStore } from '../stores/appStore'
 import { GlobalProjectDropListener } from './GlobalProjectDropListener'
 import { RouteCatalogDialogHost } from './RouteCatalogDialog'
 import { TaskbarAttentionSync } from './TaskbarAttentionSync'
+import { TextInputContextMenuHost } from './TextInputContextMenuHost'
 import { resolveTheme } from './windowTitle'
 
 function ThemeSync() {
@@ -715,6 +716,7 @@ export function TerminalWindowEffects() {
       <ShellPoolListener />
       <RunTaskProgressListener />
       <RuntimeStateListener />
+      <TextInputContextMenuHost />
     </>
   )
 }
@@ -749,6 +751,7 @@ export function AppGlobalEffects() {
       <GlobalThemeShortcutListener />
       <TerminalCollectionShortcutListener />
       <GlobalProjectDropListener />
+      <TextInputContextMenuHost />
       <GlobalRecentProjectsDrawerHost />
       <RouteCatalogDialogHost />
       <GlobalTitleTooltipBridge />

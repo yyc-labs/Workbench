@@ -1,16 +1,6 @@
 import { basename } from 'path'
-import type {
-  AppLocale,
-  AgentHookEnvelope,
-  AgentHookFeishuNotifyEvent,
-  AgentHookGatewayConfig,
-} from '../../../shared/types'
-import {
-  resolveMainLocale,
-  toFeishuLocaleTag,
-  translateMain,
-  type MainLocale,
-} from '../mainI18n'
+import { AGENT_HOOK_NOTIFY_EVENTS, type AgentHookEnvelope, type AgentHookFeishuNotifyEvent, type AgentHookGatewayConfig, type AppLocale } from '../../../shared/types'
+import { type MainLocale, resolveMainLocale, toFeishuLocaleTag, translateMain } from '../mainI18n'
 
 type FeishuNotifierOptions = {
   getConfig: () => AgentHookGatewayConfig | undefined
@@ -25,18 +15,12 @@ type CachedTenantToken = {
 const TOKEN_ENDPOINT = 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal'
 const MESSAGE_ENDPOINT = 'https://open.feishu.cn/open-apis/im/v1/messages'
 const TOKEN_REFRESH_BUFFER_MS = 60_000
-const DEFAULT_NOTIFY_ON: AgentHookFeishuNotifyEvent[] = ['stop', 'permission-request']
+const DEFAULT_NOTIFY_ON: AgentHookFeishuNotifyEvent[] = ['stop', 'stop-failure', 'permission-request', 'question']
 
-function normalizeNotifyOn(
-  notifyOn: AgentHookFeishuNotifyEvent[] | undefined
-): AgentHookFeishuNotifyEvent[] {
+function normalizeNotifyOn(notifyOn: AgentHookFeishuNotifyEvent[] | undefined): AgentHookFeishuNotifyEvent[] {
   const normalized = new Set<AgentHookFeishuNotifyEvent>()
   for (const eventName of notifyOn || []) {
-    if (
-      eventName === 'stop'
-      || eventName === 'session-end'
-      || eventName === 'permission-request'
-    ) {
+    if ((AGENT_HOOK_NOTIFY_EVENTS as readonly string[]).includes(eventName)) {
       normalized.add(eventName)
     }
   }
@@ -63,15 +47,13 @@ function getFeishuConfig(config: AgentHookGatewayConfig | undefined) {
 }
 
 function shouldNotifyEvent(event: AgentHookEnvelope, notifyOn: AgentHookFeishuNotifyEvent[]): boolean {
-  if (event.canonicalEvent === 'stop' && notifyOn.includes('stop')) return true
-  if (event.canonicalEvent === 'session-end' && notifyOn.includes('session-end')) return true
-  if (event.canonicalEvent === 'permission-request' && notifyOn.includes('permission-request')) return true
-  return false
+  return notifyOn.includes(event.canonicalEvent as AgentHookFeishuNotifyEvent)
 }
 
-function providerLabel(provider: AgentHookEnvelope['provider']): string {
+function providerLabel(provider: AgentHookEnvelope['provider'], locale: MainLocale): string {
   if (provider === 'codex-cli') return 'Codex CLI'
   if (provider === 'claude-code') return 'Claude Code'
+  if (provider === 'local-agent') return translateMain(locale, 'feishu.builtinAgent')
   return 'AI Agent'
 }
 
@@ -82,6 +64,22 @@ function shortId(value: string | undefined): string {
 
 function escapeCardText(value: string | undefined): string {
   return (value || '-').replace(/[`<>]/g, ' ')
+}
+
+/** 本地 Agent 事件的正文摘要：审批命令 > 首个提问 > 失败原因，用于让卡片/消息能直接看懂发生了什么。 */
+function localEventDetail(event: AgentHookEnvelope): string | undefined {
+  if (event.provider !== 'local-agent') return undefined
+  const raw = event.raw && typeof event.raw === 'object' && !Array.isArray(event.raw) ? (event.raw as Record<string, unknown>) : undefined
+  if (!raw) return undefined
+  if (typeof raw.command === 'string' && raw.command.trim()) return raw.command
+  const questions = Array.isArray(raw.questions) ? raw.questions : []
+  for (const item of questions) {
+    if (item && typeof item === 'object' && typeof (item as { question?: unknown }).question === 'string') {
+      return (item as { question: string }).question
+    }
+  }
+  if (typeof raw.error === 'string' && raw.error.trim()) return raw.error
+  return undefined
 }
 
 function getProjectName(cwd: string | undefined, locale: MainLocale): string {
@@ -98,12 +96,14 @@ function formatEventTime(timestamp: number, locale: MainLocale): string {
 
 function eventStatusLabel(event: AgentHookEnvelope, locale: MainLocale): string {
   if (event.canonicalEvent === 'permission-request') return translateMain(locale, 'feishu.waitingApproval')
+  if (event.canonicalEvent === 'question') return translateMain(locale, 'feishu.waitingAnswer')
+  if (event.canonicalEvent === 'stop-failure') return translateMain(locale, 'feishu.runFailed')
   if (event.canonicalEvent === 'session-end') return translateMain(locale, 'feishu.sessionEnded')
   return translateMain(locale, 'feishu.completed')
 }
 
 function buildInteractiveCard(event: AgentHookEnvelope, locale: MainLocale): Record<string, unknown> {
-  const provider = providerLabel(event.provider)
+  const provider = providerLabel(event.provider, locale)
   const projectName = getProjectName(event.cwd, locale)
   const session = shortId(event.sessionId)
   const turn = shortId(event.turnId)
@@ -112,6 +112,7 @@ function buildInteractiveCard(event: AgentHookEnvelope, locale: MainLocale): Rec
   const toolName = escapeCardText(event.toolName)
   const permissionMode = escapeCardText(event.permissionMode)
   const showPermissionDetails = event.canonicalEvent === 'permission-request' || Boolean(event.toolName || event.permissionMode)
+  const template = event.canonicalEvent === 'stop-failure' ? 'red' : event.canonicalEvent === 'permission-request' || event.canonicalEvent === 'question' ? 'orange' : 'green'
 
   return {
     header: {
@@ -119,7 +120,7 @@ function buildInteractiveCard(event: AgentHookEnvelope, locale: MainLocale): Rec
         tag: 'plain_text',
         content: `${projectName} ${status}`,
       },
-      template: 'green',
+      template,
     },
     elements: [
       {
@@ -158,34 +159,47 @@ function buildInteractiveCard(event: AgentHookEnvelope, locale: MainLocale): Rec
         ],
       },
       ...(showPermissionDetails
-        ? [{
-          tag: 'column_set',
-          flex_mode: 'stretch',
-          columns: [
+        ? [
             {
-              tag: 'column',
-              width: 'weighted',
-              weight: 1,
-              elements: [
+              tag: 'column_set',
+              flex_mode: 'stretch',
+              columns: [
                 {
-                  tag: 'markdown',
-                  content: `**${translateMain(locale, 'feishu.toolLabel')}**\n${toolName}`,
+                  tag: 'column',
+                  width: 'weighted',
+                  weight: 1,
+                  elements: [
+                    {
+                      tag: 'markdown',
+                      content: `**${translateMain(locale, 'feishu.toolLabel')}**\n${toolName}`,
+                    },
+                  ],
+                },
+                {
+                  tag: 'column',
+                  width: 'weighted',
+                  weight: 1,
+                  elements: [
+                    {
+                      tag: 'markdown',
+                      content: `**${translateMain(locale, 'feishu.permissionModeLabel')}**\n${permissionMode}`,
+                    },
+                  ],
                 },
               ],
             },
+          ]
+        : []),
+      ...(localEventDetail(event)
+        ? [
             {
-              tag: 'column',
-              width: 'weighted',
-              weight: 1,
-              elements: [
-                {
-                  tag: 'markdown',
-                  content: `**${translateMain(locale, 'feishu.permissionModeLabel')}**\n${permissionMode}`,
-                },
-              ],
+              tag: 'div',
+              text: {
+                tag: 'lark_md',
+                content: `**${translateMain(locale, 'feishu.detailLabel')}**\n${escapeCardText(localEventDetail(event))}`,
+              },
             },
-          ],
-        }]
+          ]
         : []),
       {
         tag: 'div',
@@ -208,7 +222,7 @@ function buildInteractiveCard(event: AgentHookEnvelope, locale: MainLocale): Rec
 }
 
 function buildPostMessage(event: AgentHookEnvelope, locale: MainLocale): Record<string, unknown> {
-  const provider = providerLabel(event.provider)
+  const provider = providerLabel(event.provider, locale)
   const projectName = getProjectName(event.cwd, locale)
   const session = shortId(event.sessionId)
   const turn = shortId(event.turnId)
@@ -224,13 +238,19 @@ function buildPostMessage(event: AgentHookEnvelope, locale: MainLocale): Record<
   if (event.toolName) {
     content.push([{ tag: 'text', text: `${translateMain(locale, 'feishu.toolLabel')}: ${event.toolName}` }])
   }
+  const detail = localEventDetail(event)
+  if (detail) {
+    content.push([{ tag: 'text', text: `${translateMain(locale, 'feishu.detailLabel')}: ${detail}` }])
+  }
   if (event.permissionMode) {
     content.push([{ tag: 'text', text: `${translateMain(locale, 'feishu.permissionModeLabel')}: ${event.permissionMode}` }])
   }
-  content.push([{
-    tag: 'text',
-    text: `${translateMain(locale, 'feishu.sessionLabel')}: ${session}   ${translateMain(locale, 'feishu.turnLabel')}: ${turn}`,
-  }])
+  content.push([
+    {
+      tag: 'text',
+      text: `${translateMain(locale, 'feishu.sessionLabel')}: ${session}   ${translateMain(locale, 'feishu.turnLabel')}: ${turn}`,
+    },
+  ])
 
   return {
     [toFeishuLocaleTag(locale)]: {
@@ -241,16 +261,13 @@ function buildPostMessage(event: AgentHookEnvelope, locale: MainLocale): Record<
 }
 
 function buildPlainText(event: AgentHookEnvelope, locale: MainLocale): string {
-  const provider = providerLabel(event.provider)
+  const provider = providerLabel(event.provider, locale)
   const projectName = getProjectName(event.cwd, locale)
-  const parts = [
-    `${projectName} ${eventStatusLabel(event, locale)}`,
-    `${translateMain(locale, 'feishu.agentLabel')}: ${provider}`,
-    `${translateMain(locale, 'feishu.eventLabel')}: ${event.providerEvent}`,
-    `${translateMain(locale, 'feishu.timeLabel')}: ${formatEventTime(event.receivedAt, locale)}`,
-  ]
+  const parts = [`${projectName} ${eventStatusLabel(event, locale)}`, `${translateMain(locale, 'feishu.agentLabel')}: ${provider}`, `${translateMain(locale, 'feishu.eventLabel')}: ${event.providerEvent}`, `${translateMain(locale, 'feishu.timeLabel')}: ${formatEventTime(event.receivedAt, locale)}`]
   if (event.cwd) parts.push(`${translateMain(locale, 'feishu.directoryLabel')}: ${event.cwd}`)
   if (event.toolName) parts.push(`${translateMain(locale, 'feishu.toolLabel')}: ${event.toolName}`)
+  const detail = localEventDetail(event)
+  if (detail) parts.push(`${translateMain(locale, 'feishu.detailLabel')}: ${detail}`)
   if (event.permissionMode) parts.push(`${translateMain(locale, 'feishu.permissionModeLabel')}: ${event.permissionMode}`)
   if (event.sessionId) parts.push(`${translateMain(locale, 'feishu.sessionLabel')}: ${shortId(event.sessionId)}`)
   if (event.turnId) parts.push(`${translateMain(locale, 'feishu.turnLabel')}: ${shortId(event.turnId)}`)
@@ -310,7 +327,7 @@ export class FeishuNotifier {
       throw new Error(`Feishu token request failed: HTTP ${response.status}`)
     }
 
-    const payload = await response.json() as {
+    const payload = (await response.json()) as {
       code?: number
       msg?: string
       tenant_access_token?: string
@@ -327,16 +344,8 @@ export class FeishuNotifier {
     return payload.tenant_access_token
   }
 
-  private async sendCompletionMessage(
-    tenantAccessToken: string,
-    receiveId: string,
-    receiveIdType: 'open_id' | 'user_id' | 'union_id' | 'email' | 'chat_id',
-    event: AgentHookEnvelope
-  ): Promise<void> {
-    const locale = resolveMainLocale(
-      this.getLocale(),
-      Intl.DateTimeFormat().resolvedOptions().locale
-    )
+  private async sendCompletionMessage(tenantAccessToken: string, receiveId: string, receiveIdType: 'open_id' | 'user_id' | 'union_id' | 'email' | 'chat_id', event: AgentHookEnvelope): Promise<void> {
+    const locale = resolveMainLocale(this.getLocale(), Intl.DateTimeFormat().resolvedOptions().locale)
 
     try {
       await this.sendMessage({
@@ -373,33 +382,24 @@ export class FeishuNotifier {
     })
   }
 
-  private async sendMessage(input: {
-    tenantAccessToken: string
-    receiveId: string
-    receiveIdType: 'open_id' | 'user_id' | 'union_id' | 'email' | 'chat_id'
-    msgType: 'interactive' | 'post' | 'text'
-    content: Record<string, unknown>
-  }): Promise<void> {
-    const response = await fetch(
-      `${MESSAGE_ENDPOINT}?receive_id_type=${encodeURIComponent(input.receiveIdType)}`,
-      {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${input.tenantAccessToken}`,
-          'content-type': 'application/json; charset=utf-8',
-        },
-        body: JSON.stringify({
-          receive_id: input.receiveId,
-          msg_type: input.msgType,
-          content: JSON.stringify(input.content),
-        }),
-      }
-    )
+  private async sendMessage(input: { tenantAccessToken: string; receiveId: string; receiveIdType: 'open_id' | 'user_id' | 'union_id' | 'email' | 'chat_id'; msgType: 'interactive' | 'post' | 'text'; content: Record<string, unknown> }): Promise<void> {
+    const response = await fetch(`${MESSAGE_ENDPOINT}?receive_id_type=${encodeURIComponent(input.receiveIdType)}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${input.tenantAccessToken}`,
+        'content-type': 'application/json; charset=utf-8',
+      },
+      body: JSON.stringify({
+        receive_id: input.receiveId,
+        msg_type: input.msgType,
+        content: JSON.stringify(input.content),
+      }),
+    })
     if (!response.ok) {
       throw new Error(`Feishu message request failed: HTTP ${response.status}`)
     }
 
-    const payload = await response.json() as {
+    const payload = (await response.json()) as {
       code?: number
       msg?: string
     }

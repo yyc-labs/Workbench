@@ -4,6 +4,7 @@ import type { ShellPoolSlotSnapshot } from '../../../shared/shellPool'
 import { AgentShellMirror } from '../../components/terminal-collection/AgentShellMirror'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
+import { AgentStatusIndicator } from './AgentStatusIndicator'
 
 const STATUS_ORDER: Record<ShellPoolSlotSnapshot['status'], number> = { busy: 0, starting: 1, idle: 2, dead: 3 }
 
@@ -14,7 +15,6 @@ function formatElapsed(ms: number): string {
 }
 
 function statusDotClass(status: ShellPoolSlotSnapshot['status']): string {
-  if (status === 'busy' || status === 'starting') return 'bg-[color:var(--color-warning)]'
   if (status === 'idle') return 'bg-[color:var(--color-success)]'
   return 'bg-[color:var(--color-muted-foreground)]'
 }
@@ -72,7 +72,7 @@ export function AgentShellRail({ projectId }: { projectId: string }) {
             <div key={slot.slotKey} className={`group/slot flex items-start gap-1 px-2.5 transition-colors ${active ? 'bg-[color:var(--color-accent)]' : 'hover:bg-[color:var(--color-accent)]/45'}`}>
               <button type="button" className="flex min-w-0 flex-1 flex-col gap-0.5 py-2 text-left text-[11px]" onClick={() => setSelectedKey(slot.slotKey)}>
                 <span className="flex items-center gap-1.5">
-                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(slot.status)}`} />
+                  {slot.status === 'busy' || slot.status === 'starting' ? <AgentStatusIndicator status="running" /> : <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(slot.status)}`} />}
                   <span className="shrink-0 font-medium text-[color:var(--color-foreground)]">{t('terminalCollection.agentShell.title', { id: String(slot.slotId) })}</span>
                   <span className="shrink-0 rounded-full bg-[color:var(--color-accent)]/70 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{slot.shell}</span>
                   {elapsed ? <span className="shrink-0 text-[10px] tabular-nums text-[color:var(--color-primary)]">{elapsed}</span> : null}

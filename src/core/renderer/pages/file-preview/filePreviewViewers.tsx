@@ -4,7 +4,6 @@ import { FILE_PREVIEW_BINARY_KINDS } from '../../../shared/filePreviewRules'
 import { MonacoTextViewer, type MonacoTextViewerHandle } from '../../components/MonacoTextViewer'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import { useI18n } from '../../i18n'
-import { base64ToUint8Array } from '../../lib/bytes'
 import { pinSvgImageIntrinsicSize } from '../../lib/svgImageIntrinsicSize'
 import type { FilePreviewActive } from '../../stores/appStore.filePreviewSlice'
 import { inferLanguageFromRelativePath } from '../code/code.helpers'
@@ -13,71 +12,65 @@ import { PdfDocumentSurface } from '../code/viewers/PdfDocumentSurface'
 
 export type FilePreviewBinarySource = {
   status: 'loading' | 'ready' | 'error'
-  base64: string
+  /** 图片/音视频的流式地址（`yyc-file://`，支持 Range），直接交给 <img>/<video>/<audio>。 */
+  url: string
   mimeType: string
-  blobUrl: string
+  /** PDF 需要完整字节（pdfjs 一次性解析整份文档），其余类型为 null。 */
+  bytes: Uint8Array | null
   error: string | null
   reload: () => void
 }
 
-/** 图片/PDF/音视频二进制加载：IPC 取 base64，转 blob URL 供媒体标签使用。 */
+/**
+ * 图片/音视频走 `yyc-file://` 流式协议，主进程只发令牌 URL，字节按需读取；
+ * PDF 走字节级 IPC（结构化克隆）。两条链路都不再经 base64，也不再在主进程整读大文件。
+ */
 export function useFilePreviewBinarySource(active: FilePreviewActive | null): FilePreviewBinarySource {
   const path = active?.path ?? null
+  const kind = active?.kind ?? null
   const needsBinary = Boolean(active && FILE_PREVIEW_BINARY_KINDS.has(active.kind))
   const [attempt, setAttempt] = useState(0)
-  const [loading, setLoading] = useState(needsBinary)
-  const [payload, setPayload] = useState<{ base64: string; mimeType: string } | null>(null)
+  const [payload, setPayload] = useState<{ url: string; mimeType: string; bytes: Uint8Array | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: path/needsBinary/attempt 即重读触发信号，effect 体只依赖这三者派生值。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: path/kind/attempt 即重读触发信号，effect 体只依赖这三者派生值。
   useEffect(() => {
     if (!path || !needsBinary) {
-      setLoading(false)
       setPayload(null)
       setError(null)
       return
     }
     let cancelled = false
-    setLoading(true)
     setPayload(null)
     setError(null)
-    void window.electronAPI
-      .readFilePreviewBinary(path)
-      .then((result) => {
+    void (async () => {
+      try {
+        if (kind === 'pdf') {
+          const result = await window.electronAPI.readFilePreviewBinary(path)
+          if (cancelled) return
+          setPayload({ url: '', mimeType: result.mimeType, bytes: result.bytes })
+          return
+        }
+        const stream = await window.electronAPI.prepareFilePreviewStream(path)
         if (cancelled) return
-        setPayload({ base64: result.base64, mimeType: result.mimeType })
-        setLoading(false)
-      })
-      .catch((err) => {
+        setPayload({ url: stream.url, mimeType: stream.mimeType, bytes: null })
+      } catch (err) {
         if (cancelled) return
         setError(err instanceof Error ? err.message : String(err))
-        setLoading(false)
-      })
+      }
+    })()
     return () => {
       cancelled = true
     }
-  }, [path, needsBinary, attempt])
-
-  const blobUrl = useMemo(() => {
-    if (!payload) return ''
-    const bytes = base64ToUint8Array(payload.base64)
-    return URL.createObjectURL(new Blob([bytes as BlobPart], { type: payload.mimeType }))
-  }, [payload])
-
-  useEffect(
-    () => () => {
-      if (blobUrl) URL.revokeObjectURL(blobUrl)
-    },
-    [blobUrl],
-  )
+  }, [path, kind, needsBinary, attempt])
 
   const reload = useCallback(() => setAttempt((value) => value + 1), [])
 
   return {
-    status: needsBinary ? (loading ? 'loading' : payload ? 'ready' : 'error') : 'loading',
-    base64: payload?.base64 ?? '',
+    status: !needsBinary ? 'loading' : error ? 'error' : payload ? 'ready' : 'loading',
+    url: payload?.url ?? '',
     mimeType: payload?.mimeType ?? '',
-    blobUrl,
+    bytes: payload?.bytes ?? null,
     error,
     reload,
   }
@@ -116,12 +109,12 @@ export function FilePreviewImageSurface({ binary, displayName }: { binary: FileP
   if (binary.status !== 'ready') return <BinaryState loading={binary.status === 'loading'} error={binary.error} onRetry={binary.status === 'error' ? binary.reload : undefined} />
   return (
     <div className="file-preview-image-wrap">
-      <ZoomPanViewport resetKey={binary.blobUrl}>
+      <ZoomPanViewport resetKey={binary.url}>
         <div className="code-file-viewer-image-canvas">
-          {/* key=blobUrl：切换文件必须换掉 <img> 节点，否则 svg 内联尺寸会串到下一个文件。 */}
+          {/* key=url：切换文件必须换掉 <img> 节点，否则 svg 内联尺寸会串到下一个文件。 */}
           <img
-            key={binary.blobUrl}
-            src={binary.blobUrl}
+            key={binary.url}
+            src={binary.url}
             alt={displayName}
             draggable={false}
             className="code-file-viewer-image"
@@ -153,7 +146,7 @@ export function FilePreviewPdfSurface({ binary, displayName, reloadKey }: { bina
   return (
     <div className="file-preview-pdf-wrap">
       <PdfDocumentSurface
-        src={binary.base64}
+        bytes={binary.bytes}
         ariaLabel={displayName}
         reloadKey={reloadKey}
         onReady={() => setIsLoading(false)}
@@ -175,8 +168,8 @@ export function FilePreviewMediaSurface({ binary, kind, reloadKey }: { binary: F
   if (binary.status !== 'ready') return <BinaryState loading={binary.status === 'loading'} error={binary.error} onRetry={binary.status === 'error' ? binary.reload : undefined} />
   return (
     <div className="file-preview-media-wrap">
-      {kind === 'video' ? <video key={`${binary.blobUrl}:${reloadKey}`} src={binary.blobUrl} controls className="file-preview-media" /> : null}
-      {kind === 'audio' ? <audio key={`${binary.blobUrl}:${reloadKey}`} src={binary.blobUrl} controls className="file-preview-audio" /> : null}
+      {kind === 'video' ? <video key={`${binary.url}:${reloadKey}`} src={binary.url} controls className="file-preview-media" /> : null}
+      {kind === 'audio' ? <audio key={`${binary.url}:${reloadKey}`} src={binary.url} controls className="file-preview-audio" /> : null}
     </div>
   )
 }

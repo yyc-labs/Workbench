@@ -469,6 +469,8 @@ export interface LocalAgentRunSummary {
   checkpointSkipped?: 'not-a-git-repo' | 'capture-failed'
   /** checkpoint 捕获失败原因（git 输出），仅 capture-failed 时有值。 */
   checkpointError?: string
+  /** 用户手动命名过会话标题：自动标题逻辑不得再覆盖。 */
+  titleLocked?: boolean
 }
 
 /** checkpoint 恢复预览：只列工作区将发生变化的文件。 */
@@ -512,6 +514,8 @@ export interface LocalAgentThreadSummary {
   model: string
   error: string | null
   contextTokens: number | null
+  /** 会话标题由用户手动设定，不再随自动生成变化。 */
+  titleLocked?: boolean
 }
 
 export interface LocalAgentJournalEntry {
@@ -555,10 +559,21 @@ export type LocalAgentRunEvent =
       at: number
     }
   | { kind: 'approval-resolved'; projectId: string; runId: string; approvalId: string; approved: boolean }
+  /** 会话重命名：runId 为线程首条 run；title/locked 同步进所有窗口的列表与标题。 */
+  | { kind: 'thread-renamed'; projectId: string; runId: string; threadId: string; title: string; locked: boolean }
   /** 请求级自动重连：第 attempt 次重试前推送，界面据此展示「k/N 次、Xs 后重连」。 */
   | { kind: 'retry'; projectId: string; runId: string; attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode }
   /** 手动压缩的摘要流式进度：只用于界面预览，不落盘。 */
   | { kind: 'compress-progress'; projectId: string; threadId: string; content: string }
+
+/**
+ * 内置 Agent 生命周期钩子事件：主进程侧（supervisor）在挂起审批与运行终态时发出，
+ * 由装配层映射为 AgentHookEnvelope 注入 Hook 网关，供 Agent 日志与飞书通知复用同一条链路。
+ */
+export type LocalAgentLifecycleHookEvent =
+  | { kind: 'ask-user'; projectId: string; projectPath: string; approval: ApprovalRequest }
+  | { kind: 'approval'; projectId: string; projectPath: string; approval: ApprovalRequest }
+  | { kind: 'run-finished'; projectId: string; projectPath: string; runId: string; threadId?: string; status: LocalAgentRunStatus; error?: string | null }
 
 export interface LocalAgentStartRunRequest {
   projectId: string
@@ -751,6 +766,7 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'app_read_requirement', source: 'app', available: true, parallelizable: true },
   { name: 'app_search_transcripts', source: 'app', available: true, parallelizable: true },
   { name: 'app_git_diff', source: 'app', available: true, parallelizable: true },
+  { name: 'app_set_thread_title', source: 'app', available: true },
   { name: 'app_list_run_tasks', source: 'app', available: true, parallelizable: true },
   { name: 'app_start_run_task', source: 'app', available: true },
   { name: 'app_stop_run_task', source: 'app', available: true },

@@ -18,6 +18,8 @@ export interface LocalAgentToolSpec {
   promptNotes?: readonly string[]
   /** 需要模型支持视觉才能使用；按当前模型能力过滤工具定义与提示词。 */
   requiresVision?: boolean
+  /** 只对主 Agent 有意义（例如会话命名）：子代理需要重新注入前缀时，定义与提示词规则一起摘掉；前缀可复用时保留定义，只在执行层拒绝。 */
+  mainAgentOnly?: boolean
 }
 
 const PATH_PROPERTY = {
@@ -366,6 +368,23 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
     promptNotes: ['app_git_diff is read-only and needs no approval. Use it to see what changed before editing or summarizing, and to check whether the project is a git repository.'],
   },
   {
+    name: 'app_set_thread_title',
+    source: 'app',
+    mainAgentOnly: true,
+    description: 'Give the current conversation a short display title (shown in the sidebar history list, which otherwise falls back to the first line of the user’s message). Call it once, early, after you understand the user’s actual goal.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'At most 30 characters, in the user’s language: a noun phrase naming the task, e.g. “修复登录超时” or “Fix login timeout”. No quotes, punctuation tails, or full sentences.' },
+      },
+      required: ['title'],
+    },
+    promptNotes: [
+      'Call app_set_thread_title once per conversation, as soon as the goal is clear. If you only realize late that you skipped it, still call it once: a title set late beats leaving the first user line as the conversation name.',
+      'If it returns TITLE_LOCKED, the user renamed this conversation themselves: their title wins, never retry or work around it.',
+    ],
+  },
+  {
     name: 'app_read_requirement',
     source: 'app',
     description: 'Read-only access to the project requirement pool. Without id lists requirement summaries; with id returns the full requirement content.',
@@ -708,17 +727,18 @@ export type OpenAiToolDefinition = {
   }
 }
 
-function isSpecAvailable(spec: LocalAgentToolSpec, supportsVision: boolean, browserEnabled: boolean, allowSubagent: boolean, allowAskUser: boolean): boolean {
+function isSpecAvailable(spec: LocalAgentToolSpec, supportsVision: boolean, browserEnabled: boolean, allowSubagent: boolean, allowAskUser: boolean, allowMainAgentTools: boolean): boolean {
   if (spec.requiresVision && !supportsVision) return false
   if (spec.name.startsWith('browser_') && !browserEnabled) return false
   if (spec.name === 'run_subagent' && !allowSubagent) return false
   if (spec.name === 'ask_user' && !allowAskUser) return false
+  if (spec.mainAgentOnly && !allowMainAgentTools) return false
   return true
 }
 
 /** 发给模型的 tools 定义；promptNotes 不进入请求体。浏览器工具按总开关整体下发给模型。 */
-export function localAgentToolDefinitionsForModel(supportsVision: boolean, browserEnabled = false, allowSubagent = true, allowAskUser = true): readonly OpenAiToolDefinition[] {
-  return LOCAL_AGENT_TOOL_SPECS.filter((spec) => isSpecAvailable(spec, supportsVision, browserEnabled, allowSubagent, allowAskUser)).map((spec) => ({
+export function localAgentToolDefinitionsForModel(supportsVision: boolean, browserEnabled = false, allowSubagent = true, allowAskUser = true, allowMainAgentTools = true): readonly OpenAiToolDefinition[] {
+  return LOCAL_AGENT_TOOL_SPECS.filter((spec) => isSpecAvailable(spec, supportsVision, browserEnabled, allowSubagent, allowAskUser, allowMainAgentTools)).map((spec) => ({
     type: 'function',
     function: { name: spec.name, description: spec.description, parameters: spec.parameters },
   }))
@@ -728,10 +748,10 @@ export function localAgentToolDefinitionsForModel(supportsVision: boolean, brows
 export const LOCAL_AGENT_TOOL_DEFINITIONS: readonly OpenAiToolDefinition[] = localAgentToolDefinitionsForModel(true, true, true, true)
 
 /** 系统提示词里的工具规则段落，由注册表派生，新增工具不需要再改提示词。 */
-export function buildLocalAgentToolPromptSection(supportsVision = true, browserEnabled = false, allowSubagent = true, allowAskUser = true): string {
+export function buildLocalAgentToolPromptSection(supportsVision = true, browserEnabled = false, allowSubagent = true, allowAskUser = true, allowMainAgentTools = true): string {
   const blocks: string[] = []
   for (const spec of LOCAL_AGENT_TOOL_SPECS) {
-    if (!isSpecAvailable(spec, supportsVision, browserEnabled, allowSubagent, allowAskUser)) continue
+    if (!isSpecAvailable(spec, supportsVision, browserEnabled, allowSubagent, allowAskUser, allowMainAgentTools)) continue
     if (!spec.promptNotes?.length) continue
     blocks.push([`${spec.name}:`, ...spec.promptNotes.map((note) => `- ${note}`)].join('\n'))
   }

@@ -2,18 +2,30 @@
   overflow: hidden;
 }
 
+/* 运行中的扫描光：色值与项目卡的慢闪光同源，但节奏跟流式输出对齐。
+   一束高光铺满整个伪元素，靠 translateX 从左侧扫到右侧——光带每轮要跑两个药丸宽，
+   所以同样时长下体感比“匀速流动”快；linear 保证中段不减速。 */
 .agent-run-sweep::after {
   content: "";
   position: absolute;
   inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 16%, transparent) 50%, transparent 100%);
-  animation: git-panel-shimmer 1.8s ease-in-out infinite;
   pointer-events: none;
+  background-image: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 20%, transparent) 50%, transparent 100%);
+  animation: agent-run-sweep-flow 2s linear infinite;
 }
 
 [data-theme="dark"] .agent-run-sweep::after {
-  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 26%, transparent) 50%, transparent 100%);
+  background-image: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 30%, transparent) 50%, transparent 100%);
+}
+
+/* 从“整体在左侧外”扫到“整体在右侧外”：一束光完整透出一次。 */
+@keyframes agent-run-sweep-flow {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
 }
 
 /* 上下文压缩分隔行：出现时轻微上浮淡入；压缩中叠一层扫光。 */
@@ -87,35 +99,105 @@
   background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 26%, transparent) 50%, transparent 100%);
 }
 
-.agent-pending-dots span {
-  width: 5px;
-  height: 5px;
-  border-radius: 9999px;
-  background: color-mix(in srgb, var(--color-muted-foreground) 72%, transparent);
-  animation: agent-pending-dot 1.05s ease-in-out infinite;
+/* 项目卡运行中：该项目下有会话在跑时，铺一层极淡主色渐变，再让一道宽高光缓慢扫过。
+   成本刻意压到最低：底色是静态背景（不额外占层、不参与动画），只有高光层在动，
+   而且动的是 transform——由合成器平移一张很小的缓存贴图，逐帧不重绘。 */
+.agent-project-live-card {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background-image: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--color-primary) 0%, transparent) 0%,
+    color-mix(in srgb, var(--color-primary) 7%, transparent) 26%,
+    color-mix(in srgb, var(--color-primary) 3%, transparent) 52%,
+    color-mix(in srgb, var(--color-primary) 9%, transparent) 78%,
+    color-mix(in srgb, var(--color-primary) 0%, transparent) 100%
+  );
 }
 
-.agent-pending-dots span:nth-child(2) {
-  animation-delay: 140ms;
+/* 高光：比卡片宽一倍的反光带，扫一次约 8s，两轮之间留长停顿，避免变成跑马灯。 */
+.agent-project-live-card::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -50%;
+  z-index: -1;
+  width: 200%;
+  pointer-events: none;
+  background-image: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--color-primary) 20%, transparent) 50%, transparent 70%);
+  animation: agent-project-live-sheen 13s ease-in-out infinite;
 }
 
-.agent-pending-dots span:nth-child(3) {
-  animation-delay: 280ms;
+[data-theme="dark"] .agent-project-live-card {
+  background-image: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--color-primary) 0%, transparent) 0%,
+    color-mix(in srgb, var(--color-primary) 5%, transparent) 26%,
+    color-mix(in srgb, var(--color-primary) 2%, transparent) 52%,
+    color-mix(in srgb, var(--color-primary) 6%, transparent) 78%,
+    color-mix(in srgb, var(--color-primary) 0%, transparent) 100%
+  );
 }
 
-@keyframes agent-pending-dot {
+[data-theme="dark"] .agent-project-live-card::after {
+  background-image: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--color-primary) 30%, transparent) 50%, transparent 70%);
+}
+
+/* 只用 transform：两端都把高光带推到卡片外，扫过的过程完全避开首尾突变。 */
+@keyframes agent-project-live-sheen {
   0%,
-  60%,
-  100% {
-    opacity: 0.4;
-    transform: translateY(0) scale(1);
+  40% {
+    transform: translateX(-75%);
   }
-  30% {
-    opacity: 1;
-    transform: translateY(-3px) scale(1.06);
+  100% {
+    transform: translateX(75%);
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .agent-project-live-card::after {
+    animation: none;
+    background-image: none;
+  }
+}
+
+/* 状态指示（方案 C 描边圆环）：运行中环旋转 + 中心点呼吸，重试环慢速旋转。 */
+.agent-status-spin {
+  animation: agent-status-rotate 1.1s linear infinite;
+  transform-origin: center;
+}
+
+.agent-status-spin-slow {
+  animation: agent-status-rotate 2.4s linear infinite;
+  transform-origin: center;
+}
+
+.agent-status-breathe {
+  animation: agent-status-breathe 1.5s ease-in-out infinite;
+  transform-origin: center;
+}
+
+@keyframes agent-status-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes agent-status-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 思考类文字扫光：与执行过程的扫光带同一个节奏，避免同一屏出现两种“心跳”。 */
 .agent-pending-label {
   background-image: linear-gradient(90deg, currentColor 0%, color-mix(in srgb, currentColor 38%, transparent) 50%, currentColor 100%);
   background-size: 220% 100%;
@@ -123,7 +205,7 @@
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  animation: agent-pending-sweep 1.9s ease-in-out infinite;
+  animation: agent-pending-sweep 3.2s ease-in-out infinite;
 }
 
 @keyframes agent-pending-sweep {
@@ -138,8 +220,17 @@
 @media (prefers-reduced-motion: reduce) {
   .agent-echo-enter,
   .agent-pending-reply,
-  .agent-pending-dots span,
   .agent-pending-label {
+    animation: none;
+  }
+
+  .agent-run-sweep::after {
+    animation: none;
+  }
+
+  .agent-status-spin,
+  .agent-status-spin-slow,
+  .agent-status-breathe {
     animation: none;
   }
 

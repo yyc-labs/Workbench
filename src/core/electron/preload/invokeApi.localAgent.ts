@@ -28,6 +28,7 @@ export function createLocalAgentInvokeApi() {
     listLocalAgentRuns: (projectId?: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_LIST_RUNS, projectId) as Promise<LocalAgentRunSummary[]>,
 
     getLocalAgentThread: (projectId: string, threadId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_GET_THREAD, projectId, threadId) as Promise<LocalAgentRunDetail[]>,
+    renameLocalAgentThread: (projectId: string, threadId: string, title: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_RENAME_THREAD, projectId, threadId, title) as Promise<{ ok: boolean; error?: string }>,
 
     getLocalAgentRunContext: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_GET_RUN_CONTEXT, projectId, runId) as Promise<LocalAgentRunContextView>,
 

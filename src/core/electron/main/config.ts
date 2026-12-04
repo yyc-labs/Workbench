@@ -7,6 +7,7 @@ import { type ConfigRecoveryInfo, CURRENT_CONFIG_SCHEMA_VERSION } from '../../sh
 import { DEFAULT_LOCAL_AGENT_CONFIG, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS } from '../../shared/projectDocLinks'
 import type {
+  AgentHookFeishuNotifyEvent,
   AgentLogsConfig,
   AiCommitConfig,
   AiCommitProfile,
@@ -34,7 +35,7 @@ import type {
   SavedProject,
   ShortcutPreferencesConfig,
 } from '../../shared/types'
-import { FLOATING_TERMINAL_TOGGLE_ACCELERATORS } from '../../shared/types'
+import { AGENT_HOOK_NOTIFY_EVENTS, FLOATING_TERMINAL_TOGGLE_ACCELERATORS } from '../../shared/types'
 import { migrateLegacyEnvironment } from './ai-environment/platform-detector'
 import { defaultAiGatewayConfig, normalizeAiGatewayConfig } from './ai-gateway/gateway-config'
 import { DEFAULT_BROWSER_AI_CONFIG, normalizeBrowserAiConfig } from './browser-ai/browserAiConfig'
@@ -53,7 +54,7 @@ export const DEFAULT_PDF_PREVIEW_LIMIT_MB = 3
 export const DEFAULT_AUDIO_PREVIEW_LIMIT_MB = 5
 export const DEFAULT_VIDEO_PREVIEW_LIMIT_MB = 10
 export const DEFAULT_DOCX_PREVIEW_LIMIT_MB = 3
-export const DEFAULT_DOCX_PREVIEW_CACHE_BUDGET_MB = 200
+export const DEFAULT_DOCX_PREVIEW_CACHE_BUDGET_MB = 64
 const MIN_FILE_PREVIEW_LIMIT_MB = 1
 const MAX_FILE_PREVIEW_LIMIT_MB = 1024
 export const DEFAULT_CODE_TREE_AUTOLOAD_FILE_LIMIT = 4000
@@ -83,13 +84,20 @@ const DEFAULT_AGENT_HOOK_CONFIG: NonNullable<AppConfig['agentHooks']> = {
     token: '',
     openViewerByDefault: false,
   },
+  localAgent: {
+    enabled: true,
+  },
+  desktop: {
+    enabled: true,
+    notifyOn: ['question', 'permission-request'],
+  },
   feishu: {
     enabled: false,
     appId: '',
     appSecret: '',
     receiveId: '',
     receiveIdType: 'open_id',
-    notifyOn: ['stop', 'permission-request'],
+    notifyOn: ['stop', 'stop-failure', 'permission-request', 'question'],
   },
 }
 
@@ -739,13 +747,28 @@ function normalizeAgentHookConfig(value: AppConfig['agentHooks'] | unknown): Non
   const raw = value && typeof value === 'object' ? (value as NonNullable<AppConfig['agentHooks']>) : {}
   const rawFeishu = raw.feishu && typeof raw.feishu === 'object' ? raw.feishu : {}
   const rawTranscriptImport = raw.transcriptImport && typeof raw.transcriptImport === 'object' ? raw.transcriptImport : {}
+  const rawLocalAgent = raw.localAgent && typeof raw.localAgent === 'object' ? raw.localAgent : {}
+  const rawDesktop = raw.desktop && typeof raw.desktop === 'object' ? raw.desktop : {}
+  const filterNotifyOn = (list: unknown): AgentHookFeishuNotifyEvent[] | undefined => (Array.isArray(list) ? list.filter((item): item is AgentHookFeishuNotifyEvent => (AGENT_HOOK_NOTIFY_EVENTS as readonly string[]).includes(item)) : undefined)
+  const feishuNotifyOn = filterNotifyOn(rawFeishu.notifyOn)
+  const desktopNotifyOn = filterNotifyOn(rawDesktop.notifyOn)
 
   return {
     ...DEFAULT_AGENT_HOOK_CONFIG,
     ...raw,
+    localAgent: {
+      ...DEFAULT_AGENT_HOOK_CONFIG.localAgent,
+      ...rawLocalAgent,
+    },
+    desktop: {
+      ...DEFAULT_AGENT_HOOK_CONFIG.desktop,
+      ...rawDesktop,
+      ...(desktopNotifyOn ? { notifyOn: desktopNotifyOn } : {}),
+    },
     feishu: {
       ...DEFAULT_AGENT_HOOK_CONFIG.feishu,
       ...rawFeishu,
+      ...(feishuNotifyOn ? { notifyOn: feishuNotifyOn } : {}),
     },
     transcriptImport: {
       ...DEFAULT_AGENT_HOOK_CONFIG.transcriptImport,

@@ -93,7 +93,9 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [savedContentFingerprint, setSavedContentFingerprint] = useState(0)
   const [savedContentLength, setSavedContentLength] = useState(0)
-  const [binaryDataUrl, setBinaryDataUrl] = useState<string | null>(null)
+  const [binarySourceUrl, setBinarySourceUrl] = useState<string | null>(null)
+  /** PDF 预览需要完整字节（pdfjs），单独持有；其他二进制类型只留流式 URL。 */
+  const [binaryPdfBytes, setBinaryPdfBytes] = useState<Uint8Array | null>(null)
   const discardUnsavedResolverRef = useRef<((proceed: boolean) => void) | null>(null)
   const openRequestSeqRef = useRef(0)
   const mountedRef = useRef(true)
@@ -186,22 +188,36 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
         setActiveRelativePath(result.relativePath)
 
         if (isNonEditableKind && !isBinaryKind) {
-          setBinaryDataUrl(null)
+          setBinarySourceUrl(null)
+          setBinaryPdfBytes(null)
           setEditorValueState('')
           setSavedContentFingerprint(0)
           setSavedContentLength(0)
         } else if (isBinaryKind) {
-          setBinaryDataUrl(`data:${result.mimeType ?? ''};base64,${result.content}`)
+          // 二进制预览不再整读 base64：图片/音视频拿流式 URL（支持 Range），PDF 拿字节。
           setEditorValueState('')
           setSavedContentFingerprint(0)
           setSavedContentLength(0)
+          setBinarySourceUrl(null)
+          setBinaryPdfBytes(null)
+          if (result.kind === 'pdf') {
+            const bytes = await window.electronAPI.readProjectFileBinaryBytes(projectPath, result.relativePath)
+            if (!mountedRef.current || openRequestSeqRef.current !== requestSeq) return false
+            setBinaryPdfBytes(bytes.bytes)
+          } else {
+            const stream = await window.electronAPI.prepareProjectFileBinaryStream(projectPath, result.relativePath)
+            if (!mountedRef.current || openRequestSeqRef.current !== requestSeq) return false
+            setBinarySourceUrl(stream.url)
+          }
         } else if (isUnsupportedKind) {
-          setBinaryDataUrl(null)
+          setBinarySourceUrl(null)
+          setBinaryPdfBytes(null)
           setEditorValueState('')
           setSavedContentFingerprint(0)
           setSavedContentLength(0)
         } else {
-          setBinaryDataUrl(null)
+          setBinarySourceUrl(null)
+          setBinaryPdfBytes(null)
           setEditorValueState(result.content)
           const contentFingerprint = hashTextContent(result.content)
           setSavedContentFingerprint(contentFingerprint)
@@ -262,7 +278,8 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
         mimeType: undefined,
       })
       setActiveRelativePath(normalizedPath)
-      setBinaryDataUrl(null)
+      setBinarySourceUrl(null)
+      setBinaryPdfBytes(null)
       setEditorValueState('')
       setSavedContentFingerprint(0)
       setSavedContentLength(0)
@@ -547,7 +564,8 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
   return {
     activeFile,
     activeKind: activeFile?.kind ?? 'text',
-    binaryDataUrl,
+    binarySourceUrl,
+    binaryPdfBytes,
     editorValue,
     setEditorValue,
     activeRelativePath,

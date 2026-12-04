@@ -10,7 +10,25 @@ const { localAgentMessages } = loadTsModule('src/core/renderer/i18n/messages/loc
 test('tool specs have unique names and every app tool is registered', () => {
   const names = LOCAL_AGENT_TOOL_SPECS.map((spec) => spec.name)
   assert.equal(new Set(names).size, names.length)
-  for (const name of ['list_files', 'read_file', 'read_image', 'search_text', 'write_file', 'replace_in_file', 'patch_file', 'run_command', 'ask_user', 'app_git_diff', 'app_read_requirement', 'app_search_transcripts', 'app_list_run_tasks', 'app_start_run_task', 'app_stop_run_task', 'app_get_run_task_output']) {
+  for (const name of [
+    'list_files',
+    'read_file',
+    'read_image',
+    'search_text',
+    'write_file',
+    'replace_in_file',
+    'patch_file',
+    'run_command',
+    'ask_user',
+    'app_git_diff',
+    'app_set_thread_title',
+    'app_read_requirement',
+    'app_search_transcripts',
+    'app_list_run_tasks',
+    'app_start_run_task',
+    'app_stop_run_task',
+    'app_get_run_task_output',
+  ]) {
     assert.ok(names.includes(name), `missing tool spec: ${name}`)
   }
 })
@@ -193,4 +211,15 @@ test('conflicting writes, mixed read/write, and unparsable args stay serial', ()
     ]),
     false,
   )
+})
+
+test('main-agent-only tools leave the request and the prompt together', () => {
+  const withTitle = localAgentToolDefinitionsForModel(true, false, true, true, true).map((definition) => definition.function.name)
+  const withoutTitle = localAgentToolDefinitionsForModel(true, false, true, true, false).map((definition) => definition.function.name)
+  assert.ok(withTitle.includes('app_set_thread_title'))
+  assert.ok(!withoutTitle.includes('app_set_thread_title'))
+  assert.equal(withoutTitle.length, withTitle.length - 1)
+  // 提示词里的工具规则必须同步消失，否则模型会去调一个不在 tools 里的工具。
+  assert.ok(buildLocalAgentToolPromptSection(true, false, true, true, true).includes('app_set_thread_title:'))
+  assert.ok(!buildLocalAgentToolPromptSection(true, false, true, true, false).includes('app_set_thread_title'))
 })

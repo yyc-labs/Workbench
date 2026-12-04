@@ -3,7 +3,7 @@ import type { Stats } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { isActiveLocalAgentStatus, type LocalAgentRunInterruption, serializeLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
-import type { LocalAgentCheckpointPreview, LocalAgentCheckpointRestoreResult } from '../../../shared/localAgent/types'
+import type { LocalAgentCheckpointPreview, LocalAgentCheckpointRestoreResult, LocalAgentLifecycleHookEvent } from '../../../shared/localAgent/types'
 import {
   DEFAULT_LOCAL_AGENT_CONFIG,
   DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW,
@@ -48,6 +48,9 @@ import { agentsMdMarker } from './agents-md-update'
 import { captureRunCheckpoint, previewCheckpointRestore, pruneOrphanCheckpoints, restoreCheckpointFiles } from './checkpoint'
 import { buildCompressionRequest, buildSummaryMessage, estimateMessagesTokens, planContextCompression, rescaleUsageAfterCompression } from './context-compression'
 import { resolveContinuationContext, runReachedModel, selectCheckpointNoticeRuns, selectUndoNoticeRuns } from './continuation-context'
+import { backupAndClearLegacyStorage, readLocalAgentCleanupState } from './data-cleanup'
+import { type LocalAgentStorageLocation, readLocalAgentStorageInfo, relocateLocalAgentStorage } from './data-relocation'
+import { resolveLegacyLocalAgentDataRoot } from './data-root'
 import { type AgentExclusions, deleteAbsoluteTextFile, deleteTextFile, readAbsoluteTextState, readTextState, restoreAbsoluteTextFile, restoreProjectTextFile, writeAbsoluteTextFile, writeTextFile } from './file-ops'
 import { decodeImageDataUrl, normalizeImageForModel } from './image-normalize'
 import { requestChatCompletion } from './llm-client'
@@ -55,9 +58,6 @@ import { sha256Text } from './path-utils'
 import { planPromptDispatch } from './prompt-dispatch'
 import type { LocalAgentAgentsMdDelivery, LocalAgentAppToolExecutor, LocalAgentPromptPlan, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from './protocol'
 import { findRunnableQueueIndex } from './run-queue'
-import { backupAndClearLegacyStorage, readLocalAgentCleanupState } from './data-cleanup'
-import { type LocalAgentStorageLocation, readLocalAgentStorageInfo, relocateLocalAgentStorage } from './data-relocation'
-import { resolveLegacyLocalAgentDataRoot } from './data-root'
 import { createLocalAgentRunRepository } from './run-repository'
 import { migrateLegacyLocalAgentStorage } from './storage-migration'
 import { readProjectAgentsMd } from './system-prompt'
@@ -71,6 +71,8 @@ export interface LocalAgentServiceDependencies {
   getWslDistro: () => string
   getPreferredShell?: () => string | undefined
   emitEvent: (event: LocalAgentRunEvent) => void
+  /** 生命周期钩子事件（提问/审批/终态）：透传给 supervisor，装配层转发到 Agent Hook 网关。 */
+  onLifecycleEvent?: (event: LocalAgentLifecycleHookEvent) => void
   workerPath: string
   approvals: ApprovalService
   appTools: LocalAgentAppToolExecutor
@@ -203,6 +205,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       activeRuns.delete(runId)
       schedulePumpAfterTerminal(projectId)
     },
+    onLifecycleEvent: dependencies.onLifecycleEvent,
     approvals: dependencies.approvals,
     appTools: dependencies.appTools,
     runCommand: dependencies.runCommand,
@@ -268,6 +271,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       await markRunMessagesInterrupted(projectId, runId).catch(() => undefined)
       await repository.appendJournal(projectId, runId, 'run.interrupted', { kind: interruption.kind, ...(interruption.kind === 'worker-exit' && interruption.code !== undefined ? { code: interruption.code } : {}) }).catch(() => undefined)
       dependencies.emitEvent({ kind: 'status', projectId, runId, threadId: summary.threadId ?? runId, status: 'failed', step: summary.step, error, changeCount: summary.changeCount })
+      dependencies.onLifecycleEvent?.({ kind: 'run-finished', projectId, projectPath: summary.projectPath, runId, ...(summary.threadId ? { threadId: summary.threadId } : {}), status: 'failed', error })
       activeRuns.delete(runId)
       schedulePumpAfterTerminal(projectId)
     } catch {
@@ -645,6 +649,33 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   async function getThread(projectId: string, threadId: string): Promise<LocalAgentRunDetail[]> {
     await ensureReady()
     return await repository.getThread(projectId, threadId)
+  }
+
+  /**
+   * 写入会话标题（线程首条 run）。locked=true 表示用户命名：上锁后自动逻辑不得再覆盖；
+   * locked=false 表示 AI 工具命名：遇到用户已锁定的标题直接拒绝（reason='user-locked'）。
+   */
+  async function applyThreadTitle(projectId: string, threadId: string, title: string, options: { locked: boolean }): Promise<{ ok: boolean; reason?: 'empty-title' | 'thread-not-found' | 'user-locked' }> {
+    await ensureReady()
+    const trimmed = title.trim()
+    if (!trimmed) return { ok: false, reason: 'empty-title' }
+    const first = (await repository.listThreadRuns(projectId, threadId))[0]
+    if (!first) return { ok: false, reason: 'thread-not-found' }
+    const record = await repository.readRunRecord(projectId, first.id)
+    if (!record) return { ok: false, reason: 'thread-not-found' }
+    if (!options.locked && record.summary.titleLocked) return { ok: false, reason: 'user-locked' }
+    const summary: LocalAgentRunSummary = { ...record.summary, title: trimmed.slice(0, 80), ...(options.locked ? { titleLocked: true } : {}) }
+    await repository.saveRunRecord(summary, record.changes)
+    supervisor.rename(projectId, first.id, summary.title, options.locked)
+    await repository.appendJournal(projectId, first.id, 'thread.renamed', { title: summary.title, by: options.locked ? 'user' : 'agent' }).catch(() => undefined)
+    dependencies.emitEvent({ kind: 'thread-renamed', projectId, runId: first.id, threadId, title: summary.title, locked: options.locked })
+    return { ok: true }
+  }
+
+  /** 用户重命名会话：写标题并上锁，自动标题逻辑此后不得覆盖。 */
+  async function renameThread(projectId: string, threadId: string, title: string): Promise<{ ok: boolean; error?: string }> {
+    const result = await applyThreadTitle(projectId, threadId, title, { locked: true })
+    return result.ok ? { ok: true } : { ok: false, error: result.reason }
   }
 
   /** 会话落盘位置（排查用）：一个会话一套目录（消息/上下文/审计日志都在里面）。 */
@@ -1139,6 +1170,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     importModels,
     listRuns,
     getThread,
+    renameThread,
+    applyThreadTitle,
     getRunContext,
     getStoragePaths,
     getStorageInfo,

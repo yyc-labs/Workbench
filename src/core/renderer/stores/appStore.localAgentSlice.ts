@@ -26,6 +26,7 @@ export type LocalAgentSlice = Pick<
   | 'importLocalAgentModels'
   | 'loadLocalAgentRuns'
   | 'loadLocalAgentThread'
+  | 'renameLocalAgentThread'
   | 'startLocalAgentRun'
   | 'cancelLocalAgentRun'
   | 'steerLocalAgentRun'
@@ -40,6 +41,23 @@ export type LocalAgentSlice = Pick<
 
 export function localAgentThreadKey(projectId: string, threadId: string): string {
   return `${projectId}:${threadId}`
+}
+
+/**
+ * renderer 侧列表上限。run 摘要与轮次以前只增不裁，长会话（几百轮）项目下会一直常驻，
+ * 连带让依赖它们的 memo 越来越重；这里只保留最近的若干条，
+ * 更早的历史仍在磁盘上，需要时由主进程重新读取。
+ */
+const MAX_LOCAL_AGENT_RUNS = 300
+/** 单个会话保留的轮次上限（按 startedAt 升序取末尾）。 */
+const MAX_LOCAL_AGENT_THREAD_TURNS = 80
+
+function capRunList(list: LocalAgentRunSummary[]): LocalAgentRunSummary[] {
+  return list.length <= MAX_LOCAL_AGENT_RUNS ? list : list.slice(0, MAX_LOCAL_AGENT_RUNS)
+}
+
+function capThreadTurns(turns: LocalAgentRunDetail[]): LocalAgentRunDetail[] {
+  return turns.length <= MAX_LOCAL_AGENT_THREAD_TURNS ? turns : turns.slice(-MAX_LOCAL_AGENT_THREAD_TURNS)
 }
 
 /** 输入框待发送队列与线程共用同一个 key，页面层不用再拼一次。 */
@@ -64,7 +82,8 @@ function patchRunList(list: LocalAgentRunSummary[], runId: string, patch: Partia
 }
 
 function mergeProjectRuns(allRuns: LocalAgentRunSummary[], projectId: string, projectRuns: LocalAgentRunSummary[]): LocalAgentRunSummary[] {
-  return [...projectRuns, ...allRuns.filter((summary) => summary.projectId !== projectId)].sort((a, b) => b.startedAt - a.startedAt)
+  const merged = [...projectRuns, ...allRuns.filter((summary) => summary.projectId !== projectId)].sort((a, b) => b.startedAt - a.startedAt)
+  return capRunList(merged)
 }
 
 function patchThreadTurns(turns: LocalAgentRunDetail[], runId: string, patch: Partial<LocalAgentRunSummary>): LocalAgentRunDetail[] {
@@ -160,19 +179,29 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
     const runs = await window.electronAPI.listLocalAgentRuns(projectId)
     if (projectId) {
       set((state) => ({
-        localAgentRunsByProjectId: { ...state.localAgentRunsByProjectId, [projectId]: runs },
+        localAgentRunsByProjectId: { ...state.localAgentRunsByProjectId, [projectId]: capRunList(runs) },
         localAgentRuns: mergeProjectRuns(state.localAgentRuns, projectId, runs),
       }))
     } else {
-      set({ localAgentRuns: runs })
+      set({ localAgentRuns: capRunList(runs) })
     }
     return runs
   },
 
   loadLocalAgentThread: async (projectId, threadId) => {
-    const turns = await window.electronAPI.getLocalAgentThread(projectId, threadId)
+    const turns = capThreadTurns(await window.electronAPI.getLocalAgentThread(projectId, threadId))
     set({ localAgentThreadTurns: turns, localAgentThreadKey: localAgentThreadKey(projectId, threadId) })
     return turns
+  },
+
+  renameLocalAgentThread: async (projectId, threadId, title) => {
+    const result = await window.electronAPI.renameLocalAgentThread(projectId, threadId, title)
+    if (result.ok) {
+      await get()
+        .loadLocalAgentRuns(projectId)
+        .catch(() => undefined)
+    }
+    return result
   },
 
   startLocalAgentRun: async (request: LocalAgentStartRunRequest, options?: { loadThread?: boolean }): Promise<LocalAgentStartRunResult> => {
@@ -351,6 +380,18 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
           localAgentThreadTurns: threadMatches ? patchThreadTurns(state.localAgentThreadTurns, event.runId, patch) : state.localAgentThreadTurns,
           localAgentQueueByProjectId: queueChanged ? { ...state.localAgentQueueByProjectId, [event.projectId]: nextQueue } : state.localAgentQueueByProjectId,
           ...(retryMap !== state.localAgentRetryByRunId ? { localAgentRetryByRunId: retryMap } : {}),
+        }
+      }
+
+      if (event.kind === 'thread-renamed') {
+        const patch: Partial<LocalAgentRunSummary> = { title: event.title, titleLocked: event.locked }
+        return {
+          localAgentRuns: patchRunList(state.localAgentRuns, event.runId, patch),
+          localAgentRunsByProjectId: {
+            ...state.localAgentRunsByProjectId,
+            [event.projectId]: patchRunList(state.localAgentRunsByProjectId[event.projectId] ?? [], event.runId, patch),
+          },
+          localAgentThreadTurns: threadMatches ? patchThreadTurns(state.localAgentThreadTurns, event.runId, patch) : state.localAgentThreadTurns,
         }
       }
 

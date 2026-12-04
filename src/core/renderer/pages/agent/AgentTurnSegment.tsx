@@ -1,16 +1,17 @@
 import { Check, CheckCircle2, ChevronDown, Copy, Loader2 } from 'lucide-react'
-import { memo, type RefObject, useEffect, useRef, useState } from 'react'
+import { memo, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import type { LocalAgentMessage, LocalAgentRunStatus, LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { Tooltip } from '../../components/ui/tooltip'
+import { useVirtualRows, VirtualRows } from '../../components/VirtualRows'
 import { useI18n } from '../../i18n'
 import type { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
 import { AgentReasoning } from './AgentReasoning'
 import { AgentToolCard } from './AgentToolCard'
-import { AgentToolRunGroup } from './AgentToolRunGroup'
+import { AgentToolGroupHeader } from './AgentToolRunGroup'
 import { useStreamReveal } from './agent.reveal'
 import { rehypeStreamTail, STREAM_TAIL_SETTLE_MS } from './agent.streamTail'
-import { formatAgentMessageTime, localAgentStatusLabelKey } from './agent.ui'
+import { formatAgentMessageTime, formatAgentTurnDuration, localAgentStatusLabelKey } from './agent.ui'
 import { useAgentBodyFileLinkMarkdown } from './useAgentBodyFileLinks'
 
 /** 插件数组保持同一引用，避免 settling 阶段触发 Markdown 重新解析、把尾部 span 重新挂载。 */
@@ -77,6 +78,9 @@ type AgentWorkFoldProps = {
   streamTool: LocalAgentToolInfo | null
 }
 
+/** 折叠内部的行：思考 / 工具组头 / 单张工具卡（组内卡片是虚拟行，不再由组整体挂载）。 */
+type FoldRow = { kind: 'reasoning'; key: string; text: string; streaming: boolean } | { kind: 'group'; key: string; groupKey: string; tools: LocalAgentToolInfo[]; open: boolean } | { kind: 'tool'; key: string; tool: LocalAgentToolInfo; at: number }
+
 /** 一段工作过程：只装思考与工具调用；正文出现在两段折叠之间。 */
 function AgentWorkFold({ entries, working, active, streamTool }: AgentWorkFoldProps) {
   const { t } = useI18n()
@@ -118,6 +122,47 @@ function AgentWorkFold({ entries, working, active, streamTool }: AgentWorkFoldPr
           : t('localAgent.workLog.active')
   const lastEntryIndex = entries.length - 1
 
+  // 组开合：用户点过就以用户为准；否则「有运行中的工具」或「末尾活跃组」默认展开，历史组默认收起。
+  const [groupOpenMap, setGroupOpenMap] = useState<Record<string, boolean>>({})
+
+  // 行模型：思考各占一行；工具组只出一行组头，组内每张卡各自一行（虚拟滚动的最小单位）。
+  const rows = useMemo<FoldRow[]>(() => {
+    const out: FoldRow[] = []
+    entries.forEach((entry, index) => {
+      if (entry.kind === 'reasoning') {
+        out.push({ kind: 'reasoning', key: entry.key, text: entry.text, streaming: entry.streaming ?? false })
+        return
+      }
+      const groupTools = entry.messages.flatMap((message) => (message.tool ? [message.tool] : []))
+      const groupRunning = groupTools.some((tool) => tool.status === 'running' || tool.status === 'waiting-approval')
+      const isActiveGroup = active && index === lastEntryIndex
+      const groupOpen = groupOpenMap[entry.key] ?? (groupRunning || isActiveGroup)
+      out.push({ kind: 'group', key: `${entry.key}-header`, groupKey: entry.key, tools: groupTools, open: groupOpen })
+      if (!groupOpen) return
+      for (const message of entry.messages) {
+        if (!message.tool) continue
+        out.push({ kind: 'tool', key: message.id, tool: message.tool, at: message.at })
+      }
+    })
+    // 正在生成参数的工具预览卡属于末尾工作过程。
+    if (streamTool) out.push({ kind: 'tool', key: `stream-${streamTool.callId}`, tool: streamTool, at: 0 })
+    return out
+  }, [entries, groupOpenMap, active, lastEntryIndex, streamTool])
+
+  const virtualRows = useVirtualRows({
+    scrollRef: foldScrollRef,
+    items: rows,
+    getItemKey: (row) => row.key,
+    estimateSize: () => 48,
+    gap: 8,
+  })
+
+  const renderFoldRow = (row: FoldRow) => {
+    if (row.kind === 'reasoning') return <AgentReasoning text={row.text} streaming={row.streaming} />
+    if (row.kind === 'group') return <AgentToolGroupHeader tools={row.tools} open={row.open} onToggle={() => setGroupOpenMap((current) => ({ ...current, [row.groupKey]: !row.open }))} />
+    return <AgentToolCard tool={row.tool} startedAt={row.at || undefined} flat />
+  }
+
   return (
     <div>
       <button
@@ -136,22 +181,20 @@ function AgentWorkFold({ entries, working, active, streamTool }: AgentWorkFoldPr
         {reasoningChars > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.reasoning.chars', { count: String(reasoningChars) })}</span> : null}
         <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)] transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
       </button>
-      <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
-        <div className="min-h-0 overflow-hidden">
-          <div
-            ref={foldScrollRef}
-            onScroll={() => {
-              const element = foldScrollRef.current
-              if (!element) return
-              foldStickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
-            }}
-            className="ml-1.5 mt-1.5 max-h-[min(48vh,420px)] space-y-2 overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
-          >
-            {entries.map((entry, index) => (entry.kind === 'tools' ? <AgentToolRunGroup key={entry.key} messages={entry.messages} active={active && index === lastEntryIndex} /> : <AgentReasoning key={entry.key} text={entry.text} streaming={entry.streaming ?? false} />))}
-            {streamTool ? <AgentToolCard key={`stream-${streamTool.callId}`} tool={streamTool} flat /> : null}
-          </div>
+      {/* 收起时整体不挂载：以前用 grid-rows-[0fr] 只是视觉收起，几百张卡仍在 DOM 里。 */}
+      {open ? (
+        <div
+          ref={foldScrollRef}
+          onScroll={() => {
+            const element = foldScrollRef.current
+            if (!element) return
+            foldStickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+          }}
+          className="ml-1.5 mt-1.5 max-h-[min(48vh,420px)] overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
+        >
+          <VirtualRows state={virtualRows} renderItem={renderFoldRow} />
         </div>
-      </div>
+      ) : null}
     </div>
   )
 }
@@ -179,6 +222,10 @@ type AgentTurnSegmentProps = {
   meta?: AgentTurnSegmentMeta | null
   /** 该段属于仍在进行的 run：元信息（时间/复制/统计）等结束后再显示。 */
   running?: boolean
+  /** 这一段自己的耗时（毫秒）：相邻段落按消息时间戳切分，最后一块补到轮末；缺失时回落到整轮总耗时。 */
+  segmentDurationMs?: number | null
+  /** 这一轮被切成多段时的最后一块：额外标一次整轮总耗时。 */
+  showTurnTotal?: boolean
   /** 时间线定位落地时强制露出元信息（平时只有最新段常驻、其余 hover）。 */
   forceMeta?: boolean
 }
@@ -187,7 +234,7 @@ type AgentTurnSegmentProps = {
  * 一个用户轮的助手产出：思考和工具调用按「工作过程」分段折叠，
  * 正文（含中间说明）直接渲染在折叠之间；只有思考与工具进折叠。
  */
-export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, components, projectPath, previewRootRef, trailing, live, streamTool, meta = null, running = false, forceMeta = false }: AgentTurnSegmentProps) {
+export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, components, projectPath, previewRootRef, trailing, live, streamTool, meta = null, running = false, segmentDurationMs = null, showTurnTotal = false, forceMeta = false }: AgentTurnSegmentProps) {
   const { t } = useI18n()
   const lastMessage = messages[messages.length - 1]
   const finalAssistant = lastMessage?.role === 'assistant' ? lastMessage : null
@@ -223,14 +270,21 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
       .catch(() => undefined)
   }
   const metaAt = finalAssistant?.at ?? lastMessage?.at ?? null
-  const formatDuration = (ms: number | null): string => {
-    if (ms === null) return '—'
-    const totalSeconds = Math.max(0, Math.round(ms / 1000))
-    const minutes = Math.floor(totalSeconds / 60)
-    const seconds = totalSeconds % 60
-    return minutes > 0 ? t('localAgent.messageMeta.durationMinutes', { minutes: String(minutes), seconds: String(seconds) }) : t('localAgent.messageMeta.durationSeconds', { seconds: String(seconds) })
-  }
-  const metaTime = metaAt !== null ? <span className="cursor-default text-[12px] tabular-nums">{formatAgentMessageTime(metaAt)}</span> : null
+  const formatDuration = (ms: number | null): string => (ms === null ? '—' : formatAgentTurnDuration(ms, t))
+  // 元信息行上的耗时按「块」算：这一段从上一段结束到这一段结束（最后一块到轮末）。
+  // 失败轮次由失败卡自己的「耗时」负责，避免同一数字出现两次。
+  const segmentMs = meta && meta.status !== 'failed' ? (segmentDurationMs ?? meta.durationMs) : null
+  const metaSegmentDuration = segmentMs !== null ? formatAgentTurnDuration(segmentMs, t) : null
+  // 一轮被切成多块时，最后一块额外标一次整轮总耗时：各块相加就是它，但单看一块会被误读。
+  const metaTurnDuration = showTurnTotal && meta && meta.status !== 'failed' && meta.durationMs !== null ? formatAgentTurnDuration(meta.durationMs, t) : null
+  const metaTime =
+    metaAt !== null || metaSegmentDuration ? (
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        {metaAt !== null ? <span className="cursor-default text-[12px] tabular-nums">{formatAgentMessageTime(metaAt)}</span> : null}
+        {metaSegmentDuration ? <span className="tabular-nums">{t('localAgent.messageMeta.durationLabel', { duration: metaSegmentDuration })}</span> : null}
+        {metaTurnDuration ? <span className="tabular-nums">{t('localAgent.messageMeta.turnTotalLabel', { duration: metaTurnDuration })}</span> : null}
+      </span>
+    ) : null
 
   // 工作过程只装思考与工具调用；正文（含中间说明）从折叠里断开，直接渲染。
   const blocks: SegmentBlock[] = []

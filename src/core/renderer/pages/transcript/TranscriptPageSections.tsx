@@ -5,6 +5,7 @@ import type { TranscriptSession, TranscriptSessionSummary, TranscriptViewerMode 
 import { MonacoTextViewer } from '../../components/MonacoTextViewer'
 import { ProjectRouteHeader } from '../../components/ProjectRouteHeader'
 import { Button } from '../../components/ui/button'
+import { useVirtualRows, VirtualRows } from '../../components/VirtualRows'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import type { InterpolationValues, MessageKey, ResolvedLocale, SettingsSectionMessageKey } from '../../i18n/messages'
 import { projectDisplayName } from '../../lib/projectDisplay'
@@ -128,6 +129,8 @@ type TranscriptListSidebarProps = {
   t: (key: MessageKey | SettingsSectionMessageKey, values?: InterpolationValues) => string
 }
 
+type TranscriptListRow = { kind: 'group'; key: string; id: string; label: string; count: number; collapsed: boolean } | { kind: 'session'; key: string; summary: TranscriptSessionSummary }
+
 export function TranscriptListSidebar({ listStatus, summaries, resolvedActiveTranscriptId, deletingTranscriptId, transcriptCountLabel, locale, formatDateTime, formatTranscriptSourceType, onRefreshList, onSelectTranscript, onRenameTranscript, onDeleteTranscript, t }: TranscriptListSidebarProps) {
   const sourceGroups = useMemo(() => {
     const groups = new Map<
@@ -205,6 +208,111 @@ export function TranscriptListSidebar({ listStatus, summaries, resolvedActiveTra
     }
     setRenamingTranscriptId(null)
   }
+  // 左栏会话列表是转录页唯一的长列表：摊平成「分组头 + 会话行」一维数组后虚拟滚动。
+  // 主内容区是单篇 markdown 文档（分享快照 / 长截图 / 标题锚点都依赖完整 DOM），不做虚拟化。
+  const listScrollRef = useRef<HTMLDivElement | null>(null)
+  const listRows = useMemo<TranscriptListRow[]>(() => {
+    const rows: TranscriptListRow[] = []
+    for (const group of sourceGroups) {
+      const collapsed = collapsedGroupIds.has(group.id)
+      rows.push({ kind: 'group', key: `group-${group.id}`, id: group.id, label: group.label, count: group.summaries.length, collapsed })
+      if (collapsed) continue
+      for (const summary of group.summaries) rows.push({ kind: 'session', key: `session-${summary.id}`, summary })
+    }
+    return rows
+  }, [collapsedGroupIds, sourceGroups])
+  const listVirtualRows = useVirtualRows({
+    scrollRef: listScrollRef,
+    items: listRows,
+    getItemKey: (row) => row.key,
+    estimateSize: () => 30,
+    gap: 4,
+  })
+
+  const renderListRow = (row: TranscriptListRow) => {
+    if (row.kind === 'group') {
+      return (
+        <button type="button" className="code-tree-row font-semibold text-[color:var(--color-muted-foreground)]" style={{ paddingLeft: 10, paddingRight: 10 }} aria-expanded={!row.collapsed} onClick={() => toggleSourceGroup(row.id)} title={row.label}>
+          {row.collapsed ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" />}
+          {row.collapsed ? <Folder className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" /> : <FolderOpen className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" />}
+          <span className="block min-w-0 flex-1 truncate">{row.label}</span>
+          <span className="shrink-0 font-mono text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{row.count}</span>
+        </button>
+      )
+    }
+
+    const summary = row.summary
+    const isActive = summary.id === resolvedActiveTranscriptId
+    const isDeleting = deletingTranscriptId === summary.id
+    const isRenaming = renamingTranscriptId === summary.id
+    const updatedLabel = formatDateTime(summary.updatedAt, {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })
+    const rowTitle = `${summary.title}\n${t('transcript.updatedAt', { value: updatedLabel })}\n${t('transcript.refs', { count: summary.referenceCount })}`
+
+    return (
+      <div
+        className="group relative min-w-0"
+        onContextMenu={(event) => {
+          event.preventDefault()
+          setTreeContextMenu({ x: event.clientX, y: event.clientY, summary })
+        }}
+      >
+        {isRenaming ? (
+          <input
+            autoFocus
+            className="code-tree-row rounded-[10px] shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-primary)_18%,transparent)] outline-none"
+            style={{ paddingLeft: 28, paddingRight: 36, minWidth: 0, border: '1px solid var(--color-border)', background: 'var(--color-card)', color: 'var(--color-foreground)' }}
+            value={renameDraft}
+            onChange={(event) => setRenameDraft(event.target.value)}
+            onFocus={(event) => event.currentTarget.select()}
+            onBlur={() => {
+              if (renameCancelRequestedRef.current) {
+                renameCancelRequestedRef.current = false
+                return
+              }
+              finishRename(summary, 'commit')
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                finishRename(summary, 'commit')
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                renameCancelRequestedRef.current = true
+                setRenamingTranscriptId(null)
+              }
+            }}
+            aria-label={t('transcript.renameTranscript')}
+            title={t('transcript.renameTranscript')}
+          />
+        ) : (
+          <button type="button" className={`code-tree-row ${isActive ? 'code-tree-row--active' : ''} disabled:cursor-not-allowed disabled:opacity-60`} style={{ paddingLeft: 28, paddingRight: 36 }} onClick={() => onSelectTranscript(summary.id)} disabled={isDeleting} title={rowTitle}>
+            <span className="inline-block h-3.5 w-3.5 shrink-0" />
+            <FileText className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" />
+            <span className="block min-w-0 flex-1 truncate">{summary.title}</span>
+            <span className="shrink-0 font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{updatedLabel}</span>
+          </button>
+        )}
+        {!isRenaming && (
+          <button
+            type="button"
+            className={`absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[color:var(--color-muted-foreground)] opacity-0 transition-all hover:bg-[color:var(--color-destructive-background)] hover:text-[color:var(--color-destructive)] focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-60 ${isActive || isDeleting ? 'opacity-100' : 'group-hover:opacity-100'}`}
+            onClick={() => onDeleteTranscript({ id: summary.id, title: summary.title })}
+            disabled={isDeleting || deletingTranscriptId !== null}
+            title={isDeleting ? t('transcript.deletingTranscript') : t('transcript.deleteTranscript')}
+          >
+            {isDeleting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+          </button>
+        )}
+      </div>
+    )
+  }
 
   return (
     <aside className="flex h-full w-full min-h-0 flex-col overflow-hidden rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
@@ -220,7 +328,7 @@ export function TranscriptListSidebar({ listStatus, summaries, resolvedActiveTra
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
         {listStatus === 'loading' && summaries.length <= 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-[color:var(--color-muted-foreground)]">{t('transcript.loadingTranscripts')}</div>
         ) : listStatus === 'error' && summaries.length <= 0 ? (
@@ -240,101 +348,7 @@ export function TranscriptListSidebar({ listStatus, summaries, resolvedActiveTra
             </div>
           </div>
         ) : (
-          <div className="space-y-1">
-            {sourceGroups.map((group) => {
-              const isCollapsed = collapsedGroupIds.has(group.id)
-              return (
-                <div key={group.id} className="min-w-0">
-                  <button type="button" className="code-tree-row font-semibold text-[color:var(--color-muted-foreground)]" style={{ paddingLeft: 10, paddingRight: 10 }} aria-expanded={!isCollapsed} onClick={() => toggleSourceGroup(group.id)} title={group.label}>
-                    {isCollapsed ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" />}
-                    {isCollapsed ? <Folder className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" /> : <FolderOpen className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" />}
-                    <span className="block min-w-0 flex-1 truncate">{group.label}</span>
-                    <span className="shrink-0 font-mono text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{group.summaries.length}</span>
-                  </button>
-
-                  {!isCollapsed && (
-                    <div className="mt-0.5">
-                      {group.summaries.map((summary) => {
-                        const isActive = summary.id === resolvedActiveTranscriptId
-                        const isDeleting = deletingTranscriptId === summary.id
-                        const isRenaming = renamingTranscriptId === summary.id
-                        const updatedLabel = formatDateTime(summary.updatedAt, {
-                          month: '2-digit',
-                          day: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          hour12: false,
-                        })
-                        const rowTitle = `${summary.title}\n${t('transcript.updatedAt', { value: updatedLabel })}\n${t('transcript.refs', { count: summary.referenceCount })}`
-
-                        return (
-                          <div
-                            key={summary.id}
-                            className="group relative min-w-0"
-                            onContextMenu={(event) => {
-                              event.preventDefault()
-                              setTreeContextMenu({ x: event.clientX, y: event.clientY, summary })
-                            }}
-                          >
-                            {isRenaming ? (
-                              <input
-                                autoFocus
-                                className="code-tree-row rounded-[10px] shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-primary)_18%,transparent)] outline-none"
-                                style={{ paddingLeft: 28, paddingRight: 36, minWidth: 0, border: '1px solid var(--color-border)', background: 'var(--color-card)', color: 'var(--color-foreground)' }}
-                                value={renameDraft}
-                                onChange={(event) => setRenameDraft(event.target.value)}
-                                onFocus={(event) => event.currentTarget.select()}
-                                onBlur={() => {
-                                  if (renameCancelRequestedRef.current) {
-                                    renameCancelRequestedRef.current = false
-                                    return
-                                  }
-                                  finishRename(summary, 'commit')
-                                }}
-                                onKeyDown={(event) => {
-                                  if (event.key === 'Enter') {
-                                    event.preventDefault()
-                                    finishRename(summary, 'commit')
-                                  }
-                                  if (event.key === 'Escape') {
-                                    event.preventDefault()
-                                    renameCancelRequestedRef.current = true
-                                    setRenamingTranscriptId(null)
-                                  }
-                                }}
-                                aria-label={t('transcript.renameTranscript')}
-                                title={t('transcript.renameTranscript')}
-                              />
-                            ) : (
-                              <button type="button" className={`code-tree-row ${isActive ? 'code-tree-row--active' : ''} disabled:cursor-not-allowed disabled:opacity-60`} style={{ paddingLeft: 28, paddingRight: 36 }} onClick={() => onSelectTranscript(summary.id)} disabled={isDeleting} title={rowTitle}>
-                                <span className="inline-block h-3.5 w-3.5 shrink-0" />
-                                <FileText className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" />
-                                <span className="block min-w-0 flex-1 truncate">{summary.title}</span>
-                                <span className="shrink-0 font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{updatedLabel}</span>
-                              </button>
-                            )}
-                            {!isRenaming && (
-                              <button
-                                type="button"
-                                className={`absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[color:var(--color-muted-foreground)] opacity-0 transition-all hover:bg-[color:var(--color-destructive-background)] hover:text-[color:var(--color-destructive)] focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-60 ${
-                                  isActive || isDeleting ? 'opacity-100' : 'group-hover:opacity-100'
-                                }`}
-                                onClick={() => onDeleteTranscript({ id: summary.id, title: summary.title })}
-                                disabled={isDeleting || deletingTranscriptId !== null}
-                                title={isDeleting ? t('transcript.deletingTranscript') : t('transcript.deleteTranscript')}
-                              >
-                                {isDeleting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                              </button>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
+          <VirtualRows state={listVirtualRows} renderItem={renderListRow} />
         )}
       </div>
 

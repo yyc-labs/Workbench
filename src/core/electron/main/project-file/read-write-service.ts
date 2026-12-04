@@ -1,8 +1,9 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { shell } from 'electron'
-import type { ProjectFileReadResult, ProjectFileStatResult, ProjectFileUnsupportedReason, ProjectFileWriteImageResult, ProjectFileWriteResult } from '../../../shared/types'
+import type { FilePreviewStreamResult, ProjectFileReadResult, ProjectFileStatResult, ProjectFileUnsupportedReason, ProjectFileWriteImageResult, ProjectFileWriteResult } from '../../../shared/types'
 import { DEFAULT_AUDIO_PREVIEW_LIMIT_MB, DEFAULT_IMAGE_PREVIEW_LIMIT_MB, DEFAULT_PDF_PREVIEW_LIMIT_MB, DEFAULT_VIDEO_PREVIEW_LIMIT_MB, loadConfig } from '../config'
+import { authorizeFileStreamPath } from '../file-preview/file-stream-protocol'
 import { toHostAccessiblePath } from '../host-path'
 import { wslBridge } from '../wsl-bridge'
 import {
@@ -35,6 +36,20 @@ function toUnsupportedReadResult(relativePath: string, stat: { size: number; mti
   }
 }
 
+type BinaryPreviewKind = 'image' | 'pdf' | 'video' | 'audio'
+
+/** 各二进制预览类型的单文件上限（设置页可分别调整，主进程按当前配置动态生效）。 */
+function binaryPreviewLimitBytes(kind: BinaryPreviewKind): number {
+  const config = loadConfig()
+  const limitMb =
+    kind === 'image' ? (config.imagePreviewLimitMb ?? DEFAULT_IMAGE_PREVIEW_LIMIT_MB) : kind === 'pdf' ? (config.pdfPreviewLimitMb ?? DEFAULT_PDF_PREVIEW_LIMIT_MB) : kind === 'video' ? (config.videoPreviewLimitMb ?? DEFAULT_VIDEO_PREVIEW_LIMIT_MB) : (config.audioPreviewLimitMb ?? DEFAULT_AUDIO_PREVIEW_LIMIT_MB)
+  return limitMb * 1024 * 1024
+}
+
+function isBinaryPreviewKind(kind: string): kind is BinaryPreviewKind {
+  return kind === 'image' || kind === 'pdf' || kind === 'video' || kind === 'audio'
+}
+
 export async function readProjectFile(projectPath: string, relativePath: string): Promise<ProjectFileReadResult> {
   const opened = await openValidatedFileHandle(projectPath, relativePath)
   const { fileHandle, stat, normalizedRelativePath } = opened
@@ -62,20 +77,16 @@ export async function readProjectFile(projectPath: string, relativePath: string)
       }
     }
 
-    if (kind === 'image' || kind === 'pdf' || kind === 'video' || kind === 'audio') {
-      // 各类型上限可在设置页分别调整（imagePreviewLimitMb 等），主进程按当前配置动态生效。
-      const config = loadConfig()
-      const limitMb =
-        kind === 'image' ? (config.imagePreviewLimitMb ?? DEFAULT_IMAGE_PREVIEW_LIMIT_MB) : kind === 'pdf' ? (config.pdfPreviewLimitMb ?? DEFAULT_PDF_PREVIEW_LIMIT_MB) : kind === 'video' ? (config.videoPreviewLimitMb ?? DEFAULT_VIDEO_PREVIEW_LIMIT_MB) : (config.audioPreviewLimitMb ?? DEFAULT_AUDIO_PREVIEW_LIMIT_MB)
-      const previewLimitBytes = limitMb * 1024 * 1024
-      if (stat.size > previewLimitBytes) {
+    if (isBinaryPreviewKind(kind)) {
+      // 二进制预览不再整读正文：图片/音视频走 `yyc-file` 流式协议，PDF 走字节 IPC，
+      // 这里只做归属与大小校验并返回元信息（以前会把整个文件读成 base64 再跨 IPC 传输）。
+      if (stat.size > binaryPreviewLimitBytes(kind)) {
         return toUnsupportedReadResult(normalizedRelativePath, stat, 'size-limit')
       }
-      const buffer = await fileHandle.readFile()
       return {
         relativePath: normalizedRelativePath,
-        content: buffer.toString('base64'),
-        size: buffer.byteLength,
+        content: '',
+        size: stat.size,
         mtimeMs: stat.mtimeMs,
         language: inferLanguageFromPath(normalizedRelativePath),
         encoding: 'base64',
@@ -109,6 +120,45 @@ export async function readProjectFile(projectPath: string, relativePath: string)
       encoding: 'utf-8',
       kind,
     }
+  } finally {
+    await fileHandle.close().catch(() => undefined)
+  }
+}
+
+/**
+ * 图片/音视频预览：签发 `yyc-file` 流式 URL（支持 Range）。
+ * 路径归属与大小校验沿用 openValidatedFileHandle / 设置页限额，主进程不再把整个文件读进内存。
+ */
+export async function prepareProjectFileBinaryStream(projectPath: string, relativePath: string): Promise<FilePreviewStreamResult> {
+  const opened = await openValidatedFileHandle(projectPath, relativePath)
+  const { fileHandle, stat, normalizedRelativePath, targetRealPath } = opened
+  try {
+    const kind = inferPreviewKindFromPath(normalizedRelativePath)
+    if (kind !== 'image' && kind !== 'video' && kind !== 'audio') {
+      throw new ProjectFileServiceError('Only image, audio and video previews can be streamed.')
+    }
+    if (stat.size > binaryPreviewLimitBytes(kind)) {
+      throw new ProjectFileServiceError('File exceeds the configured preview size limit.')
+    }
+    return await authorizeFileStreamPath(targetRealPath, kind, mimeTypeFromPreviewPath(normalizedRelativePath))
+  } finally {
+    await fileHandle.close().catch(() => undefined)
+  }
+}
+
+/**
+ * PDF 预览：pdfjs 必须拿到完整字节，这里走字节级 IPC（结构化克隆），
+ * 不再经过 base64 编码与解码两轮膨胀。
+ */
+export async function readProjectFileBinaryBytes(projectPath: string, relativePath: string): Promise<{ bytes: Uint8Array; mimeType: string; size: number; mtimeMs: number }> {
+  const opened = await openValidatedFileHandle(projectPath, relativePath)
+  const { fileHandle, stat, normalizedRelativePath } = opened
+  try {
+    const kind = inferPreviewKindFromPath(normalizedRelativePath)
+    if (kind !== 'pdf') throw new ProjectFileServiceError('Only PDF previews are read as bytes.')
+    if (stat.size > binaryPreviewLimitBytes(kind)) throw new ProjectFileServiceError('File exceeds the configured preview size limit.')
+    const buffer = await fileHandle.readFile()
+    return { bytes: new Uint8Array(buffer), mimeType: mimeTypeFromPreviewPath(normalizedRelativePath), size: stat.size, mtimeMs: stat.mtimeMs }
   } finally {
     await fileHandle.close().catch(() => undefined)
   }

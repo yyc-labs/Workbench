@@ -1,6 +1,8 @@
 import { AppWindow, ArrowDown, Bot, Camera, ChevronDown, ChevronRight, ChevronsUpDown, FileCode2, FileText, FolderTree, Globe, Hand, Image, Keyboard, ListTodo, ListTree, Loader2, MousePointerClick, PencilLine, Play, ScrollText, Search, Square, Terminal, Timer, Type, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { LocalAgentSubagentTranscript, LocalAgentToolInfo, LocalAgentToolParam } from '../../../shared/localAgent/types'
+import { FileIcon } from '../../components/FileIcon'
+import { useNowTicker } from '../../hooks/useNowTicker'
 import { useI18n } from '../../i18n'
 import { AgentImageLightbox } from './AgentImageLightbox'
 import { localAgentToolStatusKey } from './agent.ui'
@@ -41,6 +43,9 @@ const TOOL_ICONS = {
 function toolIcon(name: string) {
   return TOOL_ICONS[name as keyof typeof TOOL_ICONS] ?? PencilLine
 }
+
+/** 文件类工具：图标圆圈内直接显示目标文件的类型图标，比统一 PencilLine 更好认。 */
+const FILE_PATH_TOOLS = new Set(['read_file', 'write_file', 'replace_in_file', 'patch_file', 'read_image'])
 
 function statusColor(status: LocalAgentToolInfo['status']): string {
   switch (status) {
@@ -168,13 +173,8 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
   const hasDetail = Boolean(tool.detail) || Boolean(tool.subagent?.transcriptPath)
   // 运行中的卡没有 durationMs：按消息创建时间本地走表，让用户知道已经跑了多久。
   const ticking = tool.status === 'running' && startedAt !== undefined
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!ticking) return
-    setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 100)
-    return () => window.clearInterval(timer)
-  }, [ticking])
+  // 走表统一由共享 ticker 驱动：几十张卡共用同一个 250ms 定时器，不再每卡一个。
+  const now = useNowTicker(ticking)
   const elapsedMs = typeof tool.durationMs === 'number' ? tool.durationMs : ticking ? Math.max(0, now - (startedAt ?? now)) : null
   // 命令长时间没结束时给一个轻提示入口：不自动展开，用户点了才切到右栏 Shell。
   const showShellHint = tool.name === 'run_command' && tool.status === 'running' && (elapsedMs ?? 0) >= SHELL_HINT_THRESHOLD_MS
@@ -182,7 +182,7 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
     <div className={flat ? 'rounded-[12px] bg-[color:var(--color-accent)]/30' : 'rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/60'}>
       <button type="button" className={`flex w-full gap-2 px-3 py-2 text-left ${tool.name === 'run_subagent' ? 'items-start' : 'items-center'}`} onClick={() => hasDetail && setExpanded((current) => !current)} aria-expanded={hasDetail ? expanded : undefined}>
         <span className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-accent)]/70 text-[color:var(--color-foreground)]${tool.name === 'run_subagent' ? ' mt-0.5' : ''}`}>
-          <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
+          {FILE_PATH_TOOLS.has(tool.name) && tool.target ? <FileIcon path={tool.target} className="h-4 w-4" /> : <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />}
         </span>
         <span className="min-w-0 flex-1">
           {tool.name === 'run_subagent' ? (

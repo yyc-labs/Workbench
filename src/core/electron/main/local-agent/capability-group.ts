@@ -38,12 +38,12 @@ export function capabilityGroupKey(group: LocalAgentCapabilityGroup): string {
   return JSON.stringify({ v: group.promptRevision, shell: group.shellLabel ?? '', vision: group.supportsVision, browser: group.browserEnabled })
 }
 
-/** 工具面只依赖视觉/浏览器/子代理/提问可用性；shell 与提示词版本只影响 system prompt。 */
-export function capabilityGroupToolSurface(group: Pick<LocalAgentCapabilityGroup, 'supportsVision' | 'browserEnabled'>, allowSubagent = true, allowAskUser = true): LocalAgentToolSurface {
-  const cacheKey = `${group.supportsVision ? 1 : 0}:${group.browserEnabled ? 1 : 0}:${allowSubagent ? 1 : 0}:${allowAskUser ? 1 : 0}`
+/** 工具面只依赖视觉/浏览器/子代理/提问可用性，以及是否带主 Agent 专属工具；shell 与提示词版本只影响 system prompt。 */
+export function capabilityGroupToolSurface(group: Pick<LocalAgentCapabilityGroup, 'supportsVision' | 'browserEnabled'>, allowSubagent = true, allowAskUser = true, allowMainAgentTools = true): LocalAgentToolSurface {
+  const cacheKey = `${group.supportsVision ? 1 : 0}:${group.browserEnabled ? 1 : 0}:${allowSubagent ? 1 : 0}:${allowAskUser ? 1 : 0}:${allowMainAgentTools ? 1 : 0}`
   const cached = toolSurfaceCache.get(cacheKey)
   if (cached) return cached
-  const definitions = localAgentToolDefinitionsForModel(group.supportsVision, group.browserEnabled, allowSubagent, allowAskUser)
+  const definitions = localAgentToolDefinitionsForModel(group.supportsVision, group.browserEnabled, allowSubagent, allowAskUser, allowMainAgentTools)
   const json = JSON.stringify(definitions)
   const surface: LocalAgentToolSurface = { definitions, json, hash: createHash('sha256').update(json).digest('hex') }
   toolSurfaceCache.set(cacheKey, surface)

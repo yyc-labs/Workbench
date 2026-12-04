@@ -448,6 +448,7 @@ export interface AppState {
   importLocalAgentModels: (source: LocalAgentImportSource) => Promise<LocalAgentImportResult>
   loadLocalAgentRuns: (projectId?: string) => Promise<LocalAgentRunSummary[]>
   loadLocalAgentThread: (projectId: string, threadId: string) => Promise<LocalAgentRunDetail[]>
+  renameLocalAgentThread: (projectId: string, threadId: string, title: string) => Promise<{ ok: boolean; error?: string }>
   startLocalAgentRun: (request: LocalAgentStartRunRequest, options?: { loadThread?: boolean }) => Promise<LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string, runId: string) => Promise<boolean>
   steerLocalAgentRun: (projectId: string, runId: string, input: import('../../shared/localAgent/types').LocalAgentSteerInput) => Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>

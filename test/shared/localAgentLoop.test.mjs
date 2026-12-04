@@ -333,7 +333,7 @@ test('run_subagent returns only the child report and records its usage on the pa
   assert.equal(lastUsage.usage.calls, 3)
 })
 
-test('sub-agents cannot ask the user directly', async () => {
+test('ask_user can be rejected at execution time when a run forbids it', async () => {
   const calls = stubChatCompletion((callNumber) => (callNumber === 1 ? reply({ toolCalls: [{ id: 'c1', name: 'ask_user', arguments: JSON.stringify({ questions: [{ question: 'which one?', options: ['a', 'b'] }] }) }] }) : reply({ content: 'done' })))
   let asked = false
   const { options } = baseOptions({
@@ -348,4 +348,67 @@ test('sub-agents cannot ask the user directly', async () => {
   assert.equal(asked, false)
   const toolResult = calls[1].messages.find((message) => message.role === 'tool')
   assert.match(toolResult.content, /cannot ask the user directly/)
+})
+
+const TITLE_TOOL = { type: 'function', function: { name: 'app_set_thread_title', description: 'name the conversation', parameters: {} } }
+
+/** 循环把 messages 数组原地传递：每次请求必须当场采样，事后再看就是同一个引用的最终内容。 */
+function countTitleReminders(input) {
+  return input.messages.filter((message) => message.role === 'system' && message.content.includes('app_set_thread_title')).length
+}
+
+test('reminds the model once when a fresh conversation stays unnamed after the first tool batch', async () => {
+  const reminderCounts = []
+  const calls = stubChatCompletion((callNumber, input) => {
+    reminderCounts.push(countTitleReminders(input))
+    return callNumber === 1 ? reply({ toolCalls: [{ id: 'c1', name: 'app_git_diff', arguments: '{}' }] }) : reply({ content: 'done' })
+  })
+  const { journaled, options } = baseOptions({ tools: [TITLE_TOOL] })
+
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  // 第一批工具结果回填后才注入，且只注入一次。
+  assert.deepEqual(reminderCounts, [0, 1])
+  assert.equal(calls.length, 2)
+  assert.equal(journaled.filter((entry) => entry.type === 'thread-title.reminder').length, 1)
+})
+
+test('skips the title reminder once the model already named the conversation', async () => {
+  const reminderCounts = []
+  stubChatCompletion((callNumber, input) => {
+    reminderCounts.push(countTitleReminders(input))
+    return callNumber === 1
+      ? reply({
+          toolCalls: [
+            { id: 'c1', name: 'app_set_thread_title', arguments: JSON.stringify({ title: 'Fix login timeout' }) },
+            { id: 'c2', name: 'app_git_diff', arguments: '{}' },
+          ],
+        })
+      : reply({ content: 'done' })
+  })
+  const { journaled, options } = baseOptions({ tools: [TITLE_TOOL] })
+
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  assert.deepEqual(reminderCounts, [0, 0])
+  assert.equal(journaled.filter((entry) => entry.type === 'thread-title.reminder').length, 0)
+})
+
+test('keeps quiet on continuation runs and for sub-agents', async () => {
+  const continuationCounts = []
+  stubChatCompletion((callNumber, input) => {
+    continuationCounts.push(countTitleReminders(input))
+    return callNumber === 1 ? reply({ toolCalls: [{ id: 'c1', name: 'app_git_diff', arguments: '{}' }] }) : reply({ content: 'done' })
+  })
+  const continuation = baseOptions({ tools: [TITLE_TOOL], priorMessages: [{ role: 'user', content: 'earlier turn' }] })
+  assert.equal(await runLocalAgentLoop(continuation.options), 'success')
+  assert.deepEqual(continuationCounts, [0, 0])
+
+  const subagentCounts = []
+  stubChatCompletion((callNumber, input) => {
+    subagentCounts.push(countTitleReminders(input))
+    return callNumber === 1 ? reply({ toolCalls: [{ id: 'c1', name: 'app_git_diff', arguments: '{}' }] }) : reply({ content: 'done' })
+  })
+  // 子 Agent 的工具面里没有命名工具，即便误传了定义也不应该触发。
+  const child = baseOptions({ tools: [TITLE_TOOL], subagentDepth: 1 })
+  assert.equal(await runLocalAgentLoop(child.options), 'success')
+  assert.deepEqual(subagentCounts, [0, 0])
 })

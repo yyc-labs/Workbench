@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import { networkInterfaces } from 'os'
-import type { AgentHookCanonicalEvent, AgentHookEnvelope, AgentHookGatewayConfig, AgentHookLogDetail, AgentHookGatewayStatus, AgentHookProvider, StructuredHttpRequestSnapshot, TranscriptExternalImportPayload, TranscriptImportedEvent, TranscriptImportProjectTarget } from '../../../shared/types'
 import { resolveAdvertisedHost } from '../../../shared/lanHosts'
+import type { AgentHookCanonicalEvent, AgentHookEnvelope, AgentHookGatewayConfig, AgentHookGatewayStatus, AgentHookLogDetail, AgentHookProvider, StructuredHttpRequestSnapshot, TranscriptExternalImportPayload, TranscriptImportedEvent, TranscriptImportProjectTarget } from '../../../shared/types'
 import { buildJsonSnapshot, buildRequestSnapshot, hasStructuredTruncation, maskUnknown } from '../agent-logs/log-snapshots'
-import { buildTranscriptImportSkillMarkdown } from './transcript-import-skill'
 import { findTranscriptImportProject } from '../transcript/transcriptPathMatch'
+import { buildTranscriptImportSkillMarkdown } from './transcript-import-skill'
 
 type AgentHookGatewayOptions = {
   getConfig: () => AgentHookGatewayConfig | undefined
@@ -255,6 +255,26 @@ export class AgentHookGateway {
   clearRecentLogs(): void {
     this.recentEvents = []
     this.recentLogDetails = []
+  }
+
+  /** 内置 Agent 生命周期事件的进程内入口：跳过 HTTP 鉴权，直接复用 pushEvent 链路（事件流 + 飞书）。 */
+  emitLocalEvent(input: { providerEvent: string; canonicalEvent: AgentHookCanonicalEvent; sessionId?: string; turnId?: string; cwd?: string; toolName?: string; permissionMode?: string; raw: unknown }): void {
+    const config = this.getConfig()
+    if (config?.localAgent?.enabled === false) return
+    this.pushEvent({
+      schemaVersion: 1,
+      provider: 'local-agent',
+      providerEvent: input.providerEvent,
+      canonicalEvent: input.canonicalEvent,
+      eventId: randomUUID(),
+      receivedAt: Date.now(),
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      cwd: input.cwd,
+      toolName: input.toolName,
+      raw: input.raw,
+      ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+    })
   }
 
   // 对外公布的可访问 host：通配监听（0.0.0.0 / ::）时返回本机局域网 IPv4，供本机/局域网/WSL 的 agent 连接。

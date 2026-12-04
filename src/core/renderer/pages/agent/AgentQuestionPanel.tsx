@@ -89,6 +89,11 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
         <div className="flex min-w-0 items-center gap-2">
           <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-primary)]" strokeWidth={1.8} />
           <span className="shrink-0 text-xs font-semibold text-[color:var(--color-foreground)]">{t('localAgent.approval.questionTitle')}</span>
+          {request.context?.subagent ? (
+            <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]" title={request.context.subagent.goal}>
+              {t('localAgent.subagent.questionTag')}
+            </span>
+          ) : null}
           {questions.length > 1 ? <span className="shrink-0 text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{t('localAgent.approval.questionProgress', { current: String(index + 1), total: String(questions.length) })}</span> : null}
           <button
             type="button"

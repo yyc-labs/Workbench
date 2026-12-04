@@ -44,7 +44,12 @@ async function buildProjectOverview(projectPath: string, exclusions: AgentExclus
   }
 }
 
-export async function buildLocalAgentSystemPrompt(projectPath: string, exclusions?: AgentExclusions, shellLabel?: string, options?: { supportsVision?: boolean; browserEnabled?: boolean; allowSubagent?: boolean; allowAskUser?: boolean; skillsRoot?: string | null; agentsMdContent?: string | null }): Promise<string> {
+export async function buildLocalAgentSystemPrompt(
+  projectPath: string,
+  exclusions?: AgentExclusions,
+  shellLabel?: string,
+  options?: { supportsVision?: boolean; browserEnabled?: boolean; allowSubagent?: boolean; allowAskUser?: boolean; allowMainAgentTools?: boolean; skillsRoot?: string | null; agentsMdContent?: string | null },
+): Promise<string> {
   // undefined = 重新读磁盘；null/空串 = 明确没有规则（重建快照时由调用方传入）。
   const rules = options?.agentsMdContent !== undefined ? normalizeAgentsMd(options.agentsMdContent) : await readProjectAgentsMd(projectPath)
   const overview = exclusions ? await buildProjectOverview(projectPath, exclusions) : null
@@ -78,7 +83,7 @@ export async function buildLocalAgentSystemPrompt(projectPath: string, exclusion
     '- Writes inside the project, the home directory or the system temp directory proceed directly; writes elsewhere (system directories, other drives) require user approval, and .git internals are limited to hooks/, info/, config and description. Never write into directories excluded by project settings. Do not print secrets or API keys.',
     '',
     'Tool rules (generated from the tool registry):',
-    buildLocalAgentToolPromptSection(supportsVision, options?.browserEnabled === true, options?.allowSubagent !== false, options?.allowAskUser !== false),
+    buildLocalAgentToolPromptSection(supportsVision, options?.browserEnabled === true, options?.allowSubagent !== false, options?.allowAskUser !== false, options?.allowMainAgentTools !== false),
     '',
     'Concurrent runs and file conflicts:',
     '- Other runs of this project, the user’s editor, git operations and formatters share the same working tree. There are no locks: each write is checked against the sha you read, and a mismatch returns FILE_CHANGED (create returns FILE_EXISTS).',

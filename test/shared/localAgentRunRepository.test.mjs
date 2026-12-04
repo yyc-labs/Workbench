@@ -141,3 +141,24 @@ test('session history keeps resolving thread image attachments after a restart',
     await fs.rm(root, { recursive: true, force: true })
   }
 })
+
+test('thread run lookups read one thread only and stay ordered by start time', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-agent-repo-'))
+  try {
+    const repository = createLocalAgentRunRepository(() => path.join(root, 'local-agent'))
+    await repository.createRun({ summary: { ...summary(), id: 'run-3', threadId: 'thread-1', startedAt: 3, title: '续聊一轮' }, changes: [] })
+    await repository.createRun({ summary: { ...summary(), id: 'run-1', threadId: 'thread-1', startedAt: 1, title: '首轮' }, changes: [] })
+    await repository.createRun({ summary: { ...summary(), id: 'run-2', threadId: 'thread-2', startedAt: 2, title: '另一个会话' }, changes: [] })
+
+    const runs = await repository.listThreadRuns('p1', 'thread-1')
+    assert.deepEqual(
+      runs.map((run) => run.id),
+      ['run-1', 'run-3'],
+    )
+    // 会话标题取首轮：排序错了标题就会跟着后一轮跑。
+    assert.equal(runs[0].title, '首轮')
+    assert.deepEqual(await repository.listThreadRuns('p1', 'thread-9'), [])
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})

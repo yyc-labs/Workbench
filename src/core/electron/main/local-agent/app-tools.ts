@@ -29,6 +29,10 @@ interface AppToolDependencies {
   transcriptService: TranscriptService
   runTasks: RunTaskToolDeps
   browserAgent: BrowserAgentService
+  /** 会话命名：由本地 Agent 服务落标题；遇到用户手动命名（titleLocked）必须让路。 */
+  threadTitles: {
+    applyThreadTitle: (input: { projectId: string; threadId: string; title: string; locked: boolean }) => Promise<{ ok: boolean; reason?: 'empty-title' | 'thread-not-found' | 'user-locked' }>
+  }
 }
 
 function truncate(text: string): string {
@@ -350,11 +354,31 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
     }
   }
 
+  async function setThreadTitle(input: LocalAgentAppToolInput): Promise<LocalAgentAppToolResult> {
+    // 工具面里带着这条能力时（子代理前缀与主对话一致），子代理仍不得改会话标题。
+    if (input.subagent) return failure('MAIN_AGENT_ONLY', 'Only the main agent can name this conversation. Leave the title alone and report any suggested title to the parent agent instead.')
+    const title = typeof input.args.title === 'string' ? input.args.title.trim() : ''
+    if (!title) return failure('INVALID_ARGS', 'title is required and must be a non-empty string.')
+    const threadId = input.threadId ?? input.runId
+    const result = await deps.threadTitles.applyThreadTitle({ projectId: input.projectId, threadId, title, locked: false })
+    if (!result.ok) {
+      if (result.reason === 'user-locked') return failure('TITLE_LOCKED', 'The user renamed this conversation; its title is theirs and must stay unchanged. Do not retry.')
+      return failure(result.reason === 'empty-title' ? 'INVALID_ARGS' : 'THREAD_NOT_FOUND', `Failed to set the conversation title (${result.reason ?? 'unknown'}).`)
+    }
+    return {
+      ok: true,
+      summary: `Conversation titled “${title.slice(0, 80)}”`,
+      data: { ok: true, title: title.slice(0, 80) },
+    }
+  }
+
   function dispatch(input: LocalAgentAppToolInput): Promise<LocalAgentAppToolResult> {
     if (input.name.startsWith('browser_')) return runBrowserTool(input)
     switch (input.name) {
       case 'app_read_image':
         return readImage(input)
+      case 'app_set_thread_title':
+        return setThreadTitle(input)
       case 'app_git_diff':
         return gitDiff(input)
       case 'app_read_requirement':

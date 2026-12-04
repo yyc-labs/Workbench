@@ -88,7 +88,7 @@ export interface ProjectRuntimeOptions {
   emitEvent: (event: LocalAgentRunEvent) => void
   postApproval: (approval: ApprovalRequest) => void
   /** 转发给主进程执行 app 工具（需求/转录/Git 服务在 main）；并发运行下按调用方 run 归属。 */
-  callAppTool: (name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string }) => Promise<LocalAgentAppToolResult>
+  callAppTool: (name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string; subagent?: boolean }) => Promise<LocalAgentAppToolResult>
   /** 转发给主进程执行已审批命令（shell pool，一次性 runner 兜底）。 */
   runCommand: (request: LocalAgentRunCommandRequest, signal: AbortSignal) => Promise<LocalAgentRunCommandResult>
 }
@@ -180,6 +180,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     const existing = await repository.readRunRecord(projectId, runId)
     if (existing) {
       summary.title = existing.summary.title || summary.title
+      summary.titleLocked = existing.summary.titleLocked
       summary.startedAt = Date.now()
       summary.queuePosition = existing.summary.queuePosition
       // 主进程派发前写入的 git 快照信息随记录传递，不能在升级为 running 时丢掉。
@@ -476,7 +477,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
 
     /** 主 Agent 用会话级浏览器 scope；子 Agent 传入自己的 scope，避免并行子代理互相导航同一个标签。 */
     const callAppToolFor =
-      (browserScopeId?: string) =>
+      (scope: { browserScopeId?: string; subagent?: boolean } = {}) =>
       (name: string, args: Record<string, unknown>): Promise<LocalAgentAppToolResult> =>
         new Promise<LocalAgentAppToolResult>((resolve, reject) => {
           if (run.abort.signal.aborted) {
@@ -486,7 +487,12 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           const onAbort = () => reject(new Error('cancelled'))
           run.abort.signal.addEventListener('abort', onAbort, { once: true })
           options
-            .callAppTool(name, args, { runId, threadId: run.summary.threadId ?? runId, ...(browserScopeId ? { browserScopeId } : {}) })
+            .callAppTool(name, args, {
+              runId,
+              threadId: run.summary.threadId ?? runId,
+              ...(scope.browserScopeId ? { browserScopeId: scope.browserScopeId } : {}),
+              ...(scope.subagent ? { subagent: true } : {}),
+            })
             .then(resolve, reject)
             .finally(() => run.abort.signal.removeEventListener('abort', onAbort))
         })
@@ -518,6 +524,9 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       return next
     }
 
+    /** 本轮根对话实际生效的 system 前缀：子代理据此判断自己的前缀是复用还是要重新注入。 */
+    let parentSystemPrompt = ''
+
     /**
      * 完整子 Agent：复用主循环与全部工具，独立上下文；只把最终报告与进度带回父 run。
      * 工具面/AGENTS/技能按“启动时当前设置”读取，因此不破坏父对话的冻结前缀。
@@ -536,20 +545,27 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         supportsVision: childModel.supportsVision === true,
         browserEnabled: settings.browserEnabled,
       })
-      const childTools = capabilityGroupToolSurface(childGroup, allowSubagent, false)
       const childAgentsMd = await readProjectAgentsMd(projectPath).catch(() => null)
-      const childSystemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, {
+      // ask_user 不从子代理前缀里摘：摘了子代理前缀就必然与父对话不同，缓存全废。改为保留定义与提示词规则，
+      // 靠 loop 的 allowAskUser: false 在执行层拒绝（react-loop 返回 REJECTED，模型改走最终报告）。
+      const childPromptOptions = {
         supportsVision: childGroup.supportsVision,
         browserEnabled: childGroup.browserEnabled,
         allowSubagent,
-        allowAskUser: false,
         skillsRoot: options.skillsRoot,
         agentsMdContent: childAgentsMd,
-      })
+      }
+      const sharedTools = capabilityGroupToolSurface(childGroup, allowSubagent)
+      const sharedSystemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, childPromptOptions)
+      // 前缀与父对话逐字节一致：缓存还能命中，工具面保持原样，只在执行层拒绝子代理改会话标题。
+      // 前缀本来就要重新注入：缓存已经失效，索性把只有主 Agent 才有意义的工具连定义带提示词规则一起摘掉，省掉一次注定被拒的调用。
+      const reinjected = sharedSystemPrompt !== parentSystemPrompt
+      const childTools = reinjected ? capabilityGroupToolSurface(childGroup, allowSubagent, true, false) : sharedTools
+      const childSystemPrompt = reinjected ? await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, { ...childPromptOptions, allowMainAgentTools: false }) : sharedSystemPrompt
       const childPrompt = [
         'You are a sub-agent launched by another agent inside this desktop workspace. Complete the goal independently and finish with a concise report for the parent agent; only your final message is returned to it, so include the findings, file paths or URLs it needs.',
-        'You cannot ask the user directly. If the goal is ambiguous or you need a decision, do not guess silently: stop and include the exact question(s) and candidate options in your final report so the parent agent can ask the user.',
-        'If a nested sub-agent reports a question, carry it into your own report the same way instead of deciding for the user.',
+        'You may ask the user with ask_user when a real decision changes what you do: the question is shown to them as coming from a sub-agent and the answer comes straight back to you. Do not ask for permission to continue — either ask a real decision or finish with the report.',
+        'If a nested sub-agent leaves a question in its report, ask the user yourself or carry it into your report instead of deciding for them.',
         '',
         `Goal:\n${input.goal}`,
         ...(input.context ? ['', `Context:\n${input.context}`] : []),
@@ -630,7 +646,6 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           tools: childTools.definitions,
           maxSubagentDepth: settings.maxSubagentDepth,
           subagentDepth: input.depth,
-          allowAskUser: false,
           runSubagent: (nested) => runChild(nested),
           skillsRoot: options.skillsRoot,
           systemPrompt: childSystemPrompt,
@@ -659,7 +674,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           localAgentStorageDir: options.localAgentDataRoot,
           askUser: childToolsForApprovals.askUser,
           runCommand,
-          callAppTool: callAppToolFor(`${threadId}::sub::${input.callId}`),
+          callAppTool: callAppToolFor({ browserScopeId: `${threadId}::sub::${input.callId}`, subagent: true }),
           saveImageAttachment: async ({ id, mimeType, dataUrl }) => repository.saveThreadImageAttachment(projectId, threadId, { id, mimeType, dataUrl }),
           recordChange: async (change) => withChangeLock(() => recordChange({ ...change, subagent: { callId: input.callId, goal: input.goal, depth: input.depth } })),
         })
@@ -752,6 +767,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
             .catch(() => undefined)
         }
       }
+      parentSystemPrompt = systemPrompt
       const outcome = await runLocalAgentLoop({
         projectId,
         runId,
@@ -942,6 +958,15 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     return runs.size > 0
   }
 
+  /** 主进程重命名同步：先改内存摘要再落盘，避免运行中的下一次 saveRunRecord 用旧标题覆盖。只有用户命名（locked）才上锁，AI 命名保持可被覆盖。 */
+  function rename(runId: string, title: string, locked: boolean): void {
+    const run = runs.get(runId)
+    if (!run) return
+    run.summary.title = title
+    if (locked) run.summary.titleLocked = true
+    void Promise.resolve(repository.saveRunRecord(run.summary, run.changes)).catch(() => undefined)
+  }
+
   function dispose(): void {
     for (const run of runs.values()) {
       run.abort.abort()
@@ -953,6 +978,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
   return {
     start,
     cancel,
+    rename,
     steer,
     updatePolicy,
     resolveApproval,

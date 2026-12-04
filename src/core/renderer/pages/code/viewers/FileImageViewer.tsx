@@ -1,9 +1,9 @@
 import { Check, Code2, Copy, Eye } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ZoomPanViewport } from '../../../components/ZoomPanViewport'
 import { useI18n } from '../../../i18n'
-import { decodeSvgSourceTextFromDataUrl, rasterizeSvgToPngBase64 } from '../../../lib/svgRaster'
 import { pinSvgImageIntrinsicSize } from '../../../lib/svgImageIntrinsicSize'
+import { decodeSvgSourceTextFromDataUrl, rasterizeSvgToPngBase64 } from '../../../lib/svgRaster'
 import { MonacoCodeEditor } from '../MonacoCodeEditor'
 import { FileViewerOpenButton, FileViewerShell } from './fileViewerShared'
 
@@ -23,6 +23,8 @@ export function FileImageViewer({ src, projectPath, relativePath, monacoTheme }:
   const isSvg = relativePath.toLowerCase().endsWith('.svg')
   const [mode, setMode] = useState<ImageViewMode>('image')
   const [svgCopyStatus, setSvgCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle')
+  // SVG 源码视图/导出尺寸需要原文：`yyc-file://` 流式地址下直接取文本，data URL 则就地解码。
+  const [sourceText, setSourceText] = useState<string | null>(null)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: src is the reset trigger for viewer mode/copy state
   useEffect(() => {
@@ -31,18 +33,46 @@ export function FileImageViewer({ src, projectPath, relativePath, monacoTheme }:
   }, [src])
 
   useEffect(() => {
+    if (!isSvg) {
+      setSourceText(null)
+      return
+    }
+    const inline = decodeSvgSourceTextFromDataUrl(src)
+    if (inline !== null) {
+      setSourceText(inline)
+      return
+    }
+    let cancelled = false
+    void fetch(src)
+      .then((response) => response.text())
+      .then((text) => {
+        if (!cancelled) setSourceText(text)
+      })
+      .catch(() => {
+        if (!cancelled) setSourceText(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isSvg, src])
+
+  useEffect(() => {
     if (svgCopyStatus === 'idle') return
     const timer = window.setTimeout(() => setSvgCopyStatus('idle'), 1600)
     return () => window.clearTimeout(timer)
   }, [svgCopyStatus])
 
-  const sourceText = useMemo(() => (isSvg ? decodeSvgSourceTextFromDataUrl(src) : null), [isSvg, src])
-
   const svgCopyLabel = svgCopyStatus === 'copied' ? t('common.copied') : svgCopyStatus === 'error' ? t('codeWorkspace.svgCopyImageFailed') : t('common.copy')
+
+  /**
+   * SVG 统一用 data URL 渲染/栅格化：`yyc-file://` 是跨源资源，canvas 一旦绘制就被污染，
+   * `toDataURL` 会抛 SecurityError（「复制为图片」就挂了）。SVG 是文本，已拿到原文时重建 data URL 成本极低。
+   */
+  const imageSrc = isSvg && sourceText && !src.startsWith('data:') ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(sourceText)}` : src
 
   const copySvgAsImage = async () => {
     try {
-      const pngBase64 = await rasterizeSvgToPngBase64(src, sourceText)
+      const pngBase64 = await rasterizeSvgToPngBase64(imageSrc, sourceText)
       const copied = await window.electronAPI.writeClipboardImagePngBase64(pngBase64)
       setSvgCopyStatus(copied ? 'copied' : 'error')
     } catch {
@@ -82,16 +112,16 @@ export function FileImageViewer({ src, projectPath, relativePath, monacoTheme }:
       ) : isSvg && mode === 'source' ? (
         <MonacoCodeEditor filePath={relativePath} value={sourceText ?? ''} language="xml" theme={monacoTheme} isReadOnly onChange={() => {}} onSave={() => {}} />
       ) : (
-        <ZoomPanViewport resetKey={`${src}:${loadedAt}`}>
+        <ZoomPanViewport resetKey={`${imageSrc}:${loadedAt}`}>
           <div className="code-file-viewer-image-canvas">
-            {/* key={src}: switching files must not reuse the <img> node. The
+            {/* key={imageSrc}: switching files must not reuse the <img> node. The
                 svg intrinsic-size pin writes inline width/height imperatively,
                 and React never clears them on a src change — a reused node
                 keeps the previous svg's box, so the viewport's reset fit would
                 measure (and inherit) the old file's zoom. */}
             <img
-              key={src}
-              src={src}
+              key={imageSrc}
+              src={imageSrc}
               alt={relativePath}
               draggable={false}
               className="code-file-viewer-image"

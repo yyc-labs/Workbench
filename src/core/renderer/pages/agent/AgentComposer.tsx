@@ -1,11 +1,13 @@
-import { AlertCircle, ArrowUp, Check, Copy, FileText, Folder, FolderOpen, Globe, Loader2, Plus, Square, X } from 'lucide-react'
+import { AlertCircle, ArrowUp, Check, Copy, Folder, FolderOpen, Globe, Loader2, Lock, LockOpen, Plus, Square, X } from 'lucide-react'
 import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { LocalAgentCommandPolicy, LocalAgentContextBreakdown, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentSendWhileRunning } from '../../../shared/localAgent/types'
+import { FileIcon } from '../../components/FileIcon'
 import { Select, type SelectOption } from '../../components/ui/select'
 import { Textarea } from '../../components/ui/textarea'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
+import { TEXT_INPUT_ATTACHMENT_ACCEPT_ATTR, TEXT_INPUT_PASTE_ATTACHMENT_EVENT, type TextInputPasteAttachmentDetail } from '../../lib/textInputContextMenu'
 import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
 import { isProjectPathDragActive, PROJECT_PATH_DRAG_MIME, readProjectPathsFromDataTransfer } from '../code/code.treeDrag'
 import { AgentApprovalMode, type AgentApprovalPreset } from './AgentApprovalMode'
@@ -32,6 +34,10 @@ type AgentComposerProps = {
   onAttachProjectPaths?: (relativePaths: string[]) => void
   /** 项目名同一行的右侧运行摘要（步数 / 改动数等）。 */
   runMeta?: string | null
+  /** 对话是否吸附在底部（undefined = 当前没有对话，不显示吸底锁）。 */
+  pinnedToBottom?: boolean
+  /** 点吸底锁：在「吸附」与「解除吸附」之间切换。 */
+  onTogglePinnedToBottom?: () => void
   /** 当前会话的落盘目录：顶部右侧只提供复制，不展示路径本身。 */
   storagePath?: string | null
   /** 递增 token：外部把内容填入输入框后请求聚焦光标到末尾（如编辑历史消息）。 */
@@ -335,6 +341,8 @@ export function AgentComposer({
   onAttachFilePaths,
   onAttachProjectPaths,
   runMeta,
+  pinnedToBottom,
+  onTogglePinnedToBottom,
   storagePath = null,
   focusRequestToken = 0,
   onOpenAttachmentFile,
@@ -512,6 +520,25 @@ export function AgentComposer({
     return () => window.removeEventListener('paste', listener)
   }, [])
 
+  /**
+   * 右键卡片的「粘贴」只带剪贴板快照，不带 clipboardData，因此单独接一条事件：
+   * 图片/文件仍走上面的附件管道，与 Ctrl+V 完全一致。
+   */
+  useEffect(() => {
+    const element = textareaRef.current
+    if (!element) return
+    const listener = (event: Event) => {
+      const detail = (event as CustomEvent<TextInputPasteAttachmentDetail>).detail
+      if (!detail) return
+      event.preventDefault()
+      if (detail.images.length > 0) attachFilesRef.current?.(detail.images)
+      if (detail.filePaths.length > 0) attachPathsRef.current?.(detail.filePaths)
+      requestAnimationFrame(() => textareaRef.current?.focus())
+    }
+    element.addEventListener(TEXT_INPUT_PASTE_ATTACHMENT_EVENT, listener)
+    return () => element.removeEventListener(TEXT_INPUT_PASTE_ATTACHMENT_EVENT, listener)
+  }, [])
+
   useEffect(() => {
     if (!autoFocus) return
     const frame = requestAnimationFrame(() => textareaRef.current?.focus())
@@ -579,7 +606,7 @@ export function AgentComposer({
             <span className="rounded-full bg-[color:var(--color-popover)] px-3 py-1 text-[11px] font-medium text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)]">{t('localAgent.dropFilesHint')}</span>
           </div>
         ) : null}
-        {projectName || runMeta || storagePath ? (
+        {projectName || runMeta || storagePath || typeof pinnedToBottom === 'boolean' ? (
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-1 pt-0.5 pb-1">
             {projectName ? (
               <span className="inline-flex h-6 max-w-[260px] items-center gap-1.5 rounded-full text-[11px] font-medium text-[color:var(--color-muted-foreground)]">
@@ -588,6 +615,22 @@ export function AgentComposer({
               </span>
             ) : null}
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {typeof pinnedToBottom === 'boolean' ? (
+                <Tooltip delayMs={140} interactive={false} content={t(pinnedToBottom ? 'localAgent.pinnedToBottomHint' : 'localAgent.pinnedToBottomOffHint')}>
+                  <button
+                    type="button"
+                    onClick={onTogglePinnedToBottom}
+                    aria-pressed={pinnedToBottom}
+                    aria-label={t(pinnedToBottom ? 'localAgent.pinnedToBottom' : 'localAgent.pinnedToBottomOff')}
+                    className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors ${
+                      pinnedToBottom ? 'border-[color:var(--color-primary)]/30 bg-[color:var(--color-primary)]/10 text-[color:var(--color-primary)]' : 'border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]/60 hover:text-[color:var(--color-foreground)]'
+                    }`}
+                  >
+                    {pinnedToBottom ? <Lock className="h-3 w-3 shrink-0" strokeWidth={2} /> : <LockOpen className="h-3 w-3 shrink-0" strokeWidth={2} />}
+                    {t(pinnedToBottom ? 'localAgent.pinnedToBottom' : 'localAgent.pinnedToBottomOff')}
+                  </button>
+                </Tooltip>
+              ) : null}
               {runMeta ? <span className="text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{runMeta}</span> : null}
               {storagePath ? (
                 <Tooltip delayMs={120} interactive={false} content={t(storageCopied ? 'localAgent.storage.copied' : 'localAgent.storage.copyHint')}>
@@ -642,7 +685,7 @@ export function AgentComposer({
                     className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     aria-label={attachment.name}
                   >
-                    {isDirectory ? <Folder className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} /> : <FileText className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} />}
+                    {isDirectory ? <Folder className="h-[18px] w-[18px] shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} /> : <FileIcon path={attachment.relativePath ?? attachment.name} className="h-[18px] w-[18px] shrink-0" />}
                     <Tooltip content={<span className="block break-all font-mono">{attachment.path}</span>} className="min-w-0 flex-1">
                       <span className="block min-w-0">
                         <span className="block truncate text-[11.5px] leading-4 text-[color:var(--color-foreground)]">
@@ -672,6 +715,7 @@ export function AgentComposer({
 
         <Textarea
           ref={textareaRef}
+          {...{ [TEXT_INPUT_ATTACHMENT_ACCEPT_ATTR]: 'local-agent-composer' }}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholderOverride ?? t(active ? (sendWhileRunning === 'interject' ? 'localAgent.interjectPlaceholder' : 'localAgent.sendQueue.placeholder') : 'localAgent.inputPlaceholder')}

@@ -60,6 +60,7 @@ import type {
   FilePreviewHistoryEntry,
   FilePreviewOpenRequest,
   FilePreviewReadResult,
+  FilePreviewStreamResult,
   FilePreviewWriteResult,
   GitConflictFileRequest,
   GitConflictFileResult,
@@ -321,6 +322,7 @@ export interface LocalAgentElectronApi {
   importLocalAgentModels: (source: import('./localAgent/types').LocalAgentImportSource) => Promise<import('./localAgent/types').LocalAgentImportResult>
   listLocalAgentRuns: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentRunSummary[]>
   getLocalAgentThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentRunDetail[]>
+  renameLocalAgentThread: (projectId: string, threadId: string, title: string) => Promise<{ ok: boolean; error?: string }>
   getLocalAgentRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentRunContextView>
   getLocalAgentStoragePaths: (projectId: string, threadId: string | null) => Promise<import('./localAgent/types').LocalAgentStoragePaths>
   getLocalAgentStorageInfo: () => Promise<import('./localAgent/types').LocalAgentStorageInfo>
@@ -408,6 +410,10 @@ export interface ProjectFileElectronApi {
   searchProjectDirectories: (projectPath: string, query: string, folderRelativePath?: string) => Promise<ProjectFileNode[]>
   searchProjectContent: (projectPath: string, query: string, options?: ProjectFileContentSearchOptions) => Promise<ProjectFileContentSearchResponse>
   readProjectFile: (projectPath: string, relativePath: string) => Promise<ProjectFileReadResult>
+  /** 图片/音视频预览：只拿 `yyc-file://` 流式 URL（支持 Range），不整读字节。 */
+  prepareProjectFileBinaryStream: (projectPath: string, relativePath: string) => Promise<FilePreviewStreamResult>
+  /** PDF 预览：pdfjs 需要完整字节，走字节级传输（不经 base64）。 */
+  readProjectFileBinaryBytes: (projectPath: string, relativePath: string) => Promise<{ bytes: Uint8Array; mimeType: string; size: number; mtimeMs: number }>
   statProjectFile: (projectPath: string, relativePath: string) => Promise<ProjectFileStatResult>
   writeProjectFile: (projectPath: string, relativePath: string, content: string, expectedMtimeMs?: number) => Promise<ProjectFileWriteResult>
   /** 在系统文件管理器中打开并选中该文件（只读提示等场景，让用户自行处理文件属性）。 */
@@ -438,6 +444,8 @@ export interface FilePreviewElectronApi {
   selectFilePreview: () => Promise<string | null>
   readFilePreview: (filePath: string) => Promise<FilePreviewReadResult>
   readFilePreviewBinary: (filePath: string) => Promise<FilePreviewBinaryReadResult>
+  /** 图片/音视频预览：拿 `yyc-file://` 流式 URL（支持 Range），不再整读成 base64。 */
+  prepareFilePreviewStream: (filePath: string) => Promise<FilePreviewStreamResult>
   writeFilePreview: (filePath: string, content: string, expectedMtimeMs: number) => Promise<FilePreviewWriteResult>
   openFilePreviewInSystem: (filePath: string) => Promise<boolean>
   listFilePreviewHistory: () => Promise<FilePreviewHistoryEntry[]>

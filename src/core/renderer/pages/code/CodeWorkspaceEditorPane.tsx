@@ -86,7 +86,10 @@ function formatStructuredBlockKind(kind: MarkdownStructuredPreviewState['kind'])
 type CodeWorkspaceEditorPaneProps = {
   activeLanguage: string | null
   activeRelativePath: string | null
-  binaryDataUrl: string | null
+  /** 图片/音视频的 `yyc-file://` 流式地址（不再传 data URL）。 */
+  binarySourceUrl: string | null
+  /** PDF 的完整字节（pdfjs 需要整份文档）。 */
+  binaryPdfBytes: Uint8Array | null
   closeCodePreview: () => void
   closeStructuredPreview: () => void
   codePreview: MarkdownCodePreviewState | null
@@ -153,7 +156,8 @@ type CodeWorkspaceEditorPaneProps = {
 export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   activeLanguage,
   activeRelativePath,
-  binaryDataUrl,
+  binarySourceUrl,
+  binaryPdfBytes,
   closeCodePreview,
   closeStructuredPreview,
   codePreview,
@@ -351,10 +355,10 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
         <div className={`code-editor-pane ${effectiveMarkdownPreviewMode === 'split' ? 'code-editor-pane--split' : ''}`} style={effectiveMarkdownPreviewMode === 'preview' ? { display: 'none' } : undefined}>
           {RegisteredViewer ? (
             createElement(RegisteredViewer, { source: editorValue, projectPath, relativePath: activeRelativePath, monacoTheme, onOpenFile })
-          ) : fileKind === 'image' && binaryDataUrl ? (
-            <FileImageViewer src={binaryDataUrl} projectPath={projectPath} relativePath={activeRelativePath} monacoTheme={monacoTheme} />
-          ) : fileKind === 'pdf' && binaryDataUrl ? (
-            <FilePdfViewer src={binaryDataUrl} projectPath={projectPath} relativePath={activeRelativePath} />
+          ) : fileKind === 'image' && binarySourceUrl ? (
+            <FileImageViewer src={binarySourceUrl} projectPath={projectPath} relativePath={activeRelativePath} monacoTheme={monacoTheme} />
+          ) : fileKind === 'pdf' && binaryPdfBytes ? (
+            <FilePdfViewer bytes={binaryPdfBytes} projectPath={projectPath} relativePath={activeRelativePath} />
           ) : fileKind === 'docx' ? (
             <FileDocxViewer projectPath={projectPath} relativePath={activeRelativePath} />
           ) : fileKind === 'html' ? (
@@ -368,10 +372,10 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
               onChange={onChangeEditorValue}
               onSave={onHandleSave}
             />
-          ) : fileKind === 'video' && binaryDataUrl ? (
-            <FileMediaViewer dataUrl={binaryDataUrl} kind="video" projectPath={projectPath} relativePath={activeRelativePath} />
-          ) : fileKind === 'audio' && binaryDataUrl ? (
-            <FileMediaViewer dataUrl={binaryDataUrl} kind="audio" projectPath={projectPath} relativePath={activeRelativePath} />
+          ) : fileKind === 'video' && binarySourceUrl ? (
+            <FileMediaViewer src={binarySourceUrl} kind="video" projectPath={projectPath} relativePath={activeRelativePath} />
+          ) : fileKind === 'audio' && binarySourceUrl ? (
+            <FileMediaViewer src={binarySourceUrl} kind="audio" projectPath={projectPath} relativePath={activeRelativePath} />
           ) : fileKind === 'csv' ? (
             <FileCsvViewer sourceText={editorValue} projectPath={projectPath} relativePath={activeRelativePath} monacoTheme={monacoTheme} />
           ) : fileKind === 'unsupported' ? (

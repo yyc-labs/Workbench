@@ -2,7 +2,8 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { type BrowserWindow, dialog, type OpenDialogOptions, shell } from 'electron'
 import { FILE_PREVIEW_EXTENSION_GROUPS, FILE_PREVIEW_TEXT_KINDS } from '../../../shared/filePreviewRules'
-import type { FilePreviewBinaryReadResult, FilePreviewHistoryEntry, FilePreviewKind, FilePreviewReadResult, FilePreviewWriteResult } from '../../../shared/types'
+import type { FilePreviewBinaryReadResult, FilePreviewHistoryEntry, FilePreviewKind, FilePreviewReadResult, FilePreviewStreamResult, FilePreviewWriteResult } from '../../../shared/types'
+import { authorizeFileStreamPath } from './file-stream-protocol'
 import { maxFileSizeForKind, normalizeFilePreviewPath, resolveFilePreviewPath, resolveFilePreviewTarget } from './filePreviewExtensions'
 import type { FilePreviewRepository } from './filePreviewRepository'
 
@@ -89,8 +90,19 @@ export class FilePreviewService {
     const fileStats = await stat(resolved)
     const limit = maxFileSizeForKind(kind)
     if (fileStats.size > limit) throw new Error(`File exceeds the ${Math.round(limit / (1024 * 1024))} MiB preview limit.`)
+    // 直接回原始字节（结构化克隆），不再编码成 base64。
     const buffer = await readFile(resolved)
-    return { path: resolved, kind, base64: buffer.toString('base64'), mimeType: mimeTypeForPath(resolved, kind), size: fileStats.size, mtimeMs: fileStats.mtimeMs }
+    return { path: resolved, kind, bytes: new Uint8Array(buffer), mimeType: mimeTypeForPath(resolved, kind), size: fileStats.size, mtimeMs: fileStats.mtimeMs }
+  }
+
+  /** 图片/音视频：只发流式 URL，字节由 `yyc-file` 协议按需读取（支持 Range）。 */
+  async prepareStream(filePath: string): Promise<FilePreviewStreamResult> {
+    const { resolved, kind } = await resolveFilePreviewPath(filePath)
+    if (FILE_PREVIEW_TEXT_KINDS.has(kind) || kind === 'docx') throw new Error('Text previews should use the text read channel.')
+    const fileStats = await stat(resolved)
+    const limit = maxFileSizeForKind(kind)
+    if (fileStats.size > limit) throw new Error(`File exceeds the ${Math.round(limit / (1024 * 1024))} MiB preview limit.`)
+    return await authorizeFileStreamPath(resolved, kind, mimeTypeForPath(resolved, kind))
   }
 
   async write(filePath: string, content: string, expectedMtimeMs: number): Promise<FilePreviewWriteResult> {

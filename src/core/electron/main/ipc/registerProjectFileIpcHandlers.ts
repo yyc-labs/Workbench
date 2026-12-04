@@ -13,10 +13,12 @@ import {
   listProjectDirectoryFiles,
   listProjectFiles,
   openProjectFileInSystem,
+  prepareProjectFileBinaryStream,
   previewDocxFile,
   previewStandaloneDocxFile,
   readDocxSource,
   readProjectFile,
+  readProjectFileBinaryBytes,
   readStandaloneDocxSource,
   revealProjectFileInFileManager,
   searchProjectContent,
@@ -94,6 +96,15 @@ export function registerProjectFileIpcHandlers(projectTreeWatcher: ProjectTreeWa
 
   ipcMain.handle(IPC.PROJECT_FILE_STAT, async (_event, projectPath: string, relativePath: string) => {
     return withProjectFileErrors(() => statProjectFile(projectPath, relativePath))
+  })
+
+  // 二进制预览：图片/音视频只发流式 URL（支持 Range），PDF 回字节（pdfjs 需要完整字节）。
+  ipcMain.handle(IPC.PROJECT_FILE_PREPARE_STREAM, async (_event, projectPath: string, relativePath: string) => {
+    return withProjectFileErrors(() => prepareProjectFileBinaryStream(projectPath, relativePath))
+  })
+
+  ipcMain.handle(IPC.PROJECT_FILE_READ_BYTES, async (_event, projectPath: string, relativePath: string) => {
+    return withProjectFileErrors(() => readProjectFileBinaryBytes(projectPath, relativePath))
   })
 
   ipcMain.handle(IPC.PROJECT_FILE_WRITE, async (_event, projectPath: string, relativePath: string, content: string, expectedMtimeMs?: number) => {

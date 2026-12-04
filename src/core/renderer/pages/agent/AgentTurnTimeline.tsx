@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LocalAgentErrorCode, LocalAgentRunStatus } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
 import { fileNameFromRelativePath } from '../../lib/projectPaths'
+import type { AgentTurnChangedFile } from './agent.turnChanges'
 
 /** 该轮失败信息：只在本轮失败时有值，用于在对话流中就地渲染失败卡。 */
 export type AgentTurnFailure = {
@@ -24,7 +25,8 @@ export type AgentTurnTimelineItem = {
   title: string
   /** 该轮最后一次助手正文的摘要。 */
   excerpt: string
-  changes: Array<{ path: string; added: number; removed: number }>
+  /** 本轮改动文件：预览卡列表与对话流末尾的大卡片同源。 */
+  changes: AgentTurnChangedFile[]
   status: LocalAgentRunStatus
   /** 本轮耗时（毫秒）；未结束为 null。 */
   durationMs: number | null

@@ -46,6 +46,9 @@ const STALL_NUDGE_STEPS: readonly number[] = [15, 30]
 /** 读取/搜索类调用重复到第几次给一条轻提示（不打断运行）。 */
 const REPEAT_NUDGE_AT = 3
 
+/** 会话命名工具名：首轮首批工具调用后仍未用它，就由循环兜底提醒一次。 */
+const THREAD_TITLE_TOOL_NAME = 'app_set_thread_title'
+
 /** usage 对象通常很小；异常大的自定义字段只留键名，避免日志行膨胀。 */
 const MAX_RAW_USAGE_CHARS = 4_096
 
@@ -417,6 +420,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   // 回退提示追加在本轮 user 消息末尾：用户原文、文件引用与历史消息的相对顺序都不变，system 前缀也不动。
   const requestPrompt = options.revertNotice?.trim() ? [userPrompt, options.revertNotice.trim()].filter((item) => item.trim()).join('\n\n') : userPrompt
   const messages: LlmChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...sanitizePriorContext(options.priorMessages ?? []), { role: 'user', content: requestPrompt, ...(userImages.length ? { images: userImages } : {}) }]
+  // 会话命名兜底只适用于主 Agent 的会话首轮：续聊已有历史（说明命名机会早过了），子 Agent 也不提供该工具。
+  const canRemindThreadTitle = !options.priorMessages?.length && (options.subagentDepth ?? 0) === 0 && options.tools.some((tool) => tool.function.name === THREAD_TITLE_TOOL_NAME)
   let step = 0
   /** 最近一次主请求的真实输入用量：达到阈值时先压缩再发请求。 */
   let lastInputTokens: number | undefined
@@ -430,6 +435,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   /** 护栏状态：无进展步数、已提醒次数、每个工具调用指纹的出现次数。均为本轮运行态，续聊重新计。 */
   let stalledSteps = 0
   let nudgeCount = 0
+  /** 会话命名兜底：本次运行是否已经处理过（命名了或已提醒），避免反复催。 */
+  let titleReminderSettled = false
   const callSignatures = new Map<string, number>()
   /** 已提示过的重复读取指纹：每个 run 只提示一次，不重复刷屏。 */
   const repeatHintedSignatures = new Set<string>()
@@ -1019,6 +1026,18 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
 
       // 工具结果已全部回填：这是注入 steering 的协议安全点（下一轮请求前消费）。
       options.setPhase?.('awaiting-interjection')
+
+      // 会话命名兜底：提示词管「主动命名」，这里保证「漏了也能补」。只在会话首轮生效，只催一次，只进模型上下文不刷界面。
+      if (canRemindThreadTitle && !titleReminderSettled) {
+        if (toolCalls.some((call) => call.name === THREAD_TITLE_TOOL_NAME)) {
+          titleReminderSettled = true
+        } else {
+          titleReminderSettled = true
+          const reminder = translateMain(options.locale, 'localAgent.threadTitle.reminder')
+          messages.push({ role: 'system', content: reminder })
+          await options.journal('thread-title.reminder', { step }).catch(() => undefined)
+        }
+      }
 
       // 护栏：撤掉步数上限后，只读循环没有任何代价出口；这里给它两次提醒，但不自行中断。
       const productive = toolCalls.some((call) => !isReadOnlyLocalAgentTool(call.name))

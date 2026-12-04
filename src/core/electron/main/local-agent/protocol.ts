@@ -83,6 +83,8 @@ export type LocalAgentMainToWorker =
   /** 运行中热更新命令策略/重连配置/子 Agent 设置/图片预算：只作用于之后发起的命令、请求与 read_image。 */
   | { type: 'policy-update'; runId?: string; policy: LocalAgentCommandPolicySnapshot; retry?: LocalAgentRetryConfig; runtime?: LocalAgentRuntimeSettings; images?: LocalAgentImageLimitUpdate }
   | { type: 'approval-response'; approvalId: string; approved: boolean; remember?: boolean; answers?: string[][] }
+  /** 会话重命名同步：运行中的 run 记录会被内存摘要反复落盘，须同步标题防止覆盖。locked=true 表示用户命名（上锁），AI 命名必须传 false，否则自动标题会把标题锁成用户命名。 */
+  | { type: 'rename'; runId: string; title: string; locked: boolean }
   | { type: 'app-tool-result'; callId: string; result: LocalAgentAppToolResult }
   | { type: 'run-command-result'; callId: string; result: LocalAgentRunCommandResult }
   | { type: 'shutdown' }
@@ -95,6 +97,8 @@ export interface LocalAgentAppToolInput {
   threadId?: string
   /** 浏览器标签归属：主 Agent 用会话 id，子 Agent 用独立 scope，避免并行子代理抢同一个标签。 */
   browserScopeId?: string
+  /** 子 Agent 发起：会话级命名等主 Agent 专属能力在执行层直接拒绝（工具面被摘掉时的兜底）。 */
+  subagent?: boolean
   name: string
   args: Record<string, unknown>
 }
@@ -151,7 +155,7 @@ export type LocalAgentWorkerToMain =
   | { type: 'start-result'; ok: true; runId: string; threadId: string }
   | { type: 'start-result'; ok: false; error: string }
   | { type: 'approval-request'; approval: ApprovalRequest }
-  | { type: 'app-tool-call'; callId: string; runId: string; threadId: string; browserScopeId?: string; name: string; args: Record<string, unknown> }
+  | { type: 'app-tool-call'; callId: string; runId: string; threadId: string; browserScopeId?: string; subagent?: boolean; name: string; args: Record<string, unknown> }
   | { type: 'run-command'; callId: string; request: LocalAgentRunCommandRequest }
   | { type: 'run-command-cancel'; callId: string }
   | { type: 'steer-result'; requestId: string; accepted: boolean; reason?: string }

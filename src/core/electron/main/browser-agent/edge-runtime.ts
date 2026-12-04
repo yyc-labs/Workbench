@@ -27,7 +27,8 @@ export interface EdgeConnection {
   context: BrowserContext
 }
 
-const CACHE_DIR_SIZE_BYTES = 256 * 1024 * 1024
+/** 浏览器磁盘缓存上限：Agent 浏览的多是文档页，64MB 已经够用，不必默认背 256MB 的常驻缓存。 */
+const CACHE_DIR_SIZE_BYTES = 64 * 1024 * 1024
 
 export function browserAgentRoot(userDataPath: string): string {
   return join(resolve(userDataPath), 'browser-agent')

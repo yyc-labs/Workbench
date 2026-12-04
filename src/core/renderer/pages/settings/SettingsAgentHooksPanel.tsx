@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
 import { Check, CircleAlert, Copy, RefreshCw } from 'lucide-react'
-import type { AgentHookGatewayStatus, AppConfig } from '../../../shared/types'
+import { useEffect, useState } from 'react'
+import type { AgentHookFeishuNotifyEvent, AgentHookGatewayStatus, AppConfig } from '../../../shared/types'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { Select } from '../../components/ui/select'
@@ -15,6 +15,14 @@ const feishuReceiveIdTypeOptions = [
   { value: 'chat_id', label: 'chat_id' },
 ]
 
+const feishuNotifyOnOptions: Array<{ value: AgentHookFeishuNotifyEvent; labelKey: string }> = [
+  { value: 'stop', labelKey: 'settings.agentHooks.triggerStop' },
+  { value: 'stop-failure', labelKey: 'settings.agentHooks.triggerStopFailure' },
+  { value: 'permission-request', labelKey: 'settings.agentHooks.triggerPermissionRequest' },
+  { value: 'question', labelKey: 'settings.agentHooks.triggerQuestion' },
+  { value: 'session-end', labelKey: 'settings.agentHooks.triggerSessionEnd' },
+]
+
 const GATEWAY_HOST_LAN = '0.0.0.0'
 const GATEWAY_HOST_LOCAL = '127.0.0.1'
 
@@ -22,6 +30,22 @@ type GatewayHost = typeof GATEWAY_HOST_LAN | typeof GATEWAY_HOST_LOCAL
 
 function normalizeGatewayHost(value: string | undefined): GatewayHost {
   return value === GATEWAY_HOST_LOCAL ? GATEWAY_HOST_LOCAL : GATEWAY_HOST_LAN
+}
+
+function NotifyOnPicker({ t, value, lockedValues, onChange }: { t: (key: string) => string; value: AgentHookFeishuNotifyEvent[]; lockedValues: AgentHookFeishuNotifyEvent[]; onChange: (next: AgentHookFeishuNotifyEvent[]) => void }) {
+  return (
+    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      {feishuNotifyOnOptions.map((option) => {
+        const locked = lockedValues.includes(option.value)
+        return (
+          <label key={option.value} className={`quiet-control flex h-11 items-center gap-2 rounded-full px-4 text-sm text-[color:var(--color-foreground)] ${locked ? 'opacity-70' : ''}`}>
+            <input type="checkbox" checked={locked || value.includes(option.value)} disabled={locked} onChange={(event) => onChange(event.target.checked ? [...value.filter((item) => item !== option.value), option.value] : value.filter((item) => item !== option.value))} />
+            {t(option.labelKey)}
+          </label>
+        )
+      })}
+    </div>
+  )
 }
 
 export function SettingsAgentHooksPanel() {
@@ -40,6 +64,9 @@ export function SettingsAgentHooksPanel() {
   const [transcriptImportEnabled, setTranscriptImportEnabled] = useState(true)
   const [transcriptImportToken, setTranscriptImportToken] = useState('')
   const [transcriptImportOpenViewerByDefault, setTranscriptImportOpenViewerByDefault] = useState(false)
+  const [savingLocalAgent, setSavingLocalAgent] = useState(false)
+  const [localAgentSaveError, setLocalAgentSaveError] = useState<string | null>(null)
+  const [localAgentEnabled, setLocalAgentEnabled] = useState(true)
   const [savingFeishu, setSavingFeishu] = useState(false)
   const [feishuSaveError, setFeishuSaveError] = useState<string | null>(null)
   const [feishuEnabled, setFeishuEnabled] = useState(false)
@@ -47,6 +74,11 @@ export function SettingsAgentHooksPanel() {
   const [feishuAppSecret, setFeishuAppSecret] = useState('')
   const [feishuReceiveId, setFeishuReceiveId] = useState('')
   const [feishuReceiveIdType, setFeishuReceiveIdType] = useState<'open_id' | 'user_id' | 'union_id' | 'email' | 'chat_id'>('open_id')
+  const [feishuNotifyOn, setFeishuNotifyOn] = useState<AgentHookFeishuNotifyEvent[]>(['stop', 'stop-failure', 'permission-request', 'question'])
+  const [savingDesktop, setSavingDesktop] = useState(false)
+  const [desktopSaveError, setDesktopSaveError] = useState<string | null>(null)
+  const [desktopEnabled, setDesktopEnabled] = useState(true)
+  const [desktopNotifyOn, setDesktopNotifyOn] = useState<AgentHookFeishuNotifyEvent[]>(['question', 'permission-request'])
 
   const refresh = async () => {
     setLoading(true)
@@ -74,12 +106,65 @@ export function SettingsAgentHooksPanel() {
     setTranscriptImportEnabled(transcriptImport?.enabled ?? true)
     setTranscriptImportToken(transcriptImport?.token || '')
     setTranscriptImportOpenViewerByDefault(Boolean(transcriptImport?.openViewerByDefault))
+    setLocalAgentEnabled(agentHookConfig?.localAgent?.enabled !== false)
+    setDesktopEnabled(agentHookConfig?.desktop?.enabled !== false)
+    if (Array.isArray(agentHookConfig?.desktop?.notifyOn) && agentHookConfig.desktop.notifyOn.length > 0) {
+      setDesktopNotifyOn(agentHookConfig.desktop.notifyOn)
+    }
     setFeishuEnabled(Boolean(feishu?.enabled))
     setFeishuAppId(feishu?.appId || '')
     setFeishuAppSecret(feishu?.appSecret || '')
     setFeishuReceiveId(feishu?.receiveId || '')
     setFeishuReceiveIdType(feishu?.receiveIdType || 'open_id')
+    if (Array.isArray(feishu?.notifyOn) && feishu.notifyOn.length > 0) {
+      setFeishuNotifyOn(feishu.notifyOn)
+    }
   }, [agentHookConfig])
+
+  const handleSaveLocalAgent = async () => {
+    if (!agentHookConfig) return
+    setSavingLocalAgent(true)
+    setLocalAgentSaveError(null)
+    try {
+      const updated = await window.electronAPI.setConfig({
+        agentHooks: {
+          ...agentHookConfig,
+          localAgent: {
+            ...(agentHookConfig.localAgent || {}),
+            enabled: localAgentEnabled,
+          },
+        },
+      })
+      setAgentHookConfig(updated.agentHooks || null)
+    } catch (saveError) {
+      setLocalAgentSaveError(saveError instanceof Error ? saveError.message : String(saveError))
+    } finally {
+      setSavingLocalAgent(false)
+    }
+  }
+
+  const handleSaveDesktop = async () => {
+    if (!agentHookConfig) return
+    setSavingDesktop(true)
+    setDesktopSaveError(null)
+    try {
+      const updated = await window.electronAPI.setConfig({
+        agentHooks: {
+          ...agentHookConfig,
+          desktop: {
+            ...(agentHookConfig.desktop || {}),
+            enabled: desktopEnabled,
+            notifyOn: desktopNotifyOn,
+          },
+        },
+      })
+      setAgentHookConfig(updated.agentHooks || null)
+    } catch (saveError) {
+      setDesktopSaveError(saveError instanceof Error ? saveError.message : String(saveError))
+    } finally {
+      setSavingDesktop(false)
+    }
+  }
 
   const handleSaveGatewayHost = async () => {
     setSavingGatewayHost(true)
@@ -150,7 +235,7 @@ export function SettingsAgentHooksPanel() {
             appSecret: feishuAppSecret.trim(),
             receiveId: feishuReceiveId.trim(),
             receiveIdType: feishuReceiveIdType,
-            notifyOn: ['stop', 'permission-request'],
+            notifyOn: feishuNotifyOn.includes('permission-request') ? feishuNotifyOn : [...feishuNotifyOn, 'permission-request'],
           },
         },
       })
@@ -320,6 +405,71 @@ export function SettingsAgentHooksPanel() {
       <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex items-center justify-between gap-4 rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
           <div className="min-w-0">
+            <div className="text-sm font-medium text-[color:var(--color-foreground)]">{t('settings.agentHooks.localAgentTitle')}</div>
+            <div className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.localAgentDescription')}</div>
+          </div>
+          <label className="flex shrink-0 items-center gap-2 text-sm text-[color:var(--color-foreground)]">
+            <input type="checkbox" checked={localAgentEnabled} onChange={(event) => setLocalAgentEnabled(event.target.checked)} />
+            {t('settings.agentHooks.enabled')}
+          </label>
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          {feishuNotifyOnOptions.map((option) => (
+            <span key={option.value} className="quiet-control rounded-full px-3 py-1.5 text-xs text-[color:var(--color-muted-foreground)]">
+              {t(option.labelKey)}
+            </span>
+          ))}
+        </div>
+
+        {(localAgentSaveError || error) && (
+          <div className="mt-4 flex items-start gap-2 rounded-[16px] bg-[color:var(--color-destructive)]/10 px-4 py-3 text-sm text-[color:var(--color-destructive)]">
+            <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+            <span>{localAgentSaveError || error}</span>
+          </div>
+        )}
+
+        <div className="mt-5 flex items-center justify-end gap-4">
+          <Button onClick={() => void handleSaveLocalAgent()} loading={savingLocalAgent}>
+            {savingLocalAgent ? t('common.saving') : t('settings.agentHooks.saveLocalAgentConfig')}
+          </Button>
+        </div>
+      </section>
+
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex items-center justify-between gap-4 rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-[color:var(--color-foreground)]">{t('settings.agentHooks.desktopTitle')}</div>
+            <div className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.desktopDescription')}</div>
+          </div>
+          <label className="flex shrink-0 items-center gap-2 text-sm text-[color:var(--color-foreground)]">
+            <input type="checkbox" checked={desktopEnabled} onChange={(event) => setDesktopEnabled(event.target.checked)} />
+            {t('settings.agentHooks.enabled')}
+          </label>
+        </div>
+
+        <div className="mt-5 space-y-2">
+          <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.notifyOnTitle')}</p>
+          <NotifyOnPicker t={t} value={desktopNotifyOn} lockedValues={[]} onChange={setDesktopNotifyOn} />
+        </div>
+
+        {(desktopSaveError || error) && (
+          <div className="mt-4 flex items-start gap-2 rounded-[16px] bg-[color:var(--color-destructive)]/10 px-4 py-3 text-sm text-[color:var(--color-destructive)]">
+            <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+            <span>{desktopSaveError || error}</span>
+          </div>
+        )}
+
+        <div className="mt-5 flex items-center justify-end gap-4">
+          <Button onClick={() => void handleSaveDesktop()} loading={savingDesktop}>
+            {savingDesktop ? t('common.saving') : t('settings.agentHooks.saveDesktopConfig')}
+          </Button>
+        </div>
+      </section>
+
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex items-center justify-between gap-4 rounded-[18px] border px-4 py-3" style={{ borderColor: 'var(--color-border)' }}>
+          <div className="min-w-0">
             <div className="text-sm font-medium text-[color:var(--color-foreground)]">{t('settings.agentHooks.feishuTitle')}</div>
             <div className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]" dangerouslySetInnerHTML={tHtml('settings.agentHooks.feishuDescription')} />
           </div>
@@ -348,6 +498,11 @@ export function SettingsAgentHooksPanel() {
           </div>
         </div>
 
+        <div className="mt-5 space-y-2">
+          <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.notifyOnTitle')}</p>
+          <NotifyOnPicker t={t} value={feishuNotifyOn} lockedValues={['permission-request']} onChange={setFeishuNotifyOn} />
+        </div>
+
         {(feishuSaveError || error) && (
           <div className="mt-4 flex items-start gap-2 rounded-[16px] bg-[color:var(--color-destructive)]/10 px-4 py-3 text-sm text-[color:var(--color-destructive)]">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
@@ -356,8 +511,16 @@ export function SettingsAgentHooksPanel() {
         )}
 
         <div className="mt-5 flex items-center justify-between gap-4">
-          <div className="text-xs text-[color:var(--color-muted-foreground)]">{t('settings.agentHooks.currentTriggers')}: `Stop`, `PermissionRequest`</div>
-          <Button onClick={() => void handleSaveFeishu()} loading={savingFeishu}>
+          <div className="min-w-0 truncate text-xs text-[color:var(--color-muted-foreground)]">
+            {t('settings.agentHooks.currentTriggers')}:{' '}
+            {['permission-request', ...feishuNotifyOn.filter((item) => item !== 'permission-request')]
+              .map((item) => {
+                const option = feishuNotifyOnOptions.find((entry) => entry.value === item)
+                return option ? t(option.labelKey) : item
+              })
+              .join(' / ')}
+          </div>
+          <Button onClick={() => void handleSaveFeishu()} loading={savingFeishu} className="shrink-0">
             {savingFeishu ? t('common.saving') : t('settings.agentHooks.saveFeishuConfig')}
           </Button>
         </div>

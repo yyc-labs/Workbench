@@ -34,6 +34,19 @@ export function buildPendingEchoDetail(message: LocalAgentMessage | null, meta: 
   }
 }
 
+/**
+ * 一轮 run 的总耗时文案：不足 1 秒按毫秒（否则会四舍五入成「0 秒」），1 分钟内按秒，更长按分秒。
+ * 元信息行与失败卡共用，保证同一个数字在两处读起来一致。
+ */
+export function formatAgentTurnDuration(ms: number, t: (key: string, values?: Record<string, string>) => string): string {
+  const safe = Math.max(0, ms)
+  if (safe < 1000) return t('localAgent.messageMeta.durationMilliseconds', { ms: String(Math.max(1, Math.round(safe))) })
+  const totalSeconds = Math.round(safe / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return minutes > 0 ? t('localAgent.messageMeta.durationMinutes', { minutes: String(minutes), seconds: String(seconds) }) : t('localAgent.messageMeta.durationSeconds', { seconds: String(seconds) })
+}
+
 /** 消息元信息时间：紧凑的 MM/DD HH:mm（不带年份）。 */
 export function formatAgentMessageTime(at: number): string {
   const date = new Date(at)
@@ -63,31 +76,6 @@ export function localAgentStatusLabelKey(status: LocalAgentRunStatus): string {
       return 'localAgent.retrying'
     default:
       return 'localAgent.running'
-  }
-}
-
-export function localAgentStatusDotClass(status: LocalAgentRunStatus): string {
-  switch (status) {
-    case 'running':
-      return 'bg-[color:var(--color-primary)]'
-    case 'waiting-approval':
-      return 'bg-[color:var(--color-warning)]'
-    case 'success':
-      return 'bg-[color:var(--color-success)]'
-    case 'failed':
-      return 'bg-[color:var(--color-destructive)]'
-    case 'cancelled':
-      return 'bg-[color:var(--color-muted-foreground)]/50'
-    case 'undone':
-      return 'bg-[color:var(--color-muted-foreground)]/50'
-    case 'stalled':
-      return 'bg-[color:var(--color-warning)]'
-    case 'queued':
-      return 'bg-[color:var(--color-muted-foreground)]/40'
-    case 'retrying':
-      return 'bg-[color:var(--color-warning)]'
-    default:
-      return 'bg-[color:var(--color-muted-foreground)]/50'
   }
 }
 
@@ -170,6 +158,7 @@ export function groupLocalAgentThreads(runs: LocalAgentRunSummary[]): LocalAgent
       model: last.model,
       error: last.error,
       contextTokens: last.contextTokens ?? null,
+      titleLocked: first.titleLocked === true,
     })
   }
   return threads.sort((a, b) => b.updatedAt - a.updatedAt)

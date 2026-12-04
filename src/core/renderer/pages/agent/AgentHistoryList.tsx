@@ -1,6 +1,7 @@
 import type { LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
-import { localAgentStatusDotClass } from './agent.ui'
+import { localAgentStatusLabelKey } from './agent.ui'
+import { AgentStatusIndicator } from './AgentStatusIndicator'
 
 type AgentHistoryListProps = {
   threads: LocalAgentThreadSummary[]
@@ -40,7 +41,9 @@ export function AgentHistoryList({ threads, selectedThreadId, onSelectThread, em
             }
             className={`group flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors ${selected ? 'bg-[color:var(--color-accent)]/70' : 'hover:bg-[color:var(--color-accent)]/50'}`}
           >
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${localAgentStatusDotClass(thread.status)}`} />
+            <span className="flex h-4 w-4 shrink-0 items-center justify-center" title={t(localAgentStatusLabelKey(thread.status))}>
+              <AgentStatusIndicator status={thread.status} />
+            </span>
             <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--color-foreground)]">{thread.title || t('localAgent.runTitleFallback')}</span>
             {projectNameOf ? <span className="max-w-[88px] shrink-0 truncate text-[10px] text-[color:var(--color-muted-foreground)]">{projectNameOf(thread)}</span> : null}
             {compact ? null : <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{formatDateTime(thread.updatedAt, { hour: '2-digit', minute: '2-digit' })}</span>}
