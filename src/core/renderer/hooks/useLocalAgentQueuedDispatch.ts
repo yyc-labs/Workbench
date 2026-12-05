@@ -12,6 +12,7 @@ export function useLocalAgentQueuedDispatch(): void {
   const runs = useAppStore((s) => s.localAgentRuns)
   const runsByProjectId = useAppStore((s) => s.localAgentRunsByProjectId)
   const startRun = useAppStore((s) => s.startLocalAgentRun)
+  const agentEnabled = useAppStore((s) => s.localAgentConfig.enabled)
   const loadRuns = useAppStore((s) => s.loadLocalAgentRuns)
   const takeMessage = useAppStore((s) => s.takeLocalAgentQueuedMessage)
   const prependMessage = useAppStore((s) => s.prependLocalAgentMessage)
@@ -26,6 +27,8 @@ export function useLocalAgentQueuedDispatch(): void {
     for (const [key, items] of Object.entries(queues)) {
       const head = items[0]
       if (!head || head.error || head.demo || head.sending) continue
+      // 总开关关闭时排队项原地保留：不去撞「已停用」错误，重新开启后自然继续。
+      if (!agentEnabled) continue
       const dispatched = dispatchedRef.current.get(key)
       if (dispatched) {
         const run = runs.find((item) => item.id === dispatched)
@@ -73,5 +76,5 @@ export function useLocalAgentQueuedDispatch(): void {
           prependMessage({ ...message, error: error instanceof Error ? error.message : String(error) })
         })
     }
-  }, [queues, runs, runsByProjectId, startRun, loadRuns, takeMessage, prependMessage, tick])
+  }, [queues, runs, runsByProjectId, agentEnabled, startRun, loadRuns, takeMessage, prependMessage, tick])
 }

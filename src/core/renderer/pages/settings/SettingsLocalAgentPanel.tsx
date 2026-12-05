@@ -19,6 +19,7 @@ import { Checkbox } from '../../components/ui/checkbox'
 import { Input } from '../../components/ui/input'
 import { Select } from '../../components/ui/select'
 import { Slider } from '../../components/ui/slider'
+import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
 import { LocalAgentBrowserSettings } from './LocalAgentBrowserSettings'
@@ -109,7 +110,6 @@ export function SettingsLocalAgentPanel() {
   const [trustIntent, setTrustIntent] = useState<'policy' | 'full'>('policy')
   const [allowText, setAllowText] = useState(config.commandAllowPatterns.join('\n'))
   const [denyText, setDenyText] = useState(config.commandDenyPatterns.join('\n'))
-  const [notice, setNotice] = useState<string | null>(null)
   const [importing, setImporting] = useState<LocalAgentImportSource | null>(null)
 
   useEffect(() => {
@@ -165,7 +165,7 @@ export function SettingsLocalAgentPanel() {
   const persist = useCallback(
     async (next: LocalAgentConfig) => {
       await saveConfig(next)
-      setNotice(t('localAgent.settings.saved'))
+      toast.success(t('localAgent.settings.saved'))
     },
     [saveConfig, t],
   )
@@ -173,18 +173,16 @@ export function SettingsLocalAgentPanel() {
   const openNew = () => {
     setDraft(draftFromModel(null))
     setEditorOpen(true)
-    setNotice(null)
   }
 
   const openEdit = (model: LocalAgentModelConfig) => {
     setDraft(draftFromModel(model))
     setEditorOpen(true)
-    setNotice(null)
   }
 
   const handleSaveDraft = async () => {
     if (!draft.baseUrl.trim() || !draft.model.trim()) {
-      setNotice(t('localAgent.settings.missingFields'))
+      toast.error(t('localAgent.settings.missingFields'))
       return
     }
     const temperature = Number(draft.temperature)
@@ -236,7 +234,7 @@ export function SettingsLocalAgentPanel() {
     try {
       const result = await importModels(source)
       const skipped = result.skipped.length > 0 ? ` · ${t('localAgent.settings.importSkipped', { count: String(result.skipped.length) })}` : ''
-      setNotice(`${t('localAgent.settings.importResult', { count: String(result.imported.length) })}${skipped}`)
+      toast.success(`${t('localAgent.settings.importResult', { count: String(result.imported.length) })}${skipped}`)
     } finally {
       setImporting(null)
     }
@@ -256,6 +254,11 @@ export function SettingsLocalAgentPanel() {
     const value = Math.min(50, Math.max(5, Math.trunc(Number(compressionKeep) || config.compression.keepPercent)))
     setCompressionKeep(String(value))
     if (value !== config.compression.keepPercent) await persistCompression({ keepPercent: value })
+  }
+
+  const handleToggleAgentEnabled = async (enabled: boolean) => {
+    if (enabled === config.enabled) return
+    await persist({ ...config, enabled })
   }
 
   const handleCommandPolicy = async (policy: LocalAgentConfig['commandPolicy']) => {
@@ -406,7 +409,23 @@ export function SettingsLocalAgentPanel() {
         <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.description')}</p>
       </div>
 
-      {notice ? <div className="quiet-control inline-flex rounded-full px-3 py-1.5 text-xs text-[color:var(--color-muted-foreground)]">{notice}</div> : null}
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.enabledTitle')}</h3>
+            <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.enabledNote')}</p>
+          </div>
+          <div className="quiet-control inline-flex shrink-0 items-center gap-1 rounded-full p-1">
+            <button type="button" className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium ${config.enabled ? 'bg-[color:var(--color-card)] shadow-sm text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'}`} onClick={() => void handleToggleAgentEnabled(true)}>
+              {t('localAgent.settings.enabledOn')}
+            </button>
+            <button type="button" className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium ${!config.enabled ? 'bg-[color:var(--color-card)] shadow-sm text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'}`} onClick={() => void handleToggleAgentEnabled(false)}>
+              {t('localAgent.settings.enabledOff')}
+            </button>
+          </div>
+        </div>
+        {!config.enabled ? <p className="mt-3 text-[10px] leading-5 text-[color:var(--color-warning)]">{t('localAgent.settings.enabledOffHint')}</p> : null}
+      </section>
 
       <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex flex-wrap items-center justify-between gap-2">

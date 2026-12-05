@@ -31,6 +31,8 @@ type WorkerHandle = {
   approvals: Map<string, ApprovalRequest>
   idleTimer: NodeJS.Timeout | null
   expectedExit: boolean
+  /** 主动回收 worker 时记录的中断原因：让服务层把活动 run 落成真实原因，而不是「异常退出」。 */
+  forcedInterruption: LocalAgentRunInterruption | null
   /** In-flight run_command executions (AbortController per call, tagged by run). */
   commands: Map<string, { runId: string; controller: AbortController }>
   /** In-flight steer acknowledgements: requestId -> resolve. */
@@ -291,8 +293,9 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     }
     if (handle.pendingStart) resolveDropPendingStart(handle, { ok: false, error: 'Agent worker exited unexpectedly.' })
     if (!handle.expectedExit && handle.runs.size > 0) {
+      const interruption = handle.forcedInterruption ?? ({ kind: 'worker-exit', code } satisfies LocalAgentRunInterruption)
       for (const runId of handle.runs.keys()) {
-        dependencies.onInterrupted(handle.projectId, runId, { kind: 'worker-exit', code })
+        dependencies.onInterrupted(handle.projectId, runId, interruption)
       }
     }
     handle.runs.clear()
@@ -331,6 +334,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       approvals: new Map(),
       idleTimer: null,
       expectedExit: false,
+      forcedInterruption: null,
       commands: new Map(),
       steers: new Map(),
       pendingPolicy: null,
@@ -477,6 +481,18 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     workers.clear()
   }
 
+  /**
+   * 用户停用内置 Agent：立即回收所有 worker（连带释放该项目预热的 shell），
+   * 并把进行中的 run 按给定原因中断落库——驻留内存不该以「悄悄跑完」为代价。
+   */
+  function stopAll(interruption: LocalAgentRunInterruption): void {
+    for (const handle of workers.values()) {
+      handle.forcedInterruption = interruption
+      handle.child.kill()
+    }
+    workers.clear()
+  }
+
   return {
     start,
     cancel,
@@ -484,6 +500,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     steer,
     applyPolicy,
     hasActiveRun,
+    stopAll,
     disposeAll,
   }
 }

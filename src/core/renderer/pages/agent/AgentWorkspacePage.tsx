@@ -901,6 +901,15 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   // 吸底锁跟着对话区的滚动状态走：没有对话（新对话页）时传 undefined，header 不挂锁。
   const renderComposer = (pinnedToBottom?: boolean) => (
     <>
+      {!config.enabled ? (
+        <div className="mx-auto mb-1 flex w-full max-w-[840px] items-center gap-1.5 px-2 text-[10px] leading-4 text-[color:var(--color-warning)]">
+          <Info className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+          <span className="min-w-0">{t('localAgent.disabledHint')}</span>
+          <button type="button" className="shrink-0 underline-offset-2 hover:underline" onClick={openAgentSettings}>
+            {t('localAgent.disabledGoSettings')}
+          </button>
+        </div>
+      ) : null}
       {frozenSettingsChanged ? (
         <div className="mx-auto mb-1 flex w-full max-w-[840px] items-center gap-1.5 px-2 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">
           <Info className="h-3 w-3 shrink-0" strokeWidth={1.8} />
@@ -938,6 +947,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         browserClosing={browserClosing}
         onCloseBrowser={() => void handleCloseBrowser()}
         active={active}
+        disabled={!config.enabled}
         sendWhileRunning={config.sendWhileRunning}
         busy={starting}
         error={startError}

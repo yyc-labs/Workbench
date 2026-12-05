@@ -122,8 +122,7 @@ export function TranscriptPage() {
   const openTranscriptReference = useAppStore((s) => s.openTranscriptReference)
   const closeTranscriptReference = useAppStore((s) => s.closeTranscriptReference)
   const removeTranscriptSession = useAppStore((s) => s.removeTranscriptSession)
-  const setProjectLastCodeFile = useAppStore((s) => s.setProjectLastCodeFile)
-  const setProjectCodeSession = useAppStore((s) => s.setProjectCodeSession)
+  const setProjectCodeOpen = useAppStore((s) => s.setProjectCodeOpen)
   const stopProject = useAppStore((s) => s.stopProject)
   const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
   const stopAllRunTasks = useAppStore((s) => s.stopAllRunTasks)
@@ -132,11 +131,7 @@ export function TranscriptPage() {
   const openTerminal = useAppStore((s) => s.openTerminal)
   const setProjectCli = useAppStore((s) => s.setProjectCli)
   const setProjectAiRuntimeProfile = useAppStore((s) => s.setProjectAiRuntimeProfile)
-  const assignProjectFolder = useAppStore((s) => s.assignProjectFolder)
-  const setProjectTags = useAppStore((s) => s.setProjectTags)
-  const setProjectCustomName = useAppStore((s) => s.setProjectCustomName)
-  const setProjectCustomType = useAppStore((s) => s.setProjectCustomType)
-  const setProjectColor = useAppStore((s) => s.setProjectColor)
+  const updateProjectMeta = useAppStore((s) => s.updateProjectMeta)
   const togglePin = useAppStore((s) => s.togglePin)
   const docLinkState = useProjectDocLinks({ project })
   const {
@@ -714,8 +709,7 @@ export function TranscriptPage() {
       const currentSession = project.codeSession
       const nextTabs = Array.from(new Set([...(currentSession?.tabs ?? []), relativePath].map((item) => item.trim()).filter(Boolean))).slice(-5)
 
-      await setProjectLastCodeFile(projectId, relativePath)
-      await setProjectCodeSession(projectId, {
+      await setProjectCodeOpen(projectId, relativePath, {
         ...currentSession,
         tabs: nextTabs,
         activePath: relativePath,
@@ -737,7 +731,7 @@ export function TranscriptPage() {
         } satisfies CodeWorkspaceNavigationState,
       })
     },
-    [navigate, project, projectId, setProjectCodeSession, setProjectLastCodeFile],
+    [navigate, project, projectId, setProjectCodeOpen],
   )
 
   useEffect(() => {
@@ -957,20 +951,7 @@ export function TranscriptPage() {
         />
       )}
 
-      {metaDialogOpen && (
-        <ProjectMetaDialog
-          open={metaDialogOpen}
-          project={project}
-          folders={folders}
-          tags={tags}
-          onClose={() => setMetaDialogOpen(false)}
-          onAssignFolder={assignProjectFolder}
-          onSetProjectTags={setProjectTags}
-          onSetProjectCustomName={setProjectCustomName}
-          onSetProjectCustomType={setProjectCustomType}
-          onSetProjectColor={setProjectColor}
-        />
-      )}
+      {metaDialogOpen && <ProjectMetaDialog open={metaDialogOpen} project={project} folders={folders} tags={tags} onClose={() => setMetaDialogOpen(false)} onSaveMeta={updateProjectMeta} />}
 
       {/* 条件挂载：关闭时零开销（不订阅 store、不执行任何弹窗渲染）。 */}
       {runTasksOpen && <RunTasksDialog project={project} open onClose={closeRunTasksDialog} />}

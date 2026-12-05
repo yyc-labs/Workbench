@@ -333,6 +333,7 @@ function TurnFailureBlock({ failure, durationMs }: { failure: AgentTurnFailure; 
     const error = failure.error
     if (!error) return ''
     if (interruption?.kind === 'app-restart') return t('localAgent.runError.appRestart')
+    if (interruption?.kind === 'agent-disabled') return t('localAgent.runError.agentDisabled')
     if (interruption?.kind === 'worker-exit') {
       return typeof interruption.code === 'number' ? t('localAgent.runError.workerExit', { code: String(interruption.code) }) : t('localAgent.runError.workerExitUnknown')
     }

@@ -6,7 +6,7 @@ import { useAppStore } from '../stores/appStore'
 
 function GlobalProjectDropListener() {
   const { t } = useI18n()
-  const addProject = useAppStore((state) => state.addProject)
+  const addProjects = useAppStore((state) => state.addProjects)
   const [isDragOver, setIsDragOver] = useState(false)
   const isDragOverRef = useRef(false)
   const dragHeartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -84,11 +84,11 @@ function GlobalProjectDropListener() {
         }
       }
 
-      for (const path of plan.directoryPaths) {
+      if (plan.directoryPaths.length > 0) {
         try {
-          await addProject(path)
+          await addProjects(plan.directoryPaths)
         } catch (error) {
-          console.error('[GlobalProjectDropListener] drop addProject failed:', path, error)
+          console.error('[GlobalProjectDropListener] drop addProjects failed:', error)
         }
       }
     }
@@ -102,7 +102,7 @@ function GlobalProjectDropListener() {
       window.removeEventListener('blur', stopDragTracking)
       stopDragTracking()
     }
-  }, [addProject, setDragOverlay, stopDragTracking])
+  }, [addProjects, setDragOverlay, stopDragTracking])
 
   if (!isDragOver) return null
 

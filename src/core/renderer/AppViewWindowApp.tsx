@@ -7,6 +7,7 @@ import { AppWindowTitleBar, WindowTitleSync } from './app/AppWindowTitleBar'
 import { resolveTheme } from './app/windowTitle'
 import { ProjectsRunTasksRail } from './components/terminal-collection/ProjectsRunTasksRail'
 import { TerminalCollectionPanel } from './components/terminal-collection/TerminalCollectionPanel'
+import { ToastViewport } from './components/ui/toast'
 import { useI18n } from './i18n'
 import { loadFilePreviewPageModule, loadGlobalAgentsPageModule, loadLearningCenterPageModule } from './lib/projectPagePreload'
 import { useAppStore } from './stores/appStore'
@@ -100,6 +101,8 @@ function AppViewWindowApp({ viewPath }: { viewPath: '/learning' | '/preview' | '
         {viewPath === '/preview' ? <FilePreviewWindowDropListener /> : null}
         {viewPath === '/agents' ? <AgentsWindowEventsBridge /> : null}
         <WindowTitleSync />
+        {/* 独立窗口要有通知出口：Agents 窗口里的设置面板保存、压缩与撤销反馈都走 toast。 */}
+        <ToastViewport />
         <div className="app-shell">
           <AppWindowTitleBar />
           <div className="app-content">

@@ -49,8 +49,8 @@ function HomeProjectsContent({ folders, tags, configStartupDefaultFilter, classi
                 />
               </div>
 
-              {/* 右栏：项目列表；窄窗口给右侧悬浮卡动态让位。 */}
-              <div className="home-list-avoid-rail min-w-0 flex-1">
+              {/* 右栏：项目列表；顶部额外留白只作用于列表，左栏不受影响；窄窗口给右侧悬浮卡让位。 */}
+              <div className="home-list-avoid-rail min-w-0 flex-1 md:mt-[60px]">
                 {pinnedProjects.length === 0 && recentProjects.length === 0 ? (
                   <div className="flex flex-col items-center justify-center gap-2.5 py-24 text-center">
                     <FolderOpen className="h-5 w-5 text-[color:var(--color-muted-foreground)]/50" strokeWidth={1.6} />

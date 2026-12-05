@@ -232,6 +232,10 @@ export function createAppServices(options: AppServicesOptions) {
     warmShell: (projectId, projectPath, wslDistro, preferredShell) => shellPool.warm({ projectId, projectPath, wslDistro, preferredShell }),
     releaseShells: (projectId) => shellPool.releaseProject(projectId),
     getLocale: options.getLocale,
+    // 停用内置 Agent 时，除了 worker 与预热 shell，内置浏览器窗口也当场释放。
+    releaseBackgroundResources: () => {
+      void browserAgentService.closeAgentBrowser()
+    },
     onLifecycleEvent: (event) => localAgentHookSink?.(event),
     emitEvent: (event) => {
       // Agent 运行事件要送达所有已挂载监听器的窗口（主窗口 + Agents 等独立视图窗口），否则独立窗口里运行状态与审批会失联。

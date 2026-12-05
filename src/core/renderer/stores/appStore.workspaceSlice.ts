@@ -1,18 +1,78 @@
 import { arrayMove } from '@dnd-kit/sortable'
 import type { StateCreator } from 'zustand'
 import { normalizeRememberedDirectories } from '../../shared/rememberedDirectories'
+import type { ProjectCodeSession, ProjectInfo } from '../../shared/types'
 import { applySavedProjectSnapshot, createEntityId, createFallbackProject, persistWorkspace, toRemovedProjectSnapshot } from './appStore.helpers'
 import type { AppState } from './appStore.types'
+
+/** 代码页会话快照归一化：setProjectCodeSession 与 setProjectCodeOpen 共用的单一事实源。 */
+function normalizeCodeSessionInput(session: ProjectCodeSession | undefined, existingExpandedDirectories: string[] | undefined): ProjectCodeSession | undefined {
+  const normalizePath = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+  const normalizeContentSearchHistory = (value: unknown): string[] | undefined => {
+    if (!Array.isArray(value)) return undefined
+    const normalized = Array.from(new Set(value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter((item) => item.length > 0))).slice(0, 12)
+    return normalized.length > 0 ? normalized : undefined
+  }
+  const normalizeContentSearchScope = (value: unknown): string | undefined => {
+    if (typeof value !== 'string') return undefined
+    const normalized = value.trim()
+    return normalized || undefined
+  }
+  const normalizePosition = (position: unknown): { lineNumber: number; column: number } | null => {
+    if (!position || typeof position !== 'object') return null
+    const lineNumber = Math.max(1, Math.floor(Number((position as { lineNumber?: unknown }).lineNumber)))
+    const column = Math.max(1, Math.floor(Number((position as { column?: unknown }).column)))
+    if (!Number.isFinite(lineNumber) || !Number.isFinite(column)) return null
+    return { lineNumber, column }
+  }
+
+  const normalizedTabs = Array.isArray(session?.tabs) ? Array.from(new Set(session.tabs.map((item) => normalizePath(item)).filter(Boolean))).slice(0, 5) : []
+  const normalizedActivePathRaw = normalizePath(session?.activePath)
+  const normalizedActivePath = normalizedActivePathRaw && normalizedTabs.includes(normalizedActivePathRaw) ? normalizedActivePathRaw : normalizedTabs[normalizedTabs.length - 1]
+
+  const cursorEntries: Array<[string, { lineNumber: number; column: number }]> = []
+  const rawCursorPositions = session?.cursorPositions
+  if (rawCursorPositions && typeof rawCursorPositions === 'object') {
+    for (const [pathKey, value] of Object.entries(rawCursorPositions)) {
+      const normalizedPath = normalizePath(pathKey)
+      if (!normalizedPath) continue
+      const normalizedPosition = normalizePosition(value)
+      if (!normalizedPosition) continue
+      cursorEntries.push([normalizedPath, normalizedPosition])
+      if (cursorEntries.length >= 60) break
+    }
+  }
+  const normalizedCursorPositions = cursorEntries.length > 0 ? Object.fromEntries(cursorEntries) : undefined
+  const normalizedContentSearchHistory = normalizeContentSearchHistory(session?.contentSearchHistory)
+  const normalizedContentSearchScope = normalizeContentSearchScope(session?.contentSearchScope)
+  // remembered 展开集合：上限与校验规则来自纯函数单一事实源（code.expandedDirectories.ts）。
+  // 合并语义（与 D30 三态一致）：字段缺省 → 保留现有 remembered（tabs/cursor 等提交不得冲掉展开记忆）；
+  // 显式空数组 → 清除；非法条目 → 逐条剔除。
+  const hasExpandedDirectoriesField = session !== undefined && Object.hasOwn(session, 'expandedDirectories')
+  const normalizedExpandedDirectories = normalizeRememberedDirectories(hasExpandedDirectoriesField ? session?.expandedDirectories : existingExpandedDirectories)
+  return normalizedTabs.length > 0 || normalizedCursorPositions || normalizedContentSearchHistory || normalizedContentSearchScope || normalizedExpandedDirectories
+    ? {
+        tabs: normalizedTabs,
+        activePath: normalizedActivePath,
+        cursorPositions: normalizedCursorPositions,
+        contentSearchHistory: normalizedContentSearchHistory,
+        contentSearchScope: normalizedContentSearchScope,
+        expandedDirectories: normalizedExpandedDirectories,
+      }
+    : undefined
+}
 
 export type WorkspaceActionsSlice = Pick<
   AppState,
   | 'addProject'
+  | 'addProjects'
   | 'removeProject'
   | 'setProjectCli'
   | 'setProjectAiRuntimeProfile'
   | 'setProjectCustomName'
   | 'setProjectCustomType'
   | 'setProjectColor'
+  | 'updateProjectMeta'
   | 'setProjectCustomCommand'
   | 'setProjectRunWorkingDirectory'
   | 'setProjectRunStartupMode'
@@ -20,6 +80,7 @@ export type WorkspaceActionsSlice = Pick<
   | 'setProjectSharedDocLinkGroups'
   | 'setProjectLastCodeFile'
   | 'setProjectCodeSession'
+  | 'setProjectCodeOpen'
   | 'setProjectLastMarkdownPreviewMode'
   | 'setProjectCodeFileDrawerState'
   | 'clearAllProjectLastCodeFiles'
@@ -42,33 +103,40 @@ export type WorkspaceActionsSlice = Pick<
 
 export const createWorkspaceActionsSlice: StateCreator<AppState, [], [], WorkspaceActionsSlice> = (set, get) => ({
   addProject: async (dirPath) => {
-    const existing = get().projects.find((p) => p.path === dirPath)
-    if (existing) return
+    await get().addProjects([dirPath])
+  },
 
-    let detected = null
-    try {
-      detected = await window.electronAPI.detectProjects(dirPath)
-    } catch (err) {
-      console.warn('[appStore.addProject] detectProjects failed, fallback to unknown:', dirPath, err)
-    }
-    const project = detected ?? createFallbackProject(dirPath)
-    const removedProjects = get().config.removedProjects ?? []
-    const reuseIndex = removedProjects.findIndex((item) => item.path === dirPath)
-    const reusedSnapshot = reuseIndex >= 0 ? removedProjects[reuseIndex] : undefined
-    if (reusedSnapshot) {
-      applySavedProjectSnapshot(project, reusedSnapshot)
-    }
+  addProjects: async (dirPaths) => {
+    const existingPaths = new Set(get().projects.map((project) => project.path))
+    const targets = [...new Set(dirPaths)].filter((path) => path && !existingPaths.has(path))
+    if (targets.length === 0) return
 
-    set((state) => {
-      const nextRemovedProjects = reusedSnapshot ? (state.config.removedProjects?.filter((item) => item.path !== dirPath) ?? []) : (state.config.removedProjects ?? [])
-      return {
-        projects: [...state.projects, project],
-        config: {
-          ...state.config,
-          removedProjects: nextRemovedProjects,
-        },
+    // 探测逐个进行（真实 fs 开销），但 store 与持久化合并为一次写入，避免 N 个全量配置 IPC。
+    const nextProjects: ProjectInfo[] = []
+    const reusedPaths = new Set<string>()
+    for (const dirPath of targets) {
+      let detected = null
+      try {
+        detected = await window.electronAPI.detectProjects(dirPath)
+      } catch (err) {
+        console.warn('[appStore.addProjects] detectProjects failed, fallback to unknown:', dirPath, err)
       }
-    })
+      const project = detected ?? createFallbackProject(dirPath)
+      const reusedSnapshot = (get().config.removedProjects ?? []).find((item) => item.path === dirPath)
+      if (reusedSnapshot) {
+        applySavedProjectSnapshot(project, reusedSnapshot)
+        reusedPaths.add(dirPath)
+      }
+      nextProjects.push(project)
+    }
+
+    set((state) => ({
+      projects: [...state.projects, ...nextProjects],
+      config: {
+        ...state.config,
+        removedProjects: (state.config.removedProjects ?? []).filter((item) => !reusedPaths.has(item.path)),
+      },
+    }))
     await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
   },
 
@@ -145,6 +213,27 @@ export const createWorkspaceActionsSlice: StateCreator<AppState, [], [], Workspa
     await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
   },
 
+  updateProjectMeta: async (projectId, meta) => {
+    const customName = meta.customName?.trim()
+    const customType = meta.customType?.trim()
+    const tagIds = [...new Set(meta.tagIds)]
+    set((state) => ({
+      projects: state.projects.map((project) =>
+        project.id === projectId
+          ? {
+              ...project,
+              customName: customName || undefined,
+              customType: customType || undefined,
+              color: meta.color,
+              folderId: meta.folderId,
+              tagIds,
+            }
+          : project,
+      ),
+    }))
+    await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
+  },
+
   setProjectCustomCommand: async (projectId, customCommand) => {
     set((state) => ({
       projects: state.projects.map((project) => {
@@ -198,64 +287,18 @@ export const createWorkspaceActionsSlice: StateCreator<AppState, [], [], Workspa
   },
 
   setProjectCodeSession: async (projectId, session) => {
-    const normalizePath = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
-    const normalizeContentSearchHistory = (value: unknown): string[] | undefined => {
-      if (!Array.isArray(value)) return undefined
-      const normalized = Array.from(new Set(value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter((item) => item.length > 0))).slice(0, 12)
-      return normalized.length > 0 ? normalized : undefined
-    }
-    const normalizeContentSearchScope = (value: unknown): string | undefined => {
-      if (typeof value !== 'string') return undefined
-      const normalized = value.trim()
-      return normalized || undefined
-    }
-    const normalizePosition = (position: unknown): { lineNumber: number; column: number } | null => {
-      if (!position || typeof position !== 'object') return null
-      const lineNumber = Math.max(1, Math.floor(Number((position as { lineNumber?: unknown }).lineNumber)))
-      const column = Math.max(1, Math.floor(Number((position as { column?: unknown }).column)))
-      if (!Number.isFinite(lineNumber) || !Number.isFinite(column)) return null
-      return { lineNumber, column }
-    }
-
-    const normalizedTabs = Array.isArray(session?.tabs) ? Array.from(new Set(session.tabs.map((item) => normalizePath(item)).filter(Boolean))).slice(0, 5) : []
-    const normalizedActivePathRaw = normalizePath(session?.activePath)
-    const normalizedActivePath = normalizedActivePathRaw && normalizedTabs.includes(normalizedActivePathRaw) ? normalizedActivePathRaw : normalizedTabs[normalizedTabs.length - 1]
-
-    const cursorEntries: Array<[string, { lineNumber: number; column: number }]> = []
-    const rawCursorPositions = session?.cursorPositions
-    if (rawCursorPositions && typeof rawCursorPositions === 'object') {
-      for (const [pathKey, value] of Object.entries(rawCursorPositions)) {
-        const normalizedPath = normalizePath(pathKey)
-        if (!normalizedPath) continue
-        const normalizedPosition = normalizePosition(value)
-        if (!normalizedPosition) continue
-        cursorEntries.push([normalizedPath, normalizedPosition])
-        if (cursorEntries.length >= 60) break
-      }
-    }
-    const normalizedCursorPositions = cursorEntries.length > 0 ? Object.fromEntries(cursorEntries) : undefined
-    const normalizedContentSearchHistory = normalizeContentSearchHistory(session?.contentSearchHistory)
-    const normalizedContentSearchScope = normalizeContentSearchScope(session?.contentSearchScope)
-    // remembered 展开集合：上限与校验规则来自纯函数单一事实源（code.expandedDirectories.ts）。
-    // 合并语义（与 D30 三态一致）：字段缺省 → 保留现有 remembered（tabs/cursor 等提交不得冲掉展开记忆）；
-    // 显式空数组 → 清除；非法条目 → 逐条剔除。
-    const hasExpandedDirectoriesField = session !== undefined && Object.hasOwn(session, 'expandedDirectories')
-    const existingExpandedDirectories = get().projects.find((project) => project.id === projectId)?.codeSession?.expandedDirectories
-    const normalizedExpandedDirectories = normalizeRememberedDirectories(hasExpandedDirectoriesField ? session?.expandedDirectories : existingExpandedDirectories)
-    const normalizedSession =
-      normalizedTabs.length > 0 || normalizedCursorPositions || normalizedContentSearchHistory || normalizedContentSearchScope || normalizedExpandedDirectories
-        ? {
-            tabs: normalizedTabs,
-            activePath: normalizedActivePath,
-            cursorPositions: normalizedCursorPositions,
-            contentSearchHistory: normalizedContentSearchHistory,
-            contentSearchScope: normalizedContentSearchScope,
-            expandedDirectories: normalizedExpandedDirectories,
-          }
-        : undefined
-
+    const normalizedSession = normalizeCodeSessionInput(session, get().projects.find((project) => project.id === projectId)?.codeSession?.expandedDirectories)
     set((state) => ({
       projects: state.projects.map((project) => (project.id === projectId ? { ...project, codeSession: normalizedSession } : project)),
+    }))
+    await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
+  },
+
+  setProjectCodeOpen: async (projectId, relativePath, session) => {
+    const normalizedLastCodeFile = relativePath?.trim() || undefined
+    const normalizedSession = normalizeCodeSessionInput(session, get().projects.find((project) => project.id === projectId)?.codeSession?.expandedDirectories)
+    set((state) => ({
+      projects: state.projects.map((project) => (project.id === projectId ? { ...project, lastCodeFile: normalizedLastCodeFile, codeSession: normalizedSession } : project)),
     }))
     await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
   },

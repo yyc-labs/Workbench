@@ -68,24 +68,27 @@ export function canCancelLocalAgentRun(status: LocalAgentRunStatus): boolean {
 }
 
 /**
- * 运行被外部中断的原因：应用重启回收活动态、worker 异常退出。
+ * 运行被外部中断的原因：应用重启回收活动态、worker 异常退出、内置 Agent 被停用。
  * 落库为稳定错误码（而非英文原文），渲染端据此本地化；旧记录里的英文原文继续可解析。
  */
-export type LocalAgentRunInterruption = { kind: 'app-restart' } | { kind: 'worker-exit'; code?: number }
+export type LocalAgentRunInterruption = { kind: 'app-restart' } | { kind: 'worker-exit'; code?: number } | { kind: 'agent-disabled' }
 
 const INTERRUPTION_APP_RESTART = 'interrupted:app-restart'
 const INTERRUPTION_WORKER_EXIT_PREFIX = 'interrupted:worker-exit:'
+const INTERRUPTION_AGENT_DISABLED = 'interrupted:agent-disabled'
 const LEGACY_APP_RESTART = 'Interrupted by app restart.'
 const LEGACY_WORKER_EXIT = /^Agent worker exited unexpectedly \(code (-?\d+)\)\.$/
 
 export function serializeLocalAgentRunInterruption(interruption: LocalAgentRunInterruption): string {
   if (interruption.kind === 'app-restart') return INTERRUPTION_APP_RESTART
+  if (interruption.kind === 'agent-disabled') return INTERRUPTION_AGENT_DISABLED
   return `${INTERRUPTION_WORKER_EXIT_PREFIX}${interruption.code ?? 'unknown'}`
 }
 
 export function parseLocalAgentRunInterruption(error: string | null | undefined): LocalAgentRunInterruption | null {
   if (!error) return null
   if (error === INTERRUPTION_APP_RESTART || error === LEGACY_APP_RESTART) return { kind: 'app-restart' }
+  if (error === INTERRUPTION_AGENT_DISABLED) return { kind: 'agent-disabled' }
   if (error.startsWith(INTERRUPTION_WORKER_EXIT_PREFIX)) {
     const code = Number(error.slice(INTERRUPTION_WORKER_EXIT_PREFIX.length))
     return { kind: 'worker-exit', ...(Number.isFinite(code) ? { code } : {}) }

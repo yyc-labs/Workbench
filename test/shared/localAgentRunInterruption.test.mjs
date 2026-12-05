@@ -11,6 +11,9 @@ test('round-trips serialized interruption reasons', () => {
 
   const workerExit = serializeLocalAgentRunInterruption({ kind: 'worker-exit', code: 1 })
   assert.deepEqual(parseLocalAgentRunInterruption(workerExit), { kind: 'worker-exit', code: 1 })
+
+  const agentDisabled = serializeLocalAgentRunInterruption({ kind: 'agent-disabled' })
+  assert.deepEqual(parseLocalAgentRunInterruption(agentDisabled), { kind: 'agent-disabled' })
 })
 
 test('still recognizes legacy english messages in stored runs', () => {

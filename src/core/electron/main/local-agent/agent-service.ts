@@ -85,6 +85,8 @@ export interface LocalAgentServiceDependencies {
   warmShell?: (projectId: string, projectPath: string, wslDistro: string, preferredShell?: string) => void
   releaseShells?: (projectId: string) => void
   getLocale: () => LocalAgentLocale
+  /** 停用内置 Agent 时回收 worker 之外的驻留资源（内置浏览器由装配层关闭）。 */
+  releaseBackgroundResources?: () => void
 }
 
 export type LocalAgentService = ReturnType<typeof createLocalAgentService>
@@ -290,12 +292,25 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     return config
   }
 
+  /** 停用即回收：worker 连同其项目预热 shell 一起释放，装配层再关掉内置浏览器。 */
+  function releaseBackground(): void {
+    supervisor.stopAll({ kind: 'agent-disabled' })
+    dependencies.releaseBackgroundResources?.()
+  }
+
   async function saveConfig(config: LocalAgentConfig): Promise<LocalAgentConfig> {
+    const wasEnabled = getConfig().enabled
     const saved = await dependencies.updateConfig({ localAgent: normalizeLocalAgentConfig(config) })
     const normalized = normalizeLocalAgentConfig(saved.localAgent)
     // 正在跑的 run 立即换用新策略：只影响之后发起的命令，已挂起的审批保持原决定流程。
     supervisor.applyPolicy({ commandPolicy: normalized.commandPolicy, commandAllowPatterns: [...normalized.commandAllowPatterns], commandDenyPatterns: [...normalized.commandDenyPatterns] }, normalized.retry, resolveRuntimeSettings(normalized), { maxPerRun: normalized.maxImagesPerRun })
     repository.setContextRetention(normalized.maxContextsPerThread)
+    // 总开关从开到关：worker、预热 shell 与内置浏览器当场释放，不等各自的空闲超时。
+    if (wasEnabled && !normalized.enabled) releaseBackground()
+    // 从关到开：停用期间攒下的排队项继续派发。
+    if (!wasEnabled && normalized.enabled) {
+      for (const projectId of [...queueIndex.keys()]) void pump(projectId)
+    }
     return normalized
   }
 
@@ -462,6 +477,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
    * 同一会话严格串行，不同会话可并行；全局并发按 run 计数，受 maxGlobalConcurrentRuns 约束。
    */
   async function pump(projectId: string): Promise<void> {
+    // 停用期间不派发排队项：保留队列，重新开启后自然继续。
+    if (!getConfig().enabled) return
     if (pumpingProjects.has(projectId)) return
     pumpingProjects.add(projectId)
     try {

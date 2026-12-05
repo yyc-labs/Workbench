@@ -198,6 +198,15 @@ export interface LocalAgentQueuedMessage {
   steerMessageId?: string
 }
 
+/** 项目元信息一次性合并更新载荷（避免逐字段各发一次全量配置持久化）。 */
+export interface ProjectMetaUpdate {
+  customName?: string
+  customType?: string
+  color?: ProjectAccentKey
+  folderId?: string
+  tagIds: string[]
+}
+
 export interface AppState {
   isAppReady: boolean
   /** 工作区（projects/folders/tags）是否已从配置水合；未水合时 persistWorkspace 拒绝写盘。 */
@@ -343,6 +352,7 @@ export interface AppState {
   setDocLinkTags: (tags: ProjectDocTagOption[]) => Promise<void>
   initApp: () => Promise<void>
   addProject: (dirPath: string) => Promise<void>
+  addProjects: (dirPaths: string[]) => Promise<void>
   removeProject: (projectId: string) => Promise<void>
   startProject: (projectId: string, commandOverride?: string, processId?: string, useWsl?: boolean, cwdOverride?: string, runStartupModeOverride?: 'silent' | 'terminal') => Promise<boolean>
   stopProject: (projectId: string) => Promise<void>
@@ -529,11 +539,13 @@ export interface AppState {
   setProjectCustomName: (projectId: string, customName?: string) => Promise<void>
   setProjectCustomType: (projectId: string, customType?: string) => Promise<void>
   setProjectColor: (projectId: string, color?: ProjectAccentKey) => Promise<void>
+  updateProjectMeta: (projectId: string, meta: ProjectMetaUpdate) => Promise<void>
   setProjectCustomCommand: (projectId: string, customCommand?: string) => Promise<void>
   setProjectRunWorkingDirectory: (projectId: string, runWorkingDirectory?: string) => Promise<void>
   setProjectRunStartupMode: (projectId: string, mode: 'silent' | 'terminal') => Promise<void>
   setProjectDocLinks: (projectId: string, docLinks: ProjectDocLink[]) => Promise<void>
   setProjectLastCodeFile: (projectId: string, relativePath?: string) => Promise<void>
+  setProjectCodeOpen: (projectId: string, relativePath?: string, session?: ProjectCodeSession) => Promise<void>
   setProjectCodeSession: (projectId: string, session?: ProjectCodeSession) => Promise<void>
   setProjectLastMarkdownPreviewMode: (projectId: string, mode?: 'edit' | 'preview' | 'split') => Promise<void>
   setProjectCodeFileDrawerState: (projectId: string, state: ProjectCodeFileDrawerState) => Promise<void>

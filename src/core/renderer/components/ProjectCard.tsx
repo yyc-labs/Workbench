@@ -50,11 +50,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   const openTerminal = useAppStore((s) => s.openTerminal)
   const setProjectCli = useAppStore((s) => s.setProjectCli)
   const setProjectAiRuntimeProfile = useAppStore((s) => s.setProjectAiRuntimeProfile)
-  const assignProjectFolder = useAppStore((s) => s.assignProjectFolder)
-  const setProjectTags = useAppStore((s) => s.setProjectTags)
-  const setProjectCustomName = useAppStore((s) => s.setProjectCustomName)
-  const setProjectCustomType = useAppStore((s) => s.setProjectCustomType)
-  const setProjectColor = useAppStore((s) => s.setProjectColor)
+  const updateProjectMeta = useAppStore((s) => s.updateProjectMeta)
   const docLinkTagOptions = useAppStore((s) => s.config.docLinkTags)
   const aiRuntimeProfilesConfig = useAppStore((s) => s.config.aiRuntimeProfiles ?? [])
   const activeAiRuntimeProfileId = useAppStore((s) => s.config.activeAiRuntimeProfileId)
@@ -529,18 +525,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
         />
       )}
 
-      <ProjectMetaDialog
-        open={metaDialogOpen}
-        project={project}
-        folders={folders}
-        tags={tags}
-        onClose={() => setMetaDialogOpen(false)}
-        onAssignFolder={assignProjectFolder}
-        onSetProjectTags={setProjectTags}
-        onSetProjectCustomName={setProjectCustomName}
-        onSetProjectCustomType={setProjectCustomType}
-        onSetProjectColor={setProjectColor}
-      />
+      <ProjectMetaDialog open={metaDialogOpen} project={project} folders={folders} tags={tags} onClose={() => setMetaDialogOpen(false)} onSaveMeta={updateProjectMeta} />
 
       {docLinksDialogOpen && <ProjectDocLinksDialog open={docLinksDialogOpen} project={project} onClose={() => setDocLinksDialogOpen(false)} />}
 
