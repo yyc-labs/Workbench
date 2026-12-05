@@ -18,6 +18,8 @@ import type {
   CodexSettingsSaveResult,
   LegacyUserDataMigrationInfo,
   LegacyUserDataMigrationResult,
+  PlaintextSecretMigrationInfo,
+  PlaintextSecretMigrationResult,
   TranscriptCaptureInitialText,
 } from '../../shared/types'
 import type { TaskbarBadgePayload } from '../../shared/electronApi'
@@ -46,6 +48,10 @@ export function createCoreInvokeApi() {
     getLegacyUserDataMigrationInfo: () => ipcRenderer.invoke(IPC.LEGACY_USER_DATA_MIGRATION_GET) as Promise<LegacyUserDataMigrationInfo>,
 
     migrateLegacyUserData: () => ipcRenderer.invoke(IPC.LEGACY_USER_DATA_MIGRATION_RUN) as Promise<LegacyUserDataMigrationResult>,
+
+    getPlaintextSecretMigrationInfo: () => ipcRenderer.invoke(IPC.PLAINTEXT_SECRET_MIGRATION_GET) as Promise<PlaintextSecretMigrationInfo>,
+
+    migratePlaintextSecrets: () => ipcRenderer.invoke(IPC.PLAINTEXT_SECRET_MIGRATION_RUN) as Promise<PlaintextSecretMigrationResult>,
 
     getBrowserDataMaintenanceInfo: () => ipcRenderer.invoke(IPC.BROWSER_DATA_MAINTENANCE_GET) as Promise<BrowserDataMaintenanceInfo>,
 

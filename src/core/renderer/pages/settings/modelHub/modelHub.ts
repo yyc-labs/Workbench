@@ -1,3 +1,4 @@
+import { type AiProviderPreset, createAiProviderPresetId, getAiProviderPresetDefaultModel, normalizeAiProviderPresetModels } from '../../../../shared/aiProviderPresets'
 import type { LocalAgentConfig, LocalAgentModelConfig } from '../../../../shared/localAgent/types'
 import type { AiCommitConfig, AiGatewayConfig, AiGatewayUpstreamProtocol, ClaudeRuntimeProfile, CodexSettingsInput, CodexSettingsSnapshot } from '../../../../shared/types'
 
@@ -6,6 +7,9 @@ export type HubProtocol = 'openai_chat' | 'openai_responses' | 'anthropic_messag
 export type HubTarget = 'gateway' | 'claude' | 'codex' | 'local-agent' | 'ai-commit'
 
 export const HUB_TARGETS: HubTarget[] = ['gateway', 'claude', 'codex', 'local-agent', 'ai-commit']
+
+/** 新建供应商时默认勾选的下发目标：网关与本地 Agent 能直接复用同一份连接信息。 */
+export const DEFAULT_HUB_TARGETS: HubTarget[] = ['gateway', 'local-agent']
 
 export type HubProvider = {
   key: string
@@ -33,7 +37,48 @@ export type HubDraft = {
 }
 
 export function createEmptyDraft(): HubDraft {
-  return { target: null, id: '', name: '', protocol: 'openai_chat', baseUrl: '', apiKey: '', model: '', targets: ['gateway', 'local-agent'] }
+  return { target: null, id: '', name: '', protocol: 'openai_chat', baseUrl: '', apiKey: '', model: '', targets: [...DEFAULT_HUB_TARGETS] }
+}
+
+/** 从供应商预设生成一份全新草稿（新建 Provider）；密钥始终留空由用户补。 */
+export function createDraftFromAiProviderPreset(preset: AiProviderPreset, targets: HubTarget[] = DEFAULT_HUB_TARGETS): HubDraft {
+  return {
+    target: null,
+    id: '',
+    name: preset.name,
+    protocol: preset.protocol,
+    baseUrl: preset.baseUrl,
+    apiKey: '',
+    model: getAiProviderPresetDefaultModel(preset),
+    targets: [...targets],
+  }
+}
+
+/** 把已有草稿对齐到某个预设：保留名称以外的目标选择与密钥输入。 */
+export function applyAiProviderPresetToDraft(draft: HubDraft, preset: AiProviderPreset): HubDraft {
+  return {
+    ...draft,
+    name: preset.name,
+    protocol: preset.protocol,
+    baseUrl: preset.baseUrl,
+    model: getAiProviderPresetDefaultModel(preset),
+    apiKey: '',
+  }
+}
+
+/** 「存为供应商」：只存协议 / Base URL / 模型名，绝不把密钥写进预设。 */
+export function buildAiProviderPresetFromDraft(draft: HubDraft, existing?: AiProviderPreset): AiProviderPreset {
+  const name = draft.name.trim()
+  return {
+    id: existing?.id ?? createAiProviderPresetId(name || 'provider'),
+    name,
+    protocol: draft.protocol,
+    baseUrl: draft.baseUrl.trim(),
+    models: normalizeAiProviderPresetModels([draft.model, ...(existing?.models ?? [])]),
+    apiKeyEnv: existing?.apiKeyEnv,
+    docsUrl: existing?.docsUrl,
+    builtin: false,
+  }
 }
 
 function normalizeProtocol(protocol: string | undefined): string {

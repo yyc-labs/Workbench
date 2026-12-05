@@ -33,16 +33,16 @@ import { AgentBrowserPill } from './AgentBrowserPill'
 import { AgentCapabilitiesDialog } from './AgentCapabilitiesDialog'
 import { AgentChangesDialog } from './AgentChangesDialog'
 import { AgentComposer } from './AgentComposer'
+import { AgentComposerDock } from './AgentComposerDock'
 import { AgentContextDialog } from './AgentContextDialog'
 import { AgentConversation, type AgentConversationFollowController } from './AgentConversation'
 import { AgentEmptyHero } from './AgentEmptyHero'
 import { AgentJournalDialog } from './AgentJournalDialog'
-import { AgentPlanBar } from './AgentPlanBar'
 import { AgentQuestionPanel } from './AgentQuestionPanel'
-import { AgentQueueRail } from './AgentQueueRail'
 import { AgentRightRail, renderAgentRightRailCollapsedItems } from './AgentRightRail'
 import { AgentRunHeader } from './AgentRunHeader'
 import { AgentRunStatsDialog } from './AgentRunStatsDialog'
+import { AgentSendQueue } from './AgentSendQueue'
 import { AgentSettingsPane } from './AgentSettingsPane'
 import { AgentStatusPill } from './AgentStatusPill'
 import type { AgentTurnTimelineItem } from './AgentTurnTimeline'
@@ -51,6 +51,7 @@ import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
 import { appendEchoMessage, buildPendingEchoDetail, EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
 import { useAgentRightRailTab } from './agentRailTab'
 import { useAgentComposerAttachments } from './useAgentComposerAttachments'
+import { selectThreadBrowserTabs, useAgentBrowserStatus } from './useAgentBrowserStatus'
 import { useAgentMessageSend } from './useAgentMessageSend'
 import { useAgentRequirements } from './useAgentRequirements'
 
@@ -616,9 +617,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   }, [activeTurns, queuedMessages, active, pendingKey, removeQueuedMessage, updateQueuedMessage])
 
   const handleApprovalDecision = useCallback(
-    async (approved: boolean, remember?: boolean, answers?: string[][]) => {
+    async (approved: boolean, remember?: boolean, answers?: string[][], supplement?: string) => {
       if (!approval) return
-      await respondApproval(approval.id, approved, remember, answers)
+      await respondApproval(approval.id, approved, remember, answers, supplement)
     },
     [approval, respondApproval],
   )
@@ -833,6 +834,10 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     [demoApproval, respondApproval],
   )
 
+  // 浏览器快照在这里订阅一次：输入框上方的面板区与浏览器条共用同一份，避免重复订阅 IPC。
+  const browserStatus = useAgentBrowserStatus()
+  // 本会话的浏览器标签页：决定浏览器条与输入框内的关闭入口是否出现。
+  const threadBrowserTabs = selectThreadBrowserTabs(browserStatus, activeThread?.threadId ?? null)
   const [browserOpening, setBrowserOpening] = useState(false)
   const handleOpenBrowser = useCallback(async () => {
     if (browserOpening) return
@@ -853,10 +858,49 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     }
   }, [browserOpening, t])
 
+  // 关闭浏览器挪到输入框内的浏览器入口旁：状态胶囊只保留状态与聚焦。
+  // 关闭要排在主进程的浏览器操作队列后面，所以按钮保留并转圈，直到真的关完才收起。
+  const [browserClosing, setBrowserClosing] = useState(false)
+  const handleCloseBrowser = useCallback(async () => {
+    if (browserClosing) return
+    setBrowserClosing(true)
+    try {
+      await window.electronAPI.closeBrowserAgent()
+    } catch {
+      toast.error(t('localAgent.browser.pill.closeFailed'))
+    } finally {
+      setBrowserClosing(false)
+    }
+  }, [browserClosing, t])
+
+  // 待发送队列已从输入框里挪到面板区右栏：和左侧计划/浏览器排在同一行。
+  const pendingQueueNode =
+    queuedMessages.length > 0 ? (
+      <AgentSendQueue
+        items={queuedMessages}
+        projectPath={chatProject?.path ?? null}
+        active={active}
+        onSendNow={(id) => {
+          void handleQueuedSendNow(id)
+        }}
+        onRemove={(id) => {
+          if (pendingKey) removeQueuedMessage(pendingKey, id)
+        }}
+        onRetry={(id) => {
+          if (pendingKey) updateQueuedMessage(pendingKey, id, { error: undefined })
+        }}
+        onEdit={(id, patch) => {
+          if (pendingKey) updateQueuedMessage(pendingKey, id, patch)
+        }}
+        onMove={(fromId, toId) => {
+          if (pendingKey) moveQueuedMessage(pendingKey, fromId, toId)
+        }}
+      />
+    ) : null
+
   // 吸底锁跟着对话区的滚动状态走：没有对话（新对话页）时传 undefined，header 不挂锁。
   const renderComposer = (pinnedToBottom?: boolean) => (
     <>
-      <AgentBrowserPill threadId={activeThread?.threadId ?? null} />
       {frozenSettingsChanged ? (
         <div className="mx-auto mb-1 flex w-full max-w-[840px] items-center gap-1.5 px-2 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">
           <Info className="h-3 w-3 shrink-0" strokeWidth={1.8} />
@@ -865,7 +909,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       ) : null}
       <AgentComposer
         projectName={composerProjectName}
-        projectPath={chatProject?.path ?? null}
         storagePath={storagePath}
         value={prompt}
         onChange={setPrompt}
@@ -891,24 +934,11 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         browserEnabled={config.browser.enabled}
         browserOpening={browserOpening}
         onOpenBrowser={() => void handleOpenBrowser()}
+        browserClosable={threadBrowserTabs.length > 0}
+        browserClosing={browserClosing}
+        onCloseBrowser={() => void handleCloseBrowser()}
         active={active}
-        queuedMessages={queuedMessages}
         sendWhileRunning={config.sendWhileRunning}
-        onQueuedSendNow={(id) => {
-          void handleQueuedSendNow(id)
-        }}
-        onQueuedRemove={(id) => {
-          if (pendingKey) removeQueuedMessage(pendingKey, id)
-        }}
-        onQueuedRetry={(id) => {
-          if (pendingKey) updateQueuedMessage(pendingKey, id, { error: undefined })
-        }}
-        onQueuedEdit={(id, patch) => {
-          if (pendingKey) updateQueuedMessage(pendingKey, id, patch)
-        }}
-        onQueuedMove={(fromId, toId) => {
-          if (pendingKey) moveQueuedMessage(pendingKey, fromId, toId)
-        }}
         busy={starting}
         error={startError}
         contextTokens={contextTokens}
@@ -1007,21 +1037,28 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               </div>
             ) : null}
             <div className="px-6 pb-3">
+              {demoQueuedMessages.length > 0 ? (
+                <div className="mx-auto w-full max-w-[720px] pb-2">
+                  <AgentSendQueue
+                    items={demoQueuedMessages}
+                    projectPath={chatProject?.path ?? null}
+                    active={false}
+                    onRemove={(id) => removeQueuedMessage(AGENT_DEMO_QUEUE_KEY, id)}
+                    onEdit={(id, patch) => updateQueuedMessage(AGENT_DEMO_QUEUE_KEY, id, patch)}
+                    onMove={(fromId, toId) => moveQueuedMessage(AGENT_DEMO_QUEUE_KEY, fromId, toId)}
+                  />
+                </div>
+              ) : null}
               <AgentComposer
                 demoMode
                 projectName={t('localAgent.demo.title')}
-                projectPath={chatProject?.path ?? null}
                 value={prompt}
                 onChange={setPrompt}
                 attachments={attachments}
                 onAttachFiles={composerAttachmentProps.onAttachFiles}
                 onRemoveAttachment={composerAttachmentProps.onRemoveAttachment}
-                queuedMessages={demoQueuedMessages}
                 sendWhileRunning="queue"
                 placeholderOverride={t('localAgent.demo.queuePlaceholder')}
-                onQueuedRemove={(id) => removeQueuedMessage(AGENT_DEMO_QUEUE_KEY, id)}
-                onQueuedEdit={(id, patch) => updateQueuedMessage(AGENT_DEMO_QUEUE_KEY, id, patch)}
-                onQueuedMove={(fromId, toId) => moveQueuedMessage(AGENT_DEMO_QUEUE_KEY, fromId, toId)}
                 onSend={handleDemoSend}
                 onStop={() => undefined}
                 modelId="demo"
@@ -1084,10 +1121,17 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 </div>
               ) : null}
               {approval?.kind === 'question' ? <AgentQuestionPanel key={approval.id} request={approval} onDecision={handleApprovalDecision} /> : null}
-              <AgentQueueRail projectId={chatProjectId} onSelectThread={(threadId) => void openThreadById(threadId)} />
-              <AgentPlanBar plan={planSource?.plan ?? null} active={planSource ? isLocalAgentRunActive(planSource.status) : false} />
-              {/* 提问卡出现时隐藏输入框，把纵向空间留给问题与对话。 */}
-              {approval?.kind === 'question' ? null : renderComposer(conversationPinnedToBottom ?? undefined)}
+              {/* 提问卡出现时只隐藏输入框，把纵向空间留给问题与对话；计划/浏览器/排队仍可见。 */}
+              <AgentComposerDock
+                projectId={chatProjectId}
+                threadId={activeThread.threadId}
+                plan={planSource?.plan ?? null}
+                planActive={planSource ? isLocalAgentRunActive(planSource.status) : false}
+                browserStatus={browserStatus}
+                sendQueue={pendingQueueNode}
+                onSelectThread={(threadId) => void openThreadById(threadId)}
+                composer={approval?.kind === 'question' ? null : renderComposer(conversationPinnedToBottom ?? undefined)}
+              />
             </div>
           </>
         ) : pendingDetail ? (
@@ -1104,7 +1148,13 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 onOpenAttachmentFile={handleOpenAttachmentFile}
               />
             </div>
-            <div className="px-6 pb-6 pt-3">{renderComposer(conversationPinnedToBottom ?? undefined)}</div>
+            <div className="px-6 pb-6 pt-3">
+              <div className="mx-auto flex w-full max-w-[840px] flex-col gap-1.5 pb-2">
+                <AgentBrowserPill threadId={activeThread?.threadId ?? null} status={browserStatus} />
+                {pendingQueueNode}
+              </div>
+              {renderComposer(conversationPinnedToBottom ?? undefined)}
+            </div>
           </>
         ) : activeThread ? (
           <div className="flex flex-1 items-center justify-center text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>

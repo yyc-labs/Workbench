@@ -1,5 +1,6 @@
-import { Check, CheckCircle2, ChevronDown, CircleAlert, LoaderCircle, Pencil, Play, Plus, Router, Bot, Boxes, Sparkles, KeyRound, Trash2 } from 'lucide-react'
+import { BookmarkPlus, Boxes, Bot, Check, CheckCircle2, ChevronDown, CircleAlert, KeyRound, LoaderCircle, Pencil, Play, Plus, Router, Sparkles, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { findAiProviderPreset, listAiProviderPresets, mergeAiProviderPreset, normalizeAiProviderPresets, removeAiProviderPreset, type AiProviderPreset } from '../../../shared/aiProviderPresets'
 import type { AiConnectionTestProtocol, AiConnectionTestResult, CodexSettingsSnapshot } from '../../../shared/types'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
@@ -7,8 +8,25 @@ import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ModalShell } from '../../components/ModalShell'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
-import { Select } from '../../components/ui/select'
-import { HUB_TARGETS, buildAiCommitPatch, collectHubProviders, createEmptyDraft, upsertClaudeProfile, upsertCodexProvider, upsertGatewayProvider, upsertLocalAgentModel, type HubDraft, type HubProtocol, type HubProvider, type HubTarget } from './modelHub/modelHub'
+import { Select, type SelectOption } from '../../components/ui/select'
+import { AiProviderPresetLibrary } from './modelHub/AiProviderPresetLibrary'
+import {
+  HUB_TARGETS,
+  applyAiProviderPresetToDraft,
+  buildAiCommitPatch,
+  buildAiProviderPresetFromDraft,
+  collectHubProviders,
+  createDraftFromAiProviderPreset,
+  createEmptyDraft,
+  upsertClaudeProfile,
+  upsertCodexProvider,
+  upsertGatewayProvider,
+  upsertLocalAgentModel,
+  type HubDraft,
+  type HubProtocol,
+  type HubProvider,
+  type HubTarget,
+} from './modelHub/modelHub'
 
 const targetIcon: Record<HubTarget, React.ComponentType<{ className?: string; strokeWidth?: string | number }>> = {
   gateway: Router,
@@ -38,6 +56,7 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
   const localAgentConfig = useAppStore((s) => s.localAgentConfig)
   const loadLocalAgentConfig = useAppStore((s) => s.loadLocalAgentConfig)
   const saveLocalAgentConfig = useAppStore((s) => s.saveLocalAgentConfig)
+  const setAiProviderPresets = useAppStore((s) => s.setAiProviderPresets)
   const [gatewayConfig, setGatewayConfig] = useState(() => config.aiGateway ?? null)
   const [codexSnapshot, setCodexSnapshot] = useState<CodexSettingsSnapshot | null>(() => Object.values(config.codexSettingsSnapshots ?? {})[0] ?? null)
   const [editorOpen, setEditorOpen] = useState(false)
@@ -48,6 +67,9 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
   const [deleteTarget, setDeleteTarget] = useState<HubProvider | null>(null)
   const [tests, setTests] = useState<Record<string, AiConnectionTestResult | 'running'>>({})
   const [advancedOpen, setAdvancedOpen] = useState(initialAdvancedOpen)
+  const [draftPresetId, setDraftPresetId] = useState('')
+  const [savingPreset, setSavingPreset] = useState(false)
+  const [deletePreset, setDeletePreset] = useState<AiProviderPreset | null>(null)
 
   const runTest = useCallback(async (provider: HubProvider) => {
     setTests((current) => ({ ...current, [provider.key]: 'running' }))
@@ -81,6 +103,11 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
 
   const providers = useMemo(() => collectHubProviders({ gateway: gatewayConfig, claudeProfiles: config.claudeRuntimeProfiles ?? [], codexSnapshot, localAgent: localAgentConfig, aiCommit: config.aiCommit }), [gatewayConfig, config.claudeRuntimeProfiles, codexSnapshot, localAgentConfig, config.aiCommit])
 
+  const customPresets = useMemo(() => normalizeAiProviderPresets(config.aiProviderPresets), [config.aiProviderPresets])
+  const presetLibrary = useMemo(() => listAiProviderPresets(customPresets), [customPresets])
+  const draftPreset = useMemo(() => findAiProviderPreset(presetLibrary, draftPresetId), [draftPresetId, presetLibrary])
+  const presetOptions = useMemo<SelectOption[]>(() => presetLibrary.map((preset) => ({ value: preset.id, label: `${preset.builtin ? t('settings.modelHub.presetBuiltin') : t('settings.modelHub.presetCustom')} · ${preset.name}` })), [presetLibrary, t])
+
   const testableProviders = useMemo(() => providers.filter((provider) => provider.baseUrl.trim() && provider.model.trim()), [providers])
 
   const handleTestAll = async () => {
@@ -98,8 +125,9 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
     [t],
   )
 
-  const openCreate = () => {
-    setDraft(createEmptyDraft())
+  const openCreate = (preset?: AiProviderPreset) => {
+    setDraft(preset ? createDraftFromAiProviderPreset(preset) : createEmptyDraft())
+    setDraftPresetId(preset?.id ?? '')
     setError(null)
     setEditorOpen(true)
   }
@@ -115,6 +143,7 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
       model: provider.model,
       targets: [provider.target],
     })
+    setDraftPresetId('')
     setError(null)
     setEditorOpen(true)
   }
@@ -218,6 +247,41 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
     }
   }
 
+  const handleSaveAsPreset = async () => {
+    if (!draft.name.trim() || !draft.baseUrl.trim()) {
+      setError(t('settings.modelHub.nameAndBaseUrlRequired'))
+      return
+    }
+    setSavingPreset(true)
+    setError(null)
+    try {
+      const normalizedName = draft.name.trim().toLowerCase()
+      const matched = customPresets.find((preset) => preset.id === draftPresetId) ?? customPresets.find((preset) => preset.name.toLowerCase() === normalizedName)
+      const preset = buildAiProviderPresetFromDraft(draft, matched)
+      await setAiProviderPresets(mergeAiProviderPreset(customPresets, preset))
+      setDraftPresetId(preset.id)
+      setNotice(t('settings.modelHub.presetSaved', { name: preset.name }))
+    } catch (presetError) {
+      setError(presetError instanceof Error ? presetError.message : String(presetError))
+    } finally {
+      setSavingPreset(false)
+    }
+  }
+
+  const handleDeletePreset = async () => {
+    if (!deletePreset) return
+    const target = deletePreset
+    setDeletePreset(null)
+    setError(null)
+    try {
+      await setAiProviderPresets(removeAiProviderPreset(customPresets, target.id))
+      if (draftPresetId === target.id) setDraftPresetId('')
+      setNotice(t('settings.modelHub.presetRemoved'))
+    } catch (presetError) {
+      setError(presetError instanceof Error ? presetError.message : String(presetError))
+    }
+  }
+
   return (
     <div className="space-y-8">
       <div>
@@ -237,7 +301,7 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
               <Play className="h-4 w-4" />
               {t('settings.modelHub.testAll')}
             </Button>
-            <Button onClick={openCreate}>
+            <Button onClick={() => openCreate()}>
               <Plus className="h-4 w-4" />
               {t('settings.modelHub.newProvider')}
             </Button>
@@ -306,6 +370,8 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
         )}
       </section>
 
+      <AiProviderPresetLibrary presets={presetLibrary} onApply={(preset) => openCreate(preset)} onDelete={(preset) => setDeletePreset(preset)} />
+
       {gatewayDetails && (
         <section className="surface-card rounded-[24px] border px-6 py-6" style={{ borderColor: 'var(--color-border)' }}>
           <button type="button" onClick={() => setAdvancedOpen((current) => !current)} className="button-interactive flex w-full items-center justify-between gap-4 text-left">
@@ -323,6 +389,23 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
         <div className="px-5 py-5">
           <h2 className="text-lg font-semibold tracking-[-0.02em] text-[color:var(--color-foreground)]">{draft.target ? t('settings.modelHub.editProvider') : t('settings.modelHub.newProvider')}</h2>
           <div className="mt-4 space-y-3">
+            <div className="rounded-[16px] border px-3 py-2.5" style={{ borderColor: 'var(--color-border)' }}>
+              <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('settings.modelHub.presetSelectLabel')}</span>
+              <Select
+                ariaLabel={t('settings.modelHub.presetSelectLabel')}
+                value={draftPresetId}
+                options={presetOptions}
+                placeholder={t('settings.modelHub.presetSelectPlaceholder')}
+                disabled={savingPreset}
+                onChange={(value) => {
+                  const preset = findAiProviderPreset(presetLibrary, value)
+                  if (!preset) return
+                  setDraft((current) => applyAiProviderPresetToDraft(current, preset))
+                  setDraftPresetId(preset.id)
+                }}
+              />
+              <p className="mt-1.5 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.modelHub.presetSelectHint')}</p>
+            </div>
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('settings.modelHub.name')}</span>
               <Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
@@ -341,15 +424,41 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
                   onChange={(value) => setDraft({ ...draft, protocol: value as HubProtocol })}
                 />
               </label>
-              <label className="block">
+              <div className="block">
                 <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('settings.modelHub.model')}</span>
                 <Input value={draft.model} onChange={(event) => setDraft({ ...draft, model: event.target.value })} placeholder="gpt-5.2 / deepseek-v4-pro…" />
-              </label>
+                {draftPreset && draftPreset.models.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('settings.modelHub.presetModelsHint')}</span>
+                    {draftPreset.models.map((model) => {
+                      const active = draft.model === model
+                      return (
+                        <button
+                          key={model}
+                          type="button"
+                          onClick={() => setDraft((current) => ({ ...current, model }))}
+                          className={`button-interactive rounded-full px-2.5 py-1 text-[11px] ${active ? 'text-[color:var(--color-primary-foreground)]' : 'quiet-control text-[color:var(--color-muted-foreground)]'}`}
+                          style={active ? { background: 'var(--color-primary)' } : undefined}
+                        >
+                          {model}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">Base URL</span>
               <Input value={draft.baseUrl} onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })} placeholder="https://api.example.com/v1" />
             </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[16px] border px-3 py-2" style={{ borderColor: 'var(--color-border)' }}>
+              <p className="min-w-0 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.modelHub.presetSaveHint')}</p>
+              <Button variant="outline" className="h-8 rounded-full px-3 text-[11px]" onClick={() => void handleSaveAsPreset()} loading={savingPreset} disabled={saving || savingPreset}>
+                <BookmarkPlus className="h-3.5 w-3.5" />
+                {t('settings.modelHub.presetSaveCurrent')}
+              </Button>
+            </div>
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">API Key</span>
               <Input type="password" value={draft.apiKey} onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })} placeholder={t('settings.modelHub.apiKeyKeepPlaceholder')} />
@@ -394,6 +503,17 @@ function SettingsModelHubPanel({ gatewayDetails, initialAdvancedOpen = false }: 
         title={t('settings.modelHub.delete')}
         description={deleteTarget ? t('settings.modelHub.deleteConfirm', { name: deleteTarget.name, target: targetLabels[deleteTarget.target] }) : ''}
         confirmLabel={t('settings.modelHub.delete')}
+        confirmVariant="destructive"
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletePreset)}
+        onClose={() => setDeletePreset(null)}
+        onConfirm={() => void handleDeletePreset()}
+        ariaLabel={t('settings.modelHub.presetDeleteConfirmTitle')}
+        title={t('settings.modelHub.presetDeleteConfirmTitle')}
+        description={deletePreset ? t('settings.modelHub.presetDeleteConfirm', { name: deletePreset.name }) : ''}
+        confirmLabel={t('common.delete')}
         confirmVariant="destructive"
       />
     </div>

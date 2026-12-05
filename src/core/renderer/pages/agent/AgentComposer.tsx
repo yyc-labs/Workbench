@@ -8,17 +8,13 @@ import { Textarea } from '../../components/ui/textarea'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { TEXT_INPUT_ATTACHMENT_ACCEPT_ATTR, TEXT_INPUT_PASTE_ATTACHMENT_EVENT, type TextInputPasteAttachmentDetail } from '../../lib/textInputContextMenu'
-import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
 import { isProjectPathDragActive, PROJECT_PATH_DRAG_MIME, readProjectPathsFromDataTransfer } from '../code/code.treeDrag'
 import { AgentApprovalMode, type AgentApprovalPreset } from './AgentApprovalMode'
 import { AgentImageLightbox, type AgentImagePreviewState } from './AgentImageLightbox'
-import { type AgentQueuedMessageEditPatch, AgentSendQueue } from './AgentSendQueue'
 import { imageFilesFromDataTransfer } from './agentImage'
 
 type AgentComposerProps = {
   projectName: string
-  /** 项目绝对路径：队列编辑拖入文件时用来算相对路径。 */
-  projectPath?: string | null
   value: string
   onChange: (value: string) => void
   onSend: () => void
@@ -46,13 +42,7 @@ type AgentComposerProps = {
   onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void
   onRemoveFile?: (id: string) => void
   /** 运行中发送：默认排队，等当前 run 结束后自动发送。 */
-  queuedMessages?: LocalAgentQueuedMessage[]
   sendWhileRunning?: LocalAgentSendWhileRunning
-  onQueuedSendNow?: (id: string) => void
-  onQueuedRemove?: (id: string) => void
-  onQueuedRetry?: (id: string) => void
-  onQueuedEdit?: (id: string, patch: AgentQueuedMessageEditPatch) => void
-  onQueuedMove?: (fromId: string, toId: string) => void
   modelId: string
   modelOptions: SelectOption[]
   onModelChange: (modelId: string) => void
@@ -91,6 +81,11 @@ type AgentComposerProps = {
   /** 正在等待 Agent 当前动作结束后打开/迁移浏览器。 */
   browserOpening?: boolean
   onOpenBrowser?: () => void
+  /** 当前会话有浏览器标签页：在「打开浏览器」旁提供关闭入口。 */
+  browserClosable?: boolean
+  /** 正在关闭浏览器：按钮转圈并禁用，直到主进程真的关完。 */
+  browserClosing?: boolean
+  onCloseBrowser?: () => void
   /** 演示模式：不绑定真实模型，隐藏模型选择，发送只进入队列。 */
   demoMode?: boolean
   /** 输入框占位文案覆盖（演示场景用）。 */
@@ -329,7 +324,6 @@ function ContextMeter({
 
 export function AgentComposer({
   projectName,
-  projectPath = null,
   value,
   onChange,
   onSend,
@@ -355,13 +349,10 @@ export function AgentComposer({
   browserEnabled = false,
   browserOpening = false,
   onOpenBrowser,
-  queuedMessages = [],
+  browserClosable = false,
+  browserClosing = false,
+  onCloseBrowser,
   sendWhileRunning = 'queue',
-  onQueuedSendNow,
-  onQueuedRemove,
-  onQueuedRetry,
-  onQueuedEdit,
-  onQueuedMove,
   active,
   busy,
   error,
@@ -567,7 +558,6 @@ export function AgentComposer({
 
   return (
     <div className="mx-auto w-full max-w-[840px]">
-      <AgentSendQueue items={queuedMessages} projectPath={projectPath} active={active} onSendNow={onQueuedSendNow} onRemove={onQueuedRemove} onRetry={onQueuedRetry} onEdit={onQueuedEdit} onMove={onQueuedMove} />
       <div
         className="relative rounded-[26px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] px-2.5 pb-2 pt-2 shadow-[0_18px_50px_-32px_rgba(0,0,0,0.5)]"
         onDragEnter={(event) => {
@@ -765,6 +755,19 @@ export function AgentComposer({
                   aria-label={t(browserOpening ? 'localAgent.browser.pill.opening' : 'localAgent.browser.pill.open')}
                 >
                   {browserOpening ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.8} /> : <Globe className="h-4 w-4" strokeWidth={1.8} />}
+                </button>
+              </Tooltip>
+            ) : null}
+            {browserClosable && onCloseBrowser && !demoMode ? (
+              <Tooltip content={t(browserClosing ? 'localAgent.browser.pill.closing' : 'localAgent.browser.pill.close')}>
+                <button
+                  type="button"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-destructive)]/10 hover:text-[color:var(--color-destructive)] disabled:cursor-default disabled:hover:bg-transparent"
+                  onClick={onCloseBrowser}
+                  disabled={browserClosing}
+                  aria-label={t(browserClosing ? 'localAgent.browser.pill.closing' : 'localAgent.browser.pill.close')}
+                >
+                  {browserClosing ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.8} /> : <X className="h-4 w-4" strokeWidth={1.8} />}
                 </button>
               </Tooltip>
             ) : null}

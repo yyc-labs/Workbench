@@ -2,6 +2,7 @@ import { spawn } from 'child_process'
 import * as fs from 'fs'
 import * as path from 'path'
 import type { RunTask } from '../../../shared/runTasks'
+import { hasSystemTool, resolveSystemToolCommand } from '../system-tools/system-tool-resolver'
 
 const DAEMON_CHECK_TIMEOUT_MS = 8_000
 const DAEMON_READY_TIMEOUT_MS = 90_000
@@ -48,11 +49,14 @@ export function isDockerDaemonRunning(useWsl: boolean, wslDistro: string): Promi
     // Login shell so the distro's PATH includes the docker CLI.
     return spawnOnce('wsl.exe', ['--distribution', wslDistro, '--exec', 'sh', '-lc', 'command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1'], DAEMON_CHECK_TIMEOUT_MS)
   }
-  return spawnOnce('docker', ['info'], DAEMON_CHECK_TIMEOUT_MS)
+  return spawnOnce(resolveSystemToolCommand('docker'), ['info'], DAEMON_CHECK_TIMEOUT_MS)
 }
 
 function findDockerDesktopExe(): string | null {
   if (process.platform !== 'win32') return null
+  // 用户配置或自动识别命中时才用，否则交给下方写死的默认安装位置。
+  const configured = hasSystemTool('docker-desktop') ? resolveSystemToolCommand('docker-desktop') : null
+  if (configured && fs.existsSync(configured)) return configured
   const candidates = [path.join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Docker', 'Docker', 'Docker Desktop.exe'), path.join(process.env['LOCALAPPDATA'] ?? '', 'Docker', 'Docker Desktop.exe')]
   for (const candidate of candidates) {
     if (candidate && fs.existsSync(candidate)) return candidate

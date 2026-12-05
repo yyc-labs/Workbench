@@ -1,5 +1,7 @@
 export type { ConfigRecoveryInfo, ConfigRecoveryReason } from './configSchema'
 
+import type { AiProviderPreset } from './aiProviderPresets'
+import type { SystemToolId } from './systemTools'
 import type { LocalAgentConfig } from './localAgent/types'
 import type { AiGatewayConfig, AiGatewayLogLevel, AiGatewayLogRoute, AiGatewayProtocolConversionKind, AiGatewayProviderCapabilities, AiGatewayStatus } from './types/gateway'
 import type { ProjectType } from './types/project'
@@ -174,6 +176,23 @@ export interface LegacyUserDataMigrationResult {
   sourcePath: string
   targetPath: string
   copiedCount: number
+  error?: string
+}
+
+/** 设置里「加密明文密钥」的状态：不做启动时自动迁移，由用户手动点一下。 */
+export interface PlaintextSecretMigrationInfo {
+  /** config.json 里还剩多少条明文密钥 */
+  pendingCount: number
+  /** 系统安全存储（Windows DPAPI）是否可用；不可用时无法加密 */
+  encryptionAvailable: boolean
+}
+
+export interface PlaintextSecretMigrationResult {
+  encryptionAvailable: boolean
+  /** 本次搬进加密库的条数 */
+  migrated: number
+  /** 迁移后仍为明文的条数（正常为 0） */
+  remainingCount: number
   error?: string
 }
 
@@ -1951,6 +1970,11 @@ export interface AppConfig {
   runtimeLauncherScript?: string
   /** Keep runtime tmux sessions alive when app quits */
   runtimeKeepAliveOnQuit?: boolean
+  /** 用户显式指定的 PowerShell 7 (pwsh.exe) 路径；留空 = 自动探测 PATH 与常见安装位置。
+   *  @deprecated 已并入 systemToolPaths.pwsh，仅保留旧配置兼容与镜像写入。 */
+  windowsPwshPath?: string
+  /** 用户显式配置的系统工具路径；缺省 / 空值 = 自动识别（配置 → PATH → 常见安装位置）。 */
+  systemToolPaths?: Partial<Record<SystemToolId, string>>
   /** AI-assisted git commit configuration */
   aiCommit?: AiCommitConfig
   /** Cached provider-bound Codex API keys grouped by Codex scope */
@@ -1965,6 +1989,8 @@ export interface AppConfig {
   agentLogs?: AgentLogsConfig
   /** Local model protocol gateway for Claude/Codex compatible CLIs */
   aiGateway?: AiGatewayConfig
+  /** User-saved provider presets (protocol + Base URL + model names, never API keys) */
+  aiProviderPresets?: AiProviderPreset[]
   /** Built-in ReAct agent: standalone model list, step budget and command policy. */
   localAgent?: LocalAgentConfig
   /** Browser-based AI dispatch configuration. */

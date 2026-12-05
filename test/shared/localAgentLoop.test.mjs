@@ -230,7 +230,7 @@ test('ask_user hands every question to the user and returns per-question answers
   const { options } = baseOptions({
     askUser: async (input) => {
       asked.push(input)
-      return [['拖进主窗口'], ['只保留标记', '保留两边']]
+      return { answers: [['拖进主窗口'], ['只保留标记', '保留两边']], supplement: null }
     },
   })
 
@@ -246,6 +246,17 @@ test('ask_user hands every question to the user and returns per-question answers
   const toolMessage = calls[1].messages.find((message) => message.role === 'tool')
   assert.match(toolMessage.content, /拖进主窗口/)
   assert.match(toolMessage.content, /保留两边/)
+})
+
+test('a supplement is listed on its own line instead of inside a question answer', async () => {
+  const calls = stubChatCompletion((callNumber) => (callNumber === 1 ? reply({ toolCalls: [{ id: 'q1', name: 'ask_user', arguments: JSON.stringify({ questions: [{ question: '拖进哪里？', options: ['甲', '乙'] }] }) }] }) : reply({ content: 'done' })))
+  const { options } = baseOptions({ askUser: async () => ({ answers: [['甲']], supplement: '顺便把测试也跑一下' }) })
+
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  const toolMessage = calls[1].messages.find((message) => message.role === 'tool')
+  assert.match(toolMessage.content, /"userNote":"顺便把测试也跑一下"/)
+  // 关键：补充不混进任何一题的答案，题目答案仍然只有选项原文。
+  assert.match(toolMessage.content, /"answer":\["甲"\]/)
 })
 
 test('skipping the questions tells the model to decide instead of looping back', async () => {

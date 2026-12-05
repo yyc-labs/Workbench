@@ -12,11 +12,11 @@ const require = createRequire(import.meta.url)
  * executable path string, so `import { app } from 'electron'` yields undefined
  * and anything touching `app.getPath('userData')` crashes.
  */
-export function stubElectronApp(userDataPath) {
+export function stubElectronApp(userDataPath, extraExports = {}) {
   const resolved = require.resolve('electron')
   const app = {
     getPath: (name) => (name === 'userData' ? userDataPath : userDataPath),
   }
-  Module._cache[resolved] = { id: resolved, filename: resolved, loaded: true, exports: { app } }
+  Module._cache[resolved] = { id: resolved, filename: resolved, loaded: true, exports: { app, ...extraExports } }
   return app
 }

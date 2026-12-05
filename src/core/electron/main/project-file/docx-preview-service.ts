@@ -6,6 +6,7 @@ import type { DocxPreviewResult, ProjectDocxSourceResult } from '../../../shared
 import { DEFAULT_DOCX_PREVIEW_CACHE_BUDGET_MB, DEFAULT_DOCX_PREVIEW_LIMIT_MB, loadConfig } from '../config'
 import { DocxPreviewController, type EngineCandidate, type FileSystemAdapter, MAX_GENERATED_PDF_BYTES } from './docx-preview-core'
 import { ensureWithinRoot, normalizeRelativeInput, openValidatedFileHandle, ProjectFileServiceError, resolveRoot, validateRelativePathLooksSafe } from './shared'
+import { hasSystemTool, resolveSystemToolCommand } from '../system-tools/system-tool-resolver'
 
 /**
  * DOCX 精准渲染服务（18 号计划）：LibreOffice headless 转 PDF。
@@ -16,9 +17,11 @@ import { ensureWithinRoot, normalizeRelativeInput, openValidatedFileHandle, Proj
 const DEFAULT_PROGRAM_FILES = 'C:\\Program Files'
 const DEFAULT_PROGRAM_FILES_X86 = 'C:\\Program Files (x86)'
 
-/** 引擎候选顺序（v3）：配置覆盖路径优先，其后默认安装位置；否定结果不缓存。 */
+/** 引擎候选顺序（v4）：系统工具配置 → 旧配置覆盖 → 默认安装位置；否定结果不缓存。 */
 function buildEngineCandidates(): EngineCandidate[] {
   const candidates: EngineCandidate[] = []
+  const configured = hasSystemTool('libreoffice') ? resolveSystemToolCommand('libreoffice') : null
+  if (configured) candidates.push({ id: 'system-tool', executablePath: configured })
   const overridePath = loadConfig().docxPreviewSofficePath?.trim()
   if (overridePath) candidates.push({ id: 'override', executablePath: overridePath })
   const programFiles = process.env.ProgramFiles || DEFAULT_PROGRAM_FILES

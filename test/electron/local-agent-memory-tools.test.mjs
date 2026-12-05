@@ -22,7 +22,7 @@ function makeContext({ projectPath, homeDir, answers = null, asks = [], writes =
     homeDir,
     askUser: async (input) => {
       asks.push(input)
-      return answers
+      return answers === null ? null : { answers, supplement: null }
     },
     prepareWrite: async (input) => {
       writes.push(input)

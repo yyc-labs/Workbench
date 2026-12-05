@@ -135,7 +135,7 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
       return
     }
     case 'approval-response': {
-      runtime?.resolveApproval(message.approvalId, message.approved, message.remember, message.answers)
+      runtime?.resolveApproval(message.approvalId, message.approved, message.remember, message.answers, message.supplement)
       return
     }
     case 'rename': {

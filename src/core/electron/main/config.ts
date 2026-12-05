@@ -1,6 +1,8 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync } from 'fs'
 import { dirname, join, resolve } from 'path'
+import { normalizeSystemToolPath, normalizeSystemToolPaths } from '../../shared/systemTools'
+import { normalizeAiProviderPresets } from '../../shared/aiProviderPresets'
 import { defaultAiRuntimeProfileIdForCli, defaultAiRuntimeProfiles, isCliTool } from '../../shared/aiRuntimeProfiles'
 import { getCodexScopeCacheKey } from '../../shared/codexScope'
 import { type ConfigRecoveryInfo, CURRENT_CONFIG_SCHEMA_VERSION } from '../../shared/configSchema'
@@ -30,6 +32,8 @@ import type {
   FloatingTerminalPanelState,
   FloatingTerminalToggleAccelerator,
   LaunchOnLoginDisplayMode,
+  PlaintextSecretMigrationInfo,
+  PlaintextSecretMigrationResult,
   ProjectFileExclusionsConfig,
   RequirementDispatchConfig,
   SavedProject,
@@ -41,12 +45,15 @@ import { defaultAiGatewayConfig, normalizeAiGatewayConfig } from './ai-gateway/g
 import { DEFAULT_BROWSER_AI_CONFIG, normalizeBrowserAiConfig } from './browser-ai/browserAiConfig'
 import { capabilityManager } from './capability-manager'
 import { defaultClaudeBashrcConfig, normalizeClaudeBashrcConfig } from './claude-bashrc'
+import { applyConfigSecrets, collectClearedSecretKeys, collectConfigSecrets, scrubConfigSecrets } from './config-secrets'
+import { isSecretStoreAvailable, readSecretMap, removeSecrets, writeSecretMap } from './secret-store'
 import { normalizeCodeSession } from './config/config-code-session'
 import { migrateConfigDocument } from './config/config-migrations'
 import { atomicWriteJson, backupCorruptConfigSync } from './config/config-persistence'
 import { DEFAULT_QUICK_ACTIONS, normalizeQuickActions } from './config/config-quick-actions'
 import { isDestructiveEmptyWorkspaceSnapshot } from './config/config-workspace-guard'
 import { createWorkspacePersistenceCoordinator, flushWithOutcome, WORKSPACE_PERSISTENCE_FLUSH_TIMEOUT_MS, type WorkspacePersistenceFlushOutcome, type WorkspacePersistenceStatus } from './config/workspace-persistence'
+import { configureSystemToolPaths } from './system-tools/system-tool-resolver'
 
 const CONFIG_FILE = 'project-launcher-config.json'
 export const DEFAULT_IMAGE_PREVIEW_LIMIT_MB = 10
@@ -191,6 +198,8 @@ const DEFAULT_CONFIG: AppConfig = {
   activeClaudeRuntimeProfileId: DEFAULT_CLAUDE_RUNTIME_PROFILE_ID,
   runtimeLauncherScript: undefined,
   runtimeKeepAliveOnQuit: false,
+  windowsPwshPath: undefined,
+  systemToolPaths: {},
   aiCommit: defaultAiCommitConfig(),
   codexProviderApiKeys: {},
   codexSettingsSnapshots: {},
@@ -198,6 +207,7 @@ const DEFAULT_CONFIG: AppConfig = {
   agentHooks: DEFAULT_AGENT_HOOK_CONFIG,
   agentLogs: DEFAULT_AGENT_LOGS_CONFIG,
   aiGateway: defaultAiGatewayConfig(),
+  aiProviderPresets: [],
   localAgent: DEFAULT_LOCAL_AGENT_CONFIG,
   browserAi: DEFAULT_BROWSER_AI_CONFIG,
   shortcutPreferences: DEFAULT_SHORTCUT_PREFERENCES,
@@ -659,6 +669,59 @@ function normalizeClaudeRuntimeProfiles(profiles: AppConfig['claudeRuntimeProfil
 let cachedConfig: AppConfig | undefined
 
 /**
+ * 本进程是否已从加密库成功回填过一次密钥。
+ *
+ * 为什么必须有这个闸：`collectClearedSecretKeys` 把“空值”当成“用户主动清空”。
+ * 如果某次 loadConfig 时 safeStorage 还不可用（早期启动 / 特殊环境），内存配置里的
+ * 密钥就是空的，但磁盘上的加密库是完好的——此时若按空值去删，就会把整库密钥静默抹掉。
+ * 只有确认回填过，空值才真的是“用户清空”。
+ */
+let secretsHydrated = false
+
+/**
+ * 写盘前把密钥搬进 safeStorage 加密库，并返回去掉密钥的副本。
+ * 顺序很重要：先落库、再清字段；任何一步失败都退回明文，宁可明文也不能丢密钥。
+ */
+function sanitizeConfigSecrets(config: AppConfig): AppConfig {
+  try {
+    if (!isSecretStoreAvailable()) return config
+    const secrets = collectConfigSecrets(config)
+    if (Object.keys(secrets).length > 0) writeSecretMap(secrets)
+    // 用户主动清空的字段要真正从加密库里删掉，否则下次启动会被回填（表现就是密钥删不掉）。
+    // 两个保护：本次进程已回填过密钥；且配置不是刚经历过损坏恢复。
+    if (secretsHydrated && !config.configRecovery) removeSecrets(collectClearedSecretKeys(config))
+    return scrubConfigSecrets(config)
+  } catch (error) {
+    console.warn('[config] Failed to encrypt secrets before writing config.', error)
+    return config
+  }
+}
+
+/**
+ * 启动时把密钥回填进内存配置：密钥库优先，库里没有的用 config.json 的明文补齐并迁移入库
+ * （旧版本配置里密钥是明文的，下一次写盘会被 sanitizeConfigSecrets 清走）。
+ */
+function hydrateConfigSecrets(config: AppConfig): void {
+  try {
+    if (!isSecretStoreAvailable()) return
+    const stored = readSecretMap()
+    const plaintext = collectConfigSecrets(config)
+    const missing: Record<string, string> = {}
+    for (const [key, value] of Object.entries(plaintext)) {
+      if (!Object.prototype.hasOwnProperty.call(stored, key)) missing[key] = value
+    }
+    if (Object.keys(missing).length > 0) {
+      writeSecretMap(missing)
+      Object.assign(stored, missing)
+    }
+    applyConfigSecrets(config, stored)
+    secretsHydrated = true
+  } catch (error) {
+    console.warn('[config] Failed to hydrate secrets from the secure store.', error)
+  }
+}
+
+/**
  * project-launcher-config.json 的统一写入协调者（D1/D2）。
  * 所有配置写入都经 commitConfig → markDirty 进入本协调器：内存即时更新为唯一可信来源，
  * 落盘策略（防抖 300ms、最大等待 2s、串行、latest-wins、原子替换、退出 flush）统一管理。
@@ -677,13 +740,68 @@ const workspacePersistence = createWorkspacePersistenceCoordinator(
   () => {
     // configRecovery 是纯运行时状态：序列化时排除，磁盘内容从不包含该字段（D27）。
     const { configRecovery: _configRecovery, ...persistedConfig } = cachedConfig!
-    return JSON.stringify({ ...persistedConfig, configVersion: CURRENT_CONFIG_SCHEMA_VERSION }, null, 2)
+    return JSON.stringify({ ...sanitizeConfigSecrets(persistedConfig as AppConfig), configVersion: CURRENT_CONFIG_SCHEMA_VERSION }, null, 2)
   },
 )
 
 /** config 域的统一变脏入口；本期唯一调用方是 commitConfig */
 function markWorkspaceConfigDirty(reason: string): void {
   workspacePersistence.markDirty(reason)
+}
+
+/**
+ * 读取 config.json 里还剩多少明文密钥（设置页展示用，纯只读）。
+ *
+ * 只在用户主动点击时才会真正迁移（见 migratePlaintextConfigSecrets），
+ * 启动时不做任何静默写盘。
+ */
+export function getPlaintextSecretMigrationInfo(): PlaintextSecretMigrationInfo {
+  const encryptionAvailable = isSecretStoreAvailable()
+  try {
+    const configPath = getConfigPath()
+    if (!existsSync(configPath)) return { pendingCount: 0, encryptionAvailable }
+    const parsed = JSON.parse(readFileSync(configPath, 'utf-8')) as unknown
+    if (!parsed || typeof parsed !== 'object') return { pendingCount: 0, encryptionAvailable }
+    return { pendingCount: Object.keys(collectConfigSecrets(parsed as AppConfig)).length, encryptionAvailable }
+  } catch {
+    return { pendingCount: 0, encryptionAvailable }
+  }
+}
+
+/**
+ * 把 config.json 里仍是明文的密钥搬进 safeStorage 加密库并重写配置（设置页手动触发）。
+ *
+ * 不放在启动流程里：启动只做读，不静默改写用户的配置文件。
+ * 幂等：没有明文时零写入；可反复点，第二次就是 0。
+ */
+export async function migratePlaintextConfigSecrets(): Promise<PlaintextSecretMigrationResult> {
+  const encryptionAvailable = isSecretStoreAvailable()
+  if (!encryptionAvailable) return { encryptionAvailable, migrated: 0, remainingCount: 0, error: 'encryption-unavailable' }
+
+  let migrated = 0
+  try {
+    const configPath = getConfigPath()
+    if (existsSync(configPath)) {
+      const parsed = JSON.parse(readFileSync(configPath, 'utf-8')) as unknown
+      if (parsed && typeof parsed === 'object') {
+        const plaintext = collectConfigSecrets(parsed as AppConfig)
+        migrated = Object.keys(plaintext).length
+        if (migrated > 0) {
+          // 先落库、再重写配置：中途失败最多留明文，不会丢密钥。
+          writeSecretMap(plaintext)
+          loadConfig()
+          markWorkspaceConfigDirty('secretMigration')
+          // 用户点的是“现在就做”，等真正落盘再回结果。
+          await flushConfigPersistence()
+        }
+      }
+    }
+  } catch (error) {
+    console.warn('[config] Failed to migrate plaintext secrets.', error)
+    return { encryptionAvailable, migrated, remainingCount: migrated, error: error instanceof Error ? error.message : String(error) }
+  }
+
+  return { encryptionAvailable, migrated, remainingCount: getPlaintextSecretMigrationInfo().pendingCount }
 }
 
 function normalizeDocLinkTags(input: AppConfig['docLinkTags'] | unknown): NonNullable<AppConfig['docLinkTags']> {
@@ -1008,6 +1126,7 @@ export function loadConfig(): AppConfig {
       agentHooks: normalizeAgentHookConfig(parsed.agentHooks),
       agentLogs: normalizeAgentLogsConfig(parsed.agentLogs),
       aiGateway: normalizeAiGatewayConfig(parsed.aiGateway),
+      aiProviderPresets: normalizeAiProviderPresets(parsed.aiProviderPresets),
       localAgent: normalizeLocalAgentConfig(parsed.localAgent),
       browserAi: normalizeBrowserAiConfig(parsed.browserAi),
       shortcutPreferences: normalizeShortcutPreferences(parsed.shortcutPreferences),
@@ -1025,6 +1144,8 @@ export function loadConfig(): AppConfig {
     cachedConfig.launchOnLogin = normalizeBooleanFlag(parsed.launchOnLogin, DEFAULT_CONFIG.launchOnLogin ?? false)
     cachedConfig.launchOnLoginDisplayMode = normalizeLaunchOnLoginDisplayMode(parsed.launchOnLoginDisplayMode)
     cachedConfig.closeWindowBehavior = normalizeCloseWindowBehavior(parsed.closeWindowBehavior)
+    cachedConfig.windowsPwshPath = normalizeSystemToolPath(parsed.windowsPwshPath)
+    cachedConfig.systemToolPaths = { ...(cachedConfig.windowsPwshPath ? { pwsh: cachedConfig.windowsPwshPath } : {}), ...normalizeSystemToolPaths(parsed.systemToolPaths) }
     delete (cachedConfig as AppConfig & { codexSettingsSnapshot?: unknown }).codexSettingsSnapshot
     delete (cachedConfig as AppConfig & { filePreviewLimitMb?: unknown }).filePreviewLimitMb
     {
@@ -1077,6 +1198,10 @@ export function loadConfig(): AppConfig {
       configRecovery,
     }
   }
+
+  // AppConfig 已就绪：把用户配置的系统工具路径同步给解析器（空值 = 自动识别）。
+  configureSystemToolPaths(cachedConfig!.systemToolPaths)
+  hydrateConfigSecrets(cachedConfig!)
   return cachedConfig!
 }
 
@@ -1121,6 +1246,7 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
     agentHooks: Object.prototype.hasOwnProperty.call(partial, 'agentHooks') ? normalizeAgentHookConfig(partial.agentHooks) : current.agentHooks,
     agentLogs: Object.prototype.hasOwnProperty.call(partial, 'agentLogs') ? normalizeAgentLogsConfig(partial.agentLogs) : normalizeAgentLogsConfig(current.agentLogs),
     aiGateway: Object.prototype.hasOwnProperty.call(partial, 'aiGateway') ? normalizeAiGatewayConfig(partial.aiGateway) : normalizeAiGatewayConfig(current.aiGateway),
+    aiProviderPresets: Object.prototype.hasOwnProperty.call(partial, 'aiProviderPresets') ? normalizeAiProviderPresets(partial.aiProviderPresets) : normalizeAiProviderPresets(current.aiProviderPresets),
     localAgent: Object.prototype.hasOwnProperty.call(partial, 'localAgent') ? normalizeLocalAgentConfig(partial.localAgent) : normalizeLocalAgentConfig(current.localAgent),
     browserAi: Object.prototype.hasOwnProperty.call(partial, 'browserAi') ? normalizeBrowserAiConfig(partial.browserAi) : normalizeBrowserAiConfig(current.browserAi),
     shortcutPreferences: Object.prototype.hasOwnProperty.call(partial, 'shortcutPreferences') ? normalizeShortcutPreferences(partial.shortcutPreferences) : normalizeShortcutPreferences(current.shortcutPreferences),
@@ -1160,6 +1286,10 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
   updated.aiRuntimeProfiles = aiRuntimeProfiles.profiles
   updated.activeAiRuntimeProfileId = aiRuntimeProfiles.activeProfileId
   updated.aiEnvironment = normalizeAiEnvironmentConfig(updated)
+  updated.systemToolPaths = Object.prototype.hasOwnProperty.call(partial, 'systemToolPaths') ? normalizeSystemToolPaths(partial.systemToolPaths) : normalizeSystemToolPaths(current.systemToolPaths)
+  // 旧字段仅作兼容镜像，真实来源是 systemToolPaths。
+  updated.windowsPwshPath = updated.systemToolPaths.pwsh
+  configureSystemToolPaths(updated.systemToolPaths)
 
   if (isDestructiveEmptyWorkspaceSnapshot(partial, current)) {
     updated.projects = current.projects

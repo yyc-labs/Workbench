@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { LocalAgentCheckpointPreview, LocalAgentCheckpointRestoreResult, LocalAgentRunChange } from '../../../shared/localAgent/types'
 import { readTextState } from './file-ops'
+import { resolveSystemToolCommand } from '../system-tools/system-tool-resolver'
 
 /**
  * Git 基线快照：只负责「命令造成的仓库副作用」的恢复；文件工具改动仍归 undo journal。
@@ -17,7 +18,7 @@ type GitResult = { ok: boolean; stdout: string; stderr: string }
 
 function runGit(projectPath: string, args: string[]): Promise<GitResult> {
   return new Promise((resolve) => {
-    execFile('git', args, { cwd: projectPath, timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(resolveSystemToolCommand('git'), args, { cwd: projectPath, timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       resolve({ ok: !error, stdout: stdout.trim(), stderr: stderr.trim() })
     })
   })

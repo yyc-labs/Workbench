@@ -5,6 +5,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { wslBridge } from '../wsl-bridge'
 import { buildWindowsTerminalTabArgs } from './windows-shell'
+import { resolveSystemToolCommand } from '../system-tools/system-tool-resolver'
 
 const SSH_TERMINAL_DEBUG_LOG = join(tmpdir(), 'ide-electron-open-ssh.log')
 const SSH_TERMINAL_DEBUG_TEXT_LIMIT = 240
@@ -682,7 +683,7 @@ export function openTerminalAtPath(folderPath: string, defaultDistro: string, co
     const wslTarget = resolveWslVsCodeTarget(folderPath, defaultDistro)
     if (process.platform === 'win32' && wslTarget) {
       const wslArgs = trimmedCommand ? ['wsl', '-d', wslTarget.distro, '--cd', wslTarget.linuxPath, '--', 'bash', '-lc', `${trimmedCommand}; exec bash -i`] : ['wsl', '-d', wslTarget.distro, '--cd', wslTarget.linuxPath]
-      const child = spawn('wt.exe', wslArgs, {
+      const child = spawn(resolveSystemToolCommand('windows-terminal'), wslArgs, {
         detached: true,
         stdio: 'ignore',
       })
@@ -699,7 +700,7 @@ export function openTerminalAtPath(folderPath: string, defaultDistro: string, co
 
     const localPath = resolveLocalVsCodePath(folderPath)
     const localArgs = buildWindowsTerminalTabArgs(localPath, trimmedCommand)
-    const child = spawn('wt.exe', localArgs, {
+    const child = spawn(resolveSystemToolCommand('windows-terminal'), localArgs, {
       detached: true,
       stdio: 'ignore',
     })
@@ -796,7 +797,7 @@ export async function openSshTerminal(
         scriptBytes,
         wtArgs,
       })
-      const child = spawn('wt.exe', wtArgs, {
+      const child = spawn(resolveSystemToolCommand('windows-terminal'), wtArgs, {
         detached: true,
         stdio: 'ignore',
       })
@@ -899,7 +900,7 @@ export async function openSshTerminal(
     sshCommand,
     wtArgs: localArgs,
   })
-  const child = spawn('wt.exe', localArgs, {
+  const child = spawn(resolveSystemToolCommand('windows-terminal'), localArgs, {
     detached: true,
     stdio: 'ignore',
   })

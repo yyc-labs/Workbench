@@ -18,7 +18,7 @@ import { AgentTurnChangesCard } from './AgentTurnChangesCard'
 import { AgentTurnSegment, type AgentTurnSegmentMeta } from './AgentTurnSegment'
 import { type AgentTurnFailure, AgentTurnTimeline, type AgentTurnTimelineItem } from './AgentTurnTimeline'
 import { type AgentTurnChangedFile, aggregateTurnChangedFiles } from './agent.turnChanges'
-import { formatAgentMessageTime, formatAgentTurnDuration, isLocalAgentRunActive } from './agent.ui'
+import { formatAgentMessageTime, formatAgentTurnDuration, isLocalAgentRunActive, isLocalAgentTurnStart } from './agent.ui'
 
 /** 输入框 header 的吸底锁要反向控制对话：页面持有这个控制器，对话挂载后写入。 */
 export type AgentConversationFollowController = {
@@ -788,15 +788,19 @@ function AgentConversationBody({
     if (message.role === 'user') {
       // 有自己 run 的用户消息才是新一轮开始；插队消息（user-steer）没有 run，属于当前还在跑的这一轮。
       const ownMeta = turnMetaByAnchor.get(message.id) ?? null
-      flushSegment(segment, segmentMeta, segmentAnchorId, ownMeta !== null, message.at)
+      // 发送回显/队列消息先到、run 还没落盘时，上一轮其实已经结束：这里必须按新一轮开头收尾，
+      // 否则上一轮的改动大卡片会被跳过、新消息先占住卡片的位置，run 落盘后卡片插回来消息又往下跳。
+      const startsTurn = isLocalAgentTurnStart(ownMeta !== null, segmentMeta?.status ?? null)
+      flushSegment(segment, segmentMeta, segmentAnchorId, startsTurn, message.at)
       segment = []
       if (ownMeta) {
         segmentMeta = ownMeta
         segmentAnchorId = message.id
         turnStartAt = message.at
         turnSegmentCount = 0
-      } else if (segmentAnchorId === null) {
-        // 时间线尚未就绪（没有任何 run 信息）：仍按新的一轮起算。
+      } else if (startsTurn || segmentAnchorId === null) {
+        // 时间线尚未就绪或回显先到：仍按新的一轮起算，后续产出不会挂到上一轮的耗时与改动上。
+        segmentMeta = null
         segmentAnchorId = message.id
         turnStartAt = message.at
         turnSegmentCount = 0

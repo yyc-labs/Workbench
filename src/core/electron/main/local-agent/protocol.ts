@@ -82,12 +82,15 @@ export type LocalAgentMainToWorker =
   | { type: 'steer'; requestId: string; runId?: string; messageId: string; text: string; attachments: LocalAgentImageAttachment[]; files: LocalAgentFileAttachment[] }
   /** 运行中热更新命令策略/重连配置/子 Agent 设置/图片预算：只作用于之后发起的命令、请求与 read_image。 */
   | { type: 'policy-update'; runId?: string; policy: LocalAgentCommandPolicySnapshot; retry?: LocalAgentRetryConfig; runtime?: LocalAgentRuntimeSettings; images?: LocalAgentImageLimitUpdate }
-  | { type: 'approval-response'; approvalId: string; approved: boolean; remember?: boolean; answers?: string[][] }
+  | { type: 'approval-response'; approvalId: string; approved: boolean; remember?: boolean; answers?: string[][]; supplement?: string }
   /** 会话重命名同步：运行中的 run 记录会被内存摘要反复落盘，须同步标题防止覆盖。locked=true 表示用户命名（上锁），AI 命名必须传 false，否则自动标题会把标题锁成用户命名。 */
   | { type: 'rename'; runId: string; title: string; locked: boolean }
   | { type: 'app-tool-result'; callId: string; result: LocalAgentAppToolResult }
   | { type: 'run-command-result'; callId: string; result: LocalAgentRunCommandResult }
   | { type: 'shutdown' }
+
+/** ask_user 的结果：按提问顺序回填的答案，外加一句不属于任何一题的补充；用户跳过时为 null。 */
+export type LocalAgentAskUserOutcome = { answers: string[][]; supplement: string | null }
 
 export interface LocalAgentAppToolInput {
   projectId: string

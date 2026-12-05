@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AppCacheLocationConfig, AppCacheLocationInfo, AppCacheLocationMode, BrowserDataCleanupResult, BrowserDataMaintenanceInfo, BrowserDataOperationItemResult, LegacyUserDataMigrationInfo } from '../../../shared/types'
+import type { AppCacheLocationConfig, AppCacheLocationInfo, AppCacheLocationMode, BrowserDataCleanupResult, BrowserDataMaintenanceInfo, BrowserDataOperationItemResult, LegacyUserDataMigrationInfo, PlaintextSecretMigrationInfo, PlaintextSecretMigrationResult } from '../../../shared/types'
 import { Select, type SelectOption } from '../../components/ui/select'
 import { useI18n } from '../../i18n'
 
@@ -13,6 +13,10 @@ type DataCachePanelProps = {
   legacyUserDataMigrationInfo: LegacyUserDataMigrationInfo | null
   legacyUserDataMigrationAction: boolean
   legacyUserDataMigrationError: string | null
+  plaintextSecretMigrationInfo: PlaintextSecretMigrationInfo | null
+  plaintextSecretMigrationAction: boolean
+  plaintextSecretMigrationResult: PlaintextSecretMigrationResult | null
+  plaintextSecretMigrationError: string | null
   onCacheLocationChange: (cacheLocation: AppCacheLocationConfig) => void | Promise<void>
   onRestartApp: () => void | Promise<void>
   onSelectCustomCacheDirectory: () => void | Promise<void>
@@ -20,6 +24,7 @@ type DataCachePanelProps = {
   onOpenCurrentBrowserDataDirectory: () => void | Promise<void>
   onOpenOldBrowserDataDirectory: (rootPath?: string | null) => void | Promise<void>
   onMigrateLegacyUserData: () => void | Promise<void>
+  onMigratePlaintextSecrets: () => void | Promise<void>
 }
 
 function SettingsDataCachePanel({
@@ -32,6 +37,10 @@ function SettingsDataCachePanel({
   legacyUserDataMigrationInfo,
   legacyUserDataMigrationAction,
   legacyUserDataMigrationError,
+  plaintextSecretMigrationInfo,
+  plaintextSecretMigrationAction,
+  plaintextSecretMigrationResult,
+  plaintextSecretMigrationError,
   onCacheLocationChange,
   onRestartApp,
   onSelectCustomCacheDirectory,
@@ -39,6 +48,7 @@ function SettingsDataCachePanel({
   onOpenCurrentBrowserDataDirectory,
   onOpenOldBrowserDataDirectory,
   onMigrateLegacyUserData,
+  onMigratePlaintextSecrets,
 }: DataCachePanelProps) {
   const { t } = useI18n()
   const [selectedOldCacheRootPath, setSelectedOldCacheRootPath] = useState<string>('all')
@@ -205,6 +215,32 @@ function SettingsDataCachePanel({
             {legacyUserDataMigrationError && <p className="mt-3 rounded-[16px] bg-[color:var(--color-destructive-background)] px-4 py-3 text-xs leading-5 text-[color:var(--color-destructive)]">{legacyUserDataMigrationError}</p>}
           </div>
         )}
+
+        <div className="mt-6 rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+          <p className="section-label mb-3">{t('settings.dataCache.secretEncryptionKicker')}</p>
+          <h3 className="text-lg font-semibold tracking-[-0.02em] text-[color:var(--color-foreground)]">{t('settings.dataCache.secretEncryptionTitle')}</h3>
+          <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.dataCache.secretEncryptionDescription')}</p>
+
+          {plaintextSecretMigrationInfo && !plaintextSecretMigrationInfo.encryptionAvailable && <p className="mt-3 rounded-[16px] bg-[color:var(--color-warning-background)] px-4 py-3 text-xs leading-5 text-[color:var(--color-warning)]">{t('settings.dataCache.secretEncryptionUnavailable')}</p>}
+
+          {plaintextSecretMigrationInfo?.encryptionAvailable && (
+            <p className="mt-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{plaintextSecretMigrationInfo.pendingCount > 0 ? t('settings.dataCache.secretEncryptionPending', { count: plaintextSecretMigrationInfo.pendingCount }) : t('settings.dataCache.secretEncryptionDone')}</p>
+          )}
+
+          <button
+            type="button"
+            disabled={plaintextSecretMigrationAction || !plaintextSecretMigrationInfo?.encryptionAvailable || plaintextSecretMigrationInfo.pendingCount === 0}
+            onClick={() => void onMigratePlaintextSecrets()}
+            className="button-interactive quiet-control mt-4 h-9 rounded-full px-4 text-xs text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {plaintextSecretMigrationAction ? t('settings.dataCache.secretEncryptionRunning') : t('settings.dataCache.secretEncryptionAction')}
+          </button>
+
+          {plaintextSecretMigrationResult && !plaintextSecretMigrationResult.error && (
+            <p className="mt-3 rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.dataCache.secretEncryptionResult', { count: plaintextSecretMigrationResult.migrated })}</p>
+          )}
+          {plaintextSecretMigrationError && <p className="mt-3 rounded-[16px] bg-[color:var(--color-destructive-background)] px-4 py-3 text-xs leading-5 text-[color:var(--color-destructive)]">{plaintextSecretMigrationError}</p>}
+        </div>
       </div>
 
       <div className="rounded-[24px] border border-[color:var(--color-warning)]/20 bg-[color:var(--color-warning-background)] px-6 py-6">

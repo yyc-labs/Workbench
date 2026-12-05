@@ -2,49 +2,165 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import path from 'node:path'
 import os from 'node:os'
-import { writeFile, unlink } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
 
 const execFileAsync = promisify(execFile)
 
 /**
- * 早期安装包把这些后缀注册成了本应用的默认 Viewer，抢掉了系统原本的双击行为
- * （cmd/bat/ps1 直接运行、html 用浏览器、图片/PDF 用系统查看器等）。安装器的
- * fileAssociations 已收窄，这里为已安装过的机器做一次性修复：只要
- * HKCU\Software\Classes\<.ext> 的默认值指向本应用的 ProgID（open command 里
- * 含 Workbench.exe），就删掉该默认值，让系统关联回落到各自的原生行为。
- * 只删 (默认) 值，不动 OpenWithProgids——应用仍保留在“打开方式”候选里。
+ * ProgID 必须带应用命名空间。electron-builder 直接把 fileAssociations 的 name 当 ProgID
+ * 写进注册表，早期版本用了「Text File」「Config File」「Markdown Document」这类通用名，
+ * 任何同名 ProgID 都会互相覆盖 open command：后安装的赢，卸载任意一方又会带走另一方的关联。
  */
-export const NON_DEFAULT_ASSOCIATION_EXTENSIONS = ['js', 'jsx', 'mjs', 'cjs', 'py', 'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd', 'csv', 'tsv', 'html', 'htm', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp', 'tiff', 'tif', 'avif', 'pdf', 'mp4', 'webm', 'mov', 'mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a']
+export const PREVIEW_PROGID_PREFIX = 'yyc.workbench.preview'
 
-async function queryDefaultValue(key: string): Promise<string | null> {
+/** 与 electron-builder.yml 的 fileAssociations 保持一致：安装器合法注册的双击默认类型。 */
+export const INSTALLER_DEFAULT_EXTENSIONS = ['md', 'markdown', 'mdx', 'mdc', 'yscene']
+
+/**
+ * 只登记为「打开方式」候选、绝不改写 (默认) 值的后缀。
+ * 这些类型在系统里已有原生双击行为（cmd/bat/ps1 运行、html 用浏览器、图片/PDF 用查看器、
+ * txt/json/css 等用编辑器或记事本），在安装器里注册默认会直接改掉用户既有习惯。
+ * 早期版本正是把它们写成了默认关联，因此这份清单同时是历史修复清单（见 cleanup 脚本）。
+ */
+export const OPEN_WITH_ONLY_EXTENSIONS = [
+  'js',
+  'jsx',
+  'mjs',
+  'cjs',
+  'ts',
+  'tsx',
+  'vue',
+  'svelte',
+  'lua',
+  'proto',
+  'graphql',
+  'py',
+  'sh',
+  'bash',
+  'zsh',
+  'ps1',
+  'bat',
+  'cmd',
+  'go',
+  'rs',
+  'java',
+  'kt',
+  'kts',
+  'c',
+  'h',
+  'cpp',
+  'cc',
+  'cxx',
+  'hpp',
+  'cs',
+  'rb',
+  'php',
+  'swift',
+  'sql',
+  'json',
+  'jsonc',
+  'xml',
+  'yml',
+  'yaml',
+  'toml',
+  'ini',
+  'conf',
+  'env',
+  'css',
+  'scss',
+  'less',
+  'txt',
+  'log',
+  'csv',
+  'tsv',
+  'html',
+  'htm',
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'svg',
+  'ico',
+  'bmp',
+  'tiff',
+  'tif',
+  'avif',
+  'pdf',
+  'mp4',
+  'webm',
+  'mov',
+  'mp3',
+  'wav',
+  'flac',
+  'aac',
+  'ogg',
+  'm4a',
+]
+
+const MANIFEST_FILE = 'file-associations.v1.json'
+const MAINTENANCE_SCRIPT_SEGMENTS = ['script', 'installer', 'cleanup-file-associations.ps1']
+
+/** 已写入注册表的状态清单：避免每次启动重复写，并支持跨版本清理。 */
+export interface FileAssociationManifest {
+  exePath: string
+  progIdPrefix: string
+  extensions: string[]
+  /** 已执行过历史修复的 app 版本；同一版本只跑一次。 */
+  maintenanceVersion: string
+  updatedAt: number
+}
+
+export interface FileAssociationStep {
+  needsMaintenance: boolean
+  needsRegister: boolean
+  /** 上一版写过、这一版不再管理的后缀：需要把它们从 OpenWithProgids 里摘掉。 */
+  staleExtensions: string[]
+}
+
+function normalizeExtensions(extensions: readonly string[]): string[] {
+  return Array.from(new Set(extensions.map((extension) => extension.trim().toLowerCase()).filter(Boolean))).sort()
+}
+
+export function readFileAssociationManifest(manifestPath: string): FileAssociationManifest | null {
+  if (!existsSync(manifestPath)) return null
   try {
-    const { stdout } = await execFileAsync('reg.exe', ['query', key, '/ve'])
-    for (const line of stdout.split(/\r?\n/)) {
-      const match = line.match(/REG_SZ\s+(.+)$/)
-      if (match) return match[1].trim()
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf-8')) as Partial<FileAssociationManifest>
+    if (!parsed || typeof parsed !== 'object') return null
+    if (typeof parsed.exePath !== 'string') return null
+    const extensions = Array.isArray(parsed.extensions) ? parsed.extensions.filter((extension): extension is string => typeof extension === 'string') : []
+    return {
+      exePath: parsed.exePath,
+      progIdPrefix: typeof parsed.progIdPrefix === 'string' ? parsed.progIdPrefix : '',
+      extensions: normalizeExtensions(extensions),
+      maintenanceVersion: typeof parsed.maintenanceVersion === 'string' ? parsed.maintenanceVersion : '',
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
     }
-    return null
   } catch {
     return null
   }
 }
 
-async function repairExtensionAssociation(extension: string): Promise<void> {
-  const classKey = `HKCU\\Software\\Classes\\.${extension}`
-  const progId = await queryDefaultValue(classKey)
-  if (!progId) return
-  const openCommand = await queryDefaultValue(`HKCU\\Software\\Classes\\${progId}\\shell\\open\\command`)
-  if (!openCommand || !/workbench\.exe/i.test(openCommand)) return
-  await execFileAsync('reg.exe', ['delete', classKey, '/ve', '/f']).catch(() => undefined)
-}
-
-export function repairHijackedFileAssociations(): void {
-  if (process.platform !== 'win32') return
-  void (async () => {
-    for (const extension of NON_DEFAULT_ASSOCIATION_EXTENSIONS) {
-      await repairExtensionAssociation(extension).catch(() => undefined)
-    }
-  })()
+/** 纯函数：比对清单与目标状态，决定这次启动要不要修复 / 重注册。 */
+export function planFileAssociationSteps(previous: FileAssociationManifest | null, next: { exePath: string; appVersion: string; extensions: readonly string[] }): FileAssociationStep {
+  const target = normalizeExtensions(next.extensions)
+  if (!previous) {
+    return { needsMaintenance: true, needsRegister: true, staleExtensions: [] }
+  }
+  const staleExtensions = previous.extensions.filter((extension) => !target.includes(extension))
+  const exeChanged = previous.exePath !== next.exePath
+  const prefixChanged = previous.progIdPrefix !== PREVIEW_PROGID_PREFIX
+  const extensionsChanged = staleExtensions.length > 0 || target.some((extension) => !previous.extensions.includes(extension))
+  const versionChanged = previous.maintenanceVersion !== next.appVersion
+  return {
+    needsMaintenance: versionChanged,
+    // 换版本必须重新注册：安装器是「先跑旧版卸载器再安装」（electron-builder 的
+    // uninstallOldVersion），旧卸载器会把我们写在注册表里的 ProgID 与 OpenWithProgids
+    // 全删掉。只看 exe 路径 / 后缀清单的话，升级后「打开方式」候选就永久丢了。
+    needsRegister: versionChanged || exeChanged || prefixChanged || extensionsChanged,
+    staleExtensions,
+  }
 }
 
 function regString(value: string): string {
@@ -52,32 +168,123 @@ function regString(value: string): string {
 }
 
 /**
- * 把本应用注册为上述后缀「打开方式」的候选程序（不修改 (默认) 值，双击行为不变）。
- * NSIS 的 fileAssociations 做不到“只进候选、不抢默认”，因此走运行时 reg import：
- * 每个后缀写 Workbench.<ext> ProgID（open command 指向当前 exe）并追加到
- * HKCU\Software\Classes\<.ext>\OpenWithProgids。用户经“打开方式”选中后，
- * exe 以 "%1" 收到文件路径，argv 路由进文件预览（白名单仍含这些类型）。
+ * 生成「打开方式」候选的 .reg 内容：每个后缀写一个 yyc.workbench.preview.<ext> ProgID
+ * （open command 指向当前 exe）并追加到 <ext>\OpenWithProgids。
+ * 不写 .ext 的 (默认) 值，双击行为完全不变。
  */
-export function registerPreviewOpenWithCandidates(exePath: string): void {
+export function buildOpenWithRegistryFile(exePath: string, extensions: readonly string[]): string {
+  const lines = ['Windows Registry Editor Version 5.00', '']
+  for (const extension of normalizeExtensions(extensions)) {
+    const progId = `${PREVIEW_PROGID_PREFIX}.${extension}`
+    lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\${progId}]`, `@=${regString('Workbench 文件预览')}`, '')
+    lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\${progId}\\DefaultIcon]`, `@=${regString(`"${exePath}",0`)}`, '')
+    lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\${progId}\\shell\\open\\command]`, `@=${regString(`"${exePath}" "%1"`)}`, '')
+    lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\.${extension}\\OpenWithProgids]`, `"${progId}"=hex:`, '')
+  }
+  return lines.join('\r\n')
+}
+
+/** 删掉不再管理的后缀上残留的 OpenWithProgids 值（清单缩小、或改名换前缀时用）。 */
+export function buildStaleOpenWithRegistryFile(extensions: readonly string[], progIdPrefixes: readonly string[]): string {
+  const lines = ['Windows Registry Editor Version 5.00', '']
+  // 前缀不带尾点：旧版本用过 'Workbench.'，统一去掉后再拼接，否则会得到 'Workbench..txt'。
+  const prefixes = Array.from(new Set(progIdPrefixes.map((prefix) => prefix.replace(/\.+$/, '')).filter(Boolean)))
+  for (const extension of normalizeExtensions(extensions)) {
+    const section = `[HKEY_CURRENT_USER\\Software\\Classes\\.${extension}\\OpenWithProgids]`
+    const deletions = prefixes.map((prefix) => `"${prefix}.${extension}"=-`)
+    if (deletions.length === 0) continue
+    lines.push(section, ...deletions, '')
+  }
+  return lines.join('\r\n')
+}
+
+async function importRegistryFile(content: string, fileName: string): Promise<void> {
+  const file = path.join(os.tmpdir(), fileName)
+  try {
+    // reg.exe 只接受 UTF-16LE + BOM 的 .reg 文件。
+    const buffer = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${content}\r\n`, 'utf16le')])
+    await writeFile(file, buffer)
+    await execFileAsync('reg.exe', ['import', file])
+  } finally {
+    void unlink(file).catch(() => undefined)
+  }
+}
+
+async function runMaintenanceScript(options: { resourcesPath: string; exeName: string; uninstall: boolean }): Promise<string | null> {
+  const scriptPath = path.join(options.resourcesPath, ...MAINTENANCE_SCRIPT_SEGMENTS)
+  if (!existsSync(scriptPath)) return null
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-ExeName', options.exeName]
+  if (options.uninstall) args.push('-Uninstall')
+  const { stdout } = await execFileAsync('powershell.exe', args, { timeout: 60000, windowsHide: true })
+  return stdout.trim() || null
+}
+
+export interface EnsureFileAssociationsOptions {
+  /** 当前运行的可执行文件路径（packaged 下即 app.getPath('exe')）。 */
+  exePath: string
+  appVersion: string
+  /** app.getPath('userData')：清单文件的落地目录。 */
+  userDataPath: string
+  /** process.resourcesPath：维护脚本的查找根目录。 */
+  resourcesPath: string
+}
+
+/**
+ * 启动时的文件关联总入口（仅 packaged 调用，dev 不碰注册表）：
+ * 1. 每个版本跑一次历史修复（把旧版本抢走的默认关联还原）；
+ * 2. 只在 exe 路径 / 后缀清单变化时重写「打开方式」候选，不再每次启动都写；
+ * 3. 把清单缩小后残留的 OpenWithProgids 值摘掉。
+ */
+export async function ensureFileAssociations(options: EnsureFileAssociationsOptions): Promise<void> {
   if (process.platform !== 'win32') return
-  void (async () => {
-    const lines = ['Windows Registry Editor Version 5.00', '']
-    for (const extension of NON_DEFAULT_ASSOCIATION_EXTENSIONS) {
-      const progId = `Workbench.${extension}`
-      lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\${progId}]`, `@=${regString('Workbench 文件预览')}`, '')
-      lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\${progId}\\DefaultIcon]`, `@=${regString(`"${exePath}",0`)}`, '')
-      lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\${progId}\\shell\\open\\command]`, `@=${regString(`"${exePath}" "%1"`)}`, '')
-      lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\.${extension}\\OpenWithProgids]`, `"${progId}"=hex:`, '')
+  const manifestPath = path.join(options.userDataPath, MANIFEST_FILE)
+  const previous = readFileAssociationManifest(manifestPath)
+  const step = planFileAssociationSteps(previous, {
+    exePath: options.exePath,
+    appVersion: options.appVersion,
+    extensions: OPEN_WITH_ONLY_EXTENSIONS,
+  })
+
+  let maintenanceDone = previous?.maintenanceVersion === options.appVersion
+
+  if (step.needsMaintenance) {
+    const exeName = path.basename(options.exePath)
+    const summary = await runMaintenanceScript({
+      resourcesPath: options.resourcesPath,
+      exeName,
+      uninstall: false,
+    }).catch(() => null)
+    if (summary) {
+      console.info('[file-associations]', summary)
+      maintenanceDone = true
     }
-    const file = path.join(os.tmpdir(), 'workbench-open-with.reg')
-    try {
-      const buffer = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${lines.join('\r\n')}\r\n`, 'utf16le')])
-      await writeFile(file, buffer)
-      await execFileAsync('reg.exe', ['import', file])
-    } catch {
-      // 候选注册失败不影响任何主功能，静默即可。
-    } finally {
-      void unlink(file).catch(() => undefined)
-    }
-  })()
+  }
+
+  if (step.staleExtensions.length > 0) {
+    // 上一版写的值用它的前缀，改名时要能摘掉旧前缀的残留。
+    const legacyPrefixes = previous?.progIdPrefix ? [previous.progIdPrefix] : []
+    const content = buildStaleOpenWithRegistryFile(step.staleExtensions, [...legacyPrefixes, PREVIEW_PROGID_PREFIX])
+    await importRegistryFile(content, 'workbench-open-with-stale.reg').catch(() => undefined)
+  }
+
+  if (step.needsRegister) {
+    const content = buildOpenWithRegistryFile(options.exePath, OPEN_WITH_ONLY_EXTENSIONS)
+    await importRegistryFile(content, 'workbench-open-with.reg')
+  }
+
+  if (!step.needsRegister && !step.needsMaintenance) return
+
+  const nextManifest: FileAssociationManifest = {
+    exePath: options.exePath,
+    progIdPrefix: PREVIEW_PROGID_PREFIX,
+    extensions: normalizeExtensions(OPEN_WITH_ONLY_EXTENSIONS),
+    maintenanceVersion: maintenanceDone ? options.appVersion : (previous?.maintenanceVersion ?? ''),
+    updatedAt: Date.now(),
+  }
+  try {
+    await mkdir(path.dirname(manifestPath), { recursive: true })
+    await writeFile(manifestPath, JSON.stringify(nextManifest, null, 2), 'utf-8')
+  } catch {
+    // 清单写失败只会导致下次启动重跑一次，不影响任何主功能。
+  }
 }

@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, FileX2, Folder, FolderOpen, FolderX } from 'lucide-react'
 import { memo, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { NodeRendererProps, TreeApi } from 'react-arborist'
+import type { NodeApi, NodeRendererProps, TreeApi } from 'react-arborist'
 import { Tree } from 'react-arborist'
 import type { ProjectFileContentMatch, ProjectFileNode, ProjectFileNodeKind } from '../../../shared/types'
 import { FileIcon } from '../../components/FileIcon'
@@ -203,6 +203,20 @@ function getTreeChildren(item: ProjectFileNode): ProjectFileNode[] | null {
   if (item.children && item.children.length > 0) return item.children
   if (item.hasChildren) return [createPlaceholderNode(item)]
   return []
+}
+
+/**
+ * 下面两个取值函数必须待在模块级：react-arborist 把 Tree 的 props 直接当渲染器用
+ * （`renderNode = props.children`），传内联箭头会让 React 每帧把每一行当成不同组件类型，
+ * 整行 DOM 被卸载重建——行内 .code-tree-row 的 :hover 随之清零，
+ * hover 背景 transition 反复从透明淡入（流式高频重渲染时表现为行高亮闪烁）。
+ */
+function getNodeId(item: ProjectFileNode): string {
+  return item.relativePath
+}
+
+function getNoChildren(): ProjectFileNode[] | null {
+  return null
 }
 
 function centerTreeNodeInViewport(tree: TreeApi<ProjectFileNode>, relativePath: string): boolean {
@@ -885,6 +899,36 @@ export const CodeFileTree = memo(function CodeFileTree({
     [],
   )
 
+  // 行渲染器引用必须稳定（见 getNodeId 上的注释）：直接用内联箭头会每帧重挂所有行。
+  // deps 只用稳定值：t() 结果先落入字符串，props 里的回调由调用方保证稳定。
+  const unsavedHintText = t('codeWorkspace.unsavedChanges')
+  const renderTreeNode = useCallback(
+    (props: NodeRendererProps<ProjectFileNode>) => (
+      <FileTreeNodeRenderer
+        {...props}
+        activeRelativePath={activeRelativePath}
+        activeFileDirty={activeFileDirty}
+        unsavedHint={unsavedHintText}
+        flatFileListMode={flatFileListMode}
+        onRowClick={handleRowClick}
+        onOpenFileContextMenu={handleOpenFileContextMenu}
+        fileHoverCard={fileHoverCard}
+        locatedFolderPath={locatedFolderPath}
+        draggableNodes={draggableNodes}
+        nodeLookup={nodeLookup}
+      />
+    ),
+    [activeFileDirty, activeRelativePath, draggableNodes, fileHoverCard, flatFileListMode, handleOpenFileContextMenu, handleRowClick, locatedFolderPath, nodeLookup, unsavedHintText],
+  )
+  // 只读数量通知（§4.2）：只消费 length，不回写树、不存 NodeApi。
+  const handleTreeSelect = useCallback(
+    (selectedNodes: NodeApi<ProjectFileNode>[]) => {
+      onSelectedCountChange?.(selectedNodes.length)
+    },
+    [onSelectedCountChange],
+  )
+  const treeChildrenAccessor = flatFileListMode ? getNoChildren : getTreeChildren
+
   if (!hasNodes) {
     if (suppressEmptyState) return null
     return <div className="code-panel-empty text-xs text-[color:var(--color-muted-foreground)]">{t('codeFileTree.noFilesAvailable')}</div>
@@ -901,8 +945,8 @@ export const CodeFileTree = memo(function CodeFileTree({
           key={flatFileListMode ? 'code-file-tree-flat' : 'code-file-tree-nested'}
           ref={treeRef}
           data={nodes}
-          idAccessor={(item) => item.relativePath}
-          childrenAccessor={flatFileListMode ? () => null : getTreeChildren}
+          idAccessor={getNodeId}
+          childrenAccessor={treeChildrenAccessor}
           width={size.width}
           height={size.height}
           rowHeight={28}
@@ -916,26 +960,9 @@ export const CodeFileTree = memo(function CodeFileTree({
           disableDrop
           disableEdit
           disableMultiSelection
-          onSelect={(selectedNodes) => {
-            // 只读数量通知（§4.2）：只消费 length，不回写树、不存 NodeApi。
-            onSelectedCountChange?.(selectedNodes.length)
-          }}
+          onSelect={handleTreeSelect}
         >
-          {(props) => (
-            <FileTreeNodeRenderer
-              {...props}
-              activeRelativePath={activeRelativePath}
-              activeFileDirty={activeFileDirty}
-              unsavedHint={t('codeWorkspace.unsavedChanges')}
-              flatFileListMode={flatFileListMode}
-              onRowClick={handleRowClick}
-              onOpenFileContextMenu={handleOpenFileContextMenu}
-              fileHoverCard={fileHoverCard}
-              locatedFolderPath={locatedFolderPath}
-              draggableNodes={draggableNodes}
-              nodeLookup={nodeLookup}
-            />
-          )}
+          {renderTreeNode}
         </Tree>
       )}
       {contextMenu && contextMenuSnapshot && (

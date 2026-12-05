@@ -6,6 +6,7 @@ import { buildEmptyMemoryDocument, MEMORY_DIR_IGNORE_CONTENT, MEMORY_DIR_IGNORE_
 import type { LocalAgentChangeScope } from '../../../../shared/localAgent/types'
 import { RUN_TASK_CONFIG_DIR_NAME } from '../../../../shared/runTasks'
 import { AgentToolError } from '../path-utils'
+import type { LocalAgentAskUserOutcome } from '../protocol'
 import type { BuiltinToolResult } from './file-tools'
 
 /**
@@ -19,7 +20,7 @@ import type { BuiltinToolResult } from './file-tools'
 
 export interface MemoryToolContext {
   projectPath: string
-  askUser: (input: { questions: ApprovalQuestion[] }) => Promise<string[][] | null>
+  askUser: (input: { questions: ApprovalQuestion[] }) => Promise<LocalAgentAskUserOutcome | null>
   /** 测试与宿主可覆盖家目录；默认与记忆段一致（os.homedir()）。 */
   homeDir?: string
   /** 写前备份：记忆文件落盘前先入改动列表，用户可撤销。 */
@@ -81,7 +82,7 @@ export async function memorySaveTool(args: Record<string, unknown>, context: Mem
   if (scope === 'user') {
     // 用户记忆影响所有项目：必须由人点头。带上内容，让确认是有依据的。
     const preview = validation.body ? `${validation.title}\n${validation.body}` : validation.title
-    const answers = await context.askUser({
+    const outcome = await context.askUser({
       questions: [
         {
           question: `把下面这条写进用户记忆吗？它对所有项目生效。\n\n${preview}`,
@@ -89,7 +90,7 @@ export async function memorySaveTool(args: Record<string, unknown>, context: Mem
         },
       ],
     })
-    if (answers?.[0]?.[0] !== USER_MEMORY_APPROVE) {
+    if (outcome?.answers[0]?.[0] !== USER_MEMORY_APPROVE) {
       return {
         ok: true,
         summary: 'user memory write was declined',

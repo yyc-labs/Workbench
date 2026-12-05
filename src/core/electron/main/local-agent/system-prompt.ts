@@ -100,6 +100,7 @@ export async function buildLocalAgentSystemPrompt(
     '- Finish the planned edits before running checks, so each verification pass covers a whole batch of changes.',
     '- Verify with the smallest relevant checks: at most one type check and one test run per edit batch, and combine formatting with the style check in a single command. Never repeat a check that already passed unless you changed the code it covers.',
     '- Work in small, verifiable steps. Inspect files you touch and keep edits minimal and consistent with the existing style.',
+    '- Keep planning out of the visible reply: think, verify and draft in your reasoning, and write only the final answer into the message body. Never print a draft answer and then the same answer again in one reply, and never narrate tool calls ("Let me check…", "Now the answer structure:") in the body — between tool calls, stay silent unless the user must know something.',
     '- When the task is complete, answer with a concise summary of what changed and any follow-up the user should know. Reply in the user’s language.',
     '- If you cannot complete a step, explain the blocker instead of silently stopping.',
   ]

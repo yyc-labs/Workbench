@@ -176,8 +176,11 @@ export interface AgentQuestionAnswerDraft {
 }
 
 export interface AgentQuestionDraft {
+  /** 当前步骤：0..题数-1 是题目，等于题数时是末尾的「补充」步骤。 */
   index: number
   answers: AgentQuestionAnswerDraft[]
+  /** 补充步骤里单独写下的一句话：不属于任何一题，提交时随审批结果一起交给 Agent。 */
+  supplement?: string
 }
 
 function questionDraftKey(approvalId: string): string {
@@ -195,8 +198,10 @@ export function readAgentQuestionDraft(approvalId: string, questionCount: number
       selected: Array.isArray(answer?.selected) ? answer.selected.filter((item): item is string => typeof item === 'string') : [],
       draft: typeof answer?.draft === 'string' ? answer.draft : '',
     }))
-    const index = typeof parsed.index === 'number' && parsed.index >= 0 && parsed.index < questionCount ? parsed.index : 0
-    return { index, answers }
+    const index = typeof parsed.index === 'number' && parsed.index >= 0 && parsed.index <= questionCount ? parsed.index : 0
+    // 补充那句话与题数无关：只要是非空字符串就还原。
+    const supplement = typeof parsed.supplement === 'string' && parsed.supplement.trim() ? parsed.supplement : undefined
+    return { index, answers, ...(supplement === undefined ? {} : { supplement }) }
   } catch {
     return null
   }

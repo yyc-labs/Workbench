@@ -4,7 +4,7 @@ import { resolveCommandDecision } from '../../../../shared/localAgent/commandPol
 import type { LocalAgentChangeScope, LocalAgentCommandPolicy, LocalAgentLocale } from '../../../../shared/localAgent/types'
 import type { AgentExclusions } from '../file-ops'
 import { AgentToolError, resolveProjectCwd } from '../path-utils'
-import type { LocalAgentAppToolResult, LocalAgentRunCommandResult } from '../protocol'
+import type { LocalAgentAppToolResult, LocalAgentAskUserOutcome, LocalAgentRunCommandResult } from '../protocol'
 import { type BuiltinToolResult, executeFileTool } from './file-tools'
 import { type AgentImageAccess, MAX_BROWSER_SCREENSHOT_BYTES, MAX_BROWSER_SCREENSHOTS_PER_RUN, readImage } from './image-tools'
 import { memorySaveTool } from './memory-tools'
@@ -40,8 +40,8 @@ export interface LocalAgentToolContext {
   /** 命令实际使用的 shell 标签（pwsh / bash (WSL)），随审批卡与工具卡展示。 */
   shellLabel?: string
   requestApproval: (input: { command: string; cwd: string; timeoutSec: number; danger?: boolean; shell?: string }) => Promise<boolean>
-  /** 需求有歧义时经公共审批通道问用户，按顺序返回每题选中原文；跳过返回 null。 */
-  askUser: (input: { questions: ApprovalQuestion[] }) => Promise<string[][] | null>
+  /** 需求有歧义时经公共审批通道问用户，按顺序返回每题选中原文，另带用户单独写的一句补充；跳过返回 null。 */
+  askUser: (input: { questions: ApprovalQuestion[] }) => Promise<LocalAgentAskUserOutcome | null>
   /** Approved commands run in the main-process shell pool (one-shot fallback). */
   runCommand: (input: { command: string; cwdAbsolute: string; timeoutSec: number }) => Promise<LocalAgentRunCommandResult>
   /** app 工具在主进程执行（需求/转录/Git 服务在 main），worker 只负责转发。 */
@@ -115,8 +115,8 @@ async function askUserTool(args: Record<string, unknown>, context: LocalAgentToo
     if (options.length < 2) throw new AgentToolError('INVALID_ARGS', 'each question needs at least two choices')
     questions.push({ question, options: options.slice(0, 6), ...(item.multiple === true ? { multiple: true } : {}) })
   }
-  const answers = await context.askUser({ questions })
-  if (answers === null) {
+  const outcome = await context.askUser({ questions })
+  if (outcome === null) {
     return {
       ok: true,
       summary: 'the user skipped the questions',
@@ -124,12 +124,15 @@ async function askUserTool(args: Record<string, unknown>, context: LocalAgentToo
       data: { ok: true, answered: false, questions: questions.map((item) => item.question) },
     }
   }
-  const paired = questions.map((item, index) => ({ question: item.question, answer: answers[index] ?? [] }))
+  const paired = questions.map((item, index) => ({ question: item.question, answer: outcome.answers[index] ?? [] }))
+  // 补充说明不属于任何一题：结果里单开一行，不和某一题的答案混在一起。
+  const note = outcome.supplement
+  const answeredCount = paired.filter((item) => item.answer.length > 0).length
   return {
     ok: true,
-    summary: `user answered ${paired.length} question(s)`,
-    detail: paired.map((item) => `${item.question} → ${item.answer.length > 0 ? item.answer.join('、') : '(未答)'}`).join('\n'),
-    data: { ok: true, answered: true, answers: paired },
+    summary: note ? `user answered ${answeredCount}/${paired.length} question(s) and added a note` : `user answered ${paired.length} question(s)`,
+    detail: [...paired.map((item) => `${item.question} → ${item.answer.length > 0 ? item.answer.join('、') : '(未答)'}`), ...(note ? [`用户补充（不属于任何一题）：${note}`] : [])].join('\n'),
+    data: { ok: true, answered: true, answers: paired, ...(note ? { userNote: note } : {}) },
   }
 }
 

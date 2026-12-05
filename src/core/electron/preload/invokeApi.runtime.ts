@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron'
+import type { SystemToolId, SystemToolTestResult, SystemToolsDetection } from '../../shared/systemTools'
 import type { AiRuntimeProfile, ManagedProcessSnapshot, TerminalInventorySnapshot } from '../../shared/types'
 import { IPC } from '../main/ipc'
 
@@ -35,6 +36,10 @@ export function createRuntimeInvokeApi() {
     openPathTerminal: (folderPath: string, command?: string) => ipcRenderer.invoke(IPC.SHELL_OPEN_PATH_TERMINAL, folderPath, command),
 
     getInteractiveShellCommand: (useWsl: boolean) => ipcRenderer.invoke(IPC.SHELL_INTERACTIVE_SHELL, useWsl) as Promise<{ command: string; shellKind: string }>,
+
+    detectSystemTools: (options?: { refresh?: boolean }) => ipcRenderer.invoke(IPC.SYSTEM_TOOLS_DETECT, options) as Promise<SystemToolsDetection>,
+
+    testSystemTool: (id: SystemToolId) => ipcRenderer.invoke(IPC.SYSTEM_TOOLS_TEST, id) as Promise<SystemToolTestResult>,
 
     openSshTerminal: (payload: { host: string; port?: number; username: string; password?: string | null; route?: 'wsl' | 'windows' }) =>
       ipcRenderer.invoke(IPC.SHELL_OPEN_SSH_TERMINAL, payload) as Promise<{

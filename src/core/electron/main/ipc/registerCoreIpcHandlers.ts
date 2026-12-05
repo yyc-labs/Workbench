@@ -5,7 +5,7 @@ import { cleanupLegacyBrowserCaches, getBrowserDataMaintenanceInfo } from '../br
 import { describeAppCacheLocation, rememberAppCacheLocation } from '../cache-location'
 import { normalizeClaudeBashrcConfig, readClaudeBashrcConfig, writeClaudeBashrcConfig } from '../claude-bashrc'
 import { normalizeCodexConfig, readCodexSettings, resolveCodexEnvironmentScope, writeCodexSettings } from '../codex-config'
-import { loadConfig, updateConfig } from '../config'
+import { getPlaintextSecretMigrationInfo, loadConfig, migratePlaintextConfigSecrets, updateConfig } from '../config'
 import { detectProject } from '../detector'
 import { deleteDocLinkSecret, getDocLinkSecret, setDocLinkSecret } from '../doc-link-secret-store'
 import { IPC } from '../ipc'
@@ -130,6 +130,14 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
 
   ipcMain.handle(IPC.LEGACY_USER_DATA_MIGRATION_RUN, () => {
     return migrateLegacyUserData()
+  })
+
+  ipcMain.handle(IPC.PLAINTEXT_SECRET_MIGRATION_GET, () => {
+    return getPlaintextSecretMigrationInfo()
+  })
+
+  ipcMain.handle(IPC.PLAINTEXT_SECRET_MIGRATION_RUN, () => {
+    return migratePlaintextConfigSecrets()
   })
 
   ipcMain.handle(IPC.BROWSER_DATA_MAINTENANCE_GET, () => {

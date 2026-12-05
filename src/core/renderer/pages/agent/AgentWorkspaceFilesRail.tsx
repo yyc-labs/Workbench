@@ -1,5 +1,5 @@
 import { ArrowLeft, FolderOpen, FolderTree, RefreshCw, Search } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectFileNode, ProjectFileNodeKind } from '../../../shared/types'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
@@ -32,12 +32,24 @@ export type AgentWorkspaceFilesFocusRequest = {
 }
 
 /**
+ * useCodeTreePathActions 的入参必须是稳定引用：它会把入参派生成一整批右键 handler，
+ * 每次渲染换新会让 CodeFileTree 的 memo 失效，整棵文件树跟着无关渲染重渲染。
+ * 本页没有搜索视图/窄屏抽屉，这两个 setter 用模块级空实现即可。
+ */
+const NOOP_SET_ACTIVE_CONTENT_SEARCH_LOCATION = () => undefined
+const NOOP_SET_IS_EXPLORER_OPEN = () => undefined
+
+/**
  * 右 rail「工作区文件」：筛选框 + 文件树 + 只读预览（drill-in）。
  * 树与代码页完全同款：CodeFileTree + useProjectTreeExplorer 共享数据层 + useCodeTreePathActions
  * 完整右键动作（复制/zip/终端/脚本/按名搜索/定位）；预览同样复用代码页查看器，各类型自带工具按钮。
  * 白底栏 + 卡片承载，树常驻挂载，预览态只隐藏不卸载。
+ *
+ * memo 是必需的：对话流式每帧都会换掉 localAgentThreadTurns 引用并重渲染 AgentWorkspacePage，
+ * 本栏数据全来自文件树 hook、与流式内容无关，不拦一层就会每帧重建 arborist 可见节点、
+ * 重渲染全部行与行内 Tooltip，鼠标悬停的行 hover 高亮被反复打断（行高亮闪烁）。
  */
-export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest = null, onFocusConsumed }: AgentWorkspaceFilesRailProps) {
+export const AgentWorkspaceFilesRail = memo(function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest = null, onFocusConsumed }: AgentWorkspaceFilesRailProps) {
   const { t } = useI18n()
   const tree = useRequirementFileTree({ projectPath })
   const [query, setQuery] = useState('')
@@ -77,17 +89,31 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
   // 保证只在行号/定位令牌真正变化时换对象，否则每次渲染都会让预览重新跳回该行。
   const revealLineRequest = useMemo(() => (previewLine === null ? null : { line: previewLine, token: revealToken }), [previewLine, revealToken])
 
+  // openPreview 已用 useCallback 固定，这里再包一层：保持与 actions 入参签名一致且引用稳定。
+  const openPreviewOnly = useCallback(
+    (relativePath: string) => {
+      openPreview(relativePath)
+    },
+    [openPreview],
+  )
+  const openPreviewExcluded = useCallback(
+    (relativePath: string, nodeKind: ProjectFileNodeKind) => {
+      openPreview(relativePath, nodeKind)
+    },
+    [openPreview],
+  )
+
   const actions = useCodeTreePathActions({
     isNarrowViewport: false,
-    openContentSearchMatch: (relativePath) => openPreview(relativePath),
-    openFile: (relativePath) => openPreview(relativePath),
-    openExcludedEntry: (relativePath, nodeKind) => openPreview(relativePath, nodeKind),
-    openFileWithTreeLocate: (relativePath) => openPreview(relativePath),
+    openContentSearchMatch: openPreviewOnly,
+    openFile: openPreviewOnly,
+    openExcludedEntry: openPreviewExcluded,
+    openFileWithTreeLocate: openPreviewOnly,
     projectId,
     projectPath,
     selectionScopeKey,
-    setActiveContentSearchLocation: () => undefined,
-    setIsExplorerOpen: () => undefined,
+    setActiveContentSearchLocation: NOOP_SET_ACTIVE_CONTENT_SEARCH_LOCATION,
+    setIsExplorerOpen: NOOP_SET_IS_EXPLORER_OPEN,
   })
 
   useEffect(() => {
@@ -205,6 +231,41 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
     [requestLocateFolder, tree],
   )
 
+  // 树的行/右键回调全部固定引用：CodeFileTree 是 memo 组件，内联箭头会在每次渲染换新引用，
+  // 使 memo 失效并在流式增量下反复重建可见节点（行 hover 高亮跟着闪）。
+  const handleLocateNodeFolder = useCallback(
+    (relativePath: string) => {
+      void locateNodeFolderInTree(relativePath)
+    },
+    [locateNodeFolderInTree],
+  )
+  const handleCopyNodeToClipboard = useCallback(
+    (relativePath: string) => {
+      void actions.handleCopyTreeNodeToClipboard(relativePath)
+    },
+    [actions.handleCopyTreeNodeToClipboard],
+  )
+  const handleZipNodeFolder = useCallback(
+    (relativePath: string, nodeName: string, zipName?: string) => {
+      void actions.handleZipTreeNode(relativePath, nodeName, zipName)
+    },
+    [actions.handleZipTreeNode],
+  )
+  const handleCopyNodeZipToClipboard = useCallback(
+    (relativePath: string, nodeName: string) => {
+      void actions.handleCopyTreeNodeZipToClipboard(relativePath, nodeName)
+    },
+    [actions.handleCopyTreeNodeZipToClipboard],
+  )
+  // 预览头「文件树」弹卡里选行后直接回预览，不回预览器则等同普通打开。
+  const handlePickerSelectFile = useCallback(
+    (relativePath: string) => {
+      openPreview(relativePath)
+      setFileTreeOpen(false)
+    },
+    [openPreview],
+  )
+
   const visibleNodes = flatMode ? (searchNodes ?? []) : tree.nodes
   const hasContent = visibleNodes.length > 0
   const showLoading = !flatMode && !hasContent && (tree.status === 'loading' || tree.status === 'idle')
@@ -254,11 +315,9 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
             activeRelativePath={previewPath ?? ''}
             draggableNodes
             locateFolderRequest={locateFolderRequest}
-            onLocateNodeFolder={(relativePath) => {
-              void locateNodeFolderInTree(relativePath)
-            }}
+            onLocateNodeFolder={handleLocateNodeFolder}
             onSearchFoldersInFolder={actions.handleSearchFoldersInFolder}
-            onSelectFile={(relativePath) => openPreview(relativePath)}
+            onSelectFile={openPreviewOnly}
             onSelectExcluded={actions.handleSelectExcluded}
             onOpenNodeFolder={actions.handleOpenTreeNodeFolder}
             onOpenNodeTerminal={actions.handleOpenTreeNodeTerminal}
@@ -266,15 +325,9 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
             onCopyNodeRelativePath={actions.handleCopyTreeNodeRelativePath}
             onCopyNodeAbsolutePath={actions.handleCopyTreeNodeAbsolutePath}
             onCopyNodeRelativePathWithoutSlashes={actions.handleCopyTreeNodeRelativePathWithoutSlashes}
-            onCopyNodeToClipboard={(relativePath) => {
-              void actions.handleCopyTreeNodeToClipboard(relativePath)
-            }}
-            onZipNodeFolder={(relativePath, nodeName, zipName) => {
-              void actions.handleZipTreeNode(relativePath, nodeName, zipName)
-            }}
-            onCopyNodeZipToClipboard={(relativePath, nodeName) => {
-              void actions.handleCopyTreeNodeZipToClipboard(relativePath, nodeName)
-            }}
+            onCopyNodeToClipboard={handleCopyNodeToClipboard}
+            onZipNodeFolder={handleZipNodeFolder}
+            onCopyNodeZipToClipboard={handleCopyNodeZipToClipboard}
             onRunNodeScriptInSystemTerminal={actions.handleExecuteScriptInSystemTerminal}
             onRunNodeScriptInEmbeddedTerminal={actions.handleExecuteScriptInEmbeddedTerminal}
             onResolveNodeRunnableScript={actions.resolveTreeNodeRunnableScript}
@@ -393,14 +446,9 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
               activeRelativePath={previewPath}
               draggableNodes
               locateFolderRequest={locateFolderRequest}
-              onLocateNodeFolder={(relativePath) => {
-                void locateNodeFolderInTree(relativePath)
-              }}
+              onLocateNodeFolder={handleLocateNodeFolder}
               onSearchFoldersInFolder={actions.handleSearchFoldersInFolder}
-              onSelectFile={(relativePath) => {
-                openPreview(relativePath)
-                setFileTreeOpen(false)
-              }}
+              onSelectFile={handlePickerSelectFile}
               onSelectExcluded={actions.handleSelectExcluded}
               onOpenNodeFolder={actions.handleOpenTreeNodeFolder}
               onOpenNodeTerminal={actions.handleOpenTreeNodeTerminal}
@@ -408,15 +456,9 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
               onCopyNodeRelativePath={actions.handleCopyTreeNodeRelativePath}
               onCopyNodeAbsolutePath={actions.handleCopyTreeNodeAbsolutePath}
               onCopyNodeRelativePathWithoutSlashes={actions.handleCopyTreeNodeRelativePathWithoutSlashes}
-              onCopyNodeToClipboard={(relativePath) => {
-                void actions.handleCopyTreeNodeToClipboard(relativePath)
-              }}
-              onZipNodeFolder={(relativePath, nodeName, zipName) => {
-                void actions.handleZipTreeNode(relativePath, nodeName, zipName)
-              }}
-              onCopyNodeZipToClipboard={(relativePath, nodeName) => {
-                void actions.handleCopyTreeNodeZipToClipboard(relativePath, nodeName)
-              }}
+              onCopyNodeToClipboard={handleCopyNodeToClipboard}
+              onZipNodeFolder={handleZipNodeFolder}
+              onCopyNodeZipToClipboard={handleCopyNodeZipToClipboard}
               onRunNodeScriptInSystemTerminal={actions.handleExecuteScriptInSystemTerminal}
               onRunNodeScriptInEmbeddedTerminal={actions.handleExecuteScriptInEmbeddedTerminal}
               onResolveNodeRunnableScript={actions.resolveTreeNodeRunnableScript}
@@ -434,4 +476,4 @@ export function AgentWorkspaceFilesRail({ projectId, projectPath, focusRequest =
       <ProjectTreeActionOverlays projectPath={projectPath} actions={actions} onRevealDirectory={(relativePath) => void revealDirectoryInTree(relativePath)} onOpenFileFromSearch={(relativePath) => openPreview(relativePath)} />
     </section>
   )
-}
+})

@@ -20,7 +20,7 @@ import { DocLinkLibraryRepository } from './doc-link-library/docLinkLibraryRepos
 import { DocLinkLibrarySecretStore } from './doc-link-library/docLinkLibrarySecretStore'
 import { DocLinkLibraryService } from './doc-link-library/docLinkLibraryService'
 import { registerFileStreamHandler, registerFileStreamScheme } from './file-preview/file-stream-protocol'
-import { registerPreviewOpenWithCandidates, repairHijackedFileAssociations } from './file-preview/fileAssociationRepair'
+import { ensureFileAssociations } from './file-preview/fileAssociationRepair'
 import { FilePreviewOpenRequestStore, parseFilePreviewOpenRequest } from './file-preview/filePreviewOpenRequest'
 import { FilePreviewRepository } from './file-preview/filePreviewRepository'
 import { FilePreviewService } from './file-preview/filePreviewService'
@@ -952,10 +952,18 @@ app.whenReady().then(async () => {
   // 只有隐藏到托盘时系统通知才有意义：开始菜单快捷方式决定 toast 是否能弹横幅。
   ensureWindowsNotificationShortcut()
 
-  // 早期安装包抢注了 cmd/html/图片等的系统默认关联，启动时静默修复回原生行为；
-  // 同时把本应用注册为这些后缀「打开方式」的候选（不抢默认双击）。
-  repairHijackedFileAssociations()
-  if (app.isPackaged) registerPreviewOpenWithCandidates(app.getPath('exe'))
+  // 文件关联只登记「打开方式」候选，绝不抢系统默认双击；历史版本抢注过的默认关联
+  // 由维护脚本按版本还原一次。dev 环境完全不碰注册表。
+  if (app.isPackaged) {
+    void ensureFileAssociations({
+      exePath: app.getPath('exe'),
+      appVersion: app.getVersion(),
+      userDataPath: app.getPath('userData'),
+      resourcesPath: process.resourcesPath,
+    }).catch((error) => {
+      console.warn('[file-associations] Failed to update file associations.', error)
+    })
+  }
 
   const bootConfig = loadConfig()
   try {

@@ -2,6 +2,7 @@ import { spawn } from 'child_process'
 import { resolveWslVsCodeTarget } from '../shell/openers'
 import { toHostAccessiblePath } from '../host-path'
 import { wslBridge } from '../wsl-bridge'
+import { resolveSystemToolCommand } from '../system-tools/system-tool-resolver'
 import { DEFAULT_GIT_COMMAND_TIMEOUT_MS } from '../git/git-command'
 import type { StoragePlan, StoragePlanInput } from './capture-service'
 import { createTextPatch, applyTextPatch } from './delta'
@@ -39,7 +40,7 @@ function runGitBuffer(cwd: string, args: string[], deps: { getDefaultWslDistro: 
 
     let child: ReturnType<typeof spawn>
     try {
-      child = useWslGit ? spawn('wsl.exe', ['-d', wslTarget!.distro, '--cd', wslTarget!.linuxPath, 'git', ...args], { shell: false, stdio: ['ignore', 'pipe', 'pipe'] }) : spawn('git', args, { cwd: hostCwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] })
+      child = useWslGit ? spawn('wsl.exe', ['-d', wslTarget!.distro, '--cd', wslTarget!.linuxPath, 'git', ...args], { shell: false, stdio: ['ignore', 'pipe', 'pipe'] }) : spawn(resolveSystemToolCommand('git'), args, { cwd: hostCwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] })
     } catch {
       resolve(null)
       return

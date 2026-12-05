@@ -103,6 +103,8 @@ import type {
   LegacyUserDataMigrationResult,
   ManagedProcessSnapshot,
   MarkdownDocumentImageSaveResult,
+  PlaintextSecretMigrationInfo,
+  PlaintextSecretMigrationResult,
   ProcessInfo,
   ProcessPortInventory,
   ProjectDocxSourceResult,
@@ -245,6 +247,8 @@ export interface CoreElectronApi {
   getCacheLocationInfo: () => Promise<AppCacheLocationInfo>
   getLegacyUserDataMigrationInfo: () => Promise<LegacyUserDataMigrationInfo>
   migrateLegacyUserData: () => Promise<LegacyUserDataMigrationResult>
+  getPlaintextSecretMigrationInfo: () => Promise<PlaintextSecretMigrationInfo>
+  migratePlaintextSecrets: () => Promise<PlaintextSecretMigrationResult>
   getBrowserDataMaintenanceInfo: () => Promise<BrowserDataMaintenanceInfo>
   cleanupLegacyBrowserCaches: (rootPath?: string) => Promise<BrowserDataCleanupResult>
   getCodexEnvironmentScope: () => Promise<CodexEnvironmentScope>
@@ -613,6 +617,9 @@ export interface RuntimeElectronApi {
   openTerminal: (sessionName: string, statusHint?: string) => Promise<boolean>
   openPathTerminal: (folderPath: string, command?: string) => Promise<boolean>
   getInteractiveShellCommand: (useWsl: boolean) => Promise<{ command: string; shellKind: string }>
+  detectSystemTools: (options?: { refresh?: boolean }) => Promise<import('./systemTools').SystemToolsDetection>
+  /** 自检：跑一次探测参数（GUI 工具检查文件），返回退出码 / 版本行 / 失败类型。 */
+  testSystemTool: (id: import('./systemTools').SystemToolId) => Promise<import('./systemTools').SystemToolTestResult>
   openSshTerminal: (payload: OpenSshTerminalPayload) => Promise<OpenSshTerminalResult>
 }
 

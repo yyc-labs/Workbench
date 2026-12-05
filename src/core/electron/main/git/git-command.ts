@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { StringDecoder } from 'string_decoder'
 import { toHostAccessiblePath } from '../host-path'
 import { resolveWslVsCodeTarget } from '../shell/openers'
+import { resolveSystemToolCommand } from '../system-tools/system-tool-resolver'
 import { wslBridge } from '../wsl-bridge'
 import type { GitOutputLimitInfo } from '../../../shared/types'
 
@@ -199,7 +200,7 @@ export function createGitCommandRunner(deps: GitCommandRunnerDependencies) {
               shell: false,
               stdio: ['ignore', 'pipe', 'pipe'],
             })
-          : spawn('git', args, {
+          : spawn(resolveSystemToolCommand('git'), args, {
               cwd: hostCwd,
               shell: false,
               stdio: ['ignore', 'pipe', 'pipe'],

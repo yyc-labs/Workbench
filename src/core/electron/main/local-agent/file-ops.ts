@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { TextDecoder } from 'node:util'
 import { isLikelyBinaryByExtension } from '../project-file/shared'
+import { resolveSystemToolCommand } from '../system-tools/system-tool-resolver'
 import { gitWriteAllowed } from './file-access'
 import { AgentToolError, countTextLines, normalizeAgentRelativePath, sha256Bytes } from './path-utils'
 
@@ -592,7 +593,7 @@ export function buildRgSearchArgs(options: RgSearchArgsInput): string[] {
 
 function runRg(projectPath: string, args: string[]): Promise<string> {
   return new Promise<string>((resolve, reject) => {
-    execFile('rg', args, { cwd: projectPath, timeout: RG_TIMEOUT_MS, maxBuffer: RG_MAX_BUFFER, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(resolveSystemToolCommand('ripgrep'), args, { cwd: projectPath, timeout: RG_TIMEOUT_MS, maxBuffer: RG_MAX_BUFFER, windowsHide: true }, (error, stdout, stderr) => {
       if (!error) {
         resolve(stdout)
         return

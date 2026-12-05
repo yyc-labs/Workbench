@@ -41,45 +41,29 @@ win:
         - x64
 
 fileAssociations:
-  - ext: md
-    name: Markdown Document
+  # ProgID 必须全局唯一：electron-builder 直接把 name 当 ProgID 写入注册表。
+  # 早期版本用了「Markdown Document」「Text File」「Config File」这类通用名，会和其它
+  # 应用的同名 ProgID 互相覆盖 open command（后安装的赢、卸载带走对方的关联），
+  # 因此统一改用 yyc.workbench.* 命名空间。
+  #
+  # 只注册应用自身定位为编辑器的文档类型；其余类型（txt/json/css/图片等有系统原生
+  # 双击行为的）一律不进安装器，改由应用启动时登记到「打开方式」候选（见
+  # main/file-preview/fileAssociationRepair.ts），绝不改写这些后缀的 (默认) 值。
+  - ext: [md, markdown]
+    name: yyc.workbench.markdown
     description: Markdown document
     role: Editor
     icon: icon/Y.ico
-  - ext: markdown
-    name: Markdown Document
-    description: Markdown document
-    role: Editor
-    icon: icon/Y.ico
-  # 全局文件预览：只注册没有系统默认动作（或默认动作就是“用编辑器打开”）的类型。
-  # 可执行脚本（cmd/bat/ps1/sh…）、网页（html）、表格（csv）、图片/PDF/音视频等
-  # 有自己的原生双击行为（运行、浏览器、照片、播放器），不注册为默认关联；
-  # 应用启动时会把它们补进本应用的“打开方式”候选（见 fileAssociationRepair.ts），
-  # 且这类文件仍可在应用内预览（shared/filePreviewRules.ts 白名单不受影响）。
   - ext: [mdx, mdc]
-    name: Markdown Document
+    name: yyc.workbench.markdown-preview
     description: Markdown document (preview)
     role: Viewer
     icon: icon/Y.ico
-  - ext: [txt, log]
-    name: Text File
-    description: Text file preview
-    role: Viewer
-    icon: icon/Y.ico
-  - ext: [json, jsonc, xml, yml, yaml, toml, ini, conf, env]
-    name: Config File
-    description: Configuration file preview
-    role: Viewer
-    icon: icon/Y.ico
-  - ext: [css, scss, less]
-    name: Stylesheet
-    description: Stylesheet preview
-    role: Viewer
-    icon: icon/Y.ico
-  - ext: [ts, tsx, go, rs, java, kt, kts, c, h, cpp, cc, cxx, hpp, cs, rb, php, swift, sql, vue, svelte, lua, proto, graphql, yscene]
-    name: Source Code
-    description: Source code preview
-    role: Viewer
+  # 应用自有文档格式（YScene 场景文件），系统里没有其它程序能打开，理应归本应用。
+  - ext: [yscene]
+    name: yyc.workbench.yscene
+    description: YScene scene document
+    role: Editor
     icon: icon/Y.ico
 
 nsis:
@@ -88,3 +72,6 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: always
   createStartMenuShortcut: true
+  # 卸载时清理运行期写入的文件关联（ProgID / OpenWithProgids / 被抢的默认值）。
+  # electron-builder 只认识它自己写的 fileAssociations，运行期注册的必须显式清理。
+  include: script/installer/uninstaller.nsh

@@ -1,4 +1,6 @@
 import type { ApprovalEvent, ApprovalRequest } from '../../shared/approval/types'
+import type { AiProviderPreset } from '../../shared/aiProviderPresets'
+import type { SystemToolId } from '../../shared/systemTools'
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
 import type {
@@ -325,7 +327,9 @@ export interface AppState {
   setAiEnvironmentConfig: (aiEnvironment: NonNullable<AppConfig['aiEnvironment']>) => Promise<void>
   setRuntimeLauncherScript: (scriptPath: string) => Promise<void>
   setRuntimeKeepAliveOnQuit: (enabled: boolean) => Promise<void>
+  setSystemToolPath: (id: SystemToolId, path?: string) => Promise<void>
   setAiCommitConfig: (aiCommit: NonNullable<AppConfig['aiCommit']>) => Promise<void>
+  setAiProviderPresets: (presets: AiProviderPreset[]) => Promise<void>
   setAiRuntimeProfiles: (profiles: AiRuntimeProfile[], activeProfileId: string) => Promise<void>
   loadCodexSettings: () => Promise<CodexSettingsSnapshot>
   saveCodexSettings: (payload: CodexSettingsInput) => Promise<CodexSettingsSnapshot>
@@ -469,7 +473,7 @@ export interface AppState {
   updateLocalAgentQueuedMessage: (key: string, id: string, patch: Partial<LocalAgentQueuedMessage>) => void
   clearLocalAgentThread: () => void
   loadApprovals: () => Promise<ApprovalRequest[]>
-  respondApproval: (id: string, approved: boolean, remember?: boolean, answers?: string[][]) => Promise<boolean>
+  respondApproval: (id: string, approved: boolean, remember?: boolean, answers?: string[][], supplement?: string) => Promise<boolean>
   applyApprovalEvent: (event: ApprovalEvent) => void
   startAgentDemo: (input: StartAgentDemoInput) => void
   exitAgentDemo: () => void

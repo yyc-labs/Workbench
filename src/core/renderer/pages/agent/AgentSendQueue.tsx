@@ -1,5 +1,5 @@
 import { CornerUpLeft, Folder, GripVertical, Loader2, Pencil, RotateCcw, Trash2, X } from 'lucide-react'
-import { type ClipboardEvent, useEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import type { LocalAgentFileAttachment, LocalAgentImageAttachment } from '../../../shared/localAgent/types'
 import { Textarea } from '../../components/ui/textarea'
@@ -29,6 +29,33 @@ type AgentSendQueueProps = {
   onRetry?: (id: string) => void
   onEdit?: (id: string, patch: AgentQueuedMessageEditPatch) => void
   onMove?: (fromId: string, toId: string) => void
+}
+
+/**
+ * 队列消息正文：只占一行，超出即省略号；真溢出了才挂 Tooltip，悬浮看完整内容。
+ * 溢出判断靠 scrollWidth，不靠文本长度——宽度跟着面板宽度变时也准。
+ */
+function QueuePromptLine({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const [truncated, setTruncated] = useState(false)
+
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element) return
+    const measure = () => setTruncated(element.scrollWidth > element.clientWidth + 1)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [text])
+
+  return (
+    <Tooltip content={<span className="block whitespace-pre-wrap break-words">{text}</span>} disabled={!truncated} delayMs={140} interactive={false} className="w-full min-w-0">
+      <div ref={ref} className="w-full min-w-0 truncate text-[12px] leading-5 text-[color:var(--color-foreground)]">
+        {text}
+      </div>
+    </Tooltip>
+  )
 }
 
 /** 输入框上方的排队消息卡：消息内容即主体，动作常显；整行可点收起/展开，折叠开关在卡片顶部居中。 */
@@ -217,7 +244,7 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
   }
 
   return (
-    <section aria-label={t('localAgent.sendQueue.title')} className="group/queue mx-auto mb-2 w-full max-w-[720px]">
+    <section aria-label={t('localAgent.sendQueue.title')} className="group/queue w-full min-w-0">
       {items.length > 1 ? (
         <div className="mb-1.5 flex justify-center opacity-0 transition-opacity duration-150 group-hover/queue:opacity-100">
           <Tooltip content={t(collapsed ? 'localAgent.sendQueue.expand' : 'localAgent.sendQueue.collapse')} delayMs={120} interactive={false}>
@@ -383,7 +410,7 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
                     >
                       <GripVertical className="mt-0.5 h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)]/50 opacity-60 transition-opacity group-hover:opacity-100" strokeWidth={1.8} />
                       <div className="min-w-0 flex-1">
-                        <div className="line-clamp-2 text-[12px] leading-5 text-[color:var(--color-foreground)]">{item.prompt || t(item.attachments?.length ? 'localAgent.sendQueue.imageOnly' : 'localAgent.sendQueue.filesOnly')}</div>
+                        <QueuePromptLine text={item.prompt || t(item.attachments?.length ? 'localAgent.sendQueue.imageOnly' : 'localAgent.sendQueue.filesOnly')} />
                         {item.attachments?.length ? (
                           <div className="mt-1 flex gap-1">
                             {item.attachments.map((attachment) => (

@@ -34,7 +34,7 @@ import type { AgentExclusions } from './file-ops'
 import { type LlmChatMessage, type LlmChatResult, LlmRequestError, type LlmToolCall, requestChatCompletion } from './llm-client'
 import { appendPartialAssistantMessage } from './partial-message'
 import { AgentToolError } from './path-utils'
-import type { LocalAgentAppToolResult, LocalAgentRunCommandResult } from './protocol'
+import type { LocalAgentAppToolResult, LocalAgentAskUserOutcome, LocalAgentRunCommandResult } from './protocol'
 import { executeLocalAgentTool } from './tools'
 import type { BuiltinToolResult } from './tools/file-tools'
 import type { AgentImageAccess } from './tools/image-tools'
@@ -217,8 +217,8 @@ export interface ReactLoopOptions {
   prepareWrite: (input: { path: string; scope: LocalAgentChangeScope; backupContent: string | null }) => Promise<number>
   /** 本应用 local-agent 存储根目录：文件工具只读。 */
   localAgentStorageDir: string
-  /** 需求有歧义时向用户提问（可多题、可选多选）；按顺序返回每题选中原文，跳过返回 null。 */
-  askUser: (input: { questions: ApprovalQuestion[] }) => Promise<string[][] | null>
+  /** 需求有歧义时向用户提问（可多题、可选多选）；按顺序返回每题选中原文，另带用户单写的一句补充，跳过返回 null。 */
+  askUser: (input: { questions: ApprovalQuestion[] }) => Promise<LocalAgentAskUserOutcome | null>
   runCommand: (input: { command: string; cwdAbsolute: string; timeoutSec: number }) => Promise<LocalAgentRunCommandResult>
   callAppTool: (name: string, args: Record<string, unknown>) => Promise<LocalAgentAppToolResult>
   /** read_image 落盘（会话级附件）；缺失时该工具不可用。 */

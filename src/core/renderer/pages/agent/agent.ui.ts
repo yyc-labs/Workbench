@@ -87,6 +87,20 @@ export function isLocalAgentRunActive(status: LocalAgentRunStatus): boolean {
   return status === 'running' || status === 'waiting-approval' || status === 'retrying'
 }
 
+/**
+ * 一条用户消息是否是新一轮的开头：
+ * - 带自己 run 的消息一定是；
+ * - 不带 run 的消息（发送回显、队列消息）看当前这一轮是否还在跑：还在跑就是插进本轮的消息，
+ *   本轮已经结束则它必然是下一轮的开头。
+ * 后者不是细节：发送回显先于 run 落盘，若把回显当成插队消息，上一轮就不会在这里收尾，
+ * 改动大卡片会被跳过、新消息先占住卡片的位置，等 run 落盘后卡片再插回来，消息又往下跳。
+ */
+export function isLocalAgentTurnStart(messageHasOwnRun: boolean, currentTurnStatus: LocalAgentRunStatus | null | undefined): boolean {
+  if (messageHasOwnRun) return true
+  if (!currentTurnStatus) return false
+  return !isLocalAgentRunActive(currentTurnStatus)
+}
+
 export function isLocalAgentRunFinal(status: LocalAgentRunStatus): boolean {
   return status === 'success' || status === 'failed' || status === 'cancelled' || status === 'stalled'
 }

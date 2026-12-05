@@ -1,4 +1,5 @@
 import { spawnSync } from 'child_process'
+import { detectSystemTool, hasSystemTool } from '../system-tools/system-tool-resolver'
 
 export type WindowsShellKind = 'pwsh' | 'powershell' | 'cmd'
 export type WindowsPowerShellKind = Exclude<WindowsShellKind, 'cmd'>
@@ -83,7 +84,27 @@ function buildAutomationResolutionOrder(preferred: WindowsShellKind): WindowsShe
   }
 }
 
+// pwsh 的路径解析统一由 system-tool-resolver 负责（配置 → PATH → 常见安装位置）。
+
+/** 解析某类 shell 实际要执行的命令：pwsh 命中真实路径时用它，否则回退可执行名。 */
+function shellCommandFor(kind: WindowsShellKind, availability: WindowsShellAvailabilityResolver): string {
+  if (kind !== 'pwsh') return WINDOWS_SHELL_COMMANDS[kind]
+  // 调用方自定义了可用性判定（测试 / 诊断）时保持旧口径，不触发真实探测。
+  if (availability !== probeWindowsShellAvailability) return WINDOWS_SHELL_COMMANDS.pwsh
+  return detectSystemTool('pwsh').command
+}
+
+function resetWindowsShellCaches(): void {
+  availabilityCache.clear()
+  terminalResolutionCache.clear()
+  powerShellResolutionCache.clear()
+  automationResolutionCache.clear()
+}
+
 function probeWindowsShellAvailability(kind: WindowsShellKind): boolean {
+  // pwsh 走「配置 → PATH → 常见安装位置」三级探测，不再只依赖注册环境变量。
+  if (kind === 'pwsh') return hasSystemTool('pwsh')
+
   const cached = availabilityCache.get(kind)
   if (typeof cached === 'boolean') return cached
 
@@ -103,7 +124,7 @@ function resolveTerminalShellWith(preferredShell: string | undefined, availabili
     if (availability(kind)) {
       return {
         kind,
-        command: WINDOWS_SHELL_COMMANDS[kind],
+        command: shellCommandFor(kind, availability),
       }
     }
   }
@@ -120,7 +141,7 @@ function resolvePowerShellWith(preferredShell: string | undefined, availability:
     if (availability(kind)) {
       return {
         kind,
-        command: WINDOWS_SHELL_COMMANDS[kind],
+        command: shellCommandFor(kind, availability),
       }
     }
   }
@@ -137,7 +158,7 @@ function resolveAutomationShellWith(preferredShell: string | undefined, availabi
     if (availability(kind)) {
       return {
         kind,
-        command: WINDOWS_SHELL_COMMANDS[kind],
+        command: shellCommandFor(kind, availability),
       }
     }
   }
@@ -306,7 +327,8 @@ export function buildWindowsAutomationShellLaunch(
 export const WINDOWS_PWSH_REQUIRED_MESSAGE = 'PowerShell 7 (pwsh.exe) is required for Agent commands on Windows, but it was not found in PATH. Install PowerShell 7 or add pwsh.exe to PATH.'
 
 export function resolveWindowsPwshStrict(availability: WindowsShellAvailabilityResolver = probeWindowsShellAvailability): ResolvedWindowsPowerShell | null {
-  return availability('pwsh') ? { kind: 'pwsh', command: WINDOWS_SHELL_COMMANDS.pwsh } : null
+  if (!availability('pwsh')) return null
+  return { kind: 'pwsh', command: shellCommandFor('pwsh', availability) }
 }
 
 export function buildWindowsPwshLaunch(command: string, availability?: WindowsShellAvailabilityResolver): { shell: ResolvedWindowsPowerShell; args: string[] } | null {

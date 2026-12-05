@@ -54,7 +54,7 @@ export interface ApprovalRequestInput {
   shell?: string
 }
 
-export type ApprovalEvent = { kind: 'requested'; request: ApprovalRequest } | { kind: 'resolved'; id: string; approved: boolean; remember?: boolean; answers?: string[][] }
+export type ApprovalEvent = { kind: 'requested'; request: ApprovalRequest } | { kind: 'resolved'; id: string; approved: boolean; remember?: boolean; answers?: string[][]; supplement?: string }
 
 /** 审批结果：remember 表示请求方可在当前运行内记住该命令，后续同命令不再询问。 */
 export interface ApprovalDecision {
@@ -62,6 +62,8 @@ export interface ApprovalDecision {
   remember: boolean
   /** kind='question'：按提问顺序逐题回填，每项是该题选中的原文（单选 1 条、多选多条）。 */
   answers?: string[][]
+  /** kind='question'：用户额外补充的一句，不属于任何一题，单独交给 Agent。 */
+  supplement?: string
 }
 
 export interface ApprovalRespondRequest {
@@ -71,6 +73,8 @@ export interface ApprovalRespondRequest {
   remember?: boolean
   /** 仅 kind='question' 使用：按提问顺序逐题回填的选中原文。 */
   answers?: string[][]
+  /** 仅 kind='question' 使用：不属于任何一题的补充说明，空白视为没有。 */
+  supplement?: string
 }
 
 /** 演示用：只创建内存级审批请求，不执行任何命令。 */

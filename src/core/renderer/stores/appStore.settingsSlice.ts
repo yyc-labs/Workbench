@@ -20,7 +20,9 @@ export type SettingsActionsSlice = Pick<
   | 'setAiEnvironmentConfig'
   | 'setRuntimeLauncherScript'
   | 'setRuntimeKeepAliveOnQuit'
+  | 'setSystemToolPath'
   | 'setAiCommitConfig'
+  | 'setAiProviderPresets'
   | 'setAiRuntimeProfiles'
   | 'loadCodexSettings'
   | 'saveCodexSettings'
@@ -181,12 +183,38 @@ export const createSettingsActionsSlice: StateCreator<AppState, [], [], Settings
     }))
   },
 
+  setSystemToolPath: async (id, path) => {
+    const currentPaths = get().config.systemToolPaths ?? {}
+    const nextPaths: Record<string, string> = { ...currentPaths }
+    const normalized = typeof path === 'string' ? path.trim() : ''
+    if (normalized) nextPaths[id] = normalized
+    else delete nextPaths[id]
+    const updated = await window.electronAPI.setConfig({ systemToolPaths: nextPaths })
+    set((state) => ({
+      config: {
+        ...state.config,
+        systemToolPaths: updated.systemToolPaths,
+        windowsPwshPath: updated.windowsPwshPath,
+      },
+    }))
+  },
+
   setAiCommitConfig: async (aiCommit) => {
     const updated = await window.electronAPI.setConfig({ aiCommit })
     set((state) => ({
       config: {
         ...state.config,
         aiCommit: updated.aiCommit,
+      },
+    }))
+  },
+
+  setAiProviderPresets: async (presets) => {
+    const updated = await window.electronAPI.setConfig({ aiProviderPresets: presets })
+    set((state) => ({
+      config: {
+        ...state.config,
+        aiProviderPresets: updated.aiProviderPresets,
       },
     }))
   },

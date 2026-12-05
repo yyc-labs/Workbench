@@ -9,6 +9,7 @@ import { useI18n } from '../../i18n'
 import { isTmuxRuntimeMode } from '../../lib/runtimePresentation'
 import { composeRuntimeEntrypointConfig, composeWslEntrypointPath, createRuntimeEntrypointConfigFromPath, createWslRuntimeEntrypointConfig, isLikelyWslEntrypointPath, normalizeRuntimeEntrypointConfig, runtimeEntrypointConfigsToHistory, splitWslEntrypointPath } from '../../../shared/runtimeEntrypoint'
 import { SettingsAiRuntimeProfilesPanel } from './SettingsAiRuntimeProfilesPanel'
+import { SystemToolsCard } from './runtime/SystemToolsCard'
 import { RuntimeDiagnosticsCard } from './runtime/RuntimeDiagnosticsCard'
 import type { RuntimeDiagnosticsState } from './runtime/settingsRuntimeShared'
 import { RuntimeTerminalInventory } from './runtime/RuntimeTerminalInventory'
@@ -465,6 +466,8 @@ function SettingsRuntimePanel({ capability, aiEnvironment, onAiEnvironmentSave, 
           </span>
         </label>
       </div>
+
+      <SystemToolsCard capability={capability} />
 
       <RuntimeDiagnosticsCard diag={diag} loading={loading} onRunCheck={() => void runDiagnostics()} />
 

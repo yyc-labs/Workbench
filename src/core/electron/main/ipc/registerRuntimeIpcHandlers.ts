@@ -1,8 +1,11 @@
 import { ipcMain } from 'electron'
+import { isSystemToolId } from '../../../shared/systemTools'
 import type { AiRuntimeProfile, TerminalProcessInventory, TerminalStopAllResult } from '../../../shared/types'
 import { IPC } from '../ipc'
 import { openSshTerminal, openTerminalAtPath } from '../shell/openers'
 import { resolveInteractiveShellCommand } from '../shell/windows-shell'
+import { detectSystemTools } from '../system-tools/system-tool-resolver'
+import { testSystemTool } from '../system-tools/system-tool-tester'
 import { tmuxManager } from '../tmux-manager'
 import { getBootDistro, type RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
@@ -21,6 +24,16 @@ export function registerRuntimeIpcHandlers(deps: RegisterIpcHandlersDependencies
 
   ipcMain.handle(IPC.SHELL_INTERACTIVE_SHELL, async (_event, useWsl: boolean) => {
     return resolveInteractiveShellCommand(useWsl === true)
+  })
+
+  ipcMain.handle(IPC.SYSTEM_TOOLS_DETECT, async (_event, options?: { refresh?: boolean }) => {
+    return detectSystemTools(options)
+  })
+
+  // 自检会真跑一次 `--version`（或检查 GUI 工具的文件），因此不经缓存直出结果。
+  ipcMain.handle(IPC.SYSTEM_TOOLS_TEST, async (_event, id: unknown) => {
+    if (!isSystemToolId(id)) throw new Error('Unknown system tool id')
+    return testSystemTool(id)
   })
 
   ipcMain.handle(

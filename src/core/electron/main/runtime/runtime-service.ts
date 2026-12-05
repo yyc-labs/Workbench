@@ -10,6 +10,7 @@ import { loadConfig } from '../config'
 import type { ProcessManager } from '../runner'
 import { listRuntimeEntries as listRegistryRuntimeEntries, removeRuntimeEntry, setRuntimeEntry } from '../runtime-registry'
 import { tmuxManager } from '../tmux-manager'
+import { resolveSystemToolCommand } from '../system-tools/system-tool-resolver'
 
 type RuntimeStateChangedPayload = {
   reason: string
@@ -259,7 +260,7 @@ export function createRuntimeService(deps: RuntimeServiceDependencies) {
       if (!exists) return false
       const distro = getCapability()?.wslDistro || 'Ubuntu'
       return new Promise<boolean>((resolve) => {
-        const child = spawn('wt.exe', ['wsl', '-d', distro, '--', 'bash', '-c', `exec tmux attach-session -t '${sessionName}'`], {
+        const child = spawn(resolveSystemToolCommand('windows-terminal'), ['wsl', '-d', distro, '--', 'bash', '-c', `exec tmux attach-session -t '${sessionName}'`], {
           detached: true,
           stdio: 'ignore',
         })

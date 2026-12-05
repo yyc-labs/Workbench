@@ -25,7 +25,7 @@ import { resolveProjectShellTarget } from '../command-runner'
 import type { LocalAgentDiagnosticEntry } from '../diagnostics'
 import { LlmRequestError } from '../llm-client'
 import { sha256Text } from '../path-utils'
-import type { LocalAgentAppToolResult, LocalAgentImageLimitUpdate, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from '../protocol'
+import type { LocalAgentAppToolResult, LocalAgentAskUserOutcome, LocalAgentImageLimitUpdate, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from '../protocol'
 import { type LocalAgentSubagentRequest, type LocalAgentSubagentResult, runLocalAgentLoop } from '../react-loop'
 import { createLocalAgentRunRepository } from '../run-repository'
 import { buildLocalAgentSystemPrompt, readProjectAgentsMd } from '../system-prompt'
@@ -398,7 +398,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         if (run.abort.signal.aborted) onAbort()
         else run.abort.signal.addEventListener('abort', onAbort, { once: true })
       })
-      await journal('approval.result', { approvalId: approval.id, kind: approval.kind, approved: decision.approved, remember: decision.remember, answers: decision.answers ?? null })
+      await journal('approval.result', { approvalId: approval.id, kind: approval.kind, approved: decision.approved, remember: decision.remember, answers: decision.answers ?? null, supplement: decision.supplement ?? null })
       if (run.summary.pendingApproval?.id === approval.id) run.summary.pendingApproval = undefined
       emit({ kind: 'approval-resolved', projectId, runId, approvalId: approval.id, approved: decision.approved })
       // 并行子 Agent 可能同时挂起多个审批：还有未决项时保持 waiting-approval。
@@ -454,8 +454,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         return decision.approved
       }
 
-      /** 需求有歧义时把选择权交回用户：按提问顺序返回每题选中的原文，跳过或取消返回 null。 */
-      const askUser = async (input: { questions: ApprovalQuestion[] }): Promise<string[][] | null> => {
+      /** 需求有歧义时把选择权交回用户：按提问顺序返回每题选中的原文，以及单独写的一句补充；跳过或取消返回 null。 */
+      const askUser = async (input: { questions: ApprovalQuestion[] }): Promise<LocalAgentAskUserOutcome | null> => {
         const decision = await awaitDecision({
           id: randomUUID(),
           source: 'local-agent',
@@ -467,7 +467,9 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           context: approvalContext,
           questions: input.questions,
         })
-        return decision.approved ? (decision.answers ?? null) : null
+        if (!decision.approved) return null
+        const supplement = decision.supplement?.trim() ?? ''
+        return { answers: decision.answers ?? [], supplement: supplement || null }
       }
 
       return { requestApproval, requestFileWrite, askUser }
@@ -943,12 +945,12 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     return true
   }
 
-  function resolveApproval(approvalId: string, approved: boolean, remember = false, answers?: string[][]): boolean {
+  function resolveApproval(approvalId: string, approved: boolean, remember = false, answers?: string[][], supplement?: string): boolean {
     for (const run of runs.values()) {
       const pending = run.approvals.get(approvalId)
       if (!pending) continue
       run.approvals.delete(approvalId)
-      pending.resolve({ approved, remember: approved && remember, ...(answers !== undefined ? { answers } : {}) })
+      pending.resolve({ approved, remember: approved && remember, ...(answers !== undefined ? { answers } : {}), ...(supplement ? { supplement } : {}) })
       return true
     }
     return false

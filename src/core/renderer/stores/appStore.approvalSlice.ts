@@ -14,8 +14,9 @@ export const createApprovalSlice: StateCreator<AppState, [], [], ApprovalSlice> 
     return requests
   },
 
-  respondApproval: async (id, approved, remember, answers) => {
-    const ok = await window.electronAPI.respondApproval({ id, approved, remember: approved && remember === true, ...(answers !== undefined ? { answers } : {}) })
+  respondApproval: async (id, approved, remember, answers, supplement) => {
+    const note = supplement?.trim()
+    const ok = await window.electronAPI.respondApproval({ id, approved, remember: approved && remember === true, ...(answers !== undefined ? { answers } : {}), ...(note ? { supplement: note } : {}) })
     if (ok) {
       set((state) => ({ approvalRequests: state.approvalRequests.filter((request) => request.id !== id) }))
     }

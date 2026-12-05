@@ -2,7 +2,7 @@ import { Bot, Boxes, Cpu, Database, Globe2, Library, RadioTower, ScrollText, Set
 import { useEffect, useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { getCodexScopeCacheKey, resolveCodexScopeDescriptor } from '../../shared/codexScope'
-import type { AppCacheLocationConfig, AppCacheLocationInfo, AppLocale, BrowserDataCleanupResult, BrowserDataMaintenanceInfo, CloseWindowBehavior, LaunchOnLoginDisplayMode, LegacyUserDataMigrationInfo, ProjectFileExclusionsConfig } from '../../shared/types'
+import type { AppCacheLocationConfig, AppCacheLocationInfo, AppLocale, BrowserDataCleanupResult, BrowserDataMaintenanceInfo, CloseWindowBehavior, LaunchOnLoginDisplayMode, LegacyUserDataMigrationInfo, PlaintextSecretMigrationInfo, PlaintextSecretMigrationResult, ProjectFileExclusionsConfig } from '../../shared/types'
 import { AppRouteHeader } from '../components/AppRouteHeader'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Input } from '../components/ui/input'
@@ -88,6 +88,10 @@ export function SettingsPage() {
   const [legacyUserDataMigrationInfo, setLegacyUserDataMigrationInfo] = useState<LegacyUserDataMigrationInfo | null>(null)
   const [legacyUserDataMigrationAction, setLegacyUserDataMigrationAction] = useState(false)
   const [legacyUserDataMigrationError, setLegacyUserDataMigrationError] = useState<string | null>(null)
+  const [plaintextSecretMigrationInfo, setPlaintextSecretMigrationInfo] = useState<PlaintextSecretMigrationInfo | null>(null)
+  const [plaintextSecretMigrationAction, setPlaintextSecretMigrationAction] = useState(false)
+  const [plaintextSecretMigrationResult, setPlaintextSecretMigrationResult] = useState<PlaintextSecretMigrationResult | null>(null)
+  const [plaintextSecretMigrationError, setPlaintextSecretMigrationError] = useState<string | null>(null)
   const [legacyMigrationConfirmText, setLegacyMigrationConfirmText] = useState('')
   const [confirmDialog, setConfirmDialog] = useState<SettingsConfirmDialogState | null>(null)
   const route = resolveSettingsRoute(sectionParam)
@@ -135,6 +139,21 @@ export function SettingsPage() {
       })
       .catch(() => {
         if (!canceled) setLegacyUserDataMigrationInfo(null)
+      })
+    return () => {
+      canceled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    let canceled = false
+    window.electronAPI
+      .getPlaintextSecretMigrationInfo()
+      .then((info) => {
+        if (!canceled) setPlaintextSecretMigrationInfo(info)
+      })
+      .catch(() => {
+        if (!canceled) setPlaintextSecretMigrationInfo(null)
       })
     return () => {
       canceled = true
@@ -270,6 +289,29 @@ export function SettingsPage() {
     setLegacyMigrationConfirmText('')
     setLegacyUserDataMigrationError(null)
     setConfirmDialog({ type: 'migration-confirm' })
+  }
+
+  /** 手动把 config.json 里残留的明文密钥搬进系统加密库（不在启动时自动跑）。 */
+  const handleMigratePlaintextSecrets = async () => {
+    setPlaintextSecretMigrationAction(true)
+    setPlaintextSecretMigrationError(null)
+    setPlaintextSecretMigrationResult(null)
+    try {
+      const result = await window.electronAPI.migratePlaintextSecrets()
+      if (result.error) {
+        setPlaintextSecretMigrationError(t('settings.dataCache.secretEncryptionFailed'))
+        return
+      }
+      setPlaintextSecretMigrationResult(result)
+      setPlaintextSecretMigrationInfo({
+        pendingCount: result.remainingCount,
+        encryptionAvailable: result.encryptionAvailable,
+      })
+    } catch (error) {
+      setPlaintextSecretMigrationError(toErrorMessage(error))
+    } finally {
+      setPlaintextSecretMigrationAction(false)
+    }
   }
 
   const handleSelectCustomCacheDirectory = async () => {
@@ -518,6 +560,10 @@ export function SettingsPage() {
                   legacyUserDataMigrationInfo={legacyUserDataMigrationInfo}
                   legacyUserDataMigrationAction={legacyUserDataMigrationAction}
                   legacyUserDataMigrationError={legacyUserDataMigrationError}
+                  plaintextSecretMigrationInfo={plaintextSecretMigrationInfo}
+                  plaintextSecretMigrationAction={plaintextSecretMigrationAction}
+                  plaintextSecretMigrationResult={plaintextSecretMigrationResult}
+                  plaintextSecretMigrationError={plaintextSecretMigrationError}
                   onCacheLocationChange={handleCacheLocationChange}
                   onRestartApp={handleRestartApp}
                   onSelectCustomCacheDirectory={handleSelectCustomCacheDirectory}
@@ -525,6 +571,7 @@ export function SettingsPage() {
                   onOpenCurrentBrowserDataDirectory={handleOpenCurrentBrowserDataDirectory}
                   onOpenOldBrowserDataDirectory={handleOpenOldBrowserDataDirectory}
                   onMigrateLegacyUserData={handleOpenLegacyMigrationConfirm}
+                  onMigratePlaintextSecrets={handleMigratePlaintextSecrets}
                 />
               )}
               {section === 'logs' && (

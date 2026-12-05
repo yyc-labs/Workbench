@@ -204,7 +204,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
         void dependencies.approvals.request(approval).then((decision) => {
           handle.approvals.delete(approval.id)
           try {
-            handle.child.postMessage({ type: 'approval-response', approvalId: approval.id, approved: decision.approved, remember: decision.remember, answers: decision.answers } satisfies LocalAgentMainToWorker)
+            handle.child.postMessage({ type: 'approval-response', approvalId: approval.id, approved: decision.approved, remember: decision.remember, answers: decision.answers, supplement: decision.supplement } satisfies LocalAgentMainToWorker)
           } catch {
             // worker 已退出：审批结果无人接收也无副作用。
           }
