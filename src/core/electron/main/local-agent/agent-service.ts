@@ -57,6 +57,7 @@ import { requestChatCompletion } from './llm-client'
 import { sha256Text } from './path-utils'
 import { planPromptDispatch } from './prompt-dispatch'
 import type { LocalAgentAgentsMdDelivery, LocalAgentAppToolExecutor, LocalAgentPromptPlan, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from './protocol'
+import { resolveApiKey } from './providers/shared'
 import { findRunnableQueueIndex } from './run-queue'
 import { createLocalAgentRunRepository } from './run-repository'
 import { migrateLegacyLocalAgentStorage } from './storage-migration'
@@ -745,6 +746,9 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     if (!model) return { ok: false, error: 'Configure a local Agent model first.' }
     if (model.enabled === false) return { ok: false, error: 'This Agent model is disabled.' }
     if (!model.baseUrl.trim() || !model.model.trim()) return { ok: false, error: 'Model base URL or model name is missing.' }
+    // 没有密钥就不要发请求：否则会发出不带 Authorization 头的裸请求，服务端只回一个含糊的 401.，
+    // 用户看到的是“报错”而不是“去设置里填密钥”。
+    if (!resolveApiKey(model)) return { ok: false, error: `API Key is missing for Agent model “${model.name}”. Add it in Settings → Local Agent.` }
     const prompt = request.prompt.trim()
     const sourceAttachments = Array.isArray(request.attachments) ? request.attachments : []
     const sourceFiles = Array.isArray(request.files) ? request.files : []

@@ -3,11 +3,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 
 /**
- * 应用级密钥库：所有需要持久化的密钥都经 Electron safeStorage（Windows 上是 DPAPI）
- * 加密后落盘为 base64，明文只存在于内存和渲染层展示（“只有在应用里看才是正常的”）。
+ * 应用级密钥库（**存量兼容，仅作为迁移来源**）。
  *
- * 与 doc-link-secret-store.ts 的差别：这里是按逻辑键存放的通用键值库，
- * 键由 config-secrets.ts 的 CONFIG_SECRET_KEYS 生成。
+ * 历史设计：密钥经 Electron safeStorage（Windows 上是 DPAPI）加密后落在 userData/secrets.v1.json。
+ * 已废弃的原因：实测同一台机器、同一个 Windows 用户下，safeStorage 的密文只有写出它的那个
+ * 可执行体解得开 —— dev 的 electron.exe 与安装版的 Workbench.exe 互相解不开，于是“谁最后保存，
+ * 另一侧就永远读不到密钥”，表现为设置里密钥为空 + 服务端 401 No API-key provided。
+ *
+ * 现在密钥的落点是 config.json 里的 secretVault（见 secret-vault.ts），本模块只在启动时被读一次、
+ * 把还能解开的旧密文升级进新的密文槽位；不要再用它写新数据。
  */
 
 type SecretRecord = {
@@ -90,6 +94,9 @@ export function readSecretMap(): Record<string, string> {
 /**
  * 写入/更新密钥（merge 语义：只增改不删除，避免误删导致密钥永久丢失）。
  * 值未变化的条目不会重新加密写盘。
+ *
+ * @deprecated 新代码不要再用：密钥现在写在 config.json 的 secretVault 里（见 secret-vault.ts）。
+ * 保留仅为存量密钥库兼容与单测覆盖。
  */
 export function writeSecretMap(entries: Record<string, string>): void {
   if (!isSecretStoreAvailable()) return
@@ -115,6 +122,23 @@ export function writeSecretMap(entries: Record<string, string>): void {
 }
 
 /**
+ * 旧密钥库里「有密文、但本应用身份解不开」的键：换安装路径 / 换构建跑过之后会出现。
+ * 这些密钥只能重填，UI 用它提示条数。
+ */
+export function readSecretMapLockedKeys(): string[] {
+  if (!isSecretStoreAvailable()) return []
+  const locked: string[] = []
+  for (const [key, record] of Object.entries(readStore())) {
+    try {
+      decryptSecret(record.ciphertext)
+    } catch {
+      locked.push(key)
+    }
+  }
+  return locked
+}
+
+/**
  * 删除指定密钥（用户主动清空某些字段时用）。不存在的键会被忽略，一次写盘。
  */
 export function removeSecrets(keys: readonly string[]): void {
@@ -122,7 +146,7 @@ export function removeSecrets(keys: readonly string[]): void {
   const store = readStore()
   let changed = false
   for (const key of keys) {
-    if (!Object.prototype.hasOwnProperty.call(store, key)) continue
+    if (!Object.hasOwn(store, key)) continue
     delete store[key]
     changed = true
   }

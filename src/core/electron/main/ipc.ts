@@ -162,6 +162,8 @@ export const IPC = {
   LEGACY_USER_DATA_MIGRATION_RUN: 'legacy-user-data-migration:run',
   PLAINTEXT_SECRET_MIGRATION_GET: 'plaintext-secret-migration:get',
   PLAINTEXT_SECRET_MIGRATION_RUN: 'plaintext-secret-migration:run',
+  SECRET_RECOVERY_GET: 'secret-recovery:get',
+  SECRET_RECOVERY_RUN: 'secret-recovery:run',
   BROWSER_DATA_MAINTENANCE_GET: 'browser-data-maintenance:get',
   BROWSER_DATA_MAINTENANCE_CLEANUP: 'browser-data-maintenance:cleanup',
   CODEX_SCOPE_GET: 'codex-scope:get',

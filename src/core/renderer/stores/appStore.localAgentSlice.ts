@@ -67,6 +67,28 @@ function isFinalStatus(status: LocalAgentRunStatus): boolean {
   return status === 'success' || status === 'failed' || status === 'cancelled' || status === 'undone' || status === 'stalled'
 }
 
+/** 终态之外还会继续产出（工具/正文还在流式）的状态：重拉线程前要先确认没有这类轮次在跑。 */
+function isActiveStatus(status: LocalAgentRunStatus): boolean {
+  return status === 'running' || status === 'waiting-approval' || status === 'retrying'
+}
+
+/**
+ * 一轮跑完后重拉当前会话的防抖窗口：终态事件可能连着来（失败→重试收尾、队列接续），
+ * 合并成一次磁盘读取即可。
+ */
+const THREAD_REFRESH_DEBOUNCE_MS = 120
+
+/** 全局只留一条待执行的重拉任务：同一时刻在看的会话也只有一个。 */
+let threadRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleThreadRefresh(refresh: () => void): void {
+  if (threadRefreshTimer !== null) clearTimeout(threadRefreshTimer)
+  threadRefreshTimer = setTimeout(() => {
+    threadRefreshTimer = null
+    refresh()
+  }, THREAD_REFRESH_DEBOUNCE_MS)
+}
+
 function patchSummary(summary: LocalAgentRunSummary, patch: Partial<LocalAgentRunSummary>): LocalAgentRunSummary {
   return { ...summary, ...patch }
 }
@@ -340,6 +362,23 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
   },
 
   applyLocalAgentEvent: (event) => {
+    // 一轮跑完就重拉一次正在看的会话：改动明细只落在磁盘（状态事件只带 changeCount），
+    // 不重拉的话对话末尾的改动大卡片要等下一次发送触发 loadLocalAgentThread 才补出来，
+    // 那一轮结束时卡片是缺席的。
+    if (event.kind === 'status' && isFinalStatus(event.status)) {
+      const threadId = event.threadId ?? event.runId
+      const key = localAgentThreadKey(event.projectId, threadId)
+      if (get().localAgentThreadKey === key) {
+        scheduleThreadRefresh(() => {
+          const state = get()
+          // 期间切换了会话（或离开页面清空了线程）：这次重拉已经没有意义。
+          if (state.localAgentThreadKey !== key) return
+          // 队列里的下一轮已经开跑：让它自己的终态收尾，别用磁盘快照盖掉正在流式的内容。
+          if (state.localAgentThreadTurns.some((turn) => isActiveStatus(turn.summary.status))) return
+          void state.loadLocalAgentThread(event.projectId, threadId).catch(() => undefined)
+        })
+      }
+    }
     set((state) => {
       const threadProjectId = state.localAgentThreadTurns[0]?.summary.projectId ?? null
       const threadMatches = threadProjectId === event.projectId

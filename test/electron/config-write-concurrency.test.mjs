@@ -88,8 +88,16 @@ test('用例 19：configRecovery 一致性——序列化永不含该字段、�
 
   // flush 后读盘内容与 loadConfig() 剔除该运行时字段后深度相等。
   // 内存对象可能含显式 undefined 值键，JSON.stringify 会跳过——内存侧同样走 JSON round-trip 才是序列化输出语义。
-  const { configRecovery: _configRecovery, ...memory } = mod.loadConfig()
-  assert.deepStrictEqual(onDisk, JSON.parse(JSON.stringify(memory)))
+  // 密钥字段例外：磁盘恒为「密钥清空 + secretVault 密文槽位」，所以拿 scrubConfigSecrets 的口径对比。
+  const { scrubConfigSecrets } = loadTsModule('src/core/electron/main/config-secrets.ts')
+  const { configRecovery: _configRecovery, secretVault: vault, ...memory } = mod.loadConfig()
+  const { secretVault: _diskVault, ...onDiskWithoutVault } = onDisk
+  assert.deepStrictEqual(onDiskWithoutVault, JSON.parse(JSON.stringify(scrubConfigSecrets(memory))))
+  // 没有密钥时槽位是空对象；有密钥时槽位里只能是 v1: 密文，绝不能出现明文。
+  assert.equal(typeof (vault ?? {}), 'object')
+  for (const [key, value] of Object.entries(onDisk.secretVault ?? {})) {
+    assert.ok(typeof value === 'string' && value.startsWith('v1:'), `secretVault[${key}] must be ciphertext`)
+  }
 })
 
 test('commitConfig 语义：返回即提交成功，磁盘写入由协调器防抖合并', async () => {

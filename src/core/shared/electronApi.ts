@@ -143,6 +143,8 @@ import type {
   RuntimeDiagnostics,
   RuntimeEntry,
   RuntimeSessionInfo,
+  SecretRecoveryInfo,
+  SecretRecoveryResult,
   Skill,
   SkillCategory,
   SkillCreateCategoryPayload,
@@ -249,6 +251,8 @@ export interface CoreElectronApi {
   migrateLegacyUserData: () => Promise<LegacyUserDataMigrationResult>
   getPlaintextSecretMigrationInfo: () => Promise<PlaintextSecretMigrationInfo>
   migratePlaintextSecrets: () => Promise<PlaintextSecretMigrationResult>
+  getSecretRecoveryInfo: () => Promise<SecretRecoveryInfo>
+  recoverSecrets: () => Promise<SecretRecoveryResult>
   getBrowserDataMaintenanceInfo: () => Promise<BrowserDataMaintenanceInfo>
   cleanupLegacyBrowserCaches: (rootPath?: string) => Promise<BrowserDataCleanupResult>
   getCodexEnvironmentScope: () => Promise<CodexEnvironmentScope>

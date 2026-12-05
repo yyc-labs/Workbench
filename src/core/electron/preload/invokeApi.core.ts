@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import { clipboard, ipcRenderer, webUtils } from 'electron'
+import type { TaskbarBadgePayload } from '../../shared/electronApi'
 import type {
   AgentHookEnvelope,
   AgentHookGatewayStatus,
@@ -20,9 +21,10 @@ import type {
   LegacyUserDataMigrationResult,
   PlaintextSecretMigrationInfo,
   PlaintextSecretMigrationResult,
+  SecretRecoveryInfo,
+  SecretRecoveryResult,
   TranscriptCaptureInitialText,
 } from '../../shared/types'
-import type { TaskbarBadgePayload } from '../../shared/electronApi'
 import { IPC } from '../main/ipc'
 
 export function createCoreInvokeApi() {
@@ -52,6 +54,10 @@ export function createCoreInvokeApi() {
     getPlaintextSecretMigrationInfo: () => ipcRenderer.invoke(IPC.PLAINTEXT_SECRET_MIGRATION_GET) as Promise<PlaintextSecretMigrationInfo>,
 
     migratePlaintextSecrets: () => ipcRenderer.invoke(IPC.PLAINTEXT_SECRET_MIGRATION_RUN) as Promise<PlaintextSecretMigrationResult>,
+
+    getSecretRecoveryInfo: () => ipcRenderer.invoke(IPC.SECRET_RECOVERY_GET) as Promise<SecretRecoveryInfo>,
+
+    recoverSecrets: () => ipcRenderer.invoke(IPC.SECRET_RECOVERY_RUN) as Promise<SecretRecoveryResult>,
 
     getBrowserDataMaintenanceInfo: () => ipcRenderer.invoke(IPC.BROWSER_DATA_MAINTENANCE_GET) as Promise<BrowserDataMaintenanceInfo>,
 

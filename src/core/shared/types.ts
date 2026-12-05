@@ -1,8 +1,8 @@
 export type { ConfigRecoveryInfo, ConfigRecoveryReason } from './configSchema'
 
 import type { AiProviderPreset } from './aiProviderPresets'
-import type { SystemToolId } from './systemTools'
 import type { LocalAgentConfig } from './localAgent/types'
+import type { SystemToolId } from './systemTools'
 import type { AiGatewayConfig, AiGatewayLogLevel, AiGatewayLogRoute, AiGatewayProtocolConversionKind, AiGatewayProviderCapabilities, AiGatewayStatus } from './types/gateway'
 import type { ProjectType } from './types/project'
 import type { RequirementGenerationSource } from './types/requirement'
@@ -193,6 +193,26 @@ export interface PlaintextSecretMigrationResult {
   migrated: number
   /** 迁移后仍为明文的条数（正常为 0） */
   remainingCount: number
+  error?: string
+}
+
+/** 设置里「一键恢复密钥」的状态：从旧密钥库 + config.json 历史快照里把空着的密钥补回来。 */
+export interface SecretRecoveryInfo {
+  /** 当前为空、但能从历史快照里找回来的密钥条数 */
+  recoverableCount: number
+  /** 旧密钥库里存在但本应用身份解不开的条数（只能重填） */
+  lockedCount: number
+  /** 可用的历史快照文件名（去重、新的在前） */
+  sources: string[]
+}
+
+export interface SecretRecoveryResult {
+  ok: boolean
+  /** 本次真正补回的条数 */
+  recovered: number
+  /** 仍有密文解不开、需要重填的条数 */
+  lockedCount: number
+  sources: string[]
   error?: string
 }
 
@@ -2003,6 +2023,14 @@ export interface AppConfig {
   sessions?: Record<string, string>
   /** User-defined quick actions surfaced on Home and the settings panel. */
   quickActions?: QuickActionsConfig
+  /**
+   * 加密后的密钥槽位（逻辑键 → `v1:` 密文），由主进程独占维护。
+   *
+   * 密钥本体的唯一落点就是这里：config.json 里的各密钥字段写盘时一律清空，
+   * 读取时用 secret-vault 解密回填。放在 config.json 内是为了 dev 与安装版
+   * 共用同一份配置（独立密钥库文件会随应用身份分裂），renderer 回传的值一律忽略。
+   */
+  secretVault?: Record<string, string>
 }
 
 export interface SavedProject {

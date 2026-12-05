@@ -1,5 +1,17 @@
 import { useEffect, useState } from 'react'
-import type { AppCacheLocationConfig, AppCacheLocationInfo, AppCacheLocationMode, BrowserDataCleanupResult, BrowserDataMaintenanceInfo, BrowserDataOperationItemResult, LegacyUserDataMigrationInfo, PlaintextSecretMigrationInfo, PlaintextSecretMigrationResult } from '../../../shared/types'
+import type {
+  AppCacheLocationConfig,
+  AppCacheLocationInfo,
+  AppCacheLocationMode,
+  BrowserDataCleanupResult,
+  BrowserDataMaintenanceInfo,
+  BrowserDataOperationItemResult,
+  LegacyUserDataMigrationInfo,
+  PlaintextSecretMigrationInfo,
+  PlaintextSecretMigrationResult,
+  SecretRecoveryInfo,
+  SecretRecoveryResult,
+} from '../../../shared/types'
 import { Select, type SelectOption } from '../../components/ui/select'
 import { useI18n } from '../../i18n'
 
@@ -17,6 +29,10 @@ type DataCachePanelProps = {
   plaintextSecretMigrationAction: boolean
   plaintextSecretMigrationResult: PlaintextSecretMigrationResult | null
   plaintextSecretMigrationError: string | null
+  secretRecoveryInfo: SecretRecoveryInfo | null
+  secretRecoveryAction: boolean
+  secretRecoveryResult: SecretRecoveryResult | null
+  secretRecoveryError: string | null
   onCacheLocationChange: (cacheLocation: AppCacheLocationConfig) => void | Promise<void>
   onRestartApp: () => void | Promise<void>
   onSelectCustomCacheDirectory: () => void | Promise<void>
@@ -25,6 +41,7 @@ type DataCachePanelProps = {
   onOpenOldBrowserDataDirectory: (rootPath?: string | null) => void | Promise<void>
   onMigrateLegacyUserData: () => void | Promise<void>
   onMigratePlaintextSecrets: () => void | Promise<void>
+  onRecoverSecrets: () => void | Promise<void>
 }
 
 function SettingsDataCachePanel({
@@ -41,6 +58,10 @@ function SettingsDataCachePanel({
   plaintextSecretMigrationAction,
   plaintextSecretMigrationResult,
   plaintextSecretMigrationError,
+  secretRecoveryInfo,
+  secretRecoveryAction,
+  secretRecoveryResult,
+  secretRecoveryError,
   onCacheLocationChange,
   onRestartApp,
   onSelectCustomCacheDirectory,
@@ -49,6 +70,7 @@ function SettingsDataCachePanel({
   onOpenOldBrowserDataDirectory,
   onMigrateLegacyUserData,
   onMigratePlaintextSecrets,
+  onRecoverSecrets,
 }: DataCachePanelProps) {
   const { t } = useI18n()
   const [selectedOldCacheRootPath, setSelectedOldCacheRootPath] = useState<string>('all')
@@ -215,6 +237,32 @@ function SettingsDataCachePanel({
             {legacyUserDataMigrationError && <p className="mt-3 rounded-[16px] bg-[color:var(--color-destructive-background)] px-4 py-3 text-xs leading-5 text-[color:var(--color-destructive)]">{legacyUserDataMigrationError}</p>}
           </div>
         )}
+
+        <div className="mt-6 rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+          <p className="section-label mb-3">{t('settings.dataCache.secretRecoveryKicker')}</p>
+          <h3 className="text-lg font-semibold tracking-[-0.02em] text-[color:var(--color-foreground)]">{t('settings.dataCache.secretRecoveryTitle')}</h3>
+          <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.dataCache.secretRecoveryDescription')}</p>
+
+          {secretRecoveryInfo && <p className="mt-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{secretRecoveryInfo.recoverableCount > 0 ? t('settings.dataCache.secretRecoveryPending', { count: secretRecoveryInfo.recoverableCount }) : t('settings.dataCache.secretRecoveryNothingToRecover')}</p>}
+          {secretRecoveryInfo && secretRecoveryInfo.sources.length > 0 && <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.dataCache.secretRecoverySources', { value: secretRecoveryInfo.sources.join(', ') })}</p>}
+          {secretRecoveryInfo && secretRecoveryInfo.lockedCount > 0 && <p className="mt-2 rounded-[16px] bg-[color:var(--color-warning-background)] px-4 py-3 text-xs leading-5 text-[color:var(--color-warning)]">{t('settings.dataCache.secretRecoveryLocked', { count: secretRecoveryInfo.lockedCount })}</p>}
+
+          <button
+            type="button"
+            disabled={secretRecoveryAction || !secretRecoveryInfo || secretRecoveryInfo.recoverableCount === 0}
+            onClick={() => void onRecoverSecrets()}
+            className="button-interactive quiet-control mt-4 h-9 rounded-full px-4 text-xs text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {secretRecoveryAction ? t('settings.dataCache.secretRecoveryRunning') : t('settings.dataCache.secretRecoveryAction')}
+          </button>
+
+          {secretRecoveryResult?.ok && !secretRecoveryError && (
+            <p className="mt-3 rounded-[16px] bg-[color:var(--color-background-sunken)]/60 px-4 py-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">
+              {secretRecoveryResult.recovered > 0 ? t('settings.dataCache.secretRecoveryResult', { count: secretRecoveryResult.recovered }) : t('settings.dataCache.secretRecoveryNothingToRecover')}
+            </p>
+          )}
+          {secretRecoveryError && <p className="mt-3 rounded-[16px] bg-[color:var(--color-destructive-background)] px-4 py-3 text-xs leading-5 text-[color:var(--color-destructive)]">{secretRecoveryError}</p>}
+        </div>
 
         <div className="mt-6 rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
           <p className="section-label mb-3">{t('settings.dataCache.secretEncryptionKicker')}</p>

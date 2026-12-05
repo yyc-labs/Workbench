@@ -6,8 +6,8 @@ import type { AppConfig } from '../../shared/types'
  * 设计要点：
  * - 键用「稳定身份」而不是数组下标：用 provider / profile 的 id，避免数组重排后把 A 的
  *   密钥套到 B 上（那是最严重的一类错乱）。
- * - 收集 / 回填 / 清除三件事都在本模块以纯函数实现，便于测试；真正的加密存储见
- *   secret-store.ts（Electron safeStorage）。
+ * - 收集 / 回填 / 清除三件事都在本模块以纯函数实现，便于测试；真正的加解密见
+ *   secret-vault.ts（AES-256-GCM，机器+用户派生密钥），密文就写在 config.json 的 secretVault 里。
  */
 
 /** 密钥键拼装：保持前缀稳定，便于排查和迁移。 */
@@ -164,7 +164,7 @@ export function collectClearedSecretKeys(config: AppConfig): string[] {
  * 密钥库里的值优先：它才是唯一可信来源，config.json 里的残留（旧版本明文）只是备份。
  */
 export function applyConfigSecrets(config: AppConfig, secrets: Record<string, string>): void {
-  const take = (key: string): string | undefined => (Object.prototype.hasOwnProperty.call(secrets, key) ? secrets[key] : undefined)
+  const take = (key: string): string | undefined => (Object.hasOwn(secrets, key) ? secrets[key] : undefined)
 
   const aiCommitKey = take(CONFIG_SECRET_KEYS.aiCommitApiKey)
   if (config.aiCommit && aiCommitKey) config.aiCommit.apiKey = aiCommitKey

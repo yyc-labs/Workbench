@@ -1,11 +1,11 @@
 import { app, BrowserWindow, clipboard, dialog, type IpcMainInvokeEvent, ipcMain, nativeImage, nativeTheme } from 'electron'
-import type { AiCommitAgentModelsRequest, AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoCloseReason, AiCommitUndoResult, AppConfig, CodexSettingsSaveResult } from '../../../shared/types'
 import type { TaskbarBadgePayload } from '../../../shared/electronApi'
+import type { AiCommitAgentModelsRequest, AiCommitRunOverride, AiCommitTaskSnapshot, AiCommitUndoCloseReason, AiCommitUndoResult, AppConfig, CodexSettingsSaveResult } from '../../../shared/types'
 import { cleanupLegacyBrowserCaches, getBrowserDataMaintenanceInfo } from '../browser-data-maintenance'
 import { describeAppCacheLocation, rememberAppCacheLocation } from '../cache-location'
 import { normalizeClaudeBashrcConfig, readClaudeBashrcConfig, writeClaudeBashrcConfig } from '../claude-bashrc'
 import { normalizeCodexConfig, readCodexSettings, resolveCodexEnvironmentScope, writeCodexSettings } from '../codex-config'
-import { getPlaintextSecretMigrationInfo, loadConfig, migratePlaintextConfigSecrets, updateConfig } from '../config'
+import { getPlaintextSecretMigrationInfo, getSecretRecoveryInfo, loadConfig, migratePlaintextConfigSecrets, recoverSecretsFromBackups, updateConfig } from '../config'
 import { detectProject } from '../detector'
 import { deleteDocLinkSecret, getDocLinkSecret, setDocLinkSecret } from '../doc-link-secret-store'
 import { IPC } from '../ipc'
@@ -138,6 +138,14 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
 
   ipcMain.handle(IPC.PLAINTEXT_SECRET_MIGRATION_RUN, () => {
     return migratePlaintextConfigSecrets()
+  })
+
+  ipcMain.handle(IPC.SECRET_RECOVERY_GET, () => {
+    return getSecretRecoveryInfo()
+  })
+
+  ipcMain.handle(IPC.SECRET_RECOVERY_RUN, () => {
+    return recoverSecretsFromBackups()
   })
 
   ipcMain.handle(IPC.BROWSER_DATA_MAINTENANCE_GET, () => {

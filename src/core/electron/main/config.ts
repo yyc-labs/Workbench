@@ -1,13 +1,13 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync } from 'fs'
 import { dirname, join, resolve } from 'path'
-import { normalizeSystemToolPath, normalizeSystemToolPaths } from '../../shared/systemTools'
 import { normalizeAiProviderPresets } from '../../shared/aiProviderPresets'
 import { defaultAiRuntimeProfileIdForCli, defaultAiRuntimeProfiles, isCliTool } from '../../shared/aiRuntimeProfiles'
 import { getCodexScopeCacheKey } from '../../shared/codexScope'
 import { type ConfigRecoveryInfo, CURRENT_CONFIG_SCHEMA_VERSION } from '../../shared/configSchema'
 import { DEFAULT_LOCAL_AGENT_CONFIG, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS } from '../../shared/projectDocLinks'
+import { normalizeSystemToolPath, normalizeSystemToolPaths } from '../../shared/systemTools'
 import type {
   AgentHookFeishuNotifyEvent,
   AgentLogsConfig,
@@ -37,6 +37,8 @@ import type {
   ProjectFileExclusionsConfig,
   RequirementDispatchConfig,
   SavedProject,
+  SecretRecoveryInfo,
+  SecretRecoveryResult,
   ShortcutPreferencesConfig,
 } from '../../shared/types'
 import { AGENT_HOOK_NOTIFY_EVENTS, FLOATING_TERMINAL_TOGGLE_ACCELERATORS } from '../../shared/types'
@@ -45,14 +47,17 @@ import { defaultAiGatewayConfig, normalizeAiGatewayConfig } from './ai-gateway/g
 import { DEFAULT_BROWSER_AI_CONFIG, normalizeBrowserAiConfig } from './browser-ai/browserAiConfig'
 import { capabilityManager } from './capability-manager'
 import { defaultClaudeBashrcConfig, normalizeClaudeBashrcConfig } from './claude-bashrc'
-import { applyConfigSecrets, collectClearedSecretKeys, collectConfigSecrets, scrubConfigSecrets } from './config-secrets'
-import { isSecretStoreAvailable, readSecretMap, removeSecrets, writeSecretMap } from './secret-store'
 import { normalizeCodeSession } from './config/config-code-session'
 import { migrateConfigDocument } from './config/config-migrations'
 import { atomicWriteJson, backupCorruptConfigSync } from './config/config-persistence'
 import { DEFAULT_QUICK_ACTIONS, normalizeQuickActions } from './config/config-quick-actions'
+import { buildSecretRecoveryPlan, listSecretRecoveryCandidates } from './config/config-secret-recovery'
 import { isDestructiveEmptyWorkspaceSnapshot } from './config/config-workspace-guard'
 import { createWorkspacePersistenceCoordinator, flushWithOutcome, WORKSPACE_PERSISTENCE_FLUSH_TIMEOUT_MS, type WorkspacePersistenceFlushOutcome, type WorkspacePersistenceStatus } from './config/workspace-persistence'
+import { applyConfigSecrets, collectClearedSecretKeys, collectConfigSecrets, scrubConfigSecrets } from './config-secrets'
+/** 旧版 safeStorage 密钥库：只作为一次性迁移来源读，不再写入（写入路径见 secret-vault）。 */
+import { readSecretMap, readSecretMapLockedKeys } from './secret-store'
+import { encryptSecretValue, isSecretVaultAvailable, isSecretVaultCiphertext, tryDecryptSecretValue } from './secret-vault'
 import { configureSystemToolPaths } from './system-tools/system-tool-resolver'
 
 const CONFIG_FILE = 'project-launcher-config.json'
@@ -669,28 +674,67 @@ function normalizeClaudeRuntimeProfiles(profiles: AppConfig['claudeRuntimeProfil
 let cachedConfig: AppConfig | undefined
 
 /**
- * 本进程是否已从加密库成功回填过一次密钥。
+ * config.json 里的密钥密文槽位归一化：只认 `v1:` 密文，其它（旧版明文 / 乱写）一律丢掉，
+ * 明文由“明文密钥迁移”单独处理，不混进密文槽位。
+ */
+function normalizeSecretVault(input: unknown): Record<string, string> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {}
+  return Object.fromEntries(
+    Object.entries(input as Record<string, unknown>)
+      .map(([rawKey, rawValue]) => [rawKey.trim(), typeof rawValue === 'string' ? rawValue.trim() : ''] as const)
+      .filter(([key, value]) => Boolean(key) && isSecretVaultCiphertext(value)),
+  )
+}
+
+/**
+ * 本进程是否已把 config.json 里的密钥密文全部解开过一次。
  *
  * 为什么必须有这个闸：`collectClearedSecretKeys` 把“空值”当成“用户主动清空”。
- * 如果某次 loadConfig 时 safeStorage 还不可用（早期启动 / 特殊环境），内存配置里的
- * 密钥就是空的，但磁盘上的加密库是完好的——此时若按空值去删，就会把整库密钥静默抹掉。
- * 只有确认回填过，空值才真的是“用户清空”。
+ * 如果某次启动有密文解不开（换机器 / 换用户 / 密文被改动），内存里这些密钥就是空的，
+ * 但磁盘上的密文是完好的——此时若按空值去删，就会把密钥静默抹掉。
+ * 只有确认全部解开过，空值才真的是“用户清空”。
  */
 let secretsHydrated = false
 
 /**
- * 写盘前把密钥搬进 safeStorage 加密库，并返回去掉密钥的副本。
- * 顺序很重要：先落库、再清字段；任何一步失败都退回明文，宁可明文也不能丢密钥。
+ * 本进程最近一次写出的密文槽位。
+ *
+ * cachedConfig 不携带 secretVault（内存里放的是明文，密文只是落盘表示），
+ * 所以“明文没变就沿用旧密文”需要单独记住上一次的结果，否则每次保存都会重新加密一遍
+ * （配置文件与每日快照会无谓翻新）。
+ */
+let persistedSecretVault: Record<string, string> = {}
+
+/**
+ * 写盘前把密钥加密回 config.json 的 secretVault，并返回去掉明文字段的副本。
+ *
+ * 设计要点：
+ * - 密文就写在 config.json 里（不再有独立密钥库文件）：dev 与安装版共用同一份配置，
+ *   也就共用同一份密钥。独立文件曾按应用可执行体分裂，那正是「跑完 dev 密钥就没了」的成因。
+ * - 明文没变的槽位沿用原密文：写盘幂等，不会每次保存都刷新整片密文。
+ * - 用户主动清空的槽位要把密文真正删掉，否则下次启动又被回填（表现就是「密钥删不掉」）。
+ *   两个保护：本次进程确实解开过密文；且配置不是刚经历过损坏恢复。
  */
 function sanitizeConfigSecrets(config: AppConfig): AppConfig {
   try {
-    if (!isSecretStoreAvailable()) return config
-    const secrets = collectConfigSecrets(config)
-    if (Object.keys(secrets).length > 0) writeSecretMap(secrets)
-    // 用户主动清空的字段要真正从加密库里删掉，否则下次启动会被回填（表现就是密钥删不掉）。
-    // 两个保护：本次进程已回填过密钥；且配置不是刚经历过损坏恢复。
-    if (secretsHydrated && !config.configRecovery) removeSecrets(collectClearedSecretKeys(config))
-    return scrubConfigSecrets(config)
+    if (!isSecretVaultAvailable()) return config
+    const plaintext = collectConfigSecrets(config)
+    const cleared = secretsHydrated && !config.configRecovery ? new Set(collectClearedSecretKeys(config)) : new Set<string>()
+    // 可沿用的旧密文：本进程上次写出的 + 当前配置携带的（刚读盘 / 刚提交）。
+    const previousVault: Record<string, string> = { ...persistedSecretVault, ...(config.secretVault ?? {}) }
+    const nextVault: Record<string, string> = {}
+    for (const [key, ciphertext] of Object.entries(previousVault)) {
+      // 槽位消失（provider / profile 被删）不代表用户要丢密钥：密文保留。
+      if (!cleared.has(key)) nextVault[key] = ciphertext
+    }
+    for (const [key, value] of Object.entries(plaintext)) {
+      const previous = nextVault[key]
+      nextVault[key] = previous && tryDecryptSecretValue(previous) === value ? previous : encryptSecretValue(value)
+    }
+    persistedSecretVault = nextVault
+    const scrubbed = scrubConfigSecrets(config)
+    scrubbed.secretVault = nextVault
+    return scrubbed
   } catch (error) {
     console.warn('[config] Failed to encrypt secrets before writing config.', error)
     return config
@@ -698,26 +742,37 @@ function sanitizeConfigSecrets(config: AppConfig): AppConfig {
 }
 
 /**
- * 启动时把密钥回填进内存配置：密钥库优先，库里没有的用 config.json 的明文补齐并迁移入库
- * （旧版本配置里密钥是明文的，下一次写盘会被 sanitizeConfigSecrets 清走）。
+ * 启动时把密钥回填进内存配置，来源按优先级：
+ * 1. config.json 的 secretVault（当前方案，dev / 安装版共用）；
+ * 2. 旧版 safeStorage 密钥库 secrets.v1.json（同一应用身份写过的才解得开，解开的会在下次写盘时升级进 secretVault）；
+ * 3. config.json 里的历史明文密钥（极老配置，下次写盘自动加密）。
  */
 function hydrateConfigSecrets(config: AppConfig): void {
+  const stored: Record<string, string> = {}
+  let unreadable = 0
+  for (const [key, ciphertext] of Object.entries(config.secretVault ?? {})) {
+    const value = tryDecryptSecretValue(ciphertext)
+    if (value === undefined) unreadable += 1
+    else stored[key] = value
+  }
+  let legacy: Record<string, string> = {}
   try {
-    if (!isSecretStoreAvailable()) return
-    const stored = readSecretMap()
-    const plaintext = collectConfigSecrets(config)
-    const missing: Record<string, string> = {}
-    for (const [key, value] of Object.entries(plaintext)) {
-      if (!Object.prototype.hasOwnProperty.call(stored, key)) missing[key] = value
-    }
-    if (Object.keys(missing).length > 0) {
-      writeSecretMap(missing)
-      Object.assign(stored, missing)
-    }
-    applyConfigSecrets(config, stored)
-    secretsHydrated = true
-  } catch (error) {
-    console.warn('[config] Failed to hydrate secrets from the secure store.', error)
+    legacy = readSecretMap()
+  } catch {
+    legacy = {}
+  }
+  for (const [key, value] of Object.entries(legacy)) {
+    if (!stored[key]) stored[key] = value
+  }
+  for (const [key, value] of Object.entries(collectConfigSecrets(config))) {
+    if (!stored[key]) stored[key] = value
+  }
+  applyConfigSecrets(config, stored)
+  persistedSecretVault = { ...(config.secretVault ?? {}) }
+  // 有密文解不开时不能把空值当作用户清空：宁可这次少删，也不要静默抹掉密钥。
+  secretsHydrated = unreadable === 0
+  if (unreadable > 0) {
+    console.warn(`[config] ${unreadable} secret value(s) cannot be decrypted on this machine/user; they stay on disk and must be re-entered in Settings.`)
   }
 }
 
@@ -756,7 +811,7 @@ function markWorkspaceConfigDirty(reason: string): void {
  * 启动时不做任何静默写盘。
  */
 export function getPlaintextSecretMigrationInfo(): PlaintextSecretMigrationInfo {
-  const encryptionAvailable = isSecretStoreAvailable()
+  const encryptionAvailable = isSecretVaultAvailable()
   try {
     const configPath = getConfigPath()
     if (!existsSync(configPath)) return { pendingCount: 0, encryptionAvailable }
@@ -769,39 +824,90 @@ export function getPlaintextSecretMigrationInfo(): PlaintextSecretMigrationInfo 
 }
 
 /**
- * 把 config.json 里仍是明文的密钥搬进 safeStorage 加密库并重写配置（设置页手动触发）。
+ * 把 config.json 里仍是明文的密钥搬进 secretVault 并重写配置（设置页手动触发）。
  *
  * 不放在启动流程里：启动只做读，不静默改写用户的配置文件。
  * 幂等：没有明文时零写入；可反复点，第二次就是 0。
  */
 export async function migratePlaintextConfigSecrets(): Promise<PlaintextSecretMigrationResult> {
-  const encryptionAvailable = isSecretStoreAvailable()
+  const encryptionAvailable = isSecretVaultAvailable()
   if (!encryptionAvailable) return { encryptionAvailable, migrated: 0, remainingCount: 0, error: 'encryption-unavailable' }
 
-  let migrated = 0
+  const pendingBefore = getPlaintextSecretMigrationInfo().pendingCount
+  if (pendingBefore === 0) return { encryptionAvailable, migrated: 0, remainingCount: 0 }
+
   try {
-    const configPath = getConfigPath()
-    if (existsSync(configPath)) {
-      const parsed = JSON.parse(readFileSync(configPath, 'utf-8')) as unknown
-      if (parsed && typeof parsed === 'object') {
-        const plaintext = collectConfigSecrets(parsed as AppConfig)
-        migrated = Object.keys(plaintext).length
-        if (migrated > 0) {
-          // 先落库、再重写配置：中途失败最多留明文，不会丢密钥。
-          writeSecretMap(plaintext)
-          loadConfig()
-          markWorkspaceConfigDirty('secretMigration')
-          // 用户点的是“现在就做”，等真正落盘再回结果。
-          await flushConfigPersistence()
-        }
-      }
-    }
+    // 明文已随 loadConfig 回填进内存：触发一次写盘即会加密进 secretVault 并清空明文字段。
+    loadConfig()
+    markWorkspaceConfigDirty('secretMigration')
+    // 用户点的是“现在就做”，等真正落盘再回结果。
+    await flushConfigPersistence()
   } catch (error) {
     console.warn('[config] Failed to migrate plaintext secrets.', error)
-    return { encryptionAvailable, migrated, remainingCount: migrated, error: error instanceof Error ? error.message : String(error) }
+    return { encryptionAvailable, migrated: 0, remainingCount: pendingBefore, error: error instanceof Error ? error.message : String(error) }
   }
 
-  return { encryptionAvailable, migrated, remainingCount: getPlaintextSecretMigrationInfo().pendingCount }
+  return { encryptionAvailable, migrated: pendingBefore, remainingCount: getPlaintextSecretMigrationInfo().pendingCount }
+}
+
+/**
+ * 「一键恢复密钥」的状态：当前空着的密钥里，有多少能从历史快照里找回来。
+ *
+ * 为什么需要：safeStorage 的密文与写出它的可执行体绑定，只要换过安装路径或用另一个构建跑过，
+ * 老密文就没人解得开，用户只能一条条重填。历史快照（每日快照 / 单代 .bak）里这些密钥还是明文，
+ * 是唯一还能兵不血刃救回来的来源。
+ */
+export function getSecretRecoveryInfo(): SecretRecoveryInfo {
+  const config = loadConfig()
+  const missingKeys = collectClearedSecretKeys(config)
+  const candidates = listSecretRecoveryCandidates(getConfigPath())
+  const plan = buildSecretRecoveryPlan(missingKeys, candidates)
+  let lockedCount = 0
+  try {
+    lockedCount = readSecretMapLockedKeys().length
+  } catch {
+    lockedCount = 0
+  }
+  return { recoverableCount: Object.keys(plan.fills).length, lockedCount, sources: plan.sources }
+}
+
+/**
+ * 一键把「当前为空」的密钥从旧密钥库 / 历史快照里补回来并写盘。
+ *
+ * 只填补空槽位：已有值一律不动（宁可少恢复，也不要用一周前的旧 key 覆盖你现在正在用的 key）。
+ */
+export async function recoverSecretsFromBackups(): Promise<SecretRecoveryResult> {
+  let lockedCount = 0
+  try {
+    lockedCount = readSecretMapLockedKeys().length
+  } catch {
+    lockedCount = 0
+  }
+
+  try {
+    const config = loadConfig()
+    // 旧密钥库能解开的部分已在 hydrate 时进内存；这里补齐它解不开、但快照里还有明文的那部分。
+    const legacyReadable = readSecretMap()
+    const missingKeys = collectClearedSecretKeys(config)
+    const candidates = listSecretRecoveryCandidates(getConfigPath())
+    const plan = buildSecretRecoveryPlan(missingKeys, candidates)
+    const fills: Record<string, string> = { ...plan.fills }
+    for (const key of missingKeys) {
+      if (!fills[key] && legacyReadable[key]) fills[key] = legacyReadable[key]
+    }
+
+    const recovered = Object.keys(fills).length
+    if (recovered === 0) return { ok: true, recovered: 0, lockedCount, sources: plan.sources }
+
+    // applyConfigSecrets 只填「容器还在」的槽位，不会给已删除的 provider / profile 复活密钥。
+    applyConfigSecrets(config, fills)
+    markWorkspaceConfigDirty('secretRecovery')
+    await flushConfigPersistence()
+    return { ok: true, recovered, lockedCount, sources: plan.sources }
+  } catch (error) {
+    console.warn('[config] Failed to recover secrets from backups.', error)
+    return { ok: false, recovered: 0, lockedCount, sources: [], error: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 function normalizeDocLinkTags(input: AppConfig['docLinkTags'] | unknown): NonNullable<AppConfig['docLinkTags']> {
@@ -1148,6 +1254,7 @@ export function loadConfig(): AppConfig {
     cachedConfig.systemToolPaths = { ...(cachedConfig.windowsPwshPath ? { pwsh: cachedConfig.windowsPwshPath } : {}), ...normalizeSystemToolPaths(parsed.systemToolPaths) }
     delete (cachedConfig as AppConfig & { codexSettingsSnapshot?: unknown }).codexSettingsSnapshot
     delete (cachedConfig as AppConfig & { filePreviewLimitMb?: unknown }).filePreviewLimitMb
+    cachedConfig.secretVault = normalizeSecretVault((parsed as { secretVault?: unknown }).secretVault)
     {
       const runtimeProfiles = normalizeAiRuntimeProfiles(parsed.aiRuntimeProfiles, parsed.activeAiRuntimeProfileId)
       cachedConfig.aiRuntimeProfiles = runtimeProfiles.profiles
@@ -1239,54 +1346,50 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
   const updated: AppConfig = {
     ...current,
     ...partial,
-    codexProviderApiKeys: Object.prototype.hasOwnProperty.call(partial, 'codexProviderApiKeys') ? normalizeCodexProviderApiKeys(partial.codexProviderApiKeys) : current.codexProviderApiKeys,
-    codexSettingsSnapshots: Object.prototype.hasOwnProperty.call(partial, 'codexSettingsSnapshots') ? normalizeCodexSettingsSnapshots(partial.codexSettingsSnapshots) : current.codexSettingsSnapshots,
-    codexGatewayBindings: Object.prototype.hasOwnProperty.call(partial, 'codexGatewayBindings') ? normalizeCodexGatewayBindings(partial.codexGatewayBindings) : current.codexGatewayBindings,
-    aiCommit: Object.prototype.hasOwnProperty.call(partial, 'aiCommit') ? normalizeAiCommitConfig(partial.aiCommit) : normalizeAiCommitConfig(current.aiCommit),
-    agentHooks: Object.prototype.hasOwnProperty.call(partial, 'agentHooks') ? normalizeAgentHookConfig(partial.agentHooks) : current.agentHooks,
-    agentLogs: Object.prototype.hasOwnProperty.call(partial, 'agentLogs') ? normalizeAgentLogsConfig(partial.agentLogs) : normalizeAgentLogsConfig(current.agentLogs),
-    aiGateway: Object.prototype.hasOwnProperty.call(partial, 'aiGateway') ? normalizeAiGatewayConfig(partial.aiGateway) : normalizeAiGatewayConfig(current.aiGateway),
-    aiProviderPresets: Object.prototype.hasOwnProperty.call(partial, 'aiProviderPresets') ? normalizeAiProviderPresets(partial.aiProviderPresets) : normalizeAiProviderPresets(current.aiProviderPresets),
-    localAgent: Object.prototype.hasOwnProperty.call(partial, 'localAgent') ? normalizeLocalAgentConfig(partial.localAgent) : normalizeLocalAgentConfig(current.localAgent),
-    browserAi: Object.prototype.hasOwnProperty.call(partial, 'browserAi') ? normalizeBrowserAiConfig(partial.browserAi) : normalizeBrowserAiConfig(current.browserAi),
-    shortcutPreferences: Object.prototype.hasOwnProperty.call(partial, 'shortcutPreferences') ? normalizeShortcutPreferences(partial.shortcutPreferences) : normalizeShortcutPreferences(current.shortcutPreferences),
-    requirementDispatch: Object.prototype.hasOwnProperty.call(partial, 'requirementDispatch') ? normalizeRequirementDispatchConfig(partial.requirementDispatch) : normalizeRequirementDispatchConfig(current.requirementDispatch),
-    quickActions: Object.prototype.hasOwnProperty.call(partial, 'quickActions') ? normalizeQuickActions(partial.quickActions) : normalizeQuickActions(current.quickActions),
-    floatingPanel: Object.prototype.hasOwnProperty.call(partial, 'floatingPanel') ? normalizeFloatingPanel(partial.floatingPanel) : current.floatingPanel,
-    cacheLocation: Object.prototype.hasOwnProperty.call(partial, 'cacheLocation') ? normalizeCacheLocationConfig(partial.cacheLocation) : normalizeCacheLocationConfig(current.cacheLocation),
-    codeFileExclusions: Object.prototype.hasOwnProperty.call(partial, 'codeFileExclusions') ? normalizeCodeFileExclusions(partial.codeFileExclusions) : normalizeCodeFileExclusions(current.codeFileExclusions),
-    codeTreeAutoLoadFileLimit: Object.prototype.hasOwnProperty.call(partial, 'codeTreeAutoLoadFileLimit') ? normalizeCodeTreeAutoLoadFileLimit(partial.codeTreeAutoLoadFileLimit) : normalizeCodeTreeAutoLoadFileLimit(current.codeTreeAutoLoadFileLimit),
-    gitChangedFilesLimit: Object.prototype.hasOwnProperty.call(partial, 'gitChangedFilesLimit') ? normalizeGitChangedFilesLimit(partial.gitChangedFilesLimit) : normalizeGitChangedFilesLimit(current.gitChangedFilesLimit),
-    gestureHistoryStepDistance: Object.prototype.hasOwnProperty.call(partial, 'gestureHistoryStepDistance') ? normalizeGestureHistoryStepDistance(partial.gestureHistoryStepDistance) : normalizeGestureHistoryStepDistance(current.gestureHistoryStepDistance),
-    componentGapDistance: Object.prototype.hasOwnProperty.call(partial, 'componentGapDistance') ? normalizeComponentGapDistance(partial.componentGapDistance) : normalizeComponentGapDistance(current.componentGapDistance),
-    homeRecentRailCount: Object.prototype.hasOwnProperty.call(partial, 'homeRecentRailCount') ? normalizeHomeRecentRailCount(partial.homeRecentRailCount) : normalizeHomeRecentRailCount(current.homeRecentRailCount),
-    imagePreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'imagePreviewLimitMb') ? partial.imagePreviewLimitMb : current.imagePreviewLimitMb, DEFAULT_IMAGE_PREVIEW_LIMIT_MB),
-    pdfPreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'pdfPreviewLimitMb') ? partial.pdfPreviewLimitMb : current.pdfPreviewLimitMb, DEFAULT_PDF_PREVIEW_LIMIT_MB),
-    audioPreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'audioPreviewLimitMb') ? partial.audioPreviewLimitMb : current.audioPreviewLimitMb, DEFAULT_AUDIO_PREVIEW_LIMIT_MB),
-    videoPreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'videoPreviewLimitMb') ? partial.videoPreviewLimitMb : current.videoPreviewLimitMb, DEFAULT_VIDEO_PREVIEW_LIMIT_MB),
-    docxPreviewLimitMb: normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'docxPreviewLimitMb') ? partial.docxPreviewLimitMb : current.docxPreviewLimitMb, DEFAULT_DOCX_PREVIEW_LIMIT_MB),
+    codexProviderApiKeys: Object.hasOwn(partial, 'codexProviderApiKeys') ? normalizeCodexProviderApiKeys(partial.codexProviderApiKeys) : current.codexProviderApiKeys,
+    codexSettingsSnapshots: Object.hasOwn(partial, 'codexSettingsSnapshots') ? normalizeCodexSettingsSnapshots(partial.codexSettingsSnapshots) : current.codexSettingsSnapshots,
+    codexGatewayBindings: Object.hasOwn(partial, 'codexGatewayBindings') ? normalizeCodexGatewayBindings(partial.codexGatewayBindings) : current.codexGatewayBindings,
+    aiCommit: Object.hasOwn(partial, 'aiCommit') ? normalizeAiCommitConfig(partial.aiCommit) : normalizeAiCommitConfig(current.aiCommit),
+    agentHooks: Object.hasOwn(partial, 'agentHooks') ? normalizeAgentHookConfig(partial.agentHooks) : current.agentHooks,
+    agentLogs: Object.hasOwn(partial, 'agentLogs') ? normalizeAgentLogsConfig(partial.agentLogs) : normalizeAgentLogsConfig(current.agentLogs),
+    aiGateway: Object.hasOwn(partial, 'aiGateway') ? normalizeAiGatewayConfig(partial.aiGateway) : normalizeAiGatewayConfig(current.aiGateway),
+    aiProviderPresets: Object.hasOwn(partial, 'aiProviderPresets') ? normalizeAiProviderPresets(partial.aiProviderPresets) : normalizeAiProviderPresets(current.aiProviderPresets),
+    localAgent: Object.hasOwn(partial, 'localAgent') ? normalizeLocalAgentConfig(partial.localAgent) : normalizeLocalAgentConfig(current.localAgent),
+    browserAi: Object.hasOwn(partial, 'browserAi') ? normalizeBrowserAiConfig(partial.browserAi) : normalizeBrowserAiConfig(current.browserAi),
+    shortcutPreferences: Object.hasOwn(partial, 'shortcutPreferences') ? normalizeShortcutPreferences(partial.shortcutPreferences) : normalizeShortcutPreferences(current.shortcutPreferences),
+    requirementDispatch: Object.hasOwn(partial, 'requirementDispatch') ? normalizeRequirementDispatchConfig(partial.requirementDispatch) : normalizeRequirementDispatchConfig(current.requirementDispatch),
+    quickActions: Object.hasOwn(partial, 'quickActions') ? normalizeQuickActions(partial.quickActions) : normalizeQuickActions(current.quickActions),
+    floatingPanel: Object.hasOwn(partial, 'floatingPanel') ? normalizeFloatingPanel(partial.floatingPanel) : current.floatingPanel,
+    cacheLocation: Object.hasOwn(partial, 'cacheLocation') ? normalizeCacheLocationConfig(partial.cacheLocation) : normalizeCacheLocationConfig(current.cacheLocation),
+    codeFileExclusions: Object.hasOwn(partial, 'codeFileExclusions') ? normalizeCodeFileExclusions(partial.codeFileExclusions) : normalizeCodeFileExclusions(current.codeFileExclusions),
+    codeTreeAutoLoadFileLimit: Object.hasOwn(partial, 'codeTreeAutoLoadFileLimit') ? normalizeCodeTreeAutoLoadFileLimit(partial.codeTreeAutoLoadFileLimit) : normalizeCodeTreeAutoLoadFileLimit(current.codeTreeAutoLoadFileLimit),
+    gitChangedFilesLimit: Object.hasOwn(partial, 'gitChangedFilesLimit') ? normalizeGitChangedFilesLimit(partial.gitChangedFilesLimit) : normalizeGitChangedFilesLimit(current.gitChangedFilesLimit),
+    gestureHistoryStepDistance: Object.hasOwn(partial, 'gestureHistoryStepDistance') ? normalizeGestureHistoryStepDistance(partial.gestureHistoryStepDistance) : normalizeGestureHistoryStepDistance(current.gestureHistoryStepDistance),
+    componentGapDistance: Object.hasOwn(partial, 'componentGapDistance') ? normalizeComponentGapDistance(partial.componentGapDistance) : normalizeComponentGapDistance(current.componentGapDistance),
+    homeRecentRailCount: Object.hasOwn(partial, 'homeRecentRailCount') ? normalizeHomeRecentRailCount(partial.homeRecentRailCount) : normalizeHomeRecentRailCount(current.homeRecentRailCount),
+    imagePreviewLimitMb: normalizePreviewLimitMb(Object.hasOwn(partial, 'imagePreviewLimitMb') ? partial.imagePreviewLimitMb : current.imagePreviewLimitMb, DEFAULT_IMAGE_PREVIEW_LIMIT_MB),
+    pdfPreviewLimitMb: normalizePreviewLimitMb(Object.hasOwn(partial, 'pdfPreviewLimitMb') ? partial.pdfPreviewLimitMb : current.pdfPreviewLimitMb, DEFAULT_PDF_PREVIEW_LIMIT_MB),
+    audioPreviewLimitMb: normalizePreviewLimitMb(Object.hasOwn(partial, 'audioPreviewLimitMb') ? partial.audioPreviewLimitMb : current.audioPreviewLimitMb, DEFAULT_AUDIO_PREVIEW_LIMIT_MB),
+    videoPreviewLimitMb: normalizePreviewLimitMb(Object.hasOwn(partial, 'videoPreviewLimitMb') ? partial.videoPreviewLimitMb : current.videoPreviewLimitMb, DEFAULT_VIDEO_PREVIEW_LIMIT_MB),
+    docxPreviewLimitMb: normalizePreviewLimitMb(Object.hasOwn(partial, 'docxPreviewLimitMb') ? partial.docxPreviewLimitMb : current.docxPreviewLimitMb, DEFAULT_DOCX_PREVIEW_LIMIT_MB),
   }
-  updated.launchOnLogin = Object.prototype.hasOwnProperty.call(partial, 'launchOnLogin') ? normalizeBooleanFlag(partial.launchOnLogin, current.launchOnLogin ?? false) : (current.launchOnLogin ?? false)
-  updated.launchOnLoginDisplayMode = Object.prototype.hasOwnProperty.call(partial, 'launchOnLoginDisplayMode') ? normalizeLaunchOnLoginDisplayMode(partial.launchOnLoginDisplayMode) : normalizeLaunchOnLoginDisplayMode(current.launchOnLoginDisplayMode)
-  updated.docxPreviewCacheBudgetMb = normalizePreviewLimitMb(Object.prototype.hasOwnProperty.call(partial, 'docxPreviewCacheBudgetMb') ? partial.docxPreviewCacheBudgetMb : current.docxPreviewCacheBudgetMb, DEFAULT_DOCX_PREVIEW_CACHE_BUDGET_MB)
-  updated.docxPreviewSofficePath = Object.prototype.hasOwnProperty.call(partial, 'docxPreviewSofficePath') ? (typeof partial.docxPreviewSofficePath === 'string' && partial.docxPreviewSofficePath.trim() ? partial.docxPreviewSofficePath.trim() : undefined) : current.docxPreviewSofficePath
-  updated.closeWindowBehavior = Object.prototype.hasOwnProperty.call(partial, 'closeWindowBehavior') ? normalizeCloseWindowBehavior(partial.closeWindowBehavior) : normalizeCloseWindowBehavior(current.closeWindowBehavior)
+  updated.launchOnLogin = Object.hasOwn(partial, 'launchOnLogin') ? normalizeBooleanFlag(partial.launchOnLogin, current.launchOnLogin ?? false) : (current.launchOnLogin ?? false)
+  updated.launchOnLoginDisplayMode = Object.hasOwn(partial, 'launchOnLoginDisplayMode') ? normalizeLaunchOnLoginDisplayMode(partial.launchOnLoginDisplayMode) : normalizeLaunchOnLoginDisplayMode(current.launchOnLoginDisplayMode)
+  updated.docxPreviewCacheBudgetMb = normalizePreviewLimitMb(Object.hasOwn(partial, 'docxPreviewCacheBudgetMb') ? partial.docxPreviewCacheBudgetMb : current.docxPreviewCacheBudgetMb, DEFAULT_DOCX_PREVIEW_CACHE_BUDGET_MB)
+  updated.docxPreviewSofficePath = Object.hasOwn(partial, 'docxPreviewSofficePath') ? (typeof partial.docxPreviewSofficePath === 'string' && partial.docxPreviewSofficePath.trim() ? partial.docxPreviewSofficePath.trim() : undefined) : current.docxPreviewSofficePath
+  updated.closeWindowBehavior = Object.hasOwn(partial, 'closeWindowBehavior') ? normalizeCloseWindowBehavior(partial.closeWindowBehavior) : normalizeCloseWindowBehavior(current.closeWindowBehavior)
   delete (updated as AppConfig & { codexSettingsSnapshot?: unknown }).codexSettingsSnapshot
   delete (updated as AppConfig & { filePreviewLimitMb?: unknown }).filePreviewLimitMb
-  const runtimeProfiles = normalizeClaudeRuntimeProfiles(
-    Object.prototype.hasOwnProperty.call(partial, 'claudeRuntimeProfiles') ? partial.claudeRuntimeProfiles : current.claudeRuntimeProfiles,
-    Object.prototype.hasOwnProperty.call(partial, 'activeClaudeRuntimeProfileId') ? partial.activeClaudeRuntimeProfileId : current.activeClaudeRuntimeProfileId,
-  )
+  // 密文槽位只归主进程：renderer 回传的一律丢弃，否则一个落后的快照就能覆盖掉别处写入的密文。
+  updated.secretVault = current.secretVault
+  const runtimeProfiles = normalizeClaudeRuntimeProfiles(Object.hasOwn(partial, 'claudeRuntimeProfiles') ? partial.claudeRuntimeProfiles : current.claudeRuntimeProfiles, Object.hasOwn(partial, 'activeClaudeRuntimeProfileId') ? partial.activeClaudeRuntimeProfileId : current.activeClaudeRuntimeProfileId)
   updated.claudeRuntimeProfiles = runtimeProfiles.profiles
   updated.activeClaudeRuntimeProfileId = runtimeProfiles.activeProfileId
-  const aiRuntimeProfiles = normalizeAiRuntimeProfiles(
-    Object.prototype.hasOwnProperty.call(partial, 'aiRuntimeProfiles') ? partial.aiRuntimeProfiles : current.aiRuntimeProfiles,
-    Object.prototype.hasOwnProperty.call(partial, 'activeAiRuntimeProfileId') ? partial.activeAiRuntimeProfileId : current.activeAiRuntimeProfileId,
-  )
+  const aiRuntimeProfiles = normalizeAiRuntimeProfiles(Object.hasOwn(partial, 'aiRuntimeProfiles') ? partial.aiRuntimeProfiles : current.aiRuntimeProfiles, Object.hasOwn(partial, 'activeAiRuntimeProfileId') ? partial.activeAiRuntimeProfileId : current.activeAiRuntimeProfileId)
   updated.aiRuntimeProfiles = aiRuntimeProfiles.profiles
   updated.activeAiRuntimeProfileId = aiRuntimeProfiles.activeProfileId
   updated.aiEnvironment = normalizeAiEnvironmentConfig(updated)
-  updated.systemToolPaths = Object.prototype.hasOwnProperty.call(partial, 'systemToolPaths') ? normalizeSystemToolPaths(partial.systemToolPaths) : normalizeSystemToolPaths(current.systemToolPaths)
+  updated.systemToolPaths = Object.hasOwn(partial, 'systemToolPaths') ? normalizeSystemToolPaths(partial.systemToolPaths) : normalizeSystemToolPaths(current.systemToolPaths)
   // 旧字段仅作兼容镜像，真实来源是 systemToolPaths。
   updated.windowsPwshPath = updated.systemToolPaths.pwsh
   configureSystemToolPaths(updated.systemToolPaths)

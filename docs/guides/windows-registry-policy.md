@@ -82,17 +82,28 @@
 
 ## 3. 密钥存储
 
-- 落盘密钥一律经 Electron `safeStorage`（Windows DPAPI）加密，明文只存在于内存与渲染层展示。
-- config.json 的密钥字段由 `config.ts` 的序列化钩子（`sanitizeConfigSecrets`）在写盘前搬到
-  `secret-store.ts` 的加密库（`userData/secrets.v1.json`），配置里只留空值。
+- 密钥的落盘形态是**加密后的密文**，明文只存在于内存与渲染层展示。
+- 密文就写在 `config.json` 自己的 `secretVault` 字段里（逻辑键 → `v1:` 密文），不另开密钥库文件。
+  这是硬约束：`config.json` 是 dev 构建与安装版**共用**的那一份，独立密钥库文件曾经让两边
+  各自加密、互相解不开，表现为“跑完 dev 密钥就用不了了”。
+- 加密实现是 `secret-vault.ts` 的 AES-256-GCM，密钥由「本机（Windows `MachineGuid`）+ 本用户」派生。
+  等价的安全边界是“本机同用户进程都能解”，与 DPAPI 用户级一致；换机器 / 换用户解不开，
+  此时不静默丢数据，只提示重填。
+- **不要再用 Electron `safeStorage` 存密钥**：实测同一台机器、同一个 Windows 用户下，
+  safeStorage 的密文只有写出它的那个可执行体解得开（dev 的 `electron.exe` 与安装版
+  `Workbench.exe` 互相解不开），跨构建共用必然失效。`secret-store.ts` 已降级为**存量迁移来源**，
+  只在启动时读一次，把还能解开的旧密文升级进 `secretVault`。
+- config.json 的密钥字段由 `config.ts` 的序列化钩子（`sanitizeConfigSecrets`）在写盘前加密进
+  `secretVault`，字段本身清空。
 - 密钥键必须用**稳定身份**（provider id / profile id），不能用数组下标——数组重排会把 A 的
   密钥套到 B 上。
-- `safeStorage` 不可用（或写库失败）时**退回明文，绝不丢弃密钥**；顺序永远是先落库、再清字段。
-- 启动时 `hydrateConfigSecrets` 回填：密钥库优先，库里没有的用 config.json 的明文补齐并迁移。
-- 加密库是 merge 语义（只增改不删），所以**用户主动清空的字段要显式从库里删除**
-  （`collectClearedSecretKeys` + `removeSecrets`），否则下次启动会被回填，表现就是“密钥删不掉”。
+- 加密或写盘失败时**退回原文，绝不丢弃密钥**；顺序永远是先加密、再清字段。
+- 启动时 `hydrateConfigSecrets` 回填，优先级：`secretVault` → 旧 safeStorage 库 → config.json 里的历史明文。
+- 密文槽位是 merge 语义（槽位消失也保留密文），所以**用户主动清空的字段要显式从槽位里删除**
+  （`collectClearedSecretKeys`），否则下次启动会被回填，表现就是“密钥删不掉”。
   判定很保守：只有“容器（provider / profile / scope / agentHooks）还在、但值空了”才算用户清空；
-  并且配置刚经历过损坏恢复（`configRecovery`）时不做删除，避免一次抹掉所有密钥。
+  并且配置刚经历过损坏恢复（`configRecovery`）时不做删除，避免一次抹掉所有密钥；
+  还有密文解不开时也不删（见下方 `secretsHydrated`）。
 - 新增密钥字段必须同时更新 `config-secrets.ts` 的 `collectConfigSecrets` / `collectClearedSecretKeys`
   / `applyConfigSecrets` / `scrubConfigSecrets` 四处，否则会以明文落盘或无法清除。
   当前覆盖的密钥位置：
@@ -119,9 +130,24 @@
   - 状态：`getPlaintextSecretMigrationInfo()` → `{ pendingCount, encryptionAvailable }`
   - 执行：`migratePlaintextConfigSecrets()` → `{ migrated, remainingCount, encryptionAvailable }`
   - IPC：`PLAINTEXT_SECRET_MIGRATION_GET` / `PLAINTEXT_SECRET_MIGRATION_RUN`（已存在时重复点 = 0 条，写盘后才会返回）
-  - 加密不可用时按钮置灰并提示，不会静默失败
+  - 加密不可用时按钮置灰并提示，不会静默失败（当前 AES 方案恒可用，该分支只留给旧版遗留数据）
   - 例外：正常的“下一次配置保存”依然会把当时的明文密钥自动加密（这是写盘路径的固有行为），
     手动入口只解决“不保存就永远不加密”的遗留数据
+
+- **密钥恢复（一键按钮）**：设置 → 数据与缓存 → 「一键恢复密钥」。
+  背景：safeStorage 时代的密文与写出它的可执行体绑定，换过安装路径 / 用另一个构建跑过，
+  老密文就没人解得开，用户只能一条条重填。历史快照（每日快照 / `.bak` / `local-agent.backup-*`）
+  里这些密钥还是明文，是唯一还能救回来的来源。
+  - 状态：`getSecretRecoveryInfo()` → `{ recoverableCount, lockedCount, sources }`
+  - 执行：`recoverSecretsFromBackups()` → `{ ok, recovered, lockedCount, sources }`
+  - IPC：`SECRET_RECOVERY_GET` / `SECRET_RECOVERY_RUN`
+  - 筛选与挑值规则（`config/config-secret-recovery.ts`）：
+    1. 只补 `collectClearedSecretKeys` 报告为“容器还在但值为空”的槽位；
+    2. 同一键多份来源时取 mtime 最新的那份；
+    3. 已有值一律不覆盖（宁可少恢复，也不要用一周前的旧 key 盖掉正在用的 key）；
+    4. 不给已删除的 provider / profile 复活密钥；读不动的快照跳过，不中断整轮。
+  - 永远解不回来的情况：密文由别的可执行体写入且历史快照已被清理 —— 此时 `lockedCount > 0`，
+    UI 明确提示“只能重新填写”，不会假装恢复成功。
 
 ### 幂等性与失败语义
 
@@ -129,27 +155,28 @@
 
 | 环节 | 幂等保证 |
 | --- | --- |
-| `writeSecretMap` | 写入前先解密比对，值相同就**不写盘**（DPAPI 每次加密结果都不同，无脑重写会破坏幂等） |
-| `removeSecrets` | 键不存在 / 空列表直接返回，不产生写入 |
-| `collectConfigSecrets` | 跳过空值与非字符串，不会把空值写进库 |
+| `sanitizeConfigSecrets` | 明文没变的槽位沿用原密文（`persistedSecretVault` 记住上一份），不会每次保存都重加密 |
+| `collectConfigSecrets` | 跳过空值与非字符串，不会把空值写进槽位 |
 | `scrubConfigSecrets` | 纯函数且幂等（`scrub(scrub(x)) === scrub(x)`），不修改入参 |
-| `hydrateConfigSecrets` | 库里没有的明文才播种；已有条目不受影响 |
+| `hydrateConfigSecrets` | 槽位优先；只有缺失的才用旧库 / 历史明文补齐 |
 | `migratePlaintextConfigSecrets` | 无明文直接返回（不写盘）；迁移后配置里已无明文，再点就是 0 条 |
 
-失败回退顺序（宁可明文，也不丢密钥）：
+失败回退顺序（宁可留原文，也不丢密钥）：
 
-1. `safeStorage` 不可用 → 完全不动密钥，配置保持原样落盘
-2. 写库失败 → 捕获后返回未清除的配置（明文，但密钥还在）
-3. 先落库、再清字段：任何时候中断都最多留下明文，不会“库没写成但配置已经清空”
+1. 加密失败 → 捕获后返回未清除的配置（明文落盘，但密钥还在）
+2. 先加密、再清字段：任何时候中断都最多留下明文，不会“槽位没写成但字段已经清空”
 
-两个防止误删的闸：
+三个防止误删的闸：
 
-- `secretsHydrated`：本进程必须已成功回填过一次密钥，才允许按“空值 = 用户清空”删除。
-  否则（例如 safeStorage 在早期启动不可用、内存里密钥是空的）会把整库密钥误删。
+- `secretsHydrated`：本进程必须把槽位里的密文**全部**解开过，才允许按“空值 = 用户清空”删除。
+  有解不开的密文（换机器 / 换用户 / 密文被改）时本次不删，只告警，避免误删。
 - `configRecovery`：配置刚经历过损坏恢复时不删密钥。
+- `secretVault` 只归主进程：`updateConfig` 无条件丢弃 renderer 回传的槽位，落后快照不会覆盖密文。
 - **仍然无法加密的（已知遗留）**：`HKCU\Environment` 里的 `OPENAI_API_KEY` / `ANTHROPIC_*`
   要供外部 CLI 读明文；`aiRuntimeProfiles[].env` 是用户自定义的任意环境变量（不一定都是密钥），
   且需要在 UI 里原样展示，所以没有纳进加密范围。
+- 其它独立密钥库（`doc-link-secrets.v1.json` / `doc-link-library` / `claude-runtime-secrets.v1.json`）
+  仍是 safeStorage 实现，共享受限；跨构建共用是已知风险，改动时按上面第 3 节同样处理。
 
 ## 4. 验收清单
 

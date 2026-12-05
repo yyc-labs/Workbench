@@ -2,7 +2,21 @@ import { Bot, Boxes, Cpu, Database, Globe2, Library, RadioTower, ScrollText, Set
 import { useEffect, useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { getCodexScopeCacheKey, resolveCodexScopeDescriptor } from '../../shared/codexScope'
-import type { AppCacheLocationConfig, AppCacheLocationInfo, AppLocale, BrowserDataCleanupResult, BrowserDataMaintenanceInfo, CloseWindowBehavior, LaunchOnLoginDisplayMode, LegacyUserDataMigrationInfo, PlaintextSecretMigrationInfo, PlaintextSecretMigrationResult, ProjectFileExclusionsConfig } from '../../shared/types'
+import type {
+  AppCacheLocationConfig,
+  AppCacheLocationInfo,
+  AppLocale,
+  BrowserDataCleanupResult,
+  BrowserDataMaintenanceInfo,
+  CloseWindowBehavior,
+  LaunchOnLoginDisplayMode,
+  LegacyUserDataMigrationInfo,
+  PlaintextSecretMigrationInfo,
+  PlaintextSecretMigrationResult,
+  ProjectFileExclusionsConfig,
+  SecretRecoveryInfo,
+  SecretRecoveryResult,
+} from '../../shared/types'
 import { AppRouteHeader } from '../components/AppRouteHeader'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Input } from '../components/ui/input'
@@ -92,6 +106,10 @@ export function SettingsPage() {
   const [plaintextSecretMigrationAction, setPlaintextSecretMigrationAction] = useState(false)
   const [plaintextSecretMigrationResult, setPlaintextSecretMigrationResult] = useState<PlaintextSecretMigrationResult | null>(null)
   const [plaintextSecretMigrationError, setPlaintextSecretMigrationError] = useState<string | null>(null)
+  const [secretRecoveryInfo, setSecretRecoveryInfo] = useState<SecretRecoveryInfo | null>(null)
+  const [secretRecoveryAction, setSecretRecoveryAction] = useState(false)
+  const [secretRecoveryResult, setSecretRecoveryResult] = useState<SecretRecoveryResult | null>(null)
+  const [secretRecoveryError, setSecretRecoveryError] = useState<string | null>(null)
   const [legacyMigrationConfirmText, setLegacyMigrationConfirmText] = useState('')
   const [confirmDialog, setConfirmDialog] = useState<SettingsConfirmDialogState | null>(null)
   const route = resolveSettingsRoute(sectionParam)
@@ -154,6 +172,14 @@ export function SettingsPage() {
       })
       .catch(() => {
         if (!canceled) setPlaintextSecretMigrationInfo(null)
+      })
+    window.electronAPI
+      .getSecretRecoveryInfo()
+      .then((info) => {
+        if (!canceled) setSecretRecoveryInfo(info)
+      })
+      .catch(() => {
+        if (!canceled) setSecretRecoveryInfo(null)
       })
     return () => {
       canceled = true
@@ -311,6 +337,30 @@ export function SettingsPage() {
       setPlaintextSecretMigrationError(toErrorMessage(error))
     } finally {
       setPlaintextSecretMigrationAction(false)
+    }
+  }
+
+  /** 一键从旧密钥库 / 历史快照里把空着的密钥补回来（只填补空槽位）。 */
+  const handleRecoverSecrets = async () => {
+    setSecretRecoveryAction(true)
+    setSecretRecoveryError(null)
+    setSecretRecoveryResult(null)
+    try {
+      const result = await window.electronAPI.recoverSecrets()
+      if (!result.ok) {
+        setSecretRecoveryError(t('settings.dataCache.secretRecoveryFailed'))
+        return
+      }
+      setSecretRecoveryResult(result)
+      // 恢复后重新拉状态：可恢复条数应该归零，未解开的条数保持提示。
+      const info = await window.electronAPI.getSecretRecoveryInfo()
+      setSecretRecoveryInfo(info)
+      // 密钥回到内存了，顺手刷新各面板读取的配置快照。
+      await useAppStore.getState().loadConfig()
+    } catch (error) {
+      setSecretRecoveryError(toErrorMessage(error))
+    } finally {
+      setSecretRecoveryAction(false)
     }
   }
 
@@ -564,6 +614,10 @@ export function SettingsPage() {
                   plaintextSecretMigrationAction={plaintextSecretMigrationAction}
                   plaintextSecretMigrationResult={plaintextSecretMigrationResult}
                   plaintextSecretMigrationError={plaintextSecretMigrationError}
+                  secretRecoveryInfo={secretRecoveryInfo}
+                  secretRecoveryAction={secretRecoveryAction}
+                  secretRecoveryResult={secretRecoveryResult}
+                  secretRecoveryError={secretRecoveryError}
                   onCacheLocationChange={handleCacheLocationChange}
                   onRestartApp={handleRestartApp}
                   onSelectCustomCacheDirectory={handleSelectCustomCacheDirectory}
@@ -572,6 +626,7 @@ export function SettingsPage() {
                   onOpenOldBrowserDataDirectory={handleOpenOldBrowserDataDirectory}
                   onMigrateLegacyUserData={handleOpenLegacyMigrationConfirm}
                   onMigratePlaintextSecrets={handleMigratePlaintextSecrets}
+                  onRecoverSecrets={handleRecoverSecrets}
                 />
               )}
               {section === 'logs' && (
