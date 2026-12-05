@@ -1,9 +1,4 @@
-import {
-  Menu,
-  Tray,
-  type MenuItemConstructorOptions,
-  type Rectangle,
-} from 'electron'
+import { Menu, type MenuItemConstructorOptions, type Rectangle, Tray } from 'electron'
 import { resolveAppResourcePath } from './app-resource-path'
 
 export interface AppTrayController {
@@ -18,10 +13,13 @@ interface CreateAppTrayOptions {
   onOpenMainWindow: () => void
 }
 
+/**
+ * 托盘走 Y-tray.*（裸 Y、透明底），不用 Y.ico/Y.png 那套圆角底板：
+ * Win11 通知区域背景是浅灰 #f3f3f3，白底板贴上去基本看不见；且 Electron 取 ico 里最大的
+ * 256 档交给系统缩到 16px，小档救不回来。桌面 exe 图标仍用带底板的 Y.ico（壁纸上更需要容器）。
+ */
 function resolveTrayIconPath(): string {
-  return process.platform === 'win32'
-    ? resolveAppResourcePath('icon', 'Y.ico')
-    : resolveAppResourcePath('icon', 'Y.png')
+  return process.platform === 'win32' ? resolveAppResourcePath('icon', 'Y-tray.ico') : resolveAppResourcePath('icon', 'Y-tray.png')
 }
 
 export function createAppTray(options: CreateAppTrayOptions): AppTrayController {

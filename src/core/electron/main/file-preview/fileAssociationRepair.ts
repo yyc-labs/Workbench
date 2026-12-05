@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import path from 'node:path'
-import os from 'node:os'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 
@@ -102,6 +102,54 @@ export const OPEN_WITH_ONLY_EXTENSIONS = [
 const MANIFEST_FILE = 'file-associations.v1.json'
 const MAINTENANCE_SCRIPT_SEGMENTS = ['script', 'installer', 'cleanup-file-associations.ps1']
 
+/**
+ * 文件类型图标目录：由 electron-builder.yml 的 `extraResources: icon → icon` 落进
+ * resources/icon/file-types。改这条 extraResources 或改目录名都会让 DefaultIcon 静默指空，
+ * 届时 Windows 显示空白页图标 —— 生成侧见 script/release/build-file-type-icons.mjs。
+ */
+export const FILE_TYPE_ICON_SEGMENTS = ['icon', 'file-types']
+const FILE_TYPE_ICON_MANIFEST = 'manifest.json'
+
+/** icon/file-types/manifest.json：后缀 → 族图标文件名，由生成脚本维护，是两边的唯一契约。 */
+export interface FileTypeIconManifest {
+  defaultIcon: string
+  extensions: Record<string, string>
+}
+
+export function readFileTypeIconManifest(manifestPath: string): FileTypeIconManifest | null {
+  if (!existsSync(manifestPath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf-8')) as Partial<FileTypeIconManifest>
+    if (!parsed || typeof parsed !== 'object') return null
+    const entries = Object.entries(parsed.extensions ?? {}).filter(([, file]) => typeof file === 'string' && file.endsWith('.ico'))
+    return {
+      defaultIcon: typeof parsed.defaultIcon === 'string' && parsed.defaultIcon.endsWith('.ico') ? parsed.defaultIcon : '',
+      extensions: Object.fromEntries(entries),
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 后缀 → 图标绝对路径。文件不存在的一律不返回（宁可继续用 exe 图标，也不要写出指向空的
+ * DefaultIcon，那在资源管理器里是一片空白页）。
+ */
+export function buildFileTypeIconPaths(options: { iconDir: string; manifest: FileTypeIconManifest | null; extensions: readonly string[] }): Record<string, string> {
+  const manifest = options.manifest
+  if (!manifest) return {}
+  const cache = new Map<string, boolean>()
+  const iconPaths: Record<string, string> = {}
+  for (const extension of normalizeExtensions(options.extensions)) {
+    const file = manifest.extensions[extension] ?? manifest.defaultIcon
+    if (!file) continue
+    const available = cache.get(file) ?? existsSync(path.join(options.iconDir, file))
+    cache.set(file, available)
+    if (available) iconPaths[extension] = path.join(options.iconDir, file)
+  }
+  return iconPaths
+}
+
 /** 已写入注册表的状态清单：避免每次启动重复写，并支持跨版本清理。 */
 export interface FileAssociationManifest {
   exePath: string
@@ -171,13 +219,19 @@ function regString(value: string): string {
  * 生成「打开方式」候选的 .reg 内容：每个后缀写一个 yyc.workbench.preview.<ext> ProgID
  * （open command 指向当前 exe）并追加到 <ext>\OpenWithProgids。
  * 不写 .ext 的 (默认) 值，双击行为完全不变。
+ *
+ * iconPaths 决定 ProgID 的 DefaultIcon。不给（或该后缀没有图标文件）就回退 exe 自身的图标：
+ * 这些后缀一旦被用户选成默认打开方式，ProgID 的图标就是文件在资源管理器里的图标，
+ * 全指向 exe 会让 js / json / png 长成同一个 Y。
  */
-export function buildOpenWithRegistryFile(exePath: string, extensions: readonly string[]): string {
+export function buildOpenWithRegistryFile(exePath: string, extensions: readonly string[], iconPaths: Record<string, string> = {}): string {
   const lines = ['Windows Registry Editor Version 5.00', '']
   for (const extension of normalizeExtensions(extensions)) {
     const progId = `${PREVIEW_PROGID_PREFIX}.${extension}`
+    // exe 与 ico 都取第 0 号图像；路径含空格，整条必须再加一层引号。
+    const icon = iconPaths[extension] ?? exePath
     lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\${progId}]`, `@=${regString('Workbench 文件预览')}`, '')
-    lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\${progId}\\DefaultIcon]`, `@=${regString(`"${exePath}",0`)}`, '')
+    lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\${progId}\\DefaultIcon]`, `@=${regString(`"${icon}",0`)}`, '')
     lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\${progId}\\shell\\open\\command]`, `@=${regString(`"${exePath}" "%1"`)}`, '')
     lines.push(`[HKEY_CURRENT_USER\\Software\\Classes\\.${extension}\\OpenWithProgids]`, `"${progId}"=hex:`, '')
   }
@@ -268,7 +322,13 @@ export async function ensureFileAssociations(options: EnsureFileAssociationsOpti
   }
 
   if (step.needsRegister) {
-    const content = buildOpenWithRegistryFile(options.exePath, OPEN_WITH_ONLY_EXTENSIONS)
+    const iconDir = path.join(options.resourcesPath, ...FILE_TYPE_ICON_SEGMENTS)
+    const iconPaths = buildFileTypeIconPaths({
+      iconDir,
+      manifest: readFileTypeIconManifest(path.join(iconDir, FILE_TYPE_ICON_MANIFEST)),
+      extensions: OPEN_WITH_ONLY_EXTENSIONS,
+    })
+    const content = buildOpenWithRegistryFile(options.exePath, OPEN_WITH_ONLY_EXTENSIONS, iconPaths)
     await importRegistryFile(content, 'workbench-open-with.reg')
   }
 

@@ -60,6 +60,13 @@ Transcript 模块负责导入、解析、持久化和浏览 AI 会话记录。�
 
 文件工具对该目录**能读、不能写**（`file-access.ts` 的 `localAgentStorageDir` 判定），避免一次误写改坏回放与撤销所依赖的历史；它现在是新位置的路径，不再指向 userData。
 
+会话目录的**体积**同样是设计的一部分（长会话里上下文快照与逐次备份会无界增长）：
+
+- 上下文快照按 gzip 落盘（`contexts/<runId>.json.gz`）；每会话保留份数由设置项 `maxContextsPerThread` 控制（默认 12，`-1` = 不限），主进程与 worker 各自拿到配置后 `repository.setContextRetention()` 一次。读路径对旧版未压缩的 `.json` 继续兼容。
+- 写前备份改为内容寻址：`backups/<runId>-<seq>.json` 只存指针（path + sha256），正文按 sha256 只存一份 `backups/blobs/<sha256>.gz`；同一文件反复修改或改回同样内容都不再重复占盘。
+- `runs/messages/events/changes` 四条追加日志在写入时跳过与上次内容完全相同的行（summary/消息指纹），不再重复落盘。
+- 设置页「磁盘占用」按分类（上下文/备份/日志/附件/子代理/其它）显示体积，并提供两个手动动作：**压实存储**（`repository.compactThreadStorage()`：旧版未压缩 context 就地转 gzip、上下文按份数回收、追加日志按「同键取最后一条」去重重写；重写前再 `stat` 一次，期间被追加过就放弃，写入侧靠 `.compact.lock` 让路）与**打开目录**。旧位置清除留下的 `<home>/.yworkbench/local-agent-backups/` 只做占用展示 + 跳转，删不删由用户决定。
+
 ### 内置 Agent 的记忆
 
 记忆是一份属于 Agent 的资料，不是检索库：**正文留在 Markdown 文件里，进系统提示词的只有标题索引**。项目记忆在 `<项目>/.yworkbench/memory/MEMORY.md`（目录自带 `.gitignore`，默认不进版本库），用户记忆在 `<home>/.yworkbench/agent-memory/MEMORY.md`（跨项目、跨 Windows/WSL 共用一份）。

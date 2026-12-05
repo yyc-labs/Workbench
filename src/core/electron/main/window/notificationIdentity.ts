@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, shell } from 'electron'
+import { APP_DISPLAY_NAME } from '../../../shared/appName'
 
 const PACKAGED_APP_USER_MODEL_ID = 'com.yaoyuchen.yyc'
 const DEV_APP_USER_MODEL_ID = 'com.yaoyuchen.yyc.dev'
@@ -19,13 +20,13 @@ export function ensureWindowsNotificationShortcut(): void {
 
   try {
     const startMenuDir = join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')
-    const shortcutPath = join(startMenuDir, app.isPackaged ? 'Workbench.lnk' : 'Workbench (Dev).lnk')
+    const shortcutPath = join(startMenuDir, app.isPackaged ? `${APP_DISPLAY_NAME}.lnk` : `${APP_DISPLAY_NAME} (Dev).lnk`)
     if (existsSync(shortcutPath)) return
     const appPath = app.getAppPath()
     const written = shell.writeShortcutLink(shortcutPath, 'create', {
       target: process.execPath,
       ...(app.isPackaged ? {} : { args: appPath, cwd: appPath }),
-      description: app.isPackaged ? 'Workbench' : 'Workbench (Dev)',
+      description: app.isPackaged ? APP_DISPLAY_NAME : `${APP_DISPLAY_NAME} (Dev)`,
       icon: process.execPath,
       iconIndex: 0,
       appUserModelId: resolveWindowsAppUserModelId(),

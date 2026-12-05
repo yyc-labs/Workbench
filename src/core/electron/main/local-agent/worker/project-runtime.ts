@@ -19,7 +19,7 @@ import type {
   LocalAgentSubagentTranscript,
   LocalAgentUsageSummary,
 } from '../../../../shared/localAgent/types'
-import { DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN, DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, DEFAULT_LOCAL_AGENT_RETRY_CONFIG, normalizeLocalAgentRetryConfig } from '../../../../shared/localAgent/types'
+import { DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD, DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN, DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, DEFAULT_LOCAL_AGENT_RETRY_CONFIG, normalizeLocalAgentRetryConfig } from '../../../../shared/localAgent/types'
 import { capabilityGroupKey, capabilityGroupToolSurface, resolveCapabilityGroup } from '../capability-group'
 import { resolveProjectShellTarget } from '../command-runner'
 import type { LocalAgentDiagnosticEntry } from '../diagnostics'
@@ -64,6 +64,8 @@ type RunHandle = {
   runtimeSettings: LocalAgentRuntimeSettings
   /** read_image 每 run 的注入图片上限；运行中可被设置热更新。 */
   maxImagesPerRun: number
+  /** 会话上下文快照保留份数（-1 = 不限）；跟随启动时的设置。 */
+  maxContextsPerThread: number
 }
 
 function failureErrorCode(error: unknown): LocalAgentErrorCode | undefined {
@@ -175,7 +177,10 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         maxSubagentDepth: DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
       },
       maxImagesPerRun: request.maxImagesPerRun ?? DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
+      maxContextsPerThread: request.maxContextsPerThread ?? DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD,
     }
+    // 上下文快照回收份数跟随本次配置；worker 自己也要回收，不能只靠主进程。
+    repository.setContextRetention(run.maxContextsPerThread)
     // 主进程入队时已建记录（携带标题等）：沿用并升级为 running，避免双份标题规则，也不重置序号。
     const existing = await repository.readRunRecord(projectId, runId)
     if (existing) {

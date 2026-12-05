@@ -1,7 +1,9 @@
-import { ArrowUpRight, ChevronUp, Files, FilePenLine, FilePlus2, type LucideIcon, Trash2 } from 'lucide-react'
+import { ArrowUpRight, ChevronUp, FilePenLine, FilePlus2, Files, type LucideIcon, Trash2 } from 'lucide-react'
+import { type MouseEvent, useState } from 'react'
 import { useI18n } from '../../i18n'
 import { fileNameFromRelativePath } from '../../lib/projectPaths'
 import { parentDirectory } from '../code/code.helpers'
+import { AgentTurnChangesContextMenu } from './AgentTurnChangesContextMenu'
 import type { AgentTurnChangedFile } from './agent.turnChanges'
 
 type KindStyle = {
@@ -54,6 +56,8 @@ type AgentTurnChangesCardProps = {
  */
 export function AgentTurnChangesCard({ files, onOpen, expanded = false }: AgentTurnChangesCardProps) {
   const { t } = useI18n()
+  // 右键菜单的坐标：卡片本身不拥有菜单内容，只负责把点击位置传给它。
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   if (files.length === 0) return null
 
   const multi = files.length > 1
@@ -94,22 +98,34 @@ export function AgentTurnChangesCard({ files, onOpen, expanded = false }: AgentT
     </>
   )
   const shellClassName = 'flex w-full min-w-0 items-center gap-3 rounded-[16px] px-3.5 py-3 text-left'
+  const openMenuAtPointer = (event: MouseEvent) => {
+    // 卡片主行动是左键开概览；右键改成「复制改动清单」，不触发左键行为。
+    event.preventDefault()
+    event.stopPropagation()
+    setMenuAt({ x: event.clientX, y: event.clientY })
+  }
+  const hint = t('localAgent.turnChanges.contextMenuHint')
+  const menu = menuAt ? <AgentTurnChangesContextMenu x={menuAt.x} y={menuAt.y} files={files} onClose={() => setMenuAt(null)} /> : null
 
   if (!clickable) {
     return (
-      <div title={files.map((file) => file.path).join('\n')} className={`surface-card ${shellClassName}`}>
+      // biome-ignore lint/a11y/noStaticElementInteractions: 右键复制是附加入口；不可点击的卡片本来就不是可聚焦控件，键盘用户走的是可点击变体的按钮
+      <div title={`${files.map((file) => file.path).join('\n')}\n${hint}`} onContextMenu={openMenuAtPointer} className={`surface-card ${shellClassName}`}>
         {content}
+        {menu}
       </div>
     )
   }
   return (
     <button
       type="button"
-      title={`${files.map((file) => file.path).join('\n')}\n${t(expanded ? 'localAgent.turnChanges.collapse' : 'localAgent.turnChanges.open')}`}
+      title={`${files.map((file) => file.path).join('\n')}\n${t(expanded ? 'localAgent.turnChanges.collapse' : 'localAgent.turnChanges.open')}\n${hint}`}
       onClick={onOpen}
+      onContextMenu={openMenuAtPointer}
       className={`surface-card surface-card-hover group/turn-file cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/35 ${shellClassName}`}
     >
       {content}
+      {menu}
     </button>
   )
 }

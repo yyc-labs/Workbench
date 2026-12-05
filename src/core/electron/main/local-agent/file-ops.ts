@@ -139,7 +139,8 @@ function decodeUtf8Strict(buffer: Buffer): string | null {
 
 async function readTextStateFromTarget(target: string, label: string): Promise<AgentTextState> {
   const stat = await fs.stat(target)
-  if (!stat.isFile()) throw new AgentToolError('FILE_ERROR', `${label} is not a regular file`)
+  // 目录不是「读不了的文件」而是「用错工具」：直接指出下一步该用 list_files。
+  if (!stat.isFile()) throw new AgentToolError('FILE_ERROR', stat.isDirectory() ? `${label} is a directory; use list_files to list it` : `${label} is not a regular file`)
   if (stat.size > MAX_AGENT_TEXT_BYTES) throw new AgentToolError('TOO_LARGE', `${label} is larger than ${MAX_AGENT_TEXT_BYTES} bytes`)
   const buffer = await fs.readFile(target)
   if (buffer.includes(0)) throw new AgentToolError('UNSUPPORTED_FILE', `${label} is not a text file`)
@@ -554,8 +555,7 @@ function rgExcludeGlobs(exclusions: AgentExclusions): string[] {
   return [...globs].flatMap((glob) => ['--glob', glob])
 }
 
-export interface RgSearchArgsInput {
-  query: string
+export interface SearchTextOptions {
   includeGlobs?: string[]
   caseSensitive?: boolean
   /** true = 按正则解析 query；默认精确文本。 */
@@ -563,6 +563,33 @@ export interface RgSearchArgsInput {
   /** true = 只返回命中文件列表（rg -l）。 */
   filesOnly?: boolean
   exclusions: AgentExclusions
+  /**
+   * 结果路径前缀（项目相对或绝对）。rg 的命中路径永远相对搜索根，限定 path 搜索时
+   * 不补前缀就只剩 `app/Foo.tsx` 这种半截路径，回执没法直接喂回 read_file。
+   */
+  displayPrefix?: string
+  /** rg 的搜索目标（默认 `.`）；只搜单个文件时传文件名。 */
+  target?: string
+}
+
+export interface SearchTextResult {
+  matches: string[]
+  totalMatches: number
+  fileCount: number
+  limited: boolean
+}
+
+export interface RgSearchArgsInput extends SearchTextOptions {
+  query: string
+}
+
+/** rg 回执里的相对路径补上展示前缀：统一正斜杠，且不产生 `//` 或开头的 `./`。 */
+export function joinSearchDisplayPath(prefix: string | undefined, relativePath: string): string {
+  const normalizedRelative = relativePath.replace(/\\/g, '/').replace(/^\.\//, '')
+  const normalizedPrefix = (prefix ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
+  if (!normalizedPrefix) return normalizedRelative
+  if (!normalizedRelative) return normalizedPrefix
+  return `${normalizedPrefix}/${normalizedRelative}`
 }
 
 export function buildRgSearchArgs(options: RgSearchArgsInput): string[] {
@@ -570,6 +597,9 @@ export function buildRgSearchArgs(options: RgSearchArgsInput): string[] {
     '--line-number',
     '--column',
     '--no-heading',
+    // 只给一个文件作为目标时，rg 默认不输出文件名（--no-filename），
+    // 回执会退化成 `行:列:文本`，解析就再也对不上「路径:行:列:」。
+    '--with-filename',
     '--color',
     'never',
     ...(options.regex ? [] : ['--fixed-strings']),
@@ -587,7 +617,7 @@ export function buildRgSearchArgs(options: RgSearchArgsInput): string[] {
     ...(options.filesOnly ? ['--files-with-matches'] : []),
     '--',
     options.query,
-    '.',
+    options.target ?? '.',
   ]
 }
 
@@ -622,13 +652,13 @@ function runRg(projectPath: string, args: string[]): Promise<string> {
   })
 }
 
-export async function searchProjectText(projectPath: string, query: string, options: { includeGlobs?: string[]; caseSensitive?: boolean; regex?: boolean; filesOnly?: boolean; exclusions: AgentExclusions }): Promise<{ matches: string[]; totalMatches: number; fileCount: number; limited: boolean }> {
+export async function searchProjectText(projectPath: string, query: string, options: SearchTextOptions): Promise<SearchTextResult> {
   const root = await resolveRoot(projectPath)
   return await searchInRoot(root, query, options)
 }
 
-/** 项目外目录搜索：结果路径相对被搜索目录。 */
-export async function searchAbsoluteText(absoluteDir: string, query: string, options: { includeGlobs?: string[]; caseSensitive?: boolean; regex?: boolean; filesOnly?: boolean; exclusions: AgentExclusions }): Promise<{ matches: string[]; totalMatches: number; fileCount: number; limited: boolean }> {
+/** 目录搜索：命中路径默认相对该目录，补 displayPrefix 后才是可直接使用的路径。 */
+export async function searchAbsoluteText(absoluteDir: string, query: string, options: SearchTextOptions): Promise<SearchTextResult> {
   let root: string
   try {
     root = await fs.realpath(absoluteDir)
@@ -640,7 +670,23 @@ export async function searchAbsoluteText(absoluteDir: string, query: string, opt
   return await searchInRoot(root, query, options)
 }
 
-async function searchInRoot(root: string, query: string, options: { includeGlobs?: string[]; caseSensitive?: boolean; regex?: boolean; filesOnly?: boolean; exclusions: AgentExclusions }): Promise<{ matches: string[]; totalMatches: number; fileCount: number; limited: boolean }> {
+/**
+ * 单文件搜索：rg 的 cwd 落在父目录、目标改成该文件名，命中路径因此仍是「文件名」，
+ * 调用方通过 displayPrefix（父目录的展示路径）把它还原成完整路径。
+ */
+export async function searchFileText(absoluteFile: string, query: string, options: SearchTextOptions): Promise<SearchTextResult> {
+  let file: string
+  try {
+    file = await fs.realpath(absoluteFile)
+  } catch {
+    throw new AgentToolError('FILE_NOT_FOUND', `${absoluteFile} does not exist`)
+  }
+  const stat = await fs.stat(file)
+  if (!stat.isFile()) throw new AgentToolError('FILE_ERROR', `${absoluteFile} is not a regular file`)
+  return await searchInRoot(path.dirname(file), query, { ...options, target: path.basename(file) })
+}
+
+async function searchInRoot(root: string, query: string, options: SearchTextOptions): Promise<SearchTextResult> {
   const args = buildRgSearchArgs({ ...options, query })
   const stdout = await runRg(root, args)
   const matches: string[] = []
@@ -650,13 +696,13 @@ async function searchInRoot(root: string, query: string, options: { includeGlobs
     if (!line) continue
     if (options.filesOnly) {
       // -l 输出为纯文件路径列表。
-      files.add(line.replace(/\\/g, '/').replace(/^\.\//, ''))
+      files.add(joinSearchDisplayPath(options.displayPrefix, line))
       continue
     }
     const match = /^(.*?):(\d+):(\d+):(.*)$/.exec(line)
     if (!match) continue
     totalMatches += 1
-    const relative = match[1].replace(/\\/g, '/').replace(/^\.\//, '')
+    const relative = joinSearchDisplayPath(options.displayPrefix, match[1])
     files.add(relative)
     if (matches.length < MAX_SEARCH_MATCHES) matches.push(`${relative}:${match[2]}:${match[3]}: ${match[4].trim().slice(0, 220)}`)
   }

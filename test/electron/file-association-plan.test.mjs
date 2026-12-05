@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
-import { loadTsModule } from '../helpers/load-ts-module.mjs'
+import { loadTsModule, resolveFromRepo } from '../helpers/load-ts-module.mjs'
 
-const { PREVIEW_PROGID_PREFIX, INSTALLER_DEFAULT_EXTENSIONS, OPEN_WITH_ONLY_EXTENSIONS, buildOpenWithRegistryFile, buildStaleOpenWithRegistryFile, planFileAssociationSteps } = loadTsModule('src/core/electron/main/file-preview/fileAssociationRepair.ts')
+const { PREVIEW_PROGID_PREFIX, INSTALLER_DEFAULT_EXTENSIONS, OPEN_WITH_ONLY_EXTENSIONS, FILE_TYPE_ICON_SEGMENTS, buildFileTypeIconPaths, buildOpenWithRegistryFile, buildStaleOpenWithRegistryFile, planFileAssociationSteps, readFileTypeIconManifest } =
+  loadTsModule('src/core/electron/main/file-preview/fileAssociationRepair.ts')
+
+const iconDir = path.join(resolveFromRepo('.'), ...FILE_TYPE_ICON_SEGMENTS)
 
 const baseManifest = (overrides = {}) => ({
   exePath: 'C:\\Apps\\Workbench\\Workbench.exe',
@@ -112,4 +117,41 @@ test('installer defaults stay out of the open-with-only list', () => {
 
 test('open-with-only list carries no duplicates', () => {
   assert.equal(new Set(OPEN_WITH_ONLY_EXTENSIONS).size, OPEN_WITH_ONLY_EXTENSIONS.length)
+})
+
+test('buildOpenWithRegistryFile points DefaultIcon at the per-type icon when given', () => {
+  const content = buildOpenWithRegistryFile('C:\\Apps\\Workbench\\Workbench.exe', ['txt'], { txt: 'C:\\Apps\\Workbench\\resources\\icon\\file-types\\text.ico' })
+  const defaultIconLine = content.split('\r\n').find((line) => line.includes('DefaultIcon'))
+  assert.ok(defaultIconLine, 'ProgID 必须有 DefaultIcon 小节')
+  const body = content.split('\r\n')[content.split('\r\n').indexOf(defaultIconLine) + 1]
+  assert.match(body, /text\.ico\\",0"$/)
+  assert.doesNotMatch(body, /Workbench\.exe/, '给了类型图标时不应再指向 exe')
+})
+
+test('buildOpenWithRegistryFile falls back to the exe icon without icon paths', () => {
+  const content = buildOpenWithRegistryFile('C:\\Apps\\Workbench\\Workbench.exe', ['txt'])
+  assert.match(content, /DefaultIcon\]\r?\n@="\\"C:\\\\Apps\\\\Workbench\\\\Workbench\.exe\\",0"/)
+})
+
+test('every registered extension ships a resolvable type icon', () => {
+  const manifest = readFileTypeIconManifest(path.join(iconDir, 'manifest.json'))
+  assert.ok(manifest, 'icon/file-types/manifest.json 必须存在且可读（由 script/file-type-icons/build.mjs 生成）')
+  for (const extension of [...OPEN_WITH_ONLY_EXTENSIONS, ...INSTALLER_DEFAULT_EXTENSIONS]) {
+    const file = manifest.extensions[extension] ?? manifest.defaultIcon
+    assert.ok(file, `${extension} 在 manifest 里没有对应图标，Windows 会显示空白页图标`)
+    assert.ok(existsSync(path.join(iconDir, file)), `${extension} 指向的 ${file} 不在仓库里`)
+  }
+})
+
+test('buildFileTypeIconPaths skips missing files and uses the default icon', () => {
+  const manifest = readFileTypeIconManifest(path.join(iconDir, 'manifest.json'))
+  const iconPaths = buildFileTypeIconPaths({ iconDir, manifest, extensions: ['txt', 'not-a-real-extension'] })
+  assert.match(iconPaths.txt, /text\.ico$/)
+  assert.match(iconPaths['not-a-real-extension'], new RegExp(`${manifest.defaultIcon.replace('.', '\\.')}$`), '未识别后缀要落到兜底图标')
+  assert.deepEqual(buildFileTypeIconPaths({ iconDir: path.join(iconDir, 'nope'), manifest, extensions: ['txt'] }), {}, '图标文件不存在时宁可不写，也不能指向空路径')
+  assert.deepEqual(buildFileTypeIconPaths({ iconDir, manifest: null, extensions: ['txt'] }), {}, '清单缺失时整体回退 exe 图标')
+})
+
+test('readFileTypeIconManifest tolerates a missing manifest', () => {
+  assert.equal(readFileTypeIconManifest(path.join(iconDir, 'no-such-manifest.json')), null)
 })

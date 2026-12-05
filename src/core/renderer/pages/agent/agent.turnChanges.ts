@@ -1,3 +1,4 @@
+import { fileNameFromRelativePath } from '../../lib/projectPaths'
 /** 一轮对话的改动文件展示模型：卡片按它汇总，不按它堆条数。 */
 export type AgentTurnChangedFile = {
   path: string
@@ -33,4 +34,22 @@ export function aggregateTurnChangedFiles(changes: readonly TurnChangeEntry[]): 
     })
   }
   return [...byPath.values()]
+}
+
+export type TurnChangesClipboardMode = 'name' | 'path'
+
+/**
+ * 卡片右键「复制」的文本：取文件名或完整路径，去重保序，单换行拼接。
+ * 按名字复制时要去重——不同目录下的同名文件（两个 index.ts）拼进对话里没有意义。
+ */
+export function buildTurnChangesClipboardText(files: readonly AgentTurnChangedFile[], mode: TurnChangesClipboardMode): string {
+  const seen = new Set<string>()
+  const lines: string[] = []
+  for (const file of files) {
+    const value = (mode === 'name' ? fileNameFromRelativePath(file.path) : file.path).trim()
+    if (!value || seen.has(value)) continue
+    seen.add(value)
+    lines.push(value)
+  }
+  return lines.join('\n')
 }

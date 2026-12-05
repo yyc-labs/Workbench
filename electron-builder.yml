@@ -49,22 +49,26 @@ fileAssociations:
   # 只注册应用自身定位为编辑器的文档类型；其余类型（txt/json/css/图片等有系统原生
   # 双击行为的）一律不进安装器，改由应用启动时登记到「打开方式」候选（见
   # main/file-preview/fileAssociationRepair.ts），绝不改写这些后缀的 (默认) 值。
+  #
+  # icon 用类型族图标（script/release/build-file-type-icons.mjs 产出）：electron-builder 会把
+  # 该文件原样打进 $INSTDIR\resources\<basename>.ico 并写成 ProgID 的 DefaultIcon，
+  # 所以这里的路径必须真实存在，写错不会报错、只会静默退回 exe 图标。
   - ext: [md, markdown]
     name: yyc.workbench.markdown
     description: Markdown document
     role: Editor
-    icon: icon/Y.ico
+    icon: icon/file-types/markdown.ico
   - ext: [mdx, mdc]
     name: yyc.workbench.markdown-preview
     description: Markdown document (preview)
     role: Viewer
-    icon: icon/Y.ico
+    icon: icon/file-types/markdown.ico
   # 应用自有文档格式（YScene 场景文件），系统里没有其它程序能打开，理应归本应用。
   - ext: [yscene]
     name: yyc.workbench.yscene
     description: YScene scene document
     role: Editor
-    icon: icon/Y.ico
+    icon: icon/file-types/yscene.ico
 
 nsis:
   oneClick: false

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import path from 'node:path'
 import test from 'node:test'
-import { loadTsModule } from '../helpers/load-ts-module.mjs'
+import { loadTsModule, resolveFromRepo } from '../helpers/load-ts-module.mjs'
 
-const { countTextLines, detectTextEol, normalizeAgentRelativePath, normalizeTextEol, sha256Bytes, toLfText, toLfTextWithIndexMap } = loadTsModule('src/core/electron/main/local-agent/path-utils.ts')
+const { countTextLines, detectTextEol, isAgentSelfPath, normalizeAgentRelativePath, normalizeTextEol, resolveProjectCwd, sha256Bytes, toLfText, toLfTextWithIndexMap } = loadTsModule('src/core/electron/main/local-agent/path-utils.ts')
 
 test('missing path reports path is required instead of a type error', () => {
   assert.throws(
@@ -55,6 +56,31 @@ test('countTextLines does not count the trailing newline as an extra line', () =
   assert.equal(countTextLines('a\nb'), 2)
   assert.equal(countTextLines('a\nb\n'), 2)
   assert.equal(countTextLines('a\n\n'), 2)
+})
+
+test('isAgentSelfPath recognises every self-referencing spelling', () => {
+  // 三个工具曾经各写一版，各自都漏了不同写法：统一后这组用例就是唯一口径。
+  for (const value of ['.', './', './.', '././', './/', '.\\.', '.\\']) {
+    assert.equal(isAgentSelfPath(value), true, `${JSON.stringify(value)} should be a self path`)
+  }
+  for (const value of ['', '   ', 'src', 'src/.', '...', '..', '../x', '.git']) {
+    assert.equal(isAgentSelfPath(value), false, `${JSON.stringify(value)} should not be a self path`)
+  }
+  // 绝对路径走独立分支，不算「指向自己」：`C:\\` 和 UNC 都一样。
+  assert.equal(isAgentSelfPath(resolveFromRepo('src')), false)
+})
+
+test('resolveProjectCwd maps every self-referencing cwd to the project root', () => {
+  const projectPath = resolveFromRepo('.')
+  for (const value of ['.', './', './.', './/']) {
+    assert.deepEqual(resolveProjectCwd(projectPath, value), { absolute: projectPath, relative: '' })
+  }
+  assert.deepEqual(resolveProjectCwd(projectPath, 'src'), { absolute: path.join(projectPath, 'src'), relative: 'src' })
+  // 越界仍然拒绝，统一判定不能把 `..` 一起放行。
+  assert.throws(
+    () => resolveProjectCwd(projectPath, '..'),
+    (error) => error.code === 'PATH_INVALID',
+  )
 })
 
 test('sha256Bytes hashes the raw bytes instead of re-encoded text', () => {

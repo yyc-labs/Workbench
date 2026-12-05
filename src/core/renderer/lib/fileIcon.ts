@@ -1,6 +1,8 @@
 /** 文件类型图标解析：路径 → 图形 + 品牌色 token。纯字符串逻辑，供 FileIcon 组件与单测共用。 */
 
-export type FileIconGlyph = 'letter' | 'braces' | 'chevrons' | 'hash' | 'lines' | 'image' | 'play' | 'wave' | 'archive' | 'terminal' | 'sliders' | 'key' | 'lock' | 'table' | 'database' | 'branch' | 'font' | 'chip' | 'container' | 'pie' | 'bezier' | 'hexagon'
+import type { FileIconGlyph } from '../../shared/fileTypeIconShapes'
+
+export type { FileIconGlyph } from '../../shared/fileTypeIconShapes'
 
 export type FileIconSpec = {
   glyph: FileIconGlyph
@@ -58,6 +60,7 @@ const COLOR = {
   make: 'var(--file-make)',
   env: 'var(--file-env)',
   md: 'var(--file-md)',
+  yscene: 'var(--file-yscene)',
   txt: 'var(--file-txt)',
   pdf: 'var(--file-pdf)',
   doc: 'var(--file-doc)',
@@ -140,6 +143,7 @@ const EXT_SPECS: Record<string, FileIconSpec> = {
   h: { glyph: 'letter', label: 'H', color: COLOR.c },
   cpp: { glyph: 'letter', label: 'C+', color: COLOR.cpp },
   cc: { glyph: 'letter', label: 'C+', color: COLOR.cpp },
+  cxx: { glyph: 'letter', label: 'C+', color: COLOR.cpp },
   hpp: { glyph: 'letter', label: 'H+', color: COLOR.cpp },
   cs: { glyph: 'letter', label: 'C#', color: COLOR.cs },
   php: { glyph: 'letter', label: 'P', color: COLOR.php },
@@ -179,6 +183,7 @@ const EXT_SPECS: Record<string, FileIconSpec> = {
   ini: { glyph: 'sliders', color: COLOR.toml },
   conf: { glyph: 'sliders', color: COLOR.make },
   cfg: { glyph: 'sliders', color: COLOR.make },
+  env: { glyph: 'key', color: COLOR.env },
   properties: { glyph: 'sliders', color: COLOR.make },
   xml: { glyph: 'chevrons', color: COLOR.xml },
   xsl: { glyph: 'chevrons', color: COLOR.xml },
@@ -210,6 +215,8 @@ const EXT_SPECS: Record<string, FileIconSpec> = {
   md: { glyph: 'lines', color: COLOR.md },
   markdown: { glyph: 'lines', color: COLOR.md },
   mdx: { glyph: 'lines', color: COLOR.md },
+  mdc: { glyph: 'lines', color: COLOR.md },
+  yscene: { glyph: 'letter', label: 'YS', color: COLOR.yscene },
   txt: { glyph: 'lines', color: COLOR.txt },
   log: { glyph: 'lines', color: COLOR.txt },
   rtf: { glyph: 'lines', color: COLOR.txt },
@@ -236,6 +243,7 @@ const EXT_SPECS: Record<string, FileIconSpec> = {
   bmp: { glyph: 'image', color: COLOR.img },
   ico: { glyph: 'image', color: COLOR.img },
   tiff: { glyph: 'image', color: COLOR.img },
+  tif: { glyph: 'image', color: COLOR.img },
   heic: { glyph: 'image', color: COLOR.img },
   svg: { glyph: 'bezier', color: COLOR.svg },
   mp3: { glyph: 'wave', color: COLOR.audio },

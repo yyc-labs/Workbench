@@ -53,13 +53,28 @@ export function normalizeAgentRelativePath(input: unknown): string {
   return normalized
 }
 
+/**
+ * `.`、`./`、`./.`、`.//` 这类「指向自己」的相对写法。
+ * 它们归一后是空串，但语义上并不等于「没给 path」：能不能把它当项目根用，由各工具自己决定。
+ * 空串与盘符 / UNC 绝对路径一律返回 false（前者是「没给 path」，后者走绝对路径分支）。
+ */
+export function isAgentSelfPath(input: string): boolean {
+  const value = input.trim()
+  if (!value || path.isAbsolute(value)) return false
+  return value
+    .replace(/\\/g, '/')
+    .split('/')
+    .every((segment) => !segment || segment === '.')
+}
+
 export function resolveProjectCwd(projectPath: string, relativePath: unknown): { absolute: string; relative: string } {
   if (relativePath === undefined || relativePath === null || relativePath === '') {
     return { absolute: projectPath, relative: '' }
   }
   if (typeof relativePath !== 'string') throw new AgentToolError('INVALID_ARGS', 'cwd must be a string')
   const trimmed = relativePath.trim()
-  if (!trimmed || trimmed === '.' || trimmed === './') return { absolute: projectPath, relative: '' }
+  // `.`、`./`、`./.` 都是同一个语义：cwd 就是项目根。
+  if (!trimmed || isAgentSelfPath(trimmed)) return { absolute: projectPath, relative: '' }
   const relative = normalizeAgentRelativePath(trimmed)
   return { absolute: path.join(projectPath, relative), relative }
 }

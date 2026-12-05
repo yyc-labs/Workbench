@@ -69,6 +69,23 @@
 脚本必须是 **UTF-8 with BOM**：卸载时由 `powershell.exe`（5.1）执行，无 BOM 会把中文注释
 按 ANSI 解码导致解析失败。
 
+### 1.5 ProgID 必须带类型图标
+
+这些后缀在系统里常常**没有默认程序**，Windows 会把「打开方式」里最近用过的程序预选成默认；用户点
+「始终」后本应用就是真正的默认打开方式，此时 ProgID 的 `DefaultIcon` 就是文件在资源管理器里的图标。
+所以：
+
+- 每个 `yyc.workbench.preview.<ext>` ProgID 都要写类型专属 `DefaultIcon`，指向
+  `resources\icon\file-types\<族>.ico`（靠 `extraResources: icon → icon` 落地）
+- 图标文件不存在时**才**允许回退 `"<exe>",0`；指向一个空路径比回退应用图标更糟（一片空白页）
+- 图标由 `script/file-type-icons/build.mjs` 生成，族从 `renderer/lib/fileIcon.ts` 派生，
+  不新增第二张「后缀 → 图标」表；美术规则与回滚方式见
+  `docs/development/plans/2026-12-05-windows-file-type-icons-plan.md`
+- `md` / `yscene` 两族例外：图标是设计稿定稿的 `icon/file-types/src/<族>.ico`，脚本只按档位搬运，
+  改这两张图要替换 `src` 里的原稿再重跑脚本（直接改产物会被覆盖）
+- 安装器注册的 5 个默认类型走 `electron-builder.yml` 的 `fileAssociations[].icon`，路径写错不会报错，
+  只会静默退回 exe 图标
+
 ## 2. 环境变量（`HKCU\Environment`）
 
 - 只写 `windows-env.ts` 中 `FIELD_TO_ENV` 列出的变量。
@@ -183,6 +200,8 @@
 - [ ] `electron-builder.yml` 的 `fileAssociations` 只含允许的类型，ProgID 带 `yyc.workbench.` 前缀
 - [ ] `INSTALLER_DEFAULT_EXTENSIONS` 与 `electron-builder.yml` 一致
 - [ ] 新增的「打开方式」类型加进了 `OPEN_WITH_ONLY_EXTENSIONS`，且覆盖进安装器清单的情况不存在
+- [ ] 新后缀在 `icon/file-types/manifest.json` 里有对应 ico（重跑生成脚本 +
+      `test/electron/file-type-icons.test.mjs` 会同时校验派生一致、尺寸齐全、无孤儿文件）
 - [ ] 写注册表的路径有对应的清理逻辑（卸载 / 清单缩小 / 改前缀）
 - [ ] 卸载模式把安装器注册的默认关联也清掉了（不能只清维护模式）
 - [ ] 版本变化会触发重注册（安装器会先跑旧版卸载器，注册表会被清空）

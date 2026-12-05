@@ -1,6 +1,7 @@
-import { BookOpenText, BotMessageSquare, FileSearch, Plus, Search, Settings, SlidersHorizontal, SquareTerminal, X, Zap } from 'lucide-react'
+import { BookOpenText, BotMessageSquare, FileSearch, Plus, Search, Settings, SlidersHorizontal, SquareTerminal, X } from 'lucide-react'
 import { type ReactNode, useEffect } from 'react'
 import type { AppViewPath } from '../../../shared/types'
+import yMarkUrl from '../../assets/y-mark.png'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { TerminalsQuickCard } from '../../components/terminal-collection/TerminalsQuickCard'
 import { Button } from '../../components/ui/button'
@@ -51,12 +52,8 @@ function HomeToolbar({ searchQuery, onSearchChange, onAddFolder, onLearningCente
 
   return (
     <AppRouteHeader
-      title={t('common.runtime')}
-      icon={
-        <span className="quiet-control inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px]" style={{ color: 'var(--color-primary)' }}>
-          <Zap className="h-3.5 w-3.5" strokeWidth={1.8} />
-        </span>
-      }
+      title={t('appName')}
+      icon={<img src={yMarkUrl} alt="" draggable={false} className="h-5 w-5 shrink-0 select-none" />}
       persistent
       cardLabel={t('common.pageActions')}
       renderCard={() => ({

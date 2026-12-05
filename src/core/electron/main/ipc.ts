@@ -37,6 +37,8 @@ export const IPC = {
   LOCAL_AGENT_STORAGE_INFO: 'local-agent:storage-info',
   LOCAL_AGENT_STORAGE_RELOCATE: 'local-agent:storage-relocate',
   LOCAL_AGENT_STORAGE_CLEAR_LEGACY: 'local-agent:storage-clear-legacy',
+  LOCAL_AGENT_STORAGE_USAGE: 'local-agent:storage-usage',
+  LOCAL_AGENT_STORAGE_COMPACT: 'local-agent:storage-compact',
   LOCAL_AGENT_THREAD_PROMPT_STATUS: 'local-agent:thread-prompt-status',
   LOCAL_AGENT_SUBAGENT_TRANSCRIPT: 'local-agent:subagent-transcript',
   LOCAL_AGENT_START_RUN: 'local-agent:start-run',

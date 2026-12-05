@@ -29,9 +29,11 @@ import {
   type LocalAgentSteerInput,
   type LocalAgentSteerResult,
   type LocalAgentStorageCleanupResult,
+  type LocalAgentStorageCompactResult,
   type LocalAgentStorageInfo,
   type LocalAgentStoragePaths,
   type LocalAgentStorageRelocationResult,
+  type LocalAgentStorageUsage,
   type LocalAgentThreadPromptStatus,
   type LocalAgentUndoResult,
   localAgentModelFromGatewayProvider,
@@ -61,6 +63,7 @@ import { resolveApiKey } from './providers/shared'
 import { findRunnableQueueIndex } from './run-queue'
 import { createLocalAgentRunRepository } from './run-repository'
 import { migrateLegacyLocalAgentStorage } from './storage-migration'
+import { measureLocalAgentStorage } from './storage-usage'
 import { readProjectAgentsMd } from './system-prompt'
 
 export interface LocalAgentServiceDependencies {
@@ -281,7 +284,10 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   }
 
   function getConfig(): LocalAgentConfig {
-    return normalizeLocalAgentConfig(dependencies.loadConfig().localAgent ?? DEFAULT_LOCAL_AGENT_CONFIG)
+    const config = normalizeLocalAgentConfig(dependencies.loadConfig().localAgent ?? DEFAULT_LOCAL_AGENT_CONFIG)
+    // 存储回收份数跟着配置走：主进程自己也会写上下文（手动压缩/迁移），不能只靠 worker 下发。
+    repository.setContextRetention(config.maxContextsPerThread)
+    return config
   }
 
   async function saveConfig(config: LocalAgentConfig): Promise<LocalAgentConfig> {
@@ -289,6 +295,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     const normalized = normalizeLocalAgentConfig(saved.localAgent)
     // 正在跑的 run 立即换用新策略：只影响之后发起的命令，已挂起的审批保持原决定流程。
     supervisor.applyPolicy({ commandPolicy: normalized.commandPolicy, commandAllowPatterns: [...normalized.commandAllowPatterns], commandDenyPatterns: [...normalized.commandDenyPatterns] }, normalized.retry, resolveRuntimeSettings(normalized), { maxPerRun: normalized.maxImagesPerRun })
+    repository.setContextRetention(normalized.maxContextsPerThread)
     return normalized
   }
 
@@ -702,6 +709,20 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     return cleanup ? { ...info, lastBackupPath: cleanup.backupPath, lastClearedAt: cleanup.at } : info
   }
 
+  /** 占用明细：只读扫描会话目录，旧位置的一性备份单独统计。 */
+  async function getStorageUsage(): Promise<LocalAgentStorageUsage> {
+    return await measureLocalAgentStorage(dependencies.getLocalAgentDataRoot())
+  }
+
+  /**
+   * 压实存储：旧上下文转 gzip、上下文只留最近几份、追加日志去重重写。
+   * 压实前后的读取契约完全一致，因此不需要刷新任何上层缓存。
+   */
+  async function compactStorage(): Promise<LocalAgentStorageCompactResult> {
+    await ensureReady()
+    return await repository.compactThreadStorage()
+  }
+
   /**
    * 把旧 userData 下的会话记录搬到 home：只复制不删除，可重复执行。
    * 并发调用（连点、多窗口）复用同一次复制，避免两路同时判定“目标不存在”而重复写。
@@ -794,6 +815,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       files,
       imageTokenEstimate: config.imageTokenEstimate,
       maxImagesPerRun: config.maxImagesPerRun,
+      maxContextsPerThread: config.maxContextsPerThread,
       threadId,
       runId,
       // priorMessages 在派发时计算：排队期间线程可能又完成了新一轮。
@@ -1179,6 +1201,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     getRunContext,
     getStoragePaths,
     getStorageInfo,
+    getStorageUsage,
+    compactStorage,
     relocateStorage,
     clearLegacyStorage,
     startRun,

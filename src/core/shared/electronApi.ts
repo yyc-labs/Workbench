@@ -336,6 +336,8 @@ export interface LocalAgentElectronApi {
   getLocalAgentStorageInfo: () => Promise<import('./localAgent/types').LocalAgentStorageInfo>
   relocateLocalAgentStorage: () => Promise<import('./localAgent/types').LocalAgentStorageRelocationResult>
   clearLocalAgentLegacyStorage: () => Promise<import('./localAgent/types').LocalAgentStorageCleanupResult>
+  getLocalAgentStorageUsage: () => Promise<import('./localAgent/types').LocalAgentStorageUsage>
+  compactLocalAgentStorage: () => Promise<import('./localAgent/types').LocalAgentStorageCompactResult>
   getLocalAgentThreadPromptStatus: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentThreadPromptStatus>
   readLocalAgentSubagentTranscript: (filePath: string) => Promise<import('./localAgent/types').LocalAgentSubagentTranscript | null>
   startLocalAgentRun: (request: import('./localAgent/types').LocalAgentStartRunRequest) => Promise<import('./localAgent/types').LocalAgentStartRunResult>

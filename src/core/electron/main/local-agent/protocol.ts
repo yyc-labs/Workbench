@@ -55,6 +55,8 @@ export interface LocalAgentWorkerStartRequest {
   imageTokenEstimate?: number
   /** read_image 每 run 的注入图片上限；缺省用默认值。 */
   maxImagesPerRun?: number
+  /** 会话上下文快照保留份数（-1 = 不限）；缺省用默认值。 */
+  maxContextsPerThread?: number
   threadId?: string
   priorMessages?: LocalAgentChatMessage[]
   /** 撤销 / checkpoint 恢复提示：拼进本轮 user 消息，避免改动 system 前缀破坏提示缓存。 */

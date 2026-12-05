@@ -16,6 +16,8 @@ export function registerLocalAgentIpcHandlers(deps: RegisterIpcHandlersDependenc
   ipcMain.handle(IPC.LOCAL_AGENT_STORAGE_INFO, () => service.getStorageInfo())
   ipcMain.handle(IPC.LOCAL_AGENT_STORAGE_RELOCATE, () => service.relocateStorage())
   ipcMain.handle(IPC.LOCAL_AGENT_STORAGE_CLEAR_LEGACY, () => service.clearLegacyStorage())
+  ipcMain.handle(IPC.LOCAL_AGENT_STORAGE_USAGE, () => service.getStorageUsage())
+  ipcMain.handle(IPC.LOCAL_AGENT_STORAGE_COMPACT, () => service.compactStorage())
   ipcMain.handle(IPC.LOCAL_AGENT_THREAD_PROMPT_STATUS, (_event, projectId: string, threadId: string) => service.getThreadPromptStatus(projectId, threadId))
   ipcMain.handle(IPC.LOCAL_AGENT_SUBAGENT_TRANSCRIPT, (_event, filePath: string) => service.readSubagentTranscript(filePath))
   ipcMain.handle(IPC.LOCAL_AGENT_START_RUN, (_event, request: LocalAgentStartRunRequest) => service.startRun(request))

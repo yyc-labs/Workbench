@@ -1,3 +1,4 @@
+import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { LocalAgentChangeScope, LocalAgentLocale, LocalAgentRunChange } from '../../../../shared/localAgent/types'
 import { translateMain } from '../../mainI18n'
@@ -19,12 +20,14 @@ import {
   readAbsoluteTextState,
   readTextState,
   searchAbsoluteText,
+  searchFileText,
   searchProjectText,
   writeAbsoluteTextFileChecked,
   writeTextFileChecked,
 } from '../file-ops'
-import { AgentToolError, buildTextDiff, detectTextEol, normalizeAgentRelativePath, normalizeTextEol, sha256Bytes, toLfText, toLfTextWithIndexMap } from '../path-utils'
+import { AgentToolError, buildTextDiff, detectTextEol, isAgentSelfPath, normalizeAgentRelativePath, normalizeTextEol, sha256Bytes, toLfText, toLfTextWithIndexMap } from '../path-utils'
 import { applyFilePatch, parseFilePatchOps } from './patch-ops'
+import { hasRegexMetacharacters } from './search-query'
 
 const MAX_READ_CONTENT_CHARS = 40_000
 const MAX_READ_LINES = 600
@@ -103,6 +106,9 @@ async function resolveReadPath(rawPath: string, context: FileToolContext): Promi
     if (access.scope === 'project') return { scope: 'project', path: path.relative(context.projectPath, access.target).split(path.sep).join('/') }
     return { scope: 'absolute', path: access.displayPath, target: access.target }
   }
+  // 项目根本身必然是目录：交给 readFile 给出「用 list_files」的可执行提示，
+  // 不要把空串丢给读取层（那里还会再 normalize 一次，又变成 path is required）。
+  if (isAgentSelfPath(rawPath)) return { scope: 'project', path: '' }
   return { scope: 'project', path: normalizeAgentRelativePath(rawPath) }
 }
 
@@ -136,6 +142,9 @@ async function resolveWritePath(rawPath: string, context: FileToolContext): Prom
     }
     return { scope: 'absolute', path: access.displayPath, target: access.target }
   }
+  if (isAgentSelfPath(rawPath)) {
+    throw new AgentToolError('INVALID_ARGS', 'path must point at a file inside the project; "." is the project root and cannot be written')
+  }
   const relative = normalizeAgentRelativePath(rawPath)
   const check = isWritablePath(relative, context.exclusions)
   if (!check.writable) throw new AgentToolError('PATH_DENIED', check.reason ?? 'this path cannot be written')
@@ -166,6 +175,9 @@ async function resolveDeletePath(rawPath: string, context: FileToolContext): Pro
       return { scope: 'project', path: relative, requiresApproval: false }
     }
     return { scope: 'absolute', path: access.displayPath, target: access.target, requiresApproval: false }
+  }
+  if (isAgentSelfPath(rawPath)) {
+    throw new AgentToolError('INVALID_ARGS', 'path must point at a file inside the project; "." is the project root and cannot be deleted')
   }
   const relative = normalizeAgentRelativePath(rawPath)
   const check = isWritablePath(relative, context.exclusions)
@@ -216,7 +228,7 @@ async function listFiles(args: Record<string, unknown>, context: FileToolContext
       data: { entries, truncated },
     }
   }
-  const relativeDir = requestedPath && requestedPath !== '.' ? normalizeAgentRelativePath(requestedPath) : ''
+  const relativeDir = requestedPath && !isAgentSelfPath(requestedPath) ? normalizeAgentRelativePath(requestedPath) : ''
   const { entries, truncated } = await listDirectoryEntries(context.projectPath, relativeDir, depth, context.exclusions)
   return {
     ok: true,
@@ -230,6 +242,8 @@ async function readFile(args: Record<string, unknown>, context: FileToolContext)
   const rawPath = typeof args.path === 'string' ? args.path.trim() : ''
   if (!rawPath) throw new AgentToolError('INVALID_ARGS', 'path is required')
   const target = await resolveReadPath(rawPath, context)
+  // 项目根（空路径）必然是目录：直接给可执行的下一步，不让它变成「path is required」。
+  if (!target.path) throw new AgentToolError('FILE_ERROR', `${rawPath} is a directory; use list_files to list it`)
   const label = target.path
   const state = await readTargetState(target, context)
   if (!state) throw new AgentToolError('FILE_NOT_FOUND', `${label} does not exist`)
@@ -303,19 +317,29 @@ async function searchText(args: Record<string, unknown>, context: FileToolContex
   const filesOnly = args.filesOnly === true
   const rawPath = typeof args.path === 'string' ? args.path.trim() : ''
   const locale = context.locale ?? 'en-US'
+  const searchOptions = { includeGlobs, caseSensitive, regex, filesOnly, exclusions: context.exclusions }
   let result: Awaited<ReturnType<typeof searchProjectText>>
-  if (rawPath) {
+  // 不传 path 与传 `.` / `./` 这类「指向项目自己」的写法是同一个语义，都按项目根搜；
+  // 否则 normalizeAgentRelativePath 会把 `.` 归一成空串并报 path is required（答非所问）。
+  if (!rawPath || isAgentSelfPath(rawPath)) {
+    result = await searchProjectText(context.projectPath, query, searchOptions)
+  } else {
     const absolute = path.isAbsolute(rawPath) ? rawPath : path.resolve(context.projectPath, normalizeAgentRelativePath(rawPath))
     const access = await resolveFileAccess(absolute, 'read', accessInput(context))
     if (access.kind === 'deny') throw new AgentToolError('PATH_DENIED', access.reason)
     if (access.kind === 'approval') throw new AgentToolError('PATH_DENIED', 'searching outside the project and home directory is not allowed')
-    result = await searchAbsoluteText(access.target, query, { includeGlobs, caseSensitive, regex, filesOnly, exclusions: context.exclusions })
-  } else {
-    result = await searchProjectText(context.projectPath, query, { includeGlobs, caseSensitive, regex, filesOnly, exclusions: context.exclusions })
+    // access.target 是 realpath：项目目录经 junction/符号链接打开时，要拿真实路径对齐才能算出项目相对前缀。
+    const projectRoot = await realProjectPath(context.projectPath)
+    if (await isRegularFile(access.target)) {
+      // path 指到具体文件时直接搜这一个文件，不必先 read_file 把全文读进来。
+      result = await searchFileText(access.target, query, { ...searchOptions, displayPrefix: searchDisplayPrefix(path.dirname(access.target), projectRoot) })
+    } else {
+      result = await searchAbsoluteText(access.target, query, { ...searchOptions, displayPrefix: searchDisplayPrefix(access.target, projectRoot) })
+    }
   }
   return {
     ok: true,
-    summary: filesOnly ? `${result.fileCount} file(s) match${result.limited ? ' (truncated)' : ''}` : formatSearchSummary(locale, { totalMatches: result.totalMatches, fileCount: result.fileCount, shown: result.matches.length, limited: result.limited }),
+    summary: formatSearchResultSummary(locale, { query, regex, filesOnly, result }),
     detail: truncateDetail(result.matches.join('\n')),
     data: {
       matches: result.matches,
@@ -324,6 +348,40 @@ async function searchText(args: Record<string, unknown>, context: FileToolContex
       limited: result.limited,
     },
   }
+}
+
+/** 结果路径前缀：项目内用项目相对路径，项目外用绝对路径，两者都能直接喂回 read_file。 */
+function searchDisplayPrefix(targetDir: string, projectPath: string): string {
+  const relative = path.relative(projectPath, targetDir)
+  if (!relative) return ''
+  if (relative.startsWith('..') || path.isAbsolute(relative)) return targetDir.split(path.sep).join('/')
+  return relative.split(path.sep).join('/')
+}
+
+async function isRegularFile(target: string): Promise<boolean> {
+  try {
+    return (await stat(target)).isFile()
+  } catch {
+    // 不存在等异常交给下游搜索分派报错，这里只负责区分文件与目录。
+    return false
+  }
+}
+
+async function realProjectPath(projectPath: string): Promise<string> {
+  try {
+    return await realpath(projectPath)
+  } catch {
+    return projectPath
+  }
+}
+
+/** 摘要文案纯函数化（含 0 命中提示），文件列表模式与命中模式共用同一套判定，便于单测。 */
+export function formatSearchResultSummary(locale: LocalAgentLocale, input: { query: string; regex: boolean; filesOnly: boolean; result: { totalMatches: number; fileCount: number; matches: string[]; limited: boolean } }): string {
+  const { query, regex, filesOnly, result } = input
+  const base = filesOnly ? translateMain(locale, result.limited ? 'localAgent.search.filesOnlyLimited' : 'localAgent.search.filesOnly', { files: result.fileCount }) : formatSearchSummary(locale, { totalMatches: result.totalMatches, fileCount: result.fileCount, shown: result.matches.length, limited: result.limited })
+  // 纯文本查询带正则元字符时，0 命中很像“项目里没有”——不提示就会被误判成后者。
+  if (regex || result.totalMatches > 0 || !hasRegexMetacharacters(query)) return base
+  return `${base} · ${translateMain(locale, 'localAgent.search.fixedStringHint')}`
 }
 
 function requirePathArg(args: Record<string, unknown>): string {

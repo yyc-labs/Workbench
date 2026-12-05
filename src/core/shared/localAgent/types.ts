@@ -103,6 +103,8 @@ export interface LocalAgentConfig {
   maxImagesPerMessage: number
   /** 每个 run 内 read_image 注入上下文的图片上限（用户附带的图片同样占额度）。 */
   maxImagesPerRun: number
+  /** 每个会话保留的上下文快照份数（-1 = 不限）；更老的快照只在压实时回收。 */
+  maxContextsPerThread: number
   /** 网络请求级失败（未产生部分流）的自动重连次数与间隔。 */
   retry: LocalAgentRetryConfig
   /** 内置浏览器（外部 Edge + CDP）能力配置。 */
@@ -663,6 +665,41 @@ export interface LocalAgentStorageCleanupResult {
   info: LocalAgentStorageInfo
 }
 
+/** 存储占用分类：让设置页能说清“到底谁在占盘”。 */
+export type LocalAgentStorageUsageCategoryKey = 'contexts' | 'backups' | 'logs' | 'attachments' | 'subagents' | 'threads' | 'migrationBackups'
+
+export interface LocalAgentStorageUsageCategory {
+  key: LocalAgentStorageUsageCategoryKey
+  bytes: number
+  fileCount: number
+}
+
+/** 会话目录占用明细：与会话数据同一套扫描口径，另附旧位置清除时留下的整份备份。 */
+export interface LocalAgentStorageUsage {
+  dataRoot: string
+  /** 会话目录总占用（不含旧位置备份）。 */
+  totalBytes: number
+  fileCount: number
+  categories: LocalAgentStorageUsageCategory[]
+  /** 旧位置清除时留下的整份备份目录。 */
+  migrationBackupPath: string
+  migrationBackupBytes: number
+  migrationBackupFiles: number
+}
+
+/** 压实结果：重写了多少追加日志、省下多少字节、回收了多少旧上下文、转换了多少旧备份。 */
+export interface LocalAgentStorageCompactResult {
+  ok: boolean
+  threads: number
+  compactedFiles: number
+  bytesBefore: number
+  bytesAfter: number
+  prunedContexts: number
+  /** 旧版内联备份改成「指针 + 内容仓库」的条数。 */
+  convertedBackups: number
+  error?: string
+}
+
 /** 上下文查看结果：delivered=false 表示该轮请求没有送达模型，展示的是当时组装、准备发送的内容。 */
 export interface LocalAgentRunContextView {
   messages: LocalAgentChatMessage[]
@@ -695,6 +732,10 @@ export const MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 12
 export const DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH = 2
 export const MIN_LOCAL_AGENT_MAX_SUBAGENT_DEPTH = 0
 export const MAX_LOCAL_AGENT_MAX_SUBAGENT_DEPTH = 6
+export const DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD = 12
+/** -1 表示不得回收（不限）：0 在本仓库其它配置里普遍表示“禁用”，用负数避免歧义。 */
+export const MIN_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD = -1
+export const MAX_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD = 200
 export const DEFAULT_LOCAL_AGENT_RETRY_MAX_RETRIES = 2
 export const MIN_LOCAL_AGENT_RETRY_MAX_RETRIES = 0
 export const MAX_LOCAL_AGENT_RETRY_MAX_RETRIES = 10
@@ -742,6 +783,7 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   imageTokenEstimate: DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
   maxImagesPerMessage: DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE,
   maxImagesPerRun: DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
+  maxContextsPerThread: DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD,
   retry: DEFAULT_LOCAL_AGENT_RETRY_CONFIG,
   browser: { ...DEFAULT_LOCAL_AGENT_BROWSER_CONFIG },
 }
@@ -886,6 +928,7 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
     imageTokenEstimate: clampNumber(record.imageTokenEstimate, DEFAULT_LOCAL_AGENT_IMAGE_TOKENS, MIN_LOCAL_AGENT_IMAGE_TOKENS, MAX_LOCAL_AGENT_IMAGE_TOKENS),
     maxImagesPerMessage: clampNumber(record.maxImagesPerMessage, DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE, MIN_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE, MAX_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE),
     maxImagesPerRun: clampNumber(record.maxImagesPerRun, DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN, MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN, MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN),
+    maxContextsPerThread: clampNumber(record.maxContextsPerThread, DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD, MIN_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD, MAX_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD),
     retry: normalizeLocalAgentRetryConfig(record.retry),
     browser: normalizeLocalAgentBrowserConfig(record.browser),
   }

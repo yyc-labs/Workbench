@@ -90,6 +90,9 @@ const mainMessages = {
       search: {
         limited: 'Showing first {shown} of {total} matches',
         summary: '{total} matches in {files} files',
+        filesOnly: '{files} file(s) match',
+        filesOnlyLimited: '{files} file(s) match (truncated)',
+        fixedStringHint: 'the query was matched as literal text; pass regex=true when it contains regex metacharacters',
       },
       context: {
         compressed: 'Compressed {count} earlier messages',
@@ -229,6 +232,9 @@ const mainMessages = {
       search: {
         limited: '显示前 {shown} 条，共 {total} 条',
         summary: '共 {total} 条，{files} 个文件',
+        filesOnly: '{files} 个文件命中',
+        filesOnlyLimited: '{files} 个文件命中（已截断）',
+        fixedStringHint: '查询按字面文本匹配；含正则元字符时请传 regex=true',
       },
       context: {
         compressed: '已压缩 {count} 条早期消息',

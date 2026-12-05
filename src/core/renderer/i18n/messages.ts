@@ -1,3 +1,4 @@
+import { APP_DISPLAY_NAME } from '../../shared/appName'
 import type { AppLocale } from '../../shared/types'
 import { agentHistoryMessages } from './messages/agentHistory'
 import { aiAndRuntimeMessages } from './messages/aiAndRuntime'
@@ -69,11 +70,11 @@ function mergeLocaleMessages(locale: ResolvedLocale) {
 
 export const messages = {
   'en-US': {
-    appName: 'Workbench',
+    appName: APP_DISPLAY_NAME,
     ...mergeLocaleMessages('en-US'),
   },
   'zh-CN': {
-    appName: 'Workbench',
+    appName: APP_DISPLAY_NAME,
     ...mergeLocaleMessages('zh-CN'),
   },
 } as const

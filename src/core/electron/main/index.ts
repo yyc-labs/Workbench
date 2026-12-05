@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { app, BrowserWindow, nativeTheme, type Rectangle, screen } from 'electron'
+import { APP_DISPLAY_NAME } from '../../shared/appName'
 import { isPreviewableFilePath } from '../../shared/filePreviewRules'
 import type { LocalAgentOpenThreadRequest } from '../../shared/localAgent/types'
 import { projectIdFromPath } from '../../shared/rules'
@@ -1008,7 +1009,7 @@ app.whenReady().then(async () => {
           run: () => {
             if (!shouldUseTrayLifecycle) return
             trayController = createAppTray({
-              getTooltip: () => 'Workbench',
+              getTooltip: () => APP_DISPLAY_NAME,
               buildMenu: buildTrayMenuTemplate,
               onOpenMainWindow: openMainWindowFromTray,
             })

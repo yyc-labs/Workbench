@@ -29,6 +29,15 @@ test('image limits default to 4 per message and 6 per run, and clamp', () => {
   assert.equal(normalizeLocalAgentConfig({ maxImagesPerRun: 99 }).maxImagesPerRun, 20)
 })
 
+test('context snapshot retention defaults to 12, uses -1 for unlimited and clamps', () => {
+  assert.equal(normalizeLocalAgentConfig({}).maxContextsPerThread, 12)
+  assert.equal(normalizeLocalAgentConfig({ maxContextsPerThread: -1 }).maxContextsPerThread, -1)
+  assert.equal(normalizeLocalAgentConfig({ maxContextsPerThread: -3 }).maxContextsPerThread, -1)
+  assert.equal(normalizeLocalAgentConfig({ maxContextsPerThread: 30 }).maxContextsPerThread, 30)
+  assert.equal(normalizeLocalAgentConfig({ maxContextsPerThread: 9999 }).maxContextsPerThread, 200)
+  assert.equal(normalizeLocalAgentConfig({ maxContextsPerThread: 'x' }).maxContextsPerThread, 12)
+})
+
 test('browser is enabled by default and only an explicit false disables it', () => {
   assert.equal(normalizeLocalAgentBrowserConfig(undefined).enabled, true)
   assert.equal(normalizeLocalAgentBrowserConfig({}).enabled, true)

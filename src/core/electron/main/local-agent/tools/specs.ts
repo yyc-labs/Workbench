@@ -1,6 +1,7 @@
 import { LOCAL_AGENT_SKILL_IDS } from '../../../../shared/localAgent/skills'
 import { LOCAL_AGENT_TOOL_DESCRIPTORS } from '../../../../shared/localAgent/types'
 import { normalizeAgentRelativePath } from '../path-utils'
+import { REGEX_METACHARACTER_CHARS } from './search-query'
 
 /**
  * 本地 Agent 工具注册表（单一事实来源）：
@@ -151,20 +152,27 @@ export const LOCAL_AGENT_TOOL_SPECS: readonly LocalAgentToolSpec[] = [
   {
     name: 'search_text',
     source: 'builtin',
-    description: 'Search the project (or an absolute directory in the permitted scope such as the home directory) for a text query (exact by default, regex with regex=true). Returns file:line:column and a short excerpt; files_only lists matching paths.',
+    description:
+      'Search the project (or a directory / single file in the permitted scope such as the home directory) for a text query (exact by default, regex with regex=true). Returns file:line:column and a short excerpt; files_only lists matching paths. Result paths are project-relative (absolute when searching outside the project), so they can be passed straight to read_file.',
     parameters: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Text to search for (regex pattern when regex=true).' },
-        path: { ...PATH_PROPERTY, description: 'Optional directory to search: project-relative or an absolute directory path. Defaults to the project root.' },
-        includeGlobs: { type: 'array', items: { type: 'string' }, description: 'Optional include globs, e.g. ["src/**/*.ts"].' },
+        path: { ...PATH_PROPERTY, description: 'Optional directory or file to search: project-relative or an absolute path. Defaults to the project root.' },
+        includeGlobs: { type: 'array', items: { type: 'string' }, description: 'Optional include globs, e.g. ["src/**/*.ts"]. Ignored when path points at a single file: that file is always searched.' },
         caseSensitive: { type: 'boolean' },
         regex: { type: 'boolean', description: 'Treat query as a regular expression (default false = exact text).' },
         filesOnly: { type: 'boolean', description: 'Return only the list of matching file paths.' },
       },
       required: ['query'],
     },
-    promptNotes: ['Prefer search_text over reading whole directories to locate references quickly.', 'Use files_only=true to get a file list first, then read only the relevant files; use regex=true for patterns like "function\\s+foo".'],
+    promptNotes: [
+      'Prefer search_text over reading whole directories to locate references quickly.',
+      'Use files_only=true to get a file list first, then read only the relevant files; use regex=true for patterns like "function\\s+foo".',
+      // 从 REGEX_METACHARACTER_CHARS 生成，避免文案与 0 命中判定两套口径。
+      `A query containing ${REGEX_METACHARACTER_CHARS.join(' ')} is matched as literal text unless regex=true — a zero-hit result on such a query usually means regex was forgotten, not that the project lacks the code.`,
+      'When path points at a single file, includeGlobs is ignored and that file is always searched.',
+    ],
   },
   {
     name: 'update_plan',

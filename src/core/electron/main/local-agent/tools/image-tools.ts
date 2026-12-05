@@ -5,7 +5,7 @@ import { DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN } from '../../../../shared/local
 import { resolveFileAccess } from '../file-access'
 import { resolveReadableFilePath } from '../file-ops'
 import { imageFormatFromPath, inspectImageHeader, MAX_SOURCE_IMAGE_BYTES, MAX_SOURCE_IMAGE_PIXELS, mimeTypeForImageFormat } from '../image-format'
-import { AgentToolError } from '../path-utils'
+import { AgentToolError, isAgentSelfPath } from '../path-utils'
 import type { LocalAgentAppToolResult } from '../protocol'
 import type { BuiltinToolResult } from './file-tools'
 
@@ -51,6 +51,8 @@ export async function readImage(projectPath: string, args: Record<string, unknow
   }
   const rawPath = typeof args.path === 'string' ? args.path.trim() : ''
   if (!rawPath) throw new AgentToolError('INVALID_ARGS', 'path is required')
+  // 项目根（`.`, `./` 等）必然是目录，不是「没给 path」。
+  if (isAgentSelfPath(rawPath)) throw new AgentToolError('FILE_ERROR', `${rawPath} is a directory; use list_files to list it`)
   let absolute: string
   let label: string
   if (path.isAbsolute(rawPath)) {
@@ -78,7 +80,7 @@ export async function readImage(projectPath: string, args: Record<string, unknow
   } catch (error) {
     throw new AgentToolError('FILE_ERROR', error instanceof Error ? error.message : String(error))
   }
-  if (!stat.isFile()) throw new AgentToolError('INVALID_ARGS', `${label} is not a regular file`)
+  if (!stat.isFile()) throw new AgentToolError('INVALID_ARGS', stat.isDirectory() ? `${label} is a directory; use list_files to list it` : `${label} is not a regular file`)
   if (stat.size > MAX_SOURCE_IMAGE_BYTES) throw new AgentToolError('TOO_LARGE', `${label} is larger than ${Math.round(MAX_SOURCE_IMAGE_BYTES / (1024 * 1024))}MB`)
 
   const buffer = await fs.readFile(absolute)
