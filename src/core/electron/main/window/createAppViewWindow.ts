@@ -1,5 +1,6 @@
 import { BrowserWindow } from 'electron'
 import { join } from 'path'
+import { IPC } from '../ipc'
 import { resolveAppResourcePath } from '../app-resource-path'
 import { getWindowBackgroundColor, type ThemeMode } from './createWindow'
 
@@ -50,6 +51,10 @@ export function createAppViewWindow(options: { path: string; theme: ThemeMode; s
 
   window.setMenuBarVisibility(false)
   window.webContents.setZoomFactor(1)
+
+  // 标题栏的放大/还原按钮依赖 WINDOW_STATE 推送；不接线的话图标会停在窗口创建时的取值。
+  window.on('maximize', () => window.webContents.send(IPC.WINDOW_STATE, { isMaximized: true }))
+  window.on('unmaximize', () => window.webContents.send(IPC.WINDOW_STATE, { isMaximized: false }))
 
   const hash = APP_VIEW_WINDOW_HASHES[options.path]
   if (process.env.ELECTRON_RENDERER_URL) {

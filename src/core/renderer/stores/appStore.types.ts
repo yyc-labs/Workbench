@@ -104,6 +104,7 @@ import type {
   ProjectFileTreeResult,
   ProjectFileWriteImageResult,
   ProjectFileWriteResult,
+  ProjectAccentKey,
   ProjectFolder,
   ProjectInfo,
   ProjectTag,
@@ -527,6 +528,7 @@ export interface AppState {
   setProjectAiRuntimeProfile: (projectId: string, profileId: string) => Promise<void>
   setProjectCustomName: (projectId: string, customName?: string) => Promise<void>
   setProjectCustomType: (projectId: string, customType?: string) => Promise<void>
+  setProjectColor: (projectId: string, color?: ProjectAccentKey) => Promise<void>
   setProjectCustomCommand: (projectId: string, customCommand?: string) => Promise<void>
   setProjectRunWorkingDirectory: (projectId: string, runWorkingDirectory?: string) => Promise<void>
   setProjectRunStartupMode: (projectId: string, mode: 'silent' | 'terminal') => Promise<void>
@@ -545,11 +547,13 @@ export interface AppState {
   setHomeRecentRailCount: (count: number) => Promise<void>
   createFolder: (name: string, color?: string) => Promise<void>
   renameFolder: (folderId: string, name: string) => Promise<void>
+  setFolderColor: (folderId: string, color?: string) => Promise<void>
   removeFolder: (folderId: string) => Promise<void>
   reorderFolders: (activeFolderId: string, overFolderId: string) => Promise<void>
   assignProjectFolder: (projectId: string, folderId?: string) => Promise<void>
   createTag: (name: string, color?: string) => Promise<void>
   renameTag: (tagId: string, name: string) => Promise<void>
+  setTagColor: (tagId: string, color?: string) => Promise<void>
   removeTag: (tagId: string) => Promise<void>
   reorderTags: (activeTagId: string, overTagId: string) => Promise<void>
   setProjectTags: (projectId: string, tagIds: string[]) => Promise<void>

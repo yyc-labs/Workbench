@@ -114,10 +114,11 @@ export const RecentProjectsMetaDialogHost = memo(function RecentProjectsMetaDial
   const setProjectTags = useAppStore((s) => s.setProjectTags)
   const setProjectCustomName = useAppStore((s) => s.setProjectCustomName)
   const setProjectCustomType = useAppStore((s) => s.setProjectCustomType)
+  const setProjectColor = useAppStore((s) => s.setProjectColor)
 
   if (!project) return null
 
-  return <ProjectMetaDialog open project={project} folders={folders} tags={tags} onClose={onClose} onAssignFolder={assignProjectFolder} onSetProjectTags={setProjectTags} onSetProjectCustomName={setProjectCustomName} onSetProjectCustomType={setProjectCustomType} />
+  return <ProjectMetaDialog open project={project} folders={folders} tags={tags} onClose={onClose} onAssignFolder={assignProjectFolder} onSetProjectTags={setProjectTags} onSetProjectCustomName={setProjectCustomName} onSetProjectCustomType={setProjectCustomType} onSetProjectColor={setProjectColor} />
 })
 
 // Memoized: the host re-renders on every route change; stable host callbacks

@@ -12,6 +12,7 @@ export type WorkspaceActionsSlice = Pick<
   | 'setProjectAiRuntimeProfile'
   | 'setProjectCustomName'
   | 'setProjectCustomType'
+  | 'setProjectColor'
   | 'setProjectCustomCommand'
   | 'setProjectRunWorkingDirectory'
   | 'setProjectRunStartupMode'
@@ -27,11 +28,13 @@ export type WorkspaceActionsSlice = Pick<
   | 'clearProjectLastOpened'
   | 'createFolder'
   | 'renameFolder'
+  | 'setFolderColor'
   | 'removeFolder'
   | 'reorderFolders'
   | 'assignProjectFolder'
   | 'createTag'
   | 'renameTag'
+  | 'setTagColor'
   | 'removeTag'
   | 'reorderTags'
   | 'setProjectTags'
@@ -131,6 +134,13 @@ export const createWorkspaceActionsSlice: StateCreator<AppState, [], [], Workspa
     const normalized = customType?.trim()
     set((state) => ({
       projects: state.projects.map((project) => (project.id === projectId ? { ...project, customType: normalized || undefined } : project)),
+    }))
+    await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
+  },
+
+  setProjectColor: async (projectId, color) => {
+    set((state) => ({
+      projects: state.projects.map((project) => (project.id === projectId ? { ...project, color } : project)),
     }))
     await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
   },
@@ -342,6 +352,13 @@ export const createWorkspaceActionsSlice: StateCreator<AppState, [], [], Workspa
     await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
   },
 
+  setFolderColor: async (folderId, color) => {
+    set((state) => ({
+      folders: state.folders.map((folder) => (folder.id === folderId ? { ...folder, color: color?.trim() || undefined } : folder)),
+    }))
+    await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
+  },
+
   removeFolder: async (folderId) => {
     const startupDefaultFilter = get().config.startupDefaultFilter
     if (startupDefaultFilter?.type === 'folder' && startupDefaultFilter.folderId === folderId) {
@@ -411,6 +428,13 @@ export const createWorkspaceActionsSlice: StateCreator<AppState, [], [], Workspa
 
     set((state) => ({
       tags: state.tags.map((tag) => (tag.id === tagId ? { ...tag, name: trimmed } : tag)),
+    }))
+    await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
+  },
+
+  setTagColor: async (tagId, color) => {
+    set((state) => ({
+      tags: state.tags.map((tag) => (tag.id === tagId ? { ...tag, color: color?.trim() || undefined } : tag)),
     }))
     await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
   },

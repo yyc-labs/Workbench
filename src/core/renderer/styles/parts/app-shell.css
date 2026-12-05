@@ -1627,10 +1627,10 @@ samp {
   background: var(--color-card);
 }
 
-/* 首页项目列：右侧「最近项目」悬浮卡在窄窗口占用的横向空间，由内容列动态避让；宽窗口归零。 */
+/* 首页项目列：为右侧「最近项目」悬浮卡固定让位（卡宽 248 + 列间隔 36），保证任何窗口宽度下三栏间隔一致。 */
 @media (min-width: 1100px) {
   .home-list-avoid-rail {
-    padding-right: min(260px, max(0px, calc(clamp(24px, 4vw, 56px) + 1316px - 100vw)));
+    padding-right: 284px;
   }
 }
 
@@ -1653,6 +1653,15 @@ samp {
   .content-breathe {
     padding: 32px 24px 44px;
   }
+}
+
+/* 首页三栏等间隔布局：贴窗口缘 16px、列间隔 36px（md:gap-9），左右不再走正文左偏呼吸；
+   右卡悬浮层由 .home-list-avoid-rail 让位，左栏因此回到自然 16px 位置，不再需要 transform。 */
+.content-breathe.home-content-flush {
+  max-width: none;
+  margin-inline: 0;
+  padding-top: 104px;
+  padding-inline: 16px;
 }
 
 /* Git workflow canvas (xyflow) theme alignment */

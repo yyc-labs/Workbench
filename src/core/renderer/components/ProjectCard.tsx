@@ -1,6 +1,7 @@
 import { ArrowUpRight, BookOpen, Folder, MoreHorizontal, Play, RefreshCw, Sparkles, Square, Terminal, TriangleAlert } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
+import { resolveProjectAccentKey } from '../../shared/types/project'
 import type { AiCommitTaskSnapshot, CliTool, ProjectFolder, ProjectInfo, ProjectTag } from '../../shared/types'
 import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
 import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
@@ -53,6 +54,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   const setProjectTags = useAppStore((s) => s.setProjectTags)
   const setProjectCustomName = useAppStore((s) => s.setProjectCustomName)
   const setProjectCustomType = useAppStore((s) => s.setProjectCustomType)
+  const setProjectColor = useAppStore((s) => s.setProjectColor)
   const docLinkTagOptions = useAppStore((s) => s.config.docLinkTags)
   const aiRuntimeProfilesConfig = useAppStore((s) => s.config.aiRuntimeProfiles ?? [])
   const activeAiRuntimeProfileId = useAppStore((s) => s.config.activeAiRuntimeProfileId)
@@ -78,6 +80,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   const usesTmuxRuntime = isTmuxRuntimeEntry(runtimeEntry, aiEnvironmentMode)
   const runtimeLabel = isRuntimeAttached ? t('common.active') : isRuntimeDetached ? t('common.background') : t('common.offline')
   const accentColor = isRuntimeAttached ? 'var(--color-success)' : isRuntimeDetached ? 'var(--color-warning)' : 'var(--color-primary)'
+  const tileAccent = `var(--project-accent-${resolveProjectAccentKey(project)})`
   const runtimeColorClass = isRuntimeAttached ? 'text-[color:var(--color-success)]' : isRuntimeDetached ? 'text-[color:var(--color-warning)]' : 'text-[color:var(--color-muted-foreground)]'
   const runtimeDotClass = isRuntimeAttached ? 'bg-[color:var(--color-success)]' : isRuntimeDetached ? 'bg-[color:var(--color-warning)]' : 'bg-[color:var(--color-muted-foreground)]/45'
 
@@ -412,7 +415,8 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
       <div
         className="quiet-control relative z-10 w-10 h-10 rounded-[14px] flex items-center justify-center shrink-0 transition-transform duration-300 group-hover:scale-[1.04]"
         style={{
-          color: 'var(--color-primary)',
+          color: tileAccent,
+          background: `color-mix(in srgb, ${tileAccent} 13%, transparent)`,
         }}
       >
         <Folder className="h-[18px] w-[18px]" strokeWidth={1.7} />
@@ -525,7 +529,18 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
         />
       )}
 
-      <ProjectMetaDialog open={metaDialogOpen} project={project} folders={folders} tags={tags} onClose={() => setMetaDialogOpen(false)} onAssignFolder={assignProjectFolder} onSetProjectTags={setProjectTags} onSetProjectCustomName={setProjectCustomName} onSetProjectCustomType={setProjectCustomType} />
+      <ProjectMetaDialog
+        open={metaDialogOpen}
+        project={project}
+        folders={folders}
+        tags={tags}
+        onClose={() => setMetaDialogOpen(false)}
+        onAssignFolder={assignProjectFolder}
+        onSetProjectTags={setProjectTags}
+        onSetProjectCustomName={setProjectCustomName}
+        onSetProjectCustomType={setProjectCustomType}
+        onSetProjectColor={setProjectColor}
+      />
 
       {docLinksDialogOpen && <ProjectDocLinksDialog open={docLinksDialogOpen} project={project} onClose={() => setDocLinksDialogOpen(false)} />}
 

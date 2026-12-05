@@ -1,11 +1,13 @@
 import { Folder } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ProjectInfo } from '../../../shared/types'
+import { resolveProjectAccentKey } from '../../../shared/types/project'
 import { ProjectContextMenu } from '../../components/ProjectContextMenu'
 import { RecentProjectsMetaDialogHost } from '../../components/RecentProjectsDrawer'
 import { RunTasksDialog } from '../../components/run-tasks/RunTasksDialog'
 import { Tooltip } from '../../components/ui/tooltip'
-import { useI18n } from '../../i18n'
+import { useI18n, useLocale } from '../../i18n'
+import { formatRelativeTime, isJustNow } from '../../lib/relativeTime'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import type { ProjectPane } from '../../lib/projectPaneNavigation'
 import { useAppStore } from '../../stores/appStore'
@@ -20,11 +22,15 @@ type HomeRecentProjectsRailProps = {
 }
 
 function RecentProjectRailItem({ project, onSelect, onOpenContextMenu }: { project: ProjectInfo; onSelect: (id: string, pane?: ProjectPane) => void; onOpenContextMenu: (projectId: string, x: number, y: number) => void }) {
+  const { t } = useI18n()
+  const locale = useLocale()
   const session = useAppStore((s) => s.sessions[project.id])
   const devStatus = useAppStore((s) => s.processes[project.id]?.status ?? 'stopped')
   const displayName = projectDisplayName(project)
   // 只在真有运行态时点缀状态点，空闲项目保持干净。
   const statusDotClass = session?.status === 'attached' || devStatus === 'running' ? 'bg-[color:var(--color-success)]' : session?.status === 'detached' ? 'bg-[color:var(--color-warning)]' : null
+  const openedLabel = project.lastOpened ? (isJustNow(project.lastOpened) ? t('home.recentJustNow') : formatRelativeTime(project.lastOpened, locale)) : ''
+  const tileAccent = `var(--project-accent-${resolveProjectAccentKey(project)})`
 
   return (
     <Tooltip content={project.path} side="left">
@@ -38,11 +44,12 @@ function RecentProjectRailItem({ project, onSelect, onOpenContextMenu }: { proje
           onOpenContextMenu(project.id, event.clientX, event.clientY)
         }}
       >
-        <span className="quiet-control relative flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] text-[color:var(--color-primary)]">
+        <span className="relative flex h-4 w-4 shrink-0 items-center justify-center transition-colors" style={{ color: tileAccent }}>
           <Folder className="h-4 w-4" strokeWidth={1.7} />
-          {statusDotClass && <span className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-[color:var(--color-popover)] ${statusDotClass}`} />}
+          {statusDotClass && <span className={`absolute -right-1 -top-1 h-2 w-2 rounded-full ring-2 ring-[color:var(--color-popover)] ${statusDotClass}`} />}
         </span>
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[color:var(--color-foreground)]">{displayName}</span>
+        {openedLabel && <span className="shrink-0 text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]/80">{openedLabel}</span>}
       </button>
     </Tooltip>
   )
@@ -79,7 +86,7 @@ export function HomeRecentProjectsRail({ projects, onSelect }: HomeRecentProject
 
   return (
     <aside className="pointer-events-none absolute right-4 top-1/2 z-20 hidden max-h-[calc(100%-32px)] -translate-y-1/2 items-center min-[1100px]:flex">
-      <div className="pointer-events-auto flex max-h-full min-h-0 w-[212px] flex-col rounded-[22px] border border-[color:var(--color-border)]/60 bg-[color:var(--color-popover)] p-2 shadow-[var(--shadow-popover)] backdrop-blur-md">
+      <div className="pointer-events-auto flex max-h-full min-h-0 w-[248px] flex-col rounded-[22px] border border-[color:var(--color-border)]/60 bg-[color:var(--color-popover)] p-2 shadow-[var(--shadow-popover)] backdrop-blur-md">
         <div className="shrink-0 px-2 pb-1.5 pt-1">
           <p className="section-label">{t('home.recentProjectsRailTitle')}</p>
         </div>

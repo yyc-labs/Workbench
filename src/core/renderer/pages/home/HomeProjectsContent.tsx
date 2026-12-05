@@ -5,47 +5,23 @@ import { ScrollArea } from '../../components/ui/scroll-area'
 import { WorkspaceClassifierPanel } from '../../components/WorkspaceClassifierPanel'
 import { useI18n } from '../../i18n'
 import type { HomeProjectsContentProps } from './home.types'
+import { HomeWorkspaceGlyph } from './HomeWorkspaceGlyph'
 
-function HomeProjectsContent({
-  folders,
-  tags,
-  configStartupDefaultFilter,
-  classifierFilter,
-  classifierCounts,
-  setClassifierFilter,
-  reorderFolders,
-  reorderTags,
-  setStartupDefaultFilter,
-  pinnedProjects,
-  recentProjects,
-  groupedRecentProjects,
-  filteredProjectsCount,
-  runningCount,
-  onSelect,
-  searchQuery,
-}: HomeProjectsContentProps) {
+function HomeProjectsContent({ folders, tags, configStartupDefaultFilter, classifierFilter, classifierCounts, setClassifierFilter, reorderFolders, reorderTags, setStartupDefaultFilter, pinnedProjects, recentProjects, groupedRecentProjects, onSelect, searchQuery }: HomeProjectsContentProps) {
   const { t } = useI18n()
   const contentRef = useRef<HTMLDivElement | null>(null)
-  const titleRef = useRef<HTMLDivElement | null>(null)
-  // 左栏（工作区/项目 + 筛选卡）吸附在未滚动时的原始纵坐标，即正文上内边距。
+  // 左栏（插画 + 筛选导航）吸附在未滚动时的原始纵坐标，即正文上内边距。
   const [leftStickyTop, setLeftStickyTop] = useState<number | null>(null)
-  // 右栏用标题块等高占位对齐：计数回到标题行右下角，列表与上方的距离保持原样。
-  const [titleHeight, setTitleHeight] = useState(0)
 
   useLayoutEffect(() => {
     const content = contentRef.current
-    const title = titleRef.current
     if (!content) return
     const measure = () => {
       setLeftStickyTop(Number.parseFloat(getComputedStyle(content).paddingTop) || 0)
-      if (title) setTitleHeight(title.offsetHeight)
     }
     measure()
-    const observer = title ? new ResizeObserver(measure) : null
-    observer?.observe(title as HTMLDivElement)
     window.addEventListener('resize', measure)
     return () => {
-      observer?.disconnect()
       window.removeEventListener('resize', measure)
     }
   }, [])
@@ -55,14 +31,11 @@ function HomeProjectsContent({
       {/* 滚动层铺满整个内容区：滚动条贴屏幕最右、贯穿整个容器高度。 */}
       <div className="absolute inset-0">
         <ScrollArea className="h-full">
-          <div ref={contentRef} className="content-breathe">
-            <div className="flex flex-col gap-5 md:flex-row md:items-start">
-              {/* 左栏：标题与筛选卡作为一个整体固定在原位，不随列表滚动。 */}
-              <div className="md:sticky md:z-10 md:w-[260px] md:min-w-[260px] md:shrink-0 md:self-start" style={{ top: leftStickyTop ?? undefined }}>
-                <div ref={titleRef} className="mb-6">
-                  <p className="section-label mb-2">{t('common.workspace')}</p>
-                  <h1 className="text-[28px] font-semibold tracking-[-0.035em] text-[color:var(--color-foreground)]">{t('common.projects')}</h1>
-                </div>
+          <div ref={contentRef} className="content-breathe home-content-flush">
+            <div className="flex flex-col gap-5 md:flex-row md:items-start md:gap-9">
+              {/* 左栏：插画、标题与筛选卡作为整体钉在原坐标；超出视口时栏内自滚，不随中间列表移动。 */}
+              <div className="md:sticky md:z-10 md:w-[260px] md:min-w-[260px] md:shrink-0 md:self-start md:max-h-[calc(100vh-150px)] md:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" style={{ top: leftStickyTop ?? undefined }}>
+                <HomeWorkspaceGlyph />
                 <WorkspaceClassifierPanel
                   folders={folders}
                   tags={tags}
@@ -76,23 +49,8 @@ function HomeProjectsContent({
                 />
               </div>
 
-              {/* 右栏：项目计数、置顶与列表一起滚动；窄窗口给右侧悬浮卡动态让位。 */}
+              {/* 右栏：项目列表；窄窗口给右侧悬浮卡动态让位。 */}
               <div className="home-list-avoid-rail min-w-0 flex-1">
-                <div style={{ height: titleHeight || undefined }} className="mb-6 flex items-end justify-end">
-                  <p className="mb-1 flex items-center gap-2 text-[13px] text-[color:var(--color-muted-foreground)]">
-                    <span>{t('home.countProjects', { count: filteredProjectsCount })}</span>
-                    {runningCount > 0 && (
-                      <>
-                        <span className="text-[color:var(--color-muted-foreground)]/70">&middot;</span>
-                        <span className="flex items-center gap-1.5">
-                          <span className="h-1.5 w-1.5 rounded-full bg-[color:var(--color-success)]" />
-                          {t('home.countRuntimesActive', { count: runningCount })}
-                        </span>
-                      </>
-                    )}
-                  </p>
-                </div>
-
                 {pinnedProjects.length === 0 && recentProjects.length === 0 ? (
                   <div className="flex flex-col items-center justify-center gap-2.5 py-24 text-center">
                     <FolderOpen className="h-5 w-5 text-[color:var(--color-muted-foreground)]/50" strokeWidth={1.6} />

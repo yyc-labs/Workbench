@@ -251,6 +251,7 @@ export const commonMessages = {
       countProjects: '{count} project | {count} projects',
       countRuntimesActive: '{count} runtime active | {count} runtimes active',
       recentProjectsRailTitle: 'Recent projects',
+      recentJustNow: 'now',
       projectPagesTitle: 'Project pages',
       quickActions: {
         title: 'Quick Actions',
@@ -512,6 +513,7 @@ export const commonMessages = {
       countProjects: '{count} 个项目',
       countRuntimesActive: '{count} 个运行时活跃',
       recentProjectsRailTitle: '最近项目',
+      recentJustNow: '刚刚',
       projectPagesTitle: '项目页面',
       quickActions: {
         title: '快捷操作',

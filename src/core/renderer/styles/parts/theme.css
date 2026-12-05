@@ -149,6 +149,18 @@
   --radius: 1.25rem;
 }
 
+/* 项目强调色（ProjectAccentKey）：色号在源码里按 var(--project-accent-<key>) 动态拼接，
+   @theme 的按需输出会漏掉这些变量，因此用普通 :root 全量声明；深色见 [data-theme='dark']。 */
+:root {
+  --project-accent-blue: #0a68d4;
+  --project-accent-green: #1f8a4c;
+  --project-accent-amber: #a56a21;
+  --project-accent-violet: #6f5bd6;
+  --project-accent-cyan: #0e8fa8;
+  --project-accent-pink: #c9406a;
+  --project-accent-slate: #6e6e73;
+}
+
 [data-theme='dark'] {
   /* Base */
   --color-background: #1c1c1e;
@@ -189,6 +201,15 @@
   --color-destructive: #ff8a85;
   --color-destructive-background: rgba(255, 138, 133, 0.13);
   --color-destructive-foreground: #ffffff;
+
+  /* 项目强调色（ProjectAccentKey）：深色主题提亮。 */
+  --project-accent-blue: #6ab4ff;
+  --project-accent-green: #4fd27f;
+  --project-accent-amber: #ffd166;
+  --project-accent-violet: #b7aeff;
+  --project-accent-cyan: #64d2ff;
+  --project-accent-pink: #ff9db1;
+  --project-accent-slate: #a1a1a6;
 
   /* 引用标识配色（深色提亮，保证在 sunken 底上仍分得清） */
   --color-ref-azure: #7ab4ff;

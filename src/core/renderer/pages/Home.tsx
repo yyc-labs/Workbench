@@ -21,7 +21,6 @@ export function HomePage() {
   const tags = useAppStore((s) => s.tags)
   const isAppReady = useAppStore((s) => s.isAppReady)
   const config = useAppStore((s) => s.config)
-  const sessions = useAppStore((s) => s.sessions)
   const processes = useAppStore((s) => s.processes)
   const searchQuery = useAppStore((s) => s.searchQuery)
   const classifierFilter = useAppStore((s) => s.homeClassifierFilter)
@@ -35,10 +34,12 @@ export function HomePage() {
   const updateLastOpened = useAppStore((s) => s.updateLastOpened)
   const createFolder = useAppStore((s) => s.createFolder)
   const renameFolder = useAppStore((s) => s.renameFolder)
+  const setFolderColor = useAppStore((s) => s.setFolderColor)
   const removeFolder = useAppStore((s) => s.removeFolder)
   const reorderFolders = useAppStore((s) => s.reorderFolders)
   const createTag = useAppStore((s) => s.createTag)
   const renameTag = useAppStore((s) => s.renameTag)
+  const setTagColor = useAppStore((s) => s.setTagColor)
   const removeTag = useAppStore((s) => s.removeTag)
   const reorderTags = useAppStore((s) => s.reorderTags)
   const setStartupDefaultFilter = useAppStore((s) => s.setStartupDefaultFilter)
@@ -158,8 +159,6 @@ export function HomePage() {
     return groupOrder.map((k) => groups[k]).filter((g) => g.projects.length > 0)
   }, [recentProjects, envByPath, locale])
 
-  const runningCount = useMemo(() => Object.values(sessions).filter((s) => s.status !== 'stopped').length, [sessions])
-
   const classifierCounts = useMemo(() => {
     const byFolder: Record<string, number> = {}
     const byTag: Record<string, number> = {}
@@ -278,8 +277,6 @@ export function HomePage() {
             pinnedProjects={pinnedProjects}
             recentProjects={recentProjects}
             groupedRecentProjects={groupedRecentProjects}
-            filteredProjectsCount={filteredProjects.length}
-            runningCount={runningCount}
             onSelect={handleSelect}
             searchQuery={searchQuery}
           />
@@ -287,7 +284,20 @@ export function HomePage() {
         </div>
       )}
 
-      <WorkspaceManagerDialog open={workspaceDialogOpen} folders={folders} tags={tags} onClose={() => setWorkspaceDialogOpen(false)} onCreateFolder={createFolder} onRenameFolder={renameFolder} onRemoveFolder={removeFolder} onCreateTag={createTag} onRenameTag={renameTag} onRemoveTag={removeTag} />
+      <WorkspaceManagerDialog
+        open={workspaceDialogOpen}
+        folders={folders}
+        tags={tags}
+        onClose={() => setWorkspaceDialogOpen(false)}
+        onCreateFolder={createFolder}
+        onRenameFolder={renameFolder}
+        onSetFolderColor={setFolderColor}
+        onRemoveFolder={removeFolder}
+        onCreateTag={createTag}
+        onRenameTag={renameTag}
+        onSetTagColor={setTagColor}
+        onRemoveTag={removeTag}
+      />
     </div>
   )
 }

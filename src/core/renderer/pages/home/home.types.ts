@@ -32,8 +32,6 @@ export type HomeProjectsContentProps = {
   pinnedProjects: ProjectInfo[]
   recentProjects: ProjectInfo[]
   groupedRecentProjects: EnvGroup[]
-  filteredProjectsCount: number
-  runningCount: number
   onSelect: (id: string, pane?: ProjectPane) => void
   searchQuery: string
 }

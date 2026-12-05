@@ -92,6 +92,7 @@ export function DetailPage() {
   const setProjectTags = useAppStore((s) => s.setProjectTags)
   const setProjectCustomName = useAppStore((s) => s.setProjectCustomName)
   const setProjectCustomType = useAppStore((s) => s.setProjectCustomType)
+  const setProjectColor = useAppStore((s) => s.setProjectColor)
   const togglePin = useAppStore((s) => s.togglePin)
 
   const activePane = pane === 'aicommit' || pane === 'git' ? 'aicommit' : 'code'
@@ -486,7 +487,18 @@ export function DetailPage() {
       )}
 
       {metaDialogOpen && (
-        <ProjectMetaDialog open={metaDialogOpen} project={project} folders={folders} tags={tags} onClose={() => setMetaDialogOpen(false)} onAssignFolder={assignProjectFolder} onSetProjectTags={setProjectTags} onSetProjectCustomName={setProjectCustomName} onSetProjectCustomType={setProjectCustomType} />
+        <ProjectMetaDialog
+          open={metaDialogOpen}
+          project={project}
+          folders={folders}
+          tags={tags}
+          onClose={() => setMetaDialogOpen(false)}
+          onAssignFolder={assignProjectFolder}
+          onSetProjectTags={setProjectTags}
+          onSetProjectCustomName={setProjectCustomName}
+          onSetProjectCustomType={setProjectCustomType}
+          onSetProjectColor={setProjectColor}
+        />
       )}
 
       {/* 条件挂载：关闭时零开销（不订阅 store、不执行任何弹窗渲染）。 */}

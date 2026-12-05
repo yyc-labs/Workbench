@@ -4,7 +4,7 @@ import type { AiProviderPreset } from './aiProviderPresets'
 import type { LocalAgentConfig } from './localAgent/types'
 import type { SystemToolId } from './systemTools'
 import type { AiGatewayConfig, AiGatewayLogLevel, AiGatewayLogRoute, AiGatewayProtocolConversionKind, AiGatewayProviderCapabilities, AiGatewayStatus } from './types/gateway'
-import type { ProjectType } from './types/project'
+import type { ProjectAccentKey, ProjectType } from './types/project'
 import type { RequirementGenerationSource } from './types/requirement'
 import type { RuntimeSessionInfo, TmuxSessionInfo } from './types/runtime'
 import type { TranscriptSession, TranscriptSourceType, TranscriptViewerMode } from './types/transcript'
@@ -43,7 +43,7 @@ export type {
   MarkdownDocumentReadResult,
   MarkdownDocumentWriteResult,
 } from './types/markdownDocument'
-export type { ProjectType } from './types/project'
+export type { ProjectAccentKey, ProjectType } from './types/project'
 export type {
   Requirement,
   RequirementCreatePayload,
@@ -1812,6 +1812,8 @@ export interface ProjectInfo {
   type: ProjectType
   /** Optional user-defined display type; falls back to detected `type` when absent. */
   customType?: string
+  /** User-picked accent color for the project icon tile; auto-colored by stack when absent. */
+  color?: ProjectAccentKey
   command: string
   customCommand?: string
   /** Optional cwd used by Run actions. Empty/missing means project root. */
@@ -2039,6 +2041,8 @@ export interface SavedProject {
   customName?: string
   /** Optional user-defined display type; falls back to detected type when absent. */
   customType?: string
+  /** User-picked accent color key; auto-colored by stack when absent. */
+  color?: ProjectAccentKey
   customCommand?: string
   /** Optional cwd used by Run actions. Empty/missing means project root. */
   runWorkingDirectory?: string

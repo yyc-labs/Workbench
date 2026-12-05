@@ -1,5 +1,5 @@
 import { projectIdFromPath } from '../../shared/rules'
-import type { ProjectFolder, ProjectInfo, ProjectTag, RemovedProjectSnapshot, RunStartupMode } from '../../shared/types'
+import type { ProjectAccentKey, ProjectFolder, ProjectInfo, ProjectTag, RemovedProjectSnapshot, RunStartupMode } from '../../shared/types'
 import { collectUrlsFromText as collectUrlsFromTextShared } from '../../shared/urlExtract'
 
 const MAX_TERMINAL_OUTPUT_CHARS = 120_000
@@ -73,6 +73,7 @@ export function toSavedProjects(projects: ProjectInfo[]): Array<{
   path: string
   customName?: string
   customType?: string
+  color?: ProjectAccentKey
   customCommand?: string
   runWorkingDirectory?: string
   runStartupMode?: RunStartupMode
@@ -94,6 +95,7 @@ export function toSavedProjects(projects: ProjectInfo[]): Array<{
     path: p.path,
     customName: p.customName,
     customType: p.customType,
+    color: p.color,
     customCommand: p.customCommand,
     runWorkingDirectory: p.runWorkingDirectory,
     runStartupMode: p.runStartupMode,
@@ -118,6 +120,7 @@ export function toRemovedProjectSnapshot(project: ProjectInfo): RemovedProjectSn
     path: project.path,
     customName: project.customName,
     customType: project.customType,
+    color: project.color,
     customCommand: project.customCommand,
     runWorkingDirectory: project.runWorkingDirectory,
     runStartupMode: project.runStartupMode,
@@ -142,6 +145,7 @@ export function applySavedProjectSnapshot(
   saved: {
     customName?: string
     customType?: string
+    color?: ProjectAccentKey
     customCommand?: string
     runWorkingDirectory?: string
     runStartupMode?: RunStartupMode
@@ -167,6 +171,7 @@ export function applySavedProjectSnapshot(
   if (hasSavedField('runStartupMode')) project.runStartupMode = saved.runStartupMode
   if (hasSavedField('customName')) project.customName = saved.customName?.trim()
   if (hasSavedField('customType')) project.customType = saved.customType?.trim()
+  if (hasSavedField('color')) project.color = saved.color
   if (hasSavedField('pinned')) project.pinned = saved.pinned
   if (hasSavedField('lastOpened')) project.lastOpened = saved.lastOpened
   if (hasSavedField('cli')) project.cli = saved.cli
