@@ -35,7 +35,7 @@ interface CreateWindowOptions {
 export function createWindow(options: CreateWindowOptions): BrowserWindow {
   const { theme, shouldUseDarkColors, showOnReady = true, onToggleViewMode, onFocusSearch, onWindowStateChange, onClosed } = options
 
-  const windowIcon = process.platform === 'win32' ? resolveAppResourcePath('icon', 'Y.ico') : resolveAppResourcePath('icon', 'Y.png')
+  const windowIcon = resolveAppResourcePath('icon', 'Y.ico')
 
   const mainWindow = new BrowserWindow({
     width: 1200,

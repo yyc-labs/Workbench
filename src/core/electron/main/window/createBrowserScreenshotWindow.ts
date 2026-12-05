@@ -8,7 +8,7 @@ export const BROWSER_SCREENSHOT_WINDOW_HEIGHT = 410
 export const BROWSER_SCREENSHOT_DOCK_SIZE = 64
 
 export function createBrowserScreenshotWindow(options: { theme: ThemeMode; shouldUseDarkColors: boolean }): BrowserWindow {
-  const windowIcon = process.platform === 'win32' ? resolveAppResourcePath('icon', 'Y.ico') : resolveAppResourcePath('icon', 'Y.png')
+  const windowIcon = resolveAppResourcePath('icon', 'Y.ico')
   const window = new BrowserWindow({
     width: BROWSER_SCREENSHOT_WINDOW_WIDTH,
     height: BROWSER_SCREENSHOT_WINDOW_HEIGHT,

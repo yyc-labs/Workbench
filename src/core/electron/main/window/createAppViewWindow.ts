@@ -24,7 +24,7 @@ export const APP_VIEW_WINDOW_HASHES: Record<string, string> = {
 }
 
 export function createAppViewWindow(options: { path: string; theme: ThemeMode; shouldUseDarkColors: boolean }): BrowserWindow {
-  const windowIcon = process.platform === 'win32' ? resolveAppResourcePath('icon', 'Y.ico') : resolveAppResourcePath('icon', 'Y.png')
+  const windowIcon = resolveAppResourcePath('icon', 'Y.ico')
   const window = new BrowserWindow({
     width: APP_VIEW_WINDOW_WIDTH,
     height: APP_VIEW_WINDOW_HEIGHT,

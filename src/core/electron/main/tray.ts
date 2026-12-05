@@ -14,13 +14,12 @@ interface CreateAppTrayOptions {
 }
 
 /**
- * 托盘与 exe 图标统一为透明底裸 Y（Y-tray.ico / Y.ico 全帧透明）：
- * Win11 通知区域背景浅灰、任务栏与壁纸底色不定，白底板在浅色缝里发灰、显小；
- * 裸 Y 铺满画布（~98%）视觉重量与其它应用齐平。Electron 取 ico 最大帧交给系统缩放，
- * 故各帧必须规范（BMP 帧头 biCompression=0、掩码与 alpha 一致，否则托盘空白/exe 通用图标）。
+ * 全应用统一使用单一图标 icon/Y.ico（透明底裸 Y，含 16/20/24/32/40/48/64 BMP 帧 + 256 PNG 帧）：
+ * 托盘、窗口、任务栏、exe 内嵌都读它；BMP 帧头必须规范（biCompression=0、掩码与 alpha 一致），
+ * 否则托盘空白、exe 变通用图标。
  */
 function resolveTrayIconPath(): string {
-  return process.platform === 'win32' ? resolveAppResourcePath('icon', 'Y-tray.ico') : resolveAppResourcePath('icon', 'Y-tray.png')
+  return resolveAppResourcePath('icon', 'Y.ico')
 }
 
 export function createAppTray(options: CreateAppTrayOptions): AppTrayController {
