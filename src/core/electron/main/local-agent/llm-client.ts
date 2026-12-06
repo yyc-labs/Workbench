@@ -1,4 +1,5 @@
 import type { LocalAgentTokenUsage } from '../../../shared/localAgent/types'
+import { resolveLocalAgentReasoningReplay } from '../../../shared/localAgent/types'
 import { requestAnthropicCompletion } from './providers/anthropicMessages'
 import {
   asRecord,
@@ -26,6 +27,12 @@ export type { ChatCompletionInput, ChatStreamToolCall, LlmChatMessage, LlmChatRe
 export { asRecord, createSseDataReader, LlmRequestError, logBodyExcerpt, parseMaybeJson, parseTokenField, readErrorMessage, resolveApiKey } from './providers/shared'
 
 const DEFAULT_TIMEOUT_MS = 180_000
+
+/**
+ * auto 模式的降级记忆（进程级）：同一个「端点 + 模型」被拒过一次就固定走合并，
+ * 不再让每个请求都先吃一次 400。键不含 apiKey：换 Key 不改变端点的校验规则。
+ */
+const reasoningReplayDowngrades = new Set<string>()
 
 export function createChatStreamState() {
   return {
@@ -176,21 +183,27 @@ function streamToolSnapshot(state: ReturnType<typeof createChatStreamState>): Ll
 }
 
 /**
- * 思考内容只在构建请求时并入正文位：上游兼容端点普遍不认识 reasoning 字段，直接发会被拒；
- * 而模型若看不到自己的推理，就会反复重查同一批文件来重建结论。
+ * 按模型配置的方式构建 wire messages：
+ * - field：思考留在 reasoning_content 字段里单独回传（默认）。上游普遍支持这条；模型看得到自己的推理，正文也不被绞死。
+ * - merge：思考并进正文（老网关不认字段时的降级出口），正文里会多出“先说一遍再回答”的草稿。
+ * - drop：历史里完全不带思考，最省 token，但模型会把已经想过的结论重新推一遍。
  */
-export function buildWireMessages(messages: LlmChatMessage[]): Array<Record<string, unknown>> {
+export function buildWireMessages(messages: LlmChatMessage[], replay: 'field' | 'merge' | 'drop' = 'field'): Array<Record<string, unknown>> {
   return messages.map((message) => {
     const { reasoning, thinkingBlocks: _thinkingBlocks, images: _images, imageData, synthetic: _synthetic, ...rest } = message
-    const text = reasoning?.trim() ? (rest.content.trim() ? `${reasoning}\n\n${rest.content}` : reasoning) : rest.content
+    const reasoningText = replay === 'drop' ? '' : (reasoning?.trim() ?? '')
+    const merged = replay === 'merge' && reasoningText ? (rest.content.trim() ? `${reasoningText}\n\n${rest.content}` : reasoningText) : rest.content
+    const base = merged === rest.content ? rest : { ...rest, content: merged }
     // 带图消息用 content blocks：文本 + image_url；纯文本仍是字符串。
     if (imageData?.length) {
       return {
-        ...rest,
-        content: [{ type: 'text', text: text.trim() || ' ' }, ...imageData.map((image) => ({ type: 'image_url', image_url: { url: image.dataUrl } }))],
+        ...base,
+        content: [{ type: 'text', text: merged.trim() || ' ' }, ...imageData.map((image) => ({ type: 'image_url', image_url: { url: image.dataUrl } }))],
       }
     }
-    return text.trim() === rest.content ? rest : { ...rest, content: text }
+    // 思考只随 assistant 自己的回合回传；其它角色带这个字段上游会直接 400。
+    if (replay === 'field' && reasoningText && rest.role === 'assistant') return { ...base, reasoning_content: reasoningText }
+    return base
   })
 }
 
@@ -204,7 +217,11 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
   const apiKey = resolveApiKey(input.model)
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   if (apiKey) headers.authorization = `Bearer ${apiKey}`
-  const wireMessages = buildWireMessages(input.messages)
+  const wireReplay = resolveLocalAgentReasoningReplay(input.model)
+  const downgradeKey = `${endpoint}|${input.model.model}`
+  // auto：先试字段，本进程内已降级过的端点直接走合并。
+  let replay: 'field' | 'merge' | 'drop' = wireReplay === 'auto' ? (reasoningReplayDowngrades.has(downgradeKey) ? 'merge' : 'field') : wireReplay
+  let wireMessages = buildWireMessages(input.messages, replay)
 
   const controller = new AbortController()
   const onAbort = () => controller.abort()
@@ -268,6 +285,21 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
         }
         raw = await attemptResponse.text()
       }
+      // 400 兜底（auto）：端点不认 reasoning_content，退回把思考并进正文重发一次，并记住这个端点。
+      // 显式选了 field 的端点不自动改写：用户要的是「被拒就报错」，见设置里的说明。
+      if (attemptResponse.status === 400 && wireReplay === 'auto' && replay === 'field' && /reasoning/i.test(raw)) {
+        reasoningReplayDowngrades.add(downgradeKey)
+        replay = 'merge'
+        wireMessages = buildWireMessages(input.messages, 'merge')
+        input.onReasoningReplayDowngrade?.({ modelId: input.model.id })
+        retried = true
+        attemptResponse = await send(true)
+        if (attemptResponse.ok) {
+          response = attemptResponse
+          break
+        }
+        raw = await attemptResponse.text()
+      }
       if (isRetryableStatus(attemptResponse.status) && attempt < maxRetries) {
         const retryAfter = Number(attemptResponse.headers.get('retry-after'))
         const delayMs = attemptResponse.headers.get('retry-after') && Number.isFinite(retryAfter) && retryAfter >= 0 ? Math.min(10_000, Math.round(retryAfter * 1000)) : intervalMs
@@ -294,7 +326,7 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
           toolCalls: parsed.toolCalls.map(streamToolCallSnapshot),
         })
       }
-      return { ...parsed, durationMs, firstTokenMs: durationMs, firstContentMs: parsed.content ? durationMs : null, firstReasoningMs: null, streamChunks: 0, streamMaxGapMs: 0 }
+      return { ...parsed, reasoningWire: replay, durationMs, firstTokenMs: durationMs, firstContentMs: parsed.content ? durationMs : null, firstReasoningMs: null, streamChunks: 0, streamMaxGapMs: 0 }
     }
 
     const state = createChatStreamState()
@@ -343,6 +375,7 @@ async function requestOpenAiChat(input: ChatCompletionInput): Promise<LlmChatRes
     }
     return {
       ...streamStateToResult(state),
+      reasoningWire: replay,
       durationMs: Date.now() - startedAt,
       firstTokenMs: firstChunkAt === null ? null : firstChunkAt - startedAt,
       firstContentMs: firstContentAt === null ? null : firstContentAt - startedAt,

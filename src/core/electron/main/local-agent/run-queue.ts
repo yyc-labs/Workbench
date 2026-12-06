@@ -8,3 +8,15 @@ export function findRunnableQueueIndex(queue: readonly string[], activeThreadIds
     return !threadId || !activeThreadIds.has(threadId)
   })
 }
+
+/**
+ * 配置热更新后是否需要立刻重新调度排队项。
+ * 开关从关到开、或全局并发上调，都会凭空多出可用槽位；此时不主动 pump，
+ * 排队项就得等到某个 run 进入终态才被唤醒（表现就是「并发调大了却还在排队」）。
+ * 配额下调不需要：pump 会因槽位不足直接返回，也不会打断已经在跑的 run。
+ */
+export function shouldRepumpAfterConfigChange(previous: { enabled: boolean; maxGlobalConcurrentRuns: number }, next: { enabled: boolean; maxGlobalConcurrentRuns: number }): boolean {
+  if (!next.enabled) return false
+  if (!previous.enabled) return true
+  return next.maxGlobalConcurrentRuns > previous.maxGlobalConcurrentRuns
+}

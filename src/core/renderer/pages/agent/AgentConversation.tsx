@@ -1,6 +1,7 @@
 import { AlertCircle, ArrowDown, BotMessageSquare, Check, ChevronDown, Copy, Folder, Loader2, Pencil, RefreshCw } from 'lucide-react'
 import { isValidElement, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { parseLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
+import type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from '../../../shared/localAgent/commandRules'
+import { isTerminalLocalAgentStatus, parseLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { FileIcon } from '../../components/FileIcon'
 import { Tooltip } from '../../components/ui/tooltip'
@@ -12,6 +13,7 @@ import { useAppStore } from '../../stores/appStore'
 import type { LocalAgentRetryState } from '../../stores/appStore.types'
 import { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
+import { AgentCommandRulesSuggestionCard } from './AgentCommandRulesSuggestionCard'
 import { AgentImageLightbox } from './AgentImageLightbox'
 import { AgentStatusIndicator } from './AgentStatusIndicator'
 import { AgentTurnChangesCard } from './AgentTurnChangesCard'
@@ -53,6 +55,10 @@ type AgentConversationProps = {
   onEditUserMessage?: (content: string) => void
   /** 点用户消息里的文件附件：在工作区右栏打开（文件预览 / 文件夹定位）。 */
   onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void
+  /** 本轮危险命令批准后攒下的「以后不再询问」候选：只在 run 结束后渲染。 */
+  commandRuleSuggestions?: LocalAgentCommandSuggestion[]
+  onSaveCommandRules?: (rules: LocalAgentCommandRule[]) => void | Promise<void>
+  onDismissCommandRules?: () => void
 }
 
 /** 已落盘图片按需读回 data URL 展示；乐观回显自带 dataUrl 时直接用，读失败静默（附件可能被清理）。 */
@@ -423,6 +429,9 @@ function AgentConversationBody({
   onOpenAttachmentFile,
   railCollapsed = false,
   onEditUserMessage,
+  commandRuleSuggestions,
+  onSaveCommandRules,
+  onDismissCommandRules,
 }: AgentConversationProps & { detail: LocalAgentRunDetail }) {
   const { t } = useI18n()
   const themeMode = useEffectiveTheme()
@@ -860,6 +869,7 @@ function AgentConversationBody({
               />
             ) : null}
             {retryState && status === 'running' ? <AgentRetryLine retry={retryState} /> : null}
+            {isTerminalLocalAgentStatus(status) && commandRuleSuggestions && commandRuleSuggestions.length > 0 && onSaveCommandRules && onDismissCommandRules ? <AgentCommandRulesSuggestionCard items={commandRuleSuggestions} onSave={onSaveCommandRules} onDismiss={onDismissCommandRules} /> : null}
             {!approvalPending && !streamTool && !streamingTail && !retryState && (status === 'running' || pendingReply) ? (
               <div className="agent-pending-reply flex min-w-0 items-center gap-2 text-[11px] text-[color:var(--color-muted-foreground)]">
                 <AgentStatusIndicator status="running" className="ml-1" />

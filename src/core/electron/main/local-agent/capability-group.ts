@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { localAgentToolDefinitionsForModel, type OpenAiToolDefinition } from './tools/specs'
 
-/** 系统提示词版本：提示词/工具规则结构变化时递增，线程快照据此重建。 */
-export const AGENT_PROMPT_REVISION = 3
+/** 系统提示词版本：提示词/工具规则结构变化时递增，线程快照据此记录是哪一版生成的前缀。 */
+export const AGENT_PROMPT_REVISION = 7
 
 /**
  * 能力组：tools 与 system prompt 只在组内保持一致。

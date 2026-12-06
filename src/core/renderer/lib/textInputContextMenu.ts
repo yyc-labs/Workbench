@@ -12,8 +12,11 @@ export const TEXT_INPUT_PASTE_ATTACHMENT_EVENT = 'ide:text-input-paste-attachmen
 /** 单独关掉某个输入框（或它的容器）的右键卡片。 */
 export const TEXT_INPUT_MENU_OPT_OUT_SELECTOR = '[data-text-context-menu="off"]'
 
-/** 这些容器里的 textarea 各有自己的右键菜单或输入语义，卡片不接管。 */
-const EXCLUDED_SURFACE_SELECTOR = `.monaco-editor, .xterm, ${TEXT_INPUT_MENU_OPT_OUT_SELECTOR}`
+/**
+ * 这些容器里的文本各有自己的右键菜单或输入语义：
+ * 代码编辑器 / 终端 / 显式声明退出的元素，输入框卡片与页面文字卡片都不接管。
+ */
+export const TEXT_MENU_EXCLUDED_SURFACE_SELECTOR = `.monaco-editor, .xterm, ${TEXT_INPUT_MENU_OPT_OUT_SELECTOR}`
 
 /** 支持选区语义的 input 类型；number/date 等浏览器不提供 caret，继续交给原生 Ctrl+V。 */
 const TEXT_LIKE_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', 'tel', 'password'])
@@ -73,7 +76,7 @@ export function describeTextInputTarget(element: Element | null): TextInputTarge
     inputType: tagName === 'INPUT' ? element.getAttribute('type') : null,
     disabled: Boolean(input.disabled),
     readOnly: Boolean(input.readOnly),
-    insideExcludedSurface: Boolean(element.closest(EXCLUDED_SURFACE_SELECTOR)),
+    insideExcludedSurface: Boolean(element.closest(TEXT_MENU_EXCLUDED_SURFACE_SELECTOR)),
     optedOut: Boolean(element.closest(TEXT_INPUT_MENU_OPT_OUT_SELECTOR)),
   }
 }

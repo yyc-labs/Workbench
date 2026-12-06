@@ -1,5 +1,5 @@
 import { type UtilityProcess, utilityProcess } from 'electron'
-import type { ApprovalRequest } from '../../../shared/approval/types'
+import type { ApprovalDecision, ApprovalRequest } from '../../../shared/approval/types'
 import type { LocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentCommandPolicySnapshot, LocalAgentInterjectionInput, LocalAgentLifecycleHookEvent, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentRuntimeSettings, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
 import type { ApprovalService } from '../approval/approval-service'
@@ -56,8 +56,12 @@ export interface LocalAgentSupervisorDependencies {
   onInterrupted: (projectId: string, runId: string, interruption: LocalAgentRunInterruption) => void
   /** 首次观察到某 run 进入终态：服务层据此释放占槽并推进队列（worker 已保证终态事件只发一次）。 */
   onRunTerminal?: (projectId: string, runId: string) => void
+  /** auto 模式思考回传被端点拒收：服务层把该模型改成合并并落盘（每次降级只报一次）。 */
+  onReasoningReplayDowngrade?: (input: { projectId: string; modelId: string }) => void
   /** 公共审批通道：worker 的审批请求经主进程广播给窗口并回收决定。 */
   approvals: ApprovalService
+  /** 命令审批出结果（含审批卡上的「不再询问」勾选）：服务层据此在危险命令被批准后收集候选规则。 */
+  onCommandApprovalResolved?: (input: { projectId: string; projectPath: string; approval: ApprovalRequest; decision: ApprovalDecision }) => void
   /** 生命周期钩子（提问/审批/终态）：由装配层转发到 Agent Hook 网关，不参与运行编排。 */
   onLifecycleEvent?: (event: LocalAgentLifecycleHookEvent) => void
   /** app 工具在主进程执行，worker 通过消息代理调用。 */
@@ -205,6 +209,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
         })
         void dependencies.approvals.request(approval).then((decision) => {
           handle.approvals.delete(approval.id)
+          dependencies.onCommandApprovalResolved?.({ projectId: handle.projectId, projectPath: handle.projectPath, approval, decision })
           try {
             handle.child.postMessage({ type: 'approval-response', approvalId: approval.id, approved: decision.approved, remember: decision.remember, answers: decision.answers, supplement: decision.supplement } satisfies LocalAgentMainToWorker)
           } catch {
@@ -270,6 +275,10 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
           handle.steers.delete(message.requestId)
           settle({ accepted: message.accepted, reason: message.reason })
         }
+        return
+      }
+      case 'reasoning-replay-downgrade': {
+        dependencies.onReasoningReplayDowngrade?.({ projectId: handle.projectId, modelId: message.modelId })
         return
       }
       case 'fatal':

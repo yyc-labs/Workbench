@@ -101,6 +101,8 @@ async function handle(message: LocalAgentMainToWorker): Promise<void> {
         skillsRoot: init.skillsRoot,
         emitEvent: (event) => post({ type: 'event', event }),
         postApproval: (approval) => post({ type: 'approval-request', approval }),
+        // auto 模式降级结果要落盘到模型配置：worker 不写配置，交给主进程。
+        notifyReasoningReplayDowngrade: (modelId) => post({ type: 'reasoning-replay-downgrade', modelId }),
         callAppTool,
         runCommand,
       })

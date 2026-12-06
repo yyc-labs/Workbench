@@ -1,4 +1,5 @@
 import type { ApprovalRequest } from '../../../shared/approval/types'
+import type { LocalAgentCommandRule } from '../../../shared/localAgent/commandRules'
 import type { LocalAgentChatMessage, LocalAgentCommandPolicy, LocalAgentCommandPolicySnapshot, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentLocale, LocalAgentModelConfig, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentRuntimeSettings } from '../../../shared/localAgent/types'
 import type { AgentExclusions } from './file-ops'
 
@@ -18,6 +19,8 @@ export interface LocalAgentPromptPlan {
   systemPrompt?: string
   /** mode=reuse：会话创建时冻结的工具定义 JSON。 */
   toolsJson?: string
+  /** mode=reuse：会话创建时冻结的项目上下文；作为独立 user 消息插在 system 之后，不占 system 前缀。 */
+  projectContext?: string
   /** mode=rebuild：嵌入新 system prompt 的线程初始 AGENTS.md 快照；null 表示没有规则。 */
   agentsMdContent?: string | null
 }
@@ -41,10 +44,12 @@ export interface LocalAgentWorkerStartRequest {
   commandPolicy: LocalAgentCommandPolicy
   commandAllowPatterns: string[]
   commandDenyPatterns: string[]
+  /** 项目排除目录：文件读写工具的默认黑名单，主进程按当前配置解析。 */
   exclusions: AgentExclusions
-  /** 浏览器总开关：新会话据此构建冻结前缀；子 Agent 始终读取 runtimeSettings。 */
+  /** 浏览器工具开关：设置里关掉时 worker 不注册浏览器工具。 */
   browserEnabled?: boolean
-  /** 子 Agent 启动时使用：浏览器开关、递归深度、独立模型；运行中可热更新。 */
+  /** 项目级信任规则：本轮启动时从项目文件读入，运行中不随全局设置变化。 */
+  commandProjectRules?: LocalAgentCommandRule[]
   runtimeSettings?: LocalAgentRuntimeSettings
   prompt: string
   /** 已落盘的图片附件（只带路径引用）。 */
@@ -163,5 +168,7 @@ export type LocalAgentWorkerToMain =
   | { type: 'app-tool-call'; callId: string; runId: string; threadId: string; browserScopeId?: string; subagent?: boolean; name: string; args: Record<string, unknown> }
   | { type: 'run-command'; callId: string; request: LocalAgentRunCommandRequest }
   | { type: 'run-command-cancel'; callId: string }
+  /** auto 模式下端点拒收 reasoning_content：主进程据此把该模型改写成合并并把配置落盘。 */
+  | { type: 'reasoning-replay-downgrade'; modelId: string }
   | { type: 'steer-result'; requestId: string; accepted: boolean; reason?: string }
   | { type: 'fatal'; error: string }

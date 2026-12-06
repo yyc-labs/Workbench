@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ApprovalQuestion } from '../../../../shared/approval/types'
 import { resolveCommandDecision } from '../../../../shared/localAgent/commandPolicy'
+import type { LocalAgentCommandRule } from '../../../../shared/localAgent/commandRules'
 import type { LocalAgentChangeScope, LocalAgentCommandPolicy, LocalAgentLocale } from '../../../../shared/localAgent/types'
 import type { AgentExclusions } from '../file-ops'
 import { AgentToolError, resolveProjectCwd } from '../path-utils'
@@ -23,6 +24,8 @@ export interface LocalAgentToolContext {
   commandPolicy: LocalAgentCommandPolicy
   commandAllowPatterns: readonly string[]
   commandDenyPatterns: readonly string[]
+  /** 项目级信任规则：命中的 dangerous 命令在 auto 档直接执行（critical 不在其中）。 */
+  commandProjectRules: readonly LocalAgentCommandRule[]
   exclusions: AgentExclusions
   signal: AbortSignal
   /** 用户本次运行显式附带的项目外文件：读写均放行。 */
@@ -67,6 +70,7 @@ async function runCommandTool(args: Record<string, unknown>, context: LocalAgent
     policy: context.commandPolicy,
     allowPatterns: context.commandAllowPatterns,
     denyPatterns: context.commandDenyPatterns,
+    projectRules: context.commandProjectRules,
   })
   if (outcome.decision === 'block') {
     throw new AgentToolError('COMMAND_BLOCKED', `this command is refused by the safety policy (${outcome.reason}). Do not retry a reworded variant; use ask_user to ask the human to run it manually.`, { riskLevel: outcome.level })

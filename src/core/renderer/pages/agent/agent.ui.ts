@@ -1,6 +1,10 @@
+import type { LocalAgentCommandSuggestion } from '../../../shared/localAgent/commandRules'
 import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentRunStatus, LocalAgentRunSummary, LocalAgentThreadSummary, LocalAgentToolStatus } from '../../../shared/localAgent/types'
 
 export const EMPTY_LOCAL_AGENT_RUNS: LocalAgentRunSummary[] = []
+
+/** 没有「以后不再询问」候选时的稳定空引用：避免每次渲染都换新数组把卡片拖着重渲染。 */
+export const EMPTY_COMMAND_SUGGESTIONS: LocalAgentCommandSuggestion[] = []
 
 /** 对话流展示用：在已加载线程末尾追加乐观回显；头部/对话框仍用落盘数据。 */
 export function appendEchoMessage(detail: LocalAgentRunDetail | null, echo: LocalAgentMessage | null): LocalAgentRunDetail | null {

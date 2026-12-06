@@ -980,6 +980,8 @@ function DetailAiCommitPanel({
                   onSelectFile={handleOpenDiffForFile}
                   onSetAllFilesStaged={setAllFilesStaged}
                   onSetFileStaged={setFileStaged}
+                  projectId={projectId}
+                  repoRoot={gitSnapshot?.repoRoot ?? ''}
                   stagingFilePath={stagingFilePath}
                 />
                 <SidebarRailButton

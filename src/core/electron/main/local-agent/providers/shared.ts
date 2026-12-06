@@ -15,6 +15,8 @@ export interface LlmChatResult {
   content: string
   /** 模型思考内容（DeepSeek reasoning_content / anthropic thinking）；不支持推理的模型为空。 */
   reasoning?: string
+  /** openai 路径本次实际的历史思考回传方式：field/merge/drop（响应体里看不出来，专为排查留痕）。 */
+  reasoningWire?: 'field' | 'merge' | 'drop'
   /** anthropic thinking 原块（带 signature 时下一轮回传）；openai 路径为空。 */
   thinkingBlocks?: Array<{ thinking: string; signature?: string }>
   toolCalls: LlmToolCall[]
@@ -165,6 +167,8 @@ export interface ChatCompletionInput {
   /** 请求级自动重连配置；缺省用默认 2 次 / 3s。 */
   retry?: LocalAgentRetryConfig
   onRetry?: (notice: LlmRetryNotice) => void
+  /** auto 模式下端点拒收 reasoning_content：通知调用方把该模型改写成 merge（落盘一次定死）。 */
+  onReasoningReplayDowngrade?: (info: { modelId: string }) => void
 }
 
 /** 把配置收敛到合法范围；调用方每次请求前读取，支持运行中热更新。 */

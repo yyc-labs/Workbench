@@ -3,6 +3,7 @@ import type { AiProviderPreset } from '../../shared/aiProviderPresets'
 import type { SystemToolId } from '../../shared/systemTools'
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
+import type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from '../../shared/localAgent/commandRules'
 import type {
   LocalAgentCompressResult,
   LocalAgentConfig,
@@ -261,6 +262,12 @@ export interface AppState {
   localAgentPendingMessages: Record<string, LocalAgentQueuedMessage[]>
   /** 各 run 的自动重连状态（key = runId）；只在运行中短暂存在。 */
   localAgentRetryByRunId: Record<string, LocalAgentRetryState>
+  /** 项目命令免问规则（key = projectId）：与项目内 `.yworkbench/local-agent/command-rules.json` 对齐。 */
+  localAgentCommandRules: LocalAgentCommandRule[]
+  localAgentCommandRulesFile: string
+  localAgentCommandRulesProjectId: string | null
+  /** 尚未确认的「以后不再询问」候选（key = runId）：run 结束后在对话末尾提示保存。 */
+  localAgentCommandSuggestions: Record<string, LocalAgentCommandSuggestion[]>
   /** 未看过的完成运行：key = `${projectId}:${threadId}`，value = runId 列表（按会话收纳）。 */
   agentUnreadRunsByThread: Record<string, string[]>
   markAgentRunUnread: (threadKey: string, runId: string) => void
@@ -483,6 +490,10 @@ export interface AppState {
   takeLocalAgentQueuedMessage: (key: string) => LocalAgentQueuedMessage | null
   updateLocalAgentQueuedMessage: (key: string, id: string, patch: Partial<LocalAgentQueuedMessage>) => void
   clearLocalAgentThread: () => void
+  loadLocalAgentCommandRules: (projectId: string) => Promise<LocalAgentCommandRule[]>
+  addLocalAgentCommandRules: (projectId: string, rules: LocalAgentCommandRule[]) => Promise<LocalAgentCommandRule[]>
+  removeLocalAgentCommandRule: (projectId: string, pattern: string) => Promise<LocalAgentCommandRule[]>
+  dismissLocalAgentCommandSuggestions: (runId: string) => void
   loadApprovals: () => Promise<ApprovalRequest[]>
   respondApproval: (id: string, approved: boolean, remember?: boolean, answers?: string[][], supplement?: string) => Promise<boolean>
   applyApprovalEvent: (event: ApprovalEvent) => void

@@ -21,6 +21,8 @@ export interface PromptDispatchDecision {
   systemPrompt?: string
   /** reuse：会话创建时冻结的工具定义 JSON。 */
   toolsJson?: string
+  /** reuse：会话创建时冻结的项目上下文（作为独立 user 消息插在 system 之后）；旧快照为空串。 */
+  projectContext?: string
   /** rebuild 时嵌入 system 的 AGENTS 初始快照：线程级，不随当前内容变化。 */
   agentsMdInitialContent: string
   agentsMdInitialHash: string
@@ -63,7 +65,7 @@ export function planPromptDispatch(input: PromptDispatchInput): PromptDispatchDe
   return {
     mode: locked ? 'reuse' : 'rebuild',
     reason: locked ? 'reuse' : input.snapshot ? 'migrated' : 'new-thread',
-    ...(locked ? { systemPrompt: locked.systemPrompt, toolsJson: locked.toolsJson } : {}),
+    ...(locked ? { systemPrompt: locked.systemPrompt, toolsJson: locked.toolsJson, projectContext: locked.projectContext } : {}),
     agentsMdInitialContent: initialContent,
     agentsMdInitialHash: initialHash,
     ...(updateBlock ? { updateBlock } : {}),

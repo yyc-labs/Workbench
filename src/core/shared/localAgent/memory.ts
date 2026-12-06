@@ -155,26 +155,52 @@ function indexLines(prefix: string, index: LocalAgentMemoryIndex, total: number)
 }
 
 /**
- * 系统提示词里的记忆段落。
+ * 记忆段（system 部分）：怎么写记忆。
+ *
+ * 纯常量、与项目无关，也不包含任何记忆内容：system prompt 排在最前，只要里面出现
+ * 项目相关或随数据变化的字符串，后面 5k+ token 的工具定义就会一起作废。
+ * 两个文件的位置与两份索引因此全部拆到 `buildMemoryRecordsSection`（进项目上下文消息）。
  *
  * 即使一条记忆都没有也要输出：模型需要知道「有这么个地方、该怎么写」，
  * 否则记忆永远不会被创建出来。
  */
-export function buildMemorySection(input: LocalAgentMemorySectionInput): string {
+export function buildMemoryUsageRules(): string {
   return [
     'Memory (durable notes that belong to the agent, not to the project rules):',
-    `- Project memory: ${projectMemoryFilePath(input.projectPath)}`,
-    `- User memory (all projects): ${userMemoryFilePath(input.homeDir)}`,
-    '- Below is the index (one line per entry, most important first). It was read when this conversation started and it can be stale: the user, another session, or your own memory_save may have changed the file since. The file is the authority and the index is only a hint: read the file before acting on a memory, and whenever the user mentions memory.',
+    '- Memory lives in two files: project memory (this repository only, git-ignored) and user memory (about the person, every project). Both file paths and their indexes are listed in the fixed project context message that opens the conversation.',
+    '- That index was read when this conversation started and it can be stale: the user, another session, or your own memory_save may have changed the file since. The file is the authority and the index is only a hint: read the file before acting on a memory, and whenever the user mentions memory.',
     '- Writing: prefer memory_save (one call, same title updates in place). If you edit the file directly, append a `## ` section. Either way the heading is the rule (one imperative sentence, <=200 chars) and the body is why/evidence. No code blocks, no logs, no secrets.',
     '- Write only durable facts the user asked you to remember or confirmed ("以后都…" "记住…" "别再…" "这个项目里…"). A one-off task instruction is not memory. Conclusions inferred from code are not memory until the user confirms.',
     '- User memory is global and about the person: write it only when the user explicitly asks you to remember a preference, and ask first when unsure. Project memory is local and git-ignored; when a fact should be shared with the team, propose moving it to AGENTS.md instead of editing AGENTS.md yourself.',
     '- Rules in AGENTS.md win over memory; project memory wins over user memory.',
     '- Do not quote memory lines back to the user unless they ask.',
-    '',
+  ].join('\n')
+}
+
+export interface LocalAgentMemoryRecordsInput {
+  projectPath: string
+  homeDir: string
+  projectEntries: readonly LocalAgentMemoryEntry[]
+  userEntries: readonly LocalAgentMemoryEntry[]
+}
+
+/**
+ * 记忆段（项目上下文部分）：两个文件的位置 + 两份索引。
+ *
+ * 它随「项目」和「用户记忆内容」变化，所以必须待在项目上下文那条消息里，不能回 system。
+ */
+export function buildMemoryRecordsSection(input: LocalAgentMemoryRecordsInput): string {
+  return [
+    `- Project memory: ${projectMemoryFilePath(input.projectPath)}`,
     ...indexLines('project', buildMemoryIndex(input.projectEntries), input.projectEntries.length),
+    `- User memory (all projects): ${userMemoryFilePath(input.homeDir)}`,
     ...indexLines('user', buildMemoryIndex(input.userEntries), input.userEntries.length),
   ].join('\n')
+}
+
+/** 兼容入口：使用说明 + 位置与索引拼成一段（旧调用方与单段断言用）。 */
+export function buildMemorySection(input: LocalAgentMemorySectionInput): string {
+  return [buildMemoryUsageRules(), '', buildMemoryRecordsSection(input)].join('\n')
 }
 
 /** 一条记忆允许的长度上限：标题是一句话，正文是几行理由。 */

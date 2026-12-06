@@ -36,6 +36,7 @@ type ModelDraft = {
   temperature: string
   maxTokens: string
   extendedThinking: boolean
+  reasoningReplay: LocalAgentModelConfig['reasoningReplay']
   supportsVision: boolean
   contextWindow: string
   enabled: boolean
@@ -55,6 +56,7 @@ function draftFromModel(model: LocalAgentModelConfig | null): ModelDraft {
     temperature: model?.temperature !== undefined ? String(model.temperature) : '',
     maxTokens: model?.maxTokens !== undefined ? String(model.maxTokens) : '',
     extendedThinking: model?.extendedThinking === 'enabled',
+    reasoningReplay: model?.reasoningReplay,
     supportsVision: model?.supportsVision === true,
     contextWindow: model?.contextWindow !== undefined ? String(model.contextWindow) : '',
     enabled: model?.enabled !== false,
@@ -199,6 +201,7 @@ export function SettingsLocalAgentPanel() {
       temperature: Number.isFinite(temperature) && draft.temperature.trim() ? Math.min(2, Math.max(0, temperature)) : undefined,
       maxTokens: Number.isFinite(maxTokens) && draft.maxTokens.trim() ? Math.min(1_000_000, Math.max(1, Math.trunc(maxTokens))) : undefined,
       extendedThinking: draft.protocol === 'anthropic_messages' && draft.extendedThinking ? 'enabled' : undefined,
+      reasoningReplay: draft.protocol === 'openai_chat' ? draft.reasoningReplay : undefined,
       supportsVision: draft.supportsVision,
       contextWindow: draft.contextWindow.trim() && Number.isFinite(contextWindow) ? Math.min(MAX_LOCAL_AGENT_CONTEXT_WINDOW, Math.max(MIN_LOCAL_AGENT_CONTEXT_WINDOW, Math.trunc(contextWindow))) : undefined,
       enabled: draft.enabled,
@@ -846,23 +849,23 @@ export function SettingsLocalAgentPanel() {
 
       <LocalAgentStorageSettings config={config} onPersist={persist} />
 
-      <ModalShell open={editorOpen} onClose={() => setEditorOpen(false)} widthClassName="max-w-[560px]" ariaLabel={t('localAgent.settings.editModel')}>
+      <ModalShell open={editorOpen} onClose={() => setEditorOpen(false)} widthClassName="max-w-[820px]" ariaLabel={t('localAgent.settings.editModel')}>
         <div className="max-h-[min(80vh,760px)] overflow-y-auto px-5 py-5">
           <h2 className="text-lg font-semibold tracking-[-0.02em] text-[color:var(--color-foreground)]">{t('localAgent.settings.editModel')}</h2>
-          <div className="mt-4 space-y-3">
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.name')}</span>
-              <Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.baseUrl')}</span>
-              <Input value={draft.baseUrl} onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })} placeholder="https://api.deepseek.com" />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.modelName')}</span>
-              <Input value={draft.model} onChange={(event) => setDraft({ ...draft, model: event.target.value })} placeholder="deepseek-chat" />
-            </label>
-            <div className="grid gap-3 sm:grid-cols-2">
+          <div className="mt-4 grid gap-5 md:grid-cols-2 md:items-start">
+            <div className="space-y-3">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.name')}</span>
+                <Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder={t('localAgent.settings.namePlaceholder')} />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.baseUrl')}</span>
+                <Input value={draft.baseUrl} onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })} placeholder="https://api.deepseek.com" />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.modelName')}</span>
+                <Input value={draft.model} onChange={(event) => setDraft({ ...draft, model: event.target.value })} placeholder="deepseek-chat" />
+              </label>
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.apiKey')}</span>
                 <Input type="password" value={draft.apiKey} onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })} placeholder="sk-..." />
@@ -870,21 +873,29 @@ export function SettingsLocalAgentPanel() {
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.apiKeyEnv')}</span>
                 <Input value={draft.apiKeyEnv} onChange={(event) => setDraft({ ...draft, apiKeyEnv: event.target.value })} placeholder="DEEPSEEK_API_KEY" />
+                <span className="mt-1 block text-[10px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.apiKeyEnvHint')}</span>
               </label>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-3">
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.temperature')}</span>
-                <Input type="number" min={0} max={2} step={0.1} value={draft.temperature} onChange={(event) => setDraft({ ...draft, temperature: event.target.value })} />
+                <Input type="number" min={0} max={2} step={0.1} value={draft.temperature} onChange={(event) => setDraft({ ...draft, temperature: event.target.value })} placeholder={t('localAgent.settings.temperaturePlaceholder')} />
               </label>
-            </div>
-            <div className="grid gap-3 pt-1 sm:grid-cols-[150px_1fr] sm:items-start">
               <div>
-                <span className="block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.contextWindow')}</span>
-                <span className="mt-1 block text-[11px] tabular-nums text-[color:var(--color-muted-foreground)]">{formatContextWindowValue(Math.trunc(Number(draft.contextWindow) || 200_000))}</span>
-              </div>
-              <div>
-                <Slider aria-label={t('localAgent.settings.contextWindow')} value={contextWindowToIndex(Math.trunc(Number(draft.contextWindow) || 200_000))} min={0} max={CONTEXT_WINDOW_PRESETS.length - 1} step={1} onValueChange={(index) => setDraft({ ...draft, contextWindow: String(CONTEXT_WINDOW_PRESETS[index]) })} />
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.contextWindow')}</span>
+                  <span className="text-[11px] tabular-nums text-[color:var(--color-muted-foreground)]">{formatContextWindowValue(Math.trunc(Number(draft.contextWindow) || 200_000))}</span>
+                </div>
+                <div className="mt-2">
+                  <Slider
+                    aria-label={t('localAgent.settings.contextWindow')}
+                    value={contextWindowToIndex(Math.trunc(Number(draft.contextWindow) || 200_000))}
+                    min={0}
+                    max={CONTEXT_WINDOW_PRESETS.length - 1}
+                    step={1}
+                    onValueChange={(index) => setDraft({ ...draft, contextWindow: String(CONTEXT_WINDOW_PRESETS[index]) })}
+                  />
+                </div>
                 {/* 刻度按百分比定位，并按滑杆拇指半径内缩，保证与拇指中心对齐。 */}
                 <div className="relative mt-1 h-6 px-[7px]">
                   {CONTEXT_WINDOW_PRESETS.map((preset, index) => (
@@ -896,8 +907,6 @@ export function SettingsLocalAgentPanel() {
                 </div>
                 <span className="block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.contextWindowHint')}</span>
               </div>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.protocol')}</span>
                 <Select
@@ -911,6 +920,24 @@ export function SettingsLocalAgentPanel() {
                 />
                 <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.protocolHint')}</span>
               </label>
+              {/* anthropic 走 thinking blocks 原样回传，不受这里影响；只有 openai_chat 需要选。 */}
+              {draft.protocol === 'openai_chat' ? (
+                <label className="block">
+                  <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.reasoningReplay')}</span>
+                  <Select
+                    ariaLabel={t('localAgent.settings.reasoningReplay')}
+                    value={draft.reasoningReplay ?? 'field'}
+                    options={[
+                      { value: 'field', label: t('localAgent.settings.reasoningReplayField') },
+                      { value: 'merge', label: t('localAgent.settings.reasoningReplayMerge') },
+                      { value: 'auto', label: t('localAgent.settings.reasoningReplayAuto') },
+                      { value: 'drop', label: t('localAgent.settings.reasoningReplayDrop') },
+                    ]}
+                    onChange={(value) => setDraft({ ...draft, reasoningReplay: value === 'merge' || value === 'auto' || value === 'drop' ? value : 'field' })}
+                  />
+                  <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.reasoningReplayHint')}</span>
+                </label>
+              ) : null}
               {draft.protocol === 'anthropic_messages' ? (
                 <label className="block">
                   <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.maxTokens')}</span>
@@ -918,19 +945,19 @@ export function SettingsLocalAgentPanel() {
                   <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.maxTokensHint')}</span>
                 </label>
               ) : null}
-            </div>
-            {draft.protocol === 'anthropic_messages' ? (
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
-                <Checkbox className="h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={draft.extendedThinking} onChange={() => setDraft({ ...draft, extendedThinking: !draft.extendedThinking })} />
-                {t('localAgent.settings.extendedThinking')}
-                <span className="text-[10px] font-normal text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.extendedThinkingHint')}</span>
+              {draft.protocol === 'anthropic_messages' ? (
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
+                  <Checkbox className="h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={draft.extendedThinking} onChange={() => setDraft({ ...draft, extendedThinking: !draft.extendedThinking })} />
+                  {t('localAgent.settings.extendedThinking')}
+                  <span className="text-[10px] font-normal text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.extendedThinkingHint')}</span>
+                </label>
+              ) : null}
+              <label className="inline-flex items-start gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
+                <Checkbox className="mt-0.5 h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={draft.supportsVision} onChange={() => setDraft({ ...draft, supportsVision: !draft.supportsVision })} />
+                {t('localAgent.settings.supportsVision')}
+                <span className="text-[10px] font-normal leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.supportsVisionHint')}</span>
               </label>
-            ) : null}
-            <label className="mt-1 inline-flex items-start gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
-              <Checkbox className="mt-0.5 h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={draft.supportsVision} onChange={() => setDraft({ ...draft, supportsVision: !draft.supportsVision })} />
-              {t('localAgent.settings.supportsVision')}
-              <span className="text-[10px] font-normal leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.supportsVisionHint')}</span>
-            </label>
+            </div>
           </div>
           <div className="mt-5 flex justify-end gap-2">
             <button type="button" className="quiet-control inline-flex h-9 items-center rounded-full px-4 text-sm font-medium" onClick={() => setEditorOpen(false)}>

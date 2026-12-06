@@ -50,6 +50,7 @@ export function ProjectTreeActionOverlays({ projectPath, actions, onRevealDirect
           nodeKind={searchMenuPayload.nodeKind}
           onOpenFolder={() => actions.handleOpenTreeNodeFolder(searchMenuPayload.relativePath, searchMenuPayload.nodeKind)}
           onOpenTerminal={() => actions.handleOpenTreeNodeTerminal(searchMenuPayload.relativePath, searchMenuPayload.nodeKind)}
+          onOpenTerminalEmbedded={() => actions.handleOpenTreeNodeEmbeddedTerminal(searchMenuPayload.relativePath, searchMenuPayload.nodeKind)}
           onCopyName={() => actions.handleCopyTreeNodeName(searchMenuPayload.nodeName)}
           onCopyRelativePath={() => actions.handleCopyTreeNodeRelativePath(searchMenuPayload.relativePath)}
           onCopyAbsolutePath={() => actions.handleCopyTreeNodeAbsolutePath(searchMenuPayload.relativePath)}

@@ -1,4 +1,4 @@
-import { Archive, ClipboardCopy, Copy, FileSearch, FolderOpen, FolderSearch, Play, Search, TerminalSquare } from 'lucide-react'
+import { Archive, ClipboardCopy, Copy, FileSearch, FolderOpen, FolderSearch, Play, Search, SquareTerminal, TerminalSquare } from 'lucide-react'
 import { type ComponentType, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { ProjectFileNodeKind } from '../../../shared/types'
 import { ContextCascader, type ContextCascaderSection } from '../../components/ui/ContextCascader'
@@ -26,6 +26,8 @@ interface CodeTreeContextMenuProps {
   nodeKind: ProjectFileNodeKind
   onOpenFolder: ContextMenuAction
   onOpenTerminal: ContextMenuAction
+  /** 在内置终端面板中按节点所在目录新开交互 shell；省略时不渲染该项。 */
+  onOpenTerminalEmbedded?: ContextMenuAction
   /** 省略时不渲染该项：供没有搜索视图的复用页（需求页文件树）裁掉。 */
   onSearchInFolder?: ContextMenuAction
   onCopyName: ContextMenuAction
@@ -126,6 +128,7 @@ export function CodeTreeContextMenu({
   nodeKind,
   onOpenFolder,
   onOpenTerminal,
+  onOpenTerminalEmbedded,
   onSearchInFolder,
   onCopyName,
   onCopyRelativePath,
@@ -201,6 +204,9 @@ export function CodeTreeContextMenu({
     { id: 'open-folder', label: openFolderLabel, icon: actionIcon(FolderOpen, 'warning'), onSelect: onOpenFolder },
     { id: 'open-terminal', label: t('codeFileTree.openCurrentTerminal'), icon: actionIcon(TerminalSquare, 'muted'), onSelect: onOpenTerminal },
   ]
+  if (onOpenTerminalEmbedded) {
+    openItems.push({ id: 'open-terminal-embedded', label: t('codeFileTree.openCurrentTerminalEmbedded'), icon: actionIcon(SquareTerminal, 'muted'), onSelect: onOpenTerminalEmbedded })
+  }
   // 17：定位所在/父文件夹——file 与 directory 共用同一回调（都是跳转到节点所在父目录并展开），标签按节点类型区分。
   if (onLocateNodeFolder) {
     openItems.push({

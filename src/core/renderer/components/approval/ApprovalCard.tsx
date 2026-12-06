@@ -1,6 +1,7 @@
 import { ShieldAlert } from 'lucide-react'
 import { useId, useState } from 'react'
 import type { ApprovalRequest } from '../../../shared/approval/types'
+import { hasMultipleCommandSegments } from '../../../shared/localAgent/commandRules'
 import { useI18n } from '../../i18n'
 import { isDemoApproval } from '../../lib/agentDemo'
 import { Checkbox } from '../ui/checkbox'
@@ -23,12 +24,16 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
   const fileDelete = fileWrite && request.context?.fileOperation === 'delete'
   const permanent = fileDelete && request.context?.permanent === true
   const dangerLike = danger || permanent
-  // 不可撤销的删除不提供「本次不再询问」。
+  // 不可撤销的删除不提供「不再询问」；危险命令改为记到项目规则里（只对本项目生效，critical 永远拦）。
+  const projectRememberable = danger && !fileWrite && Boolean(request.context?.projectId) && !isDemoApproval(request)
+  // 多段命令（`a; b`、`a && b`）记下来会变成整串放行，所以审批卡上不提供，改为本轮结束后在建议卡里按段记住。
+  const splitDangerCommand = projectRememberable && hasMultipleCommandSegments(request.command)
+  const canRememberProject = projectRememberable && !splitDangerCommand
   const canRemember = Boolean(request.context?.runId) && !isDemoApproval(request) && !dangerLike
   const title = fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentTitle' : 'localAgent.approval.fileDeleteTitle') : 'localAgent.approval.fileWriteTitle') : t(danger ? 'localAgent.approval.dangerTitle' : 'localAgent.approval.title')
   const description = fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentDescription' : 'localAgent.approval.fileDeleteDescription') : 'localAgent.approval.fileWriteDescription') : t(danger ? 'localAgent.approval.dangerDescription' : 'localAgent.approval.description')
   const acceptLabel = fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.allowDeletePermanent' : 'localAgent.approval.allowDelete') : 'localAgent.approval.allowWrite') : t('localAgent.approval.run')
-  const rememberLabel = fileWrite ? t('localAgent.approval.rememberPath') : t('localAgent.approval.rememberRun')
+  const rememberLabel = fileWrite ? t('localAgent.approval.rememberPath') : danger ? t('localAgent.approval.rememberProject') : t('localAgent.approval.rememberRun')
   return (
     <div className={`mx-auto w-full max-w-[780px] overflow-hidden rounded-[20px] border bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px] ${dangerLike ? 'border-[color:var(--color-destructive)]/45' : 'border-[color:var(--color-border)]'}`}>
       <div className="flex flex-col gap-2.5 px-4 py-3">
@@ -48,7 +53,8 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <div className="flex min-w-0 flex-col gap-1">
             <p className="min-w-0 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{description}</p>
-            {canRemember ? (
+            {splitDangerCommand ? <p className="min-w-0 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.approval.rememberSplitHint')}</p> : null}
+            {canRemember || canRememberProject ? (
               <label htmlFor={rememberId} className="inline-flex items-center gap-1.5 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">
                 <Checkbox id={rememberId} className="h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
                 {rememberLabel}

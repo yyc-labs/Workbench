@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron'
+import type { LocalAgentCommandRule } from '../../shared/localAgent/commandRules'
 import type {
   LocalAgentChatMessage,
   LocalAgentConfig,
@@ -56,6 +57,12 @@ export function createLocalAgentInvokeApi() {
     removeLocalAgentQueued: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_REMOVE_QUEUED, projectId, runId) as Promise<{ ok: boolean; reason?: string }>,
 
     promoteLocalAgentQueued: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_PROMOTE_QUEUED, projectId, runId) as Promise<{ ok: boolean; reason?: string }>,
+
+    listLocalAgentCommandRules: (projectId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_LIST_COMMAND_RULES, projectId) as Promise<{ rules: LocalAgentCommandRule[]; file: string }>,
+
+    addLocalAgentCommandRules: (projectId: string, rules: LocalAgentCommandRule[]) => ipcRenderer.invoke(IPC.LOCAL_AGENT_ADD_COMMAND_RULES, projectId, rules) as Promise<LocalAgentCommandRule[]>,
+
+    removeLocalAgentCommandRule: (projectId: string, pattern: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_REMOVE_COMMAND_RULE, projectId, pattern) as Promise<LocalAgentCommandRule[]>,
 
     compressLocalAgentContext: (projectId: string, threadId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_COMPRESS_CONTEXT, projectId, threadId) as Promise<import('../../shared/localAgent/types').LocalAgentCompressResult>,
 

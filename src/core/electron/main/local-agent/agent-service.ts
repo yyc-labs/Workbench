@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { classifyAgentCommand } from '../../../shared/localAgent/commandPolicy'
+import { findProjectCommandRule, isValidCommandRulePattern, type LocalAgentCommandRule, suggestCommandRulePattern } from '../../../shared/localAgent/commandRules'
+import { parseCommandSegments } from '../../../shared/localAgent/commandSegments'
 import { isActiveLocalAgentStatus, type LocalAgentRunInterruption, serializeLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentCheckpointPreview, LocalAgentCheckpointRestoreResult, LocalAgentLifecycleHookEvent } from '../../../shared/localAgent/types'
 import {
@@ -48,6 +51,7 @@ import { isBackgroundAccessAllowed } from '../wsl-background-access'
 import { createLocalAgentSupervisor } from './agent-supervisor'
 import { agentsMdMarker } from './agents-md-update'
 import { captureRunCheckpoint, previewCheckpointRestore, pruneOrphanCheckpoints, restoreCheckpointFiles } from './checkpoint'
+import { addProjectCommandRules, projectCommandRulesRelativePath, readProjectCommandRules, removeProjectCommandRule } from './command-rules-store'
 import { buildCompressionRequest, buildSummaryMessage, estimateMessagesTokens, planContextCompression, rescaleUsageAfterCompression } from './context-compression'
 import { resolveContinuationContext, runReachedModel, selectCheckpointNoticeRuns, selectUndoNoticeRuns } from './continuation-context'
 import { backupAndClearLegacyStorage, readLocalAgentCleanupState } from './data-cleanup'
@@ -60,7 +64,7 @@ import { sha256Text } from './path-utils'
 import { planPromptDispatch } from './prompt-dispatch'
 import type { LocalAgentAgentsMdDelivery, LocalAgentAppToolExecutor, LocalAgentPromptPlan, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from './protocol'
 import { resolveApiKey } from './providers/shared'
-import { findRunnableQueueIndex } from './run-queue'
+import { findRunnableQueueIndex, shouldRepumpAfterConfigChange } from './run-queue'
 import { createLocalAgentRunRepository } from './run-repository'
 import { migrateLegacyLocalAgentStorage } from './storage-migration'
 import { measureLocalAgentStorage } from './storage-usage'
@@ -104,6 +108,27 @@ function buildRunTitle(prompt: string): string {
     .map((value) => value.trim())
     .find(Boolean)
   return (line ?? 'Agent run').slice(0, 80)
+}
+
+/**
+ * 危险命令批准后的「以后不再询问」候选：按段拆分，只取真正 dangerous 且可解析的单段。
+ * 多段命令不在审批卡上提供记忆（记下整串等于给「危险命令 + 任意尾巴」发通行证），
+ * 改成这里按段给出候选，等本轮结束由建议卡逐条勾选；critical 与解析不了的写法永不入候选。
+ */
+function suggestCommandRuleCandidates(command: string): Array<{ command: string; pattern: string }> {
+  const split = parseCommandSegments(command)
+  const segments = split.parsed && split.segments.length > 1 ? split.segments : [command]
+  const items: Array<{ command: string; pattern: string }> = []
+  for (const segment of segments) {
+    const single = segment.trim()
+    if (!single) continue
+    const classification = classifyAgentCommand(single)
+    if (!classification.parsed || classification.level !== 'dangerous') continue
+    const pattern = suggestCommandRulePattern(single)
+    if (!isValidCommandRulePattern(pattern) || items.some((item) => item.pattern === pattern)) continue
+    items.push({ command: single, pattern })
+  }
+  return items
 }
 
 /** 文件附件归一化：startRun 与 steerRun 共用，保证两处校验一致。 */
@@ -211,6 +236,30 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       activeRuns.delete(runId)
       schedulePumpAfterTerminal(projectId)
     },
+    // auto 模式的降级结果要落盘：否则每次重启、每个新 run 都要先吃一次 400。
+    onReasoningReplayDowngrade: ({ modelId }) => {
+      void persistReasoningReplayDowngrade(modelId).catch(() => undefined)
+    },
+    // 危险命令被批准后收集「以后不再询问」候选：先攒在界面，等这轮跑完再提示保存到项目规则。
+    // 多段命令按段拆成多条候选（审批卡上不给记忆），每段各自钉住自己的目标参数。
+    onCommandApprovalResolved: ({ projectId, projectPath, approval, decision }) => {
+      if (!decision.approved || approval.kind !== 'command' || approval.danger !== true) return
+      const runId = approval.context?.runId
+      const command = approval.command.trim()
+      if (!runId || !command) return
+      const existing = readProjectCommandRules(projectPath)
+      for (const candidate of suggestCommandRuleCandidates(command)) {
+        // 已有项目规则覆盖就不必再提示（正常情况下也不会走到审批这步）。
+        if (findProjectCommandRule(candidate.command, existing, 'dangerous')) continue
+        dependencies.emitEvent({
+          kind: 'command-rules-suggested',
+          projectId,
+          runId,
+          ...(approval.context?.threadId ? { threadId: approval.context.threadId } : {}),
+          item: { command: candidate.command, cwd: approval.cwd, pattern: candidate.pattern },
+        })
+      }
+    },
     onLifecycleEvent: dependencies.onLifecycleEvent,
     approvals: dependencies.approvals,
     appTools: dependencies.appTools,
@@ -299,19 +348,31 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   }
 
   async function saveConfig(config: LocalAgentConfig): Promise<LocalAgentConfig> {
-    const wasEnabled = getConfig().enabled
+    const previous = getConfig()
     const saved = await dependencies.updateConfig({ localAgent: normalizeLocalAgentConfig(config) })
     const normalized = normalizeLocalAgentConfig(saved.localAgent)
     // 正在跑的 run 立即换用新策略：只影响之后发起的命令，已挂起的审批保持原决定流程。
     supervisor.applyPolicy({ commandPolicy: normalized.commandPolicy, commandAllowPatterns: [...normalized.commandAllowPatterns], commandDenyPatterns: [...normalized.commandDenyPatterns] }, normalized.retry, resolveRuntimeSettings(normalized), { maxPerRun: normalized.maxImagesPerRun })
     repository.setContextRetention(normalized.maxContextsPerThread)
     // 总开关从开到关：worker、预热 shell 与内置浏览器当场释放，不等各自的空闲超时。
-    if (wasEnabled && !normalized.enabled) releaseBackground()
-    // 从关到开：停用期间攒下的排队项继续派发。
-    if (!wasEnabled && normalized.enabled) {
-      for (const projectId of [...queueIndex.keys()]) void pump(projectId)
+    if (previous.enabled && !normalized.enabled) releaseBackground()
+    // 从关到开、或全局并发上调：可用槽位变多，立刻补派发，别等某个 run 结束才唤醒排队项。
+    if (shouldRepumpAfterConfigChange(previous, normalized)) {
+      for (const projectId of [...queueIndex.keys()]) void pump(projectId).catch(() => undefined)
     }
     return normalized
+  }
+
+  /**
+   * auto 模式的模型被端点拒收 reasoning_content：改写成 merge 并落盘，一次定死。
+   * 只改仍处于 auto 的模型——用户手动选了 field/drop 就说明他要的就是那个行为，不能被后台改回去。
+   */
+  async function persistReasoningReplayDowngrade(modelId: string): Promise<void> {
+    const config = getConfig()
+    const model = config.models.find((item) => item.id === modelId)
+    if (!model || model.reasoningReplay !== 'auto') return
+    const models = config.models.map((item) => (item.id === modelId ? { ...item, reasoningReplay: 'merge' as const } : item))
+    await saveConfig({ ...config, models })
   }
 
   function resolveCompressionModel(config: LocalAgentConfig, latest: LocalAgentRunSummary): LocalAgentModelConfig | null {
@@ -425,7 +486,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     })
 
     // 会话创建后 system 与 tools 永久复用；升级旧快照时用线程初始 AGENTS 重新冻结一次。
-    const systemPromptPlan: LocalAgentPromptPlan = decision.mode === 'reuse' && decision.systemPrompt && decision.toolsJson ? { mode: 'reuse', systemPrompt: decision.systemPrompt, toolsJson: decision.toolsJson } : { mode: 'rebuild', agentsMdContent: decision.agentsMdInitialContent }
+    const systemPromptPlan: LocalAgentPromptPlan =
+      decision.mode === 'reuse' && decision.systemPrompt && decision.toolsJson ? { mode: 'reuse', systemPrompt: decision.systemPrompt, toolsJson: decision.toolsJson, projectContext: decision.projectContext ?? '' } : { mode: 'rebuild', agentsMdContent: decision.agentsMdInitialContent }
 
     await repository
       .appendJournal(projectId, runId, 'prompt.plan', {
@@ -766,12 +828,37 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     return await cleanupInFlight
   }
 
-  /** 落盘的模型侧上下文：就是每次请求裁剪后真正送出的那份；未送达的轮次也展示当时组装的内容并标注。 */
+  /**
+   * 落盘的模型侧上下文：就是每次请求裁剪后真正送出的那份；未送达的轮次也展示当时组装的内容并标注。
+   * 快照在本轮首个请求前就预写一份、收尾时覆盖为最终版；预写仍可能不存在（排队中、worker 还没启动、
+   * 首个请求前就失败）：这时退回同一会话最近一份可用快照，
+   * 用 sourceRunId 标出来源，界面据此显示「上一次」的标识，而不是只留一句「运行结束后才写入」。
+   */
   async function getRunContext(projectId: string, runId: string): Promise<LocalAgentRunContextView> {
     await ensureReady()
-    const stored = (await repository.readContext(projectId, runId)) ?? []
+    const stored = await repository.readContext(projectId, runId)
     const messages = await repository.readMessages(projectId, runId)
-    return { messages: stored, delivered: runReachedModel(messages) }
+    if (stored && stored.length > 0) {
+      return { messages: stored, delivered: runReachedModel(messages), sourceRunId: runId, sourceAt: null }
+    }
+    const previous = await readPreviousRunContext(projectId, runId)
+    if (previous) return previous
+    return { messages: stored ?? [], delivered: runReachedModel(messages), sourceRunId: null, sourceAt: null }
+  }
+
+  /** 同会话里最近一份可读快照：从新到旧找，跳过本轮自己，找不到就返回 null（首轮运行中即如此）。 */
+  async function readPreviousRunContext(projectId: string, runId: string): Promise<LocalAgentRunContextView | null> {
+    const record = await repository.readRunRecord(projectId, runId)
+    const threadId = record ? (record.summary.threadId ?? record.summary.id) : runId
+    const threadRuns = await repository.listThreadRuns(projectId, threadId).catch(() => [])
+    for (const candidate of [...threadRuns].reverse()) {
+      if (candidate.id === runId) continue
+      const stored = await repository.readContext(projectId, candidate.id)
+      if (!stored || stored.length === 0) continue
+      const candidateMessages = await repository.readMessages(projectId, candidate.id)
+      return { messages: stored, delivered: runReachedModel(candidateMessages), sourceRunId: candidate.id, sourceAt: candidate.endedAt ?? candidate.startedAt }
+    }
+    return null
   }
 
   async function startRun(request: LocalAgentStartRunRequest): Promise<LocalAgentStartRunResult> {
@@ -824,6 +911,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       commandPolicy: config.commandPolicy,
       commandAllowPatterns: [...config.commandAllowPatterns],
       commandDenyPatterns: [...config.commandDenyPatterns],
+      // 项目级免问规则在 run 启动时读一次：全局设置热更新不会触及它。
+      commandProjectRules: readProjectCommandRules(projectPath),
       exclusions: resolveExclusions(),
       browserEnabled: config.browser.enabled,
       runtimeSettings: resolveRuntimeSettings(config),
@@ -1205,6 +1294,24 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     return await repository.readSubagentTranscript(filePath)
   }
 
+  /** 项目命令规则（`.yworkbench/local-agent/command-rules.json`）：列表/追加/删除，均按 projectId 定位项目。 */
+  function listCommandRules(projectId: string): { rules: LocalAgentCommandRule[]; file: string } {
+    const projectPath = projectPathFor(projectId)
+    return { rules: projectPath ? readProjectCommandRules(projectPath) : [], file: projectCommandRulesRelativePath() }
+  }
+
+  function addCommandRules(projectId: string, rules: unknown): LocalAgentCommandRule[] {
+    const projectPath = projectPathFor(projectId)
+    if (!projectPath) return []
+    return addProjectCommandRules(projectPath, rules)
+  }
+
+  function removeCommandRule(projectId: string, pattern: string): LocalAgentCommandRule[] {
+    const projectPath = projectPathFor(projectId)
+    if (!projectPath) return []
+    return removeProjectCommandRule(projectPath, pattern)
+  }
+
   return {
     getConfig,
     saveConfig,
@@ -1234,6 +1341,9 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     listQueued: (projectId: string) => [...(queueIndex.get(projectId) ?? [])],
     removeQueued,
     promoteQueued,
+    listCommandRules,
+    addCommandRules,
+    removeCommandRule,
     dispose: () => {
       queueIndex.clear()
       queuedThreads.clear()

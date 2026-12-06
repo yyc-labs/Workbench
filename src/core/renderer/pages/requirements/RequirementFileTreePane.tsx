@@ -131,6 +131,7 @@ export function RequirementFileTreePane({ projectId, projectPath, tree, locateRe
           onSelectExcluded={actions.handleSelectExcluded}
           onOpenNodeFolder={actions.handleOpenTreeNodeFolder}
           onOpenNodeTerminal={actions.handleOpenTreeNodeTerminal}
+          onOpenNodeTerminalEmbedded={actions.handleOpenTreeNodeEmbeddedTerminal}
           onCopyNodeName={actions.handleCopyTreeNodeName}
           onCopyNodeRelativePath={actions.handleCopyTreeNodeRelativePath}
           onCopyNodeAbsolutePath={actions.handleCopyTreeNodeAbsolutePath}

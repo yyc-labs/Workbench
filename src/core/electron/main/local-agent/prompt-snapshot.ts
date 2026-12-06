@@ -5,6 +5,12 @@ export interface LocalAgentLockedPrompt {
   /** 逐字节保存的工具定义 JSON；应用升级改了描述也不影响当前会话的缓存前缀。 */
   toolsJson: string
   toolsHash: string
+  /**
+   * 会话创建时冻结的「项目上下文」（项目记忆路径/索引 + 项目根）。
+   * 不进 system prompt：作为单独一条 user 消息插在 system 之后，避免连坐 tools 的缓存前缀。
+   * 旧快照没有这个字段，归一化为空串（仍用各自冻结的 system prompt）。
+   */
+  projectContext: string
   shellLabel?: string
   supportsVision: boolean
   browserEnabled: boolean
@@ -38,6 +44,7 @@ function normalizeLocked(value: unknown): LocalAgentLockedPrompt | null {
     systemPrompt: value.systemPrompt,
     toolsJson: value.toolsJson,
     toolsHash: value.toolsHash,
+    projectContext: typeof value.projectContext === 'string' ? value.projectContext : '',
     ...(typeof value.shellLabel === 'string' ? { shellLabel: value.shellLabel } : {}),
     supportsVision: value.supportsVision === true,
     browserEnabled: value.browserEnabled === true,

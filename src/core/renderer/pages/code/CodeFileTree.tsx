@@ -38,6 +38,8 @@ interface CodeFileTreeProps {
   onSelectExcluded?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void
   onOpenNodeFolder: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onOpenNodeTerminal: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
+  /** 在内置终端面板中按节点所在目录新开交互 shell；省略时不渲染该右键项。 */
+  onOpenNodeTerminalEmbedded?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   /** 省略时右键菜单不渲染「在文件夹中搜索」：供没有搜索视图的复用页（需求页）裁掉该项。 */
   onSearchInFolder?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onCopyNodeName: (nodeName: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
@@ -411,6 +413,7 @@ export const CodeFileTree = memo(function CodeFileTree({
   onSelectExcluded,
   onOpenNodeFolder,
   onOpenNodeTerminal,
+  onOpenNodeTerminalEmbedded,
   onSearchInFolder,
   onCopyNodeName,
   onCopyNodeRelativePath,
@@ -974,6 +977,7 @@ export const CodeFileTree = memo(function CodeFileTree({
           nodeKind={contextMenu.nodeKind}
           onOpenFolder={() => onOpenNodeFolder(contextMenu.relativePath, contextMenu.nodeKind)}
           onOpenTerminal={() => onOpenNodeTerminal(contextMenu.relativePath, contextMenu.nodeKind)}
+          onOpenTerminalEmbedded={onOpenNodeTerminalEmbedded ? () => onOpenNodeTerminalEmbedded(contextMenu.relativePath, contextMenu.nodeKind) : undefined}
           onSearchInFolder={onSearchInFolder ? () => onSearchInFolder(contextMenu.relativePath, contextMenu.nodeKind) : undefined}
           onFindFilesByName={onFindNodeFilesByName ? () => onFindNodeFilesByName(contextMenu) : undefined}
           onLocateNodeFolder={onLocateNodeFolder ? () => onLocateNodeFolder(contextMenu.relativePath) : undefined}

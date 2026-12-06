@@ -23,6 +23,17 @@ test('v3 snapshots keep the locked prefix and initial AGENTS baseline', () => {
   assert.equal(snapshot.agentsMdInitialContent, 'A')
   assert.equal(snapshot.locked.systemPrompt, 'sys')
   assert.equal(snapshot.locked.toolsJson, '[{"type":"function"}]')
+  // 旧快照没有 projectContext：归一化为空串，继续用它自己冻结的 system prompt。
+  assert.equal(snapshot.locked.projectContext, '')
+})
+
+test('the frozen project context is preserved across locking', () => {
+  const withContext = { ...LOCKED, projectContext: '[App note] ctx' }
+  const created = lockPromptSnapshot(null, { initialContent: 'CURRENT', initialHash: 'current', locked: withContext })
+  assert.equal(created.locked.projectContext, '[App note] ctx')
+  // 再归一化一次（重建快照路径）也不能丢。
+  const normalized = normalizePromptSnapshot({ ...created, version: 3 })
+  assert.equal(normalized.locked.projectContext, '[App note] ctx')
 })
 
 test('legacy v2 and v1 snapshots upgrade without a locked prefix', () => {

@@ -19,7 +19,7 @@ function valuesOf(answer: DraftAnswer): string[] {
   return custom ? [...answer.selected, custom] : answer.selected
 }
 
-/** 提问贴着输入卡出现：一次可以多题，来回切换逐题作答，全部答完才能提交。 */
+/** 提问贴着输入卡出现：一次可以多题，来回切换逐题作答，全部答完才能提交；不想选的题选「让 Agent 自己决定」即可。 */
 export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelProps) {
   const { t } = useI18n()
   const questions = request.questions ?? []
@@ -40,6 +40,8 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
   // index === questions.length 即「补充」步骤：默认不进入，只有点「补充」或最后一题按「下一题」才跳过去；不写就等同原流程。
   const onSupplement = questions.length > 0 && index >= questions.length
   const supplementNote = supplement.trim()
+  // 每题选项底部固定的兜底选项：选了它就等同让 Agent 自己拍板。
+  const decideOption = t('localAgent.approval.questionDecideOption')
   const current: ApprovalQuestion | undefined = onSupplement ? undefined : questions[index]
   const answered = useMemo(() => questions.map((_, position) => valuesOf(answers[position] ?? { selected: [], draft: '' }).length > 0), [answers, questions])
   const allAnswered = answered.length > 0 && answered.every(Boolean)
@@ -108,27 +110,44 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
             </span>
           ) : null}
           {questions.length > 1 ? <span className="shrink-0 text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{onSupplement ? t('localAgent.approval.supplementTitle') : t('localAgent.approval.questionProgress', { current: String(index + 1), total: String(questions.length) })}</span> : null}
-          <button
-            type="button"
-            className="ml-auto inline-flex h-7 shrink-0 items-center rounded-full border border-[color:var(--color-border)] px-3 text-[11px] font-medium text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-50"
-            onClick={() => {
-              clearAgentQuestionDraft(request.id)
-              onDecision(false)
-            }}
-            disabled={submitting}
-          >
-            {t('localAgent.approval.questionSkip')}
-          </button>
-          <button
-            type="button"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-            onClick={() => setCollapsed((value) => !value)}
-            aria-expanded={!collapsed}
-            aria-label={t(collapsed ? 'localAgent.showDetail' : 'localAgent.hideDetail')}
-            title={t(collapsed ? 'localAgent.showDetail' : 'localAgent.hideDetail')}
-          >
-            <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-300 ${collapsed ? '' : 'rotate-180'}`} strokeWidth={1.8} />
-          </button>
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {questions.length > 1 || onSupplement ? (
+              <>
+                <button
+                  type="button"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-40"
+                  onClick={() => (onSupplement ? setIndex(Math.max(0, questions.length - 1)) : setIndex((position) => Math.max(0, position - 1)))}
+                  disabled={(!onSupplement && index === 0) || submitting}
+                  title={t('localAgent.approval.questionPrev')}
+                  aria-label={t('localAgent.approval.questionPrev')}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </button>
+                {onSupplement ? null : (
+                  <button
+                    type="button"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-40"
+                    onClick={() => (index >= questions.length - 1 ? openSupplement() : setIndex(index + 1))}
+                    disabled={submitting}
+                    title={index >= questions.length - 1 ? t('localAgent.approval.supplementTitle') : t('localAgent.approval.questionNext')}
+                    aria-label={index >= questions.length - 1 ? t('localAgent.approval.supplementTitle') : t('localAgent.approval.questionNext')}
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  </button>
+                )}
+              </>
+            ) : null}
+            <button
+              type="button"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+              onClick={() => setCollapsed((value) => !value)}
+              aria-expanded={!collapsed}
+              aria-label={t(collapsed ? 'localAgent.showDetail' : 'localAgent.hideDetail')}
+              title={t(collapsed ? 'localAgent.showDetail' : 'localAgent.hideDetail')}
+            >
+              <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-300 ${collapsed ? '' : 'rotate-180'}`} strokeWidth={1.8} />
+            </button>
+          </div>
         </div>
 
         {collapsed ? <p className="truncate text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{(onSupplement ? supplementNote || t('localAgent.approval.supplementTitle') : current?.question) ?? ''}</p> : null}
@@ -187,7 +206,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
                     {current.multiple ? <span className="ml-1.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.approval.questionMultipleHint')}</span> : null}
                   </p>
                   <div className="flex flex-col gap-1.5" role={current.multiple ? 'group' : 'radiogroup'}>
-                    {current.options.map((option, position) => {
+                    {[...current.options, decideOption].map((option, position) => {
                       const active = (answers[index]?.selected ?? []).includes(option)
                       return (
                         <button
@@ -250,32 +269,6 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
                     autoFocus
                     disabled={submitting}
                   />
-                ) : null}
-                {questions.length > 1 || onSupplement ? (
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-40"
-                      onClick={() => (onSupplement ? setIndex(Math.max(0, questions.length - 1)) : setIndex((position) => Math.max(0, position - 1)))}
-                      disabled={(!onSupplement && index === 0) || submitting}
-                      title={t('localAgent.approval.questionPrev')}
-                      aria-label={t('localAgent.approval.questionPrev')}
-                    >
-                      <ChevronLeft className="h-4 w-4" strokeWidth={1.8} />
-                    </button>
-                    {onSupplement ? null : (
-                      <button
-                        type="button"
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-40"
-                        onClick={() => (index >= questions.length - 1 ? openSupplement() : setIndex(index + 1))}
-                        disabled={submitting}
-                        title={index >= questions.length - 1 ? t('localAgent.approval.supplementTitle') : t('localAgent.approval.questionNext')}
-                        aria-label={index >= questions.length - 1 ? t('localAgent.approval.supplementTitle') : t('localAgent.approval.questionNext')}
-                      >
-                        <ChevronRight className="h-4 w-4" strokeWidth={1.8} />
-                      </button>
-                    )}
-                  </div>
                 ) : null}
                 <button
                   type="button"

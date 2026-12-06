@@ -1,3 +1,6 @@
+import { isUnsafeDeleteTarget } from './commandPaths'
+import { findProjectCommandRule, type LocalAgentCommandRule } from './commandRules'
+import { parseCommandSegments } from './commandSegments'
 import type { LocalAgentCommandPolicy } from './types'
 
 /**
@@ -22,8 +25,9 @@ export interface CommandDecisionInput {
   policy: LocalAgentCommandPolicy
   allowPatterns?: readonly string[]
   denyPatterns?: readonly string[]
+  /** 项目级信任规则：用户批准过的「以后不再询问」条目，只在 auto 档放行 dangerous。 */
+  projectRules?: readonly LocalAgentCommandRule[]
 }
-
 export interface CommandDecisionResult {
   decision: AgentCommandDecision
   level: AgentCommandRiskLevel
@@ -95,48 +99,11 @@ function scanRawDestructive(command: string): { level: AgentCommandRiskLevel; re
   return null
 }
 
-/** 手写分段：引号内的分隔符不算分段（避免 "rm -rf a && b" 这类误拆）。 */
-export function parseCommandSegments(command: string): { segments: string[]; parsed: boolean; reason?: string } {
-  const segments: string[] = []
-  let current = ''
-  let quote: '"' | "'" | null = null
-  let parsed = true
-  let reason: string | undefined
-  const push = () => {
-    if (current.trim()) segments.push(current.trim())
-    current = ''
-  }
-  for (let index = 0; index < command.length; index += 1) {
-    const char = command[index]
-    if (quote) {
-      current += char
-      if (char === quote && command[index - 1] !== '\\') quote = null
-      continue
-    }
-    if (char === '"' || char === "'") {
-      quote = char
-      current += char
-      continue
-    }
-    const two = command.slice(index, index + 2)
-    if (two === '&&' || two === '||') {
-      push()
-      index += 1
-      continue
-    }
-    if (char === '|' || char === ';' || char === '\n' || char === '\r') {
-      push()
-      continue
-    }
-    current += char
-  }
-  push()
-  if (quote) {
-    parsed = false
-    reason = 'unbalanced-quote'
-  }
-  return { segments, parsed, reason }
-}
+/**
+ * 分段实现搬到了 `commandSegments.ts`（命令规则层也要用「这条命令是不是单段」来判断能否放行）；
+ * 这里再导出一次，调用方与测试口径不变。
+ */
+export { parseCommandSegments }
 
 function stripQuotes(token: string): string {
   if (token.length >= 2 && ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'")))) return token.slice(1, -1)
@@ -178,6 +145,9 @@ function tokenizeSegment(segment: string): string[] {
   return tokens
 }
 
+/** 会把目标直接删掉的可执行文件：目标危险性只对它们生效（其余命令不看路径）。 */
+const DELETE_EXECUTABLES = new Set(['rm', 'unlink', 'del', 'erase', 'rmdir', 'rd', 'remove-item', 'rimraf'])
+
 /** 单个分段（一个可执行文件 + 参数）的等级。从严：未列入白名单的未知命令一律 mutating（auto 档需信任开关，ask 档照常审批）。 */
 function classifySegment(tokens: string[]): { level: AgentCommandRiskLevel; reason: string } {
   if (tokens.length === 0) return { level: 'safe', reason: 'empty-segment' }
@@ -185,7 +155,9 @@ function classifySegment(tokens: string[]): { level: AgentCommandRiskLevel; reas
   const args = tokens.slice(1).map(stripQuotes)
   const flags = args.filter((token) => token.startsWith('-'))
   const positional = args.filter((token) => !token.startsWith('-'))
-  const has = (...names: string[]) => names.some((name) => flags.includes(name))
+  // 开关比对不区分大小写：PowerShell 写 `-Recurse`、cmd 写 `/S`，指的都是同一个开关，
+  // 大小写敏感会让 `Remove-Item -Recurse` / `rmdir /S /Q` 绕过删除分支被当成 mutating。
+  const has = (...names: string[]) => names.some((name) => flags.some((flag) => flag.toLowerCase() === name.toLowerCase()))
 
   // —— critical：需要提权或不可逆破坏整机/仓库之外目标，永不自动执行。
   if (['sudo', 'doas', 'runas', 'su'].includes(exec)) return { level: 'critical', reason: 'privilege-escalation' }
@@ -193,6 +165,10 @@ function classifySegment(tokens: string[]): { level: AgentCommandRiskLevel; reas
   if (exec === 'dd' && args.some((token) => token.startsWith('of=/dev/'))) return { level: 'critical', reason: 'raw-device-write' }
   if (exec === 'shutdown' || exec === 'reboot') return { level: 'critical', reason: 'machine-control' }
   if (exec === 'reg' && args[0]?.toLowerCase() === 'delete') return { level: 'critical', reason: 'registry-delete' }
+  // 删除类命令的目标升级：目标是根/盘符根/家目录/当前或父目录/系统目录本体/整目录通配时，
+  // 删掉不是丢文件而是丢系统，直接按 critical 硬拒（不弹审批、不吃任何 allow/deny/项目规则）。
+  // 子目录（`tmps/out`、`./dist`、`../build`、`/home/me/proj`）维持 dangerous，照常走审批。
+  if (DELETE_EXECUTABLES.has(exec) && positional.some(isUnsafeDeleteTarget)) return { level: 'critical', reason: 'root-path-delete' }
   if ((exec === 'del' || exec === 'erase') && (/[a-z]:\\(\*)?$/i.test(args.join(' ')) || (has('/s') && has('/q')))) return { level: 'critical', reason: 'recursive-drive-delete' }
   if (exec === 'rmdir' || exec === 'rd') {
     if (has('/s') && has('/q')) return { level: 'critical', reason: 'silent-recursive-delete' }
@@ -373,6 +349,8 @@ function matchesAnyPattern(command: string, patterns: readonly string[] | undefi
  *   避免日常命令（echo $env:TEMP、git log > out.txt、管道过滤）被反复拦截。
  * - ask 档：除 critical 外一律审批；用户 allow 可把明确解析的 safe/mutating 提升到 auto。
  * - 用户 allow 只能把「parsed 且非 dangerous/critical」的审批提升到 auto；deny 可把 auto 降回审批；两者都不能触碰 critical。
+ * - 项目规则（审批里选「本项目以后不再询问」留下的正则）可以在 auto 档把 parsed 的 dangerous 提升到 auto；
+ *   同样不能触碰 critical，ask 档也仍然每次都问（ask 字面意思就是每次询问）。
  */
 export function resolveCommandDecision(input: CommandDecisionInput): CommandDecisionResult {
   const classification = classifyAgentCommand(input.command)
@@ -381,6 +359,8 @@ export function resolveCommandDecision(input: CommandDecisionInput): CommandDeci
   if (level === 'critical') return { decision: 'block', level, reason }
 
   const denyHit = matchesAnyPattern(input.command, input.denyPatterns)
+  // 项目规则只认能可靠解析的命令：变量/重定向/子 shell 这类写法实际执行内容不可审计。
+  const projectRuleHit = denyHit || !parsed ? null : findProjectCommandRule(input.command, input.projectRules, level)
 
   let decision: AgentCommandDecision
   if (input.policy === 'full') {
@@ -388,7 +368,7 @@ export function resolveCommandDecision(input: CommandDecisionInput): CommandDeci
   } else if (input.policy === 'ask') {
     decision = 'ask'
   } else if (level === 'dangerous') {
-    decision = 'ask'
+    decision = projectRuleHit ? 'auto' : 'ask'
   } else {
     decision = 'auto'
   }
@@ -399,6 +379,9 @@ export function resolveCommandDecision(input: CommandDecisionInput): CommandDeci
   }
   if (decision === 'auto' && denyHit) {
     return { decision: 'ask', level, reason: `${reason};user-deny` }
+  }
+  if (decision === 'auto' && projectRuleHit) {
+    return { decision: 'auto', level, reason: `${reason};project-rule:${projectRuleHit.pattern}` }
   }
   return { decision, level, reason }
 }

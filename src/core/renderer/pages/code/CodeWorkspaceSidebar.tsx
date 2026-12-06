@@ -70,6 +70,7 @@ type CodeWorkspaceSidebarProps = {
   onOpenContentSearchResult: (relativePath: string, lineNumber: number, column: number) => void
   onOpenTreeNodeFolder: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onOpenTreeNodeTerminal: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
+  onOpenTreeNodeEmbeddedTerminal?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onSearchInTreeNodeFolder: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onReloadTree: () => void
   onSelectTreeFile: (relativePath: string, lineTarget?: FileSearchLineTarget) => void
@@ -158,6 +159,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
   onOpenContentSearchResult,
   onOpenTreeNodeFolder,
   onOpenTreeNodeTerminal,
+  onOpenTreeNodeEmbeddedTerminal,
   onSearchInTreeNodeFolder,
   onReloadTree,
   onSelectTreeFile,
@@ -291,6 +293,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
             onSelectExcluded={onSelectExcluded}
             onOpenNodeFolder={onOpenTreeNodeFolder}
             onOpenNodeTerminal={onOpenTreeNodeTerminal}
+            onOpenNodeTerminalEmbedded={onOpenTreeNodeEmbeddedTerminal}
             onSearchInFolder={onSearchInTreeNodeFolder}
             onCopyNodeName={onCopyTreeNodeName}
             onCopyNodeRelativePath={onCopyTreeNodeRelativePath}
@@ -441,6 +444,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
           onSelectFile={handleSelectContentSearchFile}
           onOpenNodeFolder={onOpenTreeNodeFolder}
           onOpenNodeTerminal={onOpenTreeNodeTerminal}
+          onOpenNodeTerminalEmbedded={onOpenTreeNodeEmbeddedTerminal}
           onSearchInFolder={onSearchInTreeNodeFolder}
           onCopyNodeName={onCopyTreeNodeName}
           onCopyNodeRelativePath={onCopyTreeNodeRelativePath}

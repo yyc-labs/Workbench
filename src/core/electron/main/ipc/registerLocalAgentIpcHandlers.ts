@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron'
+import type { LocalAgentCommandRule } from '../../../shared/localAgent/commandRules'
 import type { LocalAgentConfig, LocalAgentImportSource, LocalAgentStartRunRequest, LocalAgentSteerInput } from '../../../shared/localAgent/types'
 import { IPC } from '../ipc'
 import type { RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
@@ -26,6 +27,9 @@ export function registerLocalAgentIpcHandlers(deps: RegisterIpcHandlersDependenc
   ipcMain.handle(IPC.LOCAL_AGENT_LIST_QUEUED, (_event, projectId: string) => service.listQueued(projectId))
   ipcMain.handle(IPC.LOCAL_AGENT_REMOVE_QUEUED, (_event, projectId: string, runId: string) => service.removeQueued(projectId, runId))
   ipcMain.handle(IPC.LOCAL_AGENT_PROMOTE_QUEUED, (_event, projectId: string, runId: string) => service.promoteQueued(projectId, runId))
+  ipcMain.handle(IPC.LOCAL_AGENT_LIST_COMMAND_RULES, (_event, projectId: string) => service.listCommandRules(projectId))
+  ipcMain.handle(IPC.LOCAL_AGENT_ADD_COMMAND_RULES, (_event, projectId: string, rules: LocalAgentCommandRule[]) => service.addCommandRules(projectId, rules))
+  ipcMain.handle(IPC.LOCAL_AGENT_REMOVE_COMMAND_RULE, (_event, projectId: string, pattern: string) => service.removeCommandRule(projectId, pattern))
   ipcMain.handle(IPC.LOCAL_AGENT_COMPRESS_CONTEXT, (_event, projectId: string, threadId: string) => service.compressContext({ projectId, threadId }))
   ipcMain.handle(IPC.LOCAL_AGENT_UNDO_RUN, (_event, projectId: string, runId: string) => service.undoRun(projectId, runId))
   ipcMain.handle(IPC.LOCAL_AGENT_CHANGE_DIFF, (_event, projectId: string, firstRunId: string, firstSeq: number, lastRunId: string, lastSeq: number) => service.getChangeDiff(projectId, firstRunId, firstSeq, lastRunId, lastSeq))

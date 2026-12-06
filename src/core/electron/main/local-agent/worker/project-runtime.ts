@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { ApprovalDecision, ApprovalQuestion, ApprovalRequest } from '../../../../shared/approval/types'
 import { resolveCommandDecision } from '../../../../shared/localAgent/commandPolicy'
+import { normalizeCommandRules } from '../../../../shared/localAgent/commandRules'
 import { canLocalAgentTransition, canSteerLocalAgentRun, isTerminalLocalAgentStatus, type LocalAgentRunPhase } from '../../../../shared/localAgent/runLifecycle'
 import type {
   LocalAgentCommandPolicySnapshot,
@@ -28,7 +29,7 @@ import { sha256Text } from '../path-utils'
 import type { LocalAgentAppToolResult, LocalAgentAskUserOutcome, LocalAgentImageLimitUpdate, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from '../protocol'
 import { type LocalAgentSubagentRequest, type LocalAgentSubagentResult, runLocalAgentLoop } from '../react-loop'
 import { createLocalAgentRunRepository } from '../run-repository'
-import { buildLocalAgentSystemPrompt, readProjectAgentsMd } from '../system-prompt'
+import { buildLocalAgentProjectContext, buildLocalAgentSystemPrompt } from '../system-prompt'
 import type { OpenAiToolDefinition } from '../tools/specs'
 
 const MAX_PROMPT_CHARS = 20_000
@@ -93,6 +94,8 @@ export interface ProjectRuntimeOptions {
   callAppTool: (name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string; subagent?: boolean }) => Promise<LocalAgentAppToolResult>
   /** 转发给主进程执行已审批命令（shell pool，一次性 runner 兜底）。 */
   runCommand: (request: LocalAgentRunCommandRequest, signal: AbortSignal) => Promise<LocalAgentRunCommandResult>
+  /** auto 模式的思考回传被端点拒收：告知主进程把这个模型改成合并并落盘（worker 不写配置）。 */
+  notifyReasoningReplayDowngrade: (modelId: string) => void
 }
 
 export type ProjectRuntime = ReturnType<typeof createProjectRuntime>
@@ -118,7 +121,10 @@ function normalizePolicySnapshot(input: LocalAgentCommandPolicySnapshot): LocalA
           .slice(0, 50)
       : []
   const policy = input.commandPolicy === 'full' || input.commandPolicy === 'disabled' ? input.commandPolicy : input.commandPolicy === 'ask' ? 'ask' : 'auto'
-  return { commandPolicy: policy, commandAllowPatterns: clean(input.commandAllowPatterns), commandDenyPatterns: clean(input.commandDenyPatterns) }
+  const snapshot: LocalAgentCommandPolicySnapshot = { commandPolicy: policy, commandAllowPatterns: clean(input.commandAllowPatterns), commandDenyPatterns: clean(input.commandDenyPatterns) }
+  // 项目规则是项目级事实，缺省（全局设置热更新）时不带这个字段，由 applyPolicyToRun 沿用旧值。
+  if (Array.isArray(input.commandProjectRules)) snapshot.commandProjectRules = normalizeCommandRules(input.commandProjectRules)
+  return snapshot
 }
 
 export function createProjectRuntime(options: ProjectRuntimeOptions) {
@@ -233,6 +239,11 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     /** 失败收录：写入线程级 diagnostics.jsonl；任何失败都只吞掉，不影响运行。 */
     const recordDiagnostic = async (entry: LocalAgentDiagnosticEntry): Promise<void> => {
       await repository.appendDiagnostic(projectId, runId, { ...entry, projectPath }).catch(() => undefined)
+    }
+    /** auto 降级：先留审计，再交给主进程改写模型配置；两个动作都不阻断运行。 */
+    const onReasoningReplayDowngrade = (info: { modelId: string }): void => {
+      void journal('model.reasoning-replay-downgrade', { modelId: info.modelId }).catch(() => undefined)
+      options.notifyReasoningReplayDowngrade(info.modelId)
     }
     const setStatus = async (
       status: LocalAgentRunStatus,
@@ -533,6 +544,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
 
     /** 本轮根对话实际生效的 system 前缀：子代理据此判断自己的前缀是复用还是要重新注入。 */
     let parentSystemPrompt = ''
+    /** 会话级冻结的项目上下文：父与子 Agent 共用同一份，插在 system 之后保持前缀一致。 */
+    let parentProjectContext = ''
 
     /**
      * 完整子 Agent：复用主循环与全部工具，独立上下文；只把最终报告与进度带回父 run。
@@ -552,7 +565,6 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         supportsVision: childModel.supportsVision === true,
         browserEnabled: settings.browserEnabled,
       })
-      const childAgentsMd = await readProjectAgentsMd(projectPath).catch(() => null)
       // ask_user 不从子代理前缀里摘：摘了子代理前缀就必然与父对话不同，缓存全废。改为保留定义与提示词规则，
       // 靠 loop 的 allowAskUser: false 在执行层拒绝（react-loop 返回 REJECTED，模型改走最终报告）。
       const childPromptOptions = {
@@ -560,15 +572,14 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         browserEnabled: childGroup.browserEnabled,
         allowSubagent,
         skillsRoot: options.skillsRoot,
-        agentsMdContent: childAgentsMd,
       }
       const sharedTools = capabilityGroupToolSurface(childGroup, allowSubagent)
-      const sharedSystemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, childPromptOptions)
+      const sharedSystemPrompt = await buildLocalAgentSystemPrompt(shellLabel, childPromptOptions)
       // 前缀与父对话逐字节一致：缓存还能命中，工具面保持原样，只在执行层拒绝子代理改会话标题。
       // 前缀本来就要重新注入：缓存已经失效，索性把只有主 Agent 才有意义的工具连定义带提示词规则一起摘掉，省掉一次注定被拒的调用。
       const reinjected = sharedSystemPrompt !== parentSystemPrompt
       const childTools = reinjected ? capabilityGroupToolSurface(childGroup, allowSubagent, true, false) : sharedTools
-      const childSystemPrompt = reinjected ? await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, { ...childPromptOptions, allowMainAgentTools: false }) : sharedSystemPrompt
+      const childSystemPrompt = reinjected ? await buildLocalAgentSystemPrompt(shellLabel, { ...childPromptOptions, allowMainAgentTools: false }) : sharedSystemPrompt
       const childPrompt = [
         'You are a sub-agent launched by another agent inside this desktop workspace. Complete the goal independently and finish with a concise report for the parent agent; only your final message is returned to it, so include the findings, file paths or URLs it needs.',
         'You may ask the user with ask_user when a real decision changes what you do: the question is shown to them as coming from a sub-agent and the answer comes straight back to you. Do not ask for permission to continue — either ask a real decision or finish with the report.',
@@ -649,6 +660,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           getCommandPolicy: () => run.policy,
           getRetryConfig: () => run.retry,
           onRetry: (notice) => emit({ kind: 'retry', projectId, runId, ...notice }),
+          onReasoningReplayDowngrade,
           exclusions: request.exclusions,
           tools: childTools.definitions,
           maxSubagentDepth: settings.maxSubagentDepth,
@@ -656,6 +668,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           runSubagent: (nested) => runChild(nested),
           skillsRoot: options.skillsRoot,
           systemPrompt: childSystemPrompt,
+          projectContext: parentProjectContext,
           userPrompt: childPrompt,
           imageTokenEstimate: request.imageTokenEstimate,
           getMaxImagesPerRun: () => run.maxImagesPerRun,
@@ -733,6 +746,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           const frozenTools = JSON.parse(plan.toolsJson) as unknown
           if (Array.isArray(frozenTools)) {
             systemPrompt = plan.systemPrompt
+            parentProjectContext = plan.projectContext ?? ''
             tools = frozenTools as readonly OpenAiToolDefinition[]
             reused = true
           }
@@ -744,15 +758,15 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         // 会话创建（或旧快照升级）：用当前设置构建完整前缀并锁定，之后不再随设置变化。
         // 只有 rebuild 计划才携带线程初始 AGENTS；复用快照损坏时退回读盘规则，已有初始快照不会被覆盖。
         const rebuildAgentsMd = plan?.mode === 'rebuild' ? (plan.agentsMdContent ?? null) : undefined
-        systemPrompt = await buildLocalAgentSystemPrompt(projectPath, request.exclusions, shellLabel, {
+        systemPrompt = await buildLocalAgentSystemPrompt(shellLabel, {
           supportsVision: group.supportsVision,
           browserEnabled: group.browserEnabled,
           allowSubagent,
           skillsRoot: options.skillsRoot,
-          ...(rebuildAgentsMd !== undefined ? { agentsMdContent: rebuildAgentsMd } : {}),
         })
         const toolSurface = capabilityGroupToolSurface(group, allowSubagent)
         tools = toolSurface.definitions
+        parentProjectContext = await buildLocalAgentProjectContext(projectPath, rebuildAgentsMd)
         if (plan) {
           const initial = rebuildAgentsMd ?? ''
           await repository
@@ -764,6 +778,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
                 systemPrompt,
                 toolsJson: toolSurface.json,
                 toolsHash: toolSurface.hash,
+                projectContext: parentProjectContext,
                 shellLabel,
                 supportsVision: group.supportsVision,
                 browserEnabled: group.browserEnabled,
@@ -787,6 +802,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         getCommandPolicy: () => run.policy,
         getRetryConfig: () => run.retry,
         onRetry: (notice) => emit({ kind: 'retry', projectId, runId, ...notice }),
+        onReasoningReplayDowngrade,
         exclusions: request.exclusions,
         tools,
         maxSubagentDepth,
@@ -794,6 +810,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         runSubagent: runChild,
         skillsRoot: options.skillsRoot,
         systemPrompt,
+        projectContext: parentProjectContext,
         userPrompt: prompt,
         revertNotice: request.revertNotice,
         userAttachments: request.attachments,
@@ -912,6 +929,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       void repository.appendJournal(projectId, run.summary.id, 'run.retry-config', { maxRetries: run.retry.maxRetries, intervalMs: run.retry.intervalMs }).catch(() => undefined)
     }
     const next = normalizePolicySnapshot(policy)
+    // 全局设置热更新不会携带项目规则：沿用 run 当前规则，避免改一次设置就把本项目免问规则抹掉。
+    if (!next.commandProjectRules) next.commandProjectRules = run.policy.commandProjectRules
     const previous = run.policy.commandPolicy
     run.policy = next
     const journal = (type: string, data: Record<string, unknown>) => repository.appendJournal(projectId, run.summary.id, type, data).catch(() => undefined)
@@ -930,6 +949,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         policy: next.commandPolicy,
         allowPatterns: next.commandAllowPatterns,
         denyPatterns: next.commandDenyPatterns,
+        projectRules: next.commandProjectRules,
       })
       if (decision.decision === 'ask') continue
       run.approvals.delete(approvalId)

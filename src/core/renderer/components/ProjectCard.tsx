@@ -1,14 +1,15 @@
 import { ArrowUpRight, BookOpen, Folder, MoreHorizontal, Play, RefreshCw, Sparkles, Square, Terminal, TriangleAlert } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
+import type { ProjectFolder, ProjectInfo, ProjectTag } from '../../shared/types'
 import { resolveProjectAccentKey } from '../../shared/types/project'
-import type { AiCommitTaskSnapshot, CliTool, ProjectFolder, ProjectInfo, ProjectTag } from '../../shared/types'
+import { useAiRuntimeProfileActions } from '../hooks/useAiRuntimeProfileActions'
 import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
+import { useProjectContextMenuProps } from '../hooks/useProjectContextMenuProps'
 import { useProjectDevUrlLauncher } from '../hooks/useProjectDevUrlLauncher'
 import { useResolvedProjectDocLinks } from '../hooks/useResolvedProjectDocLinks'
 import { useI18n } from '../i18n'
-import { middleTruncatePath, projectDisplayName, projectDisplayType } from '../lib/projectDisplay'
 import { buildDevUrlLinkItems } from '../lib/devUrlLinks'
+import { middleTruncatePath, projectDisplayName, projectDisplayType } from '../lib/projectDisplay'
 import { normalizeProjectDocLinkTag, projectDocLinkCopyValue, projectDocLinkTagLabel, projectDocLinkTarget } from '../lib/projectDocLinks'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import type { ProjectPane } from '../lib/projectPaneNavigation'
@@ -32,8 +33,6 @@ interface ProjectCardProps {
   index?: number
 }
 
-const DEFAULT_AI_RUNTIME_PROFILE_OPTION_VALUE = '__default_ai_runtime_profile__'
-
 const EMPTY_URLS: string[] = []
 
 function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 0 }: ProjectCardProps) {
@@ -42,30 +41,11 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   const devUrls = useAppStore((s) => s.processUrls[project.id] ?? EMPTY_URLS)
   const runTaskConfig = useAppStore((s) => s.runTaskConfigs[project.id])
   const runTaskStates = useAppStore((s) => s.runTaskStates[project.id])
-  const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
-  const stopAllRunTasks = useAppStore((s) => s.stopAllRunTasks)
-  const stopProject = useAppStore((s) => s.stopProject)
-  const startRuntime = useAppStore((s) => s.startRuntime)
-  const stopRuntime = useAppStore((s) => s.stopRuntime)
-  const openTerminal = useAppStore((s) => s.openTerminal)
-  const setProjectCli = useAppStore((s) => s.setProjectCli)
-  const setProjectAiRuntimeProfile = useAppStore((s) => s.setProjectAiRuntimeProfile)
   const updateProjectMeta = useAppStore((s) => s.updateProjectMeta)
   const docLinkTagOptions = useAppStore((s) => s.config.docLinkTags)
-  const aiRuntimeProfilesConfig = useAppStore((s) => s.config.aiRuntimeProfiles ?? [])
-  const activeAiRuntimeProfileId = useAppStore((s) => s.config.activeAiRuntimeProfileId)
   const { handleCopyDocLinkAccount, handleCopyDocLinkSecret, handleOpenDocLink } = useProjectDocLinks({ project })
-
-  const aiRuntimeProfiles = aiRuntimeProfilesConfig.length > 0 ? aiRuntimeProfilesConfig : defaultAiRuntimeProfiles()
-  const defaultRuntimeProfile = resolveAiRuntimeProfile(aiRuntimeProfiles, activeAiRuntimeProfileId)
-  const defaultRuntimeProfileLabel = getAiRuntimeProfileLabel(defaultRuntimeProfile)
-  const defaultRuntimeProfileCli: CliTool = getAiRuntimeProfileCli(defaultRuntimeProfile)
-  const hasProjectAiRuntimeOverride = Boolean(project.aiRuntimeProfileId?.trim() || project.cli)
-  const currentRuntimeProfileId = resolveProjectAiRuntimeProfileId(project, activeAiRuntimeProfileId)
-  const currentRuntimeProfile = resolveAiRuntimeProfile(aiRuntimeProfiles, currentRuntimeProfileId, project.cli)
-  const currentRuntimeProfileLabel = getAiRuntimeProfileLabel(currentRuntimeProfile, project.cli)
-  const currentCli: CliTool = getAiRuntimeProfileCli(currentRuntimeProfile, project.cli)
-  const selectedAiRuntimeProfileValue = hasProjectAiRuntimeOverride ? currentRuntimeProfile.id : DEFAULT_AI_RUNTIME_PROFILE_OPTION_VALUE
+  const { aiRuntimeProfiles, defaultRuntimeProfileLabel, currentRuntimeProfile, currentRuntimeProfileLabel, currentCli, hasProjectAiRuntimeOverride, handleSelectAiRuntimeProfile, handleUseAiRuntimeProfileOnce, handleSwitchAndUseAiRuntimeProfile } = useAiRuntimeProfileActions(project)
+  const selectedAiRuntimeProfileValue = hasProjectAiRuntimeOverride ? currentRuntimeProfile.id : ''
 
   const session = useAppStore((s) => s.sessions[project.id])
   const runtimeEntry = useAppStore((s) => s.runtimeEntries[project.id])
@@ -80,56 +60,21 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   const runtimeColorClass = isRuntimeAttached ? 'text-[color:var(--color-success)]' : isRuntimeDetached ? 'text-[color:var(--color-warning)]' : 'text-[color:var(--color-muted-foreground)]'
   const runtimeDotClass = isRuntimeAttached ? 'bg-[color:var(--color-success)]' : isRuntimeDetached ? 'bg-[color:var(--color-warning)]' : 'bg-[color:var(--color-muted-foreground)]/45'
 
-  const handleSelectAiRuntimeProfile = useCallback(
-    (profileId: string) => {
-      void setProjectAiRuntimeProfile(project.id, profileId === DEFAULT_AI_RUNTIME_PROFILE_OPTION_VALUE ? '' : profileId)
-    },
-    [project.id, setProjectAiRuntimeProfile],
-  )
-
-  const handleSwitchCli = useCallback(() => {
-    const currentIndex = aiRuntimeProfiles.findIndex((profile) => profile.id === currentRuntimeProfile.id)
-    const nextProfile = aiRuntimeProfiles[(currentIndex + 1 + aiRuntimeProfiles.length) % aiRuntimeProfiles.length]
-    if (nextProfile) {
-      void setProjectAiRuntimeProfile(project.id, nextProfile.id)
-      return
-    }
-    void setProjectCli(project.id, currentCli === 'codex' ? 'claude' : 'codex')
-  }, [aiRuntimeProfiles, currentCli, currentRuntimeProfile.id, project.id, setProjectAiRuntimeProfile, setProjectCli])
-
-  const resolveSelectedRuntimeProfileId = useCallback((profileId: string) => (profileId === DEFAULT_AI_RUNTIME_PROFILE_OPTION_VALUE ? defaultRuntimeProfile.id : profileId), [defaultRuntimeProfile.id])
-
-  const handleUseAiRuntimeProfileOnce = useCallback(
-    async (profileId: string) => {
-      await startRuntime(project.id, resolveSelectedRuntimeProfileId(profileId))
-    },
-    [project.id, resolveSelectedRuntimeProfileId, startRuntime],
-  )
-
-  const handleSwitchAndUseAiRuntimeProfile = useCallback(
-    async (profileId: string) => {
-      const projectProfileId = profileId === DEFAULT_AI_RUNTIME_PROFILE_OPTION_VALUE ? '' : profileId
-      await setProjectAiRuntimeProfile(project.id, projectProfileId)
-      await startRuntime(project.id, resolveSelectedRuntimeProfileId(profileId))
-    },
-    [project.id, resolveSelectedRuntimeProfileId, setProjectAiRuntimeProfile, startRuntime],
-  )
-
   const aiRuntimeProfileOptions = useMemo<SelectOption[]>(
     () => [
       {
-        value: DEFAULT_AI_RUNTIME_PROFILE_OPTION_VALUE,
+        value: '',
         label: `${t('common.default')} · ${defaultRuntimeProfileLabel}`,
         actions: [
           {
             label: t('common.useAiProfileOnce'),
             ariaLabel: t('common.useAiProfileOnce'),
-            onClick: () => handleUseAiRuntimeProfileOnce(DEFAULT_AI_RUNTIME_PROFILE_OPTION_VALUE),
+            onClick: () => handleUseAiRuntimeProfileOnce(''),
           },
           {
             label: t('common.useAndSwitchAiProfile'),
             ariaLabel: t('common.useAndSwitchAiProfile'),
-            onClick: () => handleSwitchAndUseAiRuntimeProfile(DEFAULT_AI_RUNTIME_PROFILE_OPTION_VALUE),
+            onClick: () => handleSwitchAndUseAiRuntimeProfile(''),
           },
         ],
       },
@@ -153,7 +98,6 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
     [aiRuntimeProfiles, defaultRuntimeProfileLabel, handleSwitchAndUseAiRuntimeProfile, handleUseAiRuntimeProfileOnce, t],
   )
 
-  const togglePin = useAppStore((s) => s.togglePin)
   const removeProject = useAppStore((s) => s.removeProject)
   const isDevRunning = devStatus === 'running'
   const isDevStopping = devStatus === 'stopping'
@@ -176,24 +120,6 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   const isDevReady = (isDevRunning && devUrls.length > 0) || hasSteadyRunTasks
   // Still ramping: at least one task is starting/waiting, so keep the "starting" UI.
   const isProjectReady = isDevReady && !hasStartingRunTasks
-  // The context menu reflects the unified run-task pipeline, not the legacy
-  // bare-process state alone.
-  const isMenuDevRunning = isDevRunning || runTasksActive
-  const isMenuDevStopping = isDevStopping || isAnyRunTaskStopping
-
-  const handleCardRun = useCallback(() => {
-    // Unified start: config tasks, or the legacy command synthesized into a
-    // default task — plain startProject is no longer used for "Run".
-    void startAllRunTasks(project.id, project.path)
-  }, [project.id, project.path, startAllRunTasks])
-
-  const handleCardStop = useCallback(() => {
-    if (runTasksActive) {
-      void stopAllRunTasks(project.id)
-      return
-    }
-    void stopProject(project.id)
-  }, [project.id, runTasksActive, stopAllRunTasks, stopProject])
   const docLinks = useResolvedProjectDocLinks(project)
   const defaultDocLink = docLinks[0]
   // Dev links surfaced on the card: run-task URLs (primary task/link first)
@@ -250,77 +176,10 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
   const [runTasksOpen, setRunTasksOpen] = useState(false)
   // Stable callback so memoized RunTasksDialog doesn't re-render with the card.
   const closeRunTasksDialog = useCallback(() => setRunTasksOpen(false), [])
-  const [isOpeningTerminal, setIsOpeningTerminal] = useState(false)
-  const [isStartingRuntime, setIsStartingRuntime] = useState(false)
-  const [isStoppingRuntime, setIsStoppingRuntime] = useState(false)
   const [metaDialogOpen, setMetaDialogOpen] = useState(false)
   const [docLinksDialogOpen, setDocLinksDialogOpen] = useState(false)
-  const [aiCommitStatus, setAiCommitStatus] = useState<'idle' | 'running' | 'success' | 'error'>('idle')
   const projectPanePreloadHandleRef = useRef<ProjectPanePreloadHandle | null>(null)
-  const handleOpenTerminal = useCallback(async () => {
-    if (isOpeningTerminal) return
-    setIsOpeningTerminal(true)
-    try {
-      await openTerminal(project.id, session?.status)
-    } finally {
-      setTimeout(() => setIsOpeningTerminal(false), 400)
-    }
-  }, [isOpeningTerminal, openTerminal, project.id, session?.status])
-
-  const handleStartRuntime = useCallback(async () => {
-    if (isStartingRuntime) return
-    setIsStartingRuntime(true)
-    try {
-      await startRuntime(project.id)
-    } finally {
-      setIsStartingRuntime(false)
-    }
-  }, [isStartingRuntime, startRuntime, project.id])
-
-  const handleStopRuntime = useCallback(async () => {
-    if (isStoppingRuntime) return
-    setIsStoppingRuntime(true)
-    try {
-      await stopRuntime(project.id)
-    } finally {
-      setIsStoppingRuntime(false)
-    }
-  }, [isStoppingRuntime, stopRuntime, project.id])
-
-  useEffect(() => {
-    const api = window.electronAPI
-
-    if (!menuPos || typeof api.onAiCommitStatus !== 'function') return
-
-    const cleanup = api.onAiCommitStatus(({ projectId, status }) => {
-      if (projectId !== project.id) return
-      setAiCommitStatus(status)
-    })
-
-    void (async () => {
-      if (typeof api.getAiCommitState !== 'function') return
-      try {
-        const state = await api.getAiCommitState(project.id)
-        setAiCommitStatus(state?.status ?? 'idle')
-      } catch {
-        // ignore
-      }
-    })()
-
-    return cleanup
-  }, [menuPos, project.id])
-
-  const handleAiAutoCommit = useCallback(async () => {
-    if (aiCommitStatus === 'running') return
-    try {
-      setAiCommitStatus('running')
-      const ok = await window.electronAPI.runAiCommit(project.id, project.path)
-      if (!ok) setAiCommitStatus('error')
-    } catch (err) {
-      console.error('[ProjectCard] ai auto commit failed:', err)
-      setAiCommitStatus('error')
-    }
-  }, [aiCommitStatus, project.id, project.path])
+  const { cardContextMenuProps, startProjectTasks, stopProjectTasks } = useProjectContextMenuProps(project, { enabled: Boolean(menuPos) })
 
   const { pendingOpenDevUrl, startAndOpenDevUrl } = useProjectDevUrlLauncher({ projectId: project.id })
   const openProjectTerminal = useOpenProjectTerminal()
@@ -482,47 +341,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
       </div>
 
       {menuPos && (
-        <CardContextMenu
-          x={menuPos.x}
-          y={menuPos.y}
-          onClose={() => setMenuPos(null)}
-          isRuntimeActive={isRuntimeActive}
-          usesTmuxRuntime={usesTmuxRuntime}
-          isDevRunning={isMenuDevRunning}
-          isDevStopping={isMenuDevStopping}
-          isOpeningTerminal={isOpeningTerminal}
-          isStartingRuntime={isStartingRuntime}
-          isStoppingRuntime={isStoppingRuntime}
-          currentCli={currentCli}
-          defaultRuntimeProfileLabel={defaultRuntimeProfileLabel}
-          defaultRuntimeProfileCli={defaultRuntimeProfileCli}
-          isUsingDefaultAiRuntimeProfile={!hasProjectAiRuntimeOverride}
-          currentRuntimeProfileLabel={currentRuntimeProfileLabel}
-          currentRuntimeProfileId={currentRuntimeProfile.id}
-          aiRuntimeProfiles={aiRuntimeProfiles}
-          isPinned={project.pinned}
-          onStartRuntime={handleStartRuntime}
-          onStopRuntime={handleStopRuntime}
-          onOpenTerminal={handleOpenTerminal}
-          onSwitchCli={handleSwitchCli}
-          onSelectAiRuntimeProfile={handleSelectAiRuntimeProfile}
-          onUseAiRuntimeProfile={handleUseAiRuntimeProfileOnce}
-          onSwitchAndUseAiRuntimeProfile={handleSwitchAndUseAiRuntimeProfile}
-          onStartProject={handleCardRun}
-          onStopProject={handleCardStop}
-          onAiAutoCommit={handleAiAutoCommit}
-          aiCommitStatus={aiCommitStatus}
-          onOpenFolder={() => window.electronAPI.openFolder(project.path)}
-          onOpenPathTerminal={async () => {
-            await window.electronAPI.openPathTerminal(project.path)
-          }}
-          onOpenVsCode={() => window.electronAPI.openInVsCode(project.path)}
-          onTogglePin={() => togglePin(project.id)}
-          onRemoveProject={menuAllowRemove ? () => removeProject(project.id) : undefined}
-          onEditMetadata={() => setMetaDialogOpen(true)}
-          onOpenRunTasks={() => setRunTasksOpen(true)}
-          onOpenPane={handleOpenPane}
-        />
+        <CardContextMenu x={menuPos.x} y={menuPos.y} onClose={() => setMenuPos(null)} {...cardContextMenuProps} onRemoveProject={menuAllowRemove ? () => removeProject(project.id) : undefined} onEditMetadata={() => setMetaDialogOpen(true)} onOpenRunTasks={() => setRunTasksOpen(true)} onOpenPane={handleOpenPane} />
       )}
 
       <ProjectMetaDialog open={metaDialogOpen} project={project} folders={folders} tags={tags} onClose={() => setMetaDialogOpen(false)} onSaveMeta={updateProjectMeta} />
@@ -589,7 +408,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
             }}
             onClick={(e) => {
               e.stopPropagation()
-              if (!isDevStopping && !isAnyRunTaskStopping) handleCardStop()
+              if (!isDevStopping && !isAnyRunTaskStopping) void stopProjectTasks()
             }}
             onContextMenu={(e) => {
               e.preventDefault()
@@ -607,7 +426,7 @@ function ProjectCardInner({ project, folders = [], tags = [], onSelect, index = 
             className="h-8 px-3.5 text-xs rounded-full bg-primary text-white hover:bg-primary-hover flex items-center gap-1 font-medium transition-colors shrink-0 shadow-sm"
             onClick={(e) => {
               e.stopPropagation()
-              handleCardRun()
+              void startProjectTasks()
             }}
             onContextMenu={(e) => {
               e.preventDefault()

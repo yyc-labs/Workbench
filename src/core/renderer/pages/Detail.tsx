@@ -1,9 +1,7 @@
 import { ChevronLeft, RefreshCw, TriangleAlert } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
-import { defaultAiRuntimeProfiles, getAiRuntimeProfileCli, getAiRuntimeProfileLabel, resolveAiRuntimeProfile, resolveProjectAiRuntimeProfileId } from '../../shared/aiRuntimeProfiles'
-import type { AiCommitStatus, CliTool } from '../../shared/types'
 import { CardContextMenu } from '../components/CardContextMenu'
 import { ProjectHeaderActions } from '../components/ProjectHeaderActions'
 import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
@@ -11,10 +9,10 @@ import { ProjectPageShell, useProjectHeaderCollapsed } from '../components/Proje
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
 import { useBackToPreviousRoute } from '../hooks/useBackToPreviousRoute'
 import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
+import { useProjectContextMenuProps } from '../hooks/useProjectContextMenuProps'
 import { useI18n } from '../i18n'
 import { projectDisplayName } from '../lib/projectDisplay'
 import { loadCodeWorkspacePanelModule, loadDetailAiCommitPaneHostModule, preloadProjectPane } from '../lib/projectPagePreload'
-import { isTmuxRuntimeEntry } from '../lib/runtimePresentation'
 import { useAppStore } from '../stores/appStore'
 import { DetailDocumentationCard } from './detail/DetailDocumentationCard'
 import { useProjectDocLinks } from './detail/useProjectDocLinks'
@@ -73,35 +71,18 @@ export function DetailPage() {
   const runTaskStates = projectId ? useAppStore((s) => s.runTaskStates[projectId]) : undefined
   const runTaskConfig = projectId ? useAppStore((s) => s.runTaskConfigs[projectId]) : undefined
   const loadRunTaskConfig = useAppStore((s) => s.loadRunTaskConfig)
-  const session = projectId ? useAppStore((s) => s.sessions[projectId]) : undefined
-  const runtimeEntry = projectId ? useAppStore((s) => s.runtimeEntries[projectId]) : undefined
   const aiCommitConfig = useAppStore((s) => s.config.aiCommit)
   const themeMode = useAppStore((s) => s.config.theme)
-  const aiEnvironmentMode = useAppStore((s) => s.config.aiEnvironment?.mode)
-  const aiRuntimeProfilesConfig = useAppStore((s) => s.config.aiRuntimeProfiles ?? [])
-  const activeAiRuntimeProfileId = useAppStore((s) => s.config.activeAiRuntimeProfileId)
-  const stopProject = useAppStore((s) => s.stopProject)
-  const startAllRunTasks = useAppStore((s) => s.startAllRunTasks)
-  const stopAllRunTasks = useAppStore((s) => s.stopAllRunTasks)
-  const startRuntime = useAppStore((s) => s.startRuntime)
-  const stopRuntime = useAppStore((s) => s.stopRuntime)
-  const openTerminal = useAppStore((s) => s.openTerminal)
-  const setProjectCli = useAppStore((s) => s.setProjectCli)
-  const setProjectAiRuntimeProfile = useAppStore((s) => s.setProjectAiRuntimeProfile)
   const updateProjectMeta = useAppStore((s) => s.updateProjectMeta)
-  const togglePin = useAppStore((s) => s.togglePin)
 
   const activePane = pane === 'aicommit' || pane === 'git' ? 'aicommit' : 'code'
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [runTasksOpen, setRunTasksOpen] = useState(false)
   // Stable callback so memoized RunTasksDialog doesn't re-render with the page.
   const closeRunTasksDialog = useCallback(() => setRunTasksOpen(false), [])
-  const [isOpeningTerminal, setIsOpeningTerminal] = useState(false)
-  const [isStartingRuntime, setIsStartingRuntime] = useState(false)
-  const [isStoppingRuntime, setIsStoppingRuntime] = useState(false)
-  const [runtimeStartError, setRuntimeStartError] = useState<string | null>(null)
   const [metaDialogOpen, setMetaDialogOpen] = useState(false)
   const [projectHeaderCollapsed, setProjectHeaderCollapsed] = useProjectHeaderCollapsed()
+  const { cardContextMenuProps, runtimeStartError } = useProjectContextMenuProps(project)
 
   // HTML/PDF preview guests forward their mouse sequence as synthetic events
   // dispatched straight on `document` (target === document), which never reach
@@ -124,11 +105,6 @@ export function DetailPage() {
   const isRunning = processStatus === 'running'
   const isStopping = processStatus === 'stopping'
   const hasActiveRunTasks = Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.state === 'starting' || item.state === 'waiting' || item.state === 'ready' || item.state === 'running' || item.state === 'stopping'))
-  const isAnyRunTaskStopping = Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.state === 'stopping'))
-  // The context menu reflects the unified run-task pipeline, not the legacy
-  // bare-process state alone.
-  const isMenuDevRunning = isRunning || hasActiveRunTasks
-  const isMenuDevStopping = isStopping || isAnyRunTaskStopping
   // Starting always goes through the run-task pipeline (legacy commands are
   // synthesized into a default task), so task activity counts as project activity.
   const isActive = isRunning || isStopping || hasActiveRunTasks
@@ -139,20 +115,6 @@ export function DetailPage() {
   // At least one task logged an error hint — badge the status pill so the
   // user notices a task may be failing without opening the logs.
   const hasRunTaskWarning = Boolean(runTaskStates && Object.values(runTaskStates).some((item) => item.warning && (item.state === 'starting' || item.state === 'waiting' || item.state === 'running')))
-  const aiRuntimeProfiles = aiRuntimeProfilesConfig.length > 0 ? aiRuntimeProfilesConfig : defaultAiRuntimeProfiles()
-  const defaultRuntimeProfile = resolveAiRuntimeProfile(aiRuntimeProfiles, activeAiRuntimeProfileId)
-  const defaultRuntimeProfileLabel = getAiRuntimeProfileLabel(defaultRuntimeProfile)
-  const defaultRuntimeProfileCli: CliTool = getAiRuntimeProfileCli(defaultRuntimeProfile)
-  const hasProjectAiRuntimeOverride = Boolean(project?.aiRuntimeProfileId?.trim() || project?.cli)
-  const currentRuntimeProfileId = project ? resolveProjectAiRuntimeProfileId(project, activeAiRuntimeProfileId) : activeAiRuntimeProfileId
-  const currentRuntimeProfile = resolveAiRuntimeProfile(aiRuntimeProfiles, currentRuntimeProfileId, project?.cli)
-  const currentRuntimeProfileLabel = getAiRuntimeProfileLabel(currentRuntimeProfile, project?.cli)
-  const currentCli: CliTool = getAiRuntimeProfileCli(currentRuntimeProfile, project?.cli)
-  const isRuntimeAttached = session?.status === 'attached'
-  const isRuntimeDetached = session?.status === 'detached'
-  const isRuntimeActive = isRuntimeAttached || isRuntimeDetached
-  const usesTmuxRuntime = isTmuxRuntimeEntry(runtimeEntry, aiEnvironmentMode)
-  const [aiCommitStatus, setAiCommitStatus] = useState<AiCommitStatus>('idle')
   const openProjectTerminal = useOpenProjectTerminal()
   const docLinkState = useProjectDocLinks({ project })
   const {
@@ -193,102 +155,6 @@ export function DetailPage() {
   }, [setLinkSettingsOpen])
   const hasProjectDocLinks = docMenuItems.length > 0
 
-  const handleSelectAiRuntimeProfile = useCallback(
-    (profileId: string) => {
-      if (!project) return
-      void setProjectAiRuntimeProfile(project.id, profileId)
-    },
-    [project, setProjectAiRuntimeProfile],
-  )
-
-  const handleSwitchCli = useCallback(() => {
-    if (!project) return
-    const currentIndex = aiRuntimeProfiles.findIndex((profile) => profile.id === currentRuntimeProfile.id)
-    const nextProfile = aiRuntimeProfiles[(currentIndex + 1 + aiRuntimeProfiles.length) % aiRuntimeProfiles.length]
-    if (nextProfile) {
-      void setProjectAiRuntimeProfile(project.id, nextProfile.id)
-      return
-    }
-    void setProjectCli(project.id, currentCli === 'codex' ? 'claude' : 'codex')
-  }, [project, aiRuntimeProfiles, currentCli, currentRuntimeProfile.id, setProjectAiRuntimeProfile, setProjectCli])
-
-  const handleUseAiRuntimeProfileOnce = useCallback(
-    async (profileId: string) => {
-      if (!project) return
-      await startRuntime(project.id, profileId || defaultRuntimeProfile.id)
-    },
-    [defaultRuntimeProfile.id, project, startRuntime],
-  )
-
-  const handleSwitchAndUseAiRuntimeProfile = useCallback(
-    async (profileId: string) => {
-      if (!project) return
-      await setProjectAiRuntimeProfile(project.id, profileId)
-      await startRuntime(project.id, profileId || defaultRuntimeProfile.id)
-    },
-    [defaultRuntimeProfile.id, project, setProjectAiRuntimeProfile, startRuntime],
-  )
-
-  const handleOpenTerminal = useCallback(async () => {
-    if (!projectId || isOpeningTerminal) return
-    setIsOpeningTerminal(true)
-    try {
-      await openTerminal(projectId, session?.status)
-    } finally {
-      setTimeout(() => setIsOpeningTerminal(false), 400)
-    }
-  }, [projectId, isOpeningTerminal, openTerminal, session?.status])
-
-  const handleStartRuntime = useCallback(async () => {
-    if (!project || isStartingRuntime) return
-    setIsStartingRuntime(true)
-    setRuntimeStartError(null)
-    try {
-      await startRuntime(project.id)
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      setRuntimeStartError(message)
-      console.error('[Detail] runtime start failed:', err)
-    } finally {
-      setIsStartingRuntime(false)
-    }
-  }, [isStartingRuntime, project, startRuntime])
-
-  const handleStopRuntime = useCallback(async () => {
-    if (!project || isStoppingRuntime) return
-    setIsStoppingRuntime(true)
-    try {
-      await stopRuntime(project.id)
-    } finally {
-      setIsStoppingRuntime(false)
-    }
-  }, [isStoppingRuntime, project, stopRuntime])
-
-  const handleAiAutoCommit = useCallback(async () => {
-    if (!project || aiCommitStatus === 'running') return
-    try {
-      setAiCommitStatus('running')
-      const ok = await window.electronAPI.runAiCommit(project.id, project.path)
-      if (!ok) setAiCommitStatus('error')
-    } catch {
-      setAiCommitStatus('error')
-    }
-  }, [aiCommitStatus, project])
-
-  // Unified start/stop: everything goes through the run-task pipeline.
-  const handleStartProjectTasks = useCallback(() => {
-    if (!projectId) return
-    void startAllRunTasks(projectId, projectPath ?? '')
-  }, [projectId, projectPath, startAllRunTasks])
-
-  const handleStopProjectTasks = useCallback(() => {
-    if (!projectId) return
-    void (async () => {
-      await stopAllRunTasks(projectId)
-      await stopProject(projectId)
-    })()
-  }, [projectId, stopAllRunTasks, stopProject])
-
   useEffect(() => {
     if (!projectId) return
     if (pane === 'transcript') {
@@ -306,31 +172,6 @@ export function DetailPage() {
     if (pane === 'code' || pane === 'aicommit') return
     navigate(`/project/${projectId}/code`, { replace: true })
   }, [projectId, pane, navigate])
-
-  useEffect(() => {
-    if (!projectId) return
-    const api = window.electronAPI
-
-    const cleanup =
-      typeof api.onAiCommitStatus === 'function'
-        ? api.onAiCommitStatus(({ projectId: pid, status }) => {
-            if (pid !== projectId) return
-            setAiCommitStatus(status)
-          })
-        : undefined
-
-    void (async () => {
-      if (typeof api.getAiCommitState !== 'function') return
-      try {
-        const state = await api.getAiCommitState(projectId)
-        setAiCommitStatus(state?.status ?? 'idle')
-      } catch {
-        // ignore restore failures
-      }
-    })()
-
-    return cleanup
-  }, [projectId])
 
   useEffect(() => {
     // Lazily discover the project's run task config so primaryUrl ordering works.
@@ -438,40 +279,7 @@ export function DetailPage() {
           x={menuPos.x}
           y={menuPos.y}
           onClose={() => setMenuPos(null)}
-          isRuntimeActive={isRuntimeActive}
-          usesTmuxRuntime={usesTmuxRuntime}
-          isDevRunning={isMenuDevRunning}
-          isDevStopping={isMenuDevStopping}
-          isOpeningTerminal={isOpeningTerminal}
-          isStartingRuntime={isStartingRuntime}
-          isStoppingRuntime={isStoppingRuntime}
-          currentCli={currentCli}
-          defaultRuntimeProfileLabel={defaultRuntimeProfileLabel}
-          defaultRuntimeProfileCli={defaultRuntimeProfileCli}
-          isUsingDefaultAiRuntimeProfile={!hasProjectAiRuntimeOverride}
-          currentRuntimeProfileLabel={currentRuntimeProfileLabel}
-          currentRuntimeProfileId={currentRuntimeProfile.id}
-          aiRuntimeProfiles={aiRuntimeProfiles}
-          isPinned={project.pinned}
-          onStartRuntime={handleStartRuntime}
-          onStopRuntime={handleStopRuntime}
-          onOpenTerminal={handleOpenTerminal}
-          onSwitchCli={handleSwitchCli}
-          onSelectAiRuntimeProfile={handleSelectAiRuntimeProfile}
-          onUseAiRuntimeProfile={handleUseAiRuntimeProfileOnce}
-          onSwitchAndUseAiRuntimeProfile={handleSwitchAndUseAiRuntimeProfile}
-          onStartProject={handleStartProjectTasks}
-          onStopProject={handleStopProjectTasks}
-          onAiAutoCommit={() => {
-            void handleAiAutoCommit()
-          }}
-          aiCommitStatus={aiCommitStatus}
-          onOpenFolder={() => window.electronAPI.openFolder(resolvedProjectPath)}
-          onOpenPathTerminal={async () => {
-            await window.electronAPI.openPathTerminal(resolvedProjectPath)
-          }}
-          onOpenVsCode={() => window.electronAPI.openInVsCode(resolvedProjectPath)}
-          onTogglePin={() => togglePin(project.id)}
+          {...cardContextMenuProps}
           onEditMetadata={() => setMetaDialogOpen(true)}
           onOpenRunTasks={() => setRunTasksOpen(true)}
           activePane={activePane}

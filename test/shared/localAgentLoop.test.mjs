@@ -169,12 +169,15 @@ test('drops whole rounds instead of cutting inside a tool result', async () => {
   assert.notEqual(request[2].role, 'tool')
 })
 
-test('merges reasoning into the wire content only when building the request', () => {
-  const wire = buildWireMessages([
-    { role: 'assistant', content: '', reasoning: 'plan', tool_calls: [] },
-    { role: 'assistant', content: 'answer', reasoning: 'plan2' },
-    { role: 'assistant', content: 'plain' },
-  ])
+test('merges reasoning into the wire content only in merge mode', () => {
+  const wire = buildWireMessages(
+    [
+      { role: 'assistant', content: '', reasoning: 'plan', tool_calls: [] },
+      { role: 'assistant', content: 'answer', reasoning: 'plan2' },
+      { role: 'assistant', content: 'plain' },
+    ],
+    'merge',
+  )
   assert.equal(wire[0].content, 'plan')
   assert.equal(wire[0].reasoning, undefined)
   assert.equal(wire[1].content, 'plan2\n\nanswer')
@@ -422,4 +425,56 @@ test('keeps quiet on continuation runs and for sub-agents', async () => {
   const child = baseOptions({ tools: [TITLE_TOOL], subagentDepth: 1 })
   assert.equal(await runLocalAgentLoop(child.options), 'success')
   assert.deepEqual(subagentCounts, [0, 0])
+})
+
+test('injects the frozen project context right after system, before history', async () => {
+  // 请求里的 messages 数组会被循环继续追加，必须在调用当时拷一份。
+  const snapshots = []
+  stubChatCompletion((_callNumber, input) => {
+    snapshots.push(input.messages.map((message) => ({ role: message.role, content: message.content })))
+    return reply({ content: 'done' })
+  })
+  const { options } = baseOptions({
+    projectContext: '[App note] this project: root=/tmp/demo',
+    priorMessages: [
+      { role: 'user', content: 'earlier turn' },
+      { role: 'assistant', content: 'earlier answer' },
+    ],
+  })
+  assert.equal(await runLocalAgentLoop(options), 'success')
+  const sent = snapshots[0]
+  // 固定头：system → 项目上下文 → 历史 → 本轮 user。任何一轮的顺序都必须是这个。
+  assert.equal(sent[0].role, 'system')
+  assert.equal(sent[1].content, '[App note] this project: root=/tmp/demo')
+  assert.equal(sent[2].content, 'earlier turn')
+  assert.equal(sent[3].content, 'earlier answer')
+  assert.equal(sent.at(-1).content, 'user')
+})
+
+test('context compression keeps system and the project context verbatim', async () => {
+  const SUMMARY_MODEL = { ...TEST_MODEL, id: 'm2', model: 'summary-model' }
+  const snapshots = []
+  stubChatCompletion((callNumber, input) => {
+    if (input.model.model === 'summary-model') return reply({ content: 'SUMMARY OF EARLIER WORK' })
+    snapshots.push(input.messages.map((message) => ({ role: message.role, content: message.content })))
+    if (callNumber <= 2) return reply({ toolCalls: [{ id: `c${callNumber}`, name: 'app_git_diff', arguments: '{}' }], usage: { inputTokens: 9000, outputTokens: 10 } })
+    return reply({ content: 'done', usage: { inputTokens: 9000, outputTokens: 10 } })
+  })
+  const { journaled, options } = baseOptions({
+    projectContext: '[App note] root=/tmp/demo',
+    model: { ...TEST_MODEL, contextWindow: 10000 },
+    compression: { thresholdPercent: 0, keepPercent: 10, model: SUMMARY_MODEL },
+    // 每条 800 字符：保留预算只装得下最后几条，头部才会凑够 MIN_HEAD_MESSAGES。
+    priorMessages: Array.from({ length: 12 }, (_, index) => ({ role: index % 2 === 0 ? 'user' : 'assistant', content: `old message ${index} ${'x'.repeat(800)}` })),
+  })
+  await runLocalAgentLoop(options)
+  assert.ok(
+    journaled.some((entry) => entry.type === 'context.compress'),
+    'compression should run',
+  )
+  const last = snapshots.at(-1)
+  // 历史被摘要顶替，固定前缀（system + 项目上下文）必须原样留在原位。
+  assert.equal(last[0].role, 'system')
+  assert.equal(last[1].content, '[App note] root=/tmp/demo')
+  assert.ok(last.some((message) => (message.content ?? '').includes('SUMMARY OF EARLIER WORK')))
 })

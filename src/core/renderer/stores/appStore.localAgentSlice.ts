@@ -15,6 +15,10 @@ export type LocalAgentSlice = Pick<
   | 'localAgentCompressProgress'
   | 'localAgentPendingMessages'
   | 'localAgentRetryByRunId'
+  | 'localAgentCommandRules'
+  | 'localAgentCommandRulesFile'
+  | 'localAgentCommandRulesProjectId'
+  | 'localAgentCommandSuggestions'
   | 'enqueueLocalAgentMessage'
   | 'prependLocalAgentMessage'
   | 'moveLocalAgentQueuedMessage'
@@ -35,6 +39,10 @@ export type LocalAgentSlice = Pick<
   | 'promoteQueuedLocalAgentRun'
   | 'compressLocalAgentContext'
   | 'undoLocalAgentRun'
+  | 'loadLocalAgentCommandRules'
+  | 'addLocalAgentCommandRules'
+  | 'removeLocalAgentCommandRule'
+  | 'dismissLocalAgentCommandSuggestions'
   | 'applyLocalAgentEvent'
   | 'clearLocalAgentThread'
 >
@@ -178,6 +186,10 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
   localAgentCompressProgress: null,
   localAgentPendingMessages: loadPersistedAgentSendQueue(),
   localAgentRetryByRunId: {},
+  localAgentCommandRules: [],
+  localAgentCommandRulesFile: '',
+  localAgentCommandRulesProjectId: null,
+  localAgentCommandSuggestions: {},
 
   loadLocalAgentConfig: async () => {
     const config = await window.electronAPI.getLocalAgentConfig()
@@ -361,6 +373,39 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
     return result
   },
 
+  /** 项目命令规则：列表与文件路径都回写 store，设置区与审批卡共用同一份。 */
+  loadLocalAgentCommandRules: async (projectId) => {
+    try {
+      const result = await window.electronAPI.listLocalAgentCommandRules(projectId)
+      set({ localAgentCommandRules: result.rules, localAgentCommandRulesFile: result.file, localAgentCommandRulesProjectId: projectId })
+      return result.rules
+    } catch {
+      set({ localAgentCommandRules: [], localAgentCommandRulesProjectId: projectId })
+      return []
+    }
+  },
+
+  addLocalAgentCommandRules: async (projectId, rules) => {
+    const next = await window.electronAPI.addLocalAgentCommandRules(projectId, rules)
+    set((state) => ({ localAgentCommandRules: next, ...(state.localAgentCommandRulesProjectId === projectId ? {} : { localAgentCommandRulesProjectId: projectId }) }))
+    return next
+  },
+
+  removeLocalAgentCommandRule: async (projectId, pattern) => {
+    const next = await window.electronAPI.removeLocalAgentCommandRule(projectId, pattern)
+    set({ localAgentCommandRules: next })
+    return next
+  },
+
+  /** 用户点「不用了」：只丢掉这条 run 的建议，不写文件。 */
+  dismissLocalAgentCommandSuggestions: (runId) =>
+    set((state) => {
+      if (!(runId in state.localAgentCommandSuggestions)) return {}
+      const next = { ...state.localAgentCommandSuggestions }
+      delete next[runId]
+      return { localAgentCommandSuggestions: next }
+    }),
+
   applyLocalAgentEvent: (event) => {
     // 一轮跑完就重拉一次正在看的会话：改动明细只落在磁盘（状态事件只带 changeCount），
     // 不重拉的话对话末尾的改动大卡片要等下一次发送触发 loadLocalAgentThread 才补出来，
@@ -400,6 +445,12 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
             },
           },
         }
+      }
+      if (event.kind === 'command-rules-suggested') {
+        // 候选先攒在 store：等该 run 进入终态后，会话末尾的卡片才把选择交给用户。
+        const existing = state.localAgentCommandSuggestions[event.runId] ?? []
+        const items = existing.some((item) => item.pattern === event.item.pattern) ? existing : [...existing, event.item]
+        return items === existing ? {} : { localAgentCommandSuggestions: { ...state.localAgentCommandSuggestions, [event.runId]: items } }
       }
 
       if (event.kind === 'status') {

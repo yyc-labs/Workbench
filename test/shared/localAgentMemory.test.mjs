@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { buildMemoryIndex, buildMemorySection, MEMORY_DIR_IGNORE_CONTENT, parseMemoryDocument, projectMemoryFilePath, userMemoryFilePath } = loadTsModule('src/core/shared/localAgent/memory.ts')
+const { buildMemoryIndex, buildMemoryRecordsSection, buildMemorySection, buildMemoryUsageRules, MEMORY_DIR_IGNORE_CONTENT, parseMemoryDocument, projectMemoryFilePath, userMemoryFilePath } = loadTsModule('src/core/shared/localAgent/memory.ts')
 
 const DOC = `# 项目记忆
 
@@ -90,6 +90,29 @@ test('section always ships the write rules, even with zero entries', () => {
   assert.match(section, /read the file before acting on a memory/)
   assert.match(section, /project memory index \(0 entries\):\n- \(none\)/)
   assert.match(section, /user memory index \(0 entries\):\n- \(none\)/)
+})
+
+test('usage part of the memory section stays byte-identical across projects', () => {
+  const usage = buildMemoryUsageRules()
+  // 路径、索引一律不许出现：system 排在最前，任何一处变化都会连坐工具定义。
+  assert.doesNotMatch(usage, /D:\/work\/demo/)
+  assert.doesNotMatch(usage, /\.yworkbench/)
+  assert.doesNotMatch(usage, /memory index/)
+  assert.equal(usage, buildMemoryUsageRules())
+
+  // 位置与两份索引改在项目上下文段里。
+  const records = buildMemoryRecordsSection({ projectPath: 'D:/work/demo', homeDir: 'C:/Users/demo', projectEntries: [], userEntries: [] })
+  assert.match(records, /^- Project memory: D:\/work\/demo\/\.yworkbench\/memory\/MEMORY\.md/m)
+  assert.match(records, /project memory index \(0 entries\):\n- \(none\)/)
+  assert.match(records, /^- User memory \(all projects\): C:\/Users\/demo\/\.yworkbench\/agent-memory\/MEMORY\.md/m)
+  assert.match(records, /user memory index \(0 entries\):\n- \(none\)/)
+})
+
+// 单一入口仍把两段拼在一起：旧调用方不受影响。
+test('combined section keeps the usage rules before the records', () => {
+  const section = buildMemorySection({ projectPath: 'D:/work/demo', homeDir: 'C:/Users/demo', projectEntries: [], userEntries: [] })
+  assert.ok(section.indexOf('Writing: prefer memory_save') < section.indexOf('Project memory:'))
+  assert.ok(section.indexOf('Project memory:') < section.indexOf('user memory index'))
 })
 
 test('section labels each entry with its scope and reports omissions', () => {

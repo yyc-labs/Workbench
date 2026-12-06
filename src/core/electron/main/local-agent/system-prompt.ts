@@ -1,10 +1,10 @@
-import { type AgentExclusions, listDirectoryEntries, readTextState } from './file-ops'
-import { buildLocalAgentMemorySection } from './memory'
+import { buildMemoryUsageRules } from '../../../shared/localAgent/memory'
+import { readTextState } from './file-ops'
+import { buildLocalAgentMemoryRecordsSection } from './memory'
 import { readLocalAgentSkillCatalog } from './skills'
 import { buildLocalAgentToolPromptSection } from './tools/specs'
 
 const MAX_AGENTS_MD_CHARS = 16_000
-const MAX_OVERVIEW_ENTRIES = 200
 
 function normalizeAgentsMd(content: string | null | undefined): string | null {
   if (content === undefined || content === null) return null
@@ -27,58 +27,22 @@ export async function readProjectAgentsMd(projectPath: string): Promise<string |
   return null
 }
 
-/** 仓库概览：depth≤2 的条目 + manifest 识别，控制在几百行内，不做全仓遍历。 */
-async function buildProjectOverview(projectPath: string, exclusions: AgentExclusions): Promise<string | null> {
-  try {
-    const { entries, truncated } = await listDirectoryEntries(projectPath, '', 2, exclusions)
-    if (entries.length === 0) return null
-    const shown = entries.slice(0, MAX_OVERVIEW_ENTRIES)
-    const manifests = new Set(['package.json', 'go.mod', 'Cargo.toml', 'pyproject.toml', 'requirements.txt', 'pom.xml', 'build.gradle', 'deno.json', 'composer.json'])
-    const detected = shown.filter((entry) => !entry.endsWith('/') && manifests.has(entry.split('/').pop() ?? '')).map((entry) => entry.split('/').pop())
-    const lines = [`- ${shown.join('\n- ')}`]
-    if (truncated || entries.length > shown.length) lines.push(`… (${entries.length - shown.length} more entries; use list_files or search_text for the rest)`)
-    if (detected.length > 0) lines.push(`- detected manifests: ${[...new Set(detected)].join(', ')}`)
-    return lines.join('\n')
-  } catch {
-    return null
-  }
-}
-
-export async function buildLocalAgentSystemPrompt(
-  projectPath: string,
-  exclusions?: AgentExclusions,
-  shellLabel?: string,
-  options?: { supportsVision?: boolean; browserEnabled?: boolean; allowSubagent?: boolean; allowAskUser?: boolean; allowMainAgentTools?: boolean; skillsRoot?: string | null; agentsMdContent?: string | null },
-): Promise<string> {
-  // undefined = 重新读磁盘；null/空串 = 明确没有规则（重建快照时由调用方传入）。
-  const rules = options?.agentsMdContent !== undefined ? normalizeAgentsMd(options.agentsMdContent) : await readProjectAgentsMd(projectPath)
-  const overview = exclusions ? await buildProjectOverview(projectPath, exclusions) : null
+/**
+ * 构建会话的 system prompt。
+ *
+ * **它必须是项目无关的**：请求顺序是 `[system] → [tools] → [messages]`，缓存按 token 前缀匹配，
+ * 只要 system 里出现一处项目专属内容（项目根、记忆索引、AGENTS.md 规则），换项目时后面
+ * 5k+ token 的工具定义就会一起作废。项目专属值一律走 `buildLocalAgentProjectContext`。
+ */
+export async function buildLocalAgentSystemPrompt(shellLabel?: string, options?: { supportsVision?: boolean; browserEnabled?: boolean; allowSubagent?: boolean; allowAskUser?: boolean; allowMainAgentTools?: boolean; skillsRoot?: string | null }): Promise<string> {
   const supportsVision = options?.supportsVision === true
   const skills = await readLocalAgentSkillCatalog(options?.skillsRoot ?? null)
   const sections = [
     'You are the built-in coding agent of this desktop workspace. You operate inside a single project directory and complete the user request end-to-end.',
     '',
     'Workspace:',
-    `- Project root: ${projectPath}`,
     '- All file paths in tool calls are project-relative POSIX paths (for example src/app.ts). Absolute paths, drive letters and parent traversal are rejected.',
-    ...(shellLabel
-      ? [
-          '',
-          'Shell:',
-          shellLabel === 'bash (WSL)'
-            ? '- run_command executes in bash inside WSL (non-interactive, login shell). Use POSIX shell syntax.'
-            : '- run_command executes in PowerShell 7 (pwsh), non-interactive. Use PowerShell syntax: `;` or `&&` to chain commands, `$env:NAME=value` for environment variables, and PowerShell-native parameter style. Do not assume cmd.exe or Windows PowerShell 5.1-only syntax.',
-        ]
-      : []),
-    ...(skills.length > 0
-      ? [
-          '',
-          'Skills (bundled instruction packs, read on demand):',
-          '- Call read_skill with the matching id when the task clearly matches one of these; they are not project files.',
-          '- Read the skill entry (SKILL.md) first and follow it; load a reference file only when the skill points you to it.',
-          ...skills.map((skill) => `- ${skill.id}: ${skill.summary.en}`),
-        ]
-      : []),
+    '- The workspace root for this session is given in the fixed project context message that opens the conversation (right after these rules); read it there before the first file or command call.',
     '',
     '- Writes inside the project, the home directory or the system temp directory proceed directly; writes elsewhere (system directories, other drives) require user approval, and .git internals are limited to hooks/, info/, config and description. Never write into directories excluded by project settings. Do not print secrets or API keys.',
     '',
@@ -104,20 +68,57 @@ export async function buildLocalAgentSystemPrompt(
     '- When the task is complete, answer with a concise summary of what changed and any follow-up the user should know. Reply in the user’s language.',
     '- If you cannot complete a step, explain the blocker instead of silently stopping.',
   ]
-  // 记忆索引：项目记忆 + 用户记忆的标题清单。正文按需读文件，不进 system prompt。
-  // 放在 AGENTS.md 之前：项目规则优先于记忆，权威内容靠后。
-  sections.push('', await buildLocalAgentMemorySection(projectPath))
-  // 固定规则全部在前；项目自带的 AGENTS.md 快照放最后（会话内可能变化的内容尽量靠下）。
-  sections.push(
+  // 顺序即缓存：共享区（跨项目逐字节相同）在前，项目专属内容全部压到末尾。
+  // 在这之后插任何「跟项目有关」的字符串，都会让前面的规则区在换项目时一起作废。
+  if (skills.length > 0) {
+    sections.push(
+      '',
+      'Skills (bundled instruction packs, read on demand):',
+      '- Call read_skill with the matching id when the task clearly matches one of these; they are not project files.',
+      '- Read the skill entry (SKILL.md) first and follow it; load a reference file only when the skill points you to it.',
+      ...skills.map((skill) => `- ${skill.id}: ${skill.summary.en}`),
+    )
+  }
+  // shell 是「项目内恒定、跨项目可能变」（pwsh / WSL bash），因此放在共享区之尾、项目值之前。
+  if (shellLabel) {
+    sections.push(
+      '',
+      'Shell:',
+      shellLabel === 'bash (WSL)'
+        ? '- run_command executes in bash inside WSL (non-interactive, login shell). Use POSIX shell syntax.'
+        : '- run_command executes in PowerShell 7 (pwsh), non-interactive. Use PowerShell syntax: `;` or `&&` to chain commands, `$env:NAME=value` for environment variables, and PowerShell-native parameter style. Do not assume cmd.exe or Windows PowerShell 5.1-only syntax.',
+    )
+  }
+  // 记忆只有恒定的「怎么写」说明留在 system；两个文件位置与两份索引都在项目上下文消息里。
+  sections.push('', buildMemoryUsageRules())
+  return sections.join('\n')
+}
+
+/**
+ * 线程级冻结的「项目上下文」：记忆文件位置与索引、项目根、AGENTS.md 规则快照与更新语义。
+ *
+ * 它**不进 system prompt**：system 一定排在 tools 前面，把项目专属（或会随时间变的）内容
+ * 写在 system 里，换项目/改记忆时会连坐后面 5k+ token 的工具定义（实测：有 AGENTS.md 的项目首跳只有 34%）。
+ * 改为单独一条 user 消息插在 system 之后：system + tools 全程跨项目不变，缓存能吃到 ~99%。
+ *
+ * 内容由调用方在会话创建时冻结进 prompt.json 的 `locked.projectContext`，每轮原样重发；
+ * 每轮重新读盘会让记忆索引一变就断前缀。
+ */
+export async function buildLocalAgentProjectContext(projectPath: string, agentsMdContent?: string | null): Promise<string> {
+  // undefined = 重新读磁盘；null/空串 = 明确没有规则（重建快照时由调用方传入线程初始快照）。
+  const rules = agentsMdContent !== undefined ? normalizeAgentsMd(agentsMdContent) : await readProjectAgentsMd(projectPath)
+  const sections = [
+    '[App note] Fixed project context for this session. It is not a user instruction, and it does not change during the conversation.',
+    'This project:',
+    await buildLocalAgentMemoryRecordsSection(projectPath),
+    `- Workspace root: ${projectPath}`,
     '',
     'AGENTS.md updates:',
-    '- The AGENTS.md rules embedded in this system prompt are the snapshot taken when this conversation started.',
+    '- The AGENTS.md rules in this message are the snapshot taken when this conversation started.',
     '- Later user messages may carry an "AGENTS.md update" block. Treat it as authoritative project configuration: apply updates in order, and the latest version wins, including rules it removes.',
     '- Do not keep following a rule that a later update replaced or removed.',
-  )
-  if (rules) {
-    sections.push('', 'Project rules from AGENTS.md (follow them):', rules)
-  }
+  ]
+  if (rules) sections.push('', 'Project rules from AGENTS.md (follow them):', rules)
   return sections.join('\n')
 }
 

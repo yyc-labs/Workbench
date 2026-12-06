@@ -154,6 +154,8 @@ export interface ReactLoopOptions {
   getRetryConfig?: () => LocalAgentRetryConfig
   /** 请求级自动重连前通知（界面展示「Xs 后重连 k/N」并留审计）。 */
   onRetry?: (notice: { attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode }) => void
+  /** auto 模式下端点拒收 reasoning_content：交给主进程把该模型改写成「合并」并落盘，一次定死。 */
+  onReasoningReplayDowngrade?: (info: { modelId: string }) => void
   exclusions: AgentExclusions
   /** 本 run 固定的工具面：与 system prompt 同属一个能力组，主/备模型共用。 */
   tools: readonly OpenAiToolDefinition[]
@@ -168,6 +170,8 @@ export interface ReactLoopOptions {
   /** 随包 skills 根目录：read_skill 按需读取白名单技能。 */
   skillsRoot: string | null
   systemPrompt: string
+  /** 会话级冻结的项目上下文：作为独立一条 user 消息插在 system 之后，避免连坐 tools 的缓存前缀。 */
+  projectContext?: string
   userPrompt: string
   /** 撤销 / checkpoint 恢复提示：拼在本轮 user 消息开头，保持 system 前缀稳定。 */
   revertNotice?: string
@@ -236,20 +240,23 @@ function messageChars(message: LlmChatMessage): number {
  * 控制上下文体积：保留 system + 原始诉求，其余从尾部回填，且不从 tool 结果中间切断。
  * 丢弃以「整轮」为单位——切在半段思考中间比不给更糟，模型会读到一段没有结论的自言自语。
  */
-function trimMessages(messages: LlmChatMessage[], maxChars: number): LlmChatMessage[] {
-  if (messages.length <= 2) return messages
+function trimMessages(messages: LlmChatMessage[], maxChars: number, fixedPrefix = 1): LlmChatMessage[] {
+  // 固定头 = system（+ 冻结的项目上下文）+ 原始诉求；其余按整轮从尾部回填。
+  const headCount = Math.min(messages.length, fixedPrefix + 1)
+  if (messages.length <= headCount) return messages
   const total = messages.reduce((sum, message) => sum + messageChars(message), 0)
   if (total <= maxChars) return messages
-  let used = messageChars(messages[0]) + messageChars(messages[1])
-  let cut = 2
-  for (let index = messages.length - 1; index >= 2; index -= 1) {
+  let used = 0
+  for (let index = 0; index < headCount; index += 1) used += messageChars(messages[index])
+  let cut = headCount
+  for (let index = messages.length - 1; index >= headCount; index -= 1) {
     const next = used + messageChars(messages[index])
     if (next > maxChars) break
     used = next
     cut = index
   }
   while (cut < messages.length && messages[cut].role === 'tool') cut += 1
-  return [messages[0], messages[1], ...messages.slice(cut)]
+  return [...messages.slice(0, headCount), ...messages.slice(cut)]
 }
 
 function safeArgsPreview(name: string, raw: string): string {
@@ -419,12 +426,18 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   const userPrompt = userFileContext ? [options.userPrompt.trim(), userFileContext].filter(Boolean).join('\n\n') : options.userPrompt
   // 回退提示追加在本轮 user 消息末尾：用户原文、文件引用与历史消息的相对顺序都不变，system 前缀也不动。
   const requestPrompt = options.revertNotice?.trim() ? [userPrompt, options.revertNotice.trim()].filter((item) => item.trim()).join('\n\n') : userPrompt
-  const messages: LlmChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...sanitizePriorContext(options.priorMessages ?? []), { role: 'user', content: requestPrompt, ...(userImages.length ? { images: userImages } : {}) }]
+  // 冻结的项目上下文作为独立 user 消息紧跟 system：system 与 tools 因此全程跨项目一致，缓存才能吃满。
+  const projectContext = options.projectContext?.trim()
+  /** 固定前缀消息数（system [: 项目上下文]）：压缩与硬截断都必须原样保留。 */
+  const fixedPrefix = projectContext ? 2 : 1
+  const messages: LlmChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...(projectContext ? [{ role: 'user' as const, content: projectContext }] : []), ...sanitizePriorContext(options.priorMessages ?? []), { role: 'user', content: requestPrompt, ...(userImages.length ? { images: userImages } : {}) }]
   // 会话命名兜底只适用于主 Agent 的会话首轮：续聊已有历史（说明命名机会早过了），子 Agent 也不提供该工具。
   const canRemindThreadTitle = !options.priorMessages?.length && (options.subagentDepth ?? 0) === 0 && options.tools.some((tool) => tool.function.name === THREAD_TITLE_TOOL_NAME)
   let step = 0
   /** 最近一次主请求的真实输入用量：达到阈值时先压缩再发请求。 */
   let lastInputTokens: number | undefined
+  /** 上下文快照首个请求前只预写一次：运行中「查看上下文」就有本轮内容，收尾再覆盖为最终版。 */
+  let contextSnapshotSeeded = false
   /** 本次运行累计 token 用量（含缓存/推理），随运行记录落盘。 */
   let usageTotals: LocalAgentUsageSummary | undefined
   /** 子 Agent 的累计用量：只并入父 run 的成本展示，不进入父上下文。 */
@@ -477,14 +490,15 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   const maybeCompressContext = async (): Promise<void> => {
     if (!compression || lastInputTokens === undefined) return
     if (lastInputTokens < (contextBudget.usableTokens * compression.thresholdPercent) / 100) return
-    const plan = planContextCompression(messages.slice(1), { contextWindow: contextBudget.usableTokens, keepPercent: compression.keepPercent, imageTokens: imageTokenValue })
+    const plan = planContextCompression(messages.slice(fixedPrefix), { contextWindow: contextBudget.usableTokens, keepPercent: compression.keepPercent, imageTokens: imageTokenValue })
     if (!plan) return
     await options.journal('context.compress.start', { headMessages: plan.head.length, tailMessages: plan.tail.length, inputTokens: lastInputTokens })
     try {
       const response = await requestChatCompletion({ model: compression.model, messages: buildCompressionRequest(plan.head), tools: [], signal: options.signal, timeoutMs: 120_000, retry: options.getRetryConfig?.() })
       const summary = response.content.trim()
       if (!summary) return
-      messages.splice(0, messages.length, messages[0], buildSummaryMessage(summary), ...plan.tail)
+      // 固定前缀（system + 项目上下文）永远保留：压缩只能动历史，否则“我在哪个项目”会随摘要一起丢。
+      messages.splice(0, messages.length, ...messages.slice(0, fixedPrefix), buildSummaryMessage(summary), ...plan.tail)
       lastInputTokens = undefined
       if (response.usage) usageTotals = accumulateLocalAgentUsage(usageTotals, response.usage)
       await options.setStatus('running', {
@@ -561,10 +575,17 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       let lastToolName: string | undefined
       let previewEmits = 0
       let response: LlmChatResult
-      const requestMessages = trimMessages(messages, contextBudget.maxChars)
+      const requestMessages = trimMessages(messages, contextBudget.maxChars, fixedPrefix)
+      // 首个请求发出前先落一份本轮快照：运行中打开「查看上下文」看到的就是本轮已发出的输入，
+      // 不再只等收尾那份（会话首轮于是也没有空白期）。收尾的 finally 会用最终版覆盖同一路径。
+      if (!contextSnapshotSeeded) {
+        contextSnapshotSeeded = true
+        if (options.onContext) await options.onContext(requestMessages).catch(() => undefined)
+      }
       const hydratedMessages = await hydrateImages(requestMessages)
-      const historyTokens = requestMessages.slice(1, Math.max(1, requestMessages.length - 1)).reduce((sum, message) => sum + estimateMessageTokens(message, imageTokenValue), 0)
-      const systemPromptTokens = estimateTextTokens(requestMessages[0]?.content ?? '')
+      const historyTokens = requestMessages.slice(fixedPrefix, Math.max(fixedPrefix, requestMessages.length - 1)).reduce((sum, message) => sum + estimateMessageTokens(message, imageTokenValue), 0)
+      // 固定前缀（system + 项目上下文）都归到 systemPrompt 一栏，避免上下文拆分加起来对不上。
+      const systemPromptTokens = estimateTextTokens(requestMessages[0]?.content ?? '') + (projectContext ? estimateTextTokens(projectContext) : 0)
       const currentInputTokens = estimateTextTokens(requestPrompt)
       try {
         const issueRequest = (model: LocalAgentModelConfig) =>
@@ -574,6 +595,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             tools: options.tools,
             signal: options.signal,
             retry: options.getRetryConfig?.(),
+            onReasoningReplayDowngrade: (info) => options.onReasoningReplayDowngrade?.(info),
             onRetry: (notice) => {
               const errorCode = retryErrorCode(notice.status)
               // delayMs=0 表示等待结束、正在发起下一次请求：只更新界面，不重复记审计。
@@ -708,6 +730,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         streamMaxGapMs: response.streamMaxGapMs ?? 0,
         previewEmits,
         contextBreakdown,
+        // 历史思考到底按哪种方式发的：响应体能看出思考，但看不出传法，排这类问题全靠这一格。
+        reasoningWire: response.reasoningWire ?? null,
       })
       const totals = response.usage ? accumulateLocalAgentUsage(usageTotals, response.usage) : null
       if (response.usage) lastInputTokens = response.usage.inputTokens
@@ -860,6 +884,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
                   commandPolicy: policy.commandPolicy,
                   commandAllowPatterns: policy.commandAllowPatterns,
                   commandDenyPatterns: policy.commandDenyPatterns,
+                  commandProjectRules: policy.commandProjectRules ?? [],
                   exclusions: options.exclusions,
                   signal: options.signal,
                   shellLabel: options.shellLabel,
@@ -1098,7 +1123,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
     }
     if (options.onContext) {
       try {
-        await options.onContext(trimMessages(messages, contextBudget.maxChars))
+        await options.onContext(trimMessages(messages, contextBudget.maxChars, fixedPrefix))
       } catch {
         // context persistence is best-effort
       }

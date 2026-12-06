@@ -1,13 +1,16 @@
 import { ArrowLeft } from 'lucide-react'
 import { useI18n } from '../../i18n'
 import { SettingsLocalAgentPanel } from '../settings/SettingsLocalAgentPanel'
+import { AgentProjectCommandRulesPanel } from './AgentProjectCommandRulesPanel'
 
 type AgentSettingsPaneProps = {
   onBack: () => void
+  /** 当前项目：项目级命令免问规则只对本项目生效，必须按项目展示。 */
+  projectId: string | null
 }
 
 /** 在 Agent 页主内容区直接展示设置面板，不弹窗、不跳转路由。 */
-export function AgentSettingsPane({ onBack }: AgentSettingsPaneProps) {
+export function AgentSettingsPane({ onBack, projectId }: AgentSettingsPaneProps) {
   const { t } = useI18n()
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -20,6 +23,7 @@ export function AgentSettingsPane({ onBack }: AgentSettingsPaneProps) {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto w-full max-w-[880px]">
+          {projectId ? <AgentProjectCommandRulesPanel projectId={projectId} /> : null}
           <SettingsLocalAgentPanel />
         </div>
       </div>

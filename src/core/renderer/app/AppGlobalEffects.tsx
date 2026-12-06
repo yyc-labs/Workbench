@@ -21,6 +21,7 @@ import { GlobalProjectDropListener } from './GlobalProjectDropListener'
 import { RouteCatalogDialogHost } from './RouteCatalogDialog'
 import { TaskbarAttentionSync } from './TaskbarAttentionSync'
 import { TextInputContextMenuHost } from './TextInputContextMenuHost'
+import { TextSelectionContextMenuHost } from './TextSelectionContextMenuHost'
 import { resolveTheme } from './windowTitle'
 
 function ThemeSync() {
@@ -717,6 +718,7 @@ export function TerminalWindowEffects() {
       <RunTaskProgressListener />
       <RuntimeStateListener />
       <TextInputContextMenuHost />
+      <TextSelectionContextMenuHost />
     </>
   )
 }
@@ -752,6 +754,7 @@ export function AppGlobalEffects() {
       <TerminalCollectionShortcutListener />
       <GlobalProjectDropListener />
       <TextInputContextMenuHost />
+      <TextSelectionContextMenuHost />
       <GlobalRecentProjectsDrawerHost />
       <RouteCatalogDialogHost />
       <GlobalTitleTooltipBridge />

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { LocalAgentChatMessage, LocalAgentRunSummary } from '../../../shared/localAgent/types'
+import type { LocalAgentChatMessage, LocalAgentRunContextView, LocalAgentRunSummary } from '../../../shared/localAgent/types'
 import { ModalShell } from '../../components/ModalShell'
 import { useI18n } from '../../i18n'
 
@@ -43,12 +43,12 @@ function ContextMessagesSkeleton({ label }: { label: string }) {
 }
 
 export function AgentContextDialog({ open, onClose, summary }: AgentContextDialogProps) {
-  const { t } = useI18n()
-  const [messages, setMessages] = useState<LocalAgentChatMessage[]>([])
-  const [delivered, setDelivered] = useState(true)
+  const { t, formatDateTime } = useI18n()
+  const [loaded, setLoaded] = useState<{ runId: string; view: LocalAgentRunContextView } | null>(null)
   const [loading, setLoading] = useState(false)
   const projectId = summary?.projectId
   const runId = summary?.id
+  const status = summary?.status
 
   useEffect(() => {
     if (!open || !projectId || !runId) return
@@ -56,16 +56,12 @@ export function AgentContextDialog({ open, onClose, summary }: AgentContextDialo
     setLoading(true)
     window.electronAPI
       .getLocalAgentRunContext(projectId, runId)
-      .then((view) => {
+      .then((next) => {
         if (cancelled) return
-        setMessages(view.messages)
-        setDelivered(view.delivered)
+        setLoaded({ runId, view: next })
       })
       .catch(() => {
-        if (!cancelled) {
-          setMessages([])
-          setDelivered(true)
-        }
+        if (!cancelled) setLoaded({ runId, view: { messages: [], delivered: true, sourceRunId: null, sourceAt: null } })
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -73,25 +69,45 @@ export function AgentContextDialog({ open, onClose, summary }: AgentContextDialo
     return () => {
       cancelled = true
     }
-  }, [open, projectId, runId])
+    // status 参与依赖：运行结束时会写入完整快照，这里跟着再取一次，把「上一次」换成真正的本轮快照。
+  }, [open, projectId, runId, status])
 
+  // 数据按 runId 认账：换了 run 就视为没数据，骨架只在真正还没有本次内容时铺。
+  const view = loaded && loaded.runId === runId ? loaded.view : null
+  const messages = view?.messages ?? []
+  const delivered = view?.delivered ?? true
+  // 状态变化引起的重取只静默替换内容，弹窗不该跟着闪一下。
+  const firstLoad = loading && view === null
   const sent = summary?.sentMessages
   const total = summary?.totalMessages
-  const active = summary?.status === 'running' || summary?.status === 'waiting-approval'
+  const active = status === 'running' || status === 'waiting-approval' || status === 'retrying' || status === 'queued'
+  const fromPrevious = Boolean(view?.sourceRunId) && view?.sourceRunId !== runId
+  // 本轮预写的快照：运行中看到的是首个请求那份，收尾后会被最终版覆盖，提示一句免得以为只有这么点。
+  const showLiveNote = active && Boolean(view?.sourceRunId) && view?.sourceRunId === runId && messages.length > 0
 
   return (
     <ModalShell open={open} onClose={onClose} widthClassName="max-w-[860px]" ariaLabel={t('localAgent.contextView.title')}>
       <div className="flex h-[min(80vh,780px)] flex-col">
         <div className="border-b border-[color:var(--color-border)] px-5 py-4">
-          <h2 className="text-lg font-semibold tracking-[-0.02em] text-[color:var(--color-foreground)]">{t('localAgent.contextView.title')}</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-lg font-semibold tracking-[-0.02em] text-[color:var(--color-foreground)]">{t('localAgent.contextView.title')}</h2>
+            {fromPrevious ? <span className="rounded-full border border-[color:var(--color-warning)]/40 bg-[color:var(--color-warning)]/10 px-2 py-0.5 text-[10px] font-medium text-[color:var(--color-warning)]">{t('localAgent.contextView.previousBadge')}</span> : null}
+          </div>
           <p className="mt-1 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">
             {t('localAgent.contextView.hint')}
             {typeof sent === 'number' && typeof total === 'number' ? <span className={sent < total ? 'ml-1.5 text-[color:var(--color-warning)]' : 'ml-1.5'}>{t('localAgent.context.sentMessages', { sent: String(sent), total: String(total) })}</span> : null}
           </p>
-          {!loading && messages.length > 0 && !delivered ? <p className="mt-2 rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/30 px-3 py-2 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.contextView.undelivered')}</p> : null}
+          {fromPrevious && messages.length > 0 ? (
+            <p className="mt-2 rounded-[10px] border border-[color:var(--color-warning)]/30 bg-[color:var(--color-warning)]/10 px-3 py-2 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">
+              {active ? t('localAgent.contextView.previousRunning') : t('localAgent.contextView.previousMissing')}
+              {typeof view?.sourceAt === 'number' ? <span className="ml-1.5 tabular-nums">{formatDateTime(view.sourceAt)}</span> : null}
+            </p>
+          ) : null}
+          {showLiveNote ? <p className="mt-2 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.contextView.live')}</p> : null}
+          {messages.length > 0 && !delivered && !active ? <p className="mt-2 rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/30 px-3 py-2 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.contextView.undelivered')}</p> : null}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          {loading ? (
+          {firstLoad ? (
             <ContextMessagesSkeleton label={t('common.loading')} />
           ) : messages.length === 0 ? (
             <p className="py-8 text-center text-xs text-[color:var(--color-muted-foreground)]">{active ? t('localAgent.contextView.pending') : t('localAgent.contextView.empty')}</p>

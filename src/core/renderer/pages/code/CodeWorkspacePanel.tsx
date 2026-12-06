@@ -843,6 +843,7 @@ export function CodeWorkspacePanel({
     handleOpenSmartEmptyFile,
     handleOpenTreeNodeFolder,
     handleOpenTreeNodeTerminal,
+    handleOpenTreeNodeEmbeddedTerminal,
     handleSelectExcluded,
     handleSelectTreeFile,
     handleZipTreeNode,
@@ -1112,6 +1113,7 @@ export function CodeWorkspacePanel({
                 onOpenContentSearchResult={handleOpenContentSearchResult}
                 onOpenTreeNodeFolder={handleOpenTreeNodeFolder}
                 onOpenTreeNodeTerminal={handleOpenTreeNodeTerminal}
+                onOpenTreeNodeEmbeddedTerminal={handleOpenTreeNodeEmbeddedTerminal}
                 onSearchInTreeNodeFolder={handleSearchInFolder}
                 onReloadTree={handleReloadTree}
                 onSelectTreeFile={handleSelectTreeFile}
@@ -1253,6 +1255,7 @@ export function CodeWorkspacePanel({
           nodeKind={folderSearchContextMenuPayload.nodeKind}
           onOpenFolder={() => handleOpenTreeNodeFolder(folderSearchContextMenuPayload.relativePath, folderSearchContextMenuPayload.nodeKind)}
           onOpenTerminal={() => handleOpenTreeNodeTerminal(folderSearchContextMenuPayload.relativePath, folderSearchContextMenuPayload.nodeKind)}
+          onOpenTerminalEmbedded={() => handleOpenTreeNodeEmbeddedTerminal(folderSearchContextMenuPayload.relativePath, folderSearchContextMenuPayload.nodeKind)}
           onSearchInFolder={() => handleSearchInFolder(folderSearchContextMenuPayload.relativePath, folderSearchContextMenuPayload.nodeKind)}
           onCopyName={() => handleCopyTreeNodeName(folderSearchContextMenuPayload.nodeName)}
           onCopyRelativePath={() => handleCopyTreeNodeRelativePath(folderSearchContextMenuPayload.relativePath)}

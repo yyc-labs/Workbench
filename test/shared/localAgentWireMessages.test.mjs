@@ -29,6 +29,32 @@ test('openai wire messages turn the synthetic image message into content blocks 
   assert.equal(wire[0].imageData, undefined)
 })
 
+test('openai wire messages keep earlier thinking in its own field by default', () => {
+  const wire = buildWireMessages([
+    { role: 'assistant', content: '', reasoning: 'plan' },
+    { role: 'assistant', content: 'answer', reasoning: 'plan2' },
+    { role: 'assistant', content: 'plain' },
+  ])
+  assert.equal(wire[0].content, '')
+  assert.equal(wire[0].reasoning_content, 'plan')
+  assert.equal(wire[0].reasoning, undefined)
+  assert.equal(wire[1].content, 'answer')
+  assert.equal(wire[1].reasoning_content, 'plan2')
+  assert.equal(wire[2].reasoning_content, undefined)
+})
+
+test('reasoning_content is only carried on assistant turns', () => {
+  const wire = buildWireMessages([{ role: 'user', content: 'hi', reasoning: 'stray thinking' }])
+  assert.equal(wire[0].reasoning_content, undefined)
+  assert.equal(wire[0].content, 'hi')
+})
+
+test('drop mode leaves earlier thinking out of the request entirely', () => {
+  const wire = buildWireMessages([{ role: 'assistant', content: 'answer', reasoning: 'plan' }], 'drop')
+  assert.equal(wire[0].content, 'answer')
+  assert.equal(wire[0].reasoning_content, undefined)
+})
+
 test('anthropic keeps tool_result then merges the synthetic image into the same user turn', () => {
   const messages = [{ role: 'user', content: 'look at the logo' }, { role: 'assistant', content: ' ', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_image', arguments: '{"path":"logo.png"}' } }] }, { role: 'tool', tool_call_id: 'c1', content: '{"ok":true}' }, syntheticImageMessage()]
   const body = buildAnthropicRequest({ model: { id: 'm', name: 'm', protocol: 'anthropic_messages', baseUrl: '.', model: 'm' }, messages, tools: [], signal: new AbortController().signal })

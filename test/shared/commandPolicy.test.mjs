@@ -127,3 +127,35 @@ test('invalid regex rules are ignored', () => {
   assert.equal(auto('git status', { denyPatterns: ['[unclosed'] }).decision, 'auto')
   assert.equal(auto('gradle x', { allowPatterns: ['(unclosed'] }).decision, 'auto')
 })
+
+test('project command rules apply to a single command only, never to a chain', () => {
+  const projectRules = [{ pattern: '^rm\\b(?:\\s+-{1,2}[A-Za-z][\\w\\-.=/@:]*)*(?:\\s+tmps/out-dbg)$', level: 'dangerous', sample: '', createdAt: 1 }]
+  const single = auto('rm -rf tmps/out-dbg', { projectRules })
+  assert.equal(single.decision, 'auto')
+  assert.match(single.reason, /project-rule/)
+
+  const chained = auto('rm -rf tmps/out-dbg; rm -rf src', { projectRules })
+  assert.equal(chained.level, 'dangerous')
+  assert.equal(chained.decision, 'ask', 'a remembered rule must not approve the rest of the chain')
+
+  const otherPath = auto('rm -rf tmps/out-mem', { projectRules })
+  assert.equal(otherPath.decision, 'ask', 'another target is another command')
+})
+
+test('deleting a root, drive root, home or system path escalates to critical', () => {
+  const blocked = ['rm -rf /', 'rm -rf /*', 'rm -rf C:\\', 'rm -rf C:/*', 'rm -rf ~', 'rm -rf ~/*', 'rm -rf ..', 'rm -rf ./', 'rm -rf *', 'rm -rf *.*', 'rm -rf /etc', 'rm -rf /usr/', 'rm -rf /home/*', 'rm -rf C:\\Windows', 'rm -rf C:\\Users', 'del /f C:\\', 'rmdir /s /q /usr', 'Remove-Item -Recurse -Force C:\\Users']
+  for (const command of blocked) {
+    const result = auto(command)
+    assert.equal(result.level, 'critical', `${command} -> ${result.level}`)
+    assert.equal(result.decision, 'block', command)
+    assert.equal(auto(command, { policy: 'full' }).decision, 'block', `${command} in full mode`)
+    assert.equal(auto(command, { allowPatterns: ['.*'] }).decision, 'block', `${command} with allow rules`)
+  }
+
+  const stillDangerous = ['rm -rf tmps/out-dbg', 'rm -rf ./dist', 'rm -rf ../build', 'rm -rf /home/me/proj/node_modules', 'rm -rf /tmp/build', 'rm -rf tmps/*', 'Remove-Item -Recurse -Force tmps\\out']
+  for (const command of stillDangerous) {
+    const result = auto(command)
+    assert.equal(result.level, 'dangerous', `${command} -> ${result.level}`)
+    assert.equal(result.decision, 'ask', command)
+  }
+})

@@ -1,7 +1,14 @@
 import { AlertTriangle, ChevronRight, Files, Loader2, Minus, Plus, RefreshCw } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react'
+import type { ProjectFileNodeKind } from '../../../shared/types'
 import { Select, type SelectOption } from '../../components/ui/select'
+import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
+import { copyTextToClipboard } from '../../lib/clipboard'
+import { fileNameFromRelativePath, joinProjectPath } from '../../lib/projectPaths'
+import { useAppStore } from '../../stores/appStore'
+import { CodeTreeContextMenu } from '../code/CodeTreeContextMenu'
+import { normalizeRelativePathForCopy, removeRelativePathSlashes, resolveTreeNodeFolderPath } from '../code/code.pathActions'
 import { buildChangedFileTree, type ChangedFileTreeNode } from './detail.changedFileTree'
 import { formatGitBadgeCount, getChangeMeta } from './detail.gitOperations'
 import type { DetailGitSnapshot } from './detail.types'
@@ -10,6 +17,14 @@ import type { DetailGitSnapshot } from './detail.types'
 const FILE_TREE_CHUNK_SIZE = 200
 
 type GitChangedFile = DetailGitSnapshot['changedFiles'][number]
+
+type FileTreeContextTarget = {
+  x: number
+  y: number
+  nodeKind: ProjectFileNodeKind
+  nodeName: string
+  relativePath: string
+}
 
 type DetailAiCommitFileTreePanelProps = {
   activeFilePath: string | null
@@ -25,6 +40,10 @@ type DetailAiCommitFileTreePanelProps = {
   onSelectFile: (filePath: string) => void
   onSetAllFilesStaged: (stage: boolean) => Promise<void> | void
   onSetFileStaged: (file: GitChangedFile, stage: boolean) => Promise<void> | void
+  /** 工作树路径的根：快照 changedFiles.path 均相对于该仓库根。 */
+  repoRoot: string
+  /** 内置终端归属项目（右键「在内置终端中打开」用）。 */
+  projectId: string
   stagingFilePath: string | null
 }
 
@@ -76,6 +95,7 @@ function FileTreeFileRow({
   depth,
   file,
   lastViewed,
+  onContextMenu,
   onSelectFile,
   onSetFileStaged,
   rowRef,
@@ -86,6 +106,7 @@ function FileTreeFileRow({
   depth: number
   file: GitChangedFile
   lastViewed: boolean
+  onContextMenu: (event: ReactMouseEvent<HTMLDivElement>, file: GitChangedFile) => void
   onSelectFile: (filePath: string) => void
   onSetFileStaged: (file: GitChangedFile, stage: boolean) => Promise<void> | void
   rowRef: (element: HTMLDivElement | null) => void
@@ -102,6 +123,7 @@ function FileTreeFileRow({
     <div
       ref={rowRef}
       className={`group flex min-w-0 items-center gap-0.5 rounded-[8px] pr-0.5 transition-colors ${active ? 'bg-[color:var(--color-primary)]/10 text-[color:var(--color-primary)]' : lastViewed ? 'bg-[color:var(--color-primary)]/5 hover:bg-[color:var(--color-primary)]/10' : 'hover:bg-[color:var(--color-accent)]'}`}
+      onContextMenu={(event) => onContextMenu(event, file)}
     >
       <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 py-[5px] text-left" style={{ paddingLeft: depth * 12 + 6 }} onClick={() => onSelectFile(file.path)} title={file.originalPath ? `${file.path} ← ${file.originalPath}` : file.path}>
         <span className={`w-[13px] shrink-0 text-center font-mono text-[10.5px] font-semibold leading-5 ${CHANGE_CLASS[file.kind]}`} title={meta.label}>
@@ -152,10 +174,13 @@ export function DetailAiCommitFileTreePanel({
   onSelectFile,
   onSetAllFilesStaged,
   onSetFileStaged,
+  projectId,
+  repoRoot,
   stagingFilePath,
 }: DetailAiCommitFileTreePanelProps) {
   const { t } = useI18n()
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set())
+  const [contextTarget, setContextTarget] = useState<FileTreeContextTarget | null>(null)
   const tree = useMemo(() => buildChangedFileTree(changedFiles), [changedFiles])
   // 扁平化可见行（跳过折叠目录子树），配合 visibleCount 分块渲染，把快照到达时的单次长任务切碎。
   const rows = useMemo(() => {
@@ -211,6 +236,45 @@ export function DetailAiCommitFileTreePanel({
     })
   }
 
+  const openContextMenu = (event: ReactMouseEvent, relativePath: string, nodeKind: ProjectFileNodeKind) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setContextTarget({ x: event.clientX, y: event.clientY, nodeKind, nodeName: fileNameFromRelativePath(relativePath), relativePath })
+  }
+  const closeContextMenu = () => setContextTarget(null)
+
+  const copyWithToast = async (value: string) => {
+    const ok = await copyTextToClipboard(value)
+    if (ok) toast.success(t('codeFileTree.copiedToClipboard'))
+    else toast.error(t('codeFileTree.copyFailed'))
+  }
+
+  const handleOpenNodeFolder = async (relativePath: string, nodeKind: ProjectFileNodeKind) => {
+    const folderPath = resolveTreeNodeFolderPath(repoRoot, relativePath, nodeKind)
+    const revealPath = nodeKind === 'file' ? joinProjectPath(repoRoot, relativePath) : undefined
+    await window.electronAPI.openFolder(folderPath, revealPath)
+  }
+
+  const handleOpenNodeTerminal = async (relativePath: string, nodeKind: ProjectFileNodeKind) => {
+    await window.electronAPI.openPathTerminal(resolveTreeNodeFolderPath(repoRoot, relativePath, nodeKind))
+  }
+
+  const handleOpenNodeTerminalEmbedded = async (relativePath: string, nodeKind: ProjectFileNodeKind) => {
+    const folderPath = resolveTreeNodeFolderPath(repoRoot, relativePath, nodeKind)
+    const opened = await useAppStore.getState().addCollectionTerminal(projectId, folderPath)
+    if (!opened) toast.error(t('codeFileTree.terminalLaunchFailed'))
+  }
+
+  const handleCopyNodeFile = async (relativePath: string) => {
+    try {
+      const result = await window.electronAPI.copyProjectFileToClipboard(repoRoot, relativePath)
+      toast.success(t('codeFileTree.fileCopiedToClipboard', { name: result.name }))
+    } catch (error) {
+      const reason = error instanceof Error && error.message ? error.message : String(error)
+      toast.error(t('codeFileTree.fileClipboardFailed', { reason }))
+    }
+  }
+
   const hasMoreRows = rows.length > visibleCount
   useEffect(() => {
     if (!hasMoreRows) return
@@ -237,6 +301,7 @@ export function DetailAiCommitFileTreePanel({
           depth={depth}
           file={node.file}
           lastViewed={lastViewedFilePath === node.file.path && activeFilePath !== node.file.path}
+          onContextMenu={(event) => openContextMenu(event, node.file.path, 'file')}
           onSelectFile={onSelectFile}
           onSetFileStaged={onSetFileStaged}
           rowRef={(element) => {
@@ -250,7 +315,15 @@ export function DetailAiCommitFileTreePanel({
     const collapsed = collapsedDirs.has(node.path)
     return (
       <div key={`d:${node.path}`}>
-        <button type="button" className="flex w-full min-w-0 items-center gap-1 rounded-[8px] py-[4px] pr-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]" style={{ paddingLeft: depth * 12 + 6 }} onClick={() => toggleDir(node.path)} aria-expanded={!collapsed} title={node.path}>
+        <button
+          type="button"
+          className="flex w-full min-w-0 items-center gap-1 rounded-[8px] py-[4px] pr-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]"
+          style={{ paddingLeft: depth * 12 + 6 }}
+          onClick={() => toggleDir(node.path)}
+          onContextMenu={(event) => openContextMenu(event, node.path, 'directory')}
+          aria-expanded={!collapsed}
+          title={node.path}
+        >
           <ChevronRight className={`h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)] transition-transform ${collapsed ? '' : 'rotate-90'}`} />
           <span className="min-w-0 flex-1 truncate text-[12px] font-medium leading-5 text-[color:var(--color-foreground)]">{node.name}</span>
           <span className="shrink-0 font-mono text-[9.5px] text-[color:var(--color-muted-foreground)]">{node.fileCount}</span>
@@ -391,6 +464,24 @@ export function DetailAiCommitFileTreePanel({
           </div>
         )}
       </div>
+      {contextTarget ? (
+        <CodeTreeContextMenu
+          x={contextTarget.x}
+          y={contextTarget.y}
+          relativePath={contextTarget.relativePath}
+          nodeName={contextTarget.nodeName}
+          nodeKind={contextTarget.nodeKind}
+          onOpenFolder={() => void handleOpenNodeFolder(contextTarget.relativePath, contextTarget.nodeKind)}
+          onOpenTerminal={() => void handleOpenNodeTerminal(contextTarget.relativePath, contextTarget.nodeKind)}
+          onOpenTerminalEmbedded={() => void handleOpenNodeTerminalEmbedded(contextTarget.relativePath, contextTarget.nodeKind)}
+          onCopyName={() => void copyWithToast(contextTarget.nodeName)}
+          onCopyRelativePath={() => void copyWithToast(normalizeRelativePathForCopy(contextTarget.relativePath))}
+          onCopyAbsolutePath={() => void copyWithToast(joinProjectPath(repoRoot, contextTarget.relativePath))}
+          onCopyRelativePathWithoutSlashes={() => void copyWithToast(removeRelativePathSlashes(contextTarget.relativePath))}
+          onCopyFileToClipboard={contextTarget.nodeKind === 'file' ? () => void handleCopyNodeFile(contextTarget.relativePath) : undefined}
+          onClose={closeContextMenu}
+        />
+      ) : null}
     </div>
   )
 }

@@ -63,6 +63,7 @@ Transcript 模块负责导入、解析、持久化和浏览 AI 会话记录。�
 会话目录的**体积**同样是设计的一部分（长会话里上下文快照与逐次备份会无界增长）：
 
 - 上下文快照按 gzip 落盘（`contexts/<runId>.json.gz`）；每会话保留份数由设置项 `maxContextsPerThread` 控制（默认 12，`-1` = 不限），主进程与 worker 各自拿到配置后 `repository.setContextRetention()` 一次。读路径对旧版未压缩的 `.json` 继续兼容。
+- 快照在**首个请求发出前先预写一份**（react loop 里按轮只写一次），run 收尾（finally）时再覆盖成最终版：运行中打开「查看上下文」看到的就是本轮首个请求的输入，弹窗注明「结束后更新为最终版」，会话首轮也不会空白。预写仍可能不存在（排队中、worker 还没启动、首个请求前就失败），这时 `localAgentService.getRunContext` 退回同会话最近一份快照，并在返回值里用 `sourceRunId` 标出来源，弹窗据此打「上一次快照」标识（→ `AgentContextDialog`）。状态变化后弹窗会重新取一次，换成有本轮快照的那份。
 - 写前备份改为内容寻址：`backups/<runId>-<seq>.json` 只存指针（path + sha256），正文按 sha256 只存一份 `backups/blobs/<sha256>.gz`；同一文件反复修改或改回同样内容都不再重复占盘。
 - `runs/messages/events/changes` 四条追加日志在写入时跳过与上次内容完全相同的行（summary/消息指纹），不再重复落盘。
 - 设置页「磁盘占用」按分类（上下文/备份/日志/附件/子代理/其它）显示体积，并提供两个手动动作：**压实存储**（`repository.compactThreadStorage()`：旧版未压缩 context 就地转 gzip、上下文按份数回收、追加日志按「同键取最后一条」去重重写；重写前再 `stat` 一次，期间被追加过就放弃，写入侧靠 `.compact.lock` 让路）与**打开目录**。旧位置清除留下的 `<home>/.yworkbench/local-agent-backups/` 只做占用展示 + 跳转，删不删由用户决定。

@@ -10,7 +10,7 @@ function lockedSnapshot({ initial = 'A', systemPrompt = 'frozen-sys', toolsJson 
     version: 3,
     agentsMdInitialContent: initial,
     agentsMdInitialHash: `h(${initial})`,
-    locked: { groupKey: 'g1', systemPrompt, toolsJson, toolsHash: 't1', supportsVision: true, browserEnabled: true, allowSubagent: true, createdAt: 1 },
+    locked: { groupKey: 'g1', systemPrompt, toolsJson, toolsHash: 't1', projectContext: 'frozen-ctx', supportsVision: true, browserEnabled: true, allowSubagent: true, createdAt: 1 },
   }
 }
 
@@ -41,6 +41,8 @@ test('a locked snapshot is reused byte for byte', () => {
   assert.equal(decision.reason, 'reuse')
   assert.equal(decision.systemPrompt, 'frozen-sys')
   assert.equal(decision.toolsJson, '[{"type":"function","function":{"name":"read_file"}}]')
+  // 项目上下文跟 system / tools 一起复用；它不进 system，但必须与快照一字不差。
+  assert.equal(decision.projectContext, 'frozen-ctx')
   assert.equal(decision.updateBlock, undefined)
 })
 

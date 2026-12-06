@@ -2,6 +2,7 @@ import { Info, RefreshCw, Search, Settings, Sparkles, SquarePen, X } from 'lucid
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
+import { isValidCommandRulePattern, type LocalAgentCommandRule, suggestCommandRulePattern } from '../../../shared/localAgent/commandRules'
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
 import type { LocalAgentFileAttachment, LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import type { RequirementSummary } from '../../../shared/types/requirement'
@@ -48,10 +49,10 @@ import { AgentStatusPill } from './AgentStatusPill'
 import type { AgentTurnTimelineItem } from './AgentTurnTimeline'
 import type { AgentWorkspaceFilesFocusRequest } from './AgentWorkspaceFilesRail'
 import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
-import { appendEchoMessage, buildPendingEchoDetail, EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
+import { appendEchoMessage, buildPendingEchoDetail, EMPTY_COMMAND_SUGGESTIONS, EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
 import { useAgentRightRailTab } from './agentRailTab'
-import { useAgentComposerAttachments } from './useAgentComposerAttachments'
 import { selectThreadBrowserTabs, useAgentBrowserStatus } from './useAgentBrowserStatus'
+import { useAgentComposerAttachments } from './useAgentComposerAttachments'
 import { useAgentMessageSend } from './useAgentMessageSend'
 import { useAgentRequirements } from './useAgentRequirements'
 
@@ -126,6 +127,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const updateQueuedMessage = useAppStore((s) => s.updateLocalAgentQueuedMessage)
   const moveQueuedMessage = useAppStore((s) => s.moveLocalAgentQueuedMessage)
   const respondApproval = useAppStore((s) => s.respondApproval)
+  const addCommandRules = useAppStore((s) => s.addLocalAgentCommandRules)
+  const commandRuleSuggestions = useAppStore((s) => s.localAgentCommandSuggestions, shallow)
+  const dismissCommandRuleSuggestions = useAppStore((s) => s.dismissLocalAgentCommandSuggestions)
   const compressContext = useAppStore((s) => s.compressLocalAgentContext)
   const compressProgress = useAppStore((s) => s.localAgentCompressProgress)
   const undoRun = useAppStore((s) => s.undoLocalAgentRun)
@@ -619,9 +623,29 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const handleApprovalDecision = useCallback(
     async (approved: boolean, remember?: boolean, answers?: string[][], supplement?: string) => {
       if (!approval) return
+      // 危险命令勾「本项目以后不再询问」：勾选的是项目规则（不只本轮记忆），
+      // 所以先落规则再回应审批；写盘失败不影响本轮执行。
+      // 多段命令不落规则（记整串等于放行任意尾巴），suggestCommandRulePattern 会直接返回空串。
+      if (approved && remember && approval.danger && approval.kind === 'command') {
+        const projectId = approval.context?.projectId
+        const pattern = suggestCommandRulePattern(approval.command)
+        if (projectId && isValidCommandRulePattern(pattern)) {
+          await addCommandRules(projectId, [{ pattern, level: 'dangerous', sample: approval.command.trim(), createdAt: Date.now() }]).catch(() => undefined)
+        }
+      }
       await respondApproval(approval.id, approved, remember, answers, supplement)
     },
-    [approval, respondApproval],
+    [addCommandRules, approval, respondApproval],
+  )
+
+  /** 会话结束后的建议卡：把勾选的候选写进项目规则文件，并清掉这批建议。 */
+  const handleSaveCommandRules = useCallback(
+    async (runId: string, rules: LocalAgentCommandRule[]) => {
+      if (!chatProjectId || rules.length === 0) return
+      await addCommandRules(chatProjectId, rules).catch(() => undefined)
+      dismissCommandRuleSuggestions(runId)
+    },
+    [addCommandRules, chatProjectId, dismissCommandRuleSuggestions],
   )
 
   const refreshSelectedThread = useCallback(async () => {
@@ -1022,7 +1046,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
       <main className="flex min-w-0 flex-1 flex-col">
         {settingsOpen ? (
-          <AgentSettingsPane onBack={() => setSettingsOpen(false)} />
+          <AgentSettingsPane onBack={() => setSettingsOpen(false)} projectId={chatProjectId || null} />
         ) : isGlobal && demoDetail ? (
           <>
             <div className="flex items-center gap-2 border-b border-[color:var(--color-border)] px-6 py-3">
@@ -1117,6 +1141,15 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 onOpenAttachmentFile={handleOpenAttachmentFile}
                 railCollapsed={railCollapsed}
                 onEditUserMessage={handleEditUserMessage}
+                commandRuleSuggestions={displayDetail ? (commandRuleSuggestions[displayDetail.summary.id] ?? EMPTY_COMMAND_SUGGESTIONS) : EMPTY_COMMAND_SUGGESTIONS}
+                onSaveCommandRules={(rules) => {
+                  if (!displayDetail) return
+                  void handleSaveCommandRules(displayDetail.summary.id, rules)
+                }}
+                onDismissCommandRules={() => {
+                  if (!displayDetail) return
+                  dismissCommandRuleSuggestions(displayDetail.summary.id)
+                }}
               />
             </div>
             <div className="px-6 pb-6 pt-3">

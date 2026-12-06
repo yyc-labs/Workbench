@@ -1,11 +1,27 @@
 import type { ApprovalRequest } from '../approval/types'
 import { DEFAULT_LOCAL_AGENT_BROWSER_CONFIG, type LocalAgentBrowserConfig, normalizeLocalAgentBrowserConfig } from '../browserAgent/types'
 import type { AiGatewayProviderConfig } from '../types/gateway'
+import type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from './commandRules'
+
+export type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from './commandRules'
 
 /** 本地 Agent 模型协议：Phase 1 只接通 OpenAI Chat（DeepSeek 等兼容端点）。 */
 export type LocalAgentModelProtocol = 'openai_chat' | 'anthropic_messages'
 
 export type LocalAgentModelSource = 'manual' | 'import-gateway' | 'import-ai-commit'
+
+/**
+ * 历史思考内容（reasoning）怎么回传给上游：
+ * - field=按 reasoning_content 字段单独回传（默认）；正文保持干净，模型看得到自己的推理路径。
+ * - merge=并进正文一起发（老网关不认字段时的旧做法）。
+ * - auto=先按 field 发，被端点拒收就自动改成 merge，并把结果写回这份配置（一次定死）。
+ * - drop=历史里不带思考，最省 token，但模型看不到自己之前怎么推的。
+ * anthropic_messages 走 thinking blocks，不受这里影响。
+ */
+export type LocalAgentReasoningReplay = 'field' | 'merge' | 'auto' | 'drop'
+
+/** 未配置时的缺省值：按真实字段回传。 */
+export const DEFAULT_LOCAL_AGENT_REASONING_REPLAY: LocalAgentReasoningReplay = 'field'
 
 export interface LocalAgentModelConfig {
   id: string
@@ -20,6 +36,8 @@ export interface LocalAgentModelConfig {
   maxTokens?: number
   /** anthropic extended thinking（默认 off；openai 兼容端点忽略）。 */
   extendedThinking?: 'off' | 'enabled'
+  /** 历史思考内容的回传方式（缺省 field）；anthropic_messages 忽略此项。 */
+  reasoningReplay?: LocalAgentReasoningReplay
   /** 模型上下文窗口（tokens）；缺省用 DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW。 */
   contextWindow?: number
   /** 是否支持视觉输入（可读图片）；默认 false，按具体模型手动勾选，不按协议推断。 */
@@ -46,6 +64,11 @@ export interface LocalAgentCommandPolicySnapshot {
   commandPolicy: LocalAgentCommandPolicy
   commandAllowPatterns: string[]
   commandDenyPatterns: string[]
+  /**
+   * 项目级信任规则（`.yworkbench/local-agent/command-rules.json`）：
+   * 只在 auto 档把 parsed 的 dangerous 命令提升为自动执行；全局设置热更新时缺省表示「沿用 run 当前规则」。
+   */
+  commandProjectRules?: LocalAgentCommandRule[]
 }
 
 /** Agent 工具摘要等文案使用的语言（主进程已解析 system）。 */
@@ -269,7 +292,7 @@ export interface LocalAgentChatMessage {
   content: string
   /**
    * 模型本轮的思考内容。存进上下文是为了让它下一轮看得见自己的推理（否则只会读文件的那类模型会反复重查），
-   * 但发请求时才并入 content，界面正文不受影响。
+   * 但如何回传上游由模型配置的 reasoningReplay 决定（默认 reasoning_content 字段，界面正文不受影响）。
    */
   reasoning?: string
   /** anthropic extended thinking 原样块（带 signature 才回传；无 signature 仅界面展示）。 */
@@ -567,6 +590,11 @@ export type LocalAgentRunEvent =
   | { kind: 'retry'; projectId: string; runId: string; attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode }
   /** 手动压缩的摘要流式进度：只用于界面预览，不落盘。 */
   | { kind: 'compress-progress'; projectId: string; threadId: string; content: string }
+  /**
+   * 危险命令批准后的「以后不再询问」候选：先只推给界面攒着，等该 run 结束才在对话末尾提示保存，
+   * 这样选择出现在「对话结束后」，也不会打断正在跑的一轮。
+   */
+  | { kind: 'command-rules-suggested'; projectId: string; runId: string; threadId?: string; item: LocalAgentCommandSuggestion }
 
 /**
  * 内置 Agent 生命周期钩子事件：主进程侧（supervisor）在挂起审批与运行终态时发出，
@@ -704,6 +732,13 @@ export interface LocalAgentStorageCompactResult {
 export interface LocalAgentRunContextView {
   messages: LocalAgentChatMessage[]
   delivered: boolean
+  /**
+   * 快照实际来自哪一轮：本轮自己的快照在首个请求前就会预写（收尾时覆盖为最终版），
+   * 预写也会缺（排队中、worker 未启动、首个请求前就失败），这时退回同一会话最近一份可用快照，由本字段标出来源，界面据此显示「上一次」的标识。
+   */
+  sourceRunId?: string | null
+  /** 退回快照所属轮次的结束（未结束则为启动）时间，用于说明「上一次」是什么时候的。 */
+  sourceAt?: number | null
 }
 
 export type LocalAgentImportSource = 'gateway' | 'ai-commit'
@@ -864,6 +899,16 @@ function normalizeOptionalNumber(value: unknown, min: number, max: number): numb
   return Math.min(max, Math.max(min, Math.trunc(num)))
 }
 
+/** 未知值一律丢弃（缺省按 field 解析），避免配置里留下拼写错误却静默生效。 */
+function normalizeLocalAgentReasoningReplay(value: unknown): LocalAgentReasoningReplay | undefined {
+  return value === 'field' || value === 'merge' || value === 'auto' || value === 'drop' ? value : undefined
+}
+
+/** 模型实际使用的回传方式：auto 交给请求层逐步降级，其余原样返回；anthropic 不走这条路径。 */
+export function resolveLocalAgentReasoningReplay(model: Pick<LocalAgentModelConfig, 'reasoningReplay'>): LocalAgentReasoningReplay {
+  return model.reasoningReplay ?? DEFAULT_LOCAL_AGENT_REASONING_REPLAY
+}
+
 export function normalizeLocalAgentModel(value: unknown): LocalAgentModelConfig | null {
   if (!value || typeof value !== 'object') return null
   const record = value as Record<string, unknown>
@@ -883,6 +928,7 @@ export function normalizeLocalAgentModel(value: unknown): LocalAgentModelConfig 
     temperature: Number.isFinite(temperature) ? Math.min(2, Math.max(0, temperature)) : undefined,
     maxTokens: normalizeOptionalNumber(record.maxTokens, 1, 1_000_000),
     extendedThinking: record.extendedThinking === 'enabled' ? 'enabled' : undefined,
+    reasoningReplay: normalizeLocalAgentReasoningReplay(record.reasoningReplay),
     contextWindow: normalizeOptionalNumber(record.contextWindow, MIN_LOCAL_AGENT_CONTEXT_WINDOW, MAX_LOCAL_AGENT_CONTEXT_WINDOW),
     // 老配置没有该字段：按 false 迁移，不因为协议是 openai_chat 就假定支持视觉。
     supportsVision: record.supportsVision === true,

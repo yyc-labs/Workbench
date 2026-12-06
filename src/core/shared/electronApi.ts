@@ -346,6 +346,11 @@ export interface LocalAgentElectronApi {
   listLocalAgentQueued: (projectId: string) => Promise<string[]>
   removeLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
   promoteLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
+  /** 项目级命令免问规则：`{ rules, file }`，file 是项目内相对路径（界面展示）。 */
+  listLocalAgentCommandRules: (projectId: string) => Promise<{ rules: import('./localAgent/commandRules').LocalAgentCommandRule[]; file: string }>
+  /** 保存「以后不再询问」规则；返回保存后的完整列表。 */
+  addLocalAgentCommandRules: (projectId: string, rules: import('./localAgent/commandRules').LocalAgentCommandRule[]) => Promise<import('./localAgent/commandRules').LocalAgentCommandRule[]>
+  removeLocalAgentCommandRule: (projectId: string, pattern: string) => Promise<import('./localAgent/commandRules').LocalAgentCommandRule[]>
   compressLocalAgentContext: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentCompressResult>
   undoLocalAgentRun: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentUndoResult>
   getLocalAgentChangeDiff: (projectId: string, firstRunId: string, firstSeq: number, lastRunId: string, lastSeq: number) => Promise<import('./localAgent/types').LocalAgentChangeDiffResult>

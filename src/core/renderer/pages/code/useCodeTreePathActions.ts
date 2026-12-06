@@ -80,6 +80,15 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
     [projectPath],
   )
 
+  const handleOpenTreeNodeEmbeddedTerminal = useCallback(
+    async (relativePath: string, nodeKind: ProjectFileNodeKind) => {
+      const folderPath = resolveTreeNodeFolderPath(projectPath, relativePath, nodeKind)
+      const opened = await useAppStore.getState().addCollectionTerminal(projectId, folderPath)
+      if (!opened) toast.error(t('codeFileTree.terminalLaunchFailed'))
+    },
+    [projectId, projectPath, t],
+  )
+
   const copyWithToast = useCallback(
     async (value: string) => {
       const ok = await copyTextToClipboard(value)
@@ -481,6 +490,7 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
     handleOpenSmartEmptyFile,
     handleOpenTreeNodeFolder,
     handleOpenTreeNodeTerminal,
+    handleOpenTreeNodeEmbeddedTerminal,
     handleSelectExcluded,
     handleSelectTreeFile,
     handleZipTreeNode,

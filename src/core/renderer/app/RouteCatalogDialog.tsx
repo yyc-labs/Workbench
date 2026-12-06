@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, Code2, FileSearch, FileText, FolderOpen, GraduationCap, Home, type LucideIcon, Map, Route as RouteIcon, Search, Settings, X } from 'lucide-react'
+import { ArrowRight, Map as MapIcon, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import type { ProjectInfo } from '../../shared/types'
@@ -7,26 +7,8 @@ import { useI18n } from '../i18n'
 import { middleTruncatePath, projectDisplayName } from '../lib/projectDisplay'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
-import { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS, type Section } from '../pages/settings/settings.types'
 import { useAppStore } from '../stores/appStore'
-
-type RouteCatalogGroupId = 'base' | 'project' | 'settings'
-type RouteCatalogIconName = 'home' | 'learning' | 'preview' | 'project' | 'code' | 'ai' | 'transcript' | 'settings' | 'route'
-type ProjectPaneRoute = 'code' | 'aicommit' | 'transcript'
-
-type RouteCatalogEntry = {
-  id: string
-  groupId: RouteCatalogGroupId
-  icon: RouteCatalogIconName
-  label: string
-  pattern: string
-  description: string
-  targetPath: string | null
-  targetLabel?: string
-  disabledReason?: string
-  projectId?: string
-  preloadPane?: ProjectPaneRoute
-}
+import { buildRouteCatalogEntries, ROUTE_CATALOG_ICON_MAP, type RouteCatalogEntry, type RouteCatalogGroupId } from './appRoutes'
 
 type RouteCatalogGroup = {
   id: RouteCatalogGroupId
@@ -35,32 +17,6 @@ type RouteCatalogGroup = {
 }
 
 type RouteCatalogProject = Pick<ProjectInfo, 'id' | 'path' | 'name' | 'customName' | 'lastOpened'>
-
-const routeIconMap: Record<RouteCatalogIconName, LucideIcon> = {
-  home: Home,
-  learning: GraduationCap,
-  preview: FileSearch,
-  project: FolderOpen,
-  code: Code2,
-  ai: Bot,
-  transcript: FileText,
-  settings: Settings,
-  route: RouteIcon,
-}
-
-const settingsDescriptionKeyBySection: Record<Section, string> = {
-  general: 'common.routeCatalog.settingsDescriptions.general',
-  shortcuts: 'common.routeCatalog.settingsDescriptions.shortcuts',
-  agents: 'common.routeCatalog.settingsDescriptions.agents',
-  models: 'common.routeCatalog.settingsDescriptions.models',
-  features: 'common.routeCatalog.settingsDescriptions.features',
-  runtime: 'common.routeCatalog.settingsDescriptions.runtime',
-  transcripts: 'common.routeCatalog.settingsDescriptions.transcripts',
-  extensions: 'common.routeCatalog.settingsDescriptions.extensions',
-  data: 'common.routeCatalog.settingsDescriptions.data',
-  logs: 'common.routeCatalog.settingsDescriptions.logs',
-  about: 'common.routeCatalog.settingsDescriptions.about',
-}
 
 function resolveProjectForRoutes(projects: RouteCatalogProject[], currentProjectId: string | undefined): RouteCatalogProject | undefined {
   const currentProject = currentProjectId ? projects.find((project) => project.id === currentProjectId) : undefined
@@ -80,7 +36,7 @@ function normalizeSearchText(value: string): string {
 function RouteCatalogDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const location = useLocation()
   const navigate = useNavigate()
-  const { t, getSettingsSectionLabel } = useI18n()
+  const { t } = useI18n()
   const storeProjects = useAppStore((s) => s.projects)
   const projects = useMemo<RouteCatalogProject[]>(
     () =>
@@ -138,151 +94,16 @@ function RouteCatalogDialog({ open, onClose }: { open: boolean; onClose: () => v
     [t],
   )
 
-  const entries = useMemo<RouteCatalogEntry[]>(() => {
-    const projectId = routeProject?.id
-    const projectDisabledReason = projectId ? undefined : t('common.routeCatalog.noProjectHint')
-    const projectTargetLabel = routeProject ? targetProjectLabel : t('common.routeCatalog.noProjectTarget')
-    const projectPath = (suffix?: string) => (projectId ? `/project/${projectId}${suffix ? `/${suffix}` : ''}` : null)
-
-    const baseEntries: RouteCatalogEntry[] = [
-      {
-        id: 'home',
-        groupId: 'base',
-        icon: 'home',
-        label: t('common.routeCatalog.routes.homeLabel'),
-        pattern: '/',
-        description: t('common.routeCatalog.routes.homeDescription'),
-        targetPath: '/',
-      },
-      {
-        id: 'learning',
-        groupId: 'base',
-        icon: 'learning',
-        label: t('common.routeCatalog.routes.learningLabel'),
-        pattern: '/learning',
-        description: t('common.routeCatalog.routes.learningDescription'),
-        targetPath: '/learning',
-      },
-      {
-        id: 'preview',
-        groupId: 'base',
-        icon: 'preview',
-        label: t('common.routeCatalog.routes.previewLabel'),
-        pattern: '/preview',
-        description: t('common.routeCatalog.routes.previewDescription'),
-        targetPath: '/preview',
-      },
-    ]
-
-    const projectEntries: RouteCatalogEntry[] = [
-      {
-        id: 'project-default',
-        groupId: 'project',
-        icon: 'project',
-        label: t('common.routeCatalog.routes.projectDefaultLabel'),
-        pattern: '/project/:projectId',
-        description: t('common.routeCatalog.routes.projectDefaultDescription'),
-        targetPath: projectPath(),
-        targetLabel: projectTargetLabel,
-        disabledReason: projectDisabledReason,
-        projectId,
-        preloadPane: 'code',
-      },
-      {
-        id: 'project-code',
-        groupId: 'project',
-        icon: 'code',
-        label: t('common.routeCatalog.routes.projectCodeLabel'),
-        pattern: '/project/:projectId/code',
-        description: t('common.routeCatalog.routes.projectCodeDescription'),
-        targetPath: projectPath('code'),
-        targetLabel: projectTargetLabel,
-        disabledReason: projectDisabledReason,
-        projectId,
-        preloadPane: 'code',
-      },
-      {
-        id: 'project-aicommit',
-        groupId: 'project',
-        icon: 'ai',
-        label: t('common.routeCatalog.routes.projectAiCommitLabel'),
-        pattern: '/project/:projectId/aicommit',
-        description: t('common.routeCatalog.routes.projectAiCommitDescription'),
-        targetPath: projectPath('aicommit'),
-        targetLabel: projectTargetLabel,
-        disabledReason: projectDisabledReason,
-        projectId,
-        preloadPane: 'aicommit',
-      },
-      {
-        id: 'project-git-alias',
-        groupId: 'project',
-        icon: 'route',
-        label: t('common.routeCatalog.routes.projectGitAliasLabel'),
-        pattern: '/project/:projectId/git',
-        description: t('common.routeCatalog.routes.projectGitAliasDescription'),
-        targetPath: projectPath('git'),
-        targetLabel: projectTargetLabel,
-        disabledReason: projectDisabledReason,
-        projectId,
-        preloadPane: 'aicommit',
-      },
-      {
-        id: 'project-transcript',
-        groupId: 'project',
-        icon: 'transcript',
-        label: t('common.routeCatalog.routes.projectTranscriptLabel'),
-        pattern: '/project/:projectId/transcript',
-        description: t('common.routeCatalog.routes.projectTranscriptDescription'),
-        targetPath: projectPath('transcript'),
-        targetLabel: projectTargetLabel,
-        disabledReason: projectDisabledReason,
-        projectId,
-        preloadPane: 'transcript',
-      },
-    ]
-
-    const settingsEntries: RouteCatalogEntry[] = [
-      {
-        id: 'settings-default',
-        groupId: 'settings',
-        icon: 'settings',
-        label: t('common.routeCatalog.routes.settingsDefaultLabel'),
-        pattern: '/settings',
-        description: t('common.routeCatalog.routes.settingsDefaultDescription'),
-        targetPath: `/settings/${DEFAULT_SETTINGS_SECTION}`,
-      },
-      ...SETTINGS_SECTIONS.map((section) => ({
-        id: `settings-${section}`,
-        groupId: 'settings' as const,
-        icon: 'settings' as const,
-        label: getSettingsSectionLabel(section),
-        pattern: `/settings/${section}`,
-        description: t(settingsDescriptionKeyBySection[section]),
-        targetPath: `/settings/${section}`,
-      })),
-      {
-        id: 'settings-ai-runtime-alias',
-        groupId: 'settings',
-        icon: 'route',
-        label: t('common.routeCatalog.routes.settingsAiRuntimeAliasLabel'),
-        pattern: '/settings/ai-runtime',
-        description: t('common.routeCatalog.routes.settingsAiRuntimeAliasDescription'),
-        targetPath: '/settings/ai-runtime',
-      },
-      {
-        id: 'settings-codex-alias',
-        groupId: 'settings',
-        icon: 'route',
-        label: t('common.routeCatalog.routes.settingsCodexAliasLabel'),
-        pattern: '/settings/codex',
-        description: t('common.routeCatalog.routes.settingsCodexAliasDescription'),
-        targetPath: '/settings/codex',
-      },
-    ]
-
-    return [...baseEntries, ...projectEntries, ...settingsEntries]
-  }, [getSettingsSectionLabel, routeProject, t, targetProjectLabel])
+  const entries = useMemo<RouteCatalogEntry[]>(
+    () =>
+      buildRouteCatalogEntries({
+        t,
+        projectId: routeProject?.id,
+        projectTargetLabel: targetProjectLabel,
+        projectDisabledReason: routeProject ? undefined : t('common.routeCatalog.noProjectHint'),
+      }),
+    [routeProject, t, targetProjectLabel],
+  )
 
   const normalizedQuery = normalizeSearchText(query)
   const filteredEntries = useMemo(() => {
@@ -309,7 +130,7 @@ function RouteCatalogDialog({ open, onClose }: { open: boolean; onClose: () => v
       <div className="route-catalog-header">
         <div className="route-catalog-title-row">
           <div className="route-catalog-title-mark">
-            <Map className="h-5 w-5" strokeWidth={1.8} />
+            <MapIcon className="h-5 w-5" strokeWidth={1.8} />
           </div>
           <div className="min-w-0 flex-1">
             <div className="route-catalog-kicker">{t('common.routeCatalog.shortcutHint')}</div>
@@ -363,7 +184,7 @@ function RouteCatalogDialog({ open, onClose }: { open: boolean; onClose: () => v
 
               <div className="route-catalog-list">
                 {groupEntries.map((entry) => {
-                  const Icon = routeIconMap[entry.icon]
+                  const Icon = ROUTE_CATALOG_ICON_MAP[entry.icon]
                   const isCurrent = entry.targetPath === location.pathname
                   const isDisabled = !entry.targetPath
 
@@ -382,7 +203,7 @@ function RouteCatalogDialog({ open, onClose }: { open: boolean; onClose: () => v
                         {entry.targetLabel ? <span className="route-catalog-target">{entry.targetLabel}</span> : null}
                         {entry.disabledReason ? <span className="route-catalog-disabled-reason">{entry.disabledReason}</span> : null}
                       </span>
-                      <span className="route-catalog-item-action" aria-label={t('common.routeCatalog.openRoute')}>
+                      <span className="route-catalog-item-action" aria-hidden="true">
                         <ArrowRight className="h-4 w-4" strokeWidth={1.8} />
                       </span>
                     </button>
