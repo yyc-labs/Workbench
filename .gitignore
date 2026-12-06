@@ -40,6 +40,10 @@ script/clipboard-worker/bin/
 *.p12
 *.pfx
 
+# 内置 Agent 的本机数据：命令免问规则是「本机确认过」的信任记录，不跟着仓库走
+# （原子写会留下 .tmp 文件，所以整个目录都忽略）
+.yworkbench/local-agent/
+
 docs/*
 !docs/README.md
 !docs/images/

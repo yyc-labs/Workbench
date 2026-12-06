@@ -45,7 +45,7 @@ export type ToastOptions = {
 }
 
 export type ToastViewportProps = {
-  /** 通知挂载位置，默认右下角。 */
+  /** 通知挂载位置，默认左下角（右下角容易盖住对话正文与输入区）。 */
   position?: ToastViewportPosition
   /** 卡片默认尺寸，默认 md。 */
   size?: ToastSize
@@ -178,7 +178,7 @@ function resolvePositionStyle(position: ToastViewportPosition, offsetX: number, 
 }
 
 /** 全局通知渲染入口，挂载在应用根部（如 AppGlobalEffects）。位置、尺寸、颜色均可通过 props 配置。 */
-export function ToastViewport({ position = 'bottom-right', size = 'md', offset = DEFAULT_OFFSET, maxWidth = 380 }: ToastViewportProps) {
+export function ToastViewport({ position = 'bottom-left', size = 'md', offset = DEFAULT_OFFSET, maxWidth = 380 }: ToastViewportProps) {
   const { t } = useI18n()
   const [items, setItems] = React.useState<ToastItem[]>([])
   const positionRef = React.useRef<ToastViewportPosition>(position)

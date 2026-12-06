@@ -559,6 +559,8 @@ The first two passes are read-only. Every write is checked against the sha256 ca
         suggestionSafety: 'Root and drive-wide targets are never remembered, critical commands stay blocked, and a deny rule in settings still wins.',
         suggestionSave: 'Save {count} rule(s)',
         suggestionSkip: 'Not now',
+        toastTitle: 'This run approved {count} dangerous command(s) that can be remembered',
+        toastOpen: 'Review',
       },
       stats: {
         title: 'Run stats',
@@ -1409,6 +1411,8 @@ The first two passes are read-only. Every write is checked against the sha256 ca
         suggestionSafety: '删根/删盘目标不会记忆，critical 命令仍会拦截，设置里的 deny 规则依旧优先。',
         suggestionSave: '保存 {count} 条规则',
         suggestionSkip: '不用了',
+        toastTitle: '本轮有 {count} 条危险命令可以记住',
+        toastOpen: '查看',
       },
       stats: {
         title: '运行统计',

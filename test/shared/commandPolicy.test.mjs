@@ -128,15 +128,27 @@ test('invalid regex rules are ignored', () => {
   assert.equal(auto('gradle x', { allowPatterns: ['(unclosed'] }).decision, 'auto')
 })
 
-test('project command rules apply to a single command only, never to a chain', () => {
+test('project command rules apply per segment: a covered segment plus read-only ones runs', () => {
   const projectRules = [{ pattern: '^rm\\b(?:\\s+-{1,2}[A-Za-z][\\w\\-.=/@:]*)*(?:\\s+tmps/out-dbg)$', level: 'dangerous', sample: '', createdAt: 1 }]
   const single = auto('rm -rf tmps/out-dbg', { projectRules })
   assert.equal(single.decision, 'auto')
   assert.match(single.reason, /project-rule/)
 
-  const chained = auto('rm -rf tmps/out-dbg; rm -rf src', { projectRules })
-  assert.equal(chained.level, 'dangerous')
-  assert.equal(chained.decision, 'ask', 'a remembered rule must not approve the rest of the chain')
+  const covered = auto('rm -rf tmps/out-dbg; ls -la; git status', { projectRules })
+  assert.equal(covered.decision, 'auto', 'every segment is safe or covered by a rule')
+
+  const coveredLast = auto('ls -la; rm -rf tmps/out-dbg', { projectRules })
+  assert.equal(coveredLast.decision, 'auto')
+
+  const uncovered = auto('rm -rf tmps/out-dbg; rm -rf src', { projectRules })
+  assert.equal(uncovered.level, 'dangerous')
+  assert.equal(uncovered.decision, 'ask', 'an uncovered dangerous segment keeps the whole line in approval')
+
+  const denied = auto('rm -rf tmps/out-dbg; ls', { projectRules, denyPatterns: ['\\bls\\b'] })
+  assert.equal(denied.decision, 'ask', 'deny rules still pull a segment back to approval')
+
+  const blocked = auto('rm -rf tmps/out-dbg; rm -rf /', { projectRules })
+  assert.equal(blocked.decision, 'block', 'a critical segment blocks the whole line')
 
   const otherPath = auto('rm -rf tmps/out-mem', { projectRules })
   assert.equal(otherPath.decision, 'ask', 'another target is another command')
@@ -158,4 +170,31 @@ test('deleting a root, drive root, home or system path escalates to critical', (
     assert.equal(result.level, 'dangerous', `${command} -> ${result.level}`)
     assert.equal(result.decision, 'ask', command)
   }
+})
+
+test('shell wrappers and delete tools are classified by what they actually run', () => {
+  const dangerous = ['bash -c "rm -rf tmps/out"', "sh -c 'rm -rf /tmp/build'", 'pwsh -Command "Remove-Item -Recurse -Force tmps\\out"', 'cmd /c del /q tmps\\out.txt', 'npx rimraf tmps/out', 'rsync -a --delete build/ /mnt/backup/', 'robocopy C:\\src D:\\dst /MIR']
+  for (const command of dangerous) {
+    const result = auto(command)
+    assert.equal(result.level, 'dangerous', `${command} -> ${result.level}`)
+    assert.equal(result.decision, 'ask', command)
+  }
+
+  const blocked = ['bash -c "rm -rf /"', 'sh -c "rm -rf /"', 'pwsh -Command "Remove-Item -Recurse -Force C:\\Users"', 'cmd /c del /s /q C:\\', 'npx rimraf /', 'rsync -a --delete build/ /etc', 'robocopy C:\\src D:\\Users /MIR']
+  for (const command of blocked) {
+    const result = auto(command)
+    assert.equal(result.decision, 'block', `${command} -> ${result.decision} (${result.level})`)
+  }
+
+  assert.equal(auto('bash -c "npm test"').decision, 'auto', 'wrapped safe commands stay auto')
+  assert.equal(auto('bash scripts/build.sh').decision, 'auto', 'script files stay unparsed-but-mutable')
+
+  // 引用/转义把内层命令藏成解析不了的形状时，不猜：按 dangerous 审批（不是直接放行）。
+  const hidden = ['bash -c "bash -c \\"rm -rf /\\""', "bash -c 'bash -c 'rm -rf /''"]
+  for (const command of hidden) {
+    assert.equal(auto(command).decision, 'ask', `${command} -> ${auto(command).decision}`)
+  }
+
+  // 嵌套超过三层不继续递归，直接用 dangerous 兑底。
+  assert.equal(classifyAgentCommand('rm -rf /', 3).level, 'dangerous', 'depth guard degrades to approval instead of guessing')
 })

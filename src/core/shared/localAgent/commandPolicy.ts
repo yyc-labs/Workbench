@@ -148,8 +148,32 @@ function tokenizeSegment(segment: string): string[] {
 /** 会把目标直接删掉的可执行文件：目标危险性只对它们生效（其余命令不看路径）。 */
 const DELETE_EXECUTABLES = new Set(['rm', 'unlink', 'del', 'erase', 'rmdir', 'rd', 'remove-item', 'rimraf'])
 
+/** 包管理器运行时：`npx rimraf x` 与直接跑 `rimraf x` 是一回事，要解到真正的可执行文件再判。 */
+const PACKAGE_RUNNERS = new Set(['npx', 'pnpx', 'bunx'])
+
+/** shell 解释器：`-c` / `-Command` / `/c` 后面才是真正执行的命令。 */
+const POSIX_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'])
+const POWERSHELLS = new Set(['pwsh', 'powershell'])
+
+/** 内层命令无法可靠解析时，出现这些词就说明「真命令被藏在引号里」：按不可审计审批。 */
+const UNAUDITABLE_INNER = /(^|[\s'"(])(bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd|rm|del|erase|rmdir|rd|remove-item|rimraf)([\s'")]|$)/i
+
+/** 取 shell 的内联命令；没有内联开关返回 null（`bash script.sh` 这种脚本文件不看穿，内容不可审计）。 */
+function shellInlineCommand(exec: string, args: string[]): string | null {
+  const lower = args.map((token) => token.toLowerCase())
+  let index = -1
+  if (POSIX_SHELLS.has(exec)) index = lower.findIndex((token) => /^-[a-z]*c$/.test(token))
+  else if (POWERSHELLS.has(exec)) index = lower.findIndex((token) => token === '-c' || token === '-command' || token === '-co' || token === '--command')
+  else if (exec === 'cmd') index = lower.findIndex((token) => token === '/c' || token === '/k')
+  if (index < 0) return null
+  return args
+    .slice(index + 1)
+    .join(' ')
+    .trim()
+}
+
 /** 单个分段（一个可执行文件 + 参数）的等级。从严：未列入白名单的未知命令一律 mutating（auto 档需信任开关，ask 档照常审批）。 */
-function classifySegment(tokens: string[]): { level: AgentCommandRiskLevel; reason: string } {
+function classifySegment(tokens: string[], depth = 0): { level: AgentCommandRiskLevel; reason: string } {
   if (tokens.length === 0) return { level: 'safe', reason: 'empty-segment' }
   const exec = executableName(tokens[0])
   const args = tokens.slice(1).map(stripQuotes)
@@ -158,6 +182,27 @@ function classifySegment(tokens: string[]): { level: AgentCommandRiskLevel; reas
   // 开关比对不区分大小写：PowerShell 写 `-Recurse`、cmd 写 `/S`，指的都是同一个开关，
   // 大小写敏感会让 `Remove-Item -Recurse` / `rmdir /S /Q` 绕过删除分支被当成 mutating。
   const has = (...names: string[]) => names.some((name) => flags.some((flag) => flag.toLowerCase() === name.toLowerCase()))
+
+  // shell 包装：`bash -c` / `sh -c` / `pwsh -Command` / `cmd /c` 里包着的才是真正执行的命令，
+  // 分级必须看穿一层，否则 `bash -c "rm -rf /"` 会被当成「未知命令 → mutating」直接执行。
+  const wrapped = shellInlineCommand(exec, args)
+  if (wrapped !== null) {
+    if (!wrapped) return { level: 'mutating', reason: `shell-${exec}-empty` }
+    const inner = classifyAgentCommand(wrapped, depth + 1)
+    // 内层无法可靠解析、但文本里还提到解释器/删除类可执行文件：多半是引号与转义把真命令藏起来了
+    // （如 `bash -c "bash -c \\"rm -rf /\\""`），这种写法审计不了，按 dangerous 审批。
+    if (inner.level === 'mutating' && UNAUDITABLE_INNER.test(wrapped)) return { level: 'dangerous', reason: `shell-${exec}>unresolved-inner` }
+    return { level: inner.level, reason: `shell-${exec}>${inner.reason}` }
+  }
+
+  // 包管理器跑删除类二进制：`npx rimraf <目标>` 与直接 `rimraf` 同档，目标危险直接 critical。
+  if (PACKAGE_RUNNERS.has(exec)) {
+    const bin = positional[0]?.toLowerCase()
+    if (bin && DELETE_EXECUTABLES.has(bin)) {
+      if (positional.slice(1).some(isUnsafeDeleteTarget)) return { level: 'critical', reason: 'root-path-delete' }
+      return { level: 'dangerous', reason: `runner-${bin}` }
+    }
+  }
 
   // —— critical：需要提权或不可逆破坏整机/仓库之外目标，永不自动执行。
   if (['sudo', 'doas', 'runas', 'su'].includes(exec)) return { level: 'critical', reason: 'privilege-escalation' }
@@ -177,6 +222,19 @@ function classifySegment(tokens: string[]): { level: AgentCommandRiskLevel; reas
   if (exec === 'remove-item' && (has('-recurse', '-r') || positional.some((token) => /^[a-z]:\\?$|^\/$/i.test(token)))) {
     if (positional.some((token) => /^[a-z]:\\?$|^\/$/i.test(token))) return { level: 'critical', reason: 'root-path-delete' }
     return { level: 'dangerous', reason: 'recursive-delete' }
+  }
+
+  // 同步类删除：`rsync --delete`、`robocopy /MIR` 会把目标目录里「不该存在」的东西删掉，
+  // 与删除命令同档；目标是根/盘符根/系统目录时同样升到 critical。
+  if (exec === 'rsync' || exec === 'robocopy') {
+    const lowerArgs = args.map((token) => token.toLowerCase())
+    const syncDelete = exec === 'rsync' ? lowerArgs.some((token) => token === '--delete' || token.startsWith('--delete-') || token === '--remove-source-files') : lowerArgs.some((token) => token === '/mir' || token === '/purge')
+    if (syncDelete) {
+      // robocopy 的开关也长成 `/MIR`，不能当路径用。
+      const target = exec === 'robocopy' ? positional.filter((token) => !/^\/[a-zA-Z]+$/.test(token)).pop() : positional[positional.length - 1]
+      if (target && isUnsafeDeleteTarget(target)) return { level: 'critical', reason: 'root-path-delete' }
+      return { level: 'dangerous', reason: `${exec}-${exec === 'rsync' ? 'delete' : 'mirror'}` }
+    }
   }
 
   // —— dangerous：仓库/发布/进程层面的破坏性操作，永远弹审批（标红、禁 remember）。
@@ -294,9 +352,11 @@ function classifySegment(tokens: string[]): { level: AgentCommandRiskLevel; reas
   return { level: 'mutating', reason: `unknown-${exec || 'command'}` }
 }
 
-export function classifyAgentCommand(command: string): CommandClassification {
+export function classifyAgentCommand(command: string, depth = 0): CommandClassification {
   const raw = command.trim()
   if (!raw) return { level: 'safe', parsed: false, reason: 'empty-command' }
+  // shell 套 shell：最多看穿三层，更深一律按 dangerous 审批（不猜）。
+  if (depth > 2) return { level: 'dangerous', parsed: true, reason: 'nested-shell-depth' }
   // 解析不了的写法（变量展开/重定向/子 shell 等）：不做语法分级，但保留原文破坏性扫描。
   const unparsed = (reason: string): CommandClassification => {
     const scan = scanRawDestructive(raw)
@@ -318,7 +378,7 @@ export function classifyAgentCommand(command: string): CommandClassification {
   const reasons: string[] = []
   for (const segment of split.segments) {
     const tokens = tokenizeSegment(segment)
-    const result = classifySegment(tokens)
+    const result = classifySegment(tokens, depth)
     if (rank[result.level] > rank[level]) level = result.level
     reasons.push(result.reason)
     if (level === 'critical') break
@@ -351,16 +411,18 @@ function matchesAnyPattern(command: string, patterns: readonly string[] | undefi
  * - 用户 allow 只能把「parsed 且非 dangerous/critical」的审批提升到 auto；deny 可把 auto 降回审批；两者都不能触碰 critical。
  * - 项目规则（审批里选「本项目以后不再询问」留下的正则）可以在 auto 档把 parsed 的 dangerous 提升到 auto；
  *   同样不能触碰 critical，ask 档也仍然每次都问（ask 字面意思就是每次询问）。
+ * - 可解析的链式命令（`a; b`、`a && b`）逐段决策：每段各自查规则，全部分段都安全/已被规则覆盖才整条 auto；
+ *   任何一段没被覆盖就整条审批，任何一段 critical 整条拒绝。
  */
-export function resolveCommandDecision(input: CommandDecisionInput): CommandDecisionResult {
-  const classification = classifyAgentCommand(input.command)
+function decideSingleCommand(command: string, input: CommandDecisionInput): CommandDecisionResult {
+  const classification = classifyAgentCommand(command)
   const { level, parsed, reason } = classification
 
   if (level === 'critical') return { decision: 'block', level, reason }
 
-  const denyHit = matchesAnyPattern(input.command, input.denyPatterns)
+  const denyHit = matchesAnyPattern(command, input.denyPatterns)
   // 项目规则只认能可靠解析的命令：变量/重定向/子 shell 这类写法实际执行内容不可审计。
-  const projectRuleHit = denyHit || !parsed ? null : findProjectCommandRule(input.command, input.projectRules, level)
+  const projectRuleHit = denyHit || !parsed ? null : findProjectCommandRule(command, input.projectRules, level)
 
   let decision: AgentCommandDecision
   if (input.policy === 'full') {
@@ -374,7 +436,7 @@ export function resolveCommandDecision(input: CommandDecisionInput): CommandDeci
   }
   if (input.policy === 'full') return { decision, level, reason: decision === 'ask' ? `${reason};user-deny` : reason }
 
-  if (decision === 'ask' && !denyHit && parsed && (level === 'safe' || level === 'mutating') && matchesAnyPattern(input.command, input.allowPatterns)) {
+  if (decision === 'ask' && !denyHit && parsed && (level === 'safe' || level === 'mutating') && matchesAnyPattern(command, input.allowPatterns)) {
     return { decision: 'auto', level, reason: `${reason};user-allow` }
   }
   if (decision === 'auto' && denyHit) {
@@ -384,4 +446,33 @@ export function resolveCommandDecision(input: CommandDecisionInput): CommandDeci
     return { decision: 'auto', level, reason: `${reason};project-rule:${projectRuleHit.pattern}` }
   }
   return { decision, level, reason }
+}
+
+/**
+ * 执行决策入口：先对整条命令分级（critical 直接拒），可解析的链式命令再逐段各自决策。
+ * 逐段的意义：项目规则钉的是单段命令的目标参数（如「删掉 folders-demo/file3」），
+ * 只有每一段都安全或已被规则覆盖时，整条才自动执行——用户记的是那一条，不是任意尾巴。
+ */
+export function resolveCommandDecision(input: CommandDecisionInput): CommandDecisionResult {
+  const classification = classifyAgentCommand(input.command)
+  const { level, reason } = classification
+
+  if (level === 'critical') return { decision: 'block', level, reason }
+
+  // 只在整条命令可解析时拆段：`cat file | sh`、`a > b`、`rm -rf $DIR` 这类不可审计的写法仍按整串判。
+  if (classification.parsed) {
+    const split = parseCommandSegments(input.command.trim())
+    if (split.parsed && split.segments.length > 1) {
+      const reasons: string[] = []
+      let decision: AgentCommandDecision = 'auto'
+      for (const segment of split.segments) {
+        const result = decideSingleCommand(segment, input)
+        reasons.push(result.reason)
+        if (result.decision === 'block') return { decision: 'block', level, reason: result.reason }
+        if (result.decision === 'ask') decision = 'ask'
+      }
+      return { decision, level, reason: reasons.join('|') }
+    }
+  }
+  return decideSingleCommand(input.command, input)
 }

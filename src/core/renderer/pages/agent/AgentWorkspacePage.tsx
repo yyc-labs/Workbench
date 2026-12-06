@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { isValidCommandRulePattern, type LocalAgentCommandRule, suggestCommandRulePattern } from '../../../shared/localAgent/commandRules'
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
+import { isTerminalLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentFileAttachment, LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import type { RequirementSummary } from '../../../shared/types/requirement'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
@@ -33,6 +34,7 @@ import type { AgentApprovalPreset } from './AgentApprovalMode'
 import { AgentBrowserPill } from './AgentBrowserPill'
 import { AgentCapabilitiesDialog } from './AgentCapabilitiesDialog'
 import { AgentChangesDialog } from './AgentChangesDialog'
+import { AgentCommandRulesDialog } from './AgentCommandRulesDialog'
 import { AgentComposer } from './AgentComposer'
 import { AgentComposerDock } from './AgentComposerDock'
 import { AgentContextDialog } from './AgentContextDialog'
@@ -350,6 +352,25 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     onStarted: onRunStarted,
   })
   const displayDetail = appendEchoMessage(mergedDetail, echoMessage)
+  // 会话结束的免问建议不再占据对话流：落成左下角一条常驻 toast，点「查看」才在弹窗里逐条处理。
+  const displayRuleSuggestions = displayDetail ? (commandRuleSuggestions[displayDetail.summary.id] ?? EMPTY_COMMAND_SUGGESTIONS) : EMPTY_COMMAND_SUGGESTIONS
+  const [rulesDialogRunId, setRulesDialogRunId] = useState<string | null>(null)
+  // 已提示过的 runId：同一轮候选不会每次渲染都再弹一条 toast。
+  const rulesToastRunIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!displayDetail || !isTerminalLocalAgentStatus(displayDetail.summary.status)) return
+    const runId = displayDetail.summary.id
+    if (displayRuleSuggestions.length === 0 || rulesToastRunIdRef.current === runId) return
+    rulesToastRunIdRef.current = runId
+    toast.info(t('localAgent.commandRules.toastTitle', { count: displayRuleSuggestions.length }), {
+      durationMs: 0,
+      closable: false,
+      actions: [
+        { label: t('localAgent.commandRules.toastOpen'), variant: 'primary', onAction: () => setRulesDialogRunId(runId) },
+        { label: t('localAgent.commandRules.suggestionSkip'), onAction: () => dismissCommandRuleSuggestions(runId) },
+      ],
+    })
+  }, [displayDetail, displayRuleSuggestions, dismissCommandRuleSuggestions, t])
   const echoModel = config.models.find((item) => item.id === modelId)
   const pendingDetail = buildPendingEchoDetail(echoMessage, { projectId: chatProjectId, projectPath: chatProject?.path ?? '', modelId, modelName: echoModel?.name ?? '', model: echoModel?.model ?? '' })
   const approval = latestTurn ? (approvalRequests.find((request) => request.context?.runId === latestTurn.summary.id) ?? (approvalsLoaded ? null : (latestTurn.summary.pendingApproval ?? null))) : null
@@ -1141,15 +1162,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 onOpenAttachmentFile={handleOpenAttachmentFile}
                 railCollapsed={railCollapsed}
                 onEditUserMessage={handleEditUserMessage}
-                commandRuleSuggestions={displayDetail ? (commandRuleSuggestions[displayDetail.summary.id] ?? EMPTY_COMMAND_SUGGESTIONS) : EMPTY_COMMAND_SUGGESTIONS}
-                onSaveCommandRules={(rules) => {
-                  if (!displayDetail) return
-                  void handleSaveCommandRules(displayDetail.summary.id, rules)
-                }}
-                onDismissCommandRules={() => {
-                  if (!displayDetail) return
-                  dismissCommandRuleSuggestions(displayDetail.summary.id)
-                }}
               />
             </div>
             <div className="px-6 pb-6 pt-3">
@@ -1247,9 +1259,27 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
   const overlays = (
     <>
+      <AgentCommandRulesDialog
+        open={rulesDialogRunId !== null}
+        items={rulesDialogRunId ? (commandRuleSuggestions[rulesDialogRunId] ?? EMPTY_COMMAND_SUGGESTIONS) : EMPTY_COMMAND_SUGGESTIONS}
+        onSave={(rules) => {
+          if (rulesDialogRunId) void handleSaveCommandRules(rulesDialogRunId, rules)
+          rulesToastRunIdRef.current = rulesDialogRunId
+          setRulesDialogRunId(null)
+        }}
+        onDismiss={() => {
+          if (rulesDialogRunId) dismissCommandRuleSuggestions(rulesDialogRunId)
+          rulesToastRunIdRef.current = rulesDialogRunId
+          setRulesDialogRunId(null)
+        }}
+        onClose={() => {
+          // 关弹窗但没保存：候选还在 store 里，把 toast 放回来，别让它变成拿不到的死数据。
+          rulesToastRunIdRef.current = null
+          setRulesDialogRunId(null)
+        }}
+      />
       <AgentCapabilitiesDialog open={capabilitiesOpen} onClose={() => setCapabilitiesOpen(false)} onOpenSettings={() => void window.electronAPI.navigateMainWindow('/settings/hooks')} />
-      <AgentJournalDialog open={journalOpen} onClose={() => setJournalOpen(false)} entries={mergedDetail?.journal ?? []} />
-      <AgentContextDialog open={contextOpen} onClose={() => setContextOpen(false)} summary={mergedDetail?.summary ?? null} />
+      <AgentJournalDialog open={journalOpen} onClose={() => setJournalOpen(false)} entries={mergedDetail?.journal ?? []} /> <AgentContextDialog open={contextOpen} onClose={() => setContextOpen(false)} summary={mergedDetail?.summary ?? null} />
       <AgentRunStatsDialog open={statsOpen} onClose={() => setStatsOpen(false)} detail={mergedDetail} turns={activeTurns} />
       <AgentChangesDialog open={changesOpen} onClose={() => setChangesOpen(false)} changes={mergedDetail?.changes ?? []} />
       <ConfirmDialog

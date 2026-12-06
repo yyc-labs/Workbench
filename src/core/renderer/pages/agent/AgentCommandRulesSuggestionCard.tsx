@@ -10,6 +10,8 @@ type AgentCommandRulesSuggestionCardProps = {
   onSave: (rules: LocalAgentCommandRule[]) => void | Promise<void>
   /** 跳过：只丢掉本次建议，不写任何文件。 */
   onDismiss: () => void
+  /** 嵌在弹窗里时去掉自身卡片外壳（边框/背景/阴影/最大宽度），避免盒子套盒子。 */
+  frameless?: boolean
 }
 
 type Row = {
@@ -22,10 +24,11 @@ type Row = {
 
 /**
  * 会话结束后的「以后不再询问」建议卡：
- * 危险命令当时只能一条条批，跑完这一轮再把「要不要记成规则」交给用户，
- * 正则默认按「可执行文件 + 前置开关」推导，可逐条改写或取消。
+ * 危险命令当时只能一条条批，跑完这一轮再把「要不要记成规则」交给用户。
+ * 入口是左下角那条 toast 的「查看」，本卡片嵌在 `AgentCommandRulesDialog` 里（`frameless`）；
+ * 正则默认钉住目标参数，可逐条改写或取消。
  */
-export function AgentCommandRulesSuggestionCard({ items, onSave, onDismiss }: AgentCommandRulesSuggestionCardProps) {
+export function AgentCommandRulesSuggestionCard({ items, onSave, onDismiss, frameless = false }: AgentCommandRulesSuggestionCardProps) {
   const { t } = useI18n()
   const [rows, setRows] = useState<Row[]>(() => items.map((item, index) => ({ id: `suggestion-${index}`, command: item.command, pattern: item.pattern, enabled: true })))
   const [saving, setSaving] = useState(false)
@@ -47,8 +50,8 @@ export function AgentCommandRulesSuggestionCard({ items, onSave, onDismiss }: Ag
   }
 
   return (
-    <div className="mx-auto mt-3 w-full max-w-[780px] overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px]">
-      <div className="flex flex-col gap-2.5 px-4 py-3">
+    <div className={frameless ? 'flex w-full flex-col' : 'mx-auto mt-3 w-full max-w-[780px] overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px]'}>
+      <div className={frameless ? 'flex flex-col gap-2.5' : 'flex flex-col gap-2.5 px-4 py-3'}>
         <div className="flex min-w-0 items-center gap-2">
           <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-primary)]" strokeWidth={1.8} />
           <span className="shrink-0 text-xs font-semibold text-[color:var(--color-foreground)]">{t('localAgent.commandRules.suggestionTitle')}</span>
