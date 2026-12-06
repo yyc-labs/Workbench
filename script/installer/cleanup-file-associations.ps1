@@ -33,6 +33,10 @@ $LegacyPrefixes = @('Workbench.')
 $LegacyGenericProgIds = @('Markdown Document', 'Text File', 'Config File', 'Stylesheet', 'Source Code')
 # 安装器合法注册的双击默认类型：维护模式不动它们的 (默认) 值。
 $KeepDefaultExtensions = @('md', 'markdown', 'mdx', 'mdc', 'yscene')
+# 安装器 fileAssociations 写的类型级 ProgID（与 electron-builder.yml 一致）：维护模式同样不删。
+# 运行时只重建 yyc.workbench.preview.*，这三个删了不会有人补写，只会把 (默认) 值变成悬空引用：
+# 图标回落、双击报错，表现为「装完图标正常，启动一次就消失」。卸载模式照旧一并清掉。
+$KeepMaintenanceProgIds = @('yyc.workbench.markdown', 'yyc.workbench.markdown-preview', 'yyc.workbench.yscene')
 
 $script:removedDefaults = 0
 $script:removedProgIds = 0
@@ -159,6 +163,7 @@ foreach ($extensionKey in $extensionKeys) {
 # 3) 删除本应用写过的 ProgID 键（放在最后：前面的步骤要靠它判定归属）。
 foreach ($classKey in $classKeys) {
   if ($classKey.PSChildName.StartsWith('.')) { continue }
+  if ((-not $Uninstall) -and ($KeepMaintenanceProgIds -contains $classKey.PSChildName)) { continue }
   if (Test-OwnedProgId $classKey.PSChildName) {
     Remove-Item -LiteralPath $classKey.PSPath -Recurse -Force -ErrorAction SilentlyContinue
     $script:removedProgIds += 1

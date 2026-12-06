@@ -62,6 +62,9 @@
   `shell\open\command` 指向 `Workbench.exe`
 - 删除 ProgID 之**前**必须先处理 `.ext` 的 `(默认)` 值，否则会留下指向已删除 ProgID 的悬空关联
 - 维护模式保留安装器注册的默认关联（`md` / `markdown` / `mdx` / `mdc` / `yscene`）；
+  **保留的是「`(默认)` 值 + ProgID 键」整套**——只护默认值不护 ProgID，`.md` 会变成指向已删键的
+  悬空关联，图标回落、双击报错（1.0.90 实际踩坑：装完图标正常，启动一次维护后被 Typora 接管）。
+  清单在脚本的 `$KeepMaintenanceProgIds`，必须与 `electron-builder.yml` 的 `fileAssociations[].name` 一致；
   **卸载模式必须一并清掉它们**，否则卸载后双击 `.md` 会指向已删除的 ProgID 而报错
 - 卸载时还要删掉 `file-associations.v1.json`（`-ManifestPath` 参数）：安装器是先卸载再安装，
   清单如果留着，新版本会误以为注册表仍然完整（同版本修复安装就会漏注册）
@@ -203,6 +206,7 @@
 - [ ] 新后缀在 `icon/file-types/manifest.json` 里有对应 ico（重跑生成脚本 +
       `test/electron/file-type-icons.test.mjs` 会同时校验派生一致、尺寸齐全、无孤儿文件）
 - [ ] 写注册表的路径有对应的清理逻辑（卸载 / 清单缩小 / 改前缀）
+- [ ] 维护模式没有删掉安装器的类型级 ProgID（`$KeepMaintenanceProgIds` 与 `fileAssociations[].name` 对齐）
 - [ ] 卸载模式把安装器注册的默认关联也清掉了（不能只清维护模式）
 - [ ] 版本变化会触发重注册（安装器会先跑旧版卸载器，注册表会被清空）
 - [ ] 清除密钥能真正生效（加密库里有对应删除逻辑，不是只清 config.json）

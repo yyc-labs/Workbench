@@ -23,6 +23,10 @@ export interface AgentLaunchTemplate {
   autoApproveArgs?: string[]
   /** 续聊参数模板，含 `{sessionId}` 占位；缺省表示不支持一键续聊。 */
   resumeArgs?: string[]
+  /** 无头（非交互）一次性调用参数模板，含 `{prompt}` 占位（stdin 模式则不含）；供 AI 提交这类「把 CLI 当推理 API」的链路使用。 */
+  printArgs?: string[]
+  /** 无头调用时提示词走 stdin 而不是 argv：Windows 下 npm 的 .cmd 垫片不能安全承载多行 argv。 */
+  printStdin?: boolean
 }
 
 /**
@@ -30,18 +34,20 @@ export interface AgentLaunchTemplate {
  * 表里没有的 agent（如仅桌面端的 workbuddy）= 没有命令行入口，不进派发目录，也不参与自动拉起。
  */
 export const BUILTIN_AGENT_LAUNCH_TEMPLATES: Readonly<Record<string, AgentLaunchTemplate>> = {
-  claude: { binary: 'claude', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER] },
-  codebuddy: { binary: 'codebuddy', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['-y'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER] },
+  claude: { binary: 'claude', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER], printArgs: ['-p'], printStdin: true },
+  codebuddy: { binary: 'codebuddy', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['-y'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER], printArgs: ['-p'], printStdin: true },
   codex: {
     binary: 'codex',
     args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER],
     autoApproveArgs: ['--ask-for-approval', 'never', '--sandbox', 'workspace-write'],
     resumeArgs: ['resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER],
+    printArgs: ['exec'],
+    printStdin: true,
   },
-  qodercli: { binary: 'qodercli', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER] },
-  'qodercli-cn': { binary: 'qodercli-cn', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER] },
-  grok: { binary: 'grok', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--always-approve'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER] },
-  opencode: { binary: 'opencode', args: ['run', AGENT_LAUNCH_PROMPT_PLACEHOLDER] },
+  qodercli: { binary: 'qodercli', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER], printArgs: ['-p'], printStdin: true },
+  'qodercli-cn': { binary: 'qodercli-cn', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER], printArgs: ['-p'], printStdin: true },
+  grok: { binary: 'grok', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--always-approve'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER], printArgs: ['-p', AGENT_LAUNCH_PROMPT_PLACEHOLDER] },
+  opencode: { binary: 'opencode', args: ['run', AGENT_LAUNCH_PROMPT_PLACEHOLDER], printArgs: ['run', AGENT_LAUNCH_PROMPT_PLACEHOLDER] },
 }
 
 /** 内置拉起模板的展示顺序（表插入序），界面列 agent 时用它而不是再抄一份名单。 */

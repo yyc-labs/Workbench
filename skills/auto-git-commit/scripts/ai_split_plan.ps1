@@ -4,11 +4,15 @@ param(
   [switch]$UseAi,
   [ValidateRange(1, 12)]
   [int]$MaxBatches = 4,
-  [ValidateRange(1, 20)]
-  [int]$MaxBullets = 8,
+  [ValidateRange(0, 20)]
+  [int]$MaxBullets = 0,
   [string]$ApiBaseUrl = '',
   [string]$ApiKey = '',
   [string]$Model = '',
+  [string]$AppConfig = '',
+  [string]$Channel = '',
+  [string]$Agent = '',
+  [string]$AgentModel = '',
   [string]$OutputPath = ''
 )
 
@@ -24,6 +28,9 @@ $env:LANG = 'C.UTF-8'
 $env:LC_ALL = 'C.UTF-8'
 $env:GIT_PAGER = 'cat'
 $env:GIT_CONFIG_PARAMETERS = "'i18n.commitEncoding=utf-8' 'i18n.logOutputEncoding=utf-8' 'core.quotepath=false'"
+
+# App「Auto Commit」配置（模型 profile / 本地 Agent 通道）与同口径的密钥解密。
+. (Join-Path $PSScriptRoot 'ai_commit_config.ps1')
 
 function Write-Step([string]$Message) {
   Write-Host ("[split-plan] " + $Message)
@@ -79,24 +86,6 @@ function Resolve-AiEndpoint([string]$Value, [string]$Kind) {
     Url = ($root.TrimEnd('/') + $suffix)
     Root = $root
   }
-}
-
-function Resolve-AiBaseUrl([string]$Value) {
-  return (Resolve-AiEndpoint -Value $Value -Kind 'chat').Url
-}
-
-function Resolve-AiKey([string]$Value) {
-  $raw = Normalize-String $Value
-  if ($raw) { return $raw }
-  return Normalize-String $env:AI_COMMIT_API_KEY
-}
-
-function Resolve-AiModel([string]$Value) {
-  $raw = Normalize-String $Value
-  if ($raw) { return $raw }
-  $envModel = Normalize-String $env:AI_COMMIT_MODEL
-  if ($envModel) { return $envModel }
-  return 'gpt-4o-mini'
 }
 
 function Resolve-MaxBullets([int]$CliValue) {
@@ -778,31 +767,53 @@ $statText = (git diff --cached --stat | Out-String).Trim()
 
 $plan = $null
 if ($UseAi) {
-  $apiKey = Resolve-AiKey $ApiKey
-  if (-not $apiKey) {
-    throw 'AI split enabled but no API key provided.'
-  } else {
-    try {
-      $model = Resolve-AiModel $Model
-      Write-Ai ("model=" + $model)
+  $settings = Resolve-AiCommitSettings -ExplicitConfigPath $AppConfig -ApiBaseUrl $ApiBaseUrl -ApiKey $ApiKey -Model $Model -Channel $Channel -Agent $Agent -AgentModel $AgentModel -MaxBullets $MaxBullets -Log { param($message) Write-Ai $message }
+  $resolvedMaxBullets = [int]$settings.MaxBullets
+  Write-Ai ('channel=' + [string]$settings.Channel + ' source=' + [string]$settings.Source)
+  try {
+    $userPrompt = New-AiSplitPrompt -Files $filesText -Stat $statText -BatchLimit $MaxBatches -BulletLimit $resolvedMaxBullets
+    $instruction = 'You are a senior engineer. Output JSON only. Every textual field must be Simplified Chinese.'
+    $contentRaw = ''
 
-      $userPrompt = New-AiSplitPrompt -Files $filesText -Stat $statText -BatchLimit $MaxBatches -BulletLimit $resolvedMaxBullets
-      $instruction = 'You are a senior engineer. Output JSON only. Every textual field must be Simplified Chinese.'
-      $configuredEndpointKind = Get-AiConfiguredEndpointKind $ApiBaseUrl
+    if ([string]$settings.Channel -eq 'agent') {
+      Write-Ai ('agent=' + [string]$settings.Agent)
+      if ($settings.AgentModel) { Write-Ai ('agent model=' + [string]$settings.AgentModel) }
+      $agentPrompt = $instruction + "`n`n" + $userPrompt
+      $agentResult = Invoke-AiCommitAgentGeneration -Agent ([string]$settings.Agent) -AgentModel ([string]$settings.AgentModel) -Prompt $agentPrompt
+      $contentRaw = Normalize-String (Get-AiCommitAgentContent $agentResult)
+      if (-not $contentRaw) {
+        if ($agentResult.TimedOut) { throw 'Local agent timed out before returning a split plan.' }
+        $detail = Normalize-String ([string]$agentResult.Stderr)
+        if ($detail) { throw ('Local agent returned no split plan: ' + (Limit-Text $detail 400)) }
+        throw ('Local agent returned no split plan (exit code ' + [string]$agentResult.ExitCode + ').')
+      }
+      if ($agentResult.ExitCode -ne 0) {
+        Write-Ai ('local agent exited with code ' + [string]$agentResult.ExitCode + ', attempting to parse its output')
+      }
+    } else {
+      $apiKey = [string]$settings.ApiKey
+      if (-not $apiKey) {
+        throw 'AI split enabled but no API key: configure an Auto Commit profile in the App, or pass -ApiKey / AI_COMMIT_API_KEY.'
+      }
+
+      $model = [string]$settings.Model
+      Write-Ai ("model=" + $model)
+      $apiBaseUrl = [string]$settings.ApiBaseUrl
+      $configuredEndpointKind = Get-AiConfiguredEndpointKind $apiBaseUrl
       $isGpt5Like = Test-Gpt5LikeModel $model
       $attempts = New-Object System.Collections.Generic.List[object]
 
       if ($configuredEndpointKind -eq 'responses') {
-        $null = $attempts.Add((New-AiResponsesAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -Name 'responses-primary'))
+        $null = $attempts.Add((New-AiResponsesAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -Name 'responses-primary'))
         if ($isGpt5Like) {
-          $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $true -IncludeTemperature $false -Name 'chat-developer-fallback'))
-          $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $false -IncludeTemperature $true -Name 'chat-system-fallback'))
+          $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $true -IncludeTemperature $false -Name 'chat-developer-fallback'))
+          $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $false -IncludeTemperature $true -Name 'chat-system-fallback'))
         }
       } else {
-        $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $false -IncludeTemperature $true -Name 'chat-system-primary'))
+        $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $false -IncludeTemperature $true -Name 'chat-system-primary'))
         if ($isGpt5Like) {
-          $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $true -IncludeTemperature $false -Name 'chat-developer-fallback'))
-          $null = $attempts.Add((New-AiResponsesAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -Name 'responses-fallback'))
+          $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $true -IncludeTemperature $false -Name 'chat-developer-fallback'))
+          $null = $attempts.Add((New-AiResponsesAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -Name 'responses-fallback'))
         }
       }
 
@@ -814,7 +825,6 @@ if ($UseAi) {
         Authorization = ("Bearer " + $apiKey)
       }
 
-      $contentRaw = ''
       $lastFailure = $null
       for ($index = 0; $index -lt $attempts.Count; $index++) {
         $attempt = $attempts[$index]
@@ -837,14 +847,14 @@ if ($UseAi) {
         }
         throw 'AI response content is empty.'
       }
-
-      $jsonText = Extract-JsonObject $contentRaw
-      Write-Ai 'raw split response:'
-      Write-Host $jsonText
-      $plan = $jsonText | ConvertFrom-Json
-    } catch {
-      throw ('AI split planning failed, abort split commit: ' + $_.Exception.Message)
     }
+
+    $jsonText = Extract-JsonObject $contentRaw
+    Write-Ai 'raw split response:'
+    Write-Host $jsonText
+    $plan = $jsonText | ConvertFrom-Json
+  } catch {
+    throw ('AI split planning failed, abort split commit: ' + $_.Exception.Message)
   }
 }
 

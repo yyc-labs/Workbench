@@ -16,8 +16,12 @@ param(
   [string]$ApiBaseUrl = '',
   [string]$ApiKey = '',
   [string]$Model = '',
-  [ValidateRange(1, 20)]
-  [int]$MaxBullets = 8
+  [string]$AppConfig = '',
+  [string]$Channel = '',
+  [string]$Agent = '',
+  [string]$AgentModel = '',
+  [ValidateRange(0, 20)]
+  [int]$MaxBullets = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +37,9 @@ $env:LANG = 'C.UTF-8'
 $env:LC_ALL = 'C.UTF-8'
 $env:GIT_PAGER = 'cat'
 $env:GIT_CONFIG_PARAMETERS = "'i18n.commitEncoding=utf-8' 'i18n.logOutputEncoding=utf-8' 'core.quotepath=false'"
+
+# App「Auto Commit」配置（模型 profile / 本地 Agent 通道）与同口径的密钥解密。
+. (Join-Path $PSScriptRoot 'ai_commit_config.ps1')
 
 function Write-Step([string]$Message) {
   Write-Host ("[auto-commit] " + $Message)
@@ -88,24 +95,6 @@ function Resolve-AiEndpoint([string]$Value, [string]$Kind) {
     Url = ($root.TrimEnd('/') + $suffix)
     Root = $root
   }
-}
-
-function Resolve-AiBaseUrl([string]$Value) {
-  return (Resolve-AiEndpoint -Value $Value -Kind 'chat').Url
-}
-
-function Resolve-AiKey([string]$Value) {
-  $raw = Normalize-String $Value
-  if ($raw) { return $raw }
-  return Normalize-String $env:AI_COMMIT_API_KEY
-}
-
-function Resolve-AiModel([string]$Value) {
-  $raw = Normalize-String $Value
-  if ($raw) { return $raw }
-  $envModel = Normalize-String $env:AI_COMMIT_MODEL
-  if ($envModel) { return $envModel }
-  return 'gpt-4o-mini'
 }
 
 function Resolve-MaxBullets([int]$CliValue) {
@@ -309,23 +298,73 @@ function Get-DefaultChineseSubject([int]$FileCount) {
   return ($prefix + ' (' + [string]$FileCount + ' files)')
 }
 
-function Ensure-ChineseSubject([string]$Candidate, [string]$Fallback) {
-  $clean = Normalize-String $Candidate
-  if (-not $clean) { return $Fallback }
-  if (Contains-Cjk $clean) { return $clean }
-  return $Fallback
-}
-
-function Normalize-ChineseBullets([object[]]$Items, [int]$Limit) {
+function Normalize-CommitBullets([object[]]$Items, [int]$Limit) {
   $result = @()
   foreach ($item in $Items) {
     $text = Normalize-String ([string]$item)
     if (-not $text) { continue }
-    if (-not (Contains-Cjk $text)) { continue }
+    $text = $text -replace '^[\-\*]\s+', ''
+    if (-not $text) { continue }
     $result += $text
     if ($result.Count -ge $Limit) { break }
   }
   return @($result)
+}
+
+function Get-AiResponseLines([string]$Text) {
+  $lines = @()
+  foreach ($rawLine in ([string]$Text -replace "`r", '').Split("`n")) {
+    $line = $rawLine.Trim()
+    if (-not $line) { continue }
+    if ($line -match '^```') { continue }
+    $lines += $line
+  }
+  return @($lines)
+}
+
+# AI 非 JSON 输出时的宽松兜底：只认 conventional 标题或 `commit message:` 标记后的首行，
+# 避免把客套话当标题直接提交；拿不到就返回空串，交给人工审阅。
+function Get-SubjectFromAiText([string]$Text) {
+  $lines = @(Get-AiResponseLines $Text)
+
+  foreach ($line in $lines) {
+    $inline = [regex]::Match($line, '^(?:commit message|提交信息)\s*[:：]\s*(\S.*)$', 'IgnoreCase')
+    if ($inline.Success) {
+      $value = $inline.Groups[1].Value.Trim('`', '*', ' ', '"', "'")
+      if ($value) { return $value }
+    }
+  }
+
+  foreach ($line in $lines) {
+    $clean = $line.Trim('`', '*', ' ', '"', "'")
+    if ($clean -match '^[a-zA-Z][a-zA-Z0-9/_.-]*(\s*\([^)]*\))?!?\s*[:：]\s*\S') { return $clean }
+  }
+
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    $head = $lines[$i].Trim('`', '*', ' ', '"', "'")
+    if ($head -notmatch '^(commit message|提交信息)\s*[:：]\s*$') { continue }
+    for ($j = $i + 1; $j -lt $lines.Count; $j++) {
+      $next = $lines[$j].Trim('`', '*', ' ', '"', "'")
+      if (-not $next) { continue }
+      if ($next.StartsWith('- ')) { continue }
+      if ($next.StartsWith('{') -or $next.StartsWith('[')) { continue }
+      return $next
+    }
+  }
+
+  return ''
+}
+
+function Get-BulletsFromAiText([string]$Text) {
+  $items = @()
+  foreach ($line in @(Get-AiResponseLines $Text)) {
+    $matched = [regex]::Match($line, '^[\-\*]\s+(\S.*)$')
+    if (-not $matched.Success) { continue }
+    $content = $matched.Groups[1].Value.Trim()
+    if (-not $content) { continue }
+    $items += $content
+  }
+  return @($items)
 }
 
 function Test-GenericSubject([string]$Text) {
@@ -650,13 +689,10 @@ $Patch
 }
 
 function Try-ApplyAiMessage([string]$CurrentType, [string]$CurrentSubject, [string[]]$CurrentBullets) {
-  $apiKey = Resolve-AiKey $ApiKey
-  if (-not $apiKey) {
-    throw 'AI enabled but no API key provided.'
+  $settings = $script:AiCommitSettings
+  if (-not $settings) {
+    throw 'AI enabled but Auto Commit settings are not resolved.'
   }
-
-  $model = Resolve-AiModel $Model
-  Write-Ai ("model=" + $model)
 
   $files = (git diff --cached --name-only | Out-String).Trim()
   $stat = (git diff --cached --stat | Out-String).Trim()
@@ -664,84 +700,138 @@ function Try-ApplyAiMessage([string]$CurrentType, [string]$CurrentSubject, [stri
 
   $userPrompt = New-AiPrompt -Files $files -Stat $stat -Patch $patch -BulletLimit $resolvedMaxBullets
   $instruction = 'You are a senior engineer. Output JSON only. Every textual field must be Simplified Chinese.'
-  $configuredEndpointKind = Get-AiConfiguredEndpointKind $ApiBaseUrl
-  $isGpt5Like = Test-Gpt5LikeModel $model
-  $attempts = New-Object System.Collections.Generic.List[object]
 
-  if ($configuredEndpointKind -eq 'responses') {
-    $null = $attempts.Add((New-AiResponsesAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -Name 'responses-primary'))
-    if ($isGpt5Like) {
-      $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $true -IncludeTemperature $false -Name 'chat-developer-fallback'))
-      $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $false -IncludeTemperature $true -Name 'chat-system-fallback'))
+  $contentRaw = ''
+
+  if ([string]$settings.Channel -eq 'agent') {
+    Write-Ai ('channel=agent (' + [string]$settings.Agent + ')')
+    if ($settings.AgentModel) { Write-Ai ('agent model=' + [string]$settings.AgentModel) }
+    Write-Ai 'request: summarize staged diff and generate commit JSON via local agent'
+    $agentPrompt = $instruction + "`n`n" + $userPrompt
+    $agentResult = Invoke-AiCommitAgentGeneration -Agent ([string]$settings.Agent) -AgentModel ([string]$settings.AgentModel) -Prompt $agentPrompt
+    $contentRaw = Normalize-String (Get-AiCommitAgentContent $agentResult)
+    if (-not $contentRaw) {
+      if ($agentResult.TimedOut) { throw 'Local agent timed out before returning a commit message.' }
+      $detail = Normalize-String ([string]$agentResult.Stderr)
+      if ($detail) { throw ('Local agent returned no commit message: ' + (Limit-Text $detail 400)) }
+      throw ('Local agent returned no commit message (exit code ' + [string]$agentResult.ExitCode + ').')
+    }
+    if ($agentResult.ExitCode -ne 0) {
+      Write-Ai ('local agent exited with code ' + [string]$agentResult.ExitCode + ', attempting to parse its output')
     }
   } else {
-    $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $false -IncludeTemperature $true -Name 'chat-system-primary'))
-    if ($isGpt5Like) {
-      $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $true -IncludeTemperature $false -Name 'chat-developer-fallback'))
-      $null = $attempts.Add((New-AiResponsesAttempt -ApiBaseUrl $ApiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -Name 'responses-fallback'))
-    }
-  }
-
-  if ($attempts.Count -eq 0) {
-    throw 'AI request configuration is empty.'
-  }
-
-  $headers = @{
-    Authorization = ("Bearer " + $apiKey)
-  }
-
-  Write-Ai 'request: summarize staged diff and generate commit JSON'
-  $contentRaw = ''
-  $lastFailure = $null
-  for ($index = 0; $index -lt $attempts.Count; $index++) {
-    $attempt = $attempts[$index]
-    $result = Invoke-AiAttempt -Attempt $attempt -Headers $headers
-    if ($result.Ok) {
-      $contentRaw = Normalize-String ([string]$result.Content)
-      Write-Ai ('response accepted via ' + [string]$result.AttemptName)
-      break
+    $apiKey = [string]$settings.ApiKey
+    if (-not $apiKey) {
+      throw 'AI enabled but no API key: configure an Auto Commit profile in the App, or pass -ApiKey / AI_COMMIT_API_KEY.'
     }
 
-    $lastFailure = $result
-    if ($index -ge ($attempts.Count - 1)) { break }
-    if (-not (Should-TryAiFallback $result)) { break }
-    Write-Ai ('fallback next=' + [string]$attempts[$index + 1].Name)
-  }
+    $model = [string]$settings.Model
+    Write-Ai ('model=' + $model)
+    $apiBaseUrl = [string]$settings.ApiBaseUrl
+    $configuredEndpointKind = Get-AiConfiguredEndpointKind $apiBaseUrl
+    $isGpt5Like = Test-Gpt5LikeModel $model
+    $attempts = New-Object System.Collections.Generic.List[object]
 
-  if (-not $contentRaw) {
-    if ($lastFailure) {
-      throw (Format-AiFailure $lastFailure)
+    if ($configuredEndpointKind -eq 'responses') {
+      $null = $attempts.Add((New-AiResponsesAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -Name 'responses-primary'))
+      if ($isGpt5Like) {
+        $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $true -IncludeTemperature $false -Name 'chat-developer-fallback'))
+        $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $false -IncludeTemperature $true -Name 'chat-system-fallback'))
+      }
+    } else {
+      $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $false -IncludeTemperature $true -Name 'chat-system-primary'))
+      if ($isGpt5Like) {
+        $null = $attempts.Add((New-AiChatAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -UseDeveloper $true -IncludeTemperature $false -Name 'chat-developer-fallback'))
+        $null = $attempts.Add((New-AiResponsesAttempt -ApiBaseUrl $apiBaseUrl -Model $model -Instruction $instruction -UserPrompt $userPrompt -Name 'responses-fallback'))
+      }
     }
-    throw 'AI response content is empty.'
+
+    if ($attempts.Count -eq 0) {
+      throw 'AI request configuration is empty.'
+    }
+
+    $headers = @{
+      Authorization = ("Bearer " + $apiKey)
+    }
+
+    Write-Ai 'request: summarize staged diff and generate commit JSON'
+    $lastFailure = $null
+    for ($index = 0; $index -lt $attempts.Count; $index++) {
+      $attempt = $attempts[$index]
+      $result = Invoke-AiAttempt -Attempt $attempt -Headers $headers
+      if ($result.Ok) {
+        $contentRaw = Normalize-String ([string]$result.Content)
+        Write-Ai ('response accepted via ' + [string]$result.AttemptName)
+        break
+      }
+
+      $lastFailure = $result
+      if ($index -ge ($attempts.Count - 1)) { break }
+      if (-not (Should-TryAiFallback $result)) { break }
+      Write-Ai ('fallback next=' + [string]$attempts[$index + 1].Name)
+    }
+
+    if (-not $contentRaw) {
+      if ($lastFailure) {
+        throw (Format-AiFailure $lastFailure)
+      }
+      throw 'AI response content is empty.'
+    }
   }
 
   $jsonText = Extract-JsonObject $contentRaw
   Write-Ai 'raw response:'
   Write-Host $jsonText
 
-  $ai = $jsonText | ConvertFrom-Json
+  $ai = $null
+  if ($jsonText) {
+    try { $ai = $jsonText | ConvertFrom-Json } catch { $ai = $null }
+  }
+  if (-not $ai) {
+    Write-Ai 'AI response is not strict JSON; using lenient text parsing'
+  }
 
   $nextType = $CurrentType
-  if (-not $nextType) {
+  if (-not $nextType -and $ai) {
     $nextType = (Normalize-String ([string]$ai.type)).ToLower()
   }
 
   $nextSubject = $CurrentSubject
-  if (-not $nextSubject) {
+  if (-not $nextSubject -and $ai) {
     $nextSubject = Normalize-String ([string]$ai.subject)
   }
-  $nextSubject = Ensure-ChineseSubject $nextSubject $CurrentSubject
+  if (-not $nextSubject) {
+    $nextSubject = Get-SubjectFromAiText $contentRaw
+  }
+  # 标题自带 `<type>: ` 前缀时拆出来，避免拼成 `fix:feat: ...`。
+  if ($nextSubject -match '^([a-zA-Z][a-zA-Z0-9/_.-]*)(\s*\([^)]*\))?!?[:：]\s*(.+)$') {
+    if (-not $nextType) { $nextType = $matches[1].ToLower() }
+    $nextSubject = $matches[3].Trim()
+  }
 
   $nextBullets = @($CurrentBullets)
-  if ($nextBullets.Count -eq 0 -and $ai.bullets) {
-    $nextBullets = @($ai.bullets | ForEach-Object { Normalize-String ([string]$_) } | Where-Object { $_ })
+  if ($nextBullets.Count -eq 0) {
+    if ($ai -and $ai.bullets) {
+      $nextBullets = @($ai.bullets | ForEach-Object { Normalize-String ([string]$_) } | Where-Object { $_ })
+    } elseif (-not $ai) {
+      $nextBullets = Get-BulletsFromAiText $contentRaw
+    }
   }
-  $nextBullets = Normalize-ChineseBullets -Items $nextBullets -Limit $resolvedMaxBullets
+  $nextBullets = Normalize-CommitBullets -Items $nextBullets -Limit $resolvedMaxBullets
+
+  $reviewReason = ''
+  if (-not $nextSubject) {
+    $reviewReason = 'no usable subject'
+  } elseif (-not (Contains-Cjk $nextSubject)) {
+    $reviewReason = 'subject is not Chinese'
+  }
 
   return @{
     Type = $nextType
     Subject = $nextSubject
     Bullets = $nextBullets
+    NeedsReview = [bool]$reviewReason
+    ReviewReason = $reviewReason
   }
 }
 
@@ -750,6 +840,21 @@ if (-not (Test-Path '.git')) {
 }
 
 $resolvedMaxBullets = Resolve-MaxBullets $MaxBullets
+$script:AiCommitSettings = $null
+
+if ($UseAi) {
+  $script:AiCommitSettings = Resolve-AiCommitSettings -ExplicitConfigPath $AppConfig -ApiBaseUrl $ApiBaseUrl -ApiKey $ApiKey -Model $Model -Channel $Channel -Agent $Agent -AgentModel $AgentModel -MaxBullets $MaxBullets -Log { param($message) Write-Ai $message }
+  $resolvedMaxBullets = [int]$script:AiCommitSettings.MaxBullets
+  Write-Ai ('channel=' + [string]$script:AiCommitSettings.Channel + ' source=' + [string]$script:AiCommitSettings.Source)
+  if ($script:AiCommitSettings.ConfigPath) { Write-Ai ('app config=' + [string]$script:AiCommitSettings.ConfigPath) }
+  if ([string]$script:AiCommitSettings.Channel -eq 'agent') {
+    $agentLabel = [string]$script:AiCommitSettings.Agent
+    if ($script:AiCommitSettings.AgentModel) { $agentLabel = $agentLabel + ' model=' + [string]$script:AiCommitSettings.AgentModel }
+    Write-Ai ('agent=' + $agentLabel)
+  } else {
+    Write-Ai ('model=' + [string]$script:AiCommitSettings.Model)
+  }
+}
 
 if ($IncludeUntracked) {
   Write-Step 'git add .'
@@ -790,11 +895,17 @@ if ($Split) {
   $planParams = @{
     MaxBatches = $SplitMaxBatches
   }
-  if ($UseAi) { $planParams.UseAi = $true }
+  if ($UseAi) {
+    $planParams.UseAi = $true
+    $planParams.Channel = [string]$script:AiCommitSettings.Channel
+    if ($script:AiCommitSettings.ApiBaseUrl) { $planParams.ApiBaseUrl = [string]$script:AiCommitSettings.ApiBaseUrl }
+    if ($script:AiCommitSettings.ApiKey) { $planParams.ApiKey = [string]$script:AiCommitSettings.ApiKey }
+    if ($script:AiCommitSettings.Model) { $planParams.Model = [string]$script:AiCommitSettings.Model }
+    if ($script:AiCommitSettings.Agent) { $planParams.Agent = [string]$script:AiCommitSettings.Agent }
+    if ($script:AiCommitSettings.AgentModel) { $planParams.AgentModel = [string]$script:AiCommitSettings.AgentModel }
+  }
+  $planParams.AppConfig = $AppConfig
   $planParams.MaxBullets = $resolvedMaxBullets
-  if (Normalize-String $ApiBaseUrl) { $planParams.ApiBaseUrl = $ApiBaseUrl }
-  if (Normalize-String $ApiKey) { $planParams.ApiKey = $ApiKey }
-  if (Normalize-String $Model) { $planParams.Model = $Model }
 
   Write-Step 'stage: split plan generation'
   $planResult = & $planScript @planParams
@@ -838,6 +949,9 @@ if ($typeProvided) {
   }
 }
 
+$aiNeedsReview = $false
+$aiReviewReason = ''
+
 if ($UseAi) {
   Write-Step 'stage: AI message generation'
   try {
@@ -847,6 +961,8 @@ if ($UseAi) {
     }
     if ($aiResult.Subject) { $Subject = [string]$aiResult.Subject }
     $Bullet = @($aiResult.Bullets)
+    $aiNeedsReview = [bool]$aiResult.NeedsReview
+    $aiReviewReason = [string]$aiResult.ReviewReason
     Write-Ai ("final type=" + $Type)
     Write-Ai ("final subject=" + $Subject)
     if ($Bullet.Count -gt 0) {
@@ -860,13 +976,10 @@ if ($UseAi) {
   }
 }
 
-$Type = Normalize-String $Type
+# $Type 带 ValidateSet，空串会触发参数校验；这里只在下发过类型时归一化。
+if (-not [string]::IsNullOrWhiteSpace($Type)) { $Type = (Normalize-String $Type).ToLower() }
 $Subject = Normalize-String $Subject
-$Bullet = Normalize-ChineseBullets -Items $Bullet -Limit $resolvedMaxBullets
-
-if ($UseAi -and -not $subjectProvided -and -not $Subject) {
-  throw 'AI did not return a valid Chinese subject, abort commit.'
-}
+$Bullet = Normalize-CommitBullets -Items $Bullet -Limit $resolvedMaxBullets
 
 if (-not $subjectProvided -and (Test-GenericSubject $Subject) -and $Bullet.Count -gt 0) {
   $summarySubject = Get-SubjectFromBullets $Bullet
@@ -891,9 +1004,6 @@ if (-not $Type) { $Type = 'fix' }
 if (-not $Subject) {
   $Subject = Get-DefaultChineseSubject (@($changedFiles).Count)
 }
-if (-not (Contains-Cjk $Subject)) {
-  $Subject = Get-DefaultChineseSubject (@($changedFiles).Count)
-}
 
 $title = ($Type + ':' + $Subject)
 
@@ -906,6 +1016,11 @@ foreach ($b in $Bullet) {
 if ($DryRun) {
   Write-Step '[dry-run] Skip git commit'
   exit 0
+}
+
+# AI 输出不达标时不直接丢弃：上面的草案会进入 App 的失败接管卡，用户可查看/修改后手动提交。
+if ($UseAi -and -not $subjectProvided -and $aiNeedsReview) {
+  throw ('AI output needs review (' + $aiReviewReason + '). A draft was printed above; edit and commit it from the app rescue card, or rerun with -Subject/-Bullet.')
 }
 
 $messageLines = @($title)

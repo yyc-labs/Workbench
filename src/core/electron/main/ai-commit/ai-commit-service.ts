@@ -402,17 +402,26 @@ export function createAiCommitService(deps: AiCommitServiceDependencies) {
     try {
       const probe = spawnSync('where.exe', [command], { encoding: 'utf8', windowsHide: true })
       if (probe.status === 0) {
-        const first = probe.stdout
+        const lines = probe.stdout
           .replace(/\r/g, '')
           .split('\n')
           .map((line) => line.trim())
-          .find(Boolean)
-        if (first) return first
+          .filter(Boolean)
+        // npm 垫片同一目录下既有无扩展名的 Unix 壳脚本也有 .cmd：CreateProcess 只能跑后者。
+        const preferred = lines.find((line) => /\.(exe|cmd|bat)$/i.test(line))
+        return preferred ?? lines[0] ?? command
       }
     } catch {
       /* fall through */
     }
     return command
+  }
+
+  /** .cmd/.bat 垫片必须经 cmd.exe 启动：Node shell:false 直接 spawn 会 EINVAL。 */
+  function resolveWindowsSpawn(command: string, args: string[]): { command: string; args: string[]; shell: boolean } {
+    if (process.platform !== 'win32' || !/\.(cmd|bat)$/i.test(command)) return { command, args, shell: false }
+    const quote = (value: string) => (/\s/.test(value) ? `"${value}"` : value)
+    return { command: [quote(command), ...args.map(quote)].join(' '), args: [], shell: true }
   }
 
   function formatCommitMessageText(title: string, bullets: string[]): string {
@@ -475,13 +484,14 @@ export function createAiCommitService(deps: AiCommitServiceDependencies) {
     let exitCode: number | null
     if (env.kind === 'wsl') {
       sendAiCommitOutput(projectId, `[AI Commit] shell: wsl:${env.distro}\r\n`)
-      exitCode = await spawnTrackedTask(projectId, runId, 'wsl.exe', buildWslAgentCommitArgs(env.distro, env.linuxPath, launch.command, launch.args), repositoryRoot, {})
+      exitCode = await spawnTrackedTask(projectId, runId, 'wsl.exe', buildWslAgentCommitArgs(env.distro, env.linuxPath, launch.command, launch.args), repositoryRoot, { stdinText: launch.stdin })
     } else if (env.kind === 'host') {
       sendAiCommitOutput(projectId, `[AI Commit] shell: ${launch.command}\r\n`)
-      exitCode = await spawnTrackedTask(projectId, runId, resolveHostExecutable(launch.command), launch.args, repositoryRoot, {})
+      const spawnTarget = resolveWindowsSpawn(resolveHostExecutable(launch.command), launch.args)
+      exitCode = await spawnTrackedTask(projectId, runId, spawnTarget.command, spawnTarget.args, repositoryRoot, { shell: spawnTarget.shell, stdinText: launch.stdin })
     } else {
       sendAiCommitOutput(projectId, `[AI Commit] shell: ${launch.command}\r\n`)
-      exitCode = await spawnTrackedTask(projectId, runId, launch.command, launch.args, repositoryRoot, {})
+      exitCode = await spawnTrackedTask(projectId, runId, launch.command, launch.args, repositoryRoot, { stdinText: launch.stdin })
     }
 
     if (exitCode === null) {
@@ -587,7 +597,8 @@ export function createAiCommitService(deps: AiCommitServiceDependencies) {
   function captureCommandOutput(command: string, args: string[], cwd: string, mergeStderr: boolean, timeoutMs: number): Promise<{ code: number | null; text: string }> {
     return new Promise((resolve) => {
       try {
-        const child = spawn(command, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+        const target = resolveWindowsSpawn(command, args)
+        const child = spawn(target.command, target.args, { cwd, shell: target.shell, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
         const chunks: Buffer[] = []
         const timer = setTimeout(() => stopChildProcessTree(child), timeoutMs)
         child.stdout?.on('data', (buf: Buffer) => chunks.push(buf))

@@ -10,6 +10,20 @@ description: 在对话结束时自动执行 Git 提交。适用于需要高频�
 - 自动生成中文提交信息（`fix|feat|style|chore`）
 - 可追加小点说明（`-m` 多段消息）
 
+## AI 生成通道（与 App 的 Auto Commit 设置同源）
+
+开启 `-UseAi` 且未显式传参时，脚本直接读取 App「Auto Commit」的配置：
+
+- 通道取设置里的 `generation channel`：`API script`（OpenAI 兼容 profile）或 `local agent`（以无头模式一次性调用本机已装的 CLI，只借用其推理输出，不进入交互会话）。
+  内置无头入口：claude / codebuddy / qodercli 用 `-p`、codex 用 `exec`、grok 用 `-p <prompt>`、opencode 用 `run`；前四家的提示词走 stdin（避免 Windows `.cmd` 垫片截断多行参数），只读 stdout。
+  自定义命令按 `命令 <prompt>` 直传，需自行保证是无头、可接受多行参数的形状。
+- 模型与 Key 取当前激活 profile；Key 按 App 相同的方案从 `project-launcher-config.json` 的 `secretVault` 解密（需要 pwsh 7），密钥不落盘、不进命令行。
+- 配置文件默认探测 `%APPDATA%\Workbench` 与 `%APPDATA%\workbench` 下的 `project-launcher-config.json`（取较新者），可用 `-AppConfig <path>` 或环境变量 `AI_COMMIT_APP_CONFIG` 指定。
+
+覆盖优先级：显式参数 > App 配置 > 环境变量（`AI_COMMIT_*`，保留旧的 CI 用法）。
+
+显式参数：`-Channel script|agent`、`-ApiBaseUrl`、`-ApiKey`、`-Model`、`-Agent`（可写自定义命令）、`-AgentModel`、`-MaxBullets`。
+
 ## 使用步骤
 
 1. 在仓库根目录执行脚本：
@@ -20,6 +34,11 @@ description: 在对话结束时自动执行 Git 提交。适用于需要高频�
    `pwsh -File skills/auto-git-commit/scripts/auto_commit.ps1 -All -Type feat -Subject 完善多链接展示 -Bullet "appStore: processUrls 从单值改为数组" -Bullet "新增 UrlPopover 组件"`
 4. 如需 AI 分批计划（PowerShell）：
    `pwsh -File skills/auto-git-commit/scripts/auto_commit.ps1 -All -UseAi -Split -SplitDryRun`
+
+## 输出不达标时
+
+- 不再因为「不是严格 JSON / 少了某个字段」直接丢弃：非 JSON 文本会按 conventional 标题与 `- ` 要点兜底解析，JSON 缺字段则逐字段回落。
+- 拿不到可用中文标题时，仍会打印一份草案（`Commit message:` 块）并以「需要审阅」失败退出：在 App 里可从失败接管卡选择/修改后手动提交；命令行可改用 `-Subject` / `-Bullet` 重跑，或直接复制草案自行提交。
 
 ## 参数说明
 

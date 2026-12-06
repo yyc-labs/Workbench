@@ -87,17 +87,25 @@ export function getAgentModelFlags(): string[] {
   return ['--model']
 }
 
-export function buildAgentCommitLaunchInput(agent: string, prompt: string, model?: string): { command: string; args: string[] } {
+/**
+ * 组装一次性的无头调用：把 CLI 当成推理 API，只给提示词、只取输出。
+ * 优先使用模板的 printArgs（claude/codebuddy/qodercli 为 `-p`，codex 为 `exec`，opencode 为 `run`，grok 为 `-p <prompt>`）。
+ * claude 系与 codex 的提示词走 stdin：Windows 下 npm 的 .cmd 垫片承载多行 argv 会被截断。
+ * 未知自定义命令按「prompt 尾参」直传，由用户自己保证是无头可执行形状。
+ */
+export function buildAgentCommitLaunchInput(agent: string, prompt: string, model?: string): { command: string; args: string[]; stdin?: string } {
   const template = builtinAgentLaunchTemplate(agent)
   const command = template?.binary ?? agent.trim()
-  const args = template ? [...(template.autoApproveArgs ?? [])] : []
+  const args: string[] = []
   const trimmedModel = model?.trim()
   if (trimmedModel) args.push(...getAgentModelFlags(), trimmedModel)
   if (template) {
-    args.push(...template.args.map((arg) => (arg === AGENT_LAUNCH_PROMPT_PLACEHOLDER ? prompt : arg)))
+    const body = template.printArgs ?? template.args
+    args.push(...body.map((arg) => (arg === AGENT_LAUNCH_PROMPT_PLACEHOLDER ? prompt : arg)))
   } else {
     args.push(prompt)
   }
+  if (template?.printStdin) return { command, args, stdin: prompt }
   return { command, args }
 }
 
@@ -149,6 +157,20 @@ export function parseAgentCommitMessage(stdout: string): AgentCommitMessageCandi
     const line = cleanFence(lines[i] ?? '')
     if (!isConventionalSubject(line)) continue
     return { title: line, bullets: collectBullets(lines, i + 1) }
+  }
+
+  // 模型不按文本格式、直接回 {"type","subject","bullets"} 时也照收。
+  const normalized = normalizeCommitMessageInput(stdout)
+  if (normalized && normalized !== stdout.trim()) {
+    const normLines = normalized
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+    const titleLine = normLines.find((line) => !line.startsWith('- '))
+    if (titleLine && isConventionalSubject(cleanFence(titleLine))) {
+      return { title: cleanFence(titleLine), bullets: normLines.filter((line) => line.startsWith('- ')) }
+    }
   }
 
   return null

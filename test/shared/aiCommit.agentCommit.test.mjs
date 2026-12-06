@@ -30,19 +30,21 @@ test('models from codex cache: slug list, malformed json tolerated', () => {
   assert.deepEqual(extractAgentModelsFromCodexCache('{"models": "x"}'), [])
 })
 
-test('launch input: builtin agent gets auto-approve flags then --model before the prompt', () => {
+test('launch input: builtin agent runs in headless mode, prompt via stdin for .cmd shims', () => {
   const claude = buildAgentCommitLaunchInput('claude', 'PROMPT TEXT', 'opus')
   assert.equal(claude.command, 'claude')
-  assert.deepEqual(claude.args, ['--dangerously-skip-permissions', '--model', 'opus', 'PROMPT TEXT'])
+  assert.deepEqual(claude.args, ['--model', 'opus', '-p'])
+  assert.equal(claude.stdin, 'PROMPT TEXT')
 
+  // codex 的无头入口是 exec 子命令，提示词走 stdin。
   const codex = buildAgentCommitLaunchInput('codex', 'P')
-  assert.deepEqual(codex.args, ['--ask-for-approval', 'never', '--sandbox', 'workspace-write', 'P'])
+  assert.deepEqual(codex, { command: 'codex', args: ['exec'], stdin: 'P' })
 
-  // opencode 用 run 子命令，prompt 不是位置首参。
+  // opencode 用 run 子命令，prompt 是位置参数。
   const opencode = buildAgentCommitLaunchInput('opencode', 'do it', 'gpt-5')
-  assert.deepEqual(opencode.args, ['--model', 'gpt-5', 'run', 'do it'])
+  assert.deepEqual(opencode, { command: 'opencode', args: ['--model', 'gpt-5', 'run', 'do it'] })
 
-  // 未知 agent：命令名直传，prompt 作尾参。
+  // 未知 agent：命令名直传，prompt 作尾参（由用户保证是无头形状）。
   const custom = buildAgentCommitLaunchInput('my-cli', 'P', 'm1')
   assert.deepEqual(custom, { command: 'my-cli', args: ['--model', 'm1', 'P'] })
 })
@@ -70,6 +72,8 @@ test('agent output parsing: marker block, inline marker, and conventional fallba
   assert.deepEqual(parseAgentCommitMessage('refactor: y\n- **chore: notes**\n- real point\ntrailing prose\n- ignored'), { title: 'refactor: y', bullets: ['- real point'] })
   assert.equal(parseAgentCommitMessage('I could not generate anything useful.'), null)
   assert.equal(parseAgentCommitMessage(''), null)
+  // 模型直接回 JSON 形状时也接受（与脚本通道的宽松口径一致）。
+  assert.deepEqual(parseAgentCommitMessage('{"type":"feat","subject":"新增文件预览","bullets":["a","b"]}'), { title: 'feat: 新增文件预览', bullets: ['- a', '- b'] })
 })
 
 test('prompt: keeps agent out of git and caps the file list', () => {

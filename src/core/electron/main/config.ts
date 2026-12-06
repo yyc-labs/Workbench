@@ -151,6 +151,9 @@ function defaultAiCommitConfig(): AiCommitConfig {
   const profile = defaultAiCommitProfile()
   return {
     enabled: true,
+    channel: 'script',
+    agent: 'claude',
+    agentModel: '',
     activeProfileId: profile.id,
     profiles: [profile],
     loadedAgentProfileKeys: [],
@@ -378,6 +381,9 @@ function normalizeAiCommitConfig(input: AppConfig['aiCommit'] | unknown): AiComm
 
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
+    channel: raw.channel === 'agent' ? 'agent' : 'script',
+    agent: typeof raw.agent === 'string' && raw.agent.trim() ? raw.agent.trim() : defaults.agent,
+    agentModel: typeof raw.agentModel === 'string' ? raw.agentModel.trim() : defaults.agentModel,
     activeProfileId: activeProfile.id,
     profiles,
     loadedAgentProfileKeys,

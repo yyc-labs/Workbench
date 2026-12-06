@@ -447,77 +447,12 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
       </div>
 
       <div className="rounded-[24px] border px-6 py-6 surface-card space-y-6" style={{ borderColor: 'var(--color-border)' }}>
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('settingsAiCommit.profileSectionTitle')}</p>
-              <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.profileSectionDescription')}</p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="outline" className="h-9 rounded-full px-3 text-xs" onClick={() => addProfile()} disabled={saving || syncingAgentProfiles}>
-                <Plus className="h-3.5 w-3.5" />
-                {t('settingsAiCommit.addProfile')}
-              </Button>
-              <Button variant="outline" className="h-9 rounded-full px-3 text-xs" onClick={() => void syncAgentProfiles()} loading={syncingAgentProfiles} disabled={saving}>
-                <RefreshCw className="h-3.5 w-3.5" />
-                {t('settingsAiCommit.syncAgentProfiles')}
-              </Button>
-            </div>
-          </div>
-
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto]">
-            <div className="space-y-1.5">
-              <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.activeProfile')}</p>
-              <Select ariaLabel={t('settingsAiCommit.activeProfile')} value={activeProfile.id} options={profileOptions} onChange={setActiveProfileId} />
-            </div>
-            <div className="flex items-end">
-              <Button
-                variant="outline"
-                className="h-10 rounded-full px-4 text-xs text-[color:var(--color-destructive)]"
-                disabled={profiles.length <= 1 || activeProfile.source !== 'manual'}
-                title={activeProfile.source !== 'manual' ? t('settingsAiCommit.deleteExternalProfileDisabled') : undefined}
-                onClick={() => {
-                  setDeleteError(null)
-                  setDeleteConfirmProfileId(activeProfile.id)
-                }}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {t('settingsAiCommit.deleteProfile')}
-              </Button>
-            </div>
-          </div>
-
-          {(syncAgentMessage || syncAgentError) && <p className={`text-xs ${syncAgentError ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-muted-foreground)]'}`}>{syncAgentError || syncAgentMessage}</p>}
-
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.profileName')}</p>
-              <Input value={activeProfile.name} onChange={(e) => updateActiveProfile({ name: e.target.value })} placeholder={t('settingsAiCommit.profileNamePlaceholder')} />
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.model')}</p>
-              <Input value={activeProfile.model ?? ''} onChange={(e) => updateActiveProfile({ model: e.target.value })} placeholder="gpt-4o-mini" />
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.apiBaseUrl')}</p>
-              <Input value={activeProfile.apiBaseUrl ?? ''} onChange={(e) => updateActiveProfile({ apiBaseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.apiKey')}</p>
-              <Input type="password" value={activeProfile.apiKey ?? ''} onChange={(e) => updateActiveProfile({ apiKey: e.target.value })} placeholder="sk-..." />
-            </div>
-          </div>
-        </div>
-
-        <div className="h-px bg-[color:var(--color-border)]" />
-
         <label className="flex items-center gap-3 text-sm text-[color:var(--color-foreground)]">
           <Checkbox checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
           {t('settingsAiCommit.enableAiCommit')}
         </label>
+
+        <div className="h-px bg-[color:var(--color-border)]" />
 
         <div className="space-y-4">
           <div>
@@ -525,20 +460,17 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
             <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.channelSectionDescription')}</p>
           </div>
 
-          <div className="space-y-1.5">
-            <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.channel')}</p>
-            <div className="inline-flex rounded-full border p-0.5" style={{ borderColor: 'var(--color-border)' }}>
-              {(['script', 'agent'] as const).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${channel === option ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'}`}
-                  onClick={() => setChannel(option)}
-                >
-                  {t(option === 'script' ? 'settingsAiCommit.channelScript' : 'settingsAiCommit.channelAgent')}
-                </button>
-              ))}
-            </div>
+          <div className="inline-flex rounded-full border p-0.5" style={{ borderColor: 'var(--color-border)' }}>
+            {(['script', 'agent'] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${channel === option ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'}`}
+                onClick={() => setChannel(option)}
+              >
+                {t(option === 'script' ? 'settingsAiCommit.channelScript' : 'settingsAiCommit.channelAgent')}
+              </button>
+            ))}
           </div>
 
           {channel === 'agent' && (
@@ -607,6 +539,85 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
           )}
         </div>
 
+        {channel === 'script' && (
+          <>
+            <div className="h-px bg-[color:var(--color-border)]" />
+
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('settingsAiCommit.profileSectionTitle')}</p>
+                  <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.profileSectionDescription')}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" className="h-9 rounded-full px-3 text-xs" onClick={() => addProfile()} disabled={saving || syncingAgentProfiles}>
+                    <Plus className="h-3.5 w-3.5" />
+                    {t('settingsAiCommit.addProfile')}
+                  </Button>
+                  <Button variant="outline" className="h-9 rounded-full px-3 text-xs" onClick={() => void syncAgentProfiles()} loading={syncingAgentProfiles} disabled={saving}>
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t('settingsAiCommit.syncAgentProfiles')}
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto]">
+                <div className="space-y-1.5">
+                  <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.activeProfile')}</p>
+                  <Select ariaLabel={t('settingsAiCommit.activeProfile')} value={activeProfile.id} options={profileOptions} onChange={setActiveProfileId} />
+                </div>
+                <div className="flex items-end">
+                  <Button
+                    variant="outline"
+                    className="h-10 rounded-full px-4 text-xs text-[color:var(--color-destructive)]"
+                    disabled={profiles.length <= 1 || activeProfile.source !== 'manual'}
+                    title={activeProfile.source !== 'manual' ? t('settingsAiCommit.deleteExternalProfileDisabled') : undefined}
+                    onClick={() => {
+                      setDeleteError(null)
+                      setDeleteConfirmProfileId(activeProfile.id)
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t('settingsAiCommit.deleteProfile')}
+                  </Button>
+                </div>
+              </div>
+
+              {(syncAgentMessage || syncAgentError) && <p className={`text-xs ${syncAgentError ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-muted-foreground)]'}`}>{syncAgentError || syncAgentMessage}</p>}
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="space-y-1.5">
+                  <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.profileName')}</p>
+                  <Input value={activeProfile.name} onChange={(e) => updateActiveProfile({ name: e.target.value })} placeholder={t('settingsAiCommit.profileNamePlaceholder')} />
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.model')}</p>
+                  <Input value={activeProfile.model ?? ''} onChange={(e) => updateActiveProfile({ model: e.target.value })} placeholder="gpt-4o-mini" />
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.apiBaseUrl')}</p>
+                  <Input value={activeProfile.apiBaseUrl ?? ''} onChange={(e) => updateActiveProfile({ apiBaseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.apiKey')}</p>
+                  <Input type="password" value={activeProfile.apiKey ?? ''} onChange={(e) => updateActiveProfile({ apiKey: e.target.value })} placeholder="sk-..." />
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.wslPwshPath')}</p>
+              <Input value={wslPwshPath} onChange={(e) => setWslPwshPath(e.target.value)} placeholder="/snap/bin/pwsh" />
+              <p className="text-[11px] text-[color:var(--color-muted-foreground)]" dangerouslySetInnerHTML={tHtml('settingsAiCommit.wslPwshHint')} />
+            </div>
+          </>
+        )}
+
+        <div className="h-px bg-[color:var(--color-border)]" />
+
         <label className="flex items-center gap-3 text-sm text-[color:var(--color-foreground)]">
           <Checkbox checked={split} onChange={(e) => setSplit(e.target.checked)} />
           {t('settingsAiCommit.enableSplitCommit')}
@@ -622,12 +633,6 @@ function SettingsAiCommitPanel({ aiCommit, onSave, claudeRuntimeProfiles, codexS
             <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.maxBullets')}</p>
             <Input type="number" min={1} max={20} step={1} value={maxBullets} onChange={(e) => setMaxBullets(e.target.value)} placeholder="8" />
           </div>
-        </div>
-
-        <div className="space-y-1.5">
-          <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('settingsAiCommit.wslPwshPath')}</p>
-          <Input value={wslPwshPath} onChange={(e) => setWslPwshPath(e.target.value)} placeholder="/snap/bin/pwsh" />
-          <p className="text-[11px] text-[color:var(--color-muted-foreground)]" dangerouslySetInnerHTML={tHtml('settingsAiCommit.wslPwshHint')} />
         </div>
 
         <Button className="h-10 rounded-full px-5 text-sm disabled:opacity-60" loading={saving} onClick={() => void handleSave()}>
