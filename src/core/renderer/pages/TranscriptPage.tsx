@@ -5,6 +5,7 @@ import { shallow } from 'zustand/shallow'
 import { buildLineAnchor, buildRefKey } from '../../shared/codeSnapshot/objectKey'
 import type { TranscriptReference, TranscriptShareBindingMode, TranscriptShareEntry, TranscriptShareHost, TranscriptViewerMode } from '../../shared/types'
 import { CardContextMenu } from '../components/CardContextMenu'
+import { useBrowserPanelDockSlot } from '../components/browser-panel/useBrowserPanelDockSlot'
 import { getContentCaptureLabel } from '../components/ContentCaptureButton'
 import { ModalShell } from '../components/ModalShell'
 import { ProjectHeaderActions } from '../components/ProjectHeaderActions'
@@ -34,6 +35,8 @@ import { useTranscriptPageChromeState } from './transcript/useTranscriptPageChro
 
 /** 转录列表侧栏默认宽度（px），与栅格 CSS 280px 保持一致。 */
 const TRANSCRIPT_LIST_DEFAULT_WIDTH = 280
+// 浏览器面板停靠阈值与页面自身双栏布局一致（min-[1080px]）：更窄时放不下三列，面板退回悬浮。
+const BROWSER_PANEL_DOCK_VIEWPORT_QUERY = '(min-width: 1080px)'
 
 function filterPreferredShareHosts(hosts: TranscriptShareHost[]): TranscriptShareHost[] {
   const preferred = hosts.filter((item) => item.host.startsWith('192.'))
@@ -164,6 +167,9 @@ export function TranscriptPage() {
   // Stable callback so memoized RunTasksDialog doesn't re-render with the page.
   const closeRunTasksDialog = useCallback(() => setRunTasksOpen(false), [])
   const { effectiveTheme, isNarrowViewport } = useTranscriptPageChromeState()
+  const [canDockBrowserPanel, setCanDockBrowserPanel] = useState(() => window.matchMedia(BROWSER_PANEL_DOCK_VIEWPORT_QUERY).matches)
+  // 内置浏览器面板（Ctrl+B）：面板本体挂在 App 壳层，本页只提供右侧第三列槽位。
+  const { docked: browserPanelDocked, dockWidth: browserPanelDockWidth, slotRef: browserPanelDockSlotRef } = useBrowserPanelDockSlot({ enabled: canDockBrowserPanel })
   const { collapsed: isTranscriptListCollapsed, setCollapsed: setIsTranscriptListCollapsed, width: transcriptListWidth, isResizing: isTranscriptListResizing, railWidth, startResize } = useProjectSidebar({ pane: 'transcript', defaultWidth: TRANSCRIPT_LIST_DEFAULT_WIDTH, minWidth: 220, maxWidth: 520, minRestWidth: 420 })
   const [structuredPreview, setStructuredPreview] = useState<TranscriptStructuredPreviewState | null>(null)
   const [codePreview, setCodePreview] = useState<TranscriptCodePreviewState | null>(null)
@@ -193,6 +199,14 @@ export function TranscriptPage() {
     void rescanTranscriptFiles(projectId)
     void loadProjectTranscripts(projectId)
   }, [loadProjectTranscripts, rescanTranscriptFiles, projectId])
+
+  useEffect(() => {
+    const media = window.matchMedia(BROWSER_PANEL_DOCK_VIEWPORT_QUERY)
+    const syncViewport = () => setCanDockBrowserPanel(media.matches)
+    syncViewport()
+    media.addEventListener('change', syncViewport)
+    return () => media.removeEventListener('change', syncViewport)
+  }, [])
 
   useEffect(() => {
     // Lazily discover the project's run task config so primaryUrl ordering works.
@@ -619,7 +633,17 @@ export function TranscriptPage() {
   const codePreviewLanguageLabel = codePreview ? formatCodeLanguageLabel(codePreview.language, t) : ''
   const transcriptCountLabel = t('transcript.savedSessions', { count: summaries.length })
   const showTranscriptListSidebar = isNarrowViewport || !isTranscriptListCollapsed
-  const transcriptLayoutGridStyle = isNarrowViewport ? undefined : isTranscriptListCollapsed ? { gridTemplateColumns: `${railWidth}px minmax(0,1fr)` } : transcriptListWidth ? { gridTemplateColumns: `${transcriptListWidth}px minmax(0,1fr)` } : undefined
+  // 第三列 track：停靠且视口够宽时参与布局（拖拽列表宽度时也要一起写，否则面板被挤到第二行）。
+  const browserPanelTrack = browserPanelDocked ? ` ${browserPanelDockWidth}px` : ''
+  const transcriptLayoutGridStyle = isNarrowViewport
+    ? undefined
+    : isTranscriptListCollapsed
+      ? { gridTemplateColumns: `${railWidth}px minmax(0,1fr)${browserPanelTrack}` }
+      : transcriptListWidth
+        ? { gridTemplateColumns: `${transcriptListWidth}px minmax(0,1fr)${browserPanelTrack}` }
+        : browserPanelDocked
+          ? { gridTemplateColumns: `280px minmax(0,1fr)${browserPanelTrack}` }
+          : undefined
   const startTranscriptResize = (event: React.PointerEvent<HTMLButtonElement>) => {
     const grid = transcriptGridRef.current
     if (!grid) return
@@ -630,7 +654,7 @@ export function TranscriptPage() {
         return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
       },
       apply: (width) => {
-        grid.style.gridTemplateColumns = `${width}px minmax(0,1fr)`
+        grid.style.gridTemplateColumns = `${width}px minmax(0,1fr)${browserPanelTrack}`
       },
     })
   }
@@ -648,7 +672,7 @@ export function TranscriptPage() {
       }}
     >
       <div className="min-h-0 flex-1 overflow-x-hidden px-6 pb-6 pt-3 sm:px-8">
-        <div className={`mx-auto flex h-full min-h-0 w-full min-w-0 flex-col gap-3${isNarrowViewport || isTranscriptListCollapsed ? '' : ' max-w-[1360px]'}`}>
+        <div className={`mx-auto flex h-full min-h-0 w-full min-w-0 flex-col gap-3${isNarrowViewport || isTranscriptListCollapsed || browserPanelDocked ? '' : ' max-w-[1360px]'}`}>
           <TranscriptPageHeader
             project={project}
             navigateToPane={(pane) => navigate(`/project/${projectId}/${pane}`)}
@@ -747,6 +771,7 @@ export function TranscriptPage() {
               t={t}
               formatTranscriptSourceType={formatTranscriptSourceType}
             />
+            {browserPanelDocked && <div ref={browserPanelDockSlotRef} className="browser-panel-dock-slot" aria-hidden="true" />}
           </div>
         </div>
       </div>

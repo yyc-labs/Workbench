@@ -359,6 +359,12 @@
   pointer-events: none;
 }
 
+/* 非 grid 页面的槽位（文件预览页 body 是 flex）：宽度由页面内联给出，只负责占位。 */
+.browser-panel-dock-slot.is-flex-track {
+  flex: 0 0 auto;
+  align-self: stretch;
+}
+
 /* 新建标签按钮在标签条里垂直居中，不跟着 stretch 贴顶。 */
 .browser-panel-tab-strip > .browser-panel-icon-btn {
   align-self: center;

@@ -91,30 +91,6 @@
 .markdown-document-sidebar-rail:active {
   transform: translateY(-50%) scale(0.94);
 }
-/* 折叠态展开入口：与会话操作轨同款的悬浮卡片（图标 + 短文字竖排，垂直居中）。 */
-.markdown-document-sidebar-rail--expand {
-  top: 50%;
-  left: 8px;
-  right: auto;
-  flex-direction: column;
-  gap: 2px;
-  width: 52px;
-  height: auto;
-  padding: 6px 4px;
-  border-color: color-mix(in srgb, var(--color-border) 60%, transparent);
-  border-radius: 22px;
-  background: color-mix(in srgb, var(--color-popover) 96%, var(--color-background));
-  box-shadow: var(--shadow-popover);
-  backdrop-filter: blur(12px);
-}
-.markdown-document-sidebar-rail-label {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10px;
-  line-height: 1;
-}
 .markdown-document-main {
   display: flex;
   min-width: 0;

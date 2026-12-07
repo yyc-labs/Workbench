@@ -12,8 +12,8 @@ interface ToolbarPopoverProps {
   width?: number
   maxHeight?: number
   align?: 'start' | 'end'
-  /** 浮层相对锚点的方位：below = 触发器下方（默认）；left-top = 贴锚点左侧、顶边与锚点顶边对齐（右侧操作列用，不遮锚点）。 */
-  placement?: 'below' | 'left-top'
+  /** 浮层相对锚点的方位：below = 触发器下方（默认）；left-top = 贴锚点左侧、顶边与锚点顶边对齐（右侧操作列用，不遮锚点）；right-top = 贴锚点右侧、顶边对齐（左侧折叠轨用）。 */
+  placement?: 'below' | 'left-top' | 'right-top'
   /** 返回 false 时外点/Esc 不关闭（进行中锁定，由内容方自己判定）。 */
   canDismiss?: () => boolean
   children: ReactNode
@@ -31,6 +31,11 @@ export function ToolbarPopover({ open, onClose, anchorRef, width = 360, maxHeigh
     if (placement === 'left-top') {
       const top = Math.max(VIEWPORT_PADDING, Math.min(rect.top, window.innerHeight - VIEWPORT_PADDING - 160))
       setLayout({ top, left: Math.max(VIEWPORT_PADDING, rect.left - TRIGGER_GAP - panelWidth), maxHeight: Math.max(160, Math.min(maxHeight, window.innerHeight - top - VIEWPORT_PADDING)) })
+      return
+    }
+    if (placement === 'right-top') {
+      const top = Math.max(VIEWPORT_PADDING, Math.min(rect.top, window.innerHeight - VIEWPORT_PADDING - 160))
+      setLayout({ top, left: Math.max(VIEWPORT_PADDING, Math.min(rect.right + TRIGGER_GAP, window.innerWidth - VIEWPORT_PADDING - panelWidth)), maxHeight: Math.max(160, Math.min(maxHeight, window.innerHeight - top - VIEWPORT_PADDING)) })
       return
     }
     const left = align === 'end' ? Math.max(VIEWPORT_PADDING, Math.min(rect.right - panelWidth, window.innerWidth - VIEWPORT_PADDING - panelWidth)) : Math.max(VIEWPORT_PADDING, Math.min(rect.left, window.innerWidth - VIEWPORT_PADDING - panelWidth))

@@ -38,6 +38,12 @@ test('context snapshot retention defaults to 12, uses -1 for unlimited and clamp
   assert.equal(normalizeLocalAgentConfig({ maxContextsPerThread: 'x' }).maxContextsPerThread, 12)
 })
 
+test('agent background process is disabled unless explicitly enabled', () => {
+  assert.equal(normalizeLocalAgentConfig({}).enabled, false)
+  assert.equal(normalizeLocalAgentConfig({ enabled: true }).enabled, true)
+  assert.equal(normalizeLocalAgentConfig({ enabled: false }).enabled, false)
+})
+
 test('browser is enabled by default and only an explicit false disables it', () => {
   assert.equal(normalizeLocalAgentBrowserConfig(undefined).enabled, true)
   assert.equal(normalizeLocalAgentBrowserConfig({}).enabled, true)

@@ -1,6 +1,7 @@
 import { CircleAlert, Loader2, RotateCw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
+import { dispatchPreviewMouseGesture } from '../../lib/previewMouseGesture'
 import { APP_BROWSER_WEBVIEW_PARTITION } from '../../../shared/types'
 
 /**
@@ -126,6 +127,13 @@ export function BrowserPanelGuest({ tabId, url, active, navCommand, onRegister, 
     const handleCrashed = () => setStatus('error')
     const handleIpcMessage = (event: Event) => {
       const message = event as GuestIpcEvent
+      // 右键手势：webview 会吞掉宿主的 mousemove/mouseup，访客预加载脚本
+      // （htmlPreview.js）回传原始鼠标序列后在这里还原成宿主坐标再派发，
+      // 否则手势一滑进面板区域就断掉。
+      if (message.channel === 'preview:mouse-gesture') {
+        dispatchPreviewMouseGesture((message.args?.[0] as Parameters<typeof dispatchPreviewMouseGesture>[0]) ?? null, webview.getBoundingClientRect())
+        return
+      }
       if (message.channel !== 'preview:host-shortcut') return
       const payload = message.args?.[0] as { key?: unknown; shiftKey?: unknown; altKey?: unknown } | undefined
       if (typeof payload?.key !== 'string') return

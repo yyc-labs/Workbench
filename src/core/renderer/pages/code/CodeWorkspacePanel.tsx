@@ -3,6 +3,7 @@ import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, us
 import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import type { ProjectFileContentMatch, ProjectFileNodeKind, ProjectFileReadResult, TranscriptFileReference } from '../../../shared/types'
+import { useBrowserPanelDockSlot } from '../../components/browser-panel/useBrowserPanelDockSlot'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import type { ProjectPanePreload } from '../../components/ProjectPaneTabs'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
@@ -140,11 +141,6 @@ export function CodeWorkspacePanel({
   // 「第三列槽位」和头部开关；共享标签、几何都在 store。
   const browserPanelVisible = useAppStore((s) => s.browserPanelVisible)
   const toggleBrowserPanel = useAppStore((s) => s.toggleBrowserPanel)
-  const browserPanelMode = useAppStore((s) => s.browserPanelGeometry.mode)
-  const browserPanelDockWidth = useAppStore((s) => s.browserPanelGeometry.dockWidth)
-  const setBrowserPanelDockRect = useAppStore((s) => s.setBrowserPanelDockRect)
-  const setBrowserPanelCanDock = useAppStore((s) => s.setBrowserPanelCanDock)
-  const setBrowserPanelDockFlush = useAppStore((s) => s.setBrowserPanelDockFlush)
   const terminalPanelProcesses = useAppStore((s) => s.processes)
   const terminalPanelRunTaskStates = useAppStore((s) => s.runTaskStates[projectId])
   const terminalRunningCount = useMemo(() => {
@@ -199,10 +195,11 @@ export function CodeWorkspacePanel({
   }, [projectId, loadProjectTranscripts, loadTranscriptSession])
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(NARROW_VIEWPORT_QUERY).matches)
   const [isExplorerOpen, setIsExplorerOpen] = useState(() => !window.matchMedia(NARROW_VIEWPORT_QUERY).matches)
-  const browserPanelDockSlotRef = useRef<HTMLDivElement | null>(null)
+  // 面板停靠：本页只提供第三列槽位与 grid track，面板本体挂在 App 壳层。
+  const { docked: browserPanelDocked, dockWidth: browserPanelDockWidth, slotRef: browserPanelDockSlotRef } = useBrowserPanelDockSlot({ enabled: activePane === 'code' && !isNarrowViewport, flush: isFlushLayout })
   // 第三列的 grid track（停靠且非窄视口时参与布局）。放在这里是因为下面文件树拖拽的
   // apply 也要写同一列，否则拖拽期间面板会被挤到第二行。
-  const browserPanelTrack = browserPanelVisible && activePane === 'code' && !isNarrowViewport && browserPanelMode === 'docked' ? ` ${browserPanelDockWidth}px` : ''
+  const browserPanelTrack = browserPanelDocked ? ` ${browserPanelDockWidth}px` : ''
   const {
     collapsed: isLeftSidebarCollapsed,
     setCollapsed: setIsLeftSidebarCollapsed,
@@ -803,17 +800,6 @@ export function CodeWorkspacePanel({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [activePane, focusSearchInputByMode, handleSave, openEditorSearchByMode, openPreviewSearch, shouldHandleFindInPreview])
 
-  // 面板可停靠（Code 页 + 非窄视口）与第三列槽位矩形：面板本体在 App 壳层，
-  // 这里只把「槽位在哪、多大 / 是不是零间距」告诉它。离开页面时自动复位。
-  useEffect(() => {
-    setBrowserPanelCanDock(activePane === 'code' && !isNarrowViewport)
-    setBrowserPanelDockFlush(isFlushLayout)
-    return () => {
-      setBrowserPanelCanDock(false)
-      setBrowserPanelDockFlush(false)
-    }
-  }, [activePane, isFlushLayout, isNarrowViewport, setBrowserPanelCanDock, setBrowserPanelDockFlush])
-
   useEffect(() => {
     if (activePane !== 'code') return
     let timer: number | null = null
@@ -845,38 +831,6 @@ export function CodeWorkspacePanel({
   const showEditorPanel = !isNarrowViewport || !isExplorerOpen
   const showExplorerPanelForMode = viewMode === 'files' ? showExplorerPanel : isNarrowViewport ? true : !isLeftSidebarCollapsed
   const showEditorPanelForMode = viewMode === 'files' ? showEditorPanel : true
-  // 窄视口下第三列放不下：面板自动转成悬浮层，但记忆的形态不变。
-  const effectiveBrowserPanelMode = isNarrowViewport || activePane !== 'code' ? 'floating' : browserPanelMode
-  const browserPanelDocked = browserPanelVisible && effectiveBrowserPanelMode === 'docked'
-
-  // 槽位矩形发布：面板本体在 App 壳层，靠这个矩形以 fixed 定位贴住第三列。
-  // 槽位尺寸/位置变化（窗口缩放、侧边栏折叠、调宽）都通过 ResizeObserver 重发。
-  useEffect(() => {
-    const slot = browserPanelDockSlotRef.current
-    if (!browserPanelDocked || !slot) {
-      setBrowserPanelDockRect(null)
-      return
-    }
-    const publish = () => {
-      const rect = slot.getBoundingClientRect()
-      // 槽位被隐藏时矩形为 0：宁可不算停靠，让面板退回悬浮，也不要把面板压成一条线。
-      if (rect.width < 1 || rect.height < 1) {
-        setBrowserPanelDockRect(null)
-        return
-      }
-      setBrowserPanelDockRect({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
-    }
-    publish()
-    const observer = new ResizeObserver(publish)
-    observer.observe(slot)
-    window.addEventListener('resize', publish)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', publish)
-      setBrowserPanelDockRect(null)
-    }
-  }, [browserPanelDocked, setBrowserPanelDockRect])
-
   const layoutGridStyle = isNarrowViewport
     ? { gridTemplateColumns: 'minmax(0, 1fr)' }
     : isLeftSidebarCollapsed

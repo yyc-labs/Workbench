@@ -5,57 +5,12 @@ import { useLocation } from 'react-router-dom'
 import { resolveDropdownZIndex } from '../../../components/ui/dropdown'
 import { Tooltip } from '../../../components/ui/tooltip'
 import { useI18n } from '../../../i18n'
+import { dispatchPreviewMouseGesture, type PreviewMouseGestureMessage } from '../../../lib/previewMouseGesture'
 
 const TOOLBAR_GAP = 8
 const TOOLBAR_TITLE_MIN_WIDTH = 48
 const TOOLBAR_ACTION_GAP = 6
 const ACTIONS_CARD_WIDTH = 240
-
-type PreviewMouseGestureMessage = {
-  type: 'preview:mouse-gesture'
-  eventType: 'mousedown' | 'mousemove' | 'mouseup' | 'contextmenu'
-  clientX: number
-  clientY: number
-  button: number
-  buttons: number
-  ctrlKey: boolean
-  metaKey: boolean
-  shiftKey: boolean
-  altKey: boolean
-}
-
-export function dispatchPreviewMouseGesture(message: Partial<PreviewMouseGestureMessage> | null, bounds: DOMRect): void {
-  if (
-    !message ||
-    message.type !== 'preview:mouse-gesture' ||
-    typeof message.eventType !== 'string' ||
-    !['mousedown', 'mousemove', 'mouseup', 'contextmenu'].includes(message.eventType) ||
-    typeof message.clientX !== 'number' ||
-    typeof message.clientY !== 'number' ||
-    typeof message.button !== 'number' ||
-    typeof message.buttons !== 'number'
-  )
-    return
-
-  const eventInit: MouseEventInit = {
-    bubbles: true,
-    cancelable: true,
-    view: window,
-    clientX: bounds.left + message.clientX,
-    clientY: bounds.top + message.clientY,
-    button: message.button,
-    buttons: message.buttons,
-    ctrlKey: Boolean(message.ctrlKey),
-    metaKey: Boolean(message.metaKey),
-    shiftKey: Boolean(message.shiftKey),
-    altKey: Boolean(message.altKey),
-  }
-
-  // A plain left click inside a preview becomes a host `pointerdown` so that
-  // outside-close listeners (context menu cards, popovers) react to it; the
-  // right-button sequence keeps its original types for the gesture navigator.
-  document.dispatchEvent(message.eventType === 'mousedown' && message.button === 0 ? new PointerEvent('pointerdown', eventInit) : new MouseEvent(message.eventType, eventInit))
-}
 
 /**
  * Iframes have their own event document, so right-drag events never reach the

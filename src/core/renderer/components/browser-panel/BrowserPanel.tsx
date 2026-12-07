@@ -22,7 +22,7 @@ import { BrowserPanelGuest, type BrowserPanelNavCommand, type BrowserPanelNaviga
  * 内置浏览器面板（App 壳层全局一层）。
  *
  * 两种形态共用一个 DOM 节点（只换定位方式，绝不换父节点）：
- * - docked：贴住 Code 页第三列槽位（`dockRect` 是槽位的视口矩形），宽度可拖；
+ * - docked：贴住页面第三列槽位（`dockRect` 是槽位的视口矩形），宽度可拖；
  * - floating：悬浮在页面上，可拖动标题区、四边可拉伸、右键切换贴边方向。
  * 这样在任意页面之间切换、或在第三列/悬浮之间切换时，webview 都不会重载。
  */
@@ -33,7 +33,7 @@ export interface BrowserPanelProps {
   mode: BrowserPanelMode
   dockWidth: number
   floatRect: BrowserPanelRect
-  /** Code 页第三列槽位的视口矩形；只有停靠形态才会用到。 */
+  /** 页面第三列槽位的视口矩形；只有停靠形态才会用到。 */
   dockRect: BrowserPanelRect | null
   /** 当前页面能不能停靠（无槽位时只能悬浮）。 */
   canDock: boolean

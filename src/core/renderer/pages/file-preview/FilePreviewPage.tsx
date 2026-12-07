@@ -1,10 +1,14 @@
 import type { Editor } from '@milkdown/core'
-import { ChevronLeft, ChevronRight, ExternalLink, FileSearch, FileText, FolderOpen, Menu, RefreshCw, Save, Search, Trash2 } from 'lucide-react'
-import { type MouseEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ExternalLink, FileSearch, FileText, FolderOpen, History, Menu, RefreshCw, Save, Search, Trash2 } from 'lucide-react'
+import { type MouseEvent, type PointerEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppHeaderPortal } from '../../app/AppHeaderSlots'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
+import { useBrowserPanelDockSlot } from '../../components/browser-panel/useBrowserPanelDockSlot'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { MarkdownPreviewFontSizeControl, useMarkdownPreviewFontSize } from '../../components/MarkdownPreviewFontSizeControl'
+import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
+import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
+import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
@@ -13,6 +17,7 @@ import { useAppStore } from '../../stores/appStore'
 import type { FilePreviewDisplayMode } from '../../stores/appStore.filePreviewSlice'
 import { splitMarkdownFrontmatterRaw } from '../code/code.frontmatterParser'
 import { FileDocxViewer } from '../code/viewers/docx/FileDocxViewer'
+import { ToolbarPopover } from '../sessions/ToolbarPopover'
 import { FilePreviewFindBar } from './FilePreviewFindBar'
 import { FilePreviewCodeSurface, type FilePreviewCodeSurfaceHandle, FilePreviewCsvSurface, FilePreviewHtmlSurface, FilePreviewImageSurface, FilePreviewMediaSurface, FilePreviewPdfSurface, useFilePreviewBinarySource } from './filePreviewViewers'
 import { MarkdownDocumentReadOnlyPreview } from './MarkdownDocumentReadOnlyPreview'
@@ -24,7 +29,12 @@ import type { getMarkdownDocumentSelectionContext } from './markdownDocumentComm
 import { type FilePreviewFindTarget, useFilePreviewFind } from './useFilePreviewFind'
 import { useMarkdownDocumentScrollSync } from './useMarkdownDocumentScrollSync'
 
-const FILE_PREVIEW_SIDEBAR_COLLAPSED_STORAGE_KEY = 'app:file-preview-sidebar-collapsed'
+const FILE_PREVIEW_SIDEBAR_DEFAULT_WIDTH = 260
+const FILE_PREVIEW_SIDEBAR_MIN_WIDTH = 200
+const FILE_PREVIEW_SIDEBAR_MAX_WIDTH = 420
+const FILE_PREVIEW_SIDEBAR_MIN_REST_WIDTH = 480
+// 与 Code 页同一阈值：窄视口下右侧放不下第三列，浏览器面板退回悬浮形态。
+const BROWSER_PANEL_DOCK_MIN_VIEWPORT_QUERY = '(max-width: 960px)'
 
 type FormatMenuState = {
   x: number
@@ -83,7 +93,21 @@ export function FilePreviewPage() {
   const discardingRef = useRef(false)
   const [query, setQuery] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.localStorage.getItem(FILE_PREVIEW_SIDEBAR_COLLAPSED_STORAGE_KEY) === '1')
+  // 折叠状态与宽度走 Code 页同一公共层：长按折叠按钮拖拽调宽，宽度按 pane 持久化。
+  const {
+    collapsed: sidebarCollapsed,
+    setCollapsed: setSidebarCollapsed,
+    width: sidebarWidth,
+    isResizing: isSidebarResizing,
+    startResize: startSidebarResize,
+  } = useProjectSidebar({ pane: 'file-preview', defaultWidth: FILE_PREVIEW_SIDEBAR_DEFAULT_WIDTH, minWidth: FILE_PREVIEW_SIDEBAR_MIN_WIDTH, maxWidth: FILE_PREVIEW_SIDEBAR_MAX_WIDTH, minRestWidth: FILE_PREVIEW_SIDEBAR_MIN_REST_WIDTH })
+  const sidebarRef = useRef<HTMLElement | null>(null)
+  // 折叠轨上「最近文件」条目的锚点：点条目弹出悬浮卡（同 Code 页文件树卡），null = 卡片关闭。
+  const [historyCardAnchor, setHistoryCardAnchor] = useState<HTMLElement | null>(null)
+  const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(BROWSER_PANEL_DOCK_MIN_VIEWPORT_QUERY).matches)
+  // 内置浏览器面板（Ctrl+B）：面板本体挂在 App 壳层，本页只提供右侧第三列槽位，
+  // 停靠时预留布局宽度，与 Code 页一致。
+  const { docked: browserPanelDocked, dockWidth: browserPanelDockWidth, slotRef: browserPanelDockSlotRef } = useBrowserPanelDockSlot({ enabled: !isNarrowViewport })
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null)
   const [pendingRemovePath, setPendingRemovePath] = useState<string | null>(null)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
@@ -166,8 +190,16 @@ export function FilePreviewPage() {
   }, [loadHistory])
 
   useEffect(() => {
-    window.localStorage.setItem(FILE_PREVIEW_SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed ? '1' : '0')
-  }, [sidebarCollapsed])
+    const media = window.matchMedia(BROWSER_PANEL_DOCK_MIN_VIEWPORT_QUERY)
+    const handleChange = (event: MediaQueryListEvent) => setIsNarrowViewport(event.matches)
+    media.addEventListener('change', handleChange)
+    return () => media.removeEventListener('change', handleChange)
+  }, [])
+
+  // 侧栏重新展开或窄视口抽屉打开时折叠轨消失，卡片必须跟着收起，避免悬浮在抽屉/侧栏之上。
+  useEffect(() => {
+    if (!sidebarCollapsed || drawerOpen) setHistoryCardAnchor(null)
+  }, [drawerOpen, sidebarCollapsed])
 
   useEffect(() => {
     if (restoredHistoryRef.current || active || loading || history.length === 0) return
@@ -194,6 +226,37 @@ export function FilePreviewPage() {
   )
 
   const requestOpen = useCallback((filePath: string, options?: { refreshHistory?: boolean }) => runWithDirtyConfirmation(() => void openFile(filePath, options)), [openFile, runWithDirtyConfirmation])
+
+  // 折叠轨条目 toggle 悬浮卡（锚点就是条目按钮本身），与 Code 页文件树卡一致。
+  const handleToggleHistoryCard = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    const trigger = event.currentTarget
+    setHistoryCardAnchor((prev) => (prev ? null : trigger))
+  }, [])
+  const handleExpandHistorySidebar = useCallback(() => {
+    setHistoryCardAnchor(null)
+    setDrawerOpen(false)
+    setSidebarCollapsed(false)
+  }, [])
+  // 长按折叠按钮拖拽调宽：拖拽期间直接写 DOM 宽度，松手后由公共层统一钳制并持久化（同 Code 页）。
+  const handleStartSidebarResize = useCallback(
+    (event: PointerEvent<HTMLButtonElement>) => {
+      startSidebarResize(event, {
+        measure: () => sidebarRef.current?.getBoundingClientRect().width ?? FILE_PREVIEW_SIDEBAR_DEFAULT_WIDTH,
+        apply: (width) => {
+          if (sidebarRef.current) sidebarRef.current.style.width = `${width}px`
+        },
+      })
+    },
+    [startSidebarResize],
+  )
+  const handleSelectHistoryItem = useCallback(
+    (filePath: string) => {
+      setHistoryCardAnchor(null)
+      requestOpen(filePath)
+    },
+    [requestOpen],
+  )
+  const historyCardAnchorRef = useMemo(() => ({ current: historyCardAnchor }), [historyCardAnchor])
 
   useEffect(() => {
     void window.electronAPI.consumePendingFilePreviewOpen().then((request) => {
@@ -284,6 +347,53 @@ export function FilePreviewPage() {
     const normalized = query.trim().toLowerCase()
     return normalized ? history.filter((item) => `${item.displayName} ${item.path}`.toLowerCase().includes(normalized)) : history
   }, [history, query])
+
+  const activeExtLabel = useMemo(() => {
+    const dot = displayName.lastIndexOf('.')
+    const ext = dot > 0 ? displayName.slice(dot + 1) : displayName
+    return ext.slice(0, 3).toUpperCase()
+  }, [displayName])
+
+  // 最近文件列表本体：展开侧栏与折叠态悬浮卡共用同一份内容，状态（搜索词/当前文件）天然同步。
+  const historyListPanel = (
+    <>
+      <div className="markdown-document-sidebar-title-row">
+        <span className="text-sm font-medium">{t('filePreview.recent')}</span>
+        <button type="button" className="markdown-document-sidebar-clear" onClick={() => setClearConfirmOpen(true)}>
+          {t('filePreview.clearHistory')}
+        </button>
+      </div>
+      <div className="relative mt-3">
+        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[color:var(--color-muted-foreground)]" />
+        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('filePreview.search')} className="pl-9" />
+      </div>
+      <div className="mt-3 min-h-0 flex-1 overflow-auto">
+        {filteredHistory.map((item) => (
+          <div key={item.normalizedPath} className={active?.path === item.path ? 'markdown-document-history-item is-active group' : 'markdown-document-history-item group'}>
+            <button type="button" className="min-w-0 flex-1 text-left" onClick={() => handleSelectHistoryItem(item.path)}>
+              <div className="truncate text-sm">{item.displayName}</div>
+              <div className="truncate text-xs text-[color:var(--color-muted-foreground)]" title={item.path}>
+                {item.path}
+              </div>
+              <div className={item.missing ? 'text-[10px] text-[color:var(--color-destructive)]' : 'text-[10px] text-[color:var(--color-muted-foreground)]'}>{item.missing ? t('filePreview.missing') : formatDateTime(item.lastOpenedAt)}</div>
+            </button>
+            <button
+              type="button"
+              className="opacity-0 transition-opacity group-hover:opacity-100"
+              aria-label={t('filePreview.removeHistory')}
+              title={t('filePreview.removeHistory')}
+              onClick={(event) => {
+                event.stopPropagation()
+                setPendingRemovePath(item.path)
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </>
+  )
 
   const renderContent = () => {
     if (!active) return null
@@ -437,62 +547,35 @@ export function FilePreviewPage() {
           </span>
         </AppHeaderPortal>
       ) : null}
-      <div className={sidebarCollapsed ? 'markdown-document-body is-sidebar-collapsed' : 'markdown-document-body'}>
+      <div className="markdown-document-body">
         {!sidebarCollapsed || drawerOpen ? (
-          <aside className={drawerOpen ? 'markdown-document-sidebar surface-card is-open' : 'markdown-document-sidebar surface-card'}>
-            <div className="markdown-document-sidebar-title-row">
-              <span className="text-sm font-medium">{t('filePreview.recent')}</span>
-              <button type="button" className="markdown-document-sidebar-clear" onClick={() => setClearConfirmOpen(true)}>
-                {t('filePreview.clearHistory')}
-              </button>
-            </div>
-            <div className="relative mt-3">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[color:var(--color-muted-foreground)]" />
-              <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('filePreview.search')} className="pl-9" />
-            </div>
-            <div className="mt-3 min-h-0 flex-1 overflow-auto">
-              {filteredHistory.map((item) => (
-                <div key={item.normalizedPath} className={active?.path === item.path ? 'markdown-document-history-item is-active group' : 'markdown-document-history-item group'}>
-                  <button type="button" className="min-w-0 flex-1 text-left" onClick={() => requestOpen(item.path)}>
-                    <div className="truncate text-sm">{item.displayName}</div>
-                    <div className="truncate text-xs text-[color:var(--color-muted-foreground)]" title={item.path}>
-                      {item.path}
-                    </div>
-                    <div className={item.missing ? 'text-[10px] text-[color:var(--color-destructive)]' : 'text-[10px] text-[color:var(--color-muted-foreground)]'}>{item.missing ? t('filePreview.missing') : formatDateTime(item.lastOpenedAt)}</div>
-                  </button>
-                  <button
-                    type="button"
-                    className="opacity-0 transition-opacity group-hover:opacity-100"
-                    aria-label={t('filePreview.removeHistory')}
-                    title={t('filePreview.removeHistory')}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      setPendingRemovePath(item.path)
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="markdown-document-sidebar-rail"
+          <aside ref={sidebarRef} className={drawerOpen ? 'markdown-document-sidebar surface-card is-open' : 'markdown-document-sidebar surface-card'} style={drawerOpen || sidebarWidth === null ? undefined : { width: sidebarWidth }}>
+            {historyListPanel}
+            <SidebarRailButton
+              side="left"
+              collapsed={false}
               onClick={() => {
                 setDrawerOpen(false)
                 setSidebarCollapsed(true)
               }}
-              aria-label={t('filePreview.collapseSidebar')}
-              title={t('filePreview.collapseSidebar')}
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </button>
+              onLongPress={drawerOpen ? undefined : handleStartSidebarResize}
+              longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+              resizing={isSidebarResizing}
+              className="absolute -right-4 top-1/2 z-20 -translate-y-1/2"
+              ariaLabel={t('filePreview.collapseSidebar')}
+            />
           </aside>
         ) : (
-          <button type="button" className="markdown-document-sidebar-rail markdown-document-sidebar-rail--expand" onClick={() => setSidebarCollapsed(false)} aria-label={t('filePreview.expandSidebar')} title={t('filePreview.expandSidebar')}>
-            <ChevronRight className="h-4 w-4" strokeWidth={1.8} />
-            <span className="markdown-document-sidebar-rail-label">{t('common.sidebar.expandShort')}</span>
-          </button>
+          <CollapsedSidebarRail className="w-[72px] shrink-0" expandLabel={t('filePreview.expandSidebar')} onExpand={handleExpandHistorySidebar}>
+            <SidebarRailItem label={t('filePreview.recent')} active={historyCardAnchor !== null} onClick={handleToggleHistoryCard}>
+              <History className="h-3.5 w-3.5" strokeWidth={1.8} />
+            </SidebarRailItem>
+            {active ? (
+              <SidebarRailItem label={displayName} className={isDirty ? 'text-[color:var(--color-warning)]' : undefined} onClick={handleToggleHistoryCard}>
+                {activeExtLabel}
+              </SidebarRailItem>
+            ) : null}
+          </CollapsedSidebarRail>
         )}
         <main className="markdown-document-main surface-card">
           {active ? (
@@ -535,7 +618,15 @@ export function FilePreviewPage() {
             </div>
           ) : null}
         </main>
+        {browserPanelDocked ? <div ref={browserPanelDockSlotRef} className="browser-panel-dock-slot is-flex-track" style={{ width: browserPanelDockWidth }} aria-hidden="true" /> : null}
       </div>
+      {sidebarCollapsed && !drawerOpen && historyCardAnchor ? (
+        <ToolbarPopover open onClose={() => setHistoryCardAnchor(null)} anchorRef={historyCardAnchorRef} width={320} maxHeight={430} placement="right-top">
+          <div className="flex min-h-0 flex-col px-3 pb-2.5 pt-3" style={{ height: 352 }}>
+            {historyListPanel}
+          </div>
+        </ToolbarPopover>
+      ) : null}
       {formatMenu ? <MarkdownFormatCascader x={formatMenu.x} y={formatMenu.y} editor={formatMenu.editor} selectionContext={formatMenu.selectionContext} onClose={() => setFormatMenu(null)} /> : null}
       <ConfirmDialog
         open={Boolean(pendingAction)}

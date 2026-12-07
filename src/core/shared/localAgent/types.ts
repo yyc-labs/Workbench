@@ -802,7 +802,7 @@ export const DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG: LocalAgentCompressionConfig
 }
 
 export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
-  enabled: true,
+  enabled: false,
   models: [],
   activeModelId: undefined,
   fallbackModelId: undefined,
@@ -958,7 +958,7 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
   const requestedSubagentModel = normalizeOptionalString(record.subagentModelId)
   const subagentModelId = requestedSubagentModel && models.some((model) => model.id === requestedSubagentModel) ? requestedSubagentModel : undefined
   return {
-    enabled: record.enabled === false ? false : true,
+    enabled: record.enabled === true,
     models,
     activeModelId,
     fallbackModelId,

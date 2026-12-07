@@ -5,9 +5,10 @@ import { dropdownSurfaceClassName, dropdownSurfaceStyle, useDropdownLayer } from
 import { toast } from '../../../components/ui/toast'
 import { Tooltip } from '../../../components/ui/tooltip'
 import { useI18n } from '../../../i18n'
+import { dispatchPreviewMouseGesture } from '../../../lib/previewMouseGesture'
 import { useAppStore } from '../../../stores/appStore'
 import { MonacoCodeEditor } from '../MonacoCodeEditor'
-import { dispatchPreviewMouseGesture, FileViewerOpenButton, FileViewerShell } from './fileViewerShared'
+import { FileViewerOpenButton, FileViewerShell } from './fileViewerShared'
 
 type FileHtmlViewerProps = {
   previewUrl: string
