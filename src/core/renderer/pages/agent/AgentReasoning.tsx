@@ -3,14 +3,15 @@ import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
 import { STREAM_TAIL_CHARS, STREAM_TAIL_CLASS, STREAM_TAIL_SETTLE_MS } from './agent.streamTail'
 
-const AUTO_COLLAPSE_DELAY_MS = 900
+/** 鼠标移出这段思考后等这么久再收起，与工作过程折叠保持一致。 */
+const AUTO_COLLAPSE_DELAY_MS = 600
 
 type AgentReasoningProps = {
   text: string
   streaming: boolean
 }
 
-/** 思考内容：流式期间展开实时展示，结束后自动收起，用户点过就不再自动开合。 */
+/** 思考内容：流式期间展开实时展示；结束后等鼠标移出这一块再自动收起，用户点过就不再自动开合。 */
 export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
   const { t } = useI18n()
   const [open, setOpen] = useState(streaming)
@@ -18,8 +19,8 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
   const userCollapsedRef = useRef(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
-  /** 用户自己滚动查看过这段思考：结束时保持展开，不把正在看的内容收走。 */
-  const userScrolledRef = useRef(false)
+  /** 指针还停在这段思考里 = 用户正在看，先不收；移出去后重新计时。 */
+  const [hovering, setHovering] = useState(false)
   /** 收起期间的固定内容高度：流式文本还在长，盒子边缩边长会看着来回冕。 */
   const [frozenHeight, setFrozenHeight] = useState<number | null>(null)
   /** 上一次 scroll 处理时的内容高度：用来区分「用户拖滚动条」和「流式文字长高」。 */
@@ -45,14 +46,13 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
     if (streaming) {
       setOpen(true)
       stickToBottomRef.current = true
-      userScrolledRef.current = false
       return
     }
-    // 用户滚着看过这段思考：结束时保持展开。
-    if (userScrolledRef.current) return
+    // 鼠标还停在这段思考上：等它移出去再重新计时。
+    if (hovering) return
     const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [streaming])
+  }, [streaming, hovering])
 
   // 用户主动上滚要同步解除跟随：等 scroll 事件到了，流式输出的下一帧渲染已经把位置写回底部。
   useEffect(() => {
@@ -60,7 +60,6 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
     if (!element || !open || !streaming) return
     const release = () => {
       stickToBottomRef.current = false
-      userScrolledRef.current = true
     }
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY < 0) release()
@@ -90,7 +89,7 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
   }, [text, open, streaming])
 
   return (
-    <div className="min-w-0">
+    <div className="min-w-0" onPointerEnter={() => setHovering(true)} onPointerLeave={() => setHovering(false)}>
       <button
         type="button"
         className="-ml-2 inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-1 text-left transition-colors hover:bg-[color:var(--color-accent)]/60"
@@ -136,10 +135,7 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
                 return
               }
               // 内容高度没变却离开了底部 = 用户自己拖的滚动条；高度在变则由滚轮/触摸同步解除。
-              if (!heightChanged) {
-                stickToBottomRef.current = false
-                userScrolledRef.current = true
-              }
+              if (!heightChanged) stickToBottomRef.current = false
             }}
           >
             <p className={`whitespace-pre-wrap break-words text-xs leading-6 text-[color:var(--color-muted-foreground)] ${tailPhase === 'settling' ? 'agent-stream-tail-settling' : ''}`}>

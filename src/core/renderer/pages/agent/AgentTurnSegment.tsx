@@ -20,8 +20,8 @@ const STREAM_TAIL_REHYPE_PLUGINS = [rehypeStreamTail]
 /** 文本停止增长多久后认定“这一段落写完了”：工具参数生成期间文字不再变化，尾部应收回实色。 */
 const STREAM_GROWTH_IDLE_MS = 600
 
-/** 工作过程折叠的自动收起延迟，与工具组/思考块保持一致。 */
-const AUTO_COLLAPSE_DELAY_MS = 900
+/** 工作过程折叠的自动收起延迟：鼠标移出这一块后再等这么久才收，与思考块保持一致。 */
+const AUTO_COLLAPSE_DELAY_MS = 600
 
 type MarkdownComponents = ReturnType<typeof createMarkdownComponents>
 
@@ -94,27 +94,29 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
   const [open, setOpen] = useState(working)
   // 只记“用户手动收起”：收起后不再自动展开；用户再展开则恢复默认开合逻辑。
   const userCollapsedRef = useRef(false)
-  // 滚动跟随：foldStickToBottomRef = 还想跟着最新产出；userReadRef = 用户在这里翻看过，收尾别再收。
+  // 指针还停在这一块里 = 用户正在这里看/翻，先不收；移出去之后才开始计时。
+  const [hovering, setHovering] = useState(false)
+  // 滚动跟随：foldStickToBottomRef = 还想跟着最新产出。
   const foldScrollRef = useRef<HTMLDivElement | null>(null)
   const foldStickToBottomRef = useRef(true)
-  const userReadRef = useRef(false)
   /** 上一次 scroll 处理时的内容高度：用来区分「用户拖滚动条」和「内容刚落地的几帧」。 */
   const lastFoldScrollHeightRef = useRef(0)
   useEffect(() => {
-    if (userCollapsedRef.current || userReadRef.current) return
+    if (userCollapsedRef.current) return
     if (working) {
       setOpen(true)
       return
     }
-    // 用户没贴底（正往上翻看）时不收：整块从几百像素缩成一行会把阅读位置直接抽走。
+    // 用户没贴底（正往上翻看正文）时不收：整块从几百像素缩成一行会把阅读位置直接抽走。
     // 他回到贴底后这个 effect 会再跑一次，那时才按原延迟收起。
     if (!pinnedToBottom) return
+    // 鼠标还在这一块里（正在看内容或拖它自己的滚动条）：等他移出去再重新计时收起。
+    if (hovering) return
     const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [working, pinnedToBottom])
+  }, [working, pinnedToBottom, hovering])
 
   // 新一段工作开始：重新进入跟随，上一轮翻到一半的位置不再锁住下一段。
-  // userReadRef 不回位：用户看过的折叠就不自动收了，除非他自己点收起。
   useEffect(() => {
     if (working) foldStickToBottomRef.current = true
   }, [working])
@@ -132,7 +134,6 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
     if (!element || !open) return
     const release = () => {
       foldStickToBottomRef.current = false
-      userReadRef.current = true
     }
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY < 0) release()
@@ -236,7 +237,7 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
   }
 
   return (
-    <div>
+    <div onPointerEnter={() => setHovering(true)} onPointerLeave={() => setHovering(false)}>
       <button
         type="button"
         className={`relative -ml-2.5 inline-flex max-w-full items-center gap-2 rounded-full px-2.5 py-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]/60 ${working ? 'agent-run-sweep overflow-hidden' : ''}`}
@@ -281,10 +282,7 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
               }
               // 内容高度没变却离开了底部 = 用户自己拖的滚动条；高度在变则多半是刚长出来的内容还没跟上，
               // 交给渲染后的校准，不能据此把跟随关掉。
-              if (!heightChanged) {
-                foldStickToBottomRef.current = false
-                userReadRef.current = true
-              }
+              if (!heightChanged) foldStickToBottomRef.current = false
             }}
             className="scrollbar-quiet ml-1.5 mt-1.5 max-h-[min(48vh,420px)] overflow-x-hidden overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
           >
