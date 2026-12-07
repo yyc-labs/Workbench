@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { BROWSER_PANEL_MAX_TABS, clampBrowserPanelFloatRect, clampBrowserPanelDockWidth, matchesBrowserPanelAccelerator, normalizeBrowserPanelGeometry, normalizeBrowserPanelTabs, normalizeBrowserUrlInput, resizeBrowserPanelFloatRect, snapBrowserPanelFloatRect } =
+const { BROWSER_PANEL_MAX_TABS, clampBrowserPanelFloatRect, clampBrowserPanelDockWidth, matchesBrowserPanelAccelerator, normalizeBrowserPanelGeometry, normalizeBrowserPanelTabs, normalizeBrowserUrlInput, resizeBrowserPanelFloatRect, snapBrowserPanelFloatRect, stepBrowserPanelGuestDrag } =
   loadTsModule('src/core/renderer/lib/browserPanelModel.ts')
 
 const viewport = { width: 1600, height: 900 }
@@ -51,6 +51,33 @@ test('snapBrowserPanelFloatRect 四条边都贴住对应视口边', () => {
 
   const right = snapBrowserPanelFloatRect('right', viewport)
   assert.ok(right.x + right.width >= viewport.width - 13)
+})
+
+test('insetTop：悬浮面板上边界停在应用窗口头部下沿，不遮挡 header', () => {
+  const withHeader = { width: 1600, height: 900, insetTop: 36 }
+  const topBound = 12 + 36
+
+  // 拖动/持久化的 y 越界时回到 header 下沿，且整体仍在视口留白内。
+  const clamped = clampBrowserPanelFloatRect({ x: 100, y: 0, width: 500, height: 400 }, withHeader)
+  assert.equal(clamped.y, topBound)
+  assert.ok(clamped.y + clamped.height <= withHeader.height)
+
+  const tooTall = clampBrowserPanelFloatRect({ x: 100, y: topBound, width: 500, height: 5000 }, withHeader)
+  assert.equal(tooTall.height, withHeader.height - topBound - 12)
+
+  // 贴顶 / 贴左右都从 header 下沿起算。
+  const top = snapBrowserPanelFloatRect('top', withHeader)
+  assert.equal(top.y, topBound)
+  const left = snapBrowserPanelFloatRect('left', withHeader)
+  assert.equal(left.y, topBound)
+  assert.ok(left.y + left.height <= withHeader.height - 12)
+  const right = snapBrowserPanelFloatRect('right', withHeader)
+  assert.equal(right.y, topBound)
+  assert.ok(right.y + right.height <= withHeader.height - 12)
+
+  // 拖顶部边缘向上放大时也钻不到 header 下面。
+  const resized = resizeBrowserPanelFloatRect({ x: 100, y: topBound, width: 500, height: 300 }, 'top', 0, -400, withHeader)
+  assert.equal(resized.y, topBound)
 })
 
 test('resizeBrowserPanelFloatRect 按边伸缩并保持最小尺寸', () => {
@@ -113,4 +140,119 @@ test('matchesBrowserPanelAccelerator 严格对齐修饰键并支持禁用', () =
   assert.equal(matchesBrowserPanelAccelerator('CommandOrControl+Alt+B', { key: 'b', ctrlKey: true }), false)
   assert.equal(matchesBrowserPanelAccelerator('disabled', { key: 'b', ctrlKey: true }), false)
   assert.equal(matchesBrowserPanelAccelerator(undefined, { key: 'b', ctrlKey: true }), false)
+})
+
+test('stepBrowserPanelGuestDrag：悬浮形态 Ctrl/Cmd+右键拖动按指针位移移动面板', () => {
+  const base = { x: 600, y: 120, width: 500, height: 400 }
+  const down = stepBrowserPanelGuestDrag(null, { eventType: 'mousedown', button: 2, buttons: 2, clientX: 300, clientY: 200, screenX: 1000, screenY: 500, ctrlKey: true }, base, viewport, 'floating')
+  assert.equal(down.handled, true)
+  assert.equal(down.rect, null)
+  assert.deepEqual(down.drag.rect, base)
+
+  // 指针向右 40 屏素，同时面板自己已经向右挪了 40：访客坐标 (300→260) 是反向的，
+  // 但拖动要按屏幕坐标算，所以依旧是 +40。用访客坐标做增量就会在这里反向抖。
+  const moved = stepBrowserPanelGuestDrag(down.drag, { eventType: 'mousemove', button: 0, buttons: 2, clientX: 260, clientY: 180, screenX: 1040, screenY: 480, ctrlKey: true }, base, viewport, 'floating')
+  assert.equal(moved.handled, true)
+  assert.deepEqual(moved.rect, { x: 640, y: 100, width: 500, height: 400 })
+
+  // 松开前最后一段位移也要补上，然后本轮收尾（等 contextmenu）。
+  const released = stepBrowserPanelGuestDrag(moved.drag, { eventType: 'mouseup', button: 2, buttons: 0, clientX: 250, clientY: 170, screenX: 1050, screenY: 470, ctrlKey: true }, base, viewport, 'floating')
+  assert.equal(released.handled, true)
+  assert.deepEqual(released.rect, { x: 650, y: 90, width: 500, height: 400 })
+  assert.equal(released.drag.ended, true)
+
+  // mouseup 之后浏览器还会补一条 contextmenu：这一轮的也要吞掉，否则会漏成全局右键卡片。
+  const context = stepBrowserPanelGuestDrag(released.drag, { eventType: 'contextmenu', button: 2, buttons: 0, clientX: 250, clientY: 170, screenX: 1050, screenY: 470 }, base, viewport, 'floating')
+  assert.equal(context.handled, true)
+  assert.equal(context.drag, null)
+
+  // 下一轮不带 Ctrl 的右键照旧交回应用级手势。
+  const nextPlain = stepBrowserPanelGuestDrag(context.drag, { eventType: 'mousedown', button: 2, buttons: 2, clientX: 300, clientY: 200 }, base, viewport, 'floating')
+  assert.equal(nextPlain.handled, false)
+})
+
+test('stepBrowserPanelGuestDrag：没有屏幕坐标时回落访客坐标，仍然可用', () => {
+  const base = { x: 600, y: 120, width: 500, height: 400 }
+  const down = stepBrowserPanelGuestDrag(null, { eventType: 'mousedown', button: 2, buttons: 2, clientX: 300, clientY: 200, ctrlKey: true }, base, viewport, 'floating')
+  const moved = stepBrowserPanelGuestDrag(down.drag, { eventType: 'mousemove', button: 0, buttons: 2, clientX: 330, clientY: 190, ctrlKey: true }, base, viewport, 'floating')
+  assert.deepEqual(moved.rect, { x: 630, y: 110, width: 500, height: 400 })
+})
+
+test('stepBrowserPanelGuestDrag：拖出视口时钳制，且累加基准跟着钳制结果走', () => {
+  const base = { x: 1200, y: 300, width: 380, height: 400 }
+  const down = stepBrowserPanelGuestDrag(null, { eventType: 'mousedown', button: 2, buttons: 2, clientX: 10, clientY: 10, screenX: 100, screenY: 100, metaKey: true }, base, viewport, 'floating')
+  const moved = stepBrowserPanelGuestDrag(down.drag, { eventType: 'mousemove', button: 0, buttons: 2, clientX: 10, clientY: 10, screenX: 990, screenY: 100, metaKey: true }, base, viewport, 'floating')
+  assert.equal(moved.rect.x + moved.rect.width, viewport.width - 12)
+  assert.deepEqual(moved.drag.rect, moved.rect)
+
+  const back = stepBrowserPanelGuestDrag(moved.drag, { eventType: 'mousemove', button: 0, buttons: 2, clientX: 10, clientY: 10, screenX: 890, screenY: 100, metaKey: true }, base, viewport, 'floating')
+  assert.equal(back.rect.x, moved.rect.x - 100)
+})
+
+test('stepBrowserPanelGuestDrag：普通右键交回应用级手势，停靠形态的 Ctrl+右键只吞不拖', () => {
+  const base = { x: 600, y: 120, width: 500, height: 400 }
+  // 停靠：位置由槽位决定，不移动面板；但 Ctrl+右键仍归面板，不能漏给全局右键卡片。
+  const docked = stepBrowserPanelGuestDrag(null, { eventType: 'mousedown', button: 2, buttons: 2, clientX: 300, clientY: 200, screenX: 1000, screenY: 500, ctrlKey: true }, base, viewport, 'docked')
+  assert.equal(docked.handled, true)
+  assert.equal(docked.drag.ended, false)
+  const dockedMove = stepBrowserPanelGuestDrag(docked.drag, { eventType: 'mousemove', button: 0, buttons: 2, clientX: 260, clientY: 180, screenX: 1040, screenY: 480, ctrlKey: true }, base, viewport, 'docked')
+  assert.equal(dockedMove.handled, true)
+  assert.equal(dockedMove.rect, null)
+  const dockedUp = stepBrowserPanelGuestDrag(dockedMove.drag, { eventType: 'mouseup', button: 2, buttons: 0, clientX: 250, clientY: 170, screenX: 1050, screenY: 470, ctrlKey: true }, base, viewport, 'docked')
+  assert.equal(dockedUp.handled, true)
+  assert.equal(dockedUp.rect, null)
+  assert.equal(dockedUp.drag.ended, true)
+  const dockedContext = stepBrowserPanelGuestDrag(dockedUp.drag, { eventType: 'contextmenu', button: 2, buttons: 0, clientX: 250, clientY: 170, screenX: 1050, screenY: 470 }, base, viewport, 'docked')
+  assert.equal(dockedContext.handled, true)
+
+  // 悬浮但不按 Ctrl：右键序列照旧回传宿主（后退/前进、抽屉、终端集合都靠它）。
+  const plainRight = stepBrowserPanelGuestDrag(null, { eventType: 'mousedown', button: 2, buttons: 2, clientX: 300, clientY: 200 }, base, viewport, 'floating')
+  assert.equal(plainRight.handled, false)
+  assert.equal(plainRight.drag, null)
+  assert.equal(plainRight.rect, null)
+
+  const plainMove = stepBrowserPanelGuestDrag(null, { eventType: 'mousemove', button: 0, buttons: 2, clientX: 360, clientY: 240 }, base, viewport, 'floating')
+  assert.equal(plainMove.handled, false)
+  assert.equal(plainMove.rect, null)
+
+  const plainUp = stepBrowserPanelGuestDrag(null, { eventType: 'mouseup', button: 2, buttons: 0, clientX: 360, clientY: 240 }, base, viewport, 'floating')
+  assert.equal(plainUp.handled, false)
+
+  // 普通右键的上下文菜单也不归面板。
+  const plainContext = stepBrowserPanelGuestDrag(null, { eventType: 'contextmenu', button: 2, buttons: 0, clientX: 360, clientY: 240 }, base, viewport, 'floating')
+  assert.equal(plainContext.handled, false)
+})
+
+test('stepBrowserPanelGuestDrag：起拖阀值与 Ctrl 边界', () => {
+  const base = { x: 600, y: 120, width: 500, height: 400 }
+  // 左键不属于面板手势：交回应用级链路（外部点击关闭、页内点击）。
+  const leftDown = stepBrowserPanelGuestDrag(null, { eventType: 'mousedown', button: 0, buttons: 1, clientX: 10, clientY: 10 }, base, viewport, 'floating')
+  assert.equal(leftDown.handled, false)
+  assert.equal(stepBrowserPanelGuestDrag(null, 'bad-message', base, viewport, 'floating').handled, false)
+
+  const down = stepBrowserPanelGuestDrag(null, { eventType: 'mousedown', button: 2, buttons: 2, clientX: 300, clientY: 200, screenX: 1000, screenY: 500, ctrlKey: true }, base, viewport, 'floating')
+  assert.equal(down.handled, true)
+  assert.equal(down.drag.active, false)
+
+  // 阀值内手抖：不动面板，也不把“按下点”往前挪。
+  const jitter = stepBrowserPanelGuestDrag(down.drag, { eventType: 'mousemove', button: 0, buttons: 2, clientX: 298, clientY: 199, screenX: 1002, screenY: 499, ctrlKey: true }, base, viewport, 'floating')
+  assert.equal(jitter.handled, true)
+  assert.equal(jitter.rect, null)
+  assert.equal(jitter.drag.lastX, 1000)
+
+  // 提前松开 Ctrl：结束拖动，本轮右键序列已归面板，紧跟的 contextmenu 也要吞。
+  const withoutCtrl = stepBrowserPanelGuestDrag(down.drag, { eventType: 'mousemove', button: 0, buttons: 2, clientX: 340, clientY: 200, screenX: 1040, screenY: 500 }, base, viewport, 'floating')
+  assert.equal(withoutCtrl.handled, true)
+  assert.equal(withoutCtrl.drag.ended, true)
+  assert.equal(withoutCtrl.rect, null)
+
+  // 收尾后的残留状态不会再吞消息（否则下一轮普通右键会被误吃）。
+  const afterEnd = stepBrowserPanelGuestDrag(withoutCtrl.drag, { eventType: 'mousemove', button: 0, buttons: 2, clientX: 340, clientY: 200 }, base, viewport, 'floating')
+  assert.equal(afterEnd.handled, false)
+  assert.equal(afterEnd.drag, null)
+
+  // 右键中途被松开（mouseup 丢在面板外的兜底）：mousemove 的 buttons 已经没有右键位。
+  const releasedElsewhere = stepBrowserPanelGuestDrag(down.drag, { eventType: 'mousemove', button: 0, buttons: 0, clientX: 340, clientY: 200, screenX: 1040, screenY: 500, ctrlKey: true }, base, viewport, 'floating')
+  assert.equal(releasedElsewhere.drag, null)
+  assert.equal(releasedElsewhere.rect, null)
 })

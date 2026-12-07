@@ -1,5 +1,5 @@
 import { ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, HelpCircle, Plus } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApprovalQuestion, ApprovalRequest } from '../../../shared/approval/types'
 import { Input } from '../../components/ui/input'
 import { Textarea } from '../../components/ui/textarea'
@@ -19,6 +19,17 @@ function valuesOf(answer: DraftAnswer): string[] {
   return custom ? [...answer.selected, custom] : answer.selected
 }
 
+/**
+ * 方向键先让给光标：焦点在自定义回复框或补充输入框时，只有光标贴在这一行两端（或框里本来就空）才用 ← / → 切题，
+ * 正在改字的人不会被方向键带走。
+ */
+function canSwitchQuestionByCaret(target: EventTarget | null, key: 'ArrowLeft' | 'ArrowRight'): boolean {
+  if (!(target instanceof HTMLInputElement) && !(target instanceof HTMLTextAreaElement)) return true
+  const { selectionStart, selectionEnd, value } = target
+  if (selectionStart === null || selectionStart !== selectionEnd) return false
+  return key === 'ArrowLeft' ? selectionStart === 0 : selectionStart === value.length
+}
+
 /** 提问贴着输入卡出现：一次可以多题，来回切换逐题作答，全部答完才能提交；不想选的题选「让 Agent 自己决定」即可。 */
 export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelProps) {
   const { t } = useI18n()
@@ -31,6 +42,12 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
   const [submitting, setSubmitting] = useState(false)
   // 提问卡可折叠：收起时只留标题与当前问题摘要，把纵向空间让给对话。
   const [collapsed, setCollapsed] = useState(false)
+  // 键盘切题：切完把焦点交给当前这题的作答框，方向键与打字都不用再点一下鼠标。
+  const answerRef = useRef<HTMLInputElement>(null)
+  const supplementRef = useRef<HTMLTextAreaElement>(null)
+  const focusAfterSwitch = useRef(false)
+  // 选项按钮按位置存一份引用：↑ / ↓ 在「选项 → 自定义回复框」之间走，走到哪一项就聚焦哪一项。
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   // 作答进度按审批 id 落本地存储：界面重载后同一张问题卡接着选。
   useEffect(() => {
@@ -61,7 +78,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
     const selected = answer.selected[0] === option ? [] : [option]
     updateCurrent({ selected, draft: selected.length > 0 ? '' : answer.draft })
     // 单选即一次决定：选完自动进入下一题；最后一题只留选择，不自动提交。
-    if (selected.length > 0 && index < questions.length - 1) setIndex(index + 1)
+    if (selected.length > 0 && index < questions.length - 1) goTo(index + 1)
   }
 
   /** 回车等同「这题答完了」：有下一题就跳过去，最后一题不自动提交。 */
@@ -77,9 +94,63 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
     updateCurrent({ draft: value, ...(current.multiple || !value.trim() ? {} : { selected: [] }) })
   }
 
+  /** 跳到某一题：position === questions.length 即「补充」步骤。 */
+  const goTo = (position: number) => {
+    if (submitting) return
+    focusAfterSwitch.current = true
+    setIndex(Math.min(Math.max(0, position), questions.length))
+  }
+
+  /** 上一题：从「补充」往左回到最后一题。 */
+  const goPrev = () => goTo(onSupplement ? questions.length - 1 : index - 1)
+
+  /** 下一题：最后一题再往右就进入「补充」。 */
+  const goNext = () => goTo(index + 1)
+
   /** 进入补充步骤：排在最后一题之后，返回时回到最后一题。 */
-  const openSupplement = () => {
-    setIndex(questions.length)
+  const openSupplement = () => goTo(questions.length)
+
+  // 切题（点胶囊、按方向键）后焦点回到作答框：补充步骤落到补充框，其余落到自定义回复框。
+  useEffect(() => {
+    if (!focusAfterSwitch.current) return
+    focusAfterSwitch.current = false
+    // 卡片收起时作答区是零高度，不把焦点塞进看不见的输入框。
+    if (collapsed) return
+    const field = onSupplement ? supplementRef.current : answerRef.current
+    field?.focus()
+  }, [index, onSupplement, collapsed])
+
+  /** ↑ / ↓ 在「选项 + 自定义回复框」这一列里走一圈；焦点落到哪一项就聚焦哪一项，走到输入框就是自动聚焦，回车/空格再选定。 */
+  const moveFieldBy = (step: 1 | -1): boolean => {
+    if (!current) return false
+    const fields: HTMLElement[] = []
+    for (let position = 0; position < current.options.length + 1; position += 1) {
+      const node = optionRefs.current[position]
+      if (node) fields.push(node)
+    }
+    if (answerRef.current) fields.push(answerRef.current)
+    const from = fields.indexOf(document.activeElement as HTMLElement)
+    if (from < 0) return false
+    fields[(from + step + fields.length) % fields.length]?.focus()
+    return true
+  }
+
+  /** ← / → 切题；↑ / ↓ 在选项那一列里上下走，走过最后一个选项就是自定义回复框（自动聚焦）。 */
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      if (!canSwitchQuestionByCaret(event.target, event.key)) return
+      event.preventDefault()
+      if (event.key === 'ArrowLeft') goPrev()
+      else goNext()
+      return
+    }
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    // 补充步骤只有多行输入框：上下要留给光标与换行。
+    if (submitting || !current || event.target instanceof HTMLTextAreaElement) return
+    if (!moveFieldBy(event.key === 'ArrowDown' ? 1 : -1)) return
+    event.preventDefault()
   }
 
   const submit = () => {
@@ -87,7 +158,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
     // 写了补充就允许提交：没答的题保持未答，Agent 会同时看到补充那句话。
     if (!allAnswered && !supplementNote) {
       const firstMissing = answered.findIndex((value) => !value)
-      if (firstMissing >= 0) setIndex(firstMissing)
+      if (firstMissing >= 0) goTo(firstMissing)
       return
     }
     setSubmitting(true)
@@ -99,7 +170,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
   }
 
   return (
-    <div className="mx-auto mb-2.5 w-full max-w-[840px] overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px]">
+    <div className="mx-auto mb-2.5 w-full max-w-[840px] overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px]" onKeyDown={handleKeyDown}>
       <div className="flex flex-col gap-2.5 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
           <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-primary)]" strokeWidth={1.8} />
@@ -116,7 +187,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
                 <button
                   type="button"
                   className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-40"
-                  onClick={() => (onSupplement ? setIndex(Math.max(0, questions.length - 1)) : setIndex((position) => Math.max(0, position - 1)))}
+                  onClick={goPrev}
                   disabled={(!onSupplement && index === 0) || submitting}
                   title={t('localAgent.approval.questionPrev')}
                   aria-label={t('localAgent.approval.questionPrev')}
@@ -127,7 +198,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
                   <button
                     type="button"
                     className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-40"
-                    onClick={() => (index >= questions.length - 1 ? openSupplement() : setIndex(index + 1))}
+                    onClick={goNext}
                     disabled={submitting}
                     title={index >= questions.length - 1 ? t('localAgent.approval.supplementTitle') : t('localAgent.approval.questionNext')}
                     aria-label={index >= questions.length - 1 ? t('localAgent.approval.supplementTitle') : t('localAgent.approval.questionNext')}
@@ -173,7 +244,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
                               ? 'border-[color:var(--color-border)] text-[color:var(--color-foreground)]'
                               : 'border-dashed border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]'
                         }`}
-                        onClick={() => setIndex(position)}
+                        onClick={() => goTo(position)}
                         disabled={submitting}
                       >
                         {done && !active ? <Check className="h-2.5 w-2.5" strokeWidth={3} /> : position + 1}
@@ -214,11 +285,15 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
                           type="button"
                           role={current.multiple ? 'checkbox' : 'radio'}
                           aria-checked={active}
-                          className={`inline-flex min-h-8 w-full items-center gap-2 rounded-[10px] border px-3 py-1.5 text-left text-[11px] leading-5 transition-colors disabled:opacity-50 ${
+                          className={`inline-flex min-h-8 w-full items-center gap-2 rounded-[10px] border px-3 py-1.5 text-left text-[11px] leading-5 transition-colors outline-none focus-visible:border-[color:var(--color-primary)]/45 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[color:var(--color-primary)]/40 disabled:opacity-50 ${
                             active ? 'border-[color:var(--color-primary)]/40 bg-[color:var(--color-primary)]/10 text-[color:var(--color-foreground)]' : 'border-[color:var(--color-border)] text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]'
                           }`}
                           onClick={() => toggleOption(option)}
                           disabled={submitting}
+                          ref={(node) => {
+                            // 位置即箭头键的行走次序：选项在前，自定义回复框在最后。
+                            optionRefs.current[position] = node
+                          }}
                         >
                           <span className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center border ${current.multiple ? 'rounded-[4px]' : 'rounded-full'} ${active ? 'border-[color:var(--color-primary)] bg-[color:var(--color-primary)] text-white' : 'border-[color:var(--color-border)] text-transparent'}`}>
                             <Check className="h-2.5 w-2.5" strokeWidth={3} />
@@ -248,6 +323,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
                     placeholder={t('localAgent.approval.supplementPlaceholder')}
                     autoFocus
                     disabled={submitting}
+                    ref={supplementRef}
                   />
                 </div>
               )}
@@ -268,6 +344,7 @@ export function AgentQuestionPanel({ request, onDecision }: AgentQuestionPanelPr
                     placeholder={t('localAgent.approval.customPlaceholder')}
                     autoFocus
                     disabled={submitting}
+                    ref={answerRef}
                   />
                 ) : null}
                 <button

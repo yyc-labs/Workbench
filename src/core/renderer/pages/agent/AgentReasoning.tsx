@@ -18,6 +18,10 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
   const userCollapsedRef = useRef(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
+  /** 用户自己滚动查看过这段思考：结束时保持展开，不把正在看的内容收走。 */
+  const userScrolledRef = useRef(false)
+  /** 上一次 scroll 处理时的内容高度：用来区分「用户拖滚动条」和「流式文字长高」。 */
+  const lastScrollHeightRef = useRef(0)
   const [tailPhase, setTailPhase] = useState<'active' | 'settling' | 'off'>(streaming ? 'active' : 'off')
   const tailLength = tailPhase === 'off' ? 0 : Math.min(STREAM_TAIL_CHARS, text.length)
   const headText = tailLength > 0 ? text.slice(0, text.length - tailLength) : text
@@ -39,11 +43,38 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
     if (streaming) {
       setOpen(true)
       stickToBottomRef.current = true
+      userScrolledRef.current = false
       return
     }
+    // 用户滚着看过这段思考：结束时保持展开。
+    if (userScrolledRef.current) return
     const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
     return () => clearTimeout(timer)
   }, [streaming])
+
+  // 用户主动上滚要同步解除跟随：等 scroll 事件到了，流式输出的下一帧渲染已经把位置写回底部。
+  useEffect(() => {
+    const element = scrollRef.current
+    if (!element || !open || !streaming) return
+    const release = () => {
+      stickToBottomRef.current = false
+      userScrolledRef.current = true
+    }
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) release()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') release()
+    }
+    element.addEventListener('wheel', onWheel, { passive: true })
+    element.addEventListener('touchmove', release, { passive: true })
+    element.addEventListener('keydown', onKeyDown)
+    return () => {
+      element.removeEventListener('wheel', onWheel)
+      element.removeEventListener('touchmove', release)
+      element.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open, streaming])
 
   // 思考区限高后需要自己吸底：流式期间跟随最新内容，但用户向上翻看时不打扰。
   useEffect(() => {
@@ -73,11 +104,25 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
         <div className="min-h-0 overflow-hidden">
           <div
             ref={scrollRef}
-            className="mt-1 ml-1.5 max-h-[min(40vh,240px)] overflow-y-auto border-l border-[color:var(--color-border)] pl-3"
+            // 固定高度而非 max-h：思考通常很长，盒子跟着文字一格格长高会把对话一直往下推。
+            // 订死成上限高度，内容在盒子里自己滚，对话高度从第一帧就稳定。
+            className="scrollbar-quiet mt-1 ml-1.5 h-[min(40vh,240px)] overflow-y-auto border-l border-[color:var(--color-border)] pl-3"
             onScroll={() => {
               const element = scrollRef.current
               if (!element) return
-              stickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+              const distance = element.scrollHeight - element.scrollTop - element.clientHeight
+              const heightChanged = element.scrollHeight !== lastScrollHeightRef.current
+              lastScrollHeightRef.current = element.scrollHeight
+              // 滚回底部就恢复跟随。
+              if (distance < 48) {
+                stickToBottomRef.current = true
+                return
+              }
+              // 内容高度没变却离开了底部 = 用户自己拖的滚动条；高度在变则由滚轮/触摸同步解除。
+              if (!heightChanged) {
+                stickToBottomRef.current = false
+                userScrolledRef.current = true
+              }
             }}
           >
             <p className={`whitespace-pre-wrap break-words text-xs leading-6 text-[color:var(--color-muted-foreground)] ${tailPhase === 'settling' ? 'agent-stream-tail-settling' : ''}`}>

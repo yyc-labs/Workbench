@@ -3,17 +3,20 @@ import { type CSSProperties, type PointerEvent as ReactPointerEvent, useCallback
 import { useI18n } from '../../i18n'
 import {
   type BrowserPanelEdge,
+  type BrowserPanelGuestDragState,
   type BrowserPanelMode,
   type BrowserPanelRect,
+  type BrowserPanelResizeEdge,
   browserTabLabel,
   clampBrowserPanelDockWidth,
   defaultBrowserPanelFloatRect,
-  matchesBrowserPanelAccelerator,
   normalizeBrowserUrlInput,
   resizeBrowserPanelFloatRect,
   snapBrowserPanelFloatRect,
-  type BrowserPanelResizeEdge,
+  stepBrowserPanelGuestDrag,
 } from '../../lib/browserPanelModel'
+import { readBrowserPanelViewport } from '../../lib/browserPanelViewport'
+import type { PreviewMouseGestureMessage } from '../../lib/previewMouseGesture'
 import { useAppStore } from '../../stores/appStore'
 import { ContextCascader, type ContextCascaderSection } from '../ui/ContextCascader'
 import { BrowserPanelGuest, type BrowserPanelNavCommand, type BrowserPanelNavigateState, type BrowserPanelWebviewElement } from './BrowserPanelGuest'
@@ -23,7 +26,8 @@ import { BrowserPanelGuest, type BrowserPanelNavCommand, type BrowserPanelNaviga
  *
  * 两种形态共用一个 DOM 节点（只换定位方式，绝不换父节点）：
  * - docked：贴住页面第三列槽位（`dockRect` 是槽位的视口矩形），宽度可拖；
- * - floating：悬浮在页面上，可拖动标题区、四边可拉伸、右键切换贴边方向。
+ * - floating：悬浮在页面上，可拖动标题区、四边可拉伸、右键切换贴边方向；
+ *   上边界停在应用窗口头部（`.window-titlebar`）下沿，永远不会盖住 header。
  * 这样在任意页面之间切换、或在第三列/悬浮之间切换时，webview 都不会重载。
  */
 
@@ -94,7 +98,6 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
   const activeTabId = useAppStore((s) => s.browserPanelActiveTabId)
   const history = useAppStore((s) => s.browserPanelHistory)
   const removeHistoryEntry = useAppStore((s) => s.removeBrowserPanelHistoryEntry)
-  const browserPanelAccelerator = useAppStore((s) => s.config.shortcutPreferences?.browserPanelToggleAccelerator ?? 'CommandOrControl+B')
   const setActiveTab = useAppStore((s) => s.setActiveBrowserPanelTab)
   const closeTab = useAppStore((s) => s.closeBrowserPanelTab)
   const openTab = useAppStore((s) => s.openBrowserPanelTab)
@@ -112,7 +115,16 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
   const dragRef = useRef<DragState | null>(null)
   const resizeRef = useRef<{ pointerX: number; pointerY: number; startRect: BrowserPanelRect; edge: BrowserPanelResizeEdge; frameId: number } | null>(null)
   const dockResizeRef = useRef<{ pointerX: number; startWidth: number; frameId: number } | null>(null)
+  // 面板页面（webview）里的 Ctrl/Cmd+右键拖动：状态机在 lib/browserPanelModel，这里只管写回几何。
+  const guestDragRef = useRef<BrowserPanelGuestDragState | null>(null)
+  const guestDragFrameRef = useRef<number | null>(null)
+  const guestDragRectRef = useRef<BrowserPanelRect | null>(null)
+  const floatRectRef = useRef(floatRect)
   const commandSeqRef = useRef(0)
+
+  useEffect(() => {
+    floatRectRef.current = floatRect
+  }, [floatRect])
 
   // 收起面板 / 切项目时清掉地址栏草稿，避免把上一个项目的地址带进来。
   useEffect(() => {
@@ -137,6 +149,10 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
       if (dragRef.current) window.cancelAnimationFrame(dragRef.current.frameId)
       if (resizeRef.current) window.cancelAnimationFrame(resizeRef.current.frameId)
       if (dockResizeRef.current) window.cancelAnimationFrame(dockResizeRef.current.frameId)
+      if (guestDragFrameRef.current !== null) window.cancelAnimationFrame(guestDragFrameRef.current)
+      guestDragFrameRef.current = null
+      guestDragRectRef.current = null
+      guestDragRef.current = null
     }
   }, [])
 
@@ -172,15 +188,6 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
       return { ...prev, [tabId]: state }
     })
   }, [])
-
-  const handleHostShortcut = useCallback(
-    (input: { key: string; shiftKey: boolean; altKey: boolean }) => {
-      // 访客页面里按下的应用级快捷键：按当前配置的加速键匹配，命中才收起面板。
-      if (!matchesBrowserPanelAccelerator(browserPanelAccelerator, { key: input.key, ctrlKey: true, shiftKey: input.shiftKey, altKey: input.altKey })) return
-      onClose()
-    },
-    [browserPanelAccelerator, onClose],
-  )
 
   const activeNavState = activeTab ? navStates[activeTab.id] : undefined
   const canGoBack = Boolean(activeNavState?.canGoBack)
@@ -248,6 +255,28 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
     [floatRect, mode, onSetFloatRect],
   )
 
+  // ── 面板页面里的 Ctrl/Cmd+右键拖动 = 移动悬浮面板（与拖页头等价）。 ──
+  // 访客 webview 有自己的事件文档，手势由预加载脚本回传（见 BrowserPanelGuest）；
+  // 这里只把状态机算出的矩形写回几何，并一帧只写一次，鼠标高频移动不引发连续重排。
+  const handleGuestGesture = useCallback(
+    (message: PreviewMouseGestureMessage | null) => {
+      const step = stepBrowserPanelGuestDrag(guestDragRef.current, message, floatRectRef.current, readBrowserPanelViewport(), mode)
+      guestDragRef.current = step.drag
+      if (!step.rect) return step.handled
+      guestDragRectRef.current = step.rect
+      if (guestDragFrameRef.current === null) {
+        guestDragFrameRef.current = window.requestAnimationFrame(() => {
+          guestDragFrameRef.current = null
+          const rect = guestDragRectRef.current
+          guestDragRectRef.current = null
+          if (rect) onSetFloatRect(rect)
+        })
+      }
+      return step.handled
+    },
+    [mode, onSetFloatRect],
+  )
+
   const startFloatResize = useCallback(
     (edge: BrowserPanelResizeEdge) => (event: ReactPointerEvent<HTMLDivElement>) => {
       if (event.button !== 0) return
@@ -264,7 +293,7 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
           const current = resizeRef.current
           if (!current) return
           current.frameId = 0
-          onSetFloatRect(resizeBrowserPanelFloatRect(current.startRect, current.edge, moveEvent.clientX - current.pointerX, moveEvent.clientY - current.pointerY, { width: window.innerWidth, height: window.innerHeight }))
+          onSetFloatRect(resizeBrowserPanelFloatRect(current.startRect, current.edge, moveEvent.clientX - current.pointerX, moveEvent.clientY - current.pointerY, readBrowserPanelViewport()))
         })
       }
       const onUp = () => {
@@ -315,14 +344,14 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
 
   const handleSnap = useCallback(
     (edge: BrowserPanelEdge) => {
-      onSetFloatRect(snapBrowserPanelFloatRect(edge, { width: window.innerWidth, height: window.innerHeight }))
+      onSetFloatRect(snapBrowserPanelFloatRect(edge, readBrowserPanelViewport()))
       if (mode !== 'floating') onSetMode('floating')
     },
     [mode, onSetFloatRect, onSetMode],
   )
 
   const handleResetFloat = useCallback(() => {
-    onSetFloatRect(defaultBrowserPanelFloatRect({ width: window.innerWidth, height: window.innerHeight }))
+    onSetFloatRect(defaultBrowserPanelFloatRect(readBrowserPanelViewport()))
   }, [onSetFloatRect])
 
   const menuSections: ContextCascaderSection[] = useMemo(
@@ -364,6 +393,8 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
     [canDock, handleResetFloat, handleSnap, mode, onSetMode, t],
   )
 
+  // 层级走 CSS（`.browser-panel` 的 z-index）：面板压在页面内容之上，但恒在应用 chrome
+  // （路由操作卡 / 快捷卡 / 抽屉 / 弹窗）之下，不靠内联值覆盖。
   const panelStyle: CSSProperties | undefined =
     mode === 'docked' && dockRect
       ? {
@@ -371,14 +402,12 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
           top: dockRect.y,
           width: dockWidth,
           height: dockRect.height,
-          zIndex: 8500,
         }
       : {
           left: floatRect.x,
           top: floatRect.y,
           width: floatRect.width,
           height: floatRect.height,
-          zIndex: 8500,
         }
 
   return (
@@ -494,7 +523,7 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
         ) : (
           tabs.map((tab) =>
             tab.url ? (
-              <BrowserPanelGuest key={tab.id} tabId={tab.id} url={tab.url} active={tab.id === activeTab?.id} navCommand={navCommands[tab.id] ?? null} onRegister={handleRegister} onNavigate={handleNavigate} onTitle={handleTitle} onNavigateState={handleNavigateState} onHostShortcut={handleHostShortcut} />
+              <BrowserPanelGuest key={tab.id} tabId={tab.id} url={tab.url} active={tab.id === activeTab?.id} navCommand={navCommands[tab.id] ?? null} onRegister={handleRegister} onNavigate={handleNavigate} onTitle={handleTitle} onNavigateState={handleNavigateState} onGuestGesture={handleGuestGesture} />
             ) : (
               <div key={tab.id} className={`browser-panel-guest${tab.id === activeTab?.id ? ' is-active' : ' is-inactive'}`}>
                 <div className="browser-panel-empty">

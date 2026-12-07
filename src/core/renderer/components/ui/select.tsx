@@ -10,6 +10,8 @@ import { type DropdownAlign, dropdownSurfaceClassName, dropdownSurfaceStyle, res
 export type SelectOption = {
   value: string
   label: React.ReactNode
+  /** 选项的第二行说明（弱化字体）：给「组合键」这类需要一句语境的下拉用，不传时布局与以前完全一致。 */
+  description?: React.ReactNode
   disabled?: boolean
   actions?: Array<{
     label: string
@@ -301,7 +303,14 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(function Select(
                       renderOption(option, { selected, highlighted })
                     ) : (
                       <>
-                        <span className="min-w-0 truncate">{option.label}</span>
+                        {option.description ? (
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate">{option.label}</span>
+                            <span className="mt-0.5 block text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{option.description}</span>
+                          </span>
+                        ) : (
+                          <span className="min-w-0 truncate">{option.label}</span>
+                        )}
                         {selected ? <Check className="h-4 w-4 shrink-0 text-[color:var(--color-primary)]" /> : null}
                       </>
                     )

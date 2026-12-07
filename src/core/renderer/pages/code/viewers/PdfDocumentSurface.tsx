@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useEffectiveTheme } from '../../../hooks/useEffectiveTheme'
+import { dispatchHostShortcut, type HostShortcutMessage } from '../../../lib/appHostShortcut'
 import { base64ToUint8Array } from '../../../lib/bytes'
 import { usePreviewIframeMouseGestureBridge } from './fileViewerShared'
 
-type PdfFrameMessage = { type: 'pdf:ready' } | { type: 'pdf:error' } | { type: 'pdf:escape' }
+type PdfFrameMessage = { type: 'pdf:ready' } | { type: 'pdf:error' } | { type: 'pdf:escape' } | HostShortcutMessage
 
 type PdfDocumentSurfaceProps = {
   /** PDF 二进制的 base64（不带 data: 前缀）。与 bytes 二选一，优先用 bytes。 */
@@ -74,6 +75,10 @@ export function PdfDocumentSurface({ src, bytes, ariaLabel, reloadKey = 0, fitSi
           break
         case 'pdf:escape':
           onEscape?.()
+          break
+        // frame 有键盘焦点时宿主拿不到 keydown：PDF 渲染面把应用级组合键回传到这里。
+        case 'preview:host-shortcut':
+          dispatchHostShortcut(message)
           break
         default:
           break

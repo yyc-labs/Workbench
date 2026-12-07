@@ -12,9 +12,11 @@ import { useLocalAgentQueuedDispatch } from '../hooks/useLocalAgentQueuedDispatc
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
 import { isDemoApproval } from '../lib/agentDemo'
+import { APP_HOST_SHORTCUT_EVENT } from '../lib/appHostShortcut'
 import { matchesBrowserPanelAccelerator } from '../lib/browserPanelModel'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
+import { matchesTerminalCollectionAccelerator } from '../lib/terminalCollectionAccelerator'
 import { installWheelAxisScroll } from '../lib/wheelAxisScroll'
 import { runtimeManager } from '../runtime/RuntimeManager'
 import { useAppStore } from '../stores/appStore'
@@ -557,21 +559,26 @@ function TerminalCollectionShortcutListener() {
       // 按住连发的 repeat 事件必须忽略：否则第二次触发会把刚弹出的面板立刻隐藏（表现为闪一下就没了）。
       if (event.repeat) return
       if (!(event.ctrlKey || event.metaKey)) return
-      if (accelerator === 'CommandOrControl+Shift+J') {
-        if (!event.shiftKey) return
-      } else if (event.shiftKey) {
-        // Ctrl+J / Ctrl+` 不响应带 Shift 的按下，避免与 Ctrl+Shift+J 语义混淆。
-        return
-      }
-      const matches = accelerator === 'CommandOrControl+`' ? event.code === 'Backquote' : event.key.toLowerCase() === 'j'
-      if (!matches) return
+      if (!matchesTerminalCollectionAccelerator(accelerator, { key: event.key, code: event.code, shiftKey: event.shiftKey })) return
       event.preventDefault()
       event.stopPropagation()
       void toggleTerminalCollection(contextProjectId)
     }
+    // 访客面（HTML 预览 webview / PDF iframe / 内置浏览器面板自身的 webview）回传的组合键：
+    // 键盘焦点不在宿主文档里，拿不到 keydown，只能由访客转发。
+    const onHostShortcut = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string; code?: string; shiftKey?: boolean }>).detail
+      if (!detail?.key) return
+      if (!matchesTerminalCollectionAccelerator(accelerator, { key: detail.key, code: detail.code, shiftKey: Boolean(detail.shiftKey) })) return
+      void toggleTerminalCollection(contextProjectId)
+    }
     // capture 阶段拦截：优先于 xterm/输入框，保证终端聚焦时也能开合面板。
     window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
+    window.addEventListener(APP_HOST_SHORTCUT_EVENT, onHostShortcut)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener(APP_HOST_SHORTCUT_EVENT, onHostShortcut)
+    }
   }, [accelerator, contextProjectId, toggleTerminalCollection])
 
   // 全局右键手势「向上滑」：与 Ctrl+J 等价的开合入口（手势识别在 useMouseGestureNavigator）。
@@ -588,7 +595,8 @@ function TerminalCollectionShortcutListener() {
 
 /**
  * 内置浏览器面板开关：应用内全局快捷键（非系统级 globalShortcut），任何页面都能开合。
- * 访客 webview 里按键时，htmlPreview preload 会把组合键回传给面板自己处理。
+ * 宿主文档里的按键走 `keydown`；访客面（HTML 预览 webview / PDF iframe / 面板自身 webview）
+ * 把组合键回传后走 `app:host-shortcut`，两路共用同一套加速键匹配。
  */
 function BrowserPanelShortcutListener() {
   const toggleBrowserPanel = useAppStore((s) => s.toggleBrowserPanel)
@@ -606,6 +614,19 @@ function BrowserPanelShortcutListener() {
     // capture 阶段拦截：优先于 Monaco / 输入框，编辑时也能开合。
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [accelerator, toggleBrowserPanel])
+
+  // 访客面回传的组合键：键盘焦点不在宿主文档里，拿不到 keydown，只能由访客转发。
+  useEffect(() => {
+    const onHostShortcut = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string; shiftKey?: boolean; altKey?: boolean }>).detail
+      if (!detail?.key) return
+      // 访客只能确认按下了 Ctrl/Cmd，所以这里按“主修饰键已按下”参与匹配。
+      if (!matchesBrowserPanelAccelerator(accelerator, { key: detail.key, ctrlKey: true, shiftKey: Boolean(detail.shiftKey), altKey: Boolean(detail.altKey) })) return
+      toggleBrowserPanel()
+    }
+    window.addEventListener(APP_HOST_SHORTCUT_EVENT, onHostShortcut)
+    return () => window.removeEventListener(APP_HOST_SHORTCUT_EVENT, onHostShortcut)
   }, [accelerator, toggleBrowserPanel])
 
   return null

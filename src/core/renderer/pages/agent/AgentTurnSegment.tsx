@@ -76,13 +76,15 @@ type AgentWorkFoldProps = {
   active: boolean
   /** 尾段正在生成参数的工具预览卡。 */
   streamTool: LocalAgentToolInfo | null
+  /** 对话是否贴底：只有贴底时才允许工作过程自动收起，否则会把正在翻看的内容抽走。 */
+  pinnedToBottom: boolean
 }
 
 /** 折叠内部的行：思考 / 工具组头 / 单张工具卡（组内卡片是虚拟行，不再由组整体挂载）。 */
 type FoldRow = { kind: 'reasoning'; key: string; text: string; streaming: boolean } | { kind: 'group'; key: string; groupKey: string; tools: LocalAgentToolInfo[]; open: boolean } | { kind: 'tool'; key: string; tool: LocalAgentToolInfo; at: number }
 
 /** 一段工作过程：只装思考与工具调用；正文出现在两段折叠之间。 */
-function AgentWorkFold({ entries, working, active, streamTool }: AgentWorkFoldProps) {
+function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }: AgentWorkFoldProps) {
   const { t } = useI18n()
   const tools = entries.flatMap((entry) => (entry.kind === 'tools' ? entry.messages.flatMap((message) => (message.tool ? [message.tool] : [])) : []))
   const runningTools = tools.filter((tool) => tool.status === 'running' || tool.status === 'waiting-approval')
@@ -92,24 +94,61 @@ function AgentWorkFold({ entries, working, active, streamTool }: AgentWorkFoldPr
   const [open, setOpen] = useState(working)
   // 只记“用户手动收起”：收起后不再自动展开；用户再展开则恢复默认开合逻辑。
   const userCollapsedRef = useRef(false)
+  // 滚动跟随：foldStickToBottomRef = 还想跟着最新产出；userReadRef = 用户在这里翻看过，收尾别再收。
+  const foldScrollRef = useRef<HTMLDivElement | null>(null)
+  const foldStickToBottomRef = useRef(true)
+  const userReadRef = useRef(false)
+  /** 上一次 scroll 处理时的内容高度：用来区分「用户拖滚动条」和「内容刚落地的几帧」。 */
+  const lastFoldScrollHeightRef = useRef(0)
   useEffect(() => {
-    if (userCollapsedRef.current) return
+    if (userCollapsedRef.current || userReadRef.current) return
     if (working) {
       setOpen(true)
       return
     }
+    // 用户没贴底（正往上翻看）时不收：整块从几百像素缩成一行会把阅读位置直接抽走。
+    // 他回到贴底后这个 effect 会再跑一次，那时才按原延迟收起。
+    if (!pinnedToBottom) return
     const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
     return () => clearTimeout(timer)
+  }, [working, pinnedToBottom])
+
+  // 新一段工作开始：重新进入跟随，上一轮翻到一半的位置不再锁住下一段。
+  // userReadRef 不回位：用户看过的折叠就不自动收了，除非他自己点收起。
+  useEffect(() => {
+    if (working) foldStickToBottomRef.current = true
   }, [working])
 
-  // 工作过程限高后自己吸底：运行中跟随最新产出，用户向上翻看时不打扰。
-  const foldScrollRef = useRef<HTMLDivElement | null>(null)
-  const foldStickToBottomRef = useRef(true)
+  // 跟随写在这里（每次渲染后校准一次）：一批工具卡同时落地时，内容要分好几帧才被实测完，
+  // 只靠 resize 观察会漏掉后面几拍，位置就停在半路。
   useEffect(() => {
     const element = foldScrollRef.current
     if (!element || !open || !working || !foldStickToBottomRef.current) return
     element.scrollTop = element.scrollHeight
   })
+  // 用户主动上滚必须同步解除：等 scroll 事件送到时，下一帧渲染已经把位置写回底部了。
+  useEffect(() => {
+    const element = foldScrollRef.current
+    if (!element || !open) return
+    const release = () => {
+      foldStickToBottomRef.current = false
+      userReadRef.current = true
+    }
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) release()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') release()
+    }
+    element.addEventListener('wheel', onWheel, { passive: true })
+    element.addEventListener('touchmove', release, { passive: true })
+    element.addEventListener('keydown', onKeyDown)
+    return () => {
+      element.removeEventListener('wheel', onWheel)
+      element.removeEventListener('touchmove', release)
+      element.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
 
   const runningLabel =
     runningTools.length > 0
@@ -188,9 +227,22 @@ function AgentWorkFold({ entries, working, active, streamTool }: AgentWorkFoldPr
           onScroll={() => {
             const element = foldScrollRef.current
             if (!element) return
-            foldStickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+            const distance = element.scrollHeight - element.scrollTop - element.clientHeight
+            const heightChanged = element.scrollHeight !== lastFoldScrollHeightRef.current
+            lastFoldScrollHeightRef.current = element.scrollHeight
+            // 滚回底部就恢复跟随。
+            if (distance < 48) {
+              foldStickToBottomRef.current = true
+              return
+            }
+            // 内容高度没变却离开了底部 = 用户自己拖的滚动条；高度在变则多半是刚长出来的内容还没跟上，
+            // 交给渲染后的校准，不能据此把跟随关掉。
+            if (!heightChanged) {
+              foldStickToBottomRef.current = false
+              userReadRef.current = true
+            }
           }}
-          className="ml-1.5 mt-1.5 max-h-[min(48vh,420px)] overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
+          className="scrollbar-quiet ml-1.5 mt-1.5 max-h-[min(48vh,420px)] overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
         >
           <VirtualRows state={virtualRows} renderItem={renderFoldRow} />
         </div>
@@ -218,6 +270,8 @@ type AgentTurnSegmentProps = {
   live: boolean
   /** 尾段正在生成参数的工具预览卡。 */
   streamTool: LocalAgentToolInfo | null
+  /** 对话是否贴底：决定工作过程跑完后能不能自动收起（不传按贴底处理）。 */
+  pinnedToBottom?: boolean
   /** 该轮 run 的统计；悬停时间查看。 */
   meta?: AgentTurnSegmentMeta | null
   /** 该段属于仍在进行的 run：元信息（时间/复制/统计）等结束后再显示。 */
@@ -234,7 +288,7 @@ type AgentTurnSegmentProps = {
  * 一个用户轮的助手产出：思考和工具调用按「工作过程」分段折叠，
  * 正文（含中间说明）直接渲染在折叠之间；只有思考与工具进折叠。
  */
-export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, components, projectPath, previewRootRef, trailing, live, streamTool, meta = null, running = false, segmentDurationMs = null, showTurnTotal = false, forceMeta = false }: AgentTurnSegmentProps) {
+export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, components, projectPath, previewRootRef, trailing, live, streamTool, pinnedToBottom = true, meta = null, running = false, segmentDurationMs = null, showTurnTotal = false, forceMeta = false }: AgentTurnSegmentProps) {
   const { t } = useI18n()
   const lastMessage = messages[messages.length - 1]
   const finalAssistant = lastMessage?.role === 'assistant' ? lastMessage : null
@@ -334,7 +388,7 @@ export const AgentTurnSegment = memo(function AgentTurnSegment({ messages, compo
         const foldRunning = block.entries.some((entry) => entry.kind === 'tools' && entry.messages.some((message) => message.tool && (message.tool.status === 'running' || message.tool.status === 'waiting-approval')))
         // 末尾折叠在模型还没写正文时保持“进行中”；正文一开始输出就按工作结束处理。
         const foldWorking = foldRunning || (isTail && (Boolean(streamTool) || (active && !bodyContent)))
-        return <AgentWorkFold key={block.key} entries={block.entries} working={foldWorking} active={isTail && active} streamTool={isTail ? streamTool : null} />
+        return <AgentWorkFold key={block.key} entries={block.entries} working={foldWorking} active={isTail && active} streamTool={isTail ? streamTool : null} pinnedToBottom={pinnedToBottom} />
       })}
       {revealedReasoning && !liveReasoning ? <AgentReasoning text={revealedReasoning} streaming={reasoningGrowing} /> : null}
       {revealedBody ? <AssistantMarkdown content={revealedBody} components={components} projectPath={projectPath} previewRootRef={previewRootRef} streaming={bodyGrowing} /> : null}

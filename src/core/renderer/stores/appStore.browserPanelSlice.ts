@@ -1,6 +1,7 @@
 import type { StateCreator } from 'zustand'
 import { BROWSER_PANEL_MAX_TABS, type BrowserPanelGeometry, type BrowserPanelMode, type BrowserPanelRect, type BrowserPanelTab, clampBrowserPanelDockWidth, clampBrowserPanelFloatRect, createBrowserPanelTab, normalizeBrowserUrlInput } from '../lib/browserPanelModel'
 import { readBrowserPanelActiveTabId, readBrowserPanelGeometry, readBrowserPanelHistory, readBrowserPanelTabs, recordBrowserPanelHistory, removeBrowserPanelHistoryEntry as removeHistoryEntry, writeBrowserPanelActiveTabId, writeBrowserPanelGeometry, writeBrowserPanelTabs } from '../lib/browserPanelStorage'
+import { readBrowserPanelViewport } from '../lib/browserPanelViewport'
 import type { AppState } from './appStore.types'
 
 /**
@@ -52,10 +53,6 @@ function initialBrowserPanelActiveTabId(tabs: readonly BrowserPanelTab[]): strin
   return tabs[0]?.id ?? null
 }
 
-function readViewport(): { width: number; height: number } {
-  return { width: window.innerWidth, height: window.innerHeight }
-}
-
 const initialTabs = initialBrowserPanelTabs()
 
 /** 持久化唯一出口：任何改动 tab 列表的动作都从这里落盘，避免多处写盘不一致。 */
@@ -93,7 +90,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
   browserPanelTabs: initialTabs,
   browserPanelActiveTabId: initialBrowserPanelActiveTabId(initialTabs),
   browserPanelHistory: readBrowserPanelHistory(),
-  browserPanelGeometry: readBrowserPanelGeometry(readViewport()),
+  browserPanelGeometry: readBrowserPanelGeometry(readBrowserPanelViewport()),
   browserPanelDockRect: null,
   browserPanelCanDock: false,
   browserPanelDockFlush: false,
@@ -224,7 +221,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
 
   setBrowserPanelFloatRect: (rect: BrowserPanelRect) => {
     const geometry = get().browserPanelGeometry
-    const next = clampBrowserPanelFloatRect(rect, readViewport())
+    const next = clampBrowserPanelFloatRect(rect, readBrowserPanelViewport())
     const current = geometry.floatRect
     if (current.x === next.x && current.y === next.y && current.width === next.width && current.height === next.height) return
     const updated = { ...geometry, floatRect: next }

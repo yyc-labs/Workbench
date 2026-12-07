@@ -3,6 +3,9 @@ export type PreviewMouseGestureMessage = {
   eventType: 'mousedown' | 'mousemove' | 'mouseup' | 'contextmenu'
   clientX: number
   clientY: number
+  /** 屏幕坐标：与访客框自身位置无关，拖动类手势（如悬浮面板）只能用它算增量。 */
+  screenX?: number
+  screenY?: number
   button: number
   buttons: number
   ctrlKey: boolean

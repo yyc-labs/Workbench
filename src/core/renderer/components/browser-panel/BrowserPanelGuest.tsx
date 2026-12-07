@@ -1,8 +1,9 @@
 import { CircleAlert, Loader2, RotateCw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useI18n } from '../../i18n'
-import { dispatchPreviewMouseGesture } from '../../lib/previewMouseGesture'
 import { APP_BROWSER_WEBVIEW_PARTITION } from '../../../shared/types'
+import { useI18n } from '../../i18n'
+import { dispatchHostShortcut } from '../../lib/appHostShortcut'
+import { dispatchPreviewMouseGesture, type PreviewMouseGestureMessage } from '../../lib/previewMouseGesture'
 
 /**
  * 内置浏览器面板的单个标签访客。
@@ -47,10 +48,14 @@ export interface BrowserPanelGuestProps {
   onNavigate: (tabId: string, url: string, options: { recordHistory: boolean }) => void
   onTitle: (tabId: string, title: string) => void
   onNavigateState: (tabId: string, state: BrowserPanelNavigateState) => void
-  onHostShortcut: (input: { key: string; shiftKey: boolean; altKey: boolean }) => void
+  /**
+   * 访客回传的鼠标序列（右键拖动 / 点击）。返回 true 表示面板已接管（Ctrl/Cmd+右键拖动），
+   * 这一路不再派发给应用级手势；返回 false 时照旧派发，应用级右键/左键手势不受影响。
+   */
+  onGuestGesture: (message: PreviewMouseGestureMessage | null) => boolean
 }
 
-export function BrowserPanelGuest({ tabId, url, active, navCommand, onRegister, onNavigate, onTitle, onNavigateState, onHostShortcut }: BrowserPanelGuestProps) {
+export function BrowserPanelGuest({ tabId, url, active, navCommand, onRegister, onNavigate, onTitle, onNavigateState, onGuestGesture }: BrowserPanelGuestProps) {
   const { t } = useI18n()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<BrowserPanelWebviewElement | null>(null)
@@ -60,8 +65,8 @@ export function BrowserPanelGuest({ tabId, url, active, navCommand, onRegister, 
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
 
   // 回调走 ref：创建 webview 的 effect 必须是 mount-only，回调换引用不能触发重建。
-  const callbacksRef = useRef({ onRegister, onNavigate, onTitle, onNavigateState, onHostShortcut })
-  callbacksRef.current = { onRegister, onNavigate, onTitle, onNavigateState, onHostShortcut }
+  const callbacksRef = useRef({ onRegister, onNavigate, onTitle, onNavigateState, onGuestGesture })
+  callbacksRef.current = { onRegister, onNavigate, onTitle, onNavigateState, onGuestGesture }
   const initialUrlRef = useRef(url)
 
   useEffect(() => {
@@ -134,14 +139,18 @@ export function BrowserPanelGuest({ tabId, url, active, navCommand, onRegister, 
       // 右键手势：webview 会吞掉宿主的 mousemove/mouseup，访客预加载脚本
       // （htmlPreview.js）回传原始鼠标序列后在这里还原成宿主坐标再派发，
       // 否则手势一滑进面板区域就断掉。
+      // 只有 Ctrl/Cmd+右键 这一路交给面板（悬浮形态下 = 移动面板）；
+      // 其余（左键、不带修饰键的右键）照旧派发回宿主，应用级右键手势不受影响。
       if (message.channel === 'preview:mouse-gesture') {
-        dispatchPreviewMouseGesture((message.args?.[0] as Parameters<typeof dispatchPreviewMouseGesture>[0]) ?? null, webview.getBoundingClientRect())
+        const gesture = (message.args?.[0] as PreviewMouseGestureMessage | undefined) ?? null
+        if (callbacksRef.current.onGuestGesture(gesture)) return
+        dispatchPreviewMouseGesture(gesture, webview.getBoundingClientRect())
         return
       }
       if (message.channel !== 'preview:host-shortcut') return
-      const payload = message.args?.[0] as { key?: unknown; shiftKey?: unknown; altKey?: unknown } | undefined
-      if (typeof payload?.key !== 'string') return
-      callbacksRef.current.onHostShortcut({ key: payload.key, shiftKey: Boolean(payload.shiftKey), altKey: Boolean(payload.altKey) })
+      // 访客有键盘焦点时宿主收不到 keydown：预加载脚本回传的组合键统一交给壳层，
+      // 面板 / 终端集合等应用级快捷键共用同一条通道（不再由面板自己开关自己）。
+      dispatchHostShortcut((message.args?.[0] as Parameters<typeof dispatchHostShortcut>[0]) ?? null)
     }
     const handleDidAttach = () => {
       callbacksRef.current.onRegister(tabId, webview as BrowserPanelWebviewElement)

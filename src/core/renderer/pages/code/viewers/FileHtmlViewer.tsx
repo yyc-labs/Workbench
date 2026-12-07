@@ -5,6 +5,7 @@ import { dropdownSurfaceClassName, dropdownSurfaceStyle, useDropdownLayer } from
 import { toast } from '../../../components/ui/toast'
 import { Tooltip } from '../../../components/ui/tooltip'
 import { useI18n } from '../../../i18n'
+import { dispatchHostShortcut } from '../../../lib/appHostShortcut'
 import { normalizeBrowserUrlInput } from '../../../lib/browserPanelModel'
 import { dispatchPreviewMouseGesture } from '../../../lib/previewMouseGesture'
 import { useAppStore } from '../../../stores/appStore'
@@ -134,6 +135,12 @@ function HtmlPreviewGuest({
     }
     const handleIpcMessage = (event: Event) => {
       const messageEvent = event as PreviewIpcMessageEvent
+      // 预览页有键盘焦点时宿主收不到 keydown：访客预加载脚本回传的应用级组合键
+      // （如 Ctrl+B 开合浏览器面板）在这里交回壳层。
+      if (messageEvent.channel === 'preview:host-shortcut') {
+        dispatchHostShortcut((messageEvent.args?.[0] as Parameters<typeof dispatchHostShortcut>[0]) ?? null)
+        return
+      }
       if (messageEvent.channel !== 'preview:mouse-gesture') return
       dispatchPreviewMouseGesture((messageEvent.args?.[0] as Parameters<typeof dispatchPreviewMouseGesture>[0]) ?? null, webview.getBoundingClientRect())
     }

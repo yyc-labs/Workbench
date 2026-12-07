@@ -1,7 +1,6 @@
 import { Keyboard, MousePointer2, PanelRight, TerminalSquare } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { FLOATING_TERMINAL_TOGGLE_ACCELERATORS, type FloatingTerminalToggleAccelerator, type ShortcutPreferencesConfig } from '../../../shared/types'
-import { BROWSER_PANEL_TOGGLE_ACCELERATORS, type BrowserPanelToggleAccelerator } from '../../../shared/types'
+import { BROWSER_PANEL_TOGGLE_ACCELERATORS, type BrowserPanelToggleAccelerator, FLOATING_TERMINAL_TOGGLE_ACCELERATORS, type FloatingTerminalToggleAccelerator, type ShortcutPreferencesConfig } from '../../../shared/types'
 import { Select, type SelectOption } from '../../components/ui/select'
 import { Slider } from '../../components/ui/slider'
 import { useI18n } from '../../i18n'
@@ -478,6 +477,12 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
           titleKey: 'settings.shortcuts.items.gestureLearningRightSidebar.title',
           descriptionKey: 'settings.shortcuts.items.gestureLearningRightSidebar.description',
         },
+        {
+          id: 'gesture-browser-panel',
+          trigger: t('settings.shortcuts.gestureTriggers.browserPanel'),
+          titleKey: 'settings.shortcuts.items.gestureBrowserPanel.title',
+          descriptionKey: 'settings.shortcuts.items.gestureBrowserPanel.description',
+        },
       ],
     },
   ]
@@ -550,6 +555,7 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
   const browserPanelAcceleratorOptions: SelectOption[] = BROWSER_PANEL_TOGGLE_ACCELERATORS.map((accelerator) => ({
     value: accelerator,
     label: t(`settings.shortcuts.browserPanelOptions.${BROWSER_PANEL_ACCELERATOR_OPTION_KEYS[accelerator]}`),
+    description: t(`settings.shortcuts.browserPanelOptionHints.${BROWSER_PANEL_ACCELERATOR_OPTION_KEYS[accelerator]}`),
   }))
 
   return (
@@ -634,11 +640,13 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
                 onChange={(value) => void handleBrowserPanelAcceleratorChange(value as BrowserPanelToggleAccelerator)}
                 triggerClassName="h-8 w-auto min-w-[180px] rounded-full px-3"
                 textSize={12}
-                minDropdownWidth={200}
+                minDropdownWidth={280}
                 contentClassName="rounded-[16px] p-1"
                 optionClassName="rounded-[12px] px-3 py-2"
               />
             </div>
+            {/* 当前组合键的一句话说明：默认项与备选项分别是为什么，不展开下拉也能看到。 */}
+            <p className="mt-2 max-w-2xl text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t(`settings.shortcuts.browserPanelOptionHints.${BROWSER_PANEL_ACCELERATOR_OPTION_KEYS[browserPanelAccelerator]}`)}</p>
           </div>
         </div>
         {saveError && <p className="mt-4 text-sm text-rose-600">{saveError}</p>}

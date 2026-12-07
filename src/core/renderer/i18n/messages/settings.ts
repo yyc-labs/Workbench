@@ -634,6 +634,12 @@ export const settingsMessages = {
           altB: 'Ctrl/Cmd+Alt+B',
           disabled: 'Disabled',
         },
+        browserPanelOptionHints: {
+          b: 'Default. It also closes the panel while the page inside it has focus.',
+          shiftB: 'Fallback for when a page uses Ctrl/Cmd+B itself.',
+          altB: 'Fallback for when both Ctrl/Cmd+B and Ctrl/Cmd+Shift+B are taken.',
+          disabled: 'No shortcut; close the panel from its own close button.',
+        },
         keyboardGuideTitle: 'Keyboard Shortcuts',
         keyboardGuideDescription: 'This list focuses on app-defined or high-frequency shortcuts. Default browser or text-field shortcuts are not repeated here.',
         gestureGuideTitle: 'Right-Drag Gestures',
@@ -647,6 +653,7 @@ export const settingsMessages = {
           codeSidebar: 'Ctrl/Cmd + Right-drag right',
           learningLeftSidebar: 'Ctrl/Cmd + Right-drag right',
           learningRightSidebar: 'Ctrl/Cmd + Right-drag left',
+          browserPanel: 'Ctrl/Cmd + Right-drag inside the panel page',
         },
         gestureStepDistance: {
           label: 'Steps width',
@@ -681,7 +688,7 @@ export const settingsMessages = {
           },
           gestureSidebar: {
             title: 'Sidebar Gestures',
-            description: 'On Code and Learning pages, holding Ctrl/Cmd while right-dragging takes priority over the normal context menu.',
+            description: 'On Code and Learning pages, holding Ctrl/Cmd while right-dragging takes priority over the normal context menu; inside a floating browser panel the same gesture moves the panel.',
           },
         },
         items: {
@@ -833,6 +840,11 @@ export const settingsMessages = {
           gestureLearningRightSidebar: {
             title: 'Learning Right Sidebar',
             description: 'In Learning Center, hold Ctrl/Cmd and right-drag to the left to collapse or expand the right info sidebar.',
+          },
+          gestureBrowserPanel: {
+            title: 'Floating Browser Panel',
+            description:
+              'In the floating browser panel (Ctrl+B), hold Ctrl/Cmd and right-drag inside the web page to move the whole panel - no need to grab the narrow header bar. Docked panels stay put. Only Ctrl/Cmd + right-drag is taken over by the panel; right-button gestures without the modifier still reach the app-level gestures.',
           },
         },
       },
@@ -1894,6 +1906,12 @@ export const settingsMessages = {
           altB: 'Ctrl/Cmd+Alt+B',
           disabled: '禁用',
         },
+        browserPanelOptionHints: {
+          b: '默认。面板里的网页获得焦点时，也能用这个键开合。',
+          shiftB: '页面自己占用了 Ctrl/Cmd+B 时的备选。',
+          altB: 'Ctrl/Cmd+B 和 Ctrl/Cmd+Shift+B 都被页面占用时的备选。',
+          disabled: '不用快捷键，从面板头部的关闭按钮收起。',
+        },
         keyboardGuideTitle: '键盘快捷键',
         keyboardGuideDescription: '下面优先列出应用自己定义的，或日常高频使用的快捷键；浏览器和普通输入框的默认快捷键不在这里重复展开。',
         gestureGuideTitle: '右键拖拽手势',
@@ -1907,6 +1925,7 @@ export const settingsMessages = {
           codeSidebar: 'Ctrl/Cmd + 右键向右拖动',
           learningLeftSidebar: 'Ctrl/Cmd + 右键向右拖动',
           learningRightSidebar: 'Ctrl/Cmd + 右键向左拖动',
+          browserPanel: 'Ctrl/Cmd + 在面板页面里右键拖动',
         },
         gestureStepDistance: {
           label: '每格宽度',
@@ -1941,7 +1960,7 @@ export const settingsMessages = {
           },
           gestureSidebar: {
             title: '侧栏手势',
-            description: '在代码页和学习中心里，按住 Ctrl/Cmd 再右键拖拽时，会优先触发侧栏手势而不是普通右键菜单。',
+            description: '在代码页和学习中心里，按住 Ctrl/Cmd 再右键拖拽时，会优先触发侧栏手势而不是普通右键菜单；在悬浮浏览器面板的页面里，同样的手势用来拖动面板。',
           },
         },
         items: {
@@ -2093,6 +2112,10 @@ export const settingsMessages = {
           gestureLearningRightSidebar: {
             title: '学习中心右侧栏',
             description: '在学习中心里按住 Ctrl/Cmd，并按住右键向左拖动，可折叠或展开右侧信息侧栏。',
+          },
+          gestureBrowserPanel: {
+            title: '悬浮浏览器面板',
+            description: '在 Ctrl+B 打开的悬浮浏览器面板里，按住 Ctrl/Cmd 再按住右键拖动网页即可整体移动面板，不必去抓那条窄页头；停靠在第三列时不生效。只有 Ctrl/Cmd+右键 被面板接管，不带修饰键的右键手势照旧交给应用级手势。',
           },
         },
       },

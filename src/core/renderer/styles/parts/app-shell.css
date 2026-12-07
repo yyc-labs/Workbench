@@ -1444,6 +1444,32 @@ body.monaco-find-widget-control-hover .workbench-hover-container {
   background: transparent;
 }
 
+/* 悬停才亮的滚动条：对话区长内容（工具卡批量落地、流式输出）会不断改变滑块长度，
+   静态显示时滑块长得快来回去，比正文变化更抢眼。
+   鼠标不在这个容器里（包括它内部的子滚动区）时隐藏滑块，鼠标一进入就露出来。
+   只改颜色不动宽度：滚动条占位不变，显隐不会引起重排。 */
+.scrollbar-quiet::-webkit-scrollbar-thumb,
+.scrollbar-quiet *::-webkit-scrollbar-thumb {
+  background-color: transparent;
+}
+
+.scrollbar-quiet:hover::-webkit-scrollbar-thumb,
+.scrollbar-quiet:hover *::-webkit-scrollbar-thumb,
+.scrollbar-quiet:focus-within::-webkit-scrollbar-thumb,
+.scrollbar-quiet:focus-within *::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+}
+
+.scrollbar-quiet:hover::-webkit-scrollbar-thumb:hover,
+.scrollbar-quiet:hover *::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+.scrollbar-quiet:hover::-webkit-scrollbar-thumb:active,
+.scrollbar-quiet:hover *::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-active);
+}
+
 /* ── Unified Checkbox (Apple-like) ── */
 
 input[type="checkbox"] {

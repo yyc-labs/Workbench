@@ -431,6 +431,8 @@ function AgentConversationBody({
   const scrollLockRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 用户是否停在底部：只有贴底时才跟随新内容，向上翻看历史时不打扰。
   const stickToBottomRef = useRef(true)
+  // 同一份意图也进 state：工作过程折叠要在渲染期读它，决定能不能自动收起。
+  const [followBottom, setFollowBottomState] = useState(true)
   const metaRevealTimerRef = useRef<number | null>(null)
   const [showScrollButton, setShowScrollButton] = useState(false)
   // 吸底锁提示：跟随状态只在翻转时上报，输入框 header 才不会跟着滚动事件重渲染。
@@ -443,9 +445,10 @@ function AgentConversationBody({
     pinnedToBottomRef.current = next
     pinnedToBottomChangeRef.current?.(next)
   }
-  /** 改变「跟随底部」意图的唯一入口：ref 与对外提示一起翻转。 */
+  /** 改变「跟随底部」意图的唯一入口：ref、渲染态与对外提示一起翻转。 */
   const setFollowBottom = (next: boolean) => {
     stickToBottomRef.current = next
+    setFollowBottomState(next)
     publishPinnedToBottom(next)
   }
   // 时间线定位落地时，连带把该轮平时 hover 才显示的元信息亮出来。
@@ -458,6 +461,10 @@ function AgentConversationBody({
   const followFrameRef = useRef<number | null>(null)
   /** 我们自己写入的 scrollTop：滚动事件仍停在这里，就不是用户在翻看历史。 */
   const autoScrollTopRef = useRef<number | null>(null)
+  /** 上一次 scroll 处理时看到的内容高度：用来区分「用户自己滚」和「内容长高/变矮」。 */
+  const lastScrollHeightRef = useRef(0)
+  /** 上一次 scroll 处理时的 scrollTop：变小才是用户往上滚。 */
+  const lastScrollTopRef = useRef(0)
   // 正文里可识别的位置都能落到工作区：内联引用（修正后的 `path:行号`）走 transcript-ref 协议，
   // 模型自己写的 Markdown 相对链接走项目文件点击，两者最终都交给 onOpenFile（右 rail 预览）。
   const handleInternalLinkClick = useCallback(
@@ -596,7 +603,14 @@ function AgentConversationBody({
         if (Math.abs(element.scrollTop - auto) <= 2) return
       }
       const fromBottom = element.scrollHeight - element.scrollTop - element.clientHeight
-      setFollowBottom(fromBottom < 48)
+      // 内容高度同时在变时，位置变化是布局造成的（一批工具卡落地、虚拟行实测、折叠收起后的夹取），
+      // 不拿它改跟随意图。只有「高度没变、位置自己往上走了」才算用户的手（滞轮上滚另有同步解除），
+      // 否则一次工具批量落地就会被当成「用户离开了底部」，然后一直停在半路。
+      const heightChanged = element.scrollHeight !== lastScrollHeightRef.current
+      const movedUp = element.scrollTop < lastScrollTopRef.current - 1
+      lastScrollHeightRef.current = element.scrollHeight
+      lastScrollTopRef.current = element.scrollTop
+      if (!heightChanged) setFollowBottom(movedUp ? false : fromBottom < 48)
       applyScrollState(fromBottom)
     })
   }
@@ -765,6 +779,7 @@ function AgentConversationBody({
           meta={meta}
           segmentDurationMs={segmentDurationMs}
           showTurnTotal={turnEnd && turnSegmentCount > 0}
+          pinnedToBottom={followBottom}
           forceMeta={anchorId !== null && anchorId === locatedMessageId}
         />,
       )
@@ -848,7 +863,7 @@ function AgentConversationBody({
           // 内容不满一屏时（scrollTop 已经是 0）滚轮不会移动，这时不该退出跟随。
           if (event.deltaY < 0 && (scrollRef.current?.scrollTop ?? 0) > 0) setFollowBottom(false)
         }}
-        className="min-h-0 flex-1 overflow-y-auto px-6 py-6 [overflow-anchor:none] [overscroll-behavior:contain] [scrollbar-gutter:stable_both-edges]"
+        className="scrollbar-quiet min-h-0 flex-1 overflow-y-auto px-6 py-6 [overflow-anchor:none] [overscroll-behavior:contain] [scrollbar-gutter:stable_both-edges]"
       >
         <div ref={contentRef} className="mx-auto w-full max-w-[780px]">
           <VirtualRows state={virtualRows} renderItem={(block) => block} />

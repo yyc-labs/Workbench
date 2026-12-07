@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
-import { clampBrowserPanelFloatRect, type BrowserPanelGeometry, type BrowserPanelMode, type BrowserPanelRect, type BrowserPanelViewport } from '../../lib/browserPanelModel'
+import { type BrowserPanelGeometry, type BrowserPanelMode, type BrowserPanelRect, type BrowserPanelViewport, clampBrowserPanelFloatRect } from '../../lib/browserPanelModel'
+import { readBrowserPanelViewport } from '../../lib/browserPanelViewport'
 import { useAppStore } from '../../stores/appStore'
 
 /**
@@ -10,7 +11,7 @@ import { useAppStore } from '../../stores/appStore'
  */
 
 function readViewport(): BrowserPanelViewport {
-  return { width: window.innerWidth, height: window.innerHeight }
+  return readBrowserPanelViewport()
 }
 
 export interface BrowserPanelGeometryController {

@@ -225,7 +225,7 @@ export const codeMessages = {
       browserPanelDock: 'Dock as third column',
       browserPanelDockUnavailable: 'Docking is available on the code, file preview, and transcript pages',
       browserPanelFloat: 'Float over the page',
-      browserPanelDragHint: 'Drag to move; right-click for docking direction',
+      browserPanelDragHint: 'Drag to move (Ctrl+right-drag inside the page works too); right-click for docking direction',
       browserPanelModeSection: 'Display',
       browserPanelPositionSection: 'Position',
       browserPanelPositionTop: 'Snap to top',

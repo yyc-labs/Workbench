@@ -298,6 +298,20 @@ window.addEventListener('keydown', (event) => {
   postToParent({ type: 'pdf:escape' })
 })
 
+// iframe 有键盘焦点时宿主收不到 keydown：把应用级快捷键（与 html-preview 预加载同构：
+// Ctrl/Cmd+B 开合浏览器面板，Ctrl/Cmd+J / Ctrl/Cmd+` 开合终端集合面板）回传给宿主，
+// Shift/Alt 原样透传，由壳层按用户配置的加速键决定是否命中。
+// 监听放冒泡阶段并检查 defaultPrevented：本页已经处理过的按键不再上报。
+window.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented) return
+  if (!(event.ctrlKey || event.metaKey)) return
+  // 反引号的 key 随键盘布局变化，统一用物理键位兵底。
+  const isBackquote = event.code === 'Backquote'
+  const key = isBackquote ? '`' : event.key.toLowerCase()
+  if (!isBackquote && key !== 'b' && key !== 'j') return
+  postToParent({ type: 'preview:host-shortcut', key, code: event.code, shiftKey: event.shiftKey, altKey: event.altKey })
+})
+
 window.addEventListener('keyup', (event) => {
   if (!zoomNeedsRender || (event.key !== 'Control' && event.key !== 'Meta')) return
   zoomNeedsRender = false

@@ -177,6 +177,7 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
   const now = useNowTicker(ticking)
   const elapsedMs = typeof tool.durationMs === 'number' ? tool.durationMs : ticking ? Math.max(0, now - (startedAt ?? now)) : null
   // 命令长时间没结束时给一个轻提示入口：不自动展开，用户点了才切到右栏 Shell。
+  // 提示内联在首行，命令结束时不会因为少了一整行把卡片压矮。
   const showShellHint = tool.name === 'run_command' && tool.status === 'running' && (elapsedMs ?? 0) >= SHELL_HINT_THRESHOLD_MS
   return (
     <div className={flat ? 'rounded-[12px] bg-[color:var(--color-accent)]/30' : 'rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/60'}>
@@ -194,47 +195,60 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
                 {tool.subagent ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px tabular-nums">{t('localAgent.subagent.traceSteps', { count: String(tool.subagent.steps) })}</span> : null}
               </span>
               <span className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-[12px] leading-[18px] text-[color:var(--color-foreground)]">{tool.target ?? tool.detail ?? ''}</span>
-              {tool.detail && tool.status !== 'running' ? (
-                <span className="mt-0.5 flex gap-1 text-[12px] leading-[18px] text-[color:var(--color-muted-foreground)]">
-                  <span className={`shrink-0 ${statusColor(tool.status)}`}>{tool.status === 'success' ? '✓' : '!'}</span>
-                  <span className="line-clamp-2 whitespace-pre-wrap break-words">{tool.detail}</span>
-                </span>
-              ) : tool.subagent?.status === 'running' && tool.subagent.currentTool ? (
-                <span className="mt-0.5 block text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.currentTool', { tool: tool.subagent.currentTool })}</span>
-              ) : null}
+              {/* 状态行同样常驻固定高度：运行中显示当前子工具，结束后显示结果摘要，卡片不被撞高。 */}
+              <span className="mt-0.5 flex h-[18px] items-center gap-1 overflow-hidden text-[11px] leading-[18px] text-[color:var(--color-muted-foreground)]">
+                {tool.detail && tool.status !== 'running' ? (
+                  <>
+                    <span className={`shrink-0 ${statusColor(tool.status)}`}>{tool.status === 'success' ? '✓' : '!'}</span>
+                    <span className="min-w-0 truncate">{tool.detail}</span>
+                  </>
+                ) : tool.subagent?.status === 'running' && tool.subagent.currentTool ? (
+                  <span className="min-w-0 truncate">{t('localAgent.subagent.currentTool', { tool: tool.subagent.currentTool })}</span>
+                ) : null}
+              </span>
             </>
           ) : (
             <>
               <span className="flex items-center gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
-                <span className="shrink-0">{t(`localAgent.tools.${tool.name}.title`)}</span>
+                <span className="min-w-0 truncate">{t(`localAgent.tools.${tool.name}.title`)}</span>
                 {tool.status === 'running' ? <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} /> : null}
                 <span className={`shrink-0 text-[10px] ${statusColor(tool.status)}`}>{t(localAgentToolStatusKey(tool.status))}</span>
                 {tool.shell ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{tool.shell}</span> : null}
                 {tool.exitCode !== undefined && tool.exitCode !== null ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">exit {tool.exitCode}</span> : null}
               </span>
               {tool.params?.length ? <ToolParamLine params={tool.params} /> : tool.target ? <span className="mt-0.5 line-clamp-2 font-mono text-[11px] leading-4 break-all text-[color:var(--color-muted-foreground)]">{tool.target}</span> : null}
-              {tool.summary ? <span className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.summary}</span> : null}
+              {/* 摘要常驻一行：summary 往往跑完才有，预留占位后卡片在「运行中 → 完成」时不会被撑高。 */}
+              <span className="mt-0.5 block h-4 truncate text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.summary ?? ''}</span>
             </>
           )}
         </span>
         <span className="flex shrink-0 items-center gap-1 text-[10px] text-[color:var(--color-muted-foreground)]">
+          {showShellHint ? (
+            // biome-ignore lint/a11y/useSemanticElements: 内联提示嵌在卡片头部按钮里，不能再套一层 button；已补 role/tabIndex/回车
+            <span
+              role="button"
+              tabIndex={0}
+              title={t('localAgent.viewShellHint', { seconds: String(SHELL_HINT_THRESHOLD_MS / 1000) })}
+              className="inline-flex items-center gap-1 rounded-full bg-[color:var(--color-accent)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
+              onClick={(event) => {
+                event.stopPropagation()
+                window.dispatchEvent(new CustomEvent('app:open-agent-shell-rail'))
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return
+                event.preventDefault()
+                event.stopPropagation()
+                window.dispatchEvent(new CustomEvent('app:open-agent-shell-rail'))
+              }}
+            >
+              <Terminal className="h-3 w-3" />
+              <span>{t('localAgent.viewShell')}</span>
+            </span>
+          ) : null}
           {elapsedMs !== null ? <span className={`tabular-nums${ticking ? ' text-[color:var(--color-primary)]' : ''}`}>{formatToolDuration(elapsedMs)}</span> : null}
           {hasDetail ? expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" /> : null}
         </span>
       </button>
-      {showShellHint ? (
-        <div className="px-3 pb-2">
-          <button
-            type="button"
-            className="inline-flex items-center gap-1 rounded-full bg-[color:var(--color-accent)]/60 px-2 py-1 text-[10px] text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
-            onClick={() => window.dispatchEvent(new CustomEvent('app:open-agent-shell-rail'))}
-          >
-            <Terminal className="h-3 w-3" />
-            <span>{t('localAgent.viewShell')}</span>
-            <span className="text-[color:var(--color-muted-foreground)]">· {t('localAgent.viewShellHint', { seconds: String(SHELL_HINT_THRESHOLD_MS / 1000) })}</span>
-          </button>
-        </div>
-      ) : null}
       {tool.imagePath ? (
         <div className="px-3 pb-2">
           <ToolImageThumb tool={tool} />

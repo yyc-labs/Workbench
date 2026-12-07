@@ -7,6 +7,10 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  /* 层级：面板是页面内容之上的一层，但恒在应用 chrome 之下——
+     路由操作卡 900 / 快捷卡与抽屉 1140+ / 弹窗 10040+ 都比它高，
+     所以 Ctrl+B 面板永远不会遮住应用头部与页面操作卡。 */
+  z-index: 800;
   /* surface-card 本身不带圆角：这里跟 code-tree-panel / code-editor-panel 对齐到 16px，
      停靠与悬浮两种形态保持同一张「卡片」手感。 */
   border-radius: 16px;
