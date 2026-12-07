@@ -3,6 +3,7 @@ import { isValidElement, type KeyboardEvent as ReactKeyboardEvent, type ReactNod
 import { isTerminalLocalAgentStatus, parseLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { FileIcon } from '../../components/FileIcon'
+import { Collapse } from '../../components/ui/collapse'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useVirtualRows, VirtualRows } from '../../components/VirtualRows'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
@@ -118,6 +119,8 @@ function UserMessage({ message, pending = false, onEdit, onOpenAttachmentFile, f
   const [copied, setCopied] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [overflowing, setOverflowing] = useState(false)
+  /** 展开后的目标高度：max-height 要有个具体值才能过渡。 */
+  const [contentHeight, setContentHeight] = useState(0)
   const bubbleRef = useRef<HTMLDivElement | null>(null)
   const content = message.content.trim()
 
@@ -131,7 +134,10 @@ function UserMessage({ message, pending = false, onEdit, onOpenAttachmentFile, f
   useLayoutEffect(() => {
     const element = bubbleRef.current
     if (!element) return
-    const measure = () => setOverflowing(element.scrollHeight > USER_BUBBLE_COLLAPSED_HEIGHT + 1)
+    const measure = () => {
+      setOverflowing(element.scrollHeight > USER_BUBBLE_COLLAPSED_HEIGHT + 1)
+      setContentHeight(element.scrollHeight)
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
@@ -188,8 +194,8 @@ function UserMessage({ message, pending = false, onEdit, onOpenAttachmentFile, f
           <div
             ref={bubbleRef}
             {...bubbleInteractionProps}
-            className={`relative min-w-0 rounded-[20px] bg-[color:var(--color-accent)]/55 px-4 py-3 text-sm leading-6 text-[color:var(--color-foreground)] whitespace-pre-wrap break-words ${overflowing ? 'cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/35' : ''} ${overflowing && !expanded ? 'overflow-hidden' : ''}`}
-            style={overflowing && !expanded ? { maxHeight: USER_BUBBLE_COLLAPSED_HEIGHT } : undefined}
+            className={`relative min-w-0 rounded-[20px] bg-[color:var(--color-accent)]/55 px-4 py-3 text-sm leading-6 text-[color:var(--color-foreground)] whitespace-pre-wrap break-words ${overflowing ? 'cursor-pointer overflow-hidden outline-none transition-[max-height] duration-300 ease-out focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/35' : ''}`}
+            style={overflowing ? { maxHeight: expanded ? contentHeight + 2 : USER_BUBBLE_COLLAPSED_HEIGHT } : undefined}
           >
             {message.content}
             {overflowing && !expanded ? (
@@ -304,13 +310,15 @@ function CompressDivider({ message, components, previewRootRef }: { message: Loc
         >
           {summary}
         </div>
-      ) : expandable && open ? (
-        <div className={panelClassName}>
-          <article className="agent-markdown code-markdown-content text-xs leading-6 text-[color:var(--color-muted-foreground)]">
-            <MarkdownPreviewSurface components={components} content={summary} forceRenderAllBlocks previewRootRef={previewRootRef} />
-          </article>
-        </div>
-      ) : null}
+      ) : (
+        <Collapse open={expandable && open}>
+          <div className={panelClassName}>
+            <article className="agent-markdown code-markdown-content text-xs leading-6 text-[color:var(--color-muted-foreground)]">
+              <MarkdownPreviewSurface components={components} content={summary} forceRenderAllBlocks previewRootRef={previewRootRef} />
+            </article>
+          </div>
+        </Collapse>
+      )}
     </div>
   )
 }
@@ -465,6 +473,10 @@ function AgentConversationBody({
   const lastScrollHeightRef = useRef(0)
   /** 上一次 scroll 处理时的 scrollTop：变小才是用户往上滚。 */
   const lastScrollTopRef = useRef(0)
+  /** 上一次跟随检查时的内容高度：用来分辨「长高」和「折叠收起变矮」。 */
+  const lastFollowHeightRef = useRef(0)
+  /** 贴底跟随的缓动循环：内容一批批长出来时平滑追上，而不是每一批跳一下。 */
+  const followRafRef = useRef<number | null>(null)
   // 正文里可识别的位置都能落到工作区：内联引用（修正后的 `path:行号`）走 transcript-ref 协议，
   // 模型自己写的 Markdown 相对链接走项目文件点击，两者最终都交给 onOpenFile（右 rail 预览）。
   const handleInternalLinkClick = useCallback(
@@ -531,6 +543,34 @@ function AgentConversationBody({
     autoScrollTopRef.current = element.scrollTop
   }
 
+  /**
+   * 贴底跟随的缓动版：每帧向“底部”靠一段，直到追上。
+   * 内容是一批批长出来的（流式 token、markdown 重排、工具卡落地），直接写到底部会变成一帧一跳；
+   * 缓动让滚动自己滑过去，看着是「我们在往上滚」，而不是「内容把画面顶上去」。
+   */
+  const startFollowLoop = () => {
+    if (followRafRef.current !== null) return
+    const step = () => {
+      const element = scrollRef.current
+      if (!element || !stickToBottomRef.current || scrollLockRef.current !== null) {
+        followRafRef.current = null
+        return
+      }
+      const target = element.scrollHeight - element.clientHeight
+      const delta = target - element.scrollTop
+      if (Math.abs(delta) <= 0.5) {
+        element.scrollTop = target
+        autoScrollTopRef.current = target
+        followRafRef.current = null
+        return
+      }
+      element.scrollTop = element.scrollTop + delta * 0.28
+      autoScrollTopRef.current = element.scrollTop
+      followRafRef.current = window.requestAnimationFrame(step)
+    }
+    followRafRef.current = window.requestAnimationFrame(step)
+  }
+
   useEffect(() => {
     // 切换会话或开始新一轮时定位到最新，并重新进入跟随状态。
     stickToBottomRef.current = true
@@ -556,8 +596,25 @@ function AgentConversationBody({
         const element = scrollRef.current
         if (!element) return
         // 平滑滚动期间不抢：落点由 scrollToBottom 的解锁时机统一校准。
-        if (stickToBottomRef.current && scrollLockRef.current === null) stickToBottom()
-        if (scrollLockRef.current === null) applyScrollState(element.scrollHeight - element.scrollTop - element.clientHeight)
+        if (scrollLockRef.current !== null) return
+        // 贴底时：变高用缓动追上，变矮（折叠收起）立刻贴底。
+        // 变矮如果也缓动，布局先缩上去、滚动再慢慢跟下来，就会看到正文「先靠上去、又被顶下来、再回去」。
+        // 没贴底时一概不动 scrollTop：展开/关闭不能让滚动条自己往上跳。
+        const height = element.scrollHeight
+        const shrank = height < lastFollowHeightRef.current - 1
+        lastFollowHeightRef.current = height
+        if (stickToBottomRef.current) {
+          if (shrank) {
+            if (followRafRef.current !== null) {
+              window.cancelAnimationFrame(followRafRef.current)
+              followRafRef.current = null
+            }
+            stickToBottom()
+          } else {
+            startFollowLoop()
+          }
+        }
+        applyScrollState(element.scrollHeight - element.scrollTop - element.clientHeight)
       })
     }
     const observer = new ResizeObserver(schedule)
@@ -586,6 +643,7 @@ function AgentConversationBody({
       if (metaRevealTimerRef.current !== null) clearTimeout(metaRevealTimerRef.current)
       if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current)
       if (followFrameRef.current !== null) window.cancelAnimationFrame(followFrameRef.current)
+      if (followRafRef.current !== null) window.cancelAnimationFrame(followRafRef.current)
     }
   }, [])
 
@@ -595,6 +653,8 @@ function AgentConversationBody({
       scrollFrameRef.current = null
       const element = scrollRef.current
       if (!element || scrollLockRef.current !== null) return
+      // 缓动跟随正在自己写 scrollTop：这些滚动事件不改跟随意图。
+      if (followRafRef.current !== null) return
       // 自己刚写到这里的滚动（含浏览器滚动锚定的补偿）不算用户离开底部：
       // 否则流式输出会把自己顶出跟随状态，然后就再也不跟了。这个豁免只作用于紧随其后的这一次事件。
       const auto = autoScrollTopRef.current
@@ -849,6 +909,9 @@ function AgentConversationBody({
     getItemKey: (block, index) => (isValidElement(block) && block.key !== null ? String(block.key) : `block-${index}`),
     estimateSize: () => 220,
     gap: 20,
+    // 滚动由这里的跟随/锚定统一写：关掉虚拟器自带的行高变化补偿，
+    // 否则折叠收起的那几帧两个写者抢 scrollTop，正文就会跳。
+    adjustScrollOnItemResize: false,
   })
   virtualizerRef.current = virtualRows.virtualizer
   blockIndexOfMessageRef.current = (messageId) => blocks.findIndex((block) => isValidElement(block) && String(block.key) === messageId)
@@ -874,13 +937,18 @@ function AgentConversationBody({
                 durationMs={detail.summary.endedAt ? Math.max(0, detail.summary.endedAt - detail.summary.startedAt) : null}
               />
             ) : null}
-            {retryState && status === 'running' ? <AgentRetryLine retry={retryState} /> : null}
-            {!approvalPending && !streamTool && !streamingTail && !retryState && (status === 'running' || pendingReply) ? (
-              <div className="agent-pending-reply flex min-w-0 items-center gap-2 text-[11px] text-[color:var(--color-muted-foreground)]">
-                <AgentStatusIndicator status="running" className="ml-1" />
-                <span className="agent-pending-label">{t('localAgent.thinking')}</span>
-              </div>
-            ) : null}
+            {/* 底部状态位高度固定：等待接口的「思考中」、自动重连提示都在这一格里切换，
+                出现/消失不改变对话高度，也就不会在等接口时把内容顶一下。 */}
+            <div className="flex h-7 min-w-0 items-center">
+              {retryState && status === 'running' ? (
+                <AgentRetryLine retry={retryState} />
+              ) : !approvalPending && !streamTool && !streamingTail && (status === 'running' || pendingReply) ? (
+                <div className="agent-pending-reply flex min-w-0 items-center gap-2 text-[11px] text-[color:var(--color-muted-foreground)]">
+                  <AgentStatusIndicator status="running" className="ml-1" />
+                  <span className="agent-pending-label">{t('localAgent.thinking')}</span>
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>

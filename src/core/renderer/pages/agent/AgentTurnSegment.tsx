@@ -163,6 +163,39 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
 
   // 组开合：用户点过就以用户为准；否则「有运行中的工具」或「末尾活跃组」默认展开，历史组默认收起。
   const [groupOpenMap, setGroupOpenMap] = useState<Record<string, boolean>>({})
+  // 组内是虚拟行，没法逐行做高度动画：点开/收起之后拿实测高度给整块补一次过渡。
+  const clickBoxHeightRef = useRef<number | null>(null)
+  const boxAnimTimerRef = useRef<number | null>(null)
+  const toggleGroup = (groupKey: string, open: boolean) => {
+    const box = foldScrollRef.current
+    clickBoxHeightRef.current = box ? box.offsetHeight : null
+    setGroupOpenMap((current) => ({ ...current, [groupKey]: !open }))
+  }
+  // 每次渲染后校准（高度在哪一帧变渲染期不知道）：只有「点组头」才做整块高度过渡。
+  // 注意：流式长高、思考块/工具卡自己收起都会改变这块的高度，那些情况下绝不能给盒子写内联高度，
+  // 否则内联高度与内部动画叠加，过渡结束后清掉内联值时盒子会“啪”一下跳到位（只影响折叠区下面的正文）。
+  useEffect(() => {
+    const box = foldScrollRef.current
+    if (!box || !open) return
+    const clicked = clickBoxHeightRef.current
+    clickBoxHeightRef.current = null
+    const to = box.offsetHeight
+    const animating = boxAnimTimerRef.current !== null
+    if (clicked === null || animating) return
+    const from = clicked
+    if (from <= 0 || Math.abs(to - from) < 4) return
+    box.style.transition = 'none'
+    box.style.height = `${from}px`
+    // 先落地起始高度，再切目标高度，过渡才有起点。
+    void box.offsetHeight
+    box.style.transition = 'height 220ms ease-out'
+    box.style.height = `${to}px`
+    boxAnimTimerRef.current = window.setTimeout(() => {
+      boxAnimTimerRef.current = null
+      box.style.transition = ''
+      box.style.height = ''
+    }, 240)
+  })
 
   // 行模型：思考各占一行；工具组只出一行组头，组内每张卡各自一行（虚拟滚动的最小单位）。
   const rows = useMemo<FoldRow[]>(() => {
@@ -198,7 +231,7 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
 
   const renderFoldRow = (row: FoldRow) => {
     if (row.kind === 'reasoning') return <AgentReasoning text={row.text} streaming={row.streaming} />
-    if (row.kind === 'group') return <AgentToolGroupHeader tools={row.tools} open={row.open} onToggle={() => setGroupOpenMap((current) => ({ ...current, [row.groupKey]: !row.open }))} />
+    if (row.kind === 'group') return <AgentToolGroupHeader tools={row.tools} open={row.open} onToggle={() => toggleGroup(row.groupKey, row.open)} />
     return <AgentToolCard tool={row.tool} startedAt={row.at || undefined} flat />
   }
 
@@ -220,33 +253,45 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
         {reasoningChars > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.reasoning.chars', { count: String(reasoningChars) })}</span> : null}
         <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)] transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
       </button>
-      {/* 收起时整体不挂载：以前用 grid-rows-[0fr] 只是视觉收起，几百张卡仍在 DOM 里。 */}
-      {open ? (
-        <div
-          ref={foldScrollRef}
-          onScroll={() => {
-            const element = foldScrollRef.current
-            if (!element) return
-            const distance = element.scrollHeight - element.scrollTop - element.clientHeight
-            const heightChanged = element.scrollHeight !== lastFoldScrollHeightRef.current
-            lastFoldScrollHeightRef.current = element.scrollHeight
-            // 滚回底部就恢复跟随。
-            if (distance < 48) {
-              foldStickToBottomRef.current = true
-              return
-            }
-            // 内容高度没变却离开了底部 = 用户自己拖的滚动条；高度在变则多半是刚长出来的内容还没跟上，
-            // 交给渲染后的校准，不能据此把跟随关掉。
-            if (!heightChanged) {
-              foldStickToBottomRef.current = false
-              userReadRef.current = true
-            }
-          }}
-          className="scrollbar-quiet ml-1.5 mt-1.5 max-h-[min(48vh,420px)] overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
-        >
-          <VirtualRows state={virtualRows} renderItem={renderFoldRow} />
+      {/* 收起用 grid-rows 过渡（不再直接卸载）：组内是虚拟列表，常驻的只有视口附近几行，
+          代价可控；直接卸载会让整块「啪」一下消失，对话高度瞬间被抽走。 */}
+      <div
+        className={`grid ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}
+        style={{
+          transitionProperty: 'grid-template-rows, opacity',
+          transitionTimingFunction: 'ease-out',
+          // 收起像被摘要吸收：内容先淡出（140ms），再收高度（450ms）；展开反过来，先长开再淡入。
+          transitionDuration: open ? '300ms, 260ms' : '450ms, 140ms',
+          transitionDelay: open ? '0ms, 120ms' : '40ms, 0ms',
+        }}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div
+            ref={foldScrollRef}
+            onScroll={() => {
+              const element = foldScrollRef.current
+              if (!element) return
+              const distance = element.scrollHeight - element.scrollTop - element.clientHeight
+              const heightChanged = element.scrollHeight !== lastFoldScrollHeightRef.current
+              lastFoldScrollHeightRef.current = element.scrollHeight
+              // 滚回底部就恢复跟随。
+              if (distance < 48) {
+                foldStickToBottomRef.current = true
+                return
+              }
+              // 内容高度没变却离开了底部 = 用户自己拖的滚动条；高度在变则多半是刚长出来的内容还没跟上，
+              // 交给渲染后的校准，不能据此把跟随关掉。
+              if (!heightChanged) {
+                foldStickToBottomRef.current = false
+                userReadRef.current = true
+              }
+            }}
+            className="scrollbar-quiet ml-1.5 mt-1.5 max-h-[min(48vh,420px)] overflow-x-hidden overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
+          >
+            <VirtualRows state={virtualRows} renderItem={renderFoldRow} />
+          </div>
         </div>
-      ) : null}
+      </div>
     </div>
   )
 }

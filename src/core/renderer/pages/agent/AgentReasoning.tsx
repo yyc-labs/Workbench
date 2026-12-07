@@ -20,6 +20,8 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
   const stickToBottomRef = useRef(true)
   /** 用户自己滚动查看过这段思考：结束时保持展开，不把正在看的内容收走。 */
   const userScrolledRef = useRef(false)
+  /** 收起期间的固定内容高度：流式文本还在长，盒子边缩边长会看着来回冕。 */
+  const [frozenHeight, setFrozenHeight] = useState<number | null>(null)
   /** 上一次 scroll 处理时的内容高度：用来区分「用户拖滚动条」和「流式文字长高」。 */
   const lastScrollHeightRef = useRef(0)
   const [tailPhase, setTailPhase] = useState<'active' | 'settling' | 'off'>(streaming ? 'active' : 'off')
@@ -76,6 +78,10 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
     }
   }, [open, streaming])
 
+  useEffect(() => {
+    if (open) setFrozenHeight(null)
+  }, [open])
+
   // 思考区限高后需要自己吸底：流式期间跟随最新内容，但用户向上翻看时不打扰。
   useEffect(() => {
     const element = scrollRef.current
@@ -91,6 +97,9 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
         onClick={() => {
           const next = !open
           userCollapsedRef.current = !next
+          // 收起时钉住内容盒高度：后续 token 继续把它长高，就会跟“正在缩的外层”打架。
+          const element = scrollRef.current
+          setFrozenHeight(!next && element ? element.offsetHeight : null)
           setOpen(next)
         }}
         aria-expanded={open}
@@ -100,13 +109,21 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
         <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]/80">{t('localAgent.reasoning.chars', { count: String(text.length) })}</span>
         <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)] transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
       </button>
-      <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
+      <div
+        className={`grid ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}
+        style={{
+          transitionProperty: 'grid-template-rows, opacity',
+          transitionTimingFunction: 'ease-out',
+          // 与工具折叠一致：展开先长开再淡入，收起先淡出再收高度，两段之间差一拍，不会“啪”一下。
+          transitionDuration: open ? '300ms, 260ms' : '450ms, 140ms',
+          transitionDelay: open ? '0ms, 120ms' : '40ms, 0ms',
+        }}
+      >
         <div className="min-h-0 overflow-hidden">
           <div
             ref={scrollRef}
-            // 固定高度而非 max-h：思考通常很长，盒子跟着文字一格格长高会把对话一直往下推。
-            // 订死成上限高度，内容在盒子里自己滚，对话高度从第一帧就稳定。
-            className="scrollbar-quiet mt-1 ml-1.5 h-[min(40vh,240px)] overflow-y-auto border-l border-[color:var(--color-border)] pl-3"
+            style={frozenHeight !== null ? { height: frozenHeight } : undefined}
+            className="scrollbar-quiet mt-1 ml-1.5 max-h-[min(40vh,240px)] overflow-x-hidden overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
             onScroll={() => {
               const element = scrollRef.current
               if (!element) return

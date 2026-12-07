@@ -2,6 +2,7 @@ import { AppWindow, ArrowDown, Bot, Camera, ChevronDown, ChevronRight, ChevronsU
 import { useEffect, useState } from 'react'
 import type { LocalAgentSubagentTranscript, LocalAgentToolInfo, LocalAgentToolParam } from '../../../shared/localAgent/types'
 import { FileIcon } from '../../components/FileIcon'
+import { Collapse } from '../../components/ui/collapse'
 import { useNowTicker } from '../../hooks/useNowTicker'
 import { useI18n } from '../../i18n'
 import { AgentImageLightbox } from './AgentImageLightbox'
@@ -47,6 +48,9 @@ function toolIcon(name: string) {
 /** 文件类工具：图标圆圈内直接显示目标文件的类型图标，比统一 PencilLine 更好认。 */
 const FILE_PATH_TOOLS = new Set(['read_file', 'write_file', 'replace_in_file', 'patch_file', 'read_image'])
 
+/** 会产生图片的工具：运行时先占好固定尺寸的图位，图片到位后卡片高度不变。 */
+const IMAGE_TOOLS = new Set(['read_image', 'browser_screenshot'])
+
 function statusColor(status: LocalAgentToolInfo['status']): string {
   switch (status) {
     case 'success':
@@ -69,7 +73,7 @@ function formatToolDuration(durationMs: number): string {
   return `${Math.floor(durationMs / 60_000)}m ${Math.round((durationMs % 60_000) / 1000)}s`
 }
 
-/** 工具产出的图片（截图/read_image）：缩略图点击后用现有灯箱查看大图。 */
+/** 工具产出的图片（截图/read_image）：固定尺寸缩略图，点击后用现有灯箱看大图。 */
 function ToolImageThumb({ tool }: { tool: LocalAgentToolInfo }) {
   const { t } = useI18n()
   const [src, setSrc] = useState<string | null>(null)
@@ -87,22 +91,30 @@ function ToolImageThumb({ tool }: { tool: LocalAgentToolInfo }) {
       cancelled = true
     }
   }, [tool.imagePath])
-  if (!src) return null
+  // 固定尺寸的图位：运行中先占位，图片到达后尺寸不变，卡片高度也就不会跳。
+  const frameClassName = 'flex h-[120px] w-[200px] items-center justify-center overflow-hidden rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/30'
   const label = tool.imageLabel ?? t('localAgent.viewImage')
+  if (!src) {
+    return (
+      <div className={frameClassName} aria-hidden="true">
+        <Image className="h-4 w-4 text-[color:var(--color-muted-foreground)]" strokeWidth={1.6} />
+      </div>
+    )
+  }
   return (
     <>
-      <button type="button" className="block cursor-zoom-in overflow-hidden rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40 text-left" onClick={() => setOpen(true)} title={t('localAgent.viewImage')} aria-label={t('localAgent.viewImage')}>
-        <img src={src} alt={label} className="max-h-[180px] max-w-[320px] object-contain" draggable={false} />
+      <button type="button" className={`${frameClassName} cursor-zoom-in`} onClick={() => setOpen(true)} title={t('localAgent.viewImage')} aria-label={t('localAgent.viewImage')}>
+        <img src={src} alt={label} className="h-full w-full object-contain" draggable={false} />
       </button>
       <AgentImageLightbox preview={open ? { src, name: label } : null} onClose={() => setOpen(false)} />
     </>
   )
 }
 
-/** 工具调用的关键参数：一行小字，参数名淡、值实。运行中也看得见这次调用在做什么。 */
+/** 工具调用的关键参数：单行小字，参数名淡、值实。行高与截断由外层固定槽位控制，卡片因此高度恒定。 */
 function ToolParamLine({ params }: { params: LocalAgentToolParam[] }) {
   return (
-    <span className="mt-0.5 line-clamp-2 font-mono text-[11px] leading-4 break-all text-[color:var(--color-muted-foreground)]">
+    <span className="font-mono">
       {params.map((param, index) => (
         <span key={param.name}>
           {index > 0 ? <span className="px-0.5 opacity-40">·</span> : null}
@@ -194,7 +206,7 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
                 <span className={`shrink-0 ${statusColor(tool.status)}`}>{t(localAgentToolStatusKey(tool.status))}</span>
                 {tool.subagent ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px tabular-nums">{t('localAgent.subagent.traceSteps', { count: String(tool.subagent.steps) })}</span> : null}
               </span>
-              <span className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-[12px] leading-[18px] text-[color:var(--color-foreground)]">{tool.target ?? tool.detail ?? ''}</span>
+              <span className="mt-1 block h-[18px] truncate text-[12px] leading-[18px] text-[color:var(--color-foreground)]">{tool.target ?? tool.detail ?? ''}</span>
               {/* 状态行同样常驻固定高度：运行中显示当前子工具，结束后显示结果摘要，卡片不被撞高。 */}
               <span className="mt-0.5 flex h-[18px] items-center gap-1 overflow-hidden text-[11px] leading-[18px] text-[color:var(--color-muted-foreground)]">
                 {tool.detail && tool.status !== 'running' ? (
@@ -216,7 +228,8 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
                 {tool.shell ? <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{tool.shell}</span> : null}
                 {tool.exitCode !== undefined && tool.exitCode !== null ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">exit {tool.exitCode}</span> : null}
               </span>
-              {tool.params?.length ? <ToolParamLine params={tool.params} /> : tool.target ? <span className="mt-0.5 line-clamp-2 font-mono text-[11px] leading-4 break-all text-[color:var(--color-muted-foreground)]">{tool.target}</span> : null}
+              {/* 参数/目标也固定占一行：运行中和完成后卡片高度完全一致，不会因为参数陆续到达而长高。 */}
+              <span className="mt-0.5 block h-4 truncate text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.params?.length ? <ToolParamLine params={tool.params} /> : tool.target ? <span className="font-mono">{tool.target}</span> : null}</span>
               {/* 摘要常驻一行：summary 往往跑完才有，预留占位后卡片在「运行中 → 完成」时不会被撑高。 */}
               <span className="mt-0.5 block h-4 truncate text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{tool.summary ?? ''}</span>
             </>
@@ -249,30 +262,32 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
           {hasDetail ? expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" /> : null}
         </span>
       </button>
-      {tool.imagePath ? (
+      {tool.imagePath || IMAGE_TOOLS.has(tool.name) ? (
         <div className="px-3 pb-2">
           <ToolImageThumb tool={tool} />
         </div>
       ) : null}
-      {expanded && tool.name === 'run_subagent' ? (
-        <div>
-          {tool.detail ? (
-            <section className="border-t border-[color:var(--color-border)] px-3 py-2">
-              <div className="mb-1 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceReport')}</div>
-              <div className="max-h-[320px] overflow-auto overscroll-contain whitespace-pre-wrap break-words text-[12px] leading-5 text-[color:var(--color-foreground)]">{tool.detail}</div>
-            </section>
-          ) : null}
-          {tool.subagent?.transcriptPath ? <SubagentTrace path={tool.subagent.transcriptPath} /> : null}
-          {tool.target ? (
-            <section className="border-t border-[color:var(--color-border)] px-3 py-2">
-              <div className="mb-1 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceGoal')}</div>
-              <div className="max-h-[160px] overflow-auto overscroll-contain whitespace-pre-wrap break-words text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{tool.target}</div>
-            </section>
-          ) : null}
-        </div>
-      ) : expanded && tool.detail ? (
-        <pre className="max-h-[420px] overflow-auto border-t border-[color:var(--color-border)] px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] whitespace-pre-wrap">{tool.detail}</pre>
-      ) : null}
+      <Collapse open={expanded}>
+        {tool.name === 'run_subagent' ? (
+          <div>
+            {tool.detail ? (
+              <section className="border-t border-[color:var(--color-border)] px-3 py-2">
+                <div className="mb-1 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceReport')}</div>
+                <div className="max-h-[320px] overflow-auto overscroll-contain whitespace-pre-wrap break-words text-[12px] leading-5 text-[color:var(--color-foreground)]">{tool.detail}</div>
+              </section>
+            ) : null}
+            {tool.subagent?.transcriptPath ? <SubagentTrace path={tool.subagent.transcriptPath} /> : null}
+            {tool.target ? (
+              <section className="border-t border-[color:var(--color-border)] px-3 py-2">
+                <div className="mb-1 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceGoal')}</div>
+                <div className="max-h-[160px] overflow-auto overscroll-contain whitespace-pre-wrap break-words text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{tool.target}</div>
+              </section>
+            ) : null}
+          </div>
+        ) : tool.detail ? (
+          <pre className="max-h-[420px] overflow-auto border-t border-[color:var(--color-border)] px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] whitespace-pre-wrap">{tool.detail}</pre>
+        ) : null}
+      </Collapse>
     </div>
   )
 }

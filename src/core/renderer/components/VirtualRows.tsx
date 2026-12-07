@@ -24,6 +24,12 @@ type UseVirtualRowsOptions<T> = {
   overscan?: number
   /** 行间距（px），与 CSS 里的视觉间距保持一致，避免用 margin 造成测量偏差。 */
   gap?: number
+  /**
+   * 行高变化时是否让虚拟器自己补偿 scrollTop（默认 true）。
+   * 容器自己有一套跟随/锚定逻辑时关掉：否则折叠收起那几帧里，我们写“贴底”、它写“补偿”，
+   * 两个写者抢同一个 scrollTop，折叠块下面的正文就会来回跳。
+   */
+  adjustScrollOnItemResize?: boolean
 }
 
 export type VirtualRowsState<T> = {
@@ -33,7 +39,10 @@ export type VirtualRowsState<T> = {
   totalSize: number
 }
 
-export function useVirtualRows<T>({ scrollRef, items, getItemKey, estimateSize, overscan = 6, gap = 0 }: UseVirtualRowsOptions<T>): VirtualRowsState<T> {
+/** 关闭虚拟器的行高变化补偿：容器自己管滚动时用它，避免两个写者抢 scrollTop。 */
+const NEVER_ADJUST_SCROLL = () => false
+
+export function useVirtualRows<T>({ scrollRef, items, getItemKey, estimateSize, overscan = 6, gap = 0, adjustScrollOnItemResize = true }: UseVirtualRowsOptions<T>): VirtualRowsState<T> {
   // 回调与数据放进 ref 并在每次渲染前更新：传给虚拟器的函数保持稳定身份，
   // 否则每渲染都换引用会让它当“配置变了”重算一遍（会话流式输出时每帧都会发生）。
   const optionsRef = useRef({ items, getItemKey, estimateSize })
@@ -59,6 +68,7 @@ export function useVirtualRows<T>({ scrollRef, items, getItemKey, estimateSize, 
     getItemKey: stableGetItemKey,
     overscan,
     gap,
+    ...(adjustScrollOnItemResize ? {} : { shouldAdjustScrollPositionOnItemSizeChange: NEVER_ADJUST_SCROLL }),
   })
 
   return { virtualizer, items, rows: virtualizer.getVirtualItems(), totalSize: virtualizer.getTotalSize() }
