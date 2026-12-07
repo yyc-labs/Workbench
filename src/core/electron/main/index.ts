@@ -49,7 +49,7 @@ import { APP_VIEW_WINDOW_TITLES, createAppViewWindow } from './window/createAppV
 import { createBrowserScreenshotViewerWindow } from './window/createBrowserScreenshotViewerWindow'
 import { BROWSER_SCREENSHOT_DOCK_SIZE, BROWSER_SCREENSHOT_WINDOW_HEIGHT, BROWSER_SCREENSHOT_WINDOW_WIDTH, createBrowserScreenshotWindow } from './window/createBrowserScreenshotWindow'
 import { createTranscriptCaptureWindow, TRANSCRIPT_CAPTURE_WINDOW_HEIGHT, TRANSCRIPT_CAPTURE_WINDOW_WIDTH } from './window/createTranscriptCaptureWindow'
-import { applyWindowBackground, createWindow } from './window/createWindow'
+import { applyNativeThemeSource, applyWindowBackground, createWindow } from './window/createWindow'
 import { registerGlobalShortcuts, unregisterGlobalShortcuts } from './window/globalShortcuts'
 import { ensureWindowsNotificationShortcut, resolveWindowsAppUserModelId } from './window/notificationIdentity'
 import { captureTranscriptCaptureInitialText, readTranscriptCaptureClipboardText } from './window/transcriptCaptureSelection'
@@ -211,6 +211,8 @@ const projectTreeWatcher = new ProjectTreeWatcher(
 
 function createMainWindow(): void {
   const config = loadConfig()
+  // 先对齐原生主题源：webview 访客的 prefers-color-scheme 只由它决定。
+  applyNativeThemeSource(config.theme)
 
   mainWindow = createWindow({
     theme: config.theme,

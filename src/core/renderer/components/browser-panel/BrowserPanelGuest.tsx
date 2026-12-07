@@ -55,6 +55,9 @@ export function BrowserPanelGuest({ tabId, url, active, navCommand, onRegister, 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<BrowserPanelWebviewElement | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  // 首次加载前 guest 还是 Chromium 默认白底：用主题底色盖住首帧，
+  // 之后的页内导航保持透明遮罩，不闪主题色。
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
 
   // 回调走 ref：创建 webview 的 effect 必须是 mount-only，回调换引用不能触发重建。
   const callbacksRef = useRef({ onRegister, onNavigate, onTitle, onNavigateState, onHostShortcut })
@@ -99,6 +102,7 @@ export function BrowserPanelGuest({ tabId, url, active, navCommand, onRegister, 
     const handleDidStartLoading = () => setStatus('loading')
     const handleDidStopLoading = () => {
       setStatus('ready')
+      setHasLoadedOnce(true)
       reportNavigateState()
     }
     const handleDidNavigate = (event: Event) => {
@@ -232,7 +236,7 @@ export function BrowserPanelGuest({ tabId, url, active, navCommand, onRegister, 
     <div className={`browser-panel-guest ${active ? 'is-active' : 'is-inactive'}`} aria-hidden={!active}>
       <div ref={containerRef} className="browser-panel-guest-host" />
       {active && status === 'loading' && (
-        <div className="browser-panel-guest-overlay">
+        <div className={`browser-panel-guest-overlay${hasLoadedOnce ? '' : ' is-initial'}`}>
           <Loader2 className="h-4 w-4 animate-spin text-[color:var(--color-muted-foreground)]" />
         </div>
       )}

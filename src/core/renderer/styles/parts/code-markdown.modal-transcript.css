@@ -407,6 +407,11 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
   width: auto;
 }
 
+/* 左右留白由预览侧间距设置统一控制（JSX 上的 px-6 落在 Tailwind utilities 层，被此规则覆盖）。 */
+.transcript-markdown-preview-scroll-root .transcript-markdown-content.code-markdown-content--viewport-scroll {
+  padding-inline: var(--markdown-preview-side-gap, 22px);
+}
+
 .transcript-structured-preview-modal .code-markdown-content.code-markdown-content--modal.transcript-markdown-content {
   overflow: visible;
   scrollbar-width: none;
@@ -429,10 +434,10 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
   color: color-mix(in srgb, var(--color-foreground) 94%, var(--color-muted-foreground));
 }
 
-/* 列表侧栏折叠后整页变宽，正文块解除 860px 限宽、随容器伸展。 */
-.transcript-markdown-preview-scroll-root.transcript-list-collapsed .transcript-markdown-content.code-markdown-content--viewport-scroll > :not(pre):not(table):not(.code-markdown-box-flow):not(.code-markdown-vertical-flow):not(.code-markdown-box-diagram):not(.code-markdown-mermaid-wrap) {
-  inline-size: min(100%, var(--code-markdown-block-max-inline-size, 100%));
-  max-inline-size: var(--code-markdown-block-max-inline-size, 100%);
+/* 正文块解除 860px 限宽、随容器伸展，左右留白完全由侧间距设置控制。 */
+.transcript-markdown-preview-scroll-root .transcript-markdown-content.code-markdown-content--viewport-scroll > :not(pre):not(table):not(.code-markdown-box-flow):not(.code-markdown-vertical-flow):not(.code-markdown-box-diagram):not(.code-markdown-mermaid-wrap) {
+  inline-size: auto;
+  max-inline-size: 100%;
 }
 
 .transcript-markdown-preview-scroll-root .transcript-markdown-content h1,

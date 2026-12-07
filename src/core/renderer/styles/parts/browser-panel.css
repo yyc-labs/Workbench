@@ -218,6 +218,8 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
+  /* webview attach 前/空白页兜底：用主题底色，深色下不闪白。 */
+  background: var(--color-card-solid);
 }
 
 .browser-panel-guest-host > webview {
@@ -240,8 +242,13 @@
   pointer-events: none;
 }
 
+/* 首帧：guest 仍是 Chromium 默认白底，先盖主题底色；后续导航保持透明。 */
+.browser-panel-guest-overlay.is-initial {
+  background: var(--color-card-solid);
+}
+
 .browser-panel-guest-overlay.is-error {
-  background: var(--color-card);
+  background: var(--color-card-solid);
   pointer-events: auto;
   color: var(--color-muted-foreground);
 }

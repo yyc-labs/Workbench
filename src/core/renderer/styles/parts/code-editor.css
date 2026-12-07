@@ -116,6 +116,12 @@
   background: color-mix(in srgb, var(--color-primary) 12%, transparent);
 }
 
+/* 页面头部操作区（如转录页）里与 36px 胶囊按钮同高。 */
+.code-editor-preview-mode-btn.markdown-preview-number-control--header {
+  height: 36px;
+  padding: 0 12px;
+}
+
 .code-editor-content {
   flex: 1;
   min-height: 0;
@@ -377,7 +383,7 @@
   min-width: 0;
   max-width: none;
   margin: 0;
-  padding: 16px 20px 22px;
+  padding: 16px var(--markdown-preview-side-gap, 20px) 22px;
   overflow-x: hidden;
 }
 

@@ -15,7 +15,6 @@ import type { LearningEditorDisplayMode, SaveState } from './learningCenterTypes
 import { useLearningMarkdownScrollSync } from './useLearningMarkdownScrollSync'
 
 type LearningEditorPanelProps = {
-  bothSidebarsCollapsed: boolean
   editorContent: string
   editorDisplayMode: LearningEditorDisplayMode
   editorTextareaRef: RefObject<HTMLTextAreaElement>
@@ -49,7 +48,6 @@ type LearningEditorPanelProps = {
 }
 
 export function LearningEditorPanel({
-  bothSidebarsCollapsed,
   editorContent,
   editorDisplayMode,
   editorTextareaRef,
@@ -104,7 +102,7 @@ export function LearningEditorPanel({
   const editorPreviewGridColumns = editorDisplayMode === 'preview' || editorDisplayMode === 'edit' ? 'minmax(0,1fr)' : 'minmax(0,1fr) minmax(0,1fr)'
 
   return (
-    <Card className={`learning-editor-stage min-h-0 overflow-hidden rounded-[18px] border-[color:var(--color-border)]/80 bg-[color:var(--color-card)]/94 shadow-none ${bothSidebarsCollapsed ? 'mx-auto w-full max-w-[1360px]' : ''}`}>
+    <Card className="learning-editor-stage min-h-0 overflow-hidden rounded-[18px] border-[color:var(--color-border)]/80 bg-[color:var(--color-card)]/94 shadow-none">
       {loading ? (
         <div className="flex h-full min-h-[320px] items-center justify-center text-sm text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>
       ) : selectedNote ? (

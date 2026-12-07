@@ -1,10 +1,11 @@
-import { Camera, CircleAlert, Code2, Crop, Eye, Globe, History, Loader2, Monitor, PanelRightOpen, RefreshCw, Smartphone, Square } from 'lucide-react'
+import { Camera, CircleAlert, Code2, Crop, Eye, Globe, History, Loader2, Monitor, PanelRightOpen, RefreshCw, Smartphone, Square, X } from 'lucide-react'
 import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { dropdownSurfaceClassName, dropdownSurfaceStyle, useDropdownLayer } from '../../../components/ui/dropdown'
 import { toast } from '../../../components/ui/toast'
 import { Tooltip } from '../../../components/ui/tooltip'
 import { useI18n } from '../../../i18n'
+import { normalizeBrowserUrlInput } from '../../../lib/browserPanelModel'
 import { dispatchPreviewMouseGesture } from '../../../lib/previewMouseGesture'
 import { useAppStore } from '../../../stores/appStore'
 import { MonacoCodeEditor } from '../MonacoCodeEditor'
@@ -46,13 +47,6 @@ type PreviewNavigateState = {
   canGoForward: boolean
 }
 
-function normalizePreviewUrlInput(raw: string): string {
-  const value = raw.trim()
-  if (!value) return ''
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) return value
-  return `http://${value}`
-}
-
 const PREVIEW_URL_HISTORY_STORAGE_KEY = 'yyc-workbench.preview-url-history'
 const PREVIEW_URL_HISTORY_LIMIT = 12
 
@@ -69,6 +63,19 @@ function readPreviewUrlHistory(projectKey: string): string[] {
 
 function appendPreviewUrlHistory(projectKey: string, url: string): string[] {
   const next = [url, ...readPreviewUrlHistory(projectKey).filter((entry) => entry !== url)].slice(0, PREVIEW_URL_HISTORY_LIMIT)
+  try {
+    const raw = localStorage.getItem(PREVIEW_URL_HISTORY_STORAGE_KEY)
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+    parsed[projectKey] = next
+    localStorage.setItem(PREVIEW_URL_HISTORY_STORAGE_KEY, JSON.stringify(parsed))
+  } catch {
+    // History is best-effort; ignore storage failures.
+  }
+  return next
+}
+
+function removePreviewUrlHistory(projectKey: string, url: string): string[] {
+  const next = readPreviewUrlHistory(projectKey).filter((entry) => entry !== url)
   try {
     const raw = localStorage.getItem(PREVIEW_URL_HISTORY_STORAGE_KEY)
     const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
@@ -257,6 +264,12 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
     },
     [projectPath],
   )
+  const handleRemoveHistory = useCallback(
+    (entry: string) => {
+      setUrlHistory(removePreviewUrlHistory(projectPath, entry))
+    },
+    [projectPath],
+  )
 
   // Guest is recreated on refresh / file switch; reset navigation state.
   useEffect(() => {
@@ -275,7 +288,8 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
   }, [])
 
   const navigateTo = (rawUrl: string) => {
-    const url = normalizePreviewUrlInput(rawUrl)
+    // 与 Ctrl+B 浏览器面板共用归一化：单段主机名补 https + .com，本地/带端口走 http。
+    const url = normalizeBrowserUrlInput(rawUrl)
     const webview = webviewRef.current
     if (!url || !webview) return
     webview.setAttribute('src', url)
@@ -357,7 +371,7 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
           </div>
           {mode === 'render' && (
             <>
-              <HtmlPreviewUrlPopover url={navState.url} history={urlHistory} onNavigate={navigateTo} />
+              <HtmlPreviewUrlPopover url={navState.url} history={urlHistory} onNavigate={navigateTo} onRemoveHistory={handleRemoveHistory} />
               <Tooltip content={t('codeWorkspace.browserPanelOpenInPanel')} interactive={false}>
                 <button
                   type="button"
@@ -459,6 +473,7 @@ type HtmlPreviewUrlPopoverProps = {
   url: string
   history: string[]
   onNavigate: (url: string) => void
+  onRemoveHistory: (url: string) => void
 }
 
 /**
@@ -467,7 +482,7 @@ type HtmlPreviewUrlPopoverProps = {
  * and re-entered, with the recent navigation history below it — no permanent
  * URL bar eating toolbar space.
  */
-function HtmlPreviewUrlPopover({ url, history, onNavigate }: HtmlPreviewUrlPopoverProps) {
+function HtmlPreviewUrlPopover({ url, history, onNavigate, onRemoveHistory }: HtmlPreviewUrlPopoverProps) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState('')
@@ -550,7 +565,7 @@ function HtmlPreviewUrlPopover({ url, history, onNavigate }: HtmlPreviewUrlPopov
   }, [])
 
   const submit = () => {
-    const next = normalizePreviewUrlInput(draft)
+    const next = normalizeBrowserUrlInput(draft)
     if (!next) return
     onNavigate(next)
     setOpen(false)
@@ -640,20 +655,29 @@ function HtmlPreviewUrlPopover({ url, history, onNavigate }: HtmlPreviewUrlPopov
                 {history.map((entry) => {
                   const isCurrent = entry === url
                   return (
-                    <button
-                      key={entry}
-                      type="button"
-                      className={`flex w-full items-center gap-1.5 rounded-[10px] px-2.5 py-1.5 text-left text-xs transition-colors ${
-                        isCurrent ? 'bg-[color:var(--color-accent)] text-[color:var(--color-foreground)]' : 'text-[color:var(--color-foreground)]/88 hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'
-                      }`}
-                      onClick={() => {
-                        onNavigate(entry)
-                        setOpen(false)
-                      }}
-                    >
-                      <History className="h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)]" />
-                      <span className="truncate">{entry}</span>
-                    </button>
+                    <div key={entry} className={`group flex items-center rounded-[10px] text-xs transition-colors ${isCurrent ? 'bg-[color:var(--color-accent)]' : 'hover:bg-[color:var(--color-accent)]'}`}>
+                      <button
+                        type="button"
+                        className={`flex min-w-0 flex-1 items-center gap-1.5 px-2.5 py-1.5 text-left ${isCurrent ? 'text-[color:var(--color-foreground)]' : 'text-[color:var(--color-foreground)]/88 group-hover:text-[color:var(--color-foreground)]'}`}
+                        title={entry}
+                        onClick={() => {
+                          onNavigate(entry)
+                          setOpen(false)
+                        }}
+                      >
+                        <History className="h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)]" />
+                        <span className="truncate">{entry}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="mr-1 inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] opacity-0 transition-opacity hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] focus-visible:opacity-100 group-hover:opacity-100"
+                        title={t('codeWorkspace.browserPanelRemoveHistory')}
+                        aria-label={t('codeWorkspace.browserPanelRemoveHistory')}
+                        onClick={() => onRemoveHistory(entry)}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
                   )
                 })}
               </div>

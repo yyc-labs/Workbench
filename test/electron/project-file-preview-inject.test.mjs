@@ -33,21 +33,36 @@ test('injectHtmlPreviewBootstrap defines fallback variables and skips existing i
   assert.equal(injectHtmlPreviewBootstrap(Buffer.from(injected, 'utf8')).toString('utf8'), injected)
 })
 
+test('bootstrap lands before page styles so the page keeps its own variable definitions', () => {
+  const html = '<!doctype html><html><head><style>:root{--color-background:#000}</style></head><body>x</body></html>'
+  const injected = toUtf8(html)
+  const markerIndex = injected.indexOf(HTML_PREVIEW_BOOTSTRAP_MARKER)
+  const pageStyleIndex = injected.indexOf('--color-background:#000')
+
+  assert.ok(markerIndex > injected.indexOf('<head>'))
+  assert.ok(markerIndex < pageStyleIndex)
+  assert.ok(markerIndex < injected.indexOf('</head>'))
+})
+
 test('injectHtmlPreviewBootstrap handles documents without a head tag', () => {
   const noHead = '<html><body><h1>hi</h1></body></html>'
   const injected = toUtf8(noHead)
   assert.ok(injected.indexOf(HTML_PREVIEW_BOOTSTRAP_MARKER) < injected.indexOf('<body'))
 })
 
-test('injectHtmlPreviewBootstrap applies the requested preview theme', () => {
+test('injectHtmlPreviewBootstrap emits dual-theme variables driven by prefers-color-scheme', () => {
   const html = '<html><head></head><body>theme</body></html>'
-  const dark = injectHtmlPreviewBootstrap(Buffer.from(html, 'utf8'), 'dark').toString('utf8')
-  const light = injectHtmlPreviewBootstrap(Buffer.from(html, 'utf8'), 'light').toString('utf8')
+  const injected = toUtf8(html)
 
-  assert.match(dark, /color-scheme: dark;/)
-  assert.match(dark, /--color-background: #1c1c1e;/)
-  assert.match(light, /color-scheme: light;/)
-  assert.match(light, /--color-background: #f5f5f7;/)
+  // UA controls follow the scheme; pages may opt into both variants.
+  assert.match(injected, /color-scheme: light dark;/)
+  assert.match(injected, /--color-background: #f5f5f7;/)
+  assert.match(injected, /@media \(prefers-color-scheme: dark\)/)
+  assert.match(injected, /--color-background: #1c1c1e;/)
+  // Dark overrides come after the light defaults and stay inside the style block.
+  const darkIndex = injected.indexOf('@media (prefers-color-scheme: dark)')
+  assert.ok(darkIndex > injected.indexOf('--color-background: #f5f5f7;'))
+  assert.ok(darkIndex < injected.indexOf('</style>'))
 })
 
 test('injectHtmlPreviewBootstrap keeps the DOCTYPE first for documents without head or body', () => {

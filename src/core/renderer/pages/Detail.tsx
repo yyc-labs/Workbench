@@ -296,7 +296,7 @@ export function DetailPage() {
       {runTasksOpen && <RunTasksDialog project={project} open onClose={closeRunTasksDialog} />}
 
       <div ref={codePaneRef} className={`absolute inset-0 overflow-hidden ${activePane === 'code' ? '' : 'pointer-events-none invisible opacity-0'}`} aria-hidden={activePane !== 'code'}>
-        <div className="mx-auto h-full min-h-0 w-full min-w-0 max-w-[1360px]">
+        <div className="h-full min-h-0 w-full min-w-0">
           <Suspense fallback={<DetailPaneFallback />}>
             {hasMountedCodePane && (
               <CodeWorkspacePanel
@@ -338,7 +338,7 @@ export function DetailPage() {
       </div>
 
       <div ref={aiCommitPaneRef} className={`absolute inset-0 ${activePane === 'aicommit' ? 'overflow-x-auto overflow-y-hidden' : 'overflow-hidden pointer-events-none invisible opacity-0'}`} aria-hidden={activePane !== 'aicommit'}>
-        <div className="mx-auto h-full min-h-0 w-full min-w-[1060px] max-w-[1640px] overflow-hidden">
+        <div className="h-full min-h-0 w-full min-w-[1060px] overflow-hidden">
           <Suspense fallback={<DetailPaneFallback />}>{hasMountedAiCommitPane && <DetailAiCommitPaneHost key={projectRenderKey} projectId={project.id} projectPath={resolvedProjectPath} aiCommitConfig={aiCommitConfig} activePane={activePane} onCloseProjectContextMenu={() => setMenuPos(null)} />}</Suspense>
         </div>
       </div>

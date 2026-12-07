@@ -35,7 +35,7 @@ export function FileUnsupportedViewer({ size, mtimeMs, projectPath, relativePath
 
   const handleLoadTemporarily = () => {
     setTempLoadFailed(false)
-    setTempSrc(buildYycWorkbenchPreviewUrl(projectIdFromPath(projectPath), relativePath, 'light'))
+    setTempSrc(buildYycWorkbenchPreviewUrl(projectIdFromPath(projectPath), relativePath))
   }
 
   return (

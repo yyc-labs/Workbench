@@ -1,7 +1,8 @@
 import { ArrowDownToLine, Check, ChevronDown, ChevronRight, Code2, Columns2, Eye, FileText, Folder, FolderOpen, RefreshCw, Share2, Trash2, TriangleAlert } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import type { TranscriptSession, TranscriptSessionSummary, TranscriptViewerMode } from '../../../shared/types'
+import { MarkdownPreviewSideGapControl, useMarkdownPreviewSideGap } from '../../components/MarkdownPreviewSideGapControl'
 import { MonacoTextViewer } from '../../components/MonacoTextViewer'
 import { ProjectRouteHeader } from '../../components/ProjectRouteHeader'
 import { Button } from '../../components/ui/button'
@@ -396,6 +397,8 @@ export function TranscriptMainContent({
   t,
   formatTranscriptSourceType,
 }: TranscriptMainContentProps) {
+  const [markdownPreviewSideGap, setMarkdownPreviewSideGap] = useMarkdownPreviewSideGap()
+
   return (
     <main className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
       {!resolvedActiveTranscriptId ? (
@@ -421,6 +424,7 @@ export function TranscriptMainContent({
               </div>
 
               <div className="flex items-center gap-2">
+                {(effectiveMode === 'preview' || effectiveMode === 'split') && <MarkdownPreviewSideGapControl className="markdown-preview-number-control--header" value={markdownPreviewSideGap} onChange={setMarkdownPreviewSideGap} />}
                 <button
                   type="button"
                   className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[color:var(--color-border)] px-3.5 text-xs font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
@@ -443,7 +447,11 @@ export function TranscriptMainContent({
           <div className="min-h-0 flex-1 overflow-hidden p-4">
             <div className={`grid h-full min-h-0 overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-background-subtle)] ${effectiveMode === 'split' ? 'min-[960px]:grid-cols-2' : 'grid-cols-1'}`}>
               {(effectiveMode === 'preview' || effectiveMode === 'split') && (
-                <div ref={previewScrollRef} className={`code-markdown-preview-scroll-root transcript-markdown-preview-scroll-root min-h-0 overflow-y-auto bg-[color:var(--color-card)]${listSidebarCollapsed ? ' transcript-list-collapsed' : ''}`}>
+                <div
+                  ref={previewScrollRef}
+                  className={`code-markdown-preview-scroll-root transcript-markdown-preview-scroll-root min-h-0 overflow-y-auto bg-[color:var(--color-card)]${listSidebarCollapsed ? ' transcript-list-collapsed' : ''}`}
+                  style={{ '--markdown-preview-side-gap': `${markdownPreviewSideGap}px` } as CSSProperties}
+                >
                   <article className="code-markdown-content code-markdown-content--viewport-scroll transcript-markdown-content px-6 py-6">
                     <MarkdownPreviewVisibilityProvider forceRenderAllBlocks>
                       <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={markdownComponents} urlTransform={transformMarkdownUrl}>

@@ -155,7 +155,7 @@
 .markdown-document-preview-content {
   min-height: 100%;
   margin-inline: 0;
-  padding: 28px clamp(18px, 4vw, 56px) 40px;
+  padding: 28px var(--markdown-preview-side-gap, clamp(18px, 4vw, 56px)) 40px;
 }
 /* 预览区不应受基础 markdown 宽度限制：去掉最大宽度，左对齐铺满整宽。 */
 .markdown-document-preview-content.code-markdown-content {

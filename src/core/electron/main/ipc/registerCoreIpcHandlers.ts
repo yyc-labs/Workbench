@@ -15,7 +15,7 @@ import { getLegacyUserDataMigrationInfo, migrateLegacyUserData } from '../legacy
 import { readLocalImageAsDataUrl } from '../local-image-service'
 import { openExternalUrlWithBrowserPreflight } from '../shell/browser-preflight'
 import { openFolder, openVsCode } from '../shell/openers'
-import { applyWindowBackground } from '../window/createWindow'
+import { applyNativeThemeSource, applyWindowBackground } from '../window/createWindow'
 import { applyWindowsUserEnvToCurrentProcess, writeWindowsUserEnv } from '../windows-env'
 import { getBootDistro, type RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
@@ -97,6 +97,8 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
   ipcMain.handle(IPC.CONFIG_SET, async (_event, partial: Record<string, unknown>) => {
     const updated = await updateConfig(partial as Partial<AppConfig> & { startupDefaultTagId?: string })
     if (Object.hasOwn(partial, 'theme')) {
+      // 先切换原生主题源，再读 shouldUseDarkColors：webview 访客的 prefers-color-scheme 才会同步生效。
+      applyNativeThemeSource(updated.theme)
       applyWindowBackground(deps.getMainWindow(), updated.theme, nativeTheme.shouldUseDarkColors)
     }
     if (Object.hasOwn(partial, 'launchOnLogin') || Object.hasOwn(partial, 'launchOnLoginDisplayMode')) {

@@ -1378,7 +1378,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       projectHeaderCollapsed={projectHeaderCollapsed}
       onProjectHeaderCollapsedChange={setProjectHeaderCollapsed}
       actions={fixedProjectId ? <ProjectHeaderActions projectId={fixedProjectId} /> : undefined}
-      contentClassName="mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1400px] flex-col overflow-hidden"
+      contentClassName="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden"
     >
       {workspace}
       {overlays}

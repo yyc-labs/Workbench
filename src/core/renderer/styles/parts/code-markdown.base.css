@@ -32,7 +32,7 @@
   scrollbar-gutter: stable both-edges;
   padding-bottom: calc(var(--scrollbar-size) + 6px);
   container-type: inline-size;
-  --code-markdown-block-max-inline-size: max(0px, calc(100cqi - 44px));
+  --code-markdown-block-max-inline-size: max(0px, calc(100cqi - var(--markdown-preview-side-gap, 22px) * 2));
 }
 
 .code-markdown-content--performance > * {

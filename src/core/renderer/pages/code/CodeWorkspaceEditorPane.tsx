@@ -7,6 +7,7 @@ import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/pris
 import type { ProjectFileNodeKind, ProjectFilePreviewKind, ProjectFileUnsupportedReason, TranscriptFileReference } from '../../../shared/types'
 import { ContentCaptureButton, getContentCaptureLabel } from '../../components/ContentCaptureButton'
 import { MarkdownPreviewFontSizeControl, useMarkdownPreviewFontSize } from '../../components/MarkdownPreviewFontSizeControl'
+import { MarkdownPreviewSideGapControl, useMarkdownPreviewSideGap } from '../../components/MarkdownPreviewSideGapControl'
 import { ModalShell } from '../../components/ModalShell'
 import { StructuredPreviewTableWidthControl, useStructuredPreviewTableWidth } from '../../components/StructuredPreviewTableWidth'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
@@ -225,6 +226,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   const structuredPreviewViewportRef = useRef<HTMLDivElement | null>(null)
   const [structuredPreviewTableWidth, setStructuredPreviewTableWidth] = useStructuredPreviewTableWidth()
   const [markdownPreviewFontSize, setMarkdownPreviewFontSize] = useMarkdownPreviewFontSize()
+  const [markdownPreviewSideGap, setMarkdownPreviewSideGap] = useMarkdownPreviewSideGap()
   const [markdownCopyStatus, setMarkdownCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle')
   const codePreviewLanguageLabel = codePreview ? formatCodeLanguageLabel(codePreview.language, t) : ''
   // mdc 规则卡片已结构化展示 description/globs/alwaysApply，统一元数据列表不再重复这三个键。
@@ -342,6 +344,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
               </button>
             </div>
             <MarkdownPreviewFontSizeControl value={markdownPreviewFontSize} onChange={setMarkdownPreviewFontSize} />
+            <MarkdownPreviewSideGapControl value={markdownPreviewSideGap} onChange={setMarkdownPreviewSideGap} />
             <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={effectiveMarkdownPreviewMode} previewScrollRef={previewScrollRef} onRevealSourceLine={(lineNumber) => editorRef.current?.revealPosition(lineNumber)} />
             <button type="button" className="code-editor-preview-mode-btn" onClick={() => void handleCopyMarkdown()} title={markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}>
               {markdownCopyStatus === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
@@ -366,16 +369,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
           ) : fileKind === 'docx' ? (
             <FileDocxViewer projectPath={projectPath} relativePath={activeRelativePath} />
           ) : fileKind === 'html' ? (
-            <FileHtmlViewer
-              previewUrl={buildYycWorkbenchPreviewUrl(projectId, activeRelativePath, monacoTheme === 'vs-dark' ? 'dark' : 'light')}
-              sourceHtml={editorValue}
-              projectPath={projectPath}
-              relativePath={activeRelativePath}
-              monacoTheme={monacoTheme}
-              activeLanguage={activeLanguage}
-              onChange={onChangeEditorValue}
-              onSave={onHandleSave}
-            />
+            <FileHtmlViewer previewUrl={buildYycWorkbenchPreviewUrl(projectId, activeRelativePath)} sourceHtml={editorValue} projectPath={projectPath} relativePath={activeRelativePath} monacoTheme={monacoTheme} activeLanguage={activeLanguage} onChange={onChangeEditorValue} onSave={onHandleSave} />
           ) : fileKind === 'video' && binarySourceUrl ? (
             <FileMediaViewer src={binarySourceUrl} kind="video" projectPath={projectPath} relativePath={activeRelativePath} />
           ) : fileKind === 'audio' && binarySourceUrl ? (
@@ -469,7 +463,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
                 </div>
               </div>
             )}
-            <div ref={previewScrollRef} className="code-editor-pane code-editor-pane--preview code-markdown-preview-scroll-root" onScroll={onPreviewScroll}>
+            <div ref={previewScrollRef} className="code-editor-pane code-editor-pane--preview code-markdown-preview-scroll-root" style={{ '--markdown-preview-side-gap': `${markdownPreviewSideGap}px` } as CSSProperties} onScroll={onPreviewScroll}>
               {/* 字号偏好按比例整体缩放预览内容（代码块、表格、图表一起放大）。 */}
               <article className="code-markdown-content code-markdown-content--viewport-scroll code-markdown-content--performance" style={{ zoom: markdownPreviewZoom(markdownPreviewFontSize) }}>
                 {isMdcFile && parsedMarkdownDoc?.ruleMetadata && (

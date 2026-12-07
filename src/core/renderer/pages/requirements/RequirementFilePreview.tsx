@@ -219,18 +219,7 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
   }
 
   if (file.kind === 'html') {
-    return (
-      <FileHtmlViewer
-        previewUrl={buildYycWorkbenchPreviewUrl(projectId, relativePath, effectiveTheme === 'dark' ? 'dark' : 'light')}
-        sourceHtml={htmlSource}
-        projectPath={projectPath}
-        relativePath={relativePath}
-        monacoTheme={monacoTheme}
-        activeLanguage={file.language || 'html'}
-        onChange={setHtmlSource}
-        onSave={() => undefined}
-      />
-    )
+    return <FileHtmlViewer previewUrl={buildYycWorkbenchPreviewUrl(projectId, relativePath)} sourceHtml={htmlSource} projectPath={projectPath} relativePath={relativePath} monacoTheme={monacoTheme} activeLanguage={file.language || 'html'} onChange={setHtmlSource} onSave={() => undefined} />
   }
 
   if (file.kind === 'unsupported') {

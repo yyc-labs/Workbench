@@ -11,27 +11,33 @@
 
 export const HTML_PREVIEW_BOOTSTRAP_MARKER = 'id="yyc-preview-bootstrap"'
 
-export type HtmlPreviewTheme = 'light' | 'dark'
-
-function buildPreviewBootstrapHtml(theme: HtmlPreviewTheme): string {
-  const isDark = theme === 'dark'
-  const background = isDark ? '#1c1c1e' : '#f5f5f7'
-  const foreground = isDark ? '#f5f5f7' : '#1d1d1f'
-  const card = isDark ? '#2c2c2e' : '#ffffff'
-  const muted = isDark ? '#a1a1a6' : '#6e6e73'
-
+/**
+ * 双主题引导样式：浅色变量放 :root，深色变量放 prefers-color-scheme 媒体查询。
+ * 预览 URL 不再携带 theme 参数，切主题时由媒体查询实时生效，不会重建 webview。
+ */
+function buildPreviewBootstrapHtml(): string {
   return [
     '<style ' + HTML_PREVIEW_BOOTSTRAP_MARKER + '>',
     ':root {',
-    `  color-scheme: ${theme};`,
+    '  color-scheme: light dark;',
     '  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;',
     '  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", "Consolas", monospace;',
-    `  --color-background: ${background};`,
-    `  --color-card: ${card};`,
-    `  --color-foreground: ${foreground};`,
-    `  --color-text-primary: ${foreground};`,
-    `  --color-text-secondary: ${muted};`,
-    `  --color-text-tertiary: ${isDark ? '#73737a' : '#9ca3af'};`,
+    '  --color-background: #f5f5f7;',
+    '  --color-card: #ffffff;',
+    '  --color-foreground: #1d1d1f;',
+    '  --color-text-primary: #1d1d1f;',
+    '  --color-text-secondary: #6e6e73;',
+    '  --color-text-tertiary: #9ca3af;',
+    '}',
+    '@media (prefers-color-scheme: dark) {',
+    '  :root {',
+    '    --color-background: #1c1c1e;',
+    '    --color-card: #2c2c2e;',
+    '    --color-foreground: #f5f5f7;',
+    '    --color-text-primary: #f5f5f7;',
+    '    --color-text-secondary: #a1a1a6;',
+    '    --color-text-tertiary: #73737a;',
+    '  }',
     '}',
     '</style>',
     // Sandboxed preview iframes get an opaque origin, so reading window.localStorage /
@@ -72,14 +78,16 @@ export function isValidUtf8(buffer: Buffer): boolean {
  * immediately after the DOCTYPE, where Chromium will find it during its initial
  * encoding scan.
  */
-function injectIntoUtf8Document(buffer: Buffer, theme: HtmlPreviewTheme): Buffer {
+function injectIntoUtf8Document(buffer: Buffer): Buffer {
   const source = buffer.toString('latin1')
   const lower = source.toLowerCase()
-  const headEnd = lower.indexOf('</head>')
+  // 插到 <head> 开头而不是 </head> 前：页面自己的 :root / 变量定义后出现，
+  // 同优先级下覆盖我们的兜底值，避免劫持作者已有的配色与字体。
+  const headOpen = /<head(?:\s[^>]*)?>/.exec(lower)
   const bodyStart = lower.indexOf('<body')
   let insertAt: number
-  if (headEnd !== -1) {
-    insertAt = headEnd
+  if (headOpen) {
+    insertAt = headOpen.index + headOpen[0].length
   } else if (bodyStart !== -1) {
     insertAt = bodyStart
   } else {
@@ -92,7 +100,7 @@ function injectIntoUtf8Document(buffer: Buffer, theme: HtmlPreviewTheme): Buffer
   const doctypeEnd = lower.match(/^\s*<!doctype[^>]*>/)?.[0].length ?? 0
   const withCharset = `${source.slice(0, doctypeEnd)}\n${charsetDeclaration}${source.slice(doctypeEnd)}`
   const adjustedInsertAt = insertAt + charsetDeclaration.length + 1
-  const injected = `${withCharset.slice(0, adjustedInsertAt)}${buildPreviewBootstrapHtml(theme)}\n${withCharset.slice(adjustedInsertAt)}`
+  const injected = `${withCharset.slice(0, adjustedInsertAt)}${buildPreviewBootstrapHtml()}\n${withCharset.slice(adjustedInsertAt)}`
   return Buffer.from(injected, 'latin1')
 }
 
@@ -101,26 +109,27 @@ function injectIntoUtf8Document(buffer: Buffer, theme: HtmlPreviewTheme): Buffer
  * re-encodes as UTF-8 and prepends `<meta charset="utf-8">` so the browser
  * decodes the transcoded content correctly.
  */
-function injectIntoLegacyEncodedDocument(buffer: Buffer, theme: HtmlPreviewTheme): Buffer {
+function injectIntoLegacyEncodedDocument(buffer: Buffer): Buffer {
   const decoded = new TextDecoder('gb18030').decode(buffer)
   const utf8 = Buffer.from(decoded, 'utf8')
   const source = utf8.toString('utf8')
   const doctype = source.toLowerCase().match(/^\s*<!doctype[^>]*>/i)?.[0] ?? ''
   const rest = source.slice(doctype.length)
-  const prefixed = `${doctype}\n<meta charset="utf-8">\n${buildPreviewBootstrapHtml(theme)}\n${rest}`
+  const prefixed = `${doctype}\n<meta charset="utf-8">\n${buildPreviewBootstrapHtml()}\n${rest}`
   return Buffer.from(prefixed, 'utf8')
 }
 
 /**
- * Inserts the preview bootstrap right before `</head>` (or before `<body>` /
+ * Inserts the preview bootstrap at the start of `<head>` (or before `<body>` /
  * after the DOCTYPE when the document has no head), so the fallback variables are
- * available to the whole page. Existing injections are skipped.
+ * available to the whole page while the page's own later definitions still win.
+ * Existing injections are skipped.
  *
  * Non-UTF-8 documents are transcoded to UTF-8 first so they do not render as
  * mojibake in the browser preview.
  */
-export function injectHtmlPreviewBootstrap(buffer: Buffer, theme: HtmlPreviewTheme = 'light'): Buffer {
+export function injectHtmlPreviewBootstrap(buffer: Buffer): Buffer {
   if (buffer.toString('latin1').includes(HTML_PREVIEW_BOOTSTRAP_MARKER)) return buffer
-  if (isValidUtf8(buffer)) return injectIntoUtf8Document(buffer, theme)
-  return injectIntoLegacyEncodedDocument(buffer, theme)
+  if (isValidUtf8(buffer)) return injectIntoUtf8Document(buffer)
+  return injectIntoLegacyEncodedDocument(buffer)
 }

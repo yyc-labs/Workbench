@@ -29,7 +29,6 @@ async function handleWorkbenchRequest(request: Request): Promise<Response> {
     const url = new URL(request.url)
     const projectId = url.hostname
     const relativePath = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
-    const previewTheme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light'
     const project = loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)
     if (!project) {
       return new Response('Not Found', { status: 404 })
@@ -44,7 +43,7 @@ async function handleWorkbenchRequest(request: Request): Promise<Response> {
         // Inject fallback CSS variables / icon font into standalone preview docs.
         // Wrap the Buffer in a Uint8Array so the bytes satisfy Response's BodyInit
         // type under the genericized @types/node Buffer; runtime behavior is identical.
-        return new Response(new Uint8Array(injectHtmlPreviewBootstrap(buffer, previewTheme)), {
+        return new Response(new Uint8Array(injectHtmlPreviewBootstrap(buffer)), {
           headers: { 'content-type': `${contentType}; charset=utf-8`, 'cache-control': 'no-cache' },
         })
       }

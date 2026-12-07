@@ -6,6 +6,7 @@ import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { useBrowserPanelDockSlot } from '../../components/browser-panel/useBrowserPanelDockSlot'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { MarkdownPreviewFontSizeControl, useMarkdownPreviewFontSize } from '../../components/MarkdownPreviewFontSizeControl'
+import { MarkdownPreviewSideGapControl, useMarkdownPreviewSideGap } from '../../components/MarkdownPreviewSideGapControl'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
@@ -115,6 +116,7 @@ export function FilePreviewPage() {
   const [formatMenu, setFormatMenu] = useState<FormatMenuState | null>(null)
   const [richEditorSession, setRichEditorSession] = useState<RichEditorSession | null>(null)
   const [markdownPreviewFontSize, setMarkdownPreviewFontSize] = useMarkdownPreviewFontSize()
+  const [markdownPreviewSideGap, setMarkdownPreviewSideGap] = useMarkdownPreviewSideGap()
 
   const canEdit = active?.content != null
   const isDirty = dirty || Boolean(active && active.content !== null && value !== active.content)
@@ -464,14 +466,14 @@ export function FilePreviewPage() {
       return (
         <>
           <MarkdownDocumentSourceEditor editorRef={editorRef} value={value} onChange={(nextValue) => setValue(nextValue)} onScroll={handleEditorScroll} className="markdown-document-editor is-split" />
-          <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} className="is-split" fontSize={markdownPreviewFontSize} />
+          <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} className="is-split" fontSize={markdownPreviewFontSize} sideGap={markdownPreviewSideGap} />
         </>
       )
     }
     if (mode === 'edit') {
       return <FilePreviewCodeSurface ref={codeSurfaceRef} active={active} value={value} onChange={setValue} onSave={() => void handleSave()} />
     }
-    return <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} fontSize={markdownPreviewFontSize} />
+    return <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} fontSize={markdownPreviewFontSize} sideGap={markdownPreviewSideGap} />
   }
 
   const showPreviewFontSize = active?.kind === 'markdown' && (mode === 'preview' || mode === 'split')
@@ -502,6 +504,7 @@ export function FilePreviewPage() {
           end: (
             <div className="flex items-center gap-1.5">
               {showPreviewFontSize && <MarkdownPreviewFontSizeControl className="markdown-preview-font-size-control--lg" value={markdownPreviewFontSize} onChange={setMarkdownPreviewFontSize} />}
+              {showPreviewFontSize && <MarkdownPreviewSideGapControl className="markdown-preview-number-control--lg" value={markdownPreviewSideGap} onChange={setMarkdownPreviewSideGap} />}
               <Button size="sm" className="h-8 gap-1.5 rounded-full px-3 text-xs" onClick={() => void handleOpen()} title={t('filePreview.open')} aria-label={t('filePreview.open')}>
                 <FolderOpen className="h-3.5 w-3.5" />
                 <span className="app-route-card__label">{t('filePreview.open')}</span>

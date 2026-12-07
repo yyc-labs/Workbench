@@ -1,4 +1,4 @@
-import { BrowserWindow } from 'electron'
+import { BrowserWindow, nativeTheme } from 'electron'
 import { join } from 'path'
 import { IPC } from '../ipc'
 import { resolveAppResourcePath } from '../app-resource-path'
@@ -20,6 +20,17 @@ export function getWindowBackgroundColor(theme: ThemeMode, shouldUseDarkColors: 
 export function applyWindowBackground(mainWindow: BrowserWindow | null, theme: ThemeMode, shouldUseDarkColors: boolean): void {
   if (!mainWindow) return
   mainWindow.setBackgroundColor(getWindowBackgroundColor(theme, shouldUseDarkColors))
+}
+
+/**
+ * 应用主题 → Chromium 原生主题源。
+ *
+ * webview 访客（内置浏览器面板、Agent 浏览器）看不到宿主 renderer 的 data-theme，
+ * 只认 prefers-color-scheme；把 themeSource 对齐配置后，页面会跟着应用一起变深/变浅，
+ * 而不是盲从操作系统。theme 取值与 ThemeSource 同构，直接透传（system 仍然跟随系统）。
+ */
+export function applyNativeThemeSource(theme: ThemeMode): void {
+  if (nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme
 }
 
 interface CreateWindowOptions {

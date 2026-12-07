@@ -164,7 +164,7 @@ export function toProjectWorkbenchImageUrl(resolvedSrc: string, projectRootPath:
 
   const relativePath = imageBody.slice(rootBody.length + 1)
   if (!relativePath) return ''
-  return buildYycWorkbenchPreviewUrl(projectIdFromPath(projectRootPath), relativePath, 'light')
+  return buildYycWorkbenchPreviewUrl(projectIdFromPath(projectRootPath), relativePath)
 }
 
 export function resolveMarkdownImageSrc(rawSrc: string, projectRootPath: string, activeFilePath: string | null): string {

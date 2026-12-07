@@ -672,7 +672,7 @@ export function TranscriptPage() {
       }}
     >
       <div className="min-h-0 flex-1 overflow-x-hidden px-6 pb-6 pt-3 sm:px-8">
-        <div className={`mx-auto flex h-full min-h-0 w-full min-w-0 flex-col gap-3${isNarrowViewport || isTranscriptListCollapsed || browserPanelDocked ? '' : ' max-w-[1360px]'}`}>
+        <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3">
           <TranscriptPageHeader
             project={project}
             navigateToPane={(pane) => navigate(`/project/${projectId}/${pane}`)}

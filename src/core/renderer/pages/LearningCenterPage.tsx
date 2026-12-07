@@ -693,13 +693,12 @@ export function LearningCenterPage() {
     if (leftSidebarCollapsed && !rightSidebarCollapsed) return 'minmax(0,1fr) 288px'
     return 'minmax(0,1fr)'
   }, [leftSidebarCollapsed, rightSidebarCollapsed])
-  const bothSidebarsCollapsed = leftSidebarCollapsed && rightSidebarCollapsed
   const selectedCategoryName = categories.find((category) => category.id === (selectedNote?.categoryId ?? selectedCategoryId))?.name ?? t('common.uncategorized')
 
   return (
     <div ref={pageRootRef} className="flex h-full min-h-0 flex-col px-6 pb-6 pt-5 sm:px-8">
       <LearningSidebarGestureController pageRootRef={pageRootRef} onBeforeToggle={closeEditorContextMenu} onToggleLeftSidebar={() => setLeftSidebarCollapsed((current) => !current)} onToggleRightSidebar={() => setRightSidebarCollapsed((current) => !current)} />
-      <div className="mx-auto flex h-full min-h-0 w-full max-w-[1480px] flex-col gap-4">
+      <div className="flex h-full min-h-0 w-full flex-col gap-4">
         <LearningCenterHeader
           onBack={() => {
             if (window.location.hash === '#learning-center') {
@@ -773,7 +772,6 @@ export function LearningCenterPage() {
             ) : null}
 
             <LearningEditorPanel
-              bothSidebarsCollapsed={bothSidebarsCollapsed}
               editorContent={editorContent}
               editorDisplayMode={editorDisplayMode}
               editorTextareaRef={editorTextareaRef}

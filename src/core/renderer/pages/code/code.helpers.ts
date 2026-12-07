@@ -133,9 +133,11 @@ export function formatFileSize(size: number): string {
  * Builds a custom-scheme URL consumed by the main process to stream a project file.
  * Each path segment is encoded so relative paths with spaces or non-ASCII characters
  * survive the round-trip; the main-process handler decodeURIComponent's them back.
+ * 不再携带 theme：预览页主题由注入的双主题变量 + prefers-color-scheme 决定，
+ * 切主题时 URL 不变，webview 不会被重建。
  */
-export function buildYycWorkbenchPreviewUrl(projectId: string, relativePath: string, theme: 'light' | 'dark'): string {
-  return `yyc-workbench://${projectId}/${relativePath.split('/').map(encodeURIComponent).join('/')}?theme=${theme}`
+export function buildYycWorkbenchPreviewUrl(projectId: string, relativePath: string): string {
+  return `yyc-workbench://${projectId}/${relativePath.split('/').map(encodeURIComponent).join('/')}`
 }
 
 function compactPathToken(value: string): string {
