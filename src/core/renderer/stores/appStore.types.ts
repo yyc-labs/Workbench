@@ -3,6 +3,7 @@ import type { AiProviderPreset } from '../../shared/aiProviderPresets'
 import type { SystemToolId } from '../../shared/systemTools'
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
+import type { BrowserPanelGeometry, BrowserPanelMode, BrowserPanelRect, BrowserPanelTab } from '../lib/browserPanelModel'
 import type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from '../../shared/localAgent/commandRules'
 import type {
   LocalAgentCompressResult,
@@ -248,6 +249,35 @@ export interface AppState {
   browserAiSteps: BrowserAiTaskStep[]
   browserAiTaskRecords: BrowserAiTaskRecordSummary[]
   browserAiTaskRecord: BrowserAiTaskRecord | null
+  /** 内置浏览器面板（全局一层）：显隐、共享标签、最近访问与几何（全局一份）。 */
+  browserPanelVisible: boolean
+  browserPanelTabs: BrowserPanelTab[]
+  browserPanelActiveTabId: string | null
+  browserPanelHistory: string[]
+  /** 当前几何（全局一份，落 localStorage：形态 / 停靠宽度 / 悬浮宽高与位置）。 */
+  browserPanelGeometry: BrowserPanelGeometry
+  /** Code 页第三列槽位的视口矩形；不在 Code 页时为 null，面板退回悬浮。 */
+  browserPanelDockRect: BrowserPanelRect | null
+  /** 当前页面能不能停靠（Code 页且非窄视口）；不能时面板只能悬浮。 */
+  browserPanelCanDock: boolean
+  /** 停靠槽位是否处于零间距布局（componentGapDistance=0）。 */
+  browserPanelDockFlush: boolean
+  toggleBrowserPanel: () => void
+  setBrowserPanelVisible: (visible: boolean) => void
+  /** 在面板里打开地址（复用当前标签；newTab=true 开新标签）。 */
+  openBrowserUrlInPanel: (url: string, options?: { newTab?: boolean }) => void
+  openBrowserPanelTab: (url?: string) => void
+  closeBrowserPanelTab: (tabId: string) => void
+  setActiveBrowserPanelTab: (tabId: string) => void
+  updateBrowserPanelTab: (tabId: string, patch: { url?: string; title?: string }, options?: { recordHistory?: boolean }) => void
+  /** 删除单条最近访问记录。 */
+  removeBrowserPanelHistoryEntry: (url: string) => void
+  setBrowserPanelMode: (mode: BrowserPanelMode) => void
+  setBrowserPanelDockWidth: (width: number) => void
+  setBrowserPanelFloatRect: (rect: BrowserPanelRect) => void
+  setBrowserPanelDockRect: (rect: BrowserPanelRect | null) => void
+  setBrowserPanelCanDock: (canDock: boolean) => void
+  setBrowserPanelDockFlush: (flush: boolean) => void
   localAgentConfig: LocalAgentConfig
   localAgentRuns: LocalAgentRunSummary[]
   localAgentRunsByProjectId: Record<string, LocalAgentRunSummary[]>

@@ -12,6 +12,7 @@ import { useLocalAgentQueuedDispatch } from '../hooks/useLocalAgentQueuedDispatc
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
 import { isDemoApproval } from '../lib/agentDemo'
+import { matchesBrowserPanelAccelerator } from '../lib/browserPanelModel'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
 import { installWheelAxisScroll } from '../lib/wheelAxisScroll'
@@ -585,6 +586,31 @@ function TerminalCollectionShortcutListener() {
   return null
 }
 
+/**
+ * 内置浏览器面板开关：应用内全局快捷键（非系统级 globalShortcut），任何页面都能开合。
+ * 访客 webview 里按键时，htmlPreview preload 会把组合键回传给面板自己处理。
+ */
+function BrowserPanelShortcutListener() {
+  const toggleBrowserPanel = useAppStore((s) => s.toggleBrowserPanel)
+  const accelerator = useAppStore((s) => s.config.shortcutPreferences?.browserPanelToggleAccelerator ?? 'CommandOrControl+B')
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      // 连发的 repeat 会把刚打开的面板立刻收起。
+      if (event.repeat) return
+      if (!matchesBrowserPanelAccelerator(accelerator, event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      toggleBrowserPanel()
+    }
+    // capture 阶段拦截：优先于 Monaco / 输入框，编辑时也能开合。
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [accelerator, toggleBrowserPanel])
+
+  return null
+}
+
 function AppInit() {
   const initApp = useAppStore((s) => s.initApp)
 
@@ -752,6 +778,7 @@ export function AppGlobalEffects() {
       <ProjectRoutePreloader />
       <GlobalThemeShortcutListener />
       <TerminalCollectionShortcutListener />
+      <BrowserPanelShortcutListener />
       <GlobalProjectDropListener />
       <TextInputContextMenuHost />
       <TextSelectionContextMenuHost />

@@ -1,0 +1,409 @@
+/* 内置浏览器面板（Code 页第三列 / 悬浮层）。视觉沿用 surface-card + app-chrome token。 */
+
+.browser-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  /* surface-card 本身不带圆角：这里跟 code-tree-panel / code-editor-panel 对齐到 16px，
+     停靠与悬浮两种形态保持同一张「卡片」手感。 */
+  border-radius: 16px;
+}
+
+.browser-panel.is-docked {
+  /* 面板挂在 App 壳层，停靠时用 Code 页槽位的视图矩形做 fixed 定位（不吃 grid 流）。 */
+  position: fixed;
+  height: 100%;
+}
+
+/* 零间距布局：只保留外侧圆角，与编辑器面板拼接。 */
+.browser-panel.is-docked.is-flush-adjacent {
+  border-radius: 0 16px 16px 0;
+}
+
+.browser-panel.is-floating {
+  position: fixed;
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-popover);
+}
+
+.browser-panel.is-hidden {
+  display: none;
+}
+
+.browser-panel-header {
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  height: 34px;
+  /* 顶部两角跟随卡片圆角，避免 header 底色顶到直角。 */
+  border-radius: 16px 16px 0 0;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-background-sunken);
+  cursor: default;
+}
+
+.browser-panel.is-floating .browser-panel-header {
+  cursor: grab;
+}
+
+.browser-panel.is-floating .browser-panel-header:active {
+  cursor: grabbing;
+}
+
+.browser-panel-tab-strip {
+  display: flex;
+  align-items: stretch;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.browser-panel-tab-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.browser-panel-tab {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 190px;
+  padding-right: 2px;
+  border-right: 1px solid var(--color-border);
+  transition: background-color 0.15s ease;
+}
+
+.browser-panel-tab:hover {
+  background: color-mix(in srgb, var(--color-accent) 45%, transparent);
+}
+
+.browser-panel-tab.is-active {
+  background: var(--color-card);
+}
+
+.browser-panel-tab-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  color: var(--color-muted-foreground);
+  text-align: left;
+}
+
+.browser-panel-tab.is-active .browser-panel-tab-main {
+  color: var(--color-foreground);
+}
+
+.browser-panel-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  color: var(--color-muted-foreground);
+  opacity: 0;
+  transition:
+    opacity 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.browser-panel-tab:hover .browser-panel-tab-close,
+.browser-panel-tab.is-active .browser-panel-tab-close {
+  opacity: 1;
+}
+
+.browser-panel-tab-close:hover {
+  background: var(--color-accent);
+  color: var(--color-foreground);
+}
+
+.browser-panel-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  color: var(--color-muted-foreground);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.browser-panel-icon-btn:hover:not(:disabled) {
+  background: var(--color-accent);
+  color: var(--color-foreground);
+}
+
+.browser-panel-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.browser-panel-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  flex-shrink: 0;
+}
+
+.browser-panel-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-background-sunken);
+}
+
+.browser-panel-address {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  margin-left: 4px;
+}
+
+.browser-panel-address-input {
+  width: 100%;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+  color: var(--color-foreground);
+  font-size: 11px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.browser-panel-address-input::placeholder {
+  color: var(--color-muted-foreground);
+}
+
+.browser-panel-address-input:focus {
+  border-color: var(--color-primary);
+}
+
+.browser-panel-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--color-card);
+}
+
+.browser-panel-guest {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 非激活标签只隐藏不卸载：webview 换父节点会被 Chromium 当成重新插入并重载页面。 */
+.browser-panel-guest.is-inactive {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.browser-panel-guest-host {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.browser-panel-guest-host > webview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.browser-panel-guest-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.browser-panel-guest-overlay.is-error {
+  background: var(--color-card);
+  pointer-events: auto;
+  color: var(--color-muted-foreground);
+}
+
+.browser-panel-guest-error-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.browser-panel-guest-error-hint {
+  max-width: 260px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.browser-panel-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.browser-panel-empty-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.browser-panel-empty-hint {
+  max-width: 280px;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.browser-panel-history {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  max-width: 320px;
+  margin-top: 6px;
+}
+
+.browser-panel-history-title {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted-foreground);
+}
+
+.browser-panel-history-item {
+  overflow: hidden;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  color: var(--color-muted-foreground);
+}
+
+.browser-panel-history-item:hover {
+  background: var(--color-accent);
+  color: var(--color-foreground);
+}
+
+/* 第三列左缘：拖拽调宽（命中区在面板内部，避免被 overflow: hidden 裁掉） */
+.browser-panel-dock-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  width: 6px;
+  cursor: col-resize;
+}
+
+.browser-panel-dock-resize-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--color-border);
+  transition: background-color 0.15s ease;
+}
+
+.browser-panel-dock-resize:hover .browser-panel-dock-resize-line {
+  background: var(--color-primary);
+  opacity: 0.55;
+}
+
+/* 悬浮形态四边拉伸命中区（位置由内联 style 给出） */
+.browser-panel-float-resize {
+  position: absolute;
+  z-index: 20;
+}
+
+/* ── 补充规则：停靠/悬浮布局、标签条按钮居中、历史条目删除 ── */
+
+/* Code 页第三列槽位：只占位不渲染内容，面板以 fixed 定位盖在它上面。 */
+.browser-panel-dock-slot {
+  grid-column: 3 / 4;
+  grid-row: 1;
+  min-height: 0;
+  pointer-events: none;
+}
+
+/* 新建标签按钮在标签条里垂直居中，不跟着 stretch 贴顶。 */
+.browser-panel-tab-strip > .browser-panel-icon-btn {
+  align-self: center;
+  margin: 0 4px;
+}
+
+.browser-panel-history-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.browser-panel-history-row:hover {
+  background: var(--color-accent);
+}
+
+.browser-panel-history-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.browser-panel-history-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-right: 2px;
+  border-radius: 999px;
+  color: var(--color-muted-foreground);
+  opacity: 0;
+  transition:
+    opacity 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.browser-panel-history-row:hover .browser-panel-history-remove,
+.browser-panel-history-remove:focus-visible {
+  opacity: 1;
+}
+
+.browser-panel-history-remove:hover {
+  background: var(--color-accent);
+  color: var(--color-foreground);
+}

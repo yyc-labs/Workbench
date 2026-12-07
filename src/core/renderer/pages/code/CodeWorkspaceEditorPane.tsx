@@ -6,11 +6,13 @@ import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import type { ProjectFileNodeKind, ProjectFilePreviewKind, ProjectFileUnsupportedReason, TranscriptFileReference } from '../../../shared/types'
 import { ContentCaptureButton, getContentCaptureLabel } from '../../components/ContentCaptureButton'
+import { MarkdownPreviewFontSizeControl, useMarkdownPreviewFontSize } from '../../components/MarkdownPreviewFontSizeControl'
 import { ModalShell } from '../../components/ModalShell'
 import { StructuredPreviewTableWidthControl, useStructuredPreviewTableWidth } from '../../components/StructuredPreviewTableWidth'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import { useScrollableContentCapture } from '../../hooks/useScrollableContentCapture'
 import { useI18n } from '../../i18n'
+import { markdownPreviewZoom } from '../../lib/markdownPreviewFontSize'
 import type { RunAction } from '../../lib/runActions/types'
 import { CodeMarkdownTocButton } from './CodeMarkdownTocButton'
 import { copyTextToClipboard } from './code.clipboard'
@@ -222,6 +224,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   const codePreviewCapture = useScrollableContentCapture()
   const structuredPreviewViewportRef = useRef<HTMLDivElement | null>(null)
   const [structuredPreviewTableWidth, setStructuredPreviewTableWidth] = useStructuredPreviewTableWidth()
+  const [markdownPreviewFontSize, setMarkdownPreviewFontSize] = useMarkdownPreviewFontSize()
   const [markdownCopyStatus, setMarkdownCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle')
   const codePreviewLanguageLabel = codePreview ? formatCodeLanguageLabel(codePreview.language, t) : ''
   // mdc 规则卡片已结构化展示 description/globs/alwaysApply，统一元数据列表不再重复这三个键。
@@ -338,6 +341,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
                 {t('codeWorkspace.split')}
               </button>
             </div>
+            <MarkdownPreviewFontSizeControl value={markdownPreviewFontSize} onChange={setMarkdownPreviewFontSize} />
             <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={effectiveMarkdownPreviewMode} previewScrollRef={previewScrollRef} onRevealSourceLine={(lineNumber) => editorRef.current?.revealPosition(lineNumber)} />
             <button type="button" className="code-editor-preview-mode-btn" onClick={() => void handleCopyMarkdown()} title={markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}>
               {markdownCopyStatus === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
@@ -466,7 +470,8 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
               </div>
             )}
             <div ref={previewScrollRef} className="code-editor-pane code-editor-pane--preview code-markdown-preview-scroll-root" onScroll={onPreviewScroll}>
-              <article className="code-markdown-content code-markdown-content--viewport-scroll code-markdown-content--performance">
+              {/* 字号偏好按比例整体缩放预览内容（代码块、表格、图表一起放大）。 */}
+              <article className="code-markdown-content code-markdown-content--viewport-scroll code-markdown-content--performance" style={{ zoom: markdownPreviewZoom(markdownPreviewFontSize) }}>
                 {isMdcFile && parsedMarkdownDoc?.ruleMetadata && (
                   <section className="code-mdc-meta-card">
                     <h3 className="code-mdc-meta-title">{t('codeWorkspace.agentRuleMetadata')}</h3>

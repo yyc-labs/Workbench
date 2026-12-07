@@ -29,6 +29,12 @@
   border-left-width: 0;
 }
 
+/* 浏览器面板停靠成第三列时，中间列不再拥有右侧圆角（面板本体在 App 壳层，自身只保留外侧圆角）。 */
+.code-layout-grid.is-flush.has-browser-panel .code-editor-panel {
+  border-radius: 0;
+  border-right-width: 0;
+}
+
 .code-layout-grid.is-resizing-tree {
   cursor: col-resize;
   user-select: none;

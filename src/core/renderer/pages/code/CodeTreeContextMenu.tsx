@@ -192,7 +192,7 @@ export function CodeTreeContextMenu({
         </div>
       </div>
     )
-    return <ContextCascader x={x} y={y} title={t('codeFileTree.selectedCount', { count })} titleHoverCard={selectedFilesHoverCard} sections={batchSections} layout="grouped" onClose={onClose} />
+    return <ContextCascader x={x} y={y} title={t('codeFileTree.selectedCount', { count })} titleHoverCard={selectedFilesHoverCard} sections={batchSections} layout="grouped" unboundedHeight onClose={onClose} />
   }
 
   const title = `${nodeKind === 'directory' ? t('codeFileTree.directory') : t('codeFileTree.file')}: ${nodeName}`
@@ -274,5 +274,6 @@ export function CodeTreeContextMenu({
     })
   }
 
-  return <ContextCascader x={x} y={y} title={title} sections={sections} layout="grouped" onClose={onClose} />
+  // 文件 / 文件夹右键卡不设高度上限：分组多时整卡一次展开，不再内部滚动（见 ContextCascader.unboundedHeight）。
+  return <ContextCascader x={x} y={y} title={title} sections={sections} layout="grouped" unboundedHeight onClose={onClose} />
 }

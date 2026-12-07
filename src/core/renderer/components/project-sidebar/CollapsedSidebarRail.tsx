@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Children, type ReactNode } from 'react'
+import { Children, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useFloatingAnchorRect } from '../../hooks/useFloatingAnchorRect'
 import { useI18n } from '../../i18n'
@@ -69,7 +69,8 @@ export function CollapsedSidebarRail({ expandLabel, onExpand, side = 'left', cla
 
 type SidebarRailItemProps = {
   label: string
-  onClick: () => void
+  /** 透传点击事件：需要按按钮矩形给悬浮卡定位/做 toggle 的条目（如代码页文件树卡）会用到 currentTarget。 */
+  onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void
   active?: boolean
   /** 附加样式（如状态着色 class） */
   className?: string

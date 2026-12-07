@@ -4,6 +4,7 @@ import { type MouseEvent, Suspense, useCallback, useEffect, useMemo, useRef, use
 import { AppHeaderPortal } from '../../app/AppHeaderSlots'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
+import { MarkdownPreviewFontSizeControl, useMarkdownPreviewFontSize } from '../../components/MarkdownPreviewFontSizeControl'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
@@ -89,6 +90,7 @@ export function FilePreviewPage() {
   const [reloadNonce, setReloadNonce] = useState(0)
   const [formatMenu, setFormatMenu] = useState<FormatMenuState | null>(null)
   const [richEditorSession, setRichEditorSession] = useState<RichEditorSession | null>(null)
+  const [markdownPreviewFontSize, setMarkdownPreviewFontSize] = useMarkdownPreviewFontSize()
 
   const canEdit = active?.content != null
   const isDirty = dirty || Boolean(active && active.content !== null && value !== active.content)
@@ -352,15 +354,17 @@ export function FilePreviewPage() {
       return (
         <>
           <MarkdownDocumentSourceEditor editorRef={editorRef} value={value} onChange={(nextValue) => setValue(nextValue)} onScroll={handleEditorScroll} className="markdown-document-editor is-split" />
-          <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} className="is-split" />
+          <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} className="is-split" fontSize={markdownPreviewFontSize} />
         </>
       )
     }
     if (mode === 'edit') {
       return <FilePreviewCodeSurface ref={codeSurfaceRef} active={active} value={value} onChange={setValue} onSave={() => void handleSave()} />
     }
-    return <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} />
+    return <MarkdownDocumentReadOnlyPreview content={value} activePath={active.path} previewRootRef={previewRef} onOpenPath={(path) => requestOpen(path)} fontSize={markdownPreviewFontSize} />
   }
+
+  const showPreviewFontSize = active?.kind === 'markdown' && (mode === 'preview' || mode === 'split')
 
   return (
     <div ref={pageRootRef} className="markdown-document-workspace">
@@ -387,6 +391,7 @@ export function FilePreviewPage() {
             ) : null,
           end: (
             <div className="flex items-center gap-1.5">
+              {showPreviewFontSize && <MarkdownPreviewFontSizeControl className="markdown-preview-font-size-control--lg" value={markdownPreviewFontSize} onChange={setMarkdownPreviewFontSize} />}
               <Button size="sm" className="h-8 gap-1.5 rounded-full px-3 text-xs" onClick={() => void handleOpen()} title={t('filePreview.open')} aria-label={t('filePreview.open')}>
                 <FolderOpen className="h-3.5 w-3.5" />
                 <span className="app-route-card__label">{t('filePreview.open')}</span>

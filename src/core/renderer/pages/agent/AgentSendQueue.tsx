@@ -295,7 +295,9 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
               >
                 {editing ? (
                   <div className="flex items-start gap-1.5">
-                    <GripVertical className="invisible mt-0.5 h-3 w-3 shrink-0" strokeWidth={1.8} />
+                    <span className="flex shrink-0 self-center">
+                      <GripVertical className="invisible h-3 w-3" strokeWidth={1.8} />
+                    </span>
                     {/* biome-ignore lint/a11y/noStaticElementInteractions: 文件拖放区不是可聚焦控件，键盘无需进入 */}
                     <div
                       className={cn('flex min-w-0 flex-1 items-stretch overflow-hidden rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]', editDragOver && 'ring-1 ring-[color:var(--color-primary)]/45')}
@@ -408,8 +410,11 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
                         toggleCollapsed()
                       }}
                     >
-                      <GripVertical className="mt-0.5 h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)]/50 opacity-60 transition-opacity group-hover:opacity-100" strokeWidth={1.8} />
-                      <div className="min-w-0 flex-1">
+                      <span className="flex shrink-0 self-center">
+                        <GripVertical className="h-3 w-3 text-[color:var(--color-muted-foreground)]/50 opacity-60 transition-opacity group-hover:opacity-100" strokeWidth={1.8} />
+                      </span>
+                      {/* 列方向 flex：把 Tooltip 的 inline-flex 触发器变成 flex 子项，避免行内基线把首行字高撑出多余留白，拖拽手柄才能对着正文居中。 */}
+                      <div className="flex min-w-0 flex-1 flex-col">
                         <QueuePromptLine text={item.prompt || t(item.attachments?.length ? 'localAgent.sendQueue.imageOnly' : 'localAgent.sendQueue.filesOnly')} />
                         {item.attachments?.length ? (
                           <div className="mt-1 flex gap-1">

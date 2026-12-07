@@ -16,6 +16,7 @@ import type {
   AiRuntimeProfile,
   AppCacheLocationConfig,
   AppConfig,
+  BrowserPanelToggleAccelerator,
   ClaudeBashrcConfig,
   ClaudeRuntimeProfile,
   ClaudeRuntimeProfileGatewayBinding,
@@ -41,7 +42,7 @@ import type {
   SecretRecoveryResult,
   ShortcutPreferencesConfig,
 } from '../../shared/types'
-import { AGENT_HOOK_NOTIFY_EVENTS, FLOATING_TERMINAL_TOGGLE_ACCELERATORS } from '../../shared/types'
+import { AGENT_HOOK_NOTIFY_EVENTS, BROWSER_PANEL_TOGGLE_ACCELERATORS, FLOATING_TERMINAL_TOGGLE_ACCELERATORS } from '../../shared/types'
 import { migrateLegacyEnvironment } from './ai-environment/platform-detector'
 import { defaultAiGatewayConfig, normalizeAiGatewayConfig } from './ai-gateway/gateway-config'
 import { DEFAULT_BROWSER_AI_CONFIG, normalizeBrowserAiConfig } from './browser-ai/browserAiConfig'
@@ -126,6 +127,7 @@ const DEFAULT_CACHE_LOCATION_CONFIG: AppCacheLocationConfig = {
 const DEFAULT_SHORTCUT_PREFERENCES: ShortcutPreferencesConfig = {
   quickTranscriptCaptureOpenViewer: false,
   floatingTerminalToggleAccelerator: 'CommandOrControl+J',
+  browserPanelToggleAccelerator: 'CommandOrControl+B',
 }
 const DEFAULT_CODE_FILE_EXCLUSIONS: ProjectFileExclusionsConfig = {
   directories: ['.git', 'node_modules', 'dist', 'build', 'out', '.next', '.nuxt', '.turbo', '.cache', 'coverage', '.venv', 'venv', '__pycache__'],
@@ -1085,6 +1087,7 @@ function normalizeShortcutPreferences(value: AppConfig['shortcutPreferences'] | 
   return {
     quickTranscriptCaptureOpenViewer: typeof raw.quickTranscriptCaptureOpenViewer === 'boolean' ? raw.quickTranscriptCaptureOpenViewer : DEFAULT_SHORTCUT_PREFERENCES.quickTranscriptCaptureOpenViewer,
     floatingTerminalToggleAccelerator: FLOATING_TERMINAL_TOGGLE_ACCELERATORS.includes(raw.floatingTerminalToggleAccelerator as FloatingTerminalToggleAccelerator) ? (raw.floatingTerminalToggleAccelerator as FloatingTerminalToggleAccelerator) : DEFAULT_SHORTCUT_PREFERENCES.floatingTerminalToggleAccelerator,
+    browserPanelToggleAccelerator: BROWSER_PANEL_TOGGLE_ACCELERATORS.includes(raw.browserPanelToggleAccelerator as BrowserPanelToggleAccelerator) ? (raw.browserPanelToggleAccelerator as BrowserPanelToggleAccelerator) : DEFAULT_SHORTCUT_PREFERENCES.browserPanelToggleAccelerator,
   }
 }
 

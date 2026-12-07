@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Files } from 'lucide-react'
+import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import type { ProjectFileContentMatch, ProjectFileNodeKind, ProjectFileReadResult, TranscriptFileReference } from '../../../shared/types'
@@ -12,6 +13,7 @@ import { SidebarGestureHost } from '../../components/SidebarGestureHost'
 import { openUrlPopoverItem, type UrlPopoverItem } from '../../components/UrlPopover'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
+import { CodeFileTreeCard } from './CodeFileTreeCard'
 import { CodeTreeContextMenu } from './CodeTreeContextMenu'
 import { CodeWorkspaceChrome } from './CodeWorkspaceChrome'
 import { CodeWorkspaceEditorPane } from './CodeWorkspaceEditorPane'
@@ -23,6 +25,7 @@ import { revealMarkdownPreviewSourceLine } from './code.markdownShared'
 import type { CodeWorkspaceNavigationState } from './code.navigation'
 import { resolveTreeNodeSearchScope } from './code.pathActions'
 import { buildKnownFilePathSet } from './code.tree'
+import type { FileSearchLineTarget } from './code.types'
 import { FolderFileSearchPopover } from './FolderFileSearchPopover'
 import type { MonacoCodeEditorHandle } from './MonacoCodeEditor'
 import { TranscriptContentDrawer, type TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
@@ -133,6 +136,15 @@ export function CodeWorkspacePanel({
   // 终端集合面板（Ctrl+J）：chrome 入口按钮 + 运行中徽标（纯 store 派生，面板隐藏时也准确）。
   const revealTerminal = useAppStore((s) => s.revealTerminal)
   const terminalPanelActive = useAppStore((s) => !s.floatingPanel.hidden && s.collectionActiveProjectId === projectId)
+  // 内置浏览器面板（Ctrl+B）：面板本体挂在 App 壳层（BrowserPanelLayer），这里只提供
+  // 「第三列槽位」和头部开关；共享标签、几何都在 store。
+  const browserPanelVisible = useAppStore((s) => s.browserPanelVisible)
+  const toggleBrowserPanel = useAppStore((s) => s.toggleBrowserPanel)
+  const browserPanelMode = useAppStore((s) => s.browserPanelGeometry.mode)
+  const browserPanelDockWidth = useAppStore((s) => s.browserPanelGeometry.dockWidth)
+  const setBrowserPanelDockRect = useAppStore((s) => s.setBrowserPanelDockRect)
+  const setBrowserPanelCanDock = useAppStore((s) => s.setBrowserPanelCanDock)
+  const setBrowserPanelDockFlush = useAppStore((s) => s.setBrowserPanelDockFlush)
   const terminalPanelProcesses = useAppStore((s) => s.processes)
   const terminalPanelRunTaskStates = useAppStore((s) => s.runTaskStates[projectId])
   const terminalRunningCount = useMemo(() => {
@@ -187,6 +199,10 @@ export function CodeWorkspacePanel({
   }, [projectId, loadProjectTranscripts, loadTranscriptSession])
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(NARROW_VIEWPORT_QUERY).matches)
   const [isExplorerOpen, setIsExplorerOpen] = useState(() => !window.matchMedia(NARROW_VIEWPORT_QUERY).matches)
+  const browserPanelDockSlotRef = useRef<HTMLDivElement | null>(null)
+  // 第三列的 grid track（停靠且非窄视口时参与布局）。放在这里是因为下面文件树拖拽的
+  // apply 也要写同一列，否则拖拽期间面板会被挤到第二行。
+  const browserPanelTrack = browserPanelVisible && activePane === 'code' && !isNarrowViewport && browserPanelMode === 'docked' ? ` ${browserPanelDockWidth}px` : ''
   const {
     collapsed: isLeftSidebarCollapsed,
     setCollapsed: setIsLeftSidebarCollapsed,
@@ -195,6 +211,9 @@ export function CodeWorkspacePanel({
     railWidth,
     startResize,
   } = useProjectSidebar({ pane: 'code', defaultWidth: CODE_TREE_DEFAULT_WIDTH, minWidth: CODE_TREE_MIN_WIDTH, maxWidth: CODE_TREE_MAX_WIDTH, minRestWidth: CODE_TREE_MIN_EDITOR_WIDTH })
+  // 折叠态文件树卡片的锚点（折叠轨上的触发按钮）：null = 卡片关闭。
+  // 卡片靠它定位，因此侧栏展开/切页/窄视口等轨道按钮消失的场景必须回落 null（见下方同步 effect）。
+  const [treeCardAnchor, setTreeCardAnchor] = useState<HTMLElement | null>(null)
   const [viewMode, setViewMode] = useState<CodeViewMode>('files')
   const [contentSearchScopeInput, setContentSearchScopeInput] = useState(() => persistedProjectCodeSession?.contentSearchScope ?? '')
   const [activeContentSearchLocation, setActiveContentSearchLocation] = useState<{
@@ -277,7 +296,7 @@ export function CodeWorkspacePanel({
     contentSearchScopeInput,
     projectPath,
     treeAutoLoadFileLimit,
-    treeAutoLoadPaused: !isNarrowViewport && isLeftSidebarCollapsed,
+    treeAutoLoadPaused: !isNarrowViewport && isLeftSidebarCollapsed && treeCardAnchor === null,
     rememberedDirectories: rawPersistedProjectCodeSession?.expandedDirectories,
     // remembered 集合经 store action 提交：主进程 WorkspacePersistenceCoordinator 统一防抖落盘，
     // renderer 不再维护第二套定时器（§7.3 persistRememberedDirectories）。
@@ -289,6 +308,12 @@ export function CodeWorkspacePanel({
       })
     },
   })
+
+  // 卡片只在折叠轨存在时才有锚点：侧栏展开、切到非 code 页签、进入窄视口都会拆掉轨道按钮，此时收起卡片。
+  useEffect(() => {
+    if (isLeftSidebarCollapsed && !isNarrowViewport && activePane === 'code') return
+    setTreeCardAnchor(null)
+  }, [activePane, isLeftSidebarCollapsed, isNarrowViewport])
 
   // 17：树内 reveal 一个目录——加载并展开祖先链，目录自身按需展开（未展开时才 toggle，
   // 避免把已展开的目录误折叠），最后触发定位滚动。定位所在文件夹与搜索文件夹结果跳转共用。
@@ -564,11 +589,12 @@ export function CodeWorkspacePanel({
           return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
         },
         apply: (width) => {
-          grid.style.gridTemplateColumns = `${width}px minmax(0, 1fr)`
+          // 第三列存在时必须一起写：否则拖拽期间 grid 只剩两列，浏览器面板会被挤到第二行。
+          grid.style.gridTemplateColumns = `${width}px minmax(0, 1fr)${browserPanelTrack}`
         },
       })
     },
-    [startResize],
+    [browserPanelTrack, startResize],
   )
   const isActiveFileFavorite = Boolean(activeRelativePath && codeFileDrawerState.favorites.includes(activeRelativePath))
   // #11-2：全局搜索历史（localStorage，上限 20），交互模型复刻 useMonacoSearchWidget 的内存态历史。
@@ -777,6 +803,17 @@ export function CodeWorkspacePanel({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [activePane, focusSearchInputByMode, handleSave, openEditorSearchByMode, openPreviewSearch, shouldHandleFindInPreview])
 
+  // 面板可停靠（Code 页 + 非窄视口）与第三列槽位矩形：面板本体在 App 壳层，
+  // 这里只把「槽位在哪、多大 / 是不是零间距」告诉它。离开页面时自动复位。
+  useEffect(() => {
+    setBrowserPanelCanDock(activePane === 'code' && !isNarrowViewport)
+    setBrowserPanelDockFlush(isFlushLayout)
+    return () => {
+      setBrowserPanelCanDock(false)
+      setBrowserPanelDockFlush(false)
+    }
+  }, [activePane, isFlushLayout, isNarrowViewport, setBrowserPanelCanDock, setBrowserPanelDockFlush])
+
   useEffect(() => {
     if (activePane !== 'code') return
     let timer: number | null = null
@@ -808,7 +845,47 @@ export function CodeWorkspacePanel({
   const showEditorPanel = !isNarrowViewport || !isExplorerOpen
   const showExplorerPanelForMode = viewMode === 'files' ? showExplorerPanel : isNarrowViewport ? true : !isLeftSidebarCollapsed
   const showEditorPanelForMode = viewMode === 'files' ? showEditorPanel : true
-  const layoutGridStyle = isNarrowViewport ? { gridTemplateColumns: 'minmax(0, 1fr)' } : isLeftSidebarCollapsed ? { gridTemplateColumns: `${railWidth}px minmax(0, 1fr)` } : leftSidebarWidth ? { gridTemplateColumns: `${leftSidebarWidth}px minmax(0, 1fr)` } : undefined
+  // 窄视口下第三列放不下：面板自动转成悬浮层，但记忆的形态不变。
+  const effectiveBrowserPanelMode = isNarrowViewport || activePane !== 'code' ? 'floating' : browserPanelMode
+  const browserPanelDocked = browserPanelVisible && effectiveBrowserPanelMode === 'docked'
+
+  // 槽位矩形发布：面板本体在 App 壳层，靠这个矩形以 fixed 定位贴住第三列。
+  // 槽位尺寸/位置变化（窗口缩放、侧边栏折叠、调宽）都通过 ResizeObserver 重发。
+  useEffect(() => {
+    const slot = browserPanelDockSlotRef.current
+    if (!browserPanelDocked || !slot) {
+      setBrowserPanelDockRect(null)
+      return
+    }
+    const publish = () => {
+      const rect = slot.getBoundingClientRect()
+      // 槽位被隐藏时矩形为 0：宁可不算停靠，让面板退回悬浮，也不要把面板压成一条线。
+      if (rect.width < 1 || rect.height < 1) {
+        setBrowserPanelDockRect(null)
+        return
+      }
+      setBrowserPanelDockRect({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
+    }
+    publish()
+    const observer = new ResizeObserver(publish)
+    observer.observe(slot)
+    window.addEventListener('resize', publish)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', publish)
+      setBrowserPanelDockRect(null)
+    }
+  }, [browserPanelDocked, setBrowserPanelDockRect])
+
+  const layoutGridStyle = isNarrowViewport
+    ? { gridTemplateColumns: 'minmax(0, 1fr)' }
+    : isLeftSidebarCollapsed
+      ? { gridTemplateColumns: `${railWidth}px minmax(0, 1fr)${browserPanelTrack}` }
+      : leftSidebarWidth
+        ? { gridTemplateColumns: `${leftSidebarWidth}px minmax(0, 1fr)${browserPanelTrack}` }
+        : browserPanelDocked
+          ? { gridTemplateColumns: `minmax(240px, 320px) minmax(0, 1fr) ${browserPanelDockWidth}px` }
+          : undefined
   const handleToggleTreeDirectory = useCallback(
     (relativePath: string) => {
       if (hasSearchQuery) return
@@ -865,6 +942,26 @@ export function CodeWorkspacePanel({
     setActiveContentSearchLocation,
     setIsExplorerOpen,
   })
+
+  // 折叠态文件树卡片：轨道按钮 toggle（锚点就是按钮本身），打开文件后自动收起卡片。
+  const handleToggleTreeCard = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
+    const trigger = event.currentTarget
+    setTreeCardAnchor((prev) => (prev ? null : trigger))
+  }, [])
+  const handleCloseTreeCard = useCallback(() => {
+    setTreeCardAnchor(null)
+  }, [])
+  const handleExpandSidebarFromTreeCard = useCallback(() => {
+    setTreeCardAnchor(null)
+    handleExpandSidebar()
+  }, [handleExpandSidebar])
+  const handleSelectTreeFileFromTreeCard = useCallback(
+    (relativePath: string, lineTarget?: FileSearchLineTarget) => {
+      setTreeCardAnchor(null)
+      handleSelectTreeFile(relativePath, lineTarget)
+    },
+    [handleSelectTreeFile],
+  )
 
   // 19 号计划：编辑器上下文感知快捷运行——顶部运行菜单与行级 CodeLens 共享同一份动作。
   const { runActions, runAction } = useEditorRunActions({
@@ -1002,6 +1099,8 @@ export function CodeWorkspacePanel({
       <CodeWorkspaceChrome
         activeRelativePath={activeRelativePath}
         activePane={activePane}
+        browserPanelActive={browserPanelVisible}
+        onToggleBrowserPanel={() => toggleBrowserPanel()}
         discardUnsavedConfirm={discardUnsavedConfirm}
         isActiveFileFavorite={isActiveFileFavorite}
         isDirty={isDirty}
@@ -1054,15 +1153,58 @@ export function CodeWorkspacePanel({
       />
 
       <div className="min-h-0 flex-1">
-        <div ref={layoutGridRef} className={`code-layout-grid h-full${isResizingTree ? ' is-resizing-tree' : ''}${isFlushLayout ? ' is-flush' : ''}`} style={layoutGridStyle}>
+        <div ref={layoutGridRef} className={`code-layout-grid h-full${isResizingTree ? ' is-resizing-tree' : ''}${isFlushLayout ? ' is-flush' : ''}${browserPanelDocked ? ' has-browser-panel' : ''}`} style={layoutGridStyle}>
           {!isNarrowViewport && isLeftSidebarCollapsed ? (
             <CollapsedSidebarRail expandLabel={t('codeWorkspace.expandSidebar')} onExpand={handleExpandSidebar} visible={activePane === 'code'}>
+              <SidebarRailItem label={t('codeWorkspace.fileTreeCardTitle')} active={treeCardAnchor !== null} onClick={handleToggleTreeCard}>
+                <Files className="h-3.5 w-3.5" strokeWidth={1.8} />
+              </SidebarRailItem>
               {activeRelativePath ? (
                 <SidebarRailItem label={activeRelativePath} onClick={() => {}} className={isDirty ? 'text-[color:var(--color-warning)]' : undefined}>
                   {fileExtLabel(activeRelativePath)}
                 </SidebarRailItem>
               ) : null}
             </CollapsedSidebarRail>
+          ) : null}
+          {!isNarrowViewport && isLeftSidebarCollapsed && treeCardAnchor ? (
+            <CodeFileTreeCard
+              anchorElement={treeCardAnchor}
+              railWidth={railWidth}
+              activeRelativePath={activeRelativePath}
+              activeFileDirty={isDirty}
+              expandedDirectories={expandedDirectories}
+              projectPath={projectPath}
+              selectionScopeKey={selectionScopeKey}
+              tree={tree}
+              onClose={handleCloseTreeCard}
+              onExpandSidebar={handleExpandSidebarFromTreeCard}
+              onReloadTree={handleReloadTree}
+              onSelectFile={handleSelectTreeFileFromTreeCard}
+              onToggleDirectory={handleToggleTreeDirectory}
+              onLocateNodeFolder={locateNodeFolderInTree}
+              onSearchFoldersInFolder={handleSearchFoldersInFolder}
+              onOpenNodeFolder={handleOpenTreeNodeFolder}
+              onOpenNodeTerminal={handleOpenTreeNodeTerminal}
+              onOpenNodeTerminalEmbedded={handleOpenTreeNodeEmbeddedTerminal}
+              onSearchInFolder={handleSearchInFolder}
+              onCopyNodeName={handleCopyTreeNodeName}
+              onCopyNodeRelativePath={handleCopyTreeNodeRelativePath}
+              onCopyNodeAbsolutePath={handleCopyTreeNodeAbsolutePath}
+              onCopyNodeRelativePathWithoutSlashes={handleCopyTreeNodeRelativePathWithoutSlashes}
+              onCopyNodePathWithLineNumber={handleCopyTreeNodePathWithLineNumber}
+              onCopyNodeToClipboard={handleCopyTreeNodeToClipboard}
+              onZipNodeFolder={handleZipNodeFolderFromMenu}
+              onCopyNodeZipToClipboard={handleCopyNodeZipToClipboardFromMenu}
+              onRunNodeScriptInSystemTerminal={handleExecuteScriptInSystemTerminal}
+              onRunNodeScriptInEmbeddedTerminal={handleExecuteScriptInEmbeddedTerminal}
+              onResolveNodeRunnableScript={resolveTreeNodeRunnableScript}
+              onFindNodeFilesByName={handleFindTreeNodeFilesByName}
+              onCopySelectedRelativePaths={handleCopySelectedRelativePaths}
+              onCopySelectedAbsolutePaths={handleCopySelectedAbsolutePaths}
+              onCopySelectedNames={handleCopySelectedNames}
+              onCopySelectedFiles={handleCopySelectedFiles}
+              onCopySelectedZipToClipboard={handleCopySelectedZipToClipboard}
+            />
           ) : null}
           {showExplorerPanelForMode && (
             <div className="relative flex h-full min-h-0">
@@ -1223,6 +1365,8 @@ export function CodeWorkspacePanel({
               />
             </section>
           )}
+
+          {browserPanelDocked && <div ref={browserPanelDockSlotRef} className="browser-panel-dock-slot" aria-hidden="true" />}
         </div>
       </div>
       <TranscriptContentDrawer open={Boolean(transcriptContentDrawer)} target={transcriptContentDrawer} projectId={projectId} projectPath={projectPath} onClose={() => setTranscriptContentDrawer(null)} onOpenInTranscriptPage={handleOpenTranscriptPageReference} />

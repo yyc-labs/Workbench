@@ -626,11 +626,23 @@ export interface ShortcutPreferencesConfig {
   quickTranscriptCaptureOpenViewer?: boolean
   /** Global accelerator that toggles the floating terminal layer; 'disabled' turns it off. */
   floatingTerminalToggleAccelerator?: FloatingTerminalToggleAccelerator
+  /** In-app accelerator that toggles the built-in browser panel on the code page; 'disabled' turns it off. */
+  browserPanelToggleAccelerator?: BrowserPanelToggleAccelerator
 }
 
 export type FloatingTerminalToggleAccelerator = 'CommandOrControl+J' | 'CommandOrControl+Shift+J' | 'CommandOrControl+`' | 'disabled'
 
 export const FLOATING_TERMINAL_TOGGLE_ACCELERATORS: readonly FloatingTerminalToggleAccelerator[] = ['CommandOrControl+J', 'CommandOrControl+Shift+J', 'CommandOrControl+`', 'disabled']
+
+export type BrowserPanelToggleAccelerator = 'CommandOrControl+B' | 'CommandOrControl+Shift+B' | 'CommandOrControl+Alt+B' | 'disabled'
+
+export const BROWSER_PANEL_TOGGLE_ACCELERATORS: readonly BrowserPanelToggleAccelerator[] = ['CommandOrControl+B', 'CommandOrControl+Shift+B', 'CommandOrControl+Alt+B', 'disabled']
+
+/** 内置浏览器面板 webview 的持久 session partition：外站 Cookie/登录态在重启后保留。 */
+export const APP_BROWSER_WEBVIEW_PARTITION = 'persist:app-browser'
+
+/** 内置浏览器 webview 的标记属性值：主进程 will-attach-webview 据此放行外网 URL。 */
+export const APP_BROWSER_WEBVIEW_MARKER = '1'
 
 /** 浮动终端停靠方位。 */
 export type FloatingTerminalDock = 'top' | 'bottom' | 'left' | 'right'

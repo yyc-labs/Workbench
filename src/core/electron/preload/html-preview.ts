@@ -17,6 +17,9 @@ let rightDragActive = false
 let rightDragStartX = 0
 let rightDragStartY = 0
 
+/** 宿主（应用主渲染进程）关心的应用内快捷键：面板开合等，键位由宿主决定。 */
+const HOST_SHORTCUT_KEYS = new Set(['b'])
+
 function sendToHost(event: MouseEvent): void {
   const message: PreviewMouseGestureMessage = {
     type: 'preview:mouse-gesture',
@@ -74,6 +77,23 @@ window.addEventListener(
     if (rightDragActive) event.preventDefault()
     sendToHost(event)
     rightDragActive = false
+  },
+  true,
+)
+
+// 访客页面拥有键盘焦点时，宿主 renderer 收不到 keydown：把应用级键位
+// （Ctrl/Cmd+B 开合浏览器面板）转发给宿主，用户在页面里也能收起面板。
+window.addEventListener(
+  'keydown',
+  (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+    if (!HOST_SHORTCUT_KEYS.has(event.key.toLowerCase())) return
+    ipcRenderer.sendToHost('preview:host-shortcut', {
+      type: 'preview:host-shortcut',
+      key: event.key.toLowerCase(),
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+    })
   },
   true,
 )

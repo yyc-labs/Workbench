@@ -625,6 +625,15 @@ export const settingsMessages = {
           backquote: 'Ctrl/Cmd+`',
           disabled: 'Disabled',
         },
+        browserPanelTitle: 'Browser Panel Shortcut',
+        browserPanelDescription: 'In-app shortcut that toggles the built-in browser panel on the code page (third column or floating; only works while the app window is focused). Changes apply immediately.',
+        browserPanelLabel: 'Accelerator',
+        browserPanelOptions: {
+          b: 'Ctrl/Cmd+B',
+          shiftB: 'Ctrl/Cmd+Shift+B',
+          altB: 'Ctrl/Cmd+Alt+B',
+          disabled: 'Disabled',
+        },
         keyboardGuideTitle: 'Keyboard Shortcuts',
         keyboardGuideDescription: 'This list focuses on app-defined or high-frequency shortcuts. Default browser or text-field shortcuts are not repeated here.',
         gestureGuideTitle: 'Right-Drag Gestures',
@@ -739,6 +748,10 @@ export const settingsMessages = {
           codeDeleteLine: {
             title: 'Delete Current Line',
             description: 'Delete the current line in the Monaco editor.',
+          },
+          browserPanel: {
+            title: 'Toggle Browser Panel',
+            description: 'On the code page, open or close the built-in browser panel (third column or floating).',
           },
           learningSave: {
             title: 'Save Current Note',
@@ -1872,6 +1885,15 @@ export const settingsMessages = {
           backquote: 'Ctrl/Cmd+`',
           disabled: '禁用',
         },
+        browserPanelTitle: '浏览器面板快捷键',
+        browserPanelDescription: '在代码页开合内置浏览器面板的应用内快捷键（第三列或悬浮层，仅应用窗口聚焦时生效），修改后立即生效。',
+        browserPanelLabel: '组合键',
+        browserPanelOptions: {
+          b: 'Ctrl/Cmd+B',
+          shiftB: 'Ctrl/Cmd+Shift+B',
+          altB: 'Ctrl/Cmd+Alt+B',
+          disabled: '禁用',
+        },
         keyboardGuideTitle: '键盘快捷键',
         keyboardGuideDescription: '下面优先列出应用自己定义的，或日常高频使用的快捷键；浏览器和普通输入框的默认快捷键不在这里重复展开。',
         gestureGuideTitle: '右键拖拽手势',
@@ -1986,6 +2008,10 @@ export const settingsMessages = {
           codeDeleteLine: {
             title: '删除当前行',
             description: '在 Monaco 编辑器里删除当前行。',
+          },
+          browserPanel: {
+            title: '开合浏览器面板',
+            description: '在代码页打开或收起内置浏览器面板（第三列或悬浮层）。',
           },
           learningSave: {
             title: '保存当前笔记',

@@ -1,6 +1,7 @@
-import { Keyboard, MousePointer2, TerminalSquare } from 'lucide-react'
+import { Keyboard, MousePointer2, PanelRight, TerminalSquare } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { FLOATING_TERMINAL_TOGGLE_ACCELERATORS, type FloatingTerminalToggleAccelerator, type ShortcutPreferencesConfig } from '../../../shared/types'
+import { BROWSER_PANEL_TOGGLE_ACCELERATORS, type BrowserPanelToggleAccelerator } from '../../../shared/types'
 import { Select, type SelectOption } from '../../components/ui/select'
 import { Slider } from '../../components/ui/slider'
 import { useI18n } from '../../i18n'
@@ -10,6 +11,13 @@ const FLOATING_TERMINAL_ACCELERATOR_OPTION_KEYS: Record<FloatingTerminalToggleAc
   'CommandOrControl+J': 'j',
   'CommandOrControl+Shift+J': 'shiftJ',
   'CommandOrControl+`': 'backquote',
+  disabled: 'disabled',
+}
+
+const BROWSER_PANEL_ACCELERATOR_OPTION_KEYS: Record<BrowserPanelToggleAccelerator, string> = {
+  'CommandOrControl+B': 'b',
+  'CommandOrControl+Shift+B': 'shiftB',
+  'CommandOrControl+Alt+B': 'altB',
   disabled: 'disabled',
 }
 
@@ -180,6 +188,7 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
   const { t } = useI18n()
   const [openViewer, setOpenViewer] = useState(Boolean(shortcutPreferences?.quickTranscriptCaptureOpenViewer))
   const [floatingTerminalAccelerator, setFloatingTerminalAccelerator] = useState<FloatingTerminalToggleAccelerator>(shortcutPreferences?.floatingTerminalToggleAccelerator ?? 'CommandOrControl+J')
+  const [browserPanelAccelerator, setBrowserPanelAccelerator] = useState<BrowserPanelToggleAccelerator>(shortcutPreferences?.browserPanelToggleAccelerator ?? 'CommandOrControl+B')
   const [saving, setSaving] = useState(false)
   const [gestureStepSaving, setGestureStepSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -310,6 +319,12 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
           trigger: 'Ctrl/Cmd+Y',
           titleKey: 'settings.shortcuts.items.codeDeleteLine.title',
           descriptionKey: 'settings.shortcuts.items.codeDeleteLine.description',
+        },
+        {
+          id: 'code-browser-panel',
+          trigger: 'Ctrl/Cmd+B',
+          titleKey: 'settings.shortcuts.items.browserPanel.title',
+          descriptionKey: 'settings.shortcuts.items.browserPanel.description',
         },
       ],
     },
@@ -470,7 +485,8 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
   useEffect(() => {
     setOpenViewer(Boolean(shortcutPreferences?.quickTranscriptCaptureOpenViewer))
     setFloatingTerminalAccelerator(shortcutPreferences?.floatingTerminalToggleAccelerator ?? 'CommandOrControl+J')
-  }, [shortcutPreferences?.quickTranscriptCaptureOpenViewer, shortcutPreferences?.floatingTerminalToggleAccelerator])
+    setBrowserPanelAccelerator(shortcutPreferences?.browserPanelToggleAccelerator ?? 'CommandOrControl+B')
+  }, [shortcutPreferences?.quickTranscriptCaptureOpenViewer, shortcutPreferences?.floatingTerminalToggleAccelerator, shortcutPreferences?.browserPanelToggleAccelerator])
 
   const handleOpenViewerChange = async (enabled: boolean) => {
     const previous = openViewer
@@ -511,6 +527,29 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
   const floatingTerminalAcceleratorOptions: SelectOption[] = FLOATING_TERMINAL_TOGGLE_ACCELERATORS.map((accelerator) => ({
     value: accelerator,
     label: t(`settings.shortcuts.floatingTerminalOptions.${FLOATING_TERMINAL_ACCELERATOR_OPTION_KEYS[accelerator]}`),
+  }))
+
+  const handleBrowserPanelAcceleratorChange = async (next: BrowserPanelToggleAccelerator) => {
+    const previous = browserPanelAccelerator
+    setBrowserPanelAccelerator(next)
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await onSave({
+        ...shortcutPreferences,
+        browserPanelToggleAccelerator: next,
+      })
+    } catch (error) {
+      setBrowserPanelAccelerator(previous)
+      setSaveError(error instanceof Error ? error.message : t('settings.shortcuts.saveError'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const browserPanelAcceleratorOptions: SelectOption[] = BROWSER_PANEL_TOGGLE_ACCELERATORS.map((accelerator) => ({
+    value: accelerator,
+    label: t(`settings.shortcuts.browserPanelOptions.${BROWSER_PANEL_ACCELERATOR_OPTION_KEYS[accelerator]}`),
   }))
 
   return (
@@ -565,6 +604,34 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
                 options={floatingTerminalAcceleratorOptions}
                 disabled={saving}
                 onChange={(value) => void handleFloatingTerminalAcceleratorChange(value as FloatingTerminalToggleAccelerator)}
+                triggerClassName="h-8 w-auto min-w-[180px] rounded-full px-3"
+                textSize={12}
+                minDropdownWidth={200}
+                contentClassName="rounded-[16px] p-1"
+                optionClassName="rounded-[12px] px-3 py-2"
+              />
+            </div>
+          </div>
+        </div>
+        {saveError && <p className="mt-4 text-sm text-rose-600">{saveError}</p>}
+      </section>
+
+      <section className="quiet-control rounded-[22px] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-5">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[color:var(--color-foreground)]">
+              <PanelRight className="h-4 w-4" strokeWidth={1.8} />
+              {t('settings.shortcuts.browserPanelTitle')}
+            </div>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.shortcuts.browserPanelDescription')}</p>
+            <div className="mt-4 flex items-center gap-2 text-xs text-[color:var(--color-muted-foreground)]">
+              <span>{t('settings.shortcuts.browserPanelLabel')}</span>
+              <Select
+                ariaLabel={t('settings.shortcuts.browserPanelLabel')}
+                value={browserPanelAccelerator}
+                options={browserPanelAcceleratorOptions}
+                disabled={saving}
+                onChange={(value) => void handleBrowserPanelAcceleratorChange(value as BrowserPanelToggleAccelerator)}
                 triggerClassName="h-8 w-auto min-w-[180px] rounded-full px-3"
                 textSize={12}
                 minDropdownWidth={200}

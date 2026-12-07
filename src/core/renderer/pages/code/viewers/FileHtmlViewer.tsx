@@ -1,10 +1,11 @@
-import { Camera, CircleAlert, Code2, Crop, Eye, Globe, History, Loader2, Monitor, RefreshCw, Smartphone, Square } from 'lucide-react'
+import { Camera, CircleAlert, Code2, Crop, Eye, Globe, History, Loader2, Monitor, PanelRightOpen, RefreshCw, Smartphone, Square } from 'lucide-react'
 import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { dropdownSurfaceClassName, dropdownSurfaceStyle, useDropdownLayer } from '../../../components/ui/dropdown'
 import { toast } from '../../../components/ui/toast'
 import { Tooltip } from '../../../components/ui/tooltip'
 import { useI18n } from '../../../i18n'
+import { useAppStore } from '../../../stores/appStore'
 import { MonacoCodeEditor } from '../MonacoCodeEditor'
 import { dispatchPreviewMouseGesture, FileViewerOpenButton, FileViewerShell } from './fileViewerShared'
 
@@ -219,6 +220,7 @@ function HtmlPreviewGuest({
 
 export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePath, monacoTheme, activeLanguage, onChange, onSave }: FileHtmlViewerProps) {
   const { t } = useI18n()
+  const openBrowserUrlInPanel = useAppStore((s) => s.openBrowserUrlInPanel)
   const [mode, setMode] = useState<HtmlViewMode>('render')
   const [viewportMode, setViewportMode] = useState<HtmlViewportMode>('desktop')
   const [refreshKey, setRefreshKey] = useState(0)
@@ -355,6 +357,17 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
           {mode === 'render' && (
             <>
               <HtmlPreviewUrlPopover url={navState.url} history={urlHistory} onNavigate={navigateTo} />
+              <Tooltip content={t('codeWorkspace.browserPanelOpenInPanel')} interactive={false}>
+                <button
+                  type="button"
+                  className="code-editor-preview-mode-btn inline-flex items-center gap-1.5"
+                  // 与内置浏览器面板共享同一套 webview 能力：把当前预览页（含外网站点）
+                  // 平移到第三列/悬浮层继续看，不用离开 Code 页。
+                  onClick={() => openBrowserUrlInPanel(navState.url || previewUrl, { newTab: true })}
+                >
+                  <PanelRightOpen className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
               <Tooltip content={isMobile ? t('codeWorkspace.htmlViewDesktop') : t('codeWorkspace.htmlViewMobile')} interactive={false}>
                 <button type="button" className={`code-editor-preview-mode-btn inline-flex items-center gap-1.5 ${isMobile ? 'is-active' : ''}`} onClick={() => setViewportMode(isMobile ? 'desktop' : 'mobile')}>
                   {isMobile ? <Smartphone className="h-3.5 w-3.5" /> : <Monitor className="h-3.5 w-3.5" />}

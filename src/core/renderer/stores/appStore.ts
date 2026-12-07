@@ -5,6 +5,7 @@ import { createAgentDemoSlice } from './appStore.agentDemoSlice'
 import { createApprovalSlice } from './appStore.approvalSlice'
 import { createAttentionSlice } from './appStore.attentionSlice'
 import { createBrowserAiActionsSlice } from './appStore.browserAiSlice'
+import { createBrowserPanelSlice } from './appStore.browserPanelSlice'
 import { createCodeSnapshotActionsSlice } from './appStore.codeSnapshotSlice'
 import { createDocLinkLibraryActionsSlice } from './appStore.docLinkLibrarySlice'
 import { createFilePreviewActionsSlice } from './appStore.filePreviewSlice'
@@ -84,6 +85,7 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   ...createWorkspaceActionsSlice(...args),
   ...createProcessActionsSlice(...args),
   ...createTerminalCollectionSlice(...args),
+  ...createBrowserPanelSlice(...args),
   ...createShellPoolSlice(...args),
   ...createRunTaskActionsSlice(...args),
   ...createRuntimeActionsSlice(...args),

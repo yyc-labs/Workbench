@@ -54,6 +54,11 @@ export type ContextCascaderProps = {
    * 实际高度排布。y 语义变为「锚点顶边」：面板整体置于 y 上方 PANEL_GAP 处；上方放不下时钳回视口内。
    */
   fitHeight?: boolean
+  /**
+   * opt-in（仅 grouped 布局）：取消卡片高度上限——不写 maxHeight、内部列表不滚动，条目一次展开；
+   * 位置改按渲染后的实际高度钳回视口（整卡高于视口时贴视口顶，允许溢出）。
+   */
+  unboundedHeight?: boolean
   onClose: () => void
 }
 
@@ -89,6 +94,12 @@ const PANEL_SURFACE_CLASS = 'fixed z-[10000] pointer-events-auto overflow-hidden
 const PANEL_SURFACE_STYLE: CSSProperties = {
   width: PANEL_WIDTH,
   maxHeight: PANEL_MAX_HEIGHT,
+  WebkitBackdropFilter: 'saturate(170%) blur(18px)',
+}
+
+/** 无高度上限的卡片表面：只保留宽度与毛玻璃，maxHeight 交回内容自然高度。 */
+const PANEL_SURFACE_STYLE_UNBOUNDED: CSSProperties = {
+  width: PANEL_WIDTH,
   WebkitBackdropFilter: 'saturate(170%) blur(18px)',
 }
 
@@ -207,7 +218,24 @@ function GroupedItemRow({ item, onHoverItem, onSelectItem }: { item: ContextCasc
 }
 
 /** grouped 模式根面板：单列，section 渲染为不可点的分组小标题，组间以分隔线区隔，组内 items 平铺。 */
-function GroupedRootPanel({ left, top, sections, containerRef, onHoverItem, onSelectItem }: { left: number; top: number; sections: ContextCascaderSection[]; containerRef?: Ref<HTMLDivElement>; onHoverItem: (item: ContextCascaderItem) => void; onSelectItem: (item: ContextCascaderItem) => void }) {
+function GroupedRootPanel({
+  left,
+  top,
+  sections,
+  containerRef,
+  unbounded = false,
+  onHoverItem,
+  onSelectItem,
+}: {
+  left: number
+  top: number
+  sections: ContextCascaderSection[]
+  containerRef?: Ref<HTMLDivElement>
+  /** 取消高度上限：不发 maxHeight，列表也不滚动（一次展开全部分组）。 */
+  unbounded?: boolean
+  onHoverItem: (item: ContextCascaderItem) => void
+  onSelectItem: (item: ContextCascaderItem) => void
+}) {
   return (
     <div
       ref={containerRef}
@@ -215,13 +243,13 @@ function GroupedRootPanel({ left, top, sections, containerRef, onHoverItem, onSe
       style={{
         left,
         top,
-        ...PANEL_SURFACE_STYLE,
+        ...(unbounded ? PANEL_SURFACE_STYLE_UNBOUNDED : PANEL_SURFACE_STYLE),
       }}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
     >
-      <div className="max-h-[344px] overflow-auto">
+      <div className={unbounded ? undefined : 'max-h-[344px] overflow-auto'}>
         {sections.map((section, sectionIndex) => (
           <div key={section.id} className={sectionIndex > 0 ? 'mt-1.5 border-t border-[color:var(--color-border)] pt-1.5' : undefined}>
             <div className="px-3 pb-1 pt-1 text-[10px] font-medium uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{section.label}</div>
@@ -252,7 +280,7 @@ function TitleBadge({ title, hoverCard, left, top }: { title: string; hoverCard?
   )
 }
 
-export function ContextCascader({ x, y, title, titleHoverCard, sections, layout = 'cascader', fitHeight = false, onClose }: ContextCascaderProps) {
+export function ContextCascader({ x, y, title, titleHoverCard, sections, layout = 'cascader', fitHeight = false, unboundedHeight = false, onClose }: ContextCascaderProps) {
   const [activeSectionId, setActiveSectionId] = useState(sections[0]?.id ?? '')
   const [activeBranch, setActiveBranch] = useState<string[]>([])
   const activeSection = useMemo(() => sections.find((section) => section.id === activeSectionId) ?? sections[0] ?? null, [activeSectionId, sections])
@@ -290,6 +318,18 @@ export function ContextCascader({ x, y, title, titleHoverCard, sections, layout 
     if (!height) return
     setFittedTop(clamp(y - height - PANEL_GAP, 8, Math.max(8, window.innerHeight - height - 8)))
   }, [fitHeight, y, sections])
+  // unboundedHeight：卡片不再按 PANEL_MAX_HEIGHT 预留，量取实际高度后把整卡钳回视口（放不下时贴视口顶）。
+  const [unboundedTop, setUnboundedTop] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    if (!unboundedHeight) {
+      setUnboundedTop(null)
+      return
+    }
+    const height = groupedRootPanelRef.current?.offsetHeight
+    if (!height) return
+    setUnboundedTop(clamp(y, 8, Math.max(8, window.innerHeight - height - 8)))
+  }, [unboundedHeight, y, sections])
+  const rootTop = unboundedTop ?? fittedTop ?? rootPosition.top
   useLayoutEffect(() => {
     if (layout !== 'grouped' || !activeBranch[0]) {
       setBranchPanelTop(null)
@@ -333,7 +373,7 @@ export function ContextCascader({ x, y, title, titleHoverCard, sections, layout 
   }, [groupedOverlayActive, onClose])
 
   // 注意：不监听滚动关闭。菜单为 fixed 定位、不随内容移动（与主流编辑器一致）；
-  // 且分组菜单条目多时面板内部可滚动（max-h 344 + overflow-auto），
+  // 且分组菜单条目多时面板内部可滚动（max-h 344 + overflow-auto；unboundedHeight 则整卡展开），
   // 若监听 scroll（即使排除内部滚动）会与用户浏览菜单的滚动冲突导致误关。
 
   const selectBranchItem = async (item: ContextCascaderItem, branch: string[]) => {
@@ -351,10 +391,11 @@ export function ContextCascader({ x, y, title, titleHoverCard, sections, layout 
     // 关闭由下方 document 级 pointerdown 监听负责，面板内部 pointerdown 已 stopPropagation 不会误关。
     return createPortal(
       <div className="fixed inset-0 z-[9999] pointer-events-none" data-context-cascader-overlay="">
-        {title ? <TitleBadge title={title} hoverCard={titleHoverCard} left={rootPosition.left} top={Math.max(8, rootPosition.top - 28)} /> : null}
+        {title ? <TitleBadge title={title} hoverCard={titleHoverCard} left={rootPosition.left} top={Math.max(8, rootTop - 28)} /> : null}
         <GroupedRootPanel
           left={rootPosition.left}
-          top={fittedTop ?? rootPosition.top}
+          top={rootTop}
+          unbounded={unboundedHeight}
           sections={sections}
           containerRef={groupedRootPanelRef}
           onHoverItem={(item) => {

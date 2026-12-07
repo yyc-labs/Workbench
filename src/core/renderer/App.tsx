@@ -4,6 +4,7 @@ import { AppGlobalEffects } from './app/AppGlobalEffects'
 import { AppHeaderSlotsProvider } from './app/AppHeaderSlots'
 import { AppWindowTitleBar, WindowTitleSync } from './app/AppWindowTitleBar'
 import { APP_ROUTES } from './app/appRoutes'
+import { BrowserPanelLayer } from './components/browser-panel/BrowserPanelLayer'
 import { TerminalCollectionLayer } from './components/terminal-collection/TerminalCollectionLayer'
 import { useI18n } from './i18n'
 
@@ -45,6 +46,7 @@ export function App() {
         </div>
       </AppHeaderSlotsProvider>
       <TerminalCollectionLayer />
+      <BrowserPanelLayer />
     </Router>
   )
 }

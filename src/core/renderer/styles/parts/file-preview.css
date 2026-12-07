@@ -112,3 +112,8 @@
 .file-preview-reload-rail:active {
   transform: scale(0.94);
 }
+/* 文件预览页头部卡片右侧的字号控件：跟随操作按钮的 32px 高度与内边距。 */
+.code-editor-preview-mode-btn.markdown-preview-font-size-control--lg {
+  height: 32px;
+  padding: 0 12px;
+}

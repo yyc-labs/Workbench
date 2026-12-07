@@ -1,4 +1,4 @@
-import { Code2, PanelLeftOpen, Save, SquareTerminal, Star, X } from 'lucide-react'
+import { Code2, Globe, PanelLeftOpen, Save, SquareTerminal, Star, X } from 'lucide-react'
 import { AppHeaderPortal } from '../../app/AppHeaderSlots'
 import { ModalShell } from '../../components/ModalShell'
 import type { ProjectPanePreload } from '../../components/ProjectPaneTabs'
@@ -34,6 +34,10 @@ type CodeWorkspaceChromeProps = {
   /** 集合面板可见且正聚焦当前项目（按钮激活态）。 */
   terminalPanelActive?: boolean
   terminalRunningCount?: number
+  /** 开合内置浏览器面板（Ctrl+B）。 */
+  onToggleBrowserPanel?: () => void
+  /** 浏览器面板可见（按钮激活态）。 */
+  browserPanelActive?: boolean
   onResolveDiscardUnsavedConfirm: (proceed: boolean) => void
   onSetExplorerOpen: React.Dispatch<React.SetStateAction<boolean>>
   onSwitchPane?: (pane: 'code' | 'aicommit') => void
@@ -81,6 +85,8 @@ export function CodeWorkspaceChrome({
   onRevealTerminalPanel,
   terminalPanelActive = false,
   terminalRunningCount = 0,
+  onToggleBrowserPanel,
+  browserPanelActive = false,
   onResolveDiscardUnsavedConfirm,
   onSetExplorerOpen,
   onSwitchPane,
@@ -166,6 +172,17 @@ export function CodeWorkspaceChrome({
                 {terminalRunningCount > 0 && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[color:var(--color-success)]" />}
               </button>
             </TerminalsQuickCard>
+          )}
+          {onToggleBrowserPanel && (
+            <button
+              type="button"
+              className={`quiet-control inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)] transition-colors hover:bg-[color:var(--color-accent)] ${browserPanelActive ? 'text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
+              onClick={onToggleBrowserPanel}
+              title={`${t('codeWorkspace.browserPanelTitle')} (Ctrl+B)`}
+              aria-label={t('codeWorkspace.browserPanelTitle')}
+            >
+              <Globe className="h-3.5 w-3.5" />
+            </button>
           )}
           <button
             type="button"
