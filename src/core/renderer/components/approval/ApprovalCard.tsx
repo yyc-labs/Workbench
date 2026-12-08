@@ -22,6 +22,11 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
   const danger = request.danger === true
   const fileWrite = request.kind === 'file-write'
   const browserTab = request.kind === 'browser-tab'
+  const browserDownload = request.kind === 'browser-download'
+  const browserDownloadInfo = request.context?.browserDownload
+  const browserAction = request.context?.browserAction
+  const browserScript = browserAction?.action === 'evaluate' && Boolean(browserAction.script)
+  const browserCss = browserAction?.action === 'inject-css'
   const browserRisk = request.context?.browserAction?.risk ?? 0
   const fileDelete = fileWrite && request.context?.fileOperation === 'delete'
   const permanent = fileDelete && request.context?.permanent === true
@@ -31,14 +36,36 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
   // 多段命令（`a; b`、`a && b`）记下来会变成整串放行，所以审批卡上不提供，改为本轮结束后在建议卡里按段记住。
   const splitDangerCommand = projectRememberable && hasMultipleCommandSegments(request.command)
   const canRememberProject = projectRememberable && !splitDangerCommand
-  const canRemember = (browserTab || Boolean(request.context?.runId)) && !isDemoApproval(request) && !dangerLike
-  const title = browserTab ? t('localAgent.approval.browserTabTitle') : fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentTitle' : 'localAgent.approval.fileDeleteTitle') : 'localAgent.approval.fileWriteTitle') : t(danger ? 'localAgent.approval.dangerTitle' : 'localAgent.approval.title')
-  const description = browserTab
-    ? t('localAgent.approval.browserTabDescription')
-    : fileWrite
-      ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentDescription' : 'localAgent.approval.fileDeleteDescription') : 'localAgent.approval.fileWriteDescription')
-      : t(danger ? 'localAgent.approval.dangerDescription' : 'localAgent.approval.description')
-  const acceptLabel = browserTab ? t('localAgent.approval.browserAllow') : fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.allowDeletePermanent' : 'localAgent.approval.allowDelete') : 'localAgent.approval.allowWrite') : t('localAgent.approval.run')
+  const canRemember = (browserTab || (Boolean(request.context?.runId) && !browserScript && !browserCss)) && !isDemoApproval(request) && !dangerLike && !browserDownload
+  const title = browserDownload
+    ? t('localAgent.approval.browserDownloadTitle')
+    : browserTab
+      ? t('localAgent.approval.browserTabTitle')
+      : browserScript
+        ? t('localAgent.approval.browserScriptTitle')
+        : browserCss
+          ? t('localAgent.approval.browserCssTitle')
+          : fileWrite
+            ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentTitle' : 'localAgent.approval.fileDeleteTitle') : 'localAgent.approval.fileWriteTitle')
+            : t(danger ? 'localAgent.approval.dangerTitle' : 'localAgent.approval.title')
+  const description = browserDownload
+    ? t('localAgent.approval.browserDownloadDescription')
+    : browserTab
+      ? t('localAgent.approval.browserTabDescription')
+      : browserScript
+        ? t('localAgent.approval.browserScriptDescription')
+        : browserCss
+          ? t('localAgent.approval.browserCssDescription')
+          : fileWrite
+            ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentDescription' : 'localAgent.approval.fileDeleteDescription') : 'localAgent.approval.fileWriteDescription')
+            : t(danger ? 'localAgent.approval.dangerDescription' : 'localAgent.approval.description')
+  const acceptLabel = browserDownload
+    ? t('localAgent.approval.browserDownloadAllow')
+    : browserTab
+      ? t('localAgent.approval.browserAllow')
+      : fileWrite
+        ? t(fileDelete ? (permanent ? 'localAgent.approval.allowDeletePermanent' : 'localAgent.approval.allowDelete') : 'localAgent.approval.allowWrite')
+        : t('localAgent.approval.run')
   const rememberLabel = browserTab ? t('localAgent.approval.rememberOrigin') : fileWrite ? t('localAgent.approval.rememberPath') : danger ? t('localAgent.approval.rememberProject') : t('localAgent.approval.rememberRun')
   return (
     <div className={`mx-auto w-full max-w-[780px] overflow-hidden rounded-[20px] border bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px] ${dangerLike ? 'border-[color:var(--color-destructive)]/45' : 'border-[color:var(--color-border)]'}`}>
@@ -56,6 +83,28 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
           <span className="ml-auto min-w-0 truncate font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{request.cwd}</span>
         </div>
         <pre className="max-h-40 overflow-auto rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/35 px-3 py-2 font-mono text-[12px] leading-5 whitespace-pre-wrap break-words text-[color:var(--color-foreground)]">{request.command}</pre>
+        {browserDownloadInfo ? (
+          <div className="flex flex-col gap-1 rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/25 px-3 py-2 text-[11px] leading-5 text-[color:var(--color-foreground)]">
+            <span className="min-w-0 truncate">
+              {browserDownloadInfo.owner === 'agent' ? 'Agent tab' : 'User tab'} · {browserDownloadInfo.origin || browserDownloadInfo.url}
+            </span>
+            <span className="text-[color:var(--color-muted-foreground)]">
+              {browserDownloadInfo.bytes ? `${(browserDownloadInfo.bytes / (1024 * 1024)).toFixed(1)} MB` : 'size unknown'} · remaining {(browserDownloadInfo.remainingBytes / (1024 * 1024)).toFixed(1)} MB
+            </span>
+            <span className="min-w-0 truncate font-mono text-[10px] text-[color:var(--color-muted-foreground)]" title={browserDownloadInfo.targetPath}>
+              {browserDownloadInfo.targetPath}
+            </span>
+          </div>
+        ) : null}
+        {browserScript && browserAction?.script ? (
+          <details className="rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/25 px-3 py-2">
+            <summary className="cursor-pointer text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.approval.browserScriptView')}</summary>
+            {browserAction.reasons && browserAction.reasons.length > 0 ? <p className="mt-1 text-[10px] text-[color:var(--color-warning)]">{browserAction.reasons.join(' · ')}</p> : null}
+            {browserAction.origin ? <p className="mt-1 font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{browserAction.origin}</p> : null}
+            <pre className="mt-1 max-h-60 overflow-auto font-mono text-[11px] leading-5 whitespace-pre-wrap break-words text-[color:var(--color-foreground)]">{browserAction.script.slice(0, 20_000)}</pre>
+          </details>
+        ) : null}
+        {browserCss && browserAction?.origin ? <span className="min-w-0 truncate font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{browserAction.origin}</span> : null}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <div className="flex min-w-0 flex-col gap-1">
             <p className="min-w-0 text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{description}</p>

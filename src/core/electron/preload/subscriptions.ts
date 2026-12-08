@@ -1,7 +1,7 @@
 import { type IpcRendererEvent, ipcRenderer } from 'electron'
 import type { ApprovalEvent } from '../../shared/approval/types'
 import type { LocalAgentBrowserStatus } from '../../shared/browserAgent/types'
-import type { BrowserPanelGuestGestureMessage, BrowserPanelGuestShortcutMessage, BrowserPanelTabAddedEvent, BrowserPanelTabRemovedEvent, BrowserPanelViewState } from '../../shared/browserPanel/types'
+import type { BrowserPanelCardStateEvent, BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelTabAddedEvent, BrowserPanelTabRemovedEvent, BrowserPanelViewState } from '../../shared/browserPanel/types'
 import type { WindowStateEvent } from '../../shared/electronApi'
 import type { LocalAgentOpenThreadRequest, LocalAgentRunEvent } from '../../shared/localAgent/types'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
@@ -101,6 +101,10 @@ export function createSubscriptionApi() {
     onBrowserPanelGuestGesture: (cb: (data: { tabId: string; message: BrowserPanelGuestGestureMessage }) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_GUEST_GESTURE, cb),
 
     onBrowserPanelGuestShortcut: (cb: (data: { tabId: string; message: BrowserPanelGuestShortcutMessage }) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_GUEST_SHORTCUT, cb),
+
+    onBrowserPanelCardState: (cb: (data: BrowserPanelCardStateEvent) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_CARD_STATE, cb),
+
+    onBrowserPanelCardBounds: (cb: (data: BrowserPanelGuestRect) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_CARD_BOUNDS, cb),
 
     onApprovalEvent: (cb: (data: ApprovalEvent) => void) => subscribeIpcEvent(IPC.APPROVAL_EVENT, cb),
 

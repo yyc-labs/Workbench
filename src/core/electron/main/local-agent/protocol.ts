@@ -48,6 +48,8 @@ export interface LocalAgentWorkerStartRequest {
   exclusions: AgentExclusions
   /** 浏览器工具开关：设置里关掉时 worker 不注册浏览器工具。 */
   browserEnabled?: boolean
+  /** 页面脚本（browser_evaluate）开关：与 trustedMode 解耦。 */
+  browserPageScript?: boolean
   /** 项目级信任规则：本轮启动时从项目文件读入，运行中不随全局设置变化。 */
   commandProjectRules?: LocalAgentCommandRule[]
   runtimeSettings?: LocalAgentRuntimeSettings
@@ -111,6 +113,8 @@ export interface LocalAgentAppToolInput {
   subagent?: boolean
   name: string
   args: Record<string, unknown>
+  /** 主进程注入的取消信号（不跨 worker 消息序列化）。 */
+  signal?: AbortSignal
 }
 
 export interface LocalAgentAppToolResult {
@@ -166,6 +170,8 @@ export type LocalAgentWorkerToMain =
   | { type: 'start-result'; ok: false; error: string }
   | { type: 'approval-request'; approval: ApprovalRequest }
   | { type: 'app-tool-call'; callId: string; runId: string; threadId: string; browserScopeId?: string; subagent?: boolean; name: string; args: Record<string, unknown> }
+  /** worker 侧 run 被取消：让主进程立即停止正在执行的 app 工具（等待/脚本/审批）。 */
+  | { type: 'app-tool-cancel'; callId: string }
   | { type: 'run-command'; callId: string; request: LocalAgentRunCommandRequest }
   | { type: 'run-command-cancel'; callId: string }
   /** auto 模式下端点拒收 reasoning_content：主进程据此把该模型改写成合并并把配置落盘。 */

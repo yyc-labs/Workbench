@@ -1,7 +1,7 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../../shared/browserPanel/guestDrag'
-import type { BrowserPanelGuestGestureMessage, BrowserPanelGuestShortcutMessage, BrowserPanelHost } from '../../../shared/browserPanel/types'
+import type { BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelHost } from '../../../shared/browserPanel/types'
 import type { BrowserPanelService } from '../browser-panel/browser-panel-service'
 import { readPanelRect } from '../browser-panel/browser-panel-service'
 import { IPC } from '../ipc'
@@ -11,7 +11,9 @@ function readString(value: unknown): string {
 }
 
 function readHost(value: unknown): BrowserPanelHost {
-  return value === 'rail' ? 'rail' : 'panel'
+  if (value === 'rail') return 'rail'
+  if (value === 'card') return 'card'
+  return 'panel'
 }
 
 function readNumber(value: unknown): number | null {
@@ -51,7 +53,7 @@ function broadcast(channel: string, payload: unknown): void {
   }
 }
 
-export function registerBrowserPanelIpcHandlers(deps: { browserPanelService: BrowserPanelService }): void {
+export function registerBrowserPanelIpcHandlers(deps: { browserPanelService: BrowserPanelService; closeBrowserCard: (options?: { restoreVisible?: boolean }) => void; isBrowserCardOpen: () => boolean; setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => void }): void {
   const service = deps.browserPanelService
 
   ipcMain.handle(IPC.BROWSER_PANEL_ENSURE, (event, payload: unknown) => {
@@ -140,13 +142,38 @@ export function registerBrowserPanelIpcHandlers(deps: { browserPanelService: Bro
     return service.listTabs()
   })
 
+  // 卡片窗收起：关闭按钮、快捷键与应用内 Ctrl+B 共用；restoreVisible 表示顺手在主窗口展开面板。
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_CLOSE, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const restoreVisible = (payload as Record<string, unknown> | null)?.restoreVisible === true
+    deps.closeBrowserCard({ restoreVisible })
+    return true
+  })
+
+  // 渲染窗口重载后重新对齐卡片状态（HMR / 崩溃恢复时 store 是新的）。
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_STATE_QUERY, (event) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    return deps.isBrowserCardOpen()
+  })
+
+  // 卡片窗矩形的持久化回灌：renderer 拥有 localStorage，主进程只接收并记住。
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_SET_STORED_BOUNDS, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    deps.setBrowserCardStoredBounds(readPanelRect(payload))
+    return true
+  })
+
   // 访客视图 → 主进程：只接受受管视图，转交宿主 renderer 还原手势/快捷键。
   ipcMain.on(IPC.BROWSER_PANEL_GUEST_GESTURE, (event, message: BrowserPanelGuestGestureMessage) => {
     const tabId = service.findTabIdByWebContents(event.sender.id)
     if (!tabId || !message || typeof message !== 'object') return
     // 悬浮面板的右键拖动会话：主进程先直接移动原生视图，再广播给 renderer 跟随 DOM 卡片。
     service.stepGuestDrag(tabId, message)
-    broadcast(IPC.BROWSER_PANEL_GUEST_GESTURE, { tabId, message })
+    // 手势只投递给「正在承载该视图」的窗口：卡片窗/面板/rail 之间的坐标基准各不相干，
+    // 发给别的窗口只会用过期矩形误触发应用级导航。
+    const hostWindow = service.getHostWindow(tabId)
+    if (hostWindow) hostWindow.webContents.send(IPC.BROWSER_PANEL_GUEST_GESTURE, { tabId, message })
+    else broadcast(IPC.BROWSER_PANEL_GUEST_GESTURE, { tabId, message })
   })
 
   // 拖动会话由 renderer 在越过起拖阀值后开启：带上当前矩形、视口与宿主，主进程接管后续消息。

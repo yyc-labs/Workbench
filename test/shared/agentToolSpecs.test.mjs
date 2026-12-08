@@ -5,6 +5,7 @@ import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
 const { LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS, canRunLocalAgentToolCallsInParallel, localAgentToolDefinitionsForModel, planLocalAgentToolCalls } = loadTsModule('src/core/electron/main/local-agent/tools/specs.ts')
 const { LOCAL_AGENT_TOOL_DESCRIPTORS } = loadTsModule('src/core/shared/localAgent/types.ts')
+const { summarizeLocalAgentToolParams } = loadTsModule('src/core/shared/localAgent/tool-params.ts')
 const { localAgentMessages } = loadTsModule('src/core/renderer/i18n/messages/localAgent.ts')
 
 test('tool specs have unique names and every app tool is registered', () => {
@@ -62,12 +63,22 @@ test('run task tools switch between the merged and split surfaces', () => {
 
 test('fine-grained browser tools are classic and only kept for old sessions', () => {
   const names = localAgentToolDefinitionsForModel(true, true).map((definition) => definition.function.name)
-  for (const name of ['browser_click', 'browser_type', 'browser_press_key', 'browser_select_option', 'browser_hover', 'browser_scroll', 'browser_wait_for', 'browser_screenshot']) {
+  for (const name of ['browser_click', 'browser_type', 'browser_press_key', 'browser_select_option', 'browser_hover', 'browser_scroll', 'browser_screenshot']) {
     assert.ok(!names.includes(name), `${name} should be classic`)
   }
-  for (const name of ['browser_snapshot', 'browser_navigate', 'browser_open_file', 'browser_tabs', 'browser_close', 'browser_steps']) {
+  for (const name of ['browser_snapshot', 'browser_navigate', 'browser_open_file', 'browser_tabs', 'browser_close', 'browser_steps', 'browser_wait_for', 'browser_inject_css']) {
     assert.ok(names.includes(name), `missing browser tool: ${name}`)
   }
+})
+
+test('page scripts are gated by the pageScript switch but CSS injection is not', () => {
+  const withScript = localAgentToolDefinitionsForModel(true, true, true, true, true, 'merged', true).map((definition) => definition.function.name)
+  const withoutScript = localAgentToolDefinitionsForModel(true, true, true, true, true, 'merged', false).map((definition) => definition.function.name)
+  assert.ok(withScript.includes('browser_evaluate'))
+  assert.ok(!withoutScript.includes('browser_evaluate'))
+  assert.ok(withScript.includes('browser_inject_css'))
+  assert.ok(withoutScript.includes('browser_inject_css'))
+  assert.ok(withScript.includes('browser_wait_for'))
 })
 
 test('vision-only tools are filtered out for models without vision', () => {
@@ -240,4 +251,20 @@ test('main-agent-only tools leave the request when disallowed', () => {
   assert.ok(withTitle.includes('app_set_thread_title'))
   assert.ok(!withoutTitle.includes('app_set_thread_title'))
   assert.equal(withoutTitle.length, withTitle.length - 1)
+})
+
+test('new browser tools expose compact parameter summaries', () => {
+  const wait = summarizeLocalAgentToolParams('browser_wait_for', {
+    conditions: [{ type: 'textStable' }, { type: 'element', state: 'hidden' }],
+    match: 'all',
+  })
+  assert.equal(wait[0]?.name, 'conditions')
+  assert.match(wait[0]?.value ?? '', /textStable/)
+
+  const evaluate = summarizeLocalAgentToolParams('browser_evaluate', { description: 'Read the reply text', script: '() => 1' })
+  assert.equal(evaluate[0]?.name, 'description')
+  assert.equal(evaluate[0]?.value, 'Read the reply text')
+
+  const css = summarizeLocalAgentToolParams('browser_inject_css', { scope: 'origin', description: 'Dark reading mode' })
+  assert.equal(css[0]?.value, 'origin · Dark reading mode')
 })

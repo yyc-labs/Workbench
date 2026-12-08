@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Globe, GripVertical, Loader2, PanelRight, PictureInPicture2, Plus, RotateCw, X } from 'lucide-react'
-import { Fragment, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, Fragment, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { resolveProjectAccentKey } from '../../../shared/types/project'
 import { useI18n } from '../../i18n'
 import { registerBrowserPanelGestureHandler, setBrowserPanelGuestRect } from '../../lib/browserPanelGuestBridge'
@@ -40,6 +40,8 @@ import { BrowserPanelGuest } from './BrowserPanelGuest'
 export interface BrowserPanelProps {
   /** 内嵌在 Agent 右栏：随 rail 排版，不渲染关闭/悬浮/拖宽等面板级控件。 */
   embedded?: boolean
+  /** 顶层卡片窗（独立置顶 BrowserWindow）：铺满窗口、无面板级拖动/缩放，关闭 = 收起窗口。 */
+  detached?: boolean
   projectId: string
   /** 右栏当前会话 id：「+」在项目经理组里新建标签时优先归到这个会话，和 Agent 双向可操作。 */
   agentThreadId?: string | null
@@ -151,10 +153,10 @@ function BrowserPanelGroupCapsule({
   )
 }
 
-export function BrowserPanel({ embedded = false, projectId, agentThreadId = null, visible = true, mode = 'docked', dockWidth = 0, floatRect = ZERO_RECT, dockRect = null, canDock = false, dockFlush = false, onSetMode, onSetDockWidth, onSetFloatRect, onClose }: BrowserPanelProps) {
+export function BrowserPanel({ embedded = false, detached = false, projectId, agentThreadId = null, visible = true, mode = 'docked', dockWidth = 0, floatRect = ZERO_RECT, dockRect = null, canDock = false, dockFlush = false, onSetMode, onSetDockWidth, onSetFloatRect, onClose }: BrowserPanelProps) {
   const { t } = useI18n()
-  // 宿主标记：内嵌在 rail 时由 rail 版式发布，主进程按 host 做旧隐藏消息防抖。
-  const viewHost = embedded ? 'rail' : 'panel'
+  // 宿主标记：内嵌在 rail 时由 rail 版式发布，卡片窗是独立顶层宿主。
+  const viewHost = detached ? 'card' : embedded ? 'rail' : 'panel'
   const tabs = useAppStore((s) => s.browserPanelTabs)
   const activeTabId = useAppStore((s) => s.browserPanelActiveTabId)
   const history = useAppStore((s) => s.browserPanelHistory)
@@ -474,9 +476,9 @@ export function BrowserPanel({ embedded = false, projectId, agentThreadId = null
   }, [publishBoundsNow, schedulePublish])
 
   // ── 访客手势：面板只接管「本面板活动标签」的 ctrl/⌘+右键拖动，其余交回全局派发 ──
-  // 内嵌在 rail 时没有拖动面板的概念，手势全部交回应用级派发（历史跳转等）。
+  // 内嵌在 rail 时没有拖动面板的概念；卡片窗由窗口系统接管拖动，同样交回应用级派发。
   useEffect(() => {
-    if (embedded) return
+    if (embedded || detached) return
     registerBrowserPanelGestureHandler((tabId, message) => {
       const state = useAppStore.getState()
       if (!visibleRef.current || state.browserPanelActiveTabId !== tabId) return false
@@ -511,7 +513,7 @@ export function BrowserPanel({ embedded = false, projectId, agentThreadId = null
       return step.handled
     })
     return () => registerBrowserPanelGestureHandler(null)
-  }, [applyLiveFloatRect, embedded, viewHost, writeFloatRectStyle])
+  }, [applyLiveFloatRect, detached, embedded, viewHost, writeFloatRectStyle])
 
   const republishAfterRetry = useCallback(() => {
     window.requestAnimationFrame(() => publishBoundsNow())
@@ -819,22 +821,23 @@ export function BrowserPanel({ embedded = false, projectId, agentThreadId = null
   )
 
   // 层级走 CSS（`.browser-panel` 的 z-index）：面板压在页面内容之上，但恒在应用 chrome 之下。
-  // 内嵌在 rail 时随排版走，不用 fixed 几何。
-  const panelStyle: CSSProperties | undefined = embedded
-    ? undefined
-    : mode === 'docked' && dockRect
-      ? {
-          left: dockRect.x,
-          top: dockRect.y,
-          width: dockWidth,
-          height: dockRect.height,
-        }
-      : {
-          left: floatRect.x,
-          top: floatRect.y,
-          width: floatRect.width,
-          height: floatRect.height,
-        }
+  // 内嵌在 rail 时随排版走；卡片窗铺满自己的窗口，都不用 fixed 几何。
+  const panelStyle: CSSProperties | undefined =
+    embedded || detached
+      ? undefined
+      : mode === 'docked' && dockRect
+        ? {
+            left: dockRect.x,
+            top: dockRect.y,
+            width: dockWidth,
+            height: dockRect.height,
+          }
+        : {
+            left: floatRect.x,
+            top: floatRect.y,
+            width: floatRect.width,
+            height: floatRect.height,
+          }
 
   const newTabButton = (
     <button type="button" className="browser-panel-icon-btn browser-panel-new-tab shrink-0" onClick={openTabInCurrentGroup} title={t('codeWorkspace.browserPanelNewTab')} aria-label={t('codeWorkspace.browserPanelNewTab')}>
@@ -845,9 +848,19 @@ export function BrowserPanel({ embedded = false, projectId, agentThreadId = null
   const groupMenuTabCount = groupMenu ? tabs.filter((tab) => browserPanelTabGroup(tab) === groupMenu.group).length : 0
 
   return (
-    <div ref={panelRef} className={embedded ? `browser-panel nodrag is-embedded${visible ? '' : ' is-hidden'}` : `browser-panel surface-card nodrag is-${mode}${mode === 'docked' && dockFlush ? ' is-flush-adjacent' : ''}${visible ? '' : ' is-hidden'}`} style={panelStyle} aria-hidden={!visible}>
-      <div className="browser-panel-header app-chrome" onPointerDown={embedded ? undefined : handleHeaderPointerDown} title={embedded ? undefined : t('codeWorkspace.browserPanelDragHint')}>
-        {!embedded && mode === 'floating' ? (
+    <div
+      ref={panelRef}
+      className={detached ? `browser-panel is-card${visible ? '' : ' is-hidden'}` : embedded ? `browser-panel nodrag is-embedded${visible ? '' : ' is-hidden'}` : `browser-panel surface-card nodrag is-${mode}${mode === 'docked' && dockFlush ? ' is-flush-adjacent' : ''}${visible ? '' : ' is-hidden'}`}
+      style={panelStyle}
+      aria-hidden={!visible}
+    >
+      <div className="browser-panel-header app-chrome" onPointerDown={embedded || detached ? undefined : handleHeaderPointerDown} title={embedded || detached ? undefined : t('codeWorkspace.browserPanelDragHint')}>
+        {detached ? (
+          // 卡片窗：拖动抓手是窗口级 drag 区（真移动 OS 窗口），不是移动面板 DOM。
+          <div className="browser-panel-drag-handle browser-panel-card-drag" title={t('codeWorkspace.browserPanelDragHandle')} aria-hidden="true">
+            <GripVertical className="h-3.5 w-3.5" />
+          </div>
+        ) : !embedded && mode === 'floating' ? (
           <button type="button" className="browser-panel-drag-handle" onPointerDown={startFloatDrag} title={t('codeWorkspace.browserPanelDragHandle')} aria-label={t('codeWorkspace.browserPanelDragHandle')}>
             <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -893,16 +906,18 @@ export function BrowserPanel({ embedded = false, projectId, agentThreadId = null
         ) : null}
         {embedded ? null : (
           <div className="browser-panel-header-actions">
-            <button
-              type="button"
-              className="browser-panel-icon-btn"
-              disabled={mode !== 'docked' && !canDock}
-              onClick={() => onSetMode?.(mode === 'docked' ? 'floating' : 'docked')}
-              title={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : canDock ? t('codeWorkspace.browserPanelDock') : t('codeWorkspace.browserPanelDockUnavailable')}
-              aria-label={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : t('codeWorkspace.browserPanelDock')}
-            >
-              {mode === 'docked' ? <PictureInPicture2 className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
-            </button>
+            {detached ? null : (
+              <button
+                type="button"
+                className="browser-panel-icon-btn"
+                disabled={mode !== 'docked' && !canDock}
+                onClick={() => onSetMode?.(mode === 'docked' ? 'floating' : 'docked')}
+                title={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : canDock ? t('codeWorkspace.browserPanelDock') : t('codeWorkspace.browserPanelDockUnavailable')}
+                aria-label={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : t('codeWorkspace.browserPanelDock')}
+              >
+                {mode === 'docked' ? <PictureInPicture2 className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
+              </button>
+            )}
             <button type="button" className="browser-panel-icon-btn" onClick={onClose} title={t('codeWorkspace.browserPanelClose')} aria-label={t('codeWorkspace.browserPanelClose')}>
               <X className="h-3.5 w-3.5" />
             </button>
@@ -990,7 +1005,7 @@ export function BrowserPanel({ embedded = false, projectId, agentThreadId = null
         )}
       </div>
 
-      {embedded ? null : mode === 'docked' ? (
+      {embedded || detached ? null : mode === 'docked' ? (
         <div className="browser-panel-dock-resize" onPointerDown={startDockResize}>
           <div className="browser-panel-dock-resize-line" />
         </div>

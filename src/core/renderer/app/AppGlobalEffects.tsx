@@ -16,6 +16,7 @@ import { APP_HOST_SHORTCUT_EVENT, dispatchHostShortcut } from '../lib/appHostSho
 import { openBrowserInAgentRail } from '../lib/browserPanelEvents'
 import { consumeBrowserPanelGesture, getBrowserPanelGuestRect } from '../lib/browserPanelGuestBridge'
 import { matchesBrowserPanelAccelerator } from '../lib/browserPanelModel'
+import { readBrowserCardBounds, subscribeBrowserPanelStorage, writeBrowserCardBounds } from '../lib/browserPanelStorage'
 import { dispatchPreviewMouseGesture, type PreviewMouseGestureMessage } from '../lib/previewMouseGesture'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
@@ -607,7 +608,18 @@ function BrowserPanelShortcutListener() {
 
   /** Agent 页没有悬浮面板：Ctrl+B 直接切到右栏的浏览器 tab（本页无「收起整个」）。 */
   const openPanelOrAgentRail = useCallback(() => {
-    if (useAppStore.getState().browserPanelRailDockAvailable) {
+    const state = useAppStore.getState()
+    // 顶层卡片窗开着：Ctrl+B 把它收回来，再按当前页面正常展开（仍是同一台浏览器）。
+    if (state.browserPanelCardOpen) {
+      void window.electronAPI
+        .closeBrowserPanelCard({ restoreVisible: !state.browserPanelRailDockAvailable })
+        .then(() => {
+          if (state.browserPanelRailDockAvailable) openBrowserInAgentRail()
+        })
+        .catch(() => undefined)
+      return
+    }
+    if (state.browserPanelRailDockAvailable) {
       openBrowserInAgentRail()
       return
     }
@@ -658,12 +670,31 @@ function BrowserPanelGlobalListener() {
       dispatchPreviewMouseGesture({ ...message, type: 'preview:mouse-gesture' } as PreviewMouseGestureMessage, getBrowserPanelGuestRect(tabId))
     })
     const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey }))
+    // 顶层卡片窗开关：打开时收应用内面板让位，关闭时按原状态恢复。
+    const disposeCard = window.electronAPI.onBrowserPanelCardState((event) => useAppStore.getState().applyBrowserPanelCardState(event))
+    // 卡片窗里改过标签/分组/最近访问（共享 localStorage）：回到面板时看到的是同一份。
+    const disposeStorage = subscribeBrowserPanelStorage(() => useAppStore.getState().syncBrowserPanelStoreFromStorage())
+    // 卡片窗矩形：启动时把 localStorage 里的值回灌给主进程（窗口创建前就能拿到），
+    // 之后主进程在移动/缩放后广播回来落盘。
+    const storedCardBounds = readBrowserCardBounds()
+    if (storedCardBounds) void window.electronAPI.setBrowserCardStoredBounds(storedCardBounds).catch(() => undefined)
+    const disposeCardBounds = window.electronAPI.onBrowserPanelCardBounds((bounds) => writeBrowserCardBounds(bounds))
+    // 渲染窗口重载（HMR / 崩溃恢复）后 store 是新的：重新对齐卡片状态，避免 Ctrl+B 把视图抢回来。
+    void window.electronAPI
+      .getBrowserPanelCardState()
+      .then((open) => {
+        if (open) useAppStore.getState().applyBrowserPanelCardState({ open: true })
+      })
+      .catch(() => undefined)
     return () => {
       disposeState()
       disposeAdded()
       disposeRemoved()
       disposeGesture()
       disposeShortcut()
+      disposeCard()
+      disposeStorage()
+      disposeCardBounds()
     }
   }, [])
 

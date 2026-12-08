@@ -511,6 +511,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     const subagentModel = config.subagentModelId ? config.models.find((model) => model.id === config.subagentModelId) : undefined
     return {
       browserEnabled: config.browser.enabled,
+      pageScript: config.browser.pageScript,
       maxSubagentDepth: config.maxSubagentDepth,
       runTaskToolMode: config.runTaskTools,
       ...(subagentModel ? { subagentModel } : {}),
@@ -523,15 +524,17 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     const snapshot = await repository.readPromptSnapshot(projectId, threadId)
     const locked = snapshot?.locked ?? null
     const currentBrowserEnabled = config.browser.enabled
+    const currentPageScript = config.browser.pageScript
     const currentSubagentEnabled = config.maxSubagentDepth > 0
     return {
       projectId,
       threadId,
       frozen: Boolean(locked),
-      ...(locked ? { frozenBrowserEnabled: locked.browserEnabled, frozenSubagentEnabled: locked.allowSubagent } : {}),
+      ...(locked ? { frozenBrowserEnabled: locked.browserEnabled, frozenSubagentEnabled: locked.allowSubagent, frozenPageScript: locked.pageScript } : {}),
       currentBrowserEnabled,
       currentSubagentEnabled,
-      changed: Boolean(locked && (locked.browserEnabled !== currentBrowserEnabled || locked.allowSubagent !== currentSubagentEnabled)),
+      currentPageScript,
+      changed: Boolean(locked && (locked.browserEnabled !== currentBrowserEnabled || locked.allowSubagent !== currentSubagentEnabled || locked.pageScript !== currentPageScript)),
     }
   }
 
@@ -623,6 +626,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
           // 排队期间可能改过重连/子 Agent 设置：派发时用最新值，不必等下一轮。
           retry: getConfig().retry,
           browserEnabled: getConfig().browser.enabled,
+          browserPageScript: getConfig().browser.pageScript,
           runtimeSettings: resolveRuntimeSettings(getConfig()),
           ...(await resolveDispatchContext(projectId, projectPath, record.summary.threadId, dependencies.getLocale(), runId)),
         }
@@ -916,6 +920,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       commandProjectRules: readProjectCommandRules(projectPath),
       exclusions: resolveExclusions(),
       browserEnabled: config.browser.enabled,
+      browserPageScript: config.browser.pageScript,
       runtimeSettings: resolveRuntimeSettings(config),
       prompt,
       attachments,

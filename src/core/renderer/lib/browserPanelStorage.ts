@@ -1,3 +1,4 @@
+import type { BrowserPanelGuestRect } from '../../shared/browserPanel/types'
 import { type BrowserPanelGeometry, type BrowserPanelTab, type BrowserPanelViewport, normalizeBrowserPanelGeometry, normalizeBrowserPanelTabs } from './browserPanelModel'
 
 /**
@@ -137,4 +138,47 @@ export function readBrowserPanelGeometry(viewport: BrowserPanelViewport): Browse
 
 export function writeBrowserPanelGeometry(geometry: BrowserPanelGeometry): void {
   writeJson(GEOMETRY_STORAGE_KEY, geometry)
+}
+
+const SYNC_STORAGE_KEYS = new Set([TABS_STORAGE_KEY, ACTIVE_TAB_STORAGE_KEY, GROUP_STORAGE_KEY, HISTORY_STORAGE_KEY])
+
+const CARD_BOUNDS_STORAGE_KEY = 'yyc-workbench.browser-card.bounds'
+
+/**
+ * 顶层卡片窗的位置/尺寸（全局一份）。
+ * 主进程拿不到 renderer 的 localStorage：窗口创建前由主窗口把这份矩形回灌给主进程，
+ * 窗口移动/缩放后再由主进程广播回来落盘。
+ */
+export function readBrowserCardBounds(): BrowserPanelGuestRect | null {
+  const raw = readJson(CARD_BOUNDS_STORAGE_KEY)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  const { x, y, width, height } = record
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof width !== 'number' || typeof height !== 'number') return null
+  if (![x, y, width, height].every((value) => Number.isFinite(value)) || width <= 0 || height <= 0) return null
+  return { x, y, width, height }
+}
+
+export function writeBrowserCardBounds(bounds: BrowserPanelGuestRect): void {
+  if (![bounds.x, bounds.y, bounds.width, bounds.height].every((value) => Number.isFinite(value))) return
+  if (bounds.width <= 0 || bounds.height <= 0) return
+  writeJson(CARD_BOUNDS_STORAGE_KEY, {
+    x: Math.round(bounds.x),
+    y: Math.round(bounds.y),
+    width: Math.round(bounds.width),
+    height: Math.round(bounds.height),
+  })
+}
+
+/**
+ * 跨窗口同步：主窗口与应用内面板、顶层卡片窗各持一份 store，
+ * 标签/分组/最近访问落 localStorage；storage 事件只发给「其他」同源窗口，写者不回调，天然无回环。
+ */
+export function subscribeBrowserPanelStorage(listener: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (!event.key || !SYNC_STORAGE_KEYS.has(event.key)) return
+    listener()
+  }
+  window.addEventListener('storage', onStorage)
+  return () => window.removeEventListener('storage', onStorage)
 }

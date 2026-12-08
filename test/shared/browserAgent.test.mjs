@@ -74,8 +74,25 @@ test('browser config normalization clamps numbers and ignores legacy external-br
   assert.equal(config.screenshotFormat, 'jpeg')
   assert.equal(config.screenshotQuality, 95)
   assert.equal(config.trustedMode, true)
-  assert.equal(config.evalEnabled, false)
+  assert.equal(config.evalEnabled, undefined)
+  assert.equal(config.pageScript, true)
+  assert.deepEqual(config.runtimeViewport, { width: 1280, height: 800, deviceScaleFactor: 1 })
+  assert.deepEqual(config.contentStyles, [])
   assert.equal(DEFAULT_LOCAL_AGENT_BROWSER_CONFIG.trustedMode, false)
+  assert.equal(DEFAULT_LOCAL_AGENT_BROWSER_CONFIG.pageScript, true)
+})
+
+test('origin content styles are validated and bounded', () => {
+  const config = normalizeLocalAgentBrowserConfig({
+    contentStyles: [
+      { id: 's1', origin: 'https://example.com/path', css: 'body { color: red }', description: 'demo', createdAt: 1 },
+      { id: 's2', origin: 'file:///tmp/x.html', css: 'body {}', createdAt: 2 },
+      { id: 's1', origin: 'https://other.com', css: 'body {}', createdAt: 3 },
+    ],
+  })
+  assert.equal(config.contentStyles.length, 1)
+  assert.equal(config.contentStyles[0].origin, 'https://example.com')
+  assert.equal(config.contentStyles[0].description, 'demo')
 })
 
 test('snapshot index keeps refs, paths and a character budget', () => {
@@ -119,10 +136,14 @@ test('browser descriptors and specs stay in sync', () => {
     if (name.startsWith('browser_')) assert.ok(descriptors.has(name), `missing descriptor: ${name}`)
     if (name === 'browser_screenshot') assert.equal(spec.requiresVision, true)
   }
-  for (const name of ['browser_eval', 'browser_download']) {
+  for (const name of ['browser_download']) {
     assert.equal(descriptors.get(name)?.available, false)
     assert.equal(specs.has(name), false)
   }
+  assert.equal(descriptors.get('browser_evaluate')?.available, true)
+  assert.ok(specs.has('browser_evaluate'))
+  assert.ok(specs.has('browser_inject_css'))
+  assert.equal(descriptors.get('browser_wait_for')?.classic, undefined)
   assert.equal(isHtmlFilePath('demo/index.html'), true)
   assert.equal(isHtmlFilePath('demo/index.htm'), true)
   assert.equal(isHtmlFilePath('demo/index.js'), false)

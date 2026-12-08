@@ -712,6 +712,10 @@ export const settingsMessages = {
             title: 'Paste yworkbench Usage Guide',
             description: 'From any app, paste the yworkbench --help usage guide into the focused window so any agent can discover Workbench CLI capabilities without running anything.',
           },
+          globalBrowserCard: {
+            title: 'Summon Browser Card',
+            description: 'Open or hide the built-in browser as a standalone always-on-top card. It shares the same tabs and login state as the Ctrl+B panel, and works even when the app is not focused.',
+          },
           globalRecent: {
             title: 'Toggle All Projects',
             description: 'Open or close the all-projects drawer.',
@@ -1983,6 +1987,10 @@ export const settingsMessages = {
           globalYworkbenchHelp: {
             title: '粘贴 yworkbench 使用文档',
             description: '在任意应用里把 yworkbench 的 --help 使用文档粘贴到当前聚焦窗口，任何 agent 无需执行命令即可了解 Workbench CLI 能力。',
+          },
+          globalBrowserCard: {
+            title: '唤起浏览器卡片',
+            description: '把内置浏览器作为独立置顶卡片唤起或收起；与 Ctrl+B 面板共用同一份标签和登录态，应用不在前台时也能使用。',
           },
           globalRecent: {
             title: '开关全部项目抽屉',

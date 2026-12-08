@@ -1,5 +1,8 @@
 /** 结构化步骤 DSL：默认自动化入口，由宿主解释执行，不跑模型代码。 */
 
+import { normalizeWaitCondition } from '../wait/schema'
+import type { WaitCondition } from '../wait/types'
+
 export type BrowserStepAction = 'click' | 'fill' | 'press' | 'select' | 'hover' | 'scroll' | 'waitFor' | 'waitForURL' | 'assertVisible' | 'assertText' | 'screenshot' | 'goto' | 'repeat' | 'if'
 
 export interface BrowserStepTarget {
@@ -25,6 +28,9 @@ export interface BrowserStep {
   text?: string
   url?: string
   timeoutMs?: number
+  /** waitFor：与 browser_wait_for 相同条件的子集；缺省回退 target / text。 */
+  conditions?: WaitCondition[]
+  match?: 'all' | 'any'
   /** 步骤声明的副作用等级（0–3）；宿主检测可能提升。 */
   sideEffects?: 0 | 1 | 2 | 3
   /** repeat：子步骤与次数。 */
@@ -81,6 +87,17 @@ function normalizeStep(value: unknown, depth: number): BrowserStep | null {
   if (typeof value.text === 'string') step.text = value.text
   if (typeof value.url === 'string') step.url = value.url
   if (Number.isFinite(Number(value.timeoutMs))) step.timeoutMs = Math.trunc(Number(value.timeoutMs))
+  if (Array.isArray(value.conditions)) {
+    const timeout = Number.isFinite(Number(value.timeoutMs)) ? Math.trunc(Number(value.timeoutMs)) : DEFAULT_STEPS_LIMITS.timeoutMs
+    const conditions: WaitCondition[] = []
+    for (const raw of value.conditions.slice(0, 8)) {
+      const normalized = normalizeWaitCondition(raw, timeout)
+      if (!normalized.ok) return null
+      conditions.push(normalized.condition)
+    }
+    if (conditions.length > 0) step.conditions = conditions
+    if (value.match === 'any' || value.match === 'all') step.match = value.match
+  }
   if (value.sideEffects === 0 || value.sideEffects === 1 || value.sideEffects === 2 || value.sideEffects === 3) step.sideEffects = value.sideEffects
   if (Array.isArray(value.steps)) step.steps = value.steps.map((item) => normalizeStep(item, depth + 1)).filter((item): item is BrowserStep => Boolean(item))
   if (Array.isArray(value.then)) step.then = value.then.map((item) => normalizeStep(item, depth + 1)).filter((item): item is BrowserStep => Boolean(item))

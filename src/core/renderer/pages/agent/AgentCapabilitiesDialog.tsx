@@ -32,10 +32,11 @@ const SKILL_ICONS = {
 type ToolAvailabilityInput = {
   browserEnabled: boolean
   browserTrusted: boolean
+  pageScript: boolean
   runTaskToolMode: LocalAgentRunTaskToolMode
 }
 
-type ToolAvailabilityState = 'available' | 'reserved' | 'off' | 'trusted' | 'classic' | 'hidden'
+type ToolAvailabilityState = 'available' | 'reserved' | 'off' | 'trusted' | 'page-script' | 'classic' | 'hidden'
 
 /** 与主进程的下发规则一致：只看新会话实际会拿到的工具面，旧会话兼容/模式未选的工具不计入已启用。 */
 function toolAvailability(tool: (typeof LOCAL_AGENT_TOOL_DESCRIPTORS)[number], input: ToolAvailabilityInput): ToolAvailabilityState {
@@ -44,6 +45,7 @@ function toolAvailability(tool: (typeof LOCAL_AGENT_TOOL_DESCRIPTORS)[number], i
   if (tool.runTaskMode && tool.runTaskMode !== input.runTaskToolMode) return 'hidden'
   if (tool.name.startsWith('browser_') && !input.browserEnabled) return 'off'
   if (tool.requiresBrowserTrust && !input.browserTrusted) return 'trusted'
+  if (tool.requiresPageScript && !input.pageScript) return 'page-script'
   return 'available'
 }
 
@@ -52,6 +54,7 @@ const TOOL_STATE_LABEL_KEY: Record<ToolAvailabilityState, string> = {
   reserved: 'localAgent.reserved',
   off: 'localAgent.capabilitiesDisabled',
   trusted: 'localAgent.capabilitiesNeedsTrusted',
+  'page-script': 'localAgent.capabilitiesNeedsPageScript',
   classic: 'localAgent.capabilitiesClassic',
   hidden: 'localAgent.capabilitiesNotDispatched',
 }
@@ -477,10 +480,11 @@ export function AgentCapabilitiesDialog({ open, onClose, onOpenSettings }: Agent
   const locale = useLocale()
   const browserEnabled = useAppStore((state) => state.localAgentConfig.browser.enabled)
   const browserTrusted = useAppStore((state) => state.localAgentConfig.browser.trustedMode)
+  const pageScript = useAppStore((state) => state.localAgentConfig.browser.pageScript)
   const runTaskToolMode = useAppStore((state) => state.localAgentConfig.runTaskTools)
   const agentHooks = useAppStore((state) => state.config.agentHooks)
   const previews = useMemo(() => buildAgentSkillPreviews(locale), [locale])
-  const availabilityInput = useMemo<ToolAvailabilityInput>(() => ({ browserEnabled, browserTrusted, runTaskToolMode }), [browserEnabled, browserTrusted, runTaskToolMode])
+  const availabilityInput = useMemo<ToolAvailabilityInput>(() => ({ browserEnabled, browserTrusted, pageScript, runTaskToolMode }), [browserEnabled, browserTrusted, pageScript, runTaskToolMode])
   const toolCounts = useMemo(() => {
     let enabled = 0
     for (const tool of LOCAL_AGENT_TOOL_DESCRIPTORS) {

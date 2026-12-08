@@ -103,6 +103,8 @@ export interface LocalAgentRetryConfig {
 /** 运行中可热更新的子 Agent 设置：按“启动时当前设置”生效，不影响主对话冻结前缀。 */
 export interface LocalAgentRuntimeSettings {
   browserEnabled: boolean
+  /** 页面脚本（browser_evaluate）开关；子 Agent 启动时读取当前设置。 */
+  pageScript: boolean
   maxSubagentDepth: number
   /** 运行任务工具暴露方式：随 run 启动冻结，切换只影响新会话。 */
   runTaskToolMode: LocalAgentRunTaskToolMode
@@ -215,6 +217,8 @@ export interface LocalAgentToolDescriptor {
   runTaskMode?: LocalAgentRunTaskToolMode
   /** 需要浏览器受信模式（trustedMode）开启后才真正可用，例如 browser_run。 */
   requiresBrowserTrust?: boolean
+  /** 需要页面脚本开关（browser.pageScript）开启后才下发，例如 browser_evaluate。 */
+  requiresPageScript?: boolean
 }
 
 /** 工具调用的关键参数摘要：第一条即目标，时间线用一行小字展示（运行中也能看见）。 */
@@ -293,6 +297,8 @@ export interface LocalAgentThreadPromptStatus {
   currentBrowserEnabled: boolean
   frozenSubagentEnabled?: boolean
   currentSubagentEnabled: boolean
+  frozenPageScript?: boolean
+  currentPageScript?: boolean
   /** 主对话的工具/技能设置与当前设置不一致，将在新对话生效。 */
   changed: boolean
 }
@@ -881,14 +887,17 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'browser_select_option', source: 'app', available: true, classic: true },
   { name: 'browser_hover', source: 'app', available: true, classic: true },
   { name: 'browser_scroll', source: 'app', available: true, classic: true },
-  { name: 'browser_wait_for', source: 'app', available: true, classic: true },
+  /** 等待引擎恢复默认下发：新会话不再截图轮询/sleep。 */
+  { name: 'browser_wait_for', source: 'app', available: true },
   { name: 'browser_screenshot', source: 'app', available: true, requiresVision: true, classic: true },
   { name: 'browser_tabs', source: 'app', available: true },
   { name: 'browser_close', source: 'app', available: true },
   { name: 'browser_steps', source: 'app', available: true },
   { name: 'browser_run', source: 'app', available: true, requiresBrowserTrust: true },
-  /** 预留：JS 执行与下载管理首版不开放。 */
-  { name: 'browser_eval', source: 'app', available: false },
+  /** 页面脚本与样式：脚本受 pageScript 开关控制，样式注入不依赖脚本开关。 */
+  { name: 'browser_evaluate', source: 'app', available: true, requiresPageScript: true },
+  { name: 'browser_inject_css', source: 'app', available: true },
+  /** 预留：下载管理不单独下发（下载由页面触发并走审批）。 */
   { name: 'browser_download', source: 'app', available: false },
   { name: 'ext_mcp_tool', source: 'external', available: false },
   { name: 'ext_http_request', source: 'external', available: false },

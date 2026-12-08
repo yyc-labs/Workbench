@@ -1,10 +1,12 @@
 import type { Locator, Page } from 'playwright-core'
-import type { BrowserStep } from './schema'
+import { WAIT_DEFAULT_TIMEOUT_MS } from '../wait/constants'
+import type { BrowserActionMarker, BrowserWaitInput, BrowserWaitResult, WaitCondition, WaitTarget } from '../wait/types'
+import type { BrowserStep, BrowserStepTarget } from './schema'
 
 const DEFAULT_ACTION_TIMEOUT_MS = 8_000
 const SCROLL_AMOUNT = 600
 
-export type BrowserStepErrorCode = 'TARGET_NOT_FOUND' | 'STALE_REF' | 'INVALID_ARGS' | 'ACTION_TIMEOUT' | 'ACTION_FAILED'
+export type BrowserStepErrorCode = 'TARGET_NOT_FOUND' | 'STALE_REF' | 'INVALID_ARGS' | 'ACTION_TIMEOUT' | 'ACTION_FAILED' | 'CANCELLED'
 
 export class BrowserStepError extends Error {
   constructor(
@@ -19,6 +21,8 @@ export interface StepExecutionResult {
   action: string
   summary: string
   durationMs: number
+  actionId?: string
+  wait?: BrowserWaitResult
 }
 
 export interface StepsExecutionContext {
@@ -27,10 +31,17 @@ export interface StepsExecutionContext {
   timeoutMs: number
   maxSteps: number
   startedAt: number
+  signal?: AbortSignal
   /** 用 snapshotId + ref 做节点身份校验并返回 Locator。 */
   resolveRef: (snapshotId: string, ref: string) => Promise<Locator>
+  /** 非 ref 目标的统一解析（role/label/text/placeholder/selector）。 */
+  resolveTarget: (target: WaitTarget) => Locator
   /** 统一走 URL 策略的导航。 */
   navigate: (url: string) => Promise<void>
+  /** 有副作用的步骤执行前记录 Action Marker；返回的 marker 供后续 waitFor 使用。 */
+  createMarker: (target?: WaitTarget) => Promise<BrowserActionMarker>
+  /** 与 browser_wait_for 共用的等待引擎。 */
+  runWait: (input: BrowserWaitInput) => Promise<BrowserWaitResult>
 }
 
 export interface StepsExecutionOutcome {
@@ -56,6 +67,20 @@ function hasRef(target: BrowserStep['target']): target is NonNullable<BrowserSte
   return Boolean(target?.ref)
 }
 
+export function stepTargetToWaitTarget(target: BrowserStepTarget | undefined): WaitTarget | undefined {
+  if (!target) return undefined
+  return {
+    ...(target.ref ? { ref: target.ref } : {}),
+    ...(target.selector ? { selector: target.selector } : {}),
+    ...(target.role ? { role: target.role } : {}),
+    ...(target.name ? { name: target.name } : {}),
+    ...(target.label ? { label: target.label } : {}),
+    ...(target.placeholder ? { placeholder: target.placeholder } : {}),
+    ...(target.text ? { text: target.text } : {}),
+    ...(target.exact !== undefined ? { exact: target.exact } : {}),
+  }
+}
+
 async function locatorFor(ctx: StepsExecutionContext, step: BrowserStep): Promise<Locator> {
   const target = step.target
   if (!target) throw new BrowserStepError('INVALID_ARGS', `${step.action} needs a target.`)
@@ -63,13 +88,34 @@ async function locatorFor(ctx: StepsExecutionContext, step: BrowserStep): Promis
     if (!ctx.snapshotId) throw new BrowserStepError('INVALID_ARGS', 'Using a ref requires snapshotId (call browser_snapshot first).')
     return ctx.resolveRef(ctx.snapshotId, target.ref)
   }
-  const exact = target.exact === true
-  if (target.role && target.name) return ctx.page.getByRole(target.role as Parameters<Page['getByRole']>[0], { name: target.name, exact }).first()
-  if (target.label) return ctx.page.getByLabel(target.label, { exact }).first()
-  if (target.placeholder) return ctx.page.getByPlaceholder(target.placeholder, { exact }).first()
-  if (target.text) return ctx.page.getByText(target.text, { exact }).first()
-  if (target.selector) return ctx.page.locator(target.selector).first()
-  throw new BrowserStepError('INVALID_ARGS', `${step.action} needs ref / role+name / label / text / placeholder / selector.`)
+  const waitTarget = stepTargetToWaitTarget(target)
+  if (!waitTarget) throw new BrowserStepError('INVALID_ARGS', `${step.action} needs ref / role+name / label / text / placeholder / selector.`)
+  return ctx.resolveTarget(waitTarget)
+}
+
+function waitConditionsForStep(step: BrowserStep): WaitCondition[] {
+  if (step.conditions && step.conditions.length > 0) return step.conditions
+  const target = stepTargetToWaitTarget(step.target)
+  if (target) return [{ type: 'element', target, state: 'visible' }]
+  if (step.text) return [{ type: 'text', match: 'contains', value: step.text }]
+  throw new BrowserStepError('INVALID_ARGS', 'waitFor needs conditions, target or text.')
+}
+
+function waitFailure(result: BrowserWaitResult, total: number): BrowserStepError {
+  const matched = result.matched.length
+  const detail = result.unmatched.length > 0 ? ` (${result.unmatched.join(', ')})` : ''
+  if (result.status === 'aborted') return new BrowserStepError('CANCELLED', 'The wait was cancelled.')
+  if (result.status === 'condition_unreachable') return new BrowserStepError('ACTION_FAILED', `waitFor became unreachable after ${matched}/${total} condition(s)${detail}`)
+  if (result.status === 'timeout') return new BrowserStepError('ACTION_TIMEOUT', `waitFor timed out after ${matched}/${total} condition(s)${detail}`)
+  return new BrowserStepError('ACTION_FAILED', `waitFor ended with status ${result.status}${detail}`)
+}
+
+async function verifyWaitRefs(ctx: StepsExecutionContext, conditions: WaitCondition[]): Promise<void> {
+  for (const condition of conditions) {
+    const target = 'target' in condition ? condition.target : undefined
+    if (!target?.ref || !ctx.snapshotId) continue
+    await ctx.resolveRef(ctx.snapshotId, target.ref)
+  }
 }
 
 export async function executeBrowserSteps(ctx: StepsExecutionContext, steps: readonly BrowserStep[]): Promise<StepsExecutionOutcome> {
@@ -81,12 +127,15 @@ export async function executeBrowserSteps(ctx: StepsExecutionContext, steps: rea
   let code: BrowserStepErrorCode | undefined
 
   const runStep = async (step: BrowserStep, indexLabel: string): Promise<void> => {
+    if (ctx.signal?.aborted) throw new BrowserStepError('CANCELLED', 'The browser_steps call was cancelled.')
     if (executed >= ctx.maxSteps) throw new BrowserStepError('ACTION_FAILED', `Step limit reached (${ctx.maxSteps}).`)
     if (remainingMs(ctx) <= 0) throw new BrowserStepError('ACTION_TIMEOUT', 'The browser_steps call timed out.')
     executed += 1
     const startedAt = Date.now()
     const timeout = actionTimeout(ctx, step)
     let summary = ''
+    let actionId: string | undefined
+    let waitResult: BrowserWaitResult | undefined
 
     if (step.action === 'repeat') {
       const times = Math.min(20, Math.max(1, step.times ?? 1))
@@ -110,18 +159,21 @@ export async function executeBrowserSteps(ctx: StepsExecutionContext, steps: rea
       case 'click': {
         const locator = await locatorFor(ctx, step)
         if (!(await locator.isVisible().catch(() => false))) throw new BrowserStepError('TARGET_NOT_FOUND', `Target is not visible for click (${indexLabel}).`)
+        actionId = (await ctx.createMarker(stepTargetToWaitTarget(step.target))).actionId
         await locator.click({ timeout, clickCount: 1 })
         summary = 'clicked'
         break
       }
       case 'fill': {
         const locator = await locatorFor(ctx, step)
+        actionId = (await ctx.createMarker(stepTargetToWaitTarget(step.target))).actionId
         await locator.fill(step.value ?? '', { timeout })
         summary = `filled ${String((step.value ?? '').length)} chars`
         break
       }
       case 'press': {
         if (!step.key) throw new BrowserStepError('INVALID_ARGS', 'press needs key.')
+        actionId = (await ctx.createMarker(stepTargetToWaitTarget(step.target))).actionId
         if (step.target) await (await locatorFor(ctx, step)).press(step.key, { timeout })
         else await ctx.page.keyboard.press(step.key)
         summary = `pressed ${step.key}`
@@ -148,10 +200,26 @@ export async function executeBrowserSteps(ctx: StepsExecutionContext, steps: rea
         break
       }
       case 'waitFor': {
-        if (step.target) await (await locatorFor(ctx, step)).waitFor({ state: 'visible', timeout })
-        else if (step.text) await ctx.page.getByText(step.text, { exact: false }).first().waitFor({ state: 'visible', timeout })
-        else throw new BrowserStepError('INVALID_ARGS', 'waitFor needs target or text.')
-        summary = 'visible'
+        const conditions = waitConditionsForStep(step)
+        await verifyWaitRefs(ctx, conditions)
+        const waitTimeout = Math.min(step.timeoutMs ?? WAIT_DEFAULT_TIMEOUT_MS, Math.max(500, remainingMs(ctx)))
+        waitResult = await ctx.runWait({
+          conditions,
+          match: step.match === 'any' ? 'any' : 'all',
+          timeoutMs: waitTimeout,
+          includeTail: false,
+          ...(ctx.snapshotId ? { snapshotId: ctx.snapshotId } : {}),
+        })
+        if (waitResult.status !== 'satisfied') {
+          results.push({
+            action: 'waitFor',
+            summary: `${waitResult.status} (${waitResult.matched.length}/${conditions.length})`,
+            durationMs: Date.now() - startedAt,
+            wait: waitResult,
+          })
+          throw waitFailure(waitResult, conditions.length)
+        }
+        summary = `waited (${waitResult.matched.length}/${conditions.length})`
         break
       }
       case 'waitForURL': {
@@ -182,6 +250,7 @@ export async function executeBrowserSteps(ctx: StepsExecutionContext, steps: rea
       }
       case 'goto': {
         if (!step.url) throw new BrowserStepError('INVALID_ARGS', 'goto needs url.')
+        actionId = (await ctx.createMarker(undefined)).actionId
         await ctx.navigate(step.url)
         summary = step.url
         break
@@ -189,7 +258,7 @@ export async function executeBrowserSteps(ctx: StepsExecutionContext, steps: rea
       default:
         throw new BrowserStepError('INVALID_ARGS', `Unsupported action: ${String(step.action)}`)
     }
-    results.push({ action: step.action, summary, durationMs: Date.now() - startedAt })
+    results.push({ action: step.action, summary, durationMs: Date.now() - startedAt, ...(actionId ? { actionId } : {}), ...(waitResult ? { wait: waitResult } : {}) })
   }
 
   let index = 0

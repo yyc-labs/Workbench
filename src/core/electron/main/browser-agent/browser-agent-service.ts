@@ -1,31 +1,41 @@
-import { nativeImage } from 'electron'
+import { nativeImage, powerMonitor } from 'electron'
 import type { Locator, Page } from 'playwright-core'
-import type { LocalAgentBrowserConfig, LocalAgentBrowserErrorCode, LocalAgentBrowserStatus, LocalAgentBrowserTabInfo } from '../../../shared/browserAgent/types'
+import type { BrowserPageExecutionState, LocalAgentBrowserConfig, LocalAgentBrowserErrorCode, LocalAgentBrowserStatus, LocalAgentBrowserTabHealth, LocalAgentBrowserTabInfo } from '../../../shared/browserAgent/types'
 import { evaluateBrowserNavigation, originMatchesRule, parseHttpUrl } from '../../../shared/browserAgent/urlPolicy'
-import type { BrowserPanelTabRecord } from '../../../shared/browserPanel/types'
+import type { BrowserPanelTabEvent, BrowserPanelTabRecord } from '../../../shared/browserPanel/types'
 import type { ApprovalService } from '../approval/approval-service'
 import type { BrowserPanelService } from '../browser-panel/browser-panel-service'
+import type { BrowserRuntimeHost } from '../browser-runtime/host'
+import { RuntimeHostError } from '../browser-runtime/host'
 import { MAX_OUTPUT_IMAGE_BYTES, MAX_OUTPUT_IMAGE_DIMENSION } from '../local-agent/image-format'
 import { resizeToFit } from '../local-agent/image-normalize'
+import { type ActionMarkerStore, buildActionMarker, createActionMarkerStore } from './action-markers'
 import { createAgentBrowserBridge } from './agent-bridge'
 import { executeBrowserRun } from './browser-run/executor'
 import { BrowserStepError, executeBrowserSteps } from './browser-steps/executor'
 import { type BrowserStep, countStepNodes, normalizeBrowserStepsInput } from './browser-steps/schema'
+import { assessEvaluateRisk, createEvaluateExecutor, EVAL_DEFAULT_TIMEOUT_MS, EVAL_DESCRIPTION_MAX_CHARS, EVAL_MAX_TIMEOUT_MS, EVAL_SCRIPT_MAX_CHARS, isFunctionExpression } from './evaluate'
 import { BrowserPathError, isFilePageInsideProject, resolveProjectHtmlTarget } from './file-path'
+import { createCssInjector, InjectError } from './inject'
 import { assessBrowserRisk, type BrowserRiskLevel } from './risk'
 import { collectBrowserSnapshotIndex, describeBrowserRef } from './snapshot-script'
 import { buildSnapshotResult, formatSnapshotText } from './snapshot-serialize'
 import { createSnapshotStore } from './snapshot-store'
 import type { SnapshotRecord } from './snapshot-types'
+import { runWait } from './wait/manager'
+import { PageActivityTracker } from './wait/page-activity'
+import { createWaitPage } from './wait/page-adapter'
+import { normalizeWaitInput } from './wait/schema'
+import { createTargetResolver } from './wait/target-resolver'
+import type { BrowserActionMarker, BrowserWaitInput, BrowserWaitResult, WaitTarget } from './wait/types'
 
 const NAVIGATION_TIMEOUT_MS = 30_000
 const ACTION_TIMEOUT_MS = 8_000
-const WAIT_TIMEOUT_MS = 10_000
-const MAX_WAIT_TIMEOUT_MS = 30_000
 const DEFAULT_SCROLL_AMOUNT = 600
 const SNAPSHOT_MAX_NODES = 4_000
 const OVERVIEW_PAGE_SIZE = 60
 const SEARCH_PAGE_SIZE = 40
+const MAX_CSS_BYTES = 64 * 1024
 
 export interface BrowserAgentToolInput {
   name: string
@@ -36,6 +46,8 @@ export interface BrowserAgentToolInput {
   runId?: string
   /** 标签归属 scope：主 Agent 缺省用会话 id，子 Agent 用独立 scope。 */
   scopeId?: string
+  /** Run 取消信号：等待/脚本/下载审批都要能立即停下。 */
+  signal?: AbortSignal
 }
 
 export interface BrowserToolImage {
@@ -65,12 +77,15 @@ export interface BrowserAgentServiceDeps {
   getRemoteDebuggingPort: () => Promise<number | null>
   updateConfig: (patch: Partial<LocalAgentBrowserConfig>) => Promise<void> | void
   emitStatus: (status: LocalAgentBrowserStatus) => void
+  /** Agent 视图的独立运行宿主。 */
+  runtimeHost: BrowserRuntimeHost
 }
 
 class BrowserToolError extends Error {
   constructor(
     public readonly code: LocalAgentBrowserErrorCode | 'INVALID_ARGS',
     message: string,
+    public readonly data?: Record<string, unknown>,
   ) {
     super(message)
   }
@@ -129,6 +144,31 @@ function encodeScreenshot(buffer: Buffer, config: LocalAgentBrowserConfig): Brow
   return { dataUrl: `data:${mimeType};base64,${output.toString('base64')}`, mimeType, width: size.width, height: size.height }
 }
 
+function waitStatusSummary(result: BrowserWaitResult, totalConditions: number): string {
+  const matched = result.matched.length
+  const elapsed = formatDuration(result.elapsedMs)
+  if (result.status === 'satisfied') return `Settled in ${elapsed} (${matched}/${totalConditions} conditions)`
+  if (result.status === 'timeout') return `Timeout after ${elapsed} (${matched}/${totalConditions} conditions)`
+  if (result.status === 'condition_unreachable') {
+    const reason = result.unmatched.find((entry) => entry.includes('no_activity') || entry.includes('popup_suppressed') || entry.includes('ref_lost'))
+    return `Unreachable after ${elapsed}${reason ? ` (${reason})` : ''}`
+  }
+  if (result.status === 'aborted') return 'The wait was cancelled.'
+  return 'The page was closed before the conditions were met.'
+}
+
+function waitStatusDetail(result: BrowserWaitResult): string {
+  const lines: string[] = []
+  if (result.observed.url) lines.push(`URL: ${result.observed.url}`)
+  if (result.observed.title) lines.push(`Title: ${result.observed.title}`)
+  if (result.observed.pageVisibility) lines.push(`Visibility: ${result.observed.pageVisibility}`)
+  if (result.observed.viewport) lines.push(`Viewport: ${result.observed.viewport.width}×${result.observed.viewport.height}`)
+  if (result.matched.length > 0) lines.push(`Matched: ${result.matched.join(', ')}`)
+  if (result.unmatched.length > 0) lines.push(`Unmatched: ${result.unmatched.join(', ')}`)
+  if (result.observed.text?.tail) lines.push('', 'Text tail:', result.observed.text.tail)
+  return lines.join('\n')
+}
+
 type PageContext = { record: BrowserPanelTabRecord; page: Page }
 
 export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
@@ -137,8 +177,36 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   const activeByScope = new Map<string, string>()
   const lastUsedByScope = new Map<string, number>()
   const idleTimers = new Map<string, NodeJS.Timeout>()
+  const trackers = new Map<string, PageActivityTracker>()
+  const trackerByPage = new WeakMap<Page, PageActivityTracker>()
+  const pageByTabId = new Map<string, Page>()
+  const markers: ActionMarkerStore = createActionMarkerStore()
+  const evaluator = createEvaluateExecutor()
+  const injector = createCssInjector({
+    getWebContents: (tabId) => deps.panel.getWebContents(tabId),
+    getTabUrl: (tabId) => deps.panel.getRecord(tabId)?.url ?? '',
+    isAgentTab: (tabId) => deps.panel.getRecord(tabId)?.owner === 'agent',
+    getContentStyles: () => config().contentStyles,
+    updateContentStyles: (styles) => deps.updateConfig({ contentStyles: styles }),
+  })
   let statusTimer: NodeJS.Timeout | null = null
-  let queueTail: Promise<unknown> = Promise.resolve()
+  let suspendedAt: number | null = null
+  let powerListening = false
+  const onSuspend = (): void => {
+    suspendedAt = Date.now()
+  }
+  const onResume = (): void => {
+    setTimeout(() => {
+      suspendedAt = null
+    }, 3_000)
+  }
+  // powerMonitor 只能在 app ready 后使用：服务在启动早期装配，首次工具调用时再挂监听。
+  function ensurePowerListeners(): void {
+    if (powerListening) return
+    powerListening = true
+    powerMonitor.on('suspend', onSuspend)
+    powerMonitor.on('resume', onResume)
+  }
 
   const config = (): LocalAgentBrowserConfig => deps.getConfig()
   const scopeIdOf = (input: BrowserAgentToolInput): string => input.scopeId || input.threadId || input.runId || 'default'
@@ -178,7 +246,15 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       active: [...activeByScope.values()].includes(record.id),
     }))
     const cfg = config()
-    return { enabled: cfg.enabled, connected: bridge.isConnected(), trustedMode: cfg.trustedMode, tabs }
+    return {
+      enabled: cfg.enabled,
+      connected: bridge.isConnected(),
+      trustedMode: cfg.trustedMode,
+      tabs,
+      hostAvailable: deps.runtimeHost.hostAvailable(),
+      hostMode: deps.runtimeHost.mode,
+      runtimeViewport: cfg.runtimeViewport,
+    }
   }
 
   function requestStatus(): void {
@@ -225,6 +301,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     for (const record of tabs) {
       deps.panel.closeTab(record.id)
       snapshots.dropTab(record.id)
+      disposeTabRuntime(record.id)
     }
     activeByScope.delete(scopeKeyOf(input))
     requestStatus()
@@ -279,6 +356,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           if (oldest) {
             deps.panel.closeTab(oldest.id)
             snapshots.dropTab(oldest.id)
+            disposeTabRuntime(oldest.id)
           }
         }
         record = deps.panel.createAgentTab({ projectId: input.projectId, scopeId: scopeIdOf(input), threadId: input.threadId, url: options.createUrl })
@@ -293,7 +371,87 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       touchScope(input)
     }
     const page = await pageForRecord(record)
+    pageByTabId.set(record.id, page)
     return { record, page }
+  }
+
+  function disposeTabRuntime(tabId: string): void {
+    trackers.get(tabId)?.dispose()
+    trackers.delete(tabId)
+    markers.dropTab(tabId)
+    injector.disposeTab(tabId)
+    const page = pageByTabId.get(tabId)
+    if (page) evaluator.disposePage(page)
+    pageByTabId.delete(tabId)
+  }
+
+  async function trackerForPage(record: BrowserPanelTabRecord, page: Page): Promise<PageActivityTracker> {
+    const existing = trackers.get(record.id)
+    if (existing && !existing.isPageClosed()) return existing
+    existing?.dispose()
+    pageByTabId.set(record.id, page)
+    let tracker = trackerByPage.get(page)
+    if (!tracker) {
+      tracker = new PageActivityTracker(page)
+      trackerByPage.set(page, tracker)
+      await tracker.attach()
+    }
+    trackers.set(record.id, tracker)
+    return tracker
+  }
+
+  async function ensureTracker(record: BrowserPanelTabRecord): Promise<PageActivityTracker> {
+    const existing = trackers.get(record.id)
+    if (existing && !existing.isPageClosed()) return existing
+    const page = await pageForRecord(record)
+    // 解析期间标签可能已关闭：不要再挂一个泄漏的 Tracker。
+    if (!deps.panel.getRecord(record.id)) throw new BrowserToolError('PAGE_CLOSED', 'The tab was closed.')
+    return await trackerForPage(record, page)
+  }
+
+  function handlePanelEvent(event: BrowserPanelTabEvent): void {
+    switch (event.type) {
+      case 'agent-tab-created': {
+        const record = deps.panel.getRecord(event.tabId)
+        if (record) void ensureTracker(record).catch(() => undefined)
+        return
+      }
+      case 'tab-navigated': {
+        const record = deps.panel.getRecord(event.tabId)
+        if (record?.owner !== 'agent') return
+        void injector.reapply(event.tabId)
+        const page = pageByTabId.get(event.tabId)
+        if (page) evaluator.resetPage(page)
+        return
+      }
+      case 'tab-closed': {
+        snapshots.dropTab(event.tabId)
+        for (const [key, tabId] of activeByScope) {
+          if (tabId === event.tabId) activeByScope.delete(key)
+        }
+        disposeTabRuntime(event.tabId)
+        requestStatus()
+        return
+      }
+      case 'popup-attempt': {
+        const tracker = trackers.get(event.attempt.openerTabId)
+        tracker?.notePopup(event.attempt)
+        return
+      }
+      case 'download': {
+        const tracker = trackers.get(event.download.tabId)
+        tracker?.noteDownload({
+          tabId: event.download.tabId,
+          owner: event.download.owner,
+          filename: event.download.filename,
+          ...(event.download.path ? { path: event.download.path } : {}),
+          state: event.download.state,
+          ...(event.download.reason ? { reason: event.download.reason } : {}),
+          bytes: event.download.bytes,
+        })
+        return
+      }
+    }
   }
 
   async function guardPage(page: Page, projectPath: string): Promise<void> {
@@ -314,9 +472,21 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     }
   }
 
+  async function ensureRunnable(record: BrowserPanelTabRecord): Promise<LocalAgentBrowserTabHealth> {
+    try {
+      return await deps.runtimeHost.ensureRunnable(record.id)
+    } catch (error) {
+      if (error instanceof RuntimeHostError) throw new BrowserToolError(error.code, error.message, error.health ? { health: error.health } : undefined)
+      throw error
+    }
+  }
+
   async function runAction(input: BrowserAgentToolInput, options: { tabId?: string; createUrl?: string }, action: (ctx: PageContext) => Promise<BrowserToolOutcome>): Promise<BrowserToolOutcome> {
     const startedAt = Date.now()
     const ctx = await getPageForTool(input, options.tabId, { createUrl: options.createUrl })
+    await ensureRunnable(ctx.record)
+    // 动作前先挂上活动追踪：避免点击/导航后才建 Tracker 错过早期请求与弹窗。
+    await trackerForPage(ctx.record, ctx.page).catch(() => undefined)
     try {
       const outcome = await action(ctx)
       await guardPage(ctx.page, input.projectPath)
@@ -430,9 +600,11 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   }
 
   function mapError(error: unknown): BrowserToolOutcome {
-    if (error instanceof BrowserToolError) return { ok: false, code: error.code, summary: error.message, error: error.message }
+    if (error instanceof BrowserToolError) return { ok: false, code: error.code, summary: error.message, error: error.message, ...(error.data ? { data: error.data } : {}) }
     if (error instanceof BrowserPathError) return { ok: false, code: error.code, summary: error.message, error: error.message }
-    if (error instanceof BrowserStepError) return { ok: false, code: error.code, summary: error.message, error: error.message }
+    if (error instanceof BrowserStepError) return { ok: false, code: error.code as LocalAgentBrowserErrorCode, summary: error.message, error: error.message }
+    if (error instanceof InjectError) return { ok: false, code: error.code, summary: error.message, error: error.message }
+    if (error instanceof RuntimeHostError) return { ok: false, code: error.code, summary: error.message, error: error.message }
     const message = error instanceof Error ? error.message : String(error)
     const isTimeout = error instanceof Error && error.name === 'TimeoutError'
     return { ok: false, code: isTimeout ? 'ACTION_TIMEOUT' : 'ACTION_FAILED', summary: message, error: message }
@@ -450,6 +622,17 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       url: record.url,
       active: record.id === activeId,
     }))
+  }
+
+  async function listScopeTabsWithHealth(input: BrowserAgentToolInput): Promise<LocalAgentBrowserTabInfo[]> {
+    const tabs = listScopeTabs(input)
+    return await Promise.all(
+      tabs.map(async (tab) => {
+        if (tab.owner !== 'agent') return tab
+        const health = await deps.runtimeHost.measure(tab.id).catch(() => undefined)
+        return health ? { ...tab, health } : tab
+      }),
+    )
   }
 
   function stepsRisk(input: BrowserAgentToolInput, steps: readonly BrowserStep[]): { level: BrowserRiskLevel; reasons: string[] } {
@@ -481,6 +664,46 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     }
   }
 
+  function actionTarget(args: Record<string, unknown>): WaitTarget | undefined {
+    const ref = readString(args, 'ref')
+    if (ref) return { ref }
+    const role = readString(args, 'role')
+    const name = readString(args, 'name')
+    if (role && name) return { role, name }
+    return undefined
+  }
+
+  async function createMarker(ctx: PageContext, target: WaitTarget | undefined, targetText?: () => Promise<string>): Promise<BrowserActionMarker> {
+    const tracker = await ensureTracker(ctx.record)
+    const marker = await buildActionMarker({
+      tabId: ctx.record.id,
+      page: ctx.page,
+      tracker,
+      ...(target ? { target } : {}),
+      ...(targetText ? { targetLocatorText: targetText } : {}),
+    })
+    markers.save(marker)
+    return marker
+  }
+
+  function waitResolver(ctx: PageContext, snapshotId: string | undefined) {
+    return createTargetResolver({
+      page: ctx.page,
+      ...(snapshotId ? { snapshotId } : {}),
+      resolveRef: (sid, ref) => resolveSnapshotLocator(ctx.page, ctx.record.id, sid, ref),
+    })
+  }
+
+  function firstLine(text: string): string {
+    return (
+      text
+        .split(/\r?\n/)
+        .find((line) => line.trim())
+        ?.trim()
+        .slice(0, 120) ?? ''
+    )
+  }
+
   async function handleSnapshot(ctx: PageContext, args: Record<string, unknown>): Promise<BrowserToolOutcome> {
     const mode = readString(args, 'mode') || 'overview'
     const tabId = ctx.record.id
@@ -508,7 +731,6 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       const maxChars = readNumber(args, 'maxChars', 12_000, 1_000, 40_000)
       const slice = record.nodes.slice(offset, offset + limit)
       const result = buildSnapshotResult(record, { nodes: slice, documentStale: record.documentEpoch !== currentEpoch, maxChars })
-      // 预算可能让部分节点这一页放不下：游标按真正返回的数量走，避免跳页丢节点。
       const consumed = offset + result.nodes.length
       const nextCursor = consumed < record.nodes.length ? String(consumed) : undefined
       if (nextCursor) result.nextCursor = nextCursor
@@ -585,7 +807,176 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     throw new BrowserToolError('INVALID_ARGS', 'mode must be overview, search or node.')
   }
 
+  async function executeWait(input: BrowserAgentToolInput, ctx: PageContext, args: Record<string, unknown>): Promise<BrowserToolOutcome> {
+    const normalized = normalizeWaitInput(args)
+    if (!normalized.ok) throw new BrowserToolError('INVALID_ARGS', normalized.error)
+    const request: BrowserWaitInput = normalized.input
+    const tracker = await ensureTracker(ctx.record)
+    const resolver = waitResolver(ctx, request.snapshotId)
+    const waitPage = createWaitPage({ page: ctx.page, resolver })
+    // ref 在等待开始前验证一次，之后按稳定定位每 tick 重新查。
+    for (const condition of request.conditions) {
+      const targets = 'target' in condition && condition.target ? [condition.target] : []
+      for (const target of targets) {
+        if (target.ref) await resolver.locateVerified(target)
+      }
+    }
+    let marker: BrowserActionMarker | null = null
+    if (request.actionId) {
+      marker = markers.get(ctx.record.id, request.actionId)
+      if (!marker) throw new BrowserToolError('INVALID_ARGS', `actionId ${request.actionId} is unknown or expired for this tab.`)
+    } else {
+      marker = markers.latest(ctx.record.id)
+    }
+    const result = await runWait(request, {
+      page: waitPage,
+      activity: tracker,
+      tabId: ctx.record.id,
+      ...(marker ? { marker } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+      onTick: () => tracker.refresh(),
+      suspended: () => suspendedAt !== null,
+    })
+    console.debug('[browser-wait] settle', {
+      tabId: ctx.record.id,
+      status: result.status,
+      elapsedMs: result.elapsedMs,
+      matched: result.matched.length,
+      unmatched: result.unmatched,
+    })
+    const health = await deps.runtimeHost.measure(ctx.record.id).catch(() => undefined)
+    const data: Record<string, unknown> = {
+      ...result,
+      ...(health ? { health } : {}),
+    }
+    if (result.status === 'aborted') return { ok: false, code: 'CANCELLED', summary: waitStatusSummary(result, request.conditions.length), detail: waitStatusDetail(result), data, error: 'The wait was cancelled.' }
+    if (result.status === 'page_closed') return { ok: false, code: 'PAGE_CLOSED', summary: waitStatusSummary(result, request.conditions.length), detail: waitStatusDetail(result), data, error: 'The page was closed.' }
+    return {
+      ok: true,
+      summary: waitStatusSummary(result, request.conditions.length),
+      detail: waitStatusDetail(result),
+      data,
+    }
+  }
+
+  async function executeEvaluate(input: BrowserAgentToolInput, ctx: PageContext, args: Record<string, unknown>): Promise<BrowserToolOutcome> {
+    if (!config().pageScript) return { ok: false, code: 'EVAL_DISABLED', summary: 'Page scripts are disabled in settings.', error: 'Page scripts are disabled in settings.' }
+    const script = typeof args.script === 'string' ? args.script : ''
+    const description = typeof args.description === 'string' ? args.description.trim().slice(0, EVAL_DESCRIPTION_MAX_CHARS) : ''
+    if (!script) throw new BrowserToolError('INVALID_ARGS', 'script is required.')
+    if (script.length > EVAL_SCRIPT_MAX_CHARS) throw new BrowserToolError('INVALID_ARGS', `script is longer than ${EVAL_SCRIPT_MAX_CHARS} characters.`)
+    if (!isFunctionExpression(script)) throw new BrowserToolError('INVALID_ARGS', 'script must be a function expression like () => { ... }.')
+    const timeoutMs = readNumber(args, 'timeoutMs', EVAL_DEFAULT_TIMEOUT_MS, 1_000, EVAL_MAX_TIMEOUT_MS)
+    const risk = assessEvaluateRisk(script)
+    const origin = originOf(ctx.page.url())
+    if (deps.getCommandPolicy() === 'ask') {
+      const decision = await deps.approvals.request({
+        source: 'app-tool',
+        kind: 'command',
+        command: `执行页面脚本（L${risk.level}）：${description || firstLine(script)}`,
+        cwd: input.projectPath,
+        timeoutSec: 0,
+        context: {
+          projectId: input.projectId,
+          runId: input.runId,
+          threadId: input.threadId,
+          browserAction: {
+            risk: risk.level,
+            action: 'evaluate',
+            script,
+            scriptChars: script.length,
+            ...(origin ? { origin } : {}),
+            reasons: risk.reasons,
+          },
+        },
+      })
+      if (!decision.approved) return { ok: false, code: 'ACTION_FAILED', summary: 'The page script was rejected.', error: 'Rejected by the user.' }
+    }
+    const outcome = await evaluator.execute({ page: ctx.page, script, timeoutMs, ...(input.signal ? { signal: input.signal } : {}) })
+    console.debug('[browser-eval] finish', {
+      tabId: ctx.record.id,
+      ok: outcome.ok,
+      code: outcome.code,
+      elapsedMs: outcome.elapsedMs,
+      queueMs: outcome.queueMs,
+      pageExecutionState: outcome.pageExecutionState,
+      risk: risk.level,
+      scriptChars: script.length,
+    })
+    const bytes = outcome.result === undefined ? 0 : Buffer.byteLength(JSON.stringify(outcome.result), 'utf8')
+    const data: Record<string, unknown> = {
+      url: ctx.page.url(),
+      result: outcome.result ?? null,
+      truncated: outcome.truncated === true,
+      ...(outcome.truncated ? { originalBytes: outcome.originalBytes, preview: outcome.preview } : {}),
+      elapsedMs: outcome.elapsedMs,
+      queueMs: outcome.queueMs,
+      pageExecutionState: outcome.pageExecutionState,
+      risk: risk.level,
+    }
+    if (!outcome.ok) {
+      return {
+        ok: false,
+        code: outcome.code ?? 'ACTION_FAILED',
+        summary: outcome.code === 'EVAL_BUSY' ? 'Page busy' : outcome.code === 'PAGE_UNRESPONSIVE' ? 'Page unresponsive' : outcome.code === 'EVAL_TIMEOUT' ? `Script timed out · ${formatDuration(timeoutMs)}` : 'Script failed',
+        detail: outcome.error,
+        data,
+        error: outcome.error ?? 'The script failed.',
+      }
+    }
+    return {
+      ok: true,
+      summary: outcome.truncated ? `Evaluated · ${formatDuration(outcome.elapsedMs)} · truncated` : `Evaluated · ${formatDuration(outcome.elapsedMs)} · ${(bytes / 1024).toFixed(1)}KB`,
+      detail: outcome.truncated ? `Result exceeded the budget; preview:\n${outcome.preview ?? ''}` : undefined,
+      data,
+    }
+  }
+
+  async function executeInjectCss(input: BrowserAgentToolInput, ctx: PageContext, args: Record<string, unknown>): Promise<BrowserToolOutcome> {
+    const remove = args.remove === true
+    const scope = readString(args, 'scope') === 'origin' ? 'origin' : 'tab'
+    const styleId = readString(args, 'styleId')
+    const description = typeof args.description === 'string' ? args.description.trim().slice(0, 200) : ''
+    const css = typeof args.css === 'string' ? args.css : ''
+    if (!remove) {
+      if (!css) throw new BrowserToolError('INVALID_ARGS', 'css is required unless remove=true.')
+      if (Buffer.byteLength(css, 'utf8') > MAX_CSS_BYTES) throw new BrowserToolError('STYLE_TOO_LARGE', 'A style is limited to 64KB.')
+    }
+    const origin = originOf(ctx.page.url())
+    if (scope === 'origin' && deps.getCommandPolicy() === 'ask') {
+      const decision = await deps.approvals.request({
+        source: 'app-tool',
+        kind: 'command',
+        command: remove ? `移除 ${origin} 的持久站点样式` : `为 ${origin} 添加持久站点样式：${description || '自定义样式'}`,
+        cwd: input.projectPath,
+        timeoutSec: 0,
+        context: {
+          projectId: input.projectId,
+          runId: input.runId,
+          threadId: input.threadId,
+          browserAction: { risk: 2, action: 'inject-css', ...(origin ? { origin } : {}), reasons: ['persistent styles'] },
+        },
+      })
+      if (!decision.approved) return { ok: false, code: 'ACTION_FAILED', summary: 'The style change was rejected.', error: 'Rejected by the user.' }
+    }
+    if (remove) {
+      const result = await injector.remove({ tabId: ctx.record.id, ...(styleId ? { styleId } : {}), scope })
+      return {
+        ok: true,
+        summary: result.removed ? `Removed ${result.removed} style(s)` : 'No matching styles',
+        data: { scope: result.scope, ...(result.origin ? { origin: result.origin } : {}), removed: result.removed ?? 0 },
+      }
+    }
+    const result = await injector.apply({ tabId: ctx.record.id, css, scope, ...(description ? { description } : {}) })
+    return {
+      ok: true,
+      summary: scope === 'origin' ? 'Injected 1 style (origin, persistent)' : 'Injected 1 style (tab)',
+      data: { styleId: result.styleId, scope: result.scope, ...(result.origin ? { origin: result.origin } : {}), applied: result.applied },
+    }
+  }
+
   async function executeToolInternal(input: BrowserAgentToolInput): Promise<BrowserToolOutcome> {
+    ensurePowerListeners()
     const cfg = config()
     if (!cfg.enabled) return { ok: false, code: 'BROWSER_DISABLED', summary: 'The browser is disabled in settings.', error: 'The browser is disabled in settings.' }
     const args = input.args ?? {}
@@ -617,15 +1008,17 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, async (ctx) => {
             const locator = await locatorForAction(ctx.page, ctx.record.id, args, true)
             const label = (await locator.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 80)
+            const marker = await createMarker(ctx, actionTarget(args), () => locator.innerText({ timeout: 1_000 }).catch(() => ''))
             await clickLocator(locator, { timeout: ACTION_TIMEOUT_MS, clickCount: args.doubleClick === true ? 2 : 1 })
             await ctx.page.waitForTimeout(150)
-            return { ok: true, summary: label ? `Clicked "${label}"` : 'Clicked element', data: { url: ctx.page.url(), ref: readString(args, 'ref') || null } }
+            return { ok: true, summary: label ? `Clicked "${label}"` : 'Clicked element', data: { url: ctx.page.url(), ref: readString(args, 'ref') || null, actionId: marker.actionId } }
           })
         }
         case 'browser_type': {
           const text = typeof args.text === 'string' ? args.text : ''
           return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, async (ctx) => {
             const locator = await locatorForAction(ctx.page, ctx.record.id, args, true)
+            const marker = await createMarker(ctx, actionTarget(args), () => locator.innerText({ timeout: 1_000 }).catch(() => ''))
             await fillLocator(locator, text)
             const submit = readString(args, 'submit')
             if (submit === 'enter') await locator.press('Enter')
@@ -634,16 +1027,17 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
               if ((await submitButton.count()) > 0) await clickLocator(submitButton, { timeout: ACTION_TIMEOUT_MS })
               else await locator.press('Enter')
             }
-            return { ok: true, summary: `Typed ${text.length} chars`, data: { url: ctx.page.url(), submitted: Boolean(submit) } }
+            return { ok: true, summary: `Typed ${text.length} chars`, data: { url: ctx.page.url(), submitted: Boolean(submit), actionId: marker.actionId } }
           })
         }
         case 'browser_press_key': {
           const key = readString(args, 'key')
           if (!key) throw new BrowserToolError('INVALID_ARGS', 'key is required')
-          return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, async ({ page }) => {
-            await page.keyboard.press(key)
-            await page.waitForTimeout(100)
-            return { ok: true, summary: `Pressed ${key}`, data: { url: page.url() } }
+          return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, async (ctx) => {
+            const marker = await createMarker(ctx, undefined)
+            await ctx.page.keyboard.press(key)
+            await ctx.page.waitForTimeout(100)
+            return { ok: true, summary: `Pressed ${key}`, data: { url: ctx.page.url(), actionId: marker.actionId } }
           })
         }
         case 'browser_select_option': {
@@ -676,25 +1070,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           })
         }
         case 'browser_wait_for': {
-          const text = readString(args, 'text')
-          const loadState = readString(args, 'loadState')
-          const timeoutMs = readNumber(args, 'timeoutMs', WAIT_TIMEOUT_MS, 100, MAX_WAIT_TIMEOUT_MS)
-          return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, async (ctx) => {
-            if (readString(args, 'ref')) {
-              const locator = await locatorForAction(ctx.page, ctx.record.id, args, false)
-              await locator.waitFor({ state: 'visible', timeout: timeoutMs })
-              return { ok: true, summary: 'Element is visible', data: { url: ctx.page.url() } }
-            }
-            if (text) {
-              await ctx.page.getByText(text, { exact: false }).first().waitFor({ state: 'visible', timeout: timeoutMs })
-              return { ok: true, summary: `Text appeared: ${text.slice(0, 80)}`, data: { url: ctx.page.url() } }
-            }
-            if (loadState === 'load' || loadState === 'domcontentloaded' || loadState === 'networkidle') {
-              await ctx.page.waitForLoadState(loadState, { timeout: timeoutMs })
-              return { ok: true, summary: `Reached ${loadState}`, data: { url: ctx.page.url() } }
-            }
-            throw new BrowserToolError('INVALID_ARGS', 'Provide text, ref or loadState')
-          })
+          return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, (ctx) => executeWait(input, ctx, args))
         }
         case 'browser_screenshot': {
           return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, async (ctx) => {
@@ -705,7 +1081,9 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
               const title = ctx.record.title || shortUrl(ctx.page.url())
               return { ok: true, summary: `Screenshot ${image.width}×${image.height}`, data: { url: ctx.page.url(), title, fullPage: args.fullPage === true }, image: { ...image, label: title || 'page screenshot' } }
             } catch (error) {
-              if (!deps.panel.isTabVisible(ctx.record.id)) throw new BrowserToolError('SCREENSHOT_UNAVAILABLE_WHILE_COLLAPSED', 'The tab is hidden; bring it into the panel/rail to capture a screenshot.')
+              if (error instanceof Error && /0 width|0 height/i.test(error.message)) {
+                throw new BrowserToolError('PAGE_VIEWPORT_UNAVAILABLE', 'The page viewport is zero; the tab could not be recovered for capture.')
+              }
               throw error
             }
           })
@@ -721,6 +1099,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
               if (oldest) {
                 deps.panel.closeTab(oldest.id)
                 snapshots.dropTab(oldest.id)
+                disposeTabRuntime(oldest.id)
               }
             }
             const record = deps.panel.createAgentTab({ projectId: input.projectId, scopeId: scopeIdOf(input), threadId: input.threadId, url: decision?.ok ? decision.url.toString() : undefined })
@@ -747,12 +1126,12 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
             }
             deps.panel.closeTab(record.id)
             snapshots.dropTab(record.id)
+            disposeTabRuntime(record.id)
             if (activeByScope.get(scopeKeyOf(input)) === record.id) activeByScope.delete(scopeKeyOf(input))
             requestStatus()
             return { ok: true, summary: 'Tab closed', data: { tabs: listScopeTabs(input) } }
           }
           if (args.all === true) {
-            // 跨 scope 只读发现：列出元数据，操作仍需显式 tabId 并走审批。
             const all = deps.panel.listTabs().map((record) => ({
               id: record.id,
               owner: record.owner,
@@ -768,7 +1147,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
               data: { tabs: all },
             }
           }
-          const tabs = listScopeTabs(input)
+          const tabs = await listScopeTabsWithHealth(input)
           return { ok: true, summary: `${tabs.length} tab(s)`, detail: tabs.map((tab) => `${tab.active ? '*' : ' '} ${tab.id} · ${tab.title || '(untitled)'} · ${shortUrl(tab.url)}`).join('\n'), data: { tabs } }
         }
         case 'browser_close': {
@@ -788,12 +1167,16 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
               command: `浏览器多步操作（L${risk.level}）：${risk.reasons.slice(0, 4).join('；') || '声明了外部副作用'}`,
               cwd: input.projectPath,
               timeoutSec: 0,
-              context: { projectId: input.projectId, threadId: input.threadId, browserAction: { risk: risk.level, steps: total } },
+              context: { projectId: input.projectId, threadId: input.threadId, browserAction: { risk: risk.level, action: 'steps', steps: total } },
             })
             if (!decision.approved) return { ok: false, code: 'ACTION_FAILED', summary: 'The browser action was rejected.', error: 'Rejected by the user.' }
           }
           return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, async (ctx) => {
             const startedAt = Date.now()
+            const resolver = waitResolver(ctx, normalized.snapshotId)
+            const waitPage = createWaitPage({ page: ctx.page, resolver })
+            const tracker = await ensureTracker(ctx.record)
+            let internalMarker: BrowserActionMarker | undefined
             const outcome = await executeBrowserSteps(
               {
                 page: ctx.page,
@@ -801,8 +1184,25 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
                 timeoutMs: normalized.limits.timeoutMs,
                 maxSteps: normalized.limits.maxSteps,
                 startedAt,
+                signal: input.signal,
                 resolveRef: (snapshotId, ref) => resolveSnapshotLocator(ctx.page, ctx.record.id, snapshotId, ref),
+                resolveTarget: (target) => resolver.locate(target),
                 navigate: panelNavigate(input, ctx),
+                createMarker: async (target) => {
+                  const marker = await createMarker(ctx, target)
+                  internalMarker = marker
+                  return marker
+                },
+                runWait: (waitInput) =>
+                  runWait(waitInput, {
+                    page: waitPage,
+                    activity: tracker,
+                    tabId: ctx.record.id,
+                    ...(internalMarker ? { marker: internalMarker } : {}),
+                    ...(input.signal ? { signal: input.signal } : {}),
+                    onTick: () => tracker.refresh(),
+                    suspended: () => suspendedAt !== null,
+                  }),
               },
               normalized.steps,
             )
@@ -810,21 +1210,35 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
             const lines = outcome.steps.map((step, index) => `${index + 1}. ${step.action} · ${step.summary} · ${formatDuration(step.durationMs)}`)
             const detail = [`URL: ${outcome.finalUrl}`, `Title: ${outcome.title || '(untitled)'}`, `risk: L${risk.level}`, '', ...lines, ...(outcome.error ? ['', `FAILED at step ${outcome.failedStep}: ${outcome.error}`] : [])].join('\n')
             const image = outcome.screenshots.length > 0 ? encodeScreenshot(outcome.screenshots[outcome.screenshots.length - 1], cfg) : undefined
+            const lastActionId = [...outcome.steps].reverse().find((step) => step.actionId)?.actionId
             return {
               ok: outcome.ok,
               summary: outcome.ok ? `${outcome.steps.length} step(s) · ${shortUrl(outcome.finalUrl)}` : `Failed at step ${outcome.failedStep}: ${outcome.error}`,
               detail,
-              data: { url: outcome.finalUrl, title: outcome.title, steps: outcome.steps, failedStep: outcome.failedStep, risk: risk.level, ...(outcome.error ? { error: outcome.error } : {}) },
+              data: {
+                url: outcome.finalUrl,
+                title: outcome.title,
+                steps: outcome.steps,
+                failedStep: outcome.failedStep,
+                risk: risk.level,
+                ...(lastActionId ? { actionId: lastActionId } : {}),
+                ...(outcome.error ? { error: outcome.error } : {}),
+              },
               ...(outcome.error ? { error: outcome.error, code: outcome.code ?? 'ACTION_FAILED' } : {}),
               ...(image ? { image: { ...image, label: outcome.title || 'steps screenshot' } } : {}),
             }
           })
         }
+        case 'browser_evaluate': {
+          return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, (ctx) => executeEvaluate(input, ctx, args))
+        }
+        case 'browser_inject_css': {
+          return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, (ctx) => executeInjectCss(input, ctx, args))
+        }
         case 'browser_run': {
           if (!cfg.trustedMode) return { ok: false, code: 'EVAL_DISABLED', summary: 'browser_run requires trusted mode in settings.', error: 'Trusted mode is disabled.' }
           const code = typeof args.code === 'string' ? args.code : ''
           const timeoutMs = readNumber(args, 'timeoutMs', 30_000, 1_000, 120_000)
-          // 脚本行为宿主无法逐步审计：逐条确认档按 L2 整体询问一次。
           if (deps.getCommandPolicy() === 'ask') {
             const decision = await deps.approvals.request({
               source: 'app-tool',
@@ -832,7 +1246,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
               command: '执行受信模式浏览器脚本（脚本内点击/提交可能产生外部副作用）',
               cwd: input.projectPath,
               timeoutSec: 0,
-              context: { projectId: input.projectId, threadId: input.threadId, browserAction: { risk: 2 } },
+              context: { projectId: input.projectId, threadId: input.threadId, browserAction: { risk: 2, action: 'evaluate' } },
             })
             if (!decision.approved) return { ok: false, code: 'ACTION_FAILED', summary: 'The browser script was rejected.', error: 'Rejected by the user.' }
           }
@@ -842,7 +1256,6 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
             await guardPage(ctx.page, input.projectPath)
             const result = outcome.result as { base64?: string; mimeType?: string } | undefined
             const image = result?.base64 ? encodeScreenshot(Buffer.from(result.base64, 'base64'), cfg) : undefined
-            // base64 已经变成图片消息，别再把整串塞回上下文。
             const safeResult = result?.base64 ? { mimeType: result.mimeType ?? 'image/png', screenshot: true } : (outcome.result ?? null)
             return {
               ok: outcome.ok,
@@ -854,28 +1267,23 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
             }
           })
         }
-        case 'browser_eval':
-          return { ok: false, code: 'EVAL_DISABLED', summary: 'browser_eval is reserved and not enabled.', error: 'browser_eval is reserved and not enabled.' }
         case 'browser_download':
-          return { ok: false, code: 'DOWNLOAD_BLOCKED', summary: 'Downloads are blocked in this version.', error: 'Downloads are blocked in this version.' }
+          return { ok: false, code: 'DOWNLOAD_BLOCKED', summary: 'browser_download is reserved; downloads are handled by page actions.', error: 'Downloads are handled by page actions.' }
         default:
           return { ok: false, code: 'ACTION_FAILED', summary: `Unknown browser tool: ${input.name}`, error: `Unknown browser tool: ${input.name}` }
       }
     } catch (error) {
+      if (input.signal?.aborted) return { ok: false, code: 'CANCELLED', summary: 'The browser action was cancelled.', error: 'cancelled' }
       return mapError(error)
     } finally {
       requestStatus()
     }
   }
 
-  function enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const run = queueTail.then(task, task)
-    queueTail = run.catch(() => undefined)
-    return run
-  }
-
   function executeTool(input: BrowserAgentToolInput): Promise<BrowserToolOutcome> {
-    return enqueue(() => executeToolInternal(input))
+    // 等待可并行（共享 Tracker）、evaluate 由执行器按 Page 串行、不同 Page 互不阻塞；
+    // 不再用全局串行队列，否则并行子 Agent 会互相卡住。
+    return executeToolInternal(input)
   }
 
   async function focusAgentWindow(): Promise<boolean> {
@@ -892,10 +1300,19 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   }
 
   async function cleanupOnQuit(): Promise<void> {
+    if (powerListening) {
+      powerMonitor.removeListener('suspend', onSuspend)
+      powerMonitor.removeListener('resume', onResume)
+      powerListening = false
+    }
     for (const timer of idleTimers.values()) clearTimeout(timer)
     idleTimers.clear()
     if (statusTimer) clearTimeout(statusTimer)
     statusTimer = null
+    for (const tracker of trackers.values()) tracker.dispose()
+    trackers.clear()
+    injector.disposeAll()
+    markers.clear()
     snapshots.clear()
     await bridge.disconnect()
   }
@@ -905,6 +1322,11 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     getStatus,
     focusAgentWindow,
     cleanupOnQuit,
+    handlePanelEvent,
+    getPageExecutionState(tabId: string): BrowserPageExecutionState {
+      const page = pageByTabId.get(tabId)
+      return page ? evaluator.getPageExecutionState(page) : 'idle'
+    },
   }
 }
 

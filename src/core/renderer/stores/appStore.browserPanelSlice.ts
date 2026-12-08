@@ -30,6 +30,7 @@ import type { AppState } from './appStore.types'
 export type BrowserPanelActionsSlice = Pick<
   AppState,
   | 'browserPanelVisible'
+  | 'browserPanelCardOpen'
   | 'browserPanelTabs'
   | 'browserPanelActiveTabId'
   | 'browserPanelHistory'
@@ -40,6 +41,8 @@ export type BrowserPanelActionsSlice = Pick<
   | 'browserPanelViewStates'
   | 'toggleBrowserPanel'
   | 'setBrowserPanelVisible'
+  | 'applyBrowserPanelCardState'
+  | 'syncBrowserPanelStoreFromStorage'
   | 'openBrowserUrlInPanel'
   | 'openBrowserPanelTab'
   | 'closeBrowserPanelTab'
@@ -94,6 +97,9 @@ function initialBrowserPanelActiveTabId(tabs: readonly BrowserPanelTab[], group:
 const initialTabs = initialBrowserPanelTabs()
 const initialGroup = initialBrowserPanelGroup(initialTabs)
 
+/** 卡片窗打开前的面板显隐：卡片收起时按它恢复，避免把用户原本开着的面板吞掉。 */
+let visibleBeforeBrowserCard = false
+
 /** 持久化唯一出口：任何改动 tab 列表的动作都从这里落盘，避免多处写盘不一致。 */
 function persistTabs(tabs: readonly BrowserPanelTab[], activeTabId: string | null): void {
   writeBrowserPanelTabs(tabs)
@@ -125,6 +131,7 @@ if (typeof window !== 'undefined') {
 
 export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPanelActionsSlice> = (set, get) => ({
   browserPanelVisible: false,
+  browserPanelCardOpen: false,
   browserPanelTabs: initialTabs,
   browserPanelActiveTabId: initialBrowserPanelActiveTabId(initialTabs, initialGroup),
   browserPanelHistory: readBrowserPanelHistory(),
@@ -167,6 +174,33 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
       return
     }
     set({ browserPanelVisible: visible })
+  },
+
+  applyBrowserPanelCardState: (event) => {
+    if (event.open) {
+      if (get().browserPanelCardOpen) return
+      visibleBeforeBrowserCard = get().browserPanelVisible
+      // 卡片是「同一台浏览器」的系统级顶层形态：应用内面板让位，视图由卡片窗接管。
+      set({ browserPanelCardOpen: true, browserPanelVisible: false })
+      return
+    }
+    if (!get().browserPanelCardOpen) return
+    set({ browserPanelCardOpen: false, browserPanelVisible: event.restoreVisible === true || visibleBeforeBrowserCard })
+    visibleBeforeBrowserCard = false
+  },
+
+  syncBrowserPanelStoreFromStorage: () => {
+    const tabs = readBrowserPanelTabs()
+    const savedGroup = readBrowserPanelGroup()
+    const group = savedGroup === 'user' || tabs.some((tab) => browserPanelTabGroup(tab) === savedGroup) ? savedGroup : 'user'
+    const savedActive = readBrowserPanelActiveTabId()
+    const activeTabId = savedActive && tabs.some((tab) => tab.id === savedActive && browserPanelTabGroup(tab) === group) ? savedActive : pickActiveInGroup(tabs, group, null)
+    const viewStates = get().browserPanelViewStates
+    const nextViewStates: AppState['browserPanelViewStates'] = {}
+    for (const tab of tabs) {
+      if (viewStates[tab.id]) nextViewStates[tab.id] = viewStates[tab.id]
+    }
+    set({ browserPanelTabs: tabs, browserPanelActiveTabId: activeTabId, browserPanelGroup: group, browserPanelHistory: readBrowserPanelHistory(), browserPanelViewStates: nextViewStates })
   },
 
   openBrowserUrlInPanel: (url, options) => {

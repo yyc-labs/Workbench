@@ -1,5 +1,5 @@
 import type { AgentCapabilityActionRequest, AgentCapabilityActionResult, AgentCapabilityCliPackageInfo, AgentCapabilityEnvOption, AgentCapabilityMatrixRequest, AgentCapabilityMatrixResult, AgentCapabilitySkillDocRequest, AgentCapabilitySkillDocResult } from './agentCapability/types'
-import type { BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelHost, BrowserPanelTabAddedEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelTabRemovedEvent, BrowserPanelViewState } from './browserPanel/types'
+import type { BrowserPanelCardStateEvent, BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelHost, BrowserPanelTabAddedEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelTabRemovedEvent, BrowserPanelViewState } from './browserPanel/types'
 import type { CalendarCheckResult, CalendarDay, DayInfo } from './calendar'
 import type { BackfillCodeSnapshotResult, CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotExportResult, CodeSnapshotGcResult, CodeSnapshotReadFallback, CodeSnapshotSummary, ProjectSnapshotStats } from './codeSnapshot/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from './runTasks'
@@ -326,6 +326,12 @@ export interface BrowserPanelElectronApi {
   beginBrowserPanelGuestDrag: (input: { tabId: string; drag: import('./browserPanel/guestDrag').BrowserPanelGuestDragState; viewport: import('./browserPanel/geometry').BrowserPanelViewport; host: BrowserPanelHost }) => void
   endBrowserPanelGuestDrag: (tabId: string) => void
   closeBrowserPanelView: (tabId: string) => Promise<boolean>
+  /** 收起顶层浏览器卡片窗（与应用内面板共用同一批浏览器视图）。 */
+  closeBrowserPanelCard: (options?: { restoreVisible?: boolean }) => Promise<boolean>
+  /** 当前卡片窗是否打开（渲染窗口重载后对齐状态）。 */
+  getBrowserPanelCardState: () => Promise<boolean>
+  /** 渲染窗口把 localStorage 里的卡片窗矩形回灌给主进程。 */
+  setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => Promise<boolean>
   listBrowserPanelTabs: () => Promise<BrowserPanelTabRecord[]>
 }
 
@@ -732,6 +738,10 @@ export interface SubscriptionElectronApi {
   onBrowserPanelTabRemoved: ElectronApiSubscription<BrowserPanelTabRemovedEvent>
   onBrowserPanelGuestGesture: ElectronApiSubscription<{ tabId: string; message: BrowserPanelGuestGestureMessage }>
   onBrowserPanelGuestShortcut: ElectronApiSubscription<{ tabId: string; message: BrowserPanelGuestShortcutMessage }>
+  /** 顶层浏览器卡片窗开关状态（主窗口据此让位/恢复应用内面板）。 */
+  onBrowserPanelCardState: ElectronApiSubscription<BrowserPanelCardStateEvent>
+  /** 卡片窗移动/缩放后的矩形：renderer 收到后写 localStorage（主进程读不到）。 */
+  onBrowserPanelCardBounds: ElectronApiSubscription<BrowserPanelGuestRect>
   onApprovalEvent: ElectronApiSubscription<import('./approval/types').ApprovalEvent>
   onApprovalOpenThread: ElectronApiSubscription<import('./localAgent/types').LocalAgentOpenThreadRequest>
   onTranscriptImported: ElectronApiSubscription<TranscriptImportedEvent>

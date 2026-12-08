@@ -21,6 +21,10 @@ export function createBrowserPanelInvokeApi() {
       ipcRenderer.send(IPC.BROWSER_PANEL_GUEST_DRAG_END, { tabId })
     },
     closeBrowserPanelView: (tabId: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CLOSE, { tabId }) as Promise<boolean>,
+    closeBrowserPanelCard: (options?: { restoreVisible?: boolean }) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_CLOSE, options ?? {}) as Promise<boolean>,
+    getBrowserPanelCardState: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_STATE_QUERY) as Promise<boolean>,
+    /** 渲染窗口把 localStorage 里的卡片窗矩形回灌给主进程（下次创建窗口时还原）。 */
+    setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_SET_STORED_BOUNDS, bounds) as Promise<boolean>,
     listBrowserPanelTabs: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_LIST_TABS) as Promise<BrowserPanelTabRecord[]>,
   }
 }

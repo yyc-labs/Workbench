@@ -1,0 +1,94 @@
+import { useCallback, useEffect, useState } from 'react'
+import { resolveTheme } from './app/windowTitle'
+import { BrowserPanel } from './components/browser-panel/BrowserPanel'
+import { useI18n } from './i18n'
+import { subscribeBrowserPanelStorage, writeBrowserCardBounds } from './lib/browserPanelStorage'
+import { useAppStore } from './stores/appStore'
+
+/**
+ * 顶层浏览器卡片窗的渲染入口（独立置顶 BrowserWindow，hash = #browser-card）。
+ *
+ * 复用应用内 Ctrl+B 的同一个 BrowserPanel：标签/登录态/WebContentsView 都由主进程
+ * browser-panel-service 持有，这里只是另一个宿主（host = 'card'）。窗口自身不换页，
+ * 收起时只把面板设为不可见，下次唤起原样恢复。
+ */
+
+function BrowserCardBootstrap() {
+  const theme = useAppStore((s) => s.config.theme)
+  const loadConfig = useAppStore((s) => s.loadConfig)
+  const { locale } = useI18n()
+
+  useEffect(() => {
+    void loadConfig().catch((error) => console.warn('[browser-card] load config failed', error))
+  }, [loadConfig])
+
+  useEffect(() => {
+    const applyTheme = () => {
+      const nextTheme = resolveTheme(theme)
+      document.documentElement.setAttribute('data-theme-mode', theme)
+      document.documentElement.setAttribute('data-theme', nextTheme)
+      document.documentElement.style.colorScheme = nextTheme
+      document.documentElement.style.backgroundColor = nextTheme === 'dark' ? '#09090b' : '#f5f7fb'
+    }
+    applyTheme()
+    if (theme !== 'system') return
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const onSystemThemeChange = () => applyTheme()
+    media.addEventListener('change', onSystemThemeChange)
+    return () => media.removeEventListener('change', onSystemThemeChange)
+  }, [theme])
+
+  useEffect(() => {
+    document.documentElement.lang = locale
+  }, [locale])
+
+  return null
+}
+
+function BrowserCardEvents({ onCardState }: { onCardState: (open: boolean) => void }) {
+  useEffect(() => {
+    const store = () => useAppStore.getState()
+    const disposeState = window.electronAPI.onBrowserPanelState((state) => store().applyBrowserPanelViewState(state))
+    const disposeAdded = window.electronAPI.onBrowserPanelTabAdded(({ tab }) => store().upsertBrowserPanelTabRecord(tab))
+    const disposeRemoved = window.electronAPI.onBrowserPanelTabRemoved(({ tabId }) => store().removeBrowserPanelTabRecord(tabId))
+    const disposeCard = window.electronAPI.onBrowserPanelCardState(({ open }) => onCardState(open))
+    // 窗口移动/缩放后的矩形落 localStorage（主窗口销毁时这里仍能把位置记住）。
+    const disposeCardBounds = window.electronAPI.onBrowserPanelCardBounds((bounds) => writeBrowserCardBounds(bounds))
+    // 与应用内面板共享 localStorage：标签/分组/最近访问在另一个窗口改动后重新读入。
+    const disposeStorage = subscribeBrowserPanelStorage(() => store().syncBrowserPanelStoreFromStorage())
+    return () => {
+      disposeState()
+      disposeAdded()
+      disposeRemoved()
+      disposeCard()
+      disposeCardBounds()
+      disposeStorage()
+    }
+  }, [onCardState])
+  return null
+}
+
+export function BrowserCardApp() {
+  // 先按“未打开”挂载：窗口是首次唤起时才创建的，renderer 加载可能晚于一次快速收起，
+  // 挂载后向主进程问一次真实状态，避免默认可见把视图抢进已经藏起来的窗口。
+  const [open, setOpen] = useState(false)
+  const handleCardState = useCallback((next: boolean) => setOpen(next), [])
+  const closeCard = useCallback(() => {
+    void window.electronAPI.closeBrowserPanelCard().catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    void window.electronAPI
+      .getBrowserPanelCardState()
+      .then((isOpen) => setOpen(isOpen))
+      .catch(() => undefined)
+  }, [])
+
+  return (
+    <div className="browser-card-window">
+      <BrowserCardBootstrap />
+      <BrowserCardEvents onCardState={handleCardState} />
+      <BrowserPanel detached projectId="" visible={open} mode="floating" onClose={closeCard} />
+    </div>
+  )
+}

@@ -1,4 +1,4 @@
-import { StrictMode, type ComponentType } from 'react'
+import { type ComponentType, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '@fontsource/jetbrains-mono/400.css'
 import '@fontsource/jetbrains-mono/500.css'
@@ -23,6 +23,8 @@ async function loadRootComponent(): Promise<ComponentType> {
       return (await import('./TrayPanelApp')).TrayPanelApp
     case '#transcript-capture':
       return (await import('./TranscriptCaptureApp')).TranscriptCaptureApp
+    case '#browser-card':
+      return (await import('./BrowserCardApp')).BrowserCardApp
     case '#browser-screenshot':
       return (await import('./BrowserScreenshotCaptureApp')).BrowserScreenshotCaptureApp
     case '#browser-screenshot-viewer':

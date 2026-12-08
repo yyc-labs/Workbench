@@ -13,18 +13,35 @@ if (!parentPort) {
 }
 
 let runtime: ProjectRuntime | null = null
-const pendingAppToolCalls = new Map<string, { resolve: (result: LocalAgentAppToolResult) => void }>()
+const pendingAppToolCalls = new Map<string, { resolve: (result: LocalAgentAppToolResult) => void; cleanup: () => void }>()
 const pendingCommandCalls = new Map<string, (result: LocalAgentRunCommandResult) => void>()
 
 function post(message: LocalAgentWorkerToMain): void {
   parentPort?.postMessage(message)
 }
 
-/** app 工具在主进程执行：发请求并等待结果；带上调用方 run/thread、浏览器 scope 与子代理标记，供并发运行归属与能力隔离。 */
-function callAppTool(name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string; subagent?: boolean }): Promise<LocalAgentAppToolResult> {
+/** app 工具在主进程执行：发请求并等待结果；取消时立即回 CANCELLED 并通知主进程停止执行。 */
+function callAppTool(name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string; subagent?: boolean }, signal?: AbortSignal): Promise<LocalAgentAppToolResult> {
   return new Promise<LocalAgentAppToolResult>((resolve) => {
     const callId = randomUUID()
-    pendingAppToolCalls.set(callId, { resolve })
+    const cancelledResult = (): LocalAgentAppToolResult => ({ ok: false, summary: 'App tool call was cancelled.', error: 'cancelled', code: 'CANCELLED' })
+    const cleanup = (): void => {
+      signal?.removeEventListener('abort', onAbort)
+      pendingAppToolCalls.delete(callId)
+    }
+    const onAbort = (): void => {
+      if (!pendingAppToolCalls.has(callId)) return
+      cleanup()
+      post({ type: 'app-tool-cancel', callId })
+      resolve(cancelledResult())
+    }
+    if (signal?.aborted) {
+      post({ type: 'app-tool-cancel', callId })
+      resolve(cancelledResult())
+      return
+    }
+    pendingAppToolCalls.set(callId, { resolve, cleanup })
+    signal?.addEventListener('abort', onAbort, { once: true })
     post({ type: 'app-tool-call', callId, runId: context.runId, threadId: context.threadId, ...(context.browserScopeId ? { browserScopeId: context.browserScopeId } : {}), ...(context.subagent ? { subagent: true } : {}), name, args })
   })
 }
@@ -32,13 +49,14 @@ function callAppTool(name: string, args: Record<string, unknown>, context: { run
 function settleAppToolCall(callId: string, result: LocalAgentAppToolResult): void {
   const pending = pendingAppToolCalls.get(callId)
   if (!pending) return
-  pendingAppToolCalls.delete(callId)
+  pending.cleanup()
   pending.resolve(result)
 }
 
 function rejectPendingAppToolCalls(): void {
   for (const [callId, pending] of pendingAppToolCalls) {
     pending.resolve({ ok: false, summary: 'App tool call was cancelled.', error: 'cancelled', code: 'CANCELLED' })
+    pending.cleanup()
     pendingAppToolCalls.delete(callId)
   }
 }

@@ -1,7 +1,7 @@
 /** 公共审批通道：任何需要用户确认的动作都经主进程统一广播给窗口并回收决定。 */
 export type ApprovalSource = 'local-agent' | 'app-tool' | 'cli'
 
-export type ApprovalKind = 'command' | 'question' | 'file-write' | 'browser-tab'
+export type ApprovalKind = 'command' | 'question' | 'file-write' | 'browser-tab' | 'browser-download'
 
 export interface ApprovalContext {
   projectId?: string
@@ -15,8 +15,10 @@ export interface ApprovalContext {
   subagent?: { callId: string; goal: string; depth: number }
   /** kind='browser-tab'：Agent 想访问非本 scope 的标签页。 */
   browserTab?: { title: string; url: string; origin: string; owner: 'user' | 'agent' }
-  /** 浏览器多步操作的风险分级（L0–L3），界面用于警示。 */
-  browserAction?: { risk: 0 | 1 | 2 | 3; steps?: number }
+  /** 浏览器动作的风险分级（L0–L3），界面用于警示；页面脚本附带脚本正文供展开查看。 */
+  browserAction?: { risk: 0 | 1 | 2 | 3; action?: 'steps' | 'evaluate' | 'inject-css'; steps?: number; script?: string; scriptChars?: number; origin?: string; reasons?: string[] }
+  /** kind='browser-download'：Agent / 用户标签触发的下载落盘确认。 */
+  browserDownload?: { owner: 'user' | 'agent'; filename: string; url: string; origin: string; bytes?: number; targetPath: string; remainingBytes: number }
 }
 
 export interface ApprovalQuestion {

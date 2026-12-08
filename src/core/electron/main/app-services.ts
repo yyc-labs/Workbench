@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path, { dirname, join } from 'node:path'
@@ -32,6 +32,8 @@ import { createApprovalService } from './approval/approval-service'
 import { createBrowserAgentService } from './browser-agent/browser-agent-service'
 import { createBrowserAiService, createDefaultBrowserAiRepository } from './browser-ai/browserAiService'
 import { createBrowserPanelService } from './browser-panel/browser-panel-service'
+import { createBrowserRuntimeHost } from './browser-runtime/host'
+import { createBrowserRuntimeShutdown } from './browser-runtime/shutdown'
 import { createCalendarService, readBuiltinYearCalendar } from './calendar/calendar-service'
 import { createCalendarUpdater } from './calendar/calendar-updater'
 import { createCodeSnapshotService } from './code-snapshot/codeSnapshotService'
@@ -187,6 +189,14 @@ export function createAppServices(options: AppServicesOptions) {
     },
   })
   // 内置浏览器视图服务：面板、Agent 右 rail 与 Agent 工具共用同一批 WebContentsView。
+  const localAgentConfigNow = () => normalizeLocalAgentConfig(options.loadConfig().localAgent ?? DEFAULT_LOCAL_AGENT_CONFIG)
+  // Agent 视图的独立运行宿主：屏幕外、固定视口，不随主窗口/面板布局销毁。
+  let browserAgentHealthRef: { getPageExecutionState: (tabId: string) => import('../../shared/browserAgent/types').BrowserPageExecutionState } | null = null
+  const browserRuntimeHost = createBrowserRuntimeHost({
+    getViewport: () => normalizeLocalAgentBrowserConfig(options.loadConfig().localAgent?.browser).runtimeViewport,
+    getPageExecutionState: (tabId) => browserAgentHealthRef?.getPageExecutionState(tabId) ?? 'idle',
+  })
+  const browserRuntimeShutdown = createBrowserRuntimeShutdown(browserRuntimeHost)
   const browserPanelService = createBrowserPanelService({
     getMainWindow: options.getMainWindow,
     emitToRenderers: (channel, payload) => {
@@ -194,12 +204,53 @@ export function createAppServices(options: AppServicesOptions) {
         if (!view.isDestroyed()) view.webContents.send(channel, payload)
       }
     },
+    runtimeHost: browserRuntimeHost,
+    getProjectPath: (projectId) => {
+      if (!projectId) return null
+      return options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)?.path ?? null
+    },
+    getDownloadDir: (record) => {
+      if (record.owner !== 'agent' || !record.projectId) return null
+      const threadId = record.threadId || record.scopeId || 'default'
+      const dir = join(options.getLocalAgentDataRoot(), 'threads', record.projectId, threadId, 'downloads', record.id)
+      try {
+        mkdirSync(dir, { recursive: true })
+      } catch {
+        return null
+      }
+      return dir
+    },
+    getUserDownloadsDir: () => app.getPath('downloads'),
+    isDownloadApprovalRequired: () => localAgentConfigNow().commandPolicy === 'ask',
+    approveDownload: async (input) => {
+      const decision = await approvalService.request({
+        source: 'app-tool',
+        kind: 'browser-download',
+        command: input.filename,
+        cwd: dirname(input.targetPath),
+        timeoutSec: 0,
+        context: {
+          ...(input.record.projectId ? { projectId: input.record.projectId } : {}),
+          ...(input.record.threadId ? { threadId: input.record.threadId } : {}),
+          browserDownload: {
+            owner: input.record.owner,
+            filename: input.filename,
+            url: input.url,
+            origin: input.origin,
+            ...(input.bytes !== undefined ? { bytes: input.bytes } : {}),
+            targetPath: input.targetPath,
+            remainingBytes: input.remainingBytes,
+          },
+        },
+      })
+      return decision.approved
+    },
   })
   // 内置 Agent 浏览器：接管应用自身的 WebContentsView（CDP 桥），不再 spawn 外部 Edge。
-  const localAgentConfigNow = () => normalizeLocalAgentConfig(options.loadConfig().localAgent ?? DEFAULT_LOCAL_AGENT_CONFIG)
   const browserAgentService = createBrowserAgentService({
     panel: browserPanelService,
     approvals: approvalService,
+    runtimeHost: browserRuntimeHost,
     getConfig: () => normalizeLocalAgentBrowserConfig(options.loadConfig().localAgent?.browser),
     getCommandPolicy: () => localAgentConfigNow().commandPolicy,
     getRemoteDebuggingPort: options.getRemoteDebuggingPort,
@@ -213,6 +264,8 @@ export function createAppServices(options: AppServicesOptions) {
       }
     },
   })
+  browserAgentHealthRef = browserAgentService
+  browserPanelService.onTabEvent((event) => browserAgentService.handlePanelEvent(event))
   const packagedLocalAgentWorkerPath = join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'localAgentWorker.js')
   // Agent shell pool: persistent pwsh/WSL shells in the main process. Slots are
   // mirrored into the terminal collection; the worker only proxies commands.
@@ -619,6 +672,8 @@ export function createAppServices(options: AppServicesOptions) {
     aiConnectionService,
     approvalService,
     browserPanelService,
+    browserRuntimeHost,
+    browserRuntimeShutdown,
     shellPool,
     localAgentService,
     browserAgentService,

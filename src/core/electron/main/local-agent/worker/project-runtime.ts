@@ -29,8 +29,8 @@ import { sha256Text } from '../path-utils'
 import type { LocalAgentAppToolResult, LocalAgentAskUserOutcome, LocalAgentImageLimitUpdate, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest } from '../protocol'
 import { type LocalAgentSubagentRequest, type LocalAgentSubagentResult, runLocalAgentLoop } from '../react-loop'
 import { createLocalAgentRunRepository } from '../run-repository'
-import { buildLocalAgentProjectContext, buildLocalAgentSystemPrompt } from '../system-prompt'
 import { buildLocalAgentSubagentPrompt } from '../subagent-prompt'
+import { buildLocalAgentProjectContext, buildLocalAgentSystemPrompt } from '../system-prompt'
 import type { OpenAiToolDefinition } from '../tools/specs'
 
 const MAX_PROMPT_CHARS = 20_000
@@ -92,7 +92,7 @@ export interface ProjectRuntimeOptions {
   emitEvent: (event: LocalAgentRunEvent) => void
   postApproval: (approval: ApprovalRequest) => void
   /** 转发给主进程执行 app 工具（需求/转录/Git 服务在 main）；并发运行下按调用方 run 归属。 */
-  callAppTool: (name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string; subagent?: boolean }) => Promise<LocalAgentAppToolResult>
+  callAppTool: (name: string, args: Record<string, unknown>, context: { runId: string; threadId: string; browserScopeId?: string; subagent?: boolean }, signal?: AbortSignal) => Promise<LocalAgentAppToolResult>
   /** 转发给主进程执行已审批命令（shell pool，一次性 runner 兜底）。 */
   runCommand: (request: LocalAgentRunCommandRequest, signal: AbortSignal) => Promise<LocalAgentRunCommandResult>
   /** auto 模式的思考回传被端点拒收：告知主进程把这个模型改成合并并落盘（worker 不写配置）。 */
@@ -181,6 +181,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       retry: normalizeLocalAgentRetryConfig(request.retry ?? DEFAULT_LOCAL_AGENT_RETRY_CONFIG),
       runtimeSettings: request.runtimeSettings ?? {
         browserEnabled: request.browserEnabled === true,
+        pageScript: request.browserPageScript === true,
         maxSubagentDepth: DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
         runTaskToolMode: DEFAULT_LOCAL_AGENT_RUN_TASK_TOOL_MODE,
       },
@@ -507,12 +508,17 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           const onAbort = () => reject(new Error('cancelled'))
           run.abort.signal.addEventListener('abort', onAbort, { once: true })
           options
-            .callAppTool(name, args, {
-              runId,
-              threadId: run.summary.threadId ?? runId,
-              ...(scope.browserScopeId ? { browserScopeId: scope.browserScopeId } : {}),
-              ...(scope.subagent ? { subagent: true } : {}),
-            })
+            .callAppTool(
+              name,
+              args,
+              {
+                runId,
+                threadId: run.summary.threadId ?? runId,
+                ...(scope.browserScopeId ? { browserScopeId: scope.browserScopeId } : {}),
+                ...(scope.subagent ? { subagent: true } : {}),
+              },
+              run.abort.signal,
+            )
             .then(resolve, reject)
             .finally(() => run.abort.signal.removeEventListener('abort', onAbort))
         })
@@ -564,6 +570,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         shellLabel,
         supportsVision: childModel.supportsVision === true,
         browserEnabled: settings.browserEnabled,
+        pageScript: settings.pageScript,
       })
       // ask_user 不从子代理前缀里摘：摘了子代理前缀就必然与父对话不同，缓存全废。改为保留定义与提示词规则，
       // 靠 loop 的 allowAskUser: false 在执行层拒绝（react-loop 返回 REJECTED，模型改走最终报告）。
@@ -720,6 +727,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         shellLabel,
         supportsVision: request.model.supportsVision === true,
         browserEnabled: request.browserEnabled === true,
+        pageScript: request.browserPageScript === true,
       })
       const plan = request.systemPromptPlan
       let systemPrompt = ''
@@ -761,6 +769,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
                 shellLabel,
                 supportsVision: group.supportsVision,
                 browserEnabled: group.browserEnabled,
+                pageScript: group.pageScript,
                 allowSubagent,
                 createdAt: Date.now(),
               },

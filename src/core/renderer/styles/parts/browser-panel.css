@@ -41,6 +41,40 @@
   background: var(--color-card-solid);
 }
 
+/* 顶层卡片窗（独立置顶 BrowserWindow）：面板铺满窗口，无圆角/边框/阴影；
+   头部兼作窗口拖动区（按钮/输入保持可点）。 */
+.browser-panel.is-card {
+  position: relative;
+  z-index: auto;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: var(--color-card-solid);
+}
+
+.browser-panel.is-card .browser-panel-header {
+  border-radius: 0;
+  -webkit-app-region: drag;
+}
+
+.browser-panel.is-card .browser-panel-header button,
+.browser-panel.is-card .browser-panel-header input {
+  -webkit-app-region: no-drag;
+}
+
+/* 卡片窗的拖动抓手：header 整条已是窗口拖动区，这里提供显式可见的入口。 */
+.browser-panel.is-card .browser-panel-card-drag {
+  -webkit-app-region: drag;
+}
+
+.browser-card-window {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: hidden;
+  background: var(--color-card-solid);
+}
+
 .browser-panel.is-embedded .browser-panel-header {
   border-radius: 0;
 }

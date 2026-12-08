@@ -359,6 +359,7 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
       threadId: input.threadId,
       runId: input.runId,
       ...(input.browserScopeId ? { scopeId: input.browserScopeId } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
     })
     return {
       ok: outcome.ok,

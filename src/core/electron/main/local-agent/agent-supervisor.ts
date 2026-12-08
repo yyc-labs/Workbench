@@ -4,7 +4,7 @@ import type { LocalAgentRunInterruption } from '../../../shared/localAgent/runLi
 import type { LocalAgentCommandPolicySnapshot, LocalAgentInterjectionInput, LocalAgentLifecycleHookEvent, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentRuntimeSettings, LocalAgentStartRunResult } from '../../../shared/localAgent/types'
 import type { ApprovalService } from '../approval/approval-service'
 import { resolveSkillsRoot } from '../skill/skills-root'
-import type { LocalAgentAppToolExecutor, LocalAgentImageLimitUpdate, LocalAgentMainToWorker, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest, LocalAgentWorkerToMain } from './protocol'
+import type { LocalAgentAppToolExecutor, LocalAgentAppToolResult, LocalAgentImageLimitUpdate, LocalAgentMainToWorker, LocalAgentRunCommandRequest, LocalAgentRunCommandResult, LocalAgentWorkerStartRequest, LocalAgentWorkerToMain } from './protocol'
 
 const READY_TIMEOUT_MS = 15_000
 const START_TIMEOUT_MS = 20_000
@@ -35,6 +35,8 @@ type WorkerHandle = {
   forcedInterruption: LocalAgentRunInterruption | null
   /** In-flight run_command executions (AbortController per call, tagged by run). */
   commands: Map<string, { runId: string; controller: AbortController }>
+  /** In-flight app tool executions (browser waits/scripts): worker cancel must stop them for real. */
+  appToolCalls: Map<string, { runId: string; controller: AbortController }>
   /** In-flight steer acknowledgements: requestId -> resolve. */
   steers: Map<string, (result: { accepted: boolean; reason?: string; messageId?: string }) => void>
   /** worker 启动窗口内到达的策略更新：start-result 后补发，避免启动瞬间的切换丢失。 */
@@ -147,6 +149,12 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
           const runId = message.event.runId
           const released = handle.runs.delete(runId)
           handle.lastFinalRunId = runId
+          // 终态：停止该 run 仍在执行的 app 工具（浏览器等待/脚本立刻取消）。
+          for (const [callId, entry] of handle.appToolCalls) {
+            if (entry.runId !== runId) continue
+            handle.appToolCalls.delete(callId)
+            entry.controller.abort()
+          }
           // 只回收该 run 的挂起审批；其他并发 run 的审批卡必须保留。
           for (const [approvalId, approval] of handle.approvals) {
             if (approval.context?.runId !== runId) continue
@@ -170,6 +178,18 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
         return
       case 'app-tool-call': {
         const { callId, runId, threadId, browserScopeId, subagent, name, args } = message
+        const controller = new AbortController()
+        handle.appToolCalls.set(callId, { runId, controller })
+        const settle = (result: LocalAgentAppToolResult): void => {
+          // worker 已取消：迟迟才到达的结果不再回包。
+          if (!handle.appToolCalls.has(callId)) return
+          handle.appToolCalls.delete(callId)
+          try {
+            handle.child.postMessage({ type: 'app-tool-result', callId, result } satisfies LocalAgentMainToWorker)
+          } catch {
+            // worker 已退出：结果无人接收。
+          }
+        }
         void dependencies.appTools
           .execute({
             projectId: handle.projectId,
@@ -180,22 +200,20 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
             ...(subagent ? { subagent: true } : {}),
             name,
             args,
+            signal: controller.signal,
           })
-          .then((result) => {
-            try {
-              handle.child.postMessage({ type: 'app-tool-result', callId, result } satisfies LocalAgentMainToWorker)
-            } catch {
-              // worker 已退出：结果无人接收。
-            }
-          })
+          .then((result) => settle(result))
           .catch((error) => {
-            const result = { ok: false, summary: 'App tool failed.', error: error instanceof Error ? error.message : String(error), code: 'APP_TOOL_FAILED' }
-            try {
-              handle.child.postMessage({ type: 'app-tool-result', callId, result } satisfies LocalAgentMainToWorker)
-            } catch {
-              // worker 已退出：结果无人接收。
-            }
+            settle({ ok: false, summary: 'App tool failed.', error: error instanceof Error ? error.message : String(error), code: controller.signal.aborted ? 'CANCELLED' : 'APP_TOOL_FAILED' })
           })
+        return
+      }
+      case 'app-tool-cancel': {
+        const pending = handle.appToolCalls.get(message.callId)
+        if (pending) {
+          handle.appToolCalls.delete(message.callId)
+          pending.controller.abort()
+        }
         return
       }
       case 'approval-request': {
@@ -312,6 +330,8 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     handle.approvals.clear()
     for (const entry of handle.commands.values()) entry.controller.abort()
     handle.commands.clear()
+    for (const entry of handle.appToolCalls.values()) entry.controller.abort()
+    handle.appToolCalls.clear()
     for (const settle of handle.steers.values()) settle({ accepted: false, reason: 'no-worker' })
     handle.steers.clear()
     dependencies.releaseShells?.(handle.projectId)
@@ -345,6 +365,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       expectedExit: false,
       forcedInterruption: null,
       commands: new Map(),
+      appToolCalls: new Map(),
       steers: new Map(),
       pendingPolicy: null,
       pendingRetry: null,
@@ -468,6 +489,11 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
     // 只中止这条 run 发起的命令，其他并发 run 的命令继续执行。
     for (const entry of handle.commands.values()) {
       if (entry.runId === runId) entry.controller.abort()
+    }
+    for (const [callId, entry] of handle.appToolCalls) {
+      if (entry.runId !== runId) continue
+      handle.appToolCalls.delete(callId)
+      entry.controller.abort()
     }
     try {
       handle.child.postMessage({ type: 'cancel', runId } satisfies LocalAgentMainToWorker)

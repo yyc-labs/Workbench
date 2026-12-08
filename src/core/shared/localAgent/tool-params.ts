@@ -51,7 +51,9 @@ const TOOL_PARAM_ORDER: Record<string, readonly string[]> = {
   browser_select_option: ['ref', 'values'],
   browser_hover: ['ref'],
   browser_scroll: ['direction', 'amount'],
-  browser_wait_for: ['text', 'ref', 'loadState', 'timeoutMs'],
+  browser_wait_for: ['conditions', 'match', 'actionId', 'timeoutMs', 'text', 'ref', 'loadState'],
+  browser_evaluate: ['description', 'script', 'timeoutMs'],
+  browser_inject_css: ['scope', 'styleId', 'remove', 'description'],
   browser_screenshot: ['ref', 'fullPage'],
   browser_tabs: ['action', 'tabId', 'url'],
   browser_close: [],
@@ -84,10 +86,73 @@ function clipValue(text: string): string | null {
   return text.length > MAX_VALUE_CHARS ? `${text.slice(0, MAX_VALUE_CHARS - 1)}…` : text
 }
 
+/** 等待条件压成一行短标签（textStable / element:hidden …），时间线不展示完整条件 JSON。 */
+function summarizeWaitCondition(condition: unknown): string {
+  if (!condition || typeof condition !== 'object' || Array.isArray(condition)) return ''
+  const record = condition as Record<string, unknown>
+  const type = typeof record.type === 'string' ? record.type : ''
+  if (!type) return ''
+  switch (type) {
+    case 'element':
+      return `element${typeof record.state === 'string' ? `:${record.state}` : ''}`
+    case 'text':
+      return `text${typeof record.match === 'string' ? `:${record.match}` : ''}`
+    case 'textLength':
+      return 'textLength'
+    case 'textStable':
+      return 'textStable'
+    case 'domQuiet':
+      return 'domQuiet'
+    case 'networkQuiet':
+      return 'networkQuiet'
+    case 'websocketQuiet':
+      return 'websocketQuiet'
+    case 'url':
+      return `url${typeof record.match === 'string' ? `:${record.match}` : ''}`
+    case 'loadState':
+      return `loadState${typeof record.state === 'string' ? `:${record.state}` : ''}`
+    case 'response':
+      return 'response'
+    case 'download':
+      return 'download'
+    case 'popup':
+      return 'popup'
+    default:
+      return type.slice(0, 24)
+  }
+}
+
+function summarizeWaitParams(record: Record<string, unknown>): LocalAgentToolParam[] {
+  const conditions = Array.isArray(record.conditions) ? record.conditions.map(summarizeWaitCondition).filter(Boolean) : []
+  const match = record.match === 'any' ? 'any' : 'all'
+  if (conditions.length > 0) {
+    return [{ name: 'conditions', value: clipValue(conditions.join(` ${match === 'any' ? '|' : '+'} `)) ?? conditions.join(' ') }]
+  }
+  // 旧参数（旧会话）：text / ref / loadState。
+  const legacy = typeof record.text === 'string' ? `text:${record.text}` : typeof record.ref === 'string' ? `ref:${record.ref}` : typeof record.loadState === 'string' ? `loadState:${record.loadState}` : ''
+  return legacy ? [{ name: 'conditions', value: clipValue(legacy) ?? legacy }] : []
+}
+
 /** 把一次调用的参数压成最多 MAX_PARAMS 条摘要；第一条即目标。 */
 export function summarizeLocalAgentToolParams(name: string, args: unknown): LocalAgentToolParam[] {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return []
   const record = args as Record<string, unknown>
+  if (name === 'browser_wait_for') {
+    const summary = summarizeWaitParams(record)
+    if (summary.length > 0) return summary
+  }
+  if (name === 'browser_evaluate') {
+    const description = typeof record.description === 'string' ? record.description.replace(/\s+/g, ' ').trim() : ''
+    if (description) return [{ name: 'description', value: clipValue(description) ?? description }]
+    const script = typeof record.script === 'string' ? record.script.replace(/\s+/g, ' ').trim() : ''
+    if (script) return [{ name: 'script', value: clipValue(script) ?? script }]
+  }
+  if (name === 'browser_inject_css') {
+    const scope = record.scope === 'origin' ? 'origin' : 'tab'
+    const description = typeof record.description === 'string' ? record.description.replace(/\s+/g, ' ').trim() : ''
+    const label = record.remove === true ? 'remove' : description
+    return [{ name: 'scope', value: label ? `${scope} · ${label}` : scope }]
+  }
   const params: LocalAgentToolParam[] = []
   const used = new Set<string>()
   const push = (key: string) => {

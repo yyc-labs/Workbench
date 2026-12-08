@@ -79,6 +79,11 @@ export type RegisterIpcHandlersDependencies = {
   localAgentService: LocalAgentService
   browserAgentService: BrowserAgentService
   browserPanelService: BrowserPanelService
+  /** 收起顶层浏览器卡片窗（restoreVisible：顺手在主窗口展开应用内面板）。 */
+  closeBrowserCard: (options?: { restoreVisible?: boolean }) => void
+  isBrowserCardOpen: () => boolean
+  /** 卡片窗矩形持久化回灌（renderer localStorage → 主进程内存）。 */
+  setBrowserCardStoredBounds: (bounds: import('../../../shared/browserPanel/types').BrowserPanelGuestRect | null) => void
   shellPool: ShellPoolManager
   approvalService: ApprovalService
   /** 审批/提问的跳转：已开独立 Agents 窗口就送过去，否则导航主窗口。 */

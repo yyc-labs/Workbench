@@ -84,8 +84,8 @@ test('a tool with no displayable parameter returns nothing', () => {
 test('streamed partial arguments already expose the target', () => {
   // 已完成的字段先亮出来；还在写的那一段（字符串未闭合）等下一块。
   assert.deepEqual(extractStreamToolParams('run_command', '{"command":"git status","cwd":"src/co'), [{ name: 'command', value: 'git status' }])
-  assert.deepEqual(extractStreamToolParams('browser_wait_for', '{"text":"Sign in","timeoutMs":30'), [
-    { name: 'text', value: 'Sign in' },
+  assert.deepEqual(extractStreamToolParams('browser_wait_for', '{"match":"all","timeoutMs":30'), [
+    { name: 'match', value: 'all' },
     { name: 'timeoutMs', value: '30' },
   ])
   assert.deepEqual(extractStreamToolParams('read_file', '{"pa'), [])

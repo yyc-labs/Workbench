@@ -46,6 +46,7 @@ import { TranscriptCaptureController } from './transcript-capture-controller'
 import { type AppTrayController, createAppTray } from './tray'
 import { applyRendererV8HeapLimits } from './v8-heap-limits'
 import { pasteTextToActiveWindow, prewarmActiveWindowPaste } from './window/activeWindowPaste'
+import { createBrowserCardWindowController } from './window/browserCardWindow'
 import { APP_VIEW_WINDOW_TITLES, createAppViewWindow } from './window/createAppViewWindow'
 import { createBrowserScreenshotViewerWindow } from './window/createBrowserScreenshotViewerWindow'
 import { BROWSER_SCREENSHOT_DOCK_SIZE, BROWSER_SCREENSHOT_WINDOW_HEIGHT, BROWSER_SCREENSHOT_WINDOW_WIDTH, createBrowserScreenshotWindow } from './window/createBrowserScreenshotWindow'
@@ -175,6 +176,8 @@ const {
   aiConnectionService,
   approvalService,
   browserPanelService,
+  browserRuntimeHost,
+  browserRuntimeShutdown,
   shellPool,
   localAgentService,
   browserAgentService,
@@ -209,6 +212,22 @@ const runTaskService = new RunTaskService({
   emitRunTaskProgress,
   emitRunTaskConfigChanged,
   startInTerminal: (cwd, command) => openTerminalAtPath(cwd, bootCapability?.wslDistro || 'Ubuntu', command),
+})
+
+// 顶层浏览器卡片窗：固定快捷键唤起，与应用内 Ctrl+B 共用同一批浏览器视图（host = 'card'）。
+const browserCardWindowController = createBrowserCardWindowController({
+  getTheme: () => {
+    const config = loadConfig()
+    return { theme: config.theme, shouldUseDarkColors: nativeTheme.shouldUseDarkColors }
+  },
+  broadcast: (channel, payload) => {
+    for (const view of BrowserWindow.getAllWindows()) {
+      if (!view.isDestroyed()) view.webContents.send(channel, payload)
+    }
+  },
+  isQuitting: () => isQuitting,
+  onWindowHidden: (win) => browserPanelService.hideForWindow(win),
+  onWindowClosed: (win) => browserPanelService.handleWindowDestroyed(win),
 })
 
 // .yworkbench/transcripts/*.md 落盘即重扫（项目文件是转录的权威来源），变化后推事件让列表刷新。
@@ -264,7 +283,13 @@ function createMainWindow(): void {
       mainWindow = null
       // 视图是窗口 contentView 的子原生视图：窗口销毁时一起回收，标签记录留待下次重建。
       if (window) browserPanelService.handleWindowDestroyed(window)
+      // 主窗口销毁后卡片窗不再有可回归的宿主：一并收起（隐藏卡片会让 window-all-closed 永远不触发）。
+      browserCardWindowController.destroy()
       if (shouldUseTrayLifecycle && !isQuitting && loadConfig().closeWindowBehavior === 'quit') {
+        app.quit()
+      }
+      // 非 Windows（无托盘生命周期）关闭主窗口即退出：屏幕外宿主窗口会让 window-all-closed 永远不触发。
+      if (!shouldUseTrayLifecycle && !isQuitting && process.platform !== 'darwin') {
         app.quit()
       }
     },
@@ -274,6 +299,20 @@ function createMainWindow(): void {
 
   // 隐藏/被遮挡时让 Chromium 真正节流 renderer 的定时器与合成（默认值，显式声明避免后续改动踩回去）。
   mainWindow.webContents.setBackgroundThrottling(true)
+
+  // Agent 视图的家是独立运行宿主：主窗口最小化/收起/关闭前先 park 回去，避免随窗口销毁或零视口。
+  mainWindow.on('minimize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) browserPanelService.handleWindowClosing(mainWindow)
+  })
+  mainWindow.on('hide', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) browserPanelService.handleWindowClosing(mainWindow)
+  })
+  mainWindow.on('close', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) browserPanelService.handleWindowClosing(mainWindow)
+  })
+  mainWindow.on('show', () => {
+    browserRuntimeHost.recover()
+  })
 
   // 审批/提问触发的任务栏闪烁在窗口获得焦点后停止（Windows 一般会自动停，这里显式兜底）。
   mainWindow.on('focus', () => {
@@ -909,6 +948,7 @@ const handleBeforeQuit = async (e: { preventDefault: () => void }) => {
     { name: 'local-agent', run: () => localAgentService.dispose() },
     { name: 'browser-agent', run: () => browserAgentService.cleanupOnQuit() },
     { name: 'browser-panel', run: () => browserPanelService.dispose() },
+    { name: 'browser-runtime', run: async () => browserRuntimeShutdown.shutdown() },
     { name: 'shell-pool', run: () => shellPool.disposeAll() },
     { name: 'process-manager', run: () => processManager?.stopAllImmediate() },
     { name: 'agent-hooks', run: () => agentHookGateway.stop() },
@@ -967,9 +1007,12 @@ registerAppLifecycle(app, {
     projectTreeWatcher.stopAll()
   },
   onActivate: () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    const hasAppWindow = BrowserWindow.getAllWindows().some((window) => !(window as unknown as { __wbRuntimeHost?: boolean }).__wbRuntimeHost)
+    if (!hasAppWindow) {
       createMainWindow()
     }
+    // macOS 隐藏应用会连带隐藏屏幕外宿主：回到前台时把宿主拉回 visible（对用户无感）。
+    browserRuntimeHost.recover()
   },
   onWindowAllClosed: () => {
     if (process.platform !== 'darwin') {
@@ -1073,6 +1116,9 @@ app.whenReady().then(async () => {
               localAgentService,
               browserAgentService,
               browserPanelService,
+              closeBrowserCard: (options) => browserCardWindowController.close(options),
+              isBrowserCardOpen: () => browserCardWindowController.isOpen(),
+              setBrowserCardStoredBounds: (bounds) => browserCardWindowController.setStoredBounds(bounds),
               approvalService,
               shellPool,
               aiGatewayService,
@@ -1157,7 +1203,7 @@ app.whenReady().then(async () => {
   }
 
   syncWindowsLaunchOnLogin(bootConfig)
-  registerGlobalShortcuts(sendGlobalHomeShortcut, sendGlobalThemeShortcut, sendGlobalTranscriptCaptureShortcut, sendGlobalBrowserScreenshotShortcut, sendGlobalYworkbenchHelpShortcut)
+  registerGlobalShortcuts(sendGlobalHomeShortcut, sendGlobalThemeShortcut, sendGlobalTranscriptCaptureShortcut, sendGlobalBrowserScreenshotShortcut, sendGlobalYworkbenchHelpShortcut, () => browserCardWindowController.toggle())
   prewarmActiveWindowPaste()
   agentHookGateway.start()
   void aiGatewayService.start(false).catch((error) => {

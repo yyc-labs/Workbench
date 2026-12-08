@@ -247,6 +247,12 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
           descriptionKey: 'settings.shortcuts.items.globalYworkbenchHelp.description',
         },
         {
+          id: 'global-browser-card',
+          trigger: 'Ctrl+Alt+Win+Space / ⌃⌥⌘Space',
+          titleKey: 'settings.shortcuts.items.globalBrowserCard.title',
+          descriptionKey: 'settings.shortcuts.items.globalBrowserCard.description',
+        },
+        {
           id: 'global-recent',
           trigger: 'Ctrl/Cmd+Shift+P',
           titleKey: 'settings.shortcuts.items.globalRecent.title',

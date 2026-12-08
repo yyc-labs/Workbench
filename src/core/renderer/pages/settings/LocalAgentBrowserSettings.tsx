@@ -1,7 +1,7 @@
 import { ShieldCheck, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { LocalAgentBrowserConfig, LocalAgentBrowserStatus } from '../../../shared/browserAgent/types'
-import { MAX_BROWSER_IDLE_CLOSE_MINUTES, MAX_BROWSER_SCREENSHOT_QUALITY, MAX_BROWSER_TABS_PER_THREAD } from '../../../shared/browserAgent/types'
+import { MAX_BROWSER_IDLE_CLOSE_MINUTES, MAX_BROWSER_RUNTIME_VIEWPORT_HEIGHT, MAX_BROWSER_RUNTIME_VIEWPORT_WIDTH, MAX_BROWSER_SCREENSHOT_QUALITY, MAX_BROWSER_TABS_PER_THREAD, MIN_BROWSER_RUNTIME_VIEWPORT_HEIGHT, MIN_BROWSER_RUNTIME_VIEWPORT_WIDTH } from '../../../shared/browserAgent/types'
 import type { LocalAgentConfig } from '../../../shared/localAgent/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Checkbox } from '../../components/ui/checkbox'
@@ -28,6 +28,8 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
   const [idleDraft, setIdleDraft] = useState(String(browser.idleCloseMinutes))
   const [tabsDraft, setTabsDraft] = useState(String(browser.maxTabsPerThread))
   const [qualityDraft, setQualityDraft] = useState(String(browser.screenshotQuality))
+  const [viewportWidthDraft, setViewportWidthDraft] = useState(String(browser.runtimeViewport.width))
+  const [viewportHeightDraft, setViewportHeightDraft] = useState(String(browser.runtimeViewport.height))
 
   useEffect(() => {
     setAllowedText(browser.allowedOrigins.join('\n'))
@@ -44,6 +46,12 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
   useEffect(() => {
     setQualityDraft(String(browser.screenshotQuality))
   }, [browser.screenshotQuality])
+  useEffect(() => {
+    setViewportWidthDraft(String(browser.runtimeViewport.width))
+  }, [browser.runtimeViewport.width])
+  useEffect(() => {
+    setViewportHeightDraft(String(browser.runtimeViewport.height))
+  }, [browser.runtimeViewport.height])
 
   useEffect(() => {
     let disposed = false
@@ -92,7 +100,46 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
         </span>
       </div>
       <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserTrustedModeHint')}</span>
+      <label className="mt-2 inline-flex items-center gap-2 text-xs text-[color:var(--color-foreground)]">
+        <Checkbox checked={browser.pageScript} onChange={(event) => void update({ pageScript: event.target.checked })} />
+        {t('localAgent.settings.browserPageScript')}
+      </label>
+      <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserPageScriptHint')}</span>
       {browser.enabled && status && !status.connected ? <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-warning)]">{t('localAgent.settings.browserCdpRestartHint')}</span> : null}
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <label className="block">
+          <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.browserViewportWidth')}</span>
+          <Input
+            type="number"
+            min={MIN_BROWSER_RUNTIME_VIEWPORT_WIDTH}
+            max={MAX_BROWSER_RUNTIME_VIEWPORT_WIDTH}
+            value={viewportWidthDraft}
+            onChange={(event) => setViewportWidthDraft(event.target.value)}
+            onBlur={() => {
+              const next = Math.min(MAX_BROWSER_RUNTIME_VIEWPORT_WIDTH, Math.max(MIN_BROWSER_RUNTIME_VIEWPORT_WIDTH, Math.trunc(Number(viewportWidthDraft) || browser.runtimeViewport.width)))
+              setViewportWidthDraft(String(next))
+              if (next !== browser.runtimeViewport.width) void update({ runtimeViewport: { ...browser.runtimeViewport, width: next } })
+            }}
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.browserViewportHeight')}</span>
+          <Input
+            type="number"
+            min={MIN_BROWSER_RUNTIME_VIEWPORT_HEIGHT}
+            max={MAX_BROWSER_RUNTIME_VIEWPORT_HEIGHT}
+            value={viewportHeightDraft}
+            onChange={(event) => setViewportHeightDraft(event.target.value)}
+            onBlur={() => {
+              const next = Math.min(MAX_BROWSER_RUNTIME_VIEWPORT_HEIGHT, Math.max(MIN_BROWSER_RUNTIME_VIEWPORT_HEIGHT, Math.trunc(Number(viewportHeightDraft) || browser.runtimeViewport.height)))
+              setViewportHeightDraft(String(next))
+              if (next !== browser.runtimeViewport.height) void update({ runtimeViewport: { ...browser.runtimeViewport, height: next } })
+            }}
+          />
+        </label>
+      </div>
+      <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserRuntimeViewportHint')}</span>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <label className="block">
@@ -151,6 +198,39 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
           </div>
         )}
         <span className="mt-1.5 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserApprovedOriginsHint')}</span>
+      </div>
+
+      <div className="mt-4 rounded-[14px] border px-3.5 py-3" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.browserContentStyles')}</span>
+          {browser.contentStyles.length > 0 ? (
+            <button type="button" className="quiet-control inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[10px]" onClick={() => void update({ contentStyles: [] })}>
+              <Trash2 className="h-3 w-3" strokeWidth={1.8} />
+              {t('localAgent.settings.browserApprovedClear')}
+            </button>
+          ) : null}
+        </div>
+        {browser.contentStyles.length === 0 ? (
+          <p className="mt-1.5 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserContentStylesEmpty')}</p>
+        ) : (
+          <div className="mt-2 flex flex-col gap-1.5">
+            {browser.contentStyles.map((style) => (
+              <div key={style.id} className="flex items-center gap-2 rounded-[10px] bg-[color:var(--color-accent)]/40 px-2 py-1">
+                <span className="min-w-0 shrink-0 font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{style.origin}</span>
+                <span className="min-w-0 flex-1 truncate text-[10px] text-[color:var(--color-foreground)]">{style.description || style.id}</span>
+                <button
+                  type="button"
+                  className="rounded-full p-0.5 text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]"
+                  onClick={() => void update({ contentStyles: browser.contentStyles.filter((item) => item.id !== style.id) })}
+                  aria-label={t('localAgent.settings.browserContentStylesRemove')}
+                >
+                  <Trash2 className="h-2.5 w-2.5" strokeWidth={1.8} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <span className="mt-1.5 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserContentStylesHint')}</span>
       </div>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-3">

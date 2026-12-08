@@ -252,6 +252,8 @@ export interface AppState {
   browserAiTaskRecord: BrowserAiTaskRecord | null
   /** 内置浏览器面板（全局一层）：显隐、共享标签、最近访问与几何（全局一份）。 */
   browserPanelVisible: boolean
+  /** 顶层浏览器卡片窗是否打开：打开时应用内面板让位，关闭后按 restoreVisible/原状态恢复。 */
+  browserPanelCardOpen: boolean
   browserPanelTabs: BrowserPanelTab[]
   browserPanelActiveTabId: string | null
   browserPanelHistory: string[]
@@ -271,6 +273,10 @@ export interface AppState {
   browserPanelViewStates: Record<string, BrowserPanelViewState>
   toggleBrowserPanel: () => void
   setBrowserPanelVisible: (visible: boolean) => void
+  /** 卡片窗开关（主进程广播）：打开时收应用内面板，关闭时按参数/原状态恢复。 */
+  applyBrowserPanelCardState: (event: { open: boolean; restoreVisible?: boolean }) => void
+  /** 另一个窗口改了标签/分组/最近访问（localStorage 共享）：重新读入本窗口 store。 */
+  syncBrowserPanelStoreFromStorage: () => void
   /** 在面板里打开地址（复用当前标签；newTab=true 开新标签）。allowFile 用于「最近访问」本地文件页。 */
   openBrowserUrlInPanel: (url: string, options?: { newTab?: boolean; allowFile?: boolean }) => void
   openBrowserPanelTab: (url?: string, meta?: { owner?: 'user' | 'agent'; projectId?: string; scopeId?: string; threadId?: string }, options?: { allowFile?: boolean }) => void

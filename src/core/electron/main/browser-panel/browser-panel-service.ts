@@ -1,10 +1,12 @@
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
-import { BrowserWindow, nativeTheme, session, WebContentsView } from 'electron'
+import { existsSync, promises as fs } from 'node:fs'
+import { join, resolve as resolvePath, sep } from 'node:path'
+import { app, type BrowserWindow, nativeTheme, session, WebContentsView } from 'electron'
+import { BROWSER_DOWNLOAD_MAX_BYTES, BROWSER_DOWNLOAD_MAX_CONCURRENT, BROWSER_DOWNLOAD_RUN_BUDGET_BYTES, BROWSER_DOWNLOAD_THREAD_BUDGET_BYTES } from '../../../shared/browserAgent/types'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import { type BrowserPanelGuestDragState, stepBrowserPanelGuestDrag } from '../../../shared/browserPanel/guestDrag'
-import type { BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewState } from '../../../shared/browserPanel/types'
+import type { BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewState } from '../../../shared/browserPanel/types'
 import { APP_BROWSER_PARTITION } from '../../../shared/types'
+import type { BrowserRuntimeHost } from '../browser-runtime/host'
 import { IPC } from '../ipc'
 import { clampRectToContent, isUsableRect, toViewBounds } from './geometry'
 
@@ -12,16 +14,38 @@ import { clampRectToContent, isUsableRect, toViewBounds } from './geometry'
  * 内置浏览器视图服务：全应用唯一的主人。
  *
  * - 每个标签一个 WebContentsView，统一挂在 `persist:app-browser` 会话里（登录态延续）；
- * - 面板 / Agent 右 rail 只负责出版矩形与可见性，不能自己建页；
+ * - Agent 标签的“家”是独立 Browser Runtime Host（屏幕外固定视口），面板展示时把同一份视图搬进来；
+ * - 用户标签仍住在主窗口；面板 / rail 只负责出版矩形与可见性，不能自己建页；
  * - Agent 的工具经本服务建/销标签，再通过 CDP 桥映射到 Playwright Page。
  *
  * 坐标：renderer 出版 CSS px，这里按宿主页面 zoomFactor 换算 DIP 后 setBounds。
  */
 
+export interface DownloadApprovalInput {
+  record: BrowserPanelTabRecord
+  filename: string
+  url: string
+  origin: string
+  bytes?: number
+  targetPath: string
+  remainingBytes: number
+}
+
 export interface BrowserPanelServiceOptions {
   getMainWindow: () => BrowserWindow | null
   /** 状态/标签事件扇出到所有渲染窗口（主窗口 + 独立 Agents 窗口）。 */
   emitToRenderers: (channel: string, payload: unknown) => void
+  /** Agent 运行宿主；缺省时 Agent 视图退回主窗口（降级路径，健康检查会暴露视口问题）。 */
+  runtimeHost?: BrowserRuntimeHost
+  /** 项目根目录：Agent 标签的 file:// 导航只允许停在项目内。 */
+  getProjectPath?: (projectId: string | undefined) => string | null
+  /** Agent 标签下载落盘目录（线程 downloads）；返回 null 表示拒绝。 */
+  getDownloadDir?: (record: BrowserPanelTabRecord) => string | null
+  /** 用户标签下载落盘目录。 */
+  getUserDownloadsDir?: () => string
+  /** ask 档：逐条审批下载。auto / full 档不询问。 */
+  isDownloadApprovalRequired?: () => boolean
+  approveDownload?: (input: DownloadApprovalInput) => Promise<boolean>
 }
 
 interface ManagedTab {
@@ -29,6 +53,8 @@ interface ManagedTab {
   view: WebContentsView | null
   hostWindow: BrowserWindow | null
   host: BrowserPanelHost | null
+  /** 用户标签当前占据可见性的宿主（面板 / 卡片窗）：别的宿主的隐藏消息不能把视图藏掉。 */
+  activeHost: BrowserPanelHost | null
   visible: boolean
   status: 'loading' | 'ready' | 'error' | 'crashed'
   error?: string
@@ -71,6 +97,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
+function normalizeForCompare(value: string): string {
+  const resolved = resolvePath(value)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function fileUrlToPath(url: string): string | null {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'file:') return null
+    const decoded = decodeURIComponent(parsed.pathname)
+    if (process.platform === 'win32' && parsed.hostname) return `\\\\${parsed.hostname}${decoded.replace(/\//g, '\\')}`
+    if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(decoded)) return decoded.slice(1)
+    return decoded
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 同步 containment 校验（will-frame-navigate 不能 await）：
+ * 只比较规范化后的路径，不解析符号链接；符号链接逃逸仍由工具执行后的异步 guardPage 兜底。
+ */
+function isFileUrlInsideProject(url: string, projectPath: string | null): boolean {
+  if (!projectPath) return false
+  const filePath = fileUrlToPath(url)
+  if (!filePath) return false
+  const root = normalizeForCompare(projectPath)
+  const candidate = normalizeForCompare(filePath)
+  if (candidate === root) return true
+  return candidate.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)
+}
+
 export function normalizePanelTabMeta(meta: BrowserPanelTabMetaInput | undefined): Required<Pick<BrowserPanelTabRecord, 'owner'>> & Pick<BrowserPanelTabRecord, 'projectId' | 'scopeId' | 'threadId'> {
   return {
     owner: meta?.owner === 'agent' ? 'agent' : 'user',
@@ -88,10 +146,49 @@ interface GuestDragSession {
   win: BrowserWindow
 }
 
+function sanitizeDownloadName(value: string): string {
+  let cleaned = ''
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0
+    cleaned += code < 32 || '\\/:*?"<>|'.includes(char) ? '_' : char
+  }
+  return (
+    cleaned
+      .replace(/^[. ]+|[. ]+$/g, '')
+      .trim()
+      .slice(0, 180) || 'download'
+  )
+}
+
+function uniqueDownloadPath(dir: string, filename: string): string {
+  const base = `${Date.now()}-${filename}`
+  let candidate = resolvePath(dir, base)
+  let counter = 1
+  while (existsSync(candidate) && counter < 100) {
+    const dot = base.lastIndexOf('.')
+    const name = dot > 0 ? base.slice(0, dot) : base
+    const ext = dot > 0 ? base.slice(dot) : ''
+    candidate = resolvePath(dir, `${name}-${counter}${ext}`)
+    counter += 1
+  }
+  return candidate
+}
+
+function isInsideDir(dir: string, file: string): boolean {
+  const root = normalizeForCompare(dir)
+  const candidate = normalizeForCompare(file)
+  return candidate.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)
+}
+
 export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   const tabs = new Map<string, ManagedTab>()
   const lastBoundsLogAt = new Map<string, number>()
   const guestDrags = new Map<string, GuestDragSession>()
+  const eventListeners = new Set<(event: BrowserPanelTabEvent) => void>()
+  const activeDownloadsByTab = new Map<string, number>()
+  const tabDownloadBytes = new Map<string, number>()
+  const threadDownloadBytes = new Map<string, number>()
+  const threadActiveBytes = new Map<string, number>()
   let disposed = false
   let sessionConfigured = false
 
@@ -103,9 +200,9 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     nativeTheme.on('updated', onThemeUpdated)
     try {
       const target = session.fromPartition(APP_BROWSER_PARTITION)
-      // 面板 / Agent 浏览的都是不可信站点：下载与敏感权限一律拒绝，保持现状。
+      // 面板 / Agent 浏览的都是不可信站点：敏感权限一律拒绝。
       target.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-      target.on('will-download', (event) => event.preventDefault())
+      target.on('will-download', (event, item, webContents) => handleWillDownload(event, item, webContents))
     } catch {
       // 极端环境下 partition 不可用：不阻断面板自身浏览。
     }
@@ -118,6 +215,21 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     } catch {
       // 渲染窗口可能已销毁：状态广播失败不影响浏览器本身。
     }
+  }
+
+  function emitTabEvent(event: BrowserPanelTabEvent): void {
+    for (const listener of eventListeners) {
+      try {
+        listener(event)
+      } catch {
+        // 订阅者异常不影响面板。
+      }
+    }
+  }
+
+  function onTabEvent(listener: (event: BrowserPanelTabEvent) => void): () => void {
+    eventListeners.add(listener)
+    return () => eventListeners.delete(listener)
   }
 
   function navState(wc: Electron.WebContents): { canGoBack: boolean; canGoForward: boolean; url: string } {
@@ -156,10 +268,27 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   function hideForStatus(tab: ManagedTab): void {
+    if (tab.record.owner === 'agent') {
+      parkAgentView(tab)
+      return
+    }
     const view = tab.view
     if (!view || view.webContents.isDestroyed()) return
     tab.visible = false
+    tab.activeHost = null
     view.setVisible(false)
+  }
+
+  function parkAgentView(tab: ManagedTab): void {
+    if (options.runtimeHost?.park(tab.record.id)) {
+      tab.visible = false
+      tab.host = null
+      tab.hostWindow = null
+      return
+    }
+    // 无宿主（降级）：只隐藏，不把视口改成 0。
+    if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.setVisible(false)
+    tab.visible = false
   }
 
   function detachView(tab: ManagedTab): void {
@@ -167,6 +296,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     if (!view) return
     tab.view = null
     tab.visible = false
+    tab.activeHost = null
+    if (tab.record.owner === 'agent') options.runtimeHost?.detach(tab.record.id)
     const win = tab.hostWindow
     tab.hostWindow = null
     try {
@@ -181,12 +312,12 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     }
   }
 
-  function attachView(tab: ManagedTab, win: BrowserWindow): WebContentsView {
+  function buildView(record: BrowserPanelTabRecord): WebContentsView {
     // session 只能在 app ready 后访问：服务在启动早期装配，这里首次建视图时再配置分区。
     configureSession()
     // 访客预加载与 HTML 预览共用同一个单文件入口（sandbox 预加载不能加载拆分 chunk）。
     const preload = join(__dirname, '../preload/guestRelay.js')
-    console.debug('[browser-panel] attach view', { tabId: tab.record.id, preload, preloadExists: existsSync(preload) })
+    console.debug('[browser-panel] attach view', { tabId: record.id, preload, preloadExists: existsSync(preload) })
     const view = new WebContentsView({
       webPreferences: {
         partition: APP_BROWSER_PARTITION,
@@ -194,7 +325,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        additionalArguments: [`--wb-browser-tab-id=${tab.record.id}`],
+        additionalArguments: [`--wb-browser-tab-id=${record.id}`],
       },
     })
     try {
@@ -208,7 +339,17 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     } catch {
       // Windows 上多数版本不支持圆角：接受方角。
     }
-    win.contentView.addChildView(view)
+    return view
+  }
+
+  function attachUserView(tab: ManagedTab, win: BrowserWindow): WebContentsView {
+    const view = buildView(tab.record)
+    try {
+      win.contentView.addChildView(view)
+    } catch {
+      void view.webContents.close()
+      throw new Error('The host window was destroyed while attaching the browser view.')
+    }
     view.setBounds({ x: 0, y: 0, width: 0, height: 0 })
     view.setVisible(false)
     tab.view = view
@@ -217,14 +358,53 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     return view
   }
 
-  function createView(tab: ManagedTab): WebContentsView | null {
-    const win = options.getMainWindow()
-    if (!win || win.isDestroyed()) return null
-    return attachView(tab, win)
+  function attachAgentView(tab: ManagedTab): WebContentsView | null {
+    const view = buildView(tab.record)
+    const host = options.runtimeHost
+    const adopted = host ? host.adopt(tab.record.id, view) : false
+    if (!adopted) {
+      // 宿主不可用：退回主窗口隐藏视图；健康检查会把零视口暴露为 PAGE_VIEWPORT_UNAVAILABLE。
+      const win = options.getMainWindow()
+      if (!win || win.isDestroyed()) {
+        try {
+          view.webContents.close()
+        } catch {
+          // ignore
+        }
+        return null
+      }
+      try {
+        win.contentView.addChildView(view)
+      } catch {
+        try {
+          view.webContents.close()
+        } catch {
+          // ignore
+        }
+        return null
+      }
+      view.setBounds({ x: 0, y: 0, width: 0, height: 0 })
+      view.setVisible(false)
+      tab.hostWindow = win
+    } else {
+      tab.hostWindow = null
+    }
+    tab.view = view
+    hookWebContents(tab, view.webContents)
+    emitTabEvent({ type: 'agent-tab-created', tabId: tab.record.id, url: tab.record.url })
+    return view
   }
 
-  function ensureViewOnHostWindow(tab: ManagedTab, win: BrowserWindow): WebContentsView {
-    if (!tab.view || tab.view.webContents.isDestroyed()) return attachView(tab, win)
+  function createView(tab: ManagedTab): WebContentsView | null {
+    if (tab.record.owner === 'agent') return attachAgentView(tab)
+    const win = options.getMainWindow()
+    if (!win || win.isDestroyed()) return null
+    return attachUserView(tab, win)
+  }
+
+  function ensureViewOnHostWindow(tab: ManagedTab, win: BrowserWindow): WebContentsView | null {
+    if (!tab.view || tab.view.webContents.isDestroyed()) return createView(tab)
+    if (tab.record.owner === 'agent') return tab.view
     if (tab.hostWindow === win) return tab.view
     // 宿主换窗口只搬家，不重建 webContents：页面状态、登录态与 Playwright Page 都要保住。
     if (tab.hostWindow && !tab.hostWindow.isDestroyed()) {
@@ -237,6 +417,15 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     win.contentView.addChildView(tab.view)
     tab.hostWindow = win
     return tab.view
+  }
+
+  function isAgentNavigationAllowed(url: string, record: BrowserPanelTabRecord): boolean {
+    const value = url.trim()
+    if (!value || value === 'about:blank') return true
+    if (/^(https?|yyc-workbench):\/\//i.test(value)) return true
+    if (!/^file:\/\//i.test(value)) return false
+    const projectPath = options.getProjectPath?.(record.projectId)
+    return isFileUrlInsideProject(value, projectPath ?? null)
   }
 
   function hookWebContents(tab: ManagedTab, wc: Electron.WebContents): void {
@@ -253,9 +442,31 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     })
 
     wc.setWindowOpenHandler(({ url }) => {
+      const owner = tab.record.owner
       // 面板内开新标签（更像浏览器）；非 http(s)/内置协议直接拒绝。
-      // 本地文件页里的 file 链接属于同协议跳转，允许；网页想开本地文件仍被拒。
-      if (isNavigablePanelUrl(url, tab.record.owner) || (isFileUrl(url) && isFileUrl(wc.getURL()))) createDerivedTab(tab, url)
+      const allowed = isNavigablePanelUrl(url, owner) || (isFileUrl(url) && isFileUrl(wc.getURL()))
+      if (!allowed) return { action: 'deny' }
+      // Agent 弹窗的 file 页面同样只允许项目内。
+      if (owner === 'agent' && isFileUrl(url) && !isFileUrlInsideProject(url, options.getProjectPath?.(tab.record.projectId) ?? null)) {
+        return { action: 'deny' }
+      }
+      if (owner === 'agent') {
+        const scopeTabs = [...tabs.values()].filter((entry) => entry.record.owner === 'agent' && entry.record.scopeId === tab.record.scopeId)
+        if (scopeTabs.length >= MAX_AGENT_TABS_PER_SCOPE) {
+          emitTabEvent({
+            type: 'popup-attempt',
+            attempt: { status: 'suppressed', openerTabId: id, scopeId: tab.record.scopeId ?? '', reason: 'scope_limit' },
+          })
+          return { action: 'deny' }
+        }
+      }
+      const record = createDerivedTab(tab, url)
+      if (record) {
+        emitTabEvent({
+          type: 'popup-attempt',
+          attempt: { status: 'created', openerTabId: id, scopeId: tab.record.scopeId ?? '', tabId: record.id, url },
+        })
+      }
       return { action: 'deny' }
     })
 
@@ -278,6 +489,11 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       tab.status = 'ready'
       tab.error = undefined
       emitState(tab)
+      emitTabEvent({ type: 'tab-navigated', tabId: id, url, owner: tab.record.owner })
+    })
+
+    wc.on('did-finish-load', () => {
+      emitTabEvent({ type: 'tab-navigated', tabId: id, url: wc.getURL(), owner: tab.record.owner })
     })
 
     wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
@@ -310,16 +526,39 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       if (tab.view && tab.view.webContents === wc) {
         tab.view = null
         tab.hostWindow = null
+        tab.activeHost = null
         tab.visible = false
       }
     })
 
     wc.on('will-navigate', (event, url) => {
+      if (tab.record.owner === 'agent') {
+        if (!isAgentNavigationAllowed(url, tab.record)) event.preventDefault()
+        return
+      }
       if (isNavigablePanelUrl(url, tab.record.owner)) return
       // 用户从最近访问打开的本地文件页：允许 file → file 的站内跳转。
       if (isFileUrl(url) && isFileUrl(wc.getURL())) return
       event.preventDefault()
     })
+
+    if (tab.record.owner === 'agent') {
+      // 覆盖主 frame / 子 frame / 重定向链：非白名单协议与项目外 file 一律拒绝。
+      wc.on(
+        'will-frame-navigate' as never,
+        ((event: { url?: string; preventDefault?: () => void }) => {
+          const url = typeof event?.url === 'string' ? event.url : ''
+          if (!url) return
+          if (isAgentNavigationAllowed(url, tab.record)) return
+          event.preventDefault?.()
+        }) as never,
+      )
+      wc.on('will-redirect', ((event: { preventDefault?: () => void }, url: string) => {
+        if (!url) return
+        if (isAgentNavigationAllowed(url, tab.record)) return
+        event.preventDefault?.()
+      }) as never)
+    }
 
     void id
   }
@@ -330,6 +569,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       view: null,
       hostWindow: null,
       host: null,
+      activeHost: null,
       visible: false,
       status: 'loading',
       lastActiveAt: Date.now(),
@@ -346,7 +586,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     tab.lastActiveAt = Date.now()
     const view = tab.view && !tab.view.webContents.isDestroyed() ? tab.view : createView(tab)
     if (!view) return
-    if (tab.visible || tab.host) view.setVisible(tab.visible)
+    if (tab.record.owner === 'user' && (tab.visible || tab.host)) view.setVisible(tab.visible)
     void view.webContents.loadURL(url).catch(() => undefined)
     emitState(tab)
   }
@@ -396,7 +636,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       documentEpoch: 0,
     }
     const tab = createTab(record)
-    // 先建视图（about:blank 也有 page target），Agent 随后经 CDP 接管并导航。
+    // Agent 视图创建即落到运行宿主（固定视口），随后经 CDP 接管并导航。
     const view = createView(tab)
     if (view) {
       void view.webContents.loadURL(input.url && isNavigablePanelUrl(input.url, 'agent') ? input.url : 'about:blank').catch(() => undefined)
@@ -406,9 +646,11 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     return record
   }
 
-  function createDerivedTab(opener: ManagedTab, url: string): BrowserPanelTabRecord {
-    const scopeTabs = [...tabs.values()].filter((entry) => entry.record.owner === opener.record.owner && entry.record.scopeId === opener.record.scopeId)
-    if (opener.record.owner === 'agent' && scopeTabs.length >= MAX_AGENT_TABS_PER_SCOPE) return opener.record
+  function createDerivedTab(opener: ManagedTab, url: string): BrowserPanelTabRecord | null {
+    if (opener.record.owner === 'agent') {
+      const scopeTabs = [...tabs.values()].filter((entry) => entry.record.owner === 'agent' && entry.record.scopeId === opener.record.scopeId)
+      if (scopeTabs.length >= MAX_AGENT_TABS_PER_SCOPE) return null
+    }
     agentTabSeq += 1
     const owner = opener.record.owner
     const record: BrowserPanelTabRecord = {
@@ -436,6 +678,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     if (!tab) return
     tabs.delete(tabId)
     guestDrags.delete(tabId)
+    tabDownloadBytes.delete(tabId)
+    emitTabEvent({ type: 'tab-closed', tabId })
     detachView(tab)
     emit(IPC.BROWSER_PANEL_TAB_REMOVED, { tabId })
   }
@@ -464,7 +708,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       return
     }
     const view = tab.view
-    if (tab.visible || tab.host) view.setVisible(tab.visible)
+    if (tab.record.owner === 'user' && (tab.visible || tab.host)) view.setVisible(tab.visible)
     view.webContents.reload()
   }
 
@@ -501,17 +745,89 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     const tab = tabs.get(tabId)
     if (!tab) return
     const targetWindow = win && !win.isDestroyed() ? win : options.getMainWindow()
-    if (!targetWindow || targetWindow.isDestroyed()) return
-    // 旧宿主的迟到的隐藏消息不能盖掉新宿主的接管（面板/rail 交替时会乱序）。
-    if (!visible && tab.host && tab.host !== host) return
-    tab.host = host
-    const view = ensureViewOnHostWindow(tab, targetWindow)
-    if (tab.status === 'error' || tab.status === 'crashed') {
-      hideForStatus(tab)
+    if (tab.record.owner === 'agent') {
+      if (tab.status === 'error' || tab.status === 'crashed') {
+        hideForStatus(tab)
+        return
+      }
+      if (!visible || !isUsableRect(rect)) {
+        parkAgentView(tab)
+        return
+      }
+      // 旧宿主的迟到的隐藏消息不能盖掉新宿主的接管（面板/rail 交替时会乱序）。
+      if (!visible && tab.host && tab.host !== host) return
+      if (!visible || !isUsableRect(rect)) {
+        parkAgentView(tab)
+        return
+      }
+      if (!targetWindow || targetWindow.isDestroyed()) return
+      tab.host = host
+      const view = tab.view && !tab.view.webContents.isDestroyed() ? tab.view : createView(tab)
+      if (!view) return
+      const zoom = (() => {
+        try {
+          return targetWindow.webContents.getZoomFactor()
+        } catch {
+          return 1
+        }
+      })()
+      const [contentWidth, contentHeight] = (() => {
+        try {
+          return targetWindow.getContentSize()
+        } catch {
+          return [rect.x + rect.width, rect.y + rect.height] as [number, number]
+        }
+      })()
+      const bounds = clampRectToContent(toViewBounds(rect, zoom), contentWidth, contentHeight)
+      const presented = options.runtimeHost?.present(tabId, targetWindow, bounds) ?? false
+      if (presented) {
+        // 运行宿主托管的视图现在挂在这个窗口上：记录宿主窗口，访客手势据此定向投递。
+        tab.hostWindow = targetWindow
+      } else {
+        // 降级路径：视图本来就在主窗口（宿主不可用）。
+        if (tab.hostWindow !== targetWindow) {
+          if (tab.hostWindow && !tab.hostWindow.isDestroyed()) {
+            try {
+              tab.hostWindow.contentView.removeChildView(view)
+            } catch {
+              // ignore
+            }
+          }
+          try {
+            targetWindow.contentView.addChildView(view)
+          } catch {
+            return
+          }
+          tab.hostWindow = targetWindow
+        }
+        try {
+          view.setBounds(bounds)
+        } catch {
+          return
+        }
+      }
+      const wasVisible = tab.visible
+      setTabVisible(tab, true)
+      if (!wasVisible) emitState(tab)
       return
     }
+
+    // 用户标签：宿主仲裁 —— 同一时刻只认一个可见宿主（应用内面板 / 顶层卡片窗）。
+    if (!targetWindow || targetWindow.isDestroyed()) return
     if (!visible || !isUsableRect(rect)) {
+      // 别的宿主仍在展示：被压制的面板会持续出版隐藏，不能让它把卡片里正在显示的视图藏掉/搬走。
+      if (tab.activeHost && tab.activeHost !== host) return
+      tab.activeHost = null
+      tab.host = host
       setTabVisible(tab, false)
+      return
+    }
+    const view = ensureViewOnHostWindow(tab, targetWindow)
+    if (!view) return
+    tab.activeHost = host
+    tab.host = host
+    if (tab.status === 'error' || tab.status === 'crashed') {
+      hideForStatus(tab)
       return
     }
     const zoom = (() => {
@@ -523,8 +839,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     })()
     const [contentWidth, contentHeight] = (() => {
       try {
-        const size = targetWindow.getContentSize()
-        return size
+        return targetWindow.getContentSize()
       } catch {
         return [rect.x + rect.width, rect.y + rect.height] as [number, number]
       }
@@ -543,27 +858,48 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     if (logNow) console.debug('[browser-panel] view bounds', { tabId, actual: view.getBounds() })
     const wasVisible = tab.visible
     setTabVisible(tab, true)
-    // 从隐藏切到可见时补一次状态：renderer 刷新后前进/后退按钮能立刻用。
     if (!wasVisible) emitState(tab)
   }
 
   function hideTab(tabId: string): void {
     const tab = tabs.get(tabId)
     if (!tab) return
+    if (tab.record.owner === 'agent') {
+      parkAgentView(tab)
+      return
+    }
+    tab.activeHost = null
     setTabVisible(tab, false)
+  }
+
+  /**
+   * 卡片窗收起/销毁前：把还挂在该窗口上的视图收回。
+   * 渲染窗口可能来不及（或错过）出版隐藏消息，主进程兜底：用户视图只隐藏，
+   * Agent 视图 park 回运行宿主（关闭节流 + 固定视口，工具链仍能继续用）。
+   */
+  function hideForWindow(win: BrowserWindow): void {
+    if (win.isDestroyed()) return
+    for (const tab of tabs.values()) {
+      if (tab.hostWindow !== win) continue
+      if (tab.record.owner === 'agent') {
+        parkAgentView(tab)
+        continue
+      }
+      tab.activeHost = null
+      tab.host = null
+      setTabVisible(tab, false)
+    }
   }
 
   /**
    * 访客页拖动接管：renderer 越过起拖阀值后把状态快照交过来，后续每条鼠标消息
    * 由主进程直接算矩形并 setBounds。少掉「主进程广播 → renderer rAF → invoke 回主进程」
    * 这两跳，原生视图在拖动时的视觉延迟从 2–3 帧降到跟手。
-   * 矩形算法共用 shared/browserPanel/guestDrag，与 renderer 侧逐像素一致。
    */
   function beginGuestDrag(tabId: string, drag: BrowserPanelGuestDragState, viewport: BrowserPanelViewport, host: BrowserPanelHost, win: BrowserWindow | null): void {
     const tab = tabs.get(tabId)
     if (!tab || !win || win.isDestroyed()) return
     guestDrags.set(tabId, { drag: { ...drag, ended: false }, viewport, host, win })
-    // 快照已经跨过阀值：立刻把视图挪到当前矩形，别等下一条鼠标消息才跟上。
     if (drag.active) setBounds(tabId, drag.rect, true, host, win)
   }
 
@@ -584,6 +920,18 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     if (step.rect) setBounds(tabId, step.rect, true, session.host, session.win)
   }
 
+  /** 主窗口即将最小化/关闭到托盘：先把 Agent 视图搬回宿主，避免随窗口销毁或零视口。 */
+  function handleWindowClosing(win: BrowserWindow): void {
+    void win
+    options.runtimeHost?.parkAll()
+    for (const tab of tabs.values()) {
+      if (tab.record.owner !== 'agent') continue
+      tab.visible = false
+      tab.host = null
+      tab.hostWindow = null
+    }
+  }
+
   function handleWindowDestroyed(win: BrowserWindow): void {
     for (const tab of tabs.values()) {
       if (tab.hostWindow !== win) continue
@@ -601,6 +949,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     disposed = true
     nativeTheme.removeListener('updated', onThemeUpdated)
     guestDrags.clear()
+    eventListeners.clear()
     for (const tab of [...tabs.values()]) {
       detachView(tab)
     }
@@ -617,6 +966,157 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
         // 忽略。
       }
     }
+  }
+
+  // ── 下载 ────────────────────────────────────────────────
+
+  function threadKeyFor(record: BrowserPanelTabRecord): string {
+    return record.owner === 'agent' ? `${record.projectId ?? ''}::${record.threadId ?? ''}` : ''
+  }
+
+  function emitDownload(record: BrowserPanelTabRecord, download: { filename: string; path?: string; state: 'completed' | 'cancelled' | 'interrupted' | 'denied'; reason?: 'too_large' | 'user_denied' | 'failed'; bytes: number }): void {
+    emitTabEvent({ type: 'download', download: { tabId: record.id, owner: record.owner, ...download } })
+  }
+
+  function handleWillDownload(event: Electron.Event, item: Electron.DownloadItem, webContents: Electron.WebContents): void {
+    const tabId = findTabIdByWebContents(webContents.id)
+    const tab = tabId ? tabs.get(tabId) : null
+    if (!tab) {
+      // 非受管页面（预览等）不提供下载。
+      event.preventDefault()
+      return
+    }
+    const record = tab.record
+    // 只放行 http(s) 来源页面；file: 页面与重定向链里出现非 http(s) 的一律拒绝。
+    const chain = typeof item.getURLChain === 'function' ? item.getURLChain() : [item.getURL()]
+    if (chain.some((url) => !/^https?:\/\//i.test(url))) {
+      event.preventDefault()
+      emitDownload(record, { filename: sanitizeDownloadName(item.getFilename()), state: 'denied', reason: 'failed', bytes: 0 })
+      return
+    }
+    const filename = sanitizeDownloadName(item.getFilename())
+    const dir = record.owner === 'agent' ? (options.getDownloadDir?.(record) ?? null) : (options.getUserDownloadsDir?.() ?? app.getPath('downloads'))
+    if (!dir) {
+      event.preventDefault()
+      emitDownload(record, { filename, state: 'denied', reason: 'failed', bytes: 0 })
+      return
+    }
+    const totalBytes = item.getTotalBytes()
+    if (totalBytes > BROWSER_DOWNLOAD_MAX_BYTES) {
+      event.preventDefault()
+      emitDownload(record, { filename, state: 'denied', reason: 'too_large', bytes: 0 })
+      return
+    }
+    const active = activeDownloadsByTab.get(record.id) ?? 0
+    if (active >= BROWSER_DOWNLOAD_MAX_CONCURRENT) {
+      event.preventDefault()
+      emitDownload(record, { filename, state: 'denied', reason: 'failed', bytes: 0 })
+      return
+    }
+    const threadKey = threadKeyFor(record)
+    const threadUsed = threadDownloadBytes.get(threadKey) ?? 0
+    const threadActive = threadActiveBytes.get(threadKey) ?? 0
+    const tabUsed = tabDownloadBytes.get(record.id) ?? 0
+    // Agent 下载与具体 run 没有稳定绑定：用“单标签累计”近似 Run 预算，再用线程预算兜底。
+    const remainingBytes = Math.min(Math.max(0, BROWSER_DOWNLOAD_THREAD_BUDGET_BYTES - threadUsed - threadActive), Math.max(0, BROWSER_DOWNLOAD_RUN_BUDGET_BYTES - tabUsed))
+    if (record.owner === 'agent' && totalBytes > remainingBytes) {
+      event.preventDefault()
+      emitDownload(record, { filename, state: 'denied', reason: 'too_large', bytes: 0 })
+      return
+    }
+    const targetPath = uniqueDownloadPath(dir, filename)
+    if (!isInsideDir(dir, targetPath)) {
+      event.preventDefault()
+      emitDownload(record, { filename, state: 'denied', reason: 'failed', bytes: 0 })
+      return
+    }
+
+    // 必须显式 setSavePath，否则 Electron 会弹保存框；先暂停，审批通过再 resume。
+    try {
+      item.setSavePath(targetPath)
+      item.pause()
+    } catch {
+      event.preventDefault()
+      emitDownload(record, { filename, state: 'denied', reason: 'failed', bytes: 0 })
+      return
+    }
+    activeDownloadsByTab.set(record.id, active + 1)
+    threadActiveBytes.set(threadKey, threadActive + (totalBytes || 0))
+    let deniedReason: 'too_large' | 'user_denied' | 'failed' | null = null
+
+    item.on('updated', (_event, state) => {
+      if (state !== 'progressing' || deniedReason) return
+      const received = item.getReceivedBytes()
+      const overBudget = received > BROWSER_DOWNLOAD_MAX_BYTES || (record.owner === 'agent' && received > remainingBytes)
+      if (!overBudget) return
+      deniedReason = 'too_large'
+      try {
+        item.cancel()
+      } catch {
+        // ignore
+      }
+    })
+
+    item.on('done', (_event, state) => {
+      const currentActive = activeDownloadsByTab.get(record.id) ?? 1
+      if (currentActive <= 1) activeDownloadsByTab.delete(record.id)
+      else activeDownloadsByTab.set(record.id, currentActive - 1)
+      const currentActiveBytes = threadActiveBytes.get(threadKey) ?? 0
+      threadActiveBytes.set(threadKey, Math.max(0, currentActiveBytes - (totalBytes || 0)))
+      const bytes = item.getReceivedBytes()
+      if (deniedReason) {
+        void fs.unlink(targetPath).catch(() => undefined)
+        emitDownload(record, { filename, path: targetPath, state: 'denied', reason: deniedReason, bytes })
+        return
+      }
+      if (state === 'completed') {
+        threadDownloadBytes.set(threadKey, (threadDownloadBytes.get(threadKey) ?? 0) + bytes)
+        tabDownloadBytes.set(record.id, (tabDownloadBytes.get(record.id) ?? 0) + bytes)
+        emitDownload(record, { filename, path: targetPath, state: 'completed', bytes })
+        return
+      }
+      void fs.unlink(targetPath).catch(() => undefined)
+      emitDownload(record, {
+        filename,
+        path: targetPath,
+        state: state === 'interrupted' ? 'interrupted' : 'cancelled',
+        ...(state === 'interrupted' ? { reason: 'failed' as const } : {}),
+        bytes,
+      })
+    })
+
+    if (options.isDownloadApprovalRequired?.() && options.approveDownload) {
+      const origin = (() => {
+        try {
+          return new URL(item.getURL()).origin
+        } catch {
+          return ''
+        }
+      })()
+      void options
+        .approveDownload({ record, filename, url: item.getURL(), origin, ...(totalBytes > 0 ? { bytes: totalBytes } : {}), targetPath, remainingBytes })
+        .then((approved) => {
+          if (approved && !deniedReason) item.resume()
+          else {
+            deniedReason ??= 'user_denied'
+            try {
+              item.cancel()
+            } catch {
+              // ignore
+            }
+          }
+        })
+        .catch(() => {
+          deniedReason ??= 'failed'
+          try {
+            item.cancel()
+          } catch {
+            // ignore
+          }
+        })
+      return
+    }
+    item.resume()
   }
 
   function listTabs(filter: { owner?: 'user' | 'agent'; scopeId?: string; projectId?: string } = {}): BrowserPanelTabRecord[] {
@@ -639,6 +1139,12 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
 
   function isTabVisible(tabId: string): boolean {
     return tabs.get(tabId)?.visible === true
+  }
+
+  /** 标签视图当前挂在哪个窗口：访客手势只投递给这个窗口，别的宿主不参与换算。 */
+  function getHostWindow(tabId: string): BrowserWindow | null {
+    const win = tabs.get(tabId)?.hostWindow ?? null
+    return win && !win.isDestroyed() ? win : null
   }
 
   function findTabIdByWebContents(webContentsId: number): string | null {
@@ -682,15 +1188,19 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     endGuestDrag,
     stepGuestDrag,
     hideTab,
+    hideForWindow,
+    handleWindowClosing,
     handleWindowDestroyed,
     listTabs,
     getRecord,
     getWebContents,
     isTabVisible,
+    getHostWindow,
     findTabIdByWebContents,
     isManagedWebContents,
     latestAgentTab,
     touch,
+    onTabEvent,
     dispose,
   }
 }

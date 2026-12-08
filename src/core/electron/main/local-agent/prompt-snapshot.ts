@@ -14,6 +14,8 @@ export interface LocalAgentLockedPrompt {
   shellLabel?: string
   supportsVision: boolean
   browserEnabled: boolean
+  /** 页面脚本开关：旧快照缺字段按 true 归一化（与默认一致，避免历史会话被标记为设置变化）。 */
+  pageScript: boolean
   allowSubagent: boolean
   createdAt: number
 }
@@ -50,6 +52,8 @@ function normalizeLocked(value: unknown): LocalAgentLockedPrompt | null {
     ...(typeof value.shellLabel === 'string' ? { shellLabel: value.shellLabel } : {}),
     supportsVision: value.supportsVision === true,
     browserEnabled: value.browserEnabled === true,
+    // 旧快照没有 pageScript：默认 true，与当前默认一致。
+    pageScript: value.pageScript !== false,
     allowSubagent: value.allowSubagent !== false,
     createdAt: typeof value.createdAt === 'number' ? value.createdAt : 0,
   }

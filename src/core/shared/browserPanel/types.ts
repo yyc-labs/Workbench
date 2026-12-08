@@ -2,8 +2,15 @@
 
 export type BrowserPanelTabOwner = 'user' | 'agent'
 
-/** 宿主类型：全局面板 vs Agent 右 rail；同一时刻一个标签只有一个宿主可见。 */
-export type BrowserPanelHost = 'panel' | 'rail'
+/** 宿主类型：全局面板 / Agent 右 rail / 系统级顶层卡片窗；同一时刻一个标签只有一个宿主可见。 */
+export type BrowserPanelHost = 'panel' | 'rail' | 'card'
+
+/** 卡片窗开关状态：主进程广播给所有渲染窗口（主窗口据此让位/恢复应用内面板）。 */
+export interface BrowserPanelCardStateEvent {
+  open: boolean
+  /** 关闭卡片后直接在主窗口展开面板（应用内 Ctrl+B 的意图）。 */
+  restoreVisible?: boolean
+}
 
 export interface BrowserPanelGuestRect {
   x: number
@@ -76,3 +83,17 @@ export interface BrowserPanelTabMetaInput {
   scopeId?: string
   threadId?: string
 }
+
+/** 面板 → Agent 服务的事件扇出（Tracker / 样式注入 / 等待条件都消费这一份）。 */
+export type BrowserPanelTabEvent =
+  | { type: 'agent-tab-created'; tabId: string; url: string }
+  | { type: 'tab-navigated'; tabId: string; url: string; owner: BrowserPanelTabOwner }
+  | { type: 'tab-closed'; tabId: string }
+  | {
+      type: 'popup-attempt'
+      attempt: { status: 'created' | 'suppressed'; openerTabId: string; scopeId: string; tabId?: string; url?: string; reason?: 'scope_limit' }
+    }
+  | {
+      type: 'download'
+      download: { tabId: string; owner: BrowserPanelTabOwner; filename: string; path?: string; state: 'completed' | 'cancelled' | 'interrupted' | 'denied'; reason?: 'too_large' | 'user_denied' | 'failed'; bytes: number }
+    }
