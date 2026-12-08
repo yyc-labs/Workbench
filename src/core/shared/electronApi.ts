@@ -1,4 +1,5 @@
 import type { AgentCapabilityActionRequest, AgentCapabilityActionResult, AgentCapabilityCliPackageInfo, AgentCapabilityEnvOption, AgentCapabilityMatrixRequest, AgentCapabilityMatrixResult, AgentCapabilitySkillDocRequest, AgentCapabilitySkillDocResult } from './agentCapability/types'
+import type { BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelHost, BrowserPanelTabAddedEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelTabRemovedEvent, BrowserPanelViewState } from './browserPanel/types'
 import type { CalendarCheckResult, CalendarDay, DayInfo } from './calendar'
 import type { BackfillCodeSnapshotResult, CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotExportResult, CodeSnapshotGcResult, CodeSnapshotReadFallback, CodeSnapshotSummary, ProjectSnapshotStats } from './codeSnapshot/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from './runTasks'
@@ -314,14 +315,23 @@ export interface AiConnectionElectronApi {
   testAiConnection: (input: AiConnectionTestRequest) => Promise<AiConnectionTestResult>
 }
 
+export interface BrowserPanelElectronApi {
+  ensureBrowserPanelTab: (input: { tabId: string; url?: string; meta?: BrowserPanelTabMetaInput }) => Promise<BrowserPanelTabRecord | null>
+  navigateBrowserPanel: (tabId: string, url: string) => Promise<boolean>
+  reloadBrowserPanel: (tabId: string) => Promise<boolean>
+  backBrowserPanel: (tabId: string) => Promise<boolean>
+  forwardBrowserPanel: (tabId: string) => Promise<boolean>
+  setActiveBrowserPanelTabView: (tabId: string) => Promise<boolean>
+  setBrowserPanelViewBounds: (input: { tabId: string; rect: BrowserPanelGuestRect; visible: boolean; host: BrowserPanelHost }) => Promise<boolean>
+  beginBrowserPanelGuestDrag: (input: { tabId: string; drag: import('./browserPanel/guestDrag').BrowserPanelGuestDragState; viewport: import('./browserPanel/geometry').BrowserPanelViewport; host: BrowserPanelHost }) => void
+  endBrowserPanelGuestDrag: (tabId: string) => void
+  closeBrowserPanelView: (tabId: string) => Promise<boolean>
+  listBrowserPanelTabs: () => Promise<BrowserPanelTabRecord[]>
+}
+
 export interface BrowserAgentElectronApi {
   getBrowserAgentStatus: () => Promise<import('./browserAgent/types').LocalAgentBrowserStatus>
-  getBrowserAgentRestorePolicy: () => Promise<import('./browserAgent/types').LocalAgentBrowserRestorePolicy>
   focusBrowserAgent: () => Promise<boolean>
-  closeBrowserAgent: () => Promise<boolean>
-  openBrowserAgentStandalone: () => Promise<import('./browserAgent/types').LocalAgentBrowserOperationResult>
-  closeBrowserAgentStandalone: () => Promise<boolean>
-  testBrowserAgentConnection: () => Promise<import('./browserAgent/types').LocalAgentBrowserTestResult>
 }
 
 export interface LocalAgentElectronApi {
@@ -717,6 +727,11 @@ export interface SubscriptionElectronApi {
   onAgentHookEvent: ElectronApiSubscription<AgentHookEnvelope>
   onLocalAgentEvent: ElectronApiSubscription<import('./localAgent/types').LocalAgentRunEvent>
   onBrowserAgentStatus: ElectronApiSubscription<import('./browserAgent/types').LocalAgentBrowserStatus>
+  onBrowserPanelState: ElectronApiSubscription<BrowserPanelViewState>
+  onBrowserPanelTabAdded: ElectronApiSubscription<BrowserPanelTabAddedEvent>
+  onBrowserPanelTabRemoved: ElectronApiSubscription<BrowserPanelTabRemovedEvent>
+  onBrowserPanelGuestGesture: ElectronApiSubscription<{ tabId: string; message: BrowserPanelGuestGestureMessage }>
+  onBrowserPanelGuestShortcut: ElectronApiSubscription<{ tabId: string; message: BrowserPanelGuestShortcutMessage }>
   onApprovalEvent: ElectronApiSubscription<import('./approval/types').ApprovalEvent>
   onApprovalOpenThread: ElectronApiSubscription<import('./localAgent/types').LocalAgentOpenThreadRequest>
   onTranscriptImported: ElectronApiSubscription<TranscriptImportedEvent>
@@ -742,6 +757,7 @@ export type ElectronApi = CoreElectronApi &
   AiConnectionElectronApi &
   LocalAgentElectronApi &
   BrowserAgentElectronApi &
+  BrowserPanelElectronApi &
   ApprovalElectronApi &
   AiGatewayElectronApi &
   GitElectronApi &

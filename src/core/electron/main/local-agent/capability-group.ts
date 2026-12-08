@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
+import type { LocalAgentRunTaskToolMode } from '../../../shared/localAgent/types'
 import { localAgentToolDefinitionsForModel, type OpenAiToolDefinition } from './tools/specs'
 
 /** 系统提示词版本：提示词/工具规则结构变化时递增，线程快照据此记录是哪一版生成的前缀。 */
-export const AGENT_PROMPT_REVISION = 7
+export const AGENT_PROMPT_REVISION = 9
 
 /**
  * 能力组：tools 与 system prompt 只在组内保持一致。
@@ -38,12 +39,15 @@ export function capabilityGroupKey(group: LocalAgentCapabilityGroup): string {
   return JSON.stringify({ v: group.promptRevision, shell: group.shellLabel ?? '', vision: group.supportsVision, browser: group.browserEnabled })
 }
 
-/** 工具面只依赖视觉/浏览器/子代理/提问可用性，以及是否带主 Agent 专属工具；shell 与提示词版本只影响 system prompt。 */
-export function capabilityGroupToolSurface(group: Pick<LocalAgentCapabilityGroup, 'supportsVision' | 'browserEnabled'>, allowSubagent = true, allowAskUser = true, allowMainAgentTools = true): LocalAgentToolSurface {
-  const cacheKey = `${group.supportsVision ? 1 : 0}:${group.browserEnabled ? 1 : 0}:${allowSubagent ? 1 : 0}:${allowAskUser ? 1 : 0}:${allowMainAgentTools ? 1 : 0}`
+/**
+ * 工具面只依赖视觉/浏览器/子代理/提问可用性、是否带主 Agent 专属工具，以及运行任务工具的暴露方式；
+ * shell 与提示词版本只影响 system prompt。runTaskToolMode 只进入工具面缓存键，不进能力组组键。
+ */
+export function capabilityGroupToolSurface(group: Pick<LocalAgentCapabilityGroup, 'supportsVision' | 'browserEnabled'>, allowSubagent = true, allowAskUser = true, allowMainAgentTools = true, runTaskToolMode: LocalAgentRunTaskToolMode = 'merged'): LocalAgentToolSurface {
+  const cacheKey = `${group.supportsVision ? 1 : 0}:${group.browserEnabled ? 1 : 0}:${allowSubagent ? 1 : 0}:${allowAskUser ? 1 : 0}:${allowMainAgentTools ? 1 : 0}:${runTaskToolMode}`
   const cached = toolSurfaceCache.get(cacheKey)
   if (cached) return cached
-  const definitions = localAgentToolDefinitionsForModel(group.supportsVision, group.browserEnabled, allowSubagent, allowAskUser, allowMainAgentTools)
+  const definitions = localAgentToolDefinitionsForModel(group.supportsVision, group.browserEnabled, allowSubagent, allowAskUser, allowMainAgentTools, runTaskToolMode)
   const json = JSON.stringify(definitions)
   const surface: LocalAgentToolSurface = { definitions, json, hash: createHash('sha256').update(json).digest('hex') }
   toolSurfaceCache.set(cacheKey, surface)

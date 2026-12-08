@@ -1,7 +1,7 @@
 import { BookOpen, Check, ChevronDown, Copy, Folder, SquareTerminal, Workflow, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { LOCAL_AGENT_TOOL_DESCRIPTORS } from '../../../shared/localAgent/types'
+import { LOCAL_AGENT_TOOL_DESCRIPTORS, type LocalAgentRunTaskToolMode } from '../../../shared/localAgent/types'
 import type { AgentHookEnvelope, AgentHookFeishuNotifyEvent, AgentHookGatewayStatus } from '../../../shared/types'
 import { ModalShell } from '../../components/ModalShell'
 import { dropdownSurfaceClassName, dropdownSurfaceStyle, resolveDropdownFallbackRect, resolveDropdownZIndex, useDropdownLayer } from '../../components/ui/dropdown'
@@ -29,15 +29,36 @@ const SKILL_ICONS = {
   'run-tasks': SquareTerminal,
 } as const
 
-function toolAvailability(tool: { name: string; available: boolean }, browserEnabled: boolean): 'available' | 'reserved' | 'off' {
+type ToolAvailabilityInput = {
+  browserEnabled: boolean
+  browserTrusted: boolean
+  runTaskToolMode: LocalAgentRunTaskToolMode
+}
+
+type ToolAvailabilityState = 'available' | 'reserved' | 'off' | 'trusted' | 'classic' | 'hidden'
+
+/** 与主进程的下发规则一致：只看新会话实际会拿到的工具面，旧会话兼容/模式未选的工具不计入已启用。 */
+function toolAvailability(tool: (typeof LOCAL_AGENT_TOOL_DESCRIPTORS)[number], input: ToolAvailabilityInput): ToolAvailabilityState {
   if (!tool.available) return 'reserved'
-  if (tool.name.startsWith('browser_') && !browserEnabled) return 'off'
+  if (tool.classic) return 'classic'
+  if (tool.runTaskMode && tool.runTaskMode !== input.runTaskToolMode) return 'hidden'
+  if (tool.name.startsWith('browser_') && !input.browserEnabled) return 'off'
+  if (tool.requiresBrowserTrust && !input.browserTrusted) return 'trusted'
   return 'available'
 }
 
-function badgeClass(state: 'available' | 'reserved' | 'off'): string {
+const TOOL_STATE_LABEL_KEY: Record<ToolAvailabilityState, string> = {
+  available: 'localAgent.available',
+  reserved: 'localAgent.reserved',
+  off: 'localAgent.capabilitiesDisabled',
+  trusted: 'localAgent.capabilitiesNeedsTrusted',
+  classic: 'localAgent.capabilitiesClassic',
+  hidden: 'localAgent.capabilitiesNotDispatched',
+}
+
+function badgeClass(state: ToolAvailabilityState): string {
   if (state === 'available') return 'bg-[color:var(--color-success)]/15 text-[color:var(--color-success)]'
-  if (state === 'off') return 'bg-[color:var(--color-warning)]/15 text-[color:var(--color-warning)]'
+  if (state === 'off' || state === 'trusted') return 'bg-[color:var(--color-warning)]/15 text-[color:var(--color-warning)]'
   return 'bg-[color:var(--color-accent)] text-[color:var(--color-muted-foreground)]'
 }
 
@@ -260,7 +281,7 @@ function SkillsPanel({
   )
 }
 
-function ToolsPanel({ browserEnabled }: { browserEnabled: boolean }) {
+function ToolsPanel({ availabilityInput }: { availabilityInput: ToolAvailabilityInput }) {
   const { t } = useI18n()
   return (
     <div className="h-full min-h-0 overflow-y-auto pr-1">
@@ -268,7 +289,7 @@ function ToolsPanel({ browserEnabled }: { browserEnabled: boolean }) {
         {SOURCE_ORDER.map((source) => {
           const tools = LOCAL_AGENT_TOOL_DESCRIPTORS.filter((tool) => tool.source === source)
           if (tools.length === 0) return null
-          const available = tools.filter((tool) => toolAvailability(tool, browserEnabled) === 'available').length
+          const available = tools.filter((tool) => toolAvailability(tool, availabilityInput) === 'available').length
           return (
             <section key={source}>
               <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">
@@ -279,12 +300,12 @@ function ToolsPanel({ browserEnabled }: { browserEnabled: boolean }) {
               </h3>
               <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {tools.map((tool) => {
-                  const state = toolAvailability(tool, browserEnabled)
+                  const state = toolAvailability(tool, availabilityInput)
                   return (
                     <div key={tool.name} className={`rounded-[14px] border px-3 py-2.5 ${state === 'available' ? 'border-[color:var(--color-border)]/60 bg-[color:var(--color-card)]' : 'border-[color:var(--color-border)]/40 bg-[color:var(--color-card)]/40 opacity-75'}`}>
                       <div className="flex items-start justify-between gap-2">
                         <span className="min-w-0 truncate text-xs font-medium text-[color:var(--color-foreground)]">{t(`localAgent.tools.${tool.name}.title`)}</span>
-                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${badgeClass(state)}`}>{state === 'available' ? t('localAgent.available') : state === 'off' ? t('localAgent.capabilitiesDisabled') : t('localAgent.reserved')}</span>
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${badgeClass(state)}`}>{t(TOOL_STATE_LABEL_KEY[state])}</span>
                       </div>
                       <code className="mt-1 block truncate font-mono text-[10px] text-[color:var(--color-muted-foreground)]">{tool.name}</code>
                       <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{t(`localAgent.tools.${tool.name}.description`)}</p>
@@ -455,16 +476,19 @@ export function AgentCapabilitiesDialog({ open, onClose, onOpenSettings }: Agent
   const { t } = useI18n()
   const locale = useLocale()
   const browserEnabled = useAppStore((state) => state.localAgentConfig.browser.enabled)
+  const browserTrusted = useAppStore((state) => state.localAgentConfig.browser.trustedMode)
+  const runTaskToolMode = useAppStore((state) => state.localAgentConfig.runTaskTools)
+  const agentHooks = useAppStore((state) => state.config.agentHooks)
   const previews = useMemo(() => buildAgentSkillPreviews(locale), [locale])
-  const availability = useMemo(() => {
-    const counts = { builtin: { available: 0, total: 0 }, app: { available: 0, total: 0 }, external: { available: 0, total: 0 } }
+  const availabilityInput = useMemo<ToolAvailabilityInput>(() => ({ browserEnabled, browserTrusted, runTaskToolMode }), [browserEnabled, browserTrusted, runTaskToolMode])
+  const toolCounts = useMemo(() => {
+    let enabled = 0
     for (const tool of LOCAL_AGENT_TOOL_DESCRIPTORS) {
-      const entry = counts[tool.source]
-      entry.total += 1
-      if (toolAvailability(tool, browserEnabled) === 'available') entry.available += 1
+      if (toolAvailability(tool, availabilityInput) === 'available') enabled += 1
     }
-    return counts
-  }, [browserEnabled])
+    return { enabled, total: LOCAL_AGENT_TOOL_DESCRIPTORS.length }
+  }, [availabilityInput])
+  const hooksEnabled = agentHooks?.localAgent?.enabled !== false
   const [tab, setTab] = useState<CapabilityTab>('skills')
   const [skillId, setSkillId] = useState<string | null>(null)
   const [filePath, setFilePath] = useState<string | null>(null)
@@ -505,16 +529,12 @@ export function AgentCapabilitiesDialog({ open, onClose, onOpenSettings }: Agent
           <div className="min-w-0">
             <h2 className="text-lg font-semibold tracking-[-0.02em] text-[color:var(--color-foreground)]">{t('localAgent.capabilities')}</h2>
             <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">
-              {tab === 'skills'
-                ? t('localAgent.capabilitiesSkillsHint')
-                : tab === 'hooks'
-                  ? t('localAgent.capabilitiesHooksHint')
-                  : t('localAgent.capabilitiesHint', {
-                      builtinAvailable: String(availability.builtin.available),
-                      builtinTotal: String(availability.builtin.total),
-                      appAvailable: String(availability.app.available),
-                      appTotal: String(availability.app.total),
-                    })}
+              {t('localAgent.capabilitiesSummary', {
+                skillCount: String(previews.length),
+                toolEnabled: String(toolCounts.enabled),
+                toolTotal: String(toolCounts.total),
+                hooksState: t(hooksEnabled ? 'localAgent.capabilitiesHooksOn' : 'localAgent.capabilitiesHooksOff'),
+              })}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -549,7 +569,7 @@ export function AgentCapabilitiesDialog({ open, onClose, onOpenSettings }: Agent
           ) : tab === 'hooks' ? (
             <HooksPanel onOpenSettings={onOpenSettings} />
           ) : (
-            <ToolsPanel browserEnabled={browserEnabled} />
+            <ToolsPanel availabilityInput={availabilityInput} />
           )}
         </div>
       </div>

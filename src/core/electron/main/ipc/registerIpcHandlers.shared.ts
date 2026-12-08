@@ -12,6 +12,7 @@ import type { AiGatewayService } from '../ai-gateway/gateway-service'
 import type { ApprovalService } from '../approval/approval-service'
 import type { BrowserAgentService } from '../browser-agent/browser-agent-service'
 import type { BrowserAiService } from '../browser-ai/browserAiService'
+import type { BrowserPanelService } from '../browser-panel/browser-panel-service'
 import type { CalendarService } from '../calendar/calendar-service'
 import type { CalendarUpdater } from '../calendar/calendar-updater'
 import type { CodeSnapshotService } from '../code-snapshot/codeSnapshotService'
@@ -77,6 +78,7 @@ export type RegisterIpcHandlersDependencies = {
   learningService: LearningService
   localAgentService: LocalAgentService
   browserAgentService: BrowserAgentService
+  browserPanelService: BrowserPanelService
   shellPool: ShellPoolManager
   approvalService: ApprovalService
   /** 审批/提问的跳转：已开独立 Agents 窗口就送过去，否则导航主窗口。 */

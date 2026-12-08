@@ -681,6 +681,25 @@ export function SettingsLocalAgentPanel() {
       </section>
 
       <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.runTaskToolsTitle')}</h3>
+        <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.runTaskToolsNote')}</p>
+        <div className="mt-4 quiet-control inline-flex items-center gap-1 rounded-full p-1">
+          {(['merged', 'split'] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium ${config.runTaskTools === mode ? 'bg-[color:var(--color-card)] shadow-sm text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'}`}
+              onClick={() => {
+                if (mode !== config.runTaskTools) void persist({ ...config, runTaskTools: mode })
+              }}
+            >
+              {t(mode === 'merged' ? 'localAgent.settings.runTaskToolsMerged' : 'localAgent.settings.runTaskToolsSplit')}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.settings.sendWhileRunningTitle')}</h3>
         <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.sendWhileRunningNote')}</p>
         <div className="mt-4 quiet-control inline-flex items-center gap-1 rounded-full p-1">

@@ -24,6 +24,7 @@ export default defineConfig(({ command }) => ({
         input: {
           index: resolve(__dirname, 'src/core/electron/main/index.ts'),
           localAgentWorker: resolve(__dirname, 'src/core/electron/main/local-agent/worker/entry.ts'),
+          browserRunWorker: resolve(__dirname, 'src/core/electron/main/browser-agent/browser-run/worker-entry.ts'),
         },
       },
     },
@@ -35,7 +36,8 @@ export default defineConfig(({ command }) => ({
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/core/electron/preload/index.ts'),
-          htmlPreview: resolve(__dirname, 'src/core/electron/preload/html-preview.ts'),
+          // 访客预加载必须单文件：sandbox 预加载不能 require 被拆出来的共享 chunk。
+          guestRelay: resolve(__dirname, 'src/core/electron/preload/guest-relay.ts'),
         },
       },
     },

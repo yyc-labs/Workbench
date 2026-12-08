@@ -2,6 +2,7 @@ import { Check, Code2, Copy, Eye, FileCode2, FolderOpen } from 'lucide-react'
 import { createElement, useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectFileNodeKind, ProjectFileReadResult } from '../../../shared/types'
 import { MonacoTextViewer, type MonacoTextViewerHandle } from '../../components/MonacoTextViewer'
+import { ToolbarOverflowActions } from '../../components/ToolbarOverflowActions'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import type { InterpolationValues } from '../../i18n/messages'
 import { CodeMarkdownTocButton } from '../code/CodeMarkdownTocButton'
@@ -61,6 +62,7 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
   const [binarySourceUrl, setBinarySourceUrl] = useState<string | null>(null)
   const [binaryPdfBytes, setBinaryPdfBytes] = useState<Uint8Array | null>(null)
   const previewScrollRef = useRef<HTMLDivElement | null>(null)
+  const markdownToolbarRef = useRef<HTMLDivElement | null>(null)
   const textViewerRef = useRef<MonacoTextViewerHandle | null>(null)
   /** 已定位过的 revealLine 令牌：避免无关重渲染/手动切视图时重复跳转。 */
   const revealAppliedTokenRef = useRef<number | null>(null)
@@ -229,32 +231,38 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
   if (file.kind === 'markdown') {
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <div className="code-editor-preview-toolbar flex-wrap gap-y-1">
-          <span className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.markdown')}</span>
-          <div className="code-editor-preview-toolbar-actions">
-            <div className="code-editor-preview-mode-group">
-              <button type="button" className={`code-editor-preview-mode-btn ${markdownMode === 'preview' ? 'is-active' : ''}`} onClick={() => setMarkdownMode('preview')} title={t('codeWorkspace.preview')}>
-                <Eye className="h-3.5 w-3.5" />
-                {t('codeWorkspace.preview')}
-              </button>
-              <button type="button" className={`code-editor-preview-mode-btn ${markdownMode === 'source' ? 'is-active' : ''}`} onClick={() => setMarkdownMode('source')} title={t('codeWorkspace.sourceView')}>
-                <Code2 className="h-3.5 w-3.5" />
-                {t('codeWorkspace.sourceView')}
-              </button>
-            </div>
-            <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={markdownMode === 'preview' ? 'preview' : 'edit'} previewScrollRef={previewScrollRef} onRevealSourceLine={(lineNumber) => textViewerRef.current?.revealPosition(lineNumber)} />
-            <button
-              type="button"
-              className="code-editor-preview-mode-btn"
-              onClick={() => {
-                void copyTextToClipboard(file.content).then((copied) => setMarkdownCopyStatus(copied ? 'copied' : 'error'))
-              }}
-              title={markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}
-            >
-              {markdownCopyStatus === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {markdownCopyStatus === 'copied' ? t('codeWorkspace.copyMarkdownCopied') : markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}
-            </button>
-          </div>
+        <div ref={markdownToolbarRef} className="code-editor-preview-toolbar">
+          <span className="shrink-0 text-[11px] text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.markdown')}</span>
+          <ToolbarOverflowActions
+            toolbarRef={markdownToolbarRef}
+            className="code-editor-preview-toolbar-actions shrink-0"
+            actions={
+              <>
+                <div className="code-editor-preview-mode-group">
+                  <button type="button" className={`code-editor-preview-mode-btn ${markdownMode === 'preview' ? 'is-active' : ''}`} onClick={() => setMarkdownMode('preview')} title={t('codeWorkspace.preview')}>
+                    <Eye className="h-3.5 w-3.5" />
+                    {t('codeWorkspace.preview')}
+                  </button>
+                  <button type="button" className={`code-editor-preview-mode-btn ${markdownMode === 'source' ? 'is-active' : ''}`} onClick={() => setMarkdownMode('source')} title={t('codeWorkspace.sourceView')}>
+                    <Code2 className="h-3.5 w-3.5" />
+                    {t('codeWorkspace.sourceView')}
+                  </button>
+                </div>
+                <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={markdownMode === 'preview' ? 'preview' : 'edit'} previewScrollRef={previewScrollRef} onRevealSourceLine={(lineNumber) => textViewerRef.current?.revealPosition(lineNumber)} />
+                <button
+                  type="button"
+                  className="code-editor-preview-mode-btn"
+                  onClick={() => {
+                    void copyTextToClipboard(file.content).then((copied) => setMarkdownCopyStatus(copied ? 'copied' : 'error'))
+                  }}
+                  title={markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}
+                >
+                  {markdownCopyStatus === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {markdownCopyStatus === 'copied' ? t('codeWorkspace.copyMarkdownCopied') : markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}
+                </button>
+              </>
+            }
+          />
         </div>
         {markdownMode === 'source' ? (
           <div className="min-h-0 flex-1">

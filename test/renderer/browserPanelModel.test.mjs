@@ -2,8 +2,20 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { BROWSER_PANEL_MAX_TABS, clampBrowserPanelFloatRect, clampBrowserPanelDockWidth, matchesBrowserPanelAccelerator, normalizeBrowserPanelGeometry, normalizeBrowserPanelTabs, normalizeBrowserUrlInput, resizeBrowserPanelFloatRect, snapBrowserPanelFloatRect, stepBrowserPanelGuestDrag } =
-  loadTsModule('src/core/renderer/lib/browserPanelModel.ts')
+const {
+  BROWSER_PANEL_MAX_TABS,
+  anchorBrowserPanelFloatRect,
+  clampBrowserPanelFloatRect,
+  clampBrowserPanelDockWidth,
+  createBrowserPanelTab,
+  matchesBrowserPanelAccelerator,
+  normalizeBrowserPanelGeometry,
+  normalizeBrowserPanelTabs,
+  normalizeBrowserUrlInput,
+  resizeBrowserPanelFloatRect,
+  snapBrowserPanelFloatRect,
+  stepBrowserPanelGuestDrag,
+} = loadTsModule('src/core/renderer/lib/browserPanelModel.ts')
 
 const viewport = { width: 1600, height: 900 }
 
@@ -24,6 +36,33 @@ test('normalizeBrowserUrlInput 只放行 http(s)/yyc-workbench，并补默认协
   assert.equal(normalizeBrowserUrlInput('   '), '')
 })
 
+test('normalizeBrowserUrlInput allowFile 只对宿主显式打开放行 file://', () => {
+  assert.equal(normalizeBrowserUrlInput('file:///C:/Users/me/index.html', { allowFile: true }), 'file:///C:/Users/me/index.html')
+  assert.equal(normalizeBrowserUrlInput('file:///C:/Users/me/index.html'), '')
+  assert.equal(normalizeBrowserUrlInput('javascript:alert(1)', { allowFile: true }), '')
+})
+
+test('normalizeBrowserUrlInput allowFile 支持 Windows 盘符与 UNC 路径', () => {
+  assert.equal(normalizeBrowserUrlInput('C:\\Users\\me\\index.html', { allowFile: true }), 'file:///C:/Users/me/index.html')
+  assert.equal(normalizeBrowserUrlInput('D:/tools/project/a.html', { allowFile: true }), 'file:///D:/tools/project/a.html')
+  assert.equal(normalizeBrowserUrlInput('\\\\server\\share\\a.html', { allowFile: true }), 'file://server/share/a.html')
+  // 不开 allowFile 时仍是非法输入。
+  assert.equal(normalizeBrowserUrlInput('C:\\Users\\me\\index.html'), '')
+})
+
+test('createBrowserPanelTab 透传 allowFile；建标签默认仍拒绝 file://', () => {
+  assert.equal(createBrowserPanelTab('file:///C:/Users/me/index.html', {}, { allowFile: true }).url, 'file:///C:/Users/me/index.html')
+  assert.equal(createBrowserPanelTab('file:///C:/Users/me/index.html').url, '')
+})
+
+test('createBrowserPanelTab 保留 Agent 标签的 scope/thread，供「+」建同会话标签', () => {
+  const tab = createBrowserPanelTab('', { owner: 'agent', projectId: 'p1', scopeId: 'thread-1', threadId: 'thread-1' })
+  assert.equal(tab.owner, 'agent')
+  assert.equal(tab.projectId, 'p1')
+  assert.equal(tab.scopeId, 'thread-1')
+  assert.equal(tab.threadId, 'thread-1')
+})
+
 test('clampBrowserPanelFloatRect 保证最小尺寸且不越出视口留白', () => {
   const clamped = clampBrowserPanelFloatRect({ x: -400, y: -400, width: 10, height: 10 }, viewport)
   assert.ok(clamped.x >= 12)
@@ -35,6 +74,30 @@ test('clampBrowserPanelFloatRect 保证最小尺寸且不越出视口留白', ()
   assert.ok(tooBig.width <= viewport.width - 24)
   assert.ok(tooBig.height <= viewport.height - 24)
   assert.ok(tooBig.x + tooBig.width <= viewport.width)
+})
+
+test('anchorBrowserPanelFloatRect 跟随最近的边，窗口恢复后回到原位', () => {
+  // 右下角各留 12：窗口放大后仍贴右下。
+  const rect = { x: 1148, y: 512, width: 440, height: 376 }
+  const maximized = anchorBrowserPanelFloatRect(rect, viewport, { width: 2400, height: 1300 })
+  assert.deepEqual(maximized, { x: 1948, y: 912, width: 440, height: 376 })
+  // 还原窗口尺寸：回到原矩形（缩放不改写记忆布局）。
+  assert.deepEqual(anchorBrowserPanelFloatRect(maximized, { width: 2400, height: 1300 }, viewport), rect)
+
+  // 左/上边（相对 header 下沿）更近：窗口变化时位置不动。
+  const leftTop = anchorBrowserPanelFloatRect({ x: 40, y: 100, width: 500, height: 400 }, viewport, { width: 2000, height: 1200 })
+  assert.deepEqual(leftTop, { x: 40, y: 100, width: 500, height: 400 })
+
+  // 顶部锚点相对 header 下沿，不是视口 0；窗口变小也保持这段距离。
+  const withHeader = { width: 1600, height: 900, insetTop: 36, insetHeaderCard: 52 }
+  const topAnchored = anchorBrowserPanelFloatRect({ x: 40, y: 100, width: 500, height: 400 }, withHeader, { ...withHeader, height: 700 })
+  assert.equal(topAnchored.y, 100)
+
+  // 尺寸过大时锚定结果原样保留，由调用方钳制（窗口恢复后尺寸不丢）。
+  const wide = { x: 100, y: 100, width: 1500, height: 700 }
+  const shrunk = anchorBrowserPanelFloatRect(wide, viewport, { width: 800, height: 600 })
+  assert.equal(shrunk.width, 1500)
+  assert.equal(shrunk.height, 700)
 })
 
 test('snapBrowserPanelFloatRect 四条边都贴住对应视口边', () => {
@@ -80,6 +143,18 @@ test('insetTop：悬浮面板上边界停在应用窗口头部下沿，不遮挡
   assert.equal(resized.y, topBound)
 })
 
+test('insetHeaderCard：悬浮面板让到路由操作卡下面，不遮挡卡片按钮', () => {
+  // 真实窗口：标题栏 36 + 卡片区域 52，再加 12 视口留白。
+  const withCard = { width: 1600, height: 900, insetTop: 36, insetHeaderCard: 52 }
+  const topBound = 12 + 36 + 52
+  assert.equal(clampBrowserPanelFloatRect({ x: 100, y: 0, width: 500, height: 400 }, withCard).y, topBound)
+  assert.equal(snapBrowserPanelFloatRect('top', withCard).y, topBound)
+  assert.equal(snapBrowserPanelFloatRect('left', withCard).y, topBound)
+  assert.equal(snapBrowserPanelFloatRect('right', withCard).y, topBound)
+  // 没有标题栏读数时不预留卡片区域（无 chrome 宿主）。
+  assert.equal(snapBrowserPanelFloatRect('top', { width: 1600, height: 900, insetHeaderCard: 52 }).y, 12)
+})
+
 test('resizeBrowserPanelFloatRect 按边伸缩并保持最小尺寸', () => {
   const base = { x: 600, y: 100, width: 600, height: 500 }
   const grownRight = resizeBrowserPanelFloatRect(base, 'right', 120, 0, viewport)
@@ -111,6 +186,14 @@ test('normalizeBrowserPanelTabs 丢弃非法条目、去重 id 并限长', () =>
   assert.equal(tabs[0].url, 'https://example.com')
   assert.equal(tabs[1].url, '')
 
+  // 宿主选择过的本地文件页（最近访问 / 重启恢复）要保留 file://。
+  const fileTab = normalizeBrowserPanelTabs([{ id: 'f', url: 'file:///C:/Users/me/index.html', title: 'index' }])
+  assert.equal(fileTab[0].url, 'file:///C:/Users/me/index.html')
+
+  // Agent 标签的 scope/thread 也要保留，重启后 Agent 往来仍按会话匹配。
+  const agentTab = normalizeBrowserPanelTabs([{ id: 'g', url: 'https://example.com', title: '', owner: 'agent', projectId: 'p1', scopeId: 'thread-1', threadId: 'thread-1' }])
+  assert.equal(agentTab[0].threadId, 'thread-1')
+
   const many = Array.from({ length: BROWSER_PANEL_MAX_TABS + 5 }, (_, index) => ({ id: `t${index}`, url: `https://example.com/${index}`, title: '' }))
   assert.equal(normalizeBrowserPanelTabs(many).length, BROWSER_PANEL_MAX_TABS)
 })
@@ -124,6 +207,13 @@ test('normalizeBrowserPanelGeometry 容错并钳制几何', () => {
   assert.equal(restored.mode, 'floating')
   assert.equal(restored.dockWidth, 900)
   assert.deepEqual(restored.floatRect, { x: 40, y: 60, width: 500, height: 400 })
+  // 旧数据没有 floatViewport：按当前视口当作摆放视口。
+  assert.deepEqual(restored.floatViewport, viewport)
+
+  const anchored = normalizeBrowserPanelGeometry({ mode: 'floating', floatRect: { x: 2000, y: 900, width: 500, height: 400 }, floatViewport: { width: 2400, height: 1300 } }, viewport)
+  // 原始布局原样保留（超出当前视口也照存），窗口恢复后由 anchor 回到原位。
+  assert.deepEqual(anchored.floatRect, { x: 2000, y: 900, width: 500, height: 400 })
+  assert.deepEqual(anchored.floatViewport, { width: 2400, height: 1300 })
 
   const corrupt = normalizeBrowserPanelGeometry({ mode: 'weird', dockWidth: 'x', floatRect: 'nope' }, viewport)
   assert.equal(corrupt.mode, 'docked')

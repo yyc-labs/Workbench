@@ -45,6 +45,14 @@ test('object arrays collapse to a count, string arrays stay readable', () => {
     { name: 'path', value: 'src/a.ts' },
     { name: 'ops', value: '2' },
   ])
+  assert.deepEqual(summarizeLocalAgentToolParams('edit_file', { path: 'src/a.ts', edits: [{ op: 'replace' }, { op: 'append' }] }), [
+    { name: 'path', value: 'src/a.ts' },
+    { name: 'edits', value: '2' },
+  ])
+  assert.deepEqual(summarizeLocalAgentToolParams('app_manage_run_task', { action: 'stop', taskId: 'dev' }), [
+    { name: 'action', value: 'stop' },
+    { name: 'taskId', value: 'dev' },
+  ])
   assert.deepEqual(summarizeLocalAgentToolParams('browser_select_option', { ref: 'e7', values: ['a', 'b'] }), [
     { name: 'ref', value: 'e7' },
     { name: 'values', value: 'a,b' },

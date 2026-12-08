@@ -23,6 +23,7 @@ export function BrowserPanelLayer() {
   const dockRect = useAppStore((s) => s.browserPanelDockRect)
   const canDock = useAppStore((s) => s.browserPanelCanDock)
   const dockFlush = useAppStore((s) => s.browserPanelDockFlush)
+  const railDockAvailable = useAppStore((s) => s.browserPanelRailDockAvailable)
   // 首次打开前不挂载：避免一启动就把上次的标签页在后台加载一遍。
   // 之后即使收起也保持挂载（只隐藏），再打开不重新加载页面。
   const [mounted, setMounted] = useState(false)
@@ -34,6 +35,11 @@ export function BrowserPanelLayer() {
   if (!mounted) return null
 
   const mode = geometry.mode === 'docked' && canDock && dockRect ? 'docked' : 'floating'
+  // Agent 页的浏览器由右栏内嵌承载：该页的全局悬浮面板一律压制（保留挂载/标签状态），
+  // 离开 Agent 页后按原有 visible 恢复。
+  const effectiveVisible = visible && !railDockAvailable
 
-  return <BrowserPanel projectId={projectId} visible={visible} mode={mode} dockWidth={geometry.dockWidth} floatRect={geometry.floatRect} dockRect={dockRect} canDock={canDock} dockFlush={dockFlush} onSetMode={setMode} onSetDockWidth={setDockWidth} onSetFloatRect={setFloatRect} onClose={() => setVisible(false)} />
+  return (
+    <BrowserPanel projectId={projectId} visible={effectiveVisible} mode={mode} dockWidth={geometry.dockWidth} floatRect={geometry.floatRect} dockRect={dockRect} canDock={canDock} dockFlush={dockFlush} onSetMode={setMode} onSetDockWidth={setDockWidth} onSetFloatRect={setFloatRect} onClose={() => setVisible(false)} />
+  )
 }

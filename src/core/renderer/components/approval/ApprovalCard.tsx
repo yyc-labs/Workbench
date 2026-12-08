@@ -21,19 +21,25 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
   const rememberId = useId()
   const danger = request.danger === true
   const fileWrite = request.kind === 'file-write'
+  const browserTab = request.kind === 'browser-tab'
+  const browserRisk = request.context?.browserAction?.risk ?? 0
   const fileDelete = fileWrite && request.context?.fileOperation === 'delete'
   const permanent = fileDelete && request.context?.permanent === true
-  const dangerLike = danger || permanent
+  const dangerLike = danger || permanent || browserRisk >= 3
   // 不可撤销的删除不提供「不再询问」；危险命令改为记到项目规则里（只对本项目生效，critical 永远拦）。
   const projectRememberable = danger && !fileWrite && Boolean(request.context?.projectId) && !isDemoApproval(request)
   // 多段命令（`a; b`、`a && b`）记下来会变成整串放行，所以审批卡上不提供，改为本轮结束后在建议卡里按段记住。
   const splitDangerCommand = projectRememberable && hasMultipleCommandSegments(request.command)
   const canRememberProject = projectRememberable && !splitDangerCommand
-  const canRemember = Boolean(request.context?.runId) && !isDemoApproval(request) && !dangerLike
-  const title = fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentTitle' : 'localAgent.approval.fileDeleteTitle') : 'localAgent.approval.fileWriteTitle') : t(danger ? 'localAgent.approval.dangerTitle' : 'localAgent.approval.title')
-  const description = fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentDescription' : 'localAgent.approval.fileDeleteDescription') : 'localAgent.approval.fileWriteDescription') : t(danger ? 'localAgent.approval.dangerDescription' : 'localAgent.approval.description')
-  const acceptLabel = fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.allowDeletePermanent' : 'localAgent.approval.allowDelete') : 'localAgent.approval.allowWrite') : t('localAgent.approval.run')
-  const rememberLabel = fileWrite ? t('localAgent.approval.rememberPath') : danger ? t('localAgent.approval.rememberProject') : t('localAgent.approval.rememberRun')
+  const canRemember = (browserTab || Boolean(request.context?.runId)) && !isDemoApproval(request) && !dangerLike
+  const title = browserTab ? t('localAgent.approval.browserTabTitle') : fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentTitle' : 'localAgent.approval.fileDeleteTitle') : 'localAgent.approval.fileWriteTitle') : t(danger ? 'localAgent.approval.dangerTitle' : 'localAgent.approval.title')
+  const description = browserTab
+    ? t('localAgent.approval.browserTabDescription')
+    : fileWrite
+      ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentDescription' : 'localAgent.approval.fileDeleteDescription') : 'localAgent.approval.fileWriteDescription')
+      : t(danger ? 'localAgent.approval.dangerDescription' : 'localAgent.approval.description')
+  const acceptLabel = browserTab ? t('localAgent.approval.browserAllow') : fileWrite ? t(fileDelete ? (permanent ? 'localAgent.approval.allowDeletePermanent' : 'localAgent.approval.allowDelete') : 'localAgent.approval.allowWrite') : t('localAgent.approval.run')
+  const rememberLabel = browserTab ? t('localAgent.approval.rememberOrigin') : fileWrite ? t('localAgent.approval.rememberPath') : danger ? t('localAgent.approval.rememberProject') : t('localAgent.approval.rememberRun')
   return (
     <div className={`mx-auto w-full max-w-[780px] overflow-hidden rounded-[20px] border bg-[color:var(--color-popover)] shadow-[var(--shadow-popover)] backdrop-blur-[14px] ${dangerLike ? 'border-[color:var(--color-destructive)]/45' : 'border-[color:var(--color-border)]'}`}>
       <div className="flex flex-col gap-2.5 px-4 py-3">

@@ -1,6 +1,19 @@
 import type { StateCreator } from 'zustand'
-import { BROWSER_PANEL_MAX_TABS, type BrowserPanelGeometry, type BrowserPanelMode, type BrowserPanelRect, type BrowserPanelTab, clampBrowserPanelDockWidth, clampBrowserPanelFloatRect, createBrowserPanelTab, normalizeBrowserUrlInput } from '../lib/browserPanelModel'
-import { readBrowserPanelActiveTabId, readBrowserPanelGeometry, readBrowserPanelHistory, readBrowserPanelTabs, recordBrowserPanelHistory, removeBrowserPanelHistoryEntry as removeHistoryEntry, writeBrowserPanelActiveTabId, writeBrowserPanelGeometry, writeBrowserPanelTabs } from '../lib/browserPanelStorage'
+import type { BrowserPanelViewState } from '../../shared/browserPanel/types'
+import { BROWSER_PANEL_MAX_TABS, type BrowserPanelGeometry, type BrowserPanelGroup, type BrowserPanelMode, type BrowserPanelRect, type BrowserPanelTab, browserPanelTabGroup, clampBrowserPanelDockWidth, clampBrowserPanelFloatRect, createBrowserPanelTab, normalizeBrowserUrlInput } from '../lib/browserPanelModel'
+import {
+  readBrowserPanelActiveTabId,
+  readBrowserPanelGeometry,
+  readBrowserPanelGroup,
+  readBrowserPanelHistory,
+  readBrowserPanelTabs,
+  recordBrowserPanelHistory,
+  removeBrowserPanelHistoryEntry as removeHistoryEntry,
+  writeBrowserPanelActiveTabId,
+  writeBrowserPanelGeometry,
+  writeBrowserPanelGroup,
+  writeBrowserPanelTabs,
+} from '../lib/browserPanelStorage'
 import { readBrowserPanelViewport } from '../lib/browserPanelViewport'
 import type { AppState } from './appStore.types'
 
@@ -9,11 +22,9 @@ import type { AppState } from './appStore.types'
  *
  * 状态分区：
  * - 显隐 / 共享标签 / 最近访问：全局共享，标签与历史落 localStorage；
- * - 几何（形态、停靠宽度、悬浮矩形）：**全局一份**，落 localStorage——面板是全局悬浮层，
- *   宽度/高度/位置不应该随项目变；进 store 是因为 Code 页（提供第三列轨道）和 App 壳层
- *   面板要读同一份数据；
- * - `browserPanelDockRect`：Code 页第三列槽位的实时视口矩形（不在 Code 页时为 null，
- *   面板自动退回悬浮形态）。纯运行时态，不持久化。
+ * - 标签带 owner（user/agent）与 projectId：面板按「用户 / 各项目」分组展示；
+ * - 视图运行态（地址/标题/前进后退/加载状态）不持久化，由主进程事件回填；
+ * - 几何全局一份；`browserPanelDockRect` 是页面第三列槽位的实时视口矩形。
  */
 
 export type BrowserPanelActionsSlice = Pick<
@@ -25,11 +36,14 @@ export type BrowserPanelActionsSlice = Pick<
   | 'browserPanelGeometry'
   | 'browserPanelDockRect'
   | 'browserPanelCanDock'
+  | 'browserPanelGroup'
+  | 'browserPanelViewStates'
   | 'toggleBrowserPanel'
   | 'setBrowserPanelVisible'
   | 'openBrowserUrlInPanel'
   | 'openBrowserPanelTab'
   | 'closeBrowserPanelTab'
+  | 'closeBrowserPanelGroupTabs'
   | 'setActiveBrowserPanelTab'
   | 'updateBrowserPanelTab'
   | 'removeBrowserPanelHistoryEntry'
@@ -40,20 +54,45 @@ export type BrowserPanelActionsSlice = Pick<
   | 'setBrowserPanelCanDock'
   | 'browserPanelDockFlush'
   | 'setBrowserPanelDockFlush'
+  | 'browserPanelRailDockAvailable'
+  | 'setBrowserPanelRailDockAvailable'
+  | 'setBrowserPanelGroup'
+  | 'applyBrowserPanelViewState'
+  | 'removeBrowserPanelViewState'
+  | 'upsertBrowserPanelTabRecord'
+  | 'removeBrowserPanelTabRecord'
+  | 'revealBrowserPanelTab'
 >
 
-/** 首次启动：读持久化的共享标签；没有历史时留空，由第一次打开面板时创建空白标签。 */
 function initialBrowserPanelTabs(): BrowserPanelTab[] {
   return readBrowserPanelTabs()
 }
 
-function initialBrowserPanelActiveTabId(tabs: readonly BrowserPanelTab[]): string | null {
+function pickActiveInGroup(tabs: readonly BrowserPanelTab[], group: BrowserPanelGroup, preferred: string | null): string | null {
+  if (preferred) {
+    const preferredTab = tabs.find((tab) => tab.id === preferred)
+    if (preferredTab && browserPanelTabGroup(preferredTab) === group) return preferredTab.id
+  }
+  return tabs.find((tab) => browserPanelTabGroup(tab) === group)?.id ?? null
+}
+
+function initialBrowserPanelGroup(tabs: readonly BrowserPanelTab[]): BrowserPanelGroup {
+  const saved = readBrowserPanelGroup()
+  if (saved === 'user' || tabs.some((tab) => tab.owner === 'agent' && tab.projectId === saved)) return saved
+  return 'user'
+}
+
+function initialBrowserPanelActiveTabId(tabs: readonly BrowserPanelTab[], group: BrowserPanelGroup): string | null {
   const saved = readBrowserPanelActiveTabId()
-  if (saved && tabs.some((tab) => tab.id === saved)) return saved
-  return tabs[0]?.id ?? null
+  if (saved) {
+    const tab = tabs.find((item) => item.id === saved)
+    if (tab && browserPanelTabGroup(tab) === group) return saved
+  }
+  return pickActiveInGroup(tabs, group, null)
 }
 
 const initialTabs = initialBrowserPanelTabs()
+const initialGroup = initialBrowserPanelGroup(initialTabs)
 
 /** 持久化唯一出口：任何改动 tab 列表的动作都从这里落盘，避免多处写盘不一致。 */
 function persistTabs(tabs: readonly BrowserPanelTab[], activeTabId: string | null): void {
@@ -74,7 +113,6 @@ function persistGeometry(geometry: BrowserPanelGeometry): void {
   }, 220)
 }
 
-/** 关窗/切走前把防抖窗口内未落盘的几何补写一次，避免「拖完就关」丢尺寸。 */
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
     if (geometryPersistTimer != null) {
@@ -88,12 +126,15 @@ if (typeof window !== 'undefined') {
 export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPanelActionsSlice> = (set, get) => ({
   browserPanelVisible: false,
   browserPanelTabs: initialTabs,
-  browserPanelActiveTabId: initialBrowserPanelActiveTabId(initialTabs),
+  browserPanelActiveTabId: initialBrowserPanelActiveTabId(initialTabs, initialGroup),
   browserPanelHistory: readBrowserPanelHistory(),
   browserPanelGeometry: readBrowserPanelGeometry(readBrowserPanelViewport()),
   browserPanelDockRect: null,
   browserPanelCanDock: false,
   browserPanelDockFlush: false,
+  browserPanelRailDockAvailable: false,
+  browserPanelGroup: initialGroup,
+  browserPanelViewStates: {},
 
   toggleBrowserPanel: () => {
     const state = get()
@@ -101,11 +142,20 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
       set({ browserPanelVisible: false })
       return
     }
-    // 打开时没有标签：补一个空白标签，避免面板只剩空态。
+    const groupTabs = state.browserPanelTabs.filter((tab) => browserPanelTabGroup(tab) === state.browserPanelGroup)
     if (state.browserPanelTabs.length === 0) {
       const tab = createBrowserPanelTab()
       persistTabs([tab], tab.id)
-      set({ browserPanelVisible: true, browserPanelTabs: [tab], browserPanelActiveTabId: tab.id })
+      writeBrowserPanelGroup('user')
+      set({ browserPanelVisible: true, browserPanelTabs: [tab], browserPanelActiveTabId: tab.id, browserPanelGroup: 'user' })
+      return
+    }
+    // 当前分组没有标签时回落到用户组，避免打开面板只看到空分组。
+    if (groupTabs.length === 0) {
+      const nextActive = state.browserPanelTabs.find((tab) => tab.owner === 'user')?.id ?? state.browserPanelTabs[0]?.id ?? null
+      writeBrowserPanelGroup('user')
+      set({ browserPanelVisible: true, browserPanelGroup: 'user', browserPanelActiveTabId: nextActive })
+      if (nextActive) persistTabs(state.browserPanelTabs, nextActive)
       return
     }
     set({ browserPanelVisible: true })
@@ -119,70 +169,111 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     set({ browserPanelVisible: visible })
   },
 
-  /**
-   * 在面板里打开地址（HTML 预览的「在浏览器面板打开」、正文链接、地址栏共用）。
-   * newTab=false 时复用当前标签；地址非法（非 http/https）时静默忽略。
-   */
   openBrowserUrlInPanel: (url, options) => {
-    const normalized = normalizeBrowserUrlInput(url)
+    const normalized = normalizeBrowserUrlInput(url, { allowFile: options?.allowFile })
     if (!normalized) return
     const history = recordBrowserPanelHistory(normalized)
     if (options?.newTab) {
-      get().openBrowserPanelTab(normalized)
+      get().openBrowserPanelTab(url, undefined, { allowFile: options.allowFile })
       return
     }
     const { browserPanelTabs, browserPanelActiveTabId } = get()
-    const target = browserPanelTabs.find((tab) => tab.id === browserPanelActiveTabId) ?? browserPanelTabs[0]
+    const active = browserPanelTabs.find((tab) => tab.id === browserPanelActiveTabId)
+    // 空白标签就地打开：项目胶囊里新建的空 Agent 标签也要承接最近访问（双向互通）。
+    // 已有页面的 Agent 标签不抢，改开/复用用户标签，避免打断 Agent 正在看的页面。
+    const target = active && (active.owner === 'user' || !active.url) ? active : browserPanelTabs.find((tab) => tab.owner === 'user')
     if (!target) {
-      const tab = createBrowserPanelTab(normalized)
-      const tabs = [tab]
+      const tab = createBrowserPanelTab(normalized, {}, { allowFile: options?.allowFile })
+      const tabs = [...browserPanelTabs, tab]
       persistTabs(tabs, tab.id)
-      set({ browserPanelVisible: true, browserPanelTabs: tabs, browserPanelActiveTabId: tab.id, browserPanelHistory: history })
+      writeBrowserPanelGroup('user')
+      set({ browserPanelVisible: true, browserPanelTabs: tabs, browserPanelActiveTabId: tab.id, browserPanelHistory: history, browserPanelGroup: 'user' })
       return
     }
+    const targetGroup = browserPanelTabGroup(target)
     const tabs = browserPanelTabs.map((tab) => (tab.id === target.id ? { ...tab, url: normalized, title: '' } : tab))
     persistTabs(tabs, target.id)
-    set({ browserPanelVisible: true, browserPanelTabs: tabs, browserPanelActiveTabId: target.id, browserPanelHistory: history })
+    writeBrowserPanelGroup(targetGroup)
+    set({ browserPanelVisible: true, browserPanelTabs: tabs, browserPanelActiveTabId: target.id, browserPanelHistory: history, browserPanelGroup: targetGroup })
   },
 
-  openBrowserPanelTab: (url) => {
+  openBrowserPanelTab: (url, meta, options) => {
     const current = get().browserPanelTabs
-    const normalized = url ? normalizeBrowserUrlInput(url) : ''
-    // 超过上限时挤掉最旧的标签，保证标签条不无限增长。
-    const overflow = current.length >= BROWSER_PANEL_MAX_TABS ? current.slice(current.length - (BROWSER_PANEL_MAX_TABS - 1)) : current
-    const tab = createBrowserPanelTab(normalized)
-    const tabs = [...overflow, tab]
-    persistTabs(tabs, tab.id)
-    set({ browserPanelVisible: true, browserPanelTabs: tabs, browserPanelActiveTabId: tab.id, browserPanelHistory: normalized ? recordBrowserPanelHistory(normalized) : get().browserPanelHistory })
+    const tab = createBrowserPanelTab(url ?? '', meta, { allowFile: options?.allowFile })
+    // 上限只挤掉最旧的用户标签：Agent 标签由 scope 自己管理，不能被用户新标签顶掉。
+    let next = [...current, tab]
+    if (next.filter((item) => item.owner === 'user').length > BROWSER_PANEL_MAX_TABS) {
+      const excess = next.filter((item) => item.owner === 'user').length - BROWSER_PANEL_MAX_TABS
+      const dropIds = new Set(
+        next
+          .filter((item) => item.owner === 'user' && item.id !== tab.id)
+          .slice(0, excess)
+          .map((item) => item.id),
+      )
+      next = next.filter((item) => !dropIds.has(item.id))
+    }
+    const group = browserPanelTabGroup(tab)
+    persistTabs(next, tab.id)
+    writeBrowserPanelGroup(group)
+    set({
+      browserPanelVisible: true,
+      browserPanelTabs: next,
+      browserPanelActiveTabId: tab.id,
+      browserPanelGroup: group,
+      browserPanelHistory: tab.url ? recordBrowserPanelHistory(tab.url) : get().browserPanelHistory,
+    })
   },
 
   closeBrowserPanelTab: (tabId) => {
-    const { browserPanelTabs, browserPanelActiveTabId } = get()
+    const { browserPanelTabs, browserPanelActiveTabId, browserPanelViewStates } = get()
     const index = browserPanelTabs.findIndex((tab) => tab.id === tabId)
     if (index === -1) return
+    void window.electronAPI?.closeBrowserPanelView(tabId).catch(() => undefined)
     const tabs = browserPanelTabs.filter((tab) => tab.id !== tabId)
+    const viewStates = { ...browserPanelViewStates }
+    delete viewStates[tabId]
     if (tabs.length === 0) {
-      // 关掉最后一个标签 = 面板恢复空态，但不自动收起面板（用户可能马上开新标签）。
       persistTabs([], null)
-      set({ browserPanelTabs: [], browserPanelActiveTabId: null })
+      set({ browserPanelTabs: [], browserPanelActiveTabId: null, browserPanelViewStates: viewStates })
       return
     }
-    const nextActiveId = browserPanelActiveTabId === tabId ? (tabs[Math.min(index, tabs.length - 1)]?.id ?? null) : browserPanelActiveTabId
+    let group = get().browserPanelGroup
+    // 分组里最后一个标签被关掉：回落到用户组，别停在一个空的项目分组上。
+    if (group !== 'user' && !tabs.some((item) => browserPanelTabGroup(item) === group)) {
+      group = 'user'
+      writeBrowserPanelGroup('user')
+    }
+    const nextActiveId = group !== get().browserPanelGroup || browserPanelActiveTabId === tabId ? pickActiveInGroup(tabs, group, null) : browserPanelActiveTabId
     persistTabs(tabs, nextActiveId)
-    set({ browserPanelTabs: tabs, browserPanelActiveTabId: nextActiveId })
+    set({ browserPanelTabs: tabs, browserPanelActiveTabId: nextActiveId, browserPanelViewStates: viewStates, browserPanelGroup: group })
+  },
+
+  closeBrowserPanelGroupTabs: (group) => {
+    const { browserPanelTabs, browserPanelActiveTabId, browserPanelViewStates, browserPanelGroup } = get()
+    const removeIds = new Set(browserPanelTabs.filter((tab) => browserPanelTabGroup(tab) === group).map((tab) => tab.id))
+    if (removeIds.size === 0) return
+    for (const tabId of removeIds) void window.electronAPI?.closeBrowserPanelView(tabId).catch(() => undefined)
+    const tabs = browserPanelTabs.filter((tab) => !removeIds.has(tab.id))
+    const viewStates = { ...browserPanelViewStates }
+    for (const tabId of removeIds) delete viewStates[tabId]
+    // 关掉的是当前项目分组：回落到用户组，别停在空分组上。
+    const nextGroup = group !== 'user' && browserPanelGroup === group ? 'user' : browserPanelGroup
+    const nextActiveId = browserPanelActiveTabId && !removeIds.has(browserPanelActiveTabId) ? browserPanelActiveTabId : pickActiveInGroup(tabs, nextGroup, null)
+    persistTabs(tabs, nextActiveId)
+    if (nextGroup !== browserPanelGroup) writeBrowserPanelGroup(nextGroup)
+    set({ browserPanelTabs: tabs, browserPanelActiveTabId: nextActiveId, browserPanelViewStates: viewStates, browserPanelGroup: nextGroup })
   },
 
   setActiveBrowserPanelTab: (tabId) => {
     const { browserPanelTabs } = get()
-    if (!browserPanelTabs.some((tab) => tab.id === tabId)) return
+    const tab = browserPanelTabs.find((item) => item.id === tabId)
+    if (!tab) return
+    const group = browserPanelTabGroup(tab)
     persistTabs(browserPanelTabs, tabId)
-    set({ browserPanelActiveTabId: tabId })
+    if (group !== get().browserPanelGroup) writeBrowserPanelGroup(group)
+    set({ browserPanelActiveTabId: tabId, browserPanelGroup: group })
   },
 
-  /**
-   * 访客页面回报标题 / 真实地址（含 SPA 路由）：只更新标签，不触发再次导航。
-   * `recordHistory: false` 用于 pushState 类跳转——地址要记住，但不该刷满「最近访问」。
-   */
   updateBrowserPanelTab: (tabId, patch, options) => {
     const { browserPanelTabs, browserPanelActiveTabId, browserPanelHistory } = get()
     const current = browserPanelTabs.find((tab) => tab.id === tabId)
@@ -197,7 +288,6 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     set({ browserPanelTabs: tabs, browserPanelHistory: history })
   },
 
-  /** 删除单条最近访问记录（不关闭已打开的标签）。 */
   removeBrowserPanelHistoryEntry: (url) => {
     set({ browserPanelHistory: removeHistoryEntry(url) })
   },
@@ -219,17 +309,20 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     persistGeometry(updated)
   },
 
-  setBrowserPanelFloatRect: (rect: BrowserPanelRect) => {
+  setBrowserPanelFloatRect: (rect) => {
     const geometry = get().browserPanelGeometry
-    const next = clampBrowserPanelFloatRect(rect, readBrowserPanelViewport())
+    const viewport = readBrowserPanelViewport()
+    const next = clampBrowserPanelFloatRect(rect, viewport)
+    // 用户摆放/拉伸时的视口：窗口后续缩放以它为基准重新贴边（随几何一起落 localStorage）。
+    const floatViewport = { width: viewport.width, height: viewport.height }
     const current = geometry.floatRect
-    if (current.x === next.x && current.y === next.y && current.width === next.width && current.height === next.height) return
-    const updated = { ...geometry, floatRect: next }
+    const anchor = geometry.floatViewport
+    if (current.x === next.x && current.y === next.y && current.width === next.width && current.height === next.height && anchor.width === floatViewport.width && anchor.height === floatViewport.height) return
+    const updated = { ...geometry, floatRect: next, floatViewport }
     set({ browserPanelGeometry: updated })
     persistGeometry(updated)
   },
 
-  /** Code 页第三列槽位矩形；离开 Code 页时置 null，面板自动退回悬浮。 */
   setBrowserPanelDockRect: (rect) => {
     const current = get().browserPanelDockRect
     if (!rect) {
@@ -240,13 +333,82 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     set({ browserPanelDockRect: rect })
   },
 
-  /** Code 页（且非窄视口）标记可停靠；其它页面 false，面板只能悬浮。 */
   setBrowserPanelCanDock: (canDock) => {
     if (get().browserPanelCanDock !== canDock) set({ browserPanelCanDock: canDock })
   },
 
-  /** 零间距布局（componentGapDistance=0）：停靠面板只保留外侧圆角，与编辑器拼接。 */
   setBrowserPanelDockFlush: (flush) => {
     if (get().browserPanelDockFlush !== flush) set({ browserPanelDockFlush: flush })
+  },
+
+  setBrowserPanelRailDockAvailable: (available) => {
+    if (get().browserPanelRailDockAvailable !== available) set({ browserPanelRailDockAvailable: available })
+  },
+
+  setBrowserPanelGroup: (group) => {
+    if (get().browserPanelGroup === group) return
+    writeBrowserPanelGroup(group)
+    const { browserPanelTabs, browserPanelActiveTabId } = get()
+    const nextActive = pickActiveInGroup(browserPanelTabs, group, browserPanelActiveTabId)
+    if (nextActive !== browserPanelActiveTabId) persistTabs(browserPanelTabs, nextActive)
+    set({ browserPanelGroup: group, browserPanelActiveTabId: nextActive })
+  },
+
+  applyBrowserPanelViewState: (state) => {
+    const { browserPanelTabs, browserPanelViewStates } = get()
+    const nextStates = { ...browserPanelViewStates, [state.tabId]: state }
+    set({ browserPanelViewStates: nextStates })
+    if (!state.url && !state.title) return
+    const current = browserPanelTabs.find((tab) => tab.id === state.tabId)
+    if (!current) return
+    // about:blank 是建视图的临时页：不覆盖标签地址，也不写「最近访问」。
+    const url = state.url && state.url !== 'about:blank' ? state.url : undefined
+    if (!url && !state.title) return
+    get().updateBrowserPanelTab(state.tabId, { ...(url ? { url } : {}), ...(state.title ? { title: state.title } : {}) }, { recordHistory: !state.inPage })
+  },
+
+  removeBrowserPanelViewState: (tabId) => {
+    const current = get().browserPanelViewStates
+    if (!current[tabId]) return
+    const next = { ...current }
+    delete next[tabId]
+    set({ browserPanelViewStates: next })
+  },
+
+  upsertBrowserPanelTabRecord: (record) => {
+    const { browserPanelTabs } = get()
+    const exists = browserPanelTabs.find((tab) => tab.id === record.id)
+    const tab: BrowserPanelTab = {
+      id: record.id,
+      url: record.url,
+      title: record.title,
+      owner: record.owner,
+      ...(record.projectId ? { projectId: record.projectId } : {}),
+      ...(record.scopeId ? { scopeId: record.scopeId } : {}),
+      ...(record.threadId ? { threadId: record.threadId } : {}),
+    }
+    if (exists) {
+      const same = exists.url === tab.url && exists.title === tab.title && exists.owner === tab.owner && exists.projectId === tab.projectId && exists.scopeId === tab.scopeId && exists.threadId === tab.threadId
+      if (same) return
+      const tabs = browserPanelTabs.map((item) => (item.id === record.id ? { ...item, url: tab.url, title: tab.title, owner: tab.owner, projectId: tab.projectId, scopeId: tab.scopeId, threadId: tab.threadId } : item))
+      persistTabs(tabs, get().browserPanelActiveTabId)
+      set({ browserPanelTabs: tabs })
+      return
+    }
+    const tabs = [...browserPanelTabs, tab]
+    persistTabs(tabs, get().browserPanelActiveTabId)
+    set({ browserPanelTabs: tabs })
+  },
+
+  removeBrowserPanelTabRecord: (tabId) => {
+    get().closeBrowserPanelTab(tabId)
+  },
+
+  revealBrowserPanelTab: (tabId) => {
+    const tab = get().browserPanelTabs.find((item) => item.id === tabId)
+    if (!tab) return
+    get().setBrowserPanelVisible(true)
+    set({ browserPanelVisible: true })
+    get().setActiveBrowserPanelTab(tabId)
   },
 })

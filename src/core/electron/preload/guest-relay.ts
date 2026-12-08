@@ -1,0 +1,33 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import { installGuestGestureRelay } from './guest-gesture-core'
+
+/**
+ * 访客页统一预加载：HTML 预览 webview 与内置浏览器 WebContentsView 共用。
+ *
+ * sandbox 预加载只能用有限的改版 require，不能加载被构建拆分的共享 chunk，
+ * 所以两种通道必须打进同一个入口文件，而不是各自再包一层薄壳。
+ *
+ * - WebContentsView（内置浏览器）：带 `--wb-browser-tab-id` 参数，鼠标/快捷键经主进程转交宿主；
+ * - webview（HTML 预览）：无该参数，走 sendToHost 回传宿主 webview。
+ * 不向页面暴露任何 Electron API。
+ */
+
+const tabArgument = (Array.isArray(process.argv) ? process.argv : []).find((argument) => argument.startsWith('--wb-browser-tab-id='))
+const browserTabId = tabArgument ? tabArgument.slice('--wb-browser-tab-id='.length) : ''
+
+if (browserTabId) {
+  installGuestGestureRelay({
+    sendMouse: (message) => ipcRenderer.send('browser-panel:guest-gesture', { type: 'browser-panel:mouse-gesture', ...message }),
+    sendShortcut: (message) => ipcRenderer.send('browser-panel:guest-shortcut', { type: 'browser-panel:host-shortcut', ...message }),
+  })
+  try {
+    contextBridge.exposeInMainWorld('__wbBrowserTabId', browserTabId)
+  } catch {
+    // 页面已自行占用该键时忽略：映射校验会在主进程侧兜底拒绝。
+  }
+} else {
+  installGuestGestureRelay({
+    sendMouse: (message) => ipcRenderer.sendToHost('preview:mouse-gesture', { type: 'preview:mouse-gesture', ...message }),
+    sendShortcut: (message) => ipcRenderer.sendToHost('preview:host-shortcut', { type: 'preview:host-shortcut', ...message }),
+  })
+}

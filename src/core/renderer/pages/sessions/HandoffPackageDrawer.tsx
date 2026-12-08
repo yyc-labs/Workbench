@@ -133,8 +133,8 @@ export function HandoffPackageDrawer({ target, projectPath, onOpenSourceSession,
         style={{ width: `${storedWidth ?? DRAWER_DEFAULT_WIDTH}px`, transition: isResizing ? 'none' : undefined }}
       >
         {/* 拖宽把手贴在左边缘：与左栏同一套长按手感，宽度写进 localStorage 记住。 */}
-        <div className="group/resize absolute inset-y-0 -left-0.5 z-10 w-2 cursor-col-resize max-[920px]:hidden" onPointerDown={handleResizeStart}>
-          <div className={`h-full w-full transition-colors ${isResizing ? 'bg-[color:var(--color-primary)]/35' : 'group-hover/resize:bg-[color:var(--color-primary)]/20'}`} />
+        <div className="group/resize absolute inset-y-0 -left-1.5 z-10 w-3 cursor-col-resize max-[920px]:hidden" onPointerDown={handleResizeStart}>
+          <div className={`absolute inset-y-0 left-1/2 w-[3px] -translate-x-1/2 rounded-full transition-colors ${isResizing ? 'bg-[color:var(--color-primary)]/35' : 'bg-transparent group-hover/resize:bg-[color:var(--color-primary)]/20'}`} />
         </div>
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[color:var(--color-border)]/70 px-5 py-3.5">
           <div className="min-w-0">

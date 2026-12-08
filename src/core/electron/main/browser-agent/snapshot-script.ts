@@ -1,21 +1,24 @@
-import type { BrowserSnapshotNode, BrowserSnapshotPayload } from './snapshot-types'
+import type { SnapshotIndexPayload, SnapshotNode } from './snapshot-types'
 
 /**
  * 在页面里执行的快照脚本（Playwright 会序列化这个函数源码到渲染进程）。
- * 只取可见的语义节点：交互控件带 ref，标题/正文以 text 记录，供非视觉模型阅读。
+ *
+ * 采集的是「可持续引用的节点索引」：交互元素带 ref，结构节点（标题/区域/对话框/表格/列表）
+ * 保留骨架，正文以 text 记录。返回 scanned/indexed/captureTruncated 让调用方能诚实报告
+ * 「索引是否完整」，而不是用一个固定上限假装扫全。
  */
-export function collectBrowserSnapshot(maxNodes = 400): BrowserSnapshotPayload {
+export function collectBrowserSnapshotIndex(maxNodes = 4000): SnapshotIndexPayload {
   const doc = (globalThis as unknown as { document: any }).document
   const loc = (globalThis as unknown as { location: any }).location
   const styleOf = (globalThis as unknown as { getComputedStyle: (el: unknown) => any }).getComputedStyle
-  const nodes: BrowserSnapshotNode[] = []
+  const all = doc.getElementsByTagName('*') as HTMLCollection
+  const nodes: SnapshotNode[] = []
   let visited = 0
   let truncated = false
-  const MAX_VISITED = 6_000
+  const MAX_VISITED = 15_000
   const INTERACTIVE_ROLES = new Set(['link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'switch', 'slider', 'tab', 'menuitem'])
   const TEXT_TAGS = new Set(['p', 'li', 'td', 'th', 'pre', 'blockquote', 'dt', 'dd', 'figcaption', 'caption'])
-
-  // 稳定 ref：DOM 里仍在的交互元素沿用上次编号；新元素取当前最大号 +1，避免整体重排。
+  const STRUCTURAL_TAGS = new Set(['nav', 'main', 'header', 'footer', 'dialog', 'table', 'ul', 'ol', 'form', 'article'])
   const usedRefs = new Set<string>()
   const emittedElements = new Set<Element>()
   const previouslyRefed = Array.from(doc.querySelectorAll('[data-agent-ref]')) as Element[]
@@ -31,6 +34,7 @@ export function collectBrowserSnapshot(maxNodes = 400): BrowserSnapshotPayload {
   }
 
   const collapse = (value: string): string => value.replace(/\s+/g, ' ').trim()
+  const clip = (value: string, max: number): { text: string; truncated: boolean } => (value.length > max ? { text: `${value.slice(0, max)}…`, truncated: true } : { text: value, truncated: false })
 
   const isVisible = (el: Element): boolean => {
     const style = styleOf(el)
@@ -62,6 +66,7 @@ export function collectBrowserSnapshot(maxNodes = 400): BrowserSnapshotPayload {
     if (/^h[1-6]$/.test(tag)) return 'heading'
     if (tag === 'img') return 'img'
     if (tag === 'iframe') return 'iframe'
+    if (STRUCTURAL_TAGS.has(tag)) return tag === 'ul' || tag === 'ol' ? 'list' : tag
     return null
   }
 
@@ -86,20 +91,26 @@ export function collectBrowserSnapshot(maxNodes = 400): BrowserSnapshotPayload {
     return textOf(el)
   }
 
-  const pushNode = (el: Element, role: string, name: string, depth: number, refable: boolean): void => {
+  const pushNode = (el: Element, role: string, depth: number, parentRef: string | undefined, refable: boolean): string | undefined => {
     if (nodes.length >= maxNodes) {
       truncated = true
-      return
+      return undefined
     }
-    const node: BrowserSnapshotNode = { role, depth }
-    const cleanName = collapse(name)
-    if (cleanName) node.name = cleanName.length > 160 ? `${cleanName.slice(0, 160)}…` : cleanName
+    const node: SnapshotNode = { role, depth, visible: true, enabled: true }
+    if (parentRef) node.parentRef = parentRef
+    const tag = el.tagName.toLowerCase()
+    node.tag = tag
+    const nameRaw = collapse(nameOf(el))
+    if (nameRaw) {
+      const clipped = clip(nameRaw, 160)
+      node.name = clipped.text
+      if (clipped.truncated) node.fieldTruncated = true
+    }
     if (refable) {
       const previous = el.getAttribute('data-agent-ref') || ''
       let ref = ''
-      if (/^e\d+$/.test(previous) && !usedRefs.has(previous)) {
-        ref = previous
-      } else {
+      if (/^e\d+$/.test(previous) && !usedRefs.has(previous)) ref = previous
+      else {
         refSeq += 1
         ref = `e${refSeq}`
         while (usedRefs.has(ref)) {
@@ -112,25 +123,39 @@ export function collectBrowserSnapshot(maxNodes = 400): BrowserSnapshotPayload {
       emittedElements.add(el)
       node.ref = ref
     }
-    const tag = el.tagName.toLowerCase()
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
       const type = (el.getAttribute('type') || '').toLowerCase()
+      node.type = type
       const value = (el as HTMLInputElement).value
-      if (type !== 'password' && typeof value === 'string' && value) node.value = value
-      if (type === 'password' && value) node.value = '••••••'
-      if (type === 'checkbox' || type === 'radio') node.checked = (el as HTMLInputElement).checked
+      if (typeof value === 'string' && value) {
+        if (type === 'password') node.value = '••••••'
+        else {
+          const clipped = clip(value, 120)
+          node.value = clipped.text
+          if (clipped.truncated) node.fieldTruncated = true
+        }
+      }
+      if (type === 'checkbox' || type === 'radio') node.checked = Boolean((el as HTMLInputElement).checked)
+      if (el.getAttribute('aria-checked') === 'true') node.checked = true
       const placeholder = el.getAttribute('placeholder')
       if (placeholder) node.placeholder = collapse(placeholder)
-      if ((el as HTMLInputElement).disabled) node.disabled = true
+      node.enabled = !(el as HTMLInputElement).disabled && el.getAttribute('aria-disabled') !== 'true'
+    } else if (el.getAttribute('aria-disabled') === 'true') {
+      node.enabled = false
     }
     if (tag === 'a') {
       const href = (el as HTMLAnchorElement).href
-      if (href) node.href = href
+      if (href) {
+        const clipped = clip(href, 200)
+        node.href = clipped.text
+        if (clipped.truncated) node.fieldTruncated = true
+      }
     }
     nodes.push(node)
+    return node.ref
   }
 
-  const walk = (el: Element, depth: number): void => {
+  const walk = (el: Element, depth: number, parentRef: string | undefined): void => {
     if (nodes.length >= maxNodes) {
       truncated = true
       return
@@ -144,20 +169,28 @@ export function collectBrowserSnapshot(maxNodes = 400): BrowserSnapshotPayload {
     if (!isVisible(el)) return
     const tag = el.tagName.toLowerCase()
     const role = roleOf(el)
+    let childParentRef = parentRef
     if (role) {
       const refable = INTERACTIVE_ROLES.has(role)
-      pushNode(el, role, nameOf(el), depth, refable)
+      childParentRef = pushNode(el, role, depth, parentRef, refable) ?? parentRef
       if (role === 'iframe') return
-      if (role === 'textbox' || role === 'combobox' || role === 'checkbox' || role === 'radio' || role === 'button' || role === 'link') return
+      if (refable) return
     } else if (TEXT_TAGS.has(tag)) {
       const text = textOf(el)
       if (text.length > 1) {
-        if (nodes.length < maxNodes) nodes.push({ role: 'text', depth, name: text.length > 220 ? `${text.slice(0, 220)}…` : text })
+        if (nodes.length < maxNodes) {
+          const clipped = clip(text, 240)
+          const node: SnapshotNode = { role: 'text', depth, visible: true, enabled: true, tag }
+          if (parentRef) node.parentRef = parentRef
+          node.text = clipped.text
+          if (clipped.truncated) node.fieldTruncated = true
+          nodes.push(node)
+        }
         return
       }
     }
     for (const child of Array.from(el.children) as Element[]) {
-      walk(child, Math.min(depth + 1, 30))
+      walk(child, Math.min(depth + 1, 30), childParentRef)
       if (nodes.length >= maxNodes) {
         truncated = true
         return
@@ -165,12 +198,47 @@ export function collectBrowserSnapshot(maxNodes = 400): BrowserSnapshotPayload {
     }
   }
 
-  if (doc.body) walk(doc.body, 0)
-  // 本轮没出现的旧元素（隐藏/移除）清掉编号；快照被截断时保留未走到的旧编号。
+  if (doc.body) walk(doc.body, 0, undefined)
   if (!truncated) {
     for (const el of previouslyRefed) {
       if (!emittedElements.has(el) && el.getAttribute('data-agent-ref')) el.removeAttribute('data-agent-ref')
     }
   }
-  return { url: String(loc?.href ?? ''), title: String(doc.title ?? ''), nodes, truncated }
+  return {
+    url: String(loc?.href ?? ''),
+    title: String(doc.title ?? ''),
+    totalNodes: all.length,
+    scannedNodes: visited,
+    indexedNodes: nodes.length,
+    captureTruncated: truncated,
+    nodes,
+  }
+}
+
+/** 操作前校验：ref 是否仍指向同一身份（role/名称/可见性）。 */
+export function describeBrowserRef(ref: string): { exists: boolean; role: string; name: string; visible: boolean; enabled: boolean } {
+  const doc = (globalThis as unknown as { document: any }).document
+  const styleOf = (globalThis as unknown as { getComputedStyle: (el: unknown) => any }).getComputedStyle
+  const el = doc.querySelector(`[data-agent-ref="${String(ref).replace(/"/g, '')}"]`) as Element | null
+  if (!el) return { exists: false, role: '', name: '', visible: false, enabled: false }
+  const tag = el.tagName.toLowerCase()
+  const collapse = (value: string): string => value.replace(/\s+/g, ' ').trim()
+  const explicit = el.getAttribute('role')
+  let role = explicit || ''
+  if (!role) {
+    if (tag === 'a') role = el.getAttribute('href') ? 'link' : ''
+    else if (tag === 'button') role = 'button'
+    else if (tag === 'select') role = 'combobox'
+    else if (tag === 'textarea') role = 'textbox'
+    else if (tag === 'input') {
+      const type = (el.getAttribute('type') || 'text').toLowerCase()
+      role = type === 'checkbox' ? 'checkbox' : type === 'radio' ? 'radio' : type === 'submit' || type === 'button' || type === 'reset' ? 'button' : type === 'search' ? 'searchbox' : 'textbox'
+    }
+  }
+  const name = collapse(el.getAttribute('aria-label') || (el as HTMLElement).innerText || el.getAttribute('placeholder') || '')
+  const style = styleOf(el)
+  const rect = (el as HTMLElement).getBoundingClientRect?.()
+  const visible = Boolean(style && style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0') && (!rect || (rect.width > 1 && rect.height > 1))
+  const enabled = !(el as HTMLInputElement).disabled && el.getAttribute('aria-disabled') !== 'true'
+  return { exists: true, role, name, visible, enabled }
 }

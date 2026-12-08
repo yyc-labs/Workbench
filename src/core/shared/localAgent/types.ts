@@ -59,6 +59,16 @@ export type LocalAgentCommandPolicy = 'full' | 'auto' | 'ask' | 'disabled'
 /** 运行中再次发送的处理方式：queue=等当前 run 结束后自动发送；interject=立即并入下一轮。 */
 export type LocalAgentSendWhileRunning = 'queue' | 'interject'
 
+/**
+ * 运行任务工具的暴露方式：
+ * - merged=只下发 app_manage_run_task（默认，一个入口按 action 分发）；
+ * - split=下发 list/start/stop/output 四个独立工具（实调发现模型混用 action 时的退路）。
+ * 只影响新会话：会话创建时冻结进 prompt.json，切换不改运行中的工具面。
+ */
+export type LocalAgentRunTaskToolMode = 'merged' | 'split'
+
+export const DEFAULT_LOCAL_AGENT_RUN_TASK_TOOL_MODE: LocalAgentRunTaskToolMode = 'merged'
+
 /** 运行期可热更新的命令策略快照（已发起的命令仍按发起时的快照执行）。 */
 export interface LocalAgentCommandPolicySnapshot {
   commandPolicy: LocalAgentCommandPolicy
@@ -94,6 +104,8 @@ export interface LocalAgentRetryConfig {
 export interface LocalAgentRuntimeSettings {
   browserEnabled: boolean
   maxSubagentDepth: number
+  /** 运行任务工具暴露方式：随 run 启动冻结，切换只影响新会话。 */
+  runTaskToolMode: LocalAgentRunTaskToolMode
   /** 已解析的子 Agent 模型；缺省跟随父 run 的模型。 */
   subagentModel?: LocalAgentModelConfig
 }
@@ -132,6 +144,8 @@ export interface LocalAgentConfig {
   retry: LocalAgentRetryConfig
   /** 内置浏览器（外部 Edge + CDP）能力配置。 */
   browser: LocalAgentBrowserConfig
+  /** 运行任务工具暴露方式（merged=app_manage_run_task，split=四个独立工具）；只影响新会话。 */
+  runTaskTools: LocalAgentRunTaskToolMode
 }
 
 export type LocalAgentRunStatus = 'queued' | 'running' | 'waiting-approval' | 'retrying' | 'success' | 'failed' | 'cancelled' | 'undone' | 'stalled'
@@ -195,6 +209,12 @@ export interface LocalAgentToolDescriptor {
   parallelizable?: boolean
   /** 需要模型支持视觉才能使用（例如 read_image）。 */
   requiresVision?: boolean
+  /** 经典工具：旧会话冻结的工具面里仍可执行，新会话不再下发（已由 edit_file / app_manage_run_task 替代）。 */
+  classic?: boolean
+  /** 运行任务工具只在对应的 runTaskTools 模式下下发；其他工具不填。 */
+  runTaskMode?: LocalAgentRunTaskToolMode
+  /** 需要浏览器受信模式（trustedMode）开启后才真正可用，例如 browser_run。 */
+  requiresBrowserTrust?: boolean
 }
 
 /** 工具调用的关键参数摘要：第一条即目标，时间线用一行小字展示（运行中也能看见）。 */
@@ -821,6 +841,7 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   maxContextsPerThread: DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD,
   retry: DEFAULT_LOCAL_AGENT_RETRY_CONFIG,
   browser: { ...DEFAULT_LOCAL_AGENT_BROWSER_CONFIG },
+  runTaskTools: DEFAULT_LOCAL_AGENT_RUN_TASK_TOOL_MODE,
 }
 
 /** Phase 1 可用工具：文件读写/搜索 + 终端命令（命令默认逐次审批）。 */
@@ -835,8 +856,9 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'update_plan', source: 'builtin', available: true },
   { name: 'run_subagent', source: 'builtin', available: true, parallelizable: true },
   { name: 'write_file', source: 'builtin', available: true },
-  { name: 'replace_in_file', source: 'builtin', available: true },
-  { name: 'patch_file', source: 'builtin', available: true },
+  { name: 'edit_file', source: 'builtin', available: true },
+  { name: 'replace_in_file', source: 'builtin', available: true, classic: true },
+  { name: 'patch_file', source: 'builtin', available: true, classic: true },
   { name: 'delete_file', source: 'builtin', available: true },
   { name: 'memory_save', source: 'builtin', available: true },
   { name: 'run_command', source: 'builtin', available: true, requiresApproval: true },
@@ -844,24 +866,27 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'app_search_transcripts', source: 'app', available: true, parallelizable: true },
   { name: 'app_git_diff', source: 'app', available: true, parallelizable: true },
   { name: 'app_set_thread_title', source: 'app', available: true },
-  { name: 'app_list_run_tasks', source: 'app', available: true, parallelizable: true },
-  { name: 'app_start_run_task', source: 'app', available: true },
-  { name: 'app_stop_run_task', source: 'app', available: true },
-  { name: 'app_get_run_task_output', source: 'app', available: true, parallelizable: true },
+  { name: 'app_manage_run_task', source: 'app', available: true, runTaskMode: 'merged' },
+  { name: 'app_list_run_tasks', source: 'app', available: true, parallelizable: true, runTaskMode: 'split' },
+  { name: 'app_start_run_task', source: 'app', available: true, runTaskMode: 'split' },
+  { name: 'app_stop_run_task', source: 'app', available: true, runTaskMode: 'split' },
+  { name: 'app_get_run_task_output', source: 'app', available: true, parallelizable: true, runTaskMode: 'split' },
   { name: 'app_capture_snapshot', source: 'app', available: false },
   { name: 'browser_navigate', source: 'app', available: true },
   { name: 'browser_open_file', source: 'app', available: true },
   { name: 'browser_snapshot', source: 'app', available: true },
-  { name: 'browser_click', source: 'app', available: true },
-  { name: 'browser_type', source: 'app', available: true },
-  { name: 'browser_press_key', source: 'app', available: true },
-  { name: 'browser_select_option', source: 'app', available: true },
-  { name: 'browser_hover', source: 'app', available: true },
-  { name: 'browser_scroll', source: 'app', available: true },
-  { name: 'browser_wait_for', source: 'app', available: true },
-  { name: 'browser_screenshot', source: 'app', available: true, requiresVision: true },
+  { name: 'browser_click', source: 'app', available: true, classic: true },
+  { name: 'browser_type', source: 'app', available: true, classic: true },
+  { name: 'browser_press_key', source: 'app', available: true, classic: true },
+  { name: 'browser_select_option', source: 'app', available: true, classic: true },
+  { name: 'browser_hover', source: 'app', available: true, classic: true },
+  { name: 'browser_scroll', source: 'app', available: true, classic: true },
+  { name: 'browser_wait_for', source: 'app', available: true, classic: true },
+  { name: 'browser_screenshot', source: 'app', available: true, requiresVision: true, classic: true },
   { name: 'browser_tabs', source: 'app', available: true },
   { name: 'browser_close', source: 'app', available: true },
+  { name: 'browser_steps', source: 'app', available: true },
+  { name: 'browser_run', source: 'app', available: true, requiresBrowserTrust: true },
   /** 预留：JS 执行与下载管理首版不开放。 */
   { name: 'browser_eval', source: 'app', available: false },
   { name: 'browser_download', source: 'app', available: false },
@@ -977,6 +1002,7 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
     maxContextsPerThread: clampNumber(record.maxContextsPerThread, DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD, MIN_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD, MAX_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD),
     retry: normalizeLocalAgentRetryConfig(record.retry),
     browser: normalizeLocalAgentBrowserConfig(record.browser),
+    runTaskTools: record.runTaskTools === 'split' ? 'split' : DEFAULT_LOCAL_AGENT_RUN_TASK_TOOL_MODE,
   }
 }
 

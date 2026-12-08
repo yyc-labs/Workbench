@@ -147,8 +147,8 @@ export function SceneInspector({ target, projectPath, onOpenDocument, onClose, r
         className={`absolute inset-y-3 right-3 flex flex-col overflow-hidden rounded-[26px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)]/96 shadow-[0_28px_84px_rgba(15,15,20,0.34)] backdrop-blur-[26px] transition-[transform,opacity] duration-200 ease-out will-change-transform max-[900px]:left-3 max-[900px]:right-3 max-[900px]:w-auto ${visible ? 'translate-x-0 opacity-100' : 'translate-x-[32px] opacity-0'}`}
         style={{ width: `${storedWidth ?? DRAWER_DEFAULT_WIDTH}px`, transition: isResizing ? 'none' : undefined }}
       >
-        <div className="group/resize absolute inset-y-0 -left-0.5 z-10 w-2 cursor-col-resize max-[900px]:hidden" onPointerDown={handleResizeStart}>
-          <div className={`h-full w-full transition-colors ${isResizing ? 'bg-[color:var(--color-primary)]/35' : 'group-hover/resize:bg-[color:var(--color-primary)]/20'}`} />
+        <div className="group/resize absolute inset-y-0 -left-1.5 z-10 w-3 cursor-col-resize max-[900px]:hidden" onPointerDown={handleResizeStart}>
+          <div className={`absolute inset-y-0 left-1/2 w-[3px] -translate-x-1/2 rounded-full transition-colors ${isResizing ? 'bg-[color:var(--color-primary)]/35' : 'bg-transparent group-hover/resize:bg-[color:var(--color-primary)]/20'}`} />
         </div>
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[color:var(--color-border)]/70 px-5 py-3.5">
           <div className="min-w-0">

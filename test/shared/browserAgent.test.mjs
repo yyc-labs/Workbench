@@ -4,8 +4,9 @@ import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
 const { evaluateBrowserNavigation, isHtmlFilePath, isRestorableBrowserTabUrl, normalizeOriginRule, originMatchesRule, parseHttpUrl } = loadTsModule('src/core/shared/browserAgent/urlPolicy.ts')
-const { DEFAULT_LOCAL_AGENT_BROWSER_CONFIG, normalizeLocalAgentBrowserConfig, normalizeLocalAgentBrowserProfileName } = loadTsModule('src/core/shared/browserAgent/types.ts')
-const { serializeBrowserSnapshot } = loadTsModule('src/core/electron/main/browser-agent/snapshot-serialize.ts')
+const { DEFAULT_LOCAL_AGENT_BROWSER_CONFIG, normalizeLocalAgentBrowserConfig } = loadTsModule('src/core/shared/browserAgent/types.ts')
+const { createSnapshotStore } = loadTsModule('src/core/electron/main/browser-agent/snapshot-store.ts')
+const { buildSnapshotResult, formatSnapshotText } = loadTsModule('src/core/electron/main/browser-agent/snapshot-serialize.ts')
 const { LOCAL_AGENT_TOOL_SPECS } = loadTsModule('src/core/electron/main/local-agent/tools/specs.ts')
 const { LOCAL_AGENT_TOOL_DESCRIPTORS } = loadTsModule('src/core/shared/localAgent/types.ts')
 
@@ -50,53 +51,65 @@ test('blocked origins win over allowed origins', () => {
   assert.equal(evaluateBrowserNavigation('https://other.com', allowOnly).code, 'URL_BLOCKED')
 })
 
-test('browser config normalization clamps numbers and sanitizes the profile name', () => {
+test('browser config normalization clamps numbers and ignores legacy external-browser fields', () => {
   const config = normalizeLocalAgentBrowserConfig({
     enabled: true,
     headless: false,
     profileName: '../../escape',
     allowedOrigins: ['a.com', 'a.com', '  b.com  ', 42],
+    approvedOrigins: ['https://example.com', 'example.com'],
     maxTabsPerThread: 999,
     idleCloseMinutes: -5,
     screenshotFormat: 'webp',
     screenshotQuality: 200,
+    trustedMode: true,
     evalEnabled: 'yes',
   })
   assert.equal(config.enabled, true)
-  assert.equal(config.headless, false)
-  assert.equal(config.profileName, DEFAULT_LOCAL_AGENT_BROWSER_CONFIG.profileName)
+  assert.equal(config.headless, undefined)
   assert.deepEqual(config.allowedOrigins, ['a.com', 'b.com'])
+  assert.deepEqual(config.approvedOrigins, ['https://example.com', 'example.com'])
   assert.equal(config.maxTabsPerThread, 20)
   assert.equal(config.idleCloseMinutes, 0)
   assert.equal(config.screenshotFormat, 'jpeg')
   assert.equal(config.screenshotQuality, 95)
+  assert.equal(config.trustedMode, true)
   assert.equal(config.evalEnabled, false)
-  assert.equal(normalizeLocalAgentBrowserProfileName('team-a'), 'team-a')
-  assert.equal(normalizeLocalAgentBrowserProfileName('bad name'), 'default')
+  assert.equal(DEFAULT_LOCAL_AGENT_BROWSER_CONFIG.trustedMode, false)
 })
 
-test('snapshot serializer keeps refs and caps output length', () => {
+test('snapshot index keeps refs, paths and a character budget', () => {
+  const store = createSnapshotStore()
   const payload = {
     url: 'https://example.com/login',
     title: 'Login',
+    totalNodes: 10,
+    scannedNodes: 10,
+    indexedNodes: 4,
+    captureTruncated: false,
     nodes: [
-      { role: 'heading', name: 'Sign in', depth: 0 },
-      { role: 'textbox', name: 'Email', depth: 1, ref: 'e1', placeholder: 'you@example.com' },
-      { role: 'textbox', name: 'Password', depth: 1, ref: 'e2', value: '••••••' },
-      { role: 'button', name: 'Continue', depth: 1, ref: 'e3', disabled: true },
+      { role: 'heading', name: 'Sign in', depth: 0, visible: true, enabled: true },
+      { role: 'textbox', name: 'Email', depth: 1, ref: 'e1', placeholder: 'you@example.com', visible: true, enabled: true },
+      { role: 'textbox', name: 'Password', depth: 1, ref: 'e2', value: '••••••', visible: true, enabled: true },
+      { role: 'button', name: 'Continue', depth: 1, ref: 'e3', visible: true, enabled: false },
     ],
-    truncated: false,
   }
-  const result = serializeBrowserSnapshot(payload)
-  assert.match(result.text, /URL: https:\/\/example.com\/login/)
-  assert.match(result.text, /- textbox "Email" \[e1\] placeholder="you@example.com"/)
-  assert.match(result.text, /- button "Continue" \[e3\] disabled/)
-  assert.match(result.text, /••••••/)
-  assert.equal(result.truncated, false)
+  const record = store.create({ tabId: 't1', documentEpoch: 0, payload })
+  const result = buildSnapshotResult(record, { nodes: record.nodes, documentStale: false })
+  const text = formatSnapshotText(result)
+  assert.match(text, /URL: https:\/\/example.com\/login/)
+  assert.match(text, /\[e1\]/)
+  assert.match(text, /••••••/)
+  assert.match(text, /disabled/)
+  assert.equal(result.snapshotId, record.id)
+  assert.equal(result.nodes.length, 4)
+  assert.equal(store.latest('t1')?.id, record.id)
 
-  const big = serializeBrowserSnapshot({ ...payload, nodes: Array.from({ length: 200 }, (_, index) => ({ role: 'text', name: `line ${index}`, depth: 0 })) }, 400)
-  assert.equal(big.truncated, true)
-  assert.ok(big.text.length <= 620)
+  const bigPayload = { ...payload, nodes: Array.from({ length: 200 }, (_, index) => ({ role: 'text', text: `line ${index} ${'x'.repeat(200)}`, depth: 0, visible: true, enabled: true })) }
+  const bigRecord = store.create({ tabId: 't2', documentEpoch: 0, payload: bigPayload })
+  const big = buildSnapshotResult(bigRecord, { nodes: bigRecord.nodes, documentStale: false, maxChars: 2000 })
+  assert.ok(big.nodes.length < 200)
+  assert.equal(big.fieldTruncated, true)
 })
 
 test('browser descriptors and specs stay in sync', () => {

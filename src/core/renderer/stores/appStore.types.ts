@@ -1,9 +1,8 @@
-import type { ApprovalEvent, ApprovalRequest } from '../../shared/approval/types'
 import type { AiProviderPreset } from '../../shared/aiProviderPresets'
-import type { SystemToolId } from '../../shared/systemTools'
+import type { ApprovalEvent, ApprovalRequest } from '../../shared/approval/types'
+import type { BrowserPanelViewState } from '../../shared/browserPanel/types'
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
-import type { BrowserPanelGeometry, BrowserPanelMode, BrowserPanelRect, BrowserPanelTab } from '../lib/browserPanelModel'
 import type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from '../../shared/localAgent/commandRules'
 import type {
   LocalAgentCompressResult,
@@ -23,6 +22,7 @@ import type {
 } from '../../shared/localAgent/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from '../../shared/runTasks'
 import type { ShellPoolSlotSnapshot, ShellPoolTranscriptEntry } from '../../shared/shellPool'
+import type { SystemToolId } from '../../shared/systemTools'
 import type {
   AgentHookEnvelope,
   AgentHookGatewayStatus,
@@ -91,6 +91,7 @@ import type {
   LearningUpdateNotePayload,
   ManagedProcessSnapshot,
   ProcessInfo,
+  ProjectAccentKey,
   ProjectCodeFileDrawerState,
   ProjectCodeSession,
   ProjectDocLink,
@@ -106,7 +107,6 @@ import type {
   ProjectFileTreeResult,
   ProjectFileWriteImageResult,
   ProjectFileWriteResult,
-  ProjectAccentKey,
   ProjectFolder,
   ProjectInfo,
   ProjectTag,
@@ -162,6 +162,7 @@ import type {
   RequirementUpdatePayload,
 } from '../../shared/types/requirement'
 import type { StartAgentDemoInput } from '../lib/agentDemo'
+import type { BrowserPanelGeometry, BrowserPanelGroup, BrowserPanelMode, BrowserPanelRect, BrowserPanelTab } from '../lib/browserPanelModel'
 import type { RouteHistoryStack, RouteNavigationKind } from '../lib/routeHistoryStack'
 import type { MarkdownDocumentCompatibility, MarkdownDocumentComplexity } from '../pages/file-preview/markdownDocumentTypes'
 import type { FilePreviewActive, FilePreviewDisplayMode } from './appStore.filePreviewSlice'
@@ -262,12 +263,28 @@ export interface AppState {
   browserPanelCanDock: boolean
   /** 停靠槽位是否处于零间距布局（componentGapDistance=0）。 */
   browserPanelDockFlush: boolean
+  /** Agent 页右栏可用：浏览器由右栏 tab 内嵌承载，Ctrl+B 落到该 tab、全局悬浮面板在该页禁用。 */
+  browserPanelRailDockAvailable: boolean
+  /** 当前分组：'user' 或项目 id（看该项目的 Agent 标签）。 */
+  browserPanelGroup: BrowserPanelGroup
+  /** 各标签的视图运行态（地址/标题/前进后退/加载状态），由主进程事件回填。 */
+  browserPanelViewStates: Record<string, BrowserPanelViewState>
   toggleBrowserPanel: () => void
   setBrowserPanelVisible: (visible: boolean) => void
-  /** 在面板里打开地址（复用当前标签；newTab=true 开新标签）。 */
-  openBrowserUrlInPanel: (url: string, options?: { newTab?: boolean }) => void
-  openBrowserPanelTab: (url?: string) => void
+  /** 在面板里打开地址（复用当前标签；newTab=true 开新标签）。allowFile 用于「最近访问」本地文件页。 */
+  openBrowserUrlInPanel: (url: string, options?: { newTab?: boolean; allowFile?: boolean }) => void
+  openBrowserPanelTab: (url?: string, meta?: { owner?: 'user' | 'agent'; projectId?: string; scopeId?: string; threadId?: string }, options?: { allowFile?: boolean }) => void
   closeBrowserPanelTab: (tabId: string) => void
+  /** 关闭某个胶囊（分组）下的全部标签。 */
+  closeBrowserPanelGroupTabs: (group: BrowserPanelGroup) => void
+  setBrowserPanelGroup: (group: BrowserPanelGroup) => void
+  applyBrowserPanelViewState: (state: BrowserPanelViewState) => void
+  removeBrowserPanelViewState: (tabId: string) => void
+  /** 主进程建好 Agent / target=_blank 标签后回填到标签条。 */
+  upsertBrowserPanelTabRecord: (tab: import('../../shared/browserPanel/types').BrowserPanelTabRecord) => void
+  removeBrowserPanelTabRecord: (tabId: string) => void
+  /** 面包屑/外链入口：切到标签并让它成为面板分组里的活动页。 */
+  revealBrowserPanelTab: (tabId: string) => void
   setActiveBrowserPanelTab: (tabId: string) => void
   updateBrowserPanelTab: (tabId: string, patch: { url?: string; title?: string }, options?: { recordHistory?: boolean }) => void
   /** 删除单条最近访问记录。 */
@@ -278,6 +295,7 @@ export interface AppState {
   setBrowserPanelDockRect: (rect: BrowserPanelRect | null) => void
   setBrowserPanelCanDock: (canDock: boolean) => void
   setBrowserPanelDockFlush: (flush: boolean) => void
+  setBrowserPanelRailDockAvailable: (available: boolean) => void
   localAgentConfig: LocalAgentConfig
   localAgentRuns: LocalAgentRunSummary[]
   localAgentRunsByProjectId: Record<string, LocalAgentRunSummary[]>

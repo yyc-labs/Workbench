@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { app, BrowserWindow, nativeTheme, type Rectangle, screen } from 'electron'
@@ -106,6 +107,34 @@ applyRendererV8HeapLimits()
 // gets the popup policy (window.open → system browser, never a new window).
 registerWebContentsSecurityPolicy()
 
+// 内置 Agent 浏览器经应用自身的 loopback CDP 接管 WebContentsView。
+// 只在开关开启时开端口；port=0 让 Chromium 自选空闲端口，真实端口从 DevToolsActivePort 读回。
+const browserCdpEnabled = loadConfig().localAgent?.browser?.enabled !== false
+if (browserCdpEnabled) {
+  app.commandLine.appendSwitch('remote-debugging-port', '0')
+}
+
+let resolvedDevToolsPort: number | null = null
+async function resolveRemoteDebuggingPort(): Promise<number | null> {
+  if (!browserCdpEnabled) return null
+  if (resolvedDevToolsPort) return resolvedDevToolsPort
+  const file = path.join(app.getPath('userData'), 'DevToolsActivePort')
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    try {
+      const text = await readFile(file, 'utf8')
+      const port = Number(text.split(/\r?\n/)[0])
+      if (Number.isFinite(port) && port > 0) {
+        resolvedDevToolsPort = port
+        return port
+      }
+    } catch {
+      // 文件尚未写出：稍后重试。
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150))
+  }
+  return null
+}
+
 const services = createAppServices({
   getCapability: () => bootCapability,
   setCapability: (capability) => {
@@ -128,6 +157,7 @@ const services = createAppServices({
   loadConfig,
   updateConfig,
   getUserDataPath: () => app.getPath('userData'),
+  getRemoteDebuggingPort: resolveRemoteDebuggingPort,
   getLocalAgentDataRoot: () => resolveLocalAgentDataRoot(os.homedir()),
   getLocale: () => resolveMainLocale(loadConfig().locale, app.getLocale()),
   resolveLocale: (locale) => resolveMainLocale(locale, app.getLocale()),
@@ -144,6 +174,7 @@ const {
   aiCommitService,
   aiConnectionService,
   approvalService,
+  browserPanelService,
   shellPool,
   localAgentService,
   browserAgentService,
@@ -228,8 +259,11 @@ function createMainWindow(): void {
       mainWindow?.webContents.send(IPC.WINDOW_STATE, { isMaximized })
     },
     onClosed: () => {
+      const window = mainWindow
       processManager?.setOutputWindow(null)
       mainWindow = null
+      // 视图是窗口 contentView 的子原生视图：窗口销毁时一起回收，标签记录留待下次重建。
+      if (window) browserPanelService.handleWindowDestroyed(window)
       if (shouldUseTrayLifecycle && !isQuitting && loadConfig().closeWindowBehavior === 'quit') {
         app.quit()
       }
@@ -667,6 +701,7 @@ function openAppViewWindow(viewPath: string): Promise<boolean> {
   viewWindow.on('closed', () => {
     if (viewPath === '/terminals') processManager?.removeOutputWindow(viewWindow)
     if (appViewWindows.get(viewPath) === viewWindow) appViewWindows.delete(viewPath)
+    browserPanelService.handleWindowDestroyed(viewWindow)
   })
   viewWindow.once('ready-to-show', () => {
     if (viewWindow.isDestroyed()) return
@@ -873,6 +908,7 @@ const handleBeforeQuit = async (e: { preventDefault: () => void }) => {
     { name: 'ai-commit', run: () => aiCommitService.cleanupOnBeforeQuit() },
     { name: 'local-agent', run: () => localAgentService.dispose() },
     { name: 'browser-agent', run: () => browserAgentService.cleanupOnQuit() },
+    { name: 'browser-panel', run: () => browserPanelService.dispose() },
     { name: 'shell-pool', run: () => shellPool.disposeAll() },
     { name: 'process-manager', run: () => processManager?.stopAllImmediate() },
     { name: 'agent-hooks', run: () => agentHookGateway.stop() },
@@ -1036,6 +1072,7 @@ app.whenReady().then(async () => {
               aiConnectionService,
               localAgentService,
               browserAgentService,
+              browserPanelService,
               approvalService,
               shellPool,
               aiGatewayService,

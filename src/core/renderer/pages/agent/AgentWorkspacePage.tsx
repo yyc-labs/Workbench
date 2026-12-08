@@ -14,6 +14,7 @@ import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
 import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
 import { SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
+import { PROJECT_SIDEBAR_RAIL_WIDTH, readProjectSidebarCollapsed } from '../../components/project-sidebar/useProjectSidebar'
 import { Input } from '../../components/ui/input'
 import type { SelectOption } from '../../components/ui/select'
 import { toast } from '../../components/ui/toast'
@@ -21,6 +22,8 @@ import { agentComposerDraftKey, useAgentComposerDraft } from '../../hooks/useAge
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useI18n } from '../../i18n'
 import { AGENT_DEMO_QUEUE_KEY, DEMO_QUEUE_PROJECT_ID, DEMO_THREAD_ID, isDemoApproval } from '../../lib/agentDemo'
+import { AGENT_RAIL_OPEN_BROWSER_EVENT, openBrowserInAgentRail } from '../../lib/browserPanelEvents'
+import { browserPanelTabGroup } from '../../lib/browserPanelModel'
 import { resolveLocalAgentCompressNotice } from '../../lib/localAgentCompressError'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
@@ -185,6 +188,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [railExpandToken, setRailExpandToken] = useState(0)
   const [railCollapseToken, setRailCollapseToken] = useState(0)
   const [railCollapsed, setRailCollapsed] = useState(false)
+  // 左栏折叠后折叠轨仍占 72px 列：只用它让对话区的标题行伸进轨上，正文布局保持原样。
+  const [leftRailCollapsed, setLeftRailCollapsed] = useState(() => readProjectSidebarCollapsed(isGlobal ? 'agents' : 'agent'))
+  const headerExtendLeftStyle = leftRailCollapsed ? { marginLeft: -PROJECT_SIDEBAR_RAIL_WIDTH } : undefined
   const [composerFocusToken, setComposerFocusToken] = useState(0)
   // 输入框顶部右侧的复制入口：复制当前会话的落盘目录，供排查时直接定位。
   const [storagePath, setStoragePath] = useState<string | null>(null)
@@ -204,6 +210,23 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   }, [setRailTab])
 
   const chatProjectId = activeThread?.projectId ?? (isGlobal ? currentProjectId : fixedProjectId) ?? ''
+  const setRailDockAvailable = useAppStore((s) => s.setBrowserPanelRailDockAvailable)
+
+  // 声明右栏可作为 Ctrl+B 面板的固定落点：槽位在 AgentBrowserRail 挂载时才存在，
+  // 这里提前让面板头部按钮可用，点击后由页面切到浏览器 tab 再把槽位带出来。
+  useEffect(() => {
+    setRailDockAvailable(Boolean(chatProjectId))
+    return () => setRailDockAvailable(false)
+  }, [chatProjectId, setRailDockAvailable])
+
+  // 进入 Agent 页时浏览器原本是打开状态：直接落到右栏浏览器 tab（本页没有悬浮形态）。
+  const browserPanelVisible = useAppStore((s) => s.browserPanelVisible)
+  useEffect(() => {
+    if (!browserPanelVisible) return
+    setRailTab('browser')
+    setRailExpandToken((token) => token + 1)
+  }, [browserPanelVisible, setRailTab])
+
   const projectById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects])
   const projectShellSlots = useMemo(() => Object.values(shellPoolSlots).filter((slot) => slot.projectId === chatProjectId && slot.status !== 'dead'), [chatProjectId, shellPoolSlots])
   const chatProject = chatProjectId ? (projectById.get(chatProjectId) ?? null) : null
@@ -218,6 +241,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [conversationPinnedToBottom, setConversationPinnedToBottom] = useState<boolean | null>(null)
   // 吸底锁的反向控制：点锁后交给对话自己解除或重新贴底，状态再通过上报回流到 header。
   const conversationFollowRef = useRef<AgentConversationFollowController | null>(null)
+  /** 对话主区：右 rail 拖宽时用它量出「对话 + rail」的实际可用空间，保证对话保留最小宽度。 */
+  const conversationPaneRef = useRef<HTMLElement | null>(null)
   const toggleConversationPinnedToBottom = () => {
     conversationFollowRef.current?.setPinnedToBottom(conversationPinnedToBottom !== true)
   }
@@ -881,42 +906,54 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
   // 浏览器快照在这里订阅一次：输入框上方的面板区与浏览器条共用同一份，避免重复订阅 IPC。
   const browserStatus = useAgentBrowserStatus()
-  // 本会话的浏览器标签页：决定浏览器条与输入框内的关闭入口是否出现。
-  const threadBrowserTabs = selectThreadBrowserTabs(browserStatus, activeThread?.threadId ?? null)
-  const [browserOpening, setBrowserOpening] = useState(false)
-  const handleOpenBrowser = useCallback(async () => {
-    if (browserOpening) return
-    setBrowserOpening(true)
-    try {
-      const result = await window.electronAPI.openBrowserAgentStandalone()
-      if (result.ok) {
-        if (result.message === 'already-open') toast.info(t('localAgent.browser.pill.alreadyOpen'))
-        return
-      }
-      if (result.errorCode === 'BROWSER_PROFILE_LOCKED') toast.error(t('localAgent.browser.errors.BROWSER_PROFILE_LOCKED'))
-      else if (result.errorCode === 'BROWSER_NOT_INSTALLED') toast.error(t('localAgent.browser.errors.BROWSER_NOT_INSTALLED'))
-      else toast.error(result.message ?? t('localAgent.browser.pill.openFailed'))
-    } catch {
-      toast.error(t('localAgent.browser.pill.openFailed'))
-    } finally {
-      setBrowserOpening(false)
+  const setActiveBrowserTab = useAppStore((s) => s.setActiveBrowserPanelTab)
+  /**
+   * 打开浏览器时保证有东西可看：本会话已有 Agent 标签就带它到眼前；
+   * 否则落到本项目分组，分组也还没有标签就补一个默认空白页，避免打开后只是空面板。
+   */
+  const ensureBrowserPageOnOpen = useCallback(() => {
+    const threadId = activeThread?.threadId ?? null
+    const statusTabs = selectThreadBrowserTabs(browserStatus, threadId)
+    const active = statusTabs.find((tab) => tab.active) ?? statusTabs[0]
+    if (active) {
+      setActiveBrowserTab(active.id)
+      return
     }
-  }, [browserOpening, t])
+    const store = useAppStore.getState()
+    // 主进程快照可能还没回来：先以 store 里本会话的标签为准，避免重复补空白页。
+    const threadTabs = threadId ? store.browserPanelTabs.filter((tab) => tab.threadId === threadId) : []
+    const lastThreadTab = threadTabs[threadTabs.length - 1]
+    if (lastThreadTab) {
+      setActiveBrowserTab(lastThreadTab.id)
+      return
+    }
+    if (!chatProjectId) return
+    const projectTabs = store.browserPanelTabs.filter((tab) => browserPanelTabGroup(tab) === chatProjectId)
+    if (projectTabs.length > 0) {
+      setActiveBrowserTab(projectTabs[projectTabs.length - 1].id)
+      return
+    }
+    store.openBrowserPanelTab('', {
+      owner: 'agent',
+      projectId: chatProjectId,
+      ...(threadId ? { scopeId: threadId, threadId } : {}),
+    })
+  }, [activeThread?.threadId, browserStatus, chatProjectId, setActiveBrowserTab])
 
-  // 关闭浏览器挪到输入框内的浏览器入口旁：状态胶囊只保留状态与聚焦。
-  // 关闭要排在主进程的浏览器操作队列后面，所以按钮保留并转圈，直到真的关完才收起。
-  const [browserClosing, setBrowserClosing] = useState(false)
-  const handleCloseBrowser = useCallback(async () => {
-    if (browserClosing) return
-    setBrowserClosing(true)
-    try {
-      await window.electronAPI.closeBrowserAgent()
-    } catch {
-      toast.error(t('localAgent.browser.pill.closeFailed'))
-    } finally {
-      setBrowserClosing(false)
+  useEffect(() => {
+    const openBrowserRail = () => {
+      setRailTab('browser')
+      setRailExpandToken((token) => token + 1)
+      ensureBrowserPageOnOpen()
     }
-  }, [browserClosing, t])
+    window.addEventListener(AGENT_RAIL_OPEN_BROWSER_EVENT, openBrowserRail)
+    return () => window.removeEventListener(AGENT_RAIL_OPEN_BROWSER_EVENT, openBrowserRail)
+  }, [ensureBrowserPageOnOpen, setRailTab])
+
+  // 内嵌浏览器：入口只负责把右栏切到浏览器 tab，其余交给上面的统一保证逻辑。
+  const handleOpenBrowser = useCallback(() => {
+    openBrowserInAgentRail()
+  }, [])
 
   // 待发送队列已从输入框里挪到面板区右栏：和左侧计划/浏览器排在同一行。
   const pendingQueueNode =
@@ -986,11 +1023,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         onManageModels={openAgentSettings}
         onOpenCapabilities={() => setCapabilitiesOpen(true)}
         browserEnabled={config.browser.enabled}
-        browserOpening={browserOpening}
-        onOpenBrowser={() => void handleOpenBrowser()}
-        browserClosable={threadBrowserTabs.length > 0}
-        browserClosing={browserClosing}
-        onCloseBrowser={() => void handleCloseBrowser()}
+        browserOpening={false}
+        onOpenBrowser={handleOpenBrowser}
         active={active}
         disabled={!config.enabled}
         sendWhileRunning={config.sendWhileRunning}
@@ -1041,7 +1075,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
   const workspace = (
     <div className="relative flex min-h-0 flex-1">
-      <AgentWorkspaceSidebarFrame pane={isGlobal ? 'agents' : 'agent'} side="left" defaultWidth={300} minWidth={230} maxWidth={420} collapsedItems={leftSidebarCollapsedItems}>
+      <AgentWorkspaceSidebarFrame pane={isGlobal ? 'agents' : 'agent'} side="left" defaultWidth={300} minWidth={230} maxWidth={420} collapsedItems={leftSidebarCollapsedItems} onCollapsedChange={setLeftRailCollapsed}>
         {isGlobal ? (
           <AgentsWorkspaceSidebar
             mode="global"
@@ -1065,12 +1099,12 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         )}
       </AgentWorkspaceSidebarFrame>
 
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main ref={conversationPaneRef} className="flex min-w-0 flex-1 flex-col">
         {settingsOpen ? (
           <AgentSettingsPane onBack={() => setSettingsOpen(false)} projectId={chatProjectId || null} />
         ) : isGlobal && demoDetail ? (
           <>
-            <div className="flex items-center gap-2 border-b border-[color:var(--color-border)] px-6 py-3">
+            <div style={headerExtendLeftStyle} className="flex items-center gap-2 border-b border-[color:var(--color-border)] px-6 py-3">
               <Sparkles className="h-4 w-4 shrink-0 text-[color:var(--color-primary)]" strokeWidth={1.8} />
               <h2 className="shrink-0 text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.demo.title')}</h2>
               <AgentStatusPill status={demoDetail.summary.status} />
@@ -1130,22 +1164,24 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           </>
         ) : activeThread && mergedDetail && latestTurn ? (
           <>
-            <AgentRunHeader
-              summary={latestTurn.summary}
-              title={mergedDetail.summary.title}
-              status={mergedDetail.summary.status}
-              titleLocked={activeThreadSummary?.titleLocked === true}
-              onRename={handleRenameThread}
-              onOpenChanges={() => {
-                void openChanges()
-              }}
-              onOpenJournal={() => {
-                void openJournal()
-              }}
-              onOpenContext={() => setContextOpen(true)}
-              onOpenStats={() => setStatsOpen(true)}
-              onUndo={() => setUndoOpen(true)}
-            />
+            <div style={headerExtendLeftStyle}>
+              <AgentRunHeader
+                summary={latestTurn.summary}
+                title={mergedDetail.summary.title}
+                status={mergedDetail.summary.status}
+                titleLocked={activeThreadSummary?.titleLocked === true}
+                onRename={handleRenameThread}
+                onOpenChanges={() => {
+                  void openChanges()
+                }}
+                onOpenJournal={() => {
+                  void openJournal()
+                }}
+                onOpenContext={() => setContextOpen(true)}
+                onOpenStats={() => setStatsOpen(true)}
+                onUndo={() => setUndoOpen(true)}
+              />
+            </div>
             <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>
               <AgentConversation
                 detail={displayDetail}
@@ -1229,8 +1265,10 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           side="right"
           defaultWidth={340}
           minWidth={280}
-          maxWidth={600}
-          minRestWidth={760}
+          // 右滑轨不设自身上限：可用宽度只由对话区的最小宽度（minRestWidth）决定。
+          maxWidth={Number.POSITIVE_INFINITY}
+          minRestWidth={560}
+          restRef={conversationPaneRef}
           expandToken={railExpandToken}
           collapseToken={railCollapseToken}
           onCollapsedChange={setRailCollapsed}

@@ -1,4 +1,4 @@
-import { Children, Fragment, isValidElement, type ReactNode, useEffect, useRef } from 'react'
+import { Children, Fragment, isValidElement, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { CollapsedSidebarRail } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
 import { type ProjectSidebarPane, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
@@ -28,22 +28,37 @@ type AgentWorkspaceSidebarFrameProps = {
   collapseToken?: number
   /** 折叠态变化回调：页面用它把折叠轨宽度让给覆盖在其下的内容（如对话轮次时间线）。 */
   onCollapsedChange?: (collapsed: boolean) => void
+  /**
+   * 与侧栏共享剩余空间的内容区（左栏时是右侧主内容，右栏时是对话区）。
+   * 传入后 minRestWidth 按「侧栏 + 该内容区」的实际宽度计算，避免连左栏/应用外框一起算导致内容区被压窄。
+   */
+  restRef?: RefObject<HTMLElement | null>
   children: ReactNode
 }
 
 /**
  * Agent 工作区侧栏外壳：项目页与全局页共用同一套折叠/拖宽逻辑。
- * 展开时与内容区之间是悬浮分隔线（hover 浮出折叠钮，按住可拖），折叠时换成 72px 悬浮轨。
+ * 展开时与内容区之间是悬浮分隔线（按住可拖宽，双击折叠），折叠时换成 72px 悬浮轨。
  */
-export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, minWidth, maxWidth, minRestWidth, expandToken = 0, collapseToken = 0, onCollapsedChange, collapsedItems, children }: AgentWorkspaceSidebarFrameProps) {
+export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, minWidth, maxWidth, minRestWidth, expandToken = 0, collapseToken = 0, onCollapsedChange, restRef, collapsedItems, children }: AgentWorkspaceSidebarFrameProps) {
   const { t } = useI18n()
-  const sidebar = useProjectSidebar({ pane, side, defaultWidth, minWidth, maxWidth, minRestWidth })
   const containerRef = useRef<HTMLDivElement | null>(null)
+  // 侧栏与内容区共享的总宽：两边一起量，minRestWidth 才能落在内容区本身，而不是连左侧栏一起算。
+  // 折叠态侧栏不占布局，内容区宽度本身就是总可用宽度，同样能测。
+  const measureAvailable = useCallback((): number | null => {
+    const rest = restRef?.current?.getBoundingClientRect().width ?? 0
+    if (rest <= 0) return null
+    const rail = containerRef.current?.getBoundingClientRect().width ?? 0
+    // 取整避免过渡期间两端亚像素抖动引发重复测量。
+    return Math.round(rail + rest)
+  }, [restRef])
+  const sidebar = useProjectSidebar({ pane, side, defaultWidth, minWidth, maxWidth, minRestWidth, getAvailableWidth: measureAvailable })
   const resizeTargetRef = useRef({
     measure: () => containerRef.current?.getBoundingClientRect().width ?? 0,
     apply: (widthPx: number) => {
       if (containerRef.current) containerRef.current.style.width = `${widthPx}px`
     },
+    measureAvailable: () => measureAvailable() ?? window.innerWidth,
   })
   const expand = () => sidebar.setCollapsed(false)
 
@@ -61,6 +76,42 @@ export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, 
     onCollapsedChange?.(sidebar.collapsed)
   }, [onCollapsedChange, sidebar.collapsed])
 
+  // 展开后重新测量：折叠时容器不在 DOM 里，量不到内容区宽度，需要按真实布局再钳制一次。
+  useEffect(() => {
+    if (!sidebar.collapsed) sidebar.syncToAvailable()
+  }, [sidebar.collapsed, sidebar.syncToAvailable])
+
+  // 左栏展开/收起或窗口缩放会改变对话区宽度：重新测量可用空间，让 minRestWidth 继续生效。
+  useEffect(() => {
+    const rest = restRef?.current
+    if (!rest || typeof ResizeObserver === 'undefined') return
+    let frame: number | null = null
+    const observer = new ResizeObserver(() => {
+      // 拖右 rail 时对话区每帧都在变，交给拖拽自身的钳制；折叠态也要跟踪，否则展开时用的是旧可用宽度。
+      if (sidebar.isResizing) return
+      if (frame !== null) return
+      frame = window.requestAnimationFrame(() => {
+        frame = null
+        sidebar.syncToAvailable()
+      })
+    })
+    observer.observe(rest)
+    return () => {
+      observer.disconnect()
+      if (frame !== null) window.cancelAnimationFrame(frame)
+    }
+  }, [restRef, sidebar.isResizing, sidebar.syncToAvailable])
+
+  // 首帧不开启宽度过渡：页面进入时的自动校正直接落位，避免看到一次“重算位移”。
+  const [transitionReady, setTransitionReady] = useState(false)
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => setTransitionReady(true))
+    return () => window.cancelAnimationFrame(id)
+  }, [])
+
+  // 右下侧栏随对话区宽度重算时平滑过渡；拖拽期间关闭过渡，避免和指针实时宽度打架。
+  const widthTransition = restRef && transitionReady && !sidebar.isResizing ? 'transition-[width] duration-200 ease-out' : ''
+
   if (sidebar.collapsed) {
     // 没有可列出的条目时 CollapsedSidebarRail 自身只会渲染中间的展开按钮卡，样式与正常折叠态一致。
     const rail = (
@@ -73,12 +124,12 @@ export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, 
     return rail
   }
 
-  const divider = <SidebarEdgeDivider side={side} collapsed={false} isResizing={sidebar.isResizing} onToggleCollapsed={() => sidebar.setCollapsed(true)} onStartResize={(event) => sidebar.startResize(event, resizeTargetRef.current)} />
+  const divider = <SidebarEdgeDivider isResizing={sidebar.isResizing} onToggleCollapsed={() => sidebar.setCollapsed(true)} onStartResize={(event) => sidebar.startResize(event, resizeTargetRef.current)} />
 
   return (
     <>
       {side === 'right' ? divider : null}
-      <div ref={containerRef} className="flex min-h-0 shrink-0" style={{ width: sidebar.resolvedWidth }}>
+      <div ref={containerRef} className={`flex min-h-0 shrink-0 ${widthTransition}`} style={{ width: sidebar.resolvedWidth }}>
         {children}
       </div>
       {side === 'left' ? divider : null}

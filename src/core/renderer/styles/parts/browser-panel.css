@@ -1,6 +1,10 @@
 /* 内置浏览器面板（Code 页第三列 / 悬浮层）。视觉沿用 surface-card + app-chrome token。 */
 
 .browser-panel {
+  --browser-panel-frame-top: 0px;
+  --browser-panel-frame-right: 0px;
+  --browser-panel-frame-bottom: 0px;
+  --browser-panel-frame-left: 0px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -27,10 +31,39 @@
   border-radius: 0 16px 16px 0;
 }
 
+/* Agent 右栏内嵌：随 rail 排版、与右栏平铺，没有悬浮/关闭整个面板的概念。 */
+.browser-panel.is-embedded {
+  position: relative;
+  z-index: auto;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: var(--color-card-solid);
+}
+
+.browser-panel.is-embedded .browser-panel-header {
+  border-radius: 0;
+}
+
+/* 内嵌时 tab 条/分组药丸与 rail 左缘留一点呼吸，不贴死分隔线。 */
+.browser-panel.is-embedded .browser-panel-tab-strip {
+  padding-left: 4px;
+}
+
 .browser-panel.is-floating {
   position: fixed;
   border: 1px solid var(--color-border);
   box-shadow: var(--shadow-popover);
+  /* 原生视图永远盖在 DOM 上：给四边拉伸命中区留出 6px 外框，否则边缘被视图吃掉。 */
+  --browser-panel-frame-top: 6px;
+  --browser-panel-frame-right: 6px;
+  --browser-panel-frame-bottom: 6px;
+  --browser-panel-frame-left: 6px;
+}
+
+/* 停靠形态只有左缘可拖宽：只留左侧一条外框。 */
+.browser-panel.is-docked {
+  --browser-panel-frame-left: 6px;
 }
 
 .browser-panel.is-hidden {
@@ -54,6 +87,36 @@
 }
 
 .browser-panel.is-floating .browser-panel-header:active {
+  cursor: grabbing;
+}
+
+/* 悬浮拖动手柄：固定在标题区最左侧，按住即拖动面板（网页内 Ctrl+右键拖动之外的固定入口）。 */
+.browser-panel-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 26px;
+  margin-left: 4px;
+  border-radius: 999px;
+  color: var(--color-muted-foreground);
+  cursor: grab;
+  touch-action: none;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.browser-panel-drag-handle:hover {
+  background: var(--color-accent);
+  color: var(--color-foreground);
+}
+
+.browser-panel-drag-handle:active {
+  background: var(--color-accent);
+  color: var(--color-foreground);
   cursor: grabbing;
 }
 
@@ -158,6 +221,115 @@
   flex-shrink: 0;
 }
 
+/* 分组药丸（组名 + 数量），点击就地展开/收起该组标签页。
+   胶囊比整圆更方、高度铺满标签条，项目组用项目强调色圆点点缀。 */
+.browser-panel-group-tab {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 160px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.browser-panel-group-tab:hover {
+  background: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  color: var(--color-foreground);
+}
+
+.browser-panel-group-tab.is-active {
+  background: var(--color-card);
+  color: var(--color-foreground);
+}
+
+/* 手动展开的分组药丸：实底选中感；项目组再叠一层强调色。 */
+.browser-panel-group-tab.is-expanded {
+  background: color-mix(in srgb, var(--color-foreground) 7%, transparent);
+  color: var(--color-foreground);
+}
+
+.browser-panel-group-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--group-accent);
+}
+
+/* 项目强调色：收起时也带一层淡同色底 + 圆点，便于快速区分项目。 */
+.browser-panel-group-tab.has-accent {
+  background: color-mix(in srgb, var(--group-accent) 10%, transparent);
+  color: var(--color-foreground);
+}
+
+.browser-panel-group-tab.has-accent.is-active {
+  background: color-mix(in srgb, var(--group-accent) 16%, var(--color-card));
+}
+
+.browser-panel-group-tab.has-accent.is-expanded {
+  background: color-mix(in srgb, var(--group-accent) 14%, transparent);
+}
+
+.browser-panel-group-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-panel-group-tab-count {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 14px;
+  background: color-mix(in srgb, var(--color-accent) 70%, transparent);
+  color: var(--color-muted-foreground);
+}
+
+.browser-panel-group-empty {
+  align-self: center;
+  flex-shrink: 0;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+  white-space: nowrap;
+}
+
+/* 隐藏量尺：始终渲染「全部组 + 全部标签」，用来判断标签条是否够宽到一次全展开。 */
+.browser-panel-group-measure {
+  position: absolute;
+  top: 0;
+  left: -10000px;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  width: max-content;
+  height: 34px;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* 量尺要跟标签条的实际内边距对齐（内嵌态标签条左侧留 4px）。 */
+.browser-panel.is-embedded .browser-panel-group-measure {
+  padding-left: 4px;
+}
+
+/* 「新建标签」固定在标签条右端，不随展开内容一起横向滚动。 */
+.browser-panel-header > .browser-panel-new-tab {
+  align-self: center;
+  flex-shrink: 0;
+  margin: 0 4px 0 2px;
+}
+
 .browser-panel-toolbar {
   display: flex;
   align-items: center;
@@ -169,16 +341,29 @@
 }
 
 .browser-panel-address {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
   margin-left: 4px;
 }
 
+/* 加载中改在工具栏细指示：视图盖住 body，居中遮罩看不到。
+   指示器固定占在输入框右端，输入框右侧恒留出位置，加载开始/结束都不会顶动地址文字。
+   垂直居中用 top 偏移而不是 transform：animate-spin 会接管 transform，translateY 会被顶掉导致转圈往下掉。 */
+.browser-panel-address-spinner {
+  position: absolute;
+  top: calc(50% - 6px);
+  right: 9px;
+  z-index: 1;
+  color: var(--color-muted-foreground);
+  pointer-events: none;
+}
+
 .browser-panel-address-input {
   width: 100%;
   height: 24px;
-  padding: 0 10px;
+  padding: 0 26px 0 10px;
   border-radius: 999px;
   border: 1px solid var(--color-border);
   background: var(--color-card);
@@ -200,12 +385,12 @@
   position: relative;
   flex: 1;
   min-height: 0;
-  background: var(--color-card);
+  background: var(--color-card-solid);
 }
 
 .browser-panel-guest {
   position: absolute;
-  inset: 0;
+  inset: var(--browser-panel-frame-top) var(--browser-panel-frame-right) var(--browser-panel-frame-bottom) var(--browser-panel-frame-left);
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -226,15 +411,6 @@
   background: var(--color-card-solid);
 }
 
-.browser-panel-guest-host > webview {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  display: block;
-}
-
 .browser-panel-guest-overlay {
   position: absolute;
   inset: 0;
@@ -246,11 +422,7 @@
   pointer-events: none;
 }
 
-/* 首帧：guest 仍是 Chromium 默认白底，先盖主题底色；后续导航保持透明。 */
-.browser-panel-guest-overlay.is-initial {
-  background: var(--color-card-solid);
-}
-
+/* 失败/崩溃时主进程把视图隐藏，宿主这里用同尺寸错误卡补位。 */
 .browser-panel-guest-overlay.is-error {
   background: var(--color-card-solid);
   pointer-events: auto;
@@ -374,12 +546,6 @@
 .browser-panel-dock-slot.is-flex-track {
   flex: 0 0 auto;
   align-self: stretch;
-}
-
-/* 新建标签按钮在标签条里垂直居中，不跟着 stretch 贴顶。 */
-.browser-panel-tab-strip > .browser-panel-icon-btn {
-  align-self: center;
-  margin: 0 4px;
 }
 
 .browser-panel-history-row {

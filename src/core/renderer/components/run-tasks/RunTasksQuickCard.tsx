@@ -162,7 +162,8 @@ function RunTasksQuickCardInner({ project, onOpenManager, children }: RunTasksQu
     }
 
     const handleReposition = () => updateLayout()
-    const handlePointerDown = (event: globalThis.MouseEvent) => {
+    // pointerdown 而不是 mousedown：访客页（预览 / 内置浏览器）的左键只会合成 pointerdown。
+    const handlePointerDown = (event: globalThis.PointerEvent) => {
       if (isWithinCardArea(event.target)) return
       setShow(false)
     }
@@ -172,12 +173,12 @@ function RunTasksQuickCardInner({ project, onOpenManager, children }: RunTasksQu
 
     window.addEventListener('resize', handleReposition)
     window.addEventListener('scroll', handleReposition, true)
-    window.addEventListener('mousedown', handlePointerDown)
+    window.addEventListener('pointerdown', handlePointerDown)
     window.addEventListener('keydown', handleKeyDown)
     return () => {
       window.removeEventListener('resize', handleReposition)
       window.removeEventListener('scroll', handleReposition, true)
-      window.removeEventListener('mousedown', handlePointerDown)
+      window.removeEventListener('pointerdown', handlePointerDown)
       window.removeEventListener('keydown', handleKeyDown)
     }
   }, [isWithinCardArea, show, updateLayout])

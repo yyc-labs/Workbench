@@ -8,6 +8,7 @@ import { createAiGatewayInvokeApi } from './invokeApi.aiGateway'
 import { createApprovalInvokeApi } from './invokeApi.approval'
 import { createBrowserAgentInvokeApi } from './invokeApi.browserAgent'
 import { createBrowserAiInvokeApi } from './invokeApi.browserAi'
+import { createBrowserPanelInvokeApi } from './invokeApi.browserPanel'
 import { createBrowserScreenshotInvokeApi } from './invokeApi.browserScreenshot'
 import { createCalendarInvokeApi } from './invokeApi.calendar'
 import { createCodeSnapshotInvokeApi } from './invokeApi.codeSnapshot'
@@ -37,6 +38,7 @@ const api = {
   ...createLocalAgentInvokeApi(),
   ...createApprovalInvokeApi(),
   ...createBrowserAgentInvokeApi(),
+  ...createBrowserPanelInvokeApi(),
   ...createBrowserAiInvokeApi(),
   ...createBrowserScreenshotInvokeApi(),
   ...createGitInvokeApi(),

@@ -512,6 +512,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     return {
       browserEnabled: config.browser.enabled,
       maxSubagentDepth: config.maxSubagentDepth,
+      runTaskToolMode: config.runTaskTools,
       ...(subagentModel ? { subagentModel } : {}),
     }
   }

@@ -17,11 +17,13 @@ const TOOL_ICONS = {
   read_image: Image,
   search_text: Search,
   write_file: PencilLine,
+  edit_file: PencilLine,
   replace_in_file: PencilLine,
   patch_file: PencilLine,
   run_command: Terminal,
   run_subagent: Bot,
   update_plan: ListTodo,
+  app_manage_run_task: ListTree,
   app_list_run_tasks: ListTree,
   app_start_run_task: Play,
   app_stop_run_task: Square,
@@ -46,7 +48,7 @@ function toolIcon(name: string) {
 }
 
 /** 文件类工具：图标圆圈内直接显示目标文件的类型图标，比统一 PencilLine 更好认。 */
-const FILE_PATH_TOOLS = new Set(['read_file', 'write_file', 'replace_in_file', 'patch_file', 'read_image'])
+const FILE_PATH_TOOLS = new Set(['read_file', 'write_file', 'edit_file', 'replace_in_file', 'patch_file', 'read_image'])
 
 /** 会产生图片的工具：运行时先占好固定尺寸的图位，图片到位后卡片高度不变。 */
 const IMAGE_TOOLS = new Set(['read_image', 'browser_screenshot'])

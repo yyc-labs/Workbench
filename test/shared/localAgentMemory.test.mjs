@@ -78,13 +78,10 @@ test('memory paths follow the agreed layout', () => {
   assert.equal(MEMORY_DIR_IGNORE_CONTENT, '*\n!.gitignore\n')
 })
 
-test('section always ships the write rules, even with zero entries', () => {
+test('section always ships the memory rules, even with zero entries', () => {
   const section = buildMemorySection({ projectPath: 'D:/work/demo', homeDir: 'C:/Users/demo', projectEntries: [], userEntries: [] })
   assert.match(section, /D:\/work\/demo\/\.yworkbench\/memory\/MEMORY\.md/)
   assert.match(section, /C:\/Users\/demo\/\.yworkbench\/agent-memory\/MEMORY\.md/)
-  assert.match(section, /Writing: prefer memory_save/)
-  // 手写编辑的格式规则仍然要在：工具不可用时模型得知道怎么写。
-  assert.match(section, /append a `## ` section/)
   // 索引在会话创建时冻结、会过期：必须写明「文件才是权威、动手前先读文件」。
   assert.match(section, /can be stale/)
   assert.match(section, /read the file before acting on a memory/)
@@ -111,7 +108,7 @@ test('usage part of the memory section stays byte-identical across projects', ()
 // 单一入口仍把两段拼在一起：旧调用方不受影响。
 test('combined section keeps the usage rules before the records', () => {
   const section = buildMemorySection({ projectPath: 'D:/work/demo', homeDir: 'C:/Users/demo', projectEntries: [], userEntries: [] })
-  assert.ok(section.indexOf('Writing: prefer memory_save') < section.indexOf('Project memory:'))
+  assert.ok(section.indexOf('Memory (durable notes') < section.indexOf('Project memory:'))
   assert.ok(section.indexOf('Project memory:') < section.indexOf('user memory index'))
 })
 

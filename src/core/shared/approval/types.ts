@@ -1,7 +1,7 @@
 /** 公共审批通道：任何需要用户确认的动作都经主进程统一广播给窗口并回收决定。 */
 export type ApprovalSource = 'local-agent' | 'app-tool' | 'cli'
 
-export type ApprovalKind = 'command' | 'question' | 'file-write'
+export type ApprovalKind = 'command' | 'question' | 'file-write' | 'browser-tab'
 
 export interface ApprovalContext {
   projectId?: string
@@ -13,6 +13,10 @@ export interface ApprovalContext {
   permanent?: boolean
   /** 该审批由子 Agent 发起时的归属信息，界面据此标注来源。 */
   subagent?: { callId: string; goal: string; depth: number }
+  /** kind='browser-tab'：Agent 想访问非本 scope 的标签页。 */
+  browserTab?: { title: string; url: string; origin: string; owner: 'user' | 'agent' }
+  /** 浏览器多步操作的风险分级（L0–L3），界面用于警示。 */
+  browserAction?: { risk: 0 | 1 | 2 | 3; steps?: number }
 }
 
 export interface ApprovalQuestion {

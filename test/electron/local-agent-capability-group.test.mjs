@@ -56,6 +56,19 @@ test('ask_user can be filtered out of a surface when a caller really wants it', 
   assert.notEqual(withAskUser.hash, withoutAskUser.hash)
 })
 
+test('run task tool mode participates in the tool surface and its cache key', () => {
+  const group = { supportsVision: false, browserEnabled: false }
+  const merged = capabilityGroupToolSurface(group, true, true, true, 'merged')
+  const split = capabilityGroupToolSurface(group, true, true, true, 'split')
+  assert.ok(merged.definitions.some((definition) => definition.function.name === 'app_manage_run_task'))
+  assert.ok(!merged.definitions.some((definition) => definition.function.name === 'app_list_run_tasks'))
+  assert.ok(split.definitions.some((definition) => definition.function.name === 'app_list_run_tasks'))
+  assert.ok(!split.definitions.some((definition) => definition.function.name === 'app_manage_run_task'))
+  assert.notEqual(merged.hash, split.hash)
+  // 缓存按模式区分：同模式返回同一对象保证逐字节复用。
+  assert.equal(merged, capabilityGroupToolSurface(group, true, true, true, 'merged'))
+})
+
 test('sub-agents drop main-agent-only tools only once their prefix is reinjected', () => {
   const group = { supportsVision: true, browserEnabled: false }
   const parent = capabilityGroupToolSurface(group, true)

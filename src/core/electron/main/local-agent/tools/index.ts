@@ -12,7 +12,7 @@ import { memorySaveTool } from './memory-tools'
 import { readSkillTool } from './skill-tools'
 import { LOCAL_AGENT_TOOL_SPEC_BY_NAME } from './specs'
 
-export { buildLocalAgentToolPromptSection, LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS } from './specs'
+export { LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS } from './specs'
 
 const MAX_COMMAND_LENGTH = 8_000
 const MAX_DETAIL_CHARS = 30_000

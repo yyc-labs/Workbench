@@ -25,7 +25,7 @@ import {
   writeAbsoluteTextFileChecked,
   writeTextFileChecked,
 } from '../file-ops'
-import { AgentToolError, buildTextDiff, detectTextEol, isAgentSelfPath, normalizeAgentRelativePath, normalizeTextEol, sha256Bytes, toLfText, toLfTextWithIndexMap } from '../path-utils'
+import { AgentToolError, buildTextDiff, countTextLines, detectTextEol, isAgentSelfPath, normalizeAgentRelativePath, normalizeTextEol, sha256Bytes, toLfText, toLfTextWithIndexMap } from '../path-utils'
 import { applyFilePatch, parseFilePatchOps } from './patch-ops'
 import { hasRegexMetacharacters } from './search-query'
 
@@ -550,6 +550,295 @@ async function patchFile(args: Record<string, unknown>, context: FileToolContext
   }
 }
 
+const MAX_EDIT_FILE_EDITS = 50
+
+type EditFileEdit =
+  | { op: 'replace'; oldText: string; newText: string }
+  | { op: 'delete'; oldText: string }
+  | { op: 'insert'; position: 'before' | 'after'; content: string; anchor?: string; atLine?: number }
+  | { op: 'append'; content: string }
+  | { op: 'replaceRange'; startLine: number; endLine: number; content: string }
+  | { op: 'deleteRange'; startLine: number; endLine: number }
+
+function editString(value: unknown, field: string, index: number, allowEmpty = true): string {
+  if (typeof value !== 'string' || (!allowEmpty && value.length === 0)) {
+    throw new AgentToolError('INVALID_ARGS', `edits[${index}].${field} must be ${allowEmpty ? 'a string' : 'a non-empty string'}`, { editIndex: index })
+  }
+  return value
+}
+
+function editLine(value: unknown, field: string, index: number): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new AgentToolError('INVALID_ARGS', `edits[${index}].${field} must be a positive integer line number`, { editIndex: index })
+  }
+  return value
+}
+
+/** 校验并规范化 edit_file 的 edits：结构不合法整体拒绝，不做部分应用。 */
+export function parseEditFileEdits(value: unknown): EditFileEdit[] {
+  if (!Array.isArray(value) || value.length === 0) throw new AgentToolError('INVALID_ARGS', 'edits must be a non-empty array', { missing: ['edits'] })
+  if (value.length > MAX_EDIT_FILE_EDITS) throw new AgentToolError('INVALID_ARGS', `edits supports at most ${MAX_EDIT_FILE_EDITS} edits per call`)
+  return value.map((raw, index): EditFileEdit => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new AgentToolError('INVALID_ARGS', `edits[${index}] must be an object`, { editIndex: index })
+    const item = raw as Record<string, unknown>
+    switch (item.op) {
+      case 'replace':
+        return { op: 'replace', oldText: editString(item.oldText, 'oldText', index, false), newText: editString(item.newText, 'newText', index) }
+      case 'delete':
+        return { op: 'delete', oldText: editString(item.oldText, 'oldText', index, false) }
+      case 'insert': {
+        if (item.position !== 'before' && item.position !== 'after') throw new AgentToolError('INVALID_ARGS', `edits[${index}].position must be "before" or "after"`, { editIndex: index })
+        const content = editString(item.content, 'content', index)
+        const hasAnchor = typeof item.anchor === 'string' && item.anchor.length > 0
+        const hasLine = item.atLine !== undefined
+        if (hasAnchor === hasLine) throw new AgentToolError('INVALID_ARGS', `edits[${index}] (insert) needs exactly one locator: anchor or atLine`, { editIndex: index })
+        if (hasAnchor) return { op: 'insert', position: item.position, content, anchor: item.anchor as string }
+        return { op: 'insert', position: item.position, content, atLine: editLine(item.atLine, 'atLine', index) }
+      }
+      case 'append':
+        return { op: 'append', content: editString(item.content, 'content', index) }
+      case 'replaceRange': {
+        const startLine = editLine(item.startLine, 'startLine', index)
+        const endLine = editLine(item.endLine, 'endLine', index)
+        if (endLine < startLine) throw new AgentToolError('INVALID_ARGS', `edits[${index}].endLine must not be smaller than startLine`, { editIndex: index })
+        return { op: 'replaceRange', startLine, endLine, content: editString(item.content, 'content', index) }
+      }
+      case 'deleteRange': {
+        const startLine = editLine(item.startLine, 'startLine', index)
+        const endLine = editLine(item.endLine, 'endLine', index)
+        if (endLine < startLine) throw new AgentToolError('INVALID_ARGS', `edits[${index}].endLine must not be smaller than startLine`, { editIndex: index })
+        return { op: 'deleteRange', startLine, endLine }
+      }
+      default:
+        throw new AgentToolError('INVALID_ARGS', `edits[${index}].op must be one of replace, delete, insert, append, replaceRange, deleteRange`, { editIndex: index })
+    }
+  })
+}
+
+interface EditFileLineMap {
+  /** 每行（1-based 下标减 1）在原文里的起始偏移。 */
+  starts: number[]
+  /** 每行结束后的偏移：包含行尾换行符（最后一行的结束即文件末尾）。 */
+  ends: number[]
+  totalLines: number
+}
+
+/** 行偏移口径与 read_file / patch_file 一致：结尾换行不额外算一行，空文件 0 行。 */
+function buildEditFileLineMap(content: string): EditFileLineMap {
+  if (content.length === 0) return { starts: [], ends: [], totalLines: 0 }
+  const endsWithNewline = content.endsWith('\n')
+  const lines = content.split('\n')
+  if (endsWithNewline) lines.pop()
+  const starts: number[] = []
+  const ends: number[] = []
+  let offset = 0
+  for (let index = 0; index < lines.length; index += 1) {
+    starts.push(offset)
+    offset += lines[index].length
+    if (index < lines.length - 1 || endsWithNewline) {
+      // offset 指向本行后的 \n：结束偏移跨过它，下一次从下一行开头继续。
+      ends.push(offset + 1)
+      offset += 1
+    } else {
+      ends.push(offset)
+    }
+  }
+  return { starts, ends, totalLines: lines.length }
+}
+
+/** 把一段新内容转成目标换行风格；末尾换行由调用方按“是否消费了原行尾”补，这里不重复。 */
+function normalizeEditBlock(text: string, eol: '\n' | '\r\n'): string {
+  const lf = toLfText(text)
+  const stripped = lf.endsWith('\n') ? lf.slice(0, -1) : lf
+  return eol === '\n' ? stripped : stripped.replace(/\n/g, '\r\n')
+}
+
+/** 锚点唯一命中：与 replace_in_file 同一套 CRLF/LF 容错与下标映射，返回原文绝对区间。 */
+function resolveEditAnchor(content: string, text: string, index: number, label: string): { start: number; end: number } {
+  const { text: lfWork, indexOf } = toLfTextWithIndexMap(content)
+  const lfAnchor = toLfText(text)
+  const occurrenceCount = countOccurrences(lfWork, lfAnchor)
+  if (occurrenceCount === 0) {
+    throw new AgentToolError('NO_MATCH', `edits[${index}].oldText/anchor was not found in ${label}; read the file again and copy the exact text (CRLF/LF differences are tolerated, other whitespace is not)`, { editIndex: index })
+  }
+  if (occurrenceCount > 1) {
+    throw new AgentToolError('MULTIPLE_MATCHES', `edits[${index}].oldText/anchor matched ${occurrenceCount} times in ${label}; include more surrounding context`, { editIndex: index, occurrenceCount })
+  }
+  const matchedAt = lfWork.indexOf(lfAnchor)
+  let start = indexOf[matchedAt]
+  const end = indexOf[matchedAt + lfAnchor.length - 1] + 1
+  // 命中从 CRLF 的 LF 开始时，把前面的 CR 一并纳入，避免留下悬空的 CR。
+  if (start > 0 && content[start] === '\n' && content[start - 1] === '\r') start -= 1
+  return { start, end }
+}
+
+function lineIndexAtOffset(lineMap: EditFileLineMap, offset: number): number {
+  let low = 0
+  let high = lineMap.starts.length - 1
+  let found = 0
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    if (lineMap.starts[mid] <= offset) {
+      found = mid
+      low = mid + 1
+    } else {
+      high = mid - 1
+    }
+  }
+  return found + 1
+}
+
+interface ResolvedEditFileEdit {
+  index: number
+  start: number
+  end: number
+  text: string
+}
+
+/**
+ * 把 edit_file 的所有 op 统一折算成「基于 expectedSha256 那一版的原文区间替换」：
+ * 锚点 op 用文本定位、行号 op 用行偏移定位，二者落在同一坐标系里，因此一次调用内顺序无关，
+ * 混合使用时也不会因为前一个 op 改了行数而错位。
+ */
+function applyEditFileEdits(content: string, edits: readonly EditFileEdit[], label: string): { content: string; changed: boolean; eol: '\n' | '\r\n'; totalLines: number } {
+  const eol = detectTextEol(content)
+  const lineMap = buildEditFileLineMap(content)
+  const resolved: ResolvedEditFileEdit[] = []
+
+  const pushRange = (index: number, start: number, end: number, text: string): void => {
+    resolved.push({ index, start, end, text })
+  }
+  const pushInsert = (index: number, position: number, block: string): void => {
+    if (!block) return
+    const needsLeading = position > 0 && content[position - 1] !== '\n'
+    const needsTrailing = position < content.length || content.endsWith('\n')
+    resolved.push({ index, start: position, end: position, text: `${needsLeading ? eol : ''}${block}${needsTrailing ? eol : ''}` })
+  }
+  const assertLine = (index: number, value: number, field: string): void => {
+    if (value > lineMap.totalLines) {
+      throw new AgentToolError('INVALID_ARGS', `edits[${index}].${field}=${value} is past the end of ${label} (${lineMap.totalLines} line(s)); read the file again before editing`, { editIndex: index, totalLines: lineMap.totalLines })
+    }
+  }
+
+  edits.forEach((edit, index) => {
+    if (lineMap.totalLines === 0 && edit.op !== 'append') {
+      throw new AgentToolError('INVALID_ARGS', `edits[${index}] targets a line but ${label} is empty; an empty file accepts op=append only`, { editIndex: index, totalLines: 0 })
+    }
+    switch (edit.op) {
+      case 'replace': {
+        const range = resolveEditAnchor(content, edit.oldText, index, label)
+        pushRange(index, range.start, range.end, normalizeTextEol(edit.newText, eol))
+        break
+      }
+      case 'delete': {
+        const range = resolveEditAnchor(content, edit.oldText, index, label)
+        pushRange(index, range.start, range.end, '')
+        break
+      }
+      case 'append':
+        pushInsert(index, content.length, normalizeEditBlock(edit.content, eol))
+        break
+      case 'insert': {
+        let position: number
+        if (edit.anchor !== undefined) {
+          const range = resolveEditAnchor(content, edit.anchor, index, label)
+          const firstLine = lineIndexAtOffset(lineMap, range.start)
+          const lastLine = lineIndexAtOffset(lineMap, range.end - 1)
+          position = edit.position === 'before' ? lineMap.starts[firstLine - 1] : lineMap.ends[lastLine - 1]
+        } else {
+          const atLine = edit.atLine as number
+          assertLine(index, atLine, 'atLine')
+          position = edit.position === 'before' ? lineMap.starts[atLine - 1] : lineMap.ends[atLine - 1]
+        }
+        pushInsert(index, position, normalizeEditBlock(edit.content, eol))
+        break
+      }
+      case 'replaceRange': {
+        assertLine(index, edit.startLine, 'startLine')
+        assertLine(index, edit.endLine, 'endLine')
+        const start = lineMap.starts[edit.startLine - 1]
+        const end = lineMap.ends[edit.endLine - 1]
+        const block = normalizeEditBlock(edit.content, eol)
+        const consumedNewline = end > start && content[end - 1] === '\n'
+        pushRange(index, start, end, `${block}${block && consumedNewline ? eol : ''}`)
+        break
+      }
+      case 'deleteRange': {
+        assertLine(index, edit.startLine, 'startLine')
+        assertLine(index, edit.endLine, 'endLine')
+        pushRange(index, lineMap.starts[edit.startLine - 1], lineMap.ends[edit.endLine - 1], '')
+        break
+      }
+      default:
+        break
+    }
+  })
+
+  // 区间不允许重叠；插入点落在某个替换区间内部时两个 op 互相矛盾，直接拒绝。
+  const ranges = resolved.filter((edit) => edit.end > edit.start).sort((a, b) => a.start - b.start)
+  for (let index = 1; index < ranges.length; index += 1) {
+    if (ranges[index].start < ranges[index - 1].end) {
+      throw new AgentToolError('INVALID_ARGS', `edits[${ranges[index].index}] overlaps edits[${ranges[index - 1].index}]; merge them into one edit or split the call`, { editIndex: ranges[index].index, overlapsWith: ranges[index - 1].index })
+    }
+  }
+  for (const edit of resolved) {
+    if (edit.start !== edit.end) continue
+    for (const range of ranges) {
+      if (edit.start > range.start && edit.start < range.end) {
+        throw new AgentToolError('INVALID_ARGS', `edits[${edit.index}] inserts inside the range of edits[${range.index}]; merge them into one edit or split the call`, { editIndex: edit.index, insideRangeOf: range.index })
+      }
+    }
+  }
+
+  const ordered = [...resolved].sort((a, b) => a.start - b.start || a.end - a.start - (b.end - b.start) || a.index - b.index)
+  let cursor = 0
+  let result = ''
+  for (const edit of ordered) {
+    if (edit.start < cursor) {
+      // 已验证的区间不会重叠；同点插入已在排序里排到替换之前，这里只做兜底拼接。
+      result += edit.text
+      continue
+    }
+    result += content.slice(cursor, edit.start) + edit.text
+    cursor = edit.end
+  }
+  result += content.slice(cursor)
+  return { content: result, changed: result !== content, eol, totalLines: countTextLines(result) }
+}
+
+async function editFile(args: Record<string, unknown>, context: FileToolContext): Promise<BuiltinToolResult> {
+  const rawPath = requirePathArg(args)
+  if (!rawPath) throw new AgentToolError('INVALID_ARGS', 'path is required')
+  const target = await resolveWritePath(rawPath, context)
+  const label = target.path
+  const edits = parseEditFileEdits(args.edits)
+  const expectedSha256 = typeof args.expectedSha256 === 'string' ? args.expectedSha256.trim() : ''
+  if (!expectedSha256) throw new AgentToolError('PRECONDITION_FAILED', `${label} requires expectedSha256; read the file first`)
+  const current = await readTargetState(target, context)
+  if (!current) throw new AgentToolError('FILE_NOT_FOUND', `${label} does not exist; use write_file mode=create for new files`)
+  if (current.sha256 !== expectedSha256) {
+    throw new AgentToolError('FILE_CHANGED', `${label} changed since it was read; re-read the file, understand the difference, then retry`, { currentSha256: current.sha256, expectedSha256 })
+  }
+  const result = applyEditFileEdits(current.content, edits, label)
+  if (!result.changed) {
+    return { ok: true, summary: `${label} is unchanged`, data: { ok: true, path: label, sha256: current.sha256, unchanged: true } }
+  }
+  if (Buffer.byteLength(result.content, 'utf8') > context.maxFileWriteBytes) throw new AgentToolError('TOO_LARGE', 'content exceeds the configured write limit')
+  const nextSha256 = diskSha256(result.content, current.hadBom)
+  const seq = await prepareChange({ path: label, scope: target.scope, backupContent: current.content }, context)
+  if (target.scope === 'absolute') await writeAbsoluteTextFileChecked(target.target as string, result.content, expectedSha256)
+  else await writeTextFileChecked(context.projectPath, label, result.content, expectedSha256)
+  const diff = buildTextDiff(current.content, result.content)
+  const eol = result.eol === '\r\n' ? 'CRLF' : 'LF'
+  return {
+    ok: true,
+    summary: `Edited ${label} (${edits.length} edit${edits.length === 1 ? '' : 's'}, +${diff.added}/-${diff.removed}, now ${result.totalLines} lines, ${eol})`,
+    detail: truncateDetail(diff.detail),
+    data: { ok: true, path: label, sha256: nextSha256, added: diff.added, removed: diff.removed, applied: edits.length, totalLines: result.totalLines, eol },
+    change: { seq, scope: target.scope, path: label, kind: 'overwrite', beforeSha: current.sha256, afterSha: nextSha256, added: diff.added, removed: diff.removed },
+  }
+}
+
 async function deleteFile(args: Record<string, unknown>, context: FileToolContext): Promise<BuiltinToolResult> {
   const rawPath = requirePathArg(args)
   if (!rawPath) throw new AgentToolError('INVALID_ARGS', 'path is required')
@@ -614,6 +903,8 @@ export async function executeFileTool(name: string, args: Record<string, unknown
       return await searchText(args, context)
     case 'write_file':
       return await writeFile(args, context)
+    case 'edit_file':
+      return await editFile(args, context)
     case 'replace_in_file':
       return await replaceInFile(args, context)
     case 'patch_file':

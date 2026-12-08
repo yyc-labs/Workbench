@@ -1,0 +1,123 @@
+/**
+ * 访客页面的鼠标/键盘中继核心（HTML 预览 webview 与内置浏览器 WebContentsView 共用）。
+ *
+ * 访客有自己的事件文档，宿主的 mousemove/mouseup 会在这里断掉：
+ * 把原始鼠标序列回传宿主后，右键手势、悬浮面板拖动、应用级快捷键才能跨访客继续工作。
+ */
+
+export interface GuestMouseRelayMessage {
+  eventType: 'mousedown' | 'mousemove' | 'mouseup' | 'contextmenu'
+  clientX: number
+  clientY: number
+  screenX: number
+  screenY: number
+  button: number
+  buttons: number
+  ctrlKey: boolean
+  metaKey: boolean
+  shiftKey: boolean
+  altKey: boolean
+}
+
+export interface GuestShortcutRelayMessage {
+  key: string
+  code?: string
+  shiftKey?: boolean
+  altKey?: boolean
+}
+
+/** 宿主关心的应用内快捷键：浏览器面板 / 终端集合面板开合。 */
+const HOST_SHORTCUT_KEYS = new Set(['b', 'j', '`'])
+
+export interface GuestGestureRelay {
+  sendMouse: (message: GuestMouseRelayMessage) => void
+  sendShortcut: (message: GuestShortcutRelayMessage) => void
+}
+
+export function installGuestGestureRelay(relay: GuestGestureRelay): void {
+  let rightDragActive = false
+  let rightDragStartX = 0
+  let rightDragStartY = 0
+  // Ctrl/Cmd + 右键是宿主的拖拽手势（悬浮浏览器面板靠它移动）：页面自己的右键菜单
+  // 会在按住时跳出来跟手势抢鼠标，所以这轮按键按下时就直接吃掉它。
+  let ctrlRightPress = false
+
+  const sendToHost = (event: MouseEvent): void => {
+    relay.sendMouse({
+      eventType: event.type as GuestMouseRelayMessage['eventType'],
+      clientX: event.clientX,
+      clientY: event.clientY,
+      screenX: event.screenX,
+      screenY: event.screenY,
+      button: event.button,
+      buttons: event.buttons,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+    })
+  }
+
+  window.addEventListener(
+    'mousedown',
+    (event) => {
+      // Left clicks are forwarded so the host can run its outside-close logic
+      // (context menu cards, popovers) while a preview is focused.
+      ctrlRightPress = false
+      if (event.button === 2) {
+        rightDragActive = false
+        ctrlRightPress = event.ctrlKey || event.metaKey
+        rightDragStartX = event.clientX
+        rightDragStartY = event.clientY
+      } else if (event.button !== 0) {
+        return
+      }
+      sendToHost(event)
+    },
+    true,
+  )
+
+  window.addEventListener(
+    'mousemove',
+    (event) => {
+      if ((event.buttons & 2) === 0) return
+      if (!rightDragActive && Math.hypot(event.clientX - rightDragStartX, event.clientY - rightDragStartY) >= 8) rightDragActive = true
+      sendToHost(event)
+    },
+    true,
+  )
+
+  window.addEventListener(
+    'mouseup',
+    (event) => {
+      if (event.button === 2) sendToHost(event)
+    },
+    true,
+  )
+
+  window.addEventListener(
+    'contextmenu',
+    (event) => {
+      if (rightDragActive || ctrlRightPress) event.preventDefault()
+      ctrlRightPress = false
+      sendToHost(event)
+      rightDragActive = false
+    },
+    true,
+  )
+
+  // 访客页面拥有键盘焦点时宿主收不到 keydown：只转发应用级键位，Shift/Alt 原样透传，
+  // 由宿主按用户配置的加速键匹配。网页自己已处理（defaultPrevented）的按键不接管。
+  window.addEventListener('keydown', (event) => {
+    if (event.defaultPrevented) return
+    if (!(event.ctrlKey || event.metaKey)) return
+    const isBackquote = event.code === 'Backquote'
+    if (!isBackquote && !HOST_SHORTCUT_KEYS.has(event.key.toLowerCase())) return
+    relay.sendShortcut({
+      key: isBackquote ? '`' : event.key.toLowerCase(),
+      code: event.code,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+    })
+  })
+}

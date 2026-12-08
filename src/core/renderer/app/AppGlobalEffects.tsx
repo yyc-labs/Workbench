@@ -12,8 +12,11 @@ import { useLocalAgentQueuedDispatch } from '../hooks/useLocalAgentQueuedDispatc
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
 import { isDemoApproval } from '../lib/agentDemo'
-import { APP_HOST_SHORTCUT_EVENT } from '../lib/appHostShortcut'
+import { APP_HOST_SHORTCUT_EVENT, dispatchHostShortcut } from '../lib/appHostShortcut'
+import { openBrowserInAgentRail } from '../lib/browserPanelEvents'
+import { consumeBrowserPanelGesture, getBrowserPanelGuestRect } from '../lib/browserPanelGuestBridge'
 import { matchesBrowserPanelAccelerator } from '../lib/browserPanelModel'
+import { dispatchPreviewMouseGesture, type PreviewMouseGestureMessage } from '../lib/previewMouseGesture'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
 import { matchesTerminalCollectionAccelerator } from '../lib/terminalCollectionAccelerator'
@@ -602,6 +605,15 @@ function BrowserPanelShortcutListener() {
   const toggleBrowserPanel = useAppStore((s) => s.toggleBrowserPanel)
   const accelerator = useAppStore((s) => s.config.shortcutPreferences?.browserPanelToggleAccelerator ?? 'CommandOrControl+B')
 
+  /** Agent 页没有悬浮面板：Ctrl+B 直接切到右栏的浏览器 tab（本页无「收起整个」）。 */
+  const openPanelOrAgentRail = useCallback(() => {
+    if (useAppStore.getState().browserPanelRailDockAvailable) {
+      openBrowserInAgentRail()
+      return
+    }
+    toggleBrowserPanel()
+  }, [toggleBrowserPanel])
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // 连发的 repeat 会把刚打开的面板立刻收起。
@@ -609,12 +621,12 @@ function BrowserPanelShortcutListener() {
       if (!matchesBrowserPanelAccelerator(accelerator, event)) return
       event.preventDefault()
       event.stopPropagation()
-      toggleBrowserPanel()
+      openPanelOrAgentRail()
     }
     // capture 阶段拦截：优先于 Monaco / 输入框，编辑时也能开合。
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [accelerator, toggleBrowserPanel])
+  }, [accelerator, openPanelOrAgentRail])
 
   // 访客面回传的组合键：键盘焦点不在宿主文档里，拿不到 keydown，只能由访客转发。
   useEffect(() => {
@@ -623,11 +635,57 @@ function BrowserPanelShortcutListener() {
       if (!detail?.key) return
       // 访客只能确认按下了 Ctrl/Cmd，所以这里按“主修饰键已按下”参与匹配。
       if (!matchesBrowserPanelAccelerator(accelerator, { key: detail.key, ctrlKey: true, shiftKey: Boolean(detail.shiftKey), altKey: Boolean(detail.altKey) })) return
-      toggleBrowserPanel()
+      openPanelOrAgentRail()
     }
     window.addEventListener(APP_HOST_SHORTCUT_EVENT, onHostShortcut)
     return () => window.removeEventListener(APP_HOST_SHORTCUT_EVENT, onHostShortcut)
-  }, [accelerator, toggleBrowserPanel])
+  }, [accelerator, openPanelOrAgentRail])
+
+  return null
+}
+
+/**
+ * 内置浏览器的事件回填：面板/rail 可能都没打开，但 Agent 工具仍会建标签，所以订阅放全局。
+ * 访客鼠标/快捷键同样在全局落地：面板只注册自己的拖动 handler，其余交给应用级手势。
+ */
+function BrowserPanelGlobalListener() {
+  useEffect(() => {
+    const disposeState = window.electronAPI.onBrowserPanelState((state) => useAppStore.getState().applyBrowserPanelViewState(state))
+    const disposeAdded = window.electronAPI.onBrowserPanelTabAdded(({ tab }) => useAppStore.getState().upsertBrowserPanelTabRecord(tab))
+    const disposeRemoved = window.electronAPI.onBrowserPanelTabRemoved(({ tabId }) => useAppStore.getState().removeBrowserPanelTabRecord(tabId))
+    const disposeGesture = window.electronAPI.onBrowserPanelGuestGesture(({ tabId, message }) => {
+      if (consumeBrowserPanelGesture(tabId, message)) return
+      dispatchPreviewMouseGesture({ ...message, type: 'preview:mouse-gesture' } as PreviewMouseGestureMessage, getBrowserPanelGuestRect(tabId))
+    })
+    const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey }))
+    return () => {
+      disposeState()
+      disposeAdded()
+      disposeRemoved()
+      disposeGesture()
+      disposeShortcut()
+    }
+  }, [])
+
+  return null
+}
+
+/** 重启后按持久化的标签重建 Agent 视图（用户标签等面板打开时再加载，避免后台白耗资源）。 */
+function AgentBrowserRestoreListener() {
+  const agentTabsKey = useAppStore((s) =>
+    s.browserPanelTabs
+      .filter((tab) => tab.owner === 'agent' && tab.url)
+      .map((tab) => `${tab.id}:${tab.url}`)
+      .join('|'),
+  )
+
+  useEffect(() => {
+    if (!agentTabsKey) return
+    for (const tab of useAppStore.getState().browserPanelTabs) {
+      if (tab.owner !== 'agent' || !tab.url) continue
+      void window.electronAPI.ensureBrowserPanelTab({ tabId: tab.id, url: tab.url, meta: { owner: 'agent', projectId: tab.projectId, scopeId: tab.scopeId, threadId: tab.threadId } }).catch(() => undefined)
+    }
+  }, [agentTabsKey])
 
   return null
 }
@@ -800,6 +858,8 @@ export function AppGlobalEffects() {
       <GlobalThemeShortcutListener />
       <TerminalCollectionShortcutListener />
       <BrowserPanelShortcutListener />
+      <BrowserPanelGlobalListener />
+      <AgentBrowserRestoreListener />
       <GlobalProjectDropListener />
       <TextInputContextMenuHost />
       <TextSelectionContextMenuHost />

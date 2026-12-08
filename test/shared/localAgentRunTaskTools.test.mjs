@@ -63,3 +63,25 @@ test('app_get_run_task_output returns the captured tail', async () => {
   assert.equal(result.data.state, 'ready')
   assert.equal(result.data.url, 'http://localhost:3000')
 })
+
+test('app_manage_run_task dispatches every action through one entry point', async () => {
+  const list = await executor().execute(input('app_manage_run_task', { action: 'list' }))
+  assert.equal(list.ok, true)
+  assert.equal(list.data.tasks.length, 1)
+
+  const start = await executor().execute(input('app_manage_run_task', { action: 'start', taskId: 'dev' }))
+  assert.equal(start.ok, true)
+  assert.match(start.summary, /already ready/)
+
+  const stop = await executor().execute(input('app_manage_run_task', { action: 'stop', taskId: 'dev' }))
+  assert.equal(stop.ok, true)
+  assert.match(stop.summary, /stopped/)
+
+  const output = await executor().execute(input('app_manage_run_task', { action: 'output', taskId: 'dev' }))
+  assert.equal(output.ok, true)
+  assert.match(output.detail, /VITE ready/)
+
+  const invalid = await executor().execute(input('app_manage_run_task', { action: 'restart' }))
+  assert.equal(invalid.ok, false)
+  assert.equal(invalid.code, 'INVALID_ARGS')
+})

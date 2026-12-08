@@ -6,7 +6,7 @@ import path, { dirname, join } from 'node:path'
 import { app, BrowserWindow, dialog, Notification, shell } from 'electron'
 import { agentLaunchCli, buildAgentLaunchProfile } from '../../shared/agentHistory/agentLaunch'
 import { isCliTool } from '../../shared/aiRuntimeProfiles'
-import { DEFAULT_LOCAL_AGENT_BROWSER_CONFIG } from '../../shared/browserAgent/types'
+import { normalizeLocalAgentBrowserConfig } from '../../shared/browserAgent/types'
 import { DEFAULT_LOCAL_AGENT_CONFIG, type LocalAgentLifecycleHookEvent, type LocalAgentOpenThreadRequest, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { projectIdFromPath } from '../../shared/rules'
 import { getEffectiveRunTasks } from '../../shared/runTasks'
@@ -31,6 +31,7 @@ import { resolveAppResourcePath } from './app-resource-path'
 import { createApprovalService } from './approval/approval-service'
 import { createBrowserAgentService } from './browser-agent/browser-agent-service'
 import { createBrowserAiService, createDefaultBrowserAiRepository } from './browser-ai/browserAiService'
+import { createBrowserPanelService } from './browser-panel/browser-panel-service'
 import { createCalendarService, readBuiltinYearCalendar } from './calendar/calendar-service'
 import { createCalendarUpdater } from './calendar/calendar-updater'
 import { createCodeSnapshotService } from './code-snapshot/codeSnapshotService'
@@ -92,6 +93,8 @@ export type AppServicesOptions = {
   loadConfig: () => AppConfig
   updateConfig: (patch: Partial<AppConfig>) => Promise<AppConfig>
   getUserDataPath: () => string
+  /** 应用自身 loopback CDP 端口（remote-debugging-port=0 由 DevToolsActivePort 读出）。 */
+  getRemoteDebuggingPort: () => Promise<number | null>
   /** 内置 Agent 会话数据根（home 下）：不随应用安装位置/版本迁移。 */
   getLocalAgentDataRoot: () => string
   getLocale: () => MainLocale
@@ -169,7 +172,9 @@ export function createAppServices(options: AppServicesOptions) {
           ? { title: 'approval.notification.questionTitle', body: 'approval.notification.questionBody' }
           : request.kind === 'file-write'
             ? { title: 'approval.notification.fileWriteTitle', body: 'approval.notification.fileWriteBody' }
-            : { title: 'approval.notification.title', body: 'approval.notification.body' }
+            : request.kind === 'browser-tab'
+              ? { title: 'approval.notification.browserTabTitle', body: 'approval.notification.browserTabBody' }
+              : { title: 'approval.notification.title', body: 'approval.notification.body' }
       const notification = new Notification({
         title: translateMain(locale, keys.title),
         body: translateMain(locale, keys.body, { command }),
@@ -181,10 +186,27 @@ export function createAppServices(options: AppServicesOptions) {
       notification.show()
     },
   })
-  // 内置 Agent 浏览器：外部 Edge + CDP，独立实例与独立 profile，不复用 browser-ai 的运行态。
+  // 内置浏览器视图服务：面板、Agent 右 rail 与 Agent 工具共用同一批 WebContentsView。
+  const browserPanelService = createBrowserPanelService({
+    getMainWindow: options.getMainWindow,
+    emitToRenderers: (channel, payload) => {
+      for (const view of BrowserWindow.getAllWindows()) {
+        if (!view.isDestroyed()) view.webContents.send(channel, payload)
+      }
+    },
+  })
+  // 内置 Agent 浏览器：接管应用自身的 WebContentsView（CDP 桥），不再 spawn 外部 Edge。
+  const localAgentConfigNow = () => normalizeLocalAgentConfig(options.loadConfig().localAgent ?? DEFAULT_LOCAL_AGENT_CONFIG)
   const browserAgentService = createBrowserAgentService({
-    getUserDataPath: options.getUserDataPath,
-    getConfig: () => options.loadConfig().localAgent?.browser ?? { ...DEFAULT_LOCAL_AGENT_BROWSER_CONFIG },
+    panel: browserPanelService,
+    approvals: approvalService,
+    getConfig: () => normalizeLocalAgentBrowserConfig(options.loadConfig().localAgent?.browser),
+    getCommandPolicy: () => localAgentConfigNow().commandPolicy,
+    getRemoteDebuggingPort: options.getRemoteDebuggingPort,
+    updateConfig: async (patch) => {
+      const current = localAgentConfigNow()
+      await options.updateConfig({ localAgent: { ...current, browser: normalizeLocalAgentBrowserConfig({ ...current.browser, ...patch }) } })
+    },
     emitStatus: (status) => {
       for (const view of BrowserWindow.getAllWindows()) {
         if (!view.isDestroyed()) view.webContents.send(IPC.BROWSER_AGENT_STATUS, status)
@@ -232,10 +254,8 @@ export function createAppServices(options: AppServicesOptions) {
     warmShell: (projectId, projectPath, wslDistro, preferredShell) => shellPool.warm({ projectId, projectPath, wslDistro, preferredShell }),
     releaseShells: (projectId) => shellPool.releaseProject(projectId),
     getLocale: options.getLocale,
-    // 停用内置 Agent 时，除了 worker 与预热 shell，内置浏览器窗口也当场释放。
-    releaseBackgroundResources: () => {
-      void browserAgentService.closeAgentBrowser()
-    },
+    // 停用内置 Agent 只回收 worker 与预热 shell；浏览器标签是用户可见资源，不在这里销毁。
+    releaseBackgroundResources: () => undefined,
     onLifecycleEvent: (event) => localAgentHookSink?.(event),
     emitEvent: (event) => {
       // Agent 运行事件要送达所有已挂载监听器的窗口（主窗口 + Agents 等独立视图窗口），否则独立窗口里运行状态与审批会失联。
@@ -598,6 +618,7 @@ export function createAppServices(options: AppServicesOptions) {
     aiCommitService,
     aiConnectionService,
     approvalService,
+    browserPanelService,
     shellPool,
     localAgentService,
     browserAgentService,

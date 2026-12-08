@@ -6,6 +6,7 @@ import { registerAiGatewayIpcHandlers } from './registerAiGatewayIpcHandlers'
 import { registerApprovalIpcHandlers } from './registerApprovalIpcHandlers'
 import { registerBrowserAgentIpcHandlers } from './registerBrowserAgentIpcHandlers'
 import { registerBrowserAiIpcHandlers } from './registerBrowserAiIpcHandlers'
+import { registerBrowserPanelIpcHandlers } from './registerBrowserPanelIpcHandlers'
 import { registerBrowserScreenshotIpcHandlers } from './registerBrowserScreenshotIpcHandlers'
 import { registerCalendarIpcHandlers } from './registerCalendarIpcHandlers'
 import { registerCodeSnapshotIpcHandlers } from './registerCodeSnapshotIpcHandlers'
@@ -58,6 +59,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDependencies): void
   registerAiConnectionIpcHandlers(deps)
   registerBrowserAiIpcHandlers(deps)
   registerBrowserAgentIpcHandlers(deps)
+  registerBrowserPanelIpcHandlers(deps)
   registerBrowserScreenshotIpcHandlers(deps)
   registerMarkdownDocumentIpcHandlers(deps.markdownDocumentService)
   registerFilePreviewIpcHandlers(deps.filePreviewService, deps.filePreviewOpenRequestStore, deps.routeFilePreviewOpen)

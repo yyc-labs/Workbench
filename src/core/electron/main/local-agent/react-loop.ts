@@ -260,7 +260,7 @@ function trimMessages(messages: LlmChatMessage[], maxChars: number, fixedPrefix 
 }
 
 function safeArgsPreview(name: string, raw: string): string {
-  if (name === 'write_file' || name === 'replace_in_file' || name === 'patch_file') return '[file content omitted]'
+  if (name === 'write_file' || name === 'edit_file' || name === 'replace_in_file' || name === 'patch_file') return '[file content omitted]'
   return raw.slice(0, 2_000)
 }
 
@@ -804,9 +804,9 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         try {
           const args = parseToolArguments(call.arguments)
           // 同文件组内后续编辑沿用前一次落盘的 sha，模型原始参数仍保持基线不变。
-          // 只对 replace_in_file生效：它靠文本锚点定位，叠加后仍对齐；
-          // patch_file 用行号，前一次编辑改变行数后坐标会错位，所以它不进同文件组（见 REBASABLE_WRITE_TOOL_NAMES）。
-          if (expectedShaOverride && call.name === 'replace_in_file') args.expectedSha256 = expectedShaOverride
+          // 只对可 rebase 的调用生效：edit_file 全锚点 op / replace_in_file 靠文本定位，叠加后仍对齐；
+          // 行号类编辑（edit_file 含行号 op、patch_file）不进同文件组（见 planLocalAgentToolCalls）。
+          if (expectedShaOverride && (call.name === 'edit_file' || call.name === 'replace_in_file')) args.expectedSha256 = expectedShaOverride
           if (call.name === 'ask_user' && options.allowAskUser === false) {
             throw new AgentToolError('REJECTED', 'sub-agents cannot ask the user directly; stop and put the question and candidate options in your final report so the parent agent can ask')
           }

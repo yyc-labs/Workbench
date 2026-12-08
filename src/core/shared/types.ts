@@ -641,6 +641,9 @@ export const BROWSER_PANEL_TOGGLE_ACCELERATORS: readonly BrowserPanelToggleAccel
 /** 内置浏览器面板 webview 的持久 session partition：外站 Cookie/登录态在重启后保留。 */
 export const APP_BROWSER_WEBVIEW_PARTITION = 'persist:app-browser'
 
+/** WebContentsView 版别名：值与旧常量相同，登录态延续。 */
+export const APP_BROWSER_PARTITION = APP_BROWSER_WEBVIEW_PARTITION
+
 /** 内置浏览器 webview 的标记属性值：主进程 will-attach-webview 据此放行外网 URL。 */
 export const APP_BROWSER_WEBVIEW_MARKER = '1'
 

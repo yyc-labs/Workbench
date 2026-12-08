@@ -1,10 +1,11 @@
-import { Bot, FilePenLine, FilePlus2, FolderTree, Layers, SquareTerminal, Trash2 } from 'lucide-react'
+import { Bot, FilePenLine, FilePlus2, FolderTree, Globe, Layers, SquareTerminal, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
 import type { ShellPoolSlotSnapshot } from '../../../shared/shellPool'
 import type { RequirementSummary } from '../../../shared/types/requirement'
 import { SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { useI18n } from '../../i18n'
+import { AgentBrowserRail } from './AgentBrowserRail'
 import { AgentOverviewRail } from './AgentOverviewRail'
 import { renderAgentRequirementRailItems } from './AgentRequirementRail'
 import { AgentShellRail } from './AgentShellRail'
@@ -37,6 +38,7 @@ export function AgentRightRail({ tab, onTabChange, projectId, projectPath, turns
     { value: 'overview', label: t('localAgent.rail.tabOverview'), icon: <Layers className="h-3.5 w-3.5" strokeWidth={1.8} /> },
     { value: 'files', label: t('localAgent.rail.tabFiles'), icon: <FolderTree className="h-3.5 w-3.5" strokeWidth={1.8} /> },
     { value: 'shell', label: t('localAgent.rail.tabShell'), icon: <SquareTerminal className="h-3.5 w-3.5" strokeWidth={1.8} /> },
+    { value: 'browser', label: t('localAgent.rail.tabBrowser'), icon: <Globe className="h-3.5 w-3.5" strokeWidth={1.8} /> },
   ]
 
   return (
@@ -66,6 +68,7 @@ export function AgentRightRail({ tab, onTabChange, projectId, projectPath, turns
         {tab === 'overview' ? <AgentOverviewRail key={`${projectId}:${selectedThreadId ?? 'none'}`} projectId={projectId} projectPath={projectPath} turns={turns} selectedThreadId={selectedThreadId} modelId={modelId} dispatchBlockedHint={dispatchBlockedHint} onOpenThread={onOpenThread} onOpenPage={onOpenPage} /> : null}
         {tab === 'files' ? <AgentWorkspaceFilesRail key={projectId} projectId={projectId} projectPath={projectPath} focusRequest={filesFocusRequest} onFocusConsumed={onFilesFocusConsumed} /> : null}
         {tab === 'shell' ? <AgentShellRail projectId={projectId} /> : null}
+        {tab === 'browser' ? <AgentBrowserRail projectId={projectId} threadId={selectedThreadId} /> : null}
       </div>
     </section>
   )
@@ -87,7 +90,7 @@ type CollapsedRailItemsInput = {
  * 必须返回元素数组而不是组件节点——空列表要让 CollapsedSidebarRail 真的数到 0，只留展开按钮卡。
  */
 export function renderAgentRightRailCollapsedItems({ tab, requirementItems, turns, projectId, shellSlots = [], onExpand }: CollapsedRailItemsInput): ReactNode[] {
-  if (tab === 'files') return []
+  if (tab === 'files' || tab === 'browser') return []
   if (tab === 'shell') {
     return shellSlots.slice(0, 3).map((slot) => (
       <SidebarRailItem key={slot.slotKey} label={`${slot.shell} #${slot.slotId}`} tooltipSide="left" onClick={onExpand}>

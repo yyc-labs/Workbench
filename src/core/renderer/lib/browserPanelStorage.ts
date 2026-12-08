@@ -1,4 +1,4 @@
-import { normalizeBrowserPanelGeometry, normalizeBrowserPanelTabs, type BrowserPanelGeometry, type BrowserPanelTab, type BrowserPanelViewport } from './browserPanelModel'
+import { type BrowserPanelGeometry, type BrowserPanelTab, type BrowserPanelViewport, normalizeBrowserPanelGeometry, normalizeBrowserPanelTabs } from './browserPanelModel'
 
 /**
  * 内置浏览器面板的 renderer 侧持久化（localStorage）。
@@ -11,6 +11,8 @@ const TABS_STORAGE_KEY = 'yyc-workbench.browser-panel.tabs'
 const ACTIVE_TAB_STORAGE_KEY = 'yyc-workbench.browser-panel.active-tab'
 const GEOMETRY_STORAGE_KEY = 'yyc-workbench.browser-panel.geometry'
 const HISTORY_STORAGE_KEY = 'yyc-workbench.browser-panel.history'
+const GROUP_STORAGE_KEY = 'yyc-workbench.browser-panel.group'
+const EXPANDED_GROUPS_STORAGE_KEY = 'yyc-workbench.browser-panel.expanded-groups'
 
 export const BROWSER_PANEL_HISTORY_LIMIT = 12
 
@@ -46,6 +48,47 @@ export function readBrowserPanelActiveTabId(): string | null {
   } catch {
     return null
   }
+}
+
+/** 面板分组：'user' 或项目 id；写入失败时静默沿用上次。 */
+export function readBrowserPanelGroup(): string {
+  try {
+    const raw = localStorage.getItem(GROUP_STORAGE_KEY)
+    return raw && raw.trim() ? raw : 'user'
+  } catch {
+    return 'user'
+  }
+}
+
+export function writeBrowserPanelGroup(group: string): void {
+  try {
+    localStorage.setItem(GROUP_STORAGE_KEY, group)
+  } catch {
+    // best-effort。
+  }
+}
+
+/**
+ * 内嵌标签条按分组展开的记忆：只记住用户手动展开/收起的组，
+ * 没有记录时由面板按可用宽度自动决定（够宽就全展开）。
+ */
+export function readBrowserPanelExpandedGroups(): string[] {
+  const raw = readJson(EXPANDED_GROUPS_STORAGE_KEY)
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const groups: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue
+    const value = entry.trim()
+    if (!value || seen.has(value)) continue
+    seen.add(value)
+    groups.push(value)
+  }
+  return groups
+}
+
+export function writeBrowserPanelExpandedGroups(groups: readonly string[]): void {
+  writeJson(EXPANDED_GROUPS_STORAGE_KEY, groups)
 }
 
 export function writeBrowserPanelActiveTabId(tabId: string | null): void {

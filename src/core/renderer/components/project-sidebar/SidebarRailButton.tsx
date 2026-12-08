@@ -85,7 +85,7 @@ export function SidebarRailButton({ side, collapsed, onClick, className, ariaLab
       variant="outline"
       size="icon"
       data-resizing={resizing ? 'true' : undefined}
-      className={`relative h-8 w-8 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-card)]/96 shadow-[0_8px_20px_rgba(15,23,42,0.10)] backdrop-blur-md transition-transform before:absolute before:-inset-2 before:content-[''] ${resizingClass} ${className}`}
+      className={`relative h-8 w-8 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-card)]/96 shadow-[0_8px_20px_rgba(15,23,42,0.10)] backdrop-blur-md transition-transform before:absolute before:-inset-3 before:content-[''] ${resizingClass} ${className}`}
       style={{ touchAction: 'none' }}
       onClick={handleClick}
       onPointerDown={onLongPress ? handlePointerDown : undefined}

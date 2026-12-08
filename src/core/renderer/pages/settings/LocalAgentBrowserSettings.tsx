@@ -1,6 +1,6 @@
-import { ExternalLink, Monitor, PlugZap, RotateCcw, Square } from 'lucide-react'
+import { ShieldCheck, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { LocalAgentBrowserConfig, LocalAgentBrowserRestorePolicy, LocalAgentBrowserStatus } from '../../../shared/browserAgent/types'
+import type { LocalAgentBrowserConfig, LocalAgentBrowserStatus } from '../../../shared/browserAgent/types'
 import { MAX_BROWSER_IDLE_CLOSE_MINUTES, MAX_BROWSER_SCREENSHOT_QUALITY, MAX_BROWSER_TABS_PER_THREAD } from '../../../shared/browserAgent/types'
 import type { LocalAgentConfig } from '../../../shared/localAgent/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
@@ -13,37 +13,22 @@ type Props = {
   onPersist: (next: LocalAgentConfig) => Promise<void>
 }
 
-function RestorePolicyBadge({ policy }: { policy: LocalAgentBrowserRestorePolicy | null }) {
-  const { t } = useI18n()
-  if (!policy) return null
-  const native = policy === 'native'
-  return (
-    <span className="inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[10px] text-[color:var(--color-muted-foreground)]" style={{ borderColor: 'var(--color-border)' }} title={t(native ? 'localAgent.settings.browserRestoreNativeHint' : 'localAgent.settings.browserRestoreSnapshotHint')}>
-      <RotateCcw className="h-3 w-3 shrink-0" strokeWidth={1.8} />
-      {t('localAgent.settings.browserRestorePolicy')}: {t(native ? 'localAgent.settings.browserRestoreNative' : 'localAgent.settings.browserRestoreSnapshot')}
-    </span>
-  )
-}
-
+/**
+ * Agent 浏览器设置：Agent 与用户共用应用内嵌浏览器（同一 session），
+ * 这里只保留来源策略、标签上限、空闲回收、截图质量、受信模式与「记住站点」清单。
+ */
 export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
   const { t } = useI18n()
   const browser = config.browser
   const [status, setStatus] = useState<LocalAgentBrowserStatus | null>(null)
-  const [restorePolicy, setRestorePolicy] = useState<LocalAgentBrowserRestorePolicy | null>(null)
   const [trustOpen, setTrustOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [testing, setTesting] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [executableDraft, setExecutableDraft] = useState(browser.executablePath ?? '')
+  const [trustedOpen, setTrustedOpen] = useState(false)
   const [allowedText, setAllowedText] = useState(browser.allowedOrigins.join('\n'))
   const [blockedText, setBlockedText] = useState(browser.blockedOrigins.join('\n'))
   const [idleDraft, setIdleDraft] = useState(String(browser.idleCloseMinutes))
   const [tabsDraft, setTabsDraft] = useState(String(browser.maxTabsPerThread))
   const [qualityDraft, setQualityDraft] = useState(String(browser.screenshotQuality))
 
-  useEffect(() => {
-    setExecutableDraft(browser.executablePath ?? '')
-  }, [browser.executablePath])
   useEffect(() => {
     setAllowedText(browser.allowedOrigins.join('\n'))
   }, [browser.allowedOrigins])
@@ -77,120 +62,13 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
     }
   }, [])
 
-  /** 恢复策略由浏览器 profile 的偏好决定；回到窗口时刷新，用户在外面改了也能看到。 */
-  const refreshRestorePolicy = () => {
-    void window.electronAPI
-      .getBrowserAgentRestorePolicy()
-      .then(setRestorePolicy)
-      .catch(() => undefined)
-  }
-
-  useEffect(() => {
-    let disposed = false
-    const load = () => {
-      void window.electronAPI
-        .getBrowserAgentRestorePolicy()
-        .then((policy) => {
-          if (!disposed) setRestorePolicy(policy)
-        })
-        .catch(() => undefined)
-    }
-    load()
-    const onFocus = () => load()
-    window.addEventListener('focus', onFocus)
-    return () => {
-      disposed = true
-      window.removeEventListener('focus', onFocus)
-    }
-  }, [])
-
   const update = (patch: Partial<LocalAgentBrowserConfig>) => onPersist({ ...config, browser: { ...browser, ...patch } })
-
-  const errorText = (code: string | undefined, fallback: string | undefined): string => {
-    switch (code) {
-      case 'BROWSER_NOT_INSTALLED':
-        return t('localAgent.browser.errors.BROWSER_NOT_INSTALLED')
-      case 'BROWSER_PROFILE_LOCKED':
-        return t('localAgent.browser.errors.BROWSER_PROFILE_LOCKED')
-      case 'BROWSER_STANDALONE_ACTIVE':
-        return t('localAgent.browser.errors.BROWSER_STANDALONE_ACTIVE')
-      case 'BROWSER_START_FAILED':
-        return t('localAgent.browser.errors.BROWSER_START_FAILED')
-      case 'BROWSER_DISABLED':
-        return t('localAgent.browser.errors.BROWSER_DISABLED')
-      case 'BROWSER_IN_USE':
-        return t('localAgent.browser.errors.BROWSER_IN_USE')
-      default:
-        return fallback ?? code ?? ''
-    }
-  }
 
   const splitRules = (value: string): string[] =>
     value
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean)
-
-  const runTest = async () => {
-    if (testing) return
-    setTesting(true)
-    setNotice(null)
-    try {
-      const result = await window.electronAPI.testBrowserAgentConnection()
-      setNotice(result.ok ? t('localAgent.settings.browserTestOk', { path: result.executablePath ?? '' }) : errorText(result.errorCode, result.message))
-      if (result.ok && result.executablePath) setExecutableDraft(result.executablePath)
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error))
-    } finally {
-      setTesting(false)
-    }
-  }
-
-  const detect = async () => {
-    if (testing) return
-    setTesting(true)
-    setNotice(null)
-    try {
-      const result = await window.electronAPI.testBrowserAgentConnection()
-      if (result.ok && result.executablePath) {
-        setExecutableDraft(result.executablePath)
-        await update({ executablePath: result.executablePath })
-        setNotice(t('localAgent.settings.browserTestOk', { path: result.executablePath }))
-      } else {
-        setNotice(errorText(result.errorCode, result.message))
-      }
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error))
-    } finally {
-      setTesting(false)
-    }
-  }
-
-  const openStandaloneNow = async () => {
-    setBusy(true)
-    setNotice(null)
-    try {
-      const result = await window.electronAPI.openBrowserAgentStandalone()
-      if (!result.ok) setNotice(errorText(result.errorCode, result.message))
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error))
-    } finally {
-      setBusy(false)
-      refreshRestorePolicy()
-    }
-  }
-
-  const closeStandaloneNow = async () => {
-    setBusy(true)
-    try {
-      await window.electronAPI.closeBrowserAgentStandalone()
-    } finally {
-      setBusy(false)
-      refreshRestorePolicy()
-    }
-  }
-
-  const standaloneActive = status?.mode === 'user'
 
   return (
     <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
@@ -203,71 +81,18 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
           {t('localAgent.settings.browserEnabled')}
         </label>
         <label className="inline-flex items-center gap-2 text-xs text-[color:var(--color-foreground)]">
-          <Checkbox checked={browser.headless} onChange={(event) => void update({ headless: event.target.checked })} />
-          {t('localAgent.settings.browserHeadless')}
+          <Checkbox checked={browser.trustedMode} onChange={(event) => (event.target.checked ? setTrustedOpen(true) : void update({ trustedMode: false }))} />
+          {t('localAgent.settings.browserTrustedMode')}
         </label>
-        <button type="button" className="quiet-control inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium" onClick={() => void runTest()} disabled={testing}>
-          <PlugZap className="h-3.5 w-3.5" strokeWidth={1.8} />
-          {testing ? t('localAgent.settings.browserTesting') : t('localAgent.settings.browserTest')}
-        </button>
+        <span className="inline-flex items-center gap-1.5 text-[11px] text-[color:var(--color-muted-foreground)]">
+          <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.8} />
+          {status?.connected ? t('localAgent.settings.browserStatusConnected') : t('localAgent.settings.browserStatusIdle')}
+          {' · '}
+          {t('localAgent.settings.browserStatusTabs', { count: String(status?.tabs.length ?? 0) })}
+        </span>
       </div>
-      <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserHeadlessHint')}</span>
-
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <label className="block">
-          <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.browserExecutable')}</span>
-          <div className="flex items-center gap-2">
-            <Input
-              value={executableDraft}
-              placeholder="C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
-              onChange={(event) => setExecutableDraft(event.target.value)}
-              onBlur={() => {
-                const next = executableDraft.trim() || undefined
-                if (next !== browser.executablePath) void update({ executablePath: next })
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  const next = executableDraft.trim() || undefined
-                  if (next !== browser.executablePath) void update({ executablePath: next })
-                }
-              }}
-            />
-            <button type="button" className="quiet-control inline-flex h-8 shrink-0 items-center rounded-full px-3 text-[11px] font-medium" onClick={() => void detect()} disabled={testing}>
-              {t('localAgent.settings.browserDetect')}
-            </button>
-          </div>
-          <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserExecutableHint')}</span>
-        </label>
-        <div>
-          <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.browserProfile')}</span>
-          <p className="break-all rounded-[10px] bg-[color:var(--color-accent)]/50 px-2.5 py-2 font-mono text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{status?.profilePath ?? '—'}</p>
-          {standaloneActive ? (
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-[color:var(--color-muted-foreground)]">
-                <Monitor className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
-                {t('localAgent.settings.browserStandaloneActive')}
-              </span>
-              <span className="flex shrink-0 items-center gap-2">
-                <RestorePolicyBadge policy={restorePolicy} />
-                <button type="button" className="quiet-control inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium" onClick={() => void closeStandaloneNow()} disabled={busy}>
-                  <Square className="h-3 w-3" strokeWidth={1.8} />
-                  {t('localAgent.settings.browserCloseStandalone')}
-                </button>
-              </span>
-            </div>
-          ) : (
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button type="button" className="quiet-control inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium" onClick={() => void openStandaloneNow()} disabled={busy}>
-                <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.8} />
-                {t('localAgent.settings.browserStandalone')}
-              </button>
-              <RestorePolicyBadge policy={restorePolicy} />
-            </div>
-          )}
-          <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserStandaloneHint')}</span>
-        </div>
-      </div>
+      <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserTrustedModeHint')}</span>
+      {browser.enabled && status && !status.connected ? <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-warning)]">{t('localAgent.settings.browserCdpRestartHint')}</span> : null}
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <label className="block">
@@ -299,6 +124,33 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
           />
           <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserBlockedOriginsHint')}</span>
         </label>
+      </div>
+
+      <div className="mt-4 rounded-[14px] border px-3.5 py-3" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.browserApprovedOrigins')}</span>
+          {browser.approvedOrigins.length > 0 ? (
+            <button type="button" className="quiet-control inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[10px]" onClick={() => void update({ approvedOrigins: [] })}>
+              <Trash2 className="h-3 w-3" strokeWidth={1.8} />
+              {t('localAgent.settings.browserApprovedClear')}
+            </button>
+          ) : null}
+        </div>
+        {browser.approvedOrigins.length === 0 ? (
+          <p className="mt-1.5 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserApprovedEmpty')}</p>
+        ) : (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {browser.approvedOrigins.map((origin) => (
+              <span key={origin} className="inline-flex items-center gap-1 rounded-full bg-[color:var(--color-accent)]/60 px-2 py-0.5 font-mono text-[10px] text-[color:var(--color-muted-foreground)]">
+                {origin}
+                <button type="button" className="rounded-full p-0.5 hover:bg-[color:var(--color-accent)]" onClick={() => void update({ approvedOrigins: browser.approvedOrigins.filter((item) => item !== origin) })} aria-label={t('localAgent.settings.browserApprovedRemove')}>
+                  <Trash2 className="h-2.5 w-2.5" strokeWidth={1.8} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <span className="mt-1.5 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserApprovedOriginsHint')}</span>
       </div>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-3">
@@ -350,8 +202,6 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
         </label>
       </div>
 
-      {notice ? <p className="mt-3 text-[11px] leading-4 text-[color:var(--color-muted-foreground)]">{notice}</p> : null}
-
       <ConfirmDialog
         open={trustOpen}
         onClose={() => setTrustOpen(false)}
@@ -362,6 +212,18 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
         ariaLabel={t('localAgent.settings.browserTrustTitle')}
         title={t('localAgent.settings.browserTrustTitle')}
         description={t('localAgent.settings.browserTrustNote')}
+        confirmLabel={t('localAgent.settings.browserConfirm')}
+      />
+      <ConfirmDialog
+        open={trustedOpen}
+        onClose={() => setTrustedOpen(false)}
+        onConfirm={() => {
+          setTrustedOpen(false)
+          void update({ trustedMode: true })
+        }}
+        ariaLabel={t('localAgent.settings.browserTrustedConfirmTitle')}
+        title={t('localAgent.settings.browserTrustedConfirmTitle')}
+        description={t('localAgent.settings.browserTrustedConfirmNote')}
         confirmLabel={t('localAgent.settings.browserConfirm')}
       />
     </section>

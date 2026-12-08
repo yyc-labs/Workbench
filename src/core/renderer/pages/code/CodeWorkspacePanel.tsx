@@ -1234,7 +1234,7 @@ export function CodeWorkspacePanel({
               {!isNarrowViewport &&
                 (isFlushLayout ? (
                   <div className="absolute inset-y-0 right-0 z-20 flex">
-                    <SidebarEdgeDivider side="left" collapsed={false} isResizing={isResizingTree} onToggleCollapsed={() => setIsLeftSidebarCollapsed(true)} onStartResize={startTreeResize} />
+                    <SidebarEdgeDivider isResizing={isResizingTree} onToggleCollapsed={() => setIsLeftSidebarCollapsed(true)} onStartResize={startTreeResize} />
                   </div>
                 ) : (
                   <SidebarRailButton

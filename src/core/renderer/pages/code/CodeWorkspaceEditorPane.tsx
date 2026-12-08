@@ -10,6 +10,7 @@ import { MarkdownPreviewFontSizeControl, useMarkdownPreviewFontSize } from '../.
 import { MarkdownPreviewSideGapControl, useMarkdownPreviewSideGap } from '../../components/MarkdownPreviewSideGapControl'
 import { ModalShell } from '../../components/ModalShell'
 import { StructuredPreviewTableWidthControl, useStructuredPreviewTableWidth } from '../../components/StructuredPreviewTableWidth'
+import { ToolbarOverflowActions } from '../../components/ToolbarOverflowActions'
 import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import { useScrollableContentCapture } from '../../hooks/useScrollableContentCapture'
 import { useI18n } from '../../i18n'
@@ -224,6 +225,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   const structuredPreviewCapture = useScrollableContentCapture()
   const codePreviewCapture = useScrollableContentCapture()
   const structuredPreviewViewportRef = useRef<HTMLDivElement | null>(null)
+  const markdownToolbarRef = useRef<HTMLDivElement | null>(null)
   const [structuredPreviewTableWidth, setStructuredPreviewTableWidth] = useStructuredPreviewTableWidth()
   const [markdownPreviewFontSize, setMarkdownPreviewFontSize] = useMarkdownPreviewFontSize()
   const [markdownPreviewSideGap, setMarkdownPreviewSideGap] = useMarkdownPreviewSideGap()
@@ -296,61 +298,69 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
         </div>
       )}
       {isMarkdownFile && (
-        <div className="code-editor-preview-toolbar">
-          <span className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.markdown')}</span>
-          {isMarkdownPreviewStale && (
-            <span className="text-[11px] text-[color:var(--color-muted-foreground)]" role="status">
-              {t('codeWorkspace.previewUpdating')}
-            </span>
-          )}
-          <div className="code-editor-preview-toolbar-actions">
-            <div className="code-editor-preview-mode-group">
-              <button
-                type="button"
-                className={`code-editor-preview-mode-btn ${effectiveMarkdownPreviewMode === 'edit' ? 'is-active' : ''}`}
-                onClick={() => {
-                  onCaptureCurrentModeScroll()
-                  onSetMarkdownPreviewMode('edit')
-                }}
-                title={t('codeWorkspace.editor')}
-              >
-                <Code2 className="h-3.5 w-3.5" />
-                {t('codeWorkspace.editor')}
-              </button>
-              <button
-                type="button"
-                className={`code-editor-preview-mode-btn ${effectiveMarkdownPreviewMode === 'preview' ? 'is-active' : ''}`}
-                onClick={() => {
-                  onCaptureCurrentModeScroll()
-                  onSetMarkdownPreviewMode('preview')
-                }}
-                title={t('codeWorkspace.preview')}
-              >
-                <Eye className="h-3.5 w-3.5" />
-                {t('codeWorkspace.preview')}
-              </button>
-              <button
-                type="button"
-                className={`code-editor-preview-mode-btn ${effectiveMarkdownPreviewMode === 'split' ? 'is-active' : ''}`}
-                onClick={() => {
-                  onCaptureCurrentModeScroll()
-                  onSetMarkdownPreviewMode('split')
-                }}
-                title={isNarrowViewport ? t('codeWorkspace.splitWideOnly') : t('codeWorkspace.splitView')}
-                disabled={isNarrowViewport}
-              >
-                <Columns2 className="h-3.5 w-3.5" />
-                {t('codeWorkspace.split')}
-              </button>
-            </div>
-            <MarkdownPreviewFontSizeControl value={markdownPreviewFontSize} onChange={setMarkdownPreviewFontSize} />
-            <MarkdownPreviewSideGapControl value={markdownPreviewSideGap} onChange={setMarkdownPreviewSideGap} />
-            <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={effectiveMarkdownPreviewMode} previewScrollRef={previewScrollRef} onRevealSourceLine={(lineNumber) => editorRef.current?.revealPosition(lineNumber)} />
-            <button type="button" className="code-editor-preview-mode-btn" onClick={() => void handleCopyMarkdown()} title={markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}>
-              {markdownCopyStatus === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {markdownCopyStatus === 'copied' ? t('codeWorkspace.copyMarkdownCopied') : markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}
-            </button>
+        <div ref={markdownToolbarRef} className="code-editor-preview-toolbar">
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.markdown')}</span>
+            {isMarkdownPreviewStale && (
+              <span className="text-[11px] text-[color:var(--color-muted-foreground)]" role="status">
+                {t('codeWorkspace.previewUpdating')}
+              </span>
+            )}
           </div>
+          <ToolbarOverflowActions
+            toolbarRef={markdownToolbarRef}
+            className="code-editor-preview-toolbar-actions shrink-0"
+            actions={
+              <>
+                <div className="code-editor-preview-mode-group">
+                  <button
+                    type="button"
+                    className={`code-editor-preview-mode-btn ${effectiveMarkdownPreviewMode === 'edit' ? 'is-active' : ''}`}
+                    onClick={() => {
+                      onCaptureCurrentModeScroll()
+                      onSetMarkdownPreviewMode('edit')
+                    }}
+                    title={t('codeWorkspace.editor')}
+                  >
+                    <Code2 className="h-3.5 w-3.5" />
+                    {t('codeWorkspace.editor')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`code-editor-preview-mode-btn ${effectiveMarkdownPreviewMode === 'preview' ? 'is-active' : ''}`}
+                    onClick={() => {
+                      onCaptureCurrentModeScroll()
+                      onSetMarkdownPreviewMode('preview')
+                    }}
+                    title={t('codeWorkspace.preview')}
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    {t('codeWorkspace.preview')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`code-editor-preview-mode-btn ${effectiveMarkdownPreviewMode === 'split' ? 'is-active' : ''}`}
+                    onClick={() => {
+                      onCaptureCurrentModeScroll()
+                      onSetMarkdownPreviewMode('split')
+                    }}
+                    title={isNarrowViewport ? t('codeWorkspace.splitWideOnly') : t('codeWorkspace.splitView')}
+                    disabled={isNarrowViewport}
+                  >
+                    <Columns2 className="h-3.5 w-3.5" />
+                    {t('codeWorkspace.split')}
+                  </button>
+                </div>
+                <MarkdownPreviewFontSizeControl value={markdownPreviewFontSize} onChange={setMarkdownPreviewFontSize} />
+                <MarkdownPreviewSideGapControl value={markdownPreviewSideGap} onChange={setMarkdownPreviewSideGap} />
+                <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={effectiveMarkdownPreviewMode} previewScrollRef={previewScrollRef} onRevealSourceLine={(lineNumber) => editorRef.current?.revealPosition(lineNumber)} />
+                <button type="button" className="code-editor-preview-mode-btn" onClick={() => void handleCopyMarkdown()} title={markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}>
+                  {markdownCopyStatus === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {markdownCopyStatus === 'copied' ? t('codeWorkspace.copyMarkdownCopied') : markdownCopyStatus === 'error' ? t('codeWorkspace.copyMarkdownFailed') : t('codeWorkspace.copyMarkdown')}
+                </button>
+              </>
+            }
+          />
         </div>
       )}
 

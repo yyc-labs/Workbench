@@ -1,16 +1,13 @@
-import { Ellipsis, ExternalLink, Maximize2, Minimize2, RefreshCw } from 'lucide-react'
-import { Children, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { ExternalLink, Maximize2, Minimize2, RefreshCw } from 'lucide-react'
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { resolveDropdownZIndex } from '../../../components/ui/dropdown'
+import { ToolbarOverflowActions } from '../../../components/ToolbarOverflowActions'
 import { Tooltip } from '../../../components/ui/tooltip'
 import { useI18n } from '../../../i18n'
 import { dispatchPreviewMouseGesture, type PreviewMouseGestureMessage } from '../../../lib/previewMouseGesture'
 
 const TOOLBAR_GAP = 8
 const TOOLBAR_TITLE_MIN_WIDTH = 48
-const TOOLBAR_ACTION_GAP = 6
-const ACTIONS_CARD_WIDTH = 240
 
 /**
  * Iframes have their own event document, so right-drag events never reach the
@@ -141,128 +138,6 @@ export function FileViewerShell({ title, actions, children, canFullscreen = true
   }
 
   const toolbarRef = useRef<HTMLDivElement>(null)
-  const visibleItemsRef = useRef<HTMLDivElement>(null)
-  const hiddenItemsRef = useRef<HTMLDivElement>(null)
-  const moreButtonRef = useRef<HTMLButtonElement>(null)
-  const fullscreenRef = useRef<HTMLButtonElement>(null)
-  const cardRef = useRef<HTMLDivElement>(null)
-  const [fitCount, setFitCount] = useState(0)
-  const [actionsCardOpen, setActionsCardOpen] = useState(false)
-  const [cardLayout, setCardLayout] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null)
-  const [, bumpLayout] = useState(0)
-
-  const items = Children.toArray(actions)
-  const visibleCount = Math.min(fitCount, items.length)
-  const hasMore = visibleCount < items.length
-  const actionsCardVisible = actionsCardOpen && hasMore
-
-  useEffect(() => {
-    if (!hasMore) setActionsCardOpen(false)
-  }, [hasMore])
-
-  // 头部放得下多少按钮就放多少，剩下的收进「更多」悬浮卡片。
-  useLayoutEffect(() => {
-    if (actionsCardVisible) return
-    const toolbar = toolbarRef.current
-    if (!toolbar) return
-    const widths: number[] = []
-    for (let index = 0; index < items.length; index += 1) {
-      const inVisibleRow = index < visibleCount
-      const container = inVisibleRow ? visibleItemsRef.current : hiddenItemsRef.current
-      const element = container?.children[inVisibleRow ? index : index - visibleCount] as HTMLElement | undefined
-      const width = element?.getBoundingClientRect().width ?? 0
-      if (width <= 0) return
-      widths.push(width)
-    }
-    const style = window.getComputedStyle(toolbar)
-    const innerWidth = toolbar.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)
-    const moreWidth = moreButtonRef.current?.getBoundingClientRect().width || 26
-    const fullscreenWidth = canFullscreen ? fullscreenRef.current?.getBoundingClientRect().width || 26 : 0
-    const budget = innerWidth - (title ? TOOLBAR_TITLE_MIN_WIDTH + TOOLBAR_GAP : 0)
-    const clusterWidth = (count: number, withMore: boolean) => {
-      let total = 0
-      for (let index = 0; index < count; index += 1) total += widths[index] + TOOLBAR_ACTION_GAP
-      if (withMore) total += moreWidth + TOOLBAR_ACTION_GAP
-      if (canFullscreen) total += fullscreenWidth + TOOLBAR_ACTION_GAP
-      return total
-    }
-    let next = items.length
-    if (clusterWidth(items.length, false) > budget) {
-      next = 0
-      for (let count = items.length - 1; count >= 0; count -= 1) {
-        if (clusterWidth(count, true) <= budget) {
-          next = count
-          break
-        }
-      }
-    }
-    if (next !== fitCount) setFitCount(next)
-  })
-
-  // 拖动改宽时宽度变化不会触发重渲染，用 ResizeObserver 推一次重新测量。
-  useLayoutEffect(() => {
-    const toolbar = toolbarRef.current
-    if (!toolbar) return
-    let lastWidth = toolbar.clientWidth
-    const observer = new ResizeObserver(() => {
-      if (toolbar.clientWidth === lastWidth) return
-      lastWidth = toolbar.clientWidth
-      bumpLayout((value) => value + 1)
-    })
-    observer.observe(toolbar)
-    return () => observer.disconnect()
-  }, [])
-
-  useLayoutEffect(() => {
-    if (!actionsCardVisible) {
-      setCardLayout(null)
-      return
-    }
-    const trigger = moreButtonRef.current
-    if (!trigger) return
-    const update = () => {
-      const rect = trigger.getBoundingClientRect()
-      const width = Math.min(ACTIONS_CARD_WIDTH, window.innerWidth - TOOLBAR_GAP * 2)
-      const left = Math.min(Math.max(TOOLBAR_GAP, rect.right - width), window.innerWidth - width - TOOLBAR_GAP)
-      const top = rect.bottom + 6
-      const maxHeight = Math.max(120, window.innerHeight - top - TOOLBAR_GAP)
-      setCardLayout((previous) => (previous && previous.top === top && previous.left === left && previous.width === width && previous.maxHeight === maxHeight ? previous : { top, left, width, maxHeight }))
-    }
-    update()
-    const frame = window.requestAnimationFrame(update)
-    window.addEventListener('resize', update)
-    window.addEventListener('scroll', update, true)
-    return () => {
-      window.cancelAnimationFrame(frame)
-      window.removeEventListener('resize', update)
-      window.removeEventListener('scroll', update, true)
-    }
-  }, [actionsCardVisible])
-
-  useEffect(() => {
-    if (!actionsCardVisible) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.stopPropagation()
-      setActionsCardOpen(false)
-    }
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => document.removeEventListener('keydown', onKeyDown, true)
-  }, [actionsCardVisible])
-
-  // 点卡片外部（含头部其它操作）即收起；卡片里嵌套的浮层（URL 弹层、截图表单）不算外部。
-  useEffect(() => {
-    if (!actionsCardVisible) return
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target
-      if (!(target instanceof Node)) return
-      if (cardRef.current?.contains(target) || moreButtonRef.current?.contains(target)) return
-      if (target instanceof Element && target.closest('[data-floating-layer]')) return
-      setActionsCardOpen(false)
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [actionsCardVisible])
 
   return (
     <div ref={viewerRef} className={`code-file-viewer ${isFullscreen ? 'code-file-viewer--fullscreen' : ''}`}>
@@ -272,51 +147,22 @@ export function FileViewerShell({ title, actions, children, canFullscreen = true
             {title}
           </span>
         ) : null}
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          <div ref={visibleItemsRef} className="flex items-center gap-1.5">
-            {items.slice(0, visibleCount).map((item, index) => (
-              <span key={index} className="flex shrink-0 items-center">
-                {item}
-              </span>
-            ))}
-          </div>
-          {hasMore ? (
-            <Tooltip content={t('codeWorkspace.previewMoreActions')} interactive={false}>
-              <button ref={moreButtonRef} type="button" aria-expanded={actionsCardVisible} aria-label={t('codeWorkspace.previewMoreActions')} className={`code-file-viewer-fullscreen-btn ${actionsCardVisible ? 'is-active' : ''}`} onClick={() => setActionsCardOpen((open) => !open)}>
-                <Ellipsis className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-          ) : null}
-          {canFullscreen ? (
-            <Tooltip content={fullscreenLabel} interactive={false}>
-              <button ref={fullscreenRef} type="button" className="code-file-viewer-fullscreen-btn" onClick={toggleFullscreen}>
-                {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-              </button>
-            </Tooltip>
-          ) : null}
-        </div>
-        {hasMore && !actionsCardVisible ? (
-          <div ref={hiddenItemsRef} className="code-file-viewer-actions-measure" aria-hidden="true">
-            {items.slice(visibleCount).map((item, index) => (
-              <span key={index} className="flex shrink-0 items-center">
-                {item}
-              </span>
-            ))}
-          </div>
-        ) : null}
+        <ToolbarOverflowActions
+          toolbarRef={toolbarRef}
+          actions={actions}
+          reserveStartWidth={title ? TOOLBAR_TITLE_MIN_WIDTH + TOOLBAR_GAP : 0}
+          className="ml-auto flex shrink-0 items-center gap-1.5"
+          trailing={
+            canFullscreen ? (
+              <Tooltip content={fullscreenLabel} interactive={false}>
+                <button type="button" className="code-file-viewer-fullscreen-btn" onClick={toggleFullscreen}>
+                  {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                </button>
+              </Tooltip>
+            ) : null
+          }
+        />
       </div>
-      {actionsCardVisible
-        ? createPortal(
-            <div ref={cardRef} className="code-file-viewer-actions-card" style={{ top: cardLayout?.top ?? 0, left: cardLayout?.left ?? 0, width: cardLayout?.width ?? ACTIONS_CARD_WIDTH, maxHeight: cardLayout?.maxHeight ?? 320, visibility: cardLayout ? 'visible' : 'hidden', zIndex: resolveDropdownZIndex() }}>
-              {items.slice(visibleCount).map((item, index) => (
-                <span key={index} className="flex shrink-0 items-center">
-                  {item}
-                </span>
-              ))}
-            </div>,
-            document.body,
-          )
-        : null}
       <div className="code-file-viewer-frame">{children}</div>
     </div>
   )

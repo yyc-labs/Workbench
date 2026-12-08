@@ -74,6 +74,8 @@ const mainMessages = {
         questionBody: 'Choose an answer so the run can continue: {command}',
         fileWriteTitle: 'File write needs approval',
         fileWriteBody: 'The agent wants to write: {command}',
+        browserTabTitle: 'Browser tab access needs approval',
+        browserTabBody: 'The agent wants to operate: {command}',
       },
     },
     hooks: {
@@ -216,6 +218,8 @@ const mainMessages = {
         questionBody: '选一个答案，这次运行才能继续：{command}',
         fileWriteTitle: '需要确认文件写入',
         fileWriteBody: 'Agent 想写入：{command}',
+        browserTabTitle: '需要确认浏览器标签访问',
+        browserTabBody: 'Agent 想操作：{command}',
       },
     },
     hooks: {

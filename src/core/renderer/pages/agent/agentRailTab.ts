@@ -1,9 +1,9 @@
 import { useCallback, useState } from 'react'
 
-/** 右栏 tab：概览（需求/产出/审阅分区）、工作区文件与实时 Shell 池。 */
-export type AgentRailTab = 'overview' | 'files' | 'shell'
+/** 右栏 tab：概览（需求/产出/审阅分区）、工作区文件、实时 Shell 池与共用浏览器。 */
+export type AgentRailTab = 'overview' | 'files' | 'shell' | 'browser'
 
-export const AGENT_RAIL_TABS: readonly AgentRailTab[] = ['overview', 'files', 'shell']
+export const AGENT_RAIL_TABS: readonly AgentRailTab[] = ['overview', 'files', 'shell', 'browser']
 
 const STORAGE_KEY = 'app:agent-rail-tab'
 
@@ -11,7 +11,7 @@ const STORAGE_KEY = 'app:agent-rail-tab'
 function readStoredTab(): AgentRailTab {
   try {
     const stored = window.localStorage.getItem(STORAGE_KEY)
-    return stored === 'files' || stored === 'shell' ? stored : 'overview'
+    return stored === 'files' || stored === 'shell' || stored === 'browser' ? stored : 'overview'
   } catch {
     return 'overview'
   }

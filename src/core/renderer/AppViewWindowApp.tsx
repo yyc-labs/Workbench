@@ -84,10 +84,18 @@ function AgentsWindowEventsBridge() {
     const disposeApproval = window.electronAPI.onApprovalEvent(applyApprovalEvent)
     // 先收下目标再交给页面消费：窗口懒加载/页面未挂载时也不会丢。
     const disposeOpenThread = window.electronAPI.onApprovalOpenThread(requestAgentOpenThread)
+    // 独立 Agents 窗口也要镜像浏览器标签与运行态：右 rail 的浏览器 tab 直接用 store。
+    const store = () => useAppStore.getState()
+    const disposeBrowserState = window.electronAPI.onBrowserPanelState((state) => store().applyBrowserPanelViewState(state))
+    const disposeBrowserAdded = window.electronAPI.onBrowserPanelTabAdded(({ tab }) => store().upsertBrowserPanelTabRecord(tab))
+    const disposeBrowserRemoved = window.electronAPI.onBrowserPanelTabRemoved(({ tabId }) => store().removeBrowserPanelTabRecord(tabId))
     return () => {
       disposeLocalAgent()
       disposeApproval()
       disposeOpenThread()
+      disposeBrowserState()
+      disposeBrowserAdded()
+      disposeBrowserRemoved()
     }
   }, [applyLocalAgentEvent, applyApprovalEvent, loadApprovals, requestAgentOpenThread])
   return null

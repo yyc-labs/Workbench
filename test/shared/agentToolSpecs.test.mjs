@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS, buildLocalAgentToolPromptSection, canRunLocalAgentToolCallsInParallel, localAgentToolDefinitionsForModel, planLocalAgentToolCalls } = loadTsModule('src/core/electron/main/local-agent/tools/specs.ts')
+const { LOCAL_AGENT_TOOL_DEFINITIONS, LOCAL_AGENT_TOOL_SPECS, canRunLocalAgentToolCallsInParallel, localAgentToolDefinitionsForModel, planLocalAgentToolCalls } = loadTsModule('src/core/electron/main/local-agent/tools/specs.ts')
 const { LOCAL_AGENT_TOOL_DESCRIPTORS } = loadTsModule('src/core/shared/localAgent/types.ts')
 const { localAgentMessages } = loadTsModule('src/core/renderer/i18n/messages/localAgent.ts')
 
@@ -16,6 +16,7 @@ test('tool specs have unique names and every app tool is registered', () => {
     'read_image',
     'search_text',
     'write_file',
+    'edit_file',
     'replace_in_file',
     'patch_file',
     'run_command',
@@ -24,6 +25,7 @@ test('tool specs have unique names and every app tool is registered', () => {
     'app_set_thread_title',
     'app_read_requirement',
     'app_search_transcripts',
+    'app_manage_run_task',
     'app_list_run_tasks',
     'app_start_run_task',
     'app_stop_run_task',
@@ -33,38 +35,49 @@ test('tool specs have unique names and every app tool is registered', () => {
   }
 })
 
-test('model tool definitions are derived from specs without prompt notes', () => {
-  assert.equal(LOCAL_AGENT_TOOL_DEFINITIONS.length, LOCAL_AGENT_TOOL_SPECS.length)
+test('model tool definitions are derived from specs and hide classic tools', () => {
+  const names = LOCAL_AGENT_TOOL_DEFINITIONS.map((definition) => definition.function.name)
+  assert.equal(new Set(names).size, names.length)
+  assert.ok(names.includes('edit_file'))
+  assert.ok(names.includes('app_manage_run_task'))
+  // 经典工具只服务旧快照，新会话不再下发。
+  assert.ok(!names.includes('replace_in_file'))
+  assert.ok(!names.includes('patch_file'))
   for (const definition of LOCAL_AGENT_TOOL_DEFINITIONS) {
     assert.deepEqual(Object.keys(definition).sort(), ['function', 'type'])
     assert.deepEqual(Object.keys(definition.function).sort(), ['description', 'name', 'parameters'])
-    assert.ok(!('promptNotes' in definition.function))
   }
 })
 
-test('system prompt section is generated from prompt notes', () => {
-  const section = buildLocalAgentToolPromptSection(true, true)
-  for (const spec of LOCAL_AGENT_TOOL_SPECS) {
-    if (!spec.promptNotes?.length) continue
-    assert.ok(section.includes(`${spec.name}:`), `prompt section missing ${spec.name}`)
-    for (const note of spec.promptNotes) assert.ok(section.includes(note), `prompt section missing note for ${spec.name}`)
+test('run task tools switch between the merged and split surfaces', () => {
+  const merged = localAgentToolDefinitionsForModel(true, false, true, true, true, 'merged').map((definition) => definition.function.name)
+  const split = localAgentToolDefinitionsForModel(true, false, true, true, true, 'split').map((definition) => definition.function.name)
+  const splitOnly = ['app_list_run_tasks', 'app_start_run_task', 'app_stop_run_task', 'app_get_run_task_output']
+  assert.ok(merged.includes('app_manage_run_task'))
+  assert.ok(splitOnly.every((name) => !merged.includes(name)))
+  assert.ok(split.every((name) => name !== 'app_manage_run_task'))
+  assert.ok(splitOnly.every((name) => split.includes(name)))
+  assert.equal(merged.length, split.length - 3)
+})
+
+test('fine-grained browser tools are classic and only kept for old sessions', () => {
+  const names = localAgentToolDefinitionsForModel(true, true).map((definition) => definition.function.name)
+  for (const name of ['browser_click', 'browser_type', 'browser_press_key', 'browser_select_option', 'browser_hover', 'browser_scroll', 'browser_wait_for', 'browser_screenshot']) {
+    assert.ok(!names.includes(name), `${name} should be classic`)
   }
-  assert.ok(section.includes('app_git_diff:'))
-  assert.ok(section.includes('app_search_transcripts:'))
+  for (const name of ['browser_snapshot', 'browser_navigate', 'browser_open_file', 'browser_tabs', 'browser_close', 'browser_steps']) {
+    assert.ok(names.includes(name), `missing browser tool: ${name}`)
+  }
 })
 
 test('vision-only tools are filtered out for models without vision', () => {
   const withVision = localAgentToolDefinitionsForModel(true, true).map((definition) => definition.function.name)
   const withoutVision = localAgentToolDefinitionsForModel(false, true).map((definition) => definition.function.name)
   assert.ok(withVision.includes('read_image'))
-  assert.ok(withVision.includes('browser_screenshot'))
   assert.ok(!withoutVision.includes('read_image'))
-  assert.ok(!withoutVision.includes('browser_screenshot'))
-  assert.equal(withoutVision.length, withVision.length - 2)
-
-  const sectionWithoutVision = buildLocalAgentToolPromptSection(false, true)
-  assert.ok(!sectionWithoutVision.includes('read_image:'))
-  assert.ok(sectionWithoutVision.includes('read_file:'))
+  // 细粒度 browser_screenshot 已是旧会话兼容工具，截图改由 browser_steps 的 screenshot 步骤完成。
+  assert.ok(!withVision.includes('browser_screenshot'))
+  assert.equal(withoutVision.length, withVision.length - 1)
 })
 
 test('browser tools are hidden entirely when the browser is disabled', () => {
@@ -72,10 +85,6 @@ test('browser tools are hidden entirely when the browser is disabled', () => {
   const disabled = localAgentToolDefinitionsForModel(false, false).map((definition) => definition.function.name)
   assert.ok(enabled.includes('browser_navigate'))
   assert.ok(disabled.every((name) => !name.startsWith('browser_')))
-
-  const section = buildLocalAgentToolPromptSection(false, false)
-  assert.ok(!section.includes('browser_navigate:'))
-  assert.ok(section.includes('read_file:'))
 })
 
 test('every tool descriptor has a title and description in both locales', () => {
@@ -111,6 +120,18 @@ test('patch_file joins the write grouping so different files run in parallel', (
       ],
     },
   )
+})
+
+test('edit_file rebase grouping depends on anchor-only ops', () => {
+  const edit = (file, sha, edits) => ({ name: 'edit_file', arguments: JSON.stringify({ path: file, expectedSha256: sha, edits }) })
+  // 不同文件可并发，哪怕含行号 op。
+  assert.equal(canRunLocalAgentToolCallsInParallel([edit('src/a.ts', 'base', [{ op: 'replaceRange', startLine: 1, endLine: 1, content: 'x' }]), edit('src/b.ts', 'base', [{ op: 'append', content: 'y' }])]), true)
+  // 同文件、全锚点 op、同一基线：可按顺序叠加。
+  assert.equal(canRunLocalAgentToolCallsInParallel([edit('src/a.ts', 'base', [{ op: 'replace', oldText: 'a', newText: 'A' }]), edit('./src/a.ts', 'base', [{ op: 'insert', anchor: 'b', position: 'after', content: 'c' }])]), true)
+  // 同文件、含行号 op：行号无法 rebase，退回串行，让第二个调用以 FILE_CHANGED 明确失败。
+  assert.equal(canRunLocalAgentToolCallsInParallel([edit('src/a.ts', 'base', [{ op: 'replaceRange', startLine: 1, endLine: 1, content: 'x' }]), edit('src/a.ts', 'base', [{ op: 'replace', oldText: 'a', newText: 'A' }])]), false)
+  // 同文件锚点 op 但基线不同：不能叠加。
+  assert.equal(canRunLocalAgentToolCallsInParallel([edit('src/a.ts', 'base', [{ op: 'replace', oldText: 'a', newText: 'A' }]), edit('src/a.ts', 'other', [{ op: 'replace', oldText: 'b', newText: 'B' }])]), false)
 })
 
 test('two patch_file calls on one file stay serial instead of shifting line numbers', () => {
@@ -213,13 +234,10 @@ test('conflicting writes, mixed read/write, and unparsable args stay serial', ()
   )
 })
 
-test('main-agent-only tools leave the request and the prompt together', () => {
+test('main-agent-only tools leave the request when disallowed', () => {
   const withTitle = localAgentToolDefinitionsForModel(true, false, true, true, true).map((definition) => definition.function.name)
   const withoutTitle = localAgentToolDefinitionsForModel(true, false, true, true, false).map((definition) => definition.function.name)
   assert.ok(withTitle.includes('app_set_thread_title'))
   assert.ok(!withoutTitle.includes('app_set_thread_title'))
   assert.equal(withoutTitle.length, withTitle.length - 1)
-  // 提示词里的工具规则必须同步消失，否则模型会去调一个不在 tools 里的工具。
-  assert.ok(buildLocalAgentToolPromptSection(true, false, true, true, true).includes('app_set_thread_title:'))
-  assert.ok(!buildLocalAgentToolPromptSection(true, false, true, true, false).includes('app_set_thread_title'))
 })

@@ -155,7 +155,7 @@ function indexLines(prefix: string, index: LocalAgentMemoryIndex, total: number)
 }
 
 /**
- * 记忆段（system 部分）：怎么写记忆。
+ * 记忆段（system 部分）：记忆使用规则。写入方式由 memory_save 的 description 承载，这里不重复。
  *
  * 纯常量、与项目无关，也不包含任何记忆内容：system prompt 排在最前，只要里面出现
  * 项目相关或随数据变化的字符串，后面 5k+ token 的工具定义就会一起作废。
@@ -167,13 +167,9 @@ function indexLines(prefix: string, index: LocalAgentMemoryIndex, total: number)
 export function buildMemoryUsageRules(): string {
   return [
     'Memory (durable notes that belong to the agent, not to the project rules):',
-    '- Memory lives in two files: project memory (this repository only, git-ignored) and user memory (about the person, every project). Both file paths and their indexes are listed in the fixed project context message that opens the conversation.',
-    '- That index was read when this conversation started and it can be stale: the user, another session, or your own memory_save may have changed the file since. The file is the authority and the index is only a hint: read the file before acting on a memory, and whenever the user mentions memory.',
-    '- Writing: prefer memory_save (one call, same title updates in place). If you edit the file directly, append a `## ` section. Either way the heading is the rule (one imperative sentence, <=200 chars) and the body is why/evidence. No code blocks, no logs, no secrets.',
-    '- Write only durable facts the user asked you to remember or confirmed ("以后都…" "记住…" "别再…" "这个项目里…"). A one-off task instruction is not memory. Conclusions inferred from code are not memory until the user confirms.',
-    '- User memory is global and about the person: write it only when the user explicitly asks you to remember a preference, and ask first when unsure. Project memory is local and git-ignored; when a fact should be shared with the team, propose moving it to AGENTS.md instead of editing AGENTS.md yourself.',
-    '- Rules in AGENTS.md win over memory; project memory wins over user memory.',
-    '- Do not quote memory lines back to the user unless they ask.',
+    '- Two files: project memory (this repository only) and user memory (all projects). The fixed project context lists both files with their entries.',
+    '- That listing is only a hint and can be stale; the file is authoritative. Read the file before acting on a memory, and whenever the user mentions memory.',
+    '- Save only durable facts the user asked you to remember or confirmed. Write user memory only when the user explicitly asks. AGENTS.md wins over memory; project memory wins over user memory. Do not quote memory lines back to the user unless they ask.',
   ].join('\n')
 }
 

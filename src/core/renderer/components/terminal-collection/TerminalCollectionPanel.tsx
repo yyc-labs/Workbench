@@ -13,7 +13,7 @@ import { ContextCascader } from '../ui/ContextCascader'
 import { AgentShellMirror } from './AgentShellMirror'
 import { TerminalCollectionProjectPicker } from './TerminalCollectionProjectPicker'
 
-const DOCK_RESIZE_STRIP = 8
+const DOCK_RESIZE_STRIP = 12
 
 /** 停靠几何直出（纯函数）。 */
 function panelGeometryStyle(dock: FloatingTerminalDock, sizeRatio: number): CSSProperties {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 /** 折叠按钮长按多久后进入拖宽模式（与各页既有手感一致：按住即拖）。 */
 export const PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS = 48
@@ -24,8 +24,13 @@ export type UseProjectSidebarOptions = {
   defaultWidth: number
   minWidth?: number
   maxWidth?: number
-  /** 拖拽时为右侧内容区保留的最小宽度（px） */
+  /** 拖拽时为另一侧内容区保留的最小宽度（px） */
   minRestWidth?: number
+  /**
+   * 侧栏与内容区共享的可用总宽度（px），通常是「侧栏 + 内容区」的实际布局宽度。
+   * 缺省按 window.innerWidth 计算；传入后 minRestWidth 才真正落到内容区，而不是连左侧栏/应用外框一起算。
+   */
+  getAvailableWidth?: () => number | null
 }
 
 export type ProjectSidebarResizeTarget = {
@@ -33,6 +38,8 @@ export type ProjectSidebarResizeTarget = {
   measure: () => number
   /** 拖拽期间实时写宽：由页面直接写 DOM（grid 模板或 inline width），避免每帧重渲染 */
   apply: (widthPx: number) => void
+  /** 拖拽时可用的布局总宽（侧栏 + 内容区）；缺省用 window.innerWidth */
+  measureAvailable?: () => number
 }
 
 export type ProjectSidebarController = {
@@ -45,6 +52,8 @@ export type ProjectSidebarController = {
   railWidth: number
   /** 供 SidebarRailButton 的 onLongPress 使用 */
   startResize: (event: React.PointerEvent<HTMLElement>, target: ProjectSidebarResizeTarget) => void
+  /** 布局宽度变化（左栏展开/收起、窗口缩放）后按 minRestWidth 重新钳制宽度 */
+  syncToAvailable: () => void
 }
 
 function resizeDelta(side: 'left' | 'right', latestX: number, startX: number): number {
@@ -60,6 +69,15 @@ function readCollapsed(key: string): boolean {
   }
 }
 
+function collapsedKeyFor(pane: ProjectSidebarPane): string {
+  return LEGACY_KEYS[pane]?.collapsed ?? `app:project-sidebar-${pane}-collapsed`
+}
+
+/** 同步读取折叠状态：首帧就要按它布局时用（如让页面头部伸进折叠轨），避免等 effect 回调再跳一下。 */
+export function readProjectSidebarCollapsed(pane: ProjectSidebarPane): boolean {
+  return readCollapsed(collapsedKeyFor(pane))
+}
+
 function writeItem(key: string, value: string) {
   try {
     window.localStorage.setItem(key, value)
@@ -69,18 +87,26 @@ function writeItem(key: string, value: string) {
 }
 
 export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSidebarController {
-  const { pane, side = 'left', defaultWidth, minWidth = 200, maxWidth = 560, minRestWidth = 360 } = options
+  const { pane, side = 'left', defaultWidth, minWidth = 200, maxWidth = 560, minRestWidth = 360, getAvailableWidth } = options
   const legacy = LEGACY_KEYS[pane]
-  const collapsedKey = legacy?.collapsed ?? `app:project-sidebar-${pane}-collapsed`
+  const collapsedKey = collapsedKeyFor(pane)
   const widthKey = legacy?.width ?? `app:project-sidebar-${pane}-width`
 
-  const clampWidth = useCallback(
-    (width: number) => {
-      const viewportMax = Math.min(maxWidth, window.innerWidth - minRestWidth)
+  const availableWidth = useCallback((): number => {
+    const measured = getAvailableWidth?.()
+    return measured && measured > 0 ? measured : window.innerWidth
+  }, [getAvailableWidth])
+
+  const clampWidthFor = useCallback(
+    (width: number, available: number) => {
+      // 可用宽度不够时仍保底 minWidth，否则极端窄窗口会把侧栏压没。
+      const viewportMax = Math.max(minWidth, Math.min(maxWidth, available - minRestWidth))
       return Math.min(viewportMax, Math.max(minWidth, width))
     },
     [maxWidth, minRestWidth, minWidth],
   )
+
+  const clampWidth = useCallback((width: number) => clampWidthFor(width, availableWidth()), [availableWidth, clampWidthFor])
 
   const [collapsed, setCollapsedState] = useState<boolean>(() => readCollapsed(collapsedKey))
   const [width, setWidth] = useState<number | null>(() => {
@@ -94,13 +120,16 @@ export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSid
       return null
     }
   })
+  // 布局实际可用宽度：只用于计算显示宽度，不覆盖用户设定值。
+  // 左栏展开把它压小、收起后恢复，右侧/左侧都能自动回到用户想要的宽度。
+  const [availablePx, setAvailablePx] = useState<number | null>(null)
   const [isResizing, setIsResizing] = useState(false)
 
   useEffect(() => {
     writeItem(collapsedKey, collapsed ? '1' : '0')
   }, [collapsedKey, collapsed])
 
-  const resizeRef = useRef<{ rafId: number | null; latestX: number; side: 'left' | 'right'; startWidth: number; startX: number; target: ProjectSidebarResizeTarget } | null>(null)
+  const resizeRef = useRef<{ rafId: number | null; latestX: number; side: 'left' | 'right'; startWidth: number; startX: number; available: number; target: ProjectSidebarResizeTarget } | null>(null)
 
   const handleMove = useCallback(
     (event: PointerEvent) => {
@@ -112,11 +141,11 @@ export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSid
           const current = resizeRef.current
           if (!current) return
           current.rafId = null
-          current.target.apply(clampWidth(current.startWidth + resizeDelta(current.side, current.latestX, current.startX)))
+          current.target.apply(clampWidthFor(current.startWidth + resizeDelta(current.side, current.latestX, current.startX), current.available))
         })
       }
     },
-    [clampWidth],
+    [clampWidthFor],
   )
 
   const endResize = useCallback(() => {
@@ -129,21 +158,27 @@ export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSid
     setIsResizing(false)
     if (!state) return
     if (state.rafId !== null) window.cancelAnimationFrame(state.rafId)
-    const finalWidth = clampWidth(state.startWidth + resizeDelta(state.side, state.latestX, state.startX))
+    const finalWidth = clampWidthFor(state.startWidth + resizeDelta(state.side, state.latestX, state.startX), state.available)
+    const moved = state.latestX !== state.startX
     resizeRef.current = null
     state.target.apply(finalWidth)
-    setWidth(finalWidth)
-    writeItem(widthKey, String(finalWidth))
-  }, [clampWidth, handleMove, widthKey])
+    // 只有真正拖动过才写入用户设定值；长按未移动时不要把布局约束后的临时宽度固化成偏好。
+    if (moved) {
+      setWidth(finalWidth)
+      writeItem(widthKey, String(finalWidth))
+    }
+  }, [clampWidthFor, handleMove, widthKey])
 
   const startResize = useCallback(
     (event: React.PointerEvent<HTMLElement>, target: ProjectSidebarResizeTarget) => {
+      const available = target.measureAvailable?.() ?? availableWidth()
       resizeRef.current = {
         startX: event.clientX,
-        startWidth: clampWidth(target.measure() || defaultWidth),
+        startWidth: clampWidthFor(target.measure() || defaultWidth, available),
         latestX: event.clientX,
         rafId: null,
         side,
+        available,
         target,
       }
       document.body.style.cursor = 'col-resize'
@@ -153,10 +188,28 @@ export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSid
       window.addEventListener('pointercancel', endResize)
       setIsResizing(true)
     },
-    [clampWidth, defaultWidth, endResize, handleMove, side],
+    [availableWidth, clampWidthFor, defaultWidth, endResize, handleMove, side],
   )
 
   const setCollapsed = useCallback((next: boolean) => setCollapsedState(next), [])
 
-  return { collapsed, setCollapsed, width, resolvedWidth: width ?? defaultWidth, isResizing, railWidth: PROJECT_SIDEBAR_RAIL_WIDTH, startResize }
+  /** 布局宽度变化后重新测量可用空间；用户设定值不动，显示宽度由 resolvedWidth 自动钳制并恢复。 */
+  const syncToAvailable = useCallback(() => {
+    setAvailablePx(availableWidth())
+  }, [availableWidth])
+
+  // 首次测量放到绘制前：带着已展开的左栏进页面时，直接按真实可用宽度出第一帧，不先画宽再收窄。
+  useLayoutEffect(() => {
+    syncToAvailable()
+  }, [syncToAvailable])
+
+  useEffect(() => {
+    const onResize = () => syncToAvailable()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [syncToAvailable])
+
+  const resolvedWidth = clampWidthFor(width ?? defaultWidth, availablePx ?? window.innerWidth)
+
+  return { collapsed, setCollapsed, width, resolvedWidth, isResizing, railWidth: PROJECT_SIDEBAR_RAIL_WIDTH, startResize, syncToAvailable }
 }

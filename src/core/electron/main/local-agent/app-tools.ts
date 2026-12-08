@@ -182,7 +182,7 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
 
   function findRunTask(input: LocalAgentAppToolInput): { task: RunTask | null; error: LocalAgentAppToolResult | null } {
     const taskId = typeof input.args.taskId === 'string' ? input.args.taskId.trim() : ''
-    if (!taskId) return { task: null, error: failure('INVALID_ARGS', 'taskId is required. Call app_list_run_tasks first.') }
+    if (!taskId) return { task: null, error: failure('INVALID_ARGS', 'taskId is required. List the configured run tasks first.') }
     const { tasks } = deps.runTasks.listTasks(input.projectId, input.projectPath)
     const task = tasks.find((entry) => entry.id === taskId) ?? null
     if (!task) return { task: null, error: failure('RUN_TASK_NOT_FOUND', `Run task ${taskId} was not found in this project.`) }
@@ -244,6 +244,23 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
         error: state?.error ?? null,
         output: output.slice(0, MAX_OUTPUT_CHARS),
       },
+    }
+  }
+
+  /** 合并入口：一个工具按 action 分发到四个旧 handler，避免模型在 list/start/stop/output 之间选错工具。 */
+  async function manageRunTask(input: LocalAgentAppToolInput): Promise<LocalAgentAppToolResult> {
+    const action = typeof input.args.action === 'string' ? input.args.action.trim() : ''
+    switch (action) {
+      case 'list':
+        return listRunTasks(input)
+      case 'start':
+        return startRunTask(input)
+      case 'stop':
+        return stopRunTask(input)
+      case 'output':
+        return getRunTaskOutput(input)
+      default:
+        return failure('INVALID_ARGS', 'action must be one of list, start, stop, output.')
     }
   }
 
@@ -385,6 +402,8 @@ export function createLocalAgentAppToolExecutor(deps: AppToolDependencies): Loca
         return readRequirement(input)
       case 'app_search_transcripts':
         return searchTranscripts(input)
+      case 'app_manage_run_task':
+        return manageRunTask(input)
       case 'app_list_run_tasks':
         return listRunTasks(input)
       case 'app_start_run_task':

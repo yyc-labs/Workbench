@@ -20,7 +20,7 @@ import type {
   LocalAgentSubagentTranscript,
   LocalAgentUsageSummary,
 } from '../../../../shared/localAgent/types'
-import { DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD, DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN, DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, DEFAULT_LOCAL_AGENT_RETRY_CONFIG, normalizeLocalAgentRetryConfig } from '../../../../shared/localAgent/types'
+import { DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD, DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN, DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, DEFAULT_LOCAL_AGENT_RETRY_CONFIG, DEFAULT_LOCAL_AGENT_RUN_TASK_TOOL_MODE, normalizeLocalAgentRetryConfig } from '../../../../shared/localAgent/types'
 import { capabilityGroupKey, capabilityGroupToolSurface, resolveCapabilityGroup } from '../capability-group'
 import { resolveProjectShellTarget } from '../command-runner'
 import type { LocalAgentDiagnosticEntry } from '../diagnostics'
@@ -30,6 +30,7 @@ import type { LocalAgentAppToolResult, LocalAgentAskUserOutcome, LocalAgentImage
 import { type LocalAgentSubagentRequest, type LocalAgentSubagentResult, runLocalAgentLoop } from '../react-loop'
 import { createLocalAgentRunRepository } from '../run-repository'
 import { buildLocalAgentProjectContext, buildLocalAgentSystemPrompt } from '../system-prompt'
+import { buildLocalAgentSubagentPrompt } from '../subagent-prompt'
 import type { OpenAiToolDefinition } from '../tools/specs'
 
 const MAX_PROMPT_CHARS = 20_000
@@ -181,6 +182,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       runtimeSettings: request.runtimeSettings ?? {
         browserEnabled: request.browserEnabled === true,
         maxSubagentDepth: DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
+        runTaskToolMode: DEFAULT_LOCAL_AGENT_RUN_TASK_TOOL_MODE,
       },
       maxImagesPerRun: request.maxImagesPerRun ?? DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
       maxContextsPerThread: request.maxContextsPerThread ?? DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD,
@@ -542,8 +544,6 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       return next
     }
 
-    /** 本轮根对话实际生效的 system 前缀：子代理据此判断自己的前缀是复用还是要重新注入。 */
-    let parentSystemPrompt = ''
     /** 会话级冻结的项目上下文：父与子 Agent 共用同一份，插在 system 之后保持前缀一致。 */
     let parentProjectContext = ''
 
@@ -567,27 +567,11 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       })
       // ask_user 不从子代理前缀里摘：摘了子代理前缀就必然与父对话不同，缓存全废。改为保留定义与提示词规则，
       // 靠 loop 的 allowAskUser: false 在执行层拒绝（react-loop 返回 REJECTED，模型改走最终报告）。
-      const childPromptOptions = {
-        supportsVision: childGroup.supportsVision,
-        browserEnabled: childGroup.browserEnabled,
-        allowSubagent,
-        skillsRoot: options.skillsRoot,
-      }
-      const sharedTools = capabilityGroupToolSurface(childGroup, allowSubagent)
-      const sharedSystemPrompt = await buildLocalAgentSystemPrompt(shellLabel, childPromptOptions)
-      // 前缀与父对话逐字节一致：缓存还能命中，工具面保持原样，只在执行层拒绝子代理改会话标题。
-      // 前缀本来就要重新注入：缓存已经失效，索性把只有主 Agent 才有意义的工具连定义带提示词规则一起摘掉，省掉一次注定被拒的调用。
-      const reinjected = sharedSystemPrompt !== parentSystemPrompt
-      const childTools = reinjected ? capabilityGroupToolSurface(childGroup, allowSubagent, true, false) : sharedTools
-      const childSystemPrompt = reinjected ? await buildLocalAgentSystemPrompt(shellLabel, { ...childPromptOptions, allowMainAgentTools: false }) : sharedSystemPrompt
-      const childPrompt = [
-        'You are a sub-agent launched by another agent inside this desktop workspace. Complete the goal independently and finish with a concise report for the parent agent; only your final message is returned to it, so include the findings, file paths or URLs it needs.',
-        'You may ask the user with ask_user when a real decision changes what you do: the question is shown to them as coming from a sub-agent and the answer comes straight back to you. Do not ask for permission to continue — either ask a real decision or finish with the report.',
-        'If a nested sub-agent leaves a question in its report, ask the user yourself or carry it into your report instead of deciding for them.',
-        '',
-        `Goal:\n${input.goal}`,
-        ...(input.context ? ['', `Context:\n${input.context}`] : []),
-      ].join('\n')
+      const childTools = capabilityGroupToolSurface(childGroup, allowSubagent, true, true, settings.runTaskToolMode)
+      // system 与能力无关（shell/vision/browser 都不进 system），子代理前缀恒与父对话一致，工具面原样复用缓存。
+      // 主 Agent 专属的工具（改会话标题）不在 system 文案里，靠执行层拒绝，见 app-tools setThreadTitle。
+      const childSystemPrompt = await buildLocalAgentSystemPrompt({ skillsRoot: options.skillsRoot })
+      const childPrompt = buildLocalAgentSubagentPrompt(input.goal, input.context)
 
       const transcript: LocalAgentSubagentTranscript = {
         callId: input.callId,
@@ -758,15 +742,10 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         // 会话创建（或旧快照升级）：用当前设置构建完整前缀并锁定，之后不再随设置变化。
         // 只有 rebuild 计划才携带线程初始 AGENTS；复用快照损坏时退回读盘规则，已有初始快照不会被覆盖。
         const rebuildAgentsMd = plan?.mode === 'rebuild' ? (plan.agentsMdContent ?? null) : undefined
-        systemPrompt = await buildLocalAgentSystemPrompt(shellLabel, {
-          supportsVision: group.supportsVision,
-          browserEnabled: group.browserEnabled,
-          allowSubagent,
-          skillsRoot: options.skillsRoot,
-        })
-        const toolSurface = capabilityGroupToolSurface(group, allowSubagent)
+        systemPrompt = await buildLocalAgentSystemPrompt({ skillsRoot: options.skillsRoot })
+        const toolSurface = capabilityGroupToolSurface(group, allowSubagent, true, true, run.runtimeSettings.runTaskToolMode)
         tools = toolSurface.definitions
-        parentProjectContext = await buildLocalAgentProjectContext(projectPath, rebuildAgentsMd)
+        parentProjectContext = await buildLocalAgentProjectContext(projectPath, rebuildAgentsMd, shellLabel)
         if (plan) {
           const initial = rebuildAgentsMd ?? ''
           await repository
@@ -789,7 +768,6 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
             .catch(() => undefined)
         }
       }
-      parentSystemPrompt = systemPrompt
       const outcome = await runLocalAgentLoop({
         projectId,
         runId,

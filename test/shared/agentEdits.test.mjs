@@ -162,6 +162,109 @@ test('replace_in_file tolerates LF oldText in a CRLF file and writes CRLF', asyn
   assert.equal(fs.readFileSync(target, 'utf8'), 'ALPHA\r\nBETA\r\ngamma\r\n')
 })
 
+test('edit_file applies mixed anchor and line edits against one base version', async () => {
+  const dir = makeProject()
+  const read = await seed(dir, 'src/mix.ts', 'one\ntwo\nthree\n')
+  const result = await attempt(dir, 'edit_file', {
+    path: 'src/mix.ts',
+    expectedSha256: read.data.sha256,
+    edits: [
+      { op: 'replace', oldText: 'one', newText: 'ONE' },
+      { op: 'replaceRange', startLine: 3, endLine: 3, content: 'THREE' },
+      { op: 'append', content: 'four' },
+    ],
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.data.applied, 3)
+  assert.equal(result.data.totalLines, 4)
+  const after = await run(dir, 'read_file', { path: 'src/mix.ts' })
+  assert.equal(after.data.content, 'ONE\ntwo\nTHREE\nfour\n')
+})
+
+test('edit_file inserts lines around a unique anchor', async () => {
+  const dir = makeProject()
+  const read = await seed(dir, 'src/ins.ts', 'a\nb\nc\n')
+  const result = await attempt(dir, 'edit_file', {
+    path: 'src/ins.ts',
+    expectedSha256: read.data.sha256,
+    edits: [
+      { op: 'insert', anchor: 'b', position: 'after', content: 'x' },
+      { op: 'insert', atLine: 1, position: 'before', content: 'top' },
+    ],
+  })
+  assert.equal(result.ok, true)
+  const after = await run(dir, 'read_file', { path: 'src/ins.ts' })
+  assert.equal(after.data.content, 'top\na\nb\nx\nc\n')
+})
+
+test('edit_file is all-or-nothing when one edit is missing', async () => {
+  const dir = makeProject()
+  const read = await seed(dir, 'src/all.ts', 'one\ntwo\n')
+  const result = await attempt(dir, 'edit_file', {
+    path: 'src/all.ts',
+    expectedSha256: read.data.sha256,
+    edits: [
+      { op: 'replace', oldText: 'one', newText: 'ONE' },
+      { op: 'delete', oldText: 'not-there' },
+    ],
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'NO_MATCH')
+  const after = await run(dir, 'read_file', { path: 'src/all.ts' })
+  assert.equal(after.data.content, 'one\ntwo\n', 'file must stay untouched')
+})
+
+test('edit_file rejects ambiguous anchors and out-of-bounds line ranges', async () => {
+  const dir = makeProject()
+  const read = await seed(dir, 'src/guard.ts', 'x\nx\ny\nz\n')
+  const ambiguous = await attempt(dir, 'edit_file', {
+    path: 'src/guard.ts',
+    expectedSha256: read.data.sha256,
+    edits: [{ op: 'replace', oldText: 'x', newText: 'X' }],
+  })
+  assert.equal(ambiguous.code, 'MULTIPLE_MATCHES')
+  assert.equal(ambiguous.data.editIndex, 0)
+  const past = await attempt(dir, 'edit_file', {
+    path: 'src/guard.ts',
+    expectedSha256: read.data.sha256,
+    edits: [{ op: 'replaceRange', startLine: 1, endLine: 99, content: 'X' }],
+  })
+  assert.equal(past.code, 'INVALID_ARGS')
+})
+
+test('edit_file appends to an empty file but rejects line ops on it', async () => {
+  const dir = makeProject()
+  await run(dir, 'write_file', { path: 'empty.txt', content: '', mode: 'create' })
+  const read = await run(dir, 'read_file', { path: 'empty.txt' })
+  const appended = await attempt(dir, 'edit_file', { path: 'empty.txt', expectedSha256: read.data.sha256, edits: [{ op: 'append', content: 'hello' }] })
+  assert.equal(appended.ok, true)
+  assert.equal(appended.data.totalLines, 1)
+  const after = await run(dir, 'read_file', { path: 'empty.txt' })
+  assert.equal(after.data.content, 'hello')
+
+  await run(dir, 'write_file', { path: 'empty2.txt', content: '', mode: 'create' })
+  const read2 = await run(dir, 'read_file', { path: 'empty2.txt' })
+  const refused = await attempt(dir, 'edit_file', { path: 'empty2.txt', expectedSha256: read2.data.sha256, edits: [{ op: 'deleteRange', startLine: 1, endLine: 1 }] })
+  assert.equal(refused.code, 'INVALID_ARGS')
+})
+
+test('edit_file keeps CRLF and BOM while matching LF anchors', async () => {
+  const dir = makeProject()
+  const target = path.join(dir, 'bom-crlf.txt')
+  fs.writeFileSync(target, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('alpha\r\nbeta\r\ngamma\r\n', 'utf8')]))
+  const read = await run(dir, 'read_file', { path: 'bom-crlf.txt' })
+  const edited = await attempt(dir, 'edit_file', {
+    path: 'bom-crlf.txt',
+    expectedSha256: read.data.sha256,
+    edits: [{ op: 'replace', oldText: 'alpha\nbeta', newText: 'ALPHA\nBETA' }],
+  })
+  assert.equal(edited.ok, true)
+  assert.equal(edited.data.eol, 'CRLF')
+  const bytes = fs.readFileSync(target)
+  assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf])
+  assert.equal(bytes.toString('utf8').slice(1), 'ALPHA\r\nBETA\r\ngamma\r\n')
+})
+
 test('write_file overwrite keeps CRLF instead of flipping every line', async () => {
   const dir = makeProject()
   const target = path.join(dir, 'win.txt')

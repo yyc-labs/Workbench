@@ -17,9 +17,9 @@ const LOCKED = {
   createdAt: 1,
 }
 
-test('v3 snapshots keep the locked prefix and initial AGENTS baseline', () => {
-  const snapshot = normalizePromptSnapshot({ version: 3, agentsMdInitialContent: 'A', agentsMdInitialHash: 'hash-a', locked: LOCKED })
-  assert.equal(snapshot.version, 3)
+test('v4 snapshots keep the locked prefix and initial AGENTS baseline', () => {
+  const snapshot = normalizePromptSnapshot({ version: 4, agentsMdInitialContent: 'A', agentsMdInitialHash: 'hash-a', locked: LOCKED })
+  assert.equal(snapshot.version, 4)
   assert.equal(snapshot.agentsMdInitialContent, 'A')
   assert.equal(snapshot.locked.systemPrompt, 'sys')
   assert.equal(snapshot.locked.toolsJson, '[{"type":"function"}]')
@@ -32,23 +32,29 @@ test('the frozen project context is preserved across locking', () => {
   const created = lockPromptSnapshot(null, { initialContent: 'CURRENT', initialHash: 'current', locked: withContext })
   assert.equal(created.locked.projectContext, '[App note] ctx')
   // 再归一化一次（重建快照路径）也不能丢。
-  const normalized = normalizePromptSnapshot({ ...created, version: 3 })
+  const normalized = normalizePromptSnapshot({ ...created, version: 4 })
   assert.equal(normalized.locked.projectContext, '[App note] ctx')
 })
 
-test('legacy v2 and v1 snapshots upgrade without a locked prefix', () => {
+test('v3 and older snapshots upgrade without a locked prefix', () => {
+  // v3 升级到 v4：Shell 从 system 下沉到项目上下文属于结构变化，丢弃 locked、重建一次。
+  const v3 = normalizePromptSnapshot({ version: 3, agentsMdInitialContent: 'A', agentsMdInitialHash: 'hash-a', locked: LOCKED })
+  assert.equal(v3.version, 4)
+  assert.equal(v3.locked, null)
+  assert.equal(v3.agentsMdInitialContent, 'A')
+
   const v2 = normalizePromptSnapshot({
     version: 2,
     agentsMdInitialContent: 'A',
     agentsMdInitialHash: 'hash-a',
     variants: { [LOCKED.groupKey]: { systemPrompt: 'old', toolsHash: '', createdAt: 1 } },
   })
-  assert.equal(v2.version, 3)
+  assert.equal(v2.version, 4)
   assert.equal(v2.locked, null)
   assert.equal(v2.agentsMdInitialContent, 'A')
 
   const v1 = normalizePromptSnapshot({ systemPrompt: 'old', capabilityKey: LOCKED.groupKey, agentsMdInitialContent: 'B', agentsMdInitialHash: 'hash-b' })
-  assert.equal(v1.version, 3)
+  assert.equal(v1.version, 4)
   assert.equal(v1.locked, null)
   assert.equal(v1.agentsMdInitialContent, 'B')
 })
@@ -56,11 +62,11 @@ test('legacy v2 and v1 snapshots upgrade without a locked prefix', () => {
 test('malformed snapshots are ignored', () => {
   assert.equal(normalizePromptSnapshot(null), null)
   assert.equal(normalizePromptSnapshot({}), null)
-  assert.equal(normalizePromptSnapshot({ version: 3, agentsMdInitialContent: 'A' }), null)
+  assert.equal(normalizePromptSnapshot({ version: 4, agentsMdInitialContent: 'A' }), null)
 })
 
 test('locking preserves the existing thread initial AGENTS snapshot', () => {
-  const legacy = normalizePromptSnapshot({ version: 3, agentsMdInitialContent: 'A', agentsMdInitialHash: 'hash-a', locked: null })
+  const legacy = normalizePromptSnapshot({ version: 4, agentsMdInitialContent: 'A', agentsMdInitialHash: 'hash-a', locked: null })
   const locked = lockPromptSnapshot(legacy, { initialContent: 'CURRENT', initialHash: 'current', locked: LOCKED })
   assert.equal(locked.agentsMdInitialContent, 'A')
   assert.equal(locked.agentsMdInitialHash, 'hash-a')

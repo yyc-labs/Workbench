@@ -1,56 +1,69 @@
-import { ArrowLeft, ArrowRight, Globe, PanelRight, PictureInPicture2, Plus, RotateCw, X } from 'lucide-react'
-import { type CSSProperties, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, Globe, GripVertical, Loader2, PanelRight, PictureInPicture2, Plus, RotateCw, X } from 'lucide-react'
+import { Fragment, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { resolveProjectAccentKey } from '../../../shared/types/project'
 import { useI18n } from '../../i18n'
+import { registerBrowserPanelGestureHandler, setBrowserPanelGuestRect } from '../../lib/browserPanelGuestBridge'
 import {
-  type BrowserPanelEdge,
+  type BrowserPanelGroup,
   type BrowserPanelGuestDragState,
   type BrowserPanelMode,
   type BrowserPanelRect,
   type BrowserPanelResizeEdge,
+  type BrowserPanelTab,
+  browserPanelTabGroup,
   browserTabLabel,
   clampBrowserPanelDockWidth,
-  defaultBrowserPanelFloatRect,
+  clampBrowserPanelFloatRect,
   normalizeBrowserUrlInput,
   resizeBrowserPanelFloatRect,
-  snapBrowserPanelFloatRect,
   stepBrowserPanelGuestDrag,
 } from '../../lib/browserPanelModel'
+import { readBrowserPanelExpandedGroups, writeBrowserPanelExpandedGroups } from '../../lib/browserPanelStorage'
 import { readBrowserPanelViewport } from '../../lib/browserPanelViewport'
 import type { PreviewMouseGestureMessage } from '../../lib/previewMouseGesture'
 import { useAppStore } from '../../stores/appStore'
-import { ContextCascader, type ContextCascaderSection } from '../ui/ContextCascader'
-import { BrowserPanelGuest, type BrowserPanelNavCommand, type BrowserPanelNavigateState, type BrowserPanelWebviewElement } from './BrowserPanelGuest'
+import { ContextCascader } from '../ui/ContextCascader'
+import { BrowserPanelGuest } from './BrowserPanelGuest'
 
 /**
- * 内置浏览器面板（App 壳层全局一层）。
+ * 内置浏览器面板。
  *
- * 两种形态共用一个 DOM 节点（只换定位方式，绝不换父节点）：
- * - docked：贴住页面第三列槽位（`dockRect` 是槽位的视口矩形），宽度可拖；
- * - floating：悬浮在页面上，可拖动标题区、四边可拉伸、右键切换贴边方向；
- *   上边界停在应用窗口头部（`.window-titlebar`）下沿，永远不会盖住 header。
- * 这样在任意页面之间切换、或在第三列/悬浮之间切换时，webview 都不会重载。
+ * 页面本体在主进程 WebContentsView 里，盖在宿主 DOM 之上；这里的 DOM 只有头部/工具栏/
+ * 占位与错误卡。所有导航走 IPC，地址/标题/前进后退/加载态由主进程事件回填。
+ *
+ * 三种形态共用一个 DOM 节点：
+ * - docked：贴住页面第三列槽位；
+ * - floating：悬浮，可拖动标题区、四边拉伸；上边界停在应用窗口头部下方；
+ * - embedded：内嵌在 Agent 页右栏的浏览器 tab 里（随 rail 排版，没有悬浮/关闭整个的概念）。
  */
 
 export interface BrowserPanelProps {
+  /** 内嵌在 Agent 右栏：随 rail 排版，不渲染关闭/悬浮/拖宽等面板级控件。 */
+  embedded?: boolean
   projectId: string
-  visible: boolean
-  mode: BrowserPanelMode
-  dockWidth: number
-  floatRect: BrowserPanelRect
-  /** 页面第三列槽位的视口矩形；只有停靠形态才会用到。 */
-  dockRect: BrowserPanelRect | null
+  /** 右栏当前会话 id：「+」在项目经理组里新建标签时优先归到这个会话，和 Agent 双向可操作。 */
+  agentThreadId?: string | null
+  visible?: boolean
+  mode?: BrowserPanelMode
+  dockWidth?: number
+  floatRect?: BrowserPanelRect
+  /** 停靠槽位的视口矩形；只有停靠形态才会用到。 */
+  dockRect?: BrowserPanelRect | null
   /** 当前页面能不能停靠（无槽位时只能悬浮）。 */
-  canDock: boolean
+  canDock?: boolean
   /** 停靠槽位处于零间距布局：只保留外侧圆角。 */
-  dockFlush: boolean
-  onSetMode: (mode: BrowserPanelMode) => void
-  onSetDockWidth: (width: number) => void
-  onSetFloatRect: (rect: BrowserPanelRect) => void
+  dockFlush?: boolean
+  onSetMode?: (mode: BrowserPanelMode) => void
+  onSetDockWidth?: (width: number) => void
+  onSetFloatRect?: (rect: BrowserPanelRect) => void
   /** 收起面板（Ctrl+B / 关闭按钮）。 */
-  onClose: () => void
+  onClose?: () => void
 }
 
 const RESIZE_STRIP = 8
+const ZERO_RECT = { x: 0, y: 0, width: 0, height: 0 }
+/** 压在内置浏览器之上的应用浮层（DOM 浮层永远盖不过原生视图，相交时视图让位）。 */
+const BROWSER_PANEL_OVERLAY_SELECTOR = '.app-route-card, [data-app-route-card-extension], [role="menu"], [role="listbox"], [role="dialog"]'
 
 type DragState = { pointerX: number; pointerY: number; startRect: BrowserPanelRect; frameId: number }
 
@@ -75,7 +88,6 @@ function BrowserPanelHistoryList({ entries, onOpen, onRemove }: { entries: strin
   )
 }
 
-/** 悬浮形态的四边拉伸命中区。 */
 const FLOAT_RESIZE_EDGES: BrowserPanelResizeEdge[] = ['left', 'right', 'top', 'bottom']
 
 function edgeStyle(edge: BrowserPanelResizeEdge): CSSProperties {
@@ -92,53 +104,130 @@ function edgeStyle(edge: BrowserPanelResizeEdge): CSSProperties {
   }
 }
 
-export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, dockRect, canDock, dockFlush, onSetMode, onSetDockWidth, onSetFloatRect, onClose }: BrowserPanelProps) {
+interface BrowserPanelGroupSection {
+  id: BrowserPanelGroup
+  label: string
+  tabs: BrowserPanelTab[]
+  /** 项目组的强调色；用户组与未知项目为空。 */
+  accent?: string
+}
+
+/** 内嵌标签条的分组药丸：胶囊更方、项目组带强调色圆点，点击展开/收起该组标签。 */
+function BrowserPanelGroupCapsule({
+  groupId,
+  label,
+  count,
+  accent,
+  active = false,
+  expanded = false,
+  onClick,
+  onContextMenu,
+}: {
+  groupId?: string
+  label: string
+  count: number
+  accent?: string
+  active?: boolean
+  expanded?: boolean
+  onClick?: () => void
+  onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void
+}) {
+  return (
+    <button
+      type="button"
+      className={`browser-panel-group-tab${active ? ' is-active' : ''}${expanded ? ' is-expanded' : ''}${accent ? ' has-accent' : ''}`}
+      style={accent ? ({ '--group-accent': accent } as CSSProperties) : undefined}
+      data-browser-group-id={groupId}
+      onClick={onClick}
+      onContextMenu={onContextMenu}
+      tabIndex={onClick ? undefined : -1}
+      title={label}
+      aria-label={label}
+    >
+      {accent ? <span className="browser-panel-group-dot" aria-hidden="true" /> : null}
+      <span className="browser-panel-group-tab-label">{label}</span>
+      <span className="browser-panel-group-tab-count">{count}</span>
+    </button>
+  )
+}
+
+export function BrowserPanel({ embedded = false, projectId, agentThreadId = null, visible = true, mode = 'docked', dockWidth = 0, floatRect = ZERO_RECT, dockRect = null, canDock = false, dockFlush = false, onSetMode, onSetDockWidth, onSetFloatRect, onClose }: BrowserPanelProps) {
   const { t } = useI18n()
+  // 宿主标记：内嵌在 rail 时由 rail 版式发布，主进程按 host 做旧隐藏消息防抖。
+  const viewHost = embedded ? 'rail' : 'panel'
   const tabs = useAppStore((s) => s.browserPanelTabs)
   const activeTabId = useAppStore((s) => s.browserPanelActiveTabId)
   const history = useAppStore((s) => s.browserPanelHistory)
+  const group = useAppStore((s) => s.browserPanelGroup)
+  const projects = useAppStore((s) => s.projects)
+  const viewStates = useAppStore((s) => s.browserPanelViewStates)
+  const setGroup = useAppStore((s) => s.setBrowserPanelGroup)
   const removeHistoryEntry = useAppStore((s) => s.removeBrowserPanelHistoryEntry)
   const setActiveTab = useAppStore((s) => s.setActiveBrowserPanelTab)
   const closeTab = useAppStore((s) => s.closeBrowserPanelTab)
+  const closeGroupTabs = useAppStore((s) => s.closeBrowserPanelGroupTabs)
   const openTab = useAppStore((s) => s.openBrowserPanelTab)
   const openUrl = useAppStore((s) => s.openBrowserUrlInPanel)
   const updateTab = useAppStore((s) => s.updateBrowserPanelTab)
 
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
+  const groupTabs = useMemo(() => tabs.filter((tab) => browserPanelTabGroup(tab) === group), [tabs, group])
+  const activeState = activeTab ? viewStates[activeTab.id] : undefined
+  const activeUrl = activeState?.url ?? activeTab?.url ?? ''
+  const viewTabId = activeTab?.url ? activeTab.id : null
+
   const panelRef = useRef<HTMLDivElement | null>(null)
-  const webviewsRef = useRef(new Map<string, BrowserPanelWebviewElement>())
-  const [navStates, setNavStates] = useState<Record<string, BrowserPanelNavigateState>>({})
-  const [navCommands, setNavCommands] = useState<Record<string, BrowserPanelNavCommand>>({})
+  const publishedTabRef = useRef<string | null>(null)
+  const focusedTabRef = useRef<string | null>(null)
+  const boundsFrameRef = useRef<number | null>(null)
+  const overlapHiddenRef = useRef(false)
+  const lastBoundsLogRef = useRef(0)
   const [addressDraft, setAddressDraft] = useState('')
   const [addressFocused, setAddressFocused] = useState(false)
-  const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null)
+  // 内嵌右栏时标签条按「用户 / 各项目」分组：点击分组药丸就地展开/收起该组标签。
+  // 展开记忆落 localStorage；标签条够宽、能一次放下全部标签时直接全展开。
+  const [expandedGroups, setExpandedGroups] = useState<string[]>(() => readBrowserPanelExpandedGroups())
+  const expandedGroupSet = useMemo(() => new Set(expandedGroups), [expandedGroups])
+  const [stripFitsAll, setStripFitsAll] = useState(false)
+  const stripRef = useRef<HTMLDivElement | null>(null)
+  const measureRef = useRef<HTMLDivElement | null>(null)
+  // 右键胶囊的关闭全部标签卡片：第一下只改文案，第二下才真正关闭。
+  const [groupMenu, setGroupMenu] = useState<{ group: BrowserPanelGroup; label: string; x: number; y: number } | null>(null)
+  const [groupMenuArmed, setGroupMenuArmed] = useState(false)
   const dragRef = useRef<DragState | null>(null)
   const resizeRef = useRef<{ pointerX: number; pointerY: number; startRect: BrowserPanelRect; edge: BrowserPanelResizeEdge; frameId: number } | null>(null)
   const dockResizeRef = useRef<{ pointerX: number; startWidth: number; frameId: number } | null>(null)
-  // 面板页面（webview）里的 Ctrl/Cmd+右键拖动：状态机在 lib/browserPanelModel，这里只管写回几何。
   const guestDragRef = useRef<BrowserPanelGuestDragState | null>(null)
+  // 主进程是否已接管本轮访客拖动：接管期间原生视图由主进程直接 setBounds，
+  // renderer 再出版会用滞后一帧的矩形把视图拉回去，所以这里必须抑制出版。
+  const guestDragMainRef = useRef(false)
+  const guestDragTabRef = useRef<string | null>(null)
   const guestDragFrameRef = useRef<number | null>(null)
   const guestDragRectRef = useRef<BrowserPanelRect | null>(null)
   const floatRectRef = useRef(floatRect)
-  const commandSeqRef = useRef(0)
+  // 有效形态（无停靠槽位时自动悬浮）只在 prop 上；store 里的 geometry.mode 可能是过期的 docked。
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  // 全局层的 visible 可能被 Agent 页压制；发布/隐藏只认实际传入的可见性。
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
 
   useEffect(() => {
     floatRectRef.current = floatRect
   }, [floatRect])
 
-  // 收起面板 / 切项目时清掉地址栏草稿，避免把上一个项目的地址带进来。
   useEffect(() => {
-    if (!visible) {
-      setAddressDraft('')
-      setMenuPosition(null)
-    }
+    if (!visible) setAddressDraft('')
+  }, [visible])
+
+  useEffect(() => {
+    if (!visible) setGroupMenu(null)
   }, [visible])
 
   useEffect(() => {
     setAddressDraft('')
   }, [projectId])
 
-  const activeUrl = activeTab?.url ?? ''
   useEffect(() => {
     if (addressFocused) return
     setAddressDraft(activeUrl)
@@ -150,79 +239,478 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
       if (resizeRef.current) window.cancelAnimationFrame(resizeRef.current.frameId)
       if (dockResizeRef.current) window.cancelAnimationFrame(dockResizeRef.current.frameId)
       if (guestDragFrameRef.current !== null) window.cancelAnimationFrame(guestDragFrameRef.current)
+      if (boundsFrameRef.current !== null) {
+        window.cancelAnimationFrame(boundsFrameRef.current)
+        // 必须清空句柄：StrictMode / HMR 的 effect 清理会取消尚未执行的帧，
+        // 句柄留着会让 schedulePublish 永远认为“已排队”，视图从此不再更新也不再隐藏。
+        boundsFrameRef.current = null
+      }
       guestDragFrameRef.current = null
       guestDragRectRef.current = null
       guestDragRef.current = null
+      if (guestDragMainRef.current && guestDragTabRef.current) void window.electronAPI.endBrowserPanelGuestDrag(guestDragTabRef.current)
+      guestDragMainRef.current = false
+      guestDragTabRef.current = null
+      // 卸载（rail 切走、窗口关闭）时把正在显示的视图收回，避免原生视图留在旧位置。
+      const publishedTabId = publishedTabRef.current
+      publishedTabRef.current = null
+      if (publishedTabId) {
+        void window.electronAPI.setBrowserPanelViewBounds({ tabId: publishedTabId, rect: ZERO_RECT, visible: false, host: viewHost }).catch(() => undefined)
+      }
     }
-  }, [])
+  }, [viewHost])
 
-  const issueNavigate = useCallback((tabId: string, url: string, navMode: 'navigate' | 'reload' = 'navigate') => {
-    commandSeqRef.current += 1
-    setNavCommands((prev) => ({ ...prev, [tabId]: { seq: commandSeqRef.current, url, mode: navMode } }))
-  }, [])
+  // ── 视图生命周期：面板打开后为每个有地址的标签补齐视图（跨重启/窗口重建时按 URL 恢复） ──
+  const tabsKey = useMemo(() => tabs.map((tab) => `${tab.id}:${tab.url}`).join('|'), [tabs])
+  useEffect(() => {
+    if (!visible) return
+    for (const tab of tabs) {
+      if (!tab.url) continue
+      void window.electronAPI.ensureBrowserPanelTab({ tabId: tab.id, url: tab.url, meta: { owner: tab.owner, projectId: tab.projectId, scopeId: tab.scopeId, threadId: tab.threadId } }).catch(() => undefined)
+    }
+    // 依赖 tabsKey 而不是 tabs：视图运行态回填也会改 tabs 引用，但地址没变时不该重复 ensure。
+  }, [visible, tabsKey])
 
-  const handleRegister = useCallback((tabId: string, webview: BrowserPanelWebviewElement | null) => {
-    if (webview) webviewsRef.current.set(tabId, webview)
-    else webviewsRef.current.delete(tabId)
-  }, [])
+  // 状态 / 新建 / 删除标签的事件回填在 AppGlobalEffects 里统一订阅（面板尚未打开也要收 Agent 标签）。
 
-  const handleNavigate = useCallback(
-    (tabId: string, url: string, options: { recordHistory: boolean }) => {
-      if (!url || url === 'about:blank') return
-      updateTab(tabId, { url }, options)
-    },
-    [updateTab],
-  )
+  // ── 矩形出版：一帧最多一次 setBounds；拖动/停靠/窗口缩放都走这里 ──
+  const publishBoundsNow = useCallback(() => {
+    // 主进程拖动接管期间位置由主进程按最新鼠标消息直接写入；renderer 的出版链天然慢一帧，
+    // 放行会把视图拉回旧位置（拖动时来回抖）。隐藏/让位仍然要放行，避免视图留在屏幕上。
+    if (guestDragMainRef.current && visibleRef.current) return
+    const tabId = publishedTabRef.current
+    if (!tabId) return
+    const isVisible = visibleRef.current
+    const panel = panelRef.current
+    // 只要激活标签真的有访客位，就按“面板 body 减去外框”出版；不要再依赖访客 div 自身的测量，
+    // 避免任何布局/层级异常把视图带到面板外面。
+    const activeGuest = panel?.querySelector('.browser-panel-guest.is-active')
+    const body = panel?.querySelector('.browser-panel-body') as HTMLElement | null
+    // 应用项目头部悬浮卡是 DOM 浮层，压不过原生视图；相交时把视图藏起来，卡片关掉再放回。
+    if (!isVisible || !panel || !activeGuest || !body || overlapHiddenRef.current) {
+      // 隐藏/让位不重置焦点记录：恢复时不要反复抢键盘（尤其是地址栏正在输入时）。
+      void window.electronAPI.setBrowserPanelViewBounds({ tabId, rect: ZERO_RECT, visible: false, host: viewHost }).catch(() => undefined)
+      return
+    }
+    const bodyRect = body.getBoundingClientRect()
+    const style = window.getComputedStyle(panel)
+    const frame = (name: string) => {
+      const value = Number.parseFloat(style.getPropertyValue(name))
+      return Number.isFinite(value) ? value : 0
+    }
+    const rect = {
+      x: bodyRect.left + frame('--browser-panel-frame-left'),
+      y: bodyRect.top + frame('--browser-panel-frame-top'),
+      width: Math.max(0, bodyRect.width - frame('--browser-panel-frame-left') - frame('--browser-panel-frame-right')),
+      height: Math.max(0, bodyRect.height - frame('--browser-panel-frame-top') - frame('--browser-panel-frame-bottom')),
+    }
+    // 原生视图绝不允许越出面板卡片：测量异常（布局/宿主错位）时宁可先藏起来。
+    const panelRect = panel.getBoundingClientRect()
+    const inside = rect.x >= panelRect.left - 1 && rect.y >= panelRect.top - 1 && rect.x + rect.width <= panelRect.right + 1 && rect.y + rect.height <= panelRect.bottom + 1
+    if (!inside) {
+      console.warn('[browser-panel] measured rect is outside the panel card', { tabId, rect, panelRect: { x: panelRect.x, y: panelRect.y, width: panelRect.width, height: panelRect.height }, mode: modeRef.current })
+      void window.electronAPI.setBrowserPanelViewBounds({ tabId, rect: ZERO_RECT, visible: false, host: viewHost }).catch(() => undefined)
+      return
+    }
+    setBrowserPanelGuestRect(tabId, new DOMRect(rect.x, rect.y, rect.width, rect.height))
+    if (Date.now() - lastBoundsLogRef.current > 400) {
+      lastBoundsLogRef.current = Date.now()
+      console.debug('[browser-panel] publish bounds', {
+        tabId,
+        mode: modeRef.current,
+        panel: { x: panelRect.x, y: panelRect.y, width: panelRect.width, height: panelRect.height },
+        body: { x: bodyRect.x, y: bodyRect.y, width: bodyRect.width, height: bodyRect.height },
+        sent: rect,
+        viewport: [window.innerWidth, window.innerHeight],
+        dpr: window.devicePixelRatio,
+      })
+    }
+    if (rect.width < 2 || rect.height < 2) {
+      void window.electronAPI.setBrowserPanelViewBounds({ tabId, rect: ZERO_RECT, visible: false, host: viewHost }).catch(() => undefined)
+      return
+    }
+    void window.electronAPI.setBrowserPanelViewBounds({ tabId, rect, visible: true, host: viewHost }).catch(() => undefined)
+    // 只在活动标签切换时交一次焦点：拖动/缩放每帧重发 bounds，不能反复抢键盘。
+    if (focusedTabRef.current !== tabId) {
+      focusedTabRef.current = tabId
+      void window.electronAPI.setActiveBrowserPanelTabView(tabId).catch(() => undefined)
+    }
+  }, [viewHost])
 
-  const handleTitle = useCallback(
-    (tabId: string, title: string) => {
-      updateTab(tabId, { title })
-    },
-    [updateTab],
-  )
-
-  const handleNavigateState = useCallback((tabId: string, state: BrowserPanelNavigateState) => {
-    setNavStates((prev) => {
-      const current = prev[tabId]
-      if (current && current.canGoBack === state.canGoBack && current.canGoForward === state.canGoForward && current.url === state.url) return prev
-      return { ...prev, [tabId]: state }
+  const schedulePublish = useCallback(() => {
+    if (boundsFrameRef.current !== null) return
+    boundsFrameRef.current = window.requestAnimationFrame(() => {
+      boundsFrameRef.current = null
+      publishBoundsNow()
     })
+  }, [publishBoundsNow])
+
+  /**
+   * 拖动/缩放中的几何提交：在同一个 rAF 里先写面板样式，再立刻量取并出版 bounds。
+   * 不能只靠 state → effect → rAF 那条链：React 对 rAF 里的 setState 走调度任务提交，
+   * bounds 要晚一帧以上才发出，原生视图就会一直落后卡片一步（拖起来“甩尾”）。
+   */
+  const writeFloatRectStyle = useCallback((rect: BrowserPanelRect) => {
+    const next = clampBrowserPanelFloatRect(rect, readBrowserPanelViewport())
+    const panel = panelRef.current
+    if (panel) {
+      panel.style.left = `${next.x}px`
+      panel.style.top = `${next.y}px`
+      panel.style.width = `${next.width}px`
+      panel.style.height = `${next.height}px`
+    }
+    return next
   }, [])
 
-  const activeNavState = activeTab ? navStates[activeTab.id] : undefined
-  const canGoBack = Boolean(activeNavState?.canGoBack)
-  const canGoForward = Boolean(activeNavState?.canGoForward)
+  const applyLiveFloatRect = useCallback(
+    (rect: BrowserPanelRect) => {
+      const next = writeFloatRectStyle(rect)
+      publishBoundsNow()
+      onSetFloatRect?.(next)
+    },
+    [onSetFloatRect, publishBoundsNow, writeFloatRectStyle],
+  )
+
+  const applyLiveDockWidth = useCallback(
+    (width: number) => {
+      const next = clampBrowserPanelDockWidth(width)
+      const panel = panelRef.current
+      if (panel) panel.style.width = `${next}px`
+      publishBoundsNow()
+      onSetDockWidth?.(next)
+    },
+    [onSetDockWidth, publishBoundsNow],
+  )
+
+  // 切标签：旧标签先隐藏，新标签接管；同时把焦点交给新视图。
+  useEffect(() => {
+    const previous = publishedTabRef.current
+    if (previous && previous !== viewTabId) {
+      void window.electronAPI.setBrowserPanelViewBounds({ tabId: previous, rect: ZERO_RECT, visible: false, host: viewHost }).catch(() => undefined)
+      publishedTabRef.current = null
+    }
+    if (viewTabId) publishedTabRef.current = viewTabId
+    schedulePublish()
+  }, [viewTabId, schedulePublish])
+
+  const hidden = !visible
+  useEffect(() => {
+    if (hidden) {
+      // 收起时顺手结束主进程拖动会话：拖到一半用快捷键关面板，后续鼠标消息不能再把视图放出来。
+      if (guestDragMainRef.current && guestDragTabRef.current) void window.electronAPI.endBrowserPanelGuestDrag(guestDragTabRef.current)
+      guestDragMainRef.current = false
+      guestDragTabRef.current = null
+      const lastTabId = publishedTabRef.current
+      publishedTabRef.current = viewTabId
+      // 收起立即隐藏原生视图，不等下一帧：帧被取消/节流时关闭按钮看起来会“没反应”。
+      if (lastTabId) void window.electronAPI.setBrowserPanelViewBounds({ tabId: lastTabId, rect: ZERO_RECT, visible: false, host: viewHost }).catch(() => undefined)
+    }
+    schedulePublish()
+  }, [hidden, viewTabId, schedulePublish, mode, dockWidth, dockRect?.x, dockRect?.y, dockRect?.width, dockRect?.height, floatRect.x, floatRect.y, floatRect.width, floatRect.height])
+
+  // 失败后重试/重新导航会把状态切回 loading：重新出版一次，把主进程刚隐藏的视图放回来。
+  const activeStatus = activeState?.status
+  useEffect(() => {
+    if (activeStatus === 'loading') schedulePublish()
+  }, [activeStatus, schedulePublish])
+
+  // 应用级浮层（路由操作卡、文件快捷卡、菜单/弹窗）是 DOM，压不过原生视图；
+  // 任一浮层与网页矩形相交时先把视图藏起来，浮层关掉再放回。
+  useEffect(() => {
+    if (!visible) return
+    const check = () => {
+      const panel = panelRef.current
+      const body = panel?.querySelector('.browser-panel-body') as HTMLElement | null
+      let intersects = false
+      if (panel && body) {
+        const a = body.getBoundingClientRect()
+        if (a.width > 1 && a.height > 1) {
+          for (const overlay of document.querySelectorAll(BROWSER_PANEL_OVERLAY_SELECTOR)) {
+            if (panel.contains(overlay)) continue
+            const b = overlay.getBoundingClientRect()
+            if (b.width <= 1 || b.height <= 1) continue
+            if (!(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom)) {
+              intersects = true
+              break
+            }
+          }
+        }
+      }
+      if (intersects !== overlapHiddenRef.current) {
+        overlapHiddenRef.current = intersects
+        schedulePublish()
+      }
+    }
+    check()
+    const observer = new MutationObserver(check)
+    // 浮层都是 body 的直接 portal 子节点；不开 subtree，避免页面内高频变更把 check 打成重活。
+    observer.observe(document.body, { childList: true })
+    window.addEventListener('resize', check)
+    // 周期性自愈：外部布局/宿主异常时，重新按当前面板 body 出版一次，避免视图永久漂在错误位置。
+    const timer = window.setInterval(() => {
+      check()
+      schedulePublish()
+    }, 700)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', check)
+      window.clearInterval(timer)
+    }
+  }, [schedulePublish, visible])
+
+  // 尺寸/布局变化（侧栏折叠、槽位调整、窗口缩放）也重发一次；位置变化由几何依赖覆盖。
+  // ResizeObserver 在布局之后、绘制之前触发：这里直接出版（不再等下一帧 rAF），
+  // 拖侧栏/rail 宽度时原生视图才不会被布局甩下一帧。
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!panel) return
+    const observer = new ResizeObserver(() => publishBoundsNow())
+    observer.observe(panel)
+    window.addEventListener('resize', schedulePublish)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', schedulePublish)
+    }
+  }, [publishBoundsNow, schedulePublish])
+
+  // ── 访客手势：面板只接管「本面板活动标签」的 ctrl/⌘+右键拖动，其余交回全局派发 ──
+  // 内嵌在 rail 时没有拖动面板的概念，手势全部交回应用级派发（历史跳转等）。
+  useEffect(() => {
+    if (embedded) return
+    registerBrowserPanelGestureHandler((tabId, message) => {
+      const state = useAppStore.getState()
+      if (!visibleRef.current || state.browserPanelActiveTabId !== tabId) return false
+      const gesture = { ...message, type: 'preview:mouse-gesture' } as PreviewMouseGestureMessage
+      const step = stepBrowserPanelGuestDrag(guestDragRef.current, gesture, floatRectRef.current, readBrowserPanelViewport(), modeRef.current)
+      guestDragRef.current = step.drag
+      // 越过起拖阀值后把快照交给主进程接管：之后每条鼠标消息由主进程直接 setBounds，
+      // 省掉「广播回 renderer → 下一帧 → invoke 回主进程」这两跳，原生视图才真正跟手。
+      if (step.drag?.active && !step.drag.ended && modeRef.current === 'floating') {
+        if (!guestDragMainRef.current) {
+          guestDragMainRef.current = true
+          guestDragTabRef.current = tabId
+          window.electronAPI.beginBrowserPanelGuestDrag({ tabId, drag: { ...step.drag }, viewport: readBrowserPanelViewport(), host: viewHost })
+        }
+      } else if (guestDragMainRef.current && (!step.drag || step.drag.ended)) {
+        guestDragMainRef.current = false
+        guestDragTabRef.current = null
+        window.electronAPI.endBrowserPanelGuestDrag(tabId)
+      }
+      if (!step.rect) return step.handled
+      guestDragRectRef.current = step.rect
+      // 主进程接管时原生视图已经即时移动；DOM 卡片也别等下一帧，样式立刻跟上（store 回填仍走 rAF 合并）。
+      if (guestDragMainRef.current) writeFloatRectStyle(step.rect)
+      if (guestDragFrameRef.current === null) {
+        guestDragFrameRef.current = window.requestAnimationFrame(() => {
+          guestDragFrameRef.current = null
+          const rect = guestDragRectRef.current
+          guestDragRectRef.current = null
+          if (rect) applyLiveFloatRect(rect)
+        })
+      }
+      return step.handled
+    })
+    return () => registerBrowserPanelGestureHandler(null)
+  }, [applyLiveFloatRect, embedded, viewHost, writeFloatRectStyle])
+
+  const republishAfterRetry = useCallback(() => {
+    window.requestAnimationFrame(() => publishBoundsNow())
+  }, [publishBoundsNow])
 
   const submitAddress = useCallback(() => {
-    const normalized = normalizeBrowserUrlInput(addressDraft)
+    // 地址栏也接受本地文件：file://、Windows 盘符路径与 UNC 路径都直接打开。
+    const normalized = normalizeBrowserUrlInput(addressDraft, { allowFile: true })
     if (!normalized) return
-    // 空白标签（还没 guest）：走 openUrl 写入地址后由 tab.url 建立 guest；
-    // 已有 guest 的标签：发导航指令，不重建 webview。
-    if (!activeTab || !activeTab.url) {
-      openUrl(normalized)
+    if (!activeTab) {
+      openUrl(normalized, { allowFile: true })
+      return
+    }
+    // 同一个地址再次回车 = 刷新；地址变化交给 ensure effect 导航，避免同一地址加载两次。
+    if (activeTab.url === normalized) {
+      void window.electronAPI.reloadBrowserPanel(activeTab.id).catch(() => undefined)
+      republishAfterRetry()
       return
     }
     updateTab(activeTab.id, { url: normalized })
-    issueNavigate(activeTab.id, normalized)
-  }, [activeTab, addressDraft, issueNavigate, openUrl, updateTab])
+  }, [activeTab, addressDraft, openUrl, republishAfterRetry, updateTab])
+
+  const handleRetry = useCallback(
+    (tabId: string) => {
+      const tab = tabs.find((item) => item.id === tabId)
+      if (!tab) return
+      if (!tab.url) return
+      void window.electronAPI.navigateBrowserPanel(tabId, tab.url).catch(() => undefined)
+      republishAfterRetry()
+    },
+    [republishAfterRetry, tabs],
+  )
 
   const handleReload = useCallback(() => {
     if (!activeTab) return
-    const current = webviewsRef.current.get(activeTab.id)
-    if (!current) return
-    issueNavigate(activeTab.id, activeUrl, 'reload')
-  }, [activeTab, activeUrl, issueNavigate])
+    if (!activeTab.url) return
+    void window.electronAPI.reloadBrowserPanel(activeTab.id).catch(() => undefined)
+    republishAfterRetry()
+  }, [activeTab, republishAfterRetry])
 
-  const handleBack = useCallback(() => webviewsRef.current.get(activeTab?.id ?? '')?.goBack(), [activeTab])
-  const handleForward = useCallback(() => webviewsRef.current.get(activeTab?.id ?? '')?.goForward(), [activeTab])
+  const handleBack = useCallback(() => {
+    if (activeTab) void window.electronAPI.backBrowserPanel(activeTab.id).catch(() => undefined)
+  }, [activeTab])
 
-  // ── 悬浮拖动：标题区按下即进入自由拖动，按视口钳制（由调用方 model 保证）。 ──
-  const handleHeaderPointerDown = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
+  const handleForward = useCallback(() => {
+    if (activeTab) void window.electronAPI.forwardBrowserPanel(activeTab.id).catch(() => undefined)
+  }, [activeTab])
+
+  const canGoBack = Boolean(activeState?.canGoBack)
+  const canGoForward = Boolean(activeState?.canGoForward)
+  const loading = activeState?.status === 'loading'
+
+  // 内嵌标签条的分组：用户组恒在首位，其后按标签出现顺序排列项目组。
+  const groupSections = useMemo<BrowserPanelGroupSection[]>(() => {
+    const sections: BrowserPanelGroupSection[] = [{ id: 'user', label: t('codeWorkspace.browserPanelGroupUser'), tabs: [] }]
+    const projectSections = new Map<string, BrowserPanelGroupSection>()
+    for (const tab of tabs) {
+      const groupId = browserPanelTabGroup(tab)
+      if (groupId === 'user') {
+        sections[0].tabs.push(tab)
+        continue
+      }
+      let section = projectSections.get(groupId)
+      if (!section) {
+        const project = projects.find((item) => item.id === groupId)
+        section = {
+          id: groupId,
+          label: project?.name || project?.path || groupId,
+          tabs: [],
+          accent: project ? `var(--project-accent-${resolveProjectAccentKey(project)})` : undefined,
+        }
+        projectSections.set(groupId, section)
+        sections.push(section)
+      }
+      section.tabs.push(tab)
+    }
+    return sections
+  }, [projects, tabs, t])
+
+  // 存在多个分组（用户 / 各项目）时，标签条按分组呈现：点击药丸展开/收起该组标签。
+  const groupedTabs = groupSections.length > 1
+
+  // 全展开所需宽度用隐藏量尺测（量尺始终渲染全部组的全部标签）：
+  // 够宽时不做折叠交互，直接全部展开。
+  const remeasureStrip = useCallback(() => {
+    const strip = stripRef.current
+    const measure = measureRef.current
+    if (!strip || !measure) return
+    const fits = measure.scrollWidth <= strip.clientWidth
+    setStripFitsAll((current) => (current === fits ? current : fits))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!groupedTabs) {
+      setStripFitsAll(false)
+      return
+    }
+    remeasureStrip()
+    const observer = new ResizeObserver(remeasureStrip)
+    if (stripRef.current) observer.observe(stripRef.current)
+    if (measureRef.current) observer.observe(measureRef.current)
+    window.addEventListener('resize', remeasureStrip)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', remeasureStrip)
+    }
+  }, [groupSections, groupedTabs, remeasureStrip, visible])
+
+  const handleGroupCapsuleClick = (id: BrowserPanelGroup, expanded: boolean) => {
+    // 够宽时所有组都已展开，药丸只承担「切到该分组」。
+    if (stripFitsAll) {
+      setGroup(id)
+      return
+    }
+    const next = expanded ? expandedGroups.filter((entry) => entry !== id) : [...expandedGroups, id]
+    setExpandedGroups(next)
+    writeBrowserPanelExpandedGroups(next)
+    if (!expanded) setGroup(id)
+  }
+
+  /**
+   * 「+」跟随当前所在胶囊：用户组开用户标签；项目经理组开同项目、同 Agent scope 的标签，
+   * 这样 Agent（同一会话）能直接看到并操作它，用户也能照常浏览，实现双向互通。
+   */
+  const openTabInCurrentGroup = useCallback(() => {
+    if (group === 'user') {
+      openTab()
+    } else {
+      const scopeTabs = tabs.filter((tab) => browserPanelTabGroup(tab) === group)
+      const anchor = scopeTabs.find((tab) => tab.id === activeTabId) ?? scopeTabs[scopeTabs.length - 1]
+      // 右栏内、且当前分组就是本页项目时，优先归到右栏正在看的会话。
+      const railThreadId = embedded && agentThreadId && group === projectId ? agentThreadId : null
+      const scopeId = railThreadId ?? anchor?.scopeId
+      const threadId = railThreadId ?? anchor?.threadId
+      openTab('', {
+        owner: 'agent',
+        projectId: group,
+        ...(scopeId ? { scopeId } : {}),
+        ...(threadId ? { threadId } : {}),
+      })
+    }
+    // 新标签落在当前胶囊：顺手展开该组，避免建好却看不到它。
+    if (!stripFitsAll && !expandedGroupSet.has(group)) {
+      const next = [...expandedGroups, group]
+      setExpandedGroups(next)
+      writeBrowserPanelExpandedGroups(next)
+    }
+  }, [activeTabId, agentThreadId, embedded, expandedGroupSet, expandedGroups, group, openTab, projectId, stripFitsAll, tabs])
+
+  // 激活标签 / 分组变化后把标签条滚到它可见的位置；分组折叠时滚到该组药丸。
+  const activeGroupId = activeTab ? browserPanelTabGroup(activeTab) : null
+  useEffect(() => {
+    const strip = stripRef.current
+    if (!strip) return
+    const frame = window.requestAnimationFrame(() => {
+      const tabEl = activeTabId ? (strip.querySelector(`[data-browser-tab-id="${CSS.escape(activeTabId)}"]`) as HTMLElement | null) : null
+      const groupEl = !tabEl && activeGroupId ? (strip.querySelector(`[data-browser-group-id="${CSS.escape(activeGroupId)}"]`) as HTMLElement | null) : null
+      const target = tabEl ?? groupEl
+      if (!target) return
+      const stripRect = strip.getBoundingClientRect()
+      const targetRect = target.getBoundingClientRect()
+      const margin = 8
+      if (targetRect.left < stripRect.left) {
+        strip.scrollTo({ left: strip.scrollLeft - (stripRect.left - targetRect.left) - margin, behavior: 'smooth' })
+      } else if (targetRect.right > stripRect.right) {
+        strip.scrollTo({ left: strip.scrollLeft + (targetRect.right - stripRect.right) + margin, behavior: 'smooth' })
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [activeGroupId, activeTabId, groupedTabs, stripFitsAll, tabsKey, visible])
+
+  const renderTabItem = (tab: BrowserPanelTab) => {
+    const isActive = tab.id === activeTab?.id
+    return (
+      <div key={tab.id} className={`browser-panel-tab group/tab${isActive ? ' is-active' : ''}`} data-browser-tab-id={tab.id}>
+        <button type="button" className="browser-panel-tab-main" onClick={() => setActiveTab(tab.id)} title={tab.url || t('codeWorkspace.browserPanelNewTab')}>
+          <Globe className={`h-3 w-3 shrink-0 ${tab.owner === 'agent' ? 'text-[color:var(--color-primary)]' : 'opacity-70'}`} />
+          <span className="min-w-0 flex-1 truncate text-[11px]">{browserTabLabel(tab) || t('codeWorkspace.browserPanelUntitledTab')}</span>
+        </button>
+        <button
+          type="button"
+          className="browser-panel-tab-close"
+          onClick={(event) => {
+            event.stopPropagation()
+            closeTab(tab.id)
+          }}
+          title={t('codeWorkspace.browserPanelCloseTab')}
+          aria-label={t('codeWorkspace.browserPanelCloseTab')}
+        >
+          <X className="h-3 w-3" />
+        </button>
+      </div>
+    )
+  }
+
+  // ── 悬浮拖动：固定手柄或标题区空白处按下即进入自由拖动，按视口钳制（由调用方 model 保证）。 ──
+  const startFloatDrag = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
       if (mode !== 'floating' || event.button !== 0) return
-      const target = event.target as HTMLElement | null
-      // 按钮、标签、地址栏等交互元素不参与拖动。
-      if (target?.closest('button, input, a, [data-no-drag="true"]')) return
       event.preventDefault()
       ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
       const state: DragState = { pointerX: event.clientX, pointerY: event.clientY, startRect: floatRect, frameId: 0 }
@@ -235,7 +723,7 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
           const current = dragRef.current
           if (!current) return
           current.frameId = 0
-          onSetFloatRect({
+          applyLiveFloatRect({
             ...current.startRect,
             x: current.startRect.x + (moveEvent.clientX - current.pointerX),
             y: current.startRect.y + (moveEvent.clientY - current.pointerY),
@@ -252,29 +740,17 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
     },
-    [floatRect, mode, onSetFloatRect],
+    [applyLiveFloatRect, floatRect, mode],
   )
 
-  // ── 面板页面里的 Ctrl/Cmd+右键拖动 = 移动悬浮面板（与拖页头等价）。 ──
-  // 访客 webview 有自己的事件文档，手势由预加载脚本回传（见 BrowserPanelGuest）；
-  // 这里只把状态机算出的矩形写回几何，并一帧只写一次，鼠标高频移动不引发连续重排。
-  const handleGuestGesture = useCallback(
-    (message: PreviewMouseGestureMessage | null) => {
-      const step = stepBrowserPanelGuestDrag(guestDragRef.current, message, floatRectRef.current, readBrowserPanelViewport(), mode)
-      guestDragRef.current = step.drag
-      if (!step.rect) return step.handled
-      guestDragRectRef.current = step.rect
-      if (guestDragFrameRef.current === null) {
-        guestDragFrameRef.current = window.requestAnimationFrame(() => {
-          guestDragFrameRef.current = null
-          const rect = guestDragRectRef.current
-          guestDragRectRef.current = null
-          if (rect) onSetFloatRect(rect)
-        })
-      }
-      return step.handled
+  const handleHeaderPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (mode !== 'floating' || event.button !== 0) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('button, input, a, [data-no-drag="true"]')) return
+      startFloatDrag(event)
     },
-    [mode, onSetFloatRect],
+    [mode, startFloatDrag],
   )
 
   const startFloatResize = useCallback(
@@ -293,7 +769,7 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
           const current = resizeRef.current
           if (!current) return
           current.frameId = 0
-          onSetFloatRect(resizeBrowserPanelFloatRect(current.startRect, current.edge, moveEvent.clientX - current.pointerX, moveEvent.clientY - current.pointerY, readBrowserPanelViewport()))
+          applyLiveFloatRect(resizeBrowserPanelFloatRect(current.startRect, current.edge, moveEvent.clientX - current.pointerX, moveEvent.clientY - current.pointerY, readBrowserPanelViewport()))
         })
       }
       const onUp = () => {
@@ -306,7 +782,7 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
     },
-    [floatRect, onSetFloatRect],
+    [applyLiveFloatRect, floatRect],
   )
 
   const startDockResize = useCallback(
@@ -326,7 +802,7 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
           if (!current) return
           current.frameId = 0
           // 第三列在右侧：向左拖变宽。
-          onSetDockWidth(clampBrowserPanelDockWidth(current.startWidth - (moveEvent.clientX - current.pointerX)))
+          applyLiveDockWidth(current.startWidth - (moveEvent.clientX - current.pointerX))
         })
       }
       const onUp = () => {
@@ -339,64 +815,14 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
     },
-    [dockWidth, onSetDockWidth],
+    [applyLiveDockWidth, dockWidth],
   )
 
-  const handleSnap = useCallback(
-    (edge: BrowserPanelEdge) => {
-      onSetFloatRect(snapBrowserPanelFloatRect(edge, readBrowserPanelViewport()))
-      if (mode !== 'floating') onSetMode('floating')
-    },
-    [mode, onSetFloatRect, onSetMode],
-  )
-
-  const handleResetFloat = useCallback(() => {
-    onSetFloatRect(defaultBrowserPanelFloatRect(readBrowserPanelViewport()))
-  }, [onSetFloatRect])
-
-  const menuSections: ContextCascaderSection[] = useMemo(
-    () => [
-      {
-        id: 'mode',
-        label: t('codeWorkspace.browserPanelModeSection'),
-        items: [
-          {
-            id: 'dock',
-            label: t('codeWorkspace.browserPanelDock'),
-            icon: <PanelRight className="h-3.5 w-3.5" />,
-            // 非 Code 页没有第三列槽位：只给悬浮形态。
-            disabled: mode === 'docked' || !canDock,
-            description: canDock ? undefined : t('codeWorkspace.browserPanelDockUnavailable'),
-            onSelect: () => onSetMode('docked'),
-          },
-          {
-            id: 'float',
-            label: t('codeWorkspace.browserPanelFloat'),
-            icon: <PictureInPicture2 className="h-3.5 w-3.5" />,
-            disabled: mode === 'floating',
-            onSelect: () => onSetMode('floating'),
-          },
-        ],
-      },
-      {
-        id: 'position',
-        label: t('codeWorkspace.browserPanelPositionSection'),
-        items: [
-          { id: 'top', label: t('codeWorkspace.browserPanelPositionTop'), onSelect: () => handleSnap('top') },
-          { id: 'bottom', label: t('codeWorkspace.browserPanelPositionBottom'), onSelect: () => handleSnap('bottom') },
-          { id: 'left', label: t('codeWorkspace.browserPanelPositionLeft'), onSelect: () => handleSnap('left') },
-          { id: 'right', label: t('codeWorkspace.browserPanelPositionRight'), onSelect: () => handleSnap('right') },
-          { id: 'reset', label: t('codeWorkspace.browserPanelResetSize'), onSelect: handleResetFloat },
-        ],
-      },
-    ],
-    [canDock, handleResetFloat, handleSnap, mode, onSetMode, t],
-  )
-
-  // 层级走 CSS（`.browser-panel` 的 z-index）：面板压在页面内容之上，但恒在应用 chrome
-  // （路由操作卡 / 快捷卡 / 抽屉 / 弹窗）之下，不靠内联值覆盖。
-  const panelStyle: CSSProperties | undefined =
-    mode === 'docked' && dockRect
+  // 层级走 CSS（`.browser-panel` 的 z-index）：面板压在页面内容之上，但恒在应用 chrome 之下。
+  // 内嵌在 rail 时随排版走，不用 fixed 几何。
+  const panelStyle: CSSProperties | undefined = embedded
+    ? undefined
+    : mode === 'docked' && dockRect
       ? {
           left: dockRect.x,
           top: dockRect.y,
@@ -410,61 +836,78 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
           height: floatRect.height,
         }
 
+  const newTabButton = (
+    <button type="button" className="browser-panel-icon-btn browser-panel-new-tab shrink-0" onClick={openTabInCurrentGroup} title={t('codeWorkspace.browserPanelNewTab')} aria-label={t('codeWorkspace.browserPanelNewTab')}>
+      <Plus className="h-3.5 w-3.5" />
+    </button>
+  )
+
+  const groupMenuTabCount = groupMenu ? tabs.filter((tab) => browserPanelTabGroup(tab) === groupMenu.group).length : 0
+
   return (
-    <div ref={panelRef} className={`browser-panel surface-card nodrag is-${mode}${mode === 'docked' && dockFlush ? ' is-flush-adjacent' : ''}${visible ? '' : ' is-hidden'}`} style={panelStyle} aria-hidden={!visible}>
-      <div
-        className="browser-panel-header app-chrome"
-        onPointerDown={handleHeaderPointerDown}
-        onContextMenu={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          setMenuPosition({ x: event.clientX, y: event.clientY })
-        }}
-        title={t('codeWorkspace.browserPanelDragHint')}
-      >
-        <div className="browser-panel-tab-strip">
-          {tabs.map((tab) => {
-            const isActive = tab.id === activeTab?.id
-            return (
-              <div key={tab.id} className={`browser-panel-tab group/tab${isActive ? ' is-active' : ''}`}>
-                <button type="button" className="browser-panel-tab-main" onClick={() => setActiveTab(tab.id)} title={tab.url || t('codeWorkspace.browserPanelNewTab')}>
-                  <Globe className="h-3 w-3 shrink-0 opacity-70" />
-                  <span className="min-w-0 flex-1 truncate text-[11px]">{browserTabLabel(tab) || t('codeWorkspace.browserPanelUntitledTab')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="browser-panel-tab-close"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    closeTab(tab.id)
-                  }}
-                  title={t('codeWorkspace.browserPanelCloseTab')}
-                  aria-label={t('codeWorkspace.browserPanelCloseTab')}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            )
-          })}
-          <button type="button" className="browser-panel-icon-btn shrink-0" onClick={() => openTab()} title={t('codeWorkspace.browserPanelNewTab')} aria-label={t('codeWorkspace.browserPanelNewTab')}>
-            <Plus className="h-3.5 w-3.5" />
+    <div ref={panelRef} className={embedded ? `browser-panel nodrag is-embedded${visible ? '' : ' is-hidden'}` : `browser-panel surface-card nodrag is-${mode}${mode === 'docked' && dockFlush ? ' is-flush-adjacent' : ''}${visible ? '' : ' is-hidden'}`} style={panelStyle} aria-hidden={!visible}>
+      <div className="browser-panel-header app-chrome" onPointerDown={embedded ? undefined : handleHeaderPointerDown} title={embedded ? undefined : t('codeWorkspace.browserPanelDragHint')}>
+        {!embedded && mode === 'floating' ? (
+          <button type="button" className="browser-panel-drag-handle" onPointerDown={startFloatDrag} title={t('codeWorkspace.browserPanelDragHandle')} aria-label={t('codeWorkspace.browserPanelDragHandle')}>
+            <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
+        ) : null}
+        <div ref={stripRef} className="browser-panel-tab-strip">
+          {groupedTabs
+            ? groupSections.map((section) => {
+                const expanded = stripFitsAll || expandedGroupSet.has(section.id)
+                return (
+                  <Fragment key={section.id}>
+                    <BrowserPanelGroupCapsule
+                      groupId={section.id}
+                      label={section.label}
+                      count={section.tabs.length}
+                      accent={section.accent}
+                      active={section.id === group}
+                      expanded={!stripFitsAll && expandedGroupSet.has(section.id)}
+                      onClick={() => handleGroupCapsuleClick(section.id, expanded)}
+                      onContextMenu={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        const rect = event.currentTarget.getBoundingClientRect()
+                        setGroupMenu({ group: section.id, label: section.label, x: rect.left, y: rect.top })
+                        setGroupMenuArmed(false)
+                      }}
+                    />
+                    {expanded ? section.tabs.length === 0 ? stripFitsAll ? null : <span className="browser-panel-group-empty">{t('codeWorkspace.browserPanelGroupEmpty')}</span> : section.tabs.map((tab) => renderTabItem(tab)) : null}
+                  </Fragment>
+                )
+              })
+            : groupTabs.map((tab) => renderTabItem(tab))}
         </div>
-        <div className="browser-panel-header-actions">
-          <button
-            type="button"
-            className="browser-panel-icon-btn"
-            disabled={mode !== 'docked' && !canDock}
-            onClick={() => onSetMode(mode === 'docked' ? 'floating' : 'docked')}
-            title={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : canDock ? t('codeWorkspace.browserPanelDock') : t('codeWorkspace.browserPanelDockUnavailable')}
-            aria-label={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : t('codeWorkspace.browserPanelDock')}
-          >
-            {mode === 'docked' ? <PictureInPicture2 className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
-          </button>
-          <button type="button" className="browser-panel-icon-btn" onClick={onClose} title={t('codeWorkspace.browserPanelClose')} aria-label={t('codeWorkspace.browserPanelClose')}>
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        {newTabButton}
+        {groupedTabs ? (
+          <div ref={measureRef} className="browser-panel-group-measure" aria-hidden="true">
+            {groupSections.map((section) => (
+              <Fragment key={section.id}>
+                <BrowserPanelGroupCapsule label={section.label} count={section.tabs.length} accent={section.accent} />
+                {section.tabs.map((tab) => renderTabItem(tab))}
+              </Fragment>
+            ))}
+          </div>
+        ) : null}
+        {embedded ? null : (
+          <div className="browser-panel-header-actions">
+            <button
+              type="button"
+              className="browser-panel-icon-btn"
+              disabled={mode !== 'docked' && !canDock}
+              onClick={() => onSetMode?.(mode === 'docked' ? 'floating' : 'docked')}
+              title={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : canDock ? t('codeWorkspace.browserPanelDock') : t('codeWorkspace.browserPanelDockUnavailable')}
+              aria-label={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : t('codeWorkspace.browserPanelDock')}
+            >
+              {mode === 'docked' ? <PictureInPicture2 className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
+            </button>
+            <button type="button" className="browser-panel-icon-btn" onClick={onClose} title={t('codeWorkspace.browserPanelClose')} aria-label={t('codeWorkspace.browserPanelClose')}>
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="browser-panel-toolbar" data-no-drag="true">
@@ -478,6 +921,7 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
           <RotateCw className="h-3.5 w-3.5" />
         </button>
         <div className="browser-panel-address">
+          {loading ? <Loader2 className="browser-panel-address-spinner h-3 w-3 animate-spin" aria-hidden="true" /> : null}
           <input
             type="text"
             className="browser-panel-address-input"
@@ -518,19 +962,27 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
               <Plus className="h-3.5 w-3.5" />
               {t('codeWorkspace.browserPanelNewTab')}
             </button>
-            <BrowserPanelHistoryList entries={history} onOpen={openUrl} onRemove={removeHistoryEntry} />
+            <BrowserPanelHistoryList entries={history} onOpen={(entry) => openUrl(entry, { allowFile: true })} onRemove={removeHistoryEntry} />
+          </div>
+        ) : groupTabs.length === 0 ? (
+          <div className="browser-panel-empty">
+            <Globe className="h-5 w-5" aria-hidden="true" />
+            <p className="browser-panel-empty-title">{t('codeWorkspace.browserPanelGroupEmpty')}</p>
+            <button type="button" className="quiet-control inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]" onClick={() => setGroup('user')}>
+              {t('codeWorkspace.browserPanelGroupUser')}
+            </button>
           </div>
         ) : (
-          tabs.map((tab) =>
+          groupTabs.map((tab) =>
             tab.url ? (
-              <BrowserPanelGuest key={tab.id} tabId={tab.id} url={tab.url} active={tab.id === activeTab?.id} navCommand={navCommands[tab.id] ?? null} onRegister={handleRegister} onNavigate={handleNavigate} onTitle={handleTitle} onNavigateState={handleNavigateState} onGuestGesture={handleGuestGesture} />
+              <BrowserPanelGuest key={tab.id} tabId={tab.id} active={tab.id === activeTab?.id} viewState={viewStates[tab.id]} onRetry={handleRetry} />
             ) : (
               <div key={tab.id} className={`browser-panel-guest${tab.id === activeTab?.id ? ' is-active' : ' is-inactive'}`}>
                 <div className="browser-panel-empty">
                   <Globe className="h-5 w-5" aria-hidden="true" />
                   <p className="browser-panel-empty-title">{t('codeWorkspace.browserPanelEmptyTitle')}</p>
                   <p className="browser-panel-empty-hint">{t('codeWorkspace.browserPanelEmptyHint')}</p>
-                  <BrowserPanelHistoryList entries={history} onOpen={openUrl} onRemove={removeHistoryEntry} />
+                  <BrowserPanelHistoryList entries={history} onOpen={(entry) => openUrl(entry, { allowFile: true })} onRemove={removeHistoryEntry} />
                 </div>
               </div>
             ),
@@ -538,19 +990,48 @@ export function BrowserPanel({ projectId, visible, mode, dockWidth, floatRect, d
         )}
       </div>
 
-      {mode === 'docked' ? (
+      {embedded ? null : mode === 'docked' ? (
         <div className="browser-panel-dock-resize" onPointerDown={startDockResize}>
           <div className="browser-panel-dock-resize-line" />
         </div>
       ) : (
-        <>
-          {FLOAT_RESIZE_EDGES.map((edge) => (
-            <div key={edge} className="browser-panel-float-resize" style={edgeStyle(edge)} onPointerDown={startFloatResize(edge)} />
-          ))}
-        </>
+        FLOAT_RESIZE_EDGES.map((edge) => <div key={edge} className="browser-panel-float-resize" style={edgeStyle(edge)} onPointerDown={startFloatResize(edge)} />)
       )}
 
-      {menuPosition && <ContextCascader x={menuPosition.x} y={menuPosition.y} layout="grouped" sections={menuSections} onClose={() => setMenuPosition(null)} />}
+      {groupMenu ? (
+        <ContextCascader
+          x={groupMenu.x}
+          y={groupMenu.y}
+          layout="grouped"
+          fitHeight
+          onClose={() => setGroupMenu(null)}
+          sections={[
+            {
+              id: 'browser-panel-group',
+              label: groupMenu.label,
+              items: [
+                {
+                  id: 'close-all-tabs',
+                  label: groupMenuArmed ? t('codeWorkspace.browserPanelCloseAllTabsConfirm') : t('codeWorkspace.browserPanelCloseAllTabs'),
+                  icon: <X className="h-3.5 w-3.5" />,
+                  count: String(groupMenuTabCount),
+                  danger: groupMenuArmed,
+                  keepOpenOnSelect: !groupMenuArmed,
+                  disabled: groupMenuTabCount === 0,
+                  onSelect: () => {
+                    if (!groupMenuArmed) {
+                      setGroupMenuArmed(true)
+                      return
+                    }
+                    closeGroupTabs(groupMenu.group)
+                    setGroupMenu(null)
+                  },
+                },
+              ],
+            },
+          ]}
+        />
+      ) : null}
     </div>
   )
 }
