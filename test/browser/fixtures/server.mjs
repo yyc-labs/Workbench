@@ -125,6 +125,24 @@ document.getElementById('dl').addEventListener('click', () => { location.href = 
 
 const cspPage = page('CSP Fixture', '<h1>CSP Fixture</h1><textarea id="note" rows="3" cols="40">csp textarea</textarea>')
 
+/**
+ * 零高度根容器 + fixed 布局（chat.deepseek.com 这类应用的典型形态）。
+ * 回归：早期快照在 body 处就被 `height > 1` 门控挡掉，返回 0 个 ref。
+ */
+const zeroRootPage = page(
+  'Zero Root Fixture',
+  `<style>
+html, body { margin: 0; height: 0; overflow: hidden; }
+#app { position: fixed; inset: 0; overflow: auto; }
+</style>
+<div id="app">
+  <h1>Zero Root Fixture</h1>
+  <textarea id="note" rows="2" cols="30" placeholder="给 fixture 发消息"></textarea>
+  <button id="send">Send</button>
+  <div id="reply"></div>
+</div>`,
+)
+
 const indexPage = page(
   'Browser Fixture',
   `<h1>Browser Fixture</h1>
@@ -138,6 +156,7 @@ const indexPage = page(
   <li><a href="/ws-page">/ws-page</a> (WebSocket frames)</li>
   <li><a href="/download-page">/download-page</a> · <a href="/huge-page">/huge-page</a></li>
   <li><a href="/csp">/csp</a> (style-src 'self')</li>
+  <li><a href="/zero-root">/zero-root</a> (body height:0 + fixed layout)</li>
 </ul>`,
 )
 
@@ -155,6 +174,7 @@ const server = createServer((req, res) => {
   if (route === '/ws-page') return html(res, wsPage)
   if (route === '/download-page') return html(res, downloadPage)
   if (route === '/huge-page') return html(res, hugePage)
+  if (route === '/zero-root') return html(res, zeroRootPage)
   if (route === '/csp') {
     return html(res, cspPage, {
       'content-security-policy': "default-src 'self'; style-src 'self'; script-src 'self' 'unsafe-inline'",
@@ -176,7 +196,10 @@ const server = createServer((req, res) => {
   }
   if (route === '/slow') {
     res.writeHead(200, { 'content-type': 'application/json', ...NO_STORE })
-    setTimeout(() => res.end(JSON.stringify({ ok: true })), 3000)
+    // 先 flush 响应头和一段 body：模拟“响应已到、body 慢”，覆盖 STREAM_GRACE 排除分支。
+    res.flushHeaders()
+    res.write('{"ok":')
+    setTimeout(() => res.end('true}'), 3000)
     return
   }
   if (route === '/api-status') {

@@ -188,6 +188,8 @@ export interface LocalAgentQueuedMessage {
   prompt: string
   attachments?: LocalAgentImageAttachment[]
   files?: LocalAgentFileAttachment[]
+  /** 浏览器标签 / 网页标注等上下文备注：只进模型提示。 */
+  contextNotes?: import('../../shared/localAgent/types').LocalAgentContextNote[]
   createdAt: number
   /** 自动派发失败的原因；非空时暂停自动重试，等用户处理。 */
   error?: string
@@ -271,6 +273,26 @@ export interface AppState {
   browserPanelGroup: BrowserPanelGroup
   /** 各标签的视图运行态（地址/标题/前进后退/加载状态），由主进程事件回填。 */
   browserPanelViewStates: Record<string, BrowserPanelViewState>
+  /** 「聚焦」跟随的会话：Agent 在该会话的标签上操作时，面板自动切到对应标签；用户手动切页即取消。 */
+  browserPanelFocusThreadId: string | null
+  /** 网页标注：按标签分组的标注列表（会话级，不落盘）。 */
+  browserPanelAnnotations: Record<string, import('../../shared/browserPanel/annotation').BrowserPanelAnnotation[]>
+  /** 正在标注模式的标签：null 表示没在标注。 */
+  browserPanelAnnotatingTabId: string | null
+  /** 页面里采集到一条标注（主进程事件回填）或列表操作。 */
+  addBrowserPanelAnnotation: (annotation: import('../../shared/browserPanel/annotation').BrowserPanelAnnotation) => void
+  removeBrowserPanelAnnotation: (tabId: string, annotationId: string) => void
+  /** 主进程改了一条标注（页内气泡里改备注）：用新对象覆盖本地镜像。 */
+  updateBrowserPanelAnnotation: (annotation: import('../../shared/browserPanel/annotation').BrowserPanelAnnotation) => void
+  /** 只改本地列表（主进程已经删了，例如另一个窗口删的）：不再回打 IPC，避免死循环。 */
+  dropBrowserPanelAnnotation: (tabId: string, annotationId: string) => void
+  clearBrowserPanelAnnotations: (tabId: string) => void
+  setBrowserPanelAnnotatingTabId: (tabId: string | null) => void
+  /** 开启聚焦跟随（通常由浏览器条上的「聚焦」触发），tabId 给出时立即切到该标签。 */
+  startBrowserPanelFocus: (threadId: string, tabId?: string | null) => void
+  stopBrowserPanelFocus: () => void
+  /** Agent 操作标签（主进程广播）：按当前聚焦会话决定是否跟随切换。 */
+  applyBrowserPanelAgentActivity: (activity: { tabId: string; threadId?: string }) => void
   toggleBrowserPanel: () => void
   setBrowserPanelVisible: (visible: boolean) => void
   /** 卡片窗开关（主进程广播）：打开时收应用内面板，关闭时按参数/原状态恢复。 */

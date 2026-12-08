@@ -1,15 +1,17 @@
 import { ArrowLeft, Camera, FilePlus2, Maximize2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
-import { Tooltip } from '../../components/ui/tooltip'
 import { FileIcon } from '../../components/FileIcon'
+import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { endProjectPathDrag, writeProjectPathsToDataTransfer } from '../code/code.treeDrag'
 import { RequirementFilePreview } from '../requirements/RequirementFilePreview'
 import { ToolbarPopover } from '../sessions/ToolbarPopover'
 import { AgentFileCard } from './AgentFileCard'
 import { AgentImageLightbox } from './AgentImageLightbox'
+import { AgentPreviewFontMenu } from './AgentPreviewFontMenu'
 import { formatAgentMessageTime } from './agent.ui'
+import { useAgentPreviewFont } from './agentPreviewFont'
 import { type AggregatedSessionChange, aggregateSessionChanges } from './agentRail.changes'
 import { type AgentImageOutput, collectSessionImageOutputs } from './agentRail.images'
 
@@ -159,6 +161,7 @@ type AgentOutputDetailProps = {
 /** 产出详情（整栏钻取）：直接预览新建文件内容。 */
 export function AgentOutputDetail({ projectId, projectPath, selected, onBack }: AgentOutputDetailProps) {
   const { t } = useI18n()
+  const previewFontControls = useAgentPreviewFont()
 
   return (
     <section className="flex h-full min-h-0 flex-col">
@@ -184,7 +187,7 @@ export function AgentOutputDetail({ projectId, projectPath, selected, onBack }: 
           {selected.path}
         </span>
       </div>
-      <div className="min-h-0 flex-1 px-2 pb-2">
+      <div className="min-h-0 flex-1 px-2 pb-2" onContextMenuCapture={previewFontControls.handleContextMenuCapture}>
         {selected.scope === 'absolute' ? (
           <p className="flex h-full items-center justify-center px-6 text-center text-[11px] leading-relaxed text-[color:var(--color-muted-foreground)]">{t('localAgent.rail.externalOutputHint')}</p>
         ) : (
@@ -193,6 +196,7 @@ export function AgentOutputDetail({ projectId, projectPath, selected, onBack }: 
             projectId={projectId}
             projectPath={projectPath}
             relativePath={selected.path}
+            previewFont={previewFontControls.previewFont}
             onRevealFolder={(relativePath) => {
               void window.electronAPI.revealProjectFileInFileManager(projectPath, relativePath)
             }}
@@ -203,6 +207,20 @@ export function AgentOutputDetail({ projectId, projectPath, selected, onBack }: 
           />
         )}
       </div>
+
+      {previewFontControls.menu ? (
+        <AgentPreviewFontMenu
+          x={previewFontControls.menu.x}
+          y={previewFontControls.menu.y}
+          showMarkdown={previewFontControls.menu.showMarkdown}
+          scrollRoot={previewFontControls.menu.scrollRoot}
+          markdownSize={previewFontControls.steps.markdownSize}
+          sourceSize={previewFontControls.steps.sourceSize}
+          onMarkdownStep={previewFontControls.steps.onMarkdownStep}
+          onSourceStep={previewFontControls.steps.onSourceStep}
+          onClose={previewFontControls.closeMenu}
+        />
+      ) : null}
     </section>
   )
 }

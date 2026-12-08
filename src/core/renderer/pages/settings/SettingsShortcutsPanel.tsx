@@ -253,6 +253,12 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
           descriptionKey: 'settings.shortcuts.items.globalBrowserCard.description',
         },
         {
+          id: 'global-browser-card-reset',
+          trigger: 'Ctrl+Alt+Win+R / ⌃⌥⌘R',
+          titleKey: 'settings.shortcuts.items.globalBrowserCardReset.title',
+          descriptionKey: 'settings.shortcuts.items.globalBrowserCardReset.description',
+        },
+        {
           id: 'global-recent',
           trigger: 'Ctrl/Cmd+Shift+P',
           titleKey: 'settings.shortcuts.items.globalRecent.title',
@@ -457,6 +463,12 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
           trigger: t('settings.shortcuts.gestureTriggers.projectHeader'),
           titleKey: 'settings.shortcuts.items.gestureProjectHeader.title',
           descriptionKey: 'settings.shortcuts.items.gestureProjectHeader.description',
+        },
+        {
+          id: 'gesture-browser-card-reset',
+          trigger: t('settings.shortcuts.gestureTriggers.browserCardReset'),
+          titleKey: 'settings.shortcuts.items.gestureBrowserCardReset.title',
+          descriptionKey: 'settings.shortcuts.items.gestureBrowserCardReset.description',
         },
       ],
     },

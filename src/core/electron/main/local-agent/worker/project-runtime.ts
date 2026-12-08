@@ -75,7 +75,8 @@ function failureErrorCode(error: unknown): LocalAgentErrorCode | undefined {
   if (error.kind === 'network') return 'network'
   if (error.kind === 'timeout') return 'timeout'
   if (error.kind === 'aborted') return undefined
-  if (error.status === 401 || error.status === 403) return 'auth'
+  // 阿里云百炼 Endpoint.AccessDenied：模型快照下线或 workspace 端点不再提供服务，不是 Key 问题。
+  if (error.status === 401 || error.status === 403) return /endpoint access denied|endpoint\.accessdenied/i.test(error.message) ? 'endpoint-unavailable' : 'auth'
   if (error.status === 429) return 'rate-limit'
   if (typeof error.status === 'number' && error.status >= 500) return 'server'
   return 'http'
@@ -140,7 +141,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
 
   async function start(request: LocalAgentWorkerStartRequest): Promise<{ ok: true; runId: string; threadId: string } | { ok: false; error: string }> {
     const prompt = request.prompt.trim()
-    if (!prompt && !request.attachments?.length && !request.files?.length) return { ok: false, error: 'Prompt is required.' }
+    if (!prompt && !request.attachments?.length && !request.files?.length && !request.contextNotes?.length) return { ok: false, error: 'Prompt is required.' }
     if (prompt.length > MAX_PROMPT_CHARS) return { ok: false, error: `Prompt is longer than ${MAX_PROMPT_CHARS} characters.` }
     const model: LocalAgentModelConfig = request.model
     if (!model.baseUrl.trim() || !model.model.trim()) return { ok: false, error: 'Model base URL or model name is missing.' }
@@ -226,6 +227,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       at: Date.now(),
       ...(request.attachments?.length ? { attachments: request.attachments } : {}),
       ...(request.files?.length ? { files: request.files } : {}),
+      // 备注正文不进 content：气泡只回看「引用了哪个标签」，模型侧提示另走 buildUserContextNotes。
+      ...(request.contextNotes?.length ? { contextNotes: request.contextNotes } : {}),
     }
     run.messages.push(userMessage)
     await repository.saveMessages(projectId, runId, run.messages)
@@ -802,6 +805,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         revertNotice: request.revertNotice,
         userAttachments: request.attachments,
         userFiles: request.files,
+        userContextNotes: request.contextNotes,
         imageTokenEstimate: request.imageTokenEstimate,
         getMaxImagesPerRun: () => run.maxImagesPerRun,
         shellLabel,
@@ -886,10 +890,11 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     const clean = input.text.trim()
     const attachments = Array.isArray(input.attachments) ? input.attachments : []
     const files = Array.isArray(input.files) ? input.files : []
-    if (!clean && attachments.length === 0 && files.length === 0) return { accepted: false, reason: 'invalid' }
+    const contextNotes = Array.isArray(input.contextNotes) ? input.contextNotes : []
+    if (!clean && attachments.length === 0 && files.length === 0 && contextNotes.length === 0) return { accepted: false, reason: 'invalid' }
     if (clean.length > 8_000) return { accepted: false, reason: 'invalid' }
     if (!input.messageId) return { accepted: false, reason: 'invalid' }
-    run.interjections.push({ messageId: input.messageId, text: clean, attachments, files })
+    run.interjections.push({ messageId: input.messageId, text: clean, attachments, files, ...(contextNotes.length ? { contextNotes } : {}) })
     void repository.appendJournal(projectId, run.summary.id, 'run.steer', { length: clean.length, images: attachments.length, files: files.length, phase: run.phase }).catch(() => undefined)
     return { accepted: true }
   }

@@ -10,6 +10,11 @@ export const GLOBAL_YWORKBENCH_HELP_SHORTCUT_ACCELERATOR = 'CommandOrControl+Shi
  * globalShortcut 不支持「纯修饰键」组合，所以固定补一个主键 Space。
  */
 export const GLOBAL_BROWSER_CARD_SHORTCUT_ACCELERATOR = 'Control+Alt+Super+Space'
+/**
+ * 顶层浏览器卡片复位：与唤起键同一组修饰键（Ctrl+Alt+Win+R / ⌃⌥⌘R）。
+ * 卡片窗盖在网页上时键盘焦点通常在访客页里，所以必须走系统级注册；窗口没开时是空操作。
+ */
+export const GLOBAL_BROWSER_CARD_RESET_SHORTCUT_ACCELERATOR = 'Control+Alt+Super+R'
 
 function registerGlobalShortcut(accelerator: string, action: () => void): void {
   const registered = globalShortcut.register(accelerator, action)
@@ -21,13 +26,14 @@ function registerGlobalShortcut(accelerator: string, action: () => void): void {
 // 浮动终端开关不注册系统级 globalShortcut：改为 renderer 应用内 keydown 监听（见 AppGlobalEffects），
 // 避免劫持系统级 Ctrl+J（浏览器等其他应用也在用）。
 
-export function registerGlobalShortcuts(onHomeShortcut: () => void, onThemeShortcut: () => void, onTranscriptCaptureShortcut: () => void, onBrowserScreenshotShortcut: () => void, onYworkbenchHelpShortcut: () => void, onBrowserCardShortcut: () => void): void {
+export function registerGlobalShortcuts(onHomeShortcut: () => void, onThemeShortcut: () => void, onTranscriptCaptureShortcut: () => void, onBrowserScreenshotShortcut: () => void, onYworkbenchHelpShortcut: () => void, onBrowserCardShortcut: () => void, onBrowserCardResetShortcut: () => void): void {
   registerGlobalShortcut(GLOBAL_HOME_SHORTCUT_ACCELERATOR, onHomeShortcut)
   registerGlobalShortcut(GLOBAL_THEME_SHORTCUT_ACCELERATOR, onThemeShortcut)
   registerGlobalShortcut(GLOBAL_TRANSCRIPT_CAPTURE_SHORTCUT_ACCELERATOR, onTranscriptCaptureShortcut)
   registerGlobalShortcut(GLOBAL_BROWSER_SCREENSHOT_SHORTCUT_ACCELERATOR, onBrowserScreenshotShortcut)
   registerGlobalShortcut(GLOBAL_YWORKBENCH_HELP_SHORTCUT_ACCELERATOR, onYworkbenchHelpShortcut)
   registerGlobalShortcut(GLOBAL_BROWSER_CARD_SHORTCUT_ACCELERATOR, onBrowserCardShortcut)
+  registerGlobalShortcut(GLOBAL_BROWSER_CARD_RESET_SHORTCUT_ACCELERATOR, onBrowserCardResetShortcut)
 }
 
 export function unregisterGlobalShortcuts(): void {
@@ -37,4 +43,5 @@ export function unregisterGlobalShortcuts(): void {
   globalShortcut.unregister(GLOBAL_BROWSER_SCREENSHOT_SHORTCUT_ACCELERATOR)
   globalShortcut.unregister(GLOBAL_YWORKBENCH_HELP_SHORTCUT_ACCELERATOR)
   globalShortcut.unregister(GLOBAL_BROWSER_CARD_SHORTCUT_ACCELERATOR)
+  globalShortcut.unregister(GLOBAL_BROWSER_CARD_RESET_SHORTCUT_ACCELERATOR)
 }

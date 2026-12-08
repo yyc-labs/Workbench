@@ -67,7 +67,9 @@ export class WebSocketQuietCondition implements WaitConditionInstance {
     const activity = ctx.activity.snapshot()
     const lastFrame = Math.max(sinceOrStart(activity.lastWebsocketFrameAt, activity.bufferSince), ctx.waitStartedAt)
     const quietForMs = ctx.now - lastFrame
-    const matched = activity.websocketOpenCount === 0 || quietForMs >= this.quietMs
+    // 关闭后不再有帧，但仍按声明的 quietMs 计时：与手册“关闭后约 quietMs 满足”一致，
+    // 也避免页面尚未建立连接时被瞬间判为安静。
+    const matched = quietForMs >= this.quietMs
     return { matched, satisfiable: true, observed: { websocket: { openCount: activity.websocketOpenCount, quietForMs } } }
   }
 }

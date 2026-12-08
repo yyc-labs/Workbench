@@ -25,6 +25,24 @@ if (browserTabId) {
   } catch {
     // 页面已自行占用该键时忽略：映射校验会在主进程侧兜底拒绝。
   }
+  // 网页标注浮层（主进程注入的页面脚本）→ 主进程的唯一出口：
+  // 只暴露「上报一条新标注」「改已有标注的备注」和「用户退出」，不暴露任何通用 IPC。
+  try {
+    contextBridge.exposeInMainWorld('__wbBrowserAnnotation', {
+      submit: (payload: unknown) => {
+        ipcRenderer.send('browser-panel:annotation-submit', payload)
+      },
+      // 编号气泡里改备注：只允许改已有标注的文案，不新建、不删。
+      update: (payload: unknown) => {
+        ipcRenderer.send('browser-panel:annotation-update', payload)
+      },
+      cancel: () => {
+        ipcRenderer.send('browser-panel:annotation-cancel', {})
+      },
+    })
+  } catch {
+    // 页面占用同名键时放弃：标注功能不可用，浏览与手势不受影响。
+  }
 } else {
   installGuestGestureRelay({
     sendMouse: (message) => ipcRenderer.sendToHost('preview:mouse-gesture', { type: 'preview:mouse-gesture', ...message }),

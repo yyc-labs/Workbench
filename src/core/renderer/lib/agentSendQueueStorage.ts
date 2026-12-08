@@ -1,4 +1,4 @@
-import type { LocalAgentFileAttachment, LocalAgentImageAttachment } from '../../shared/localAgent/types'
+import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment } from '../../shared/localAgent/types'
 import type { LocalAgentQueuedMessage } from '../stores/appStore.types'
 import { AGENT_DEMO_QUEUE_KEY } from './agentDemo'
 
@@ -65,12 +65,27 @@ function sanitizeFileAttachments(value: unknown): LocalAgentFileAttachment[] | u
   return items.length > 0 ? items : undefined
 }
 
+/** 上下文备注（浏览器标签 / 网页标注）：纯文本，随队列一起落盘，刷新后仍能看向同一张标签。 */
+function sanitizeContextNotes(value: unknown): LocalAgentContextNote[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const notes: LocalAgentContextNote[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue
+    const item = entry as Partial<LocalAgentContextNote>
+    if (typeof item.id !== 'string' || typeof item.title !== 'string' || typeof item.text !== 'string') continue
+    const kind = item.kind === 'browser-tab' || item.kind === 'browser-annotation' ? item.kind : 'other'
+    notes.push({ id: item.id, kind, title: item.title.slice(0, 200), text: item.text.slice(0, 4_000) })
+  }
+  return notes.length > 0 ? notes : undefined
+}
+
 function sanitizeQueuedMessage(value: unknown): LocalAgentQueuedMessage | null {
   if (!value || typeof value !== 'object') return null
   const item = value as Partial<LocalAgentQueuedMessage>
   if (typeof item.id !== 'string' || typeof item.projectId !== 'string' || typeof item.threadId !== 'string' || typeof item.modelId !== 'string' || typeof item.prompt !== 'string' || typeof item.createdAt !== 'number') return null
   const attachments = sanitizeImageAttachments(item.attachments)
   const files = sanitizeFileAttachments(item.files)
+  const contextNotes = sanitizeContextNotes(item.contextNotes)
   return {
     id: item.id,
     projectId: item.projectId,
@@ -81,6 +96,7 @@ function sanitizeQueuedMessage(value: unknown): LocalAgentQueuedMessage | null {
     ...(typeof item.error === 'string' ? { error: item.error } : {}),
     ...(attachments ? { attachments } : {}),
     ...(files ? { files } : {}),
+    ...(contextNotes ? { contextNotes } : {}),
   }
 }
 
@@ -135,9 +151,10 @@ function buildSnapshot(queue: Record<string, LocalAgentQueuedMessage[]>, keepIma
       }
       const imagesDropped = (item.attachments?.length ?? 0) > 0 && attachments.length === 0
       const files = item.files?.length ? item.files : undefined
+      const contextNotes = item.contextNotes?.length ? item.contextNotes : undefined
       // 纯图片消息的图片放不进存储时不落盘，避免刷新后变成空消息被误发。
-      if (!item.prompt.trim() && imagesDropped && !files) continue
-      items.push({ ...item, attachments: attachments.length > 0 ? attachments : undefined, files, sending: undefined, sendingAt: undefined, steerMessageId: undefined })
+      if (!item.prompt.trim() && imagesDropped && !files && !contextNotes) continue
+      items.push({ ...item, attachments: attachments.length > 0 ? attachments : undefined, files, contextNotes, sending: undefined, sendingAt: undefined, steerMessageId: undefined })
     }
     if (items.length > 0) stored[key] = items
   }

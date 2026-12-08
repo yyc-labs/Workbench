@@ -100,7 +100,6 @@ export function SettingsLocalAgentPanel() {
   const [deleteTarget, setDeleteTarget] = useState<LocalAgentModelConfig | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [compressionThreshold, setCompressionThreshold] = useState(String(config.compression.thresholdPercent))
-  const [compressionKeep, setCompressionKeep] = useState(String(config.compression.keepPercent))
   const [maxGlobal, setMaxGlobal] = useState(String(config.maxGlobalConcurrentRuns))
   const [maxSubagentDepth, setMaxSubagentDepth] = useState(String(config.maxSubagentDepth))
   const [imageTokens, setImageTokens] = useState(String(config.imageTokenEstimate))
@@ -121,10 +120,6 @@ export function SettingsLocalAgentPanel() {
   useEffect(() => {
     setCompressionThreshold(String(config.compression.thresholdPercent))
   }, [config.compression.thresholdPercent])
-
-  useEffect(() => {
-    setCompressionKeep(String(config.compression.keepPercent))
-  }, [config.compression.keepPercent])
 
   useEffect(() => {
     setMaxGlobal(String(config.maxGlobalConcurrentRuns))
@@ -251,12 +246,6 @@ export function SettingsLocalAgentPanel() {
     const value = Math.min(95, Math.max(50, Math.trunc(Number(compressionThreshold) || config.compression.thresholdPercent)))
     setCompressionThreshold(String(value))
     if (value !== config.compression.thresholdPercent) await persistCompression({ thresholdPercent: value })
-  }
-
-  const commitCompressionKeep = async () => {
-    const value = Math.min(50, Math.max(5, Math.trunc(Number(compressionKeep) || config.compression.keepPercent)))
-    setCompressionKeep(String(value))
-    if (value !== config.compression.keepPercent) await persistCompression({ keepPercent: value })
   }
 
   const handleToggleAgentEnabled = async (enabled: boolean) => {
@@ -809,26 +798,6 @@ export function SettingsLocalAgentPanel() {
               }}
             />
             <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.compressionThresholdHint')}</span>
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.compressionKeep')}</span>
-            <Input
-              type="number"
-              min={5}
-              max={50}
-              value={compressionKeep}
-              onChange={(event) => setCompressionKeep(event.target.value)}
-              onBlur={() => {
-                void commitCompressionKeep()
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  void commitCompressionKeep()
-                }
-              }}
-            />
-            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.compressionKeepHint')}</span>
           </label>
           <div>
             <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.compressionAuto')}</span>

@@ -624,3 +624,401 @@
   background: var(--color-accent);
   color: var(--color-foreground);
 }
+
+/* ── 网页标注：头部按钮、标注计数胶囊与标注列表卡片 ── */
+
+/* 标注态：主色淡底 + 呼吸光圈，鼠标换成「记号笔」光标（与页面内浮层一致）。 */
+.browser-panel-annotate-btn {
+  position: relative;
+  cursor:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'><path d='M5 24 L19 4 L23 7 L9 26 Z' fill='%233b82f6' fill-opacity='0.9' stroke='%23ffffff' stroke-width='1.4' stroke-linejoin='round'/><circle cx='5' cy='24' r='2' fill='%23ffffff'/></svg>") 4 24,
+    pointer;
+}
+
+.browser-panel-annotate-btn.is-annotating {
+  background: color-mix(in srgb, var(--color-primary) 16%, transparent);
+  color: var(--color-primary);
+  cursor: crosshair;
+}
+
+.browser-panel-annotate-btn.is-annotating::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 45%, transparent);
+  animation: browser-annotate-pulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes browser-annotate-pulse {
+  0% {
+    transform: scale(0.82);
+    opacity: 0.9;
+  }
+  70% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+}
+
+/* 标注计数胶囊：颜色只用主色描边，不抢标签条的视觉重心。 */
+.browser-panel-annotation-pill {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 4px;
+  height: 22px;
+  margin: 0 2px;
+  padding: 0 8px 0 4px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 26%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  color: var(--color-primary);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.16s ease,
+    border-color 0.16s ease;
+}
+
+.browser-panel-annotation-pill:hover,
+.browser-panel-annotation-pill.is-open {
+  transform: translateY(-0.5px);
+  background: color-mix(in srgb, var(--color-primary) 16%, transparent);
+  border-color: color-mix(in srgb, var(--color-primary) 40%, transparent);
+}
+
+.browser-panel-annotation-pill-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary) 18%, transparent);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.browser-panel-annotation-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 56px;
+}
+
+/* 标注列表：popover 质感（半透明 + 模糊），从按钮下方轻轻升起。 */
+.browser-annotation-tray {
+  position: fixed;
+  z-index: 10020;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--color-popover);
+  backdrop-filter: blur(16px) saturate(1.05);
+  box-shadow: var(--shadow-popover);
+  animation: browser-annotation-tray-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes browser-annotation-tray-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.browser-annotation-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 8px 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.browser-annotation-tray-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.browser-annotation-tray-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--color-muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.browser-annotation-tray-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.browser-annotation-send-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  color: var(--color-primary);
+  font-size: 10.5px;
+  font-weight: 500;
+  transition:
+    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.14s ease;
+}
+
+.browser-annotation-send-all:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-primary) 18%, transparent);
+  transform: translateY(-0.5px);
+}
+
+.browser-annotation-send-all:disabled {
+  opacity: 0.45;
+}
+
+.browser-annotation-tray-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding: 6px;
+  scrollbar-width: thin;
+}
+
+.browser-annotation-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  transition: background-color 0.15s ease;
+  animation: browser-annotation-item-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation-delay: calc(var(--annotation-index, 0) * 26ms);
+}
+
+.browser-annotation-item:hover {
+  background: color-mix(in srgb, var(--color-accent) 60%, transparent);
+}
+
+@keyframes browser-annotation-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.browser-annotation-item-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary) 14%, transparent);
+  color: var(--color-primary);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.browser-annotation-item-body {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.browser-annotation-item-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--color-foreground);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.browser-annotation-item-selector {
+  display: block;
+  overflow: hidden;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 9.5px;
+  color: var(--color-muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-annotation-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.browser-annotation-item-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  color: var(--color-muted-foreground);
+  font-size: 10px;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.browser-annotation-item-actions button:hover {
+  background: var(--color-accent);
+  color: var(--color-foreground);
+}
+
+.browser-annotation-item-actions button.is-danger:hover {
+  color: var(--color-danger, #dc2626);
+}
+
+.browser-annotation-tray-hint {
+  margin: 0;
+  padding: 6px 12px 9px;
+  border-top: 1px solid var(--color-border);
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--color-muted-foreground);
+}
+
+/* 标签可以拖进输入框：按住即可拖，拖动期间给一点浮起反馈。 */
+.browser-panel-tab[draggable="true"] {
+  cursor: grab;
+}
+
+.browser-panel-tab[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+/* ── Agent 输入框里的浏览器上下文 chip（标签页 / 网页标注） ── */
+.agent-context-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 22%, var(--color-border));
+  background: color-mix(in srgb, var(--color-primary) 7%, var(--color-card));
+  color: var(--color-foreground);
+  font-size: 11px;
+  animation: agent-context-chip-in 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.16s ease,
+    background-color 0.16s ease;
+}
+
+.agent-context-chip:hover {
+  transform: translateY(-0.5px);
+  border-color: color-mix(in srgb, var(--color-primary) 38%, var(--color-border));
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-card));
+}
+
+@keyframes agent-context-chip-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.agent-context-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 可点的上下文 chip（浏览器标签）：整块内容是点击区域，悬停给一点主色反馈。 */
+.agent-context-chip-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.agent-context-chip.is-actionable:hover {
+  border-color: color-mix(in srgb, var(--color-primary) 48%, var(--color-border));
+  background: color-mix(in srgb, var(--color-primary) 13%, var(--color-card));
+}
+
+.agent-context-chip-open:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-primary) 45%, transparent);
+  outline-offset: 2px;
+  border-radius: 999px;
+}
+
+.agent-context-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  color: var(--color-muted-foreground);
+  opacity: 0;
+  transition:
+    opacity 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.agent-context-chip:hover .agent-context-chip-remove,
+.agent-context-chip-remove:focus-visible {
+  opacity: 1;
+}
+
+.agent-context-chip-remove:hover {
+  background: var(--color-accent);
+  color: var(--color-foreground);
+}

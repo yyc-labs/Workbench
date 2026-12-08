@@ -26,7 +26,7 @@ import { runWait } from './wait/manager'
 import { PageActivityTracker } from './wait/page-activity'
 import { createWaitPage } from './wait/page-adapter'
 import { normalizeWaitInput } from './wait/schema'
-import { createTargetResolver } from './wait/target-resolver'
+import { createTargetResolver, TargetResolveError } from './wait/target-resolver'
 import type { BrowserActionMarker, BrowserWaitInput, BrowserWaitResult, WaitTarget } from './wait/types'
 
 const NAVIGATION_TIMEOUT_MS = 30_000
@@ -418,8 +418,9 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       }
       case 'tab-navigated': {
         const record = deps.panel.getRecord(event.tabId)
-        if (record?.owner !== 'agent') return
+        // 用户标签只在“已经批准过样式”时才重插（reapply 内部会再判一次）；其余导航逻辑仍只服务 Agent 标签。
         void injector.reapply(event.tabId)
+        if (record?.owner !== 'agent') return
         const page = pageByTabId.get(event.tabId)
         if (page) evaluator.resetPage(page)
         return
@@ -484,12 +485,18 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   async function runAction(input: BrowserAgentToolInput, options: { tabId?: string; createUrl?: string }, action: (ctx: PageContext) => Promise<BrowserToolOutcome>): Promise<BrowserToolOutcome> {
     const startedAt = Date.now()
     const ctx = await getPageForTool(input, options.tabId, { createUrl: options.createUrl })
-    await ensureRunnable(ctx.record)
-    // 动作前先挂上活动追踪：避免点击/导航后才建 Tracker 错过早期请求与弹窗。
-    await trackerForPage(ctx.record, ctx.page).catch(() => undefined)
+    const agentTab = ctx.record.owner === 'agent'
+    // 用户自己开的标签不由运行宿主托管，ensureRunnable 的宿主健康闸对它没有意义（必报 PAGE_CLOSED）。
+    // 访问权限已在 getPageForTool → assertTabAccess 里判过：ask 档弹审批，拒绝则 TAB_ACCESS_DENIED。
+    if (agentTab) {
+      await ensureRunnable(ctx.record)
+      // 动作前先挂上活动追踪：避免点击/导航后才建 Tracker 错过早期请求与弹窗。
+      await trackerForPage(ctx.record, ctx.page).catch(() => undefined)
+    }
     try {
       const outcome = await action(ctx)
-      await guardPage(ctx.page, input.projectPath)
+      // 用户标签是用户自己的页面：不回退它的导航，也不按 Agent 的 URL 策略改写它。
+      if (agentTab) await guardPage(ctx.page, input.projectPath)
       if (outcome.detail === undefined) outcome.detail = `${shortUrl(ctx.page.url())} · ${formatDuration(Date.now() - startedAt)}`
       return outcome
     } finally {
@@ -599,6 +606,14 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     throw new BrowserToolError('INVALID_ARGS', 'Provide snapshotId + ref, or role and name together.')
   }
 
+  /** 步骤上下文里复用的服务层错误：转成 BrowserStepError 以保留细码，避免落到 ACTION_FAILED。 */
+  function stepErrorFrom(error: unknown): unknown {
+    if (error instanceof BrowserStepError) return error
+    if (error instanceof BrowserToolError) return new BrowserStepError(error.code, error.message)
+    if (error instanceof TargetResolveError) return new BrowserStepError(error.code, error.message)
+    return error
+  }
+
   function mapError(error: unknown): BrowserToolOutcome {
     if (error instanceof BrowserToolError) return { ok: false, code: error.code, summary: error.message, error: error.message, ...(error.data ? { data: error.data } : {}) }
     if (error instanceof BrowserPathError) return { ok: false, code: error.code, summary: error.message, error: error.message }
@@ -622,6 +637,39 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       url: record.url,
       active: record.id === activeId,
     }))
+  }
+
+  /**
+   * 用户在该标签上留下的网页标注：Agent 按 tabId 就能知道「这里被标了什么、要求改什么」。
+   * 标注存在主进程（渲染层 store 只是镜像），所以工具侧直接读。
+   */
+  function tabAnnotations(tabId: string): import('../../../shared/browserPanel/annotation').BrowserPanelAnnotation[] {
+    try {
+      return deps.panel.listAnnotations(tabId)
+    } catch {
+      return []
+    }
+  }
+
+  /** 标注压成一段可读文字（接在标签/快照详情后面）；没有标注时返回空串。 */
+  function annotationDetail(tabId: string, limit = 5): string {
+    const list = tabAnnotations(tabId)
+    if (list.length === 0) return ''
+    const lines = list.slice(-limit).map((item, index) => {
+      const quote = item.note || item.text || '(no comment)'
+      return `${index + 1}. ${item.selector || item.tag || '(unknown element)'} — "${quote.slice(0, 160)}"`
+    })
+    return ['[User annotations on this tab]', `The user marked ${list.length} spot(s) on this page; treat them as explicit instructions for those elements.`, ...lines].join('\n')
+  }
+
+  /** 标注的结构化摘要（最多 10 条）：随 browser_tabs / browser_snapshot 返回给模型。 */
+  function annotationPayload(tabId: string): { annotationCount: number; annotations: Array<{ id: string; note: string; selector: string; text: string; createdAt: number }> } | null {
+    const list = tabAnnotations(tabId)
+    if (list.length === 0) return null
+    return {
+      annotationCount: list.length,
+      annotations: list.slice(-10).map((item) => ({ id: item.id, note: item.note, selector: item.selector, text: item.text, createdAt: item.createdAt })),
+    }
   }
 
   async function listScopeTabsWithHealth(input: BrowserAgentToolInput): Promise<LocalAgentBrowserTabInfo[]> {
@@ -735,10 +783,12 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       const nextCursor = consumed < record.nodes.length ? String(consumed) : undefined
       if (nextCursor) result.nextCursor = nextCursor
       const text = formatSnapshotText(result)
+      // 用户标过的位置随快照一起给：否则模型只能看到 DOM，不知道用户已经指了哪儿。
+      const markers = annotationDetail(tabId)
       return {
         ok: true,
         summary: `${result.nodes.length} nodes${nextCursor ? ' (more)' : ''} · ${shortUrl(record.pageUrl)}`,
-        detail: text,
+        detail: markers ? `${text}\n\n${markers}` : text,
         data: {
           snapshotId: record.id,
           epoch: record.documentEpoch,
@@ -749,6 +799,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           nextCursor,
           documentStale: result.documentStale,
           text,
+          ...(annotationPayload(tabId) ?? {}),
         },
       }
     }
@@ -825,9 +876,8 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     if (request.actionId) {
       marker = markers.get(ctx.record.id, request.actionId)
       if (!marker) throw new BrowserToolError('INVALID_ARGS', `actionId ${request.actionId} is unknown or expired for this tab.`)
-    } else {
-      marker = markers.latest(ctx.record.id)
     }
+    // 不传 actionId 时基线取等待开始（手册 P1-5/P1-6）；不要回退最近 marker，否则等待前已完成的下载/弹窗会被当成本次事件。
     const result = await runWait(request, {
       page: waitPage,
       activity: tracker,
@@ -932,7 +982,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     }
   }
 
-  async function executeInjectCss(input: BrowserAgentToolInput, ctx: PageContext, args: Record<string, unknown>): Promise<BrowserToolOutcome> {
+  async function executeInjectCss(input: BrowserAgentToolInput, target: { record: BrowserPanelTabRecord; url: string }, args: Record<string, unknown>): Promise<BrowserToolOutcome> {
     const remove = args.remove === true
     const scope = readString(args, 'scope') === 'origin' ? 'origin' : 'tab'
     const styleId = readString(args, 'styleId')
@@ -942,7 +992,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       if (!css) throw new BrowserToolError('INVALID_ARGS', 'css is required unless remove=true.')
       if (Buffer.byteLength(css, 'utf8') > MAX_CSS_BYTES) throw new BrowserToolError('STYLE_TOO_LARGE', 'A style is limited to 64KB.')
     }
-    const origin = originOf(ctx.page.url())
+    const origin = originOf(target.url)
     if (scope === 'origin' && deps.getCommandPolicy() === 'ask') {
       const decision = await deps.approvals.request({
         source: 'app-tool',
@@ -960,18 +1010,30 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       if (!decision.approved) return { ok: false, code: 'ACTION_FAILED', summary: 'The style change was rejected.', error: 'Rejected by the user.' }
     }
     if (remove) {
-      const result = await injector.remove({ tabId: ctx.record.id, ...(styleId ? { styleId } : {}), scope })
+      const result = await injector.remove({ tabId: target.record.id, ...(styleId ? { styleId } : {}), scope })
+      // 面板跟着 Agent 的行动走：注入/撤销都广播一次活动（用户标签需显式允许）。
+      deps.panel.touch(target.record.id, target.record.owner === 'agent' ? { threadId: input.threadId } : { userTab: true, threadId: input.threadId })
       return {
         ok: true,
         summary: result.removed ? `Removed ${result.removed} style(s)` : 'No matching styles',
-        data: { scope: result.scope, ...(result.origin ? { origin: result.origin } : {}), removed: result.removed ?? 0 },
+        data: { scope: result.scope, ...(result.origin ? { origin: result.origin } : {}), removed: result.removed ?? 0, owner: target.record.owner },
       }
     }
-    const result = await injector.apply({ tabId: ctx.record.id, css, scope, ...(description ? { description } : {}) })
+    // 目标可能是用户自己的标签（用户明确要求改样式）：所有权校验/审批由调用方（assertTabAccess）完成，
+    // 这里把“已批准”转成注入器的显式许可位，避免绕过审批直接改用户页面。
+    const owner = target.record.owner
+    const result = await injector.apply({
+      tabId: target.record.id,
+      css,
+      scope,
+      ...(description ? { description } : {}),
+      ...(owner === 'agent' ? {} : { allowUserTab: true }),
+    })
+    deps.panel.touch(target.record.id, owner === 'agent' ? { threadId: input.threadId } : { userTab: true, threadId: input.threadId })
     return {
       ok: true,
-      summary: scope === 'origin' ? 'Injected 1 style (origin, persistent)' : 'Injected 1 style (tab)',
-      data: { styleId: result.styleId, scope: result.scope, ...(result.origin ? { origin: result.origin } : {}), applied: result.applied },
+      summary: `${scope === 'origin' ? 'Injected 1 style (origin, persistent)' : 'Injected 1 style (tab)'}${owner === 'agent' ? '' : ' into the user tab'}`,
+      data: { styleId: result.styleId, scope: result.scope, ...(result.origin ? { origin: result.origin } : {}), applied: result.applied, owner },
     }
   }
 
@@ -1105,6 +1167,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
             const record = deps.panel.createAgentTab({ projectId: input.projectId, scopeId: scopeIdOf(input), threadId: input.threadId, url: decision?.ok ? decision.url.toString() : undefined })
             activeByScope.set(scopeKeyOf(input), record.id)
             deps.panel.setActive(record.id)
+            deps.panel.touch(record.id)
             await bridge.waitForPage(record.id).catch(() => null)
             requestStatus()
             return { ok: true, summary: decision?.ok ? `Opened tab ${shortUrl(record.url)}` : 'Opened a new tab', data: { url: record.url, tabs: listScopeTabs(input) } }
@@ -1118,6 +1181,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
               if (isOwned(record, input)) {
                 activeByScope.set(scopeKeyOf(input), record.id)
                 deps.panel.setActive(record.id)
+                deps.panel.touch(record.id)
                 touchScope(input)
               }
               const page = await bridge.resolvePage(record.id).catch(() => null)
@@ -1139,16 +1203,48 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
               title: record.title,
               url: record.url,
               active: [...activeByScope.values()].includes(record.id),
+              ...(annotationPayload(record.id) ?? {}),
             }))
             return {
               ok: true,
               summary: `${all.length} tab(s) across owners`,
-              detail: all.map((tab) => `${tab.owner === 'agent' ? '[agent]' : '[user] '} ${tab.id} · ${tab.title || '(untitled)'} · ${shortUrl(tab.url)}`).join('\n'),
+              detail: all
+                .map((tab) => {
+                  const head = `${tab.owner === 'agent' ? '[agent]' : '[user] '} ${tab.id} · ${tab.title || '(untitled)'} · ${shortUrl(tab.url)}`
+                  const markers = annotationDetail(tab.id)
+                  return markers
+                    ? `${head}\n${markers
+                        .split('\n')
+                        .map((line) => `  ${line}`)
+                        .join('\n')}`
+                    : head
+                })
+                .join('\n'),
               data: { tabs: all },
             }
           }
           const tabs = await listScopeTabsWithHealth(input)
-          return { ok: true, summary: `${tabs.length} tab(s)`, detail: tabs.map((tab) => `${tab.active ? '*' : ' '} ${tab.id} · ${tab.title || '(untitled)'} · ${shortUrl(tab.url)}`).join('\n'), data: { tabs } }
+          const enriched = tabs.map((tab) => {
+            const payload = annotationPayload(tab.id)
+            return payload ? { ...tab, ...payload } : tab
+          })
+          return {
+            ok: true,
+            summary: `${tabs.length} tab(s)`,
+            detail: enriched
+              .map((tab) => {
+                const head = `${tab.active ? '*' : ' '} ${tab.id} · ${tab.title || '(untitled)'} · ${shortUrl(tab.url)}`
+                const markers = annotationDetail(tab.id)
+                return markers
+                  ? `${head}\n${markers
+                      .split('\n')
+                      .map((line) => `  ${line}`)
+                      .join('\n')}`
+                  : head
+              })
+              .join('\n'),
+            data: { tabs: enriched },
+          }
         }
         case 'browser_close': {
           const closed = closeScopeTabs(input)
@@ -1185,13 +1281,35 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
                 maxSteps: normalized.limits.maxSteps,
                 startedAt,
                 signal: input.signal,
-                resolveRef: (snapshotId, ref) => resolveSnapshotLocator(ctx.page, ctx.record.id, snapshotId, ref),
-                resolveTarget: (target) => resolver.locate(target),
-                navigate: panelNavigate(input, ctx),
+                resolveRef: async (snapshotId, ref) => {
+                  try {
+                    return await resolveSnapshotLocator(ctx.page, ctx.record.id, snapshotId, ref)
+                  } catch (error) {
+                    throw stepErrorFrom(error)
+                  }
+                },
+                resolveTarget: (target) => {
+                  try {
+                    return resolver.locate(target)
+                  } catch (error) {
+                    throw stepErrorFrom(error)
+                  }
+                },
+                navigate: async (url) => {
+                  try {
+                    await panelNavigate(input, ctx)(url)
+                  } catch (error) {
+                    throw stepErrorFrom(error)
+                  }
+                },
                 createMarker: async (target) => {
-                  const marker = await createMarker(ctx, target)
-                  internalMarker = marker
-                  return marker
+                  try {
+                    const marker = await createMarker(ctx, target)
+                    internalMarker = marker
+                    return marker
+                  } catch (error) {
+                    throw stepErrorFrom(error)
+                  }
                 },
                 runWait: (waitInput) =>
                   runWait(waitInput, {
@@ -1233,7 +1351,19 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, (ctx) => executeEvaluate(input, ctx, args))
         }
         case 'browser_inject_css': {
-          return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, (ctx) => executeInjectCss(input, ctx, args))
+          const injectTabId = readString(args, 'tabId') || undefined
+          if (injectTabId) {
+            const record = deps.panel.getRecord(injectTabId)
+            if (!record) throw new BrowserToolError('TAB_NOT_FOUND', `Tab ${injectTabId} was not found.`)
+            if (record.owner !== 'agent') {
+              // 用户自己开的标签不由浏览器运行时宿主托管（ensureRunnable 会报 “tab view is not attached”），
+              // 而样式注入只需要 WebContents：先过所有权/审批闸，再直接注入。
+              await assertTabAccess(record, input)
+              if (!deps.panel.getWebContents(injectTabId)) throw new BrowserToolError('PAGE_CLOSED', 'The tab is not available.')
+              return await executeInjectCss(input, { record, url: record.url }, args)
+            }
+          }
+          return await runAction(input, { tabId: injectTabId }, (ctx) => executeInjectCss(input, { record: ctx.record, url: ctx.page.url() }, args))
         }
         case 'browser_run': {
           if (!cfg.trustedMode) return { ok: false, code: 'EVAL_DISABLED', summary: 'browser_run requires trusted mode in settings.', error: 'Trusted mode is disabled.' }

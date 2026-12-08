@@ -14,6 +14,7 @@ export class TextStableCondition implements WaitConditionInstance {
   private baselineFingerprint: string | null | undefined
   private seenActivity = false
   private lastChangeAt: number | null = null
+  private bodyChecked = false
 
   constructor(
     private readonly target: WaitTarget | undefined,
@@ -33,14 +34,26 @@ export class TextStableCondition implements WaitConditionInstance {
       return null
     }
     const targetBaseline = ctx.marker?.textBaselines?.[targetSignature(this.target)]
-    if (targetBaseline) {
+    if (targetBaseline !== undefined) {
       this.baselineFingerprint = targetBaseline
       return targetBaseline
     }
-    // 有 marker 但目标当时不存在：任何非空内容都算已发生活动（回复在等待前已完成）。
-    // 没有 marker：以等待开始时的文本为基线，之后的变化才算活动。
-    this.baselineFingerprint = ctx.marker ? '' : currentFingerprint
-    return this.baselineFingerprint
+    // marker 只记录了操作本身的文本基线；没有该目标时以等待开始时的文本为基线，
+    // “操作与等待之间内容已到达”另由整页文本对比判定（见 evaluate）。
+    this.baselineFingerprint = currentFingerprint
+    return currentFingerprint
+  }
+
+  /** 目标不在 marker 基线里时，用操作前整页文本判断内容是否在等待开始前就已经到达。 */
+  private async detectLateBaselineActivity(ctx: ConditionContext): Promise<void> {
+    if (!ctx.marker || this.bodyChecked) return
+    this.bodyChecked = true
+    if (ctx.marker.textBaselines?.[targetSignature(this.target)] !== undefined) return
+    const body = await ctx.page.readText(undefined)
+    if (body?.exists && fingerprintText(body.text) !== ctx.marker.bodyTextBaseline) {
+      this.seenActivity = true
+      this.lastChangeAt = ctx.now
+    }
   }
 
   async evaluate(ctx: ConditionContext): Promise<ConditionResult> {
@@ -59,16 +72,11 @@ export class TextStableCondition implements WaitConditionInstance {
     this.lastFingerprint = fingerprint
 
     if (this.requireActivity) {
-      if (!this.seenActivity) {
-        if (baseline !== null && fingerprint !== baseline) {
-          this.seenActivity = true
-          this.lastChangeAt = ctx.now
-        } else if (baseline === '' && text.trim().length > 0) {
-          // marker 时代目标为空：现在已有内容，活动已经发生。
-          this.seenActivity = true
-          this.lastChangeAt = ctx.now
-        }
+      if (!this.seenActivity && baseline !== null && fingerprint !== baseline) {
+        this.seenActivity = true
+        this.lastChangeAt = ctx.now
       }
+      if (!this.seenActivity) await this.detectLateBaselineActivity(ctx)
       if (!this.seenActivity) {
         if (ctx.now - ctx.waitStartedAt >= this.startTimeoutMs) {
           return { matched: false, satisfiable: false, reason: 'no_activity', observed: { text: { changed: false, length: text.length, stableForMs: 0 } } }

@@ -1,7 +1,9 @@
-import { ArrowLeft, ArrowRight, Globe, GripVertical, Loader2, PanelRight, PictureInPicture2, Plus, RotateCw, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Globe, GripVertical, Highlighter, Loader2, LocateFixed, PanelRight, PictureInPicture2, Plus, RotateCw, X } from 'lucide-react'
 import { type CSSProperties, Fragment, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { resolveProjectAccentKey } from '../../../shared/types/project'
+import type { BrowserPanelAnnotation } from '../../../shared/browserPanel/annotation'
 import { useI18n } from '../../i18n'
+import { annotationToContextNote, requestAgentContextNotes } from '../../lib/browserAnnotationContext'
 import { registerBrowserPanelGestureHandler, setBrowserPanelGuestRect } from '../../lib/browserPanelGuestBridge'
 import {
   type BrowserPanelGroup,
@@ -16,13 +18,17 @@ import {
   clampBrowserPanelFloatRect,
   normalizeBrowserUrlInput,
   resizeBrowserPanelFloatRect,
+  shouldCloseBrowserAnnotation,
   stepBrowserPanelGuestDrag,
 } from '../../lib/browserPanelModel'
 import { readBrowserPanelExpandedGroups, writeBrowserPanelExpandedGroups } from '../../lib/browserPanelStorage'
 import { readBrowserPanelViewport } from '../../lib/browserPanelViewport'
+import { beginBrowserTabDrag, endBrowserTabDrag, writeBrowserTabDrag } from '../../lib/browserTabDrag'
 import type { PreviewMouseGestureMessage } from '../../lib/previewMouseGesture'
 import { useAppStore } from '../../stores/appStore'
+import { toast } from '../ui/toast'
 import { ContextCascader } from '../ui/ContextCascader'
+import { BrowserPanelAnnotationTray } from './BrowserPanelAnnotationTray'
 import { BrowserPanelGuest } from './BrowserPanelGuest'
 
 /**
@@ -64,6 +70,7 @@ export interface BrowserPanelProps {
 
 const RESIZE_STRIP = 8
 const ZERO_RECT = { x: 0, y: 0, width: 0, height: 0 }
+const EMPTY_ANNOTATIONS: BrowserPanelAnnotation[] = []
 /** 压在内置浏览器之上的应用浮层（DOM 浮层永远盖不过原生视图，相交时视图让位）。 */
 const BROWSER_PANEL_OVERLAY_SELECTOR = '.app-route-card, [data-app-route-card-extension], [role="menu"], [role="listbox"], [role="dialog"]'
 
@@ -166,11 +173,16 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   const setGroup = useAppStore((s) => s.setBrowserPanelGroup)
   const removeHistoryEntry = useAppStore((s) => s.removeBrowserPanelHistoryEntry)
   const setActiveTab = useAppStore((s) => s.setActiveBrowserPanelTab)
+  const stopFocus = useAppStore((s) => s.stopBrowserPanelFocus)
   const closeTab = useAppStore((s) => s.closeBrowserPanelTab)
   const closeGroupTabs = useAppStore((s) => s.closeBrowserPanelGroupTabs)
   const openTab = useAppStore((s) => s.openBrowserPanelTab)
   const openUrl = useAppStore((s) => s.openBrowserUrlInPanel)
   const updateTab = useAppStore((s) => s.updateBrowserPanelTab)
+  const annotationsByTab = useAppStore((s) => s.browserPanelAnnotations)
+  const annotatingTabId = useAppStore((s) => s.browserPanelAnnotatingTabId)
+  const setAnnotatingTabId = useAppStore((s) => s.setBrowserPanelAnnotatingTabId)
+  const removeAnnotation = useAppStore((s) => s.removeBrowserPanelAnnotation)
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const groupTabs = useMemo(() => tabs.filter((tab) => browserPanelTabGroup(tab) === group), [tabs, group])
@@ -196,6 +208,8 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   // 右键胶囊的关闭全部标签卡片：第一下只改文案，第二下才真正关闭。
   const [groupMenu, setGroupMenu] = useState<{ group: BrowserPanelGroup; label: string; x: number; y: number } | null>(null)
   const [groupMenuArmed, setGroupMenuArmed] = useState(false)
+  /** 标注列表卡片的锚点：按钮矩形，卡片按它向下展开（避开原生视图）。 */
+  const [annotationTray, setAnnotationTray] = useState<{ left: number; right: number; top: number; bottom: number } | null>(null)
   const dragRef = useRef<DragState | null>(null)
   const resizeRef = useRef<{ pointerX: number; pointerY: number; startRect: BrowserPanelRect; edge: BrowserPanelResizeEdge; frameId: number } | null>(null)
   const dockResizeRef = useRef<{ pointerX: number; startWidth: number; frameId: number } | null>(null)
@@ -213,6 +227,12 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   // 全局层的 visible 可能被 Agent 页压制；发布/隐藏只认实际传入的可见性。
   const visibleRef = useRef(visible)
   visibleRef.current = visible
+  /**
+   * 标注模式是不是「本宿主」点开的。
+   * 同一窗口里 rail 内嵌面板与全局悬浮面板会同时挂载、共用 store：被压制的那份
+   * 若也执行「不可见就退出标注」，会把另一份刚打开的页内浮层立刻关掉（点了就闪没）。
+   */
+  const annotatingOwnerRef = useRef(false)
 
   useEffect(() => {
     floatRectRef.current = floatRect
@@ -523,6 +543,8 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
     // 地址栏也接受本地文件：file://、Windows 盘符路径与 UNC 路径都直接打开。
     const normalized = normalizeBrowserUrlInput(addressDraft, { allowFile: true })
     if (!normalized) return
+    // 用户在地址栏手动导航 = 接管浏览器，退出聚焦跟随。
+    stopFocus()
     if (!activeTab) {
       openUrl(normalized, { allowFile: true })
       return
@@ -534,7 +556,7 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
       return
     }
     updateTab(activeTab.id, { url: normalized })
-  }, [activeTab, addressDraft, openUrl, republishAfterRetry, updateTab])
+  }, [activeTab, addressDraft, openUrl, republishAfterRetry, stopFocus, updateTab])
 
   const handleRetry = useCallback(
     (tabId: string) => {
@@ -555,12 +577,17 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   }, [activeTab, republishAfterRetry])
 
   const handleBack = useCallback(() => {
-    if (activeTab) void window.electronAPI.backBrowserPanel(activeTab.id).catch(() => undefined)
-  }, [activeTab])
+    if (!activeTab) return
+    // 用户手动前进/后退 = 切换页面，退出聚焦跟随。
+    stopFocus()
+    void window.electronAPI.backBrowserPanel(activeTab.id).catch(() => undefined)
+  }, [activeTab, stopFocus])
 
   const handleForward = useCallback(() => {
-    if (activeTab) void window.electronAPI.forwardBrowserPanel(activeTab.id).catch(() => undefined)
-  }, [activeTab])
+    if (!activeTab) return
+    stopFocus()
+    void window.electronAPI.forwardBrowserPanel(activeTab.id).catch(() => undefined)
+  }, [activeTab, stopFocus])
 
   const canGoBack = Boolean(activeState?.canGoBack)
   const canGoForward = Boolean(activeState?.canGoForward)
@@ -623,6 +650,8 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   }, [groupSections, groupedTabs, remeasureStrip, visible])
 
   const handleGroupCapsuleClick = (id: BrowserPanelGroup, expanded: boolean) => {
+    // 用户手动切分组/展开标签 = 接管浏览器：退出「聚焦」跟随。
+    stopFocus()
     // 够宽时所有组都已展开，药丸只承担「切到该分组」。
     if (stripFitsAll) {
       setGroup(id)
@@ -639,6 +668,8 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
    * 这样 Agent（同一会话）能直接看到并操作它，用户也能照常浏览，实现双向互通。
    */
   const openTabInCurrentGroup = useCallback(() => {
+    // 用户自己新开标签：接管浏览器，退出聚焦跟随。
+    stopFocus()
     if (group === 'user') {
       openTab()
     } else {
@@ -661,7 +692,99 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
       setExpandedGroups(next)
       writeBrowserPanelExpandedGroups(next)
     }
-  }, [activeTabId, agentThreadId, embedded, expandedGroupSet, expandedGroups, group, openTab, projectId, stripFitsAll, tabs])
+  }, [activeTabId, agentThreadId, embedded, expandedGroupSet, expandedGroups, group, openTab, projectId, stripFitsAll, stopFocus, tabs])
+
+  /**
+   * 网页标注：进入/退出页内标注浮层。
+   * 退出时先清本地状态：主进程注入是异步的，按钮不该继续显得“已开启”。
+   */
+  const activeAnnotations = activeTab ? (annotationsByTab[activeTab.id] ?? EMPTY_ANNOTATIONS) : EMPTY_ANNOTATIONS
+  const annotating = Boolean(activeTab && annotatingTabId === activeTab.id)
+
+  // 标注只对当前可见标签有效：切标签/收起面板都先退出，避免浮层留在后台页面上。
+  // 只收本宿主开的标注：别的宿主开着的时候（本份不可见）动它就是误关别人。
+  useEffect(() => {
+    if (!annotatingTabId) {
+      annotatingOwnerRef.current = false
+      return
+    }
+    if (!shouldCloseBrowserAnnotation({ owned: annotatingOwnerRef.current, annotatingTabId, visible, activeTabId: activeTab?.id ?? null })) return
+    annotatingOwnerRef.current = false
+    setAnnotatingTabId(null)
+    void window.electronAPI.stopBrowserAnnotation(annotatingTabId).catch(() => undefined)
+  }, [activeTab?.id, annotatingTabId, setAnnotatingTabId, visible])
+
+  // 卸载（rail 切走、卡片窗关闭）时把本宿主开着的标注浮层收掉；别宿主的不动。
+  useEffect(
+    () => () => {
+      if (!annotatingOwnerRef.current) return
+      annotatingOwnerRef.current = false
+      const tabId = useAppStore.getState().browserPanelAnnotatingTabId
+      if (tabId) void window.electronAPI.stopBrowserAnnotation(tabId).catch(() => undefined)
+    },
+    [],
+  )
+
+  const toggleAnnotation = useCallback(async () => {
+    if (!activeTab?.id || !activeTab.url) return
+    if (annotatingTabId === activeTab.id) {
+      annotatingOwnerRef.current = false
+      setAnnotatingTabId(null)
+      await window.electronAPI.stopBrowserAnnotation(activeTab.id).catch(() => undefined)
+      return
+    }
+    if (annotatingTabId) {
+      annotatingOwnerRef.current = false
+      void window.electronAPI.stopBrowserAnnotation(annotatingTabId).catch(() => undefined)
+      setAnnotatingTabId(null)
+    }
+    const started = await window.electronAPI
+      .startBrowserAnnotation(activeTab.id, {
+        hint: t('codeWorkspace.browserAnnotationHint'),
+        noteTitle: t('codeWorkspace.browserAnnotationNoteTitle'),
+        notePlaceholder: t('codeWorkspace.browserAnnotationPlaceholder'),
+        saveLabel: t('codeWorkspace.browserAnnotationSave'),
+        cancelLabel: t('common.cancel'),
+      })
+      .catch(() => false)
+    if (started) {
+      // 先认领再写 store：effect 会在同一次提交里看到新值，认领晚了就会被自己判为「不可见」关掉。
+      annotatingOwnerRef.current = true
+      setAnnotatingTabId(activeTab.id)
+    }
+  }, [activeTab?.id, activeTab?.url, annotatingTabId, setAnnotatingTabId, t])
+
+  const openAnnotationTray = useCallback((element: HTMLElement) => {
+    const rect = element.getBoundingClientRect()
+    setAnnotationTray({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom })
+  }, [])
+
+  const sendAnnotationsToAgent = useCallback(
+    (items: BrowserPanelAnnotation[]) => {
+      if (items.length === 0) return
+      const delivered = requestAgentContextNotes(items.map(annotationToContextNote))
+      setAnnotationTray(null)
+      if (delivered) toast.success(t('codeWorkspace.browserAnnotationSent', { count: String(items.length) }))
+      else toast.info(t('codeWorkspace.browserAnnotationQueued'))
+    },
+    [t],
+  )
+
+  /**
+   * 标注列表是 DOM 浮层，原生视图在它下面会让位（否则卡片根本看不见）；
+   * 所以「定位」先收卡片，等视图重新出版（MutationObserver → 下一帧）再滚到元素并脉冲高亮，
+   * 否则闪的是当前隐藏的页面，用户什么都看不到。
+   */
+  const focusAnnotationOnPage = useCallback(async (annotation: BrowserPanelAnnotation) => {
+    setAnnotationTray(null)
+    await new Promise((resolve) => window.setTimeout(resolve, 180))
+    await window.electronAPI.focusBrowserAnnotation(annotation.tabId, { annotationId: annotation.id, selector: annotation.selector, tag: annotation.tag, text: annotation.text, rect: annotation.rect }).catch(() => undefined)
+  }, [])
+
+  // 切标签时收起标注列表：它列的是上一个页面的标注。
+  useEffect(() => {
+    setAnnotationTray(null)
+  }, [activeTabId])
 
   // 激活标签 / 分组变化后把标签条滚到它可见的位置；分组折叠时滚到该组药丸。
   const activeGroupId = activeTab ? browserPanelTabGroup(activeTab) : null
@@ -688,8 +811,29 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   const renderTabItem = (tab: BrowserPanelTab) => {
     const isActive = tab.id === activeTab?.id
     return (
-      <div key={tab.id} className={`browser-panel-tab group/tab${isActive ? ' is-active' : ''}`} data-browser-tab-id={tab.id}>
-        <button type="button" className="browser-panel-tab-main" onClick={() => setActiveTab(tab.id)} title={tab.url || t('codeWorkspace.browserPanelNewTab')}>
+      <div
+        key={tab.id}
+        className={`browser-panel-tab group/tab${isActive ? ' is-active' : ''}`}
+        data-browser-tab-id={tab.id}
+        data-no-drag="true"
+        draggable
+        onDragStart={(event) => {
+          // 拖到输入框 = 把这张标签作为上下文交给 Agent（载荷只有 id/地址/标题）。
+          beginBrowserTabDrag()
+          if (!writeBrowserTabDrag(event.dataTransfer, { id: tab.id, url: tab.url, title: browserTabLabel(tab) || tab.title })) event.preventDefault()
+        }}
+        onDragEnd={endBrowserTabDrag}
+      >
+        <button
+          type="button"
+          className="browser-panel-tab-main"
+          onClick={() => {
+            // 手动点标签 = 切换页面：退出聚焦跟随。
+            stopFocus()
+            setActiveTab(tab.id)
+          }}
+          title={tab.url || t('codeWorkspace.browserPanelNewTab')}
+        >
           <Globe className={`h-3 w-3 shrink-0 ${tab.owner === 'agent' ? 'text-[color:var(--color-primary)]' : 'opacity-70'}`} />
           <span className="min-w-0 flex-1 truncate text-[11px]">{browserTabLabel(tab) || t('codeWorkspace.browserPanelUntitledTab')}</span>
         </button>
@@ -698,6 +842,7 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
           className="browser-panel-tab-close"
           onClick={(event) => {
             event.stopPropagation()
+            stopFocus()
             closeTab(tab.id)
           }}
           title={t('codeWorkspace.browserPanelCloseTab')}
@@ -904,25 +1049,59 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
             ))}
           </div>
         ) : null}
-        {embedded ? null : (
-          <div className="browser-panel-header-actions">
-            {detached ? null : (
-              <button
-                type="button"
-                className="browser-panel-icon-btn"
-                disabled={mode !== 'docked' && !canDock}
-                onClick={() => onSetMode?.(mode === 'docked' ? 'floating' : 'docked')}
-                title={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : canDock ? t('codeWorkspace.browserPanelDock') : t('codeWorkspace.browserPanelDockUnavailable')}
-                aria-label={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : t('codeWorkspace.browserPanelDock')}
-              >
-                {mode === 'docked' ? <PictureInPicture2 className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
-              </button>
-            )}
-            <button type="button" className="browser-panel-icon-btn" onClick={onClose} title={t('codeWorkspace.browserPanelClose')} aria-label={t('codeWorkspace.browserPanelClose')}>
-              <X className="h-3.5 w-3.5" />
+        <div className="browser-panel-header-actions">
+          {/* 网页标注：所有宿主（含 Agent 右栏内嵌）都有，内嵌时不提供面板级控件。 */}
+          <button
+            type="button"
+            className={`browser-panel-icon-btn browser-panel-annotate-btn${annotating ? ' is-annotating' : ''}`}
+            data-no-drag="true"
+            disabled={!activeTab?.url}
+            onClick={() => void toggleAnnotation()}
+            title={annotating ? t('codeWorkspace.browserAnnotationStop') : t('codeWorkspace.browserAnnotationStart')}
+            aria-label={annotating ? t('codeWorkspace.browserAnnotationStop') : t('codeWorkspace.browserAnnotationStart')}
+            aria-pressed={annotating}
+          >
+            <Highlighter className="h-3.5 w-3.5" strokeWidth={1.9} />
+          </button>
+          {activeAnnotations.length > 0 ? (
+            <button
+              type="button"
+              className={`browser-panel-annotation-pill${annotationTray ? ' is-open' : ''}`}
+              data-no-drag="true"
+              onClick={(event) => (annotationTray ? setAnnotationTray(null) : openAnnotationTray(event.currentTarget))}
+              title={t('codeWorkspace.browserAnnotationTrayTitle')}
+              aria-label={t('codeWorkspace.browserAnnotationTrayTitle')}
+            >
+              <span className="browser-panel-annotation-pill-count">{activeAnnotations.length}</span>
+              <span className="browser-panel-annotation-pill-label">{t('codeWorkspace.browserAnnotationPill')}</span>
             </button>
-          </div>
-        )}
+          ) : null}
+          {embedded ? null : (
+            <>
+              {detached ? null : (
+                <button
+                  type="button"
+                  className="browser-panel-icon-btn"
+                  disabled={mode !== 'docked' && !canDock}
+                  onClick={() => onSetMode?.(mode === 'docked' ? 'floating' : 'docked')}
+                  title={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : canDock ? t('codeWorkspace.browserPanelDock') : t('codeWorkspace.browserPanelDockUnavailable')}
+                  aria-label={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : t('codeWorkspace.browserPanelDock')}
+                >
+                  {mode === 'docked' ? <PictureInPicture2 className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
+                </button>
+              )}
+              {detached ? (
+                // 顶层卡片窗专用：窗口被拖丢（屏幕边缘 / 多屏切换）后一键回位。
+                <button type="button" className="browser-panel-icon-btn" onClick={() => void window.electronAPI.resetBrowserCardPosition().catch(() => undefined)} title={t('codeWorkspace.browserPanelResetPosition')} aria-label={t('codeWorkspace.browserPanelResetPosition')}>
+                  <LocateFixed className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+              <button type="button" className="browser-panel-icon-btn" onClick={onClose} title={t('codeWorkspace.browserPanelClose')} aria-label={t('codeWorkspace.browserPanelClose')}>
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="browser-panel-toolbar" data-no-drag="true">
@@ -973,17 +1152,38 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
             <Globe className="h-5 w-5" aria-hidden="true" />
             <p className="browser-panel-empty-title">{t('codeWorkspace.browserPanelEmptyTitle')}</p>
             <p className="browser-panel-empty-hint">{t('codeWorkspace.browserPanelEmptyHint')}</p>
-            <button type="button" className="quiet-control inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]" onClick={() => openTab()}>
+            <button
+              type="button"
+              className="quiet-control inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]"
+              onClick={() => {
+                stopFocus()
+                openTab()
+              }}
+            >
               <Plus className="h-3.5 w-3.5" />
               {t('codeWorkspace.browserPanelNewTab')}
             </button>
-            <BrowserPanelHistoryList entries={history} onOpen={(entry) => openUrl(entry, { allowFile: true })} onRemove={removeHistoryEntry} />
+            <BrowserPanelHistoryList
+              entries={history}
+              onOpen={(entry) => {
+                stopFocus()
+                openUrl(entry, { allowFile: true })
+              }}
+              onRemove={removeHistoryEntry}
+            />
           </div>
         ) : groupTabs.length === 0 ? (
           <div className="browser-panel-empty">
             <Globe className="h-5 w-5" aria-hidden="true" />
             <p className="browser-panel-empty-title">{t('codeWorkspace.browserPanelGroupEmpty')}</p>
-            <button type="button" className="quiet-control inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]" onClick={() => setGroup('user')}>
+            <button
+              type="button"
+              className="quiet-control inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]"
+              onClick={() => {
+                stopFocus()
+                setGroup('user')
+              }}
+            >
               {t('codeWorkspace.browserPanelGroupUser')}
             </button>
           </div>
@@ -997,7 +1197,14 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
                   <Globe className="h-5 w-5" aria-hidden="true" />
                   <p className="browser-panel-empty-title">{t('codeWorkspace.browserPanelEmptyTitle')}</p>
                   <p className="browser-panel-empty-hint">{t('codeWorkspace.browserPanelEmptyHint')}</p>
-                  <BrowserPanelHistoryList entries={history} onOpen={(entry) => openUrl(entry, { allowFile: true })} onRemove={removeHistoryEntry} />
+                  <BrowserPanelHistoryList
+                    entries={history}
+                    onOpen={(entry) => {
+                      stopFocus()
+                      openUrl(entry, { allowFile: true })
+                    }}
+                    onRemove={removeHistoryEntry}
+                  />
                 </div>
               </div>
             ),
@@ -1012,6 +1219,8 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
       ) : (
         FLOAT_RESIZE_EDGES.map((edge) => <div key={edge} className="browser-panel-float-resize" style={edgeStyle(edge)} onPointerDown={startFloatResize(edge)} />)
       )}
+
+      {annotationTray && activeTab ? <BrowserPanelAnnotationTray annotations={activeAnnotations} anchor={annotationTray} onClose={() => setAnnotationTray(null)} onSend={sendAnnotationsToAgent} onFocus={focusAnnotationOnPage} onRemove={(annotation) => removeAnnotation(annotation.tabId, annotation.id)} /> : null}
 
       {groupMenu ? (
         <ContextCascader
@@ -1038,6 +1247,7 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
                       setGroupMenuArmed(true)
                       return
                     }
+                    stopFocus()
                     closeGroupTabs(groupMenu.group)
                     setGroupMenu(null)
                   },

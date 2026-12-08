@@ -18,6 +18,7 @@ export function collectBrowserSnapshotIndex(maxNodes = 4000): SnapshotIndexPaylo
   const MAX_VISITED = 15_000
   const INTERACTIVE_ROLES = new Set(['link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'switch', 'slider', 'tab', 'menuitem'])
   const TEXT_TAGS = new Set(['p', 'li', 'td', 'th', 'pre', 'blockquote', 'dt', 'dd', 'figcaption', 'caption'])
+  const INTERACTIVE_TAGS = new Set(['a', 'button', 'input', 'select', 'textarea'])
   const STRUCTURAL_TAGS = new Set(['nav', 'main', 'header', 'footer', 'dialog', 'table', 'ul', 'ol', 'form', 'article'])
   const usedRefs = new Set<string>()
   const emittedElements = new Set<Element>()
@@ -36,9 +37,18 @@ export function collectBrowserSnapshotIndex(maxNodes = 4000): SnapshotIndexPaylo
   const collapse = (value: string): string => value.replace(/\s+/g, ' ').trim()
   const clip = (value: string, max: number): { text: string; truncated: boolean } => (value.length > max ? { text: `${value.slice(0, max)}…`, truncated: true } : { text: value, truncated: false })
 
-  const isVisible = (el: Element): boolean => {
+  const isVisibleByStyle = (el: Element): boolean => {
     const style = styleOf(el)
-    if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
+    if (!style) return true
+    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0'
+  }
+
+  /**
+   * 是否有真实盒子。零尺寸**只影响该节点自身要不要索引**，不再阻断下钻：
+   * `overflow:hidden` + fixed 容器的应用常把 `body` / 根容器撑成 0 高（如 chat.deepseek.com：body 386×0），
+   * 但这层包裹下的子树是可见的；早期版本在根节点就 return，导致快照返回 0 个 ref。
+   */
+  const hasBox = (el: Element): boolean => {
     const rect = (el as HTMLElement).getBoundingClientRect?.()
     if (!rect) return true
     return rect.width > 1 && rect.height > 1
@@ -155,6 +165,23 @@ export function collectBrowserSnapshotIndex(maxNodes = 4000): SnapshotIndexPaylo
     return node.ref
   }
 
+  /**
+   * 子树里是否有交互元素：`<li><a href>` / `<p><button>` 这类容器不能只用 text 结束子树，
+   * 否则列表/段落里的链接、按钮永远拿不到 ref（fixture 首页曾有 12 条链接全部不可 ref）。
+   */
+  const hasInteractiveDescendant = (el: Element, depth = 0): boolean => {
+    if (depth > 8) return false
+    for (const child of Array.from(el.children ?? []) as Element[]) {
+      if (child.nodeType !== 1) continue
+      const childTag = child.tagName.toLowerCase()
+      if (INTERACTIVE_TAGS.has(childTag)) {
+        if (childTag !== 'a' || child.getAttribute('href')) return true
+      }
+      if (INTERACTIVE_ROLES.has((child.getAttribute('role') || '').toLowerCase())) return true
+      if (hasInteractiveDescendant(child, depth + 1)) return true
+    }
+    return false
+  }
   const walk = (el: Element, depth: number, parentRef: string | undefined): void => {
     if (nodes.length >= maxNodes) {
       truncated = true
@@ -166,18 +193,23 @@ export function collectBrowserSnapshotIndex(maxNodes = 4000): SnapshotIndexPaylo
       return
     }
     if (el.nodeType !== 1) return
-    if (!isVisible(el)) return
+    if (!isVisibleByStyle(el)) return
+    const boxed = hasBox(el)
     const tag = el.tagName.toLowerCase()
     const role = roleOf(el)
     let childParentRef = parentRef
     if (role) {
+      if (role === 'iframe') {
+        if (boxed) pushNode(el, role, depth, parentRef, false)
+        return
+      }
       const refable = INTERACTIVE_ROLES.has(role)
-      childParentRef = pushNode(el, role, depth, parentRef, refable) ?? parentRef
-      if (role === 'iframe') return
+      // 零尺寸的交互容器不索引，但不代表子节点不可见：非 refable 继续下钻。
+      if (boxed) childParentRef = pushNode(el, role, depth, parentRef, refable) ?? parentRef
       if (refable) return
-    } else if (TEXT_TAGS.has(tag)) {
+    } else if (TEXT_TAGS.has(tag) && !hasInteractiveDescendant(el)) {
       const text = textOf(el)
-      if (text.length > 1) {
+      if (boxed && text.length > 1) {
         if (nodes.length < maxNodes) {
           const clipped = clip(text, 240)
           const node: SnapshotNode = { role: 'text', depth, visible: true, enabled: true, tag }

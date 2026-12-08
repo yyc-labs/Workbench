@@ -68,6 +68,8 @@ export interface LocalAgentBrowserConfig {
   trustedMode: boolean
   /** 页面脚本（browser_evaluate）开关：与 trustedMode 解耦，默认开启。 */
   pageScript: boolean
+  /** 面板已打开时，Agent 的浏览器操作（含用户标签注入）自动把面板切到该标签；不会主动展开面板。默认开。 */
+  autoFocusPanel: boolean
   /** Agent 页面固定运行视口；缺省 1280×800。 */
   runtimeViewport: BrowserRuntimeViewport
   /** origin 作用域的持久站点样式：只作用于 Agent 标签。 */
@@ -148,6 +150,7 @@ export const DEFAULT_LOCAL_AGENT_BROWSER_CONFIG: LocalAgentBrowserConfig = {
   screenshotQuality: 70,
   trustedMode: false,
   pageScript: true,
+  autoFocusPanel: true,
   runtimeViewport: { ...DEFAULT_BROWSER_RUNTIME_VIEWPORT },
   contentStyles: [],
 }
@@ -258,6 +261,8 @@ export function normalizeLocalAgentBrowserConfig(value: unknown): LocalAgentBrow
     trustedMode: record.trustedMode === true,
     // 预留字段 evalEnabled 已退役：pageScript 默认开启，只有显式 pageScript=false 才关闭。
     pageScript: record.pageScript !== false,
+    // 默认开启；用户显式关闭才不跟随。
+    autoFocusPanel: record.autoFocusPanel !== false,
     runtimeViewport: normalizeBrowserRuntimeViewport(record.runtimeViewport),
     contentStyles: normalizeBrowserContentStyles(record.contentStyles),
   }

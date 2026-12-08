@@ -1,33 +1,35 @@
 import type { LocalAgentContextBreakdown } from '../../../shared/localAgent/types'
-import { DEFAULT_LOCAL_AGENT_IMAGE_TOKENS } from '../../../shared/localAgent/types'
 import { estimateTextTokens } from './context-breakdown'
 import type { LlmChatMessage } from './llm-client'
 
-/** 摘要消息的统一前缀，便于识别并避免重复压缩时混淆。 */
+/** 交接摘要消息的统一前缀，便于识别并避免重复压缩时混淆。 */
 export const COMPRESSION_SUMMARY_PREFIX = '[Earlier context summary]'
 
 const MAX_CONTENT_CHARS = 2_000
 const MAX_TOOL_CONTENT_CHARS = 1_000
 const MAX_TOOL_ARG_CHARS = 300
-const MIN_HEAD_MESSAGES = 4
+/** 单次摘要请求的转录预算：历史全量汇总，超了从最早的消息开始丢，只把最近这段交给摘要模型。 */
+const MAX_TRANSCRIPT_CHARS = 400_000
+/** 历史太短时不值得为压缩花一次模型调用。 */
+const MIN_HANDOFF_MESSAGES = 4
 
 const COMPRESSION_INSTRUCTIONS = [
-  'You compress earlier conversation history for an autonomous coding agent. Read the transcript and write a compact, factual summary the agent can use as background afterwards.',
+  'You write a handoff brief for an autonomous coding agent whose conversation is about to be cleared.',
+  'After this brief replaces the whole history, the agent keeps only this text — everything else is gone.',
   '',
-  'Keep: the user goals and constraints, decisions made, files read or modified (exact project-relative paths), important command results, current state and open todos.',
-  'Drop: large code blocks, verbose tool output, greetings and redundancy. Do not invent facts.',
+  'Write what it needs to keep going:',
+  '- What is being worked on right now, in the direction the most recent work actually took. If that drifted from the original request, describe the current direction only.',
+  '- What has been done: files read or modified (exact project-relative paths), commands run and their key results, failures and how they were resolved.',
+  '- What is still open: concrete next steps, and anything that must not be touched.',
+  '- The most recent tool result worth remembering (a few lines at most).',
+  '',
+  'Drop: lengthy code blocks, verbose tool output, greetings, repetition. Never invent facts.',
   'Write in the language of the conversation. Output plain Markdown, at most 600 words.',
 ].join('\n')
 
-export interface CompressionPlan {
+export interface HandoffPlan {
+  /** 即将被丢弃、交给摘要模型的历史消息（不含固定前缀）。 */
   head: LlmChatMessage[]
-  tail: LlmChatMessage[]
-}
-
-function estimateMessageTokens(message: LlmChatMessage, imageTokens: number): number {
-  const toolArgs = message.tool_calls?.reduce((sum, call) => sum + estimateTextTokens(call.function.arguments), 0) ?? 0
-  const images = (message.images?.length ?? 0) * imageTokens
-  return estimateTextTokens(message.content) + toolArgs + images + 4
 }
 
 function truncate(text: string, limit: number): string {
@@ -35,80 +37,15 @@ function truncate(text: string, limit: number): string {
 }
 
 /**
- * 找出压缩切分点：优先保留最近一轮用户输入及其后的全部消息，头部从更早的 user 消息切起。
- * 手动压缩在整段会话都落在最近一轮时（如单轮长任务已占满窗口），允许 allowWithinTurn
- * 退化为轮内切分：按 keepPercent 保留尾部窗口，头部汇总更早的内容。两种切分都不会把
- * assistant tool_calls 与对应 tool 结果拆开。
+ * 交接式压缩的判定：历史够长就整段交给摘要模型，摘要之后全部丢弃。
+ *
+ * 这里刻意不再计算「保留最近多少」——按轮切分会在单轮长任务里退化成保留几乎全部历史
+ * （tail 一直是同一轮的工具消息），压缩后占用仍然贴边；交接式把边界选在「整段历史」上，
+ * 压缩结果与历史长度无关。
  */
-export function planContextCompression(messages: LlmChatMessage[], options: { contextWindow: number; keepPercent: number; allowWithinTurn?: boolean; imageTokens?: number }): CompressionPlan | null {
-  const window = Math.max(1, options.contextWindow)
-  const keepBudget = Math.max(1, Math.floor((window * Math.min(50, Math.max(5, options.keepPercent))) / 100))
-  const imageTokens = options.imageTokens ?? DEFAULT_LOCAL_AGENT_IMAGE_TOKENS
-  const tailStart = findTailStart(messages, keepBudget, imageTokens)
-
-  let lastUser = -1
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index].role === 'user') {
-      lastUser = index
-      break
-    }
-  }
-  if (lastUser > 0) {
-    let start = Math.min(tailStart, lastUser)
-    // 对齐到 user 边界，避免从工具调用组中间切开。
-    while (start > 0 && messages[start].role !== 'user') start -= 1
-    const plan = buildPlan(messages, start, MIN_HEAD_MESSAGES)
-    if (plan) return plan
-    // 单条大消息可能占满保留预算，对齐到更早的 user 边界后头部为空或太短；
-    // 整段会话仍超出保留窗口时，退到「只保留最近一轮」，把最近一轮之前的全部内容纳入摘要。
-    if (tailStart > 0 && start !== lastUser) {
-      const tailOnly = buildPlan(messages, lastUser, MIN_HEAD_MESSAGES)
-      if (tailOnly) return tailOnly
-    }
-  }
-
-  if (!options.allowWithinTurn) return null
-
-  // 轮内切分：尾部不能以孤立的 tool 结果开头，否则上游会拒绝这段上下文。
-  let start = tailStart
-  while (start < messages.length && messages[start].role === 'tool') start += 1
-  return buildPlan(messages, start, 2)
-}
-
-function findTailStart(messages: LlmChatMessage[], keepBudget: number, imageTokens: number): number {
-  let used = 0
-  let start = messages.length
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    used += estimateMessageTokens(messages[index], imageTokens)
-    start = index
-    if (used >= keepBudget) break
-  }
-  return start
-}
-
-function buildPlan(messages: LlmChatMessage[], start: number, minHeadMessages: number): CompressionPlan | null {
-  if (start <= 0 || start >= messages.length) return null
-  const head = messages.slice(0, start)
-  if (head.length < minHeadMessages) return null
-  return { head, tail: messages.slice(start) }
-}
-
-export function estimateMessagesTokens(messages: LlmChatMessage[], imageTokens = DEFAULT_LOCAL_AGENT_IMAGE_TOKENS): number {
-  return messages.reduce((sum, message) => sum + estimateMessageTokens(message, imageTokens), 0)
-}
-
-/**
- * 压缩后用消息 token 的估算比例缩放真实用量：system/tools 不随压缩变化，
- * 只按消息占比缩减，让输入卡立即显示近似结果（下一次真实调用后会被覆盖）。
- */
-export function rescaleUsageAfterCompression(breakdown: LocalAgentContextBreakdown, contextTokens: number, beforeTokens: number, afterTokens: number): { contextTokens: number; contextBreakdown: LocalAgentContextBreakdown } {
-  if (beforeTokens <= 0 || afterTokens >= beforeTokens) return { contextTokens, contextBreakdown: breakdown }
-  const scaledMessages = Math.round((breakdown.messages * afterTokens) / beforeTokens)
-  const saved = breakdown.messages - scaledMessages
-  return {
-    contextTokens: Math.max(1, contextTokens - saved),
-    contextBreakdown: { ...breakdown, inputTokens: Math.max(1, breakdown.inputTokens - saved), messages: scaledMessages },
-  }
+export function planContextHandoff(messages: LlmChatMessage[]): HandoffPlan | null {
+  if (messages.length < MIN_HANDOFF_MESSAGES) return null
+  return { head: messages }
 }
 
 function serializeMessage(message: LlmChatMessage, index: number): string {
@@ -124,9 +61,23 @@ function serializeMessage(message: LlmChatMessage, index: number): string {
   return parts.join('\n')
 }
 
-/** 摘要请求：单独的 system 指令 + 序列化后的被压缩消息。 */
+/**
+ * 摘要请求：单独的 system 指令 + 序列化后的历史。
+ * 转录超出预算时保留最近的部分——历史越靠后越贴近当前状态，早期内容基本已被后续步骤覆盖。
+ */
 export function buildCompressionRequest(head: LlmChatMessage[]): LlmChatMessage[] {
-  const transcript = head.map((message, index) => serializeMessage(message, index)).join('\n\n')
+  const serialized = head.map((message, index) => serializeMessage(message, index))
+  const kept: string[] = []
+  let used = 0
+  for (let index = serialized.length - 1; index >= 0; index -= 1) {
+    const next = used + serialized[index].length + 2
+    if (kept.length > 0 && next > MAX_TRANSCRIPT_CHARS) break
+    used = next
+    kept.push(serialized[index])
+  }
+  kept.reverse()
+  const omitted = serialized.length - kept.length
+  const transcript = [...(omitted > 0 ? [`(${omitted} earlier messages omitted)`] : []), ...kept].join('\n\n')
   return [
     { role: 'system', content: COMPRESSION_INSTRUCTIONS },
     { role: 'user', content: transcript },
@@ -135,4 +86,17 @@ export function buildCompressionRequest(head: LlmChatMessage[]): LlmChatMessage[
 
 export function buildSummaryMessage(summary: string): LlmChatMessage {
   return { role: 'system', content: `${COMPRESSION_SUMMARY_PREFIX}\n${summary.trim()}` }
+}
+
+/**
+ * 交接后的用量口径：摘要之后只剩「固定前缀 + 摘要」，与旧历史无关，所以不再按比例缩放旧值，
+ * 直接用 system/tools 的真实分区加摘要估算重算，界面数字会真的掉到个位数百分比。
+ */
+export function estimateHandoffUsage(breakdown: LocalAgentContextBreakdown, summary: string): { contextTokens: number; contextBreakdown: LocalAgentContextBreakdown } {
+  const messages = Math.max(1, Math.round(estimateTextTokens(`${COMPRESSION_SUMMARY_PREFIX}\n${summary.trim()}`)))
+  const inputTokens = Math.max(1, Math.round(breakdown.systemPrompt + breakdown.tools + messages))
+  return {
+    contextTokens: inputTokens,
+    contextBreakdown: { systemPrompt: breakdown.systemPrompt, tools: breakdown.tools, messages, currentInput: 0, other: 0, inputTokens },
+  }
 }

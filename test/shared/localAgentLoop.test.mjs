@@ -451,7 +451,7 @@ test('injects the frozen project context right after system, before history', as
   assert.equal(sent.at(-1).content, 'user')
 })
 
-test('context compression keeps system and the project context verbatim', async () => {
+test('context compression replaces the whole history with a handoff brief', async () => {
   const SUMMARY_MODEL = { ...TEST_MODEL, id: 'm2', model: 'summary-model' }
   const snapshots = []
   stubChatCompletion((callNumber, input) => {
@@ -463,18 +463,20 @@ test('context compression keeps system and the project context verbatim', async 
   const { journaled, options } = baseOptions({
     projectContext: '[App note] root=/tmp/demo',
     model: { ...TEST_MODEL, contextWindow: 10000 },
-    compression: { thresholdPercent: 0, keepPercent: 10, model: SUMMARY_MODEL },
-    // 每条 800 字符：保留预算只装得下最后几条，头部才会凑够 MIN_HEAD_MESSAGES。
+    compression: { thresholdPercent: 0, model: SUMMARY_MODEL },
+    // 每条 800 字符：历史够长才会触发交接式压缩。
     priorMessages: Array.from({ length: 12 }, (_, index) => ({ role: index % 2 === 0 ? 'user' : 'assistant', content: `old message ${index} ${'x'.repeat(800)}` })),
   })
   await runLocalAgentLoop(options)
-  assert.ok(
-    journaled.some((entry) => entry.type === 'context.compress'),
-    'compression should run',
-  )
+  const compressed = journaled.find((entry) => entry.type === 'context.compress')
+  assert.ok(compressed, 'compression should run')
+  assert.equal(compressed.data.handoff, true)
   const last = snapshots.at(-1)
-  // 历史被摘要顶替，固定前缀（system + 项目上下文）必须原样留在原位。
+  // 固定前缀（system + 项目上下文）原样留在原位，其余历史只剩摘要 + 一条续接提示。
   assert.equal(last[0].role, 'system')
   assert.equal(last[1].content, '[App note] root=/tmp/demo')
-  assert.ok(last.some((message) => (message.content ?? '').includes('SUMMARY OF EARLIER WORK')))
+  assert.ok(last[2].content.includes('SUMMARY OF EARLIER WORK'))
+  assert.equal(last[3].role, 'user')
+  assert.equal(last.length, 4)
+  assert.ok(!last.some((message) => message.content.includes('old message')), 'history must be dropped, not carried into the tail')
 })

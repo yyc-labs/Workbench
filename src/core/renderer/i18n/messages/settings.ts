@@ -654,6 +654,7 @@ export const settingsMessages = {
           learningLeftSidebar: 'Ctrl/Cmd + Right-drag right',
           learningRightSidebar: 'Ctrl/Cmd + Right-drag left',
           browserPanel: 'Ctrl/Cmd + Right-drag inside the panel page',
+          browserCardReset: 'Right-drag down in the browser card',
         },
         gestureStepDistance: {
           label: 'Steps width',
@@ -684,7 +685,7 @@ export const settingsMessages = {
           },
           gestureGlobal: {
             title: 'Global Navigation Gestures',
-            description: 'Right-drag navigation available across the main application pages.',
+            description: 'Right-drag navigation available across the main application pages and the browser card.',
           },
           gestureSidebar: {
             title: 'Sidebar Gestures',
@@ -715,6 +716,10 @@ export const settingsMessages = {
           globalBrowserCard: {
             title: 'Summon Browser Card',
             description: 'Open or hide the built-in browser as a standalone always-on-top card. It shares the same tabs and login state as the Ctrl+B panel, and works even when the app is not focused.',
+          },
+          globalBrowserCardReset: {
+            title: 'Re-center Browser Card',
+            description: 'Move the always-on-top browser card opened by Ctrl+Alt+Win+Space back to the centered position on the display under the cursor. It keeps the current window size, works even when the app is not focused, and does nothing while the card is closed.',
           },
           globalRecent: {
             title: 'Toggle All Projects',
@@ -832,6 +837,10 @@ export const settingsMessages = {
           gestureProjectHeader: {
             title: 'Toggle Project Header',
             description: 'On project detail pages (Code / AI Commit / Transcript), hold Ctrl/Cmd and right-drag downward to collapse or expand the project header.',
+          },
+          gestureBrowserCardReset: {
+            title: 'Re-center Browser Card',
+            description: 'Inside the always-on-top browser card, hold the right mouse button and drag down, then release to return the window to the centered position on the display under the cursor. The window size is kept.',
           },
           gestureCodeSidebar: {
             title: 'Code Page Left Sidebar',
@@ -1930,6 +1939,7 @@ export const settingsMessages = {
           learningLeftSidebar: 'Ctrl/Cmd + 右键向右拖动',
           learningRightSidebar: 'Ctrl/Cmd + 右键向左拖动',
           browserPanel: 'Ctrl/Cmd + 在面板页面里右键拖动',
+          browserCardReset: '右键在顶层浏览器窗里向下拖动',
         },
         gestureStepDistance: {
           label: '每格宽度',
@@ -1960,7 +1970,7 @@ export const settingsMessages = {
           },
           gestureGlobal: {
             title: '全局导航手势',
-            description: '主应用页面里可用的右键拖拽导航。',
+            description: '主应用页面与顶层浏览器窗里可用的右键拖拽导航。',
           },
           gestureSidebar: {
             title: '侧栏手势',
@@ -1991,6 +2001,10 @@ export const settingsMessages = {
           globalBrowserCard: {
             title: '唤起浏览器卡片',
             description: '把内置浏览器作为独立置顶卡片唤起或收起；与 Ctrl+B 面板共用同一份标签和登录态，应用不在前台时也能使用。',
+          },
+          globalBrowserCardReset: {
+            title: '复位顶层浏览器窗口',
+            description: '把 Ctrl+Alt+Win+Space 打开的置顶浏览器窗移回鼠标所在屏幕的默认居中位置。保留当前窗口大小，应用不在前台时也能用；窗口没打开时按了不做事。',
           },
           globalRecent: {
             title: '开关全部项目抽屉',
@@ -2108,6 +2122,10 @@ export const settingsMessages = {
           gestureProjectHeader: {
             title: '切换项目栏',
             description: '在项目详情页（代码 / AI Commit / 转录）里，按住 Ctrl/Cmd 并按住右键向下拖动，可收起或展开顶部项目栏。',
+          },
+          gestureBrowserCardReset: {
+            title: '顶层浏览器窗口回位',
+            description: '在置顶浏览器卡片窗里按住右键向下拖动再松开，窗口回到鼠标所在屏幕的默认居中位置，窗口大小保持不变。',
           },
           gestureCodeSidebar: {
             title: '代码页左侧栏',

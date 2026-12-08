@@ -1,6 +1,18 @@
 import type { ApprovalRequest } from '../../../shared/approval/types'
 import type { LocalAgentCommandRule } from '../../../shared/localAgent/commandRules'
-import type { LocalAgentChatMessage, LocalAgentCommandPolicy, LocalAgentCommandPolicySnapshot, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentLocale, LocalAgentModelConfig, LocalAgentRetryConfig, LocalAgentRunEvent, LocalAgentRuntimeSettings } from '../../../shared/localAgent/types'
+import type {
+  LocalAgentChatMessage,
+  LocalAgentCommandPolicy,
+  LocalAgentCommandPolicySnapshot,
+  LocalAgentContextNote,
+  LocalAgentFileAttachment,
+  LocalAgentImageAttachment,
+  LocalAgentLocale,
+  LocalAgentModelConfig,
+  LocalAgentRetryConfig,
+  LocalAgentRunEvent,
+  LocalAgentRuntimeSettings,
+} from '../../../shared/localAgent/types'
 import type { AgentExclusions } from './file-ops'
 
 export interface LocalAgentWorkerInit {
@@ -58,6 +70,8 @@ export interface LocalAgentWorkerStartRequest {
   attachments?: LocalAgentImageAttachment[]
   /** 用户附带引用的文件；项目外文件对本次运行只读放行。 */
   files?: LocalAgentFileAttachment[]
+  /** 浏览器标签 / 网页标注等上下文备注：只进模型提示，不落盘正文。 */
+  contextNotes?: LocalAgentContextNote[]
   /** 单张图片在本地上下文估算中的 token 数。 */
   imageTokenEstimate?: number
   /** read_image 每 run 的注入图片上限；缺省用默认值。 */
@@ -77,7 +91,7 @@ export interface LocalAgentWorkerStartRequest {
   /** 已由主进程解析的语言，用于工具结果摘要文案。 */
   locale?: LocalAgentLocale
   /** 自动上下文压缩；未启用时省略。 */
-  compression?: { thresholdPercent: number; keepPercent: number; model: LocalAgentModelConfig }
+  compression?: { thresholdPercent: number; model: LocalAgentModelConfig }
   /** 主进程预分配的 runId（排队项调度时沿用记录 id）；为空时 worker 自行生成。 */
   runId?: string
   /** 请求级自动重连次数/间隔；缺省用默认值。 */
@@ -88,7 +102,7 @@ export type LocalAgentMainToWorker =
   | { type: 'init'; init: LocalAgentWorkerInit }
   | { type: 'start'; request: LocalAgentWorkerStartRequest }
   | { type: 'cancel'; runId: string }
-  | { type: 'steer'; requestId: string; runId?: string; messageId: string; text: string; attachments: LocalAgentImageAttachment[]; files: LocalAgentFileAttachment[] }
+  | { type: 'steer'; requestId: string; runId?: string; messageId: string; text: string; attachments: LocalAgentImageAttachment[]; files: LocalAgentFileAttachment[]; contextNotes?: LocalAgentContextNote[] }
   /** 运行中热更新命令策略/重连配置/子 Agent 设置/图片预算：只作用于之后发起的命令、请求与 read_image。 */
   | { type: 'policy-update'; runId?: string; policy: LocalAgentCommandPolicySnapshot; retry?: LocalAgentRetryConfig; runtime?: LocalAgentRuntimeSettings; images?: LocalAgentImageLimitUpdate }
   | { type: 'approval-response'; approvalId: string; approved: boolean; remember?: boolean; answers?: string[][]; supplement?: string }

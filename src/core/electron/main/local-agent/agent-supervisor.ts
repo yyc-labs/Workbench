@@ -445,7 +445,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       const timer = setTimeout(() => settle({ accepted: false, reason: 'timeout' }), 5_000)
       handle.steers.set(requestId, settle)
       try {
-        handle.child.postMessage({ type: 'steer', requestId, runId, messageId: input.messageId, text: input.text, attachments: input.attachments, files: input.files } satisfies LocalAgentMainToWorker)
+        handle.child.postMessage({ type: 'steer', requestId, runId, messageId: input.messageId, text: input.text, attachments: input.attachments, files: input.files, ...(input.contextNotes?.length ? { contextNotes: input.contextNotes } : {}) } satisfies LocalAgentMainToWorker)
       } catch {
         settle({ accepted: false, reason: 'no-worker' })
       }

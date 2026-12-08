@@ -1,15 +1,18 @@
-import { AlertCircle, ArrowUp, Check, Copy, Folder, FolderOpen, Globe, Loader2, Lock, LockOpen, Plus, Square, X } from 'lucide-react'
+import { ArrowUp, Check, Copy, Folder, FolderOpen, Globe, Loader2, Lock, LockOpen, Plus, Square, X } from 'lucide-react'
 import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { LocalAgentCommandPolicy, LocalAgentContextBreakdown, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentSendWhileRunning } from '../../../shared/localAgent/types'
+import type { LocalAgentCommandPolicy, LocalAgentContextBreakdown, LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentSendWhileRunning } from '../../../shared/localAgent/types'
 import { FileIcon } from '../../components/FileIcon'
 import { Select, type SelectOption } from '../../components/ui/select'
 import { Textarea } from '../../components/ui/textarea'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { TEXT_INPUT_ATTACHMENT_ACCEPT_ATTR, TEXT_INPUT_PASTE_ATTACHMENT_EVENT, type TextInputPasteAttachmentDetail } from '../../lib/textInputContextMenu'
+import { browserTabToContextNote } from '../../lib/browserAnnotationContext'
+import { BROWSER_TAB_DRAG_MIME, endBrowserTabDrag, isBrowserTabDragActive, readBrowserTabDrag } from '../../lib/browserTabDrag'
 import { isProjectPathDragActive, PROJECT_PATH_DRAG_MIME, readProjectPathsFromDataTransfer } from '../code/code.treeDrag'
 import { AgentApprovalMode, type AgentApprovalPreset } from './AgentApprovalMode'
+import { AgentContextNoteChip } from './AgentContextNoteChip'
 import { AgentImageLightbox, type AgentImagePreviewState } from './AgentImageLightbox'
 import { imageFilesFromDataTransfer } from './agentImage'
 
@@ -28,6 +31,13 @@ type AgentComposerProps = {
   onAttachFilePaths?: (paths: string[]) => void
   /** 从项目文件树拖入（相对路径、目录带尾斜杠）：由页面拼成绝对路径后再走文件附件管道。 */
   onAttachProjectPaths?: (relativePaths: string[]) => void
+  /** 浏览器标签 / 网页标注等上下文备注：随消息发给 Agent，只进模型提示不写落盘正文。 */
+  contextNotes?: LocalAgentContextNote[]
+  onRemoveContextNote?: (id: string) => void
+  /** 拖入浏览器标签（或从右栏「发给 Agent」进来）时新增一条上下文备注。 */
+  onAttachContextNote?: (note: LocalAgentContextNote) => void
+  /** 点击可跳转的上下文 chip（浏览器标签）：把对应页面切回浏览器面板。 */
+  onOpenContextNote?: (note: LocalAgentContextNote) => void
   /** 项目名同一行的右侧运行摘要（步数 / 改动数等）。 */
   runMeta?: string | null
   /** 对话是否吸附在底部（undefined = 当前没有对话，不显示吸底锁）。 */
@@ -50,7 +60,6 @@ type AgentComposerProps = {
   onOpenCapabilities: () => void
   active: boolean
   busy: boolean
-  error: string | null
   autoFocus?: boolean
   disabled?: boolean
   disabledHint?: string
@@ -334,6 +343,10 @@ export function AgentComposer({
   fileAttachments = [],
   onAttachFilePaths,
   onAttachProjectPaths,
+  contextNotes = [],
+  onRemoveContextNote,
+  onAttachContextNote,
+  onOpenContextNote,
   runMeta,
   pinnedToBottom,
   onTogglePinnedToBottom,
@@ -355,7 +368,6 @@ export function AgentComposer({
   sendWhileRunning = 'queue',
   active,
   busy,
-  error,
   autoFocus = false,
   disabled = false,
   disabledHint,
@@ -378,6 +390,7 @@ export function AgentComposer({
   const { t } = useI18n()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [fileDragActive, setFileDragActive] = useState(false)
+  const [tabDragActive, setTabDragActive] = useState(false)
   const [storageCopied, setStorageCopied] = useState(false)
   useEffect(() => {
     if (!storageCopied) return
@@ -398,8 +411,8 @@ export function AgentComposer({
   }
   const dragOverLoggedRef = useRef(false)
   const [imagePreview, setImagePreview] = useState<AgentImagePreviewState | null>(null)
-  const canSend = Boolean(value.trim() || attachments.length || fileAttachments.length) && !busy && !disabled && (demoMode || (Boolean(modelId) && modelOptions.length > 0))
-  const queueActionLabel = active && sendWhileRunning === 'interject' && attachments.length === 0 && fileAttachments.length === 0 ? t('localAgent.sendQueue.sendNow') : t('localAgent.sendQueue.send')
+  const canSend = Boolean(value.trim() || attachments.length || fileAttachments.length || contextNotes.length) && !busy && !disabled && (demoMode || (Boolean(modelId) && modelOptions.length > 0))
+  const queueActionLabel = active && sendWhileRunning === 'interject' && attachments.length === 0 && fileAttachments.length === 0 && contextNotes.length === 0 ? t('localAgent.sendQueue.sendNow') : t('localAgent.sendQueue.send')
 
   const handleFileDrop = (event: DragEvent<HTMLDivElement>) => {
     const data = event.dataTransfer
@@ -411,6 +424,17 @@ export function AgentComposer({
       fileCount: Array.from(data.files ?? []).length,
     })
     // 树拖拽的自定义 MIME 在 dragover 阶段可能读不到 types，统一在 drop 阶段按载荷分流。
+    const browserTab = readBrowserTabDrag(data)
+    if (browserTab) {
+      event.preventDefault()
+      event.stopPropagation()
+      setFileDragActive(false)
+      setTabDragActive(false)
+      endBrowserTabDrag()
+      onAttachContextNote?.(browserTabToContextNote({ id: browserTab.tabId, url: browserTab.url, title: browserTab.title }))
+      requestAnimationFrame(() => textareaRef.current?.focus())
+      return
+    }
     const encodedProjectPaths = data.getData(PROJECT_PATH_DRAG_MIME)
     if (encodedProjectPaths) {
       event.preventDefault()
@@ -578,13 +602,16 @@ export function AgentComposer({
           event.preventDefault()
           event.stopPropagation()
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
-          setFileDragActive(types.includes('Files') || types.includes(PROJECT_PATH_DRAG_MIME) || isProjectPathDragActive())
+          const tabDrag = types.includes(BROWSER_TAB_DRAG_MIME) || isBrowserTabDragActive()
+          setTabDragActive(tabDrag)
+          setFileDragActive(tabDrag || types.includes('Files') || types.includes(PROJECT_PATH_DRAG_MIME) || isProjectPathDragActive())
         }}
         onDragLeave={(event) => {
           const next = event.relatedTarget as Node | null
           if (next && event.currentTarget.contains(next)) return
           dragOverLoggedRef.current = false
           setFileDragActive(false)
+          setTabDragActive(false)
         }}
         onDrop={(event) => {
           dragOverLoggedRef.current = false
@@ -593,7 +620,7 @@ export function AgentComposer({
       >
         {fileDragActive ? (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[26px] border-2 border-dashed border-[color:var(--color-primary)]/45 bg-[color:var(--color-primary)]/5">
-            <span className="rounded-full bg-[color:var(--color-popover)] px-3 py-1 text-[11px] font-medium text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)]">{t('localAgent.dropFilesHint')}</span>
+            <span className="rounded-full bg-[color:var(--color-popover)] px-3 py-1 text-[11px] font-medium text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)]">{tabDragActive ? t('localAgent.dropBrowserTabHint') : t('localAgent.dropFilesHint')}</span>
           </div>
         ) : null}
         {projectName || runMeta || storagePath || typeof pinnedToBottom === 'boolean' ? (
@@ -639,8 +666,12 @@ export function AgentComposer({
           </div>
         ) : null}
 
-        {attachments.length > 0 || fileAttachments.length > 0 ? (
+        {attachments.length > 0 || fileAttachments.length > 0 || contextNotes.length > 0 ? (
           <div className="flex flex-wrap items-start gap-2 px-1 pt-1">
+            {contextNotes.map((note) => (
+              // 浏览器标签 chip 可点：直接把它对应的页面切回浏览器面板。
+              <AgentContextNoteChip key={note.id} note={note} onOpen={onOpenContextNote} onRemove={onRemoveContextNote} />
+            ))}
             {attachments.map((attachment) => (
               <div key={attachment.id} className="group relative">
                 <div className="h-14 w-14 overflow-hidden rounded-[10px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40">
@@ -721,15 +752,6 @@ export function AgentComposer({
             }
           }}
         />
-
-        {error ? (
-          <div className="mx-1 mt-1 flex items-start gap-1.5 rounded-[10px] bg-[color:var(--color-destructive)]/10 px-2 py-1.5 text-[11px] leading-4 text-[color:var(--color-destructive)]">
-            <AlertCircle className="mt-[1px] h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
-            <span className="line-clamp-3 min-w-0 break-words" title={error}>
-              {error}
-            </span>
-          </div>
-        ) : null}
 
         <div className="flex items-center justify-between gap-2 px-1 pb-0.5 pt-1.5">
           <div className="flex min-w-0 items-center gap-2">

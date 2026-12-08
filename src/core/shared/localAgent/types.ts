@@ -88,8 +88,6 @@ export interface LocalAgentCompressionConfig {
   enabled: boolean
   /** 最近一次真实 inputTokens 占可用预算（窗口 × 70%）的百分比达到该值时触发自动压缩。 */
   thresholdPercent: number
-  /** 压缩时按窗口比例保留最近上下文，至少保留最近一轮。 */
-  keepPercent: number
   /** 摘要请求使用的模型；为空时沿用本轮对话模型。 */
   modelId?: string
 }
@@ -153,7 +151,7 @@ export interface LocalAgentConfig {
 export type LocalAgentRunStatus = 'queued' | 'running' | 'waiting-approval' | 'retrying' | 'success' | 'failed' | 'cancelled' | 'undone' | 'stalled'
 
 /** 运行失败分类：只用于界面文案与重连提示，未知错误仍展示原文。 */
-export type LocalAgentErrorCode = 'network' | 'timeout' | 'auth' | 'rate-limit' | 'server' | 'http' | 'unknown'
+export type LocalAgentErrorCode = 'network' | 'timeout' | 'auth' | 'endpoint-unavailable' | 'rate-limit' | 'server' | 'http' | 'unknown'
 
 /** 单次模型调用返回的 token 用量（不同协议字段已归一）。 */
 export interface LocalAgentTokenUsage {
@@ -327,8 +325,8 @@ export interface LocalAgentChatMessage {
   images?: Array<{ path: string; mimeType: string; width?: number; height?: number }>
   /** 仅请求瞬间存在的图片数据（由路径读取生成）；落盘上下文前必须移除。 */
   imageData?: Array<{ mimeType: string; dataUrl: string }>
-  /** 合成消息来源标记（例如 read_image 读取后补的图片消息），用于与真实用户输入区分。 */
-  synthetic?: 'read_image'
+  /** 合成消息来源标记（read_image 补的图片消息 / 交接式压缩后补的续接提示），用于与真实用户输入区分。 */
+  synthetic?: 'read_image' | 'handoff'
   tool_call_id?: string
   tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>
 }
@@ -372,6 +370,23 @@ export interface LocalAgentFileAttachment {
   kind?: 'file' | 'directory'
 }
 
+/**
+ * 随消息附带的上下文备注（浏览器标签、网页标注等）。
+ * 只进模型侧提示，不写进落盘的消息正文——和文件引用一样，避免把机器格式塞进用户消息。
+ */
+export interface LocalAgentContextNote {
+  id: string
+  kind: 'browser-tab' | 'browser-annotation' | 'other'
+  /** 一句话标题：界面 chip 与提示小标题共用。 */
+  title: string
+  /** 交给模型的正文（多行，已由渲染层拼好）。 */
+  text: string
+}
+
+/** 单条消息最多携带的上下文备注数量与单条正文上限。 */
+export const MAX_AGENT_CONTEXT_NOTES = 20
+export const MAX_AGENT_CONTEXT_NOTE_TEXT = 4_000
+
 export interface LocalAgentMessage {
   id: string
   role: LocalAgentMessageRole
@@ -381,6 +396,11 @@ export interface LocalAgentMessage {
   attachments?: LocalAgentImageAttachment[]
   /** 用户消息附带引用的文件（不复制，只记路径）。 */
   files?: LocalAgentFileAttachment[]
+  /**
+   * 用户消息附带的上下文引用（浏览器标签 / 网页标注）：只为界面回看保留 ——
+   * 模型侧在发送那一刻已把它们拼进提示，续聊与上下文重建都不会再取这里的正文。
+   */
+  contextNotes?: LocalAgentContextNote[]
   tool?: LocalAgentToolInfo
   /** 模型思考内容（reasoning）；随最终消息落盘，可在历史里回看。 */
   reasoning?: string
@@ -416,6 +436,8 @@ export interface LocalAgentSteerInput {
   attachments?: LocalAgentImageAttachment[]
   /** 文件引用（不复制）；主进程按 startRun 同一规则归一化后再下发。 */
   files?: LocalAgentFileAttachment[]
+  /** 浏览器标签 / 网页标注等上下文备注。 */
+  contextNotes?: LocalAgentContextNote[]
 }
 
 /** worker 内部：已受理、等待在模型请求前消费的插话。 */
@@ -424,6 +446,8 @@ export interface LocalAgentInterjectionInput {
   text: string
   attachments: LocalAgentImageAttachment[]
   files: LocalAgentFileAttachment[]
+  /** 插话附带的上下文备注（浏览器标签 / 网页标注）。 */
+  contextNotes?: LocalAgentContextNote[]
 }
 
 /** steering 注入的回执：accepted=false 时界面回填草稿并提示原因。 */
@@ -641,6 +665,8 @@ export interface LocalAgentStartRunRequest {
   attachments?: LocalAgentImageAttachment[]
   /** 粘贴/拖入的文件（只记路径，不复制）；项目外文件对本次运行只读放行。 */
   files?: LocalAgentFileAttachment[]
+  /** 浏览器标签 / 网页标注等上下文备注；只进模型提示，不写落盘正文。 */
+  contextNotes?: LocalAgentContextNote[]
 }
 
 export type LocalAgentStartRunResult = { ok: true; runId: string; threadId: string } | { ok: false; error: string }
@@ -784,9 +810,6 @@ export const MAX_LOCAL_AGENT_CONTEXT_WINDOW = 10_000_000
 export const DEFAULT_LOCAL_AGENT_COMPRESSION_THRESHOLD = 80
 export const MIN_LOCAL_AGENT_COMPRESSION_THRESHOLD = 50
 export const MAX_LOCAL_AGENT_COMPRESSION_THRESHOLD = 95
-export const DEFAULT_LOCAL_AGENT_COMPRESSION_KEEP = 20
-export const MIN_LOCAL_AGENT_COMPRESSION_KEEP = 5
-export const MAX_LOCAL_AGENT_COMPRESSION_KEEP = 50
 export const DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 4
 export const MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 1
 export const MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 12
@@ -823,7 +846,6 @@ export const MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN = 20
 export const DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG: LocalAgentCompressionConfig = {
   enabled: true,
   thresholdPercent: DEFAULT_LOCAL_AGENT_COMPRESSION_THRESHOLD,
-  keepPercent: DEFAULT_LOCAL_AGENT_COMPRESSION_KEEP,
   modelId: undefined,
 }
 
@@ -911,7 +933,6 @@ export function normalizeLocalAgentCompressionConfig(value: unknown): LocalAgent
   return {
     enabled: record.enabled === false ? false : true,
     thresholdPercent: clampNumber(record.thresholdPercent, DEFAULT_LOCAL_AGENT_COMPRESSION_THRESHOLD, MIN_LOCAL_AGENT_COMPRESSION_THRESHOLD, MAX_LOCAL_AGENT_COMPRESSION_THRESHOLD),
-    keepPercent: clampNumber(record.keepPercent, DEFAULT_LOCAL_AGENT_COMPRESSION_KEEP, MIN_LOCAL_AGENT_COMPRESSION_KEEP, MAX_LOCAL_AGENT_COMPRESSION_KEEP),
     modelId: normalizeOptionalString(record.modelId),
   }
 }

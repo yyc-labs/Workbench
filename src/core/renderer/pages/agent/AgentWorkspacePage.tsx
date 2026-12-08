@@ -1,11 +1,12 @@
-import { Info, RefreshCw, Search, Settings, Sparkles, SquarePen, X } from 'lucide-react'
+import { Info, Loader2, RefreshCw, Search, Settings, Sparkles, SquarePen, X } from 'lucide-react'
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { isValidCommandRulePattern, type LocalAgentCommandRule, suggestCommandRulePattern } from '../../../shared/localAgent/commandRules'
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
 import { isTerminalLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
-import type { LocalAgentFileAttachment, LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
+import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
+import { MAX_AGENT_CONTEXT_NOTES } from '../../../shared/localAgent/types'
 import type { RequirementSummary } from '../../../shared/types/requirement'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { ApprovalCard } from '../../components/approval/ApprovalCard'
@@ -23,6 +24,7 @@ import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useI18n } from '../../i18n'
 import { AGENT_DEMO_QUEUE_KEY, DEMO_QUEUE_PROJECT_ID, DEMO_THREAD_ID, isDemoApproval } from '../../lib/agentDemo'
 import { AGENT_RAIL_OPEN_BROWSER_EVENT, openBrowserInAgentRail } from '../../lib/browserPanelEvents'
+import { BROWSER_CONTEXT_NOTES_EVENT, appendAnnotationsToContextNote, browserTabIdFromContextNote, browserUrlFromContextNote, consumePendingContextNotes, readBrowserContextNotes } from '../../lib/browserAnnotationContext'
 import { browserPanelTabGroup } from '../../lib/browserPanelModel'
 import { resolveLocalAgentCompressNotice } from '../../lib/localAgentCompressError'
 import { projectDisplayName } from '../../lib/projectDisplay'
@@ -55,6 +57,7 @@ import type { AgentTurnTimelineItem } from './AgentTurnTimeline'
 import type { AgentWorkspaceFilesFocusRequest } from './AgentWorkspaceFilesRail'
 import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
 import { appendEchoMessage, buildPendingEchoDetail, EMPTY_COMMAND_SUGGESTIONS, EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
+import { clearStoredGlobalThread, clearStoredProjectThreadId, readStoredGlobalThread, readStoredProjectThreadId, writeStoredGlobalThread, writeStoredProjectThreadId } from './agentActiveThreadStorage'
 import { useAgentRightRailTab } from './agentRailTab'
 import { selectThreadBrowserTabs, useAgentBrowserStatus } from './useAgentBrowserStatus'
 import { useAgentComposerAttachments } from './useAgentComposerAttachments'
@@ -151,6 +154,14 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [refreshing, setRefreshing] = useState(false)
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(() => (isGlobal ? readStoredProjectId() : null))
   const [activeThread, setActiveThread] = useState<ActiveThread | null>(null)
+  // 「上次打开的会话」记忆：列表拉完再恢复一次；hydrated 之后才落盘，避免初始 null 把记录清掉。
+  const [runsLoaded, setRunsLoaded] = useState(false)
+  const [threadMemoryHydrated, setThreadMemoryHydrated] = useState(false)
+  // 进页时是否有可恢复的会话：有才先给加载占位，避免先闪一下新建态再跳进对话；无则直接新建态。
+  const hasStoredThreadOnEntry = useMemo(() => {
+    if (isGlobal) return readStoredGlobalThread() !== null
+    return fixedProjectId ? readStoredProjectThreadId(fixedProjectId) !== null : false
+  }, [isGlobal, fixedProjectId])
   const [frozenSettingsChanged, setFrozenSettingsChanged] = useState(false)
   useEffect(() => {
     if (!activeThread) {
@@ -171,7 +182,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     }
   }, [activeThread, config.browser.enabled, config.maxSubagentDepth])
   const [modelId, setModelId] = useState('')
-  const [startError, setStartError] = useState<string | null>(null)
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
   const [journalOpen, setJournalOpen] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
@@ -235,8 +245,12 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const { attachments, setAttachments, fileAttachments, setFileAttachments, composerAttachmentProps } = useAgentComposerAttachments({
     draftKey: composerDraftKey,
     projectPath: chatProject?.path ?? null,
-    setStartError,
   })
+  /**
+   * 浏览器上下文（网页标注 / 拖进输入框的标签页）：只随当前草稿活，不进 localStorage。
+   * 发送后由 useAgentMessageSend 清空；切换会话时 resetComposerState 一并清。
+   */
+  const [contextNotes, setContextNotes] = useState<LocalAgentContextNote[]>([])
   // 对话是否吸附在底部（null = 当前没有对话，不显示吸底锁）：由 AgentConversation 滚动时上报。
   const [conversationPinnedToBottom, setConversationPinnedToBottom] = useState<boolean | null>(null)
   // 吸底锁的反向控制：点锁后交给对话自己解除或重新贴底，状态再通过上报回流到 header。
@@ -369,11 +383,12 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     setAttachments,
     files: fileAttachments,
     setFiles: setFileAttachments,
+    contextNotes,
+    setContextNotes,
     active,
     latestTurn,
     queuedMessages,
     composerDraftKey,
-    setStartError,
     onStarted: onRunStarted,
   })
   const displayDetail = appendEchoMessage(mergedDetail, echoMessage)
@@ -432,16 +447,30 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   }, [loadConfig])
 
   // 项目页：项目由路由固定，切项目即重置会话并重拉列表；全局页：进页加载全部会话。
+  // runsLoaded 标记本轮列表拉取结束，决定何时尝试恢复上次打开的会话。
   useEffect(() => {
+    setRunsLoaded(false)
+    setThreadMemoryHydrated(false)
     if (isGlobal) {
-      void loadRuns()
-      return
+      let cancelled = false
+      void loadRuns().finally(() => {
+        if (!cancelled) setRunsLoaded(true)
+      })
+      return () => {
+        cancelled = true
+      }
     }
     setActiveThread(null)
     setPrompt('')
-    setStartError(null)
     clearEcho()
-    if (fixedProjectId) void loadRuns(fixedProjectId)
+    if (!fixedProjectId) return
+    let cancelled = false
+    void loadRuns(fixedProjectId).finally(() => {
+      if (!cancelled) setRunsLoaded(true)
+    })
+    return () => {
+      cancelled = true
+    }
   }, [isGlobal, fixedProjectId, loadRuns, clearEcho, setPrompt])
 
   // 全局页：校验并记住上次选中的项目。
@@ -486,6 +515,51 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     }
   }, [clearThread])
 
+  // 恢复上次打开的会话：列表拉完只尝试一次；会话已不存在就清掉记录，留在新建态。
+  // 放在审批自动打开之前声明，保证审批目标优先（同一提交里后执行的 setActiveThread 胜出）。
+  useEffect(() => {
+    if (threadMemoryHydrated || !runsLoaded) return
+    // 演示会话不进记忆，等退出演示后再恢复。
+    if (isGlobal && demoDetail) return
+    setThreadMemoryHydrated(true)
+    if (activeThread) return
+    if (isGlobal) {
+      const stored = readStoredGlobalThread()
+      if (!stored) return
+      const exists = threads.some((thread) => thread.projectId === stored.projectId && thread.id === stored.threadId)
+      if (!exists) {
+        clearStoredGlobalThread()
+        return
+      }
+      setCurrentProjectId(stored.projectId)
+      setActiveThread(stored)
+      return
+    }
+    if (!fixedProjectId) return
+    const storedThreadId = readStoredProjectThreadId(fixedProjectId)
+    if (!storedThreadId) return
+    if (!threads.some((thread) => thread.id === storedThreadId)) {
+      clearStoredProjectThreadId(fixedProjectId)
+      return
+    }
+    setActiveThread({ projectId: fixedProjectId, threadId: storedThreadId })
+  }, [threadMemoryHydrated, runsLoaded, isGlobal, fixedProjectId, activeThread, threads, demoDetail])
+
+  // 会话选择落盘：下次进入原样恢复；新建对话（无选中会话）时清掉记录。
+  useEffect(() => {
+    if (!threadMemoryHydrated) return
+    const persistable = activeThread && activeThread.threadId !== DEMO_THREAD_ID ? activeThread : null
+    if (isGlobal) {
+      if (persistable) writeStoredGlobalThread(persistable)
+      else clearStoredGlobalThread()
+      return
+    }
+    if (!fixedProjectId) return
+    // 切项目时本 effect 还会看到上一个项目的选中项，别写进新项目的键。
+    if (persistable && persistable.projectId === fixedProjectId) writeStoredProjectThreadId(fixedProjectId, persistable.threadId)
+    else if (!persistable) clearStoredProjectThreadId(fixedProjectId)
+  }, [threadMemoryHydrated, activeThread, isGlobal, fixedProjectId])
+
   // 项目页：进页若该项目有挂起审批，直接打开对应聊天，避免 toast 跳转后看不到审批卡。
   useEffect(() => {
     if (isGlobal || activeThread || !fixedProjectId) return
@@ -506,15 +580,70 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
   const resetComposerState = useCallback(() => {
     setPrompt('')
-    setStartError(null)
+    setContextNotes([])
     clearEcho()
   }, [setPrompt, clearEcho])
+
+  /** 新增一条浏览器上下文备注（拖入的标签页 / 右栏「发给 Agent」）：带上该标签已有的标注，聚焦输入框。 */
+  const handleAttachContextNote = useCallback((incoming: LocalAgentContextNote) => {
+    const tabId = browserTabIdFromContextNote(incoming)
+    // 同一张标签可能先后标了几次：用最新标注列表重建备注，同 id 直接替换而不是留着旧副本。
+    const annotations = tabId ? (useAppStore.getState().browserPanelAnnotations[tabId] ?? []) : []
+    const note = appendAnnotationsToContextNote(incoming, annotations)
+    setContextNotes((previous) => [...previous.filter((item) => item.id !== note.id), note].slice(-MAX_AGENT_CONTEXT_NOTES))
+    setComposerFocusToken((previous) => previous + 1)
+  }, [])
+
+  /** 点浏览器标签 chip：把它对应的页面切回右栏浏览器；标签已关则按备注里的地址重开。 */
+  const handleOpenContextNote = useCallback(
+    (note: LocalAgentContextNote) => {
+      const store = useAppStore.getState()
+      const tabId = browserTabIdFromContextNote(note)
+      if (tabId && store.browserPanelTabs.some((tab) => tab.id === tabId)) {
+        store.revealBrowserPanelTab(tabId)
+        setRailTab('browser')
+        setRailExpandToken((previous) => previous + 1)
+        return
+      }
+      const url = browserUrlFromContextNote(note)
+      if (!url) {
+        toast.warning(t('localAgent.openContextNoteMissing'))
+        return
+      }
+      store.openBrowserUrlInPanel(url, { allowFile: true })
+      setRailTab('browser')
+      setRailExpandToken((previous) => previous + 1)
+    },
+    [setRailTab, t],
+  )
+
+  // 右栏浏览器把标注交给输入框：与拖拽标签同一条管道，只多一层事件。
+  // 代码页悬浮面板发出的备注会先排队，进入 Agent 页时在这里补进输入框。
+  useEffect(() => {
+    const deliver = (notes: LocalAgentContextNote[]) => {
+      if (notes.length === 0) return
+      setContextNotes((previous) => {
+        const seen = new Set(previous.map((item) => item.id))
+        const merged = [...previous]
+        for (const note of notes) {
+          if (seen.has(note.id)) continue
+          seen.add(note.id)
+          merged.push(note)
+        }
+        return merged.slice(-MAX_AGENT_CONTEXT_NOTES)
+      })
+      setComposerFocusToken((previous) => previous + 1)
+    }
+    const listener = (event: Event) => deliver(readBrowserContextNotes(event))
+    window.addEventListener(BROWSER_CONTEXT_NOTES_EVENT, listener)
+    deliver(consumePendingContextNotes())
+    return () => window.removeEventListener(BROWSER_CONTEXT_NOTES_EVENT, listener)
+  }, [])
 
   /** 编辑历史用户消息：内容填回输入框并聚焦末尾（不自动发送）。 */
   const handleEditUserMessage = useCallback(
     (content: string) => {
       setPrompt(content)
-      setStartError(null)
       setComposerFocusToken((previous) => previous + 1)
     },
     [setPrompt],
@@ -524,6 +653,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     setSettingsOpen(false)
     if (isGlobal) exitAgentDemo()
     setActiveThread(null)
+    // 显式新建：记忆判定已完成（否则列表回填后会把上次会话又拉回来）。
+    setThreadMemoryHydrated(true)
     resetComposerState()
   }, [isGlobal, exitAgentDemo, resetComposerState])
 
@@ -548,6 +679,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       exitAgentDemo()
       setCurrentProjectId(nextProjectId)
       setActiveThread(null)
+      setThreadMemoryHydrated(true)
       resetComposerState()
     },
     [exitAgentDemo, resetComposerState],
@@ -640,9 +772,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       if (!chatProjectId || !pendingKey || !latestTurn || !active) return
       const item = queuedMessages.find((message) => message.id === id)
       if (!item || item.sending) return
-      setStartError(null)
       updateQueuedMessage(pendingKey, id, { sending: true, sendingAt: Date.now(), error: undefined })
-      const result = await steerRun(chatProjectId, latestTurn.summary.id, { text: item.prompt, attachments: item.attachments, files: item.files })
+      const result = await steerRun(chatProjectId, latestTurn.summary.id, { text: item.prompt, attachments: item.attachments, files: item.files, ...(item.contextNotes?.length ? { contextNotes: item.contextNotes } : {}) })
       if (!result.accepted) {
         updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, steerMessageId: undefined, error: t('localAgent.sendQueue.injectFailed') })
       } else if (result.messageId) {
@@ -849,7 +980,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       setPrompt('')
       clearEcho()
     }
-    setStartError(null)
     const demoProjectId = currentProjectId ?? ''
     const demoProjectPath = currentProjectId ? (projectById.get(currentProjectId)?.path ?? '') : ''
     startAgentDemo({
@@ -895,7 +1025,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     setPrompt('')
     setAttachments([])
     setFileAttachments([])
-  }, [prompt, attachments, enqueueMessage, setPrompt, setAttachments, setFileAttachments])
+    setContextNotes([])
+  }, [prompt, attachments, enqueueMessage, setPrompt, setAttachments, setFileAttachments, setContextNotes])
   const handleDemoApprovalDecision = useCallback(
     async (approved: boolean, remember?: boolean, answers?: string[][]) => {
       if (!demoApproval) return
@@ -1004,6 +1135,10 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         value={prompt}
         onChange={setPrompt}
         {...composerAttachmentProps}
+        contextNotes={contextNotes}
+        onAttachContextNote={handleAttachContextNote}
+        onOpenContextNote={handleOpenContextNote}
+        onRemoveContextNote={(id) => setContextNotes((previous) => previous.filter((note) => note.id !== id))}
         runMeta={runMeta}
         pinnedToBottom={pinnedToBottom}
         onTogglePinnedToBottom={toggleConversationPinnedToBottom}
@@ -1029,7 +1164,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         disabled={!config.enabled}
         sendWhileRunning={config.sendWhileRunning}
         busy={starting}
-        error={startError}
         contextTokens={contextTokens}
         contextBreakdown={contextBreakdown}
         contextCalculating={contextCalculating}
@@ -1044,6 +1178,14 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         autoFocus={!activeThread}
       />
     </>
+  )
+
+  // 恢复记忆/加载对话时的占位：给过程动效，避免先闪一下新建态。
+  const threadLoadingNode = (
+    <div className="flex flex-1 items-center justify-center gap-2 text-xs text-[color:var(--color-muted-foreground)]">
+      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      {t('common.loading')}
+    </div>
   )
 
   const leftSidebarCollapsedItems = () =>
@@ -1157,7 +1299,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 onOpenCapabilities={() => undefined}
                 active={false}
                 busy={false}
-                error={null}
               />
             </div>
             <div className="border-t border-[color:var(--color-border)] px-6 py-3 text-center text-[11px] text-[color:var(--color-muted-foreground)]">{demoDetail.summary.status === 'success' ? `${t('localAgent.demo.hint')} · ${t('localAgent.demo.appendHint')}` : t('localAgent.demo.hint')}</div>
@@ -1198,6 +1339,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 onOpenAttachmentFile={handleOpenAttachmentFile}
                 railCollapsed={railCollapsed}
                 onEditUserMessage={handleEditUserMessage}
+                onOpenContextNote={handleOpenContextNote}
               />
             </div>
             <div className="px-6 pb-6 pt-3">
@@ -1237,6 +1379,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 onPinnedToBottomChange={setConversationPinnedToBottom}
                 followControllerRef={conversationFollowRef}
                 onOpenAttachmentFile={handleOpenAttachmentFile}
+                onOpenContextNote={handleOpenContextNote}
               />
             </div>
             <div className="px-6 pb-6 pt-3">
@@ -1248,7 +1391,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             </div>
           </>
         ) : activeThread ? (
-          <div className="flex flex-1 items-center justify-center text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>
+          threadLoadingNode
+        ) : hasStoredThreadOnEntry && !threadMemoryHydrated ? (
+          threadLoadingNode
         ) : (
           <>
             <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>

@@ -1,7 +1,7 @@
 import { AlertCircle, ArrowDown, BotMessageSquare, Check, ChevronDown, Copy, Folder, Loader2, Pencil, RefreshCw } from 'lucide-react'
 import { isValidElement, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isTerminalLocalAgentStatus, parseLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
-import type { LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
+import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { FileIcon } from '../../components/FileIcon'
 import { Collapse } from '../../components/ui/collapse'
 import { Tooltip } from '../../components/ui/tooltip'
@@ -13,6 +13,7 @@ import { useAppStore } from '../../stores/appStore'
 import type { LocalAgentRetryState } from '../../stores/appStore.types'
 import { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
+import { AgentContextNoteChip } from './AgentContextNoteChip'
 import { AgentImageLightbox } from './AgentImageLightbox'
 import { AgentStatusIndicator } from './AgentStatusIndicator'
 import { AgentTurnChangesCard } from './AgentTurnChangesCard'
@@ -54,6 +55,8 @@ type AgentConversationProps = {
   onEditUserMessage?: (content: string) => void
   /** 点用户消息里的文件附件：在工作区右栏打开（文件预览 / 文件夹定位）。 */
   onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void
+  /** 点用户消息里的浏览器标签引用：把对应页面切回右栏浏览器（已关的标签按地址重开）。 */
+  onOpenContextNote?: (note: LocalAgentContextNote) => void
 }
 
 /** 已落盘图片按需读回 data URL 展示；乐观回显自带 dataUrl 时直接用，读失败静默（附件可能被清理）。 */
@@ -114,7 +117,21 @@ function FileMessageChip({ file, onOpen }: { file: LocalAgentFileAttachment; onO
 
 const USER_BUBBLE_COLLAPSED_HEIGHT = 120
 
-function UserMessage({ message, pending = false, onEdit, onOpenAttachmentFile, forceMeta = false }: { message: LocalAgentMessage; pending?: boolean; onEdit?: (content: string) => void; onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void; forceMeta?: boolean }) {
+function UserMessage({
+  message,
+  pending = false,
+  onEdit,
+  onOpenAttachmentFile,
+  onOpenContextNote,
+  forceMeta = false,
+}: {
+  message: LocalAgentMessage
+  pending?: boolean
+  onEdit?: (content: string) => void
+  onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void
+  onOpenContextNote?: (note: LocalAgentContextNote) => void
+  forceMeta?: boolean
+}) {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -186,6 +203,14 @@ function UserMessage({ message, pending = false, onEdit, onOpenAttachmentFile, f
         <div className="flex max-w-[78%] flex-wrap justify-end gap-1.5">
           {message.files.map((file) => (
             <FileMessageChip key={file.id} file={file} onOpen={onOpenAttachmentFile} />
+          ))}
+        </div>
+      ) : null}
+      {message.contextNotes?.length ? (
+        // 发出去之后仍然能看到这条消息引用了哪些标签 / 标注；标签点一下就能把页面切回来。
+        <div className="flex max-w-[78%] flex-wrap justify-end gap-1.5">
+          {message.contextNotes.map((note) => (
+            <AgentContextNoteChip key={note.id} note={note} onOpen={onOpenContextNote} />
           ))}
         </div>
       ) : null}
@@ -325,8 +350,10 @@ function CompressDivider({ message, components, previewRootRef }: { message: Loc
 
 /** 旧记录没有 errorCode：按错误原文尽力归类（网络/超时），其余交给通用文案。 */
 function deriveErrorCode(errorCode: string | undefined, error: string | null | undefined): string | undefined {
-  if (errorCode) return errorCode
   const text = error?.toLowerCase() ?? ''
+  // 修复前落盘的 Endpoint.AccessDenied 被标成 auth：按原文纠正，历史失败卡也能显示正确标题。
+  if (text && /endpoint access denied|endpoint\.accessdenied/.test(text)) return 'endpoint-unavailable'
+  if (errorCode) return errorCode
   if (!text) return undefined
   if (/fetch failed|econnreset|econnrefused|etimedout|enotfound|socket hang up|getaddrinfo|eai_again|network/.test(text)) return 'network'
   if (/timed?\s?out|timeout/.test(text)) return 'timeout'
@@ -429,6 +456,7 @@ function AgentConversationBody({
   onOpenChangesOverview,
   changesOverviewOpen = false,
   onOpenAttachmentFile,
+  onOpenContextNote,
   railCollapsed = false,
   onEditUserMessage,
 }: AgentConversationProps & { detail: LocalAgentRunDetail }) {
@@ -882,7 +910,7 @@ function AgentConversationBody({
         turnSegmentCount = 0
       }
       segmentStartAt = message.at
-      blocks.push(<UserMessage key={message.id} message={message} pending={message.id === pendingMessageId} onEdit={onEditUserMessage} onOpenAttachmentFile={onOpenAttachmentFile} forceMeta={message.id === locatedMessageId} />)
+      blocks.push(<UserMessage key={message.id} message={message} pending={message.id === pendingMessageId} onEdit={onEditUserMessage} onOpenAttachmentFile={onOpenAttachmentFile} onOpenContextNote={onOpenContextNote} forceMeta={message.id === locatedMessageId} />)
       continue
     }
     if (message.role === 'system') {

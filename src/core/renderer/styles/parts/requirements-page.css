@@ -46,8 +46,9 @@
   object-fit: contain;
 }
 
+/* Agent 右栏会注入 --code-markdown-pre-font-size 跟随正文缩放；需求页走原固定值。 */
 .requirements-markdown-body .code-markdown-content pre {
-  font-size: 11.5px;
+  font-size: var(--code-markdown-pre-font-size, 11.5px);
 }
 
 /* 中间查看区铺满整栏，正文与截图按宽栏放大。 */

@@ -12,6 +12,9 @@ const {
   normalizeBrowserPanelGeometry,
   normalizeBrowserPanelTabs,
   normalizeBrowserUrlInput,
+  resolveBrowserPanelFocusTabId,
+  shouldCloseBrowserAnnotation,
+  shouldFollowBrowserPanelActivity,
   resizeBrowserPanelFloatRect,
   snapBrowserPanelFloatRect,
   stepBrowserPanelGuestDrag,
@@ -345,4 +348,68 @@ test('stepBrowserPanelGuestDrag：起拖阀值与 Ctrl 边界', () => {
   const releasedElsewhere = stepBrowserPanelGuestDrag(down.drag, { eventType: 'mousemove', button: 0, buttons: 0, clientX: 340, clientY: 200, screenX: 1040, screenY: 500, ctrlKey: true }, base, viewport, 'floating')
   assert.equal(releasedElsewhere.drag, null)
   assert.equal(releasedElsewhere.rect, null)
+})
+
+test('resolveBrowserPanelFocusTabId：只跟随聚焦会话的操作标签', () => {
+  const tabs = [
+    { id: 't1', url: '', title: '', owner: 'agent', projectId: 'p1', scopeId: 'thread-a', threadId: 'thread-a' },
+    { id: 't2', url: '', title: '', owner: 'agent', projectId: 'p1', scopeId: 'thread-a', threadId: 'thread-a' },
+    { id: 't3', url: '', title: '', owner: 'agent', projectId: 'p1', scopeId: 'thread-b', threadId: 'thread-b' },
+    { id: 'u1', url: '', title: '', owner: 'user' },
+  ]
+
+  // 未开启聚焦：不跟随。
+  assert.equal(resolveBrowserPanelFocusTabId(null, tabs, 't1', { tabId: 't2', threadId: 'thread-a' }), null)
+  // 聚焦会话的其他标签被操作：切过去。
+  assert.equal(resolveBrowserPanelFocusTabId('thread-a', tabs, 't1', { tabId: 't2', threadId: 'thread-a' }), 't2')
+  // 已在看同一个标签：不重复切换。
+  assert.equal(resolveBrowserPanelFocusTabId('thread-a', tabs, 't2', { tabId: 't2', threadId: 'thread-a' }), null)
+  // 别的会话 / 用户标签被操作：不跟。
+  assert.equal(resolveBrowserPanelFocusTabId('thread-a', tabs, 't1', { tabId: 't3', threadId: 'thread-b' }), null)
+  assert.equal(resolveBrowserPanelFocusTabId('thread-a', tabs, 't1', { tabId: 'u1' }), null)
+  // 标签还没回填到 store（只有 id）：不切，等 tab-added。
+  assert.equal(resolveBrowserPanelFocusTabId('thread-a', tabs, 't1', { tabId: 'missing', threadId: 'thread-a' }), null)
+  // 活动事件没带 threadId 时，以 store 里的归属为准。
+  assert.equal(resolveBrowserPanelFocusTabId('thread-a', tabs, 't1', { tabId: 't2' }), 't2')
+})
+
+// 保守版跟随：面板开着 + 设置开启才跟随（含用户标签），面板关着绝不切；聚焦会话模式优先。
+test('shouldFollowBrowserPanelActivity：面板开着才跟随，且支持用户标签', () => {
+  const tabs = [
+    { id: 'a1', url: 'https://a.test/', title: 'A', owner: 'agent', projectId: 'p1', scopeId: 's1', threadId: 'thread-a' },
+    { id: 'u1', url: 'https://u.test/', title: 'U', owner: 'user' },
+  ]
+  const base = { autoFocusPanel: true, focusThreadId: null, tabs, activeTabId: 'a1' }
+
+  // 面板关着：不跟随（也不主动展开）。
+  assert.equal(shouldFollowBrowserPanelActivity({ ...base, panelVisible: false, activity: { tabId: 'u1' } }), null)
+  // 面板开着 + 默认开启：跟随用户标签。
+  assert.equal(shouldFollowBrowserPanelActivity({ ...base, panelVisible: true, activity: { tabId: 'u1' } }), 'u1')
+  // 设置关掉：不跟随。
+  assert.equal(shouldFollowBrowserPanelActivity({ ...base, panelVisible: true, autoFocusPanel: false, activity: { tabId: 'u1' } }), null)
+  // 已经在看这个标签：不重复切。
+  assert.equal(shouldFollowBrowserPanelActivity({ ...base, panelVisible: true, activity: { tabId: 'a1' } }), null)
+  // 标签不在面板里：不跟随。
+  assert.equal(shouldFollowBrowserPanelActivity({ ...base, panelVisible: true, activity: { tabId: 'ghost' } }), null)
+  // 显式聚焦会话优先：只跟随该会话的标签，不受 autoFocusPanel 开关影响。
+  assert.equal(shouldFollowBrowserPanelActivity({ ...base, panelVisible: false, focusThreadId: 'thread-a', activity: { tabId: 'a1' } }), null)
+  assert.equal(shouldFollowBrowserPanelActivity({ ...base, panelVisible: true, focusThreadId: 'thread-a', activity: { tabId: 'u1' } }), null)
+  assert.equal(shouldFollowBrowserPanelActivity({ ...base, panelVisible: true, activeTabId: 'u1', focusThreadId: 'thread-a', activity: { tabId: 'a1' } }), 'a1')
+})
+
+// 标注浮层收尾：同窗口里被压制的第二份面板不能替别人关掉刚打开的标注（点了就闪没）。
+test('shouldCloseBrowserAnnotation：只由亲手打开的宿主收尾', () => {
+  const base = { owned: true, annotatingTabId: 't1', visible: true, activeTabId: 't1' }
+
+  // 本宿主开着、标签也没切：继续标注。
+  assert.equal(shouldCloseBrowserAnnotation(base), false)
+  // 面板收起 / rail 切走：退出。
+  assert.equal(shouldCloseBrowserAnnotation({ ...base, visible: false }), true)
+  // 切到别的标签：退出。
+  assert.equal(shouldCloseBrowserAnnotation({ ...base, activeTabId: 't2' }), true)
+  // 没有标注在开：不用收。
+  assert.equal(shouldCloseBrowserAnnotation({ ...base, annotatingTabId: null }), false)
+  // 关键回归：标注是另一份宿主开的（本份不可见），本份一律不动它。
+  assert.equal(shouldCloseBrowserAnnotation({ ...base, owned: false, visible: false }), false)
+  assert.equal(shouldCloseBrowserAnnotation({ ...base, owned: false, visible: true, activeTabId: 't2' }), false)
 })

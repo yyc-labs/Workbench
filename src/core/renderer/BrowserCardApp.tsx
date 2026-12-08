@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { resolveTheme } from './app/windowTitle'
 import { BrowserPanel } from './components/browser-panel/BrowserPanel'
+import { useBrowserCardResetGesture } from './components/browser-panel/useBrowserCardResetGesture'
 import { useI18n } from './i18n'
 import { subscribeBrowserPanelStorage, writeBrowserCardBounds } from './lib/browserPanelStorage'
 import { useAppStore } from './stores/appStore'
@@ -51,6 +52,16 @@ function BrowserCardEvents({ onCardState }: { onCardState: (open: boolean) => vo
     const disposeState = window.electronAPI.onBrowserPanelState((state) => store().applyBrowserPanelViewState(state))
     const disposeAdded = window.electronAPI.onBrowserPanelTabAdded(({ tab }) => store().upsertBrowserPanelTabRecord(tab))
     const disposeRemoved = window.electronAPI.onBrowserPanelTabRemoved(({ tabId }) => store().removeBrowserPanelTabRecord(tabId))
+    // 网页标注：卡片窗也是同一批浏览器的宿主，标注事件与标注模式状态必须同步落进本窗口 store。
+    const disposeAnnotation = window.electronAPI.onBrowserPanelAnnotation((event) => {
+      if (event.type === 'created') store().addBrowserPanelAnnotation(event.annotation)
+      else if (event.type === 'updated') store().updateBrowserPanelAnnotation(event.annotation)
+      else if (event.type === 'removed') store().dropBrowserPanelAnnotation(event.tabId, event.annotationId)
+      else {
+        if (store().browserPanelAnnotatingTabId === event.tabId) store().setBrowserPanelAnnotatingTabId(null)
+        if (event.reason === 'navigated') store().clearBrowserPanelAnnotations(event.tabId)
+      }
+    })
     const disposeCard = window.electronAPI.onBrowserPanelCardState(({ open }) => onCardState(open))
     // 窗口移动/缩放后的矩形落 localStorage（主窗口销毁时这里仍能把位置记住）。
     const disposeCardBounds = window.electronAPI.onBrowserPanelCardBounds((bounds) => writeBrowserCardBounds(bounds))
@@ -60,6 +71,7 @@ function BrowserCardEvents({ onCardState }: { onCardState: (open: boolean) => vo
       disposeState()
       disposeAdded()
       disposeRemoved()
+      disposeAnnotation()
       disposeCard()
       disposeCardBounds()
       disposeStorage()
@@ -76,6 +88,7 @@ export function BrowserCardApp() {
   const closeCard = useCallback(() => {
     void window.electronAPI.closeBrowserPanelCard().catch(() => undefined)
   }, [])
+  useBrowserCardResetGesture(open)
 
   useEffect(() => {
     void window.electronAPI

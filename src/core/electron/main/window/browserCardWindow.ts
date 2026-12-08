@@ -59,6 +59,8 @@ export interface BrowserCardWindowController {
   show: () => void
   close: (options?: { restoreVisible?: boolean }) => void
   toggle: () => void
+  /** 复位到鼠标所在显示器的工作区中央；只挪位置，保留用户调过的窗口大小。 */
+  resetPosition: () => void
   destroy: () => void
   /** 渲染窗口从 localStorage 回灌的持久化矩形（仅在本会话还没移动过窗口时生效）。 */
   setStoredBounds: (bounds: BrowserPanelGuestRect | null) => void
@@ -204,10 +206,30 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     else show()
   }
 
+  function resetPosition(): void {
+    const win = cardWindow
+    if (!win || win.isDestroyed() || !win.isVisible()) return
+    // 用当前尺寸回位：复位的是「拖丢的位置」，不替用户改他调过的大小。
+    const current = win.getBounds()
+    const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+    const width = Math.min(current.width, area.width)
+    const height = Math.min(current.height, area.height)
+    const bounds: Rectangle = {
+      x: area.x + Math.round((area.width - width) / 2),
+      y: area.y + Math.round((area.height - height) / 2),
+      width,
+      height,
+    }
+    win.setBounds(bounds)
+    lastBounds = bounds
+    // 立刻写盘，不等 move/resize 的防抖：下一次唤起也停在复位后的位置。
+    flushBounds(win)
+  }
+
   function destroy(): void {
     const win = cardWindow
     if (win && !win.isDestroyed()) win.destroy()
   }
 
-  return { isOpen, show, close, toggle, destroy, setStoredBounds }
+  return { isOpen, show, close, toggle, resetPosition, destroy, setStoredBounds }
 }

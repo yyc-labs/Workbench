@@ -24,6 +24,16 @@ function formatUnmatched(entry: EvaluatedCondition): string {
   return entry.result.reason ? `${entry.instance.label()}:${entry.result.reason}` : entry.instance.label()
 }
 
+/** includeTail 优先取文本类条件的目标；element/url 等条件的目标只是退路。 */
+const TAIL_CONDITION_TYPES = new Set(['textStable', 'text', 'textLength'])
+
+function tailTarget(conditions: BrowserWaitInput['conditions']): WaitTarget | undefined {
+  const targeted = conditions.filter((condition) => 'target' in condition && condition.target)
+  const textual = targeted.find((condition) => TAIL_CONDITION_TYPES.has(condition.type))
+  const chosen = textual ?? targeted[0]
+  return chosen && 'target' in chosen ? chosen.target : undefined
+}
+
 async function readTail(page: WaitPage, target: WaitTarget | undefined): Promise<string | undefined> {
   try {
     const snapshot = await page.readText(target)
@@ -114,8 +124,7 @@ export async function runWait(input: BrowserWaitInput, options: RunWaitOptions):
       if (entry.result.observed) Object.assign(observed, entry.result.observed)
     }
     if (input.includeTail) {
-      const withTarget = input.conditions.find((condition) => 'target' in condition && condition.target) as (typeof input.conditions)[number] & { target?: WaitTarget }
-      const tail = await readTail(options.page, withTarget?.target)
+      const tail = await readTail(options.page, tailTarget(input.conditions))
       const textObserved = observed.text ?? { changed: lastSnapshot.domVersion > 0, length: tail?.length ?? 0, stableForMs: 0 }
       observed.text = { ...textObserved, ...(tail ? { tail } : {}) }
     }

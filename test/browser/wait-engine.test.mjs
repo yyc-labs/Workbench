@@ -206,3 +206,87 @@ test('evaluate executor returns serialized values and blocks while a timed-out a
   assert.equal(busy.code, 'EVAL_BUSY')
   stuckExecutor.disposePage(stuckPage)
 })
+
+test('sync infinite loop is terminated and the page becomes usable again', async () => {
+  const { createEvaluateExecutor } = loadTsModule('src/core/electron/main/browser-agent/evaluate/executor.ts')
+  let looping = 1
+  const page = {
+    isClosed: () => false,
+    evaluate: async (expression) => {
+      if (typeof expression === 'function') return 1
+      if (looping > 0) {
+        looping -= 1
+        return new Promise(() => {})
+      }
+      return { json: '1' }
+    },
+    context: () => ({ newCDPSession: async () => ({ send: async () => undefined, detach: async () => undefined }) }),
+  }
+  const executor = createEvaluateExecutor()
+  const outcome = await executor.execute({ page, script: '() => { while (true) {} }', timeoutMs: 1_000 })
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'EVAL_TERMINATED')
+  assert.equal(outcome.pageExecutionState, 'idle')
+  const next = await executor.execute({ page, script: '() => 1', timeoutMs: 1_000 })
+  assert.equal(next.ok, true)
+  assert.equal(next.result, 1)
+})
+
+test('terminate path falls back instead of hanging when CDP attach never resolves', async () => {
+  const { createEvaluateExecutor } = loadTsModule('src/core/electron/main/browser-agent/evaluate/executor.ts')
+  const page = {
+    isClosed: () => false,
+    evaluate: async () => new Promise(() => {}),
+    context: () => ({ newCDPSession: () => new Promise(() => {}) }),
+  }
+  const executor = createEvaluateExecutor()
+  const startedAt = Date.now()
+  const outcome = await executor.execute({ page, script: '() => { while (true) {} }', timeoutMs: 1_000 })
+  const elapsed = Date.now() - startedAt
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.code, 'PAGE_UNRESPONSIVE')
+  assert.equal(outcome.pageExecutionState, 'unresponsive')
+  assert.ok(elapsed < 6_000, `expected the call to settle, took ${elapsed}ms`)
+})
+
+test('textStable treats an untouched empty target as no activity when the marker lacks its baseline', async () => {
+  const page = makePage({ readText: async (target) => (target ? { exists: true, text: '' } : { exists: true, text: 'Chat\nSend' }) })
+  const marker = makeMarker({ bodyTextBaseline: wait.fingerprintText('Chat\nSend'), textBaselines: {} })
+  const result = await wait.runWait({ conditions: [{ type: 'textStable', target: { selector: '#reply' }, stableMs: 100, requireActivity: true, startTimeoutMs: 400 }], match: 'all', timeoutMs: 2_000, includeTail: false }, { page, activity: makeActivity(), tabId: 'tab-1', marker })
+  assert.equal(result.status, 'condition_unreachable')
+  assert.ok(result.unmatched.some((entry) => entry.includes('no_activity')))
+})
+
+test('textStable counts content that arrived between the action and the wait as activity', async () => {
+  const page = makePage({ readText: async (target) => (target ? { exists: true, text: 'Fast reply' } : { exists: true, text: 'Chat\nFast reply' }) })
+  const marker = makeMarker({ bodyTextBaseline: wait.fingerprintText('Chat\nSend'), textBaselines: {} })
+  const result = await wait.runWait({ conditions: [{ type: 'textStable', target: { selector: '#reply' }, stableMs: 100, requireActivity: true, startTimeoutMs: 2_000 }], match: 'all', timeoutMs: 2_000, includeTail: false }, { page, activity: makeActivity(), tabId: 'tab-1', marker })
+  assert.equal(result.status, 'satisfied')
+})
+
+test('includeTail prefers the text condition target over an element target', async () => {
+  const page = makePage({
+    readText: async (target) => (target?.selector === '#reply' ? { exists: true, text: 'Reply text' } : { exists: true, text: 'Stop' }),
+    elementState: async () => ({ matched: true }),
+  })
+  const result = await wait.runWait(
+    {
+      conditions: [
+        { type: 'element', target: { selector: '#stop' }, state: 'visible' },
+        { type: 'text', target: { selector: '#reply' }, match: 'contains', value: 'Reply' },
+      ],
+      match: 'any',
+      timeoutMs: 1_000,
+      includeTail: true,
+    },
+    { page, activity: makeActivity(), tabId: 'tab-1' },
+  )
+  assert.equal(result.status, 'satisfied')
+  assert.equal(result.observed.text.tail, 'Reply text')
+})
+
+test('websocketQuiet still honours quietMs after the socket stops producing frames', async () => {
+  const result = await wait.runWait({ conditions: [{ type: 'websocketQuiet', quietMs: 500 }], match: 'all', timeoutMs: 3_000, includeTail: false }, { page: makePage(), activity: makeActivity({ websocketOpenCount: 0, lastWebsocketFrameAt: Date.now() - 200 }), tabId: 'tab-1' })
+  assert.equal(result.status, 'satisfied')
+  assert.ok(result.elapsedMs >= 300, `quiet short-circuited after ${result.elapsedMs}ms`)
+})

@@ -1,5 +1,5 @@
 import { Check, Code2, Copy, Eye, FileCode2, FolderOpen } from 'lucide-react'
-import { createElement, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, createElement, useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectFileNodeKind, ProjectFileReadResult } from '../../../shared/types'
 import { MonacoTextViewer, type MonacoTextViewerHandle } from '../../components/MonacoTextViewer'
 import { ToolbarOverflowActions } from '../../components/ToolbarOverflowActions'
@@ -42,6 +42,8 @@ type RequirementFilePreviewProps = {
   onOpenInCodePage: (relativePath: string) => void
   /** 预览内导航（Markdown 链接 / .yscene 交互跳转）；缺省回落到 onOpenInCodePage。 */
   onOpenFile?: (relativePath: string) => void
+  /** Agent 右栏专属：给字时启用页面级字号覆盖，并给内容区打上右键字号作用域标记（需求页不传）。 */
+  previewFont?: { markdownSize: number; sourceSize: number } | null
   t: (key: string, values?: InterpolationValues) => string
 }
 
@@ -49,7 +51,7 @@ type RequirementFilePreviewProps = {
  * 项目文件只读预览：与代码页共用同一套查看器（文本 Monaco、Markdown 预览/源码、图片、CSV、PDF、
  * DOCX、HTML、音视频、排除条目、场景），每种类型自带自己的工具栏按钮。
  */
-export function RequirementFilePreview({ projectId, projectPath, relativePath, excludedNodeKind = null, revealLine = null, onRevealFolder, onOpenInCodePage, onOpenFile, t }: RequirementFilePreviewProps) {
+export function RequirementFilePreview({ projectId, projectPath, relativePath, excludedNodeKind = null, revealLine = null, onRevealFolder, onOpenInCodePage, onOpenFile, previewFont = null, t }: RequirementFilePreviewProps) {
   const effectiveTheme = useEffectiveTheme()
   const monacoTheme = effectiveTheme === 'dark' ? 'vs-dark' : 'vs'
   const [state, setState] = useState<PreviewState>('loading')
@@ -156,6 +158,9 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
   })
 
   const openLinkedFile = onOpenFile ?? onOpenInCodePage
+  // 右栏字号落到内联 style：正文按偏好覆盖 roomy 的固定 13.5px，代码块用变量随正文缩放（需求页走 CSS 兜底值）。
+  const fontScopeProps = (scope: 'markdown' | 'source') => (previewFont ? { 'data-preview-font-scope': scope } : {})
+  const markdownArticleStyle = previewFont ? ({ fontSize: `${previewFont.markdownSize}px`, '--code-markdown-pre-font-size': `${Math.max(9, previewFont.markdownSize - 2)}px` } as CSSProperties) : undefined
   const markdownComponents = useMemo(
     () =>
       createMarkdownComponents({
@@ -265,13 +270,13 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
           />
         </div>
         {markdownMode === 'source' ? (
-          <div className="min-h-0 flex-1">
-            <MonacoTextViewer ref={textViewerRef} value={file.content} filePath={relativePath} language={file.language || 'markdown'} readOnly focusOnReveal={false} modelNamespace="requirements-file-preview" stickyScroll />
+          <div className="min-h-0 flex-1" {...fontScopeProps('markdown')}>
+            <MonacoTextViewer ref={textViewerRef} value={file.content} filePath={relativePath} language={file.language || 'markdown'} readOnly focusOnReveal={false} modelNamespace="requirements-file-preview" stickyScroll fontSize={previewFont?.sourceSize} />
           </div>
         ) : (
-          <div className="min-h-0 flex-1">
+          <div className="min-h-0 flex-1" {...fontScopeProps('markdown')}>
             <div ref={previewScrollRef} className="requirements-markdown-body requirements-markdown-body--roomy h-full min-h-0 overflow-y-auto">
-              <article className="code-markdown-content">
+              <article className="code-markdown-content" style={markdownArticleStyle}>
                 <MarkdownPreviewSurface content={file.content} components={markdownComponents} forceRenderAllBlocks previewRootRef={previewScrollRef} />
               </article>
             </div>
@@ -302,13 +307,13 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
   }
 
   return (
-    <div className="relative h-full min-h-0">
+    <div className="relative h-full min-h-0" {...fontScopeProps('source')}>
       {runActions.length > 0 ? (
         <div className="pointer-events-none absolute right-3 top-2 z-20">
           <EditorRunToolbar actions={runActions} onRunAction={runAction} />
         </div>
       ) : null}
-      <MonacoTextViewer ref={textViewerRef} value={file.content} filePath={relativePath} language={file.language || 'plaintext'} readOnly focusOnReveal={false} modelNamespace="requirements-file-preview" stickyScroll />
+      <MonacoTextViewer ref={textViewerRef} value={file.content} filePath={relativePath} language={file.language || 'plaintext'} readOnly focusOnReveal={false} modelNamespace="requirements-file-preview" stickyScroll fontSize={previewFont?.sourceSize} />
     </div>
   )
 }

@@ -49,3 +49,53 @@ test('css injector keeps tab styles across navigation and persists origin styles
     (error) => error.code === 'STYLE_LIMIT_REACHED',
   )
 })
+
+/**
+ * 用户自己开的标签（owner=user）：注入必须带“已批准”许可位，否则拒绝；
+ * 导航后只能重建对该标签已批准过的 tab 样式，不能把 origin 持久样式带过去。
+ */
+test('css injector gates user tabs behind explicit approval and scopes navigation reapply', async () => {
+  let styles = []
+  const url = 'https://example.com/a'
+  let keySeq = 0
+  let insertCount = 0
+  const webContents = {
+    isDestroyed: () => false,
+    insertCSS: async () => {
+      insertCount += 1
+      return `key-${++keySeq}`
+    },
+    removeInsertedCSS: async () => undefined,
+  }
+  const injector = createCssInjector({
+    getWebContents: () => webContents,
+    getTabUrl: () => url,
+    isAgentTab: (tabId) => tabId.startsWith('agent-'),
+    getContentStyles: () => styles,
+    updateContentStyles: (next) => {
+      styles = next
+    },
+  })
+
+  await assert.rejects(
+    () => injector.apply({ tabId: 'user-1', css: 'textarea { border: 2px solid red }', scope: 'tab' }),
+    (error) => error.code === 'ACTION_FAILED',
+  )
+
+  const applied = await injector.apply({ tabId: 'user-1', css: 'textarea { border: 2px solid red }', scope: 'tab', allowUserTab: true })
+  assert.equal(applied.applied, true)
+  assert.equal(insertCount, 1)
+
+  // 同源 origin 持久样式（Agent 自己的站点样式）不应被带到用户标签上。
+  styles = [{ id: 'origin-style', origin: 'https://example.com', css: 'body { color: red }', createdAt: Date.now() }]
+  await injector.reapply('user-1')
+  assert.equal(insertCount, 2, 'only the approved tab style is re-inserted for a user tab')
+
+  const removed = await injector.remove({ tabId: 'user-1', styleId: applied.styleId })
+  assert.equal(removed.removed, 1)
+
+  // 没有在用户标签上用过样式的普通标签，导航时完全跳过。
+  const before = insertCount
+  await injector.reapply('user-2')
+  assert.equal(insertCount, before)
+})

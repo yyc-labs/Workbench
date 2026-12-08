@@ -59,6 +59,7 @@ export function useLocalAgentQueuedDispatch(): void {
           prompt: message.prompt,
           ...(message.attachments?.length ? { attachments: message.attachments } : {}),
           ...(message.files?.length ? { files: message.files } : {}),
+          ...(message.contextNotes?.length ? { contextNotes: message.contextNotes } : {}),
         },
         { loadThread: false },
       )

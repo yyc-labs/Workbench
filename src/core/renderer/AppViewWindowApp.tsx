@@ -89,6 +89,16 @@ function AgentsWindowEventsBridge() {
     const disposeBrowserState = window.electronAPI.onBrowserPanelState((state) => store().applyBrowserPanelViewState(state))
     const disposeBrowserAdded = window.electronAPI.onBrowserPanelTabAdded(({ tab }) => store().upsertBrowserPanelTabRecord(tab))
     const disposeBrowserRemoved = window.electronAPI.onBrowserPanelTabRemoved(({ tabId }) => store().removeBrowserPanelTabRecord(tabId))
+    // 网页标注：独立 Agents 窗口的右栏同样可以进入标注模式，事件必须落到本窗口 store。
+    const disposeBrowserAnnotation = window.electronAPI.onBrowserPanelAnnotation((event) => {
+      if (event.type === 'created') store().addBrowserPanelAnnotation(event.annotation)
+      else if (event.type === 'updated') store().updateBrowserPanelAnnotation(event.annotation)
+      else if (event.type === 'removed') store().dropBrowserPanelAnnotation(event.tabId, event.annotationId)
+      else {
+        if (store().browserPanelAnnotatingTabId === event.tabId) store().setBrowserPanelAnnotatingTabId(null)
+        if (event.reason === 'navigated') store().clearBrowserPanelAnnotations(event.tabId)
+      }
+    })
     return () => {
       disposeLocalAgent()
       disposeApproval()
@@ -96,6 +106,7 @@ function AgentsWindowEventsBridge() {
       disposeBrowserState()
       disposeBrowserAdded()
       disposeBrowserRemoved()
+      disposeBrowserAnnotation()
     }
   }, [applyLocalAgentEvent, applyApprovalEvent, loadApprovals, requestAgentOpenThread])
   return null

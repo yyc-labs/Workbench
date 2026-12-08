@@ -9,11 +9,11 @@ import { isActiveLocalAgentStatus, type LocalAgentRunInterruption, serializeLoca
 import type { LocalAgentCheckpointPreview, LocalAgentCheckpointRestoreResult, LocalAgentLifecycleHookEvent } from '../../../shared/localAgent/types'
 import {
   DEFAULT_LOCAL_AGENT_CONFIG,
-  DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW,
   type LocalAgentChangeDiffResult,
   type LocalAgentChatMessage,
   type LocalAgentCompressResult,
   type LocalAgentConfig,
+  type LocalAgentContextNote,
   type LocalAgentFileAttachment,
   type LocalAgentImageAttachment,
   type LocalAgentImportResult,
@@ -40,6 +40,8 @@ import {
   type LocalAgentThreadPromptStatus,
   type LocalAgentUndoResult,
   localAgentModelFromGatewayProvider,
+  MAX_AGENT_CONTEXT_NOTE_TEXT,
+  MAX_AGENT_CONTEXT_NOTES,
   normalizeLocalAgentConfig,
 } from '../../../shared/localAgent/types'
 import { projectIdFromPath } from '../../../shared/rules'
@@ -52,7 +54,7 @@ import { createLocalAgentSupervisor } from './agent-supervisor'
 import { agentsMdMarker } from './agents-md-update'
 import { captureRunCheckpoint, previewCheckpointRestore, pruneOrphanCheckpoints, restoreCheckpointFiles } from './checkpoint'
 import { addProjectCommandRules, projectCommandRulesRelativePath, readProjectCommandRules, removeProjectCommandRule } from './command-rules-store'
-import { buildCompressionRequest, buildSummaryMessage, estimateMessagesTokens, planContextCompression, rescaleUsageAfterCompression } from './context-compression'
+import { buildCompressionRequest, buildSummaryMessage, estimateHandoffUsage, planContextHandoff } from './context-compression'
 import { resolveContinuationContext, runReachedModel, selectCheckpointNoticeRuns, selectUndoNoticeRuns } from './continuation-context'
 import { backupAndClearLegacyStorage, readLocalAgentCleanupState } from './data-cleanup'
 import { type LocalAgentStorageLocation, readLocalAgentStorageInfo, relocateLocalAgentStorage } from './data-relocation'
@@ -165,6 +167,29 @@ async function resolveMessageFiles(projectPath: string, sourceFiles: LocalAgentF
     })
   }
   return { ok: true, files }
+}
+
+/**
+ * 上下文备注归一化（浏览器标签 / 网页标注）：startRun 与 steerRun 共用。
+ * 备注只进模型提示，不落盘正文；这里只做长度与条数裁剪，内容由渲染层拼好。
+ */
+function resolveContextNotes(source: unknown): LocalAgentContextNote[] {
+  if (!Array.isArray(source)) return []
+  const notes: LocalAgentContextNote[] = []
+  const seen = new Set<string>()
+  for (const item of source) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const id = typeof record.id === 'string' ? record.id.trim().slice(0, 120) : ''
+    const title = typeof record.title === 'string' ? record.title.trim().slice(0, 200) : ''
+    const text = typeof record.text === 'string' ? record.text.trim().slice(0, MAX_AGENT_CONTEXT_NOTE_TEXT) : ''
+    if (!id || !title || !text || seen.has(id)) continue
+    seen.add(id)
+    const kind = record.kind === 'browser-tab' || record.kind === 'browser-annotation' ? record.kind : 'other'
+    notes.push({ id, kind, title, text })
+    if (notes.length >= MAX_AGENT_CONTEXT_NOTES) break
+  }
+  return notes
 }
 
 /** 图片附件在主进程内归一化：仅超限重编码，未超限原样分发。 */
@@ -882,7 +907,10 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     const prompt = request.prompt.trim()
     const sourceAttachments = Array.isArray(request.attachments) ? request.attachments : []
     const sourceFiles = Array.isArray(request.files) ? request.files : []
-    if (!prompt && sourceAttachments.length === 0 && sourceFiles.length === 0) return { ok: false, error: 'Prompt is required.' }
+    const contextNotes = resolveContextNotes(request.contextNotes)
+    // 上下文备注（浏览器标签 / 网页标注）本身就是一种输入：只带备注、没有文字也算合法消息。
+    // 这条校验必须与 worker 侧 project-runtime 的同名校验一致，否则渲染层允许发送、主进程却直接回 Prompt is required.
+    if (!prompt && sourceAttachments.length === 0 && sourceFiles.length === 0 && contextNotes.length === 0) return { ok: false, error: 'Prompt is required.' }
     if (prompt.length > 20_000) return { ok: false, error: 'Prompt is longer than 20000 characters.' }
     if (sourceAttachments.length > config.maxImagesPerMessage) return { ok: false, error: `At most ${config.maxImagesPerMessage} images per message.` }
     const unsupported = sourceAttachments.find((item) => !item.dataUrl || !SUPPORTED_IMAGE_MIME.has(item.mimeType))
@@ -907,7 +935,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     }
     const compressionConfig = config.compression
     const compressionModel = (compressionConfig.modelId ? config.models.find((item) => item.id === compressionConfig.modelId && item.enabled !== false) : undefined) ?? model
-    const compression = compressionConfig.enabled ? { thresholdPercent: compressionConfig.thresholdPercent, keepPercent: compressionConfig.keepPercent, model: compressionModel } : undefined
+    const compression = compressionConfig.enabled ? { thresholdPercent: compressionConfig.thresholdPercent, model: compressionModel } : undefined
 
     const workerRequest: LocalAgentWorkerStartRequest = {
       model,
@@ -925,6 +953,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       prompt,
       attachments,
       files,
+      contextNotes,
       imageTokenEstimate: config.imageTokenEstimate,
       maxImagesPerRun: config.maxImagesPerRun,
       maxContextsPerThread: config.maxContextsPerThread,
@@ -1002,6 +1031,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       text: clean,
       attachments: normalizedAttachments,
       files: normalized.files,
+      contextNotes: resolveContextNotes(input.contextNotes),
     }
     const result = await supervisor.steer(projectId, runId, payload)
     const knownReasons: readonly string[] = ['no-active-run', 'finalizing', 'invalid', 'timeout', 'no-worker']
@@ -1142,7 +1172,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     return { ok: true, path: lastChange.path, kind: firstChange.kind, original, backupMissing, modified, drifted }
   }
 
-  /** 手动压缩：把线程最近一轮的上下文早期部分摘要掉，写回 context.json 并留审计。 */
+  /** 手动压缩：把线程整段历史换成一份交接摘要（历史全部清空），写回 context.json 并留审计。 */
   async function compressContext(request: { projectId: string; threadId: string }): Promise<LocalAgentCompressResult> {
     await ensureReady()
     if (hasActiveThreadRun(request.projectId, request.threadId)) return { ok: false, errorCode: 'active-run', error: 'The conversation still has an active run.' }
@@ -1163,12 +1193,19 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       }
     }
     if (!latest || !stored) return { ok: false, errorCode: 'no-context', error: 'No saved context to compress.' }
+    // 固定前缀口径与循环一致：system 提示词 + 冻结的项目上下文（user 消息）。
+    // 压缩只能动历史：前缀丢在快照里会让「查看上下文」少一条「我在哪个项目」，
+    // 而续聊时它又会被重新注入，看起来就像消息顺序跳了。
     const systemMessage = stored[0]?.role === 'system' ? stored[0] : undefined
-    const conversation = systemMessage ? stored.slice(1) : stored
+    const frozenContext = (await repository.readPromptSnapshot(request.projectId, request.threadId).catch(() => null))?.locked?.projectContext?.trim() ?? ''
+    const candidateIndex = systemMessage ? 1 : 0
+    const keepProjectContext = Boolean(frozenContext) && stored[candidateIndex]?.role === 'user' && stored[candidateIndex].content.trim() === frozenContext
+    const prefixLength = candidateIndex + (keepProjectContext ? 1 : 0)
+    const prefix = stored.slice(0, prefixLength)
+    const conversation = stored.slice(prefixLength)
     const model = resolveCompressionModel(config, latest)
     if (!model) return { ok: false, errorCode: 'no-model', error: 'Configure a model before compressing.' }
-    const window = model.contextWindow && model.contextWindow > 0 ? model.contextWindow : DEFAULT_LOCAL_AGENT_CONTEXT_WINDOW
-    const plan = planContextCompression(conversation, { contextWindow: window, keepPercent: config.compression.keepPercent, allowWithinTurn: true })
+    const plan = planContextHandoff(conversation)
     if (!plan) return { ok: false, errorCode: 'nothing-to-compress', error: 'Not enough history to compress.' }
     try {
       // 摘要按约 90ms 节流推到界面，和运行时的流式预览同频。
@@ -1188,13 +1225,14 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       })
       const summary = response.content.trim()
       if (!summary) return { ok: false, errorCode: 'empty-summary', error: 'The model returned an empty summary.' }
-      await repository.saveContext(request.projectId, latest.id, [...(systemMessage ? [systemMessage] : []), buildSummaryMessage(summary), ...plan.tail])
+      // 交接式压缩：摘要是新上下文里唯一的历史，原始诉求与全部原文一起丢弃；固定前缀原样留在原位。
+      await repository.saveContext(request.projectId, latest.id, [...prefix, buildSummaryMessage(summary)])
       const messages = await repository.readMessages(request.projectId, latest.id)
       messages.push({ id: `system-compress-${Date.now()}`, role: 'system', content: translateMain(dependencies.getLocale(), 'localAgent.context.compressed', { count: plan.head.length }), at: Date.now(), compressSummary: summary })
       await repository.saveMessages(request.projectId, latest.id, messages)
       await repository.appendJournal(request.projectId, latest.id, 'context.compress', {
-        headMessages: plan.head.length,
-        tailMessages: plan.tail.length,
+        handoff: true,
+        droppedMessages: plan.head.length,
         summary: summary.slice(0, 4_000),
         usage: response.usage,
         durationMs: response.durationMs,
@@ -1203,13 +1241,11 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       const record = await repository.readRunRecord(request.projectId, latest.id)
       if (record) {
         const patch: Partial<LocalAgentRunSummary> = { compressionCount: (record.summary.compressionCount ?? 0) + 1 }
-        const { contextBreakdown, contextTokens } = record.summary
-        if (contextBreakdown && typeof contextTokens === 'number') {
-          Object.assign(patch, rescaleUsageAfterCompression(contextBreakdown, contextTokens, estimateMessagesTokens(conversation), estimateMessagesTokens([buildSummaryMessage(summary), ...plan.tail])))
-        }
+        const { contextBreakdown } = record.summary
+        if (contextBreakdown) Object.assign(patch, estimateHandoffUsage(contextBreakdown, summary))
         await repository.saveRunRecord({ ...record.summary, ...patch }, record.changes)
       }
-      return { ok: true, beforeMessages: conversation.length, afterMessages: plan.tail.length + 1, summary: summary.slice(0, 2_000) }
+      return { ok: true, beforeMessages: conversation.length, afterMessages: prefix.length + 1, summary: summary.slice(0, 2_000) }
     } catch (error) {
       return { ok: false, errorCode: 'failed', error: errorMessage(error) }
     }

@@ -84,6 +84,8 @@ export type RegisterIpcHandlersDependencies = {
   isBrowserCardOpen: () => boolean
   /** 卡片窗矩形持久化回灌（renderer localStorage → 主进程内存）。 */
   setBrowserCardStoredBounds: (bounds: import('../../../shared/browserPanel/types').BrowserPanelGuestRect | null) => void
+  /** 卡片窗复位到鼠标所在显示器的默认居中位置。 */
+  resetBrowserCardPosition: () => void
   shellPool: ShellPoolManager
   approvalService: ApprovalService
   /** 审批/提问的跳转：已开独立 Agents 窗口就送过去，否则导航主窗口。 */

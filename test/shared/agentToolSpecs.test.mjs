@@ -268,3 +268,23 @@ test('new browser tools expose compact parameter summaries', () => {
   const css = summarizeLocalAgentToolParams('browser_inject_css', { scope: 'origin', description: 'Dark reading mode' })
   assert.equal(css[0]?.value, 'origin · Dark reading mode')
 })
+
+/**
+ * 用户自己开的标签：所有浏览器工具都能用 tabId 指过去，但必须先过 tab-access 审批闸。
+ * 这里固定住契约，避免又退回「never inspect the user’s tabs」的自相矛盾。
+ */
+test('browser tools declare tabId and document the user-tab approval gate', () => {
+  const byName = new Map(LOCAL_AGENT_TOOL_SPECS.map((spec) => [spec.name, spec]))
+  const paramsOf = (name) => byName.get(name)?.parameters?.properties ?? {}
+
+  for (const name of ['browser_snapshot', 'browser_screenshot', 'browser_steps', 'browser_evaluate', 'browser_wait_for', 'browser_run', 'browser_inject_css']) {
+    assert.ok(paramsOf(name).tabId, `${name} must expose tabId so a user tab can be targeted`)
+    assert.match(byName.get(name).description, /approval/i, `${name} description should state the user-tab approval rule`)
+  }
+
+  // navigate 没有 tabId：开页面永远落在自己的标签上，措辞不能再说「不许看用户标签」。
+  const navigate = byName.get('browser_navigate').description
+  assert.equal(paramsOf('browser_navigate').tabId, undefined)
+  assert.doesNotMatch(navigate, /never inspect or control the user/i)
+  assert.match(navigate, /takes no tabId/i)
+})

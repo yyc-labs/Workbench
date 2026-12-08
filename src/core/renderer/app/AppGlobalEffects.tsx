@@ -663,7 +663,21 @@ function BrowserPanelShortcutListener() {
 function BrowserPanelGlobalListener() {
   useEffect(() => {
     const disposeState = window.electronAPI.onBrowserPanelState((state) => useAppStore.getState().applyBrowserPanelViewState(state))
+    // 「聚焦」跟随：Agent 操作某个标签时，已聚焦该会话的面板自动切过去。
+    const disposeActivity = window.electronAPI.onBrowserPanelAgentActivity((activity) => useAppStore.getState().applyBrowserPanelAgentActivity(activity))
     const disposeAdded = window.electronAPI.onBrowserPanelTabAdded(({ tab }) => useAppStore.getState().upsertBrowserPanelTabRecord(tab))
+    // 网页标注：页面里悬停高亮的标注直接进 store；页面导航/用户退出会把标注模式关掉。
+    const disposeAnnotation = window.electronAPI.onBrowserPanelAnnotation((event) => {
+      const state = useAppStore.getState()
+      if (event.type === 'created') state.addBrowserPanelAnnotation(event.annotation)
+      else if (event.type === 'updated') state.updateBrowserPanelAnnotation(event.annotation)
+      else if (event.type === 'removed') state.dropBrowserPanelAnnotation(event.tabId, event.annotationId)
+      else {
+        if (state.browserPanelAnnotatingTabId === event.tabId) state.setBrowserPanelAnnotatingTabId(null)
+        // 页面换了：旧文档的标注已经无法在页内定位，整批清掉比留着点了没反应更清楚。
+        if (event.reason === 'navigated') state.clearBrowserPanelAnnotations(event.tabId)
+      }
+    })
     const disposeRemoved = window.electronAPI.onBrowserPanelTabRemoved(({ tabId }) => useAppStore.getState().removeBrowserPanelTabRecord(tabId))
     const disposeGesture = window.electronAPI.onBrowserPanelGuestGesture(({ tabId, message }) => {
       if (consumeBrowserPanelGesture(tabId, message)) return
@@ -688,7 +702,9 @@ function BrowserPanelGlobalListener() {
       .catch(() => undefined)
     return () => {
       disposeState()
+      disposeActivity()
       disposeAdded()
+      disposeAnnotation()
       disposeRemoved()
       disposeGesture()
       disposeShortcut()

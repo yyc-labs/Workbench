@@ -23,11 +23,27 @@ type AgentBrowserPillProps = {
 export function AgentBrowserPill({ threadId, status }: AgentBrowserPillProps) {
   const { t } = useI18n()
   const setActiveTab = useAppStore((s) => s.setActiveBrowserPanelTab)
+  const focusThreadId = useAppStore((s) => s.browserPanelFocusThreadId)
+  const startFocus = useAppStore((s) => s.startBrowserPanelFocus)
+  const stopFocus = useAppStore((s) => s.stopBrowserPanelFocus)
 
   const tabs = selectThreadBrowserTabs(status, threadId)
   if (tabs.length === 0) return null
   const active = tabs.find((tab) => tab.active) ?? tabs[0]
   const host = hostOf(active)
+  const focusing = threadId !== null && focusThreadId === threadId
+
+  const handleFocus = () => {
+    if (!threadId) return
+    if (focusing) {
+      stopFocus()
+      return
+    }
+    // 先打开右栏（打开动作会自己校准活动标签），再进入聚焦，避免被打开流程里的切换提前取消。
+    openBrowserInAgentRail()
+    setActiveTab(active.id)
+    startFocus(threadId, active.id)
+  }
 
   return (
     <div className="flex w-full min-w-0 items-center justify-between gap-3 text-[11px] text-[color:var(--color-muted-foreground)]">
@@ -39,13 +55,13 @@ export function AgentBrowserPill({ threadId, status }: AgentBrowserPillProps) {
       <span className="flex shrink-0 items-center gap-1">
         <button
           type="button"
-          className="rounded-full px-2 py-1 transition-colors hover:bg-[color:var(--color-accent)]/70 hover:text-[color:var(--color-foreground)]"
-          onClick={() => {
-            openBrowserInAgentRail()
-            setActiveTab(active.id)
-          }}
+          aria-pressed={focusing}
+          title={t(focusing ? 'localAgent.browser.pill.focusingHint' : 'localAgent.browser.pill.focusHint')}
+          className={`inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors ${focusing ? 'text-[color:var(--color-primary)]' : 'hover:bg-[color:var(--color-accent)]/70 hover:text-[color:var(--color-foreground)]'}`}
+          onClick={handleFocus}
         >
-          {t('localAgent.browser.pill.focus')}
+          {focusing ? <span aria-hidden="true" className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--color-primary)]" /> : null}
+          {t(focusing ? 'localAgent.browser.pill.focusing' : 'localAgent.browser.pill.focus')}
         </button>
       </span>
     </div>

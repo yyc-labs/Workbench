@@ -13,6 +13,8 @@ import { useCodeTreePathActions } from '../code/useCodeTreePathActions'
 import { RequirementFilePreview } from '../requirements/RequirementFilePreview'
 import { useRequirementFileTree } from '../requirements/useRequirementFileTree'
 import { ToolbarPopover } from '../sessions/ToolbarPopover'
+import { AgentPreviewFontMenu } from './AgentPreviewFontMenu'
+import { useAgentPreviewFont } from './agentPreviewFont'
 
 type AgentWorkspaceFilesRailProps = {
   projectId: string
@@ -70,6 +72,8 @@ export const AgentWorkspaceFilesRail = memo(function AgentWorkspaceFilesRail({ p
   // 输入框附件点击带来的聚焦请求：文件夹需要等树就绪后再展开定位。
   const lastFocusTokenRef = useRef(0)
   const [pendingFolderFocus, setPendingFolderFocus] = useState<{ relativePath: string; token: number } | null>(null)
+  // 预览字号是页面级偏好（localStorage）：右键预览内容区弹卡片，Markdown 正文与源码分开存。
+  const previewFontControls = useAgentPreviewFont()
 
   const flatMode = query.trim().length > 0
   const selectionScopeKey = `agent-rail:${projectId}:${flatMode ? query.trim() : 'tree'}`
@@ -410,7 +414,7 @@ export const AgentWorkspaceFilesRail = memo(function AgentWorkspaceFilesRail({ p
             </Tooltip>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-hidden">
+          <div className="min-h-0 flex-1 overflow-hidden" onContextMenuCapture={previewFontControls.handleContextMenuCapture}>
             <RequirementFilePreview
               key={`${previewPath}:${refreshNonce}`}
               projectId={projectId}
@@ -418,6 +422,7 @@ export const AgentWorkspaceFilesRail = memo(function AgentWorkspaceFilesRail({ p
               relativePath={previewPath}
               excludedNodeKind={previewExcludedKind}
               revealLine={revealLineRequest}
+              previewFont={previewFontControls.previewFont}
               onRevealFolder={(relativePath) => {
                 void window.electronAPI.revealProjectFileInFileManager(projectPath, relativePath)
               }}
@@ -476,6 +481,20 @@ export const AgentWorkspaceFilesRail = memo(function AgentWorkspaceFilesRail({ p
       ) : null}
 
       <ProjectTreeActionOverlays projectPath={projectPath} actions={actions} onRevealDirectory={(relativePath) => void revealDirectoryInTree(relativePath)} onOpenFileFromSearch={(relativePath) => openPreview(relativePath)} />
+
+      {previewFontControls.menu ? (
+        <AgentPreviewFontMenu
+          x={previewFontControls.menu.x}
+          y={previewFontControls.menu.y}
+          showMarkdown={previewFontControls.menu.showMarkdown}
+          scrollRoot={previewFontControls.menu.scrollRoot}
+          markdownSize={previewFontControls.steps.markdownSize}
+          sourceSize={previewFontControls.steps.sourceSize}
+          onMarkdownStep={previewFontControls.steps.onMarkdownStep}
+          onSourceStep={previewFontControls.steps.onSourceStep}
+          onClose={previewFontControls.closeMenu}
+        />
+      ) : null}
     </section>
   )
 })

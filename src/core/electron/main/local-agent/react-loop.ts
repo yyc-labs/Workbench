@@ -10,6 +10,7 @@ import {
   type LocalAgentChangeScope,
   type LocalAgentCommandPolicySnapshot,
   type LocalAgentContextBreakdown,
+  type LocalAgentContextNote,
   type LocalAgentErrorCode,
   type LocalAgentFileAttachment,
   type LocalAgentImageAttachment,
@@ -28,7 +29,7 @@ import {
 import { translateMain } from '../mainI18n'
 import { mapWithConcurrency } from './concurrency'
 import { distributeContextTokens, estimateTextTokens } from './context-breakdown'
-import { buildCompressionRequest, buildSummaryMessage, planContextCompression } from './context-compression'
+import { buildCompressionRequest, buildSummaryMessage, planContextHandoff } from './context-compression'
 import { diagnosticArgs, type LocalAgentDiagnosticEntry } from './diagnostics'
 import type { AgentExclusions } from './file-ops'
 import { type LlmChatMessage, type LlmChatResult, LlmRequestError, type LlmToolCall, requestChatCompletion } from './llm-client'
@@ -179,6 +180,8 @@ export interface ReactLoopOptions {
   userAttachments?: LocalAgentImageAttachment[]
   /** 用户消息附带引用的文件；项目外文件只对本次运行放行读取。 */
   userFiles?: LocalAgentFileAttachment[]
+  /** 浏览器标签 / 网页标注等上下文备注：拼在本轮 user 提示末尾，不写进落盘正文。 */
+  userContextNotes?: LocalAgentContextNote[]
   /** 单张图片在本地上下文估算中的 token 数。 */
   imageTokenEstimate?: number
   /** read_image 每 run 的注入上限；每次调用时读取，支持运行中热更新。 */
@@ -210,7 +213,7 @@ export interface ReactLoopOptions {
     },
   ) => Promise<void>
   /** 自动上下文压缩；主进程按设置决定是否传入。 */
-  compression?: { thresholdPercent: number; keepPercent: number; model: LocalAgentModelConfig }
+  compression?: { thresholdPercent: number; model: LocalAgentModelConfig }
   journal: (type: string, data?: Record<string, unknown>) => Promise<void>
   /** 失败/异常收录（线程级 diagnostics.jsonl）；写失败不影响运行。 */
   recordDiagnostic?: (entry: LocalAgentDiagnosticEntry) => Promise<void>
@@ -386,6 +389,16 @@ function buildUserFileContext(files: LocalAgentFileAttachment[]): string {
   return sections.join('\n\n')
 }
 
+/**
+ * 上下文备注（浏览器标签 / 网页标注）只进模型侧提示，和文件引用一样不写进用户消息正文。
+ * 每条备注自带标题与正文，Agent 靠标题就能分辨「这是哪个标签 / 哪一处标注」。
+ */
+function buildUserContextNotes(notes: LocalAgentContextNote[]): string {
+  if (notes.length === 0) return ''
+  const blocks = notes.map((note, index) => [`${index + 1}. [${note.kind}] ${note.title}`, note.text].join('\n'))
+  return ['[Attached browser context]', 'The user attached the following browser context to this message. Browser tools accept these tab ids directly; annotations carry the element selector, text and the user note.', ...blocks].join('\n')
+}
+
 function sha256Buffer(buffer: Buffer): string {
   return createHash('sha256').update(buffer).digest('hex')
 }
@@ -423,7 +436,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
     }
   }
   const userFileContext = buildUserFileContext(userFiles)
-  const userPrompt = userFileContext ? [options.userPrompt.trim(), userFileContext].filter(Boolean).join('\n\n') : options.userPrompt
+  const userContextNoteText = buildUserContextNotes(options.userContextNotes ?? [])
+  const userPrompt = [options.userPrompt.trim(), userFileContext, userContextNoteText].filter(Boolean).join('\n\n')
   // 回退提示追加在本轮 user 消息末尾：用户原文、文件引用与历史消息的相对顺序都不变，system 前缀也不动。
   const requestPrompt = options.revertNotice?.trim() ? [userPrompt, options.revertNotice.trim()].filter((item) => item.trim()).join('\n\n') : userPrompt
   // 冻结的项目上下文作为独立 user 消息紧跟 system：system 与 tools 因此全程跨项目一致，缓存才能吃满。
@@ -486,30 +500,35 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   /** 裁剪、压缩阈值、界面计量条共用同一份生效上限，避免「显示 4% 而实际已贴边」。 */
   const contextBudget = resolveLocalAgentContextBudget(options.model.contextWindow)
 
-  /** 上一次请求的输入接近生效上限时，先把早期上下文摘要掉再发请求。 */
+  /**
+   * 上一次请求的输入接近生效上限时，把整段历史换成一份交接摘要再发请求。
+   * 历史全部丢弃，只留固定前缀 + 摘要 + 一条续接提示（wire 上必须至少有一条 user 消息）。
+   * 触发点在请求边界：此刻所有 tool 结果都已回填，不存在被切断的调用组。
+   */
   const maybeCompressContext = async (): Promise<void> => {
     if (!compression || lastInputTokens === undefined) return
     if (lastInputTokens < (contextBudget.usableTokens * compression.thresholdPercent) / 100) return
-    const plan = planContextCompression(messages.slice(fixedPrefix), { contextWindow: contextBudget.usableTokens, keepPercent: compression.keepPercent, imageTokens: imageTokenValue })
+    const plan = planContextHandoff(messages.slice(fixedPrefix))
     if (!plan) return
-    await options.journal('context.compress.start', { headMessages: plan.head.length, tailMessages: plan.tail.length, inputTokens: lastInputTokens })
+    await options.journal('context.compress.start', { messages: plan.head.length, inputTokens: lastInputTokens })
     try {
       const response = await requestChatCompletion({ model: compression.model, messages: buildCompressionRequest(plan.head), tools: [], signal: options.signal, timeoutMs: 120_000, retry: options.getRetryConfig?.() })
       const summary = response.content.trim()
       if (!summary) return
       // 固定前缀（system + 项目上下文）永远保留：压缩只能动历史，否则“我在哪个项目”会随摘要一起丢。
-      messages.splice(0, messages.length, ...messages.slice(0, fixedPrefix), buildSummaryMessage(summary), ...plan.tail)
+      messages.splice(0, messages.length, ...messages.slice(0, fixedPrefix), buildSummaryMessage(summary), {
+        role: 'user',
+        content: translateMain(options.locale, 'localAgent.context.handoffPrompt'),
+        synthetic: 'handoff',
+      })
       lastInputTokens = undefined
       if (response.usage) usageTotals = accumulateLocalAgentUsage(usageTotals, response.usage)
-      await options.setStatus('running', {
-        step,
-        compressedMessages: plan.head.length,
-        ...(response.usage && usageTotals ? { usage: totalUsage(), contextTokens: response.usage.inputTokens + response.usage.outputTokens } : {}),
-      })
+      // 交接后的真实占用要等下一次请求回报；这里不拿摘要请求的用量冒充新上下文。
+      await options.setStatus('running', { step, compressedMessages: plan.head.length, ...(response.usage && usageTotals ? { usage: totalUsage() } : {}) })
       await options.emitMessage({ id: `system-compress-${Date.now()}`, role: 'system', content: translateMain(options.locale, 'localAgent.context.compressed', { count: plan.head.length }), at: Date.now(), compressSummary: summary })
       await options.journal('context.compress', {
-        headMessages: plan.head.length,
-        tailMessages: plan.tail.length,
+        handoff: true,
+        droppedMessages: plan.head.length,
         summary: summary.slice(0, 4_000),
         usage: response.usage,
         durationMs: response.durationMs,
@@ -553,7 +572,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           if (!userFiles.some((item) => item.path === file.path)) userFiles.push(file)
         }
         const fileContext = buildUserFileContext(interjection.files)
-        const modelContent = fileContext ? [interjection.text.trim(), fileContext].filter(Boolean).join('\n\n') : interjection.text
+        const noteContext = buildUserContextNotes(interjection.contextNotes ?? [])
+        const modelContent = [interjection.text.trim(), fileContext, noteContext].filter(Boolean).join('\n\n')
         const images = attachments.flatMap((item) => (item.path ? [{ path: item.path, mimeType: item.mimeType, width: item.width, height: item.height }] : []))
         messages.push({ role: 'user', content: modelContent, ...(images.length ? { images } : {}) })
         await options.emitMessage({
@@ -564,8 +584,9 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           interjection: true,
           ...(attachments.length ? { attachments } : {}),
           ...(interjection.files.length ? { files: interjection.files } : {}),
+          ...(interjection.contextNotes?.length ? { contextNotes: interjection.contextNotes } : {}),
         })
-        await options.journal('run.steer.consumed', { step, length: interjection.text.length, images: attachments.length, files: interjection.files.length })
+        await options.journal('run.steer.consumed', { step, length: interjection.text.length, images: attachments.length, files: interjection.files.length, contextNotes: interjection.contextNotes?.length ?? 0 })
       }
       options.setPhase?.('model-streaming')
       await options.journal('model.request', { step, messageCount: messages.length, model: activeModel.model })

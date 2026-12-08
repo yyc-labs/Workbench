@@ -1,4 +1,5 @@
 import type { Locator, Page } from 'playwright-core'
+import type { LocalAgentBrowserErrorCode } from '../../../../shared/browserAgent/types'
 import { WAIT_DEFAULT_TIMEOUT_MS } from '../wait/constants'
 import type { BrowserActionMarker, BrowserWaitInput, BrowserWaitResult, WaitCondition, WaitTarget } from '../wait/types'
 import type { BrowserStep, BrowserStepTarget } from './schema'
@@ -6,7 +7,8 @@ import type { BrowserStep, BrowserStepTarget } from './schema'
 const DEFAULT_ACTION_TIMEOUT_MS = 8_000
 const SCROLL_AMOUNT = 600
 
-export type BrowserStepErrorCode = 'TARGET_NOT_FOUND' | 'STALE_REF' | 'INVALID_ARGS' | 'ACTION_TIMEOUT' | 'ACTION_FAILED' | 'CANCELLED'
+/** 步骤层透传服务层的细码（REF_STALE / SNAPSHOT_* 等），否则模型按错误码分支重试会退化。 */
+export type BrowserStepErrorCode = LocalAgentBrowserErrorCode | 'INVALID_ARGS'
 
 export class BrowserStepError extends Error {
   constructor(

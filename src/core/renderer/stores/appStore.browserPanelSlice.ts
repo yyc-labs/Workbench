@@ -1,6 +1,20 @@
 import type { StateCreator } from 'zustand'
+import { BROWSER_PANEL_ANNOTATIONS_PER_TAB_MAX, type BrowserPanelAnnotation } from '../../shared/browserPanel/annotation'
 import type { BrowserPanelViewState } from '../../shared/browserPanel/types'
-import { BROWSER_PANEL_MAX_TABS, type BrowserPanelGeometry, type BrowserPanelGroup, type BrowserPanelMode, type BrowserPanelRect, type BrowserPanelTab, browserPanelTabGroup, clampBrowserPanelDockWidth, clampBrowserPanelFloatRect, createBrowserPanelTab, normalizeBrowserUrlInput } from '../lib/browserPanelModel'
+import {
+  BROWSER_PANEL_MAX_TABS,
+  type BrowserPanelGeometry,
+  type BrowserPanelGroup,
+  type BrowserPanelMode,
+  type BrowserPanelRect,
+  type BrowserPanelTab,
+  browserPanelTabGroup,
+  clampBrowserPanelDockWidth,
+  clampBrowserPanelFloatRect,
+  createBrowserPanelTab,
+  normalizeBrowserUrlInput,
+  shouldFollowBrowserPanelActivity,
+} from '../lib/browserPanelModel'
 import {
   readBrowserPanelActiveTabId,
   readBrowserPanelGeometry,
@@ -39,6 +53,18 @@ export type BrowserPanelActionsSlice = Pick<
   | 'browserPanelCanDock'
   | 'browserPanelGroup'
   | 'browserPanelViewStates'
+  | 'browserPanelFocusThreadId'
+  | 'browserPanelAnnotations'
+  | 'browserPanelAnnotatingTabId'
+  | 'addBrowserPanelAnnotation'
+  | 'removeBrowserPanelAnnotation'
+  | 'updateBrowserPanelAnnotation'
+  | 'dropBrowserPanelAnnotation'
+  | 'clearBrowserPanelAnnotations'
+  | 'setBrowserPanelAnnotatingTabId'
+  | 'startBrowserPanelFocus'
+  | 'stopBrowserPanelFocus'
+  | 'applyBrowserPanelAgentActivity'
   | 'toggleBrowserPanel'
   | 'setBrowserPanelVisible'
   | 'applyBrowserPanelCardState'
@@ -142,6 +168,84 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
   browserPanelRailDockAvailable: false,
   browserPanelGroup: initialGroup,
   browserPanelViewStates: {},
+  browserPanelFocusThreadId: null,
+  browserPanelAnnotations: {},
+  browserPanelAnnotatingTabId: null,
+
+  setBrowserPanelAnnotatingTabId: (tabId) => {
+    if (get().browserPanelAnnotatingTabId === tabId) return
+    set({ browserPanelAnnotatingTabId: tabId })
+  },
+
+  addBrowserPanelAnnotation: (annotation) => {
+    const current = get().browserPanelAnnotations
+    const list = current[annotation.tabId] ?? []
+    if (list.some((item) => item.id === annotation.id)) return
+    // 同一标签最多保留最新 N 条：更早的标注在页面里也已不存在（主进程同步清掉了标记）。
+    const next = [...list, annotation].slice(-BROWSER_PANEL_ANNOTATIONS_PER_TAB_MAX)
+    set({ browserPanelAnnotations: { ...current, [annotation.tabId]: next } })
+  },
+
+  /**
+   * 用户删一条标注：主进程是权威（它删完会广播 removed），本地先乐观移除；
+   * 主进程的 removed 事件再由 dropBrowserPanelAnnotation 幂等落地。
+   */
+  removeBrowserPanelAnnotation: (tabId, annotationId) => {
+    get().dropBrowserPanelAnnotation(tabId, annotationId)
+    void window.electronAPI?.removeBrowserAnnotation(tabId, annotationId).catch(() => undefined)
+  },
+
+  /** 主进程改了一条标注（页内气泡改备注）：直接用新对象覆盖本地镜像，顺序不变。 */
+  updateBrowserPanelAnnotation: (annotation) => {
+    const current = get().browserPanelAnnotations
+    const list = current[annotation.tabId]
+    if (!list?.some((item) => item.id === annotation.id)) return
+    set({ browserPanelAnnotations: { ...current, [annotation.tabId]: list.map((item) => (item.id === annotation.id ? annotation : item)) } })
+  },
+
+  /** 只改本地列表：主进程已经删过了（自己的回执或另一个窗口删的），不再回打 IPC。 */
+  dropBrowserPanelAnnotation: (tabId, annotationId) => {
+    const current = get().browserPanelAnnotations
+    const list = current[tabId]
+    if (!list?.some((item) => item.id === annotationId)) return
+    const next = list.filter((item) => item.id !== annotationId)
+    const annotations: Record<string, BrowserPanelAnnotation[]> = { ...current }
+    if (next.length === 0) delete annotations[tabId]
+    else annotations[tabId] = next
+    set({ browserPanelAnnotations: annotations })
+  },
+
+  clearBrowserPanelAnnotations: (tabId) => {
+    const current = get().browserPanelAnnotations
+    if (!current[tabId]) return
+    const annotations = { ...current }
+    delete annotations[tabId]
+    set({ browserPanelAnnotations: annotations })
+  },
+
+  startBrowserPanelFocus: (threadId, tabId) => {
+    if (!threadId) return
+    set({ browserPanelFocusThreadId: threadId })
+    if (tabId) get().setActiveBrowserPanelTab(tabId)
+  },
+
+  stopBrowserPanelFocus: () => {
+    if (get().browserPanelFocusThreadId !== null) set({ browserPanelFocusThreadId: null })
+  },
+
+  applyBrowserPanelAgentActivity: (activity) => {
+    const state = get()
+    const targetTabId = shouldFollowBrowserPanelActivity({
+      panelVisible: state.browserPanelVisible,
+      autoFocusPanel: state.localAgentConfig.browser.autoFocusPanel !== false,
+      focusThreadId: state.browserPanelFocusThreadId,
+      tabs: state.browserPanelTabs,
+      activeTabId: state.browserPanelActiveTabId,
+      activity,
+    })
+    if (!targetTabId) return
+    state.setActiveBrowserPanelTab(targetTabId)
+  },
 
   toggleBrowserPanel: () => {
     const state = get()
@@ -200,12 +304,15 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     for (const tab of tabs) {
       if (viewStates[tab.id]) nextViewStates[tab.id] = viewStates[tab.id]
     }
-    set({ browserPanelTabs: tabs, browserPanelActiveTabId: activeTabId, browserPanelGroup: group, browserPanelHistory: readBrowserPanelHistory(), browserPanelViewStates: nextViewStates })
+    // 另一个窗口（顶层卡片窗）改了标签/分组：属于用户接管浏览器，退出「聚焦」跟随。
+    set({ browserPanelTabs: tabs, browserPanelActiveTabId: activeTabId, browserPanelGroup: group, browserPanelHistory: readBrowserPanelHistory(), browserPanelViewStates: nextViewStates, browserPanelFocusThreadId: null })
   },
 
   openBrowserUrlInPanel: (url, options) => {
     const normalized = normalizeBrowserUrlInput(url, { allowFile: options?.allowFile })
     if (!normalized) return
+    // 宿主发起打开地址属于用户接管浏览器：退出「聚焦」跟随（Agent 侧走主进程，不经这里）。
+    get().stopBrowserPanelFocus()
     const history = recordBrowserPanelHistory(normalized)
     if (options?.newTab) {
       get().openBrowserPanelTab(url, undefined, { allowFile: options.allowFile })
@@ -263,12 +370,16 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     const index = browserPanelTabs.findIndex((tab) => tab.id === tabId)
     if (index === -1) return
     void window.electronAPI?.closeBrowserPanelView(tabId).catch(() => undefined)
+    // 标签没了，挂在它上面的标注与标注模式一并清掉。
+    const annotations = { ...get().browserPanelAnnotations }
+    delete annotations[tabId]
+    const annotatingTabId = get().browserPanelAnnotatingTabId === tabId ? null : get().browserPanelAnnotatingTabId
     const tabs = browserPanelTabs.filter((tab) => tab.id !== tabId)
     const viewStates = { ...browserPanelViewStates }
     delete viewStates[tabId]
     if (tabs.length === 0) {
       persistTabs([], null)
-      set({ browserPanelTabs: [], browserPanelActiveTabId: null, browserPanelViewStates: viewStates })
+      set({ browserPanelTabs: [], browserPanelActiveTabId: null, browserPanelViewStates: viewStates, browserPanelAnnotations: annotations, browserPanelAnnotatingTabId: annotatingTabId })
       return
     }
     let group = get().browserPanelGroup
@@ -279,7 +390,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     }
     const nextActiveId = group !== get().browserPanelGroup || browserPanelActiveTabId === tabId ? pickActiveInGroup(tabs, group, null) : browserPanelActiveTabId
     persistTabs(tabs, nextActiveId)
-    set({ browserPanelTabs: tabs, browserPanelActiveTabId: nextActiveId, browserPanelViewStates: viewStates, browserPanelGroup: group })
+    set({ browserPanelTabs: tabs, browserPanelActiveTabId: nextActiveId, browserPanelViewStates: viewStates, browserPanelGroup: group, browserPanelAnnotations: annotations, browserPanelAnnotatingTabId: annotatingTabId })
   },
 
   closeBrowserPanelGroupTabs: (group) => {
@@ -287,6 +398,9 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     const removeIds = new Set(browserPanelTabs.filter((tab) => browserPanelTabGroup(tab) === group).map((tab) => tab.id))
     if (removeIds.size === 0) return
     for (const tabId of removeIds) void window.electronAPI?.closeBrowserPanelView(tabId).catch(() => undefined)
+    const annotations = { ...get().browserPanelAnnotations }
+    for (const tabId of removeIds) delete annotations[tabId]
+    const annotatingTabId = get().browserPanelAnnotatingTabId && removeIds.has(get().browserPanelAnnotatingTabId as string) ? null : get().browserPanelAnnotatingTabId
     const tabs = browserPanelTabs.filter((tab) => !removeIds.has(tab.id))
     const viewStates = { ...browserPanelViewStates }
     for (const tabId of removeIds) delete viewStates[tabId]
@@ -295,7 +409,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     const nextActiveId = browserPanelActiveTabId && !removeIds.has(browserPanelActiveTabId) ? browserPanelActiveTabId : pickActiveInGroup(tabs, nextGroup, null)
     persistTabs(tabs, nextActiveId)
     if (nextGroup !== browserPanelGroup) writeBrowserPanelGroup(nextGroup)
-    set({ browserPanelTabs: tabs, browserPanelActiveTabId: nextActiveId, browserPanelViewStates: viewStates, browserPanelGroup: nextGroup })
+    set({ browserPanelTabs: tabs, browserPanelActiveTabId: nextActiveId, browserPanelViewStates: viewStates, browserPanelGroup: nextGroup, browserPanelAnnotations: annotations, browserPanelAnnotatingTabId: annotatingTabId })
   },
 
   setActiveBrowserPanelTab: (tabId) => {
@@ -441,6 +555,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
   revealBrowserPanelTab: (tabId) => {
     const tab = get().browserPanelTabs.find((item) => item.id === tabId)
     if (!tab) return
+    get().stopBrowserPanelFocus()
     get().setBrowserPanelVisible(true)
     set({ browserPanelVisible: true })
     get().setActiveBrowserPanelTab(tabId)

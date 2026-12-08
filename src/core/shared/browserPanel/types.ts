@@ -1,3 +1,5 @@
+import type { BrowserPanelAnnotation } from './annotation'
+
 /** 内置浏览器（WebContentsView）跨进程契约：renderer / preload / main 共用。 */
 
 export type BrowserPanelTabOwner = 'user' | 'agent'
@@ -73,6 +75,15 @@ export interface BrowserPanelTabAddedEvent {
   tab: BrowserPanelTabRecord
 }
 
+/** Agent 在某个标签上执行操作（工具调用 / 显式切换）：供「聚焦」模式跟随当前标签。 */
+export interface BrowserPanelAgentActivityEvent {
+  tabId: string
+  owner: BrowserPanelTabOwner
+  projectId?: string
+  scopeId?: string
+  threadId?: string
+}
+
 export interface BrowserPanelTabRemovedEvent {
   tabId: string
 }
@@ -97,3 +108,13 @@ export type BrowserPanelTabEvent =
       type: 'download'
       download: { tabId: string; owner: BrowserPanelTabOwner; filename: string; path?: string; state: 'completed' | 'cancelled' | 'interrupted' | 'denied'; reason?: 'too_large' | 'user_denied' | 'failed'; bytes: number }
     }
+
+/**
+ * 网页标注事件：主进程把页面内采集到的标注、「修改 / 删除」与「标注模式结束」转发给渲染层。
+ * 只带结构化数据，页面脚本无法借这条通道下发任何指令。
+ */
+export type BrowserPanelAnnotationEvent =
+  | { type: 'created'; tabId: string; annotation: BrowserPanelAnnotation }
+  | { type: 'updated'; tabId: string; annotation: BrowserPanelAnnotation }
+  | { type: 'removed'; tabId: string; annotationId: string }
+  | { type: 'exited'; tabId: string; reason: 'user' | 'navigated' | 'unavailable' }

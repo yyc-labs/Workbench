@@ -105,6 +105,11 @@ export function LocalAgentBrowserSettings({ config, onPersist }: Props) {
         {t('localAgent.settings.browserPageScript')}
       </label>
       <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserPageScriptHint')}</span>
+      <label className="mt-2 inline-flex items-center gap-2 text-xs text-[color:var(--color-foreground)]">
+        <Checkbox checked={browser.autoFocusPanel !== false} onChange={(event) => void update({ autoFocusPanel: event.target.checked })} />
+        {t('localAgent.settings.browserAutoFocusPanel')}
+      </label>
+      <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.browserAutoFocusPanelHint')}</span>
       {browser.enabled && status && !status.connected ? <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-warning)]">{t('localAgent.settings.browserCdpRestartHint')}</span> : null}
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">

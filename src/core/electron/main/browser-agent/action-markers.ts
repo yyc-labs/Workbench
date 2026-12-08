@@ -96,16 +96,3 @@ export async function buildActionMarker(input: ActionMarkerInput): Promise<Brows
     downloadSeq: snapshot.latestDownloadSeq(),
   }
 }
-
-/** 步骤内联等待用的操作前基线（无 actionId 时回退到最近 marker）。 */
-export function markerBaselines(marker: BrowserActionMarker | null): Pick<BrowserActionMarker, 'urlBefore' | 'bodyTextBaseline' | 'textBaselines' | 'responseSeq' | 'popupAttemptSeq' | 'downloadSeq'> | undefined {
-  if (!marker) return undefined
-  return {
-    urlBefore: marker.urlBefore,
-    bodyTextBaseline: marker.bodyTextBaseline,
-    textBaselines: marker.textBaselines,
-    responseSeq: marker.responseSeq,
-    popupAttemptSeq: marker.popupAttemptSeq,
-    downloadSeq: marker.downloadSeq,
-  }
-}

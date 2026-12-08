@@ -1,4 +1,5 @@
 import { BrowserWindow, ipcMain } from 'electron'
+import type { BrowserPanelAnnotationLabels } from '../../../shared/browserPanel/annotation'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../../shared/browserPanel/guestDrag'
 import type { BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelHost } from '../../../shared/browserPanel/types'
@@ -53,7 +54,13 @@ function broadcast(channel: string, payload: unknown): void {
   }
 }
 
-export function registerBrowserPanelIpcHandlers(deps: { browserPanelService: BrowserPanelService; closeBrowserCard: (options?: { restoreVisible?: boolean }) => void; isBrowserCardOpen: () => boolean; setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => void }): void {
+export function registerBrowserPanelIpcHandlers(deps: {
+  browserPanelService: BrowserPanelService
+  closeBrowserCard: (options?: { restoreVisible?: boolean }) => void
+  isBrowserCardOpen: () => boolean
+  setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => void
+  resetBrowserCardPosition: () => void
+}): void {
   const service = deps.browserPanelService
 
   ipcMain.handle(IPC.BROWSER_PANEL_ENSURE, (event, payload: unknown) => {
@@ -142,6 +149,76 @@ export function registerBrowserPanelIpcHandlers(deps: { browserPanelService: Bro
     return service.listTabs()
   })
 
+  // ── 网页标注：渲染层发起进入/退出/定位，页面脚本来回传采集结果 ──
+  const readAnnotationLabels = (value: unknown): BrowserPanelAnnotationLabels => {
+    const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+    const read = (key: keyof BrowserPanelAnnotationLabels, fallback: string) => readString(record[key]).slice(0, 160) || fallback
+    return {
+      hint: read('hint', 'Hover to outline an element · Click to annotate · Esc to exit'),
+      noteTitle: read('noteTitle', 'Annotation'),
+      notePlaceholder: read('notePlaceholder', 'What should the agent know about this element?'),
+      saveLabel: read('saveLabel', 'Save'),
+      cancelLabel: read('cancelLabel', 'Cancel'),
+    }
+  }
+
+  ipcMain.handle(IPC.BROWSER_PANEL_ANNOTATION_START, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const tabId = readString(record.tabId)
+    if (!tabId) return false
+    return service.startAnnotation(tabId, readAnnotationLabels(record.labels))
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_ANNOTATION_STOP, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const tabId = readString((payload as Record<string, unknown> | null)?.tabId)
+    if (!tabId) return false
+    return service.stopAnnotation(tabId, 'user')
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_ANNOTATION_FOCUS, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const tabId = readString(record.tabId)
+    const annotationId = readString(record.annotationId)
+    const selector = readString(record.selector).slice(0, 300)
+    const tag = readString(record.tag).slice(0, 40)
+    const text = readString(record.text).slice(0, 240)
+    const rect = readPanelRect(record.rect) ?? { x: 0, y: 0, width: 0, height: 0 }
+    if (!tabId || (!annotationId && !selector)) return false
+    return service.focusAnnotation(tabId, { annotationId, selector, tag, text, rect })
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_ANNOTATION_REMOVE, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const tabId = readString(record.tabId)
+    const annotationId = readString(record.annotationId)
+    if (!tabId || !annotationId) return false
+    return service.removeAnnotation(tabId, annotationId)
+  })
+
+  // 访客页面（标注浮层）→ 主进程：只认受管视图，载荷在 service 里做长度/类型校验。
+  ipcMain.on(IPC.BROWSER_PANEL_ANNOTATION_SUBMIT, (event, payload: unknown) => {
+    const tabId = service.findTabIdByWebContents(event.sender.id)
+    if (!tabId) return
+    service.submitAnnotation(tabId, payload)
+  })
+
+  // 访客页面（标注浮层）→ 主进程：改已有标注的备注（编号气泡里直接编辑）。
+  ipcMain.on(IPC.BROWSER_PANEL_ANNOTATION_UPDATE, (event, payload: unknown) => {
+    const tabId = service.findTabIdByWebContents(event.sender.id)
+    if (!tabId) return
+    service.updateAnnotationNote(tabId, payload)
+  })
+
+  ipcMain.on(IPC.BROWSER_PANEL_ANNOTATION_CANCEL, (event) => {
+    const tabId = service.findTabIdByWebContents(event.sender.id)
+    if (!tabId) return
+    void service.stopAnnotation(tabId, 'user')
+  })
+
   // 卡片窗收起：关闭按钮、快捷键与应用内 Ctrl+B 共用；restoreVisible 表示顺手在主窗口展开面板。
   ipcMain.handle(IPC.BROWSER_PANEL_CARD_CLOSE, (event, payload: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return false
@@ -160,6 +237,13 @@ export function registerBrowserPanelIpcHandlers(deps: { browserPanelService: Bro
   ipcMain.handle(IPC.BROWSER_PANEL_CARD_SET_STORED_BOUNDS, (event, payload: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return false
     deps.setBrowserCardStoredBounds(readPanelRect(payload))
+    return true
+  })
+
+  // 卡片窗复位：头部按钮、全局快捷键与右键下滑手势共用同一个入口。
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_RESET_POSITION, (event) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    deps.resetBrowserCardPosition()
     return true
   })
 

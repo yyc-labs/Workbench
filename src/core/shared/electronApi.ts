@@ -1,5 +1,18 @@
 import type { AgentCapabilityActionRequest, AgentCapabilityActionResult, AgentCapabilityCliPackageInfo, AgentCapabilityEnvOption, AgentCapabilityMatrixRequest, AgentCapabilityMatrixResult, AgentCapabilitySkillDocRequest, AgentCapabilitySkillDocResult } from './agentCapability/types'
-import type { BrowserPanelCardStateEvent, BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelHost, BrowserPanelTabAddedEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelTabRemovedEvent, BrowserPanelViewState } from './browserPanel/types'
+import type {
+  BrowserPanelAgentActivityEvent,
+  BrowserPanelAnnotationEvent,
+  BrowserPanelCardStateEvent,
+  BrowserPanelGuestGestureMessage,
+  BrowserPanelGuestRect,
+  BrowserPanelGuestShortcutMessage,
+  BrowserPanelHost,
+  BrowserPanelTabAddedEvent,
+  BrowserPanelTabMetaInput,
+  BrowserPanelTabRecord,
+  BrowserPanelTabRemovedEvent,
+  BrowserPanelViewState,
+} from './browserPanel/types'
 import type { CalendarCheckResult, CalendarDay, DayInfo } from './calendar'
 import type { BackfillCodeSnapshotResult, CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotExportResult, CodeSnapshotGcResult, CodeSnapshotReadFallback, CodeSnapshotSummary, ProjectSnapshotStats } from './codeSnapshot/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from './runTasks'
@@ -332,7 +345,17 @@ export interface BrowserPanelElectronApi {
   getBrowserPanelCardState: () => Promise<boolean>
   /** 渲染窗口把 localStorage 里的卡片窗矩形回灌给主进程。 */
   setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => Promise<boolean>
+  /** 卡片窗复位到鼠标所在显示器的默认居中位置（保留窗口大小）。 */
+  resetBrowserCardPosition: () => Promise<boolean>
   listBrowserPanelTabs: () => Promise<BrowserPanelTabRecord[]>
+  /** 进入网页标注模式：主进程把标注浮层注入到该标签的页面里。 */
+  startBrowserAnnotation: (tabId: string, labels: import('./browserPanel/annotation').BrowserPanelAnnotationLabels) => Promise<boolean>
+  /** 退出标注模式（页内浮层与标记一并移除）。 */
+  stopBrowserAnnotation: (tabId: string) => Promise<boolean>
+  /** 页面内定位一条已有标注：滚到元素并脉冲高亮（不要求标注模式还开着）。 */
+  focusBrowserAnnotation: (tabId: string, target: { annotationId: string; selector: string; tag: string; text: string; rect: import('./browserPanel/types').BrowserPanelGuestRect }) => Promise<boolean>
+  /** 删除一条标注：页内标记同步移除。 */
+  removeBrowserAnnotation: (tabId: string, annotationId: string) => Promise<boolean>
 }
 
 export interface BrowserAgentElectronApi {
@@ -734,8 +757,12 @@ export interface SubscriptionElectronApi {
   onLocalAgentEvent: ElectronApiSubscription<import('./localAgent/types').LocalAgentRunEvent>
   onBrowserAgentStatus: ElectronApiSubscription<import('./browserAgent/types').LocalAgentBrowserStatus>
   onBrowserPanelState: ElectronApiSubscription<BrowserPanelViewState>
+  /** Agent 在某个标签上操作：renderer 的「聚焦」模式据此把面板切到该标签。 */
+  onBrowserPanelAgentActivity: ElectronApiSubscription<BrowserPanelAgentActivityEvent>
   onBrowserPanelTabAdded: ElectronApiSubscription<BrowserPanelTabAddedEvent>
   onBrowserPanelTabRemoved: ElectronApiSubscription<BrowserPanelTabRemovedEvent>
+  /** 页面内采集到一条网页标注 / 标注模式结束。 */
+  onBrowserPanelAnnotation: ElectronApiSubscription<BrowserPanelAnnotationEvent>
   onBrowserPanelGuestGesture: ElectronApiSubscription<{ tabId: string; message: BrowserPanelGuestGestureMessage }>
   onBrowserPanelGuestShortcut: ElectronApiSubscription<{ tabId: string; message: BrowserPanelGuestShortcutMessage }>
   /** 顶层浏览器卡片窗开关状态（主窗口据此让位/恢复应用内面板）。 */

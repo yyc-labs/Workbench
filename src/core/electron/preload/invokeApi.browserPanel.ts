@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron'
+import type { BrowserPanelAnnotationLabels } from '../../shared/browserPanel/annotation'
 import type { BrowserPanelViewport } from '../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../shared/browserPanel/guestDrag'
 import type { BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord } from '../../shared/browserPanel/types'
@@ -25,6 +26,13 @@ export function createBrowserPanelInvokeApi() {
     getBrowserPanelCardState: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_STATE_QUERY) as Promise<boolean>,
     /** 渲染窗口把 localStorage 里的卡片窗矩形回灌给主进程（下次创建窗口时还原）。 */
     setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_SET_STORED_BOUNDS, bounds) as Promise<boolean>,
+    /** 顶层卡片窗回到鼠标所在显示器的默认居中位置（保留窗口大小）。 */
+    resetBrowserCardPosition: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_RESET_POSITION) as Promise<boolean>,
     listBrowserPanelTabs: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_LIST_TABS) as Promise<BrowserPanelTabRecord[]>,
+    /** 进入网页标注模式：labels 由渲染层按当前语言提供，主进程注入页内浮层用。 */
+    startBrowserAnnotation: (tabId: string, labels: BrowserPanelAnnotationLabels) => ipcRenderer.invoke(IPC.BROWSER_PANEL_ANNOTATION_START, { tabId, labels }) as Promise<boolean>,
+    stopBrowserAnnotation: (tabId: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_ANNOTATION_STOP, { tabId }) as Promise<boolean>,
+    focusBrowserAnnotation: (tabId: string, target: { annotationId: string; selector: string; tag: string; text: string; rect: BrowserPanelGuestRect }) => ipcRenderer.invoke(IPC.BROWSER_PANEL_ANNOTATION_FOCUS, { tabId, ...target }) as Promise<boolean>,
+    removeBrowserAnnotation: (tabId: string, annotationId: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_ANNOTATION_REMOVE, { tabId, annotationId }) as Promise<boolean>,
   }
 }

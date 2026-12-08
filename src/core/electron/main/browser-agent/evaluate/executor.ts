@@ -1,6 +1,6 @@
 import type { CDPSession, Page } from 'playwright-core'
 import type { BrowserPageExecutionState, LocalAgentBrowserErrorCode } from '../../../../shared/browserAgent/types'
-import { EVAL_DONE_POLL_MS, EVAL_GUARD_GRACE_MS, EVAL_MAX_TIMEOUT_MS, EVAL_MIN_TIMEOUT_MS, EVAL_PROBE_TIMEOUT_MS, EVAL_QUEUE_MAX_DEPTH, EVAL_RESULT_MAX_BYTES, EVAL_SCRIPT_MAX_CHARS } from './constants'
+import { EVAL_DONE_POLL_MS, EVAL_GUARD_GRACE_MS, EVAL_MAX_TIMEOUT_MS, EVAL_MIN_TIMEOUT_MS, EVAL_PROBE_TIMEOUT_MS, EVAL_QUEUE_MAX_DEPTH, EVAL_RESULT_MAX_BYTES, EVAL_SCRIPT_MAX_CHARS, EVAL_SESSION_ATTACH_TIMEOUT_MS, EVAL_TERMINATE_TIMEOUT_MS } from './constants'
 import { buildEvaluateExpression, isFunctionExpression } from './serializer'
 
 export type EvaluateErrorCode = LocalAgentBrowserErrorCode | 'INVALID_ARGS'
@@ -92,19 +92,36 @@ export function createEvaluateExecutor() {
   async function sessionFor(page: Page): Promise<CDPSession | null> {
     const cached = sessions.get(page)
     if (cached) return cached
-    try {
-      const session = await page.context().newCDPSession(page)
-      sessions.set(page, session)
-      return session
-    } catch {
-      return null
-    }
+    const attached = await withTimeout(page.context().newCDPSession(page), EVAL_SESSION_ATTACH_TIMEOUT_MS)
+    if (!attached.ok) return null
+    sessions.set(page, attached.value)
+    return attached.value
   }
 
-  async function terminateExecution(page: Page): Promise<void> {
-    console.debug('[browser-eval] terminate', { closed: page.isClosed() })
-    const session = await sessionFor(page)
-    await session?.send('Runtime.terminateExecution').catch(() => undefined)
+  function detachSession(session: CDPSession): void {
+    const detached = session.detach?.()
+    if (detached) void detached.catch(() => undefined)
+  }
+
+  // allowAttach=false 表示执行前的预建 attach 已超时：终止路径不再重复等待 attach，直接探活降级。
+  async function terminateExecution(page: Page, allowAttach: boolean): Promise<boolean> {
+    console.debug('[browser-eval] terminate', { closed: page.isClosed(), allowAttach })
+    const session = allowAttach ? await sessionFor(page) : (sessions.get(page) ?? null)
+    if (!session) return false
+    const sent = await withTimeout(session.send('Runtime.terminateExecution'), EVAL_TERMINATE_TIMEOUT_MS)
+    if (!sent.ok) {
+      sessions.delete(page)
+      detachSession(session)
+      return false
+    }
+    return true
+  }
+
+  function dropSession(page: Page): void {
+    const session = sessions.get(page)
+    if (!session) return
+    sessions.delete(page)
+    detachSession(session)
   }
 
   async function probe(page: Page): Promise<boolean> {
@@ -220,6 +237,8 @@ export function createEvaluateExecutor() {
       job.resolve({ ...outcome, ...baseOutcome(page, { startedAt, queueMs }) })
     }
 
+    // 先建立（或复用）CDP session：终止路径不能在渲染主线程阻塞时现建，否则 attach 永不返回。
+    const sessionReady = (await sessionFor(page)) !== null
     const expression = buildEvaluateExpression(job.script, job.timeoutMs)
     let outcome: GuardedResult
     try {
@@ -229,7 +248,7 @@ export function createEvaluateExecutor() {
     }
 
     if (outcome.kind === 'aborted') {
-      await terminateExecution(page)
+      await terminateExecution(page, sessionReady)
       const alive = await probe(page)
       queue.state = alive ? 'idle' : 'unresponsive'
       if (!alive) failQueued(queue, 'PAGE_UNRESPONSIVE', 'The page stopped responding after the script was cancelled.')
@@ -240,7 +259,7 @@ export function createEvaluateExecutor() {
 
     if (outcome.kind === 'guard') {
       // 同步死循环：页面定时器也无法运行，race 永不返回。
-      await terminateExecution(page)
+      await terminateExecution(page, sessionReady)
       const alive = await probe(page)
       queue.state = alive ? 'idle' : 'unresponsive'
       if (!alive) failQueued(queue, 'PAGE_UNRESPONSIVE', 'The page became unresponsive; reload the tab to recover.')
@@ -397,6 +416,7 @@ export function createEvaluateExecutor() {
       failQueued(queue, 'PAGE_CLOSED', 'The page was closed.')
       queue.state = 'idle'
     }
+    dropSession(page)
     closedPages.add(page)
     queues.delete(page)
   }

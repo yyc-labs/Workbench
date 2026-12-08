@@ -18,6 +18,8 @@ export interface CssApplyInput {
   css: string
   scope: 'tab' | 'origin'
   description?: string
+  /** 目标不是 Agent 标签时必须显式声明“用户已批准”（由服务层走审批后传入）。 */
+  allowUserTab?: boolean
 }
 
 export interface CssRemoveInput {
@@ -101,7 +103,10 @@ export function createCssInjector(deps: InjectorDeps) {
   }
 
   async function apply(input: CssApplyInput): Promise<CssResult> {
-    if (!deps.isAgentTab(input.tabId)) throw new InjectError('ACTION_FAILED', 'Styles can only be injected into Agent tabs.')
+    // 默认仍然只服务 Agent 标签：目标若是用户标签，必须由服务层拿到审批后显式放行。
+    if (!deps.isAgentTab(input.tabId) && input.allowUserTab !== true) {
+      throw new InjectError('ACTION_FAILED', 'Styles can only be injected into Agent tabs without the user approving this tab.')
+    }
     if (!input.css || Buffer.byteLength(input.css, 'utf8') > MAX_CONTENT_STYLE_BYTES) {
       throw new InjectError('STYLE_TOO_LARGE', `A style is limited to ${MAX_CONTENT_STYLE_BYTES} bytes.`)
     }
@@ -126,7 +131,7 @@ export function createCssInjector(deps: InjectorDeps) {
   }
 
   async function remove(input: CssRemoveInput): Promise<CssResult> {
-    if (!deps.isAgentTab(input.tabId)) throw new InjectError('ACTION_FAILED', 'Styles can only be changed on Agent tabs.')
+    // 撤销不卡所有权：用户标签上已注入的样式也必须能随时移除。
     const entries = applied.get(input.tabId) ?? []
     if (input.styleId) {
       const index = entries.findIndex((entry) => entry.styleId === input.styleId)
@@ -172,14 +177,16 @@ export function createCssInjector(deps: InjectorDeps) {
     return { styleId: '', scope: 'origin', ...(origin ? { origin } : {}), applied: false, removed: Math.max(removed, removedStyles.length) }
   }
 
-  /** 导航/刷新后重插：清掉旧 key，按「tab 内存样式 + 当前 origin 持久样式」恢复。 */
+  /** 导航/刷新后重插：清掉旧 key，按「tab 内存样式 + 当前 origin 持久样式」恢复。
+   * 用户标签只重插已经对该标签批准过的 tab 作用域样式，不把 origin 持久样式带过去。 */
   async function reapply(tabId: string): Promise<void> {
-    if (!deps.isAgentTab(tabId)) return
+    const agentTab = deps.isAgentTab(tabId)
+    if (!agentTab && (applied.get(tabId) ?? []).length === 0) return
     const previous = applied.get(tabId) ?? []
     for (const entry of previous) removeKey(tabId, entry.key)
     const tabScope = previous.filter((entry) => entry.scope === 'tab')
     const origin = originOfTab(tabId)
-    const originStyles = origin ? deps.getContentStyles().filter((style) => style.origin === origin) : []
+    const originStyles = agentTab && origin ? deps.getContentStyles().filter((style) => style.origin === origin) : []
     const next: AppliedStyle[] = []
     for (const entry of tabScope) next.push(await insert(tabId, { styleId: entry.styleId, scope: 'tab', origin: entry.origin, css: entry.css }))
     for (const style of originStyles) {

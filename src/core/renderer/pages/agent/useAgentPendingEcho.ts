@@ -10,12 +10,12 @@ export type PendingEcho = {
   message: LocalAgentMessage
 }
 
-/** 乐观回显与 worker 落盘的真实用户消息判定同一：内容相同或图片 id 相同，且时间不早于回显。 */
+/** 乐观回显与 worker 落盘的真实用户消息判定同一：内容相同或附件（图片/文件/上下文备注）id 相同，且时间不早于回显。 */
 export function isEchoMessage(real: LocalAgentMessage, echo: LocalAgentMessage): boolean {
   if (real.role !== 'user' || real.id === echo.id) return false
   if (real.at < echo.at - 1_500) return false
   if (echo.content) return real.content === echo.content
-  const ids = (message: LocalAgentMessage) => [...(message.attachments ?? []).map((item) => `img:${item.id}`), ...(message.files ?? []).map((item) => `file:${item.id}`)].join('|')
+  const ids = (message: LocalAgentMessage) => [...(message.attachments ?? []).map((item) => `img:${item.id}`), ...(message.files ?? []).map((item) => `file:${item.id}`), ...(message.contextNotes ?? []).map((item) => `note:${item.id}`)].join('|')
   const echoIds = ids(echo)
   return echoIds.length > 0 && ids(real) === echoIds
 }

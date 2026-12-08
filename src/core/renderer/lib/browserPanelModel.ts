@@ -165,6 +165,33 @@ export function createBrowserPanelTab(url = '', meta: { owner?: BrowserPanelTabO
   }
 }
 
+/**
+ * 「聚焦」跟随：Agent 在某标签上操作后，决定面板应切到的标签。
+ * 只看被聚焦会话的标签；已在看同一个标签时返回 null（避免无意义写盘）。
+ */
+export function resolveBrowserPanelFocusTabId(focusThreadId: string | null, tabs: readonly BrowserPanelTab[], activeTabId: string | null, activity: { tabId: string; threadId?: string }): string | null {
+  if (!focusThreadId) return null
+  const tab = tabs.find((item) => item.id === activity.tabId)
+  if (!tab) return null
+  const threadId = tab.threadId ?? activity.threadId ?? null
+  if (threadId !== focusThreadId) return null
+  return tab.id === activeTabId ? null : tab.id
+}
+
+/**
+ * 面板跟随决策（保守版）：只切标签，从不主动展开面板。
+ * - 显式「聚焦会话」模式优先：只跟随该会话的标签；
+ * - 否则面板已打开 + 设置开启时跟随任意被操作的标签（含用户标签）；
+ * - 已在看同一个标签返回 null，避免无意义写盘。
+ */
+export function shouldFollowBrowserPanelActivity(input: { panelVisible: boolean; autoFocusPanel: boolean; focusThreadId: string | null; tabs: readonly BrowserPanelTab[]; activeTabId: string | null; activity: { tabId: string; threadId?: string } }): string | null {
+  const tab = input.tabs.find((item) => item.id === input.activity.tabId)
+  if (!tab || tab.id === input.activeTabId) return null
+  if (input.focusThreadId) return resolveBrowserPanelFocusTabId(input.focusThreadId, input.tabs, input.activeTabId, input.activity)
+  if (!input.panelVisible || !input.autoFocusPanel) return null
+  return tab.id
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
@@ -351,4 +378,29 @@ export function matchesBrowserPanelAccelerator(accelerator: BrowserPanelToggleAc
   if (Boolean(input.shiftKey) !== wantsShift) return false
   if (Boolean(input.altKey) !== wantsAlt) return false
   return input.key.toLowerCase() === key.toLowerCase()
+}
+
+/** 标注浮层的可见性判定输入：一个宿主（rail / 悬浮层 / 卡片窗）当前的视角。 */
+export interface BrowserPanelAnnotationCloseInput {
+  /** 标注模式是不是本宿主点开的；不是就别替别的宿主收尾。 */
+  owned: boolean
+  /** store 里正在标注的标签（全局共享）。 */
+  annotatingTabId: string | null
+  /** 本宿主当前是否可见（被 Agent 页压制的全局面板传 false）。 */
+  visible: boolean
+  /** 本宿主当前展示的标签。 */
+  activeTabId: string | null
+}
+
+/**
+ * 该不该结束页内标注浮层。
+ *
+ * 同一窗口里 rail 内嵌面板与全局悬浮面板会同时挂载、共用 store：被压制的那份
+ * 若也执行“不可见就退出”，会把另一份刚打开的浮层立刻关掉（表现为点了就闪没）。
+ * 所以只有「亲手打开它的宿主」在不可见 / 切走标签时才收尾。
+ */
+export function shouldCloseBrowserAnnotation(input: BrowserPanelAnnotationCloseInput): boolean {
+  if (!input.annotatingTabId) return false
+  if (!input.owned) return false
+  return !(input.visible && input.annotatingTabId === input.activeTabId)
 }

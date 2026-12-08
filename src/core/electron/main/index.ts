@@ -1119,6 +1119,7 @@ app.whenReady().then(async () => {
               closeBrowserCard: (options) => browserCardWindowController.close(options),
               isBrowserCardOpen: () => browserCardWindowController.isOpen(),
               setBrowserCardStoredBounds: (bounds) => browserCardWindowController.setStoredBounds(bounds),
+              resetBrowserCardPosition: () => browserCardWindowController.resetPosition(),
               approvalService,
               shellPool,
               aiGatewayService,
@@ -1203,7 +1204,15 @@ app.whenReady().then(async () => {
   }
 
   syncWindowsLaunchOnLogin(bootConfig)
-  registerGlobalShortcuts(sendGlobalHomeShortcut, sendGlobalThemeShortcut, sendGlobalTranscriptCaptureShortcut, sendGlobalBrowserScreenshotShortcut, sendGlobalYworkbenchHelpShortcut, () => browserCardWindowController.toggle())
+  registerGlobalShortcuts(
+    sendGlobalHomeShortcut,
+    sendGlobalThemeShortcut,
+    sendGlobalTranscriptCaptureShortcut,
+    sendGlobalBrowserScreenshotShortcut,
+    sendGlobalYworkbenchHelpShortcut,
+    () => browserCardWindowController.toggle(),
+    () => browserCardWindowController.resetPosition(),
+  )
   prewarmActiveWindowPaste()
   agentHookGateway.start()
   void aiGatewayService.start(false).catch((error) => {

@@ -4,10 +4,11 @@ import { app, type BrowserWindow, nativeTheme, session, WebContentsView } from '
 import { BROWSER_DOWNLOAD_MAX_BYTES, BROWSER_DOWNLOAD_MAX_CONCURRENT, BROWSER_DOWNLOAD_RUN_BUDGET_BYTES, BROWSER_DOWNLOAD_THREAD_BUDGET_BYTES } from '../../../shared/browserAgent/types'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import { type BrowserPanelGuestDragState, stepBrowserPanelGuestDrag } from '../../../shared/browserPanel/guestDrag'
-import type { BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewState } from '../../../shared/browserPanel/types'
+import type { BrowserPanelAgentActivityEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewState } from '../../../shared/browserPanel/types'
 import { APP_BROWSER_PARTITION } from '../../../shared/types'
 import type { BrowserRuntimeHost } from '../browser-runtime/host'
 import { IPC } from '../ipc'
+import { createBrowserAnnotationController } from './annotation-controller'
 import { clampRectToContent, isUsableRect, toViewBounds } from './geometry'
 
 /**
@@ -226,6 +227,21 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       }
     }
   }
+
+  /** 网页标注：页面脚本 → 主进程校验 → 渲染层 store；标注列表不落主进程。 */
+  const annotation = createBrowserAnnotationController({
+    getWebContents: (tabId) => {
+      const view = tabs.get(tabId)?.view
+      if (!view || view.webContents.isDestroyed()) return null
+      return view.webContents
+    },
+    getTabInfo: (tabId) => {
+      const record = tabs.get(tabId)?.record
+      if (!record) return null
+      return { url: record.url, title: record.title }
+    },
+    emit,
+  })
 
   function onTabEvent(listener: (event: BrowserPanelTabEvent) => void): () => void {
     eventListeners.add(listener)
@@ -488,6 +504,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       tab.record.documentEpoch += 1
       tab.status = 'ready'
       tab.error = undefined
+      // 页面换了：标注浮层随旧文档一起销毁，标注模式必须同步结束。
+      annotation.handleNavigated(id)
       emitState(tab)
       emitTabEvent({ type: 'tab-navigated', tabId: id, url, owner: tab.record.owner })
     })
@@ -676,6 +694,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   function closeTab(tabId: string): void {
     const tab = tabs.get(tabId)
     if (!tab) return
+    annotation.handleClosed(tabId)
     tabs.delete(tabId)
     guestDrags.delete(tabId)
     tabDownloadBytes.delete(tabId)
@@ -751,15 +770,13 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
         return
       }
       if (!visible || !isUsableRect(rect)) {
+        // 旧宿主的迟到隐藏消息不能盖掉新宿主的接管（面板/rail/卡片窗交替时会乱序）。
+        if (tab.host && tab.host !== host) return
         parkAgentView(tab)
         return
       }
-      // 旧宿主的迟到的隐藏消息不能盖掉新宿主的接管（面板/rail 交替时会乱序）。
-      if (!visible && tab.host && tab.host !== host) return
-      if (!visible || !isUsableRect(rect)) {
-        parkAgentView(tab)
-        return
-      }
+      // 顶层卡片窗拥有最高使用权：卡片展示期间，其余宿主的可见出版一律让位。
+      if (tab.host === 'card' && host !== 'card') return
       if (!targetWindow || targetWindow.isDestroyed()) return
       tab.host = host
       const view = tab.view && !tab.view.webContents.isDestroyed() ? tab.view : createView(tab)
@@ -822,6 +839,9 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       setTabVisible(tab, false)
       return
     }
+    // 顶层卡片窗拥有最高使用权：卡片正在展示这个标签时，其余宿主的可见出版一律让位
+    // （必须在搬家之前拦下，否则 ensureViewOnHostWindow 已经把视图挪回旧窗口）。
+    if (tab.activeHost === 'card' && host !== 'card') return
     const view = ensureViewOnHostWindow(tab, targetWindow)
     if (!view) return
     tab.activeHost = host
@@ -950,6 +970,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     nativeTheme.removeListener('updated', onThemeUpdated)
     guestDrags.clear()
     eventListeners.clear()
+    annotation.dispose()
     for (const tab of [...tabs.values()]) {
       detachView(tab)
     }
@@ -1169,9 +1190,22 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     return latest?.record ?? null
   }
 
-  function touch(tabId: string): void {
+  /** Agent 操作某标签：广播一次活动，renderer 的「跟随」据此切换面板标签。
+   * 用户标签默认不广播；只有 Agent 显式对它做过事（如样式注入，userTab=true）时才广播。 */
+  function touch(tabId: string, options: { userTab?: boolean; threadId?: string } = {}): void {
     const tab = tabs.get(tabId)
-    if (tab) tab.lastActiveAt = Date.now()
+    if (!tab) return
+    tab.lastActiveAt = Date.now()
+    const owner = tab.record.owner
+    if (owner !== 'agent' && options.userTab !== true) return
+    const threadId = tab.record.threadId ?? options.threadId
+    emit(IPC.BROWSER_PANEL_AGENT_ACTIVITY, {
+      tabId: tab.record.id,
+      owner,
+      ...(tab.record.projectId ? { projectId: tab.record.projectId } : {}),
+      ...(tab.record.scopeId ? { scopeId: tab.record.scopeId } : {}),
+      ...(threadId ? { threadId } : {}),
+    } satisfies BrowserPanelAgentActivityEvent)
   }
 
   return {
@@ -1200,6 +1234,15 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     isManagedWebContents,
     latestAgentTab,
     touch,
+    startAnnotation: (tabId: string, labels: import('../../../shared/browserPanel/annotation').BrowserPanelAnnotationLabels) => annotation.start(tabId, labels),
+    stopAnnotation: (tabId: string, reason?: 'user' | 'navigated' | 'unavailable') => annotation.stop(tabId, reason),
+    focusAnnotation: (tabId: string, target: { annotationId: string; selector: string; tag?: string; text?: string; rect: { x: number; y: number; width: number; height: number } }) => annotation.focus(tabId, target),
+    removeAnnotation: (tabId: string, annotationId: string) => annotation.remove(tabId, annotationId),
+    submitAnnotation: (tabId: string, payload: unknown) => annotation.submit(tabId, payload),
+    updateAnnotationNote: (tabId: string, payload: unknown) => annotation.updateNote(tabId, payload),
+    isAnnotationActive: (tabId: string) => annotation.isActive(tabId),
+    /** 标签上的网页标注：Agent 工具按 tabId 读，渲染层 store 只是镜像。 */
+    listAnnotations: (tabId: string) => annotation.list(tabId),
     onTabEvent,
     dispose,
   }

@@ -97,7 +97,8 @@ const mainMessages = {
         fixedStringHint: 'the query was matched as literal text; pass regex=true when it contains regex metacharacters',
       },
       context: {
-        compressed: 'Compressed {count} earlier messages',
+        compressed: 'Cleared the whole history and replaced it with a handoff brief ({count} messages dropped)',
+        handoffPrompt: 'The conversation history was cleared and replaced by the handoff brief above. Continue from it: re-read what it does not state before assuming, and do not redo work it already records as done.',
       },
       subagent: {
         finished: 'Sub-agent finished in {steps} step(s)',
@@ -241,7 +242,8 @@ const mainMessages = {
         fixedStringHint: '查询按字面文本匹配；含正则元字符时请传 regex=true',
       },
       context: {
-        compressed: '已压缩 {count} 条早期消息',
+        compressed: '已清空整段历史，改为交接摘要（丢弃 {count} 条消息）',
+        handoffPrompt: '对话历史已被清空，并替换为上面的交接摘要。请以它为唯一背景继续：摘要没写到的先查证再决定，不要重做摘要里已记为完成的活。',
       },
       subagent: {
         finished: '子代理完成，共 {steps} 步',
