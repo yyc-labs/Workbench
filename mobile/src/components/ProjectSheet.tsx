@@ -4,6 +4,7 @@ import { formatRelative, isActiveStatus, statusLabel } from '../lib/format'
 import { projectTypeLabel } from '../lib/projectDisplay'
 import { type RemoteProject, type RemoteThread, useAppStore } from '../state/appStore'
 import { ChevronRightIcon, FolderIcon, PlusIcon } from './icons'
+import { RecentFilesSection } from './RecentFilesSection'
 import { Sheet } from './Sheet'
 
 type ProjectSheetProps = {
@@ -109,6 +110,9 @@ export function ProjectSheet({ project, open, onClose, onCompose }: ProjectSheet
       }
     >
       <div className="stack">
+        {/* 项目内最近看过的文件：与项目页共用同一份记录，点一行就回到文件页打开预览。 */}
+        <RecentFilesSection projectId={project.id} label="最近查看" limit={5} onBeforeOpen={onClose} />
+
         {empty ? <div className="empty">这个项目还没有会话，点上方「新建会话」开始。</div> : null}
 
         {availableThreads.length > 0 ? (

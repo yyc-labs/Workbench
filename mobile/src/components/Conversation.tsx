@@ -70,7 +70,13 @@ function buildSegments(messages: ChatMessage[], activeRunId: string | null | und
   return segments
 }
 
-type ConversationProps = { messages: ChatMessage[]; deltas: Record<string, { content: string; reasoning?: string }>; activeRunId?: string | null }
+type ConversationProps = {
+  messages: ChatMessage[]
+  deltas: Record<string, { content: string; reasoning?: string }>
+  activeRunId?: string | null
+  /** 正文里项目内相对链接的出口（文件页预览）；不传则链接点击被吃掉，不跳转。 */
+  onOpenFile?: (path: string) => void
+}
 
 /** 只要有正文或思考就显示：只看 content 时，纯思考阶段（还没出正文）会什么都看不到。 */
 function visibleDeltas(deltas: ConversationProps['deltas']): Array<[string, { content: string; reasoning?: string }]> {
@@ -101,7 +107,7 @@ function legacyToolText(tool: ToolView): string {
 }
 
 /** 老 WebView 的纯文本对话：用户气泡 + 助手 Markdown；思考折成一行摘要，工具各占一行灰字。 */
-function LegacyConversation({ messages, deltas, activeRunId }: ConversationProps) {
+function LegacyConversation({ messages, deltas, activeRunId, onOpenFile }: ConversationProps) {
   const deltaList = visibleDeltas(deltas)
   return (
     <>
@@ -132,21 +138,21 @@ function LegacyConversation({ messages, deltas, activeRunId }: ConversationProps
         return (
           <div key={message.id}>
             {message.reasoning?.trim() ? <ThinkingRow text={message.reasoning} live={Boolean(activeRunId && message.runId === activeRunId)} /> : null}
-            {message.content.trim() ? <Markdown text={message.content} /> : null}
+            {message.content.trim() ? <Markdown text={message.content} onOpenFile={onOpenFile} /> : null}
           </div>
         )
       })}
       {deltaList.map(([id, delta]) => (
         <div key={`delta-${id}`}>
           {delta.reasoning?.trim() ? <ThinkingRow text={delta.reasoning} live /> : null}
-          {delta.content.trim() ? <Markdown text={delta.content} /> : null}
+          {delta.content.trim() ? <Markdown text={delta.content} onOpenFile={onOpenFile} /> : null}
         </div>
       ))}
     </>
   )
 }
 
-function SharedConversation({ messages, deltas, activeRunId }: ConversationProps) {
+function SharedConversation({ messages, deltas, activeRunId, onOpenFile }: ConversationProps) {
   const services = useMemo<AgentUiServices>(() => ({ t: agentUiTranslate }), [])
   const segments = buildSegments(messages, activeRunId)
   const deltaList = visibleDeltas(deltas)
@@ -163,12 +169,12 @@ function SharedConversation({ messages, deltas, activeRunId }: ConversationProps
           )
         }
         const trailing = index === segments.length - 1
-        return <AgentTurnSegment key={segment.messages[0]?.id ?? `segment-${index}`} messages={segment.messages} renderMarkdown={({ content }) => <Markdown text={content} />} trailing={trailing} live={trailing && segment.active} streamTool={null} pinnedToBottom />
+        return <AgentTurnSegment key={segment.messages[0]?.id ?? `segment-${index}`} messages={segment.messages} renderMarkdown={({ content }) => <Markdown text={content} onOpenFile={onOpenFile} />} trailing={trailing} live={trailing && segment.active} streamTool={null} pinnedToBottom />
       })}
       {deltaList.map(([id, delta]) => (
         <div key={`delta-${id}`}>
           {delta.reasoning?.trim() ? <ThinkingRow text={delta.reasoning} live /> : null}
-          {delta.content.trim() ? <Markdown text={delta.content} /> : null}
+          {delta.content.trim() ? <Markdown text={delta.content} onOpenFile={onOpenFile} /> : null}
         </div>
       ))}
     </AgentUiProvider>

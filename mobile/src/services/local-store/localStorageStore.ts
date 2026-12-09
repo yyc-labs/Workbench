@@ -1,5 +1,5 @@
-import type { CachedFilesProject, CachedMessage, CachedProject, CachedRun, CachedThread, FileCacheStats, LocalStore, ProjectCatalogs, StoreStats, StreamState, SyncState } from './types'
-import { summarizeFileCache } from './types'
+import type { CachedFilesProject, CachedMessage, CachedProject, CachedRun, CachedThread, FileCacheStats, LocalStore, ProjectCatalogs, RecentFileEntry, StoreStats, StreamState, SyncState } from './types'
+import { mergeRecentFile, parseRecentFiles, summarizeFileCache } from './types'
 
 const PREFIX = 'workbenchRemote.cache.'
 const PROJECTS_KEY = `${PREFIX}projects`
@@ -10,6 +10,7 @@ const MESSAGES_KEY = `${PREFIX}messages`
 const SYNC_KEY = `${PREFIX}sync`
 const STREAM_KEY = `${PREFIX}stream`
 const FILES_PREFIX = `${PREFIX}files.`
+const RECENT_FILES_KEY = `${PREFIX}recent-files`
 
 type Snapshot = {
   threads: Record<string, CachedThread>
@@ -163,6 +164,7 @@ export class LocalStorageStore implements LocalStore {
     localStorage.removeItem(MESSAGES_KEY)
     localStorage.removeItem(SYNC_KEY)
     localStorage.removeItem(STREAM_KEY)
+    localStorage.removeItem(RECENT_FILES_KEY)
     await this.init()
   }
 
@@ -219,6 +221,22 @@ export class LocalStorageStore implements LocalStore {
       return
     }
     for (const id of await this.listFileCacheProjectIds()) localStorage.removeItem(`${FILES_PREFIX}${id}`)
+  }
+
+  async listRecentFiles(): Promise<RecentFileEntry[]> {
+    return parseRecentFiles(localStorage.getItem(RECENT_FILES_KEY))
+  }
+
+  async recordRecentFile(entry: RecentFileEntry): Promise<RecentFileEntry[]> {
+    const next = mergeRecentFile(await this.listRecentFiles(), entry)
+    write(RECENT_FILES_KEY, next)
+    return next
+  }
+
+  async removeRecentFile(projectId: string, path: string): Promise<RecentFileEntry[]> {
+    const next = (await this.listRecentFiles()).filter((item) => !(item.projectId === projectId && item.path === path))
+    write(RECENT_FILES_KEY, next)
+    return next
   }
 
   private readAll(): Snapshot {

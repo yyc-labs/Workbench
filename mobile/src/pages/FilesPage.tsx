@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { extensionOf, FilePreviewPanel, FilePreviewProvider, type PreviewFile } from 'workbench-file-preview'
 import { ArrowLeftIcon, ChevronRightIcon, FileIcon, FolderIcon, RefreshIcon } from '../components/icons'
 import { useFilePreviewServices } from '../lib/filePreviewHost'
@@ -39,17 +39,21 @@ function formatClock(at: number): string {
  */
 export function FilesPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const { projectId = '' } = useParams()
   const status = useAppStore((state) => state.status.status)
   const scopes = useAppStore((state) => state.scopes)
   const project = useAppStore((state) => state.projects.find((item) => item.id === projectId))
+  const actions = useAppStore((state) => state.actions)
+  /** `?path=` 来自项目页的「最近查看」：进来就看这个文件，不必从项目根逐层点。 */
+  const requestedPath = useMemo(() => new URLSearchParams(location.search).get('path'), [location.search])
 
   const [cache, setCache] = useState<CachedFilesProject>(emptyFilesProject())
   const [cacheReady, setCacheReady] = useState(false)
   const [stack, setStack] = useState<string[]>([''])
   const [loadingDir, setLoadingDir] = useState<string | null>(null)
   /** 正在预览的文件路径；内容与形态由共享预览面板自己管理。 */
-  const [previewPath, setPreviewPath] = useState<string | null>(null)
+  const [previewPath, setPreviewPath] = useState<string | null>(requestedPath)
   /** 预览文件被外部改动时递增：面板据此重挂载并重取内容。 */
   const [previewRev, setPreviewRev] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -157,7 +161,8 @@ export function FilesPage() {
     let alive = true
     setCacheReady(false)
     setStack([''])
-    setPreviewPath(null)
+    // 从「最近查看」直链进来时首屏就要停在那个文件上，不要先空一下再打开。
+    setPreviewPath(requestedPath)
     void getLocalStoreInstance()
       .getFileCache(projectId)
       .then((cached) => {
@@ -224,10 +229,30 @@ export function FilesPage() {
     [commit],
   )
 
-  const openPreview = useCallback((path: string) => {
-    setPreviewPath(path)
-    setPreviewRev((value) => value + 1)
-  }, [])
+  const openPreview = useCallback(
+    (path: string) => {
+      setPreviewPath(path)
+      setPreviewRev((value) => value + 1)
+      // 记一条「最近查看」：项目页与项目弹窗据此列出来。写库失败不影响预览本身。
+      void actions.recordRecentFile(projectId, path)
+    },
+    [actions, projectId],
+  )
+
+  /**
+   * 从项目页的「最近查看」直接进来：URL 带 path 就当场打开预览。
+   * `location.key` 一起进依赖：即使 URL 一字不改，重新导航也算一次新的「直接查看」。
+   */
+  useEffect(() => {
+    if (!requestedPath) return
+    openPreview(requestedPath)
+  }, [location.key, openPreview, requestedPath])
+
+  /** 关闭预览顺手把 `?path` 从地址里抹掉，免得退出去再点同一条时地址没变化。 */
+  const closePreview = useCallback(() => {
+    setPreviewPath(null)
+    if (requestedPath) navigate(`/files/${projectId}`, { replace: true })
+  }, [navigate, projectId, requestedPath])
 
   const previewServices = useFilePreviewServices({ client, projectId, offline, readCachedText, writeCachedText, onOpenFile: openPreview })
 
@@ -313,7 +338,7 @@ export function FilesPage() {
         <div className="file-preview-sheet file-preview-sheet--panel">
           <FilePreviewProvider services={previewServices}>
             {/* key 带上 rev：外部改动后整块重挂载，避免旧内容与新内容混在同一个滚动容器里。 */}
-            <FilePreviewPanel key={`${previewFile.path}:${previewRev}`} file={previewFile} onClose={() => setPreviewPath(null)} />
+            <FilePreviewPanel key={`${previewFile.path}:${previewRev}`} file={previewFile} onClose={closePreview} />
           </FilePreviewProvider>
         </div>
       ) : null}

@@ -1,13 +1,15 @@
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@capacitor-community/sqlite'
 import { WorkbenchNetwork } from '../../native/workbenchNetwork'
-import type { CachedFilesProject, CachedMessage, CachedProject, CachedRun, CachedThread, FileCacheStats, LocalStore, ProjectCatalogs, StoreStats, StreamState, SyncState, ThreadSpend } from './types'
-import { emptyFilesProject, summarizeFileCache } from './types'
+import type { CachedFilesProject, CachedMessage, CachedProject, CachedRun, CachedThread, FileCacheStats, LocalStore, ProjectCatalogs, RecentFileEntry, StoreStats, StreamState, SyncState, ThreadSpend } from './types'
+import { emptyFilesProject, mergeRecentFile, parseRecentFiles, summarizeFileCache } from './types'
 
 const DB_NAME = 'workbench_remote'
 const STREAM_STATE_KEY = 'stream-state'
 const PROJECT_CATALOGS_KEY = 'project-catalogs'
 /** 文件缓存按项目分键存在 meta 里：目录列表 + 预览内容都是可丢弃数据，不值得为它建三张表。 */
 const FILE_CACHE_PREFIX = 'files:'
+/** 最近查看的文件是一张有序列表，不适合拆表：单独一个 meta 键，写入即整表覆盖。 */
+const RECENT_FILES_KEY = 'recent-files'
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS projects (
@@ -376,6 +378,23 @@ export class SqliteStore implements LocalStore {
       return
     }
     await this.conn().run('DELETE FROM meta WHERE key LIKE ?', [`${FILE_CACHE_PREFIX}%`])
+  }
+
+  async listRecentFiles(): Promise<RecentFileEntry[]> {
+    const result = await this.conn().query('SELECT value FROM meta WHERE key = ?', [RECENT_FILES_KEY])
+    return parseRecentFiles((result.values?.[0] as { value?: unknown } | undefined)?.value)
+  }
+
+  async recordRecentFile(entry: RecentFileEntry): Promise<RecentFileEntry[]> {
+    const next = mergeRecentFile(await this.listRecentFiles(), entry)
+    await this.conn().run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', [RECENT_FILES_KEY, JSON.stringify(next)])
+    return next
+  }
+
+  async removeRecentFile(projectId: string, path: string): Promise<RecentFileEntry[]> {
+    const next = (await this.listRecentFiles()).filter((item) => !(item.projectId === projectId && item.path === path))
+    await this.conn().run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', [RECENT_FILES_KEY, JSON.stringify(next)])
+    return next
   }
 
   private async close(): Promise<void> {

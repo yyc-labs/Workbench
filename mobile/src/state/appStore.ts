@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { formatSpend, type RunAnchor, statusLabel } from '../lib/format'
 import { createUuid } from '../lib/uuid'
 import { createLocalStore } from '../services/local-store'
-import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, StoreStats } from '../services/local-store/types'
+import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, RecentFileEntry, StoreStats } from '../services/local-store/types'
 import { EMPTY_STATS } from '../services/local-store/types'
 import { type ClientStatusInfo, RemoteCallError, RemoteClient, type SavedHostLink } from '../services/remote-client/client'
 import { lastLink, loadLinks, markLastLink, removeLink, saveLink } from '../services/remote-client/links'
@@ -123,6 +123,8 @@ type AppState = {
   projectTags: RemoteProjectTag[]
   /** project.list 至少完成过一次（成功或失败）；用来区分「还在拉取」和「真的没有项目」。 */
   projectsLoaded: boolean
+  /** 最近查看的文件（本机记录，跨项目合并）：项目页与项目弹窗都直接读它。 */
+  recentFiles: RecentFileEntry[]
   approvals: ApprovalView[]
   resolvedApprovals: ResolvedApproval[]
   messagesByThread: Record<string, ChatMessage[]>
@@ -152,6 +154,10 @@ type AppState = {
     restoreThread: (projectId: string, threadId: string) => Promise<boolean>
     /** 已缓存正文的会话 id；本地缓存不可用时返回 null（调用方退回按配对时间判断）。 */
     listCachedThreadIds: () => Promise<string[] | null>
+    /** 记一条「最近查看」：文件页打开预览时写，项目页据此回看与删除。 */
+    recordRecentFile: (projectId: string, path: string) => Promise<void>
+    /** 删掉一条「最近查看」：只删浏览痕迹，不动文件内容缓存。 */
+    removeRecentFile: (projectId: string, path: string) => Promise<void>
     sendPrompt: (projectId: string, threadId: string | null, prompt: string) => Promise<string | null>
     steer: (projectId: string, runId: string, prompt: string) => Promise<boolean>
     cancelRun: (projectId: string, runId: string) => Promise<boolean>
@@ -264,6 +270,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     projectFolders: [],
     projectTags: [],
     projectsLoaded: false,
+    recentFiles: [],
     approvals: [],
     resolvedApprovals: [],
     messagesByThread: {},
@@ -308,6 +315,9 @@ export const useAppStore = create<AppState>()((set, get) => {
           if (cachedProjects.length > 0) {
             set({ projects: cachedProjects.map(cachedProjectToRemote), projectsLoaded: true })
           }
+          // 最近查看同样是本机痕迹：连上电脑前就能先看到上次看过哪些文件。
+          const cachedRecent = store ? await store.listRecentFiles().catch(() => []) : []
+          if (cachedRecent.length > 0) set({ recentFiles: cachedRecent })
           if (saved) {
             void connectInternal(saved).catch((error) => {
               set({ status: { status: 'error', errorCode: (error as { code?: string }).code, message: error instanceof Error ? error.message : String(error) } })
@@ -482,6 +492,18 @@ export const useAppStore = create<AppState>()((set, get) => {
         return await store.listCachedThreadIds().catch(() => null)
       },
 
+      recordRecentFile: async (projectId, path) => {
+        if (!store) return
+        const next = await store.recordRecentFile({ projectId, path, viewedAt: Date.now() }).catch(() => null)
+        if (next) set({ recentFiles: next })
+      },
+
+      removeRecentFile: async (projectId, path) => {
+        if (!store) return
+        const next = await store.removeRecentFile(projectId, path).catch(() => null)
+        if (next) set({ recentFiles: next })
+      },
+
       sendPrompt: async (projectId: string, threadId: string | null, prompt: string) => {
         try {
           const result = (threadId ? await client.request('agent.send', { projectId, threadId, prompt }) : await client.request('agent.create', { projectId, prompt })) as { runId?: string; threadId?: string }
@@ -561,7 +583,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       clearAllCache: async () => {
         if (!store) return
         await store.clearAll()
-        set({ messagesByThread: {}, threads: [], deltas: {}, runAnchors: {}, projects: [], projectFolders: [], projectTags: [], projectsLoaded: false, stats: await store.stats() })
+        set({ messagesByThread: {}, threads: [], deltas: {}, runAnchors: {}, projects: [], projectFolders: [], projectTags: [], projectsLoaded: false, recentFiles: [], stats: await store.stats() })
         set({ stats: await store.stats() })
       },
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { Conversation } from '../components/Conversation'
@@ -112,6 +112,14 @@ export function ChatPage() {
     await actions.cancelRun(projectId, activeRunId)
   }
 
+  /** 正文里的项目内相对链接落到文件页预览（`?path=` 直链进来就停在那个文件上）。 */
+  const openProjectFile = useCallback(
+    (path: string) => {
+      navigate(`/files/${projectId}?path=${encodeURIComponent(path)}`)
+    },
+    [navigate, projectId],
+  )
+
   return (
     <div className="chat-screen">
       <div className="chat-head">
@@ -140,7 +148,7 @@ export function ChatPage() {
 
       <div className="chat-scroll" ref={scrollRef}>
         {messages.length > 0 ? <div className="day">今天</div> : null}
-        <Conversation messages={messages} deltas={threadDeltas} activeRunId={activeRunId} />
+        <Conversation messages={messages} deltas={threadDeltas} activeRunId={activeRunId} onOpenFile={openProjectFile} />
         {threadApprovals.map((approval) => (
           <ApprovalCard
             key={approval.id}

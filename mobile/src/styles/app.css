@@ -725,156 +725,38 @@ body {
   overflow-wrap: anywhere;
 }
 
+/*
+ * 会话正文 = 共享 Markdown 渲染（`workbench-file-preview` 的 MarkdownView，与文件页预览同源）。
+ * 因此这里不再写任何排版细节，只做两件事：
+ * 1. 收掉「整篇文档」那层的容器特征（聊天页唯一的滚动容器是 .chat-scroll，消息自己不该再滚一层）；
+ * 2. 让消息块保留一点水平呼吸位，和用户气泡对齐。
+ * 表格、代码块、公式、流程图、Mermaid 的样式都在 file-preview.css 里，桌面与手机共用。
+ */
 .msg-ai {
   padding: 0 2px;
   font-size: 14px;
-  line-height: 1.58;
   overflow-wrap: anywhere;
 }
 
-.msg-ai > * + * {
-  margin-top: 9px;
+.msg-ai .code-markdown-preview-scroll-root {
+  overflow: visible;
+  padding-bottom: 0;
+  scrollbar-gutter: auto;
+  /* 聊天页的消息块没有内边距，代码块/图表不需要再为「预览滚动条」让出侧边距。 */
+  --fpv-side-gap: 0px;
 }
 
-.msg-ai h1,
-.msg-ai h2,
-.msg-ai h3,
-.msg-ai h4,
-.msg-ai h5,
-.msg-ai h6 {
-  font-weight: 600;
-  line-height: 1.35;
-  letter-spacing: -0.01em;
-  color: var(--ink);
-}
-
-.msg-ai h1 {
-  font-size: 17px;
-}
-
-.msg-ai h2 {
-  font-size: 16px;
-}
-
-.msg-ai h3 {
-  font-size: 15px;
-}
-
-.msg-ai h4,
-.msg-ai h5,
-.msg-ai h6 {
-  font-size: 13.5px;
-  color: var(--ink-2);
-}
-
-/* 标题前留白比正文块更大，手机小屏上才分得清章节。 */
-.msg-ai > h1 + *,
-.msg-ai > h2 + *,
-.msg-ai > h3 + *,
-.msg-ai > h4 + * {
-  margin-top: 6px;
-}
-
-.msg-ai > * + h1,
-.msg-ai > * + h2,
-.msg-ai > * + h3,
-.msg-ai > * + h4 {
-  margin-top: 16px;
-}
-
-.msg-ai ul,
-.msg-ai ol {
-  padding-left: 20px;
-}
-
-.msg-ai ul {
-  list-style: disc;
-}
-
-.msg-ai ul ul {
-  list-style: circle;
-}
-
-.msg-ai ol {
-  list-style: decimal;
-}
-
-.msg-ai li {
-  margin: 3px 0;
-}
-
-.msg-ai li + li {
-  margin-top: 4px;
-}
-
-.msg-ai li > ul,
-.msg-ai li > ol {
-  margin-top: 4px;
-}
-
-.msg-ai li > p {
+.msg-ai .code-markdown-content {
+  max-width: none;
   margin: 0;
+  padding: 0;
 }
 
-.msg-ai li > p + p {
-  margin-top: 6px;
+.msg-ai .code-markdown-table-scroll {
+  -webkit-overflow-scrolling: touch;
 }
 
-.msg-ai ul.contains-task-list {
-  padding-left: 2px;
-  list-style: none;
-}
-
-.msg-ai li.task-list-item {
-  list-style: none;
-}
-
-.msg-ai .md-task-box {
-  width: 13px;
-  height: 13px;
-  margin-right: 6px;
-  vertical-align: -1px;
-  accent-color: var(--primary);
-}
-
-.msg-ai blockquote {
-  padding: 2px 0 2px 11px;
-  border-left: 2px solid var(--line-2);
-  color: var(--ink-2);
-}
-
-.msg-ai blockquote > * + * {
-  margin-top: 6px;
-}
-
-.msg-ai hr {
-  border: 0;
-  border-top: 1px solid var(--line);
-}
-
-.msg-ai a {
-  color: var(--primary);
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-
-.msg-ai img {
-  max-width: 100%;
-  border-radius: 10px;
-}
-
-.msg-ai strong {
-  font-weight: 600;
-}
-
-.msg-ai code {
-  font-family: var(--mono);
-  font-size: 12px;
-  background: var(--sunken);
-  border-radius: 6px;
-  padding: 1px 5px;
-}
-
+/* 下面这批 .md-code 规则只服务 mobile/src/components/CodeBlock.tsx（旧的本地渲染器代码块）。 */
 .md-code {
   border-radius: 12px;
   background: var(--sunken);
@@ -986,18 +868,6 @@ body {
   font-style: italic;
 }
 
-.msg-ai .katex {
-  font-size: 1.04em;
-}
-
-/* 行间公式在窄屏上比屏幕宽，横向滚动而不是撑破对话框。 */
-.msg-ai .katex-display {
-  margin: 6px 0;
-  padding: 2px 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-}
-
 /* Markdown 渲染失败时的纯文本兑底。 */
 .md-plain {
   font-family: var(--mono);
@@ -1005,44 +875,6 @@ body {
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.md-table {
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-
-.md-table table {
-  border-collapse: collapse;
-  width: 100%;
-  font-size: 12.5px;
-}
-
-.md-table th,
-.md-table td {
-  padding: 6px 9px;
-  text-align: left;
-  vertical-align: top;
-  border-bottom: 1px solid var(--line);
-}
-
-.md-table th {
-  font-weight: 600;
-  color: var(--ink-2);
-  background: var(--sunken);
-  white-space: nowrap;
-}
-
-/* 表格里的行内代码不折行，窄屏靠横向滚动，而不是把 `cool-icon/` 拆成两行。 */
-.md-table th code,
-.md-table td code {
-  white-space: nowrap;
-}
-
-.md-table tr:last-child td {
-  border-bottom: 0;
 }
 
 .work {
@@ -2911,6 +2743,15 @@ body {
   --color-destructive: var(--danger);
   --color-destructive-background: var(--danger-soft);
 
+  /* 共享 Markdown/代码视图的 prism 配色：直接映射到手机自己这套代码 token，深浅色跟着走。 */
+  --fpv-token-comment: var(--ink-3);
+  --fpv-token-punctuation: var(--ink-2);
+  --fpv-token-keyword: var(--code-keyword);
+  --fpv-token-string: var(--code-string);
+  --fpv-token-number: var(--code-number);
+  --fpv-token-function: var(--code-function);
+  --fpv-token-deleted: var(--danger);
+
   --file-ts: #3178c6; --file-js: #a08000; --file-py: #3776ab; --file-go: #00a0c4;
   --file-rs: #c2410c; --file-java: #d96a00; --file-kt: #7f52ff; --file-swift: #d94a2e;
   --file-c: #5b7fa6; --file-cpp: #00599c; --file-cs: #68217a; --file-php: #6649a0;
@@ -3396,4 +3237,108 @@ body {
   border-radius: 14px;
   overflow: hidden;
   box-shadow: var(--shadow-card);
+}
+/* ---------- 最近查看的文件（项目页 / 项目弹窗） ---------- */
+
+.recent-file-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 6px;
+}
+
+.recent-file-row + .recent-file-row {
+  border-top: 1px solid var(--line);
+}
+
+.recent-file-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 6px 10px 12px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  border-radius: 12px;
+}
+
+.recent-file-open:active {
+  background: var(--sunken);
+}
+
+.recent-file-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--ink-3);
+}
+
+.recent-file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.recent-file-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-file-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.recent-file-sub > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-file-project {
+  flex: none;
+  max-width: 42%;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.recent-file-dir {
+  flex: 1;
+  min-width: 0;
+}
+
+.recent-file-time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 删除按钮只删这条浏览痕迹：刻意比主行小一号，不抢「点开」这个主行动。 */
+.recent-file-remove {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.recent-file-remove:active {
+  background: var(--sunken);
+  color: var(--ink);
 }

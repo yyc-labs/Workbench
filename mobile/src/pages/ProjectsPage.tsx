@@ -4,6 +4,7 @@ import { ComposeSheet } from '../components/ComposeSheet'
 import { ConnPill } from '../components/ConnPill'
 import { ChevronRightIcon, FolderIcon } from '../components/icons'
 import { ProjectSheet } from '../components/ProjectSheet'
+import { RecentFilesSection } from '../components/RecentFilesSection'
 import { formatRelative } from '../lib/format'
 import { detectProjectEnvironment, middleTruncatePath, projectTypeLabel, resolveProjectAccentKey } from '../lib/projectDisplay'
 import { type RemoteProject, type RemoteProjectTag, type RemoteThread, useAppStore } from '../state/appStore'
@@ -122,6 +123,9 @@ export function ProjectsPage() {
               </div>
             </div>
           ) : null}
+
+          {/* 最近查看：跨项目合并，每条标出所属项目；点一行直接回到那个文件。 */}
+          <RecentFilesSection />
 
           <div className="filter-scroll">
             <FilterChip active={filter.type === 'all'} label="全部" count={counts.all} onClick={() => setFilter({ type: 'all' })} />

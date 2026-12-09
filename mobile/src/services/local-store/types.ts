@@ -113,6 +113,44 @@ export type CachedFilesProject = {
   files: Record<string, CachedFileContent>
 }
 
+/**
+ * 最近查看的文件（docs/todo/27 后续）：只记「哪个项目的哪个路径、什么时候看的」。
+ *
+ * 不存正文也不存目录列表——点开时仍由文件页按需拉取或回放缓存，
+ * 这样删掉一条记录就真的只删掉一条浏览痕迹，不牵连任何内容缓存。
+ */
+export type RecentFileEntry = {
+  projectId: string
+  /** 项目内 posix 相对路径，与文件页 `previewPath` 同一套键。 */
+  path: string
+  viewedAt: number
+}
+
+/** 跨项目合并计数：再多也没有回看价值，还会拖慢项目页首屏。 */
+export const RECENT_FILES_LIMIT = 20
+
+/** 记录一条查看：同一路径只留最新一条并置顶，超出上限从尾部丢弃。 */
+export function mergeRecentFile(list: RecentFileEntry[], entry: RecentFileEntry): RecentFileEntry[] {
+  const rest = list.filter((item) => !(item.projectId === entry.projectId && item.path === entry.path))
+  return [entry, ...rest].slice(0, RECENT_FILES_LIMIT)
+}
+
+/** 脏数据当空列表：浏览痕迹可重建，不值得让项目页读挂。 */
+export function parseRecentFiles(raw: unknown): RecentFileEntry[] {
+  if (typeof raw !== 'string' || !raw) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      .map((item) => ({ projectId: String(item.projectId ?? ''), path: String(item.path ?? ''), viewedAt: Number(item.viewedAt ?? 0) }))
+      .filter((item) => item.projectId !== '' && item.path !== '')
+      .slice(0, RECENT_FILES_LIMIT)
+  } catch {
+    return []
+  }
+}
+
 export type FileCacheStats = {
   projects: number
   dirs: number
@@ -188,6 +226,10 @@ export interface LocalStore {
   listFileCacheProjectIds(): Promise<string[]>
   fileCacheStats(): Promise<FileCacheStats>
   clearFileCache(projectId?: string): Promise<void>
+  /** 最近查看的文件：读 / 记录 / 删除，返回写入后的整表（调用方直接拿去渲染）。 */
+  listRecentFiles(): Promise<RecentFileEntry[]>
+  recordRecentFile(entry: RecentFileEntry): Promise<RecentFileEntry[]>
+  removeRecentFile(projectId: string, path: string): Promise<RecentFileEntry[]>
 }
 
 export const EMPTY_STATS: StoreStats = {

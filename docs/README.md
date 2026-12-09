@@ -11,6 +11,7 @@ docs/
 │   └── git-commit-format-cn.md
 ├── reference/                # 稳定的技术接口和集成说明，可提交
 │   ├── architecture.md       # 产品模块、Electron 分层和 AI 工作流
+│   ├── remote-mobile-boundary.md # 移动端远程能力边界（三类裁决表）
 │   ├── yscene-protocol.md    # .yscene 场景协议：清单结构、坐标、校验、交互与降级
 │   └── hooks/
 │       ├── agent-hook-gateway.md
@@ -39,6 +40,7 @@ docs/
 - [模块与架构说明](./reference/architecture.md)：产品模块、Electron 分层、AI 工作流和 Windows/WSL 边界。
 - [YScene 场景协议](./reference/yscene-protocol.md)：`.yscene` 清单结构、JSONC 与 `$include` 分片、三套坐标、三层校验、交互白名单与降级规则。
 - [需求池](./reference/requirement-pool.md)：`.yworkbench/requirements` 文件格式、状态机与 agent 派发链路。
+- [移动端远程能力边界](./reference/remote-mobile-boundary.md)：LAN Remote 的产品定位与三类裁决表——只做不删除/不覆盖/不回滚电脑权威数据的第一类能力；写盘回滚类与删除类一律不做。
 - [Agent Hook Gateway](./reference/hooks/agent-hook-gateway.md)：Agent 生命周期 Hook Gateway 说明。
 - [Transcript Import API](./reference/hooks/transcript-import-api.md)：Transcript 导入接口说明。
 

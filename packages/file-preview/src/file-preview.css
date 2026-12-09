@@ -1993,6 +1993,101 @@
   background: transparent;
 }
 
+/* ==========================================================================
+ * Prism token 配色（宿主注入 highlighter 时使用）
+ *
+ * 桌面走 react-syntax-highlighter，颜色是主题自带的行内样式，这里的规则不会命中；
+ * 手机走 prismjs，只产出 class，需要这份配色。宿主用 --fpv-token-* 覆盖具体色值，
+ * 没覆盖时回退到通用语义 token。
+ * ========================================================================== */
+
+.code-markdown-highlighted .token.comment,
+.code-markdown-highlighted .token.prolog,
+.code-markdown-highlighted .token.doctype,
+.code-markdown-highlighted .token.cdata,
+.fpv-code-pre .token.comment,
+.fpv-code-pre .token.prolog,
+.fpv-code-pre .token.doctype,
+.fpv-code-pre .token.cdata {
+  color: var(--fpv-token-comment, var(--color-muted-foreground, #6e6e73));
+}
+
+.code-markdown-highlighted .token.punctuation,
+.code-markdown-highlighted .token.operator,
+.code-markdown-highlighted .token.entity,
+.code-markdown-highlighted .token.url,
+.fpv-code-pre .token.punctuation,
+.fpv-code-pre .token.operator,
+.fpv-code-pre .token.entity,
+.fpv-code-pre .token.url {
+  color: var(--fpv-token-punctuation, var(--color-muted-foreground, #6e6e73));
+}
+
+.code-markdown-highlighted .token.keyword,
+.code-markdown-highlighted .token.atrule,
+.code-markdown-highlighted .token.important,
+.code-markdown-highlighted .token.selector,
+.code-markdown-highlighted .token.tag,
+.code-markdown-highlighted .token.variable,
+.fpv-code-pre .token.keyword,
+.fpv-code-pre .token.atrule,
+.fpv-code-pre .token.important,
+.fpv-code-pre .token.selector,
+.fpv-code-pre .token.tag,
+.fpv-code-pre .token.variable {
+  color: var(--fpv-token-keyword, var(--color-primary, #0a84ff));
+}
+
+.code-markdown-highlighted .token.string,
+.code-markdown-highlighted .token.char,
+.code-markdown-highlighted .token.attr-value,
+.code-markdown-highlighted .token.inserted,
+.fpv-code-pre .token.string,
+.fpv-code-pre .token.char,
+.fpv-code-pre .token.attr-value,
+.fpv-code-pre .token.inserted {
+  color: var(--fpv-token-string, var(--color-success, #2f7a4f));
+}
+
+.code-markdown-highlighted .token.number,
+.code-markdown-highlighted .token.boolean,
+.code-markdown-highlighted .token.constant,
+.code-markdown-highlighted .token.symbol,
+.code-markdown-highlighted .token.regex,
+.fpv-code-pre .token.number,
+.fpv-code-pre .token.boolean,
+.fpv-code-pre .token.constant,
+.fpv-code-pre .token.symbol,
+.fpv-code-pre .token.regex {
+  color: var(--fpv-token-number, var(--color-warning, #a56a21));
+}
+
+.code-markdown-highlighted .token.function,
+.code-markdown-highlighted .token.class-name,
+.code-markdown-highlighted .token.attr-name,
+.code-markdown-highlighted .token.builtin,
+.fpv-code-pre .token.function,
+.fpv-code-pre .token.class-name,
+.fpv-code-pre .token.attr-name,
+.fpv-code-pre .token.builtin {
+  color: var(--fpv-token-function, var(--color-primary, #0a84ff));
+}
+
+.code-markdown-highlighted .token.deleted,
+.fpv-code-pre .token.deleted {
+  color: var(--fpv-token-deleted, var(--color-destructive, #bf504a));
+}
+
+.code-markdown-highlighted .token.bold,
+.fpv-code-pre .token.bold {
+  font-weight: 600;
+}
+
+.code-markdown-highlighted .token.italic,
+.fpv-code-pre .token.italic {
+  font-style: italic;
+}
+
 .code-markdown-code-note {
   min-width: 0;
   overflow: hidden;
