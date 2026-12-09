@@ -237,7 +237,7 @@ export interface AppState {
   transcriptModeBySessionId: Record<string, TranscriptViewerMode | undefined>
   activeTranscriptReferenceIdBySessionId: Record<string, string | undefined>
   transcriptListStatusByProjectId: Record<string, 'idle' | 'loading' | 'ready' | 'error'>
-  /** 代码引用快照正文缓存（按 refKey），见 pages/transcript/TranscriptReferenceDrawer.tsx。 */
+  /** 代码引用快照正文缓存（按 refKey），见 pages/transcript/TranscriptReferencePanel.tsx。 */
   snapshotContentByKey: Record<string, CodeSnapshotContentResult>
   snapshotStatusByKey: Record<string, 'loading' | 'ready' | 'error'>
   snapshotCompareByKey: Record<string, CodeSnapshotCompareResult | undefined>

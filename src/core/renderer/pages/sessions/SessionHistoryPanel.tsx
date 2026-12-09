@@ -1,10 +1,11 @@
-import { ChevronDown, RefreshCw, Search } from 'lucide-react'
+import { ChevronDown, History, RefreshCw, Search } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentHistorySearchResult } from '../../../shared/types/agentHistory'
 import { AGENT_HISTORY_AGENTS, type AgentHistoryAgent, type AgentHistoryIssue, type AgentHistorySearchHit, type AgentHistorySessionView } from '../../../shared/types/agentHistory'
 import type { AgentHistoryProviderInfo } from '../../../shared/types/agentHistoryProviders'
 import type { AgentHistoryRenderMode } from '../../../shared/types/agentHistoryRendering'
 import { DEFAULT_AGENT_HISTORY_TAG_RULES } from '../../../shared/types/agentHistoryRendering'
+import { CollapsedSidebarCard } from '../../components/project-sidebar/CollapsedSidebarCard'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
@@ -108,6 +109,12 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(SESSIONS_SPLIT_QUERY).matches)
   const { collapsed: isListCollapsed, setCollapsed: setIsListCollapsed, width: listWidth, isResizing: isListResizing, railWidth, startResize } = useProjectSidebar({ pane: 'sessions', defaultWidth: SESSIONS_LIST_DEFAULT_WIDTH, minWidth: 300, maxWidth: 560, minRestWidth: 480 })
+  // 折叠轨卡片锚点：卡片按触发按钮的视口矩形定位（与 code 页文件树卡同款）。
+  const [listCardAnchor, setListCardAnchor] = useState<HTMLElement | null>(null)
+  const toggleListCard = useCallback((event: React.MouseEvent<HTMLButtonElement>) => {
+    const anchor = event.currentTarget
+    setListCardAnchor((current) => (current === anchor ? null : anchor))
+  }, [])
 
   useEffect(() => {
     const media = window.matchMedia(SESSIONS_SPLIT_QUERY)
@@ -520,6 +527,87 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
     })
   }
 
+  /** 会话列表本体：展开态铺在网格里，折叠态作为轨道浮层卡片内容复用同一份渲染。 */
+  const renderSessionListPanel = (variant: 'panel' | 'card') => (
+    <section className={`flex min-h-0 w-full flex-1 flex-col overflow-hidden ${variant === 'card' ? 'rounded-[16px] bg-[color:var(--color-muted)]/20' : 'rounded-[20px] border border-[color:var(--color-border)]/75 bg-[color:var(--color-muted)]/25'}`}>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--color-border)]/60 px-4 py-2.5">
+        <p className="text-[13px] font-semibold text-[color:var(--color-foreground)]">{t('agentHistory.tab')}</p>
+        <div className="flex min-w-0 items-center gap-2">
+          <p className="min-w-0 truncate text-[11px] text-[color:var(--color-muted-foreground)]/80">{filteredSessions.length !== sessions.length ? `${filteredSessions.length}/${sessions.length}` : sessions.length}</p>
+          {/* 搜索词在头部卡片收起后仍然生效，这里给出可见的清除入口。 */}
+          {isFiltering && (
+            <button
+              type="button"
+              className="quiet-control shrink-0 rounded-full px-2 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
+              onClick={() => {
+                setSearchQuery('')
+                setAgentFilter('all')
+              }}
+            >
+              {t('agentHistory.clearFilter')}
+            </button>
+          )}
+        </div>
+      </div>
+      <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto scroll-pt-8 py-1">
+        {staleLastKey && !searchQuery.trim() && (
+          <div className="mx-2 mb-1.5 flex items-center justify-between gap-3 rounded-[15px] bg-[color:var(--color-background-sunken)]/70 px-3 py-2">
+            <span className="min-w-0 flex-1 truncate text-[11px] text-[color:var(--color-muted-foreground)]">{t('agentHistory.staleLastSession')}</span>
+            <button type="button" className="quiet-control shrink-0 rounded-full px-2.5 py-1 text-[11px] text-[color:var(--color-foreground)] disabled:opacity-60" disabled={staleLoading} onClick={() => void openStaleLastSession()}>
+              {staleLoading ? t('agentHistory.loadingMore') : t('agentHistory.staleLastSessionAction')}
+            </button>
+          </div>
+        )}
+        {status === 'loading' && (
+          <div className="flex h-32 items-center justify-center gap-2 text-sm text-[color:var(--color-muted-foreground)]">
+            <RefreshCw className="h-4 w-4 animate-spin" />
+            {t('agentHistory.loading')}
+          </div>
+        )}
+        {status === 'error' && (
+          <div className="flex h-32 flex-col items-center justify-center gap-3 text-sm text-[color:var(--color-muted-foreground)]">
+            <span>{t('agentHistory.error')}</span>
+            <button
+              type="button"
+              className="quiet-control rounded-full px-3 py-1 text-xs text-[color:var(--color-foreground)]"
+              onClick={() => {
+                void loadFirstPage()
+              }}
+            >
+              {t('agentHistory.refresh')}
+            </button>
+          </div>
+        )}
+        {status === 'ready' && filteredSessions.length === 0 && <div className="flex h-32 items-center justify-center px-4 text-center text-sm text-[color:var(--color-muted-foreground)]">{sessions.length > 0 ? t('agentHistory.searchEmpty') : t('agentHistory.empty')}</div>}
+        {status === 'ready' &&
+          dateGroups.map((group) => (
+            <div key={group.label}>
+              <p className="sticky top-0 z-[1] bg-[color:var(--color-muted)]/85 px-5 py-1 text-[11px] font-medium text-[color:var(--color-muted-foreground)] backdrop-blur-sm">{group.label}</p>
+              <ul className="flex flex-col">
+                {group.sessions.map((session) => (
+                  <SessionRow key={session.sessionKey} session={session} selected={session.sessionKey === selectedKey} snippets={snippetByKey?.get(session.sessionKey)} providers={providers} onSelect={() => setSelectedKey(session.sessionKey)} />
+                ))}
+              </ul>
+            </div>
+          ))}
+        {status === 'ready' && hasMore && (
+          <div className="mt-3 flex justify-center">
+            <button
+              type="button"
+              className="quiet-control rounded-full px-4 py-1.5 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
+              disabled={loadingMore}
+              onClick={() => {
+                void handleLoadMore()
+              }}
+            >
+              {loadingMore ? t('agentHistory.loadingMore') : t('agentHistory.loadMore')} <ChevronDown className="ml-1 inline h-3 w-3" />
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
+  )
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <SessionHeaderControls searchQuery={searchQuery} onSearchQueryChange={setSearchQuery} activePanel={activePanel} onTogglePanel={togglePanel} globalAnchorRef={globalAnchorRef} searchInputRef={searchInputRef} renderingAnchorRef={renderingAnchorRef} onCardClose={handleHeaderCardClose} />
@@ -554,6 +642,9 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
       <div ref={listGridRef} className="relative grid min-h-0 flex-1 grid-cols-1 gap-[var(--component-gap)] lg:grid-cols-[400px_minmax(0,1fr)]" style={listGridStyle}>
         {!isNarrowViewport && isListCollapsed ? (
           <CollapsedSidebarRail expandLabel={t('common.sidebar.expand')} onExpand={() => setIsListCollapsed(false)}>
+            <SidebarRailItem label={t('agentHistory.tab')} active={listCardAnchor !== null} onClick={toggleListCard}>
+              <History className="h-3.5 w-3.5" strokeWidth={1.8} />
+            </SidebarRailItem>
             {filteredSessions.slice(0, 8).map((session) => {
               const RowIcon = sessionAgentIcon(session.agent, providers)
               return (
@@ -572,83 +663,7 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
           </CollapsedSidebarRail>
         ) : (
           <div className="relative flex min-h-0 min-w-0 flex-col">
-            <section className="flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)]/75 bg-[color:var(--color-muted)]/25">
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--color-border)]/60 px-4 py-2.5">
-                <p className="text-[13px] font-semibold text-[color:var(--color-foreground)]">{t('agentHistory.tab')}</p>
-                <div className="flex min-w-0 items-center gap-2">
-                  <p className="min-w-0 truncate text-[11px] text-[color:var(--color-muted-foreground)]/80">{filteredSessions.length !== sessions.length ? `${filteredSessions.length}/${sessions.length}` : sessions.length}</p>
-                  {/* 搜索词在头部卡片收起后仍然生效，这里给出可见的清除入口。 */}
-                  {isFiltering && (
-                    <button
-                      type="button"
-                      className="quiet-control shrink-0 rounded-full px-2 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
-                      onClick={() => {
-                        setSearchQuery('')
-                        setAgentFilter('all')
-                      }}
-                    >
-                      {t('agentHistory.clearFilter')}
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto scroll-pt-8 py-1">
-                {staleLastKey && !searchQuery.trim() && (
-                  <div className="mx-2 mb-1.5 flex items-center justify-between gap-3 rounded-[15px] bg-[color:var(--color-background-sunken)]/70 px-3 py-2">
-                    <span className="min-w-0 flex-1 truncate text-[11px] text-[color:var(--color-muted-foreground)]">{t('agentHistory.staleLastSession')}</span>
-                    <button type="button" className="quiet-control shrink-0 rounded-full px-2.5 py-1 text-[11px] text-[color:var(--color-foreground)] disabled:opacity-60" disabled={staleLoading} onClick={() => void openStaleLastSession()}>
-                      {staleLoading ? t('agentHistory.loadingMore') : t('agentHistory.staleLastSessionAction')}
-                    </button>
-                  </div>
-                )}
-                {status === 'loading' && (
-                  <div className="flex h-32 items-center justify-center gap-2 text-sm text-[color:var(--color-muted-foreground)]">
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                    {t('agentHistory.loading')}
-                  </div>
-                )}
-                {status === 'error' && (
-                  <div className="flex h-32 flex-col items-center justify-center gap-3 text-sm text-[color:var(--color-muted-foreground)]">
-                    <span>{t('agentHistory.error')}</span>
-                    <button
-                      type="button"
-                      className="quiet-control rounded-full px-3 py-1 text-xs text-[color:var(--color-foreground)]"
-                      onClick={() => {
-                        void loadFirstPage()
-                      }}
-                    >
-                      {t('agentHistory.refresh')}
-                    </button>
-                  </div>
-                )}
-                {status === 'ready' && filteredSessions.length === 0 && <div className="flex h-32 items-center justify-center px-4 text-center text-sm text-[color:var(--color-muted-foreground)]">{sessions.length > 0 ? t('agentHistory.searchEmpty') : t('agentHistory.empty')}</div>}
-                {status === 'ready' &&
-                  dateGroups.map((group) => (
-                    <div key={group.label}>
-                      <p className="sticky top-0 z-[1] bg-[color:var(--color-muted)]/85 px-5 py-1 text-[11px] font-medium text-[color:var(--color-muted-foreground)] backdrop-blur-sm">{group.label}</p>
-                      <ul className="flex flex-col">
-                        {group.sessions.map((session) => (
-                          <SessionRow key={session.sessionKey} session={session} selected={session.sessionKey === selectedKey} snippets={snippetByKey?.get(session.sessionKey)} providers={providers} onSelect={() => setSelectedKey(session.sessionKey)} />
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                {status === 'ready' && hasMore && (
-                  <div className="mt-3 flex justify-center">
-                    <button
-                      type="button"
-                      className="quiet-control rounded-full px-4 py-1.5 text-xs text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]"
-                      disabled={loadingMore}
-                      onClick={() => {
-                        void handleLoadMore()
-                      }}
-                    >
-                      {loadingMore ? t('agentHistory.loadingMore') : t('agentHistory.loadMore')} <ChevronDown className="ml-1 inline h-3 w-3" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            </section>
+            {renderSessionListPanel('panel')}
             {!isNarrowViewport && (
               <SidebarRailButton side="left" collapsed={false} onClick={() => setIsListCollapsed(true)} onLongPress={startListResize} resizing={isListResizing} longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS} className="absolute -right-4 top-1/2 z-20 -translate-y-1/2" ariaLabel={t('common.sidebar.collapse')} />
             )}
@@ -696,6 +711,24 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
           />
         </section>
       </div>
+
+      {listCardAnchor && isListCollapsed && !isNarrowViewport && (
+        <CollapsedSidebarCard
+          anchorElement={listCardAnchor}
+          railWidth={railWidth}
+          side="left"
+          title={t('agentHistory.tab')}
+          width={380}
+          expandLabel={t('common.sidebar.expand')}
+          onExpand={() => {
+            setIsListCollapsed(false)
+            setListCardAnchor(null)
+          }}
+          onClose={() => setListCardAnchor(null)}
+        >
+          {renderSessionListPanel('card')}
+        </CollapsedSidebarCard>
+      )}
 
       <ToolbarPopover placement="left-top" open={handoffOpen && Boolean(selectedSession)} onClose={() => setHandoffOpen(false)} canDismiss={handoffCanDismiss} anchorRef={handoffAnchorRef} width={420} maxHeight={620}>
         {selectedSession && (

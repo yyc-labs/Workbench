@@ -1,5 +1,7 @@
-import { Children, Fragment, isValidElement, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
-import { CollapsedSidebarRail } from '../../components/project-sidebar/CollapsedSidebarRail'
+import { PanelLeft } from 'lucide-react'
+import { Children, Fragment, isValidElement, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { CollapsedSidebarCard } from '../../components/project-sidebar/CollapsedSidebarCard'
+import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
 import { type ProjectSidebarPane, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { useI18n } from '../../i18n'
@@ -33,6 +35,8 @@ type AgentWorkspaceSidebarFrameProps = {
    * 传入后 minRestWidth 按「侧栏 + 该内容区」的实际宽度计算，避免连左栏/应用外框一起算导致内容区被压窄。
    */
   restRef?: RefObject<HTMLElement | null>
+  /** 折叠态卡片标题：传入后轨道多一个入口按钮，点开用浮层卡片展示展开态侧栏内容（children）。 */
+  cardTitle?: string
   children: ReactNode
 }
 
@@ -40,9 +44,15 @@ type AgentWorkspaceSidebarFrameProps = {
  * Agent 工作区侧栏外壳：项目页与全局页共用同一套折叠/拖宽逻辑。
  * 展开时与内容区之间是悬浮分隔线（按住可拖宽，双击折叠），折叠时换成 72px 悬浮轨。
  */
-export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, minWidth, maxWidth, minRestWidth, expandToken = 0, collapseToken = 0, onCollapsedChange, restRef, collapsedItems, children }: AgentWorkspaceSidebarFrameProps) {
+export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, minWidth, maxWidth, minRestWidth, expandToken = 0, collapseToken = 0, onCollapsedChange, restRef, collapsedItems, cardTitle, children }: AgentWorkspaceSidebarFrameProps) {
   const { t } = useI18n()
   const containerRef = useRef<HTMLDivElement | null>(null)
+  // 折叠轨卡片锚点：轨道按钮自己负责 toggle（与 code 页文件树卡同款）。
+  const [cardAnchor, setCardAnchor] = useState<HTMLElement | null>(null)
+  const toggleCard = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
+    const anchor = event.currentTarget
+    setCardAnchor((current) => (current === anchor ? null : anchor))
+  }, [])
   // 侧栏与内容区共享的总宽：两边一起量，minRestWidth 才能落在内容区本身，而不是连左侧栏一起算。
   // 折叠态侧栏不占布局，内容区宽度本身就是总可用宽度，同样能测。
   const measureAvailable = useCallback((): number | null => {
@@ -75,6 +85,11 @@ export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, 
   useEffect(() => {
     onCollapsedChange?.(sidebar.collapsed)
   }, [onCollapsedChange, sidebar.collapsed])
+
+  // 展开后卡片已无意义（同一内容已在布局里），顺手关掉避免悬空。
+  useEffect(() => {
+    if (!sidebar.collapsed) setCardAnchor(null)
+  }, [sidebar.collapsed])
 
   // 展开后重新测量：折叠时容器不在 DOM 里，量不到内容区宽度，需要按真实布局再钳制一次。
   useEffect(() => {
@@ -115,9 +130,34 @@ export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, 
   if (sidebar.collapsed) {
     // 没有可列出的条目时 CollapsedSidebarRail 自身只会渲染中间的展开按钮卡，样式与正常折叠态一致。
     const rail = (
-      <CollapsedSidebarRail side={side} expandLabel={t('common.sidebar.expand')} onExpand={expand} overlay={side === 'right'} className={side === 'right' ? 'h-full w-full' : 'w-[72px] shrink-0'}>
-        {flattenCollapsedItems(collapsedItems(expand))}
-      </CollapsedSidebarRail>
+      <>
+        <CollapsedSidebarRail side={side} expandLabel={t('common.sidebar.expand')} onExpand={expand} overlay={side === 'right'} className={side === 'right' ? 'h-full w-full' : 'w-[72px] shrink-0'}>
+          {cardTitle ? (
+            <SidebarRailItem label={cardTitle} active={cardAnchor !== null} tooltipSide={side === 'right' ? 'left' : 'right'} onClick={toggleCard}>
+              <PanelLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+            </SidebarRailItem>
+          ) : null}
+          {flattenCollapsedItems(collapsedItems(expand))}
+        </CollapsedSidebarRail>
+        {cardTitle && cardAnchor ? (
+          <CollapsedSidebarCard
+            anchorElement={cardAnchor}
+            railWidth={sidebar.railWidth}
+            side={side}
+            title={cardTitle}
+            width={side === 'right' ? 380 : 320}
+            maxHeight={560}
+            expandLabel={t('common.sidebar.expand')}
+            onExpand={() => {
+              expand()
+              setCardAnchor(null)
+            }}
+            onClose={() => setCardAnchor(null)}
+          >
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[16px]">{children}</div>
+          </CollapsedSidebarCard>
+        ) : null}
+      </>
     )
     // 右栏折叠后悬浮在内容区上，不占布局；留出滚动条宽度，让主内容滚动条停在最外侧。
     if (side === 'right') return <div className="pointer-events-none absolute inset-y-0 right-[var(--scrollbar-size)] z-30 w-[72px]">{rail}</div>

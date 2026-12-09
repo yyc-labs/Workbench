@@ -33,6 +33,8 @@ type AgentsWorkspaceSidebarProps = {
   demoRunning?: boolean
   onOpenSettings: () => void
   onSearch?: () => void
+  /** 窄容器（折叠轨浮层卡片）里收紧「最近对话」高度，把空间让给项目列表。 */
+  compactRecent?: boolean
 }
 
 export function AgentsWorkspaceSidebar({
@@ -51,6 +53,7 @@ export function AgentsWorkspaceSidebar({
   demoRunning = false,
   onOpenSettings,
   onSearch,
+  compactRecent = false,
 }: AgentsWorkspaceSidebarProps) {
   const { t } = useI18n()
   const isGlobal = mode === 'global'
@@ -119,7 +122,7 @@ export function AgentsWorkspaceSidebar({
         <div className="flex min-h-0 flex-1 flex-col px-2 pb-2">
           <div className="shrink-0">
             <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.recent')}</div>
-            <div className="max-h-[248px] overflow-y-auto">
+            <div className={`overflow-y-auto ${compactRecent ? 'max-h-[132px]' : 'max-h-[248px]'}`}>
               <AgentHistoryList threads={recentThreads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} projectNameOf={projectNameOf} emptyText={t('localAgent.noChats')} onThreadContextMenu={onThreadContextMenu} />
             </div>
           </div>

@@ -401,15 +401,9 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
   padding: 8px 12px 18px;
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content.code-markdown-content--viewport-scroll,
 .transcript-structured-preview-modal .transcript-markdown-content.code-markdown-content--modal {
   min-width: 0;
   width: auto;
-}
-
-/* 左右留白由预览侧间距设置统一控制（JSX 上的 px-6 落在 Tailwind utilities 层，被此规则覆盖）。 */
-.transcript-markdown-preview-scroll-root .transcript-markdown-content.code-markdown-content--viewport-scroll {
-  padding-inline: var(--markdown-preview-side-gap, 22px);
 }
 
 .transcript-structured-preview-modal .code-markdown-content.code-markdown-content--modal.transcript-markdown-content {
@@ -428,22 +422,11 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
   container-type: normal;
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content,
 .transcript-structured-preview-modal .transcript-markdown-content {
   max-width: 100%;
   color: color-mix(in srgb, var(--color-foreground) 94%, var(--color-muted-foreground));
 }
 
-/* 正文块解除 860px 限宽、随容器伸展，左右留白完全由侧间距设置控制。 */
-.transcript-markdown-preview-scroll-root .transcript-markdown-content.code-markdown-content--viewport-scroll > :not(pre):not(table):not(.code-markdown-box-flow):not(.code-markdown-vertical-flow):not(.code-markdown-box-diagram):not(.code-markdown-mermaid-wrap) {
-  inline-size: auto;
-  max-inline-size: 100%;
-}
-
-.transcript-markdown-preview-scroll-root .transcript-markdown-content h1,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content h2,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content h3,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content h4,
 .transcript-structured-preview-modal .transcript-markdown-content h1,
 .transcript-structured-preview-modal .transcript-markdown-content h2,
 .transcript-structured-preview-modal .transcript-markdown-content h3,
@@ -452,42 +435,34 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
   letter-spacing: -0.015em;
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content h1,
 .transcript-structured-preview-modal .transcript-markdown-content h1 {
   color: color-mix(in srgb, var(--color-foreground) 88%, white 12%);
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content h2,
 .transcript-structured-preview-modal .transcript-markdown-content h2 {
   color: color-mix(in srgb, var(--color-foreground) 82%, var(--color-primary));
   border-bottom-color: color-mix(in srgb, var(--color-primary) 16%, var(--color-border));
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content h3,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content h4,
 .transcript-structured-preview-modal .transcript-markdown-content h3,
 .transcript-structured-preview-modal .transcript-markdown-content h4 {
   color: color-mix(in srgb, var(--color-foreground) 74%, var(--color-primary));
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content p,
 .transcript-structured-preview-modal .transcript-markdown-content p {
   color: color-mix(in srgb, var(--color-foreground) 92%, var(--color-muted-foreground));
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content strong,
 .transcript-structured-preview-modal .transcript-markdown-content strong {
   color: color-mix(in srgb, var(--color-foreground) 84%, white 16%);
   font-weight: 800;
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content em,
 .transcript-structured-preview-modal .transcript-markdown-content em {
   color: color-mix(in srgb, var(--color-primary) 48%, var(--color-foreground));
   font-style: italic;
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content blockquote,
 .transcript-structured-preview-modal .transcript-markdown-content blockquote {
   border-left-color: color-mix(in srgb, var(--color-primary) 58%, var(--color-border));
   background: color-mix(in srgb, var(--color-primary) 7%, transparent);
@@ -496,21 +471,15 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
   padding: 0.55em 0.9em 0.55em 1em;
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content ul > li::marker,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content ol > li::marker,
 .transcript-structured-preview-modal .transcript-markdown-content ul > li::marker,
 .transcript-structured-preview-modal .transcript-markdown-content ol > li::marker {
   color: color-mix(in srgb, var(--color-primary) 84%, #6bb7ff);
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content ol > li,
 .transcript-structured-preview-modal .transcript-markdown-content ol > li {
   color: color-mix(in srgb, var(--color-foreground) 94%, var(--color-primary));
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content p,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content li,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content blockquote,
 .transcript-structured-preview-modal .transcript-markdown-content p,
 .transcript-structured-preview-modal .transcript-markdown-content li,
 .transcript-structured-preview-modal .transcript-markdown-content blockquote {
@@ -518,16 +487,10 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
   word-break: break-word;
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-vertical-flow-stack,
 .transcript-structured-preview-modal .transcript-markdown-content .code-markdown-vertical-flow-stack {
   max-width: 100%;
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-box-flow-line-text,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-box-flow-line-note,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-vertical-flow-step-title,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-vertical-flow-step-detail,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-vertical-flow-connector-label,
 .transcript-structured-preview-modal .transcript-markdown-content .code-markdown-box-flow-line-text,
 .transcript-structured-preview-modal .transcript-markdown-content .code-markdown-box-flow-line-note,
 .transcript-structured-preview-modal .transcript-markdown-content .code-markdown-vertical-flow-step-title,
@@ -537,11 +500,6 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
   word-break: break-word;
 }
 
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-box-flow-line-text,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-box-flow-line-note,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-vertical-flow-step-title,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-vertical-flow-step-detail,
-.transcript-markdown-preview-scroll-root .transcript-markdown-content .code-markdown-vertical-flow-connector-label,
 .transcript-structured-preview-modal .transcript-markdown-content .code-markdown-box-flow-line-text,
 .transcript-structured-preview-modal .transcript-markdown-content .code-markdown-box-flow-line-note,
 .transcript-structured-preview-modal .transcript-markdown-content .code-markdown-vertical-flow-step-title,

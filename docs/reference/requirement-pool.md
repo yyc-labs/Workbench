@@ -55,7 +55,7 @@ dispatchedAt: 1764072000000
 
 ## 页面布局（三栏）
 
-`RequirementsPage.tsx` 的 grid 是 `文件树 | 查看区 | 需求列表`，两栏都可折叠（`useProjectSidebar` 的 pane 分别是 `requirements` 与 `requirements-list`，折叠轨宽度 44px、长按边界可拖宽，状态记在 localStorage）：
+`RequirementsPage.tsx` 的 grid 是 `文件树 | 查看区 | 需求列表`，两栏都可折叠（`useProjectSidebar` 的 pane 分别是 `requirements` 与 `requirements-list`，折叠轨宽度 44px、长按边界可拖宽，状态记在 localStorage）。折叠后轨道上各有一个栏目按钮，点开用 `CollapsedSidebarCard` 浮层卡片直接复用展开态内容（文件树 / 需求列表），与 code 页文件树卡、会话页、AI 提交页、Agent 页折叠轨同一套交互：
 
 - **左：项目文件树**（`RequirementFileTreePane.tsx`）直接复用代码页的 `CodeFileTree`，Ctrl/Shift 多选语义一致；树状态由 `useRequirementFileTree.ts` 持有（根目录 + 懒加载展开目录 + `onProjectTreeChanged` 防抖刷新），**不带**代码页的搜索/内容搜索/快照恢复链。因为本页面没有搜索视图，`onSearchInFolder` 省略后 `CodeTreeContextMenu` 不渲染「在文件夹中搜索」项。
 - **中：查看区**（`RequirementViewerTabs` + `RequirementDetailView` / `RequirementFilePreview` + 底部 `RequirementComposer`）。标签是「最近查看」历史（`requirementPage.draft.ts`，上限 8 条、可关闭）：`pushViewHistory` 只在没见过时**追加到末尾**，点已有标签不动位置（恢复时取最后一条 = 最近看的），文件按类型只读预览：text→`MonacoTextViewer`、markdown→`MarkdownPreviewSurface`、image→`FileImageViewer`，其余给「在代码页打开」。查看区**只读**，编辑仍回代码页。

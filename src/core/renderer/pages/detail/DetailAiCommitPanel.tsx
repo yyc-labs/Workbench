@@ -1,6 +1,7 @@
-import { Archive, GitBranch, ListTree, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import { Archive, Files, GitBranch, ListTree, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { type Dispatch, type MutableRefObject, type MouseEvent as ReactMouseEvent, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AiCommitUndoState } from '../../../shared/types'
+import { CollapsedSidebarCard } from '../../components/project-sidebar/CollapsedSidebarCard'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
@@ -143,6 +144,12 @@ function DetailAiCommitPanel({
   const diffContentRef = useRef<DetailGitDiffContentHandle | null>(null)
   const commitTreeColRef = useRef<HTMLDivElement | null>(null)
   const { collapsed: isCommitTreeCollapsed, setCollapsed: setIsCommitTreeCollapsed, width: commitTreeWidth, isResizing: isCommitTreeResizing, railWidth, startResize } = useProjectSidebar({ pane: 'aicommit', defaultWidth: 300, minWidth: 240, maxWidth: 520, minRestWidth: 700 })
+  // 折叠轨卡片锚点：变更文件树收起后由轨道按钮唤出（内容与展开态同源）。
+  const [commitTreeCardAnchor, setCommitTreeCardAnchor] = useState<HTMLElement | null>(null)
+  const toggleCommitTreeCard = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    const anchor = event.currentTarget
+    setCommitTreeCardAnchor((current) => (current === anchor ? null : anchor))
+  }
   const startCommitTreeResize = (event: React.PointerEvent<HTMLButtonElement>) => {
     const el = commitTreeColRef.current
     if (!el) return
@@ -945,11 +952,51 @@ function DetailAiCommitPanel({
         onRefreshGitRepositories={onRefreshGitRepositories}
         onOpenGitStatusOptimization={() => setGitStatusOptOpen(true)}
       />
+      {commitTreeCardAnchor && isCommitTreeCollapsed && activePane === 'aicommit' && (
+        <CollapsedSidebarCard
+          anchorElement={commitTreeCardAnchor}
+          railWidth={railWidth}
+          side="left"
+          title={t('detail.workingTreeTitle')}
+          width={320}
+          maxHeight={560}
+          expandLabel={t('common.sidebar.expand')}
+          onExpand={() => {
+            setIsCommitTreeCollapsed(false)
+            setCommitTreeCardAnchor(null)
+          }}
+          onClose={() => setCommitTreeCardAnchor(null)}
+        >
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[16px]">
+            <DetailAiCommitFileTreePanel
+              activeFilePath={diffViewOpen ? activeDiffFilePath : null}
+              bulkStageAction={bulkStageAction}
+              changedFileCount={changedFileCount}
+              changedFiles={changedFiles}
+              changedFilesSuppressed={changedFilesSuppressed}
+              conflictedCount={conflictedCount}
+              fileActionError={fileActionError}
+              gitSnapshotLoading={isGitSnapshotChecking}
+              lastViewedFilePath={lastDiffFilePath}
+              onRefresh={onRefreshGitSnapshot}
+              onSelectFile={handleOpenDiffForFile}
+              onSetAllFilesStaged={setAllFilesStaged}
+              onSetFileStaged={setFileStaged}
+              projectId={projectId}
+              repoRoot={gitSnapshot?.repoRoot ?? ''}
+              stagingFilePath={stagingFilePath}
+            />
+          </div>
+        </CollapsedSidebarCard>
+      )}
       <div className="relative flex h-full min-h-0 min-w-0 flex-col" style={{ contain: 'layout paint', isolation: 'isolate' }}>
         <div className="flex h-full min-h-0 flex-col gap-[var(--component-gap)]">
           <section className="flex min-h-0 flex-1 gap-[var(--component-gap)] overflow-hidden">
             {isCommitTreeCollapsed ? (
               <CollapsedSidebarRail className="w-[72px] shrink-0" expandLabel={t('common.sidebar.expand')} onExpand={() => setIsCommitTreeCollapsed(false)} visible={activePane === 'aicommit'}>
+                <SidebarRailItem label={t('detail.workingTreeTitle')} active={commitTreeCardAnchor !== null} onClick={toggleCommitTreeCard}>
+                  <Files className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </SidebarRailItem>
                 {changedFiles.slice(0, 10).map((file) => (
                   <SidebarRailItem
                     key={file.path}

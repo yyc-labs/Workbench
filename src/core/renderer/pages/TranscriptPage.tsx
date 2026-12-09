@@ -1,5 +1,6 @@
-import { AlertTriangle, ChevronLeft, FileText, X } from 'lucide-react'
+import { AlertTriangle, ChevronLeft, FileCode2, Files, FileText, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { buildLineAnchor, buildRefKey } from '../../shared/codeSnapshot/objectKey'
@@ -10,6 +11,7 @@ import { getContentCaptureLabel } from '../components/ContentCaptureButton'
 import { ModalShell } from '../components/ModalShell'
 import { ProjectHeaderActions } from '../components/ProjectHeaderActions'
 import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
+import { CollapsedSidebarCard } from '../components/project-sidebar/CollapsedSidebarCard'
 import { CollapsedSidebarRail, SidebarRailItem } from '../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarRailButton } from '../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../components/project-sidebar/useProjectSidebar'
@@ -27,7 +29,7 @@ import { useProjectDocLinks } from './detail/useProjectDocLinks'
 import { ManualTranscriptImportModal } from './transcript/ManualTranscriptImportModal'
 import { TranscriptListSidebar, TranscriptMainContent, TranscriptPageHeader } from './transcript/TranscriptPageSections'
 import { type TranscriptCodePreviewState, TranscriptPreviewModals, type TranscriptStructuredPreviewState } from './transcript/TranscriptPreviewModals'
-import { TranscriptReferenceDrawer } from './transcript/TranscriptReferenceDrawer'
+import { TranscriptReferencePanel } from './transcript/TranscriptReferencePanel'
 import { TranscriptShareModal } from './transcript/TranscriptShareModal'
 import { normalizeTranscriptDisplayMarkdown, shouldSkipProjectPageContextMenu, sliceMarkdownLines } from './transcript/transcriptPage.utils'
 import { buildTranscriptShareSnapshot } from './transcript/transcriptShareSnapshot'
@@ -35,6 +37,10 @@ import { useTranscriptPageChromeState } from './transcript/useTranscriptPageChro
 
 /** 转录列表侧栏默认宽度（px），与栅格 CSS 280px 保持一致。 */
 const TRANSCRIPT_LIST_DEFAULT_WIDTH = 280
+/** 代码查看（引用）第三列默认宽度（px）。 */
+const TRANSCRIPT_REFERENCE_DEFAULT_WIDTH = 520
+/** 折叠轨浮层卡片的宽度（px）：比第三列略宽，卡片里仍然看完整的代码上下文。 */
+const TRANSCRIPT_REFERENCE_CARD_WIDTH = 560
 // 浏览器面板停靠阈值与页面自身双栏布局一致（min-[1080px]）：更窄时放不下三列，面板退回悬浮。
 const BROWSER_PANEL_DOCK_VIEWPORT_QUERY = '(min-width: 1080px)'
 
@@ -171,6 +177,24 @@ export function TranscriptPage() {
   // 内置浏览器面板（Ctrl+B）：面板本体挂在 App 壳层，本页只提供右侧第三列槽位。
   const { docked: browserPanelDocked, dockWidth: browserPanelDockWidth, slotRef: browserPanelDockSlotRef } = useBrowserPanelDockSlot({ enabled: canDockBrowserPanel })
   const { collapsed: isTranscriptListCollapsed, setCollapsed: setIsTranscriptListCollapsed, width: transcriptListWidth, isResizing: isTranscriptListResizing, railWidth, startResize } = useProjectSidebar({ pane: 'transcript', defaultWidth: TRANSCRIPT_LIST_DEFAULT_WIDTH, minWidth: 220, maxWidth: 520, minRestWidth: 420 })
+  // 代码查看列：与左栏同源的折叠/拖宽能力，未持久化时默认 520px。
+  const {
+    collapsed: isReferenceColumnCollapsed,
+    setCollapsed: setIsReferenceColumnCollapsed,
+    resolvedWidth: referenceColumnResolvedWidth,
+    isResizing: isReferenceColumnResizing,
+    startResize: startReferenceResize,
+  } = useProjectSidebar({
+    pane: 'transcript-reference',
+    side: 'right',
+    defaultWidth: TRANSCRIPT_REFERENCE_DEFAULT_WIDTH,
+    minWidth: 360,
+    maxWidth: 920,
+    minRestWidth: 460,
+  })
+  // 折叠轨卡片锚点：卡片按触发按钮的视口矩形定位（与 code 页文件树卡同款）。
+  const [listCardAnchor, setListCardAnchor] = useState<HTMLElement | null>(null)
+  const [referenceCardAnchor, setReferenceCardAnchor] = useState<HTMLElement | null>(null)
   const [structuredPreview, setStructuredPreview] = useState<TranscriptStructuredPreviewState | null>(null)
   const [codePreview, setCodePreview] = useState<TranscriptCodePreviewState | null>(null)
   const [editorValue, setEditorValue] = useState('')
@@ -264,6 +288,8 @@ export function TranscriptPage() {
       const href = buildProjectFileRefHref(relativePath, line ?? null)
       // 优先复用解析结果里的键（含同锚点重复序号），保证内联打开与快照记录指向同一条。
       const parsed = session.references.find((item) => item.href === href)
+      // 再次点击同一条引用也要把收起过的代码查看列打开（与旧抽屉行为一致）。
+      setIsReferenceColumnCollapsed(false)
       setInlineReference((current) =>
         current?.href === href
           ? current
@@ -280,7 +306,7 @@ export function TranscriptPage() {
             },
       )
     },
-    [project, session],
+    [project, session, setIsReferenceColumnCollapsed],
   )
 
   useEffect(() => {
@@ -299,18 +325,27 @@ export function TranscriptPage() {
       }
       const reference = session.references.find((item) => item.href === href)
       if (reference) {
+        setIsReferenceColumnCollapsed(false)
         openTranscriptReference(session.id, reference.id)
         return
       }
       const inline = parseProjectFileRefHref(href)
       if (inline) openInlineFileReference(inline.relativePath, inline.line)
     },
-    [openInlineFileReference, openTranscriptReference, session],
+    [openInlineFileReference, openTranscriptReference, session, setIsReferenceColumnCollapsed],
   )
 
   const openProjectLinksManager = useCallback(() => {
     setLinkSettingsOpen(true)
   }, [setLinkSettingsOpen])
+
+  /** 当前在代码查看里展示的引用：整行引用优先，其次才是句中内联引用。 */
+  const visibleReference = activeReference ?? inlineReference
+
+  const closeReferenceView = useCallback(() => {
+    setInlineReference(null)
+    if (session) closeTranscriptReference(session.id)
+  }, [closeTranscriptReference, session])
 
   const closeStructuredPreview = useCallback(() => {
     setStructuredPreview(null)
@@ -617,6 +652,37 @@ export function TranscriptPage() {
     }
   }, [activeReference])
 
+  /** 代码查看列只在能放下三列的宽视口参与布局；更窄时退回浮层面板（沿用抽屉的浮层手感）。 */
+  const referenceColumnSupported = !isNarrowViewport && canDockBrowserPanel
+  const referenceId = visibleReference?.id ?? null
+  const previousReferenceIdRef = useRef<string | null>(null)
+
+  // 新引用主动展开第三列：原行为是弹抽屉，用户收起过也不应该吞掉新打开的引用。
+  useEffect(() => {
+    if (!referenceId) {
+      previousReferenceIdRef.current = null
+      setReferenceCardAnchor(null)
+      return
+    }
+    if (previousReferenceIdRef.current === referenceId) return
+    previousReferenceIdRef.current = referenceId
+    if (!referenceColumnSupported) return
+    setIsReferenceColumnCollapsed(false)
+    setReferenceCardAnchor(null)
+  }, [referenceColumnSupported, referenceId, setIsReferenceColumnCollapsed])
+
+  // 窄视口没有第三列，引用退回浮层面板：Esc 关闭。
+  useEffect(() => {
+    if (!referenceId || referenceColumnSupported) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeReferenceView()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [closeReferenceView, referenceColumnSupported, referenceId])
+
   if (!project || !projectId) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4">
@@ -633,30 +699,59 @@ export function TranscriptPage() {
   const codePreviewLanguageLabel = codePreview ? formatCodeLanguageLabel(codePreview.language, t) : ''
   const transcriptCountLabel = t('transcript.savedSessions', { count: summaries.length })
   const showTranscriptListSidebar = isNarrowViewport || !isTranscriptListCollapsed
-  // 第三列 track：停靠且视口够宽时参与布局（拖拽列表宽度时也要一起写，否则面板被挤到第二行）。
+  const referenceColumnVisible = Boolean(visibleReference) && referenceColumnSupported && !isReferenceColumnCollapsed
+  const referenceRailVisible = Boolean(visibleReference) && referenceColumnSupported && isReferenceColumnCollapsed
+  // 第三/四列 track：代码查看与停靠浏览器面板都参与布局（拖拽列表宽度时也要一起写，否则面板被挤到第二行）。
+  const referenceColumnTrack = referenceColumnVisible ? ` ${referenceColumnResolvedWidth}px` : referenceRailVisible ? ` ${railWidth}px` : ''
   const browserPanelTrack = browserPanelDocked ? ` ${browserPanelDockWidth}px` : ''
   const transcriptLayoutGridStyle = isNarrowViewport
     ? undefined
     : isTranscriptListCollapsed
-      ? { gridTemplateColumns: `${railWidth}px minmax(0,1fr)${browserPanelTrack}` }
+      ? { gridTemplateColumns: `${railWidth}px minmax(0,1fr)${referenceColumnVisible ? referenceColumnTrack : ''}${browserPanelTrack}` }
       : transcriptListWidth
-        ? { gridTemplateColumns: `${transcriptListWidth}px minmax(0,1fr)${browserPanelTrack}` }
-        : browserPanelDocked
-          ? { gridTemplateColumns: `280px minmax(0,1fr)${browserPanelTrack}` }
+        ? { gridTemplateColumns: `${transcriptListWidth}px minmax(0,1fr)${referenceColumnVisible ? referenceColumnTrack : ''}${browserPanelTrack}` }
+        : referenceColumnVisible || browserPanelDocked
+          ? { gridTemplateColumns: `280px minmax(0,1fr)${referenceColumnVisible ? referenceColumnTrack : ''}${browserPanelTrack}` }
           : undefined
+  /** 拖拽时重建整条模板：主内容恒为 1fr，代码查看/浏览器两列跟在后面。 */
+  const buildGridTemplate = (listTrack: string, referenceTrack: string) => `${listTrack} minmax(0,1fr)${referenceTrack}${browserPanelTrack}`
+  const readGridTracks = (grid: HTMLElement) => window.getComputedStyle(grid).gridTemplateColumns.split(' ')
   const startTranscriptResize = (event: React.PointerEvent<HTMLButtonElement>) => {
     const grid = transcriptGridRef.current
     if (!grid) return
     startResize(event, {
       measure: () => {
-        const track = window.getComputedStyle(grid).gridTemplateColumns.split(' ')[0]
+        const track = readGridTracks(grid)[0]
         const parsed = Number.parseFloat(track)
         return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
       },
       apply: (width) => {
-        grid.style.gridTemplateColumns = `${width}px minmax(0,1fr)${browserPanelTrack}`
+        grid.style.gridTemplateColumns = buildGridTemplate(`${width}px`, referenceColumnVisible ? referenceColumnTrack : '')
       },
     })
+  }
+  const startReferenceColumnResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const grid = transcriptGridRef.current
+    if (!grid) return
+    startReferenceResize(event, {
+      measure: () => {
+        const track = readGridTracks(grid)[2]
+        const parsed = Number.parseFloat(track)
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+      },
+      apply: (width) => {
+        const tracks = readGridTracks(grid)
+        grid.style.gridTemplateColumns = buildGridTemplate(tracks[0] ?? `${TRANSCRIPT_LIST_DEFAULT_WIDTH}px`, ` ${width}px`)
+      },
+    })
+  }
+  const toggleListCard = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const anchor = event.currentTarget
+    setListCardAnchor((current) => (current === anchor ? null : anchor))
+  }
+  const toggleReferenceCard = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const anchor = event.currentTarget
+    setReferenceCardAnchor((current) => (current === anchor ? null : anchor))
   }
   const renderProjectLinksButton = () => {
     return <ProjectHeaderActions projectId={projectId} onOpenRunTasks={() => setRunTasksOpen(true)} onOpenLinksManager={openProjectLinksManager} onOpenTerminal={() => void openRuntimeTerminal()} />
@@ -697,6 +792,9 @@ export function TranscriptPage() {
           <div ref={transcriptGridRef} className="grid min-h-0 flex-1 gap-[var(--component-gap)] min-[1080px]:grid-cols-[280px_minmax(0,1fr)]" style={transcriptLayoutGridStyle}>
             {!isNarrowViewport && isTranscriptListCollapsed && (
               <CollapsedSidebarRail expandLabel={t('transcript.expandListSidebar')} onExpand={() => setIsTranscriptListCollapsed(false)}>
+                <SidebarRailItem label={t('transcript.listTitle')} active={listCardAnchor !== null} onClick={toggleListCard}>
+                  <Files className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </SidebarRailItem>
                 {summaries.slice(0, 8).map((item) => (
                   <SidebarRailItem
                     key={item.id}
@@ -756,7 +854,6 @@ export function TranscriptPage() {
               session={session}
               effectiveMode={effectiveMode}
               isNarrowViewport={isNarrowViewport}
-              listSidebarCollapsed={!isNarrowViewport && isTranscriptListCollapsed}
               locale={locale}
               markdownComponents={markdownComponents}
               displayMarkdownText={previewMarkdownText}
@@ -771,7 +868,29 @@ export function TranscriptPage() {
               t={t}
               formatTranscriptSourceType={formatTranscriptSourceType}
             />
-            {browserPanelDocked && <div ref={browserPanelDockSlotRef} className="browser-panel-dock-slot" aria-hidden="true" />}
+            {referenceColumnVisible && visibleReference && (
+              <div className="relative flex h-full min-h-0">
+                <SidebarRailButton
+                  side="right"
+                  collapsed={false}
+                  onClick={() => setIsReferenceColumnCollapsed(true)}
+                  onLongPress={startReferenceColumnResize}
+                  resizing={isReferenceColumnResizing}
+                  longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                  className="absolute -left-4 top-1/2 z-20 -translate-y-1/2"
+                  ariaLabel={t('referenceDrawer.collapseColumn')}
+                />
+                <TranscriptReferencePanel projectId={project.id} projectPath={project.path} projectName={projectDisplayName(project)} reference={visibleReference} currentCodeSession={project.codeSession} onClose={closeReferenceView} onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace} />
+              </div>
+            )}
+            {referenceRailVisible && visibleReference && (
+              <CollapsedSidebarRail side="right" expandLabel={t('referenceDrawer.expandColumn')} onExpand={() => setIsReferenceColumnCollapsed(false)}>
+                <SidebarRailItem label={visibleReference.relativePath} active={referenceCardAnchor !== null} tooltipSide="left" onClick={toggleReferenceCard}>
+                  <FileCode2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </SidebarRailItem>
+              </CollapsedSidebarRail>
+            )}
+            {browserPanelDocked && <div ref={browserPanelDockSlotRef} className="browser-panel-dock-slot" style={{ gridColumn: referenceColumnVisible || referenceRailVisible ? '4 / 5' : '3 / 4' }} aria-hidden="true" />}
           </div>
         </div>
       </div>
@@ -797,21 +916,73 @@ export function TranscriptPage() {
       {/* 条件挂载：关闭时零开销（不订阅 store、不执行任何弹窗渲染）。 */}
       {runTasksOpen && <RunTasksDialog project={project} open onClose={closeRunTasksDialog} />}
 
-      <TranscriptReferenceDrawer
-        open={Boolean(session && (activeReference || inlineReference))}
-        baseZIndex={structuredPreview ? 1190 : 1150}
-        projectId={project.id}
-        projectPath={project.path}
-        projectName={projectDisplayName(project)}
-        reference={activeReference ?? inlineReference}
-        currentCodeSession={project.codeSession}
-        onClose={() => {
-          setInlineReference(null)
-          if (!session) return
-          closeTranscriptReference(session.id)
-        }}
-        onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace}
-      />
+      {/* 折叠轨道卡片：内容与展开态侧栏同源，只是换了浮层外壳。 */}
+      {listCardAnchor && (
+        <CollapsedSidebarCard
+          anchorElement={listCardAnchor}
+          railWidth={railWidth}
+          side="left"
+          title={t('transcript.listTitle')}
+          expandLabel={t('transcript.expandListSidebar')}
+          onExpand={() => {
+            setIsTranscriptListCollapsed(false)
+            setListCardAnchor(null)
+          }}
+          onClose={() => setListCardAnchor(null)}
+        >
+          <TranscriptListSidebar
+            variant="plain"
+            listStatus={listStatus}
+            summaries={summaries}
+            resolvedActiveTranscriptId={resolvedActiveTranscriptId}
+            deletingTranscriptId={deletingTranscriptId}
+            transcriptCountLabel={transcriptCountLabel}
+            locale={locale}
+            formatDateTime={formatDateTime}
+            formatTranscriptSourceType={formatTranscriptSourceType}
+            onRefreshList={() => {
+              void rescanTranscriptFiles(projectId)
+              void loadProjectTranscripts(projectId)
+            }}
+            onSelectTranscript={handleSelectTranscript}
+            onRenameTranscript={(payload) => {
+              void handleRenameTranscript(payload)
+            }}
+            onDeleteTranscript={(payload) => {
+              setDeleteConfirmTarget(payload)
+            }}
+            t={t}
+          />
+        </CollapsedSidebarCard>
+      )}
+
+      {referenceCardAnchor && visibleReference && (
+        <CollapsedSidebarCard
+          anchorElement={referenceCardAnchor}
+          railWidth={railWidth}
+          side="right"
+          width={TRANSCRIPT_REFERENCE_CARD_WIDTH}
+          title={t('referenceDrawer.panelTitle')}
+          expandLabel={t('referenceDrawer.expandColumn')}
+          onExpand={() => {
+            setIsReferenceColumnCollapsed(false)
+            setReferenceCardAnchor(null)
+          }}
+          onClose={() => setReferenceCardAnchor(null)}
+        >
+          <TranscriptReferencePanel variant="card" projectId={project.id} projectPath={project.path} projectName={projectDisplayName(project)} reference={visibleReference} currentCodeSession={project.codeSession} onClose={closeReferenceView} onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace} />
+        </CollapsedSidebarCard>
+      )}
+
+      {/* 窄视口放不下第三列：引用退回浮层面板，保持与旧抽屉一致的阅读体验。 */}
+      {visibleReference && !referenceColumnSupported
+        ? createPortal(
+            <div className="fixed inset-y-3 right-3 z-[80] flex w-[min(600px,calc(100vw-1.5rem))] overflow-hidden rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)]/96 shadow-[var(--shadow-popover)] backdrop-blur-[18px]">
+              <TranscriptReferencePanel variant="card" projectId={project.id} projectPath={project.path} projectName={projectDisplayName(project)} reference={visibleReference} currentCodeSession={project.codeSession} onClose={closeReferenceView} onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace} />
+            </div>,
+            document.body,
+          )
+        : null}
 
       <ManualTranscriptImportModal
         open={manualImportOpen}

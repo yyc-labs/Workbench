@@ -1,4 +1,4 @@
-import { FileText, Plus, RefreshCw } from 'lucide-react'
+import { FileText, FolderTree, ListChecks, Plus, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
@@ -9,6 +9,7 @@ import { resolveRequirementCliTarget, resolveRequirementManualTarget, resolveReq
 import type { Requirement, RequirementDispatchResult, RequirementGeneratedMeta, RequirementGenerationSource, RequirementPriority, RequirementScheduleMode, RequirementStatus } from '../../shared/types/requirement'
 import { ModalShell } from '../components/ModalShell'
 import { ProjectRouteHeader } from '../components/ProjectRouteHeader'
+import { CollapsedSidebarCard } from '../components/project-sidebar/CollapsedSidebarCard'
 import { CollapsedSidebarRail, SidebarRailItem } from '../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarRailButton } from '../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../components/project-sidebar/useProjectSidebar'
@@ -153,6 +154,17 @@ export function RequirementsPage() {
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(REQUIREMENTS_SPLIT_QUERY).matches)
   const { collapsed: isTreeCollapsed, setCollapsed: setIsTreeCollapsed, width: treeWidth, isResizing: isTreeResizing, railWidth, startResize: startTreeResize } = useProjectSidebar({ pane: 'requirements', defaultWidth: 260, minWidth: 200, maxWidth: 460, minRestWidth: 760 })
   const { collapsed: isListCollapsed, setCollapsed: setIsListCollapsed, width: listWidth, isResizing: isListResizing, startResize: startListResize } = useProjectSidebar({ pane: 'requirements-list', side: 'right', defaultWidth: 360, minWidth: 300, maxWidth: 460, minRestWidth: 760 })
+  // 折叠轨卡片锚点：左栏（文件树）与右栏（需求列表）各自记住触发的轨道按钮。
+  const [treeCardAnchor, setTreeCardAnchor] = useState<HTMLElement | null>(null)
+  const [listCardAnchor, setListCardAnchor] = useState<HTMLElement | null>(null)
+  const toggleTreeCard = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const anchor = event.currentTarget
+    setTreeCardAnchor((current) => (current === anchor ? null : anchor))
+  }
+  const toggleListCard = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const anchor = event.currentTarget
+    setListCardAnchor((current) => (current === anchor ? null : anchor))
+  }
 
   const projectPath = project?.path ?? ''
   const tree = useRequirementFileTree({ projectPath })
@@ -792,6 +804,9 @@ export function RequirementsPage() {
           <div ref={layoutGridRef} className="grid min-h-0 flex-1 gap-[var(--component-gap)] overflow-y-auto min-[1080px]:grid-cols-[260px_minmax(0,1fr)_360px] min-[1080px]:overflow-visible" style={layoutGridStyle}>
             {!isNarrowViewport && isTreeCollapsed ? (
               <CollapsedSidebarRail expandLabel={t('common.sidebar.expand')} onExpand={() => setIsTreeCollapsed(false)}>
+                <SidebarRailItem label={t('requirement.tree.title')} active={treeCardAnchor !== null} onClick={toggleTreeCard}>
+                  <FolderTree className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </SidebarRailItem>
                 {treeFileTargets.slice(0, 8).map((item) => (
                   <SidebarRailItem
                     key={item.id}
@@ -922,6 +937,9 @@ export function RequirementsPage() {
 
             {!isNarrowViewport && isListCollapsed ? (
               <CollapsedSidebarRail side="right" expandLabel={t('common.sidebar.expand')} onExpand={() => setIsListCollapsed(false)}>
+                <SidebarRailItem label={t('requirement.title')} active={listCardAnchor !== null} tooltipSide="left" onClick={toggleListCard}>
+                  <ListChecks className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </SidebarRailItem>
                 {visible.slice(0, 10).map((item) => (
                   <SidebarRailItem
                     key={item.id}
@@ -967,6 +985,59 @@ export function RequirementsPage() {
           </div>
         </div>
       </div>
+
+      {treeCardAnchor && isTreeCollapsed && !isNarrowViewport && (
+        <CollapsedSidebarCard
+          anchorElement={treeCardAnchor}
+          railWidth={railWidth}
+          side="left"
+          title={t('requirement.tree.title')}
+          width={320}
+          maxHeight={560}
+          expandLabel={t('common.sidebar.expand')}
+          onExpand={() => {
+            setIsTreeCollapsed(false)
+            setTreeCardAnchor(null)
+          }}
+          onClose={() => setTreeCardAnchor(null)}
+        >
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[16px]">
+            <RequirementFileTreePane projectId={projectId} projectPath={project.path} tree={tree} locateRequest={treeLocateRequest} activeRelativePath={viewTarget?.kind === 'file' ? viewTarget.id : null} onOpenFile={handlePreviewFile} onCollapse={() => setTreeCardAnchor(null)} />
+          </div>
+        </CollapsedSidebarCard>
+      )}
+
+      {listCardAnchor && isListCollapsed && !isNarrowViewport && (
+        <CollapsedSidebarCard
+          anchorElement={listCardAnchor}
+          railWidth={railWidth}
+          side="right"
+          title={t('requirement.title')}
+          width={380}
+          maxHeight={560}
+          expandLabel={t('common.sidebar.expand')}
+          onExpand={() => {
+            setIsListCollapsed(false)
+            setListCardAnchor(null)
+          }}
+          onClose={() => setListCardAnchor(null)}
+        >
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[16px]">
+            <RequirementList
+              groups={groups}
+              activeId={viewRequirementId ?? activeId ?? null}
+              busyId={busyId}
+              loading={listStatus === 'loading' || listStatus === 'idle'}
+              totalCount={visible.length}
+              onSelect={handleSelectRequirement}
+              onAdvance={(id, status) => void setRequirementStatus(projectId, id, status)}
+              onScheduleTonight={(id) => void scheduleRequirement(projectId, id, 'tonight')}
+              onDispatch={(id) => void handleOpenDispatch(id)}
+              t={t}
+            />
+          </div>
+        </CollapsedSidebarCard>
+      )}
 
       <RequirementEditorDialog open={createOpen} projectPath={project.path} onClose={() => setCreateOpen(false)} onSubmit={handleEditorSubmit} t={t} />
 

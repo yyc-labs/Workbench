@@ -1,7 +1,8 @@
 import { ArrowDownToLine, Check, ChevronDown, ChevronRight, Code2, Columns2, Eye, FileText, Folder, FolderOpen, RefreshCw, Share2, Trash2, TriangleAlert } from 'lucide-react'
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
+import type { Components } from 'react-markdown'
 import type { TranscriptSession, TranscriptSessionSummary, TranscriptViewerMode } from '../../../shared/types'
+import { MarkdownPreviewFontSizeControl, useMarkdownPreviewFontSize } from '../../components/MarkdownPreviewFontSizeControl'
 import { MarkdownPreviewSideGapControl, useMarkdownPreviewSideGap } from '../../components/MarkdownPreviewSideGapControl'
 import { MonacoTextViewer } from '../../components/MonacoTextViewer'
 import { ProjectRouteHeader } from '../../components/ProjectRouteHeader'
@@ -9,12 +10,11 @@ import { Button } from '../../components/ui/button'
 import { useVirtualRows, VirtualRows } from '../../components/VirtualRows'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import type { InterpolationValues, MessageKey, ResolvedLocale, SettingsSectionMessageKey } from '../../i18n/messages'
+import { markdownPreviewZoom } from '../../lib/markdownPreviewFontSize'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { inferLanguageFromRelativePath } from '../code/code.helpers'
-import { MARKDOWN_BASE_REMARK_PLUGINS } from '../code/code.markdownInlineSvg'
-import { transformMarkdownUrl } from '../code/code.markdownUrls'
-import { MarkdownPreviewVisibilityProvider } from '../code/code.markdownVisibility'
+import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
 import { TranscriptTreeContextMenu, type TranscriptTreeContextMenuPayload } from './TranscriptTreeContextMenu'
 
 function TranscriptModeButton({ active, disabled = false, icon, label, onClick }: { active: boolean; disabled?: boolean; icon: JSX.Element; label: string; onClick: () => void }) {
@@ -128,11 +128,14 @@ type TranscriptListSidebarProps = {
   onRenameTranscript: (payload: { id: string; title: string }) => void
   onDeleteTranscript: (payload: { id: string; title: string }) => void
   t: (key: MessageKey | SettingsSectionMessageKey, values?: InterpolationValues) => string
+  /** plain：作为折叠轨浮层卡片内容渲染，外框与标题由卡片壳提供，不再套自己的卡片。 */
+  variant?: 'card' | 'plain'
 }
 
 type TranscriptListRow = { kind: 'group'; key: string; id: string; label: string; count: number; collapsed: boolean } | { kind: 'session'; key: string; summary: TranscriptSessionSummary }
 
-export function TranscriptListSidebar({ listStatus, summaries, resolvedActiveTranscriptId, deletingTranscriptId, transcriptCountLabel, locale, formatDateTime, formatTranscriptSourceType, onRefreshList, onSelectTranscript, onRenameTranscript, onDeleteTranscript, t }: TranscriptListSidebarProps) {
+export function TranscriptListSidebar({ listStatus, summaries, resolvedActiveTranscriptId, deletingTranscriptId, transcriptCountLabel, locale, formatDateTime, formatTranscriptSourceType, onRefreshList, onSelectTranscript, onRenameTranscript, onDeleteTranscript, t, variant = 'card' }: TranscriptListSidebarProps) {
+  const isPlain = variant === 'plain'
   const sourceGroups = useMemo(() => {
     const groups = new Map<
       string,
@@ -316,20 +319,29 @@ export function TranscriptListSidebar({ listStatus, summaries, resolvedActiveTra
   }
 
   return (
-    <aside className="flex h-full w-full min-h-0 flex-col overflow-hidden rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
-      <div className="border-b border-[color:var(--color-border)] px-5 py-4">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('transcript.listTitle')}</p>
-            <p className="mt-1 text-xs text-[color:var(--color-muted-foreground)]">{transcriptCountLabel}</p>
-          </div>
-          <button type="button" className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={onRefreshList} title={t('settingsTranscript.refresh')}>
-            <RefreshCw className="h-4 w-4" />
+    <aside className={`flex h-full w-full min-h-0 flex-col overflow-hidden ${isPlain ? '' : 'rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]'}`}>
+      {isPlain ? (
+        <div className="flex shrink-0 items-center justify-between gap-3 px-3 pb-1">
+          <p className="truncate text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{transcriptCountLabel}</p>
+          <button type="button" className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={onRefreshList} title={t('settingsTranscript.refresh')}>
+            <RefreshCw className="h-3.5 w-3.5" />
           </button>
         </div>
-      </div>
+      ) : (
+        <div className="border-b border-[color:var(--color-border)] px-5 py-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('transcript.listTitle')}</p>
+              <p className="mt-1 text-xs text-[color:var(--color-muted-foreground)]">{transcriptCountLabel}</p>
+            </div>
+            <button type="button" className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={onRefreshList} title={t('settingsTranscript.refresh')}>
+              <RefreshCw className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
-      <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      <div ref={listScrollRef} className={`min-h-0 flex-1 overflow-y-auto ${isPlain ? 'px-1 py-2' : 'px-3 py-3'}`}>
         {listStatus === 'loading' && summaries.length <= 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-[color:var(--color-muted-foreground)]">{t('transcript.loadingTranscripts')}</div>
         ) : listStatus === 'error' && summaries.length <= 0 ? (
@@ -365,7 +377,6 @@ type TranscriptMainContentProps = {
   session?: TranscriptSession
   effectiveMode: TranscriptViewerMode
   isNarrowViewport: boolean
-  listSidebarCollapsed: boolean
   locale: ResolvedLocale
   markdownComponents: Components
   displayMarkdownText: string
@@ -384,7 +395,6 @@ export function TranscriptMainContent({
   session,
   effectiveMode,
   isNarrowViewport,
-  listSidebarCollapsed,
   locale,
   markdownComponents,
   displayMarkdownText,
@@ -398,6 +408,8 @@ export function TranscriptMainContent({
   formatTranscriptSourceType,
 }: TranscriptMainContentProps) {
   const [markdownPreviewSideGap, setMarkdownPreviewSideGap] = useMarkdownPreviewSideGap()
+  // 与 code 页 markdown 预览共用同一份字号偏好：两处预览的字号与整体缩放完全一致。
+  const [markdownPreviewFontSize, setMarkdownPreviewFontSize] = useMarkdownPreviewFontSize()
 
   return (
     <main className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
@@ -423,8 +435,9 @@ export function TranscriptMainContent({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 {(effectiveMode === 'preview' || effectiveMode === 'split') && <MarkdownPreviewSideGapControl className="markdown-preview-number-control--header" value={markdownPreviewSideGap} onChange={setMarkdownPreviewSideGap} />}
+                {(effectiveMode === 'preview' || effectiveMode === 'split') && <MarkdownPreviewFontSizeControl className="markdown-preview-number-control--header" value={markdownPreviewFontSize} onChange={setMarkdownPreviewFontSize} />}
                 <button
                   type="button"
                   className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[color:var(--color-border)] px-3.5 text-xs font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
@@ -444,20 +457,13 @@ export function TranscriptMainContent({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-hidden p-4">
-            <div className={`grid h-full min-h-0 overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-background-subtle)] ${effectiveMode === 'split' ? 'min-[960px]:grid-cols-2' : 'grid-cols-1'}`}>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <div className={`grid h-full min-h-0 ${effectiveMode === 'split' ? 'min-[960px]:grid-cols-2' : 'grid-cols-1'}`}>
               {(effectiveMode === 'preview' || effectiveMode === 'split') && (
-                <div
-                  ref={previewScrollRef}
-                  className={`code-markdown-preview-scroll-root transcript-markdown-preview-scroll-root min-h-0 overflow-y-auto bg-[color:var(--color-card)]${listSidebarCollapsed ? ' transcript-list-collapsed' : ''}`}
-                  style={{ '--markdown-preview-side-gap': `${markdownPreviewSideGap}px` } as CSSProperties}
-                >
-                  <article className="code-markdown-content code-markdown-content--viewport-scroll transcript-markdown-content px-6 py-6">
-                    <MarkdownPreviewVisibilityProvider forceRenderAllBlocks>
-                      <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={markdownComponents} urlTransform={transformMarkdownUrl}>
-                        {displayMarkdownText}
-                      </ReactMarkdown>
-                    </MarkdownPreviewVisibilityProvider>
+                <div ref={previewScrollRef} className="code-editor-pane code-editor-pane--preview code-markdown-preview-scroll-root min-h-0 bg-[color:var(--color-card)]" style={{ '--markdown-preview-side-gap': `${markdownPreviewSideGap}px` } as CSSProperties}>
+                  {/* 预览与 code 页同源：同一套 code-markdown 样式、同一份字号缩放，不再套一层内层卡片。 */}
+                  <article className="code-markdown-content code-markdown-content--viewport-scroll" style={{ zoom: markdownPreviewZoom(markdownPreviewFontSize) }}>
+                    <MarkdownPreviewSurface components={markdownComponents} content={displayMarkdownText} forceRenderAllBlocks previewRootRef={previewScrollRef} />
                   </article>
                 </div>
               )}

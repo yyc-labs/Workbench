@@ -1217,7 +1217,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
   const workspace = (
     <div className="relative flex min-h-0 flex-1">
-      <AgentWorkspaceSidebarFrame pane={isGlobal ? 'agents' : 'agent'} side="left" defaultWidth={300} minWidth={230} maxWidth={420} collapsedItems={leftSidebarCollapsedItems} onCollapsedChange={setLeftRailCollapsed}>
+      <AgentWorkspaceSidebarFrame pane={isGlobal ? 'agents' : 'agent'} side="left" defaultWidth={300} minWidth={230} maxWidth={420} collapsedItems={leftSidebarCollapsedItems} onCollapsedChange={setLeftRailCollapsed} cardTitle={t('localAgent.recent')}>
         {isGlobal ? (
           <AgentsWorkspaceSidebar
             mode="global"
@@ -1225,6 +1225,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             threads={filteredThreads}
             currentProjectId={currentProjectId}
             selectedThreadId={activeThread?.threadId ?? null}
+            compactRecent={leftRailCollapsed}
             onNewChatInProject={handleNewChatInProject}
             onProjectContextMenu={handleSidebarProjectContextMenu}
             onThreadContextMenu={handleSidebarThreadContextMenu}
@@ -1418,6 +1419,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           collapseToken={railCollapseToken}
           onCollapsedChange={setRailCollapsed}
           collapsedItems={(expand) => renderAgentRightRailCollapsedItems({ tab: railTab, requirementItems: openRequirementItems, turns: activeTurns, projectId: chatProjectId, shellSlots: projectShellSlots, onExpand: expand })}
+          cardTitle={t('localAgent.rail.cardTitle')}
         >
           <AgentRightRail
             tab={railTab}

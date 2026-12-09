@@ -37,14 +37,14 @@ capturedAt: 2026-11-25T10:00:00Z   # 或 epoch 毫秒
 2. `main/transcript/transcriptFileScanner.ts`：先确保目录存在并落盘 `README.md` 约定说明；逐文件解析 → 现有 `buildTranscriptSession` 生成 `sourceType: 'project-file'` 会话 → 写入 userData 索引；内容未变跳过写盘；文件消失删除记录。
 3. `main/transcript/transcriptFilesWatcher.ts`：仿 `RunTaskConfigWatcher`，监听 `.yworkbench/transcripts`（不存在则退级监听 `.yworkbench`），500ms 去抖触发单项目重扫。
 4. IPC：启动全量扫描 + 打开转录页/点刷新调用 `transcript:rescan-files`（可带 projectId 限定范围）；变化后主进程推送 `transcript:files-changed` → 渲染层重拉列表。
-5. 渲染层（`renderer/lib/markdownProjectFileLink.ts` + `code.markdown.tsx` 的 `a` 组件）：转录页与 md 预览在显示时把句中 `path[:line]` 纯文本（含被第 1 步拍平的存量内容）经 `statProjectFile` 校验后转成 `transcript-ref://inline/<path>/<line>` 可点引用；转录页点击打开转录引用抽屉定位行，代码页 md 预览点击直接在编辑器打开并 reveal 到行，AI 对话页正文（`pages/agent/useAgentBodyFileLinks.ts`，同一套 token 规则 + `includeInlineCode` 行内代码识别，再加存在性缓存与流式防抖）点击切到右 rail「工作区文件」并预览该文件。行号/路径变体与嵌套救援均走第 0 步的统一契约，入库数据不变。
+5. 渲染层（`renderer/lib/markdownProjectFileLink.ts` + `code.markdown.tsx` 的 `a` 组件）：转录页与 md 预览在显示时把句中 `path[:line]` 纯文本（含被第 1 步拍平的存量内容）经 `statProjectFile` 校验后转成 `transcript-ref://inline/<path>/<line>` 可点引用；转录页点击在右侧「代码查看」第三列打开整份文件并定位到行（列可拖宽、可收起，收起后轨道按钮唤出卡片），代码页 md 预览点击直接在编辑器打开并 reveal 到行，AI 对话页正文（`pages/agent/useAgentBodyFileLinks.ts`，同一套 token 规则 + `includeInlineCode` 行内代码识别，再加存在性缓存与流式防抖）点击切到右 rail「工作区文件」并预览该文件。行号/路径变体与嵌套救援均走第 0 步的统一契约，入库数据不变。
 6. **代码引用快照**（`main/code-snapshot/`）：扫描落盘一条 `project-file` 会话后，`onProjectFileSession → seedSession` 只把未抓过的引用登记成 pending，真正读盘由后台队列完成（全局并发闸 8、单趟 500、防抖 250ms、跨重启续跑）。快照按内容寻址存 `userData/code-snapshots/objects/`，元数据存同目录 `snapshots.db`，关联键是 `refKey = FNV-1a(sessionId + 相对路径 + 行锚点 + 同锚点序号)`——**正文里不写任何快照 ID**。git 项目走「HEAD 基线对象 + 文本 patch」，patch 重放校验不过或反而更大就退化成整文件对象；非 git 项目直接整文件对象。
 
 ## 已知边界
 
 - 单文件解析失败只跳过该文件；某项目扫描异常不阻断其他项目。
 - watcher 是尽力而为（网络盘/WSL UNC 可能失效），兜底为页面打开与刷新时的主动重扫。
-- 打开引用时优先读快照；快照缺失/损坏/未抓则回退工作区实时文件，并在抽屉里标出来源（快照 · 日期 / 实时文件 / 待抓取 / 不参与快照 / 快照不可读）。抽屉只在「该有快照却没有」（未抓 / 待抓 / 抓取失败 / 对象已丢）时提供「立即补抓」，已定格的快照没有覆盖入口 —— 要重来只能在设置页清空该项目快照后重扫。
+- 打开引用时优先读快照；快照缺失/损坏/未抓则回退工作区实时文件，并在「代码查看」列里标出来源（快照 · 日期 / 实时文件 / 待抓取 / 不参与快照 / 快照不可读）。代码查看列只在能放下三列的宽视口（≥1080px）常驻，更窄时引用退回浮层面板；面板只在「该有快照却没有」（未抓 / 待抓 / 抓取失败 / 对象已丢）时提供「立即补抓」，已定格的快照没有覆盖入口 —— 要重来只能在设置页清空该项目快照后重扫。
 - 快照目录整体可删：删掉 `userData/code-snapshots` 后转录与引用照常打开（全部走实时回退），不会报错。
 - 图片/PDF/音视频/docx、`.yworkbench/run-tasks` 自身、超大与非文本文件不参与快照（`skipReason` 记原因）；跨设备迁移需在「设置 · 转录库 · 代码引用快照」手动导出/导入，快照不随仓库走。
 - 抓取与读取全程只跑 `git rev-parse` / `git cat-file` 等只读命令，绝不 `add`/`commit`/`checkout`/`apply`/`stash`，不碰用户工作区与暂存区。

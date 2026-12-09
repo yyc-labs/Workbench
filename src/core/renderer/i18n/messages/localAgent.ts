@@ -118,6 +118,7 @@ export const localAgentMessages = {
       projectBusy: 'Another chat is running in this project.',
       rail: {
         tabsLabel: 'Agent rail sections',
+        cardTitle: 'Agent rail',
         tabOverview: 'Overview',
         tabReview: 'Review',
         tabFiles: 'Workspace Files',
@@ -1040,6 +1041,7 @@ The first two passes are read-only. Every write is checked against the sha256 ca
       projectBusy: '该项目的另一个对话正在运行。',
       rail: {
         tabsLabel: 'Agent 右栏功能区',
+        cardTitle: 'Agent 侧栏',
         tabOverview: '概览',
         tabReview: '审阅',
         tabFiles: '工作区文件',

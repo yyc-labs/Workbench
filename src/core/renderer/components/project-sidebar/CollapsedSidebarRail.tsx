@@ -50,7 +50,7 @@ export function CollapsedSidebarRail({ expandLabel, onExpand, side = 'left', cla
                       type="button"
                       onClick={onExpand}
                       aria-label={expandLabel}
-                      className="inline-flex w-12 shrink-0 flex-col items-center gap-0.5 rounded-2xl px-1 py-1.5 text-[10px] leading-none text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/60 hover:text-[color:var(--color-foreground)]"
+                      className="inline-flex w-12 shrink-0 flex-col items-center gap-0.5 rounded-t-[14px] rounded-b-[12px] px-1 py-1.5 text-[10px] leading-none text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/60 hover:text-[color:var(--color-foreground)]"
                     >
                       <ExpandIcon className="h-4 w-4" strokeWidth={1.8} />
                       <span className="max-w-full truncate">{t('common.sidebar.expandShort')}</span>
@@ -87,7 +87,7 @@ export function SidebarRailItem({ label, onClick, active = false, className, too
         type="button"
         aria-label={label}
         onClick={onClick}
-        className={`inline-flex w-12 shrink-0 flex-col items-center gap-0.5 rounded-2xl px-1 py-1.5 text-[10px] leading-none transition-colors ${active ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]/60 hover:text-[color:var(--color-foreground)]'} ${className ?? ''}`}
+        className={`inline-flex w-12 shrink-0 flex-col items-center gap-0.5 rounded-t-[14px] rounded-b-[12px] px-1 py-1.5 text-[10px] leading-none transition-colors ${active ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]/60 hover:text-[color:var(--color-foreground)]'} ${className ?? ''}`}
       >
         <span className="inline-flex h-4 w-full items-center justify-center text-[11px] font-semibold">{children}</span>
         <span className="max-w-full truncate">{label}</span>
