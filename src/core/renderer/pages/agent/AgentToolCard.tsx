@@ -1,11 +1,12 @@
 import { AppWindow, ArrowDown, Bot, Camera, ChevronDown, ChevronRight, ChevronsUpDown, FileCode2, FileText, FolderTree, Globe, Hand, Image, Keyboard, ListTodo, ListTree, Loader2, MousePointerClick, PencilLine, Play, ScrollText, Search, Square, Terminal, Timer, Type, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { LocalAgentSubagentTranscript, LocalAgentToolInfo, LocalAgentToolParam } from '../../../shared/localAgent/types'
+import type { LocalAgentToolInfo, LocalAgentToolParam } from '../../../shared/localAgent/types'
 import { FileIcon } from '../../components/FileIcon'
 import { Collapse } from '../../components/ui/collapse'
 import { useNowTicker } from '../../hooks/useNowTicker'
 import { useI18n } from '../../i18n'
 import { AgentImageLightbox } from './AgentImageLightbox'
+import { AgentSubagentTrace } from './AgentSubagentTrace'
 import { localAgentToolStatusKey } from './agent.ui'
 
 /** 运行超过这个时长仍没有结果时，提示可去右栏看实时 shell。 */
@@ -127,64 +128,17 @@ function ToolParamLine({ params }: { params: LocalAgentToolParam[] }) {
   )
 }
 
-/** 子 Agent 轨迹：按需读取落盘文件，只做只读时间线，不进入模型上下文。 */
-function SubagentTrace({ path }: { path: string }) {
-  const { t } = useI18n()
-  const [transcript, setTranscript] = useState<LocalAgentSubagentTranscript | null>(null)
-  const [loading, setLoading] = useState(true)
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    void window.electronAPI
-      .readLocalAgentSubagentTranscript(path)
-      .then((value) => {
-        if (!cancelled) {
-          setTranscript(value)
-          setLoading(false)
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [path])
-  if (loading) return <p className="border-t border-[color:var(--color-border)] px-3 py-2 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceLoading')}</p>
-  if (!transcript || transcript.messages.length === 0) return <p className="border-t border-[color:var(--color-border)] px-3 py-2 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceEmpty')}</p>
-  const steps = transcript.messages.filter((message) => message.role !== 'user').length
-  return (
-    <div className="border-t border-[color:var(--color-border)] px-3 py-2">
-      <div className="mb-1.5 flex items-center gap-2 text-[11px] font-medium text-[color:var(--color-foreground)]">
-        <span>{t('localAgent.subagent.traceTitle')}</span>
-        <span className="text-[10px] font-normal tabular-nums text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceSteps', { count: String(steps) })}</span>
-      </div>
-      <div className="max-h-[320px] space-y-1 overflow-auto">
-        {transcript.messages
-          .filter((message) => message.role !== 'user')
-          .map((message) => (
-            <div key={message.id} className="text-[11px] leading-5">
-              {message.tool ? (
-                <div className="flex min-w-0 items-center gap-2 text-[color:var(--color-muted-foreground)]">
-                  <span className="shrink-0 font-mono">{message.tool.name}</span>
-                  <span className="shrink-0 text-[10px]">{t(localAgentToolStatusKey(message.tool.status))}</span>
-                  <span className="min-w-0 flex-1 truncate">{message.tool.summary ?? message.tool.target ?? ''}</span>
-                </div>
-              ) : message.content.trim() ? (
-                <p className={`line-clamp-4 whitespace-pre-wrap ${message.role === 'assistant' ? 'text-[color:var(--color-foreground)]/85' : 'text-[color:var(--color-muted-foreground)]'}`}>{message.content}</p>
-              ) : null}
-            </div>
-          ))}
-      </div>
-    </div>
-  )
-}
+/** 子 Agent 轨迹正文已拆到 AgentSubagentTrace：运行中轮询刷新，卡只负责折叠与标题。 */
 
 export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAgentToolInfo; startedAt?: number; flat?: boolean }) {
   const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
+  const traceRunning = tool.subagent?.status === 'running'
+  // 子代理运行中默认展开过程，结束后保留用户当前选择（回看时不弹开）。
+  const [traceOpen, setTraceOpen] = useState(traceRunning)
   const Icon = toolIcon(tool.name)
-  const hasDetail = Boolean(tool.detail) || Boolean(tool.subagent?.transcriptPath)
+  // run_subagent 只有单行目标时也算可展开：展开块里的「目标」仍是有用的回看信息。
+  const hasDetail = Boolean(tool.detail) || Boolean(tool.subagent?.transcriptPath) || Boolean(tool.name === 'run_subagent' && tool.target)
   // 运行中的卡没有 durationMs：按消息创建时间本地走表，让用户知道已经跑了多久。
   const ticking = tool.status === 'running' && startedAt !== undefined
   // 走表统一由共享 ticker 驱动：几十张卡共用同一个 250ms 定时器，不再每卡一个。
@@ -269,6 +223,18 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
           <ToolImageThumb tool={tool} />
         </div>
       ) : null}
+      {tool.name === 'run_subagent' && tool.subagent ? (
+        <div className="border-t border-[color:var(--color-border)]">
+          {/* 运行过程常驻可折叠：默认跟着运行状态展开，用户随时能看到子代理在干什么。 */}
+          <button type="button" onClick={() => setTraceOpen((current) => !current)} aria-expanded={traceOpen} className="flex w-full items-center gap-1.5 px-3 py-1.5 text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]">
+            {traceOpen ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
+            <span className="shrink-0 font-medium">{t(traceRunning ? 'localAgent.subagent.liveTitle' : 'localAgent.subagent.traceTitle')}</span>
+            <span className="shrink-0 text-[10px] tabular-nums">{t('localAgent.subagent.traceSteps', { count: String(tool.subagent.steps) })}</span>
+            {traceRunning ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.8} /> : null}
+          </button>
+          <Collapse open={traceOpen}>{tool.subagent.transcriptPath ? <AgentSubagentTrace path={tool.subagent.transcriptPath} active={traceRunning} /> : <p className="px-3 pb-2 text-[11px] text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.liveWaiting')}</p>}</Collapse>
+        </div>
+      ) : null}
       <Collapse open={expanded}>
         {tool.name === 'run_subagent' ? (
           <div>
@@ -278,7 +244,6 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: LocalAg
                 <div className="max-h-[320px] overflow-auto overscroll-contain whitespace-pre-wrap break-words text-[12px] leading-5 text-[color:var(--color-foreground)]">{tool.detail}</div>
               </section>
             ) : null}
-            {tool.subagent?.transcriptPath ? <SubagentTrace path={tool.subagent.transcriptPath} /> : null}
             {tool.target ? (
               <section className="border-t border-[color:var(--color-border)] px-3 py-2">
                 <div className="mb-1 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceGoal')}</div>

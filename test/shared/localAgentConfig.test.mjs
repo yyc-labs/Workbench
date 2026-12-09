@@ -19,14 +19,34 @@ test('subagent model id must reference an existing model', () => {
   assert.equal(normalizeLocalAgentConfig({ models: [model], subagentModelId: 'missing' }).subagentModelId, undefined)
 })
 
-test('image limits default to 4 per message and 6 per run, and clamp', () => {
+test('subagent timeout defaults to 10 minutes and clamps to 1-60 minutes', () => {
+  assert.equal(normalizeLocalAgentConfig({}).subagentTimeoutMs, 600_000)
+  assert.equal(normalizeLocalAgentConfig({ subagentTimeoutMs: 1 }).subagentTimeoutMs, 60_000)
+  assert.equal(normalizeLocalAgentConfig({ subagentTimeoutMs: 99_999_999 }).subagentTimeoutMs, 3_600_000)
+  assert.equal(normalizeLocalAgentConfig({ subagentTimeoutMs: 120_000 }).subagentTimeoutMs, 120_000)
+})
+
+test('subagent max steps defaults to 60, allows 0 for unlimited and clamps to 200', () => {
+  assert.equal(normalizeLocalAgentConfig({}).subagentMaxSteps, 60)
+  assert.equal(normalizeLocalAgentConfig({ subagentMaxSteps: 0 }).subagentMaxSteps, 0)
+  assert.equal(normalizeLocalAgentConfig({ subagentMaxSteps: -5 }).subagentMaxSteps, 0)
+  assert.equal(normalizeLocalAgentConfig({ subagentMaxSteps: 99_999 }).subagentMaxSteps, 200)
+  assert.equal(normalizeLocalAgentConfig({ subagentMaxSteps: 12.7 }).subagentMaxSteps, 12)
+  assert.equal(normalizeLocalAgentConfig({ subagentMaxSteps: 'x' }).subagentMaxSteps, 60)
+})
+
+test('image limits default to 4 per message and 6 per run, allow 0 = unlimited per run and clamp to 100', () => {
   assert.equal(normalizeLocalAgentConfig({}).maxImagesPerMessage, 4)
   assert.equal(normalizeLocalAgentConfig({}).maxImagesPerRun, 6)
   assert.equal(normalizeLocalAgentConfig({ maxImagesPerMessage: 0 }).maxImagesPerMessage, 1)
   assert.equal(normalizeLocalAgentConfig({ maxImagesPerMessage: 99 }).maxImagesPerMessage, 10)
   assert.equal(normalizeLocalAgentConfig({ maxImagesPerMessage: 7 }).maxImagesPerMessage, 7)
-  assert.equal(normalizeLocalAgentConfig({ maxImagesPerRun: 0 }).maxImagesPerRun, 1)
-  assert.equal(normalizeLocalAgentConfig({ maxImagesPerRun: 99 }).maxImagesPerRun, 20)
+  assert.equal(normalizeLocalAgentConfig({ maxImagesPerRun: 0 }).maxImagesPerRun, 0)
+  assert.equal(normalizeLocalAgentConfig({ maxImagesPerRun: -3 }).maxImagesPerRun, 0)
+  assert.equal(normalizeLocalAgentConfig({ maxImagesPerRun: 99 }).maxImagesPerRun, 99)
+  assert.equal(normalizeLocalAgentConfig({ maxImagesPerRun: 100 }).maxImagesPerRun, 100)
+  assert.equal(normalizeLocalAgentConfig({ maxImagesPerRun: 1000 }).maxImagesPerRun, 100)
+  assert.equal(normalizeLocalAgentConfig({ maxImagesPerRun: 'x' }).maxImagesPerRun, 6)
 })
 
 test('context snapshot retention defaults to 12, uses -1 for unlimited and clamps', () => {

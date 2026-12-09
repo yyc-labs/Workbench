@@ -11,22 +11,58 @@ import type { BuiltinToolResult } from './file-tools'
 
 /** 默认每 run 注入图片上限（重复读取不计数）；设置可覆盖。 */
 export const MAX_IMAGES_PER_RUN = DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN
-/** 注入图片的输出字节总量上限：6 张大图也不至于把请求体撑爆。 */
-export const MAX_IMAGE_TOTAL_BYTES = 8 * 1024 * 1024
-/** 浏览器截图独立预算：每轮最多 8 张、共 8MB（不占 read_image 的 6 张额度）。 */
+/** 单张图片计入字节预算的估值：1568px 截图通常 0.3–0.8MB，按 2MB 留余量。 */
+export const IMAGE_BYTES_PER_IMAGE = 2 * 1024 * 1024
+/** 单次请求的图片字节预算下限：只允许 1–2 张时也留够空间。 */
+export const MIN_IMAGE_TOTAL_BYTES = 8 * 1024 * 1024
+/** 单次请求体里图片字节预算的绝对上限：上游网关对 POST body 普遍有硬限，这是最后一个硬闸。 */
+export const MAX_IMAGE_TOTAL_BYTES = 64 * 1024 * 1024
+
+/**
+ * 字节预算随张数上限缩放：张数上限越大给得越多，100 张（或 0 = 不限张数）落在 64MB 绝对上限。
+ *
+ * 管的是「单次请求体里还带着多少图」：交接式压缩（历史全丢）成功后 loop 会把 usedBytes 归零，
+ * 所以压缩过的长会话不会被早就丢掉的老图卡住；张数上限仍按 run 累计（防递归派子代理看图）。
+ */
+export function resolveImageTotalBytes(maxImagesPerRun: number): number {
+  const images = Number.isFinite(maxImagesPerRun) ? Math.max(0, Math.trunc(maxImagesPerRun)) : 0
+  const requested = images > 0 ? images * IMAGE_BYTES_PER_IMAGE : MAX_IMAGE_TOTAL_BYTES
+  return Math.min(MAX_IMAGE_TOTAL_BYTES, Math.max(MIN_IMAGE_TOTAL_BYTES, requested))
+}
+
+/** 浏览器截图独立预算：每轮最多 8 张、共 8MB（不占 read_image 的张数额度）。 */
 export const MAX_BROWSER_SCREENSHOTS_PER_RUN = 8
 export const MAX_BROWSER_SCREENSHOT_BYTES = 8 * 1024 * 1024
 
-export interface AgentImageAccess {
-  /** 已注入上下文的图片内容 sha256（含用户本次消息附带的图片）。 */
-  injectedHashes: Set<string>
+/**
+ * 图片额度账本：同一 run 树（主 Agent + 它派生的所有子代理）共享同一份可变计数。
+ * 子代理因此不会凭空多出额度——否则「额度用尽就委派子代理看图」会一路递归下去。
+ */
+export interface AgentImageBudget {
   usedCount: number
   usedBytes: number
+  /** 浏览器截图张数（独立于 read_image 的额度）。 */
+  screenshotCount: number
+  /** 浏览器截图字节数。 */
+  screenshotBytes: number
+}
+
+export function createAgentImageBudget(usedCount = 0, usedBytes = 0): AgentImageBudget {
+  return { usedCount, usedBytes, screenshotCount: 0, screenshotBytes: 0 }
+}
+
+export interface AgentImageAccess {
+  /** 已注入且“现在还在上下文里”的图片内容 sha256（含用户本次消息附带的图片）；各 loop 各自维护。 */
+  injectedHashes: Set<string>
+  /**
+   * 曾经注入过、但被上下文压缩（交接摘要整段丢掉历史）带走的 sha256。
+   * 这些图再读只回“曾被压缩掉、不重复注入”，不会谎报“还在对话里”。
+   */
+  droppedHashes?: Set<string>
+  /** 共享额度账本：跨主 Agent 与子代理。 */
+  budget: AgentImageBudget
   /** 当前上限（可在运行中热更新）；缺省用 MAX_IMAGES_PER_RUN。 */
   getMaxImagesPerRun?: () => number
-  /** 浏览器截图预算（独立于 read_image 的张数/字节额度）。 */
-  screenshotCount: number
-  screenshotBytes: number
   supportsVision: boolean
   /** 把处理后的图片落盘到会话附件目录，返回绝对路径。 */
   save: (input: { id: string; mimeType: string; dataUrl: string }) => Promise<string>
@@ -90,17 +126,24 @@ export async function readImage(projectPath: string, args: Record<string, unknow
   if (header.width * header.height > MAX_SOURCE_IMAGE_PIXELS) throw new AgentToolError('TOO_LARGE', `${label} is larger than ${MAX_SOURCE_IMAGE_PIXELS} pixels`)
 
   const contentHash = sha256(buffer)
-  if (access.injectedHashes.has(contentHash)) {
+  const stillInContext = access.injectedHashes.has(contentHash)
+  // 压缩把历史整段丢掉了：图确实不在上下文里了，但不能因此谎报“还在对话里”，也不能重复注入。
+  const droppedByCompaction = !stillInContext && (access.droppedHashes?.has(contentHash) ?? false)
+  if (stillInContext || droppedByCompaction) {
     return {
       ok: true,
-      summary: `${label} is already in the conversation`,
-      detail: `${label}\nThis image was already read or attached, so it is not added again.`,
-      data: { ok: true, path: label, duplicate: true },
+      summary: stillInContext ? `${label} is already in the conversation` : `${label} was dropped by context compaction; not re-injected`,
+      detail: stillInContext
+        ? `${label}\nThis image was already read or attached, so it is not added again.`
+        : `${label}\nThis image was read earlier in this run, but context compaction removed it from the conversation. It is not re-injected to save context — ask the user to attach it again if you still need to look at it.`,
+      data: { ok: true, path: label, duplicate: true, inContext: stillInContext },
     }
   }
   const maxImagesPerRun = access.getMaxImagesPerRun?.() ?? MAX_IMAGES_PER_RUN
-  if (access.usedCount >= maxImagesPerRun) {
-    throw new AgentToolError('REJECTED', `image budget reached (${maxImagesPerRun} per run); ask the user to attach the remaining images to a message instead`)
+  // 0 = 不限张数：同时只剩下面的字节预算兜底。
+  const countLimited = maxImagesPerRun > 0
+  if (countLimited && access.budget.usedCount >= maxImagesPerRun) {
+    throw new AgentToolError('REJECTED', `image budget reached (${maxImagesPerRun} per run, shared with sub-agents); do not delegate the remaining images to a sub-agent — ask the user to attach them to a message instead`, { budget: 'image', used: access.budget.usedCount, max: maxImagesPerRun })
   }
 
   const result = await context.callAppTool('app_read_image', { path: absolute, allowedAbsolutePaths: [...context.readableAbsolutePaths] })
@@ -109,19 +152,24 @@ export async function readImage(projectPath: string, args: Record<string, unknow
   if (typeof data.dataUrl !== 'string' || typeof data.mimeType !== 'string' || typeof data.bytes !== 'number' || typeof data.width !== 'number' || typeof data.height !== 'number') {
     throw new AgentToolError('FILE_ERROR', 'image processing returned an unexpected result')
   }
-  if (access.usedBytes + data.bytes > MAX_IMAGE_TOTAL_BYTES) {
-    throw new AgentToolError('REJECTED', `image size budget reached (${Math.round(MAX_IMAGE_TOTAL_BYTES / (1024 * 1024))}MB per run); ask the user to attach the remaining images to a message instead`)
+  const totalBytesBudget = resolveImageTotalBytes(maxImagesPerRun)
+  if (access.budget.usedBytes + data.bytes > totalBytesBudget) {
+    throw new AgentToolError('REJECTED', `image size budget reached (images already in the context take ${Math.round(totalBytesBudget / (1024 * 1024))}MB of one request); ask the user to attach the remaining images to a message instead`, {
+      budget: 'image',
+      usedBytes: access.budget.usedBytes,
+      maxBytes: totalBytesBudget,
+    })
   }
   const imagePath = await access.save({ id: `img-${contentHash.slice(0, 16)}`, mimeType: data.mimeType, dataUrl: data.dataUrl })
   access.injectedHashes.add(contentHash)
-  access.usedCount += 1
-  access.usedBytes += data.bytes
+  access.budget.usedCount += 1
+  access.budget.usedBytes += data.bytes
 
   const mimeType = data.mimeType || mimeTypeForImageFormat(header.format)
   return {
     ok: true,
     summary: `Read image ${label} (${data.width}×${data.height})`,
-    detail: `${label}\n${data.width}×${data.height} · ${Math.max(1, Math.round(data.bytes / 1024))}KB · images ${access.usedCount}/${maxImagesPerRun}`,
+    detail: `${label}\n${data.width}×${data.height} · ${Math.max(1, Math.round(data.bytes / 1024))}KB · images ${access.budget.usedCount}/${countLimited ? maxImagesPerRun : 'unlimited'}`,
     data: { ok: true, path: label, width: data.width, height: data.height, mimeType },
     image: { path: imagePath, label, mimeType, width: data.width, height: data.height, sha256: contentHash },
   }

@@ -5,6 +5,7 @@ import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapsho
 import type { ElectronApi } from '../../shared/electronApi'
 import type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from '../../shared/localAgent/commandRules'
 import type {
+  LocalAgentArchivedThread,
   LocalAgentCompressResult,
   LocalAgentConfig,
   LocalAgentErrorCode,
@@ -327,6 +328,10 @@ export interface AppState {
   localAgentConfig: LocalAgentConfig
   localAgentRuns: LocalAgentRunSummary[]
   localAgentRunsByProjectId: Record<string, LocalAgentRunSummary[]>
+  /** 已归档会话索引：侧栏隐藏它们，设置页「归档对话」据此展示与恢复。 */
+  localAgentArchivedThreads: LocalAgentArchivedThread[]
+  /** 归档索引是否已拉过（会话恢复要等它落地，否则会短暂复活已归档会话）。 */
+  localAgentArchivedLoaded: boolean
   localAgentThreadTurns: LocalAgentRunDetail[]
   localAgentThreadKey: string | null
   localAgentBusyProjectId: string | null
@@ -547,6 +552,8 @@ export interface AppState {
   loadLocalAgentRuns: (projectId?: string) => Promise<LocalAgentRunSummary[]>
   loadLocalAgentThread: (projectId: string, threadId: string) => Promise<LocalAgentRunDetail[]>
   renameLocalAgentThread: (projectId: string, threadId: string, title: string) => Promise<{ ok: boolean; error?: string }>
+  loadLocalAgentArchivedThreads: (projectId?: string) => Promise<LocalAgentArchivedThread[]>
+  setLocalAgentThreadArchived: (projectId: string, threadId: string, archived: boolean) => Promise<{ ok: boolean; error?: string }>
   startLocalAgentRun: (request: LocalAgentStartRunRequest, options?: { loadThread?: boolean }) => Promise<LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string, runId: string) => Promise<boolean>
   steerLocalAgentRun: (projectId: string, runId: string, input: import('../../shared/localAgent/types').LocalAgentSteerInput) => Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>

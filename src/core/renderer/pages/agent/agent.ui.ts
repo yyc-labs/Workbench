@@ -1,5 +1,5 @@
 import type { LocalAgentCommandSuggestion } from '../../../shared/localAgent/commandRules'
-import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentRunStatus, LocalAgentRunSummary, LocalAgentThreadSummary, LocalAgentToolStatus } from '../../../shared/localAgent/types'
+import { type LocalAgentMessage, type LocalAgentRunDetail, type LocalAgentRunStatus, type LocalAgentRunSummary, type LocalAgentThreadSummary, type LocalAgentToolStatus, localAgentThreadArchiveKey } from '../../../shared/localAgent/types'
 
 export const EMPTY_LOCAL_AGENT_RUNS: LocalAgentRunSummary[] = []
 
@@ -145,8 +145,10 @@ export function localAgentRunsForThread(runs: LocalAgentRunSummary[], threadId: 
   return runs.filter((run) => localAgentThreadIdOf(run) === threadId).sort((a, b) => a.startedAt - b.startedAt)
 }
 
-/** 把 run 列表折叠成聊天列表：旧记录没有 threadId，就按 run.id 视为单轮聊天。 */
-export function groupLocalAgentThreads(runs: LocalAgentRunSummary[]): LocalAgentThreadSummary[] {
+/** 把 run 列表折叠成聊天列表：旧记录没有 threadId，就按 run.id 视为单轮聊天。
+ *  `archivedAtByKey` （key = localAgentArchivedKey）把归档时间挂到会话上，页面据此把已归档会话从列表里滤掉。
+ */
+export function groupLocalAgentThreads(runs: LocalAgentRunSummary[], archivedAtByKey?: ReadonlyMap<string, number>): LocalAgentThreadSummary[] {
   const byThread = new Map<string, LocalAgentRunSummary[]>()
   for (const run of runs) {
     const threadId = localAgentThreadIdOf(run)
@@ -177,6 +179,7 @@ export function groupLocalAgentThreads(runs: LocalAgentRunSummary[]): LocalAgent
       error: last.error,
       contextTokens: last.contextTokens ?? null,
       titleLocked: first.titleLocked === true,
+      archivedAt: archivedAtByKey?.get(localAgentThreadArchiveKey(last.projectId, threadId)) ?? null,
     })
   }
   return threads.sort((a, b) => b.updatedAt - a.updatedAt)

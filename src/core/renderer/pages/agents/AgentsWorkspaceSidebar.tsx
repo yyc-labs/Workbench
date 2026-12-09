@@ -1,14 +1,18 @@
-import { FolderOpen, Plus, Search, Settings, Sparkles, SquarePen } from 'lucide-react'
+import { FolderOpen, Pin, Plus, Search, Settings, Sparkles, SquarePen } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import { sortProjectsByRecency } from '../../../shared/terminals'
 import type { ProjectInfo } from '../../../shared/types'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
+import { AGENT_DEMO_ENTRY_VISIBLE } from '../../lib/agentDemo'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { AgentHistoryList } from '../agent/AgentHistoryList'
 import { AgentStatusIndicator } from '../agent/AgentStatusIndicator'
 import { localAgentStatusLabelKey } from '../agent/agent.ui'
+import { AgentsSidebarSectionResizer } from './AgentsSidebarSectionResizer'
+import { AGENTS_SIDEBAR_RECENT_HEIGHT_COMPACT_DEFAULT, AGENTS_SIDEBAR_RECENT_HEIGHT_DEFAULT } from './agentsSidebarRecentHeight'
+import { useAgentsSidebarRecentHeight } from './useAgentsSidebarRecentHeight'
 
 /** 项目展开后默认只列最近几个会话，避免一展开就把整栏顶高；其余收在「显示全部」里。 */
 const PROJECT_THREAD_PREVIEW_LIMIT = 6
@@ -24,6 +28,11 @@ type AgentsWorkspaceSidebarProps = {
   onNewChatInProject?: (projectId: string) => void
   /** 右键项目行：打开该项目在首页项目卡上的右键卡片（独立工作区窗口同样可用）。 */
   onProjectContextMenu?: (project: ProjectInfo, position: { x: number; y: number }) => void
+  /**
+   * 项目行悬浮的「置顶」按钮：与右键卡片里的「固定项目」是同一个状态（project.pinned），
+   * 置顶后按钮常显，一眼看出哪些项目被置顶，也能直接取消。
+   */
+  onToggleProjectPin?: (projectId: string) => void
   /** 右键会话行：卡片跟着会话所属项目走。 */
   onThreadContextMenu?: (thread: LocalAgentThreadSummary, position: { x: number; y: number }) => void
   onNewChat: () => void
@@ -33,7 +42,7 @@ type AgentsWorkspaceSidebarProps = {
   demoRunning?: boolean
   onOpenSettings: () => void
   onSearch?: () => void
-  /** 窄容器（折叠轨浮层卡片）里收紧「最近对话」高度，把空间让给项目列表。 */
+  /** 窄容器（折叠轨浮层卡片）：没拖过时「最近对话」用更矮的默认高度，把空间让给项目列表；拖拽逻辑与展开态一致。 */
   compactRecent?: boolean
 }
 
@@ -45,6 +54,7 @@ export function AgentsWorkspaceSidebar({
   selectedThreadId,
   onNewChatInProject,
   onProjectContextMenu,
+  onToggleProjectPin,
   onThreadContextMenu,
   onNewChat,
   onOpenThread,
@@ -97,6 +107,12 @@ export function AgentsWorkspaceSidebar({
   // 与「最近项目」卡片同一口径：按最近打开倒序；默认就平铺全部项目。
   const sortedProjects = useMemo(() => sortProjectsByRecency(projects), [projects])
   const recentThreads = useMemo(() => [...threads].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40), [threads])
+  // 「最近对话」区块高度可拖、可持久化；展开态与折叠轨浮层卡片共用同一条偏好记录，
+  // 只是没拖过时两者默认高度不同（卡片更矮，优先把空间让给项目列表）。
+  const recentResize = useAgentsSidebarRecentHeight({
+    defaultHeight: compactRecent ? AGENTS_SIDEBAR_RECENT_HEIGHT_COMPACT_DEFAULT : AGENTS_SIDEBAR_RECENT_HEIGHT_DEFAULT,
+  })
+  const recentList = <AgentHistoryList threads={recentThreads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} projectNameOf={projectNameOf} emptyText={t('localAgent.noChats')} onThreadContextMenu={onThreadContextMenu} />
 
   return (
     <aside className="flex h-full w-full min-w-0 flex-col bg-[color:var(--color-card)]/30 transition-colors hover:bg-[color:var(--color-card)]/60">
@@ -119,21 +135,25 @@ export function AgentsWorkspaceSidebar({
       </div>
 
       {isGlobal ? (
-        <div className="flex min-h-0 flex-1 flex-col px-2 pb-2">
-          <div className="shrink-0">
-            <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.recent')}</div>
-            <div className={`overflow-y-auto ${compactRecent ? 'max-h-[132px]' : 'max-h-[248px]'}`}>
-              <AgentHistoryList threads={recentThreads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} projectNameOf={projectNameOf} emptyText={t('localAgent.noChats')} onThreadContextMenu={onThreadContextMenu} />
-            </div>
+        <div ref={recentResize.bodyRef} className="flex min-h-0 flex-1 flex-col px-2 pb-2">
+          {/* 高度由用户拖拽决定（默认：折叠卡 132 / 展开 272），超出容器时由 hook 按容器高度钳制。 */}
+          <div className="flex min-h-0 shrink-0 flex-col" style={{ height: recentResize.height }}>
+            <div className="shrink-0 px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.recent')}</div>
+            <div className="min-h-0 flex-1 overflow-y-auto">{recentList}</div>
           </div>
 
-          <div className="mt-2 flex min-h-0 flex-1 flex-col">
+          <div className="mt-1.5 shrink-0">
+            <AgentsSidebarSectionResizer isResizing={recentResize.isResizing} label={t('localAgent.resizeRecentHint')} onStartResize={recentResize.startResize} onReset={recentResize.reset} />
+          </div>
+
+          <div className="mt-1 flex min-h-0 flex-1 flex-col">
             <div className="shrink-0 px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.projects')}</div>
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="flex flex-col gap-0.5">
                 {sortedProjects.map((project) => {
                   const selected = project.id === currentProjectId
                   const expanded = expandedProjects.has(project.id)
+                  const pinned = project.pinned === true
                   const projectThreads = threadsByProject.get(project.id) ?? []
                   const showAllThreads = fullThreadProjects.has(project.id)
                   // 「在跑」交给卡片闪光表达，不再额外点一个蓝点；只有等确认时才多一枚提醒环。
@@ -150,7 +170,7 @@ export function AgentsWorkspaceSidebar({
                           onProjectContextMenu(project, { x: event.clientX, y: event.clientY })
                         }}
                       >
-                        <button type="button" onClick={() => toggleProject(project.id)} aria-expanded={expanded} className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] py-1.5 pl-2 pr-8 text-left">
+                        <button type="button" onClick={() => toggleProject(project.id)} aria-expanded={expanded} className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] py-1.5 pl-2 pr-14 text-left">
                           <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
                           <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--color-foreground)]">{projectDisplayName(project)}</span>
                           {awaitingApproval ? (
@@ -159,23 +179,38 @@ export function AgentsWorkspaceSidebar({
                             </span>
                           ) : null}
                         </button>
-                        {onNewChatInProject ? (
-                          <Tooltip
-                            content={t('localAgent.newChat')}
-                            side="right"
-                            delayMs={80}
-                            className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 opacity-0 transition-opacity group-hover/project:pointer-events-auto group-hover/project:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100"
-                          >
-                            <button
-                              type="button"
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-                              aria-label={t('localAgent.newChat')}
-                              onClick={() => onNewChatInProject(project.id)}
+                        <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+                          {onToggleProjectPin ? (
+                            <Tooltip
+                              content={pinned ? t('common.unpinProject') : t('common.pinProject')}
+                              side="right"
+                              delayMs={80}
+                              className={`transition-opacity ${pinned ? 'opacity-100' : 'pointer-events-none opacity-0 group-hover/project:pointer-events-auto group-hover/project:opacity-100'} has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100`}
                             >
-                              <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
-                            </button>
-                          </Tooltip>
-                        ) : null}
+                              <button
+                                type="button"
+                                className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-[color:var(--color-accent)] ${pinned ? 'text-[color:var(--color-primary)]' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
+                                aria-label={pinned ? t('common.unpinProject') : t('common.pinProject')}
+                                aria-pressed={pinned}
+                                onClick={() => onToggleProjectPin(project.id)}
+                              >
+                                <Pin className={`h-3 w-3 ${pinned ? 'fill-current' : ''}`} strokeWidth={1.8} />
+                              </button>
+                            </Tooltip>
+                          ) : null}
+                          {onNewChatInProject ? (
+                            <Tooltip content={t('localAgent.newChat')} side="right" delayMs={80} className="pointer-events-none opacity-0 transition-opacity group-hover/project:pointer-events-auto group-hover/project:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100">
+                              <button
+                                type="button"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                                aria-label={t('localAgent.newChat')}
+                                onClick={() => onNewChatInProject(project.id)}
+                              >
+                                <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                              </button>
+                            </Tooltip>
+                          ) : null}
+                        </div>
                       </div>
                       {expanded ? (
                         <div className="mb-1 pl-5">
@@ -219,7 +254,7 @@ export function AgentsWorkspaceSidebar({
       )}
 
       <div className="border-t border-[color:var(--color-border)] p-2">
-        {isGlobal && onOpenDemo ? (
+        {AGENT_DEMO_ENTRY_VISIBLE && isGlobal && onOpenDemo ? (
           <button
             type="button"
             className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-2 text-left text-xs font-medium text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/60 hover:text-[color:var(--color-foreground)] disabled:cursor-not-allowed disabled:opacity-50"

@@ -20,7 +20,16 @@ import type {
   LocalAgentSubagentTranscript,
   LocalAgentUsageSummary,
 } from '../../../../shared/localAgent/types'
-import { DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD, DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN, DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, DEFAULT_LOCAL_AGENT_RETRY_CONFIG, DEFAULT_LOCAL_AGENT_RUN_TASK_TOOL_MODE, normalizeLocalAgentRetryConfig } from '../../../../shared/localAgent/types'
+import {
+  DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD,
+  DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
+  DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
+  DEFAULT_LOCAL_AGENT_RETRY_CONFIG,
+  DEFAULT_LOCAL_AGENT_RUN_TASK_TOOL_MODE,
+  DEFAULT_LOCAL_AGENT_SUBAGENT_MAX_STEPS,
+  DEFAULT_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS,
+  normalizeLocalAgentRetryConfig,
+} from '../../../../shared/localAgent/types'
 import { capabilityGroupKey, capabilityGroupToolSurface, resolveCapabilityGroup } from '../capability-group'
 import { resolveProjectShellTarget } from '../command-runner'
 import type { LocalAgentDiagnosticEntry } from '../diagnostics'
@@ -31,6 +40,7 @@ import { type LocalAgentSubagentRequest, type LocalAgentSubagentResult, runLocal
 import { createLocalAgentRunRepository } from '../run-repository'
 import { buildLocalAgentSubagentPrompt } from '../subagent-prompt'
 import { buildLocalAgentProjectContext, buildLocalAgentSystemPrompt } from '../system-prompt'
+import { createAgentImageBudget, type AgentImageBudget } from '../tools/image-tools'
 import type { OpenAiToolDefinition } from '../tools/specs'
 
 const MAX_PROMPT_CHARS = 20_000
@@ -184,6 +194,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         browserEnabled: request.browserEnabled === true,
         pageScript: request.browserPageScript === true,
         maxSubagentDepth: DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
+        subagentTimeoutMs: DEFAULT_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS,
+        subagentMaxSteps: DEFAULT_LOCAL_AGENT_SUBAGENT_MAX_STEPS,
         runTaskToolMode: DEFAULT_LOCAL_AGENT_RUN_TASK_TOOL_MODE,
       },
       maxImagesPerRun: request.maxImagesPerRun ?? DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
@@ -501,15 +513,15 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
 
     /** 主 Agent 用会话级浏览器 scope；子 Agent 传入自己的 scope，避免并行子代理互相导航同一个标签。 */
     const callAppToolFor =
-      (scope: { browserScopeId?: string; subagent?: boolean } = {}) =>
+      (scope: { browserScopeId?: string; subagent?: boolean } = {}, signal: AbortSignal = run.abort.signal) =>
       (name: string, args: Record<string, unknown>): Promise<LocalAgentAppToolResult> =>
         new Promise<LocalAgentAppToolResult>((resolve, reject) => {
-          if (run.abort.signal.aborted) {
+          if (signal.aborted) {
             reject(new Error('cancelled'))
             return
           }
           const onAbort = () => reject(new Error('cancelled'))
-          run.abort.signal.addEventListener('abort', onAbort, { once: true })
+          signal.addEventListener('abort', onAbort, { once: true })
           options
             .callAppTool(
               name,
@@ -520,27 +532,31 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
                 ...(scope.browserScopeId ? { browserScopeId: scope.browserScopeId } : {}),
                 ...(scope.subagent ? { subagent: true } : {}),
               },
-              run.abort.signal,
+              signal,
             )
             .then(resolve, reject)
-            .finally(() => run.abort.signal.removeEventListener('abort', onAbort))
+            .finally(() => signal.removeEventListener('abort', onAbort))
         })
     const callAppTool = callAppToolFor()
 
-    const runCommand = (input: { command: string; cwdAbsolute: string; timeoutSec: number }): Promise<LocalAgentRunCommandResult> =>
-      options.runCommand(
-        {
-          projectId,
-          projectPath,
-          runId,
-          command: input.command,
-          cwdAbsolute: input.cwdAbsolute,
-          timeoutSec: input.timeoutSec,
-          wslDistro: request.wslDistro,
-          preferredShell: request.preferredShell,
-        },
-        run.abort.signal,
-      )
+    /** 子 Agent 用自己的派生 signal：它自己超时就必须能停掉在跑的命令，而不是等父 run 被取消。 */
+    const runCommandFor =
+      (signal: AbortSignal) =>
+      (input: { command: string; cwdAbsolute: string; timeoutSec: number }): Promise<LocalAgentRunCommandResult> =>
+        options.runCommand(
+          {
+            projectId,
+            projectPath,
+            runId,
+            command: input.command,
+            cwdAbsolute: input.cwdAbsolute,
+            timeoutSec: input.timeoutSec,
+            wslDistro: request.wslDistro,
+            preferredShell: request.preferredShell,
+          },
+          signal,
+        )
+    const runCommand = runCommandFor(run.abort.signal)
 
     /** 改动/备份分配串行化：并行子 Agent 同时写盘时，seq 必须按落盘顺序分配。 */
     let changeTail: Promise<unknown> = Promise.resolve()
@@ -557,6 +573,12 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     let parentProjectContext = ''
 
     /**
+     * run 级图片额度账本：主 Agent 与它派生的子代理共用同一份，
+     * 子代理不能靠“新上下文”重置额度（否则「额度用尽就委派子代理看图」会无限递归）。
+     */
+    const runImageBudget: AgentImageBudget = createAgentImageBudget()
+
+    /**
      * 完整子 Agent：复用主循环与全部工具，独立上下文；只把最终报告与进度带回父 run。
      * 工具面/AGENTS/技能按“启动时当前设置”读取，因此不破坏父对话的冻结前缀。
      */
@@ -569,6 +591,26 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       const shellLabel = resolveProjectShellTarget(projectPath, request.wslDistro).useWsl ? 'bash (WSL)' : 'pwsh'
       const childModel = settings.subagentModel ?? request.model
       const allowSubagent = input.depth < settings.maxSubagentDepth
+      /**
+       * 子代理自己的取消闸：父 run 取消或父级子代理超时都会级联下来；自己的墙钟到点也只停自己，
+       * 父 run 拿到的是“超时 + 已有产出”，而不是无限 await。
+       */
+      const childAbort = new AbortController()
+      const abortChild = (): void => childAbort.abort()
+      const parentSignals = [input.signal, run.abort.signal].filter((signal): signal is AbortSignal => Boolean(signal))
+      for (const signal of parentSignals) {
+        if (signal.aborted) abortChild()
+        else signal.addEventListener('abort', abortChild, { once: true })
+      }
+      let timedOut = false
+      const timeoutMs = settings.subagentTimeoutMs > 0 ? settings.subagentTimeoutMs : 0
+      const timeoutTimer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              timedOut = true
+              childAbort.abort()
+            }, timeoutMs)
+          : null
       const childGroup = resolveCapabilityGroup({
         shellLabel,
         supportsVision: childModel.supportsVision === true,
@@ -596,6 +638,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       let transcriptPath: string | undefined
       let transcriptTimer: NodeJS.Timeout | null = null
       let transcriptChain: Promise<void> = Promise.resolve()
+      let childSteps = 0
       const flushTranscript = (): Promise<void> => {
         if (transcriptTimer) {
           clearTimeout(transcriptTimer)
@@ -605,6 +648,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         transcriptChain = transcriptChain
           .then(async () => {
             transcriptPath = await repository.saveSubagentTranscript(projectId, threadId, runId, snapshot)
+            // 轨迹文件一落盘就把路径回传父卡：界面据此在子代理运行中就读到实时过程，不用等结束。
+            if (transcriptPath) input.onProgress({ step: childSteps, transcriptPath })
           })
           .catch(() => undefined)
         return transcriptChain
@@ -616,7 +661,6 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           void flushTranscript()
         }, 500)
       }
-      let childSteps = 0
       let childUsage: LocalAgentUsageSummary | undefined
       let childAnswer = ''
       const childToolsForApprovals = buildDecisionTools({ callId: input.callId, goal: input.goal, depth: input.depth })
@@ -659,15 +703,17 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           tools: childTools.definitions,
           maxSubagentDepth: settings.maxSubagentDepth,
           subagentDepth: input.depth,
+          maxSteps: settings.subagentMaxSteps > 0 ? settings.subagentMaxSteps : undefined,
           runSubagent: (nested) => runChild(nested),
           skillsRoot: options.skillsRoot,
           systemPrompt: childSystemPrompt,
           projectContext: parentProjectContext,
           userPrompt: childPrompt,
           imageTokenEstimate: request.imageTokenEstimate,
+          imageBudget: runImageBudget,
           getMaxImagesPerRun: () => run.maxImagesPerRun,
           shellLabel,
-          signal: run.abort.signal,
+          signal: childAbort.signal,
           emitMessage: async (message) => {
             upsertTranscriptMessage(message)
           },
@@ -687,17 +733,24 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           prepareWrite: (value) => withChangeLock(() => prepareWrite(value)),
           localAgentStorageDir: options.localAgentDataRoot,
           askUser: childToolsForApprovals.askUser,
-          runCommand,
-          callAppTool: callAppToolFor({ browserScopeId: `${threadId}::sub::${input.callId}`, subagent: true }),
+          runCommand: runCommandFor(childAbort.signal),
+          callAppTool: callAppToolFor({ browserScopeId: `${threadId}::sub::${input.callId}`, subagent: true }, childAbort.signal),
           saveImageAttachment: async ({ id, mimeType, dataUrl }) => repository.saveThreadImageAttachment(projectId, threadId, { id, mimeType, dataUrl }),
           recordChange: async (change) => withChangeLock(() => recordChange({ ...change, subagent: { callId: input.callId, goal: input.goal, depth: input.depth } })),
         })
-        const aborted = run.abort.signal.aborted
-        status = aborted ? 'cancelled' : outcome === 'stalled' ? 'stalled' : 'success'
-        if (aborted) errorText = 'cancelled'
+        const cancelled = !timedOut && childAbort.signal.aborted
+        status = timedOut ? 'timeout' : cancelled ? 'cancelled' : outcome === 'stalled' ? 'stalled' : 'success'
+        if (status === 'timeout') errorText = `timed out after ${Math.round(timeoutMs / 1000)}s`
+        else if (status === 'cancelled') errorText = 'cancelled'
       } catch (error) {
-        status = run.abort.signal.aborted || errorMessage(error) === 'cancelled' ? 'cancelled' : 'failed'
-        errorText = status === 'cancelled' ? 'cancelled' : errorMessage(error)
+        const cancelled = !timedOut && (childAbort.signal.aborted || errorMessage(error) === 'cancelled')
+        status = timedOut ? 'timeout' : cancelled ? 'cancelled' : 'failed'
+        if (status === 'timeout') errorText = `timed out after ${Math.round(timeoutMs / 1000)}s`
+        else if (status === 'cancelled') errorText = 'cancelled'
+        else errorText = errorMessage(error)
+      } finally {
+        if (timeoutTimer) clearTimeout(timeoutTimer)
+        for (const signal of parentSignals) signal.removeEventListener('abort', abortChild)
       }
       transcript.status = status
       transcript.endedAt = Date.now()
@@ -707,6 +760,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         ok: status === 'success',
         status,
         answer: childAnswer,
+        ...(status === 'timeout' ? { code: 'SUBAGENT_TIMEOUT' } : {}),
         ...(errorText ? { error: errorText } : {}),
         steps: childSteps,
         ...(childUsage ? { usage: childUsage } : {}),
@@ -807,6 +861,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         userFiles: request.files,
         userContextNotes: request.contextNotes,
         imageTokenEstimate: request.imageTokenEstimate,
+        imageBudget: runImageBudget,
         getMaxImagesPerRun: () => run.maxImagesPerRun,
         shellLabel,
         priorMessages: request.priorMessages,
@@ -907,7 +962,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
     for (const run of active) {
       if (runtimeSettings) run.runtimeSettings = runtimeSettings
       if (images && Number.isFinite(images.maxPerRun)) {
-        run.maxImagesPerRun = Math.max(1, Math.trunc(images.maxPerRun))
+        // 0 = 不限张数，因此下限是 0 而不是 1。
+        run.maxImagesPerRun = Math.max(0, Math.trunc(images.maxPerRun))
         void repository.appendJournal(projectId, run.summary.id, 'run.image-limit', { maxImagesPerRun: run.maxImagesPerRun }).catch(() => undefined)
       }
       applyPolicyToRun(run, policy, retry)

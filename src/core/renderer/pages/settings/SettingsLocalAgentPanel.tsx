@@ -7,11 +7,15 @@ import {
   MAX_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE,
   MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
   MAX_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
+  MAX_LOCAL_AGENT_SUBAGENT_MAX_STEPS,
+  MAX_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS,
   MIN_LOCAL_AGENT_CONTEXT_WINDOW,
   MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS,
   MIN_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE,
   MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN,
   MIN_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
+  MIN_LOCAL_AGENT_SUBAGENT_MAX_STEPS,
+  MIN_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS,
 } from '../../../shared/localAgent/types'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ModalShell } from '../../components/ModalShell'
@@ -22,6 +26,7 @@ import { Slider } from '../../components/ui/slider'
 import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
+import { LocalAgentArchivedThreads } from './LocalAgentArchivedThreads'
 import { LocalAgentBrowserSettings } from './LocalAgentBrowserSettings'
 import { LocalAgentStorageSettings } from './LocalAgentStorageSettings'
 
@@ -102,6 +107,8 @@ export function SettingsLocalAgentPanel() {
   const [compressionThreshold, setCompressionThreshold] = useState(String(config.compression.thresholdPercent))
   const [maxGlobal, setMaxGlobal] = useState(String(config.maxGlobalConcurrentRuns))
   const [maxSubagentDepth, setMaxSubagentDepth] = useState(String(config.maxSubagentDepth))
+  const [subagentTimeoutMin, setSubagentTimeoutMin] = useState(String(Math.max(1, Math.round(config.subagentTimeoutMs / 60_000))))
+  const [subagentMaxSteps, setSubagentMaxSteps] = useState(String(config.subagentMaxSteps))
   const [imageTokens, setImageTokens] = useState(String(config.imageTokenEstimate))
   const [maxImagesPerMessage, setMaxImagesPerMessage] = useState(String(config.maxImagesPerMessage))
   const [maxImagesPerRun, setMaxImagesPerRun] = useState(String(config.maxImagesPerRun))
@@ -128,6 +135,14 @@ export function SettingsLocalAgentPanel() {
   useEffect(() => {
     setMaxSubagentDepth(String(config.maxSubagentDepth))
   }, [config.maxSubagentDepth])
+
+  useEffect(() => {
+    setSubagentTimeoutMin(String(Math.max(1, Math.round(config.subagentTimeoutMs / 60_000))))
+  }, [config.subagentTimeoutMs])
+
+  useEffect(() => {
+    setSubagentMaxSteps(String(config.subagentMaxSteps))
+  }, [config.subagentMaxSteps])
 
   useEffect(() => {
     setImageTokens(String(config.imageTokenEstimate))
@@ -301,6 +316,23 @@ export function SettingsLocalAgentPanel() {
     if (value !== config.maxSubagentDepth) await persist({ ...config, maxSubagentDepth: value })
   }
 
+  /** 界面按分钟编辑，落盘统一用毫秒；秒级下限同样按分钟取整后再夹回合法区间。 */
+  const commitSubagentTimeout = async () => {
+    const minutes = Math.trunc(Number(subagentTimeoutMin) || Math.round(config.subagentTimeoutMs / 60_000))
+    const ms = Math.min(MAX_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS, Math.max(MIN_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS, minutes * 60_000))
+    setSubagentTimeoutMin(String(Math.max(1, Math.round(ms / 60_000))))
+    if (ms !== config.subagentTimeoutMs) await persist({ ...config, subagentTimeoutMs: ms })
+  }
+
+  /** 0 = 不做轮次限制（子 Agent 仍受无进展护栏与墙钟预算约束）；清空输入不当作 0，而是回填当前值。 */
+  const commitSubagentMaxSteps = async () => {
+    const parsed = Number(subagentMaxSteps)
+    const next = subagentMaxSteps.trim() !== '' && Number.isFinite(parsed) ? Math.trunc(parsed) : config.subagentMaxSteps
+    const value = Math.min(MAX_LOCAL_AGENT_SUBAGENT_MAX_STEPS, Math.max(MIN_LOCAL_AGENT_SUBAGENT_MAX_STEPS, next))
+    setSubagentMaxSteps(String(value))
+    if (value !== config.subagentMaxSteps) await persist({ ...config, subagentMaxSteps: value })
+  }
+
   const commitImageTokens = async () => {
     const value = Math.min(8_000, Math.max(100, Math.trunc(Number(imageTokens) || config.imageTokenEstimate)))
     setImageTokens(String(value))
@@ -314,7 +346,10 @@ export function SettingsLocalAgentPanel() {
   }
 
   const commitMaxImagesPerRun = async () => {
-    const value = Math.min(MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN, Math.max(MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN, Math.trunc(Number(maxImagesPerRun) || config.maxImagesPerRun)))
+    // 0 = 不限张数：不能用 `Number(x) || fallback`，否则 0 会被当成空值。
+    const parsed = Number(maxImagesPerRun)
+    const next = maxImagesPerRun.trim() !== '' && Number.isFinite(parsed) ? Math.trunc(parsed) : config.maxImagesPerRun
+    const value = Math.min(MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN, Math.max(MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN, next))
     setMaxImagesPerRun(String(value))
     if (value !== config.maxImagesPerRun) await persist({ ...config, maxImagesPerRun: value })
   }
@@ -653,6 +688,46 @@ export function SettingsLocalAgentPanel() {
             />
             <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.maxSubagentDepthHint')}</span>
           </label>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.subagentTimeout')}</span>
+            <Input
+              type="number"
+              min={Math.max(1, Math.round(MIN_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS / 60_000))}
+              max={Math.round(MAX_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS / 60_000)}
+              value={subagentTimeoutMin}
+              onChange={(event) => setSubagentTimeoutMin(event.target.value)}
+              onBlur={() => {
+                void commitSubagentTimeout()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitSubagentTimeout()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.subagentTimeoutHint')}</span>
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.subagentMaxSteps')}</span>
+            <Input
+              type="number"
+              min={MIN_LOCAL_AGENT_SUBAGENT_MAX_STEPS}
+              max={MAX_LOCAL_AGENT_SUBAGENT_MAX_STEPS}
+              value={subagentMaxSteps}
+              onChange={(event) => setSubagentMaxSteps(event.target.value)}
+              onBlur={() => {
+                void commitSubagentMaxSteps()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitSubagentMaxSteps()
+                }
+              }}
+            />
+            <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.subagentMaxStepsHint')}</span>
+          </label>
           <div>
             <span className="mb-1.5 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.subagentModel')}</span>
             <Select
@@ -834,6 +909,8 @@ export function SettingsLocalAgentPanel() {
       </section>
 
       <LocalAgentBrowserSettings config={config} onPersist={persist} />
+
+      <LocalAgentArchivedThreads />
 
       <LocalAgentStorageSettings config={config} onPersist={persist} />
 

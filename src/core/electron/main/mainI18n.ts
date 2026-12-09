@@ -103,6 +103,10 @@ const mainMessages = {
       subagent: {
         finished: 'Sub-agent finished in {steps} step(s)',
         failed: 'Sub-agent failed',
+        timeout: 'The sub-agent ran out of its time budget and was stopped. Its partial answer was handed back to the main agent.',
+      },
+      image: {
+        budgetExhausted: 'The image budget for this run is used up (the budget is shared with sub-agents, so delegating will not add more). Attach the remaining images to your next message, or raise "images per run" in the local agent settings.',
       },
       model: {
         fallback: 'The primary model failed. Switched to {model} for the rest of this run.',
@@ -116,6 +120,7 @@ const mainMessages = {
         nudgePlan: 'Your published plan still has unfinished items: {items}. Continue with them or update the plan to match reality.',
         planOpenExit: 'The run finished but {count} plan item(s) are still open. Ask the agent to continue, or adjust the plan.',
         repeatHint: 'The agent repeated the same read/search call {times} times. This is only a notice — the run continues; interrupt it or add a more specific instruction if this is unintended.',
+        stepBudget: 'You have used up the round budget of this sub-agent ({steps} rounds). Tools are now unavailable: write the final report with what you already found, and say what is still unverified.',
       },
       threadTitle: {
         reminder: 'You have not named this conversation yet. Call app_set_thread_title once with a short title for the user goal (noun phrase, same language as the user, at most 30 characters), then continue. Do not call it again later in this conversation.',
@@ -248,6 +253,10 @@ const mainMessages = {
       subagent: {
         finished: '子代理完成，共 {steps} 步',
         failed: '子代理失败',
+        timeout: '子代理超出单次时限，已中止并把已有产出交回主 Agent。',
+      },
+      image: {
+        budgetExhausted: '本轮图片额度已用尽（额度由主 Agent 与子代理共用，再委派子代理也不会多出额度）。请把剩余图片附在下一条消息里，或在本地 Agent 设置里调高「每轮 read_image 图片数」。',
       },
       model: {
         fallback: '主模型请求失败，本次运行改用 {model} 继续。',
@@ -260,6 +269,7 @@ const mainMessages = {
         nudgePlan: '你发布的计划还有未完成项：{items}。请继续执行，或更新计划以反映实际变化。',
         planOpenExit: '运行已结束，但计划还有 {count} 项未完成。可以让它继续，或调整计划。',
         repeatHint: 'Agent 已连续 {times} 次用相同参数执行同一个读取/搜索操作。这里只做提示，不打断运行；如果不需要，可以停止或补充更具体的指示。',
+        stepBudget: '本子代理的轮次上限（{steps} 轮）已用完，工具不再可用：请用已经查到的内容写最终报告，并说清还有哪些没能验证。',
       },
       threadTitle: {
         reminder: '你还没有给这个会话命名。请先用 app_set_thread_title 按用户目标起一个简短标题（名词短语、与用户同语言、不超过 30 字），然后继续；本会话之后不要再调用。',

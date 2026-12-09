@@ -370,6 +370,10 @@ export interface LocalAgentElectronApi {
   listLocalAgentRuns: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentRunSummary[]>
   getLocalAgentThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentRunDetail[]>
   renameLocalAgentThread: (projectId: string, threadId: string, title: string) => Promise<{ ok: boolean; error?: string }>
+  /** 已归档会话：侧栏过滤与设置页「归档对话」共用同一份索引。 */
+  listLocalAgentArchivedThreads: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentArchivedThread[]>
+  /** 归档 / 恢复会话：只改归档索引，不动会话正文。 */
+  setLocalAgentThreadArchived: (projectId: string, threadId: string, archived: boolean) => Promise<{ ok: boolean; error?: string }>
   getLocalAgentRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentRunContextView>
   getLocalAgentStoragePaths: (projectId: string, threadId: string | null) => Promise<import('./localAgent/types').LocalAgentStoragePaths>
   getLocalAgentStorageInfo: () => Promise<import('./localAgent/types').LocalAgentStorageInfo>

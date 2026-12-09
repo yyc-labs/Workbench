@@ -8,6 +8,13 @@ export const DEMO_THREAD_ID = 'demo-thread'
 export const DEMO_QUEUE_PROJECT_ID = 'agent-demo'
 export const AGENT_DEMO_QUEUE_KEY = `${DEMO_QUEUE_PROJECT_ID}:${DEMO_THREAD_ID}`
 
+/**
+ * 工具调用演示入口是否对外展示。
+ * 当前产品上不需要这个演示，统一隐藏侧栏与折叠轨上的入口；实现本体保留可用，
+ * 需要恢复时把它改回 true 即可，无需改动页面代码。
+ */
+export const AGENT_DEMO_ENTRY_VISIBLE = false
+
 export function isDemoApproval(request: ApprovalRequest): boolean {
   return request.context?.threadId === DEMO_THREAD_ID
 }

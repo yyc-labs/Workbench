@@ -6,7 +6,7 @@ import { isValidCommandRulePattern, type LocalAgentCommandRule, suggestCommandRu
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
 import { isTerminalLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
-import { MAX_AGENT_CONTEXT_NOTES } from '../../../shared/localAgent/types'
+import { localAgentThreadArchiveKey, MAX_AGENT_CONTEXT_NOTES } from '../../../shared/localAgent/types'
 import type { RequirementSummary } from '../../../shared/types/requirement'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { ApprovalCard } from '../../components/approval/ApprovalCard'
@@ -22,7 +22,7 @@ import { toast } from '../../components/ui/toast'
 import { agentComposerDraftKey, useAgentComposerDraft } from '../../hooks/useAgentDraft'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useI18n } from '../../i18n'
-import { AGENT_DEMO_QUEUE_KEY, DEMO_QUEUE_PROJECT_ID, DEMO_THREAD_ID, isDemoApproval } from '../../lib/agentDemo'
+import { AGENT_DEMO_ENTRY_VISIBLE, AGENT_DEMO_QUEUE_KEY, DEMO_QUEUE_PROJECT_ID, DEMO_THREAD_ID, isDemoApproval } from '../../lib/agentDemo'
 import { AGENT_RAIL_OPEN_BROWSER_EVENT, openBrowserInAgentRail } from '../../lib/browserPanelEvents'
 import { BROWSER_CONTEXT_NOTES_EVENT, appendAnnotationsToContextNote, browserTabIdFromContextNote, browserUrlFromContextNote, consumePendingContextNotes, readBrowserContextNotes } from '../../lib/browserAnnotationContext'
 import { browserPanelTabGroup } from '../../lib/browserPanelModel'
@@ -53,6 +53,7 @@ import { AgentRunStatsDialog } from './AgentRunStatsDialog'
 import { AgentSendQueue } from './AgentSendQueue'
 import { AgentSettingsPane } from './AgentSettingsPane'
 import { AgentStatusPill } from './AgentStatusPill'
+import { AgentThreadContextMenu } from './AgentThreadContextMenu'
 import type { AgentTurnTimelineItem } from './AgentTurnTimeline'
 import type { AgentWorkspaceFilesFocusRequest } from './AgentWorkspaceFilesRail'
 import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
@@ -142,6 +143,11 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const compressProgress = useAppStore((s) => s.localAgentCompressProgress)
   const undoRun = useAppStore((s) => s.undoLocalAgentRun)
   const renameThread = useAppStore((s) => s.renameLocalAgentThread)
+  const archivedThreads = useAppStore((s) => s.localAgentArchivedThreads, shallow)
+  const archivedLoaded = useAppStore((s) => s.localAgentArchivedLoaded)
+  const loadArchivedThreads = useAppStore((s) => s.loadLocalAgentArchivedThreads)
+  const setThreadArchived = useAppStore((s) => s.setLocalAgentThreadArchived)
+  const toggleProjectPin = useAppStore((s) => s.togglePin)
   const clearThread = useAppStore((s) => s.clearLocalAgentThread)
   const shellPoolSlots = useAppStore((s) => s.shellPoolSlots)
   // 演示会话放在 store：切换路由/页面卸载时继续跑，审批和系统通知照常触发。
@@ -193,6 +199,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [compressingContext, setCompressingContext] = useState(false)
   // 项目右键卡片：对话区域取当前会话所属项目，独立工作区侧栏取被右键的那一行。
   const [projectMenu, setProjectMenu] = useState<{ project: SessionProjectContextTarget; position: { x: number; y: number } } | null>(null)
+  // 会话行右键菜单：归档/恢复，卡片跟着被右键的会话走。
+  const [threadMenu, setThreadMenu] = useState<{ thread: LocalAgentThreadSummary; position: { x: number; y: number } } | null>(null)
   // 输入框附件点击 → 右 rail 聚焦（文件预览 / 文件夹树内高亮），折叠时同时展开 rail。
   const [filesFocusRequest, setFilesFocusRequest] = useState<AgentWorkspaceFilesFocusRequest | null>(null)
   const [railExpandToken, setRailExpandToken] = useState(0)
@@ -262,15 +270,19 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   }
 
   const runs = isGlobal ? allProjectRuns : perProjectRuns
-  const threads = useMemo(() => groupLocalAgentThreads(runs), [runs])
+  // 归档索引按 `projectId + threadId` 映射：会话摘要带上 archivedAt 后，页面只过滤一次就能同时作用于
+  // 最近对话、项目展开列表与搜索结果。
+  const archivedAtByKey = useMemo(() => new Map(archivedThreads.map((item) => [localAgentThreadArchiveKey(item.projectId, item.threadId), item.archivedAt])), [archivedThreads])
+  const threads = useMemo(() => groupLocalAgentThreads(runs, archivedAtByKey), [runs, archivedAtByKey])
+  const visibleThreads = useMemo(() => threads.filter((thread) => !thread.archivedAt), [threads])
   const filteredThreads = useMemo(() => {
     const keyword = query.trim().toLowerCase()
-    if (!keyword) return threads
-    return threads.filter((thread) => {
+    if (!keyword) return visibleThreads
+    return visibleThreads.filter((thread) => {
       const project = projectById.get(thread.projectId)
       return `${thread.title} ${thread.modelName} ${thread.model} ${project ? projectDisplayName(project) : ''} ${thread.projectPath}`.toLowerCase().includes(keyword)
     })
-  }, [threads, query, projectById])
+  }, [visibleThreads, query, projectById])
 
   const activeThreadSummary = activeThread ? (threads.find((thread) => thread.id === activeThread.threadId && thread.projectId === activeThread.projectId) ?? null) : null
   const expectedKey = activeThread ? localAgentThreadKey(activeThread.projectId, activeThread.threadId) : null
@@ -446,6 +458,11 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     void loadConfig()
   }, [loadConfig])
 
+  // 归档索引与列表同批拉：恢复上次打开的会话前先知道哪些已被归档，避免已归档会话被复活一下。
+  useEffect(() => {
+    void loadArchivedThreads().catch(() => undefined)
+  }, [loadArchivedThreads])
+
   // 项目页：项目由路由固定，切项目即重置会话并重拉列表；全局页：进页加载全部会话。
   // runsLoaded 标记本轮列表拉取结束，决定何时尝试恢复上次打开的会话。
   useEffect(() => {
@@ -518,7 +535,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   // 恢复上次打开的会话：列表拉完只尝试一次；会话已不存在就清掉记录，留在新建态。
   // 放在审批自动打开之前声明，保证审批目标优先（同一提交里后执行的 setActiveThread 胜出）。
   useEffect(() => {
-    if (threadMemoryHydrated || !runsLoaded) return
+    if (threadMemoryHydrated || !runsLoaded || !archivedLoaded) return
     // 演示会话不进记忆，等退出演示后再恢复。
     if (isGlobal && demoDetail) return
     setThreadMemoryHydrated(true)
@@ -526,7 +543,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     if (isGlobal) {
       const stored = readStoredGlobalThread()
       if (!stored) return
-      const exists = threads.some((thread) => thread.projectId === stored.projectId && thread.id === stored.threadId)
+      const exists = visibleThreads.some((thread) => thread.projectId === stored.projectId && thread.id === stored.threadId)
       if (!exists) {
         clearStoredGlobalThread()
         return
@@ -538,12 +555,12 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     if (!fixedProjectId) return
     const storedThreadId = readStoredProjectThreadId(fixedProjectId)
     if (!storedThreadId) return
-    if (!threads.some((thread) => thread.id === storedThreadId)) {
+    if (!visibleThreads.some((thread) => thread.id === storedThreadId)) {
       clearStoredProjectThreadId(fixedProjectId)
       return
     }
     setActiveThread({ projectId: fixedProjectId, threadId: storedThreadId })
-  }, [threadMemoryHydrated, runsLoaded, isGlobal, fixedProjectId, activeThread, threads, demoDetail])
+  }, [threadMemoryHydrated, runsLoaded, archivedLoaded, isGlobal, fixedProjectId, activeThread, visibleThreads, demoDetail])
 
   // 会话选择落盘：下次进入原样恢复；新建对话（无选中会话）时清掉记录。
   useEffect(() => {
@@ -563,9 +580,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   // 项目页：进页若该项目有挂起审批，直接打开对应聊天，避免 toast 跳转后看不到审批卡。
   useEffect(() => {
     if (isGlobal || activeThread || !fixedProjectId) return
-    const pendingThreadId = approvalRequests.find((request) => request.context?.projectId === fixedProjectId && request.context?.threadId && threads.some((thread) => thread.id === request.context?.threadId))?.context?.threadId
+    const pendingThreadId = approvalRequests.find((request) => request.context?.projectId === fixedProjectId && request.context?.threadId && visibleThreads.some((thread) => thread.id === request.context?.threadId))?.context?.threadId
     if (pendingThreadId) setActiveThread({ projectId: fixedProjectId, threadId: pendingThreadId })
-  }, [isGlobal, approvalRequests, activeThread, fixedProjectId, threads])
+  }, [isGlobal, approvalRequests, activeThread, fixedProjectId, visibleThreads])
 
   // 需求 rail 与需求页同源：按当前项目拉列表，文件被外部写入后刷新。
   useAgentRequirements(chatProjectId || null)
@@ -893,15 +910,25 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     [activeThread, renameThread, t],
   )
 
-  // 侧栏会话行右键：项目行与会话行共用同一张卡片，会话行取该会话所属项目。
-  const handleSidebarThreadContextMenu = useCallback(
-    (thread: LocalAgentThreadSummary, position: { x: number; y: number }) => {
-      const project = projectById.get(thread.projectId)
-      if (!project) return
-      setProjectMenu({ project, position })
+  /** 归档/恢复会话：只动归档索引，成功后侧栏与搜索里立刻不再列出它（归档）或重新出现（恢复）。 */
+  const handleSetThreadArchived = useCallback(
+    async (thread: LocalAgentThreadSummary, archived: boolean) => {
+      const result = await setThreadArchived(thread.projectId, thread.id, archived)
+      if (!result.ok) {
+        toast.error(result.error === 'thread-running' ? t('localAgent.archive.running') : t('localAgent.archive.failed'))
+        return
+      }
+      toast.success(archived ? t('localAgent.archive.done') : t('localAgent.archive.restored'))
+      // 归档的正是当前会话：对话区回到新建态，免得列表里已经没了它还留着正文。
+      if (archived && activeThread?.projectId === thread.projectId && activeThread.threadId === thread.id) handleNewChat()
     },
-    [projectById],
+    [activeThread, handleNewChat, setThreadArchived, t],
   )
+
+  // 侧栏会话行右键：只给会话自身的动作（归档/恢复）；项目动作仍走项目行右键卡片。
+  const handleSidebarThreadContextMenu = useCallback((thread: LocalAgentThreadSummary, position: { x: number; y: number }) => {
+    setThreadMenu({ thread, position })
+  }, [])
 
   /** 右 rail 聚焦：文件直接预览（带行号时定位到该行），文件夹在树里展开并定位高亮。 */
   const focusRailFile = useCallback(
@@ -1197,9 +1224,11 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         <SidebarRailItem label={t('localAgent.search')} onClick={focusSearch}>
           <Search className="h-4 w-4" strokeWidth={1.8} />
         </SidebarRailItem>
-        <SidebarRailItem label={demoDetail ? t('localAgent.demo.append') : t('localAgent.demo.entry')} onClick={startDemo}>
-          <Sparkles className="h-4 w-4" strokeWidth={1.8} />
-        </SidebarRailItem>
+        {AGENT_DEMO_ENTRY_VISIBLE ? (
+          <SidebarRailItem label={demoDetail ? t('localAgent.demo.append') : t('localAgent.demo.entry')} onClick={startDemo}>
+            <Sparkles className="h-4 w-4" strokeWidth={1.8} />
+          </SidebarRailItem>
+        ) : null}
         <SidebarRailItem label={t('localAgent.settingsLabel')} onClick={openAgentSettings}>
           <Settings className="h-4 w-4" strokeWidth={1.8} />
         </SidebarRailItem>
@@ -1228,6 +1257,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             compactRecent={leftRailCollapsed}
             onNewChatInProject={handleNewChatInProject}
             onProjectContextMenu={handleSidebarProjectContextMenu}
+            onToggleProjectPin={toggleProjectPin}
             onThreadContextMenu={handleSidebarThreadContextMenu}
             onNewChat={handleNewChat}
             onOpenThread={handleSelectThread}
@@ -1238,7 +1268,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             onSearch={focusSearch}
           />
         ) : (
-          <AgentsWorkspaceSidebar mode="project" threads={threads} selectedThreadId={activeThread?.threadId ?? null} onNewChat={handleNewChat} onOpenThread={handleSelectThread} onOpenSettings={openAgentSettings} onThreadContextMenu={handleSidebarThreadContextMenu} />
+          <AgentsWorkspaceSidebar mode="project" threads={visibleThreads} selectedThreadId={activeThread?.threadId ?? null} onNewChat={handleNewChat} onOpenThread={handleSelectThread} onOpenSettings={openAgentSettings} onThreadContextMenu={handleSidebarThreadContextMenu} />
         )}
       </AgentWorkspaceSidebarFrame>
 
@@ -1483,6 +1513,21 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         ackToken={latestTurn?.summary.id.slice(0, 8)}
         busy={undoBusy}
       />
+      {threadMenu ? (
+        <AgentThreadContextMenu
+          x={threadMenu.position.x}
+          y={threadMenu.position.y}
+          thread={threadMenu.thread}
+          archived={Boolean(threadMenu.thread.archivedAt)}
+          onClose={() => setThreadMenu(null)}
+          onArchive={() => {
+            void handleSetThreadArchived(threadMenu.thread, true)
+          }}
+          onRestore={() => {
+            void handleSetThreadArchived(threadMenu.thread, false)
+          }}
+        />
+      ) : null}
       {projectMenu ? (
         <SessionProjectContextMenu
           project={projectMenu.project}

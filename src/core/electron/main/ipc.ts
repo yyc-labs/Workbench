@@ -32,6 +32,8 @@ export const IPC = {
   LOCAL_AGENT_LIST_RUNS: 'local-agent:list-runs',
   LOCAL_AGENT_GET_THREAD: 'local-agent:get-thread',
   LOCAL_AGENT_RENAME_THREAD: 'local-agent:rename-thread',
+  LOCAL_AGENT_LIST_ARCHIVED_THREADS: 'local-agent:list-archived-threads',
+  LOCAL_AGENT_SET_THREAD_ARCHIVED: 'local-agent:set-thread-archived',
   LOCAL_AGENT_GET_RUN_CONTEXT: 'local-agent:get-run-context',
   LOCAL_AGENT_STORAGE_PATHS: 'local-agent:storage-paths',
   LOCAL_AGENT_STORAGE_INFO: 'local-agent:storage-info',

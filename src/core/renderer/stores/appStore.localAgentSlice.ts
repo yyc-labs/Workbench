@@ -8,6 +8,8 @@ export type LocalAgentSlice = Pick<
   | 'localAgentConfig'
   | 'localAgentRuns'
   | 'localAgentRunsByProjectId'
+  | 'localAgentArchivedThreads'
+  | 'localAgentArchivedLoaded'
   | 'localAgentThreadTurns'
   | 'localAgentThreadKey'
   | 'localAgentBusyProjectId'
@@ -31,6 +33,8 @@ export type LocalAgentSlice = Pick<
   | 'loadLocalAgentRuns'
   | 'loadLocalAgentThread'
   | 'renameLocalAgentThread'
+  | 'loadLocalAgentArchivedThreads'
+  | 'setLocalAgentThreadArchived'
   | 'startLocalAgentRun'
   | 'cancelLocalAgentRun'
   | 'steerLocalAgentRun'
@@ -179,6 +183,8 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
   localAgentConfig: normalizeLocalAgentConfig(undefined),
   localAgentRuns: [],
   localAgentRunsByProjectId: {},
+  localAgentArchivedThreads: [],
+  localAgentArchivedLoaded: false,
   localAgentThreadTurns: [],
   localAgentThreadKey: null,
   localAgentBusyProjectId: null,
@@ -235,6 +241,32 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
         .loadLocalAgentRuns(projectId)
         .catch(() => undefined)
     }
+    return result
+  },
+
+  /** 归档索引：锚点仍以主进程磁盘为准，成功后回写 store 并标记已拉取。 */
+  loadLocalAgentArchivedThreads: async (projectId) => {
+    try {
+      const archived = await window.electronAPI.listLocalAgentArchivedThreads(projectId)
+      set({ localAgentArchivedThreads: archived, localAgentArchivedLoaded: true })
+      return archived
+    } catch {
+      // 索引读失败不应把「恢复上次会话」永久卡在未就绪：按没有归档处理。
+      set({ localAgentArchivedLoaded: true })
+      return []
+    }
+  },
+
+  /**
+   * 归档/恢复会话：只动归档索引。归档成功后顺便重拉会话列表，
+   * 让页面其它入口（项目展开列表、搜索结果）也立刻看不见它。
+   */
+  setLocalAgentThreadArchived: async (projectId, threadId, archived) => {
+    const result = await window.electronAPI.setLocalAgentThreadArchived(projectId, threadId, archived)
+    if (!result.ok) return result
+    await get()
+      .loadLocalAgentArchivedThreads()
+      .catch(() => undefined)
     return result
   },
 

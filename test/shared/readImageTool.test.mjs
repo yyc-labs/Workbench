@@ -6,7 +6,7 @@ import test from 'node:test'
 
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { readImage, MAX_IMAGES_PER_RUN } = loadTsModule('src/core/electron/main/local-agent/tools/image-tools.ts')
+const { readImage, MAX_IMAGES_PER_RUN, MIN_IMAGE_TOTAL_BYTES, MAX_IMAGE_TOTAL_BYTES, resolveImageTotalBytes } = loadTsModule('src/core/electron/main/local-agent/tools/image-tools.ts')
 
 function pngHeader(width = 8, height = 6) {
   const buffer = Buffer.alloc(33)
@@ -37,12 +37,16 @@ async function makeProject() {
   return root
 }
 
+function makeBudget(usedCount = 0, usedBytes = 0) {
+  return { usedCount, usedBytes, screenshotCount: 0, screenshotBytes: 0 }
+}
+
 function makeAccess(overrides = {}) {
   const saved = []
   const access = {
     injectedHashes: new Set(),
-    usedCount: 0,
-    usedBytes: 0,
+    droppedHashes: new Set(),
+    budget: makeBudget(),
     supportsVision: true,
     save: async (input) => {
       saved.push(input)
@@ -71,8 +75,8 @@ test('reads a project image, saves it and returns a path-only image reference', 
     assert.equal(result.image.label, 'logo.png')
     assert.equal(result.image.mimeType, 'image/png')
     assert.equal(saved.length, 1)
-    assert.equal(access.usedCount, 1)
-    assert.equal(access.usedBytes, 1_000)
+    assert.equal(access.budget.usedCount, 1)
+    assert.equal(access.budget.usedBytes, 1_000)
     assert.equal(access.injectedHashes.size, 1)
     assert.ok(!JSON.stringify(result.data).includes('base64'), 'tool result must not carry image bytes')
   } finally {
@@ -88,8 +92,9 @@ test('duplicate reads are deduplicated without consuming budget', async () => {
     await readImage(root, { path: 'logo.png' }, context)
     const again = await readImage(root, { path: 'logo.png' }, context)
     assert.equal(again.data.duplicate, true)
+    assert.equal(again.data.inContext, true)
     assert.equal(saved.length, 1)
-    assert.equal(access.usedCount, 1)
+    assert.equal(access.budget.usedCount, 1)
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
@@ -98,11 +103,35 @@ test('duplicate reads are deduplicated without consuming budget', async () => {
 test('enforces the per-run image budget', async () => {
   const root = await makeProject()
   try {
-    const { access } = makeAccess({ usedCount: MAX_IMAGES_PER_RUN })
+    const { access } = makeAccess({ budget: makeBudget(MAX_IMAGES_PER_RUN) })
     await assert.rejects(
       () => readImage(root, { path: 'logo.png' }, makeContext(access)),
       (error) => {
         assert.equal(error.code, 'REJECTED')
+        assert.equal(error.data.budget, 'image')
+        return true
+      },
+    )
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a shared budget blocks a sub-agent loop once the run tree is out of images', async () => {
+  const root = await makeProject()
+  try {
+    const shared = makeBudget()
+    const parent = makeAccess({ budget: shared })
+    const parentResult = await readImage(root, { path: 'logo.png' }, makeContext(parent.access))
+    assert.equal(parentResult.ok, true)
+    // 子代理是独立上下文（去重集合独立），但额度账本与父 run 共用：额度用尽后立刻拒绝，而不是重新计 1/6。
+    const child = makeAccess({ budget: shared, getMaxImagesPerRun: () => 1 })
+    assert.equal(child.access.injectedHashes.size, 0)
+    await assert.rejects(
+      () => readImage(root, { path: 'logo.png' }, makeContext(child.access)),
+      (error) => {
+        assert.equal(error.code, 'REJECTED')
+        assert.equal(error.data.budget, 'image')
         return true
       },
     )
@@ -114,7 +143,7 @@ test('enforces the per-run image budget', async () => {
 test('honors the runtime image budget getter', async () => {
   const root = await makeProject()
   try {
-    const blocked = makeAccess({ usedCount: 2, getMaxImagesPerRun: () => 2 })
+    const blocked = makeAccess({ budget: makeBudget(2), getMaxImagesPerRun: () => 2 })
     await assert.rejects(
       () => readImage(root, { path: 'logo.png' }, makeContext(blocked.access)),
       (error) => {
@@ -122,10 +151,10 @@ test('honors the runtime image budget getter', async () => {
         return true
       },
     )
-    const allowed = makeAccess({ usedCount: 2, getMaxImagesPerRun: () => 3 })
+    const allowed = makeAccess({ budget: makeBudget(2), getMaxImagesPerRun: () => 3 })
     const result = await readImage(root, { path: 'logo.png' }, makeContext(allowed.access))
     assert.equal(result.ok, true)
-    assert.equal(allowed.access.usedCount, 3)
+    assert.equal(allowed.access.budget.usedCount, 3)
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
@@ -218,5 +247,67 @@ test('symlink escaping the project root is rejected', async (t) => {
   } finally {
     await fs.rm(root, { recursive: true, force: true })
     await fs.rm(outside, { recursive: true, force: true })
+  }
+})
+
+test('the per-run byte budget scales with the image count limit', () => {
+  // 每张按 2MB 估算：6 张 → 12MB；100 张（以及 0 = 不限张数）落到 64MB 绝对上限。
+  assert.equal(resolveImageTotalBytes(1), MIN_IMAGE_TOTAL_BYTES)
+  assert.equal(resolveImageTotalBytes(6), 12 * 1024 * 1024)
+  assert.equal(resolveImageTotalBytes(100), MAX_IMAGE_TOTAL_BYTES)
+  assert.equal(resolveImageTotalBytes(0), MAX_IMAGE_TOTAL_BYTES)
+  assert.equal(resolveImageTotalBytes(-5), MAX_IMAGE_TOTAL_BYTES)
+  assert.equal(resolveImageTotalBytes(Number.NaN), MAX_IMAGE_TOTAL_BYTES)
+})
+
+test('0 disables the image count limit', async () => {
+  const root = await makeProject()
+  try {
+    const { access } = makeAccess({ budget: makeBudget(MAX_IMAGES_PER_RUN + 5), getMaxImagesPerRun: () => 0 })
+    const result = await readImage(root, { path: 'logo.png' }, makeContext(access))
+    assert.equal(result.ok, true)
+    assert.equal(access.budget.usedCount, MAX_IMAGES_PER_RUN + 6)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the byte budget still stops reads when the image count is unlimited', async () => {
+  const root = await makeProject()
+  try {
+    const { access } = makeAccess({ budget: makeBudget(500, MAX_IMAGE_TOTAL_BYTES - 500), getMaxImagesPerRun: () => 0 })
+    await assert.rejects(
+      () => readImage(root, { path: 'logo.png' }, makeContext(access)),
+      (error) => {
+        assert.equal(error.code, 'REJECTED')
+        assert.equal(error.data.budget, 'image')
+        assert.equal(error.data.maxBytes, MAX_IMAGE_TOTAL_BYTES)
+        return true
+      },
+    )
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('an image dropped by compaction is reported as dropped, not as still in the conversation', async () => {
+  const root = await makeProject()
+  try {
+    // 先正常读一次拿到内容哈希，再模拟压缩：哈希从“在上下文”挑到“已丢弃”。
+    const first = makeAccess()
+    await readImage(root, { path: 'logo.png' }, makeContext(first.access))
+    const [contentHash] = [...first.access.injectedHashes]
+    assert.ok(contentHash, 'the first read should record the content hash')
+    const { access, saved } = makeAccess({ injectedHashes: new Set(), droppedHashes: new Set([contentHash]) })
+    const result = await readImage(root, { path: 'logo.png' }, makeContext(access))
+    // 不重新注入、不扣额度，但文案必须说清“被压缩掉了”，而不是“还在对话里”。
+    assert.equal(result.data.duplicate, true)
+    assert.equal(result.data.inContext, false)
+    assert.match(result.detail, /compaction/i)
+    assert.doesNotMatch(result.detail, /already read or attached/i)
+    assert.equal(saved.length, 0)
+    assert.equal(access.budget.usedCount, 0)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
   }
 })

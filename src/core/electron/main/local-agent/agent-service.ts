@@ -9,6 +9,7 @@ import { isActiveLocalAgentStatus, type LocalAgentRunInterruption, serializeLoca
 import type { LocalAgentCheckpointPreview, LocalAgentCheckpointRestoreResult, LocalAgentLifecycleHookEvent } from '../../../shared/localAgent/types'
 import {
   DEFAULT_LOCAL_AGENT_CONFIG,
+  type LocalAgentArchivedThread,
   type LocalAgentChangeDiffResult,
   type LocalAgentChatMessage,
   type LocalAgentCompressResult,
@@ -538,6 +539,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       browserEnabled: config.browser.enabled,
       pageScript: config.browser.pageScript,
       maxSubagentDepth: config.maxSubagentDepth,
+      subagentTimeoutMs: config.subagentTimeoutMs,
+      subagentMaxSteps: config.subagentMaxSteps,
       runTaskToolMode: config.runTaskTools,
       ...(subagentModel ? { subagentModel } : {}),
     }
@@ -793,6 +796,34 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   async function renameThread(projectId: string, threadId: string, title: string): Promise<{ ok: boolean; error?: string }> {
     const result = await applyThreadTitle(projectId, threadId, title, { locked: true })
     return result.ok ? { ok: true } : { ok: false, error: result.reason }
+  }
+
+  /** 已归档会话列表：侧栏用它过滤，设置页用它展示可恢复的会话。 */
+  async function listArchivedThreads(projectId?: string): Promise<LocalAgentArchivedThread[]> {
+    await ensureReady()
+    return await repository.listArchivedThreads(projectId)
+  }
+
+  /**
+   * 归档/恢复会话：只写项目级归档索引，会话正文完全不动，恢复后原样回到侧栏。
+   * 还在跑的会话拒绝归档：从列表里藏掉一个正在产出的对话只会让人找不到它。
+   */
+  async function setThreadArchived(projectId: string, threadId: string, archived: boolean): Promise<{ ok: boolean; error?: string }> {
+    await ensureReady()
+    try {
+      let snapshot: { title?: string; projectPath?: string } = {}
+      if (archived) {
+        const runs = await repository.listThreadRuns(projectId, threadId)
+        const first = runs[0]
+        if (!first) return { ok: false, error: 'thread-not-found' }
+        if (runs.some((run) => isActiveLocalAgentStatus(run.status))) return { ok: false, error: 'thread-running' }
+        snapshot = { title: first.title, projectPath: first.projectPath }
+      }
+      await repository.setThreadArchived(projectId, threadId, archived, snapshot)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
   }
 
   /** 会话落盘位置（排查用）：一个会话一套目录（消息/上下文/审计日志都在里面）。 */
@@ -1364,6 +1395,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     getThread,
     renameThread,
     applyThreadTitle,
+    listArchivedThreads,
+    setThreadArchived,
     getRunContext,
     getStoragePaths,
     getStorageInfo,

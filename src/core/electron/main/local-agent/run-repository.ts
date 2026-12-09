@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
-import type { LocalAgentChatMessage, LocalAgentJournalEntry, LocalAgentMessage, LocalAgentRunChange, LocalAgentRunDetail, LocalAgentRunSummary, LocalAgentStorageCompactResult, LocalAgentSubagentTranscript } from '../../../shared/localAgent/types'
+import type { LocalAgentArchivedThread, LocalAgentChatMessage, LocalAgentJournalEntry, LocalAgentMessage, LocalAgentRunChange, LocalAgentRunDetail, LocalAgentRunSummary, LocalAgentStorageCompactResult, LocalAgentSubagentTranscript } from '../../../shared/localAgent/types'
 import { LruCache } from '../../../shared/lruCache'
 import type { LocalAgentDiagnosticEntry, LocalAgentDiagnosticRecord } from './diagnostics'
 import { type LocalAgentLockedPrompt, type LocalAgentPromptSnapshot, lockPromptSnapshot, normalizePromptSnapshot } from './prompt-snapshot'
@@ -643,6 +643,55 @@ export function createLocalAgentRunRepository(getDataRootPath: () => string) {
     return (await readThreadSummaries(projectId, folder)).filter((summary) => threadIdOf(summary) === threadId).sort((a, b) => a.startedAt - b.startedAt)
   }
 
+  /**
+   * 归档索引：项目级一份 `archived-threads.json` = `{ [threadId]: { at, title, projectPath } }`。
+   * 归档只影响列表可见性，不碰会话正文（消息/上下文/备份照旧），所以恢复是零成本的。
+   * 标题与项目路径是归档时的快照：设置页看归档列表不需要再把整份 run 列表读回来。
+   */
+  const archivedThreadsFile = (projectId: string): string => path.join(projectThreadsDir(projectId), 'archived-threads.json')
+
+  async function readArchivedThreadIndex(projectId: string): Promise<Record<string, { at: number; title?: string; projectPath?: string }>> {
+    const value = await readJson<Record<string, { at?: unknown; title?: unknown; projectPath?: unknown }>>(archivedThreadsFile(projectId))
+    if (!value || typeof value !== 'object') return {}
+    const out: Record<string, { at: number; title?: string; projectPath?: string }> = {}
+    for (const [threadId, entry] of Object.entries(value)) {
+      const at = typeof entry?.at === 'number' && Number.isFinite(entry.at) ? entry.at : null
+      if (at === null) continue
+      out[threadId] = {
+        at,
+        title: typeof entry?.title === 'string' ? entry.title : undefined,
+        projectPath: typeof entry?.projectPath === 'string' ? entry.projectPath : undefined,
+      }
+    }
+    return out
+  }
+
+  async function listArchivedThreads(projectId?: string): Promise<LocalAgentArchivedThread[]> {
+    const projectIds = projectId ? [projectId] : await listProjectIds()
+    const out: LocalAgentArchivedThread[] = []
+    for (const id of projectIds) {
+      for (const [threadId, entry] of Object.entries(await readArchivedThreadIndex(id))) {
+        out.push({ projectId: id, threadId, archivedAt: entry.at, title: entry.title ?? '', projectPath: entry.projectPath ?? '' })
+      }
+    }
+    return out.sort((a, b) => b.archivedAt - a.archivedAt)
+  }
+
+  /** 归档/恢复：索引按会话 id 收敛写，重复归档保留首次时间。 */
+  async function setThreadArchived(projectId: string, threadId: string, archived: boolean, snapshot: { title?: string; projectPath?: string } = {}): Promise<void> {
+    const index = await readArchivedThreadIndex(projectId)
+    const current = index[threadId]
+    if (archived) {
+      if (current) return
+      index[threadId] = { at: Date.now(), title: snapshot.title, projectPath: snapshot.projectPath }
+    } else {
+      if (!current) return
+      delete index[threadId]
+    }
+    await fs.mkdir(projectThreadsDir(projectId), { recursive: true })
+    await writeJsonAtomic(archivedThreadsFile(projectId), index)
+  }
+
   async function getThread(projectId: string, threadId: string): Promise<LocalAgentRunDetail[]> {
     const folder = safePathSegment(threadId, 'thread')
     const summaries = (await readThreadSummaries(projectId, folder)).filter((summary) => threadIdOf(summary) === threadId).sort((a, b) => a.startedAt - b.startedAt)
@@ -850,6 +899,8 @@ export function createLocalAgentRunRepository(getDataRootPath: () => string) {
     readRun,
     listRuns,
     listThreadRuns,
+    listArchivedThreads,
+    setThreadArchived,
     getThread,
     saveBackup,
     readBackup,

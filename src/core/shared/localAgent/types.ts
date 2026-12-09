@@ -104,6 +104,10 @@ export interface LocalAgentRuntimeSettings {
   /** 页面脚本（browser_evaluate）开关；子 Agent 启动时读取当前设置。 */
   pageScript: boolean
   maxSubagentDepth: number
+  /** 单个子 Agent 的墙钟预算（毫秒）；到点中止它自己，父 run 继续。 */
+  subagentTimeoutMs: number
+  /** 单个子 Agent 的轮次上限（0 = 不限）；到顶后不再给工具，逼它交报告。 */
+  subagentMaxSteps: number
   /** 运行任务工具暴露方式：随 run 启动冻结，切换只影响新会话。 */
   runTaskToolMode: LocalAgentRunTaskToolMode
   /** 已解析的子 Agent 模型；缺省跟随父 run 的模型。 */
@@ -130,13 +134,17 @@ export interface LocalAgentConfig {
   maxGlobalConcurrentRuns: number
   /** 子 Agent 最大递归层数：主 Agent 为 0；0 表示禁用子 Agent。 */
   maxSubagentDepth: number
+  /** 单个子 Agent 的墙钟预算（毫秒）：它自己超时就中止并交回已有产出，不拖死父 run。 */
+  subagentTimeoutMs: number
+  /** 单个子 Agent 的轮次上限（1 轮 = 一次模型调用 + 一批工具回填）；0 表示不限。 */
+  subagentMaxSteps: number
   /** 子 Agent 使用的模型；为空时跟随父 run 的模型。 */
   subagentModelId?: string
   /** 单张图片在上下文估算中的 token 数（视觉模型按像素计费，这里只用于本地预算）。 */
   imageTokenEstimate: number
   /** 用户单条消息最多可附带的图片数。 */
   maxImagesPerMessage: number
-  /** 每个 run 内 read_image 注入上下文的图片上限（用户附带的图片同样占额度）。 */
+  /** 每个 run 内 read_image 注入上下文的图片上限（用户附带的图片同样占额度）；0 = 不限张数。 */
   maxImagesPerRun: number
   /** 每个会话保留的上下文快照份数（-1 = 不限）；更老的快照只在压实时回收。 */
   maxContextsPerThread: number
@@ -266,7 +274,7 @@ export interface LocalAgentSubagentInfo {
   steps: number
   /** 子 Agent 当前/最近使用的工具，运行中卡片展示。 */
   currentTool?: string
-  status: 'running' | 'success' | 'failed' | 'cancelled' | 'stalled'
+  status: 'running' | 'success' | 'failed' | 'cancelled' | 'stalled' | 'timeout'
   /** 子 Agent 本次调用累计的 token 用量。 */
   usage?: LocalAgentUsageSummary
   /** 完整轨迹落盘位置；界面按需读取，不进入父上下文。 */
@@ -282,7 +290,7 @@ export interface LocalAgentSubagentTranscript {
   model: string
   startedAt: number
   endedAt?: number
-  status: 'running' | 'success' | 'failed' | 'cancelled' | 'stalled'
+  status: 'running' | 'success' | 'failed' | 'cancelled' | 'stalled' | 'timeout'
   messages: LocalAgentMessage[]
 }
 
@@ -591,6 +599,25 @@ export interface LocalAgentThreadSummary {
   contextTokens: number | null
   /** 会话标题由用户手动设定，不再随自动生成变化。 */
   titleLocked?: boolean
+  /** 归档时间戳：非空即已归档（侧栏隐藏，只在设置页可查看/恢复）。 */
+  archivedAt?: number | null
+}
+
+/**
+ * 已归档会话索引项：标题与项目路径是归档那一刻的快照，
+ * 设置页据此渲染列表，不必为了看一眼归档项把整份 run 列表读回来。
+ */
+export interface LocalAgentArchivedThread {
+  projectId: string
+  threadId: string
+  archivedAt: number
+  title: string
+  projectPath: string
+}
+
+/** 归档索引的复合键：跳项目列表里 projectId + threadId 才不会撞车。 */
+export function localAgentThreadArchiveKey(projectId: string, threadId: string): string {
+  return `${projectId}\u0000${threadId}`
 }
 
 export interface LocalAgentJournalEntry {
@@ -816,6 +843,17 @@ export const MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS = 12
 export const DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH = 2
 export const MIN_LOCAL_AGENT_MAX_SUBAGENT_DEPTH = 0
 export const MAX_LOCAL_AGENT_MAX_SUBAGENT_DEPTH = 6
+/** 单个子 Agent 的墙钟预算：到点只中止它自己，并把已有产出交回父 run。 */
+export const DEFAULT_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS = 10 * 60_000
+export const MIN_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS = 60_000
+export const MAX_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS = 60 * 60_000
+/**
+ * 子 Agent 轮次上限：到顶后不再给工具，强制它把已有结论写成最终报告。
+ * 主 run 不受此限，只靠无进展护栏提醒，不主动截断。0 表示不设上限。
+ */
+export const DEFAULT_LOCAL_AGENT_SUBAGENT_MAX_STEPS = 60
+export const MIN_LOCAL_AGENT_SUBAGENT_MAX_STEPS = 0
+export const MAX_LOCAL_AGENT_SUBAGENT_MAX_STEPS = 200
 export const DEFAULT_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD = 12
 /** -1 表示不得回收（不限）：0 在本仓库其它配置里普遍表示“禁用”，用负数避免歧义。 */
 export const MIN_LOCAL_AGENT_MAX_CONTEXTS_PER_THREAD = -1
@@ -840,8 +878,9 @@ export const DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE = 4
 export const MIN_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE = 1
 export const MAX_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE = 10
 export const DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_RUN = 6
-export const MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN = 1
-export const MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN = 20
+/** 0 = 不限张数（与本仓库 subagentMaxSteps 的 0 语义一致）：此时只剩每 run 的图片字节预算兜底。 */
+export const MIN_LOCAL_AGENT_MAX_IMAGES_PER_RUN = 0
+export const MAX_LOCAL_AGENT_MAX_IMAGES_PER_RUN = 100
 
 export const DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG: LocalAgentCompressionConfig = {
   enabled: true,
@@ -862,6 +901,8 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfig = {
   compression: DEFAULT_LOCAL_AGENT_COMPRESSION_CONFIG,
   maxGlobalConcurrentRuns: DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS,
   maxSubagentDepth: DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH,
+  subagentTimeoutMs: DEFAULT_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS,
+  subagentMaxSteps: DEFAULT_LOCAL_AGENT_SUBAGENT_MAX_STEPS,
   subagentModelId: undefined,
   imageTokenEstimate: DEFAULT_LOCAL_AGENT_IMAGE_TOKENS,
   maxImagesPerMessage: DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE,
@@ -1025,6 +1066,8 @@ export function normalizeLocalAgentConfig(value: unknown): LocalAgentConfig {
     compression: normalizeLocalAgentCompressionConfig(record.compression),
     maxGlobalConcurrentRuns: clampNumber(record.maxGlobalConcurrentRuns, DEFAULT_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, MIN_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS, MAX_LOCAL_AGENT_MAX_GLOBAL_CONCURRENT_RUNS),
     maxSubagentDepth: clampNumber(record.maxSubagentDepth, DEFAULT_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, MIN_LOCAL_AGENT_MAX_SUBAGENT_DEPTH, MAX_LOCAL_AGENT_MAX_SUBAGENT_DEPTH),
+    subagentTimeoutMs: clampNumber(record.subagentTimeoutMs, DEFAULT_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS, MIN_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS, MAX_LOCAL_AGENT_SUBAGENT_TIMEOUT_MS),
+    subagentMaxSteps: clampNumber(record.subagentMaxSteps, DEFAULT_LOCAL_AGENT_SUBAGENT_MAX_STEPS, MIN_LOCAL_AGENT_SUBAGENT_MAX_STEPS, MAX_LOCAL_AGENT_SUBAGENT_MAX_STEPS),
     subagentModelId,
     imageTokenEstimate: clampNumber(record.imageTokenEstimate, DEFAULT_LOCAL_AGENT_IMAGE_TOKENS, MIN_LOCAL_AGENT_IMAGE_TOKENS, MAX_LOCAL_AGENT_IMAGE_TOKENS),
     maxImagesPerMessage: clampNumber(record.maxImagesPerMessage, DEFAULT_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE, MIN_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE, MAX_LOCAL_AGENT_MAX_IMAGES_PER_MESSAGE),

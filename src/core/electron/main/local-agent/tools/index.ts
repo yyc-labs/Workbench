@@ -164,16 +164,23 @@ async function injectAppToolImage(image: { dataUrl: string; mimeType: string; wi
   const base64 = image.dataUrl.slice(image.dataUrl.indexOf(',') + 1)
   if (!base64) throw new AgentToolError('INVALID_ARGS', 'the image payload is empty')
   const buffer = Buffer.from(base64, 'base64')
-  if (access.screenshotCount >= MAX_BROWSER_SCREENSHOTS_PER_RUN) {
-    throw new AgentToolError('REJECTED', `screenshot budget reached (${MAX_BROWSER_SCREENSHOTS_PER_RUN} per run); describe the page with browser_snapshot instead`)
+  if (access.budget.screenshotCount >= MAX_BROWSER_SCREENSHOTS_PER_RUN) {
+    throw new AgentToolError('REJECTED', `screenshot budget reached (${MAX_BROWSER_SCREENSHOTS_PER_RUN} per run, shared with sub-agents); describe the page with browser_snapshot instead`, {
+      budget: 'screenshot',
+      used: access.budget.screenshotCount,
+      max: MAX_BROWSER_SCREENSHOTS_PER_RUN,
+    })
   }
-  if (access.screenshotBytes + buffer.byteLength > MAX_BROWSER_SCREENSHOT_BYTES) {
-    throw new AgentToolError('REJECTED', `screenshot size budget reached (${Math.round(MAX_BROWSER_SCREENSHOT_BYTES / (1024 * 1024))}MB per run); take fewer or smaller screenshots`)
+  if (access.budget.screenshotBytes + buffer.byteLength > MAX_BROWSER_SCREENSHOT_BYTES) {
+    throw new AgentToolError('REJECTED', `screenshot size budget reached (${Math.round(MAX_BROWSER_SCREENSHOT_BYTES / (1024 * 1024))}MB per run); take fewer or smaller screenshots`, {
+      budget: 'screenshot',
+      usedBytes: access.budget.screenshotBytes,
+    })
   }
   const sha = createHash('sha256').update(buffer).digest('hex')
   const imagePath = await access.save({ id: `shot-${sha.slice(0, 16)}`, mimeType: image.mimeType, dataUrl: image.dataUrl })
-  access.screenshotCount += 1
-  access.screenshotBytes += buffer.byteLength
+  access.budget.screenshotCount += 1
+  access.budget.screenshotBytes += buffer.byteLength
   return {
     path: imagePath,
     label: image.label ?? 'page screenshot',

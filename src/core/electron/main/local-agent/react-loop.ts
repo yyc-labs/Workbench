@@ -38,7 +38,7 @@ import { AgentToolError } from './path-utils'
 import type { LocalAgentAppToolResult, LocalAgentAskUserOutcome, LocalAgentRunCommandResult } from './protocol'
 import { executeLocalAgentTool } from './tools'
 import type { BuiltinToolResult } from './tools/file-tools'
-import type { AgentImageAccess } from './tools/image-tools'
+import { createAgentImageBudget, type AgentImageAccess, type AgentImageBudget } from './tools/image-tools'
 import { isReadOnlyLocalAgentTool, type OpenAiToolDefinition, planLocalAgentToolCalls } from './tools/specs'
 
 /** 护栏：连续无进展（没有写盘或命令）到这些步数时提醒模型。第一档语气轻、第二档收紧，两档都进模型上下文；用完本轮不再提醒，也不中断。 */
@@ -98,6 +98,8 @@ export interface LocalAgentSubagentProgress {
   step: number
   toolName?: string
   toolStatus?: string
+  /** 轨迹文件路径：子代理第一次落盘后回传，父卡据此在运行中读取并展示过程。 */
+  transcriptPath?: string
 }
 
 export interface LocalAgentSubagentRequest {
@@ -105,6 +107,8 @@ export interface LocalAgentSubagentRequest {
   goal: string
   context?: string
   depth: number
+  /** 父 loop 的取消信号：父级取消/超时后子代理必须跟着停。 */
+  signal?: AbortSignal
   onProgress: (progress: LocalAgentSubagentProgress) => void
 }
 
@@ -114,7 +118,8 @@ export interface LocalAgentSubagentResult {
   error?: string
   code?: string
   steps: number
-  status: 'success' | 'failed' | 'cancelled' | 'stalled'
+  /** timeout = 自己的墙钟预算用完被中止，已有产出随 answer 带回。 */
+  status: 'success' | 'failed' | 'cancelled' | 'stalled' | 'timeout'
   usage?: LocalAgentUsageSummary
   transcriptPath?: string
 }
@@ -162,6 +167,10 @@ export interface ReactLoopOptions {
   tools: readonly OpenAiToolDefinition[]
   /** 子 Agent 递归深度上限（主 Agent 为 0，默认 0 表示不提供子 Agent）。 */
   maxSubagentDepth?: number
+  /** 步数预算：到顶后不再给工具，强制收尾（子 Agent 用；主 run 不设）。 */
+  maxSteps?: number
+  /** 图片额度账本：同一 run 树的父子 loop 传同一个对象，额度不因子代理重置。 */
+  imageBudget?: AgentImageBudget
   /** 当前 Agent 的递归深度：子 Agent 运行内部复用同一循环。 */
   subagentDepth?: number
   /** 子 Agent 不直接向用户提问：交给父 Agent 统一询问。 */
@@ -410,26 +419,30 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   const userImages = (options.userAttachments ?? []).flatMap((attachment) => (attachment.path ? [{ path: attachment.path, mimeType: attachment.mimeType, width: attachment.width, height: attachment.height }] : []))
   // run 内可变副本：插话带入的文件要并进后续工具调用的读取白名单。
   const userFiles: LocalAgentFileAttachment[] = [...(options.userFiles ?? [])]
-  /** read_image 的运行级状态：去重（用户附件已进入上下文）、张数/字节预算、落盘通道。 */
+  /**
+   * 图片额度账本：同一 run 树的父子 loop 共用一份，子代理不会因为“新上下文”多出额度。
+   * 只有注入去重哈希按上下文各自维护——子代理没看过的图仍要真实注入。
+   */
+  const imageBudget: AgentImageBudget = options.imageBudget ?? createAgentImageBudget()
+  /** read_image 的运行级状态：去重（用户附件已进入上下文）、共享额度账本、落盘通道。 */
   const imageAccess: AgentImageAccess | null = options.saveImageAttachment
     ? {
         injectedHashes: new Set<string>(),
-        // 用户附带的图片已经实际进入上下文，同样占用“注入图片数”的额度。
-        usedCount: userImages.length,
-        usedBytes: 0,
+        droppedHashes: new Set<string>(),
+        budget: imageBudget,
         ...(options.getMaxImagesPerRun ? { getMaxImagesPerRun: options.getMaxImagesPerRun } : {}),
-        screenshotCount: 0,
-        screenshotBytes: 0,
         supportsVision: false,
         save: options.saveImageAttachment,
       }
     : null
   if (imageAccess) {
+    // 用户附带的图片已经实际进入上下文，同样占用“注入图片数”的额度。
+    imageBudget.usedCount += userImages.length
     for (const image of userImages) {
       try {
         const buffer = await fs.readFile(image.path)
         imageAccess.injectedHashes.add(sha256Buffer(buffer))
-        imageAccess.usedBytes += buffer.byteLength
+        imageBudget.usedBytes += buffer.byteLength
       } catch {
         // 附件被清理：不参与去重，read_image 仍可按路径重新读取。
       }
@@ -462,6 +475,10 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   /** 护栏状态：无进展步数、已提醒次数、每个工具调用指纹的出现次数。均为本轮运行态，续聊重新计。 */
   let stalledSteps = 0
   let nudgeCount = 0
+  /** 步数预算是否已触发：一旦触发就不再给工具，只让模型写最终报告。 */
+  let stepBudgetReached = false
+  /** 图片额度耗尽是否已提示过用户：同一 loop 只提示一次，不刷屏。 */
+  let imageBudgetHinted = false
   /** 会话命名兜底：本次运行是否已经处理过（命名了或已提醒），避免反复催。 */
   let titleReminderSettled = false
   const callSignatures = new Map<string, number>()
@@ -521,6 +538,14 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         content: translateMain(options.locale, 'localAgent.context.handoffPrompt'),
         synthetic: 'handoff',
       })
+      // 压缩是全丢掉：历史里的图片已经不在上下文里，字节额度随之归还（否则压缩完还卡着旧图的字节）。
+      // 去重集合不清，而是把已注入的哈希改标成“已丢弃”：之后再 read_image 只回“曾被压缩掉、不重复注入”，
+      // 既省字节也省 token，同时不会谎报“图还在对话里”把模型带向幻觉。
+      if (imageAccess) {
+        for (const contentHash of imageAccess.injectedHashes) imageAccess.droppedHashes?.add(contentHash)
+        imageAccess.injectedHashes.clear()
+      }
+      imageBudget.usedBytes = 0
       lastInputTokens = undefined
       if (response.usage) usageTotals = accumulateLocalAgentUsage(usageTotals, response.usage)
       // 交接后的真实占用要等下一次请求回报；这里不拿摘要请求的用量冒充新上下文。
@@ -543,6 +568,14 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
   try {
     while (true) {
       if (options.signal.aborted) return 'cancelled'
+      // 步数预算（子 Agent 专用）：到顶后本循环不再给工具，用一次无工具的请求逼模型收尾。
+      if (!stepBudgetReached && options.maxSteps !== undefined && step >= options.maxSteps) {
+        stepBudgetReached = true
+        await options.journal('run.step-budget', { step, maxSteps: options.maxSteps })
+        const notice = translateMain(options.locale, 'localAgent.stall.stepBudget', { steps: String(options.maxSteps) })
+        messages.push({ role: 'system', content: notice })
+        await options.emitMessage({ id: `system-step-budget-${Date.now()}`, role: 'system', content: notice, at: Date.now() }).catch(() => undefined)
+      }
       step += 1
       await options.setStatus('running', { step })
       await maybeCompressContext()
@@ -560,8 +593,8 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
             if (imageAccess) {
               const buffer = await fs.readFile(filePath)
               imageAccess.injectedHashes.add(sha256Buffer(buffer))
-              imageAccess.usedCount += 1
-              imageAccess.usedBytes += buffer.byteLength
+              imageBudget.usedCount += 1
+              imageBudget.usedBytes += buffer.byteLength
             }
           } catch {
             await options.journal('run.steer.image-failed', { step, imageId: image.id }).catch(() => undefined)
@@ -613,7 +646,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
           requestChatCompletion({
             model,
             messages: hydratedMessages,
-            tools: options.tools,
+            tools: stepBudgetReached ? [] : options.tools,
             signal: options.signal,
             retry: options.getRetryConfig?.(),
             onReasoningReplayDowngrade: (info) => options.onReasoningReplayDowngrade?.(info),
@@ -783,6 +816,12 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
 
       const reasoningForModel = response.reasoning?.trim() ? response.reasoning : undefined
 
+      // 步数预算已触发：这一轮是收尾请求（无工具），正文即子代理交给父 Agent 的部分报告。
+      if (stepBudgetReached) {
+        messages.push({ role: 'assistant', content: response.content, ...(reasoningForModel ? { reasoning: reasoningForModel } : {}) })
+        return 'stalled'
+      }
+
       if (response.toolCalls.length === 0) {
         // 只出思考、不出正文的模型很常见：思考就是它这一轮说的话，用它收尾而不是报错。
         if (!response.content.trim() && !reasoningForModel) throw new Error('The model returned neither text nor tool calls.')
@@ -852,11 +891,18 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
                 goal,
                 ...(context ? { context } : {}),
                 depth,
+                signal: options.signal,
                 onProgress: (progress) => {
                   const info = toolMessage.tool!.subagent
                   if (!info) return
                   info.steps = progress.step
                   if (progress.toolName) info.currentTool = progress.toolName
+                  // 轨迹路径一到就不等进度节流：界面要能立刻展开看，而不是转半秒空卡。
+                  if (progress.transcriptPath && !info.transcriptPath) {
+                    info.transcriptPath = progress.transcriptPath
+                    void options.updateMessage(toolMessage).catch(() => undefined)
+                    return
+                  }
                   const now = Date.now()
                   if (now - lastProgressAt < 500) return
                   lastProgressAt = now
@@ -867,7 +913,18 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
               if (toolMessage.tool!.subagent) toolMessage.tool!.subagent.status = 'failed'
               throw error
             }
-            if (result.usage) subagentUsageTotals = combineUsage(subagentUsageTotals, result.usage)
+            if (result.usage) {
+              subagentUsageTotals = combineUsage(subagentUsageTotals, result.usage)
+              // 子代理用量要立即落库：主 Agent 之后可能不再发请求（被取消、或子代理就是最后一步），
+              // 否则运行统计与会话累计都会漏掉这部分真实消耗。
+              const mergedUsage = totalUsage()
+              if (mergedUsage) await options.setStatus('running', { step, usage: mergedUsage }).catch(() => undefined)
+            }
+            // 子代理超时：它自己已被中止，父 run 继续；界面留一条说明，免得用户以为主流程卡了。
+            if (result.status === 'timeout') {
+              await options.journal('subagent.timeout', { callId: call.id, depth, steps: result.steps }).catch(() => undefined)
+              await options.emitMessage({ id: `system-subagent-timeout-${Date.now()}`, role: 'system', content: translateMain(options.locale, 'localAgent.subagent.timeout'), at: Date.now() }).catch(() => undefined)
+            }
             toolMessage.tool!.subagent = {
               callId: call.id,
               goal,
@@ -886,6 +943,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
                 ok: result.ok,
                 answer: result.answer,
                 steps: result.steps,
+                status: result.status,
                 ...(result.error ? { error: result.error } : {}),
               },
             }
@@ -1019,6 +1077,12 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
               stack: error instanceof AgentToolError ? undefined : error instanceof Error ? error.stack : undefined,
             })
             .catch(() => undefined)
+          // 图片额度是 run 树共用的：子代理也不会额外获得额度，所以这里必须告诉用户该怎么做。
+          if (toolError.data?.budget === 'image' && !imageBudgetHinted) {
+            imageBudgetHinted = true
+            await options.journal('image.budget-exhausted', { tool: call.name, callId: call.id, path: toolMessage.tool?.target ?? null }).catch(() => undefined)
+            await options.emitMessage({ id: `system-image-budget-${Date.now()}`, role: 'system', content: translateMain(options.locale, 'localAgent.image.budgetExhausted'), at: Date.now() }).catch(() => undefined)
+          }
           return { message: { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, code: toolError.code, error: toolError.message, ...(toolError.data ?? {}) }) }, imageMessage: null }
         }
       }
@@ -1085,14 +1149,16 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
         }
       }
 
-      // 护栏：撤掉步数上限后，只读循环没有任何代价出口；这里给它两次提醒，但不自行中断。
-      const productive = toolCalls.some((call) => !isReadOnlyLocalAgentTool(call.name))
+      // 护栏：撤掉步数上限后，循环没有任何代价出口；这里只做提醒，不自行中断主对话。
+      // 「本轮全是重复调用」也不再算有进展：重复跑同一条命令曾把整轮拖到十几分钟，而 run_command 本身被当成 productive 就永远不会触发提醒。
+      const allRepeated = toolCalls.every((call) => call.name !== 'update_plan' && (callSignatures.get(toolCallSignature(call.name, call.arguments)) ?? 0) > 1)
+      const productive = !allRepeated && toolCalls.some((call) => !isReadOnlyLocalAgentTool(call.name))
       stalledSteps = productive ? 0 : stalledSteps + 1
-      // 重复只监视读取/搜索：重复点击、输入等页面交互可能是正常操作，不参与护栏。
+      // 重复监听从只读工具扩到全部工具（update_plan 的计划快照除外）：重复命令、重复看图同样算原地打转。
       let repeatCount = 0
       let repeatSignature = ''
       for (const call of toolCalls) {
-        if (!isReadOnlyLocalAgentTool(call.name)) continue
+        if (call.name === 'update_plan') continue
         const signature = toolCallSignature(call.name, call.arguments)
         const count = callSignatures.get(signature) ?? 0
         if (count > repeatCount) {

@@ -135,6 +135,30 @@ test('reminds the model at 15 steps softly and again at 30, then stays quiet', a
   assert.ok(sent.includes('last reminder'), 'the second reminder must reach the model')
 })
 
+test('a sub-agent step budget wraps up with a tool-free request instead of looping forever', async () => {
+  const emitted = []
+  const toolDefinition = { type: 'function', function: { name: 'app_git_diff', description: '', parameters: {} } }
+  const calls = stubChatCompletion((callNumber) => (callNumber <= 3 ? reply({ toolCalls: [{ id: `c${callNumber}`, name: 'app_git_diff', arguments: '{}' }] }) : reply({ content: 'Partial report: two sections verified.' })))
+  const { options, journaled } = baseOptions({
+    tools: [toolDefinition],
+    maxSteps: 2,
+    emitMessage: async (message) => emitted.push(message),
+  })
+
+  // 到顶不是硬中断：收回工具（模型无法再调用），用一次无工具请求逼它把已有结论写成报告。
+  assert.equal(await runLocalAgentLoop(options), 'stalled')
+  assert.equal(calls.length, 3)
+  assert.equal(calls[0].tools.length, 1)
+  assert.equal(calls[2].tools.length, 0)
+  assert.equal(journaled.filter((entry) => entry.type === 'run.step-budget').length, 1)
+  const notice = emitted.filter((message) => message.id.startsWith('system-step-budget'))
+  assert.equal(notice.length, 1)
+  assert.ok(
+    calls[2].messages.some((message) => message.content === notice[0].content),
+    'the wrap-up notice must reach the model',
+  )
+})
+
 test('productive steps keep the no-progress counter from firing', async () => {
   const emitted = []
   const calls = stubChatCompletion((callNumber) => (callNumber <= 20 ? reply({ toolCalls: [{ id: `w${callNumber}`, name: 'app_start_run_task', arguments: JSON.stringify({ taskId: callNumber }) }] }) : reply({ content: 'done' })))
@@ -460,14 +484,19 @@ test('context compression replaces the whole history with a handoff brief', asyn
     if (callNumber <= 2) return reply({ toolCalls: [{ id: `c${callNumber}`, name: 'app_git_diff', arguments: '{}' }], usage: { inputTokens: 9000, outputTokens: 10 } })
     return reply({ content: 'done', usage: { inputTokens: 9000, outputTokens: 10 } })
   })
+  // 压缩是全丢掉：字节额度要在压缩成功后归零，张数账本不动（防递归仍按 run 累计）。
+  const imageBudget = { usedCount: 3, usedBytes: 5 * 1024 * 1024, screenshotCount: 0, screenshotBytes: 0 }
   const { journaled, options } = baseOptions({
     projectContext: '[App note] root=/tmp/demo',
     model: { ...TEST_MODEL, contextWindow: 10000 },
     compression: { thresholdPercent: 0, model: SUMMARY_MODEL },
+    imageBudget,
     // 每条 800 字符：历史够长才会触发交接式压缩。
     priorMessages: Array.from({ length: 12 }, (_, index) => ({ role: index % 2 === 0 ? 'user' : 'assistant', content: `old message ${index} ${'x'.repeat(800)}` })),
   })
   await runLocalAgentLoop(options)
+  assert.equal(imageBudget.usedBytes, 0, 'compaction must return the byte budget')
+  assert.equal(imageBudget.usedCount, 3, 'the per-run image count stays cumulative')
   const compressed = journaled.find((entry) => entry.type === 'context.compress')
   assert.ok(compressed, 'compression should run')
   assert.equal(compressed.data.handoff, true)

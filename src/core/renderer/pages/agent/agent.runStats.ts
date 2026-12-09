@@ -12,6 +12,19 @@ export interface RunSlowTool {
   ms: number
 }
 
+export interface RunSubagentStat {
+  /** 子代理调用次数（含嵌套层）。 */
+  calls: number
+  /** 子代理自己的模型请求：次数与总耗时（各层各自计，不重复）。 */
+  modelCalls: number
+  modelMs: number
+  /** 子代理自己的工具调用：次数与总耗时；run_subagent 本身的墙钟已计入主 Agent，这里排除。 */
+  toolCalls: number
+  toolMs: number
+  /** 子代理树的 token 汇总（按 depth=1 求和，已含嵌套层）。 */
+  tokens: { input: number; output: number; cached: number; reasoning: number } | null
+}
+
 export interface RunStats {
   title: string
   status: string
@@ -21,6 +34,8 @@ export interface RunStats {
   tools: { calls: number; totalMs: number; byType: RunToolTypeStat[]; slowest: RunSlowTool[] }
   tokens: { input: number; output: number; cached: number; reasoning: number; cacheRate: number } | null
   context: { tokens: number | null; sent: number | null; total: number | null; compressions: number }
+  /** 子代理消耗：运行统计里单列，不参与上方「模型 / 工具」占比（那两项只算主 Agent）。 */
+  subagents: RunSubagentStat | null
 }
 
 export interface RunThreadUsage {
@@ -88,6 +103,11 @@ export function buildRunStats(detail: LocalAgentRunDetail): RunStats {
   const toolDurations: Array<{ name: string; ms: number; args: string }> = []
   const callArgs = new Map<string, string>()
   let compressions = 0
+  // 子代理单独计：main 的模型/工具统计只算主 Agent，子代理的事件带 `subagent.` 前缀，以前整段被丢掉了。
+  const subagent = { calls: 0, finished: 0, modelCalls: 0, modelMs: 0, toolCalls: 0, toolMs: 0, input: 0, output: 0, cached: 0, reasoning: 0, hasTokens: false }
+  // 主 Agent 的 token 从日志里的逐次请求累加：summary.usage 在某些历史运行里可能还没包含子代理（或取消时未落库），
+  // 两者混在一起会让“主 Agent / 子代理”两行对不上。
+  const mainTokens = { input: 0, output: 0, cached: 0, reasoning: 0, hasUsage: false }
 
   for (const entry of journal) {
     const data = entry as Record<string, unknown>
@@ -99,9 +119,47 @@ export function buildRunStats(detail: LocalAgentRunDetail): RunStats {
     if (entry.type === 'model.response') {
       const ms = numberField(data.durationMs)
       if (ms !== null) modelDurations.push(ms)
+      const usage = data.usage && typeof data.usage === 'object' ? (data.usage as Record<string, unknown>) : null
+      if (usage) {
+        mainTokens.input += numberField(usage.inputTokens) ?? 0
+        mainTokens.output += numberField(usage.outputTokens) ?? 0
+        mainTokens.cached += numberField(usage.cachedInputTokens) ?? 0
+        mainTokens.reasoning += numberField(usage.reasoningTokens) ?? 0
+        mainTokens.hasUsage = true
+      }
     }
     if (entry.type === 'context.compress') compressions += 1
+    if (entry.type === 'subagent.start') subagent.calls += 1
+    if (entry.type === 'subagent.finish') {
+      subagent.finished += 1
+      // 只管 depth=1：子代理的 usage 已经含它自己派生的子代理，再叠一层就重复计数了。
+      if (data.depth === 1) {
+        const usage = data.usage && typeof data.usage === 'object' ? (data.usage as Record<string, unknown>) : null
+        if (usage) {
+          subagent.input += numberField(usage.inputTokens) ?? 0
+          subagent.output += numberField(usage.outputTokens) ?? 0
+          subagent.cached += numberField(usage.cachedInputTokens) ?? 0
+          subagent.reasoning += numberField(usage.reasoningTokens) ?? 0
+          subagent.hasTokens = true
+        }
+      }
+    }
+    if (entry.type === 'subagent.model.response') {
+      subagent.modelCalls += 1
+      const ms = numberField(data.durationMs)
+      if (ms !== null) subagent.modelMs += ms
+    }
+    if (entry.type === 'subagent.tool.result') {
+      subagent.toolCalls += 1
+      // run_subagent 自身的耗时就是整段子代理墙钟（已计入主 Agent 的工具耗时），不能在这里再算一遍。
+      if (stringField(data.name) !== 'run_subagent') {
+        const ms = numberField(data.durationMs)
+        if (ms !== null) subagent.toolMs += ms
+      }
+    }
   }
+  // 旧记录可能没有 subagent.start：退回用 finish 数，再退回 summary 上的计数（含嵌套）。
+  if (subagent.calls === 0) subagent.calls = subagent.finished || (summary.subagentCount ?? 0)
 
   const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
   const byTypeMap = new Map<string, RunToolTypeStat>()
@@ -113,6 +171,24 @@ export function buildRunStats(detail: LocalAgentRunDetail): RunStats {
   }
 
   const usage = summary.usage
+  // 日志里有逐次请求的 usage 就以它为准（主 Agent 自己），否则退回运行记录的总量。
+  const tokens = mainTokens.hasUsage
+    ? {
+        input: mainTokens.input,
+        output: mainTokens.output,
+        cached: mainTokens.cached,
+        reasoning: mainTokens.reasoning,
+        cacheRate: mainTokens.input > 0 ? mainTokens.cached / mainTokens.input : 0,
+      }
+    : usage
+      ? {
+          input: usage.inputTokens,
+          output: usage.outputTokens,
+          cached: usage.cachedInputTokens ?? 0,
+          reasoning: usage.reasoningTokens ?? 0,
+          cacheRate: usage.inputTokens > 0 ? (usage.cachedInputTokens ?? 0) / usage.inputTokens : 0,
+        }
+      : null
   return {
     title: summary.title,
     status: summary.status,
@@ -130,21 +206,24 @@ export function buildRunStats(detail: LocalAgentRunDetail): RunStats {
       byType: [...byTypeMap.values()].sort((a, b) => b.totalMs - a.totalMs),
       slowest: [...toolDurations].sort((a, b) => b.ms - a.ms).slice(0, SLOWEST_LIMIT),
     },
-    tokens: usage
-      ? {
-          input: usage.inputTokens,
-          output: usage.outputTokens,
-          cached: usage.cachedInputTokens ?? 0,
-          reasoning: usage.reasoningTokens ?? 0,
-          cacheRate: usage.inputTokens > 0 ? (usage.cachedInputTokens ?? 0) / usage.inputTokens : 0,
-        }
-      : null,
+    tokens,
     context: {
       tokens: summary.contextTokens ?? null,
       sent: summary.sentMessages ?? null,
       total: summary.totalMessages ?? null,
       compressions,
     },
+    subagents:
+      subagent.calls > 0
+        ? {
+            calls: subagent.calls,
+            modelCalls: subagent.modelCalls,
+            modelMs: subagent.modelMs,
+            toolCalls: subagent.toolCalls,
+            toolMs: subagent.toolMs,
+            tokens: subagent.hasTokens ? { input: subagent.input, output: subagent.output, cached: subagent.cached, reasoning: subagent.reasoning } : null,
+          }
+        : null,
   }
 }
 
@@ -187,8 +266,13 @@ export function formatRunStats(stats: RunStats, t: Translate, thread?: RunThread
   }
   if (stats.tokens) {
     lines.push(
-      `${t('localAgent.stats.tokens')} ${t('localAgent.stats.input')} ${formatCompactCount(stats.tokens.input)} (${t('localAgent.stats.cached')} ${formatCompactCount(stats.tokens.cached)} · ${(stats.tokens.cacheRate * 100).toFixed(1)}%) · ${t('localAgent.stats.output')} ${formatCompactCount(stats.tokens.output)} · ${t('localAgent.stats.reasoning')} ${formatCompactCount(stats.tokens.reasoning)}`,
+      `${t('localAgent.stats.tokens')}${stats.subagents ? ` (${t('localAgent.stats.mainAgent')})` : ''} ${t('localAgent.stats.input')} ${formatCompactCount(stats.tokens.input)} (${t('localAgent.stats.cached')} ${formatCompactCount(stats.tokens.cached)} · ${(stats.tokens.cacheRate * 100).toFixed(1)}%) · ${t('localAgent.stats.output')} ${formatCompactCount(stats.tokens.output)} · ${t('localAgent.stats.reasoning')} ${formatCompactCount(stats.tokens.reasoning)}`,
     )
+  }
+  if (stats.subagents) {
+    const sub = stats.subagents
+    const tokens = sub.tokens ? ` · ${t('localAgent.stats.tokens')} ${t('localAgent.stats.input')} ${formatCompactCount(sub.tokens.input)} · ${t('localAgent.stats.output')} ${formatCompactCount(sub.tokens.output)}` : ''
+    lines.push(`${t('localAgent.stats.subagents')} ${sub.calls} · ${t('localAgent.stats.model')} ${sub.modelCalls} (${seconds(sub.modelMs)}) · ${t('localAgent.stats.tools')} ${sub.toolCalls} (${seconds(sub.toolMs)})${tokens}`)
   }
   const context = stats.context
   const sent = context.sent !== null && context.total !== null ? `${context.sent}/${context.total}` : '—'

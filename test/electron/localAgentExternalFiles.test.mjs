@@ -138,10 +138,7 @@ test('read_image accepts absolute images inside the home directory', async () =>
         },
         imageAccess: {
           injectedHashes: new Set(),
-          usedCount: 0,
-          usedBytes: 0,
-          screenshotCount: 0,
-          screenshotBytes: 0,
+          budget: { usedCount: 0, usedBytes: 0, screenshotCount: 0, screenshotBytes: 0 },
           supportsVision: true,
           save: async () => path.join(root, 'saved.png'),
         },

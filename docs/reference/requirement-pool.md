@@ -62,7 +62,7 @@ dispatchedAt: 1764072000000
 - **右：需求列表**（`RequirementList.tsx`）只剩分桶时间线与行内动作（今晚 / 派发 / 往下一步）；折叠成轨时保留状态点，悬浮可展开。
 - **筛选进头部**：`RequirementFilterMenu.tsx` 是头部一个按钮 + 一个下拉（`useDropdownLayer`），内部分「状态 / 标签」两节，计数来自当前 summaries。原先的左栏 `RequirementFilters` 卡片已删。
 - **Agent 页右 rail**：`pages/agent/AgentRequirementRail.tsx` 把当前项目的需求池挂到内置 Agent 页右侧（`AgentWorkspaceSidebarFrame` + `useProjectSidebar` pane = `agent-requirements`，与左侧工作区同款的悬浮分隔线：hover 浮出折叠钮、按住拖宽）。折叠后 rail 改为**悬浮在内容区上**、不再占列宽：主内容延伸到最外侧，滚动条停在最外缘，悬浮轨与卡片本身 inset 出 `--scrollbar-size`，空白处放行底层点击。没有可列出的需求时折叠态只留标准的展开按钮卡（沿用折叠轨原有样式），不渲染空的条目卡。行内只放状态点/标题/状态/排期/优先级/标签与一个派发按钮，点击行用 `ToolbarPopover`（`placement="left-top"`，portal 到 body）弹出侧向卡片看正文、复制 prompt、跳需求页；卡片里若已有绑定的 `threadId`，可以直接跳回对应会话。
-- **全局 Agents 页同样有需求 rail**：项目 Agent 页与全局页共用 `AgentWorkspaceSidebarFrame`（折叠/拖拽/折叠轨一套逻辑）和 `AgentsWorkspaceSidebar`（`mode: 'project' | 'global'`，只换左侧内容）。全局页的右 rail 跟随当前对话/选中项目（`chatProjectId`），派发与绑定跳转逻辑相同；「在需求页打开」通过 `window:navigate-main` 交还主窗口，并带 `?requirement=<id>` 让需求页定位。
+- **全局 Agents 页同样有需求 rail**：项目 Agent 页与全局页共用 `AgentWorkspaceSidebarFrame`（折叠/拖拽/折叠轨一套逻辑）和 `AgentsWorkspaceSidebar`（`mode: 'project' | 'global'`，只换左侧内容）。全局页的右 rail 跟随当前对话/选中项目（`chatProjectId`），派发与绑定跳转逻辑相同；「在需求页打开」通过 `window:navigate-main` 交还主窗口，并带 `?requirement=<id>` 让需求页定位。全局页左栏「最近对话」与「项目」之间有一条横向分隔线（`AgentsSidebarSectionResizer` + `useAgentsSidebarRecentHeight`）：按住上下拖动改高度，双击回到默认，偏好记在 localStorage `app:agents-sidebar-recent-height`；高度会按容器实际高度重新钳制，「项目」区块始终至少留 96px；展开态与折叠轨浮层卡片**共用同一条记录**（`compactRecent` 只决定没拖过时的默认高度：卡片 132px、展开 272px），两处都能拖，双击分隔线回到默认并清掉记录。
 
 ## 录入：对话框 + AI 生成元信息
 

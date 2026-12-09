@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron'
 import type { LocalAgentCommandRule } from '../../shared/localAgent/commandRules'
 import type {
+  LocalAgentArchivedThread,
   LocalAgentChatMessage,
   LocalAgentConfig,
   LocalAgentImportResult,
@@ -32,6 +33,9 @@ export function createLocalAgentInvokeApi() {
 
     getLocalAgentThread: (projectId: string, threadId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_GET_THREAD, projectId, threadId) as Promise<LocalAgentRunDetail[]>,
     renameLocalAgentThread: (projectId: string, threadId: string, title: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_RENAME_THREAD, projectId, threadId, title) as Promise<{ ok: boolean; error?: string }>,
+
+    listLocalAgentArchivedThreads: (projectId?: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_LIST_ARCHIVED_THREADS, projectId) as Promise<LocalAgentArchivedThread[]>,
+    setLocalAgentThreadArchived: (projectId: string, threadId: string, archived: boolean) => ipcRenderer.invoke(IPC.LOCAL_AGENT_SET_THREAD_ARCHIVED, projectId, threadId, archived) as Promise<{ ok: boolean; error?: string }>,
 
     getLocalAgentRunContext: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_GET_RUN_CONTEXT, projectId, runId) as Promise<LocalAgentRunContextView>,
 

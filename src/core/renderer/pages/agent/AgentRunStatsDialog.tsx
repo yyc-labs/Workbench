@@ -85,6 +85,7 @@ export function AgentRunStatsDialog({ open, onClose, detail, turns }: AgentRunSt
                   <Legend tone="bg-[color:var(--color-warning)]/60" label={`${t('localAgent.stats.tools')} ${(toolShare * 100).toFixed(0)}%`} />
                   <Legend tone="bg-[color:var(--color-muted-foreground)]/25" label={`${t('localAgent.stats.other')} ${(otherShare * 100).toFixed(0)}%`} />
                 </div>
+                <p className="mt-1 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.stats.mainAgentNote')}</p>
               </div>
 
               <Section title={t('localAgent.stats.tools')}>
@@ -129,8 +130,22 @@ export function AgentRunStatsDialog({ open, onClose, detail, turns }: AgentRunSt
                 ) : null}
               </Section>
 
+              {stats.subagents ? (
+                <Section title={`${t('localAgent.stats.subagents')} · ${stats.subagents.calls}`}>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] tabular-nums">
+                    <Row label={t('localAgent.stats.model')} value={`${stats.subagents.modelCalls} · ${seconds(stats.subagents.modelMs)}`} />
+                    <Row label={t('localAgent.stats.tools')} value={`${stats.subagents.toolCalls} · ${seconds(stats.subagents.toolMs)}`} />
+                    <Row label={t('localAgent.stats.input')} value={stats.subagents.tokens ? formatCompactCount(stats.subagents.tokens.input) : '—'} />
+                    <Row label={t('localAgent.stats.output')} value={stats.subagents.tokens ? formatCompactCount(stats.subagents.tokens.output) : '—'} />
+                    <Row label={t('localAgent.stats.cached')} value={stats.subagents.tokens ? formatCompactCount(stats.subagents.tokens.cached) : '—'} />
+                    <Row label={t('localAgent.stats.reasoning')} value={stats.subagents.tokens ? formatCompactCount(stats.subagents.tokens.reasoning) : '—'} />
+                  </div>
+                  <p className="mt-2 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.stats.subagentNote')}</p>
+                </Section>
+              ) : null}
+
               {stats.tokens ? (
-                <Section title={t('localAgent.stats.tokens')}>
+                <Section title={stats.subagents ? `${t('localAgent.stats.tokens')} · ${t('localAgent.stats.mainAgent')}` : t('localAgent.stats.tokens')}>
                   <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] tabular-nums">
                     <Row label={t('localAgent.stats.input')} value={formatCompactCount(stats.tokens.input)} />
                     <Row label={t('localAgent.stats.output')} value={formatCompactCount(stats.tokens.output)} />
