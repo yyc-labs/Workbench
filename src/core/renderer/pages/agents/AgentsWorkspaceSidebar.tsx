@@ -34,7 +34,7 @@ type AgentsWorkspaceSidebarProps = {
    */
   onToggleProjectPin?: (projectId: string) => void
   /** 右键会话行：卡片跟着会话所属项目走。 */
-  onThreadContextMenu?: (thread: LocalAgentThreadSummary, position: { x: number; y: number }) => void
+  onThreadContextMenu?: (thread: LocalAgentThreadSummary, position: { x: number; y: number }, anchor?: HTMLElement | null) => void
   onNewChat: () => void
   onOpenThread: (thread: LocalAgentThreadSummary) => void
   onOpenDemo?: () => void

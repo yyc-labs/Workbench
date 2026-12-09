@@ -103,6 +103,14 @@ export type LocalAgentService = ReturnType<typeof createLocalAgentService>
 const MAX_FILE_ATTACHMENTS = 10
 const SUPPORTED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
 
+/**
+ * 产品策略：内置 Agent 的对话与其运行记录一律不允许删除，只允许「归档」。
+ * 闸门放在服务层而不是只藏 UI：IPC/preload/store 契约、远端事件与仓储实现都保留，
+ * 但任何调用方现在只会拿到 delete-disabled，会话目录不会被抹。
+ * 以后要恢复删除能力，把这里改成 true 即可，其它层不用动。
+ */
+const LOCAL_AGENT_DELETE_ENABLED: boolean = false
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -836,10 +844,12 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   }
 
   /**
-   * 删除会话：不可逆，调用方必须先二次确认。运行中/排队中的会话拒绝删除——
-   * 把正在产出的对话从磁盘抹掉只会留下半套日志和不存在的执行者。
+   * 删除会话（当前策略下禁用）。原本的语义是不可逆删除，调用方必须先二次确认，且
+   * 运行中/排队中的会话拒绝删除——把正在产出的对话从磁盘抹掉只会留下半套日志和不存在的执行者。
+   * 现在统一被 LOCAL_AGENT_DELETE_ENABLED 拦住：入口已从 UI 移除，这里再拦一层，防止绕过。
    */
   async function deleteThread(projectId: string, threadId: string): Promise<{ ok: boolean; error?: string }> {
+    if (!LOCAL_AGENT_DELETE_ENABLED) return { ok: false, error: 'delete-disabled' }
     await ensureReady()
     const runs = await repository.listThreadRuns(projectId, threadId)
     if (runs.length === 0) return { ok: false, error: 'thread-not-found' }
@@ -856,8 +866,12 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     }
   }
 
-  /** 删除单轮运行：会话里还有其它轮次时保留会话，删到最后一轮时连会话目录一起清。 */
+  /**
+   * 删除单轮运行（当前策略下禁用）：原本会话里还有其它轮次时保留会话，删到最后一轮时连会话目录一起清。
+   * 与 deleteThread 同受 LOCAL_AGENT_DELETE_ENABLED 约束。
+   */
   async function deleteRun(projectId: string, runId: string): Promise<{ ok: boolean; error?: string; threadId?: string; threadDeleted?: boolean }> {
+    if (!LOCAL_AGENT_DELETE_ENABLED) return { ok: false, error: 'delete-disabled' }
     await ensureReady()
     const record = await repository.readRunRecord(projectId, runId)
     if (!record) return { ok: false, error: 'run-not-found' }

@@ -12,7 +12,7 @@ type AgentHistoryListProps = {
   /** 跨项目列表传入项目名后缀；同项目列表不传。 */
   projectNameOf?: (thread: LocalAgentThreadSummary) => string | null
   /** 右键会话行：打开该会话所属项目的右键卡片。 */
-  onThreadContextMenu?: (thread: LocalAgentThreadSummary, position: { x: number; y: number }) => void
+  onThreadContextMenu?: (thread: LocalAgentThreadSummary, position: { x: number; y: number }, anchor?: HTMLElement | null) => void
 }
 
 export function AgentHistoryList({ threads, selectedThreadId, onSelectThread, emptyText, compact = false, projectNameOf, onThreadContextMenu }: AgentHistoryListProps) {
@@ -35,7 +35,7 @@ export function AgentHistoryList({ threads, selectedThreadId, onSelectThread, em
                 ? (event) => {
                     event.preventDefault()
                     event.stopPropagation()
-                    onThreadContextMenu(thread, { x: event.clientX, y: event.clientY })
+                    onThreadContextMenu(thread, { x: event.clientX, y: event.clientY }, event.currentTarget)
                   }
                 : undefined
             }

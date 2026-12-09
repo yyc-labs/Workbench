@@ -3,6 +3,7 @@ import { AlertTriangle, Loader2 } from 'lucide-react'
 import type { LocalAgentCheckpointPreview } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
 import { ModalShell } from '../../components/ModalShell'
+import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Checkbox } from '../../components/ui/checkbox'
 
 type Props = {
@@ -21,6 +22,9 @@ export function AgentCheckpointRestoreDialog({ open, projectId, runId, onClose, 
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [selectedUntracked, setSelectedUntracked] = useState<Set<string>>(new Set())
   const [resultNote, setResultNote] = useState<string | null>(null)
+  // 二次确认：勾选文件只是选范围，真正落盘前再过一道 ConfirmDialog（勾选 + run ID 前缀）。
+  // 恢复会用基线内容覆盖工作区且 App 不保留被覆盖内容，与撤销/删除同一套闸门。
+  const [confirmOpen, setConfirmOpen] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -54,6 +58,7 @@ export function AgentCheckpointRestoreDialog({ open, projectId, runId, onClose, 
       if (result.ok) onRestored()
       else void onRestored()
     } finally {
+      setConfirmOpen(false)
       setBusy(false)
     }
   }
@@ -121,12 +126,28 @@ export function AgentCheckpointRestoreDialog({ open, projectId, runId, onClose, 
           <button type="button" className="inline-flex h-9 items-center rounded-full border border-[color:var(--color-border)] px-4 text-sm text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="button" className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[color:var(--color-destructive)] px-4 text-sm font-medium text-[color:var(--color-destructive-foreground)] disabled:opacity-50" disabled={!canRestore} onClick={() => void handleRestore()}>
+          <button type="button" className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[color:var(--color-destructive)] px-4 text-sm font-medium text-[color:var(--color-destructive-foreground)] disabled:opacity-50" disabled={!canRestore} onClick={() => setConfirmOpen(true)}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             {t('localAgent.checkpoint.restore')}
           </button>
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmOpen}
+        onClose={() => {
+          if (!busy) setConfirmOpen(false)
+        }}
+        onConfirm={handleRestore}
+        ariaLabel={t('localAgent.checkpoint.confirmTitle')}
+        title={t('localAgent.checkpoint.confirmTitle')}
+        description={t('localAgent.checkpoint.confirmDescription', { files: String(selected.size), removed: String(selectedUntracked.size) })}
+        confirmLabel={t('localAgent.checkpoint.restore')}
+        confirmVariant="destructive"
+        riskText={t('localAgent.checkpoint.confirmRisk')}
+        ackLabel={t('localAgent.checkpoint.confirmAck')}
+        ackToken={runId.slice(0, 8)}
+        busy={busy}
+      />
     </ModalShell>
   )
 }
