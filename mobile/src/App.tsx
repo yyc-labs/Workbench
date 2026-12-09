@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { NoticeBanner, useNotice } from './components/NoticeBanner'
 import { SystemBackGuard } from './components/SystemBackGuard'
 import { TabBar } from './components/TabBar'
 import { ApprovalsPage } from './pages/ApprovalsPage'
@@ -12,36 +13,17 @@ import { ProjectsPage } from './pages/ProjectsPage'
 import { SessionsPage } from './pages/SessionsPage'
 import { useAppStore } from './state/appStore'
 
-const NOTICE_TEXT: Record<string, string> = {
-  PERMISSION_DENIED: '当前设备缺少所需权限，请在电脑上调整。',
-  HISTORY_TRUNCATED: '更早的消息需连接电脑查看。',
-  EVENT_BUFFER_MISSED: '网络恢复后已重新拉取快照。',
-  SNAPSHOT_PARTIAL: '已同步最近的部分会话，更早内容需连接电脑查看。',
-  HOST_KEY_ROTATION_ANNOUNCED: '电脑公告了新密钥，将在宽限期后切换。',
-  PULL_FAILED: '拉取会话失败，请检查与电脑的连接。',
-  OFFLINE_PULL: '未连接电脑，无法拉取会话正文。',
-  RESTORE_FAILED: '恢复会话失败，请稍后重试。',
-}
-
+/**
+ * 提示浮层只在列表类页面出现；会话页由 ChatPage 内嵌到正文顶部。
+ * 浮层原先贴在输入区上方 4px 处，正好压着「停止」按钮，误触会白取消一轮运行。
+ */
 function NoticeToast() {
-  const notice = useAppStore((state) => state.notice)
-  const dismiss = useAppStore((state) => state.actions.clearNotice)
-
-  useEffect(() => {
-    if (!notice) return
-    const timer = window.setTimeout(() => dismiss(), 4000)
-    return () => window.clearTimeout(timer)
-  }, [dismiss, notice])
-
-  if (!notice) return null
+  const { pathname } = useLocation()
+  const { text, dismiss } = useNotice()
+  if (!text || pathname.startsWith('/chat/')) return null
   return (
     <div className="notice-toast">
-      <div className="banner info">
-        <span className="notice-text">{NOTICE_TEXT[notice] ?? notice}</span>
-        <button type="button" className="link" onClick={dismiss}>
-          知道了
-        </button>
-      </div>
+      <NoticeBanner text={text} onDismiss={dismiss} />
     </div>
   )
 }

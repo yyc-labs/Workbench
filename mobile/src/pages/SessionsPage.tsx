@@ -4,6 +4,7 @@ import { ComposeSheet } from '../components/ComposeSheet'
 import { ConnPill } from '../components/ConnPill'
 import { MonitorIcon, PlusIcon, StopIcon } from '../components/icons'
 import { ProjectSections } from '../components/ThreadList'
+import { StopRunSheet } from '../components/StopRunSheet'
 import { formatElapsed, isActiveStatus } from '../lib/format'
 import { useAppStore } from '../state/appStore'
 
@@ -15,6 +16,7 @@ export function SessionsPage() {
   const actions = useAppStore((state) => state.actions)
   const status = useAppStore((state) => state.status)
   const [composeOpen, setComposeOpen] = useState(false)
+  const [confirmStop, setConfirmStop] = useState(false)
 
   const ready = status.status === 'ready'
 
@@ -73,7 +75,7 @@ export function SessionsPage() {
                   className="stop-btn"
                   onClick={(event) => {
                     event.stopPropagation()
-                    if (runningThread.lastRunId) void actions.cancelRun(runningThread.projectId, runningThread.lastRunId)
+                    setConfirmStop(true)
                   }}
                 >
                   <StopIcon size={13} />
@@ -86,6 +88,15 @@ export function SessionsPage() {
           <ProjectSections threads={threads} projects={projects} />
         </div>
       </div>
+
+      <StopRunSheet
+        open={confirmStop}
+        hint={runningThread ? `「${runningThread.title || '未命名会话'}」会立即中断，已完成的工具调用会保留。` : undefined}
+        onClose={() => setConfirmStop(false)}
+        onConfirm={() => {
+          if (runningThread?.lastRunId) void actions.cancelRun(runningThread.projectId, runningThread.lastRunId)
+        }}
+      />
 
       <ComposeSheet
         open={composeOpen}

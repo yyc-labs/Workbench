@@ -3,6 +3,8 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { Conversation } from '../components/Conversation'
 import { ArrowLeftIcon, RefreshIcon, SendIcon, StopIcon } from '../components/icons'
+import { NoticeBanner, useNotice } from '../components/NoticeBanner'
+import { StopRunSheet } from '../components/StopRunSheet'
 import { isActiveStatus, statusLabel } from '../lib/format'
 import { useAppStore } from '../state/appStore'
 
@@ -21,10 +23,14 @@ export function ChatPage() {
   const activeRunId = useAppStore((state) => state.activeRunByThread[threadId])
   const approvals = useAppStore((state) => state.approvals)
   const actions = useAppStore((state) => state.actions)
+  const notice = useNotice()
 
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  const [confirmStop, setConfirmStop] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  // 贴底才跟随新内容；用户往上翻（例如展开某条思考）时不再被自动拉回底部。
+  const stickToBottomRef = useRef(true)
 
   const thread = threads.find((item) => item.projectId === projectId && item.id === threadId)
   const project = projects.find((item) => item.id === projectId)
@@ -37,8 +43,21 @@ export function ChatPage() {
   useEffect(() => {
     const element = scrollRef.current
     if (!element) return
+    const handleScroll = () => {
+      stickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120
+    }
+    element.addEventListener('scroll', handleScroll, { passive: true })
+    return () => element.removeEventListener('scroll', handleScroll)
+  }, [])
+
+  // 依赖流式文本长度而不是 deltas 对象本身：store 每次更新都会换新对象，否则会反复把页面拉到底。
+  const streamedLength = useMemo(() => Object.values(deltas).reduce((sum, delta) => sum + delta.content.length + (delta.reasoning?.length ?? 0), 0), [deltas])
+
+  useEffect(() => {
+    const element = scrollRef.current
+    if (!element || !stickToBottomRef.current) return
     element.scrollTo({ top: element.scrollHeight })
-  }, [messages.length, deltas, approvals.length])
+  }, [messages.length, streamedLength, approvals.length])
 
   const threadRunIds = useMemo(() => {
     const ids = new Set(messages.map((message) => message.runId))
@@ -51,6 +70,13 @@ export function ChatPage() {
   const threadApprovals = approvals.filter((approval) => approval.context?.threadId === threadId || (approval.context?.runId ? threadRunIds.has(approval.context.runId) : false))
 
   const running = isActiveStatus(thread?.status) || Boolean(activeRunId)
+  const offline = status.status !== 'ready'
+  const hasNoticeRow = offline || Boolean(notice.text)
+
+  // 运行已经结束（或被别处停掉）时收起确认面板，避免对着一个已完成的运行点「停止」。
+  useEffect(() => {
+    if (!running) setConfirmStop(false)
+  }, [running])
 
   const send = async () => {
     const prompt = input.trim()
@@ -91,9 +117,11 @@ export function ChatPage() {
         </button>
       </div>
 
-      {status.status !== 'ready' ? (
-        <div className="banner warn" style={{ margin: '4px 16px' }}>
-          未连接电脑，显示的是本地缓存。
+      {/* 提示与离线说明内嵌在页头下方：不再浮在输入区上方，避免压住「停止」按钮。 */}
+      {hasNoticeRow ? (
+        <div className="chat-notices">
+          {offline ? <div className="banner warn">未连接电脑，显示的是本地缓存。</div> : null}
+          {notice.text ? <NoticeBanner text={notice.text} onDismiss={notice.dismiss} /> : null}
         </div>
       ) : null}
 
@@ -112,44 +140,40 @@ export function ChatPage() {
       </div>
 
       <div className="composer">
-        {running ? (
-          <div className="run-strip">
-            <span className="dot dot-run pulse" />
-            <span>正在运行</span>
-            <button type="button" className="stop-link" onClick={() => void stop()}>
-              <StopIcon size={12} />
-              停止
+        {/* 运行状态与输入合成一张卡：状态行在上、输入行在下，停止只出现在状态行里，
+            不再和发送按钮挤同一个热区，也不会被通知浮层压住。 */}
+        <div className="composer-card">
+          {running ? (
+            <div className="run-strip">
+              <span className="dot dot-run pulse" />
+              <span>正在运行</span>
+              <button type="button" className="stop-pill" aria-label="停止本次运行" onClick={() => setConfirmStop(true)}>
+                <StopIcon size={12} />
+                停止
+              </button>
+            </div>
+          ) : null}
+          <div className="field">
+            <textarea
+              rows={1}
+              placeholder={running ? '运行中可插话补充要求…' : '发消息给 Agent…'}
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  void send()
+                }
+              }}
+            />
+            <button type="button" className="send" aria-label={running ? '插话补充' : '发送'} disabled={!input.trim() || busy} onClick={() => void send()}>
+              <SendIcon size={16} />
             </button>
           </div>
-        ) : null}
-        <div className="field">
-          <textarea
-            rows={1}
-            placeholder={running ? '运行中可插话补充要求…' : '发消息给 Agent…'}
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault()
-                void send()
-              }
-            }}
-          />
-          {input.trim() ? (
-            <button type="button" className="send" aria-label="发送" disabled={busy} onClick={() => void send()}>
-              <SendIcon size={16} />
-            </button>
-          ) : running ? (
-            <button type="button" className="send stop" aria-label="停止" onClick={() => void stop()}>
-              <StopIcon size={16} />
-            </button>
-          ) : (
-            <button type="button" className="send ghost" aria-label="发送" disabled>
-              <SendIcon size={16} />
-            </button>
-          )}
         </div>
       </div>
+
+      <StopRunSheet open={confirmStop} onClose={() => setConfirmStop(false)} onConfirm={() => void stop()} />
     </div>
   )
 }

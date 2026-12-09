@@ -1,7 +1,7 @@
 import { Copy, Fingerprint, KeyRound, MonitorSmartphone, Play, QrCode, RefreshCw, ShieldAlert, Smartphone, Square, Trash2, Wifi } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import QRCode from 'react-qr-code'
-import type { RemoteScope, RemoteTrustedDevice } from '../../../shared/remoteGateway/types'
+import type { RemoteGatewayInterfaceKind, RemoteScope, RemoteTrustedDevice } from '../../../shared/remoteGateway/types'
 import { ModalShell } from '../../components/ModalShell'
 import { Button } from '../../components/ui/button'
 import { Checkbox } from '../../components/ui/checkbox'
@@ -23,6 +23,14 @@ const SCOPE_LABEL_KEYS: Record<RemoteScope, string> = {
   'agent:cancel': 'remoteAccess.scope.agentCancel',
   'approval:read': 'remoteAccess.scope.approvalRead',
   'approval:respond': 'remoteAccess.scope.approvalRespond',
+}
+
+const KIND_LABEL_KEYS: Record<RemoteGatewayInterfaceKind, string> = {
+  wifi: 'remoteAccess.kind.wifi',
+  ethernet: 'remoteAccess.kind.ethernet',
+  vpn: 'remoteAccess.kind.vpn',
+  virtual: 'remoteAccess.kind.virtual',
+  other: 'remoteAccess.kind.other',
 }
 
 function formatTime(value: number): string {
@@ -57,6 +65,8 @@ export function SettingsLanRemotePanel() {
   const [revokeTarget, setRevokeTarget] = useState<RemoteTrustedDevice | null>(null)
   const [compromisedOpen, setCompromisedOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [copiedRule, setCopiedRule] = useState(false)
+  const [showVirtual, setShowVirtual] = useState(false)
   // 倒计时只走本地时钟：仅在有配对码时订阅共享走表，不产生任何网络轮询。
   const now = useNowTicker(Boolean(pairing))
 
@@ -69,6 +79,22 @@ export function SettingsLanRemotePanel() {
     const timer = window.setTimeout(() => setCopied(false), 1600)
     return () => window.clearTimeout(timer)
   }, [copied])
+
+  useEffect(() => {
+    if (!copiedRule) return
+    const timer = window.setTimeout(() => setCopiedRule(false), 1600)
+    return () => window.clearTimeout(timer)
+  }, [copiedRule])
+
+  const interfaces = status?.interfaces ?? []
+  const virtualCount = interfaces.filter((item) => item.kind === 'virtual').length
+  // 虚拟网卡（WSL/Hyper-V/Docker 常见 172.x）默认折叠；已选中的那张始终可见，避免选中项凭空消失。
+  const visibleInterfaces = interfaces.filter((item) => item.kind !== 'virtual' || showVirtual || item.address === draft.bindDraft || item.address === status?.bindAddress)
+  const boundGone = running && Boolean(status?.bindAddress) && !interfaces.some((item) => item.address === status?.bindAddress)
+  const switchTarget = running && draft.bindDraft && draft.bindDraft !== status?.bindAddress ? draft.bindDraft : ''
+  // 按端口放行而不是按 exe：开发态每次重装依赖/升 Electron，程序路径都会变，旧规则就不再匹配。
+  const firewallPort = status?.port || 43128
+  const firewallCommand = `netsh advfirewall firewall add rule name="Workbench LAN ${firewallPort}" dir=in action=allow protocol=TCP localport=${firewallPort} profile=any`
 
   const statusCards = useMemo(
     () => [
@@ -101,6 +127,15 @@ export function SettingsLanRemotePanel() {
     try {
       await navigator.clipboard.writeText(pairing.payload)
       setCopied(true)
+    } catch {
+      // 剪贴板不可用时不打断操作。
+    }
+  }
+
+  const copyFirewallCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(firewallCommand)
+      setCopiedRule(true)
     } catch {
       // 剪贴板不可用时不打断操作。
     }
@@ -149,47 +184,87 @@ export function SettingsLanRemotePanel() {
         {identity?.mode === 'ephemeral' && <p className="mt-2 text-xs leading-5 text-[color:var(--color-warning)]">{t('remoteAccess.insecureStorage')}</p>}
       </div>
 
-      {!running && (
-        <div className="rounded-[24px] border px-6 py-5 surface-card" style={{ borderColor: 'var(--color-border)' }}>
-          <div className="flex items-center gap-2">
-            <Wifi className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />
-            <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('remoteAccess.setupTitle')}</h3>
-          </div>
-          <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('remoteAccess.setupHint')}</p>
-          <div className="mt-4 grid gap-3 md:grid-cols-2">
-            {(status?.interfaces ?? []).map((item) => {
-              const selected = draft.bindDraft === item.address
-              return (
-                <button
-                  key={item.address}
-                  type="button"
-                  onClick={() => draft.setBindDraft(item.address)}
-                  className={`flex items-center justify-between gap-3 rounded-[16px] border px-4 py-3 text-left text-sm transition-colors ${
-                    selected ? 'border-[color:var(--color-primary)] bg-[color:var(--color-primary)]/8 text-[color:var(--color-foreground)]' : 'border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]/50'
-                  }`}
-                >
-                  <span className="min-w-0">
-                    <span className="block truncate font-medium">{item.name}</span>
-                    <span className="mt-0.5 block font-mono text-xs">{item.address}</span>
+      <div className="rounded-[24px] border px-6 py-5 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex items-center gap-2">
+          <Wifi className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />
+          <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('remoteAccess.setupTitle')}</h3>
+        </div>
+        <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('remoteAccess.setupHint')}</p>
+        <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('remoteAccess.addressHint')}</p>
+        <div className="mt-4 grid gap-3 md:grid-cols-2">
+          {visibleInterfaces.map((item) => {
+            const selected = draft.bindDraft === item.address
+            const listening = running && status?.bindAddress === item.address
+            return (
+              <button
+                key={item.address}
+                type="button"
+                onClick={() => draft.setBindDraft(item.address)}
+                className={`flex items-center justify-between gap-3 rounded-[16px] border px-4 py-3 text-left text-sm transition-colors ${
+                  selected ? 'border-[color:var(--color-primary)] bg-[color:var(--color-primary)]/8 text-[color:var(--color-foreground)]' : 'border-[color:var(--color-border)] text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]/50'
+                }`}
+              >
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate font-medium">{item.name}</span>
+                    <span className="shrink-0 rounded-full bg-[color:var(--color-background-sunken)] px-1.5 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t(KIND_LABEL_KEYS[item.kind])}</span>
                   </span>
-                  {selected && <span className="h-2 w-2 shrink-0 rounded-full bg-[color:var(--color-primary)]" />}
-                </button>
-              )
-            })}
-          </div>
-          {(status?.interfaces ?? []).length === 0 && <p className="mt-3 text-xs text-[color:var(--color-muted-foreground)]">{t('remoteAccess.noInterfaces')}</p>}
-          <div className="mt-4 flex flex-wrap items-end gap-4">
+                  <span className="mt-0.5 block font-mono text-xs">{item.address}</span>
+                </span>
+                {listening ? <span className="shrink-0 text-[10px] font-medium text-[color:var(--color-primary)]">{t('remoteAccess.listeningBadge')}</span> : selected ? <span className="h-2 w-2 shrink-0 rounded-full bg-[color:var(--color-primary)]" /> : null}
+              </button>
+            )
+          })}
+        </div>
+        {interfaces.length === 0 && <p className="mt-3 text-xs text-[color:var(--color-muted-foreground)]">{t('remoteAccess.noInterfaces')}</p>}
+        {virtualCount > 0 && (
+          <Button variant="ghost" size="sm" className="mt-2 -ml-2" onClick={() => setShowVirtual((current) => !current)}>
+            {showVirtual ? t('remoteAccess.hideVirtual') : t('remoteAccess.showVirtual', { count: String(virtualCount) })}
+          </Button>
+        )}
+        {boundGone && <p className="mt-3 text-xs leading-5 text-[color:var(--color-warning)]">{t('remoteAccess.interfaceGone')}</p>}
+        <div className="mt-4 flex flex-wrap items-end gap-4">
+          {!running && (
             <label className="block w-40 text-xs text-[color:var(--color-muted-foreground)]">
               <span className="mb-1.5 block font-medium text-[color:var(--color-foreground)]">{t('remoteAccess.portLabel')}</span>
               <Input value={draft.portDraft} inputMode="numeric" onChange={(event) => draft.setPortDraft(event.target.value)} />
             </label>
+          )}
+          {running ? (
+            <Button onClick={() => void draft.applyInterface(draft.bindDraft)} loading={saving} disabled={!switchTarget}>
+              <RefreshCw className="h-4 w-4" />
+              {t('remoteAccess.switchInterface')}
+            </Button>
+          ) : (
             <Button onClick={() => void draft.start()} loading={saving} disabled={!draft.bindDraft}>
               <Play className="h-4 w-4" />
               {t('remoteAccess.start')}
             </Button>
+          )}
+        </div>
+        <p className="mt-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{running ? (switchTarget ? t('remoteAccess.switchHint') : t('remoteAccess.onSelected')) : t('remoteAccess.startHint')}</p>
+        {!running && <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('remoteAccess.portHint')}</p>}
+      </div>
+
+      {running && (
+        <div className="rounded-[24px] border px-6 py-5 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 text-[color:var(--color-muted-foreground)]" />
+            <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('remoteAccess.troubleshootTitle')}</h3>
           </div>
-          <p className="mt-3 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('remoteAccess.startHint')}</p>
-          <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('remoteAccess.portHint')}</p>
+          <ul className="mt-3 space-y-1.5 text-xs leading-5 text-[color:var(--color-muted-foreground)]">
+            <li>· {t('remoteAccess.troubleshootFirewall')}</li>
+            <li>· {t('remoteAccess.troubleshootProfile')}</li>
+            <li>· {t('remoteAccess.troubleshootInterface')}</li>
+          </ul>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => void copyFirewallCommand()}>
+              <Copy className="h-3.5 w-3.5" />
+              {copiedRule ? t('remoteAccess.copied') : t('remoteAccess.troubleshootCopy')}
+            </Button>
+            <span className="text-xs text-[color:var(--color-muted-foreground)]">{t('remoteAccess.troubleshootCopyHint')}</span>
+          </div>
+          <code className="mt-2 block overflow-x-auto rounded-[12px] bg-[color:var(--color-background-sunken)]/60 px-3 py-2 font-mono text-[11px] text-[color:var(--color-muted-foreground)]">{firewallCommand}</code>
         </div>
       )}
 

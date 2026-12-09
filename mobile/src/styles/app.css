@@ -26,6 +26,10 @@
   --shadow-card: 0 1px 2px rgba(29, 29, 31, 0.04), 0 10px 30px rgba(29, 29, 31, 0.05);
   --shadow-pop: 0 18px 52px rgba(29, 29, 31, 0.16);
   --mono: "SFMono-Regular", Consolas, "Cascadia Mono", monospace;
+  --code-keyword: #9a3f8f;
+  --code-string: #2f7a4f;
+  --code-number: #a56a21;
+  --code-function: #4c6bab;
   color-scheme: light;
 }
 
@@ -46,6 +50,10 @@
     --bubble: #2c2c31;
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.35);
     --shadow-pop: 0 18px 52px rgba(0, 0, 0, 0.55);
+    --code-keyword: #d191c9;
+    --code-string: #7fbf9a;
+    --code-number: #d3a86a;
+    --code-function: #9db8e6;
     color-scheme: dark;
   }
 }
@@ -704,8 +712,139 @@ body {
   overflow-wrap: anywhere;
 }
 
-.msg-ai p + p {
-  margin-top: 8px;
+.msg-ai > * + * {
+  margin-top: 9px;
+}
+
+.msg-ai h1,
+.msg-ai h2,
+.msg-ai h3,
+.msg-ai h4,
+.msg-ai h5,
+.msg-ai h6 {
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.msg-ai h1 {
+  font-size: 17px;
+}
+
+.msg-ai h2 {
+  font-size: 16px;
+}
+
+.msg-ai h3 {
+  font-size: 15px;
+}
+
+.msg-ai h4,
+.msg-ai h5,
+.msg-ai h6 {
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+
+/* 标题前留白比正文块更大，手机小屏上才分得清章节。 */
+.msg-ai > h1 + *,
+.msg-ai > h2 + *,
+.msg-ai > h3 + *,
+.msg-ai > h4 + * {
+  margin-top: 6px;
+}
+
+.msg-ai > * + h1,
+.msg-ai > * + h2,
+.msg-ai > * + h3,
+.msg-ai > * + h4 {
+  margin-top: 16px;
+}
+
+.msg-ai ul,
+.msg-ai ol {
+  padding-left: 20px;
+}
+
+.msg-ai ul {
+  list-style: disc;
+}
+
+.msg-ai ul ul {
+  list-style: circle;
+}
+
+.msg-ai ol {
+  list-style: decimal;
+}
+
+.msg-ai li {
+  margin: 3px 0;
+}
+
+.msg-ai li + li {
+  margin-top: 4px;
+}
+
+.msg-ai li > ul,
+.msg-ai li > ol {
+  margin-top: 4px;
+}
+
+.msg-ai li > p {
+  margin: 0;
+}
+
+.msg-ai li > p + p {
+  margin-top: 6px;
+}
+
+.msg-ai ul.contains-task-list {
+  padding-left: 2px;
+  list-style: none;
+}
+
+.msg-ai li.task-list-item {
+  list-style: none;
+}
+
+.msg-ai .md-task-box {
+  width: 13px;
+  height: 13px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  accent-color: var(--primary);
+}
+
+.msg-ai blockquote {
+  padding: 2px 0 2px 11px;
+  border-left: 2px solid var(--line-2);
+  color: var(--ink-2);
+}
+
+.msg-ai blockquote > * + * {
+  margin-top: 6px;
+}
+
+.msg-ai hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.msg-ai a {
+  color: var(--primary);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.msg-ai img {
+  max-width: 100%;
+  border-radius: 10px;
+}
+
+.msg-ai strong {
+  font-weight: 600;
 }
 
 .msg-ai code {
@@ -716,15 +855,174 @@ body {
   padding: 1px 5px;
 }
 
-.msg-ai pre {
-  margin: 8px 0;
-  padding: 10px;
-  border-radius: 10px;
+.md-code {
+  border-radius: 12px;
   background: var(--sunken);
-  overflow-x: auto;
+  overflow: hidden;
+}
+
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.md-code-lang {
   font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-code-copy {
+  flex: none;
+  margin-left: 10px;
+  padding: 2px 7px;
+  border-radius: 7px;
   font-size: 11px;
+  color: var(--ink-2);
+}
+
+.md-code-copy:active {
+  background: var(--line);
+}
+
+.md-code pre {
+  margin: 0;
+  padding: 10px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.md-code code {
+  font-family: var(--mono);
+  font-size: 11.5px;
   line-height: 1.55;
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  white-space: pre;
+}
+
+/* 代码高亮只用这几档 token 颜色，深浅色各自一套，不在 token 上堆五颜六色。 */
+.md-code-hl .token.comment,
+.md-code-hl .token.prolog,
+.md-code-hl .token.doctype,
+.md-code-hl .token.cdata {
+  color: var(--ink-3);
+}
+
+.md-code-hl .token.punctuation,
+.md-code-hl .token.operator,
+.md-code-hl .token.entity,
+.md-code-hl .token.url {
+  color: var(--ink-2);
+}
+
+.md-code-hl .token.keyword,
+.md-code-hl .token.atrule,
+.md-code-hl .token.important,
+.md-code-hl .token.selector,
+.md-code-hl .token.tag,
+.md-code-hl .token.variable {
+  color: var(--code-keyword);
+}
+
+.md-code-hl .token.string,
+.md-code-hl .token.char,
+.md-code-hl .token.attr-value,
+.md-code-hl .token.inserted {
+  color: var(--code-string);
+}
+
+.md-code-hl .token.number,
+.md-code-hl .token.boolean,
+.md-code-hl .token.constant,
+.md-code-hl .token.symbol,
+.md-code-hl .token.regex {
+  color: var(--code-number);
+}
+
+.md-code-hl .token.function,
+.md-code-hl .token.class-name,
+.md-code-hl .token.attr-name,
+.md-code-hl .token.builtin {
+  color: var(--code-function);
+}
+
+.md-code-hl .token.deleted {
+  color: var(--danger);
+}
+
+.md-code-hl .token.bold {
+  font-weight: 600;
+}
+
+.md-code-hl .token.italic {
+  font-style: italic;
+}
+
+.msg-ai .katex {
+  font-size: 1.04em;
+}
+
+/* 行间公式在窄屏上比屏幕宽，横向滚动而不是撑破对话框。 */
+.msg-ai .katex-display {
+  margin: 6px 0;
+  padding: 2px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* Markdown 渲染失败时的纯文本兑底。 */
+.md-plain {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.md-table {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.md-table table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12.5px;
+}
+
+.md-table th,
+.md-table td {
+  padding: 6px 9px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+
+.md-table th {
+  font-weight: 600;
+  color: var(--ink-2);
+  background: var(--sunken);
+  white-space: nowrap;
+}
+
+/* 表格里的行内代码不折行，窄屏靠横向滚动，而不是把 `cool-icon/` 拆成两行。 */
+.md-table th code,
+.md-table td code {
+  white-space: nowrap;
+}
+
+.md-table tr:last-child td {
+  border-bottom: 0;
 }
 
 .work {
@@ -755,12 +1053,61 @@ body {
   color: var(--ink-3);
 }
 
-.reason {
-  margin-top: 8px;
-  font-size: 12.5px;
+/* 思考摘要行：默认一行，点开才展开原文（限高滚动），避免老 WebView 分支把思考全文铺满屏幕。 */
+.think {
+  margin-top: 6px;
+}
+
+.think-head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 3px 0;
+  font-size: 12px;
+  color: var(--ink-3);
+  text-align: left;
+}
+
+.think-head > * + * {
+  margin-left: 6px;
+}
+
+.think-chev {
+  flex: none;
+  display: flex;
+  transition: transform 0.16s ease;
+}
+
+.think.open .think-chev {
+  transform: rotate(90deg);
+}
+
+.think-label {
+  flex: none;
+  color: var(--ink-2);
+}
+
+.think-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.think-body {
+  margin-top: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--sunken);
+  font-size: 12px;
   line-height: 1.55;
   color: var(--ink-2);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 38vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .tools {
@@ -905,28 +1252,52 @@ body {
   background: linear-gradient(to top, var(--canvas) 62%, transparent);
 }
 
+/* 输入卡：运行状态行 + 输入行合成一张面，避免两个卡片堆在底部。 */
+.composer-card {
+  border-radius: 22px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 10px rgba(29, 29, 31, 0.05);
+  overflow: hidden;
+}
+
+@media (prefers-color-scheme: dark) {
+  .composer-card {
+    box-shadow: none;
+  }
+}
+
+/* 运行状态行：卡内顶部一行，停止按钮只在这里出现；和输入行用一条细线隔开，
+   不占用发送按钮的热区，也不会被页外通知浮层压住。 */
 .run-strip {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 0 8px 8px;
+  min-height: 40px;
+  padding: 3px 5px 3px 14px;
+  border-bottom: 1px solid var(--line);
   font-size: 11.5px;
   color: var(--ink-2);
 }
 
-.run-strip .elapsed {
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
-}
-
-.run-strip .stop-link {
+.run-strip .stop-pill {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  min-width: 78px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: var(--danger-soft);
   color: var(--danger);
   font-size: 12px;
   font-weight: 500;
+}
+
+.run-strip .stop-pill:active {
+  opacity: 0.68;
 }
 
 .field {
@@ -935,10 +1306,6 @@ body {
   align-items: flex-end;
   gap: 6px;
   padding: 5px 5px 5px 14px;
-  border-radius: 22px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: 0 2px 10px rgba(29, 29, 31, 0.05);
 }
 
 .field textarea {
@@ -970,13 +1337,7 @@ body {
   box-shadow: 0 2px 8px rgba(10, 132, 255, 0.3);
 }
 
-.send.stop {
-  background: var(--danger-soft);
-  color: var(--danger);
-  box-shadow: none;
-}
-
-.send.ghost {
+.send:disabled {
   background: var(--sunken);
   color: var(--ink-3);
   box-shadow: none;
@@ -1664,6 +2025,21 @@ body {
   font-weight: 700;
 }
 
+/* 确认面板：破坏性动作在上、"继续"在下，默认推荐动作给主色 */
+.sheet-hint {
+  margin-top: 6px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+
+.sheet-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 18px;
+}
+
 .sync-hint {
   display: inline-flex;
   align-items: center;
@@ -1924,7 +2300,8 @@ body {
   line-height: 1.5;
 }
 
-/* 全局提示停靠在标签栏上方，不遮挡页头与操作按钮 */
+/* 全局提示浮层：只在列表页出现（会话页改成页内内嵌），停靠在标签栏上方，
+   不和底部输入区的「停止」再共用一段热区。 */
 .notice-toast {
   position: fixed;
   left: 16px;
@@ -1934,16 +2311,40 @@ body {
   animation: notice-in 180ms ease-out;
 }
 
-.notice-toast .banner.info {
+.notice-toast .banner.info,
+.notice-banner {
   background: linear-gradient(var(--primary-soft), var(--primary-soft)), var(--surface);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-pop);
 }
 
-.notice-toast .notice-text {
+.notice-toast .notice-text,
+.notice-banner .notice-text {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* 会话页的提示条内嵌在页头下方，参与布局高度，不覆盖任何按钮 */
+.chat-notices {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 16px 6px;
+}
+
+.chat-notices .banner {
+  padding: 8px 12px;
+}
+
+.chat-notices .notice-banner {
+  box-shadow: none;
+}
+
+.chat-notices .link {
+  flex: none;
+  padding-left: 4px;
 }
 
 @keyframes notice-in {
@@ -2158,12 +2559,20 @@ body {
   margin-left: 7px;
 }
 
-.no-flex-gap .run-strip .stop-link {
+.no-flex-gap .run-strip .stop-pill {
   margin-left: auto;
 }
 
-.no-flex-gap .run-strip .stop-link > .i {
+.no-flex-gap .run-strip .stop-pill > .i {
   margin-right: 4px;
+}
+
+.no-flex-gap .chat-notices > * + * {
+  margin-top: 8px;
+}
+
+.no-flex-gap .sheet-actions > * + * {
+  margin-top: 10px;
 }
 
 .no-flex-gap .field > * + * {

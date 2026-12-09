@@ -29,9 +29,13 @@ export interface RemoteGatewayIdentitySummary {
   pendingEffectiveAt?: number
 }
 
+export type RemoteGatewayInterfaceKind = 'wifi' | 'ethernet' | 'vpn' | 'virtual' | 'other'
+
 export interface RemoteGatewayInterfaceOption {
   name: string
   address: string
+  /** 网卡类型；virtual 多为 WSL/Hyper-V/Docker 的虚拟网卡，默认在界面里折叠。 */
+  kind: RemoteGatewayInterfaceKind
 }
 
 export interface RemotePairingAddress {

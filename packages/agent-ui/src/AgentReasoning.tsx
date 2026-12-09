@@ -2,6 +2,7 @@ import { ChevronDown, Lightbulb, Loader2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useAgentUi } from './services'
 import { STREAM_TAIL_CHARS, STREAM_TAIL_CLASS, STREAM_TAIL_SETTLE_MS } from './streamTail'
+import { useHoverCapability } from './ui/useHoverCapability'
 
 /** 鼠标移出这段思考后等这么久再收起，与工作过程折叠保持一致。 */
 const AUTO_COLLAPSE_DELAY_MS = 600
@@ -17,10 +18,14 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
   const [open, setOpen] = useState(streaming)
   // 只记“用户手动收起”：收起后不再自动展开；用户再展开则恢复默认开合逻辑。
   const userCollapsedRef = useRef(false)
+  // 用户手动展开过：触屏没有 hover 态，点开就该留住，不能再靠「指针移出」把它收回去。
+  const userOpenedRef = useRef(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
   /** 指针还停在这段思考里 = 用户正在看，先不收；移出去后重新计时。 */
   const [hovering, setHovering] = useState(false)
+  // 触屏（手机/平板）没有 hover：下面所有“移出再收”的逻辑都要让位给用户点击。
+  const canHover = useHoverCapability()
   /** 收起期间的固定内容高度：流式文本还在长，盒子边缩边长会看着来回冕。 */
   const [frozenHeight, setFrozenHeight] = useState<number | null>(null)
   /** 上一次 scroll 处理时的内容高度：用来区分「用户拖滚动条」和「流式文字长高」。 */
@@ -50,9 +55,15 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
     }
     // 鼠标还停在这段思考上：等它移出去再重新计时。
     if (hovering) return
-    const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
+    // 触屏没有 hover：用户自己点开的思考不该被“移出即收起”抢走；流式结束后自动收起仍照旧。
+    if (!canHover && userOpenedRef.current) return
+    const timer = setTimeout(() => {
+      // 定时器落地时再确认一次：可能正好在倒计时中用户才点开。
+      if (!canHover && userOpenedRef.current) return
+      setOpen(false)
+    }, AUTO_COLLAPSE_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [streaming, hovering])
+  }, [streaming, hovering, canHover])
 
   // 用户主动上滚要同步解除跟随：等 scroll 事件到了，流式输出的下一帧渲染已经把位置写回底部。
   useEffect(() => {
@@ -89,13 +100,14 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
   }, [text, open, streaming])
 
   return (
-    <div className="min-w-0" onPointerEnter={() => setHovering(true)} onPointerLeave={() => setHovering(false)}>
+    <div className="min-w-0" onPointerEnter={canHover ? () => setHovering(true) : undefined} onPointerLeave={canHover ? () => setHovering(false) : undefined}>
       <button
         type="button"
         className="-ml-2 inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-1 text-left transition-colors hover:bg-[color:var(--color-accent)]/60"
         onClick={() => {
           const next = !open
           userCollapsedRef.current = !next
+          userOpenedRef.current = next
           // 收起时钉住内容盒高度：后续 token 继续把它长高，就会跟“正在缩的外层”打架。
           const element = scrollRef.current
           setFrozenHeight(!next && element ? element.offsetHeight : null)

@@ -2,8 +2,12 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router-dom'
 import App from './App'
+import { installRuntimePolyfills } from './lib/polyfills'
 import { supportsCascadeLayers } from './lib/webviewSupport'
 import './styles/app.css'
+
+// 必须先于任何组件模块的首次渲染：老 WebView 缺 Object.hasOwn 时 Markdown 解析链会直接白屏。
+installRuntimePolyfills()
 
 // Chrome 83（部分 Android WebView）不支持 flex gap，布局会退化成元素紧贴。
 function supportsFlexGap(): boolean {

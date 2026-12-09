@@ -4,6 +4,7 @@ import { agentUiTranslate } from '../lib/agentUiLabels'
 import { isLegacyWebView } from '../lib/webviewSupport'
 import type { ChatMessage, ToolView } from '../state/appStore'
 import { Markdown } from './Markdown'
+import { ThinkingRow } from './ThinkingRow'
 
 type Segment = { kind: 'user'; message: AgentUiMessage } | { kind: 'system'; message: AgentUiMessage } | { kind: 'assistant'; messages: AgentUiMessage[]; active: boolean }
 
@@ -71,6 +72,11 @@ function buildSegments(messages: ChatMessage[], activeRunId: string | null | und
 
 type ConversationProps = { messages: ChatMessage[]; deltas: Record<string, { content: string; reasoning?: string }>; activeRunId?: string | null }
 
+/** 只要有正文或思考就显示：只看 content 时，纯思考阶段（还没出正文）会什么都看不到。 */
+function visibleDeltas(deltas: ConversationProps['deltas']): Array<[string, { content: string; reasoning?: string }]> {
+  return Object.entries(deltas).filter(([, value]) => value.content.trim().length > 0 || (value.reasoning ?? '').trim().length > 0)
+}
+
 export function Conversation(props: ConversationProps) {
   // 共享对话组件依赖 Tailwind v4 的级联层/color-mix，老 WebView 加载不到；直接降级成纯文本，不硬撑布局。
   return isLegacyWebView() ? <LegacyConversation {...props} /> : <SharedConversation {...props} />
@@ -94,9 +100,9 @@ function legacyToolText(tool: ToolView): string {
   return target ? `${target} · ${status}` : status
 }
 
-/** 老 WebView 的纯文本对话：用户气泡 + 助手 Markdown，思考与工具各占一行灰字。 */
-function LegacyConversation({ messages, deltas }: ConversationProps) {
-  const deltaList = Object.entries(deltas).filter(([, value]) => value.content.trim().length > 0)
+/** 老 WebView 的纯文本对话：用户气泡 + 助手 Markdown；思考折成一行摘要，工具各占一行灰字。 */
+function LegacyConversation({ messages, deltas, activeRunId }: ConversationProps) {
+  const deltaList = visibleDeltas(deltas)
   return (
     <>
       {messages.length === 0 && deltaList.length === 0 ? <div className="day">还没有消息</div> : null}
@@ -125,15 +131,15 @@ function LegacyConversation({ messages, deltas }: ConversationProps) {
         }
         return (
           <div key={message.id}>
-            {message.reasoning?.trim() ? <div className="reason">{message.reasoning}</div> : null}
+            {message.reasoning?.trim() ? <ThinkingRow text={message.reasoning} live={Boolean(activeRunId && message.runId === activeRunId)} /> : null}
             {message.content.trim() ? <Markdown text={message.content} /> : null}
           </div>
         )
       })}
       {deltaList.map(([id, delta]) => (
         <div key={`delta-${id}`}>
-          {delta.reasoning ? <div className="reason">{delta.reasoning}</div> : null}
-          <Markdown text={delta.content} />
+          {delta.reasoning?.trim() ? <ThinkingRow text={delta.reasoning} live /> : null}
+          {delta.content.trim() ? <Markdown text={delta.content} /> : null}
         </div>
       ))}
     </>
@@ -143,7 +149,7 @@ function LegacyConversation({ messages, deltas }: ConversationProps) {
 function SharedConversation({ messages, deltas, activeRunId }: ConversationProps) {
   const services = useMemo<AgentUiServices>(() => ({ t: agentUiTranslate }), [])
   const segments = buildSegments(messages, activeRunId)
-  const deltaList = Object.entries(deltas).filter(([, value]) => value.content.trim().length > 0)
+  const deltaList = visibleDeltas(deltas)
   return (
     <AgentUiProvider services={services}>
       {segments.length === 0 && deltaList.length === 0 ? <div className="day">还没有消息</div> : null}
@@ -161,8 +167,8 @@ function SharedConversation({ messages, deltas, activeRunId }: ConversationProps
       })}
       {deltaList.map(([id, delta]) => (
         <div key={`delta-${id}`}>
-          {delta.reasoning ? <div className="reason">{delta.reasoning}</div> : null}
-          <Markdown text={delta.content} />
+          {delta.reasoning?.trim() ? <ThinkingRow text={delta.reasoning} live /> : null}
+          {delta.content.trim() ? <Markdown text={delta.content} /> : null}
         </div>
       ))}
     </AgentUiProvider>

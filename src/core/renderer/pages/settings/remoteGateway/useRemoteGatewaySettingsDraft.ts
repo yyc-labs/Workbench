@@ -17,6 +17,8 @@ export type RemoteGatewayDraftState = {
   setBindDraft: (value: string) => void
   reload: () => Promise<void>
   start: () => Promise<void>
+  /** 运行中切网卡：保存后主进程重建监听并重新生成二维码，已连接设备会短暂断开。 */
+  applyInterface: (address: string) => Promise<boolean>
   stop: () => Promise<void>
   refreshPairing: () => Promise<void>
   approvePairing: (scopes: RemoteScope[]) => Promise<boolean>
@@ -83,8 +85,9 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
     })
   }, [])
 
-  const saveAndStart = async (): Promise<boolean> => {
-    if (!bindDraft) {
+  const saveAndStart = async (bindAddress?: string): Promise<boolean> => {
+    const targetBind = bindAddress ?? bindDraft
+    if (!targetBind) {
       setError('no-interface')
       return false
     }
@@ -95,12 +98,13 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
       const result = await window.electronAPI.saveRemoteGatewayConfig({
         enabled: true,
         port: Number(portDraft) || 43128,
-        bindAddress: bindDraft,
+        bindAddress: targetBind,
         auditLog: config?.auditLog !== false,
       })
       setConfig(result.config)
       setStatus(result.status)
       setPairing(result.status.pairing ?? null)
+      setBindDraft(targetBind)
       const [nextDevices, nextLogs] = await Promise.all([window.electronAPI.listRemoteGatewayDevices(), window.electronAPI.getRemoteGatewayLogs()])
       setDevices(nextDevices)
       setLogs(nextLogs)
@@ -115,6 +119,12 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
 
   const start = async () => {
     if (await saveAndStart()) setSavedHint('started')
+  }
+
+  const applyInterface = async (address: string): Promise<boolean> => {
+    if (!address) return false
+    setBindDraft(address)
+    return saveAndStart(address)
   }
 
   const stop = async () => {
@@ -227,6 +237,7 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
     setBindDraft,
     reload,
     start,
+    applyInterface,
     stop,
     refreshPairing,
     approvePairing,

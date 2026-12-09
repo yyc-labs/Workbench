@@ -1,0 +1,43 @@
+import { useEffect } from 'react'
+import { useAppStore } from '../state/appStore'
+
+/** 全局提示文案：store 里存的是错误码/事件码，这里统一转成用户能读懂的一句话。 */
+const NOTICE_TEXT: Record<string, string> = {
+  PERMISSION_DENIED: '当前设备缺少所需权限，请在电脑上调整。',
+  HISTORY_TRUNCATED: '更早的消息需连接电脑查看。',
+  EVENT_BUFFER_MISSED: '网络恢复后已重新拉取快照。',
+  SNAPSHOT_PARTIAL: '已同步最近的部分会话，更早内容需连接电脑查看。',
+  HOST_KEY_ROTATION_ANNOUNCED: '电脑公告了新密钥，将在宽限期后切换。',
+  PULL_FAILED: '拉取会话失败，请检查与电脑的连接。',
+  OFFLINE_PULL: '未连接电脑，无法拉取会话正文。',
+  RESTORE_FAILED: '恢复会话失败，请稍后重试。',
+}
+
+/**
+ * 提示条的存活与文案：浮层与内嵌两种呈现共用，避免两处各自维护定时器与文案表。
+ * 自动收起只负责清掉状态，不阻塞任何交互。
+ */
+export function useNotice(): { text: string | null; dismiss: () => void } {
+  const notice = useAppStore((state) => state.notice)
+  const dismiss = useAppStore((state) => state.actions.clearNotice)
+
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => dismiss(), 4000)
+    return () => window.clearTimeout(timer)
+  }, [dismiss, notice])
+
+  return { text: notice ? (NOTICE_TEXT[notice] ?? notice) : null, dismiss }
+}
+
+/** 提示条本体（纯展示）：调用方决定它挂在浮层里还是页面内嵌。 */
+export function NoticeBanner({ text, onDismiss }: { text: string; onDismiss: () => void }) {
+  return (
+    <div className="banner info notice-banner" role="status">
+      <span className="notice-text">{text}</span>
+      <button type="button" className="link" onClick={onDismiss}>
+        知道了
+      </button>
+    </div>
+  )
+}

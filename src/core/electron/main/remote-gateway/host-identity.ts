@@ -118,7 +118,13 @@ export class HostIdentityManager {
   }
 
   async ensure(): Promise<HostIdentity> {
-    if (this.identity) return this.identity
+    const sanIps = this.resolveSanIps()
+    if (this.identity) {
+      // 已加载过的身份也要重算 SAN：运行中切网卡（热点/办公网互换）后，旧证书里没有新 IP，
+      // 手机侧 SPKI 能过但主机名校验会失败，表现出来就是“电脑收不到确认”。
+      if (sameStringSet(this.identity.sanIps, sanIps)) return this.identity
+      return this.refreshCertificate(this.identity, sanIps)
+    }
     const usable = this.isSecureStorageUsable()
     if (!usable) {
       this.log('warn', 'Secure storage is unavailable; using an ephemeral host identity.')
@@ -127,7 +133,6 @@ export class HostIdentityManager {
     }
 
     mkdirSync(this.storageDir, { recursive: true })
-    const sanIps = this.resolveSanIps()
     let persisted = this.readPersistedIdentity()
     let keyPem = this.readPersistedKey()
 
@@ -180,6 +185,29 @@ export class HostIdentityManager {
       sanIps,
     }
     return this.identity
+  }
+
+  /** 地址集合变化时用同一把私钥重签证书，保持 SPKI 指纹不变（已配对设备不受影响）。 */
+  private async refreshCertificate(current: HostIdentity, sanIps: string[]): Promise<HostIdentity> {
+    let notBefore = this.now()
+    try {
+      notBefore = new X509Certificate(current.certPem).validFromDate.getTime()
+    } catch {
+      // 证书解析失败时退化为当前时间，至少保证新证书可用。
+    }
+    const issued = await this.issueCertificate(current.privateKeyPem, current.publicKeySpkiPem, current.hostId, sanIps, notBefore)
+    const next: HostIdentity = { ...current, certPem: issued.certPem, certExpiresAt: issued.notAfter, sanIps }
+    this.identity = next
+    if (current.mode === 'persistent') {
+      mkdirSync(this.storageDir, { recursive: true })
+      const persisted = this.readPersistedIdentity()
+      if (persisted) {
+        atomicWrite(join(this.storageDir, IDENTITY_FILE), JSON.stringify({ ...persisted, sanIps, notBefore: issued.notBefore, notAfter: issued.notAfter }, null, 2))
+      }
+      atomicWrite(join(this.storageDir, CERT_FILE), issued.certPem)
+    }
+    this.log('info', 'Re-issued the host certificate for the current network addresses.')
+    return next
   }
 
   /**

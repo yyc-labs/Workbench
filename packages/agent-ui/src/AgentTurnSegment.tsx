@@ -8,6 +8,7 @@ import { useStreamReveal } from './reveal'
 import { useAgentUi } from './services'
 import type { AgentUiMessage, AgentUiRunStatus, AgentUiToolInfo } from './types'
 import { Tooltip } from './ui/Tooltip'
+import { useHoverCapability } from './ui/useHoverCapability'
 import { useVirtualRows, VirtualRows } from './VirtualRows'
 
 /** 文本停止增长多久后认定“这一段落写完了”：工具参数生成期间文字不再变化，尾部应收回实色。 */
@@ -67,8 +68,12 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
   const [open, setOpen] = useState(working)
   // 只记“用户手动收起”：收起后不再自动展开；用户再展开则恢复默认开合逻辑。
   const userCollapsedRef = useRef(false)
+  // 用户手动展开过：触屏没有 hover 态，点开就该留住，不能再靠「指针移出」把它收回去。
+  const userOpenedRef = useRef(false)
   // 指针还停在这一块里 = 用户正在这里看/翻，先不收；移出去之后才开始计时。
   const [hovering, setHovering] = useState(false)
+  // 触屏（手机/平板）没有 hover：下面所有“移出再收”的逻辑都要让位给用户点击。
+  const canHover = useHoverCapability()
   // 滚动跟随：foldStickToBottomRef = 还想跟着最新产出。
   const foldScrollRef = useRef<HTMLDivElement | null>(null)
   const foldStickToBottomRef = useRef(true)
@@ -85,9 +90,15 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
     if (!pinnedToBottom) return
     // 鼠标还在这一块里（正在看内容或拖它自己的滚动条）：等他移出去再重新计时收起。
     if (hovering) return
-    const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY_MS)
+    // 触屏没有 hover：用户自己点开的折叠不该被“移出即收起”抢走；默认开合（跑完自动收起）仍照旧。
+    if (!canHover && userOpenedRef.current) return
+    const timer = setTimeout(() => {
+      // 定时器落地时再确认一次：可能正好在倒计时中用户才点开。
+      if (!canHover && userOpenedRef.current) return
+      setOpen(false)
+    }, AUTO_COLLAPSE_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [working, pinnedToBottom, hovering])
+  }, [working, pinnedToBottom, hovering, canHover])
 
   // 新一段工作开始：重新进入跟随，上一轮翻到一半的位置不再锁住下一段。
   useEffect(() => {
@@ -210,13 +221,14 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
   }
 
   return (
-    <div onPointerEnter={() => setHovering(true)} onPointerLeave={() => setHovering(false)}>
+    <div onPointerEnter={canHover ? () => setHovering(true) : undefined} onPointerLeave={canHover ? () => setHovering(false) : undefined}>
       <button
         type="button"
         className={`relative -ml-2.5 inline-flex max-w-full items-center gap-2 rounded-full px-2.5 py-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]/60 ${working ? 'agent-run-sweep overflow-hidden' : ''}`}
         onClick={() => {
           const next = !open
           userCollapsedRef.current = !next
+          userOpenedRef.current = next
           setOpen(next)
         }}
         aria-expanded={open}

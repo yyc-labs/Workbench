@@ -4,7 +4,19 @@ import { REMOTE_CLOSE_CODES } from '../../../../../packages/remote-protocol/src'
 import type { ApprovalEvent } from '../../../shared/approval/types'
 import { listLanHosts } from '../../../shared/lanHosts'
 import type { LocalAgentRunEvent } from '../../../shared/localAgent/types'
-import type { RemoteGatewayConfig, RemoteGatewayEvent, RemoteGatewayHostKeyRotationReason, RemoteGatewayLogEntry, RemoteGatewayPairingApproveInput, RemoteGatewayPairingPayloadView, RemoteGatewaySaveResult, RemoteGatewayStatus, RemoteTrustedDevice } from '../../../shared/remoteGateway/types'
+import type {
+  RemoteGatewayConfig,
+  RemoteGatewayEvent,
+  RemoteGatewayHostKeyRotationReason,
+  RemoteGatewayInterfaceOption,
+  RemoteGatewayLogEntry,
+  RemoteGatewayPairingApproveInput,
+  RemoteGatewayPairingPayloadView,
+  RemoteGatewaySaveResult,
+  RemoteGatewayStatus,
+  RemotePairingAddress,
+  RemoteTrustedDevice,
+} from '../../../shared/remoteGateway/types'
 import type { AppConfig } from '../../../shared/types'
 import type { ApprovalService } from '../approval/approval-service'
 import type { LocalAgentService } from '../local-agent/agent-service'
@@ -401,10 +413,14 @@ export class RemoteGatewayService {
     }
   }
 
-  private pairingAddresses(port: number) {
-    const addresses = this.privateAddresses()
-    const list = addresses.length > 0 ? addresses : ['127.0.0.1']
-    return list.map((ip) => ({ ip, port: this.actualPort || port }))
+  private pairingAddresses(port: number): RemotePairingAddress[] {
+    // 二维码只公布用户选中的那张网卡：多网卡（尤其 WSL/Hyper-V/Docker 的 172.x 虚拟网卡）时
+    // 全量公布会让手机先撞一堆不可达地址，甚至永远连不到正在监听的那张。
+    const bindAddress = this.getConfig().bindAddress
+    if (bindAddress) return [{ ip: bindAddress, port: this.actualPort || port }]
+    const list = this.privateAddresses()
+    const fallback = list.length > 0 ? list : ['127.0.0.1']
+    return fallback.map((ip) => ({ ip, port: this.actualPort || port }))
   }
 
   private privateAddresses(): string[] {
@@ -413,13 +429,13 @@ export class RemoteGatewayService {
       .filter((address) => isPrivateIPv4(address))
   }
 
-  private listInterfaces() {
+  private listInterfaces(): RemoteGatewayInterfaceOption[] {
     const seen = new Set<string>()
-    const list: Array<{ name: string; address: string }> = []
+    const list: RemoteGatewayInterfaceOption[] = []
     for (const hostItem of listLanHosts(() => os.networkInterfaces())) {
       if (!isPrivateIPv4(hostItem.host) || seen.has(hostItem.host)) continue
       seen.add(hostItem.host)
-      list.push({ name: hostItem.interfaceName, address: hostItem.host })
+      list.push({ name: hostItem.interfaceName, address: hostItem.host, kind: hostItem.kind })
     }
     return list
   }
