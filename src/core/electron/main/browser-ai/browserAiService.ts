@@ -34,6 +34,7 @@ type BrowserAiServiceDependencies = {
   getUserDataPath: () => string
   learningService: LearningService
   emitProgress: (event: BrowserAiTaskProgressEvent) => void
+  emitSnapshot?: (snapshot: BrowserAiSnapshot) => void
   profileName?: string
   launchConfig?: (config: BrowserAiConfig) => BrowserAiConfig
 }
@@ -238,6 +239,10 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
     errorMessage: connectionErrorMessage,
   })
 
+  const publishSnapshot = (): void => {
+    deps.emitSnapshot?.(getSnapshot())
+  }
+
   const closeOwnedPage = async (page: Page | null): Promise<void> => {
     if (!page || page.isClosed()) return
     await page.close().catch(() => undefined)
@@ -254,6 +259,7 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
     cdpPort = undefined
     connection = 'disconnected'
     if (stopManagedBrowser) await launcher.stop()
+    publishSnapshot()
   }
 
   const ensureConnected = async (): Promise<void> => {
@@ -271,6 +277,7 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
     connection = 'connecting'
     connectionErrorCode = undefined
     connectionErrorMessage = undefined
+    publishSnapshot()
 
     ensureConnectionPromise = (async () => {
       try {
@@ -300,14 +307,17 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
             connectionErrorCode = 'BROWSER_DISCONNECTED'
             connectionErrorMessage = errorMessage('BROWSER_DISCONNECTED')
           }
+          publishSnapshot()
         })
         connection = 'connected'
+        publishSnapshot()
       } catch (error) {
         const classified = classifyBrowserAiError(error)
         connection = 'error'
         connectionErrorCode = classified.code
         connectionErrorMessage = classified.message
         if (config.mode === 'managed-edge') await launcher.stop()
+        publishSnapshot()
         throw classified
       } finally {
         ensureConnectionPromise = null
@@ -324,12 +334,14 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
     const loginState = await adapter.detectLoginState(page)
     if (loginState === 'needs-login') {
       connection = 'needs-login'
+      publishSnapshot()
       return 'needs-login'
     }
     if (loginState !== 'logged-in') {
       throw new BrowserAiServiceError('COMPOSER_NOT_FOUND', 'The web AI message composer could not be found.')
     }
     connection = 'connected'
+    publishSnapshot()
     return 'logged-in'
   }
 
@@ -347,11 +359,13 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
         const loginState = await adapter.detectLoginState(page)
         if (loginState === 'needs-login') {
           connection = 'needs-login'
+          publishSnapshot()
           return { status: 'needs-login', site: adapter.site, loggedIn: false, errorCode: 'LOGIN_REQUIRED' }
         }
         if (loginState !== 'logged-in') {
           throw new BrowserAiServiceError('COMPOSER_NOT_FOUND', 'The web AI message composer could not be found.')
         }
+        publishSnapshot()
         return { status: 'connected', site: adapter.site, loggedIn: true }
       } finally {
         await closeOwnedPage(page)
@@ -360,6 +374,7 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
       const classified = classifyBrowserAiError(error)
       connectionErrorCode = classified.code
       connectionErrorMessage = classified.message
+      publishSnapshot()
       return {
         status: connection === 'needs-login' ? 'needs-login' : 'error',
         site: getConfig().site,
@@ -394,6 +409,7 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
       if (!browser || !context) {
         throw new BrowserAiServiceError('CDP_UNAVAILABLE', 'The browser connection is not available.')
       }
+      publishSnapshot()
       return { browser, context }
     },
 
@@ -403,7 +419,9 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
       if (!activeTaskId && !isSameConnectionConfig(currentConfig, normalized)) {
         await disconnect(currentConfig.mode === 'managed-edge' || normalized.mode === 'managed-edge')
       }
-      return getSnapshot()
+      const snapshot = getSnapshot()
+      deps.emitSnapshot?.(snapshot)
+      return snapshot
     },
 
     start: async () => {
@@ -416,7 +434,9 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
         connectionErrorCode = classified.code
         connectionErrorMessage = classified.message
       }
-      return getSnapshot()
+      const snapshot = getSnapshot()
+      deps.emitSnapshot?.(snapshot)
+      return snapshot
     },
 
     stop: async () => {
@@ -426,7 +446,9 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
       taskStatus = 'idle'
       connectionErrorCode = undefined
       connectionErrorMessage = undefined
-      return getSnapshot()
+      const snapshot = getSnapshot()
+      deps.emitSnapshot?.(snapshot)
+      return snapshot
     },
 
     testConnection,
@@ -441,13 +463,17 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
         await adapter.openNewConversation(loginPage, config.siteUrl)
         const loginState = await adapter.detectLoginState(loginPage)
         connection = loginState === 'needs-login' ? 'needs-login' : 'connected'
-        return getSnapshot()
+        const snapshot = getSnapshot()
+        deps.emitSnapshot?.(snapshot)
+        return snapshot
       } catch (error) {
         const classified = classifyBrowserAiError(error)
         connection = 'error'
         connectionErrorCode = classified.code
         connectionErrorMessage = classified.message
-        return getSnapshot()
+        const snapshot = getSnapshot()
+        deps.emitSnapshot?.(snapshot)
+        return snapshot
       }
     },
 
@@ -606,6 +632,7 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
         if (taskStatus !== 'completed' && taskStatus !== 'failed' && taskStatus !== 'cancelled') {
           taskStatus = 'idle'
         }
+        publishSnapshot()
       }
     },
 
@@ -614,7 +641,9 @@ export function createBrowserAiService(deps: BrowserAiServiceDependencies): Brow
       cancelRequested = true
       await closeOwnedPage(activePage)
       activePage = null
-      return getSnapshot()
+      const snapshot = getSnapshot()
+      deps.emitSnapshot?.(snapshot)
+      return snapshot
     },
 
     saveResult: async (payload) => {

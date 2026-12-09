@@ -8,6 +8,7 @@ import type { AppState } from './appStore.types'
 
 let initAppPromise: Promise<void> | null = null
 let browserAiSubscriptionInitialized = false
+let browserAiSnapshotSubscriptionInitialized = false
 
 export type InitActionsSlice = Pick<AppState, 'initApp' | 'loadConfig'>
 
@@ -77,6 +78,14 @@ export const createInitActionsSlice: StateCreator<AppState, [], [], InitActionsS
                 : state.browserAi,
             }
           })
+        })
+      }
+
+      if (!browserAiSnapshotSubscriptionInitialized && typeof window.electronAPI.onBrowserAiSnapshot === 'function') {
+        browserAiSnapshotSubscriptionInitialized = true
+        // 连接/浏览器/任务状态由主进程在变化时推送完整快照，设置页不再轮询。
+        window.electronAPI.onBrowserAiSnapshot((snapshot) => {
+          set({ browserAi: snapshot })
         })
       }
 

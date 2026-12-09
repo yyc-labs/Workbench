@@ -1,10 +1,13 @@
-import type { CachedMessage, CachedRun, CachedThread, LocalStore, StoreStats, SyncState } from './types'
+import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, ProjectCatalogs, StoreStats, StreamState, SyncState } from './types'
 
 const PREFIX = 'workbenchRemote.cache.'
+const PROJECTS_KEY = `${PREFIX}projects`
+const PROJECT_CATALOGS_KEY = `${PREFIX}project-catalogs`
 const THREADS_KEY = `${PREFIX}threads`
 const RUNS_KEY = `${PREFIX}runs`
 const MESSAGES_KEY = `${PREFIX}messages`
 const SYNC_KEY = `${PREFIX}sync`
+const STREAM_KEY = `${PREFIX}stream`
 
 type Snapshot = {
   threads: Record<string, CachedThread>
@@ -31,10 +34,41 @@ export class LocalStorageStore implements LocalStore {
   readonly backend = 'localStorage' as const
 
   async init(): Promise<void> {
+    if (!localStorage.getItem(PROJECTS_KEY)) write(PROJECTS_KEY, {})
     if (!localStorage.getItem(THREADS_KEY)) write(THREADS_KEY, {})
     if (!localStorage.getItem(RUNS_KEY)) write(RUNS_KEY, {})
     if (!localStorage.getItem(MESSAGES_KEY)) write(MESSAGES_KEY, {})
     if (!localStorage.getItem(SYNC_KEY)) write(SYNC_KEY, {})
+  }
+
+  async replaceProjects(projects: CachedProject[]): Promise<void> {
+    const map: Record<string, CachedProject> = {}
+    for (const project of projects) map[project.id] = project
+    write(PROJECTS_KEY, map)
+  }
+
+  async listProjects(): Promise<CachedProject[]> {
+    return Object.values(read<Record<string, CachedProject>>(PROJECTS_KEY, {})).sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  async getProjectCatalogs(): Promise<ProjectCatalogs> {
+    const value = read<Partial<ProjectCatalogs>>(PROJECT_CATALOGS_KEY, {})
+    return {
+      folders: Array.isArray(value.folders) ? value.folders : [],
+      tags: Array.isArray(value.tags) ? value.tags : [],
+    }
+  }
+
+  async setProjectCatalogs(catalogs: ProjectCatalogs): Promise<void> {
+    write(PROJECT_CATALOGS_KEY, catalogs)
+  }
+
+  async listCachedThreadIds(): Promise<string[]> {
+    const ids = new Set<string>()
+    for (const message of Object.values(read<Record<string, CachedMessage>>(MESSAGES_KEY, {}))) {
+      if (message.threadId) ids.add(message.threadId)
+    }
+    return [...ids]
   }
 
   async upsertThreads(threads: CachedThread[]): Promise<void> {
@@ -75,6 +109,20 @@ export class LocalStorageStore implements LocalStore {
     return read<Record<string, SyncState>>(SYNC_KEY, {})[runId] ?? null
   }
 
+  async getStreamState(): Promise<StreamState | null> {
+    const value = read<StreamState | null>(STREAM_KEY, null)
+    if (!value || typeof value.streamId !== 'string' || typeof value.watermarkSeq !== 'number') return null
+    return value
+  }
+
+  async setStreamState(state: StreamState): Promise<void> {
+    write(STREAM_KEY, state)
+  }
+
+  async clearStreamState(): Promise<void> {
+    localStorage.removeItem(STREAM_KEY)
+  }
+
   async clearThread(projectId: string, threadId: string): Promise<void> {
     const snapshot = this.readAll()
     const runIds = new Set(
@@ -106,16 +154,19 @@ export class LocalStorageStore implements LocalStore {
   }
 
   async clearAll(): Promise<void> {
+    localStorage.removeItem(PROJECTS_KEY)
+    localStorage.removeItem(PROJECT_CATALOGS_KEY)
     localStorage.removeItem(THREADS_KEY)
     localStorage.removeItem(RUNS_KEY)
     localStorage.removeItem(MESSAGES_KEY)
     localStorage.removeItem(SYNC_KEY)
+    localStorage.removeItem(STREAM_KEY)
     await this.init()
   }
 
   async stats(): Promise<StoreStats> {
     let bytes = 0
-    for (const key of [THREADS_KEY, RUNS_KEY, MESSAGES_KEY, SYNC_KEY]) {
+    for (const key of [PROJECTS_KEY, PROJECT_CATALOGS_KEY, THREADS_KEY, RUNS_KEY, MESSAGES_KEY, SYNC_KEY, STREAM_KEY]) {
       bytes += (localStorage.getItem(key) ?? '').length * 2
     }
     return {

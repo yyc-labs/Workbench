@@ -1,3 +1,9 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@source "../../../packages/agent-ui/src";
+@import "../../../packages/agent-ui/src/agent-ui.css";
+
 :root {
   --canvas: #f5f5f7;
   --surface: #ffffff;
@@ -65,29 +71,35 @@ body {
   overscroll-behavior: none;
 }
 
-button {
-  font: inherit;
-  color: inherit;
-  border: 0;
-  background: none;
-  cursor: pointer;
-  outline: none;
+@layer base {
+  button {
+    font: inherit;
+    color: inherit;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    outline: none;
+  }
+
+  button:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+
+  input,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  svg {
+    display: block;
+  }
 }
 
-button:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
-}
-
-input,
-textarea {
-  font: inherit;
-  color: inherit;
-}
-
-svg {
-  display: block;
-}
+/* 不支持 CSS 级联层的老 WebView（如 Chrome 83）会整块丢弃上面的 @layer base，
+   按钮退回系统原生灰底边框。降级重置由 main.tsx 探测后注入，保持元素级低特异性，
+   组件样式仍是唯一事实来源。 */
 
 .screen {
   height: 100%;
@@ -251,6 +263,14 @@ svg {
   border-color: transparent;
 }
 
+.icon-btn-xs {
+  width: 28px;
+  height: 28px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-3);
+}
+
 .chip {
   display: inline-flex;
   align-items: center;
@@ -339,6 +359,23 @@ svg {
   to {
     transform: rotate(360deg);
   }
+}
+
+.spin-xs {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
+}
+
+.spin-sm {
+  width: 11px;
+  height: 11px;
+  border-width: 1.5px;
+}
+
+.spin-light {
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
 }
 
 .conn-pill {
@@ -486,6 +523,11 @@ svg {
 
 .thread-sub .warn {
   color: var(--warn);
+}
+
+.thread.thread-older .thread-title {
+  font-weight: 500;
+  color: var(--ink-2);
 }
 
 .thread-end {
@@ -943,87 +985,259 @@ svg {
 /* Connect */
 .scan-hero {
   position: relative;
-  height: 196px;
-  border-radius: 26px;
+  height: 168px;
+  border-radius: 24px;
   overflow: hidden;
   background: radial-gradient(120% 120% at 50% 0%, #26262a 0%, #141417 62%, #0b0b0c 100%);
   display: grid;
   place-items: center;
 }
 
-.scan-hero-halo {
+.connect-hero-glow {
   position: absolute;
-  width: 140px;
-  height: 140px;
-  border-radius: 44px;
-  background: rgba(10, 132, 255, 0.16);
-  filter: blur(28px);
-  animation: hero-breathe 3.4s ease-in-out infinite;
+  width: 190px;
+  height: 90px;
+  border-radius: 50%;
+  background: rgba(10, 132, 255, 0.2);
+  filter: blur(30px);
+  animation: connect-hero-glow 3.6s ease-in-out infinite;
 }
 
-@keyframes hero-breathe {
+@keyframes connect-hero-glow {
   0%,
   100% {
-    opacity: 0.55;
-    transform: scale(0.94);
+    opacity: 0.45;
+    transform: scale(0.92);
   }
   50% {
-    opacity: 1;
-    transform: scale(1.04);
+    opacity: 0.95;
+    transform: scale(1.06);
   }
 }
 
-.scan-hero-glyph {
+.connect-hero-scene {
   position: relative;
-  width: 96px;
-  height: 96px;
-  border-radius: 24px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.045);
-  color: rgba(255, 255, 255, 0.9);
-  display: grid;
-  place-items: center;
-  overflow: hidden;
+  width: 100%;
+  max-width: 330px;
+  height: 168px;
 }
 
-.scan-hero-sweep {
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  height: 2px;
-  border-radius: 2px;
-  background: linear-gradient(90deg, transparent, rgba(10, 132, 255, 0.95), transparent);
-  filter: drop-shadow(0 0 6px rgba(10, 132, 255, 0.8));
-  animation: hero-scan 3.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+.connect-hero-dev {
+  stroke: rgba(255, 255, 255, 0.82);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-@keyframes hero-scan {
+.connect-hero-thin {
+  stroke: rgba(255, 255, 255, 0.45);
+}
+
+.connect-hero-screen {
+  fill: rgba(10, 132, 255, 0.16);
+  stroke: rgba(10, 132, 255, 0.5);
+  animation: connect-hero-screen 3.6s ease-in-out infinite;
+}
+
+@keyframes connect-hero-screen {
+  0%,
+  100% {
+    fill-opacity: 0.5;
+  }
+  50% {
+    fill-opacity: 1;
+  }
+}
+
+.connect-hero-code {
+  stroke: rgba(255, 255, 255, 0.34);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 46;
+  animation: connect-hero-type 3.6s ease-in-out infinite;
+}
+
+.connect-hero-code.c2 {
+  animation-delay: 0.22s;
+}
+
+.connect-hero-code.c3 {
+  animation-delay: 0.44s;
+}
+
+@keyframes connect-hero-type {
   0% {
-    top: 16px;
+    stroke-dashoffset: 46;
+    opacity: 0.25;
+  }
+  40%,
+  82% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.3;
+  }
+}
+
+.connect-hero-dash {
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-dasharray: 2 7;
+}
+
+.connect-hero-flow {
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-dasharray: 26 104;
+  animation: connect-hero-flow 2.4s linear infinite;
+}
+
+@keyframes connect-hero-flow {
+  from {
+    stroke-dashoffset: 130;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.connect-hero-packet {
+  fill: #8cc8ff;
+  animation: connect-hero-packet 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+@keyframes connect-hero-packet {
+  0% {
+    transform: translateX(0);
     opacity: 0;
   }
   12% {
     opacity: 1;
   }
-  55% {
-    top: 80px;
+  88% {
     opacity: 1;
   }
-  68% {
-    top: 80px;
+  100% {
+    transform: translateX(130px);
     opacity: 0;
+  }
+}
+
+.connect-hero-wave {
+  stroke: #3d9bff;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  opacity: 0;
+  animation: connect-hero-wave 2.4s ease-out infinite;
+}
+
+.connect-hero-wave.w2 {
+  animation-delay: 0.22s;
+}
+
+.connect-hero-wave.w3 {
+  animation-delay: 0.44s;
+}
+
+@keyframes connect-hero-wave {
+  0% {
+    opacity: 0;
+    transform: translateX(-2px);
+  }
+  35% {
+    opacity: 0.95;
   }
   100% {
-    top: 16px;
     opacity: 0;
+    transform: translateX(3px);
   }
+}
+
+.connect-hero-break,
+.connect-hero-x {
+  opacity: 0;
+}
+
+.connect-hero-break {
+  stroke: rgba(255, 255, 255, 0.3);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-dasharray: 2 7;
+}
+
+.connect-hero-x circle {
+  fill: #331a18;
+  stroke: #e0685f;
+  stroke-width: 1.6;
+}
+
+.connect-hero-x path {
+  stroke: #e0685f;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.connect-hero.is-error .connect-hero-scene {
+  animation: connect-hero-shake 0.5s ease-in-out 1;
+}
+
+@keyframes connect-hero-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-5px);
+  }
+  40% {
+    transform: translateX(4px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+
+.connect-hero.is-error .connect-hero-flow,
+.connect-hero.is-error .connect-hero-packet,
+.connect-hero.is-error .connect-hero-wave,
+.connect-hero.is-error .connect-hero-dash {
+  display: none;
+}
+
+.connect-hero.is-error .connect-hero-break,
+.connect-hero.is-error .connect-hero-x {
+  opacity: 1;
+}
+
+.connect-hero.is-error .connect-hero-screen {
+  fill: rgba(191, 80, 74, 0.16);
+  stroke: rgba(224, 104, 95, 0.55);
+  animation: none;
+}
+
+.connect-hero.is-error .connect-hero-code {
+  animation: none;
+  stroke-dashoffset: 0;
+  opacity: 0.3;
+}
+
+.connect-hero.is-error .connect-hero-glow {
+  background: rgba(191, 80, 74, 0.22);
+  animation: none;
+  opacity: 0.8;
 }
 
 .host-card {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 11px 12px 11px 13px;
+  gap: 9px;
+  padding: 11px 10px 11px 12px;
 }
 
 .host-avatar {
@@ -1386,21 +1600,262 @@ svg {
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  animation: sheet-fade 180ms ease-out;
 }
 
 .sheet {
   width: 100%;
   max-height: 86%;
-  overflow-y: auto;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
   background: var(--surface);
   border-radius: 24px 24px 0 0;
-  padding: 18px 18px calc(20px + env(safe-area-inset-bottom));
+  padding: 10px 18px 0;
   box-shadow: var(--shadow-pop);
+  animation: sheet-rise 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 标题与宿主固定的头部常驻；只有这里滚，避免项目上下文被滚走。 */
+.sheet-head {
+  flex: none;
+}
+
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0 -18px;
+  padding: 0 18px calc(20px + env(safe-area-inset-bottom));
+}
+
+.sheet-grabber {
+  display: block;
+  width: 36px;
+  height: 5px;
+  margin: 0 auto 10px;
+  border-radius: 999px;
+  background: var(--line-2);
+}
+
+@keyframes sheet-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheet-rise {
+  from {
+    opacity: 0.5;
+    transform: translateY(40px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .sheet h3 {
   font-size: 17px;
   font-weight: 700;
+}
+
+.sync-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.sync-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.project-pick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 272px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px;
+  margin: -2px;
+}
+
+.project-pick.fade-top {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 30px);
+  mask-image: linear-gradient(to bottom, transparent, #000 30px);
+}
+
+.project-pick.fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 30px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 30px), transparent);
+}
+
+.project-pick.fade-top.fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 30px, #000 calc(100% - 30px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 30px, #000 calc(100% - 30px), transparent);
+}
+
+.project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  min-width: 0;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--sunken);
+  border: 1px solid transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    transform 0.12s ease;
+}
+
+.project-chip-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+
+.project-chip-check {
+  flex: none;
+}
+
+.project-chip:active {
+  transform: scale(0.97);
+}
+
+.project-chip.selected {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: rgba(10, 132, 255, 0.38);
+  font-weight: 600;
+}
+
+/* 长按项目查看绝对路径：轻量气泡，无遮罩变暗 */
+.path-hint-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.path-hint-anchor {
+  position: fixed;
+}
+
+.path-hint {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-pop);
+  padding: 10px 12px;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  animation: path-hint-in 140ms ease-out;
+}
+
+.path-hint b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.path-hint span {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.path-hint i {
+  display: block;
+  margin-top: 6px;
+  font-size: 10px;
+  font-style: normal;
+  color: var(--ink-3);
+}
+
+@keyframes path-hint-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 等待远端数据时的骨架：胶囊/行/块共用同一层扫光 */
+.skeleton-chip,
+.skeleton-bar,
+.skeleton-block {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  background: var(--sunken);
+  border-radius: 6px;
+}
+
+.skeleton-chip {
+  height: 38px;
+  border-radius: 12px;
+}
+
+.skeleton-block {
+  flex: none;
+}
+
+.skeleton-chip::after,
+.skeleton-bar::after,
+.skeleton-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.65), transparent);
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+@media (prefers-color-scheme: dark) {
+  .skeleton-chip::after,
+  .skeleton-bar::after,
+  .skeleton-block::after {
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.07), transparent);
+  }
+}
+
+@keyframes shimmer {
+  to {
+    transform: translateX(100%);
+  }
 }
 
 .field-input {
@@ -1469,6 +1924,39 @@ svg {
   line-height: 1.5;
 }
 
+/* 全局提示停靠在标签栏上方，不遮挡页头与操作按钮 */
+.notice-toast {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: calc(96px + env(safe-area-inset-bottom));
+  z-index: 65;
+  animation: notice-in 180ms ease-out;
+}
+
+.notice-toast .banner.info {
+  background: linear-gradient(var(--primary-soft), var(--primary-soft)), var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-pop);
+}
+
+.notice-toast .notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@keyframes notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .banner.warn {
   background: var(--warn-soft);
   color: var(--warn);
@@ -1482,6 +1970,38 @@ svg {
 .banner.info {
   background: var(--primary-soft);
   color: var(--primary);
+}
+
+.banner-stack {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.banner-title {
+  font-weight: 600;
+}
+
+.banner-hint {
+  opacity: 0.86;
+}
+
+.banner-toggle {
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.banner-detail {
+  width: 100%;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.55;
+  opacity: 0.8;
+  word-break: break-all;
 }
 
 .mono {
@@ -1552,6 +2072,18 @@ svg {
 
 .no-flex-gap .conn-pill > .dot {
   margin-right: 7px;
+}
+
+.no-flex-gap .conn-pill > .conn-meta {
+  margin-left: 7px;
+}
+
+.no-flex-gap .sync-hint > .spin {
+  margin-right: 6px;
+}
+
+.no-flex-gap .sync-meta > .spin {
+  margin-right: 5px;
 }
 
 .no-flex-gap .conn-pill > .conn-meta {
@@ -1688,4 +2220,397 @@ svg {
 
 .no-flex-gap .banner > * + * {
   margin-left: 8px;
+}
+
+/* 共享对话组件（packages/agent-ui）使用 --color-* 语义 token：这里映射到移动端口径。 */
+:root {
+  --color-background: var(--canvas);
+  --color-foreground: var(--ink);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--surface);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--primary);
+  --color-primary-foreground: #ffffff;
+  --color-accent: rgba(29, 29, 31, 0.045);
+  --color-accent-foreground: var(--ink);
+  --color-muted-foreground: var(--ink-2);
+  --color-border: var(--line-2);
+  --color-success: var(--success);
+  --color-warning: var(--warn);
+  --color-destructive: var(--danger);
+  --color-destructive-background: var(--danger-soft);
+
+  --file-ts: #3178c6; --file-js: #a08000; --file-py: #3776ab; --file-go: #00a0c4;
+  --file-rs: #c2410c; --file-java: #d96a00; --file-kt: #7f52ff; --file-swift: #d94a2e;
+  --file-c: #5b7fa6; --file-cpp: #00599c; --file-cs: #68217a; --file-php: #6649a0;
+  --file-rb: #cc342d; --file-dart: #0175c2; --file-scala: #a2262b; --file-lua: #2b3f8c;
+  --file-r: #2166ac; --file-pl: #0a7f9e; --file-ex: #4b2752; --file-erl: #a074c8;
+  --file-hs: #5e5086; --file-groovy: #b0781a; --file-gradle: #2f6f7f; --file-nb: #e35d0e;
+  --file-html: #e34f26; --file-css: #1572b6; --file-scss: #c0548a; --file-less: #2b57a8;
+  --file-vue: #2f9e6e; --file-svelte: #e03a00; --file-astro: #b44ae0; --file-json: #a1660f;
+  --file-yaml: #cb171e; --file-toml: #9c4221; --file-xml: #6b7a8a; --file-tf: #7b42bc;
+  --file-graphql: #d1008c; --file-proto: #4a6a8a; --file-sh: #3f7d1e; --file-ps: #1f7fa8;
+  --file-key: #a8760a; --file-lock: #8a7030; --file-git: #d95d0e; --file-docker: #1a86d0;
+  --file-make: #6a737e; --file-env: #a1660f; --file-md: #083fa1; --file-yscene: #0a68d6;
+  --file-txt: #6e6e73; --file-pdf: #c0271f; --file-doc: #2b579a; --file-xls: #1d6f42;
+  --file-ppt: #c24a24; --file-sql: #00758f; --file-img: #2e8b57; --file-svg: #d08a12;
+  --file-audio: #8e44ad; --file-video: #c23a72; --file-font: #5f6b7a; --file-zip: #a07c3c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-accent: rgba(255, 255, 255, 0.06);
+  }
+}
+
+/* 项目页对齐桌面首页：强调色板（浅色） */
+:root {
+  --project-accent-blue: #0a68d4;
+  --project-accent-green: #1f8a4c;
+  --project-accent-amber: #a56a21;
+  --project-accent-violet: #6f5bd6;
+  --project-accent-cyan: #0e8fa8;
+  --project-accent-pink: #c9406a;
+  --project-accent-slate: #6e6e73;
+  --project-accent-soft-blue: rgba(10, 104, 212, 0.11);
+  --project-accent-soft-green: rgba(31, 138, 76, 0.11);
+  --project-accent-soft-amber: rgba(165, 106, 33, 0.12);
+  --project-accent-soft-violet: rgba(111, 91, 214, 0.11);
+  --project-accent-soft-cyan: rgba(14, 143, 168, 0.11);
+  --project-accent-soft-pink: rgba(201, 64, 106, 0.11);
+  --project-accent-soft-slate: rgba(110, 110, 115, 0.11);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --project-accent-blue: #6ab4ff;
+    --project-accent-green: #4fd27f;
+    --project-accent-amber: #ffd166;
+    --project-accent-violet: #b7aeff;
+    --project-accent-cyan: #64d2ff;
+    --project-accent-pink: #ff9db1;
+    --project-accent-slate: #a1a1a6;
+    --project-accent-soft-blue: rgba(106, 180, 255, 0.16);
+    --project-accent-soft-green: rgba(79, 210, 127, 0.16);
+    --project-accent-soft-amber: rgba(255, 209, 102, 0.16);
+    --project-accent-soft-violet: rgba(183, 174, 255, 0.16);
+    --project-accent-soft-cyan: rgba(100, 210, 255, 0.16);
+    --project-accent-soft-pink: rgba(255, 157, 177, 0.16);
+    --project-accent-soft-slate: rgba(161, 161, 166, 0.16);
+  }
+}
+
+/* 最近项目横向条 */
+.recent-scroll {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px;
+  margin: -2px;
+  scrollbar-width: none;
+}
+
+.recent-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.recent-card {
+  flex: none;
+  width: 154px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-card);
+  text-align: left;
+  transition: transform 0.15s ease;
+}
+
+.recent-card:active {
+  transform: scale(0.98);
+}
+
+.recent-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.recent-icon {
+  flex: none;
+  display: inline-flex;
+}
+
+.recent-name {
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-time {
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+/* 分类胶囊：全部/固定/未分类 + 文件夹/标签 */
+.filter-scroll {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px;
+  margin: -2px;
+  scrollbar-width: none;
+}
+
+.filter-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.filter-chip {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--sunken);
+}
+
+.filter-chip.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.filter-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.filter-label {
+  white-space: nowrap;
+}
+
+.filter-count {
+  font-size: 10.5px;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 项目卡：与桌面 ProjectCard 同一套信息层级，动作只留进入弹窗 */
+.project-row {
+  cursor: pointer;
+}
+
+.project-tile {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.project-name-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.project-name-line .thread-title {
+  min-width: 0;
+}
+
+.pin-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex: none;
+}
+
+.project-tags {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 10px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.tag-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.tag-more {
+  padding: 0 5px;
+  border-color: transparent;
+  background: var(--sunken);
+}
+
+.project-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--ink-3);
+  min-width: 0;
+}
+
+.project-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-meta .meta-fixed {
+  flex: none;
+}
+
+.meta-sep {
+  flex: none;
+  opacity: 0.45;
+}
+
+/* 项目弹窗与共用新建表单 */
+.project-sheet-sub {
+  font-size: 11px;
+  color: var(--ink-3);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+
+.compose-fixed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--sunken);
+}
+
+.compose-fixed-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-group {
+  margin-top: 2px;
+}
+
+.sheet-group-count {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.sheet-group-hint {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink-3);
+}
+
+.thread-static {
+  cursor: default;
+}
+
+.thread:disabled {
+  opacity: 0.6;
+}
+
+/* 项目页 / 项目弹窗新增 flex 容器：旧 WebView（Chrome 83）不支持 flex gap，用相邻外边距兜底 */
+.no-flex-gap .recent-scroll > * + * {
+  margin-left: 8px;
+}
+
+.no-flex-gap .recent-card > * + * {
+  margin-top: 6px;
+}
+
+.no-flex-gap .recent-head > * + * {
+  margin-left: 6px;
+}
+
+.no-flex-gap .filter-scroll > * + * {
+  margin-left: 6px;
+}
+
+.no-flex-gap .filter-chip > * + * {
+  margin-left: 6px;
+}
+
+.no-flex-gap .project-name-line > * + * {
+  margin-left: 8px;
+}
+
+.no-flex-gap .project-tags > * {
+  margin-right: 5px;
+}
+
+.no-flex-gap .tag-chip > * + * {
+  margin-left: 5px;
+}
+
+.no-flex-gap .project-meta > * + * {
+  margin-left: 5px;
+}
+
+.no-flex-gap .project-sheet-sub > * + * {
+  margin-left: 5px;
+}
+
+.no-flex-gap .compose-fixed > * + * {
+  margin-left: 8px;
+}
+
+.no-flex-gap .section-label > .sheet-group-count {
+  margin-left: 7px;
+}
+
+.no-flex-gap .btn > svg {
+  margin-right: 5px;
 }

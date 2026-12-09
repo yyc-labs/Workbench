@@ -6,7 +6,10 @@ const MAX_BUFFER_BYTES = 16 * 1024 * 1024
 
 type ProcessPortServiceDependencies = {
   getCapability: () => Capability | null
+  onInventoryChanged?: (inventory: ProcessPortInventory) => void
 }
+
+const WATCH_INTERVAL_MS = 4000
 
 function execWithTimeout(command: string, args: string[], timeoutMs = COMMAND_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -90,12 +93,7 @@ async function collectWindows(): Promise<ProcessPortInfo[]> {
   // 中文系统乱码防护：脚本首行强制 UTF-8 输出；execFile 侧 encoding:'utf8'
   // 只查询有监听端口的 PID，避免每次轮询全量枚举所有进程
   const pidList = Array.from(portsByPid.keys())
-  const psScript = [
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    '$ErrorActionPreference = "Stop"',
-    `$pids = @(${pidList.join(',')})`,
-    'Get-CimInstance Win32_Process | Where-Object { $pids -contains $_.ProcessId } | Select-Object ProcessId, Name, CommandLine | ConvertTo-Json -Compress',
-  ].join('; ')
+  const psScript = ['[Console]::OutputEncoding = [System.Text.Encoding]::UTF8', '$ErrorActionPreference = "Stop"', `$pids = @(${pidList.join(',')})`, 'Get-CimInstance Win32_Process | Where-Object { $pids -contains $_.ProcessId } | Select-Object ProcessId, Name, CommandLine | ConvertTo-Json -Compress'].join('; ')
   const psOut = await execWithTimeout('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript])
   const metaByPid = parseWindowsPsProcesses(psOut)
 
@@ -156,8 +154,17 @@ async function collectLinux(): Promise<ProcessPortInfo[]> {
   return sortAndFinalize(infoByPid)
 }
 
+function inventorySignature(inventory: ProcessPortInventory): string {
+  return JSON.stringify([inventory.hostPlatform, inventory.error ?? '', inventory.processes.map((item) => [item.pid, item.name, item.command, item.ports, item.host])])
+}
+
 export function createProcessPortService(deps: ProcessPortServiceDependencies) {
-  async function listProcessPorts(): Promise<ProcessPortInventory> {
+  let watchers = 0
+  let watchTimer: ReturnType<typeof setInterval> | null = null
+  let scanInFlight = false
+  let lastSignature = ''
+
+  async function collectProcessPorts(): Promise<ProcessPortInventory> {
     const checkedAt = Date.now()
     const hostPlatform = deps.getCapability()?.hostPlatform ?? (process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux')
     try {
@@ -179,7 +186,45 @@ export function createProcessPortService(deps: ProcessPortServiceDependencies) {
     }
   }
 
-  return { listProcessPorts }
+  async function listProcessPorts(): Promise<ProcessPortInventory> {
+    const inventory = await collectProcessPorts()
+    lastSignature = inventorySignature(inventory)
+    return inventory
+  }
+
+  async function scanForChanges(): Promise<void> {
+    if (scanInFlight) return
+    scanInFlight = true
+    try {
+      const inventory = await collectProcessPorts()
+      const signature = inventorySignature(inventory)
+      if (signature === lastSignature) return
+      lastSignature = signature
+      deps.onInventoryChanged?.(inventory)
+    } finally {
+      scanInFlight = false
+    }
+  }
+
+  function startWatching(): void {
+    watchers += 1
+    if (watchers > 1) return
+    // 订阅方挂载时会先取一次清单（顺带写入比对基线），这里不重复扫描。
+    watchTimer = setInterval(() => void scanForChanges(), WATCH_INTERVAL_MS)
+    watchTimer.unref?.()
+  }
+
+  function stopWatching(): void {
+    watchers = Math.max(0, watchers - 1)
+    if (watchers > 0) return
+    if (watchTimer) {
+      clearInterval(watchTimer)
+      watchTimer = null
+    }
+    lastSignature = ''
+  }
+
+  return { listProcessPorts, startWatching, stopWatching }
 }
 
 export type ProcessPortService = ReturnType<typeof createProcessPortService>

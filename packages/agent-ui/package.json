@@ -1,0 +1,23 @@
+{
+  "name": "workbench-agent-ui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shared conversation presentation for the desktop Agent workspace and the mobile remote client.",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles.css": "./src/agent-ui.css"
+  },
+  "peerDependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "dependencies": {
+    "@tanstack/react-virtual": "^3.14.32",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.14.0",
+    "tailwind-merge": "^3.6.0"
+  }
+}

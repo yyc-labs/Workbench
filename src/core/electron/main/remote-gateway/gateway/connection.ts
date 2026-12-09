@@ -1,19 +1,18 @@
 import type { WebSocket } from 'ws'
-import { MAX_FRAME_BYTES, parseRemoteFrame, REQUEST_RATE_LIMIT_PER_SECOND, type RemoteEnvelope, type RemoteErrorCode, type RemoteRequest, type RemoteResponse, type RemoteScope, SEND_QUEUE_BYTES_LIMIT } from '../../../../../../packages/remote-protocol/src'
+import { HEARTBEAT_TIMEOUT_MS, MAX_FRAME_BYTES, parseRemoteFrame, REMOTE_CLOSE_CODES, REQUEST_RATE_LIMIT_PER_SECOND, type RemoteEnvelope, type RemoteErrorCode, type RemoteRequest, type RemoteResponse, type RemoteScope, SEND_QUEUE_BYTES_LIMIT } from '../../../../../../packages/remote-protocol/src'
 import type { BufferedEvent } from '../protocol/buffer'
 
 export type ConnectionState = 'awaiting-auth' | 'authenticated' | 'closed'
 
 export type ConnectionHooks = {
   onFrame: (connection: RemoteConnection, envelope: RemoteEnvelope) => void
-  onClose: (connection: RemoteConnection, reason: string) => void
+  onClose: (connection: RemoteConnection, reason: string, code: number) => void
 }
 
 export class RemoteConnection {
   readonly id = crypto.randomUUID()
   readonly ip: string
-  readonly connectedAt = Date.now()
-  state: ConnectionState = 'awaiting-auth'
+  readonly connectedAt: number
   /** 认证握手用的临时会话标识（hello 生成，认证成功后沿用）。 */
   readonly handshakeSessionId = crypto.randomUUID()
   challenge: { value: Uint8Array; expiresAt: number } | null = null
@@ -21,32 +20,59 @@ export class RemoteConnection {
   deviceName: string | null = null
   platform: string | null = null
   scopes: RemoteScope[] = []
-  lastActivityAt = Date.now()
+  /** 最近一次应用层请求时间，只用于空闲超时，不代表链路存活。 */
+  lastActivityAt: number
   inflight = 0
   lastRequestSeq = 0
 
   private readonly socket: WebSocket
   private readonly hooks: ConnectionHooks
-  private alive = true
+  private readonly now: () => number
+  private lastHeartbeatAt: number
   private closed = false
-  private rateWindowStart = Date.now()
+  private currentState: ConnectionState = 'awaiting-auth'
+  private everAuthenticated = false
+  private rateWindowStart: number
   private rateCount = 0
 
-  constructor(socket: WebSocket, ip: string, hooks: ConnectionHooks) {
+  constructor(socket: WebSocket, ip: string, hooks: ConnectionHooks, now: () => number = Date.now) {
     this.socket = socket
     this.ip = ip
     this.hooks = hooks
+    this.now = now
+    this.connectedAt = now()
+    this.lastActivityAt = now()
+    this.lastHeartbeatAt = now()
+    this.rateWindowStart = now()
 
     socket.on('message', (data, isBinary) => this.handleMessage(data, isBinary))
+    // pong 与客户端主动 ping 都能证明链路存活；应用层是否发请求与心跳无关。
     socket.on('pong', () => {
-      this.alive = true
+      this.lastHeartbeatAt = this.now()
+    })
+    socket.on('ping', () => {
+      this.lastHeartbeatAt = this.now()
     })
     socket.on('close', () => this.handleClose('socket closed'))
     socket.on('error', () => this.handleClose('socket error'))
   }
 
+  get state(): ConnectionState {
+    return this.currentState
+  }
+
+  set state(next: ConnectionState) {
+    if (next === 'authenticated') this.everAuthenticated = true
+    this.currentState = next
+  }
+
   get isAuthenticated(): boolean {
-    return this.state === 'authenticated'
+    return this.currentState === 'authenticated'
+  }
+
+  /** 关闭后 state 已是 closed，审计仍需要知道这条连接是否曾经通过认证。 */
+  get wasAuthenticated(): boolean {
+    return this.everAuthenticated
   }
 
   get isClosed(): boolean {
@@ -58,17 +84,16 @@ export class RemoteConnection {
   }
 
   touch(): void {
-    this.lastActivityAt = Date.now()
+    this.lastActivityAt = this.now()
   }
 
-  /** 心跳探测：上一轮 ping 没回 pong 就当作断线。返回 false 表示已终止。 */
+  /** 心跳探测：持续发 ping，只有超过 HEARTBEAT_TIMEOUT_MS 完全没有 pong/ping 才判定断线。返回 false 表示已终止。 */
   heartbeat(): boolean {
     if (this.closed) return false
-    if (!this.alive) {
+    if (this.now() - this.lastHeartbeatAt >= HEARTBEAT_TIMEOUT_MS) {
       this.terminate('heartbeat timeout')
       return false
     }
-    this.alive = false
     try {
       this.socket.ping()
     } catch {
@@ -87,7 +112,16 @@ export class RemoteConnection {
       ...(input?.data !== undefined ? { data: input.data } : {}),
       ...(input?.error ? { error: input.error } : {}),
     }
-    this.sendJson(response)
+    // 超限响应不能静默丢弃：客户端会一直挂到超时，且无法据此调整分页。
+    if (!this.sendJson(response) && input?.data !== undefined) {
+      this.sendJson({
+        v: 1,
+        type: 'response',
+        requestId,
+        ok: false,
+        error: { code: 'PAYLOAD_TOO_LARGE', message: 'The response exceeds the frame limit; request a smaller page.' },
+      })
+    }
   }
 
   sendEvent(entry: BufferedEvent, streamId: string): void {
@@ -121,16 +155,16 @@ export class RemoteConnection {
     }
   }
 
-  close(reason: string): void {
+  close(reason: string, code: number = REMOTE_CLOSE_CODES.normal): void {
     if (this.closed) return
     this.closed = true
     this.state = 'closed'
     try {
-      this.socket.close(1000, reason.slice(0, 120))
+      this.socket.close(code, reason.slice(0, 120))
     } catch {
       this.terminate(reason)
     }
-    this.hooks.onClose(this, reason)
+    this.hooks.onClose(this, reason, code)
   }
 
   terminate(reason: string): void {
@@ -149,7 +183,7 @@ export class RemoteConnection {
     } catch {
       // ignore
     }
-    this.hooks.onClose(this, reason)
+    this.hooks.onClose(this, reason, REMOTE_CLOSE_CODES.abnormal)
   }
 
   private handleMessage(data: WebSocket.RawData, isBinary: boolean): void {
@@ -166,8 +200,8 @@ export class RemoteConnection {
     }
     const parsed = parseRemoteFrame(text, MAX_FRAME_BYTES)
     if (!parsed.ok) {
-      if (parsed.code === 'PAYLOAD_TOO_LARGE') this.close('payload too large')
-      else this.close('protocol violation')
+      if (parsed.code === 'PAYLOAD_TOO_LARGE') this.close('payload too large', REMOTE_CLOSE_CODES.protocolViolation)
+      else this.close('protocol violation', REMOTE_CLOSE_CODES.protocolViolation)
       return
     }
     const envelope = parsed.envelope
@@ -190,7 +224,7 @@ export class RemoteConnection {
   }
 
   private allowRequest(): boolean {
-    const now = Date.now()
+    const now = this.now()
     if (now - this.rateWindowStart >= 1000) {
       this.rateWindowStart = now
       this.rateCount = 0
@@ -203,7 +237,7 @@ export class RemoteConnection {
     if (this.closed) return
     this.closed = true
     this.state = 'closed'
-    this.hooks.onClose(this, reason)
+    this.hooks.onClose(this, reason, REMOTE_CLOSE_CODES.abnormal)
   }
 }
 

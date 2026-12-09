@@ -6,6 +6,7 @@ import { ModalShell } from '../../components/ModalShell'
 import { Button } from '../../components/ui/button'
 import { Checkbox } from '../../components/ui/checkbox'
 import { Input } from '../../components/ui/input'
+import { useNowTicker } from '../../hooks/useNowTicker'
 import { useI18n } from '../../i18n'
 import { useRemoteGatewaySettingsDraft } from './remoteGateway/useRemoteGatewaySettingsDraft'
 
@@ -48,7 +49,7 @@ function describeError(error: string, t: (key: string) => string): string {
 export function SettingsLanRemotePanel() {
   const { t } = useI18n()
   const draft = useRemoteGatewaySettingsDraft()
-  const { status, devices, logs, pairing, loading, saving, error, savedHint } = draft
+  const { config, status, devices, logs, pairing, loading, saving, error, savedHint } = draft
   const running = status?.running ?? false
   const identity = status?.identity
   const pending = status?.pendingPairing ?? null
@@ -56,6 +57,8 @@ export function SettingsLanRemotePanel() {
   const [revokeTarget, setRevokeTarget] = useState<RemoteTrustedDevice | null>(null)
   const [compromisedOpen, setCompromisedOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  // 倒计时只走本地时钟：仅在有配对码时订阅共享走表，不产生任何网络轮询。
+  const now = useNowTicker(Boolean(pairing))
 
   useEffect(() => {
     setPendingScopes(DEFAULT_READ_SCOPES)
@@ -103,7 +106,7 @@ export function SettingsLanRemotePanel() {
     }
   }
 
-  const remainingSeconds = pairing ? Math.max(0, Math.ceil((pairing.expiresAt - Date.now()) / 1000)) : 0
+  const remainingSeconds = pairing ? Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000)) : 0
 
   return (
     <div className="space-y-8">
@@ -334,7 +337,14 @@ export function SettingsLanRemotePanel() {
       )}
 
       <div className="rounded-[24px] border px-6 py-5 surface-card" style={{ borderColor: 'var(--color-border)' }}>
-        <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('remoteAccess.logsTitle')}</h3>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('remoteAccess.logsTitle')}</h3>
+          <label className="flex items-center gap-2 text-xs text-[color:var(--color-muted-foreground)]">
+            <Checkbox className="h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={config?.auditLog !== false} disabled={saving || !config} onChange={(event) => void draft.setAuditLog(event.target.checked)} />
+            {t('remoteAccess.logsToggle')}
+          </label>
+        </div>
+        <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('remoteAccess.logsToggleHint')}</p>
         <div className="mt-3 space-y-1.5">
           {logs.length === 0 && <p className="text-xs text-[color:var(--color-muted-foreground)]">{t('remoteAccess.logsEmpty')}</p>}
           {logs

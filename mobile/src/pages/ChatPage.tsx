@@ -29,8 +29,9 @@ export function ChatPage() {
   const thread = threads.find((item) => item.projectId === projectId && item.id === threadId)
   const project = projects.find((item) => item.id === projectId)
 
+  // 未连接时 openThread 只回放本地缓存；连上后 status 变化会再触发一次按需拉取。
   useEffect(() => {
-    if (status.status === 'ready') void actions.openThread(projectId, threadId).catch(() => undefined)
+    void actions.openThread(projectId, threadId).catch(() => undefined)
   }, [actions, projectId, status.status, threadId])
 
   useEffect(() => {

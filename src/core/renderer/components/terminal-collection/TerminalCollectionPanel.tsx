@@ -1,4 +1,4 @@
-import { Bot, CircleStop, Eye, EyeOff, ListTree, Loader2, PanelBottom, PanelLeft, PanelRight, PanelTop, Plus, Server, SquareTerminal, TerminalSquare, X } from 'lucide-react'
+import { Bot, CircleStop, Eye, EyeOff, ListTree, PanelBottom, PanelLeft, PanelRight, PanelTop, Plus, Server, SquareTerminal, TerminalSquare, X } from 'lucide-react'
 import { type CSSProperties, memo, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TerminalProcessKind } from '../../../shared/terminals'
 import type { FloatingTerminalDock } from '../../../shared/types'
@@ -345,15 +345,11 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
         {/* 左侧：激活终端视图 / 空态 */}
         <div className="relative min-h-0 flex-1 bg-[color:var(--color-background-sunken)]">
           {activeTerminal ? (
-            <>
-              {activeTerminal.kind === 'agent' ? <AgentShellMirror key={activeTerminal.processKey} slotKey={activeTerminal.processKey} fallbackStatus={activeTerminal.status} /> : <Terminal key={activeTerminal.processKey} projectId={activeTerminal.processKey} variant="soft" />}
-              {activeTerminal.status === 'starting' && (
-                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[color:var(--color-card)]">
-                  <Loader2 className="h-4 w-4 animate-spin text-[color:var(--color-muted-foreground)]" />
-                  <span className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('terminalCollection.startingSession')}</span>
-                </div>
-              )}
-            </>
+            activeTerminal.kind === 'agent' ? (
+              <AgentShellMirror key={activeTerminal.processKey} slotKey={activeTerminal.processKey} fallbackStatus={activeTerminal.status} />
+            ) : (
+              <Terminal key={activeTerminal.processKey} projectId={activeTerminal.processKey} variant="soft" />
+            )
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
               <p className="text-xs font-medium text-[color:var(--color-foreground)]">{t('terminalCollection.emptyTerminals')}</p>

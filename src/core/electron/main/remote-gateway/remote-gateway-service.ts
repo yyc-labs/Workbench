@@ -1,5 +1,6 @@
 import os from 'node:os'
 import { join } from 'node:path'
+import { REMOTE_CLOSE_CODES } from '../../../../../packages/remote-protocol/src'
 import type { ApprovalEvent } from '../../../shared/approval/types'
 import { listLanHosts } from '../../../shared/lanHosts'
 import type { LocalAgentRunEvent } from '../../../shared/localAgent/types'
@@ -51,6 +52,7 @@ export class RemoteGatewayService {
   private running = false
   private error: string | undefined
   private actualPort = 0
+  private statusPush: NodeJS.Timeout | null = null
   private operation: Promise<unknown> = Promise.resolve()
 
   constructor(options: RemoteGatewayServiceOptions) {
@@ -84,14 +86,20 @@ export class RemoteGatewayService {
   }
 
   async saveConfig(input: unknown): Promise<RemoteGatewaySaveResult> {
+    const previous = this.getConfig()
     const next = normalizeRemoteGatewayConfig(input)
     const wasRunning = this.running
     await this.options.updateConfig({ remoteGateway: next })
+    const listenerChanged = previous.enabled !== next.enabled || previous.port !== next.port || previous.bindAddress !== next.bindAddress
     if (next.enabled && next.bindAddress) {
-      // 监听地址或端口变化必须重建监听面，不能沿用旧 socket。
-      if (wasRunning) await this.doStop(false)
-      await this.start(false)
-      if (!this.running) await this.options.updateConfig({ remoteGateway: { ...next, enabled: false } })
+      // 只有监听面变化才需要重建；只切日志开关不能把在线设备踢下线。
+      if (listenerChanged) {
+        if (wasRunning) await this.doStop(false)
+        await this.start(false)
+        if (!this.running) await this.options.updateConfig({ remoteGateway: { ...next, enabled: false } })
+      } else {
+        this.options.emitRendererEvent({ kind: 'status', status: await this.getStatus() })
+      }
     } else if (this.running) {
       await this.stop(false)
     } else {
@@ -182,6 +190,8 @@ export class RemoteGatewayService {
       this.log('info', 'Announced a planned host key rotation.')
     } else {
       const shouldRestart = this.running || this.getConfig().enabled
+      // 泄露处置下旧身份作废：先用专门关闭码告诉在线设备「需要重新扫码」，否则它们只会无意义地退避重连。
+      this.server?.closeAll('host key changed', REMOTE_CLOSE_CODES.hostKeyChanged)
       await this.doStop(false)
       this.registry.revokeAll(this.now())
       this.identity = null
@@ -267,9 +277,13 @@ export class RemoteGatewayService {
         registry: this.registry,
         sessions,
         now: this.now,
-        onPending: (pending) => this.options.emitRendererEvent({ kind: 'pairing-request', pairing: pending }),
+        onPending: (pending) => {
+          this.options.emitRendererEvent({ kind: 'pairing-request', pairing: pending })
+          this.publishStatus()
+        },
         onResolved: (requestId, approved) => {
           this.options.emitRendererEvent({ kind: 'pairing-resolved', requestId, approved })
+          this.publishStatus()
         },
         log: (level, message) => this.log(level, message),
       })
@@ -301,6 +315,7 @@ export class RemoteGatewayService {
         router,
         bridge: this.bridge,
         log: (level, message) => this.log(level, message),
+        onSessionChange: () => this.publishStatus(),
         now: this.now,
       })
       this.connections = connections
@@ -312,7 +327,7 @@ export class RemoteGatewayService {
           onFrame: (connection, envelope) => {
             if (envelope.type === 'request') connections.handleFrame(connection, envelope)
           },
-          onClose: (connection, reason) => connections.handleClose(connection, reason),
+          onClose: (connection, reason, code) => connections.handleClose(connection, reason, code),
         },
         log: (level, message) => this.log(level, message),
         now: this.now,
@@ -349,6 +364,10 @@ export class RemoteGatewayService {
   }
 
   private async teardown(): Promise<void> {
+    if (this.statusPush) {
+      clearTimeout(this.statusPush)
+      this.statusPush = null
+    }
     this.connections?.stop()
     await this.server?.stop()
     this.connections = null
@@ -406,7 +425,20 @@ export class RemoteGatewayService {
   }
 
   private log(level: LogLevel, message: string): void {
-    this.audit.write(level, message)
+    // 日志开关关闭时不写盘、不推送；状态推送由 onSessionChange 等显式回调驱动，不依赖日志。
+    if (!this.getConfig().auditLog) return
+    this.options.emitRendererEvent({ kind: 'log', entry: this.audit.write(level, message) })
+  }
+
+  /** 合并短时间内的多次状态变化，只推一次最新状态。 */
+  private publishStatus(): void {
+    if (this.statusPush) return
+    this.statusPush = setTimeout(() => {
+      this.statusPush = null
+      void this.getStatus()
+        .then((status) => this.options.emitRendererEvent({ kind: 'status', status }))
+        .catch(() => undefined)
+    }, 150)
   }
 }
 

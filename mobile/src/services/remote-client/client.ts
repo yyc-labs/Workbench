@@ -1,4 +1,4 @@
-import { buildAuthPayload, fromBase64Url, type PairingPayload, PROTOCOL_VERSION, parseRemoteFrame, type RemoteEvent, type RemoteRequest, type RemoteResponse, toBase64Url } from 'workbench-remote-protocol'
+import { buildAuthPayload, fromBase64Url, type PairingPayload, PROTOCOL_VERSION, parseRemoteFrame, REMOTE_CLOSE_CODES, type RemoteEvent, type RemoteRequest, type RemoteResponse, toBase64Url } from 'workbench-remote-protocol'
 import { createUuid } from '../../lib/uuid'
 import { createTransport, type NetworkTransport } from '../../native/transport'
 
@@ -42,6 +42,8 @@ type PendingCall = {
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000, 30000]
 const PAIRING_TIMEOUT_MS = 180_000
+/** 回前台探活：系统挂起后可能收不到 closed 事件，状态还停在 ready，短超时用来判定僵尸连接。 */
+const PROBE_TIMEOUT_MS = 5_000
 
 export class RemoteClient {
   private readonly transport: NetworkTransport = createTransport()
@@ -57,6 +59,9 @@ export class RemoteClient {
   private reconnectAttempt = 0
   private reconnectTimer: number | null = null
   private currentToken = 0
+  private probing = false
+  /** 认证被拒或收到必须人工处理的关闭码后置位：不再自动重连，直到用户显式重连。 */
+  private retrySuppressed = false
 
   lastSeq = 0
   streamId = ''
@@ -163,9 +168,11 @@ export class RemoteClient {
 
   async connect(link: SavedHostLink): Promise<void> {
     this.desired = true
+    this.retrySuppressed = false
     this.lastLink = link
     this.hostId = link.hostId
     await this.ensureDeviceKey()
+    this.clearReconnectTimer()
     this.setStatus('connecting')
     const token = ++this.currentToken
     this.createReadyPromise(20_000)
@@ -175,7 +182,7 @@ export class RemoteClient {
         spkiSha256: link.spki,
         expectedIp: link.ip,
       })
-      if (token !== this.currentToken) throw new Error('Connection was superseded.')
+      if (token !== this.currentToken) return
       this.setStatus('authenticating')
       this.lastCallStartedAt = performance.now()
       const hello = (await this.request('hello', { v: PROTOCOL_VERSION, deviceId: link.deviceId })) as {
@@ -202,20 +209,57 @@ export class RemoteClient {
       this.lastLink = { ...link, lastConnectedAt: Date.now() }
       this.setStatus('ready')
     } catch (error) {
-      await this.transport.disconnect().catch(() => undefined)
+      // 已被更新的连接取代：transport 归新连接所有，不能在这里顺手断开。
+      if (token !== this.currentToken) return
       const callError = error instanceof Error ? error : new Error(String(error))
-      this.setStatus('error', (callError as { code?: string }).code, callError.message)
+      const code = (callError as { code?: string }).code
+      // §12.4：认证被拒与主机密钥变更必须由用户重新配对，自动重连只会反复撞墙。
+      if (code === 'AUTH_FAILED' || code === 'HOST_KEY_CHANGED' || isPinningFailure(callError)) this.retrySuppressed = true
+      await this.transport.disconnect().catch(() => undefined)
+      this.setStatus('error', isPinningFailure(callError) ? 'HOST_KEY_CHANGED' : code, callError.message)
       throw error
+    }
+  }
+
+  /** 回前台：有挂起的退避就提前触发；状态仍是 ready 时先探活，僵尸连接要主动重连。 */
+  wake(): void {
+    const link = this.lastLink
+    if (!this.desired || !link) return
+    if (this.retrySuppressed) return
+    if (this.status === 'ready') {
+      void this.probe()
+      return
+    }
+    if (this.status === 'authenticating') return
+    // 已有一轮连接在途（退避定时器为空）时不重复发起。
+    if (this.status === 'connecting' && this.reconnectTimer === null) return
+    this.clearReconnectTimer()
+    void this.connect(link).catch(() => undefined)
+  }
+
+  /**
+   * 前台探活：系统挂起期间 closed 事件可能丢失，本地状态还停在 ready。
+   * 服务端有应答（哪怕是权限/参数错误）就算链路通；只有超时或发送失败才判定为僵尸连接。
+   */
+  private async probe(): Promise<void> {
+    if (this.probing) return
+    this.probing = true
+    try {
+      await this.request('system.getStatus', {}, PROBE_TIMEOUT_MS)
+    } catch (error) {
+      if (error instanceof RemoteCallError && error.code !== 'TIMEOUT') return
+      if (!this.desired || this.status !== 'ready' || this.retrySuppressed) return
+      // 复用断线流程：拒绝挂起调用、清退避计时并安排重连。
+      this.handleClosed(REMOTE_CLOSE_CODES.abnormal, 'foreground probe failed')
+    } finally {
+      this.probing = false
     }
   }
 
   disconnect(): void {
     this.desired = false
     this.currentToken += 1
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
-    }
+    this.clearReconnectTimer()
     this.transport.disconnect().catch(() => undefined)
     this.rejectPending(new RemoteCallError('SESSION_EXPIRED', 'Connection closed.'))
     this.setStatus('disconnected')
@@ -304,21 +348,40 @@ export class RemoteClient {
     call.reject(new RemoteCallError(code, response.error?.message ?? 'Remote call failed.'))
   }
 
-  private handleClosed(_code: number, reason: string): void {
+  private handleClosed(code: number, reason: string): void {
     this.rejectPending(new RemoteCallError('SESSION_EXPIRED', reason || 'Connection closed.'))
     this.readyReceived?.reject(new Error(reason || 'Connection closed.'))
     if (!this.desired || !this.lastLink) {
       this.setStatus('disconnected')
       return
     }
+    const fatal = describeFatalClose(code)
+    if (fatal) {
+      // 设备被撤销、主机密钥变更、协议违规：重连也不会成功，停在错误态让用户处理（§12.4）。
+      this.retrySuppressed = true
+      this.clearReconnectTimer()
+      this.setStatus('error', fatal.errorCode, fatal.message)
+      return
+    }
+    if (this.retrySuppressed) return
+    // 服务端按会话生命周期或停机主动收尾：链路本身没问题，不需要退避。
+    if (code === REMOTE_CLOSE_CODES.sessionIdle || code === REMOTE_CLOSE_CODES.sessionExpired || code === REMOTE_CLOSE_CODES.gatewayStopping) {
+      this.reconnectAttempt = 0
+    }
     this.scheduleReconnect(reason)
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer === null) return
+    window.clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
   }
 
   private scheduleReconnect(reason: string): void {
     const delay = RECONNECT_DELAYS_MS[Math.min(this.reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)]
     this.reconnectAttempt += 1
     this.setStatus('connecting', undefined, reason)
-    if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer)
+    this.clearReconnectTimer()
     this.reconnectTimer = window.setTimeout(() => {
       const link = this.lastLink
       if (!link || !this.desired) return
@@ -383,6 +446,19 @@ export class RemoteClient {
     this.status = status
     for (const listener of this.statusListeners) listener({ status, errorCode, message, latencyMs: this.latencyMs })
   }
+}
+
+/** 必须由用户处理的关闭：重连不会成功，停在错误态并给出可执行的提示（§12.4）。 */
+function describeFatalClose(code: number): { errorCode: string; message: string } | null {
+  if (code === REMOTE_CLOSE_CODES.deviceRevoked) return { errorCode: 'AUTH_FAILED', message: 'This device was removed on the desktop. Pair again to continue.' }
+  if (code === REMOTE_CLOSE_CODES.hostKeyChanged) return { errorCode: 'HOST_KEY_CHANGED', message: 'The desktop security key changed. Scan the pairing code again.' }
+  if (code === REMOTE_CLOSE_CODES.protocolViolation) return { errorCode: 'PROTOCOL_VIOLATION', message: 'The desktop closed the connection because of a protocol error.' }
+  return null
+}
+
+/** 原生层在 SPKI 校验失败时这样 reject；换钥后旧指纹不再可信，重试无意义。 */
+function isPinningFailure(error: Error): boolean {
+  return error.message.includes('TLS_PINNING_FAILED')
 }
 
 function defaultPlatform(): 'android' | 'ios' | 'web' {

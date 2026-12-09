@@ -114,10 +114,11 @@ test('remote gateway completes pairing, auth-scoped calls and planned rotation o
     return
   }
   const dir = createTempDir()
+  const rendererEvents = []
   const config = {
     projects: [],
     theme: 'system',
-    remoteGateway: { enabled: false, port: PORT, bindAddress },
+    remoteGateway: { enabled: true, port: PORT, bindAddress },
   }
   const service = new RemoteGatewayService({
     userDataPath: dir,
@@ -134,7 +135,7 @@ test('remote gateway completes pairing, auth-scoped calls and planned rotation o
     },
     safeStorage: fakeSafeStorage(),
     appVersion: 'test',
-    emitRendererEvent: () => undefined,
+    emitRendererEvent: (event) => rendererEvents.push(event),
     now: () => Date.now(),
   })
 
@@ -200,9 +201,16 @@ test('remote gateway completes pairing, auth-scoped calls and planned rotation o
     assert.equal(denied.ok, false)
     assert.equal(denied.error.code, 'PERMISSION_DENIED')
 
+    // 归档/恢复属于写操作：只有 agent:send 的设备才能调，读权限设备必须被拒。
+    const archiveDenied = await client.request('agent.threads.archive', { projectId: 'p', threadId: 't', archived: false })
+    assert.equal(archiveDenied.ok, false)
+    assert.equal(archiveDenied.error.code, 'PERMISSION_DENIED')
+
     const projects = await client.request('project.list', {})
     assert.equal(projects.ok, true)
     assert.deepEqual(projects.data.projects, [])
+    assert.deepEqual(projects.data.folders, [])
+    assert.deepEqual(projects.data.tags, [])
 
     await service.regenerateHostKey('planned')
     const announced = await client.waitForEvent('hostKey.announced')
@@ -212,10 +220,28 @@ test('remote gateway completes pairing, auth-scoped calls and planned rotation o
     assert.equal(statusAfter.deviceCount, 1)
     assert.equal(statusAfter.activeSessions, 1)
 
+    // 渲染层不再轮询：状态与日志都必须由主进程推送。
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const logsBeforeToggle = rendererEvents.filter((event) => event.kind === 'log')
+    assert.ok(logsBeforeToggle.some((event) => event.entry.message.includes('Approved pairing for')))
+
+    // 关掉日志开关：网关不能重启（在线设备不掉线），之后不再推日志，但状态推送照旧。
+    const toggled = await service.saveConfig({ enabled: true, port: PORT, bindAddress, auditLog: false })
+    assert.equal(toggled.config.auditLog, false)
+    assert.equal(toggled.status.running, true)
+    const stillAlive = await client.request('device.getInfo', {})
+    assert.equal(stillAlive.ok, true)
+
     const revoked = await service.revokeDevice('dev-1')
     assert.equal(revoked, true)
     await new Promise((resolve) => socket.once('close', resolve))
     assert.equal((await service.getStatus()).activeSessions, 0)
+
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(rendererEvents.filter((event) => event.kind === 'log').length, logsBeforeToggle.length)
+    const pushedStatuses = rendererEvents.filter((event) => event.kind === 'status')
+    assert.ok(pushedStatuses.length > 0)
+    assert.equal(pushedStatuses.at(-1).status.activeSessions, 0)
   } finally {
     socket?.close()
     await service.shutdown()

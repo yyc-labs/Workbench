@@ -22,19 +22,44 @@ export const threadSummarySchema = z.looseObject({
 export type RemoteThreadSummary = z.infer<typeof threadSummarySchema>
 
 export const threadsListResultSchema = z.strictObject({
-  complete: z.literal(true),
+  /** true 表示已取完；false 时按 nextCursor 继续取。 */
+  complete: z.boolean(),
   threads: z.array(threadSummarySchema),
+  nextCursor: z.strictObject({ updatedAt: z.number().int().nonnegative(), id: z.string() }).nullable().optional(),
 })
 
 export const projectInfoSchema = z.looseObject({
   id: z.string(),
   name: z.string(),
   path: z.string(),
+  /** 主题强调色 key（blue/green/…），不是裸 hex。 */
+  color: z.string().optional(),
+  lastOpened: z.number().optional(),
+  pinned: z.boolean().optional(),
+  folderId: z.string().nullable().optional(),
+  tagIds: z.array(z.string()).optional(),
+  /** 检测出的技术栈（node/vite/android/…），customType 优先展示。 */
+  type: z.string().optional(),
+  customType: z.string().optional(),
+  packageManager: z.string().optional(),
+})
+
+export const projectFolderSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  color: z.string().optional(),
+})
+
+export const projectTagSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
   color: z.string().optional(),
 })
 
 export const projectListResultSchema = z.strictObject({
   projects: z.array(projectInfoSchema),
+  folders: z.array(projectFolderSchema).optional(),
+  tags: z.array(projectTagSchema).optional(),
 })
 
 export const runStatusResultSchema = z.strictObject({
@@ -64,6 +89,10 @@ export const agentSnapshotSchema = z.strictObject({
   streamId: z.string(),
   scope: z.strictObject({ projectIds: z.array(z.string()) }),
   complete: z.boolean(),
+  /** 本次快照读取的全局事件水位：客户端据此裁剪并发事件（§8.3）。 */
+  watermarkSeq: z.number().int().nonnegative(),
+  /** 还有下一页时给出续拉游标；null 表示当前 scope 已遍历完。 */
+  nextCursor: z.strictObject({ projectId: z.string(), threadId: z.string() }).nullable(),
   runs: z.array(
     z.strictObject({
       summary: looseObject,

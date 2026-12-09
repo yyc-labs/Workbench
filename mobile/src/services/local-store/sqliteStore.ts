@@ -1,10 +1,16 @@
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@capacitor-community/sqlite'
 import { WorkbenchNetwork } from '../../native/workbenchNetwork'
-import type { CachedMessage, CachedRun, CachedThread, LocalStore, StoreStats, SyncState } from './types'
+import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, ProjectCatalogs, StoreStats, StreamState, SyncState } from './types'
 
 const DB_NAME = 'workbench_remote'
+const STREAM_STATE_KEY = 'stream-state'
+const PROJECT_CATALOGS_KEY = 'project-catalogs'
 
 const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
+  color TEXT, updated_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS threads (
   project_id TEXT NOT NULL, thread_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '', status TEXT,
@@ -54,8 +60,93 @@ export class SqliteStore implements LocalStore {
     await db.query('PRAGMA journal_mode = WAL;')
     await db.query('PRAGMA auto_vacuum = INCREMENTAL;')
     await db.execute(SCHEMA_SQL)
+    // 老库补列：分类/技术栈字段是后加的，缺列直接查会报 no such column。
+    await this.ensureColumn(db, 'projects', 'pinned', 'INTEGER')
+    await this.ensureColumn(db, 'projects', 'folder_id', 'TEXT')
+    await this.ensureColumn(db, 'projects', 'tag_ids', 'TEXT')
+    await this.ensureColumn(db, 'projects', 'project_type', 'TEXT')
+    await this.ensureColumn(db, 'projects', 'custom_type', 'TEXT')
+    await this.ensureColumn(db, 'projects', 'package_manager', 'TEXT')
+    await this.ensureColumn(db, 'projects', 'last_opened', 'INTEGER')
     this.sqlite = sqlite
     this.db = db
+  }
+
+  private async ensureColumn(db: SQLiteDBConnection, table: string, column: string, declaration: string): Promise<void> {
+    const info = await db.query(`PRAGMA table_info(${table})`)
+    const columns = (info.values ?? []) as { name?: unknown }[]
+    if (columns.some((item) => String(item.name) === column)) return
+    await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${declaration}`)
+  }
+
+  async replaceProjects(projects: CachedProject[]): Promise<void> {
+    const db = this.conn()
+    await db.execute('BEGIN;')
+    try {
+      await db.run('DELETE FROM projects', [])
+      for (const project of projects) {
+        await db.run('INSERT OR REPLACE INTO projects (id, name, path, color, updated_at, pinned, folder_id, tag_ids, project_type, custom_type, package_manager, last_opened) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+          project.id,
+          project.name,
+          project.path,
+          project.color ?? null,
+          project.updatedAt,
+          project.pinned ? 1 : 0,
+          project.folderId ?? null,
+          project.tagIds && project.tagIds.length > 0 ? JSON.stringify(project.tagIds) : null,
+          project.projectType ?? null,
+          project.customType ?? null,
+          project.packageManager ?? null,
+          project.lastOpened ?? null,
+        ])
+      }
+      await db.execute('COMMIT;')
+    } catch (error) {
+      await db.execute('ROLLBACK;')
+      throw error
+    }
+  }
+
+  async listProjects(): Promise<CachedProject[]> {
+    const result = await this.conn().query('SELECT * FROM projects ORDER BY updated_at DESC')
+    return (result.values ?? []).map((row: Record<string, unknown>) => ({
+      id: String(row.id),
+      name: String(row.name ?? ''),
+      path: String(row.path ?? ''),
+      color: row.color === null || row.color === undefined ? null : String(row.color),
+      updatedAt: Number(row.updated_at ?? 0),
+      lastOpened: row.last_opened === null || row.last_opened === undefined ? null : Number(row.last_opened),
+      pinned: Number(row.pinned ?? 0) === 1,
+      folderId: row.folder_id === null || row.folder_id === undefined ? null : String(row.folder_id),
+      tagIds: parseStringArray(row.tag_ids),
+      projectType: row.project_type === null || row.project_type === undefined ? null : String(row.project_type),
+      customType: row.custom_type === null || row.custom_type === undefined ? null : String(row.custom_type),
+      packageManager: row.package_manager === null || row.package_manager === undefined ? null : String(row.package_manager),
+    }))
+  }
+
+  async getProjectCatalogs(): Promise<ProjectCatalogs> {
+    const result = await this.conn().query('SELECT value FROM meta WHERE key = ?', [PROJECT_CATALOGS_KEY])
+    const raw = (result.values?.[0] as { value?: unknown } | undefined)?.value
+    if (typeof raw !== 'string') return { folders: [], tags: [] }
+    try {
+      const parsed = JSON.parse(raw) as Partial<ProjectCatalogs>
+      return {
+        folders: Array.isArray(parsed.folders) ? parsed.folders : [],
+        tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+      }
+    } catch {
+      return { folders: [], tags: [] }
+    }
+  }
+
+  async setProjectCatalogs(catalogs: ProjectCatalogs): Promise<void> {
+    await this.conn().run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', [PROJECT_CATALOGS_KEY, JSON.stringify(catalogs)])
+  }
+
+  async listCachedThreadIds(): Promise<string[]> {
+    const result = await this.conn().query('SELECT DISTINCT thread_id FROM messages')
+    return (result.values ?? []).map((row: Record<string, unknown>) => String(row.thread_id)).filter(Boolean)
   }
 
   async upsertThreads(threads: CachedThread[]): Promise<void> {
@@ -143,6 +234,27 @@ export class SqliteStore implements LocalStore {
     }
   }
 
+  async getStreamState(): Promise<StreamState | null> {
+    const result = await this.conn().query('SELECT value FROM meta WHERE key = ?', [STREAM_STATE_KEY])
+    const raw = (result.values?.[0] as { value?: unknown } | undefined)?.value
+    if (typeof raw !== 'string') return null
+    try {
+      const parsed = JSON.parse(raw) as Partial<StreamState>
+      if (typeof parsed.streamId !== 'string' || typeof parsed.watermarkSeq !== 'number') return null
+      return { streamId: parsed.streamId, watermarkSeq: parsed.watermarkSeq, updatedAt: Number(parsed.updatedAt ?? 0) }
+    } catch {
+      return null
+    }
+  }
+
+  async setStreamState(state: StreamState): Promise<void> {
+    await this.conn().run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', [STREAM_STATE_KEY, JSON.stringify(state)])
+  }
+
+  async clearStreamState(): Promise<void> {
+    await this.conn().run('DELETE FROM meta WHERE key = ?', [STREAM_STATE_KEY])
+  }
+
   async clearThread(projectId: string, threadId: string): Promise<void> {
     const db = this.conn()
     await db.execute('BEGIN;')
@@ -225,5 +337,15 @@ export class SqliteStore implements LocalStore {
   private conn(): SQLiteDBConnection {
     if (!this.db) throw new Error('Local cache is not ready.')
     return this.db
+  }
+}
+
+function parseStringArray(raw: unknown): string[] {
+  if (typeof raw !== 'string' || !raw) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
   }
 }

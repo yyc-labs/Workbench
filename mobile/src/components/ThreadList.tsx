@@ -1,7 +1,8 @@
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { formatRelative, isActiveStatus, statusLabel } from '../lib/format'
-import type { RemoteProject, RemoteThread } from '../state/appStore'
-import { ChevronRightIcon } from './icons'
+import { type RemoteProject, type RemoteThread, useAppStore } from '../state/appStore'
+import { ChevronRightIcon, ChevronUpIcon } from './icons'
 
 export function ThreadRow({ thread }: { thread: RemoteThread }) {
   const navigate = useNavigate()
@@ -21,7 +22,37 @@ export function ThreadRow({ thread }: { thread: RemoteThread }) {
   )
 }
 
+function ProjectSection({ threads, projectName, cutoff }: { threads: RemoteThread[]; projectName: string; cutoff: number }) {
+  const [olderOpen, setOlderOpen] = useState(false)
+  const recent = cutoff > 0 ? threads.filter((thread) => thread.updatedAt >= cutoff) : threads
+  const older = cutoff > 0 ? threads.filter((thread) => thread.updatedAt < cutoff) : []
+  return (
+    <div className="stack stack-tight">
+      <div className="section-label" style={{ marginTop: 6 }}>
+        <span className="sec-dot" />
+        {projectName}
+      </div>
+      <div className="card list">
+        {recent.map((thread) => (
+          <ThreadRow key={`${thread.projectId}-${thread.id}`} thread={thread} />
+        ))}
+        {older.length > 0 ? (
+          <button type="button" className="thread thread-older" onClick={() => setOlderOpen((open) => !open)}>
+            <div className="thread-main">
+              <div className="thread-title">更早的会话</div>
+              <div className="thread-sub">{older.length} 个 · 点开才同步正文</div>
+            </div>
+            <div className="thread-end">{olderOpen ? <ChevronUpIcon size={15} /> : <ChevronRightIcon size={15} />}</div>
+          </button>
+        ) : null}
+        {olderOpen ? older.map((thread) => <ThreadRow key={`${thread.projectId}-${thread.id}`} thread={thread} />) : null}
+      </div>
+    </div>
+  )
+}
+
 export function ProjectSections({ threads, projects }: { threads: RemoteThread[]; projects: RemoteProject[] }) {
+  const cutoff = useAppStore((state) => state.link?.pairedAt ?? 0)
   const visible = threads.filter((thread) => !thread.archivedAt)
   const byProject = new Map<string, RemoteThread[]>()
   for (const thread of visible) {
@@ -39,19 +70,7 @@ export function ProjectSections({ threads, projects }: { threads: RemoteThread[]
       {sections.length === 0 ? <div className="empty">还没有会话。点右上角「+」新建一个，或先在电脑上开启远程访问。</div> : null}
       {sections.map(([projectId, projectThreads]) => {
         const project = projects.find((item) => item.id === projectId)
-        return (
-          <div key={projectId} className="stack stack-tight">
-            <div className="section-label" style={{ marginTop: 6 }}>
-              <span className="sec-dot" />
-              {project?.name ?? projectId.slice(0, 8)}
-            </div>
-            <div className="card list">
-              {projectThreads.map((thread) => (
-                <ThreadRow key={`${thread.projectId}-${thread.id}`} thread={thread} />
-              ))}
-            </div>
-          </div>
-        )
+        return <ProjectSection key={projectId} threads={projectThreads} projectName={project?.name ?? projectId.slice(0, 8)} cutoff={cutoff} />
       })}
     </>
   )

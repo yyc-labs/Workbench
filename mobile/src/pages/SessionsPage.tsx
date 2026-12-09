@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { ComposeSheet } from '../components/ComposeSheet'
 import { ConnPill } from '../components/ConnPill'
 import { MonitorIcon, PlusIcon, StopIcon } from '../components/icons'
-import { Sheet } from '../components/Sheet'
 import { ProjectSections } from '../components/ThreadList'
 import { formatElapsed, isActiveStatus } from '../lib/format'
 import { useAppStore } from '../state/appStore'
@@ -11,32 +11,19 @@ export function SessionsPage() {
   const navigate = useNavigate()
   const threads = useAppStore((state) => state.threads)
   const projects = useAppStore((state) => state.projects)
+  const projectsLoaded = useAppStore((state) => state.projectsLoaded)
   const actions = useAppStore((state) => state.actions)
   const status = useAppStore((state) => state.status)
   const [composeOpen, setComposeOpen] = useState(false)
-  const [composeProject, setComposeProject] = useState('')
-  const [composeText, setComposeText] = useState('')
-  const [sending, setSending] = useState(false)
+
+  const ready = status.status === 'ready'
+
+  useEffect(() => {
+    if (composeOpen && ready && !projectsLoaded) void actions.refreshAll()
+  }, [composeOpen, ready, projectsLoaded, actions])
 
   const runningThread = threads.find((thread) => isActiveStatus(thread.status))
   const runningProject = projects.find((project) => project.id === runningThread?.projectId)
-
-  const submit = async () => {
-    const projectId = composeProject || projects[0]?.id
-    const prompt = composeText.trim()
-    if (!projectId || !prompt) return
-    setSending(true)
-    try {
-      const threadId = await actions.sendPrompt(projectId, null, prompt)
-      if (threadId) {
-        setComposeOpen(false)
-        setComposeText('')
-        navigate(`/chat/${projectId}/${threadId}`)
-      }
-    } finally {
-      setSending(false)
-    }
-  }
 
   return (
     <div className="screen">
@@ -100,27 +87,14 @@ export function SessionsPage() {
         </div>
       </div>
 
-      <Sheet open={composeOpen} title="新建会话" onClose={() => setComposeOpen(false)}>
-        <div className="stack">
-          <div>
-            <div className="card-sub" style={{ marginBottom: 6 }}>
-              项目
-            </div>
-            <div className="row wrap-gap" style={{ flexWrap: 'wrap', gap: 8 }}>
-              {projects.map((project) => (
-                <button key={project.id} type="button" className={`chip ${composeProject === project.id || (!composeProject && project.id === projects[0]?.id) ? 'chip-project' : 'chip-soft'}`} style={{ height: 30, padding: '0 12px' }} onClick={() => setComposeProject(project.id)}>
-                  {project.name}
-                </button>
-              ))}
-            </div>
-            {projects.length === 0 ? <div className="empty">电脑上还没有项目。</div> : null}
-          </div>
-          <textarea className="field-input textarea" placeholder="描述要交给 Agent 的任务…" value={composeText} onChange={(event) => setComposeText(event.target.value)} />
-          <button type="button" className="btn btn-primary btn-block" disabled={sending || !composeText.trim() || projects.length === 0} onClick={() => void submit()}>
-            {sending ? '正在创建…' : '发送'}
-          </button>
-        </div>
-      </Sheet>
+      <ComposeSheet
+        open={composeOpen}
+        onClose={() => setComposeOpen(false)}
+        onCreated={(projectId, threadId) => {
+          setComposeOpen(false)
+          navigate(`/chat/${projectId}/${threadId}`)
+        }}
+      />
     </div>
   )
 }

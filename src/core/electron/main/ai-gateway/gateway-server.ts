@@ -48,6 +48,7 @@ type AiGatewayServerOptions = {
   getConfig: () => AiGatewayConfig
   registry: AiGatewayProviderRegistry
   isLogCaptureEnabled?: () => boolean
+  onLogsChanged?: () => void
 }
 
 const AI_GATEWAY_DEBUG_ENV = 'IDE_ELECTRON_AI_GATEWAY_DEBUG'
@@ -123,6 +124,7 @@ export class AiGatewayServer {
   private readonly getConfig: AiGatewayServerOptions['getConfig']
   private readonly registry: AiGatewayProviderRegistry
   private readonly isLogCaptureEnabled: () => boolean
+  private readonly onLogsChanged: () => void
   private server: Server | null = null
   private recentLogs: AiGatewayLogEntry[] = []
   private recentLogDetails: AiGatewayLogDetail[] = []
@@ -135,6 +137,7 @@ export class AiGatewayServer {
     this.getConfig = options.getConfig
     this.registry = options.registry
     this.isLogCaptureEnabled = options.isLogCaptureEnabled ?? (() => true)
+    this.onLogsChanged = options.onLogsChanged ?? (() => undefined)
   }
 
   async start(configInput?: AiGatewayConfig): Promise<void> {
@@ -212,6 +215,7 @@ export class AiGatewayServer {
   clearRecentLogs(): void {
     this.recentLogs = []
     this.recentLogDetails = []
+    this.onLogsChanged()
   }
 
   getActiveEndpoint(): { host: string; port: number; url: string; anthropicBaseUrl: string; openAiBaseUrl: string } {
@@ -243,6 +247,7 @@ export class AiGatewayServer {
     if (this.recentLogDetails.length > AI_GATEWAY_RECENT_LOG_LIMIT) {
       this.recentLogDetails = this.recentLogDetails.slice(0, AI_GATEWAY_RECENT_LOG_LIMIT)
     }
+    this.onLogsChanged()
   }
 
   private recordGatewayLog(entry: Omit<AiGatewayLogEntry, 'id' | 'timestamp'>, consoleDetails?: Record<string, unknown>): void {

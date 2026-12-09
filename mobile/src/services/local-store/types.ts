@@ -1,3 +1,27 @@
+export type CachedProject = {
+  id: string
+  name: string
+  path: string
+  color?: string | null
+  updatedAt: number
+  lastOpened?: number | null
+  pinned?: boolean
+  folderId?: string | null
+  tagIds?: string[]
+  projectType?: string | null
+  customType?: string | null
+  packageManager?: string | null
+}
+
+export type CachedProjectFolder = { id: string; name: string; color?: string | null }
+
+export type CachedProjectTag = { id: string; name: string; color?: string | null }
+
+export type ProjectCatalogs = {
+  folders: CachedProjectFolder[]
+  tags: CachedProjectTag[]
+}
+
 export type CachedThread = {
   projectId: string
   threadId: string
@@ -43,6 +67,13 @@ export type SyncState = {
   syncedAt: number
 }
 
+/** 连接级游标：streamId 变化（桌面网关重启）后旧游标不可续用，只能转快照。 */
+export type StreamState = {
+  streamId: string
+  watermarkSeq: number
+  updatedAt: number
+}
+
 export type StoreStats = {
   pageCount: number
   pageSize: number
@@ -56,13 +87,22 @@ export type StoreStats = {
 export interface LocalStore {
   readonly backend: 'sqlite' | 'localStorage'
   init(): Promise<void>
+  replaceProjects(projects: CachedProject[]): Promise<void>
+  listProjects(): Promise<CachedProject[]>
+  getProjectCatalogs(): Promise<ProjectCatalogs>
+  setProjectCatalogs(catalogs: ProjectCatalogs): Promise<void>
   upsertThreads(threads: CachedThread[]): Promise<void>
   listThreads(): Promise<CachedThread[]>
+  /** 已有正文缓存的会话：项目弹窗据此区分「可用」与「可以拉取」。 */
+  listCachedThreadIds(): Promise<string[]>
   upsertRuns(runs: CachedRun[]): Promise<void>
   upsertMessages(messages: CachedMessage[]): Promise<void>
   listMessages(threadId: string): Promise<CachedMessage[]>
   setSyncState(state: SyncState): Promise<void>
   getSyncState(runId: string): Promise<SyncState | null>
+  getStreamState(): Promise<StreamState | null>
+  setStreamState(state: StreamState): Promise<void>
+  clearStreamState(): Promise<void>
   clearThread(projectId: string, threadId: string): Promise<void>
   clearRun(projectId: string, threadId: string, runId: string): Promise<void>
   clearAll(): Promise<void>

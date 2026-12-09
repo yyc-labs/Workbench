@@ -70,6 +70,8 @@ export const remoteAccessMessages = {
       plannedAnnounced: 'Rotation announced to connected devices.',
       logsTitle: 'Recent gateway activity',
       logsEmpty: 'No gateway activity yet.',
+      logsToggle: 'Record gateway activity',
+      logsToggleHint: 'Turn off to stop writing and streaming gateway activity. Connections, pairing and status updates keep working.',
       errors: {
         load: 'Could not load remote gateway settings.',
         save: 'Could not save remote gateway settings.',
@@ -153,6 +155,8 @@ export const remoteAccessMessages = {
       plannedAnnounced: '已向在线设备公告轮换。',
       logsTitle: '最近的网关活动',
       logsEmpty: '暂无网关活动。',
+      logsToggle: '记录网关活动',
+      logsToggleHint: '关闭后不再写入与推送网关活动；连接、配对与状态更新不受影响。',
       errors: {
         load: '无法加载远程访问设置。',
         save: '无法保存远程访问设置。',

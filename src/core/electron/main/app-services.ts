@@ -116,6 +116,15 @@ let agentHistoryServiceRef: ReturnType<typeof createAgentHistoryServiceBundle>
 let remoteGatewayServiceRef: RemoteGatewayService | null = null
 
 export function createAppServices(options: AppServicesOptions) {
+  // 设置页等推送型数据统一扇出到全部窗口；订阅生命周期由 renderer 自己控制。
+  function sendToAllWindows(channel: string, payload?: unknown): void {
+    for (const view of BrowserWindow.getAllWindows()) {
+      if (view.isDestroyed() || view.webContents.isDestroyed()) continue
+      if (typeof payload === 'undefined') view.webContents.send(channel)
+      else view.webContents.send(channel, payload)
+    }
+  }
+
   const aiEnvironmentController = new AiEnvironmentController(
     options.getCapability,
     (capability) => {
@@ -136,6 +145,7 @@ export function createAppServices(options: AppServicesOptions) {
   })
   const processPortService = createProcessPortService({
     getCapability: options.getCapability,
+    onInventoryChanged: (inventory) => sendToAllWindows(IPC.PROCESS_PORTS_CHANGED, inventory),
   })
   const aiCommitService = createAiCommitService({
     getMainWindow: options.getMainWindow,
@@ -481,6 +491,7 @@ export function createAppServices(options: AppServicesOptions) {
     emitProgress: (event) => {
       options.getMainWindow()?.webContents.send(IPC.BROWSER_AI_PROGRESS, event)
     },
+    emitSnapshot: (snapshot) => sendToAllWindows(IPC.BROWSER_AI_SNAPSHOT_CHANGED, snapshot),
   })
   const browserScreenshotAiService = createBrowserAiService({
     repository: createDefaultBrowserAiRepository({
@@ -574,10 +585,13 @@ export function createAppServices(options: AppServicesOptions) {
   const aiGatewayService = createAiGatewayService({
     getCapability: options.getCapability,
     isLogCaptureEnabled: () => options.loadConfig().agentLogs?.enabled !== false,
+    onStatusChanged: (status) => sendToAllWindows(IPC.AI_GATEWAY_STATUS_CHANGED, status),
+    onLogsChanged: () => sendToAllWindows(IPC.AGENT_LOGS_CHANGED),
   })
   const agentHookGateway = new AgentHookGateway({
     getConfig: () => options.loadConfig().agentHooks,
     isLogCaptureEnabled: () => options.loadConfig().agentLogs?.enabled !== false,
+    onLogsChanged: () => sendToAllWindows(IPC.AGENT_LOGS_CHANGED),
     onEvent: (event) => {
       options.getMainWindow()?.webContents.send(IPC.AGENT_HOOK_EVENT, event)
       void feishuNotifier.notifyIfNeeded(event).catch(() => undefined)

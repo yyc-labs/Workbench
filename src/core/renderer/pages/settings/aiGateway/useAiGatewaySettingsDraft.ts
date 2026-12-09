@@ -1,30 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import type {
-  AiGatewayClientCli,
-  AiGatewayConfig,
-  AiGatewayProviderCapabilities,
-  AiGatewayStatus,
-  ClaudeRuntimeProfile,
-} from '../../../../shared/types'
+import type { AiGatewayClientCli, AiGatewayConfig, AiGatewayProviderCapabilities, AiGatewayStatus, ClaudeRuntimeProfile } from '../../../../shared/types'
 import { useI18n } from '../../../i18n'
-import {
-  getCodexGatewayBindingIssue,
-  getCodexScopesUsingGateway,
-} from '../../../lib/codexGatewaySummary'
-import {
-  syncClaudeGatewayProfileConfigs,
-  withClaudeProfileModelRoutes,
-} from '../../../lib/claudeGatewayProfiles'
+import { getCodexGatewayBindingIssue, getCodexScopesUsingGateway } from '../../../lib/codexGatewaySummary'
+import { syncClaudeGatewayProfileConfigs, withClaudeProfileModelRoutes } from '../../../lib/claudeGatewayProfiles'
 import { useAppStore } from '../../../stores/appStore'
-import {
-  createNewProviderDraft,
-  draftToProvider,
-  EMPTY_PROVIDER_USAGE,
-  isProviderUsageEmpty,
-  providerToDraft,
-  type ProviderDraft,
-  type ProviderUsage,
-} from './settingsAiGatewayShared'
+import { createNewProviderDraft, draftToProvider, EMPTY_PROVIDER_USAGE, isProviderUsageEmpty, providerToDraft, type ProviderDraft, type ProviderUsage } from './settingsAiGatewayShared'
 
 type SettingsAiGatewayDraftArgs = {
   profiles?: ClaudeRuntimeProfile[]
@@ -34,11 +14,7 @@ type SettingsAiGatewayDraftArgs = {
 
 type BindingAction = 'apply' | 'restore'
 
-export function useAiGatewaySettingsDraft({
-  profiles = [],
-  activeProfileId,
-  onProfilesSave,
-}: SettingsAiGatewayDraftArgs) {
+export function useAiGatewaySettingsDraft({ profiles = [], activeProfileId, onProfilesSave }: SettingsAiGatewayDraftArgs) {
   const { t } = useI18n()
   const codexGatewayBindings = useAppStore((s) => s.config.codexGatewayBindings ?? {})
   const [config, setConfig] = useState<AiGatewayConfig | null>(null)
@@ -61,49 +37,22 @@ export function useAiGatewaySettingsDraft({
   const inputDisabled = loading || saving
   const claudeGatewayProfiles = profiles.filter((profile) => profile.gateway?.enabled)
   const codexGatewayScopes = getCodexScopesUsingGateway(codexGatewayBindings)
-  const invalidCodexBindingCount = codexGatewayScopes.filter((binding) => (
-    getCodexGatewayBindingIssue(binding, config) !== null
-  )).length
+  const invalidCodexBindingCount = codexGatewayScopes.filter((binding) => getCodexGatewayBindingIssue(binding, config) !== null).length
 
   const getProviderUsage = (providerId: string): ProviderUsage => ({
-    claudeProfiles: profiles
-      .filter((profile) => profile.gateway?.enabled && profile.gateway.providerId === providerId)
-      .map((profile) => profile.name || profile.id),
-    codexScopes: codexGatewayScopes
-      .filter((binding) => binding.providerId === providerId)
-      .map((binding) => binding.scopeKey),
-    manualRoutes: (config?.modelRoutes ?? [])
-      .filter((route) => (
-        route.enabled
-        && route.providerId === providerId
-        && route.source !== 'claude-profile'
-        && route.source !== 'codex-scope'
-      ))
-      .map((route) => route.model),
+    claudeProfiles: profiles.filter((profile) => profile.gateway?.enabled && profile.gateway.providerId === providerId).map((profile) => profile.name || profile.id),
+    codexScopes: codexGatewayScopes.filter((binding) => binding.providerId === providerId).map((binding) => binding.scopeKey),
+    manualRoutes: (config?.modelRoutes ?? []).filter((route) => route.enabled && route.providerId === providerId && route.source !== 'claude-profile' && route.source !== 'codex-scope').map((route) => route.model),
   })
 
-  const activeProviderUsage = useMemo(
-    () => (activeProvider ? getProviderUsage(activeProvider.id) : null),
-    [activeProvider, profiles, codexGatewayScopes, config]
-  )
-  const deleteConfirmProviderUsage = useMemo(
-    () => (deleteConfirmProvider ? getProviderUsage(deleteConfirmProvider.id) : null),
-    [deleteConfirmProvider, profiles, codexGatewayScopes, config]
-  )
-
-  const refreshGatewayTelemetry = async () => {
-    const nextStatus = await window.electronAPI.getAiGatewayStatus()
-    setStatus(nextStatus)
-  }
+  const activeProviderUsage = useMemo(() => (activeProvider ? getProviderUsage(activeProvider.id) : null), [activeProvider, profiles, codexGatewayScopes, config])
+  const deleteConfirmProviderUsage = useMemo(() => (deleteConfirmProvider ? getProviderUsage(deleteConfirmProvider.id) : null), [deleteConfirmProvider, profiles, codexGatewayScopes, config])
 
   const loadGateway = async () => {
     setLoading(true)
     setError('')
     try {
-      const [nextConfig, nextStatus] = await Promise.all([
-        window.electronAPI.getAiGatewayConfig(),
-        window.electronAPI.getAiGatewayStatus(),
-      ])
+      const [nextConfig, nextStatus] = await Promise.all([window.electronAPI.getAiGatewayConfig(), window.electronAPI.getAiGatewayStatus()])
       setConfig(nextConfig)
       setStatus(nextStatus)
       const drafts = nextConfig.providers.map(providerToDraft)
@@ -122,10 +71,10 @@ export function useAiGatewaySettingsDraft({
   }, [])
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      void refreshGatewayTelemetry().catch(() => undefined)
-    }, 2500)
-    return () => window.clearInterval(timer)
+    // 状态由主进程推送（启停/绑定/配置变化时），不再轮询。
+    return window.electronAPI.onAiGatewayStatus((nextStatus) => {
+      setStatus(nextStatus)
+    })
   }, [])
 
   const buildDraftConfig = (): AiGatewayConfig => {
@@ -147,9 +96,7 @@ export function useAiGatewaySettingsDraft({
     if (onProfilesSave && profiles.length > 0) {
       const syncedProfiles = syncClaudeGatewayProfileConfigs(profiles, result.config)
       await onProfilesSave(syncedProfiles, activeProfileId || syncedProfiles[0]?.id || '')
-      result = await window.electronAPI.saveAiGatewayConfig(
-        withClaudeProfileModelRoutes(result.config, syncedProfiles)
-      )
+      result = await window.electronAPI.saveAiGatewayConfig(withClaudeProfileModelRoutes(result.config, syncedProfiles))
     }
     setConfig(result.config)
     setStatus(result.status)
@@ -180,9 +127,7 @@ export function useAiGatewaySettingsDraft({
     setSavedHint('')
     try {
       await persistDraftConfig()
-      const nextStatus = nextRunning
-        ? await window.electronAPI.startAiGateway()
-        : await window.electronAPI.stopAiGateway()
+      const nextStatus = nextRunning ? await window.electronAPI.startAiGateway() : await window.electronAPI.stopAiGateway()
       setStatus(nextStatus)
       setConfig(await window.electronAPI.getAiGatewayConfig())
     } catch (actionError) {
@@ -198,14 +143,10 @@ export function useAiGatewaySettingsDraft({
     setSavedHint('')
     try {
       await persistDraftConfig()
-      const result = action === 'apply'
-        ? await window.electronAPI.applyAiGatewayClientBinding(cli)
-        : await window.electronAPI.restoreAiGatewayClientBinding(cli)
+      const result = action === 'apply' ? await window.electronAPI.applyAiGatewayClientBinding(cli) : await window.electronAPI.restoreAiGatewayClientBinding(cli)
       setConfig(result.config)
       setStatus(result.status)
-      setSavedHint(action === 'apply'
-        ? t('settings.aiGateway.bindingApplied')
-        : t('settings.aiGateway.bindingRestored'))
+      setSavedHint(action === 'apply' ? t('settings.aiGateway.bindingApplied') : t('settings.aiGateway.bindingRestored'))
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : t('settings.aiGateway.actionError'))
     } finally {
@@ -214,14 +155,12 @@ export function useAiGatewaySettingsDraft({
   }
 
   const updateConfigDraft = (partial: Partial<AiGatewayConfig>) => {
-    setConfig((current) => current ? { ...current, ...partial } : current)
+    setConfig((current) => (current ? { ...current, ...partial } : current))
   }
 
   const updateProvider = <K extends keyof ProviderDraft>(field: K, value: ProviderDraft[K]) => {
     if (activeProviderIndex < 0) return
-    setProviders((current) => current.map((provider, index) => (
-      index === activeProviderIndex ? { ...provider, [field]: value } : provider
-    )))
+    setProviders((current) => current.map((provider, index) => (index === activeProviderIndex ? { ...provider, [field]: value } : provider)))
   }
 
   const updateProviderCapability = (key: keyof AiGatewayProviderCapabilities, value: boolean) => {

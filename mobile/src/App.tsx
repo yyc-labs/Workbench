@@ -16,7 +16,11 @@ const NOTICE_TEXT: Record<string, string> = {
   PERMISSION_DENIED: '当前设备缺少所需权限，请在电脑上调整。',
   HISTORY_TRUNCATED: '更早的消息需连接电脑查看。',
   EVENT_BUFFER_MISSED: '网络恢复后已重新拉取快照。',
+  SNAPSHOT_PARTIAL: '已同步最近的部分会话，更早内容需连接电脑查看。',
   HOST_KEY_ROTATION_ANNOUNCED: '电脑公告了新密钥，将在宽限期后切换。',
+  PULL_FAILED: '拉取会话失败，请检查与电脑的连接。',
+  OFFLINE_PULL: '未连接电脑，无法拉取会话正文。',
+  RESTORE_FAILED: '恢复会话失败，请稍后重试。',
 }
 
 function NoticeToast() {
@@ -31,10 +35,10 @@ function NoticeToast() {
 
   if (!notice) return null
   return (
-    <div style={{ position: 'fixed', top: 'calc(12px + env(safe-area-inset-top))', left: 16, right: 16, zIndex: 60 }}>
-      <div className="banner info" style={{ boxShadow: 'var(--shadow-pop)' }}>
-        {NOTICE_TEXT[notice] ?? notice}
-        <button type="button" className="link" style={{ marginLeft: 'auto' }} onClick={dismiss}>
+    <div className="notice-toast">
+      <div className="banner info">
+        <span className="notice-text">{NOTICE_TEXT[notice] ?? notice}</span>
+        <button type="button" className="link" onClick={dismiss}>
           知道了
         </button>
       </div>

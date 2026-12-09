@@ -15,7 +15,7 @@ export class GatewayAuditLog {
     this.load()
   }
 
-  write(level: RemoteGatewayLogLevel, message: string): void {
+  write(level: RemoteGatewayLogLevel, message: string): RemoteGatewayLogEntry {
     const entry: RemoteGatewayLogEntry = { at: Date.now(), level, message }
     this.entries.push(entry)
     if (this.entries.length > MAX_LOG_ENTRIES * 4) this.compact()
@@ -24,6 +24,7 @@ export class GatewayAuditLog {
     } catch {
       // 审计写失败不阻断网关运行。
     }
+    return entry
   }
 
   recent(limit = MAX_LOG_ENTRIES): RemoteGatewayLogEntry[] {

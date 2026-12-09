@@ -2,9 +2,9 @@ import {
   AUTH_CHALLENGE_TTL_MS,
   AUTH_FAILURE_LIMIT_PER_MINUTE,
   authRequestParamsSchema,
-  HEARTBEAT_TIMEOUT_MS,
   helloParamsSchema,
   pairRequestParamsSchema,
+  REMOTE_CLOSE_CODES,
   type RemoteEventName,
   RemoteProtocolError,
   type RemoteRequest,
@@ -31,6 +31,8 @@ export type ConnectionManagerDeps = {
   router: RemoteCommandRouter
   bridge: GatewayEventBridge
   log: (level: LogLevel, message: string) => void
+  /** 会话数变化时回调：渲染层靠它收到状态推送，不依赖日志是否开启。 */
+  onSessionChange?: () => void
   now?: () => number
 }
 
@@ -91,10 +93,14 @@ export class RemoteConnectionManager {
     }
   }
 
-  handleClose(connection: RemoteConnection, reason: string): void {
+  handleClose(connection: RemoteConnection, reason: string, code: number): void {
     this.connections.delete(connection)
     this.deps.pairing.handleConnectionClosed(connection)
-    if (connection.isAuthenticated) this.deps.log('info', `Session closed for ${connection.deviceName ?? connection.deviceId ?? 'device'} (${reason}).`)
+    // 关闭前 state 已置 closed，只能用 wasAuthenticated 判断；未认证就断开也要留痕，否则掉线排查无从下手。
+    const who = connection.deviceName ?? connection.deviceId ?? connection.ip
+    if (connection.wasAuthenticated) this.deps.log('info', `Session closed for ${who} (${reason}, code ${code}).`)
+    else this.deps.log('info', `Connection from ${connection.ip} closed before authentication (${reason}, code ${code}).`)
+    this.deps.onSessionChange?.()
   }
 
   /** 按 Scope 过滤广播；无内容权限的设备收不到正文事件（§8.2）。 */
@@ -212,6 +218,7 @@ export class RemoteConnectionManager {
       null,
     )
     this.deps.log('info', `Device authenticated: ${device.name}.`)
+    this.deps.onSessionChange?.()
   }
 
   /** 只统计验签失败（未知/撤销设备、签名错误）：正常认证不消耗额度，避免合法设备被自己挤掉。 */
@@ -242,11 +249,12 @@ export class RemoteConnectionManager {
         if (now - connection.connectedAt > AUTH_CHALLENGE_TTL_MS * 6) connection.close('handshake timeout')
         continue
       }
+      // 这里只处理会话生命周期；链路存活由 connection.heartbeat() 依据 pong/ping 判定，
+      // 不能再用应用层请求间隔，否则纯收流的手机每 2.5 分钟就会被误杀。
       const idleMs = now - connection.lastActivityAt
       const ageMs = now - connection.connectedAt
-      if (idleMs > SESSION_IDLE_TIMEOUT_MS) connection.close('session idle timeout')
-      else if (ageMs > SESSION_MAX_DURATION_MS) connection.close('session max duration reached')
-      else if (now - connection.lastActivityAt > HEARTBEAT_TIMEOUT_MS + 30_000) connection.close('heartbeat lost')
+      if (idleMs > SESSION_IDLE_TIMEOUT_MS) connection.close('session idle timeout', REMOTE_CLOSE_CODES.sessionIdle)
+      else if (ageMs > SESSION_MAX_DURATION_MS) connection.close('session max duration reached', REMOTE_CLOSE_CODES.sessionExpired)
     }
     this.deps.pairing.expire(now)
   }

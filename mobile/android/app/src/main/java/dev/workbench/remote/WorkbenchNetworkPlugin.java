@@ -65,7 +65,7 @@ public class WorkbenchNetworkPlugin extends Plugin {
     private static final int ANDROID_17_API = 37;
 
     private OkHttpClient httpClient;
-    private WebSocket socket;
+    private volatile WebSocket socket;
     private boolean scanInProgress = false;
 
     @PluginMethod
@@ -97,9 +97,11 @@ public class WorkbenchNetworkPlugin extends Plugin {
             return;
         }
         try {
-            if (socket != null) {
-                socket.close(1000, "reconnect");
-                socket = null;
+            // 先摘掉旧引用再关闭：旧 socket 的回调据此识别自己已过期，不会误清新连接。
+            WebSocket previous = socket;
+            socket = null;
+            if (previous != null) {
+                previous.close(1000, "reconnect");
             }
             X509TrustManager trustManager = pinnedTrustManager(spkiSha256);
             SSLContext sslContext = SSLContext.getInstance("TLS");
@@ -122,6 +124,7 @@ public class WorkbenchNetworkPlugin extends Plugin {
 
                 @Override
                 public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    if (socket != webSocket) return;
                     JSObject payload = new JSObject();
                     payload.put("frame", text);
                     notifyListeners("message", payload);
@@ -129,6 +132,7 @@ public class WorkbenchNetworkPlugin extends Plugin {
 
                 @Override
                 public void onClosed(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    if (socket != webSocket) return;
                     socket = null;
                     JSObject payload = new JSObject();
                     payload.put("code", code);
@@ -138,10 +142,15 @@ public class WorkbenchNetworkPlugin extends Plugin {
 
                 @Override
                 public void onFailure(@NonNull WebSocket webSocket, @NonNull Throwable t, Response response) {
-                    socket = null;
+                    boolean current = socket == webSocket;
+                    if (current) {
+                        socket = null;
+                    }
                     if (settled.compareAndSet(false, true)) {
                         call.reject("TLS_PINNING_FAILED: " + t.getMessage());
                     }
+                    // 旧连接失败只负责结束自己的 connect 调用，不能通知 closed 去干扰新连接。
+                    if (!current) return;
                     JSObject payload = new JSObject();
                     payload.put("code", 1006);
                     payload.put("reason", t.getMessage() == null ? "connection failed" : t.getMessage());

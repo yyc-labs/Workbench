@@ -9,11 +9,14 @@ import type { RunTaskProgressEvent } from '../../shared/runTasks'
 import type { ShellPoolEvent } from '../../shared/shellPool'
 import type {
   AgentHookEnvelope,
+  AiGatewayStatus,
+  BrowserAiSnapshot,
   BrowserAiTaskProgressEvent,
   BrowserScreenshotProgress,
   BrowserScreenshotTargetsChanged,
   BrowserScreenshotViewerPayload,
   FilePreviewOpenRequest,
+  ProcessPortInventory,
   ProjectFileExternalChangeEvent,
   ProjectTreeChangedEvent,
   RequirementFilesChangedEvent,
@@ -62,6 +65,23 @@ function createFanoutSubscription<T>(channel: string) {
 
 const subscribeAiCommitOutput = createFanoutSubscription<AiCommitOutputData>(IPC.AI_COMMIT_OUTPUT)
 const subscribeAiCommitStatus = createFanoutSubscription<AiCommitStatusData>(IPC.AI_COMMIT_STATUS)
+
+// 进程端口扫描是低频后台任务：只有 renderer 订阅时才通知主进程开始/停止扫描。
+let processPortsWatchers = 0
+function subscribeProcessPorts(cb: (data: ProcessPortInventory) => void) {
+  const handler = (_event: IpcRendererEvent, data: ProcessPortInventory) => cb(data)
+  ipcRenderer.on(IPC.PROCESS_PORTS_CHANGED, handler)
+  processPortsWatchers += 1
+  if (processPortsWatchers === 1) ipcRenderer.send(IPC.PROCESS_PORTS_WATCH, true)
+  let active = true
+  return () => {
+    if (!active) return
+    active = false
+    ipcRenderer.removeListener(IPC.PROCESS_PORTS_CHANGED, handler)
+    processPortsWatchers -= 1
+    if (processPortsWatchers === 0) ipcRenderer.send(IPC.PROCESS_PORTS_WATCH, false)
+  }
+}
 
 export function createSubscriptionApi() {
   return {
@@ -128,6 +148,14 @@ export function createSubscriptionApi() {
     onProjectFileExternalChange: (cb: (data: ProjectFileExternalChangeEvent) => void) => subscribeIpcEvent(IPC.PROJECT_FILE_EXTERNAL_CHANGE, cb),
 
     onBrowserAiProgress: (cb: (data: BrowserAiTaskProgressEvent) => void) => subscribeIpcEvent(IPC.BROWSER_AI_PROGRESS, cb),
+
+    onBrowserAiSnapshot: (cb: (data: BrowserAiSnapshot) => void) => subscribeIpcEvent(IPC.BROWSER_AI_SNAPSHOT_CHANGED, cb),
+
+    onAiGatewayStatus: (cb: (data: AiGatewayStatus) => void) => subscribeIpcEvent(IPC.AI_GATEWAY_STATUS_CHANGED, cb),
+
+    onAgentLogsChanged: (cb: () => void) => subscribeIpcSignal(IPC.AGENT_LOGS_CHANGED, cb),
+
+    onProcessPortsChanged: (cb: (data: ProcessPortInventory) => void) => subscribeProcessPorts(cb),
 
     onBrowserScreenshotProgress: (cb: (data: BrowserScreenshotProgress) => void) => subscribeIpcEvent(IPC.BROWSER_SCREENSHOT_PROGRESS, cb),
 

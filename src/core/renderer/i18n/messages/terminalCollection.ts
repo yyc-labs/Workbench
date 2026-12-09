@@ -3,7 +3,6 @@ export const terminalCollectionMessages = {
     terminalCollection: {
       title: 'Terminal panel',
       newTerminal: 'New terminal',
-      startingSession: 'Starting shell…',
       addProjectTerminal: 'Add project terminal',
       searchProjectsPlaceholder: 'Search projects',
       noProjectMatch: 'No matching projects',
@@ -68,7 +67,6 @@ export const terminalCollectionMessages = {
     terminalCollection: {
       title: '终端面板',
       newTerminal: '新建终端',
-      startingSession: '正在启动 shell…',
       addProjectTerminal: '加入项目终端',
       searchProjectsPlaceholder: '搜索项目',
       noProjectMatch: '没有匹配的项目',

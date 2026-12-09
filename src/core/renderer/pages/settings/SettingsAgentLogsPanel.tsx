@@ -36,10 +36,7 @@ export function SettingsAgentLogsPanel() {
   const [isDocumentVisible, setIsDocumentVisible] = useState(() => document.visibilityState === 'visible')
   const deferredFilters = useDeferredValue(filters)
 
-  const filteredSummaries = useMemo(
-    () => summaries.filter((summary) => matchesAgentLogFilters(summary, deferredFilters)),
-    [deferredFilters, summaries],
-  )
+  const filteredSummaries = useMemo(() => summaries.filter((summary) => matchesAgentLogFilters(summary, deferredFilters)), [deferredFilters, summaries])
 
   const selectedKey = selection ? agentLogKey(selection) : null
 
@@ -60,24 +57,27 @@ export function SettingsAgentLogsPanel() {
     setViewerOpen(true)
   }
 
-  const loadSummaries = useCallback(async () => {
-    setLoadingSummaries(true)
-    setError(null)
-    try {
-      const nextSummaries = await window.electronAPI.getAgentLogSummaries()
-      setSummaries(nextSummaries)
-      setSelection((current) => {
-        if (current && nextSummaries.some((item) => item.source === current.source && item.id === current.id)) {
-          return current
-        }
-        return nextSummaries[0] ? { source: nextSummaries[0].source, id: nextSummaries[0].id } : null
-      })
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : t('settings.agentLogs.loadError'))
-    } finally {
-      setLoadingSummaries(false)
-    }
-  }, [t])
+  const loadSummaries = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoadingSummaries(true)
+      setError(null)
+      try {
+        const nextSummaries = await window.electronAPI.getAgentLogSummaries()
+        setSummaries(nextSummaries)
+        setSelection((current) => {
+          if (current && nextSummaries.some((item) => item.source === current.source && item.id === current.id)) {
+            return current
+          }
+          return nextSummaries[0] ? { source: nextSummaries[0].source, id: nextSummaries[0].id } : null
+        })
+      } catch (loadError) {
+        setError(loadError instanceof Error ? loadError.message : t('settings.agentLogs.loadError'))
+      } finally {
+        if (!silent) setLoadingSummaries(false)
+      }
+    },
+    [t],
+  )
 
   useEffect(() => {
     const syncVisibility = () => setIsDocumentVisible(document.visibilityState === 'visible')
@@ -90,10 +90,19 @@ export function SettingsAgentLogsPanel() {
     if (viewerOpen || !isDocumentVisible) return
 
     void loadSummaries()
-    const timer = window.setInterval(() => {
-      void loadSummaries().catch(() => undefined)
-    }, 3500)
-    return () => window.clearInterval(timer)
+    // 新日志由主进程推送；短抖动合并成一次静默刷新，不再轮询。
+    let timer: number | null = null
+    const unsubscribe = window.electronAPI.onAgentLogsChanged(() => {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        timer = null
+        void loadSummaries(true).catch(() => undefined)
+      }, 250)
+    })
+    return () => {
+      unsubscribe()
+      if (timer !== null) window.clearTimeout(timer)
+    }
   }, [isDocumentVisible, loadSummaries, viewerOpen])
 
   useEffect(() => {
@@ -109,7 +118,8 @@ export function SettingsAgentLogsPanel() {
     setError(null)
     setDetail(null)
 
-    window.electronAPI.getAgentLogDetail(selection.source, selection.id)
+    window.electronAPI
+      .getAgentLogDetail(selection.source, selection.id)
       .then((nextDetail) => {
         if (!canceled) {
           setDetail(nextDetail)
@@ -193,12 +203,8 @@ export function SettingsAgentLogsPanel() {
     <div className="space-y-6 lg:space-y-7">
       <div>
         <p className="section-label mb-3">{t('settings.agentLogs.kicker')}</p>
-        <h2 className="text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">
-          {t('settings.agentLogs.title')}
-        </h2>
-        <p className="text-sm leading-6 text-[color:var(--color-muted-foreground)] mt-2">
-          {t('settings.agentLogs.description')}
-        </p>
+        <h2 className="text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">{t('settings.agentLogs.title')}</h2>
+        <p className="text-sm leading-6 text-[color:var(--color-muted-foreground)] mt-2">{t('settings.agentLogs.description')}</p>
       </div>
 
       <AgentLogFiltersBar
@@ -217,26 +223,14 @@ export function SettingsAgentLogsPanel() {
       />
 
       <div className="quiet-control flex rounded-full p-1 lg:hidden">
-        <button
-          type="button"
-          onClick={() => setMobileView('list')}
-          className={`button-interactive flex-1 rounded-full px-3 py-2 text-sm transition-colors ${
-            mobileView === 'list'
-              ? 'bg-[color:var(--color-card)] text-[color:var(--color-foreground)] shadow-sm'
-              : 'text-[color:var(--color-muted-foreground)]'
-          }`}
-        >
+        <button type="button" onClick={() => setMobileView('list')} className={`button-interactive flex-1 rounded-full px-3 py-2 text-sm transition-colors ${mobileView === 'list' ? 'bg-[color:var(--color-card)] text-[color:var(--color-foreground)] shadow-sm' : 'text-[color:var(--color-muted-foreground)]'}`}>
           {t('settings.agentLogs.listPane')}
         </button>
         <button
           type="button"
           onClick={() => setMobileView('detail')}
           disabled={!selection}
-          className={`button-interactive flex-1 rounded-full px-3 py-2 text-sm transition-colors disabled:opacity-50 ${
-            mobileView === 'detail'
-              ? 'bg-[color:var(--color-card)] text-[color:var(--color-foreground)] shadow-sm'
-              : 'text-[color:var(--color-muted-foreground)]'
-          }`}
+          className={`button-interactive flex-1 rounded-full px-3 py-2 text-sm transition-colors disabled:opacity-50 ${mobileView === 'detail' ? 'bg-[color:var(--color-card)] text-[color:var(--color-foreground)] shadow-sm' : 'text-[color:var(--color-muted-foreground)]'}`}
         >
           {t('settings.agentLogs.detailPane')}
         </button>
@@ -257,19 +251,10 @@ export function SettingsAgentLogsPanel() {
         </div>
         {!viewerOpen ? (
           <div className={`${mobileView === 'detail' ? 'block' : 'hidden'} lg:block`}>
-            <button
-              type="button"
-              onClick={() => setMobileView('list')}
-              className="button-interactive mb-3 inline-flex rounded-full px-3 py-2 text-sm text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-card)] hover:text-[color:var(--color-foreground)] lg:hidden"
-            >
+            <button type="button" onClick={() => setMobileView('list')} className="button-interactive mb-3 inline-flex rounded-full px-3 py-2 text-sm text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-card)] hover:text-[color:var(--color-foreground)] lg:hidden">
               {t('settings.agentLogs.backToList')}
             </button>
-            <AgentLogDetailPane
-              detail={detail}
-              loading={loadingDetail}
-              error={error}
-              onOpenFullscreen={() => void openFullscreenViewer()}
-            />
+            <AgentLogDetailPane detail={detail} loading={loadingDetail} error={error} onOpenFullscreen={() => void openFullscreenViewer()} />
           </div>
         ) : null}
       </div>
@@ -286,13 +271,7 @@ export function SettingsAgentLogsPanel() {
         busy={clearing}
       />
 
-      <AgentLogViewerModal
-        open={viewerOpen}
-        detail={detail}
-        loading={loadingDetail}
-        error={error}
-        onClose={() => setViewerOpen(false)}
-      />
+      <AgentLogViewerModal open={viewerOpen} detail={detail} loading={loadingDetail} error={error} onClose={() => setViewerOpen(false)} />
     </div>
   )
 }

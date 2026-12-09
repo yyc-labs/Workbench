@@ -2,7 +2,7 @@ import { type PairingPayload, parsePairingPayload, type RemoteEvent } from 'work
 import { create } from 'zustand'
 import { createUuid } from '../lib/uuid'
 import { createLocalStore } from '../services/local-store'
-import type { CachedMessage, CachedThread, LocalStore, StoreStats } from '../services/local-store/types'
+import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, StoreStats } from '../services/local-store/types'
 import { EMPTY_STATS } from '../services/local-store/types'
 import { type ClientStatusInfo, RemoteCallError, RemoteClient, type SavedHostLink } from '../services/remote-client/client'
 import { lastLink, loadLinks, markLastLink, removeLink, saveLink } from '../services/remote-client/links'
@@ -28,7 +28,18 @@ export type RemoteProject = {
   name: string
   path: string
   color?: string
+  lastOpened?: number
+  pinned?: boolean
+  folderId?: string | null
+  tagIds?: string[]
+  type?: string
+  customType?: string
+  packageManager?: string
 }
+
+export type RemoteProjectFolder = { id: string; name: string; color?: string }
+
+export type RemoteProjectTag = { id: string; name: string; color?: string }
 
 export type ApprovalContextView = {
   projectId?: string
@@ -90,6 +101,11 @@ type AppState = {
   pairing: PairingView | null
   threads: RemoteThread[]
   projects: RemoteProject[]
+  /** 项目文件夹/标签目录：与桌面首页左侧分类导航同源，离线时回放缓存。 */
+  projectFolders: RemoteProjectFolder[]
+  projectTags: RemoteProjectTag[]
+  /** project.list 至少完成过一次（成功或失败）；用来区分「还在拉取」和「真的没有项目」。 */
+  projectsLoaded: boolean
   approvals: ApprovalView[]
   resolvedApprovals: ResolvedApproval[]
   messagesByThread: Record<string, ChatMessage[]>
@@ -111,6 +127,12 @@ type AppState = {
     forgetLink: (link: SavedHostLink) => void
     refreshAll: () => Promise<void>
     openThread: (projectId: string, threadId: string) => Promise<void>
+    /** 按需拉取会话正文；离线或失败时写 notice 并返回 false。 */
+    pullThread: (projectId: string, threadId: string) => Promise<boolean>
+    /** 恢复归档会话；成功后该会话回到可用/可拉取分组。 */
+    restoreThread: (projectId: string, threadId: string) => Promise<boolean>
+    /** 已缓存正文的会话 id；本地缓存不可用时返回 null（调用方退回按配对时间判断）。 */
+    listCachedThreadIds: () => Promise<string[] | null>
     sendPrompt: (projectId: string, threadId: string | null, prompt: string) => Promise<string | null>
     steer: (projectId: string, runId: string, prompt: string) => Promise<boolean>
     cancelRun: (projectId: string, runId: string) => Promise<boolean>
@@ -130,6 +152,40 @@ let initPromise: Promise<void> | null = null
 let eventUnsubscribe: (() => void) | null = null
 let statusUnsubscribe: (() => void) | null = null
 
+/** 会话目录超过单帧上限，按 (updatedAt, id) 游标逐页取元信息；正文仍由 openThread 按需拉。 */
+const THREADS_PAGE_SIZE = 100
+const THREADS_MAX_PAGES = 20
+
+type ThreadsPage = {
+  complete: boolean
+  threads: RemoteThread[]
+  nextCursor?: { updatedAt: number; id: string } | null
+}
+
+async function fetchAllThreadPages(): Promise<RemoteThread[]> {
+  const threads: RemoteThread[] = []
+  let cursor: { updatedAt: number; id: string } | null = null
+  let limit = THREADS_PAGE_SIZE
+  for (let page = 0; page < THREADS_MAX_PAGES; page += 1) {
+    let result: ThreadsPage
+    try {
+      result = (await client.request('agent.threads.list', { limit, ...(cursor ? { cursor } : {}) })) as ThreadsPage
+    } catch (error) {
+      // 单页仍超出帧上限时缩小页大小重试同一游标，不能整轮刷新失败。
+      if (error instanceof RemoteCallError && error.code === 'PAYLOAD_TOO_LARGE' && limit > 10) {
+        limit = Math.max(10, Math.floor(limit / 2))
+        page -= 1
+        continue
+      }
+      throw error
+    }
+    threads.push(...(result.threads ?? []))
+    if (result.complete || !result.nextCursor) return threads
+    cursor = result.nextCursor
+  }
+  return threads
+}
+
 export const useAppStore = create<AppState>()((set, get) => {
   const applyEvent = (event: RemoteEvent) => applyRemoteEvent(event, set, get)
 
@@ -137,11 +193,12 @@ export const useAppStore = create<AppState>()((set, get) => {
     if (!eventUnsubscribe) eventUnsubscribe = client.onEvent(applyEvent)
     if (!statusUnsubscribe) {
       statusUnsubscribe = client.onStatus((info) => {
-        set({ status: info })
+        // scopes 随每次认证响应下发；重启或重连不会再有 pairing.approved 事件。
+        set(info.status === 'ready' ? { status: info, scopes: client.scopes } : { status: info })
         if (info.status === 'ready') {
-          void replayIfNeeded(set, get)
-            .then(() => get().actions.refreshAll())
+          void recoverAfterReady(set, get)
             .catch(() => undefined)
+            .then(() => get().actions.refreshAll())
         }
       })
     }
@@ -149,7 +206,10 @@ export const useAppStore = create<AppState>()((set, get) => {
 
   const connectInternal = async (link: SavedHostLink) => {
     ensureSubscriptions()
-    set({ link, notice: '' })
+    const previous = get().link
+    const switchingHost = previous !== null && (previous.hostId !== link.hostId || previous.deviceId !== link.deviceId)
+    // 换电脑时清掉旧主机的项目，避免加载期间显示上一台电脑的胶囊。
+    set({ link, notice: '', ...(switchingHost ? { projects: [], projectFolders: [], projectTags: [], projectsLoaded: false } : {}) })
     await client.connect(link)
     markLastLink(link)
   }
@@ -164,6 +224,9 @@ export const useAppStore = create<AppState>()((set, get) => {
     pairing: null,
     threads: [],
     projects: [],
+    projectFolders: [],
+    projectTags: [],
+    projectsLoaded: false,
     approvals: [],
     resolvedApprovals: [],
     messagesByThread: {},
@@ -195,6 +258,18 @@ export const useAppStore = create<AppState>()((set, get) => {
           if (cachedThreads.length > 0) {
             set({ threads: cachedThreads.map(cachedThreadToRemote) })
           }
+          // 项目同样先回放缓存，认证通过前就能看到上次的项目列表。
+          const cachedProjects = store ? await store.listProjects().catch(() => []) : []
+          const cachedCatalogs = store ? await store.getProjectCatalogs().catch(() => null) : null
+          if (cachedCatalogs) {
+            set({
+              projectFolders: (cachedCatalogs.folders ?? []).map((folder) => ({ id: folder.id, name: folder.name, color: folder.color ?? undefined })),
+              projectTags: (cachedCatalogs.tags ?? []).map((tag) => ({ id: tag.id, name: tag.name, color: tag.color ?? undefined })),
+            })
+          }
+          if (cachedProjects.length > 0) {
+            set({ projects: cachedProjects.map(cachedProjectToRemote), projectsLoaded: true })
+          }
           if (saved) {
             void connectInternal(saved).catch((error) => {
               set({ status: { status: 'error', errorCode: (error as { code?: string }).code, message: error instanceof Error ? error.message : String(error) } })
@@ -202,10 +277,7 @@ export const useAppStore = create<AppState>()((set, get) => {
           }
           document.addEventListener('visibilitychange', () => {
             if (document.visibilityState !== 'visible') return
-            const current = get()
-            if (current.status.status === 'disconnected' || current.status.status === 'error') {
-              if (current.link) void current.actions.connect(current.link).catch(() => undefined)
-            }
+            client.wake()
           })
         })()
         return initPromise
@@ -271,20 +343,33 @@ export const useAppStore = create<AppState>()((set, get) => {
         if (get().status.status !== 'ready') return
         set({ syncBusy: true })
         try {
-          const [projectsResult, threadsResult, approvalsResult] = await Promise.all([
-            client.request('project.list', {}) as Promise<{ projects: RemoteProject[] }>,
-            client.request('agent.threads.list', {}) as Promise<{ complete: boolean; threads: RemoteThread[] }>,
+          // 三个请求互相独立：其中一个慢或失败不能连累另外两个，否则列表会一直空着。
+          const [projectsResult, threadsResult, approvalsResult] = await Promise.allSettled([
+            client.request('project.list', {}) as Promise<{ projects: RemoteProject[]; folders?: RemoteProjectFolder[]; tags?: RemoteProjectTag[] }>,
+            fetchAllThreadPages(),
             client.request('approval.list', {}) as Promise<{ requests: ApprovalView[] }>,
           ])
-          set({
-            projects: projectsResult.projects ?? [],
-            threads: sortThreads(threadsResult.threads ?? []),
-            approvals: sortApprovals(approvalsResult.requests ?? []),
-          })
-          if (store) await store.upsertThreads((threadsResult.threads ?? []).map(remoteThreadToCached))
-        } catch (error) {
-          if (error instanceof RemoteCallError && error.code === 'PERMISSION_DENIED') {
-            set({ notice: 'PERMISSION_DENIED' })
+          const patch: Partial<AppState> = { projectsLoaded: true }
+          if (projectsResult.status === 'fulfilled') {
+            patch.projects = projectsResult.value.projects ?? []
+            patch.projectFolders = projectsResult.value.folders ?? []
+            patch.projectTags = projectsResult.value.tags ?? []
+          }
+          if (threadsResult.status === 'fulfilled') patch.threads = sortThreads(threadsResult.value)
+          if (approvalsResult.status === 'fulfilled') patch.approvals = sortApprovals(approvalsResult.value.requests ?? [])
+          set(patch)
+          if (store && projectsResult.status === 'fulfilled') {
+            const now = Date.now()
+            // updatedAt 递减保存原顺序：listProjects 按它倒序取回，顺序与电脑上一致。
+            await store.replaceProjects((projectsResult.value.projects ?? []).map((project, index) => remoteProjectToCached(project, now - index))).catch(() => undefined)
+            await store.setProjectCatalogs({ folders: projectsResult.value.folders ?? [], tags: projectsResult.value.tags ?? [] }).catch(() => undefined)
+          }
+          if (store && threadsResult.status === 'fulfilled') await store.upsertThreads(threadsResult.value.map(remoteThreadToCached))
+          for (const result of [projectsResult, threadsResult, approvalsResult]) {
+            if (result.status === 'rejected' && result.reason instanceof RemoteCallError && result.reason.code === 'PERMISSION_DENIED') {
+              set({ notice: 'PERMISSION_DENIED' })
+              break
+            }
           }
         } finally {
           set({ syncBusy: false })
@@ -292,6 +377,11 @@ export const useAppStore = create<AppState>()((set, get) => {
       },
 
       openThread: async (projectId: string, threadId: string) => {
+        // 先回放本地缓存：离线冷启动也能看到已同步的正文；联网时后续请求再按 id 合并。
+        if (store && (get().messagesByThread[threadId]?.length ?? 0) === 0) {
+          const cached = await store.listMessages(threadId).catch(() => [])
+          if (cached.length > 0) mergeMessages(set, get, threadId, cached.map(cachedMessageToChat))
+        }
         if (get().status.status !== 'ready') return
         const history = (await client.request('agent.threads.history', { projectId, threadId, messageLimit: 200 })) as {
           truncated: boolean
@@ -316,6 +406,41 @@ export const useAppStore = create<AppState>()((set, get) => {
           }
         }
         if (history.truncated) set({ notice: 'HISTORY_TRUNCATED' })
+      },
+
+      pullThread: async (projectId: string, threadId: string) => {
+        if (get().status.status !== 'ready') {
+          set({ notice: 'OFFLINE_PULL' })
+          return false
+        }
+        try {
+          await get().actions.openThread(projectId, threadId)
+          return true
+        } catch (error) {
+          set({ notice: error instanceof RemoteCallError && error.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'PULL_FAILED' })
+          return false
+        }
+      },
+
+      restoreThread: async (projectId: string, threadId: string) => {
+        try {
+          await client.request('agent.threads.archive', { projectId, threadId, archived: false })
+          const threads = get().threads.map((thread) => (thread.projectId === projectId && thread.id === threadId ? { ...thread, archivedAt: null } : thread))
+          set({ threads })
+          if (store) {
+            const restored = threads.find((thread) => thread.projectId === projectId && thread.id === threadId)
+            if (restored) await store.upsertThreads([remoteThreadToCached(restored)]).catch(() => undefined)
+          }
+          return true
+        } catch (error) {
+          set({ notice: error instanceof RemoteCallError && error.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'RESTORE_FAILED' })
+          return false
+        }
+      },
+
+      listCachedThreadIds: async () => {
+        if (!store) return null
+        return await store.listCachedThreadIds().catch(() => null)
       },
 
       sendPrompt: async (projectId: string, threadId: string | null, prompt: string) => {
@@ -393,7 +518,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       clearAllCache: async () => {
         if (!store) return
         await store.clearAll()
-        set({ messagesByThread: {}, threads: [], deltas: {}, stats: await store.stats() })
+        set({ messagesByThread: {}, threads: [], deltas: {}, projects: [], projectFolders: [], projectTags: [], projectsLoaded: false, stats: await store.stats() })
         set({ stats: await store.stats() })
       },
 
@@ -447,6 +572,26 @@ function toChatMessage(message: MessageWire, runId: string): ChatMessage {
   }
 }
 
+function cachedMessageToChat(message: CachedMessage): ChatMessage {
+  let tool: ToolView | null = null
+  if (message.toolJson) {
+    try {
+      tool = JSON.parse(message.toolJson) as ToolView
+    } catch {
+      tool = null
+    }
+  }
+  return {
+    id: message.id,
+    runId: message.runId,
+    role: message.role,
+    content: message.content,
+    reasoning: message.reasoning,
+    tool,
+    createdAt: message.createdAt,
+  }
+}
+
 function toCachedMessage(message: ChatMessage, projectId: string, threadId: string): CachedMessage {
   return {
     id: message.id,
@@ -486,6 +631,39 @@ function setThreadMapping(runId: string, threadId: string): void {
   useAppStore.setState({ runThread: { ...state.runThread, [runId]: threadId } })
 }
 
+function cachedProjectToRemote(project: CachedProject): RemoteProject {
+  return {
+    id: project.id,
+    name: project.name,
+    path: project.path,
+    color: project.color ?? undefined,
+    lastOpened: project.lastOpened ?? undefined,
+    pinned: project.pinned === true,
+    folderId: project.folderId ?? null,
+    tagIds: project.tagIds ?? [],
+    type: project.projectType ?? undefined,
+    customType: project.customType ?? undefined,
+    packageManager: project.packageManager ?? undefined,
+  }
+}
+
+function remoteProjectToCached(project: RemoteProject, updatedAt: number): CachedProject {
+  return {
+    id: project.id,
+    name: project.name,
+    path: project.path,
+    color: project.color ?? null,
+    updatedAt,
+    lastOpened: project.lastOpened ?? null,
+    pinned: project.pinned === true,
+    folderId: project.folderId ?? null,
+    tagIds: project.tagIds ?? [],
+    projectType: project.type ?? null,
+    customType: project.customType ?? null,
+    packageManager: project.packageManager ?? null,
+  }
+}
+
 function cachedThreadToRemote(thread: CachedThread): RemoteThread {
   return {
     id: thread.threadId,
@@ -516,6 +694,57 @@ function sortApprovals(approvals: ApprovalView[]): ApprovalView[] {
   return [...approvals].sort((a, b) => b.createdAt - a.createdAt)
 }
 
+type SnapshotRunEntry = {
+  summary: Record<string, unknown>
+  messages: MessageWire[]
+  watermarkSeq: number
+}
+
+type SnapshotPage = {
+  streamId: string
+  watermarkSeq: number
+  complete: boolean
+  nextCursor: { projectId: string; threadId: string } | null
+  runs: SnapshotRunEntry[]
+}
+
+/** 翻页上限：防止服务端游标异常时无限请求；超过即按「部分同步」处理。 */
+const MAX_SNAPSHOT_PAGES = 20
+const SNAPSHOT_MAX_THREADS = 8
+const SNAPSHOT_PER_THREAD = 40
+
+let persistTimer: number | null = null
+
+/** 游标落盘不用每条事件都写：合并 1.5s 内的高频 delta，重启最多多补一小段重放。 */
+function scheduleStreamPersist(get: () => AppState): void {
+  if (!store || persistTimer !== null) return
+  persistTimer = window.setTimeout(() => {
+    persistTimer = null
+    const state = get()
+    if (!store || state.lastSeq <= 0) return
+    void store.setStreamState({ streamId: client.streamId, watermarkSeq: state.lastSeq, updatedAt: Date.now() }).catch(() => undefined)
+  }, 1500)
+}
+
+/**
+ * 连接就绪后的恢复：
+ * - 同一 stream 且本地有游标 → 先重放缓冲；missed 才转快照。
+ * - 首次连接 / stream 变化（桌面重启）→ 分页快照重建，水位之后的事件再按游标续上。
+ */
+async function recoverAfterReady(set: (partial: Partial<AppState>) => void, get: () => AppState): Promise<void> {
+  const cached = store ? await store.getStreamState().catch(() => null) : null
+  if (cached && cached.streamId === client.streamId && cached.watermarkSeq > 0) {
+    set({ lastSeq: Math.max(get().lastSeq, cached.watermarkSeq) })
+    await replayIfNeeded(set, get)
+    return
+  }
+  try {
+    await snapshotRecovery(set, get)
+  } catch {
+    // 快照失败（缺 transcript 权限、网络抖动）不阻塞刷新：线程与审批仍可正常拉取。
+  }
+}
+
 async function replayIfNeeded(set: (partial: Partial<AppState>) => void, get: () => AppState): Promise<void> {
   const cursor = get().lastSeq
   if (cursor <= 0) return
@@ -523,18 +752,83 @@ async function replayIfNeeded(set: (partial: Partial<AppState>) => void, get: ()
     const result = await client.replayAfter(cursor)
     if (result.missed) {
       set({ notice: 'EVENT_BUFFER_MISSED' })
-      await get().actions.refreshAll()
+      await snapshotRecovery(set, get)
       return
     }
     for (const event of result.events) applyRemoteEvent(event, set, get)
+    scheduleStreamPersist(get)
   } catch {
     // 重放失败时下一次快照会补齐；不打断连接。
   }
 }
 
+/** 分页快照：只 upsert，不删除；水位取第一页，后续页里的新消息按 id 合并。 */
+async function snapshotRecovery(set: (partial: Partial<AppState>) => void, get: () => AppState): Promise<void> {
+  // 自动同步只覆盖本机配对之后活跃过的会话；更早的会话保留目录，点开时再拉正文。
+  const since = get().link?.pairedAt ?? 0
+  let cursor: { projectId: string; threadId: string } | null = null
+  let watermark: number | null = null
+  let partial = false
+  let pages = 0
+  do {
+    const page = (await client.request('agent.snapshot', {
+      maxThreads: SNAPSHOT_MAX_THREADS,
+      perThreadLimit: SNAPSHOT_PER_THREAD,
+      ...(since > 0 ? { since } : {}),
+      ...(cursor ? { cursor } : {}),
+    })) as SnapshotPage
+    watermark ??= page.watermarkSeq
+    const chatByThread = new Map<string, ChatMessage[]>()
+    const cachedRuns: CachedRun[] = []
+    const cachedMessages: CachedMessage[] = []
+    for (const entry of page.runs) {
+      const summary = entry.summary as { id?: unknown; projectId?: unknown; threadId?: unknown; status?: unknown; startedAt?: unknown; endedAt?: unknown; error?: unknown; modelName?: unknown; changeCount?: unknown }
+      const runId = String(summary.id ?? '')
+      const projectId = String(summary.projectId ?? '')
+      if (!runId || !projectId) continue
+      const threadId = String(summary.threadId ?? runId)
+      const messages = entry.messages.map((message) => toChatMessage(message, runId))
+      chatByThread.set(threadId, [...(chatByThread.get(threadId) ?? []), ...messages])
+      cachedRuns.push({
+        runId,
+        projectId,
+        threadId,
+        status: String(summary.status ?? ''),
+        startedAt: Number(summary.startedAt ?? 0),
+        endedAt: summary.endedAt === null || summary.endedAt === undefined ? null : Number(summary.endedAt),
+        error: summary.error === null || summary.error === undefined ? null : String(summary.error),
+        modelName: String(summary.modelName ?? ''),
+        changeCount: Number(summary.changeCount ?? 0),
+        updatedAt: Number(summary.endedAt ?? summary.startedAt ?? 0),
+      })
+      cachedMessages.push(...messages.map((message) => toCachedMessage(message, projectId, threadId)))
+    }
+    for (const [threadId, messages] of chatByThread) mergeMessages(set, get, threadId, messages)
+    if (store && (cachedRuns.length > 0 || cachedMessages.length > 0)) {
+      await Promise.all([store.upsertRuns(cachedRuns), store.upsertMessages(cachedMessages)]).catch(() => undefined)
+    }
+    if (!page.complete) partial = true
+    cursor = page.nextCursor
+    pages += 1
+  } while (cursor && pages < MAX_SNAPSHOT_PAGES)
+
+  if (cursor) partial = true
+  if (watermark !== null) {
+    set({ lastSeq: Math.max(get().lastSeq, watermark) })
+    if (store) await store.setStreamState({ streamId: client.streamId, watermarkSeq: get().lastSeq, updatedAt: Date.now() }).catch(() => undefined)
+    // 快照翻页期间产生的实时事件：水位之后的部分补进来；缓冲已过期也无妨，快照已经给出最新落盘内容。
+    const replay = await client.replayAfter(get().lastSeq).catch(() => null)
+    if (replay && !replay.missed) for (const event of replay.events) applyRemoteEvent(event, set, get)
+  }
+  if (partial) set({ notice: 'SNAPSHOT_PARTIAL' })
+}
+
 function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) => void, get: () => AppState): void {
   const state = get()
-  if (event.seq > state.lastSeq) set({ lastSeq: event.seq })
+  if (event.seq > state.lastSeq) {
+    set({ lastSeq: event.seq })
+    scheduleStreamPersist(get)
+  }
   const data = (event.data ?? {}) as Record<string, unknown>
 
   switch (event.event) {

@@ -5,13 +5,13 @@ export function useProcessPortInventory() {
   const [inventory, setInventory] = useState<ProcessPortInventory | null>(null)
   const [loading, setLoading] = useState(false)
 
-  const refresh = async (silent = false) => {
-    if (!silent) setLoading(true)
+  const refresh = async () => {
+    setLoading(true)
     try {
       const data = await window.electronAPI.listProcessPorts()
       setInventory(data)
     } finally {
-      if (!silent) setLoading(false)
+      setLoading(false)
     }
   }
 
@@ -20,12 +20,10 @@ export function useProcessPortInventory() {
   }, [])
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      void refresh(true)
-    }, 5000)
-    return () => {
-      window.clearInterval(timer)
-    }
+    // 主进程只在订阅期间后台扫描端口，且清单变化才推送；renderer 不再轮询。
+    return window.electronAPI.onProcessPortsChanged((next) => {
+      setInventory(next)
+    })
   }, [])
 
   return { inventory, loading, refresh }

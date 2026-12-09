@@ -80,7 +80,26 @@ test('method params are strict and modelId is optional', () => {
 test('scope map separates read and write capabilities', () => {
   assert.equal(protocol.METHOD_SCOPE['agent.threads.history'], 'transcript:read')
   assert.equal(protocol.METHOD_SCOPE['agent.send'], 'agent:send')
+  assert.equal(protocol.METHOD_SCOPE['agent.threads.archive'], 'agent:send')
   assert.equal(protocol.METHOD_SCOPE['approval.respond'], 'approval:respond')
   assert.equal(protocol.METHOD_SCOPE['device.getInfo'], null)
   assert.deepEqual(protocol.normalizeRemoteScopes(['agent:send', 'bogus', 'system:read']), ['system:read', 'agent:send'])
+})
+
+test('thread archive params require project, thread and an explicit archived flag', () => {
+  const schema = protocol.METHOD_PARAMS_SCHEMAS['agent.threads.archive']
+  assert.equal(schema.safeParse({ projectId: 'p', threadId: 't', archived: false }).success, true)
+  assert.equal(schema.safeParse({ projectId: 'p', threadId: 't', archived: true }).success, true)
+  assert.equal(schema.safeParse({ projectId: 'p', threadId: 't' }).success, false)
+  assert.equal(schema.safeParse({ projectId: 'p', threadId: 't', archived: false, extra: 1 }).success, false)
+  assert.equal(protocol.MUTATING_METHODS.includes('agent.threads.archive'), true)
+})
+
+test('snapshot params accept an optional non-negative since cutoff', () => {
+  const schema = protocol.METHOD_PARAMS_SCHEMAS['agent.snapshot']
+  assert.equal(schema.safeParse({}).success, true)
+  assert.equal(schema.safeParse({ since: 0 }).success, true)
+  assert.equal(schema.safeParse({ since: 1_725_000_000_000 }).success, true)
+  assert.equal(schema.safeParse({ since: -1 }).success, false)
+  assert.equal(schema.safeParse({ since: 1.5 }).success, false)
 })

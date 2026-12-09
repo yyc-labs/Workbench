@@ -8,6 +8,8 @@ export interface RemoteGatewayConfig {
   port: number
   /** 选定的私有网段 IPv4；空表示不监听。 */
   bindAddress?: string
+  /** 是否记录网关审计日志并推送给界面；关闭后不再写盘、不再推送。 */
+  auditLog: boolean
 }
 
 export type RemoteGatewayIdentityMode = 'persistent' | 'ephemeral'
@@ -104,4 +106,4 @@ export interface RemoteGatewayPairingApproveInput {
 
 export type RemoteGatewayHostKeyRotationReason = 'planned' | 'compromised'
 
-export type RemoteGatewayEvent = { kind: 'status'; status: RemoteGatewayStatus } | { kind: 'pairing-request'; pairing: RemotePendingPairing } | { kind: 'pairing-resolved'; requestId: string; approved: boolean }
+export type RemoteGatewayEvent = { kind: 'status'; status: RemoteGatewayStatus } | { kind: 'pairing-request'; pairing: RemotePendingPairing } | { kind: 'pairing-resolved'; requestId: string; approved: boolean } | { kind: 'log'; entry: RemoteGatewayLogEntry }

@@ -8,6 +8,7 @@
 @import "./parts/markdown-document.css";
 @import "./parts/file-preview.css";
 @import "./parts/requirements-page.css";
+@source "../../../../packages/agent-ui/src";
 
 .button-interactive {
   transition:

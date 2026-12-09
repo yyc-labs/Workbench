@@ -23,6 +23,7 @@ export type RemoteGatewayDraftState = {
   rejectPairing: (requestId: string) => Promise<boolean>
   revokeDevice: (deviceId: string) => Promise<boolean>
   rotateHostKey: (reason: RemoteGatewayHostKeyRotationReason) => Promise<boolean>
+  setAuditLog: (enabled: boolean) => Promise<boolean>
 }
 
 export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
@@ -62,24 +63,15 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
   }, [reload])
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (saving) return
-      void window.electronAPI
-        .getRemoteGatewayStatus()
-        .then((next) => {
-          setStatus(next)
-          setPairing(next.pairing ?? null)
-        })
-        .catch(() => undefined)
-    }, 3000)
-    return () => window.clearInterval(timer)
-  }, [saving])
-
-  useEffect(() => {
+    // 状态、日志、设备全部由主进程推送：连接/认证/关闭/配对变化时才会更新，不做轮询。
     return window.electronAPI.onRemoteGatewayEvent((event) => {
       if (event.kind === 'status') {
         setStatus(event.status)
         setPairing(event.status.pairing ?? null)
+        return
+      }
+      if (event.kind === 'log') {
+        setLogs((current) => [...current, event.entry].slice(-200))
         return
       }
       if (event.kind === 'pairing-resolved') {
@@ -104,6 +96,7 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
         enabled: true,
         port: Number(portDraft) || 43128,
         bindAddress: bindDraft,
+        auditLog: config?.auditLog !== false,
       })
       setConfig(result.config)
       setStatus(result.status)
@@ -199,6 +192,25 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
     }
   }
 
+  const setAuditLog = async (enabled: boolean) => {
+    if (!config) return false
+    setSaving(true)
+    setError('')
+    try {
+      // 只改日志开关：主进程不会重建监听面，在线设备不受影响。
+      const result = await window.electronAPI.saveRemoteGatewayConfig({ ...config, auditLog: enabled })
+      setConfig(result.config)
+      setStatus(result.status)
+      setPairing(result.status.pairing ?? null)
+      return true
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'save-failed')
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return {
     config,
     status,
@@ -221,5 +233,6 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
     rejectPairing,
     revokeDevice,
     rotateHostKey,
+    setAuditLog,
   }
 }

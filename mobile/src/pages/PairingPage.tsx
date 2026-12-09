@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { CheckIcon, CloseIcon, LockIcon } from '../components/icons'
+import { describeConnectionError } from '../lib/connectionError'
 import { useAppStore } from '../state/appStore'
 
 export function PairingPage() {
@@ -17,6 +18,7 @@ export function PairingPage() {
   }, [navigate, status.status])
 
   const code = pairing?.code ?? ''
+  const errorView = status.status === 'error' ? describeConnectionError(status.errorCode, status.message) : null
 
   return (
     <div className="screen">
@@ -95,8 +97,8 @@ export function PairingPage() {
               <span className={`dot ${status.status === 'error' ? 'dot-off' : 'dot-warn pulse'}`} />
             </span>
             <div>
-              <b>{status.status === 'error' ? '配对未完成' : '等待电脑批准'}</b>
-              <span>{status.status === 'error' ? (status.message ?? '请重新扫码') : '此请求 120 秒内有效，过期作废'}</span>
+              <b>{status.status === 'error' ? (errorView?.title ?? '配对未完成') : '等待电脑批准'}</b>
+              <span>{status.status === 'error' ? (errorView?.hint ?? '请重新扫码') : '此请求 120 秒内有效，过期作废'}</span>
             </div>
           </div>
         </div>

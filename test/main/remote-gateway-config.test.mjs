@@ -6,7 +6,7 @@ import { loadTsModule } from '../helpers/load-ts-module.mjs'
 const { defaultRemoteGatewayConfig, isPrivateIPv4, normalizeRemoteGatewayConfig } = loadTsModule('src/core/electron/main/remote-gateway/gateway-config.ts')
 
 test('remote gateway config defaults to disabled on the standard port', () => {
-  assert.deepEqual(defaultRemoteGatewayConfig(), { enabled: false, port: 43128, bindAddress: undefined })
+  assert.deepEqual(defaultRemoteGatewayConfig(), { enabled: false, port: 43128, bindAddress: undefined, auditLog: true })
 })
 
 test('remote gateway config clamps ports and normalizes bind address', () => {
@@ -18,6 +18,12 @@ test('remote gateway config clamps ports and normalizes bind address', () => {
   assert.equal(normalizeRemoteGatewayConfig({ bindAddress: '  ' }).bindAddress, undefined)
   assert.equal(normalizeRemoteGatewayConfig({ bindAddress: ' 192.168.1.10 ' }).bindAddress, '192.168.1.10')
   assert.equal(normalizeRemoteGatewayConfig(null).port, 43128)
+})
+
+test('audit log stays on unless it is explicitly turned off', () => {
+  assert.equal(normalizeRemoteGatewayConfig({}).auditLog, true)
+  assert.equal(normalizeRemoteGatewayConfig({ auditLog: 'no' }).auditLog, true)
+  assert.equal(normalizeRemoteGatewayConfig({ auditLog: false }).auditLog, false)
 })
 
 test('private IPv4 detection covers RFC1918 ranges only', () => {

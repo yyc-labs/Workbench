@@ -3,7 +3,7 @@ import { HANDSHAKE_METHODS, isRemoteMethod, MAX_INFLIGHT_REQUESTS, METHOD_PARAMS
 import type { RemoteConnection } from '../gateway/connection'
 import { canCallMethod } from '../security/permission-policy'
 import type { RemoteRouterDeps } from './context'
-import { cancelRun, createRun, getRunStatus, getSnapshot, getThreadHistory, listThreads, sendToThread, steerRun } from './controllers/agent-controller'
+import { cancelRun, createRun, getRunStatus, getSnapshot, getThreadHistory, listThreads, sendToThread, setThreadArchived, steerRun } from './controllers/agent-controller'
 import { listApprovals, respondApproval } from './controllers/approval-controller'
 import { getDeviceInfo } from './controllers/device-controller'
 import { listProjects } from './controllers/project-controller'
@@ -125,6 +125,8 @@ export class RemoteCommandRouter {
         return getRunStatus(this.deps, params as ParamsOf<'agent.runs.status'>)
       case 'agent.threads.history':
         return getThreadHistory(this.deps, params as ParamsOf<'agent.threads.history'>)
+      case 'agent.threads.archive':
+        return setThreadArchived(this.deps, params as ParamsOf<'agent.threads.archive'>)
       case 'agent.snapshot':
         return getSnapshot(this.deps, params as ParamsOf<'agent.snapshot'>)
       case 'agent.create':

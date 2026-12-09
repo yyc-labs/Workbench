@@ -10,6 +10,7 @@ import { buildTranscriptImportSkillMarkdown } from './transcript-import-skill'
 type AgentHookGatewayOptions = {
   getConfig: () => AgentHookGatewayConfig | undefined
   isLogCaptureEnabled?: () => boolean
+  onLogsChanged?: () => void
   onEvent: (event: AgentHookEnvelope) => void
   listProjects?: () => TranscriptImportProjectTarget[]
   onTranscriptImport?: (payload: TranscriptExternalImportPayload) => Promise<TranscriptImportedEvent>
@@ -178,6 +179,7 @@ function readRequestBody(req: IncomingMessage, maxBodyBytes: number): Promise<st
 export class AgentHookGateway {
   private readonly getConfig: AgentHookGatewayOptions['getConfig']
   private readonly isLogCaptureEnabled: () => boolean
+  private readonly onLogsChanged: () => void
   private readonly onEvent: AgentHookGatewayOptions['onEvent']
   private readonly listProjects?: AgentHookGatewayOptions['listProjects']
   private readonly onTranscriptImport?: AgentHookGatewayOptions['onTranscriptImport']
@@ -193,6 +195,7 @@ export class AgentHookGateway {
   constructor(options: AgentHookGatewayOptions) {
     this.getConfig = options.getConfig
     this.isLogCaptureEnabled = options.isLogCaptureEnabled ?? (() => true)
+    this.onLogsChanged = options.onLogsChanged ?? (() => undefined)
     this.onEvent = options.onEvent
     this.listProjects = options.listProjects
     this.onTranscriptImport = options.onTranscriptImport
@@ -255,6 +258,7 @@ export class AgentHookGateway {
   clearRecentLogs(): void {
     this.recentEvents = []
     this.recentLogDetails = []
+    this.onLogsChanged()
   }
 
   /** 内置 Agent 生命周期事件的进程内入口：跳过 HTTP 鉴权，直接复用 pushEvent 链路（事件流 + 飞书）。 */
@@ -314,6 +318,7 @@ export class AgentHookGateway {
     if (this.recentLogDetails.length > recentEventLimit) {
       this.recentLogDetails = this.recentLogDetails.slice(0, recentEventLimit)
     }
+    this.onLogsChanged()
   }
 
   private beginHookTrace(req: IncomingMessage, provider: AgentHookProvider, url: URL): HookRequestTrace {

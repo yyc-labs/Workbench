@@ -37,12 +37,16 @@ public class WorkbenchNetworkPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         disconnectSocket()
         let delegate = SocketDelegate(expectedSpki: spki)
-        delegate.onMessage = { [weak self] text in
-            self?.notifyListeners("message", data: ["frame": text])
+        // 旧 socket 的回调必须能被识别并忽略，否则会误清新连接并触发多余重连。
+        delegate.onMessage = { [weak self, weak delegate] text in
+            guard let self = self, let delegate = delegate, self.socketDelegate === delegate else { return }
+            self.notifyListeners("message", data: ["frame": text])
         }
-        delegate.onClosed = { [weak self] code, reason in
-            self?.socket = nil
-            self?.notifyListeners("closed", data: ["code": code, "reason": reason])
+        delegate.onClosed = { [weak self, weak delegate] code, reason in
+            guard let self = self, let delegate = delegate, self.socketDelegate === delegate else { return }
+            self.socket = nil
+            self.socketDelegate = nil
+            self.notifyListeners("closed", data: ["code": code, "reason": reason])
         }
         let configuration = URLSessionConfiguration.default
         configuration.waitsForConnectivity = false
@@ -165,6 +169,7 @@ public class WorkbenchNetworkPlugin: CAPPlugin, CAPBridgedPlugin {
             case .failure(let error):
                 self.notifyListeners("closed", data: ["code": 1006, "reason": error.localizedDescription])
                 self.socket = nil
+                self.socketDelegate = nil
             }
         }
     }
@@ -280,6 +285,7 @@ final class SocketDelegate: NSObject, URLSessionWebSocketDelegate {
     private let expectedSpki: String
     var onMessage: ((String) -> Void)?
     var onClosed: ((Int, String) -> Void)?
+    private var closedNotified = false
 
     init(expectedSpki: String) {
         self.expectedSpki = expectedSpki
@@ -287,6 +293,13 @@ final class SocketDelegate: NSObject, URLSessionWebSocketDelegate {
 
     func deliver(_ text: String) {
         onMessage?(text)
+    }
+
+    /// didCloseWith 与 didCompleteWithError 可能先后都触发，只上报一次，避免叠加重连。
+    private func notifyClosed(_ code: Int, _ reason: String) {
+        guard !closedNotified else { return }
+        closedNotified = true
+        onClosed?(code, reason)
     }
 
     func urlSession(
@@ -332,12 +345,12 @@ final class SocketDelegate: NSObject, URLSessionWebSocketDelegate {
         reason: Data?
     ) {
         let text = reason.flatMap { String(data: $0, encoding: .utf8) } ?? "closed"
-        onClosed?(Int(closeCode.rawValue), text)
+        notifyClosed(Int(closeCode.rawValue), text)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error = error {
-            onClosed?(1006, error.localizedDescription)
+            notifyClosed(1006, error.localizedDescription)
         }
     }
 }

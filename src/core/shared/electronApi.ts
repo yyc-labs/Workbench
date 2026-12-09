@@ -803,6 +803,14 @@ export interface SubscriptionElectronApi {
   /** 聚焦文件被编辑器外部改动时推送；renderer 据此触发一次重载/提示，替代 mtime 轮询。 */
   onProjectFileExternalChange: ElectronApiSubscription<ProjectFileExternalChangeEvent>
   onBrowserAiProgress: ElectronApiSubscription<import('./types').BrowserAiTaskProgressEvent>
+  /** 连接/浏览器/任务状态变化后的完整快照（替代设置页轮询）。 */
+  onBrowserAiSnapshot: ElectronApiSubscription<BrowserAiSnapshot>
+  /** AI Gateway 启停、绑定、配置变化后的状态推送（替代设置页轮询）。 */
+  onAiGatewayStatus: ElectronApiSubscription<AiGatewayStatus>
+  /** Agent 日志（AI Gateway 请求记录 / Hook 事件）新增或清空。 */
+  onAgentLogsChanged: ElectronApiSignalSubscription
+  /** 进程端口清单变化；首次订阅即开始后台扫描，取消订阅后停止。 */
+  onProcessPortsChanged: ElectronApiSubscription<ProcessPortInventory>
   onBrowserScreenshotProgress: ElectronApiSubscription<BrowserScreenshotProgress>
   onBrowserScreenshotViewerData: ElectronApiSubscription<import('./types').BrowserScreenshotViewerPayload>
   onWindowState: ElectronApiSubscription<WindowStateEvent>

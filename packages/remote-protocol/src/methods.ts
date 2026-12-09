@@ -11,6 +11,7 @@ export const REMOTE_METHODS = [
   'agent.threads.list',
   'agent.runs.status',
   'agent.threads.history',
+  'agent.threads.archive',
   'agent.snapshot',
   'agent.create',
   'agent.send',
@@ -59,8 +60,16 @@ export const eventsReplayParamsSchema = z.strictObject({
   max: z.number().int().min(1).max(500).optional(),
 })
 
+export const threadsListCursorSchema = z.strictObject({
+  updatedAt: z.number().int().nonnegative(),
+  id: z.string().min(1).max(128),
+})
+
 export const threadsListParamsSchema = z.strictObject({
   projectIds: z.array(z.string().min(1).max(128)).max(64).optional(),
+  /** 单页条数：全量会话可能超出单帧上限，客户端按页取元信息。 */
+  limit: z.number().int().min(1).max(200).optional(),
+  cursor: threadsListCursorSchema.optional(),
 })
 
 export const runStatusParamsSchema = z.strictObject({
@@ -75,6 +84,13 @@ export const threadHistoryParamsSchema = z.strictObject({
   messageLimit: z.number().int().min(1).max(500).optional(),
 })
 
+export const threadArchiveParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+  threadId: z.string().min(1).max(128),
+  /** true 归档、false 恢复；只动归档索引，正文不动。 */
+  archived: z.boolean(),
+})
+
 export const snapshotParamsSchema = z.strictObject({
   projectIds: z.array(z.string().min(1).max(128)).max(64).optional(),
   threadIds: z
@@ -82,6 +98,12 @@ export const snapshotParamsSchema = z.strictObject({
     .max(64)
     .optional(),
   maxThreads: z.number().int().min(1).max(100).optional(),
+  /** 每个 run 保留的尾部消息条数；缺省 40，服务端仍按帧预算再裁剪。 */
+  perThreadLimit: z.number().int().min(1).max(500).optional(),
+  /** 按 thread 续拉：从该 thread 之后继续（排序与 threads.list 一致，updatedAt 降序）。 */
+  cursor: z.strictObject({ projectId: z.string().min(1).max(128), threadId: z.string().min(1).max(128) }).optional(),
+  /** 只要 updatedAt >= since（毫秒时间戳）的会话；手机端用它把自动同步限制在配对之后。 */
+  since: z.number().int().nonnegative().optional(),
 })
 
 export const agentCreateParamsSchema = z.strictObject({
@@ -126,6 +148,7 @@ export const METHOD_PARAMS_SCHEMAS = {
   'agent.threads.list': threadsListParamsSchema,
   'agent.runs.status': runStatusParamsSchema,
   'agent.threads.history': threadHistoryParamsSchema,
+  'agent.threads.archive': threadArchiveParamsSchema,
   'agent.snapshot': snapshotParamsSchema,
   'agent.create': agentCreateParamsSchema,
   'agent.send': agentSendParamsSchema,
@@ -150,6 +173,8 @@ export const METHOD_SCOPE: Record<RemoteMethod, RemoteScope | null> = {
   'agent.threads.list': 'agent:read',
   'agent.runs.status': 'agent:read',
   'agent.threads.history': 'transcript:read',
+  // 会话管理属于写操作；复用 agent:send，避免为归档恢复新增 scope 导致已配对设备失效。
+  'agent.threads.archive': 'agent:send',
   'agent.snapshot': 'transcript:read',
   'agent.create': 'agent:send',
   'agent.send': 'agent:send',
@@ -161,4 +186,4 @@ export const METHOD_SCOPE: Record<RemoteMethod, RemoteScope | null> = {
 }
 
 /** 变更类方法需要持久化幂等记录（§7.3）。 */
-export const MUTATING_METHODS: RemoteMethod[] = ['agent.create', 'agent.send', 'agent.steer', 'agent.cancel', 'approval.respond']
+export const MUTATING_METHODS: RemoteMethod[] = ['agent.create', 'agent.send', 'agent.steer', 'agent.cancel', 'agent.threads.archive', 'approval.respond']

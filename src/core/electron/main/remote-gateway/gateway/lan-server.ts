@@ -3,7 +3,7 @@ import { createServer, type Server as HttpsServer } from 'node:https'
 import type { Socket } from 'node:net'
 import type { TLSSocket } from 'node:tls'
 import { WebSocketServer } from 'ws'
-import { AUTH_CHALLENGE_TTL_MS, HEARTBEAT_INTERVAL_MS, MAX_CONNECTIONS, MAX_FRAME_BYTES, MAX_UNAUTHENTICATED_PER_IP, UNAUTHENTICATED_RATE_LIMIT_PER_MINUTE } from '../../../../../../packages/remote-protocol/src'
+import { AUTH_CHALLENGE_TTL_MS, HEARTBEAT_INTERVAL_MS, MAX_CONNECTIONS, MAX_FRAME_BYTES, MAX_UNAUTHENTICATED_PER_IP, REMOTE_CLOSE_CODES, UNAUTHENTICATED_RATE_LIMIT_PER_MINUTE } from '../../../../../../packages/remote-protocol/src'
 import { type ConnectionHooks, RemoteConnection } from './connection'
 
 type LogLevel = 'info' | 'warn' | 'error'
@@ -40,9 +40,6 @@ export class LanGatewayServer {
     server.on('connection', (socket: Socket) => {
       socket.setTimeout(AUTH_CHALLENGE_TTL_MS, () => socket.destroy())
     })
-    server.on('secureConnection', (socket: TLSSocket) => {
-      socket.setTimeout(0)
-    })
 
     const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES })
     server.on('upgrade', (request, socket, head) => this.handleUpgrade(wss, request, socket as Socket, head))
@@ -68,7 +65,7 @@ export class LanGatewayServer {
       clearInterval(this.heartbeatTimer)
       this.heartbeatTimer = null
     }
-    for (const connection of [...this.connections]) connection.close('server stopping')
+    for (const connection of [...this.connections]) connection.close('server stopping', REMOTE_CLOSE_CODES.gatewayStopping)
     this.connections.clear()
     const wss = this.wss
     const server = this.server
@@ -98,12 +95,12 @@ export class LanGatewayServer {
 
   dropDeviceConnections(deviceId: string): void {
     for (const connection of [...this.connections]) {
-      if (connection.deviceId === deviceId) connection.close('device revoked')
+      if (connection.deviceId === deviceId) connection.close('device revoked', REMOTE_CLOSE_CODES.deviceRevoked)
     }
   }
 
-  closeAll(reason: string): void {
-    for (const connection of [...this.connections]) connection.close(reason)
+  closeAll(reason: string, code: number = REMOTE_CLOSE_CODES.normal): void {
+    for (const connection of [...this.connections]) connection.close(reason, code)
   }
 
   private handleUpgrade(wss: WebSocketServer, request: IncomingMessage, socket: Socket, head: Buffer): void {
@@ -135,14 +132,26 @@ export class LanGatewayServer {
       return
     }
 
+    // Node 的 socket 超时是每个 socket 对象自己的 JS 定时器：只清 TLS socket 不会清掉原始 TCP socket 的，
+    // 结果是升级后一停流就被握手超时 destroy（表现为每 10 秒掉线一次）。这里两个都要清。
+    const tlsSocket = request.socket as TLSSocket
+    tlsSocket.setTimeout(0)
+    const rawSocket = (tlsSocket as TLSSocket & { _parent?: Socket })._parent
+    rawSocket?.setTimeout(0)
+
     wss.handleUpgrade(request, socket, head, (webSocket) => {
-      const connection = new RemoteConnection(webSocket, ip, {
-        onFrame: (conn, envelope) => this.options.hooks.onFrame(conn, envelope),
-        onClose: (conn, reason) => {
-          this.connections.delete(conn)
-          this.options.hooks.onClose(conn, reason)
+      const connection = new RemoteConnection(
+        webSocket,
+        ip,
+        {
+          onFrame: (conn, envelope) => this.options.hooks.onFrame(conn, envelope),
+          onClose: (conn, reason, code) => {
+            this.connections.delete(conn)
+            this.options.hooks.onClose(conn, reason, code)
+          },
         },
-      })
+        this.now,
+      )
       this.connections.add(connection)
       this.options.onConnection(connection)
       this.options.log('info', `Connection from ${ip} accepted.`)

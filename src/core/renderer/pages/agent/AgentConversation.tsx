@@ -1,8 +1,8 @@
-import { AlertCircle, ArrowDown, BotMessageSquare, Check, ChevronDown, Copy, Folder, Loader2, Pencil, RefreshCw } from 'lucide-react'
+import { AlertCircle, ArrowDown, BotMessageSquare, ChevronDown, Loader2, RefreshCw } from 'lucide-react'
 import { isValidElement, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type AgentUiFileAttachment, type AgentUiImagePreview, type AgentUiMessage, AgentUiProvider, type AgentUiServices, AgentUserMessage } from '../../../../../packages/agent-ui/src'
 import { isTerminalLocalAgentStatus, parseLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
-import { FileIcon } from '../../components/FileIcon'
 import { Collapse } from '../../components/ui/collapse'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useVirtualRows, VirtualRows } from '../../components/VirtualRows'
@@ -16,11 +16,12 @@ import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
 import { AgentContextNoteChip } from './AgentContextNoteChip'
 import { AgentImageLightbox } from './AgentImageLightbox'
 import { AgentStatusIndicator } from './AgentStatusIndicator'
+import { AgentSubagentTrace } from './AgentSubagentTrace'
 import { AgentTurnChangesCard } from './AgentTurnChangesCard'
 import { AgentTurnSegment, type AgentTurnSegmentMeta } from './AgentTurnSegment'
 import { type AgentTurnFailure, AgentTurnTimeline, type AgentTurnTimelineItem } from './AgentTurnTimeline'
 import { type AgentTurnChangedFile, aggregateTurnChangedFiles } from './agent.turnChanges'
-import { formatAgentMessageTime, formatAgentTurnDuration, isLocalAgentRunActive, isLocalAgentTurnStart } from './agent.ui'
+import { formatAgentTurnDuration, isLocalAgentRunActive, isLocalAgentTurnStart } from './agent.ui'
 
 /** 输入框 header 的吸底锁要反向控制对话：页面持有这个控制器，对话挂载后写入。 */
 export type AgentConversationFollowController = {
@@ -57,209 +58,6 @@ type AgentConversationProps = {
   onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void
   /** 点用户消息里的浏览器标签引用：把对应页面切回右栏浏览器（已关的标签按地址重开）。 */
   onOpenContextNote?: (note: LocalAgentContextNote) => void
-}
-
-/** 已落盘图片按需读回 data URL 展示；乐观回显自带 dataUrl 时直接用，读失败静默（附件可能被清理）。 */
-function AttachmentThumb({ attachment }: { attachment: LocalAgentImageAttachment }) {
-  const [src, setSrc] = useState<string | null>(attachment.dataUrl ?? null)
-  const [previewOpen, setPreviewOpen] = useState(false)
-  useEffect(() => {
-    if (attachment.dataUrl || !attachment.path) return
-    let cancelled = false
-    void window.electronAPI
-      .readLocalImageAsDataUrl(attachment.path)
-      .then((data) => {
-        if (!cancelled) setSrc(data)
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [attachment.path, attachment.dataUrl])
-  return (
-    <>
-      <button type="button" disabled={!src} className="h-24 w-24 cursor-zoom-in overflow-hidden rounded-[12px] border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/40 disabled:cursor-default" title={attachment.name} aria-label={attachment.name} onClick={() => src && setPreviewOpen(true)}>
-        {src ? <img src={src} alt={attachment.name} className="h-full w-full object-cover" draggable={false} /> : null}
-      </button>
-      <AgentImageLightbox preview={previewOpen && src ? { src, name: attachment.name } : null} onClose={() => setPreviewOpen(false)} />
-    </>
-  )
-}
-
-/** 用户消息里的文件附件：项目内路径可点击，在工作区右栏打开（文件预览 / 文件夹定位）。 */
-function FileMessageChip({ file, onOpen }: { file: LocalAgentFileAttachment; onOpen?: (file: LocalAgentFileAttachment) => void }) {
-  const { t } = useI18n()
-  const isDirectory = file.kind === 'directory'
-  const canOpen = Boolean(onOpen && file.relativePath)
-  const chipClassName = `inline-flex h-8 max-w-[280px] items-center gap-1.5 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-accent)]/55 px-2.5 text-left text-[11px] text-[color:var(--color-foreground)] ${canOpen ? 'cursor-pointer transition-colors hover:border-[color:var(--color-primary)]/45 hover:bg-[color:var(--color-accent)]' : ''}`
-  const chipContent = (
-    <>
-      {isDirectory ? <Folder className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.7} /> : <FileIcon path={file.relativePath ?? file.name} className="h-4 w-4 shrink-0" />}
-      <span className="truncate">
-        {file.name}
-        {isDirectory ? '/' : ''}
-      </span>
-      {file.relativePath ? null : <span className="shrink-0 text-[10px] text-[color:var(--color-warning)]">{t('localAgent.fileOutsideProject')}</span>}
-    </>
-  )
-  return (
-    <Tooltip content={<span className="block break-all font-mono">{file.path}</span>} className="min-w-0">
-      {canOpen ? (
-        <button type="button" className={chipClassName} aria-label={file.name} onClick={() => onOpen?.(file)}>
-          {chipContent}
-        </button>
-      ) : (
-        <span className={chipClassName}>{chipContent}</span>
-      )}
-    </Tooltip>
-  )
-}
-
-const USER_BUBBLE_COLLAPSED_HEIGHT = 120
-
-function UserMessage({
-  message,
-  pending = false,
-  onEdit,
-  onOpenAttachmentFile,
-  onOpenContextNote,
-  forceMeta = false,
-}: {
-  message: LocalAgentMessage
-  pending?: boolean
-  onEdit?: (content: string) => void
-  onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void
-  onOpenContextNote?: (note: LocalAgentContextNote) => void
-  forceMeta?: boolean
-}) {
-  const { t } = useI18n()
-  const [copied, setCopied] = useState(false)
-  const [expanded, setExpanded] = useState(false)
-  const [overflowing, setOverflowing] = useState(false)
-  /** 展开后的目标高度：max-height 要有个具体值才能过渡。 */
-  const [contentHeight, setContentHeight] = useState(0)
-  const bubbleRef = useRef<HTMLDivElement | null>(null)
-  const content = message.content.trim()
-
-  useEffect(() => {
-    if (!copied) return
-    const timer = window.setTimeout(() => setCopied(false), 1500)
-    return () => window.clearTimeout(timer)
-  }, [copied])
-
-  // scrollHeight 在 max-height 裁剪下仍返回完整内容高度，用它判断是否需要折叠入口。
-  useLayoutEffect(() => {
-    const element = bubbleRef.current
-    if (!element) return
-    const measure = () => {
-      setOverflowing(element.scrollHeight > USER_BUBBLE_COLLAPSED_HEIGHT + 1)
-      setContentHeight(element.scrollHeight)
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
-
-  const copyMessage = () => {
-    void navigator.clipboard
-      .writeText(message.content)
-      .then(() => setCopied(true))
-      .catch(() => undefined)
-  }
-
-  const toggleExpanded = () => {
-    const selection = window.getSelection()
-    const anchor = selection?.anchorNode
-    if (selection && !selection.isCollapsed && anchor && bubbleRef.current?.contains(anchor)) return
-    setExpanded((value) => !value)
-  }
-
-  // 只有溢出时才把气泡变成可交互折叠控件；其余时候保持普通文本，避免读屏误报按钮。
-  const bubbleInteractionProps = overflowing
-    ? {
-        role: 'button' as const,
-        tabIndex: 0,
-        'aria-expanded': expanded,
-        onClick: toggleExpanded,
-        onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
-          if (event.key !== 'Enter' && event.key !== ' ') return
-          event.preventDefault()
-          toggleExpanded()
-        },
-      }
-    : {}
-
-  return (
-    <div data-agent-message-id={message.id} className={`group flex scroll-mt-6 flex-col items-end gap-1 ${pending ? 'agent-echo-enter' : ''}`}>
-      {message.attachments?.length ? (
-        <div className="flex max-w-[78%] flex-wrap justify-end gap-2">
-          {message.attachments.map((attachment) => (
-            <AttachmentThumb key={attachment.id} attachment={attachment} />
-          ))}
-        </div>
-      ) : null}
-      {message.files?.length ? (
-        <div className="flex max-w-[78%] flex-wrap justify-end gap-1.5">
-          {message.files.map((file) => (
-            <FileMessageChip key={file.id} file={file} onOpen={onOpenAttachmentFile} />
-          ))}
-        </div>
-      ) : null}
-      {message.contextNotes?.length ? (
-        // 发出去之后仍然能看到这条消息引用了哪些标签 / 标注；标签点一下就能把页面切回来。
-        <div className="flex max-w-[78%] flex-wrap justify-end gap-1.5">
-          {message.contextNotes.map((note) => (
-            <AgentContextNoteChip key={note.id} note={note} onOpen={onOpenContextNote} />
-          ))}
-        </div>
-      ) : null}
-      {message.content.trim() ? (
-        <Tooltip content={t(expanded ? 'localAgent.messageActions.collapse' : 'localAgent.messageActions.expand')} disabled={!overflowing} delayMs={120} interactive={false} className="flex max-w-[78%]">
-          <div
-            ref={bubbleRef}
-            {...bubbleInteractionProps}
-            className={`relative min-w-0 rounded-[20px] bg-[color:var(--color-accent)]/55 px-4 py-3 text-sm leading-6 text-[color:var(--color-foreground)] whitespace-pre-wrap break-words ${overflowing ? 'cursor-pointer overflow-hidden outline-none transition-[max-height] duration-300 ease-out focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/35' : ''}`}
-            style={overflowing ? { maxHeight: expanded ? contentHeight + 2 : USER_BUBBLE_COLLAPSED_HEIGHT } : undefined}
-          >
-            {message.content}
-            {overflowing && !expanded ? (
-              <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 flex h-10 items-end justify-center pb-1" style={{ background: 'linear-gradient(to top, color-mix(in srgb, var(--color-accent) 55%, var(--color-background)), transparent)' }}>
-                <ChevronDown className="h-3.5 w-3.5 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
-              </span>
-            ) : null}
-          </div>
-        </Tooltip>
-      ) : null}
-      {!pending ? (
-        <div className={`flex items-center gap-1.5 pr-1 text-[11px] text-[color:var(--color-muted-foreground)] ${forceMeta ? 'opacity-100' : 'opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100'}`}>
-          {content && onEdit ? (
-            <button
-              type="button"
-              onClick={() => onEdit(message.content)}
-              title={t('localAgent.messageActions.edit')}
-              aria-label={t('localAgent.messageActions.edit')}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-            >
-              <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} />
-            </button>
-          ) : null}
-          {content ? (
-            <button
-              type="button"
-              onClick={copyMessage}
-              title={copied ? t('common.copied') : t('localAgent.messageActions.copy')}
-              aria-label={t('localAgent.messageActions.copy')}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
-            >
-              {copied ? <Check className="h-3.5 w-3.5 text-[color:var(--color-success)]" strokeWidth={2} /> : <Copy className="h-3.5 w-3.5" strokeWidth={1.8} />}
-            </button>
-          ) : null}
-          <span className="ml-0.5 text-[12px] tabular-nums">{formatAgentMessageTime(message.at)}</span>
-        </div>
-      ) : null}
-    </div>
-  )
 }
 
 /** 压缩分隔行：进行中流式展示摘要并吸底，完成后折叠，点击可再展开。 */
@@ -462,6 +260,7 @@ function AgentConversationBody({
 }: AgentConversationProps & { detail: LocalAgentRunDetail }) {
   const { t } = useI18n()
   const themeMode = useEffectiveTheme()
+  const [imagePreview, setImagePreview] = useState<AgentUiImagePreview | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const scrollLockRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -531,6 +330,16 @@ function AgentConversationBody({
         themeMode,
       }),
     [handleInternalLinkClick, handleProjectFileLinkClick, projectPath, themeMode],
+  )
+  const agentUiServices = useMemo<AgentUiServices>(
+    () => ({
+      t,
+      loadImageDataUrl: (path: string) => window.electronAPI.readLocalImageAsDataUrl(path),
+      openImagePreview: (preview) => setImagePreview(preview),
+      renderSubagentTrace: (path, active) => <AgentSubagentTrace path={path} active={active} />,
+      onOpenShellRail: () => window.dispatchEvent(new CustomEvent('app:open-agent-shell-rail')),
+    }),
+    [t],
   )
   // 每轮用户消息 id → 该轮 run 统计（助手元信息卡：状态/耗时/模型调用）。
   const turnMetaByAnchor = useMemo(() => {
@@ -910,7 +719,17 @@ function AgentConversationBody({
         turnSegmentCount = 0
       }
       segmentStartAt = message.at
-      blocks.push(<UserMessage key={message.id} message={message} pending={message.id === pendingMessageId} onEdit={onEditUserMessage} onOpenAttachmentFile={onOpenAttachmentFile} onOpenContextNote={onOpenContextNote} forceMeta={message.id === locatedMessageId} />)
+      blocks.push(
+        <AgentUserMessage
+          key={message.id}
+          message={message as unknown as AgentUiMessage}
+          pending={message.id === pendingMessageId}
+          onEdit={onEditUserMessage}
+          onOpenAttachmentFile={onOpenAttachmentFile as ((file: AgentUiFileAttachment) => void) | undefined}
+          renderContextNotes={(item) => (item.contextNotes?.length ? item.contextNotes.map((note) => <AgentContextNoteChip key={note.id} note={note as unknown as LocalAgentContextNote} onOpen={onOpenContextNote} />) : null)}
+          forceMeta={message.id === locatedMessageId}
+        />,
+      )
       continue
     }
     if (message.role === 'system') {
@@ -945,53 +764,57 @@ function AgentConversationBody({
   blockIndexOfMessageRef.current = (messageId) => blocks.findIndex((block) => isValidElement(block) && String(block.key) === messageId)
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      <div
-        ref={scrollRef}
-        onScroll={handleScroll}
-        onWheel={(event) => {
-          // 用户向上滚就是主动离开底部：立刻生效，否则流式输出的下一次跟随会把他顶回底部。
-          // 内容不满一屏时（scrollTop 已经是 0）滚轮不会移动，这时不该退出跟随。
-          if (event.deltaY < 0 && (scrollRef.current?.scrollTop ?? 0) > 0) setFollowBottom(false)
-        }}
-        className="scrollbar-quiet min-h-0 flex-1 overflow-y-auto px-6 py-6 [overflow-anchor:none] [overscroll-behavior:contain] [scrollbar-gutter:stable_both-edges]"
-      >
-        <div ref={contentRef} className="mx-auto w-full max-w-[780px]">
-          <VirtualRows state={virtualRows} renderItem={(block) => block} />
-          <div className="mt-5 flex flex-col gap-5">
+    <AgentUiProvider services={agentUiServices}>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          onWheel={(event) => {
+            // 用户向上滚就是主动离开底部：立刻生效，否则流式输出的下一次跟随会把他顶回底部。
+            // 内容不满一屏时（scrollTop 已经是 0）滚轮不会移动，这时不该退出跟随。
+            if (event.deltaY < 0 && (scrollRef.current?.scrollTop ?? 0) > 0) setFollowBottom(false)
+          }}
+          className="scrollbar-quiet min-h-0 flex-1 overflow-y-auto px-6 py-6 [overflow-anchor:none] [overscroll-behavior:contain] [scrollbar-gutter:stable_both-edges]"
+        >
+          <div ref={contentRef} className="mx-auto w-full max-w-[780px]">
+            <VirtualRows state={virtualRows} renderItem={(block) => block} />
             {status === 'failed' && !latestFailureInline && detail.summary.error ? (
-              <TurnFailureBlock
-                failure={{ status: 'failed', error: detail.summary.error, errorCode: detail.summary.errorCode, retryAttempts: detail.summary.retryAttempts, step: detail.summary.step, changeCount: detail.summary.changeCount }}
-                durationMs={detail.summary.endedAt ? Math.max(0, detail.summary.endedAt - detail.summary.startedAt) : null}
-              />
+              <div className="mt-5">
+                <TurnFailureBlock
+                  failure={{ status: 'failed', error: detail.summary.error, errorCode: detail.summary.errorCode, retryAttempts: detail.summary.retryAttempts, step: detail.summary.step, changeCount: detail.summary.changeCount }}
+                  durationMs={detail.summary.endedAt ? Math.max(0, detail.summary.endedAt - detail.summary.startedAt) : null}
+                />
+              </div>
             ) : null}
-            {/* 底部状态位高度固定：等待接口的「思考中」、自动重连提示都在这一格里切换，
-                出现/消失不改变对话高度，也就不会在等接口时把内容顶一下。 */}
-            <div className="flex h-7 min-w-0 items-center">
-              {retryState && status === 'running' ? (
-                <AgentRetryLine retry={retryState} />
-              ) : !approvalPending && !streamTool && !streamingTail && (status === 'running' || pendingReply) ? (
-                <div className="agent-pending-reply flex min-w-0 items-center gap-2 text-[11px] text-[color:var(--color-muted-foreground)]">
-                  <AgentStatusIndicator status="running" className="ml-1" />
-                  <span className="agent-pending-label">{t('localAgent.thinking')}</span>
-                </div>
-              ) : null}
-            </div>
           </div>
         </div>
+        {/* 运行状态常驻在输入框上方：固定在滚动区外，翻看历史或正文流式增长时都不会被卷走。 */}
+        <div className="shrink-0 px-6">
+          <div className="mx-auto flex h-7 w-full max-w-[780px] min-w-0 items-center">
+            {retryState && status === 'running' ? (
+              <AgentRetryLine retry={retryState} />
+            ) : !approvalPending && (runActive || pendingReply) ? (
+              <div className="agent-pending-reply flex min-w-0 items-center gap-2 text-[11px] text-[color:var(--color-muted-foreground)]">
+                <AgentStatusIndicator status="running" className="ml-1" />
+                <span className="agent-pending-label">{t('localAgent.thinking')}</span>
+              </div>
+            ) : null}
+          </div>
+        </div>
+        {timeline && timeline.length > 0 ? <AgentTurnTimeline items={timeline} railCollapsed={railCollapsed} onLocate={scrollToTurn} onOpenFile={(relativePath) => onOpenFile?.(relativePath)} /> : null}
+        {showScrollButton ? (
+          <button
+            type="button"
+            className="absolute bottom-4 right-5 inline-flex h-8 w-8 items-center justify-center rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-popover)] text-[color:var(--color-muted-foreground)] shadow-[var(--shadow-popover)] backdrop-blur-[10px] transition-colors hover:text-[color:var(--color-foreground)]"
+            onClick={scrollToBottom}
+            title={t('localAgent.scrollToLatest')}
+            aria-label={t('localAgent.scrollToLatest')}
+          >
+            <ArrowDown className="h-4 w-4" strokeWidth={1.8} />
+          </button>
+        ) : null}
+        <AgentImageLightbox preview={imagePreview} onClose={() => setImagePreview(null)} />
       </div>
-      {timeline && timeline.length > 0 ? <AgentTurnTimeline items={timeline} railCollapsed={railCollapsed} onLocate={scrollToTurn} onOpenFile={(relativePath) => onOpenFile?.(relativePath)} /> : null}
-      {showScrollButton ? (
-        <button
-          type="button"
-          className="absolute bottom-4 right-5 inline-flex h-8 w-8 items-center justify-center rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-popover)] text-[color:var(--color-muted-foreground)] shadow-[var(--shadow-popover)] backdrop-blur-[10px] transition-colors hover:text-[color:var(--color-foreground)]"
-          onClick={scrollToBottom}
-          title={t('localAgent.scrollToLatest')}
-          aria-label={t('localAgent.scrollToLatest')}
-        >
-          <ArrowDown className="h-4 w-4" strokeWidth={1.8} />
-        </button>
-      ) : null}
-    </div>
+    </AgentUiProvider>
   )
 }

@@ -1,0 +1,221 @@
+/* 共享对话展示层的动效：桌面 global.css 已有同源定义，移动端通过本文件补齐。 */
+
+.agent-run-sweep::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 20%, transparent) 50%, transparent 100%);
+  animation: agent-run-sweep-flow 2s linear infinite;
+}
+
+[data-theme="dark"] .agent-run-sweep::after {
+  background-image: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 30%, transparent) 50%, transparent 100%);
+}
+
+@keyframes agent-run-sweep-flow {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes git-panel-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.agent-compress-divider {
+  animation: agent-compress-in 320ms ease-out both;
+}
+
+.agent-compress-divider--pending {
+  overflow: hidden;
+}
+
+.agent-compress-divider--pending::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 12%, transparent) 50%, transparent 100%);
+  animation: git-panel-shimmer 1.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes agent-compress-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.agent-echo-enter {
+  animation: agent-echo-in 260ms ease-out both;
+}
+
+@keyframes agent-echo-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.agent-pending-reply {
+  animation: agent-compress-in 320ms ease-out both;
+}
+
+.agent-message-locate-flash {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+}
+
+.agent-message-locate-flash::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 16%, transparent) 50%, transparent 100%);
+  animation: git-panel-shimmer 900ms ease-in-out 1;
+  pointer-events: none;
+}
+
+[data-theme="dark"] .agent-message-locate-flash::after {
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-primary) 26%, transparent) 50%, transparent 100%);
+}
+
+.agent-status-spin {
+  animation: agent-status-rotate 1.1s linear infinite;
+  transform-origin: center;
+}
+
+.agent-status-spin-slow {
+  animation: agent-status-rotate 2.4s linear infinite;
+  transform-origin: center;
+}
+
+.agent-status-breathe {
+  animation: agent-status-breathe 1.5s ease-in-out infinite;
+  transform-origin: center;
+}
+
+@keyframes agent-status-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes agent-status-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.agent-pending-label {
+  background-image: linear-gradient(90deg, currentColor 0%, color-mix(in srgb, currentColor 38%, transparent) 50%, currentColor 100%);
+  background-size: 220% 100%;
+  background-position: 130% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: agent-pending-sweep 3.2s ease-in-out infinite;
+}
+
+@keyframes agent-pending-sweep {
+  from {
+    background-position: 130% 0;
+  }
+  to {
+    background-position: -30% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-echo-enter,
+  .agent-pending-reply,
+  .agent-pending-label {
+    animation: none;
+  }
+
+  .agent-run-sweep::after {
+    animation: none;
+  }
+
+  .agent-status-spin,
+  .agent-status-spin-slow,
+  .agent-status-breathe {
+    animation: none;
+  }
+
+  .agent-pending-label {
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+@property --agent-stream-tail-fade {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+.agent-stream-tail-text {
+  -webkit-text-fill-color: transparent;
+  -webkit-background-clip: text;
+  background-clip: text;
+  background-repeat: no-repeat;
+  background-image:
+    linear-gradient(
+      90deg,
+      currentColor 0%,
+      color-mix(in srgb, currentColor calc(100% - 38% * var(--agent-stream-tail-fade)), transparent) 46%,
+      color-mix(in srgb, currentColor calc(100% - 84% * var(--agent-stream-tail-fade)), transparent) 82%,
+      color-mix(in srgb, currentColor calc(100% - 100% * var(--agent-stream-tail-fade)), transparent) 100%
+    ),
+    linear-gradient(90deg, transparent 34%, color-mix(in srgb, currentColor 58%, transparent) 50%, transparent 66%);
+  background-size:
+    100% 100%,
+    240% 100%;
+  background-position:
+    0 0,
+    130% 0;
+  animation: agent-stream-tail-shimmer 2.2s ease-in-out infinite;
+  transition: --agent-stream-tail-fade 480ms ease;
+}
+
+.agent-stream-tail-settling .agent-stream-tail-text {
+  --agent-stream-tail-fade: 0;
+}
+
+@keyframes agent-stream-tail-shimmer {
+  0%,
+  12% {
+    background-position:
+      0 0,
+      130% 0;
+  }
+  88%,
+  100% {
+    background-position:
+      0 0,
+      -30% 0;
+  }
+}

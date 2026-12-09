@@ -1,127 +1,134 @@
-import { useState } from 'react'
-import { formatElapsed } from '../lib/format'
+import { useMemo } from 'react'
+import { AgentTurnSegment, type AgentUiMessage, AgentUiProvider, type AgentUiServices, type AgentUiToolInfo, AgentUserMessage } from 'workbench-agent-ui'
+import { agentUiTranslate } from '../lib/agentUiLabels'
+import { isLegacyWebView } from '../lib/webviewSupport'
 import type { ChatMessage, ToolView } from '../state/appStore'
-import { CheckIcon, ChevronUpIcon, CloseIcon, WorkIcon } from './icons'
 import { Markdown } from './Markdown'
 
-type Block = {
-  key: string
-  kind: 'user' | 'ai' | 'work' | 'system'
-  items: ChatMessage[]
+type Segment = { kind: 'user'; message: AgentUiMessage } | { kind: 'system'; message: AgentUiMessage } | { kind: 'assistant'; messages: AgentUiMessage[]; active: boolean }
+
+function toolStatus(status: string): AgentUiToolInfo['status'] {
+  if (status === 'pending') return 'running'
+  if (status === 'running' || status === 'waiting-approval' || status === 'success' || status === 'failed' || status === 'rejected' || status === 'interrupted') return status
+  if (status === 'cancelled' || status === 'timeout') return 'failed'
+  return 'success'
 }
 
-function buildBlocks(messages: ChatMessage[]): Block[] {
-  const blocks: Block[] = []
-  let currentWork: ChatMessage[] = []
-  const flushWork = () => {
-    if (currentWork.length === 0) return
-    blocks.push({ key: `work-${currentWork[0].id}`, kind: 'work', items: currentWork })
-    currentWork = []
+function toUiTool(tool: ToolView, callId: string): AgentUiToolInfo {
+  return {
+    callId,
+    name: tool.name,
+    source: 'builtin',
+    status: toolStatus(tool.status),
+    summary: tool.summary,
+    target: tool.target,
+    detail: tool.detail,
+    durationMs: tool.durationMs,
+    errorCode: tool.errorCode,
   }
-  for (const message of messages) {
-    const isWork = message.role === 'tool' || (message.role === 'assistant' && !message.content.trim() && Boolean(message.reasoning || message.tool))
-    if (isWork) {
-      currentWork.push(message)
+}
+
+function toUiMessage(message: ChatMessage): AgentUiMessage {
+  return {
+    id: message.id,
+    role: message.role === 'user' || message.role === 'assistant' || message.role === 'tool' || message.role === 'system' ? message.role : 'assistant',
+    content: message.content,
+    at: message.createdAt,
+    reasoning: message.reasoning ?? undefined,
+    tool: message.tool ? toUiTool(message.tool, message.id) : undefined,
+  }
+}
+
+/** 按用户消息切轮：每轮的用户气泡与助手产出分开渲染，助手段内由共享组件再分折叠/正文。 */
+function buildSegments(messages: ChatMessage[], activeRunId: string | null | undefined): Segment[] {
+  const segments: Segment[] = []
+  let assistant: AgentUiMessage[] = []
+  let assistantActive = false
+  const flush = () => {
+    if (assistant.length === 0) return
+    segments.push({ kind: 'assistant', messages: assistant, active: assistantActive })
+    assistant = []
+    assistantActive = false
+  }
+  for (const raw of messages) {
+    const message = toUiMessage(raw)
+    if (message.role === 'user') {
+      flush()
+      segments.push({ kind: 'user', message })
       continue
     }
-    flushWork()
-    if (message.role === 'user') blocks.push({ key: message.id, kind: 'user', items: [message] })
-    else if (message.role === 'system') blocks.push({ key: message.id, kind: 'system', items: [message] })
-    else blocks.push({ key: message.id, kind: 'ai', items: [message] })
+    if (message.role === 'system') {
+      flush()
+      segments.push({ kind: 'system', message })
+      continue
+    }
+    assistant.push(message)
+    if (activeRunId && raw.runId === activeRunId) assistantActive = true
   }
-  flushWork()
-  return blocks
+  flush()
+  return segments
 }
 
-const TOOL_VERBS: Record<string, string> = {
-  read_file: '读取',
-  list_files: '列出',
-  search_files: '搜索',
-  grep: '搜索',
-  rg: '搜索',
-  run_command: '执行',
-  write_file: '写入',
-  replace_in_file: '修改',
-  update_plan: '更新计划',
-  read_image: '查看图片',
-  web_search: '搜索网页',
-  browser_snapshot: '读取页面',
+type ConversationProps = { messages: ChatMessage[]; deltas: Record<string, { content: string; reasoning?: string }>; activeRunId?: string | null }
+
+export function Conversation(props: ConversationProps) {
+  // 共享对话组件依赖 Tailwind v4 的级联层/color-mix，老 WebView 加载不到；直接降级成纯文本，不硬撑布局。
+  return isLegacyWebView() ? <LegacyConversation {...props} /> : <SharedConversation {...props} />
 }
 
-function toolVerb(tool: ToolView): string {
-  return TOOL_VERBS[tool.name] ?? tool.name
+const TOOL_STATUS_LABELS: Record<string, string> = {
+  running: '运行中',
+  pending: '运行中',
+  'waiting-approval': '等待审批',
+  success: '完成',
+  failed: '失败',
+  rejected: '已拒绝',
+  interrupted: '已中断',
+  cancelled: '已取消',
+  timeout: '超时',
 }
 
-function ToolRow({ tool }: { tool: ToolView }) {
-  const running = tool.status === 'running' || tool.status === 'pending'
-  const failed = tool.status === 'failed' || tool.status === 'cancelled' || tool.status === 'timeout'
-  return (
-    <div className="tool-row">
-      {running ? <span className="spin" /> : failed ? <CloseIcon className="fail-ic" size={12} /> : <CheckIcon className="ok-ic" size={12} />}
-      <span>{toolVerb(tool)}</span>
-      <span className="mono ellipsis">{tool.target || tool.summary || ''}</span>
-      {running ? <span className="tool-run">运行中</span> : null}
-    </div>
-  )
+function legacyToolText(tool: ToolView): string {
+  const status = TOOL_STATUS_LABELS[tool.status] ?? tool.status
+  const target = tool.target || tool.summary || ''
+  return target ? `${target} · ${status}` : status
 }
 
-function WorkBlock({ block, active }: { block: Block; active: boolean }) {
-  const [open, setOpen] = useState(active)
-  const reasons = block.items.map((item) => item.reasoning).filter((value): value is string => Boolean(value && value.trim()))
-  const tools = block.items.map((item) => item.tool).filter((value): value is ToolView => Boolean(value))
-  const first = block.items[0]
-  const last = block.items[block.items.length - 1]
-  const elapsed = formatElapsed(first.createdAt, active ? null : last.createdAt)
-  return (
-    <div className="card work">
-      <button type="button" className="work-head" onClick={() => setOpen((value) => !value)}>
-        <WorkIcon size={15} />
-        <span>工作过程</span>
-        <span className="work-time">{active ? `已运行 ${elapsed}` : elapsed}</span>
-        <ChevronUpIcon className="chev" size={13} style={{ transform: open ? 'none' : 'rotate(180deg)' }} />
-      </button>
-      {open ? (
-        <>
-          {reasons.length > 0 ? <div className="reason">{reasons.join('\n')}</div> : null}
-          {tools.length > 0 ? (
-            <div className="tools">
-              {tools.map((tool, index) => (
-                <ToolRow key={`${block.key}-tool-${index}`} tool={tool} />
-              ))}
-            </div>
-          ) : null}
-        </>
-      ) : null}
-    </div>
-  )
-}
-
-export function Conversation({ messages, deltas, activeRunId }: { messages: ChatMessage[]; deltas: Record<string, { content: string; reasoning?: string }>; activeRunId?: string | null }) {
-  const blocks = buildBlocks(messages)
+/** 老 WebView 的纯文本对话：用户气泡 + 助手 Markdown，思考与工具各占一行灰字。 */
+function LegacyConversation({ messages, deltas }: ConversationProps) {
   const deltaList = Object.entries(deltas).filter(([, value]) => value.content.trim().length > 0)
   return (
     <>
-      {blocks.length === 0 && deltaList.length === 0 ? <div className="day">还没有消息</div> : null}
-      {blocks.map((block) => {
-        if (block.kind === 'user') {
+      {messages.length === 0 && deltaList.length === 0 ? <div className="day">还没有消息</div> : null}
+      {messages.map((message) => {
+        if (message.role === 'user') {
           return (
-            <div key={block.key} className="msg-user">
-              <div className="bubble">{block.items[0].content}</div>
+            <div key={message.id} className="msg-user">
+              <div className="bubble">{message.content}</div>
             </div>
           )
         }
-        if (block.kind === 'system') {
+        if (message.role === 'system') {
           return (
-            <div key={block.key} className="day">
-              {block.items[0].content || '上下文已压缩'}
+            <div key={message.id} className="day">
+              {message.content || '上下文已压缩'}
             </div>
           )
         }
-        if (block.kind === 'work') {
-          const active = Boolean(activeRunId && block.items.some((item) => item.runId === activeRunId))
-          return <WorkBlock key={block.key} block={block} active={active} />
+        if (message.role === 'tool') {
+          return message.tool ? (
+            <div key={message.id} className="tool-row">
+              <span className="mono">{message.tool.name}</span>
+              <span>{legacyToolText(message.tool)}</span>
+            </div>
+          ) : null
         }
-        return <Markdown key={block.key} text={block.items[0].content} />
+        return (
+          <div key={message.id}>
+            {message.reasoning?.trim() ? <div className="reason">{message.reasoning}</div> : null}
+            {message.content.trim() ? <Markdown text={message.content} /> : null}
+          </div>
+        )
       })}
       {deltaList.map(([id, delta]) => (
         <div key={`delta-${id}`}>
@@ -130,5 +137,34 @@ export function Conversation({ messages, deltas, activeRunId }: { messages: Chat
         </div>
       ))}
     </>
+  )
+}
+
+function SharedConversation({ messages, deltas, activeRunId }: ConversationProps) {
+  const services = useMemo<AgentUiServices>(() => ({ t: agentUiTranslate }), [])
+  const segments = buildSegments(messages, activeRunId)
+  const deltaList = Object.entries(deltas).filter(([, value]) => value.content.trim().length > 0)
+  return (
+    <AgentUiProvider services={services}>
+      {segments.length === 0 && deltaList.length === 0 ? <div className="day">还没有消息</div> : null}
+      {segments.map((segment, index) => {
+        if (segment.kind === 'user') return <AgentUserMessage key={segment.message.id} message={segment.message} />
+        if (segment.kind === 'system') {
+          return (
+            <div key={segment.message.id} className="day">
+              {segment.message.content || '上下文已压缩'}
+            </div>
+          )
+        }
+        const trailing = index === segments.length - 1
+        return <AgentTurnSegment key={segment.messages[0]?.id ?? `segment-${index}`} messages={segment.messages} renderMarkdown={({ content }) => <Markdown text={content} />} trailing={trailing} live={trailing && segment.active} streamTool={null} pinnedToBottom />
+      })}
+      {deltaList.map(([id, delta]) => (
+        <div key={`delta-${id}`}>
+          {delta.reasoning ? <div className="reason">{delta.reasoning}</div> : null}
+          <Markdown text={delta.content} />
+        </div>
+      ))}
+    </AgentUiProvider>
   )
 }

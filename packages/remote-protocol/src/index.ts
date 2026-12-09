@@ -1,4 +1,5 @@
 export * from './auth'
+export * from './close'
 export * from './dto'
 export * from './envelope'
 export * from './errors'

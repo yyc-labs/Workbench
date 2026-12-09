@@ -37,11 +37,6 @@ export function SettingsBrowserAiPanel() {
   }, [loadBrowserAi])
 
   useEffect(() => {
-    const refreshTimer = window.setInterval(() => void loadBrowserAi(), 2000)
-    return () => window.clearInterval(refreshTimer)
-  }, [loadBrowserAi])
-
-  useEffect(() => {
     if (snapshot && !draft) setDraft(snapshot.config)
   }, [draft, snapshot])
 

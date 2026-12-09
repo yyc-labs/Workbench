@@ -6,6 +6,7 @@ export function defaultRemoteGatewayConfig(): RemoteGatewayConfig {
     enabled: false,
     port: DEFAULT_PORT,
     bindAddress: undefined,
+    auditLog: true,
   }
 }
 
@@ -27,6 +28,7 @@ export function normalizeRemoteGatewayConfig(input: unknown): RemoteGatewayConfi
     enabled: raw.enabled === true,
     port: normalizePort(raw.port),
     bindAddress: normalizeBindAddress(raw.bindAddress),
+    auditLog: raw.auditLog !== false,
   }
 }
 
