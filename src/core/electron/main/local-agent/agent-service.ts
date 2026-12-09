@@ -94,6 +94,8 @@ export interface LocalAgentServiceDependencies {
   getLocale: () => LocalAgentLocale
   /** 停用内置 Agent 时回收 worker 之外的驻留资源（内置浏览器由装配层关闭）。 */
   releaseBackgroundResources?: () => void
+  /** 会话/单轮被删除后通知装配层（远程网关据此广播 thread.deleted / run.deleted）。 */
+  onThreadDeleted?: (projectId: string, threadId: string, runId?: string) => void
 }
 
 export type LocalAgentService = ReturnType<typeof createLocalAgentService>
@@ -826,6 +828,57 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     }
   }
 
+  function hasQueuedThreadRun(projectId: string, threadId: string): boolean {
+    for (const runId of queueIndex.get(projectId) ?? []) {
+      if (queuedThreads.get(runId) === threadId) return true
+    }
+    return false
+  }
+
+  /**
+   * 删除会话：不可逆，调用方必须先二次确认。运行中/排队中的会话拒绝删除——
+   * 把正在产出的对话从磁盘抹掉只会留下半套日志和不存在的执行者。
+   */
+  async function deleteThread(projectId: string, threadId: string): Promise<{ ok: boolean; error?: string }> {
+    await ensureReady()
+    const runs = await repository.listThreadRuns(projectId, threadId)
+    if (runs.length === 0) return { ok: false, error: 'thread-not-found' }
+    if (hasActiveThreadRun(projectId, threadId) || hasQueuedThreadRun(projectId, threadId) || runs.some((run) => isActiveLocalAgentStatus(run.status) || run.status === 'queued')) {
+      return { ok: false, error: 'thread-running' }
+    }
+    try {
+      const deleted = await repository.deleteThread(projectId, threadId)
+      if (!deleted) return { ok: false, error: 'thread-not-found' }
+      dependencies.onThreadDeleted?.(projectId, threadId)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) }
+    }
+  }
+
+  /** 删除单轮运行：会话里还有其它轮次时保留会话，删到最后一轮时连会话目录一起清。 */
+  async function deleteRun(projectId: string, runId: string): Promise<{ ok: boolean; error?: string; threadId?: string; threadDeleted?: boolean }> {
+    await ensureReady()
+    const record = await repository.readRunRecord(projectId, runId)
+    if (!record) return { ok: false, error: 'run-not-found' }
+    if (activeRuns.has(runId) || (queueIndex.get(projectId) ?? []).includes(runId) || isActiveLocalAgentStatus(record.summary.status) || record.summary.status === 'queued') {
+      return { ok: false, error: 'run-running' }
+    }
+    try {
+      const deleted = await repository.deleteRun(projectId, runId)
+      if (!deleted) return { ok: false, error: 'run-not-found' }
+      if (deleted.remainingRuns === 0) {
+        await repository.deleteThread(projectId, deleted.threadId)
+        dependencies.onThreadDeleted?.(projectId, deleted.threadId)
+        return { ok: true, threadId: deleted.threadId, threadDeleted: true }
+      }
+      dependencies.onThreadDeleted?.(projectId, deleted.threadId, runId)
+      return { ok: true, threadId: deleted.threadId, threadDeleted: false }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) }
+    }
+  }
+
   /** 会话落盘位置（排查用）：一个会话一套目录（消息/上下文/审计日志都在里面）。 */
   function getStoragePaths(projectId: string, threadId: string | null): LocalAgentStoragePaths {
     return {
@@ -1397,6 +1450,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     applyThreadTitle,
     listArchivedThreads,
     setThreadArchived,
+    deleteThread,
+    deleteRun,
     getRunContext,
     getStoragePaths,
     getStorageInfo,

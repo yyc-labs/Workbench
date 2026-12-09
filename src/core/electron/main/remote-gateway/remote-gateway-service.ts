@@ -195,10 +195,13 @@ export class RemoteGatewayService {
     return this.audit.recent()
   }
 
-  /** 桌面删除会话/运行后调用；删除事件是手机本地清理的三条依据之一（§8.2）。 */
+  /** 桌面删除会话/运行后调用；手机本地清理只认这两条事件（§8.2）。传入 runId 表示只删了该轮，会话仍在。 */
   notifyThreadDeleted(projectId: string, threadId: string, runId?: string): void {
     if (!this.running || !this.connections) return
-    if (runId) this.connections.broadcast('run.deleted', { projectId, threadId, runId }, 'agent:read')
+    if (runId) {
+      this.connections.broadcast('run.deleted', { projectId, threadId, runId }, 'agent:read')
+      return
+    }
     this.connections.broadcast('thread.deleted', { projectId, threadId }, 'agent:read')
   }
 

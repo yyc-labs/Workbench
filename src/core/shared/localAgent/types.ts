@@ -620,6 +620,20 @@ export function localAgentThreadArchiveKey(projectId: string, threadId: string):
   return `${projectId}\u0000${threadId}`
 }
 
+/** 删除会话：失败时 error 为稳定错误码（thread-running / thread-not-found）。 */
+export interface LocalAgentDeleteThreadResult {
+  ok: boolean
+  error?: string
+}
+
+/** 删除单轮：删到最后一轮时会连会话一起删除，threadDeleted 用于界面回到新建态。 */
+export interface LocalAgentDeleteRunResult {
+  ok: boolean
+  error?: string
+  threadId?: string
+  threadDeleted?: boolean
+}
+
 export interface LocalAgentJournalEntry {
   seq: number
   ts: number

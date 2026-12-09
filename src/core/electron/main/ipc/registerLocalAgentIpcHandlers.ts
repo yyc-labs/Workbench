@@ -14,6 +14,8 @@ export function registerLocalAgentIpcHandlers(deps: RegisterIpcHandlersDependenc
   ipcMain.handle(IPC.LOCAL_AGENT_RENAME_THREAD, (_event, projectId: string, threadId: string, title: string) => service.renameThread(projectId, threadId, title))
   ipcMain.handle(IPC.LOCAL_AGENT_LIST_ARCHIVED_THREADS, (_event, projectId?: string) => service.listArchivedThreads(projectId))
   ipcMain.handle(IPC.LOCAL_AGENT_SET_THREAD_ARCHIVED, (_event, projectId: string, threadId: string, archived: boolean) => service.setThreadArchived(projectId, threadId, archived))
+  ipcMain.handle(IPC.LOCAL_AGENT_DELETE_THREAD, (_event, projectId: string, threadId: string) => service.deleteThread(projectId, threadId))
+  ipcMain.handle(IPC.LOCAL_AGENT_DELETE_RUN, (_event, projectId: string, runId: string) => service.deleteRun(projectId, runId))
   ipcMain.handle(IPC.LOCAL_AGENT_GET_RUN_CONTEXT, (_event, projectId: string, runId: string) => service.getRunContext(projectId, runId))
   ipcMain.handle(IPC.LOCAL_AGENT_STORAGE_PATHS, (_event, projectId: string, threadId: string | null) => service.getStoragePaths(projectId, threadId))
   ipcMain.handle(IPC.LOCAL_AGENT_STORAGE_INFO, () => service.getStorageInfo())

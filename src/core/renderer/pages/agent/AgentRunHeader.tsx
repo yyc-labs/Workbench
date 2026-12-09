@@ -1,4 +1,4 @@
-import { Activity, Check, Eye, GitCompare, History, Lock, Pencil, ScrollText, Undo2, X } from 'lucide-react'
+import { Activity, Check, Eye, GitCompare, History, Lock, Pencil, ScrollText, Trash2, Undo2, X } from 'lucide-react'
 import { useState } from 'react'
 import type { LocalAgentRunStatus, LocalAgentRunSummary } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
@@ -14,6 +14,8 @@ type AgentRunHeaderProps = {
   onOpenContext: () => void
   onOpenStats: () => void
   onUndo: () => void
+  /** 删除本次运行：需要上层二次确认；运行中禁用。 */
+  onDeleteRun?: () => void
   title?: string
   status?: LocalAgentRunStatus
   /** 标题是否已由用户手动设定（展示锁标识，自动标题不再覆盖）。 */
@@ -22,7 +24,7 @@ type AgentRunHeaderProps = {
   onRename?: (next: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }
 }
 
-export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenContext, onOpenStats, onUndo, title, status, titleLocked = false, onRename }: AgentRunHeaderProps) {
+export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenContext, onOpenStats, onUndo, onDeleteRun, title, status, titleLocked = false, onRename }: AgentRunHeaderProps) {
   const { t } = useI18n()
   const [checkpointOpen, setCheckpointOpen] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -31,6 +33,7 @@ export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenCo
   const retrying = useAppStore((s) => Boolean(s.localAgentRetryByRunId[summary.id]))
   const canUndo = isLocalAgentRunFinal(summary.status) && (summary.changeCount ?? 0) > 0
   const canRestoreCheckpoint = isLocalAgentRunFinal(summary.status) && Boolean(summary.checkpointRef)
+  const canDeleteRun = isLocalAgentRunFinal(summary.status) || summary.status === 'undone'
   const displayTitle = title ?? summary.title ?? t('localAgent.runTitleFallback')
 
   const startRename = () => {
@@ -163,6 +166,18 @@ export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenCo
         >
           <Undo2 className="h-4 w-4" strokeWidth={1.8} />
         </button>
+        {onDeleteRun ? (
+          <button
+            type="button"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-destructive-background)] hover:text-[color:var(--color-destructive)] disabled:opacity-40"
+            onClick={onDeleteRun}
+            disabled={!canDeleteRun}
+            title={t('localAgent.delete.runAction')}
+            aria-label={t('localAgent.delete.runAction')}
+          >
+            <Trash2 className="h-4 w-4" strokeWidth={1.8} />
+          </button>
+        ) : null}
       </div>
       {canRestoreCheckpoint ? <AgentCheckpointRestoreDialog open={checkpointOpen} projectId={summary.projectId} runId={summary.id} onClose={() => setCheckpointOpen(false)} onRestored={() => setCheckpointOpen(false)} /> : null}
     </div>

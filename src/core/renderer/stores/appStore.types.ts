@@ -8,6 +8,8 @@ import type {
   LocalAgentArchivedThread,
   LocalAgentCompressResult,
   LocalAgentConfig,
+  LocalAgentDeleteRunResult,
+  LocalAgentDeleteThreadResult,
   LocalAgentErrorCode,
   LocalAgentFileAttachment,
   LocalAgentImageAttachment,
@@ -554,6 +556,8 @@ export interface AppState {
   renameLocalAgentThread: (projectId: string, threadId: string, title: string) => Promise<{ ok: boolean; error?: string }>
   loadLocalAgentArchivedThreads: (projectId?: string) => Promise<LocalAgentArchivedThread[]>
   setLocalAgentThreadArchived: (projectId: string, threadId: string, archived: boolean) => Promise<{ ok: boolean; error?: string }>
+  deleteLocalAgentThread: (projectId: string, threadId: string) => Promise<LocalAgentDeleteThreadResult>
+  deleteLocalAgentRun: (projectId: string, runId: string) => Promise<LocalAgentDeleteRunResult>
   startLocalAgentRun: (request: LocalAgentStartRunRequest, options?: { loadThread?: boolean }) => Promise<LocalAgentStartRunResult>
   cancelLocalAgentRun: (projectId: string, runId: string) => Promise<boolean>
   steerLocalAgentRun: (projectId: string, runId: string, input: import('../../shared/localAgent/types').LocalAgentSteerInput) => Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>

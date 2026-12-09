@@ -5,7 +5,7 @@ import { shallow } from 'zustand/shallow'
 import { isValidCommandRulePattern, type LocalAgentCommandRule, suggestCommandRulePattern } from '../../../shared/localAgent/commandRules'
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
 import { isTerminalLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
-import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
+import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentMessage, LocalAgentRunSummary, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import { localAgentThreadArchiveKey, MAX_AGENT_CONTEXT_NOTES } from '../../../shared/localAgent/types'
 import type { RequirementSummary } from '../../../shared/types/requirement'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
@@ -23,8 +23,8 @@ import { agentComposerDraftKey, useAgentComposerDraft } from '../../hooks/useAge
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useI18n } from '../../i18n'
 import { AGENT_DEMO_ENTRY_VISIBLE, AGENT_DEMO_QUEUE_KEY, DEMO_QUEUE_PROJECT_ID, DEMO_THREAD_ID, isDemoApproval } from '../../lib/agentDemo'
+import { appendAnnotationsToContextNote, BROWSER_CONTEXT_NOTES_EVENT, browserTabIdFromContextNote, browserUrlFromContextNote, consumePendingContextNotes, readBrowserContextNotes } from '../../lib/browserAnnotationContext'
 import { AGENT_RAIL_OPEN_BROWSER_EVENT, openBrowserInAgentRail } from '../../lib/browserPanelEvents'
-import { BROWSER_CONTEXT_NOTES_EVENT, appendAnnotationsToContextNote, browserTabIdFromContextNote, browserUrlFromContextNote, consumePendingContextNotes, readBrowserContextNotes } from '../../lib/browserAnnotationContext'
 import { browserPanelTabGroup } from '../../lib/browserPanelModel'
 import { resolveLocalAgentCompressNotice } from '../../lib/localAgentCompressError'
 import { projectDisplayName } from '../../lib/projectDisplay'
@@ -147,6 +147,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const archivedLoaded = useAppStore((s) => s.localAgentArchivedLoaded)
   const loadArchivedThreads = useAppStore((s) => s.loadLocalAgentArchivedThreads)
   const setThreadArchived = useAppStore((s) => s.setLocalAgentThreadArchived)
+  const deleteThread = useAppStore((s) => s.deleteLocalAgentThread)
+  const deleteRun = useAppStore((s) => s.deleteLocalAgentRun)
   const toggleProjectPin = useAppStore((s) => s.togglePin)
   const clearThread = useAppStore((s) => s.clearLocalAgentThread)
   const shellPoolSlots = useAppStore((s) => s.shellPoolSlots)
@@ -199,8 +201,11 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [compressingContext, setCompressingContext] = useState(false)
   // 项目右键卡片：对话区域取当前会话所属项目，独立工作区侧栏取被右键的那一行。
   const [projectMenu, setProjectMenu] = useState<{ project: SessionProjectContextTarget; position: { x: number; y: number } } | null>(null)
-  // 会话行右键菜单：归档/恢复，卡片跟着被右键的会话走。
+  // 会话行右键菜单：归档/恢复 + 删除，卡片跟着被右键的会话走。
   const [threadMenu, setThreadMenu] = useState<{ thread: LocalAgentThreadSummary; position: { x: number; y: number } } | null>(null)
+  // 删除确认：会话删除与单轮删除共用一张弹窗，确认后才真正落盘。
+  const [deleteTarget, setDeleteTarget] = useState<{ kind: 'thread'; thread: LocalAgentThreadSummary } | { kind: 'run'; summary: LocalAgentRunSummary } | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
   // 输入框附件点击 → 右 rail 聚焦（文件预览 / 文件夹树内高亮），折叠时同时展开 rail。
   const [filesFocusRequest, setFilesFocusRequest] = useState<AgentWorkspaceFilesFocusRequest | null>(null)
   const [railExpandToken, setRailExpandToken] = useState(0)
@@ -925,10 +930,40 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     [activeThread, handleNewChat, setThreadArchived, t],
   )
 
-  // 侧栏会话行右键：只给会话自身的动作（归档/恢复）；项目动作仍走项目行右键卡片。
+  // 侧栏会话行右键：只给会话自身的动作（归档/恢复、删除）；项目动作仍走项目行右键卡片。
   const handleSidebarThreadContextMenu = useCallback((thread: LocalAgentThreadSummary, position: { x: number; y: number }) => {
     setThreadMenu({ thread, position })
   }, [])
+
+  /** 删除会话/单轮：不可逆，确认后执行；成功时归档列表与运行列表由 store 重拉。 */
+  const handleConfirmDelete = useCallback(async () => {
+    if (!deleteTarget) return
+    setDeleteBusy(true)
+    try {
+      if (deleteTarget.kind === 'thread') {
+        const thread = deleteTarget.thread
+        const result = await deleteThread(thread.projectId, thread.id)
+        if (!result.ok) {
+          toast.error(result.error === 'thread-running' ? t('localAgent.delete.runningThread') : t('localAgent.delete.failed'))
+          return
+        }
+        toast.success(t('localAgent.delete.threadDone'))
+        if (activeThread?.projectId === thread.projectId && activeThread.threadId === thread.id) handleNewChat()
+      } else {
+        const summary = deleteTarget.summary
+        const result = await deleteRun(summary.projectId, summary.id)
+        if (!result.ok) {
+          toast.error(result.error === 'run-running' ? t('localAgent.delete.runningRun') : t('localAgent.delete.failed'))
+          return
+        }
+        toast.success(t('localAgent.delete.runDone'))
+        if (result.threadDeleted && activeThread?.projectId === summary.projectId && activeThread.threadId === result.threadId) handleNewChat()
+      }
+      setDeleteTarget(null)
+    } finally {
+      setDeleteBusy(false)
+    }
+  }, [activeThread, deleteRun, deleteTarget, deleteThread, handleNewChat, t])
 
   /** 右 rail 聚焦：文件直接预览（带行号时定位到该行），文件夹在树里展开并定位高亮。 */
   const focusRailFile = useCallback(
@@ -1343,6 +1378,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 status={mergedDetail.summary.status}
                 titleLocked={activeThreadSummary?.titleLocked === true}
                 onRename={handleRenameThread}
+                onDeleteRun={() => setDeleteTarget({ kind: 'run', summary: latestTurn.summary })}
                 onOpenChanges={() => {
                   void openChanges()
                 }}
@@ -1526,8 +1562,25 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           onRestore={() => {
             void handleSetThreadArchived(threadMenu.thread, false)
           }}
+          onDelete={() => setDeleteTarget({ kind: 'thread', thread: threadMenu.thread })}
         />
       ) : null}
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onClose={() => {
+          if (!deleteBusy) setDeleteTarget(null)
+        }}
+        onConfirm={handleConfirmDelete}
+        ariaLabel={t('localAgent.delete.confirm')}
+        title={deleteTarget?.kind === 'run' ? t('localAgent.delete.runTitle') : t('localAgent.delete.threadTitle')}
+        description={deleteTarget?.kind === 'run' ? t('localAgent.delete.runDescription') : t('localAgent.delete.threadDescription')}
+        confirmLabel={t('localAgent.delete.confirm')}
+        confirmVariant="destructive"
+        riskText={t('localAgent.delete.risk')}
+        ackLabel={t('localAgent.delete.ack')}
+        ackToken={deleteTarget ? (deleteTarget.kind === 'run' ? deleteTarget.summary.id : deleteTarget.thread.id).slice(0, 8) : undefined}
+        busy={deleteBusy}
+      />
       {projectMenu ? (
         <SessionProjectContextMenu
           project={projectMenu.project}

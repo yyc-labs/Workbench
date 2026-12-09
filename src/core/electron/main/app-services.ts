@@ -315,6 +315,7 @@ export function createAppServices(options: AppServicesOptions) {
     // 停用内置 Agent 只回收 worker 与预热 shell；浏览器标签是用户可见资源，不在这里销毁。
     releaseBackgroundResources: () => undefined,
     onLifecycleEvent: (event) => localAgentHookSink?.(event),
+    onThreadDeleted: (projectId, threadId, runId) => remoteGatewayServiceRef?.notifyThreadDeleted(projectId, threadId, runId),
     emitEvent: (event) => {
       // Agent 运行事件要送达所有已挂载监听器的窗口（主窗口 + Agents 等独立视图窗口），否则独立窗口里运行状态与审批会失联。
       for (const view of BrowserWindow.getAllWindows()) {

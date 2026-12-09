@@ -1,4 +1,17 @@
-import { AUTH_CHALLENGE_TTL_MS, authRequestParamsSchema, HEARTBEAT_TIMEOUT_MS, helloParamsSchema, pairRequestParamsSchema, type RemoteEventName, RemoteProtocolError, type RemoteRequest, type RemoteScope, SESSION_IDLE_TIMEOUT_MS, SESSION_MAX_DURATION_MS } from '../../../../../../packages/remote-protocol/src'
+import {
+  AUTH_CHALLENGE_TTL_MS,
+  AUTH_FAILURE_LIMIT_PER_MINUTE,
+  authRequestParamsSchema,
+  HEARTBEAT_TIMEOUT_MS,
+  helloParamsSchema,
+  pairRequestParamsSchema,
+  type RemoteEventName,
+  RemoteProtocolError,
+  type RemoteRequest,
+  type RemoteScope,
+  SESSION_IDLE_TIMEOUT_MS,
+  SESSION_MAX_DURATION_MS,
+} from '../../../../../../packages/remote-protocol/src'
 import type { RemoteConnection } from '../gateway/connection'
 import type { HostIdentity } from '../host-identity'
 import type { GatewayEventBridge } from '../protocol/event-bridge'
@@ -21,7 +34,7 @@ export type ConnectionManagerDeps = {
   now?: () => number
 }
 
-const AUTH_FAILURE_LIMIT_PER_MINUTE = 5
+const AUTH_FAILURE_WINDOW_MS = 60_000
 
 export class RemoteConnectionManager {
   private readonly deps: ConnectionManagerDeps
@@ -150,18 +163,19 @@ export class RemoteConnectionManager {
       this.sendError(connection, request.requestId, new RemoteProtocolError('CONFLICT', 'This connection is already authenticated.'))
       return
     }
+    if (this.isAuthRateLimited(connection.ip)) {
+      this.deps.log('warn', `Authentication rate limit hit for ${connection.ip}.`)
+      connection.close('authentication rate limited')
+      return
+    }
     const parsed = authRequestParamsSchema.safeParse(request.params ?? {})
     if (!parsed.success) {
       this.sendError(connection, request.requestId, new RemoteProtocolError('INVALID_PARAMS', 'Auth payload is invalid.'))
       return
     }
-    if (!this.allowAuthAttempt(connection.ip)) {
-      this.deps.log('warn', `Authentication rate limit hit for ${connection.ip}.`)
-      connection.close('authentication rate limited')
-      return
-    }
     const device = this.deps.registry.find(parsed.data.deviceId)
     if (!device || device.revokedAt) {
+      this.recordAuthFailure(connection.ip)
       this.sendError(connection, request.requestId, new RemoteProtocolError('AUTH_FAILED', 'Unknown or revoked device.'))
       return
     }
@@ -172,6 +186,7 @@ export class RemoteConnectionManager {
       signatureBase64Url: parsed.data.signature,
     })
     if (!verified) {
+      this.recordAuthFailure(connection.ip)
       this.sendError(connection, request.requestId, new RemoteProtocolError('AUTH_FAILED', 'Signature verification failed.'))
       return
     }
@@ -199,15 +214,25 @@ export class RemoteConnectionManager {
     this.deps.log('info', `Device authenticated: ${device.name}.`)
   }
 
-  private allowAuthAttempt(ip: string): boolean {
+  /** 只统计验签失败（未知/撤销设备、签名错误）：正常认证不消耗额度，避免合法设备被自己挤掉。 */
+  private isAuthRateLimited(ip: string): boolean {
+    const window = this.authFailures.get(ip)
+    if (!window) return false
+    if (this.now() - window.start >= AUTH_FAILURE_WINDOW_MS) {
+      this.authFailures.delete(ip)
+      return false
+    }
+    return window.count >= AUTH_FAILURE_LIMIT_PER_MINUTE
+  }
+
+  private recordAuthFailure(ip: string): void {
     const now = this.now()
     const window = this.authFailures.get(ip)
-    if (!window || now - window.start >= 60_000) {
+    if (!window || now - window.start >= AUTH_FAILURE_WINDOW_MS) {
       this.authFailures.set(ip, { start: now, count: 1 })
-      return true
+      return
     }
     window.count += 1
-    return window.count <= AUTH_FAILURE_LIMIT_PER_MINUTE
   }
 
   private cleanup(): void {

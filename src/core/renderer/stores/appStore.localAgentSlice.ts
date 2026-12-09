@@ -35,6 +35,8 @@ export type LocalAgentSlice = Pick<
   | 'renameLocalAgentThread'
   | 'loadLocalAgentArchivedThreads'
   | 'setLocalAgentThreadArchived'
+  | 'deleteLocalAgentThread'
+  | 'deleteLocalAgentRun'
   | 'startLocalAgentRun'
   | 'cancelLocalAgentRun'
   | 'steerLocalAgentRun'
@@ -267,6 +269,39 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
     await get()
       .loadLocalAgentArchivedThreads()
       .catch(() => undefined)
+    return result
+  },
+
+  /** 删除会话：成功后列表与归档索引一起重拉，会话正文由页面决定是否回到新建态。 */
+  deleteLocalAgentThread: async (projectId, threadId) => {
+    const result = await window.electronAPI.deleteLocalAgentThread(projectId, threadId)
+    if (!result.ok) return result
+    await Promise.all([
+      get()
+        .loadLocalAgentRuns(projectId)
+        .catch(() => undefined),
+      get()
+        .loadLocalAgentArchivedThreads()
+        .catch(() => undefined),
+    ])
+    if (get().localAgentThreadKey === localAgentThreadKey(projectId, threadId)) get().clearLocalAgentThread()
+    return result
+  },
+
+  /** 删除单轮：重拉会话列表；当前正在看这个会话时按会话是否已删分别收敛正文。 */
+  deleteLocalAgentRun: async (projectId, runId) => {
+    const result = await window.electronAPI.deleteLocalAgentRun(projectId, runId)
+    if (!result.ok) return result
+    await get()
+      .loadLocalAgentRuns(projectId)
+      .catch(() => undefined)
+    if (result.threadId && get().localAgentThreadKey === localAgentThreadKey(projectId, result.threadId)) {
+      if (result.threadDeleted) get().clearLocalAgentThread()
+      else
+        await get()
+          .loadLocalAgentThread(projectId, result.threadId)
+          .catch(() => undefined)
+    }
     return result
   },
 

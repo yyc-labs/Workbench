@@ -375,6 +375,10 @@ export interface LocalAgentElectronApi {
   listLocalAgentArchivedThreads: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentArchivedThread[]>
   /** 归档 / 恢复会话：只改归档索引，不动会话正文。 */
   setLocalAgentThreadArchived: (projectId: string, threadId: string, archived: boolean) => Promise<{ ok: boolean; error?: string }>
+  /** 删除会话：不可逆，运行中/排队中的会话会被拒绝。 */
+  deleteLocalAgentThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentDeleteThreadResult>
+  /** 删除单轮运行：删到最后一轮时连会话一起删。 */
+  deleteLocalAgentRun: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentDeleteRunResult>
   getLocalAgentRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentRunContextView>
   getLocalAgentStoragePaths: (projectId: string, threadId: string | null) => Promise<import('./localAgent/types').LocalAgentStoragePaths>
   getLocalAgentStorageInfo: () => Promise<import('./localAgent/types').LocalAgentStorageInfo>

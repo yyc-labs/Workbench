@@ -37,6 +37,9 @@ export function createLocalAgentInvokeApi() {
     listLocalAgentArchivedThreads: (projectId?: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_LIST_ARCHIVED_THREADS, projectId) as Promise<LocalAgentArchivedThread[]>,
     setLocalAgentThreadArchived: (projectId: string, threadId: string, archived: boolean) => ipcRenderer.invoke(IPC.LOCAL_AGENT_SET_THREAD_ARCHIVED, projectId, threadId, archived) as Promise<{ ok: boolean; error?: string }>,
 
+    deleteLocalAgentThread: (projectId: string, threadId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_DELETE_THREAD, projectId, threadId) as Promise<import('../../shared/localAgent/types').LocalAgentDeleteThreadResult>,
+    deleteLocalAgentRun: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_DELETE_RUN, projectId, runId) as Promise<import('../../shared/localAgent/types').LocalAgentDeleteRunResult>,
+
     getLocalAgentRunContext: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_GET_RUN_CONTEXT, projectId, runId) as Promise<LocalAgentRunContextView>,
 
     getLocalAgentStoragePaths: (projectId: string, threadId: string | null) => ipcRenderer.invoke(IPC.LOCAL_AGENT_STORAGE_PATHS, projectId, threadId) as Promise<LocalAgentStoragePaths>,

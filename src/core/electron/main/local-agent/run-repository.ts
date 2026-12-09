@@ -692,6 +692,99 @@ export function createLocalAgentRunRepository(getDataRootPath: () => string) {
     await writeJsonAtomic(archivedThreadsFile(projectId), index)
   }
 
+  /** 清掉 run 级缓存：删除或线程整体删除后，旧指纹/序号不能再被当成有效基线。 */
+  function forgetRun(projectId: string, runId: string): void {
+    const key = runKey(projectId, runId)
+    seqCache.delete(key)
+    messageWriteCache.delete(key)
+    summaryWriteCache.delete(key)
+    threadByRun.delete(key)
+  }
+
+  /** 追加日志按 runId 过滤重写：损坏行保持原样，只有确实删掉了记录才落盘。 */
+  async function removeRunLines(filePath: string, runId: string): Promise<void> {
+    const raw = await fs.readFile(filePath, 'utf8').catch(() => null)
+    if (raw === null) return
+    let removed = false
+    const kept: string[] = []
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue
+      try {
+        const parsed = JSON.parse(line) as { runId?: unknown }
+        if (parsed?.runId === runId) {
+          removed = true
+          continue
+        }
+      } catch {
+        // 半行/损坏行：保留，避免顺手丢掉无法解析的内容。
+      }
+      kept.push(line)
+    }
+    if (!removed) return
+    await writeBytesAtomic(filePath, kept.length > 0 ? `${kept.join('\n')}\n` : '')
+  }
+
+  /** 删除单轮后回收无人引用的备份内容；仍在其它指针里的 blob 必须保留。 */
+  async function pruneOrphanBackupBlobs(projectId: string, threadId: string): Promise<void> {
+    const dir = backupsDir(projectId, threadId)
+    const blobDir = path.join(dir, BACKUP_BLOB_DIR)
+    const blobNames = (await fs.readdir(blobDir).catch(() => [] as string[])).filter((name) => name.endsWith('.gz'))
+    if (blobNames.length === 0) return
+    const referenced = new Set<string>()
+    for (const name of (await fs.readdir(dir).catch(() => [] as string[])).filter((entry) => entry.endsWith('.json'))) {
+      const pointer = await readJson<{ sha256?: unknown }>(path.join(dir, name))
+      if (typeof pointer?.sha256 === 'string') referenced.add(pointer.sha256)
+    }
+    for (const name of blobNames) {
+      if (referenced.has(name.slice(0, -'.gz'.length))) continue
+      await fs.rm(path.join(blobDir, name), { force: true }).catch(() => undefined)
+    }
+  }
+
+  /**
+   * 删除单个 run：五份追加日志按 runId 过滤，再清该轮独占的上下文、备份指针、排队快照与子代理轨迹。
+   * 调用方必须保证该轮没有活动/排队执行；返回剩余 run 数，供上层决定是否连会话一起删。
+   */
+  async function deleteRun(projectId: string, runId: string): Promise<{ threadId: string; remainingRuns: number } | null> {
+    const threadId = await resolveThreadId(projectId, runId)
+    if (!threadId) return null
+    const folder = safePathSegment(threadId, 'thread')
+    const remaining = (await readThreadSummaries(projectId, folder)).filter((summary) => summary.id !== runId)
+    const dir = threadDir(projectId, threadId)
+    const segment = safePathSegment(runId, 'run')
+    for (const name of ['runs.jsonl', 'changes.jsonl', 'messages.jsonl', 'events.jsonl', 'diagnostics.jsonl']) {
+      await removeRunLines(path.join(dir, name), runId)
+    }
+    await Promise.all([fs.rm(path.join(contextsDir(projectId, threadId), `${segment}${CONTEXT_FILE_SUFFIX}`), { force: true }), fs.rm(legacyContextPath(projectId, threadId, runId), { force: true }), fs.rm(queuedRequestPath(projectId, threadId, runId), { force: true })])
+    const backupDir = backupsDir(projectId, threadId)
+    for (const name of await fs.readdir(backupDir).catch(() => [] as string[])) {
+      if (name.startsWith(`${segment}-`) && name.endsWith('.json')) await fs.rm(path.join(backupDir, name), { force: true })
+    }
+    const subagentDir = path.join(dir, 'subagents')
+    for (const name of await fs.readdir(subagentDir).catch(() => [] as string[])) {
+      if (name.startsWith(`${segment}__`) && name.endsWith('.json')) await fs.rm(path.join(subagentDir, name), { force: true })
+    }
+    await pruneOrphanBackupBlobs(projectId, threadId)
+    forgetRun(projectId, runId)
+    return { threadId, remainingRuns: remaining.length }
+  }
+
+  /** 删除整个会话目录（含消息/上下文/备份/附件/归档索引条目）；调用方保证没有活动运行。 */
+  async function deleteThread(projectId: string, threadId: string): Promise<boolean> {
+    const folder = safePathSegment(threadId, 'thread')
+    const dir = threadDir(projectId, threadId)
+    if (!(await pathExists(dir))) return false
+    const summaries = await readThreadSummaries(projectId, folder)
+    await fs.rm(dir, { recursive: true, force: true })
+    for (const summary of summaries) forgetRun(projectId, summary.id)
+    const index = await readArchivedThreadIndex(projectId)
+    if (index[threadId]) {
+      delete index[threadId]
+      await writeJsonAtomic(archivedThreadsFile(projectId), index)
+    }
+    return true
+  }
+
   async function getThread(projectId: string, threadId: string): Promise<LocalAgentRunDetail[]> {
     const folder = safePathSegment(threadId, 'thread')
     const summaries = (await readThreadSummaries(projectId, folder)).filter((summary) => threadIdOf(summary) === threadId).sort((a, b) => a.startedAt - b.startedAt)
@@ -901,6 +994,8 @@ export function createLocalAgentRunRepository(getDataRootPath: () => string) {
     listThreadRuns,
     listArchivedThreads,
     setThreadArchived,
+    deleteRun,
+    deleteThread,
     getThread,
     saveBackup,
     readBackup,

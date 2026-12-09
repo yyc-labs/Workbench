@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { HANDSHAKE_METHODS, isRemoteMethod, MAX_INFLIGHT_REQUESTS, METHOD_PARAMS_SCHEMAS, MUTATING_METHODS, type RemoteMethod, RemoteProtocolError, type RemoteRequest } from '../../../../../../packages/remote-protocol/src'
+import { HANDSHAKE_METHODS, isRemoteMethod, MAX_INFLIGHT_REQUESTS, METHOD_PARAMS_SCHEMAS, MUTATING_METHODS, type RemoteMethod, RemoteProtocolError, type RemoteRequest, type RemoteScope } from '../../../../../../packages/remote-protocol/src'
 import type { RemoteConnection } from '../gateway/connection'
 import { canCallMethod } from '../security/permission-policy'
 import type { RemoteRouterDeps } from './context'
@@ -111,7 +111,9 @@ export class RemoteCommandRouter {
         const p = params as ParamsOf<'events.replay'>
         const events = this.deps.bridge.replayAfter(p.cursor)
         if (events === null) return { missed: true, streamId: this.deps.bridge.streamId, events: [] }
-        return { missed: false, streamId: this.deps.bridge.streamId, events: events.slice(0, p.max ?? 500) }
+        // 重放与实时扇出同口径：缓冲里带 Scope 的事件按设备权限裁剪，避免只给 agent:read 的设备拿到正文。
+        const visible = events.filter((entry) => entry.scope === null || connection.scopes.includes(entry.scope as RemoteScope))
+        return { missed: false, streamId: this.deps.bridge.streamId, events: visible.slice(0, p.max ?? 500) }
       }
       case 'system.getStatus':
         return this.systemStatus(this.deps)
