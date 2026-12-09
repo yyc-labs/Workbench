@@ -61,6 +61,7 @@ export const remoteAccessMessages = {
       scope: {
         systemRead: 'System status',
         projectRead: 'Projects',
+        projectFilesRead: 'Project files',
         agentRead: 'Session metadata',
         transcriptRead: 'Message content',
         agentSend: 'Send messages',
@@ -93,6 +94,11 @@ export const remoteAccessMessages = {
       logsEmpty: 'No gateway activity yet.',
       logsToggle: 'Record gateway activity',
       logsToggleHint: 'Turn off to stop writing and streaming gateway activity. Connections, pairing and status updates keep working.',
+      filesPushTitle: 'File change push',
+      filesPushHint: 'Pushes “which folder or file changed” to the phone so the file browser stays fresh. Auto skips WSL projects to avoid waking a sleeping distro. Turning it off keeps browsing working with manual refresh.',
+      filesPushAuto: 'Auto (skip WSL)',
+      filesPushOn: 'Always',
+      filesPushOff: 'Off (manual refresh)',
       errors: {
         load: 'Could not load remote gateway settings.',
         save: 'Could not save remote gateway settings.',
@@ -167,6 +173,7 @@ export const remoteAccessMessages = {
       scope: {
         systemRead: '系统状态',
         projectRead: '项目列表',
+        projectFilesRead: '项目文件',
         agentRead: '会话元数据',
         transcriptRead: '消息正文',
         agentSend: '发送消息',
@@ -199,6 +206,11 @@ export const remoteAccessMessages = {
       logsEmpty: '暂无网关活动。',
       logsToggle: '记录网关活动',
       logsToggleHint: '关闭后不再写入与推送网关活动；连接、配对与状态更新不受影响。',
+      filesPushTitle: '文件变更推送',
+      filesPushHint: '把「哪个目录或文件变了」推给手机，让文件浏览保持新鲜。自动模式会跳过 WSL 项目，避免唤醒休眠的发行版；关闭后浏览仍可用，只是需要手动刷新。',
+      filesPushAuto: '自动（跳过 WSL）',
+      filesPushOn: '始终推送',
+      filesPushOff: '关闭（手动刷新）',
       errors: {
         load: '无法加载远程访问设置。',
         save: '无法保存远程访问设置。',

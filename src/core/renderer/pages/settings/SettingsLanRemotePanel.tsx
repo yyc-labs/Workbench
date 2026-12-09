@@ -6,17 +6,19 @@ import { ModalShell } from '../../components/ModalShell'
 import { Button } from '../../components/ui/button'
 import { Checkbox } from '../../components/ui/checkbox'
 import { Input } from '../../components/ui/input'
+import { Select } from '../../components/ui/select'
 import { useNowTicker } from '../../hooks/useNowTicker'
 import { useI18n } from '../../i18n'
 import { useRemoteGatewaySettingsDraft } from './remoteGateway/useRemoteGatewaySettingsDraft'
 
-const ALL_SCOPES: RemoteScope[] = ['system:read', 'project:read', 'agent:read', 'transcript:read', 'agent:send', 'agent:cancel', 'approval:read', 'approval:respond']
+const ALL_SCOPES: RemoteScope[] = ['system:read', 'project:read', 'project:files:read', 'agent:read', 'transcript:read', 'agent:send', 'agent:cancel', 'approval:read', 'approval:respond']
 
 const DEFAULT_READ_SCOPES: RemoteScope[] = ['system:read', 'project:read', 'agent:read', 'transcript:read', 'approval:read']
 
 const SCOPE_LABEL_KEYS: Record<RemoteScope, string> = {
   'system:read': 'remoteAccess.scope.systemRead',
   'project:read': 'remoteAccess.scope.projectRead',
+  'project:files:read': 'remoteAccess.scope.projectFilesRead',
   'agent:read': 'remoteAccess.scope.agentRead',
   'transcript:read': 'remoteAccess.scope.transcriptRead',
   'agent:send': 'remoteAccess.scope.agentSend',
@@ -410,6 +412,24 @@ export function SettingsLanRemotePanel() {
           </p>
         </div>
       )}
+
+      <div className="rounded-[24px] border px-6 py-5 surface-card" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('remoteAccess.filesPushTitle')}</h3>
+          <Select
+            ariaLabel={t('remoteAccess.filesPushTitle')}
+            value={config?.filesPush ?? 'auto'}
+            disabled={saving || !config}
+            options={[
+              { value: 'auto', label: t('remoteAccess.filesPushAuto') },
+              { value: 'on', label: t('remoteAccess.filesPushOn') },
+              { value: 'off', label: t('remoteAccess.filesPushOff') },
+            ]}
+            onChange={(value) => void draft.setFilesPush(value === 'on' || value === 'off' ? value : 'auto')}
+          />
+        </div>
+        <p className="mt-2 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('remoteAccess.filesPushHint')}</p>
+      </div>
 
       <div className="rounded-[24px] border px-6 py-5 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex flex-wrap items-center justify-between gap-3">

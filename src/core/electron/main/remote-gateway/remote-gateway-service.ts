@@ -17,9 +17,10 @@ import type {
   RemotePairingAddress,
   RemoteTrustedDevice,
 } from '../../../shared/remoteGateway/types'
-import type { AppConfig } from '../../../shared/types'
+import type { AppConfig, ProjectFileExternalChangeEvent, ProjectTreeChangedEvent } from '../../../shared/types'
 import type { ApprovalService } from '../approval/approval-service'
 import type { LocalAgentService } from '../local-agent/agent-service'
+import { type FileSubscriptionService, type FileWatchPort, FileSubscriptionService as FileSubscriptionServiceImpl } from './files/file-subscription-service'
 import { RemoteConnectionManager } from './gateway/connection-manager'
 import { LanGatewayServer } from './gateway/lan-server'
 import { isPrivateIPv4, normalizeRemoteGatewayConfig } from './gateway-config'
@@ -42,6 +43,8 @@ export type RemoteGatewayServiceOptions = {
   localAgent: LocalAgentService
   safeStorage: SafeStorageLike
   appVersion: string
+  /** 文件浏览订阅需要反向驱动桌面 watcher；由装配层（main/index.ts）注入。 */
+  watchPort: FileWatchPort
   emitRendererEvent: (event: RemoteGatewayEvent) => void
   now?: () => number
 }
@@ -61,6 +64,7 @@ export class RemoteGatewayService {
   private pairing: PairingManager | null = null
   private bridge: GatewayEventBridge | null = null
   private router: RemoteCommandRouter | null = null
+  private readonly files: FileSubscriptionService
   private running = false
   private error: string | undefined
   private actualPort = 0
@@ -81,6 +85,13 @@ export class RemoteGatewayService {
     this.registry = new DeviceRegistry(this.storageDir)
     this.journal = new CommandJournal(this.storageDir, { now: this.now })
     this.audit = new GatewayAuditLog(this.storageDir)
+    this.files = new FileSubscriptionServiceImpl({
+      loadConfig: options.loadConfig,
+      getConnections: () => this.connections,
+      watchPort: options.watchPort,
+      now: this.now,
+      log: (level, message) => this.log(level, message),
+    })
   }
 
   getConfig(): RemoteGatewayConfig {
@@ -227,6 +238,18 @@ export class RemoteGatewayService {
     this.connections.broadcast('thread.deleted', { projectId, threadId }, 'agent:read')
   }
 
+  /** 文件树结构脏（来自 ProjectTreeWatcher）：按订阅命中裁剪后在网关侧合并下发。 */
+  handleProjectTreeChanged(event: ProjectTreeChangedEvent): void {
+    if (!this.running) return
+    this.files.onProjectTreeChanged(event)
+  }
+
+  /** 订阅中的文件内容变更：仅推给订阅了该文件的设备，带 rev 供客户端幂等替换。 */
+  handleProjectFileExternalChange(event: ProjectFileExternalChangeEvent): void {
+    if (!this.running) return
+    void this.files.onProjectFileExternalChange(event).catch((error) => this.log('warn', `files.changed fan-out failed: ${String(error)}`))
+  }
+
   handleApprovalEvent(event: ApprovalEvent): void {
     if (!this.running || !this.connections) return
     if (event.kind === 'requested') {
@@ -311,6 +334,7 @@ export class RemoteGatewayService {
           appVersion: this.options.appVersion,
           journal: this.journal,
           bridge: this.bridge,
+          files: this.files,
           now: this.now,
           log: (level, message) => this.log(level, message),
         },
@@ -328,6 +352,7 @@ export class RemoteGatewayService {
         bridge: this.bridge,
         log: (level, message) => this.log(level, message),
         onSessionChange: () => this.publishStatus(),
+        onConnectionClosed: (connection) => this.files.release(connection.id),
         now: this.now,
       })
       this.connections = connections
@@ -380,6 +405,8 @@ export class RemoteGatewayService {
       clearTimeout(this.statusPush)
       this.statusPush = null
     }
+    // 先退订：释放 watcher 的 remote 引用并清掉待发合并窗口，避免停机后仍有定时器跑。
+    this.files.releaseAll()
     this.connections?.stop()
     await this.server?.stop()
     this.connections = null

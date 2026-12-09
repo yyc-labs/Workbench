@@ -7,9 +7,9 @@ import { Select, type SelectOption } from '../../components/ui/select'
 import { Textarea } from '../../components/ui/textarea'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
-import { TEXT_INPUT_ATTACHMENT_ACCEPT_ATTR, TEXT_INPUT_PASTE_ATTACHMENT_EVENT, type TextInputPasteAttachmentDetail } from '../../lib/textInputContextMenu'
 import { browserTabToContextNote } from '../../lib/browserAnnotationContext'
 import { BROWSER_TAB_DRAG_MIME, endBrowserTabDrag, isBrowserTabDragActive, readBrowserTabDrag } from '../../lib/browserTabDrag'
+import { TEXT_INPUT_ATTACHMENT_ACCEPT_ATTR, TEXT_INPUT_PASTE_ATTACHMENT_EVENT, type TextInputPasteAttachmentDetail } from '../../lib/textInputContextMenu'
 import { isProjectPathDragActive, PROJECT_PATH_DRAG_MIME, readProjectPathsFromDataTransfer } from '../code/code.treeDrag'
 import { AgentApprovalMode, type AgentApprovalPreset } from './AgentApprovalMode'
 import { AgentContextNoteChip } from './AgentContextNoteChip'
@@ -40,6 +40,8 @@ type AgentComposerProps = {
   onOpenContextNote?: (note: LocalAgentContextNote) => void
   /** 项目名同一行的右侧运行摘要（步数 / 改动数等）。 */
   runMeta?: string | null
+  /** 当前会话已花费（估算金额，多币种已拼接好）；空串 = 模型没配单价，不显示。 */
+  spendLabel?: string | null
   /** 对话是否吸附在底部（undefined = 当前没有对话，不显示吸底锁）。 */
   pinnedToBottom?: boolean
   /** 点吸底锁：在「吸附」与「解除吸附」之间切换。 */
@@ -348,6 +350,7 @@ export function AgentComposer({
   onAttachContextNote,
   onOpenContextNote,
   runMeta,
+  spendLabel,
   pinnedToBottom,
   onTogglePinnedToBottom,
   storagePath = null,
@@ -623,7 +626,7 @@ export function AgentComposer({
             <span className="rounded-full bg-[color:var(--color-popover)] px-3 py-1 text-[11px] font-medium text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)]">{tabDragActive ? t('localAgent.dropBrowserTabHint') : t('localAgent.dropFilesHint')}</span>
           </div>
         ) : null}
-        {projectName || runMeta || storagePath || typeof pinnedToBottom === 'boolean' ? (
+        {projectName || runMeta || spendLabel || storagePath || typeof pinnedToBottom === 'boolean' ? (
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-1 pt-0.5 pb-1">
             {projectName ? (
               <span className="inline-flex h-6 max-w-[260px] items-center gap-1.5 rounded-full text-[11px] font-medium text-[color:var(--color-muted-foreground)]">
@@ -649,6 +652,11 @@ export function AgentComposer({
                 </Tooltip>
               ) : null}
               {runMeta ? <span className="text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{runMeta}</span> : null}
+              {spendLabel ? (
+                <Tooltip delayMs={140} interactive={false} content={t('localAgent.spend.sessionHint')}>
+                  <span className="inline-flex h-6 items-center rounded-full border border-[color:var(--color-border)] px-2 text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{t('localAgent.spend.session', { amount: spendLabel })}</span>
+                </Tooltip>
+              ) : null}
               {storagePath ? (
                 <Tooltip delayMs={120} interactive={false} content={t(storageCopied ? 'localAgent.storage.copied' : 'localAgent.storage.copyHint')}>
                   <button

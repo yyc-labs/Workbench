@@ -164,6 +164,13 @@ const services = createAppServices({
   resolveLocale: (locale) => resolveMainLocale(locale, app.getLocale()),
   emitRuntimeStateChanged,
   emitTranscriptImported,
+  // 远程文件浏览需要驱动同一份 watcher；用闭包避开 TDZ（watcher 在本调用之后才创建）。
+  projectTreeWatcher: {
+    watch: (projectPath, source) => projectTreeWatcher.watch(projectPath, source),
+    unwatch: (projectPath, source) => projectTreeWatcher.unwatch(projectPath, source),
+    trackFiles: (projectPath, relativePaths) => projectTreeWatcher.trackFiles(projectPath, relativePaths),
+    untrackFiles: (projectPath, relativePaths) => projectTreeWatcher.untrackFiles(projectPath, relativePaths),
+  },
 })
 const markdownDocumentService = new MarkdownDocumentService(new MarkdownDocumentRepository(app.getPath('userData')), () => mainWindow)
 const filePreviewService = new FilePreviewService(new FilePreviewRepository(app.getPath('userData')), () => mainWindow)
@@ -254,9 +261,12 @@ const requirementFilesWatcher = new RequirementFilesWatcher((projectPath) => {
 const projectTreeWatcher = new ProjectTreeWatcher(
   (event) => {
     emitProjectTreeChanged(event)
+    // 同一扇出点再接一路：手机订阅了该项目时，网关按订阅命中裁剪后合并下发。
+    remoteGatewayService.handleProjectTreeChanged(event)
   },
   (event) => {
     emitProjectFileExternalChange(event)
+    remoteGatewayService.handleProjectFileExternalChange(event)
   },
 )
 

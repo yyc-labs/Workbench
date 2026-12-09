@@ -6,6 +6,7 @@ import { TabBar } from './components/TabBar'
 import { ApprovalsPage } from './pages/ApprovalsPage'
 import { ChatPage } from './pages/ChatPage'
 import { ConnectPage } from './pages/ConnectPage'
+import { FilesPage } from './pages/FilesPage'
 import { LocalDataPage } from './pages/LocalDataPage'
 import { MePage } from './pages/MePage'
 import { PairingPage } from './pages/PairingPage'
@@ -93,6 +94,7 @@ export default function App() {
         />
         <Route path="/me/data" element={<LocalDataPage />} />
         <Route path="/chat/:projectId/:threadId" element={<ChatPage />} />
+        <Route path="/files/:projectId" element={<FilesPage />} />
         <Route path="*" element={<Navigate to="/sessions" replace />} />
       </Routes>
       <NoticeToast />

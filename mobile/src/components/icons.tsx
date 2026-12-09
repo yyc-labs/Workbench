@@ -48,6 +48,8 @@ export const PlusIcon = (props: IconProps) => base({ ...props, children: <path d
 
 export const ChevronRightIcon = (props: IconProps) => base({ ...props, children: <path d="m9.5 5.5 6.5 6.5-6.5 6.5" /> })
 
+export const ChevronLeftIcon = (props: IconProps) => base({ ...props, children: <path d="M14.5 5.5 8 12l6.5 6.5" /> })
+
 export const ChevronUpIcon = (props: IconProps) => base({ ...props, children: <path d="m6 14.5 6-6 6 6" /> })
 
 export const ArrowLeftIcon = (props: IconProps) => base({ ...props, children: <path d="M14.5 6 8 12l6.5 6" /> })
@@ -202,6 +204,17 @@ export const TerminalIcon = (props: IconProps) =>
       <>
         <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
         <path d="m7.5 9 2.5 2.5L7.5 14M12.5 14h4" />
+      </>
+    ),
+  })
+
+export const HelpIcon = (props: IconProps) =>
+  base({
+    ...props,
+    children: (
+      <>
+        <circle cx="12" cy="12" r="8.6" />
+        <path d="M9.7 9.5a2.4 2.4 0 1 1 3.4 2.2c-.7.4-1.1 1-1.1 1.8M12 16.7h.01" />
       </>
     ),
   })

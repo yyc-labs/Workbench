@@ -353,7 +353,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       await repository.saveRunRecord(summary, record.changes)
       await markRunMessagesInterrupted(projectId, runId).catch(() => undefined)
       await repository.appendJournal(projectId, runId, 'run.interrupted', { kind: interruption.kind, ...(interruption.kind === 'worker-exit' && interruption.code !== undefined ? { code: interruption.code } : {}) }).catch(() => undefined)
-      dependencies.emitEvent({ kind: 'status', projectId, runId, threadId: summary.threadId ?? runId, status: 'failed', step: summary.step, error, changeCount: summary.changeCount })
+      dependencies.emitEvent({ kind: 'status', projectId, runId, threadId: summary.threadId ?? runId, status: 'failed', startedAt: summary.startedAt, step: summary.step, error, changeCount: summary.changeCount })
       dependencies.onLifecycleEvent?.({ kind: 'run-finished', projectId, projectPath: summary.projectPath, runId, ...(summary.threadId ? { threadId: summary.threadId } : {}), status: 'failed', error })
       activeRuns.delete(runId)
       schedulePumpAfterTerminal(projectId)
@@ -432,7 +432,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     await repository.saveRunRecord(next, []).catch(() => undefined)
     await repository.deleteQueuedRequest(summary.projectId, summary.id).catch(() => undefined)
     await repository.appendJournal(summary.projectId, summary.id, 'run.queued-terminal', { status, error }).catch(() => undefined)
-    dependencies.emitEvent({ kind: 'status', projectId: summary.projectId, runId: summary.id, threadId: summary.threadId ?? summary.id, status, error, step: 0, changeCount: 0 })
+    dependencies.emitEvent({ kind: 'status', projectId: summary.projectId, runId: summary.id, threadId: summary.threadId ?? summary.id, status, startedAt: summary.startedAt, error, step: 0, changeCount: 0 })
   }
 
   function formatRestorePaths(locale: LocalAgentLocale, paths: readonly string[]): string {
@@ -1078,11 +1078,14 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     const list = queueIndex.get(request.projectId) ?? []
     list.push(runId)
     queueIndex.set(request.projectId, list)
+    // 先广播「这一轮已存在」再进调度：远程设备（手机）或另一个窗口发起的 run 拿不到 startRun 的返回值，
+    // 只靠 status 事件时它们无法把这一轮接进列表与会话（状态环不转、停止按钮点不动）。
+    dependencies.emitEvent({ kind: 'run-started', projectId: request.projectId, runId, threadId, summary })
     // pump 同步阶段会直接取走可派发的 run：只有真留在队列里等待的才广播 queued，
     // 否则空闲发送时渲染层会先闪一帧“排队”卡片，等 running 事件到达又消失。
     void pump(request.projectId)
     if (queueIndex.get(request.projectId)?.includes(runId)) {
-      dependencies.emitEvent({ kind: 'status', projectId: request.projectId, runId, threadId, status: 'queued', step: 0, changeCount: 0 })
+      dependencies.emitEvent({ kind: 'status', projectId: request.projectId, runId, threadId, status: 'queued', startedAt: summary.startedAt, step: 0, changeCount: 0 })
     }
     return { ok: true, runId, threadId }
   }
@@ -1201,7 +1204,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     detail.summary.pendingApproval = undefined
     await repository.appendJournal(projectId, runId, 'run.undo', { reverted, skipped })
     await repository.saveRunRecord(detail.summary, detail.changes)
-    dependencies.emitEvent({ kind: 'status', projectId, runId, threadId: detail.summary.threadId ?? runId, status: 'undone', step: detail.summary.step, error: detail.summary.error })
+    dependencies.emitEvent({ kind: 'status', projectId, runId, threadId: detail.summary.threadId ?? runId, status: 'undone', startedAt: detail.summary.startedAt, step: detail.summary.step, error: detail.summary.error })
     return { ok: true, reverted, skipped }
   }
 

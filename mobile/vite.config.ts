@@ -12,6 +12,7 @@ export default defineConfig({
     alias: {
       'workbench-remote-protocol': resolve(__dirname, '../packages/remote-protocol/src/index.ts'),
       'workbench-agent-ui': resolve(__dirname, '../packages/agent-ui/src/index.ts'),
+      'workbench-file-preview': resolve(__dirname, '../packages/file-preview/src/index.ts'),
     },
   },
   server: {

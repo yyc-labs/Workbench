@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { RemoteGatewayConfig, RemoteGatewayHostKeyRotationReason, RemoteGatewayLogEntry, RemoteGatewayPairingPayloadView, RemoteGatewayStatus, RemoteScope, RemoteTrustedDevice } from '../../../../shared/remoteGateway/types'
+import type { RemoteFilesPushMode, RemoteGatewayConfig, RemoteGatewayHostKeyRotationReason, RemoteGatewayLogEntry, RemoteGatewayPairingPayloadView, RemoteGatewayStatus, RemoteScope, RemoteTrustedDevice } from '../../../../shared/remoteGateway/types'
 
 export type RemoteGatewayDraftState = {
   config: RemoteGatewayConfig | null
@@ -26,6 +26,8 @@ export type RemoteGatewayDraftState = {
   revokeDevice: (deviceId: string) => Promise<boolean>
   rotateHostKey: (reason: RemoteGatewayHostKeyRotationReason) => Promise<boolean>
   setAuditLog: (enabled: boolean) => Promise<boolean>
+  /** 文件变更推送口径（auto/on/off）：关闭后手机只保留手动刷新。 */
+  setFilesPush: (mode: RemoteFilesPushMode) => Promise<boolean>
 }
 
 export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
@@ -221,6 +223,25 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
     }
   }
 
+  const setFilesPush = async (mode: RemoteFilesPushMode) => {
+    if (!config) return false
+    setSaving(true)
+    setError('')
+    try {
+      // 与日志开关同理：只改推送口径，不重建监听面，已配对设备不掉线。
+      const result = await window.electronAPI.saveRemoteGatewayConfig({ ...config, filesPush: mode })
+      setConfig(result.config)
+      setStatus(result.status)
+      setPairing(result.status.pairing ?? null)
+      return true
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'save-failed')
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return {
     config,
     status,
@@ -245,5 +266,6 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
     revokeDevice,
     rotateHostKey,
     setAuditLog,
+    setFilesPush,
   }
 }

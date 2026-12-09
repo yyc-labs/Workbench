@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": 1796797191921,
+  "updatedAt": 1796835676777,
   "tasks": [
     {
       "id": "desktop-dev",
@@ -9,7 +9,8 @@
       "readiness": {
         "strategy": "port",
         "port": 24681
-      }
+      },
+      "enabled": false
     },
     {
       "id": "mobile-dev",
@@ -19,7 +20,8 @@
       "readiness": {
         "strategy": "url",
         "urlPattern": "24690"
-      }
+      },
+      "enabled": false
     },
     {
       "id": "desktop-build",
@@ -58,7 +60,7 @@
       "readiness": {
         "strategy": "exit"
       },
-      "enabled": true
+      "enabled": false
     },
     {
       "id": "mobile-android-install-only",
@@ -68,7 +70,7 @@
       "readiness": {
         "strategy": "exit"
       },
-      "enabled": true
+      "enabled": false
     },
     {
       "id": "default",

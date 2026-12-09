@@ -2,6 +2,7 @@ import type { ApprovalRequest } from '../approval/types'
 import { DEFAULT_LOCAL_AGENT_BROWSER_CONFIG, type LocalAgentBrowserConfig, normalizeLocalAgentBrowserConfig } from '../browserAgent/types'
 import type { AiGatewayProviderConfig } from '../types/gateway'
 import type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from './commandRules'
+import { type LocalAgentModelPricing, normalizeLocalAgentModelPricing } from './pricing'
 
 export type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from './commandRules'
 
@@ -42,6 +43,11 @@ export interface LocalAgentModelConfig {
   contextWindow?: number
   /** 是否支持视觉输入（可读图片）；默认 false，按具体模型手动勾选，不按协议推断。 */
   supportsVision?: boolean
+  /**
+   * 计费单价与峰谷时段：只用于界面上的花费估算，不影响请求。
+   * 不填 = 这个模型不计费（界面上不显示金额，它的 token 也不进总账）。
+   */
+  pricing?: LocalAgentModelPricing
   source?: LocalAgentModelSource
   importedFrom?: string
   enabled?: boolean
@@ -592,6 +598,8 @@ export interface LocalAgentThreadSummary {
   lastRunId: string
   runCount: number
   changeCount: number
+  /** 当前活跃 run 的开始时间；没有活跃 run 时为 null。远程设备据此本地计时，不必等目录刷新。 */
+  activeRunStartedAt: number | null
   modelId: string
   modelName: string
   model: string
@@ -649,6 +657,8 @@ export type LocalAgentRunEvent =
       /** 所属会话；角标按会话记未读完成，旧记录回落为 runId。 */
       threadId?: string
       status: LocalAgentRunStatus
+      /** 这一轮的开始时间（桌面时钟）：手机端据此本地累计耗时，不依赖目录刷新时机。 */
+      startedAt?: number
       step?: number
       error?: string | null
       errorCode?: LocalAgentErrorCode
@@ -659,6 +669,12 @@ export type LocalAgentRunEvent =
       sentMessages?: number
       totalMessages?: number
     }
+  /**
+   * 新一轮已落盘：广播 run 摘要，让「不是发起方」的窗口（手机通过远程网关发起的 run、另一个 Agent 窗口）
+   * 不必等读盘就能立刻把这一轮接进列表与会话（状态环、停止按钮、时间线）；正文后续由
+   * message / message-delta 事件按 runId 填入。已看过该轮的窗口重复收到时为幂等更新。
+   */
+  | { kind: 'run-started'; projectId: string; runId: string; threadId: string; summary: LocalAgentRunSummary }
   | { kind: 'message'; projectId: string; runId: string; message: LocalAgentMessage }
   /**
    * 流式输出期间的临时消息快照：只用于界面渲染，不落盘、不进审计日志。
@@ -1042,6 +1058,7 @@ export function normalizeLocalAgentModel(value: unknown): LocalAgentModelConfig 
     contextWindow: normalizeOptionalNumber(record.contextWindow, MIN_LOCAL_AGENT_CONTEXT_WINDOW, MAX_LOCAL_AGENT_CONTEXT_WINDOW),
     // 老配置没有该字段：按 false 迁移，不因为协议是 openai_chat 就假定支持视觉。
     supportsVision: record.supportsVision === true,
+    pricing: normalizeLocalAgentModelPricing(record.pricing),
     source,
     importedFrom: normalizeOptionalString(record.importedFrom),
     enabled: record.enabled === false ? false : true,

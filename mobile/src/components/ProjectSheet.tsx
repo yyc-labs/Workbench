@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { formatRelative, isActiveStatus, statusLabel } from '../lib/format'
 import { projectTypeLabel } from '../lib/projectDisplay'
 import { type RemoteProject, type RemoteThread, useAppStore } from '../state/appStore'
-import { ChevronRightIcon, PlusIcon } from './icons'
+import { ChevronRightIcon, FolderIcon, PlusIcon } from './icons'
 import { Sheet } from './Sheet'
 
 type ProjectSheetProps = {
@@ -93,6 +93,17 @@ export function ProjectSheet({ project, open, onClose, onCompose }: ProjectSheet
           <button type="button" className="btn btn-primary btn-block" onClick={() => onCompose(project.id)}>
             <PlusIcon size={16} />
             新建会话
+          </button>
+          <button
+            type="button"
+            className="btn btn-quiet btn-block"
+            onClick={() => {
+              onClose()
+              navigate(`/files/${project.id}`)
+            }}
+          >
+            <FolderIcon size={16} />
+            浏览文件
           </button>
         </div>
       }

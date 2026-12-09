@@ -35,7 +35,14 @@ interface WatchEntry {
   /** refCount 为 0（无 renderer 订阅者）期间累积的结构变更，下次 watch 时补交。 */
   pendingDirectories: Set<string>
   pendingRootChanged: boolean
-  refCount: number
+  /**
+   * 来源拆分后的引用计数：桌面 code 页（renderer）与远程订阅（remote，手机文件浏览）。
+   * 任一来源归零都不立即释放，仍走 TREE_WATCH_GRACE_MS 宽限期。
+   */
+  rendererRefs: number
+  remoteRefs: number
+  /** 远程来源最近一次挂/切的时间，用于总条目超上限时淘汰最旧的远程条目。 */
+  lastRemoteAt: number
   /**
    * 当前编辑器聚焦的文件（posix 相对路径）；null 表示无聚焦文件。
    * 只在该文件被外部改动时发内容变更事件，避免构建产物/日志写入形成噪音。
@@ -68,26 +75,47 @@ function normalizeFocusRelativePath(value: string | null | undefined): string | 
  *    按文件防抖后单独通知，供 renderer 做外部变更提示/重载，替代 renderer 侧的 mtime 轮询。
  * 失败（WSL 9P、权限）静默降级，由 renderer 现有低频轮询兜底。
  */
+/**
+ * 监听来源：renderer = 桌面 code 页；remote = 局域网远程文件浏览（手机订阅）。
+ *
+ * 拆分的原因：手机可能在**另一个项目**上订阅文件变更，而桌面单窗口同一时刻只在看一个项目。
+ * 旧实现「挂新项目就释放其它所有条目」会让两边互相踢掉，因此按来源分别计数，
+ * 并且只允许 renderer 与 remote 各自收敛：新增 renderer 监听只释放纯 renderer 条目。
+ */
+export type TreeWatchSource = 'renderer' | 'remote'
+
+/** 总条目上限：1 个桌面项目 + 2 个远程项目，保证句柄占用有界。 */
+const MAX_WATCH_ENTRIES = 3
+
 export class ProjectTreeWatcher {
   private readonly entries = new Map<string, WatchEntry>()
+
+  private refsOf(entry: WatchEntry): number {
+    return entry.rendererRefs + entry.remoteRefs
+  }
 
   constructor(
     private readonly onChanged: (event: ProjectTreeChangedEvent) => void,
     private readonly onExternalFileChange: (event: ProjectFileExternalChangeEvent) => void = () => {},
   ) {}
 
-  /** 幂等挂监听，同路径重复调用只增引用计数；宽限期内复用句柄并补交断档期间的变更。 */
-  watch(projectPath: string): void {
+  /**
+   * 幂等挂监听，同路径重复调用只增引用计数；宽限期内复用句柄并补交断档期间的变更。
+   *
+   * - `source: 'renderer'`（默认）：桌面 code 页。新挂一个项目时只释放**纯 renderer** 条目，
+   *   保持「同一时刻只盯一个桌面项目」的既有性能约定，但不影响手机订阅。
+   * - `source: 'remote'`：手机文件浏览。总条目数达上限时淘汰最旧的纯远程条目。
+   */
+  watch(projectPath: string, source: TreeWatchSource = 'renderer'): void {
     const key = projectPath.trim()
     if (!key) return
-    // 全局至多一个活跃 watcher：单窗口同一时刻只有一个项目页在被看，
-    // 旧项目（含宽限期内的）句柄即刻释放，性能占用钉死在 1；跨项目空窗由挂载陈旧检查兜底。
-    for (const otherKey of Array.from(this.entries.keys())) {
-      if (otherKey !== key) this.release(otherKey)
-    }
     const existing = this.entries.get(key)
     if (existing) {
-      existing.refCount += 1
+      if (source === 'renderer') existing.rendererRefs += 1
+      else {
+        existing.remoteRefs += 1
+        existing.lastRemoteAt = Date.now()
+      }
       if (existing.graceTimer) {
         clearTimeout(existing.graceTimer)
         existing.graceTimer = null
@@ -95,24 +123,51 @@ export class ProjectTreeWatcher {
       this.deliverPending(key, existing)
       return
     }
+    if (source === 'renderer') {
+      for (const [otherKey, other] of Array.from(this.entries.entries())) {
+        if (otherKey !== key && other.remoteRefs === 0) this.release(otherKey)
+      }
+    } else if (this.entries.size >= MAX_WATCH_ENTRIES) {
+      const victim = Array.from(this.entries.entries())
+        .filter(([, entry]) => entry.remoteRefs > 0 && entry.rendererRefs === 0)
+        .sort((a, b) => a[1].lastRemoteAt - b[1].lastRemoteAt)[0]
+      if (victim) this.release(victim[0])
+    }
     try {
       const watcher = fs.watch(key, { recursive: true }, (eventType, filename) => {
         this.handleEvent(key, eventType, filename)
       })
       watcher.on('error', () => this.release(key))
-      this.entries.set(key, { watcher, timer: null, graceTimer: null, directories: new Set(), rootChanged: false, pendingDirectories: new Set(), pendingRootChanged: false, refCount: 1, focusRelativePath: null, tracked: new Map(), contentTimers: new Map(), selfWrites: new Map() })
+      this.entries.set(key, {
+        watcher,
+        timer: null,
+        graceTimer: null,
+        directories: new Set(),
+        rootChanged: false,
+        pendingDirectories: new Set(),
+        pendingRootChanged: false,
+        rendererRefs: source === 'renderer' ? 1 : 0,
+        remoteRefs: source === 'remote' ? 1 : 0,
+        lastRemoteAt: source === 'remote' ? Date.now() : 0,
+        focusRelativePath: null,
+        tracked: new Map(),
+        contentTimers: new Map(),
+        selfWrites: new Map(),
+      })
     } catch (error) {
       // 监听是 best-effort：失败时保持现状（TTL 兜底），不影响树的其他链路。留日志便于排查「没监听上」。
       console.warn(`[project-tree] fs.watch failed for ${key}:`, error)
     }
   }
 
-  unwatch(projectPath: string): void {
+  /** 退订：只递减对应来源的计数；两路都归零后进入宽限期，超时才真正关句柄。 */
+  unwatch(projectPath: string, source: TreeWatchSource = 'renderer'): void {
     const key = projectPath.trim()
     const entry = this.entries.get(key)
     if (!entry) return
-    entry.refCount -= 1
-    if (entry.refCount > 0) return
+    if (source === 'renderer') entry.rendererRefs = Math.max(0, entry.rendererRefs - 1)
+    else entry.remoteRefs = Math.max(0, entry.remoteRefs - 1)
+    if (this.refsOf(entry) > 0) return
     // 宽限期：路由往返（如需求页）不应断监听；窗口内重新 watch 复用句柄并补交变更，超时才释放。
     if (entry.graceTimer) clearTimeout(entry.graceTimer)
     entry.graceTimer = setTimeout(() => this.release(key), TREE_WATCH_GRACE_MS)
@@ -218,7 +273,7 @@ export class ProjectTreeWatcher {
 
   private scheduleContentNotify(key: string, entry: WatchEntry, relativePath: string): void {
     // 无订阅者（宽限期）时不发事件：renderer 重挂时会主动核对一次，无需欠账。
-    if (entry.refCount <= 0) return
+    if (this.refsOf(entry) <= 0) return
     this.cancelContentNotify(entry, relativePath)
     entry.contentTimers.set(
       relativePath,
@@ -303,7 +358,7 @@ export class ProjectTreeWatcher {
       .catch(() => {
         /* 路径已不可用：缓存会随 TTL 自然过期 */
       })
-    if (entry.refCount > 0) {
+    if (this.refsOf(entry) > 0) {
       this.notify(key, rootChanged, directories)
       return
     }

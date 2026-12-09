@@ -6,7 +6,7 @@ import { loadTsModule } from '../helpers/load-ts-module.mjs'
 const { defaultRemoteGatewayConfig, isPrivateIPv4, normalizeRemoteGatewayConfig } = loadTsModule('src/core/electron/main/remote-gateway/gateway-config.ts')
 
 test('remote gateway config defaults to disabled on the standard port', () => {
-  assert.deepEqual(defaultRemoteGatewayConfig(), { enabled: false, port: 43128, bindAddress: undefined, auditLog: true })
+  assert.deepEqual(defaultRemoteGatewayConfig(), { enabled: false, port: 43128, bindAddress: undefined, auditLog: true, filesPush: 'auto' })
 })
 
 test('remote gateway config clamps ports and normalizes bind address', () => {
@@ -24,6 +24,14 @@ test('audit log stays on unless it is explicitly turned off', () => {
   assert.equal(normalizeRemoteGatewayConfig({}).auditLog, true)
   assert.equal(normalizeRemoteGatewayConfig({ auditLog: 'no' }).auditLog, true)
   assert.equal(normalizeRemoteGatewayConfig({ auditLog: false }).auditLog, false)
+})
+
+test('file push mode defaults to auto and only accepts on/off', () => {
+  assert.equal(normalizeRemoteGatewayConfig({}).filesPush, 'auto')
+  assert.equal(normalizeRemoteGatewayConfig({ filesPush: 'on' }).filesPush, 'on')
+  assert.equal(normalizeRemoteGatewayConfig({ filesPush: 'off' }).filesPush, 'off')
+  assert.equal(normalizeRemoteGatewayConfig({ filesPush: 'auto' }).filesPush, 'auto')
+  assert.equal(normalizeRemoteGatewayConfig({ filesPush: 'nope' }).filesPush, 'auto')
 })
 
 test('private IPv4 detection covers RFC1918 ranges only', () => {

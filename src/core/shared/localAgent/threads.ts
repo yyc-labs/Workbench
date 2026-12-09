@@ -36,6 +36,9 @@ export function groupLocalAgentThreads(runs: LocalAgentRunSummary[], archivedAtB
     const first = ordered[0]
     const last = ordered[ordered.length - 1]
     const activeRun = ordered.find((run) => run.status === 'running' || run.status === 'waiting-approval' || run.status === 'retrying')
+    // 排队中的轮次也算「当前这一轮」：手机上的运行卡片要从发出去的时刻开始计时，
+    // 而不是退回会话创建时间（续聊会话会算成几小时）。
+    const currentRun = activeRun ?? ordered.find((run) => run.status === 'queued')
     threads.push({
       id: threadId,
       projectId: last.projectId,
@@ -47,6 +50,7 @@ export function groupLocalAgentThreads(runs: LocalAgentRunSummary[], archivedAtB
       lastRunId: last.id,
       runCount: ordered.length,
       changeCount: ordered.reduce((sum, run) => sum + run.changeCount, 0),
+      activeRunStartedAt: currentRun?.startedAt ?? null,
       modelId: last.modelId,
       modelName: last.modelName,
       model: last.model,

@@ -15,7 +15,9 @@
     "baseUrl": ".",
     "paths": {
       "workbench-remote-protocol": ["../packages/remote-protocol/src/index.ts"],
-      "workbench-agent-ui": ["../packages/agent-ui/src/index.ts"]
+      "workbench-agent-ui": ["../packages/agent-ui/src/index.ts"],
+      "workbench-file-preview": ["../packages/file-preview/src/index.ts"],
+      "csstype": ["../node_modules/csstype"]
     }
   },
   "include": ["src", "vite.config.ts", "capacitor.config.ts"]

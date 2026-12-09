@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 import type { AppConfig } from '../../../../shared/types'
 import type { ApprovalService } from '../../approval/approval-service'
 import type { LocalAgentService } from '../../local-agent/agent-service'
+import type { FileSubscriptionService } from '../files/file-subscription-service'
 import type { GatewayEventBridge } from '../protocol/event-bridge'
 import type { CommandJournal } from './command-journal'
 
@@ -14,6 +15,8 @@ export type RemoteRouterDeps = {
   appVersion: string
   journal: CommandJournal
   bridge: GatewayEventBridge
+  /** 文件浏览的每连接订阅集合（docs/todo/27）。 */
+  files: FileSubscriptionService
   now?: () => number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }

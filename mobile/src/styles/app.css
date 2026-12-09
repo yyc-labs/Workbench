@@ -2,7 +2,9 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 @source "../../../packages/agent-ui/src";
+@source "../../../packages/file-preview/src";
 @import "../../../packages/agent-ui/src/agent-ui.css";
+@import "../../../packages/file-preview/src/file-preview.css";
 
 :root {
   --canvas: #f5f5f7;
@@ -196,6 +198,12 @@ body {
   background: #0a68d4;
 }
 
+/* 「正在运行」的绿点带呼吸光环，光环会向外扩 7px 吃掉普通间距；
+   这一行单独多留几像素，光环不再压到后面的文字。 */
+.section-label-run {
+  gap: 10px;
+}
+
 .btn {
   height: 34px;
   padding: 0 13px;
@@ -314,6 +322,13 @@ body {
 .chip-ok {
   background: var(--success-soft);
   color: var(--success);
+}
+
+/* 会话花费：金额要能被快速扫读，用等宽数字并且不抢主色（主色只留给项目/运行态）。 */
+.chip-spend {
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
 }
 
 .dot {
@@ -561,6 +576,11 @@ body {
   font-weight: 600;
   letter-spacing: 0.06em;
   color: var(--success);
+}
+
+/* 并行会话里可能有正在等审批的：同一条卡片里只换标签色，不动布局。 */
+.run-label-warn {
+  color: var(--warn);
 }
 
 .run-time {
@@ -1244,6 +1264,242 @@ body {
 
 .ap-actions .btn-ghost {
   margin-right: auto;
+}
+
+/* 提问卡：一次只放一题，左右滑动 / 箭头 / 圆点切题；最后一题之后是「补充」步骤。 */
+.ap-pager {
+  margin-top: 9px;
+  border-radius: 13px;
+  background: var(--sunken);
+  padding: 8px 10px 10px;
+  /* 横向手势归切题，纵向留给页面滚动。 */
+  touch-action: pan-y;
+}
+
+.ap-pager .ap-custom,
+.ap-pager .ap-note-field {
+  background: var(--surface);
+}
+
+.ap-pager-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.ap-pager-step {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ap-pager-dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* 圆点兼作跳题入口：实心长条=当前题，半透明=已答，空心=未答。 */
+.ap-dot {
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--line-2);
+  flex: none;
+  transition:
+    width 0.2s ease,
+    background 0.2s ease;
+}
+
+.ap-dot.done {
+  background: rgba(10, 132, 255, 0.38);
+}
+
+.ap-dot.on {
+  width: 16px;
+  background: var(--primary);
+}
+
+.ap-pager-nav {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.ap-pager-body {
+  min-height: 34px;
+  padding-top: 8px;
+}
+
+.ap-pager-body.next {
+  animation: ap-in-next 0.18s ease-out;
+}
+
+.ap-pager-body.prev {
+  animation: ap-in-prev 0.18s ease-out;
+}
+
+@keyframes ap-in-next {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+@keyframes ap-in-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ap-pager-body.next,
+  .ap-pager-body.prev {
+    animation: none;
+  }
+}
+
+.ap-question-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.ap-question-hint {
+  flex: none;
+  margin-top: 1px;
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.ap-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ap-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  color: var(--ink);
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.ap-option:active {
+  background: var(--sunken);
+}
+
+.ap-option.on {
+  border-color: rgba(10, 132, 255, 0.42);
+  background: var(--primary-soft);
+}
+
+.ap-option:disabled {
+  opacity: 0.5;
+}
+
+/* 单选画圆、多选画方：形状本身就是「能不能选多个」的提示。 */
+.ap-mark {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: transparent;
+}
+
+.ap-mark.square {
+  border-radius: 5px;
+}
+
+.ap-option.on .ap-mark {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+}
+
+.ap-option-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 与桌面提问面板一致：第一个选项是 Agent 的推荐项。 */
+.ap-option-tag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.ap-custom {
+  width: 100%;
+  height: 34px;
+  margin-top: 7px;
+  padding: 0 11px;
+  border-radius: 11px;
+  border: 1px solid var(--line-2);
+  background: var(--sunken);
+  font-size: 12px;
+  outline: none;
+}
+
+.ap-custom:focus {
+  border-color: var(--primary);
+  background: var(--surface);
+}
+
+.ap-note-field {
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--line-2);
+  background: var(--sunken);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+
+.ap-note-field:focus {
+  border-color: var(--primary);
+  background: var(--surface);
+}
+
+.ap-custom::placeholder,
+.ap-note-field::placeholder {
+  color: var(--ink-3);
 }
 
 .composer {
@@ -2463,6 +2719,11 @@ body {
   margin-right: 7px;
 }
 
+/* 老 WebView 没有 flex gap：运行态绿点的间距要和上面的 gap 版本一致，否则点会贴着文字。 */
+.no-flex-gap .section-label-run > .dot {
+  margin-right: 10px;
+}
+
 .no-flex-gap .btn > .i {
   margin-right: 5px;
 }
@@ -3022,4 +3283,117 @@ body {
 
 .no-flex-gap .btn > svg {
   margin-right: 5px;
+}
+
+/* ---------- 项目文件浏览（docs/todo/27） ---------- */
+
+.file-crumbs {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  padding: 2px 0;
+  scrollbar-width: none;
+}
+
+.file-crumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.file-crumb {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-crumb + .file-crumb::before {
+  content: '/';
+  color: var(--ink-3);
+  margin-right: 6px;
+}
+
+.file-crumb.active {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--sunken);
+}
+
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: 12px;
+}
+
+.file-row + .file-row {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+.file-row:active {
+  background: var(--sunken);
+}
+
+.file-icon {
+  display: inline-flex;
+  color: var(--ink-3);
+  flex: none;
+}
+
+.file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-name + svg {
+  color: var(--ink-3);
+  flex: none;
+}
+
+.file-empty {
+  padding: 18px 12px;
+  justify-content: center;
+}
+
+/* 预览层：整层只是共享预览面板的壳。
+   真正的滚动交给面板内部的 `.fpv-body`（唯一滚动容器），
+   否则整层滚动 + 代码块收缩会把长内容裁掉（旧实现的坑）。 */
+.file-preview-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  padding: max(10px, env(safe-area-inset-top)) 10px calc(10px + env(safe-area-inset-bottom));
+  background: var(--canvas);
+  overflow: hidden;
+  animation: sheet-in 0.18s ease-out;
+}
+
+.file-preview-sheet--panel .fpv-panel {
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
 }

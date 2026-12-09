@@ -1,5 +1,6 @@
 import { Check, Download, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { formatLocalAgentCost, type LocalAgentPricingCurrency, listLocalAgentPricingCurrencies, localAgentCostCurrencySymbol, localAgentPricingCurrencyForLocale } from '../../../shared/localAgent/pricing'
 import type { LocalAgentCompressionConfig, LocalAgentConfig, LocalAgentImportSource, LocalAgentModelConfig } from '../../../shared/localAgent/types'
 import {
   MAX_LOCAL_AGENT_CONTEXT_WINDOW,
@@ -28,7 +29,10 @@ import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
 import { LocalAgentArchivedThreads } from './LocalAgentArchivedThreads'
 import { LocalAgentBrowserSettings } from './LocalAgentBrowserSettings'
+import { LocalAgentPricingFields } from './LocalAgentPricingFields'
+import { LocalAgentSpendCard } from './LocalAgentSpendCard'
 import { LocalAgentStorageSettings } from './LocalAgentStorageSettings'
+import { createPricingDraft, type PricingDraft, pricingFromDraft } from './localAgentPricing'
 
 type ModelDraft = {
   id: string
@@ -44,12 +48,14 @@ type ModelDraft = {
   reasoningReplay: LocalAgentModelConfig['reasoningReplay']
   supportsVision: boolean
   contextWindow: string
+  /** 计费单价 + 峰谷时段；忙时三档全空表示该模型不计费。 */
+  pricing: PricingDraft
   enabled: boolean
   source: LocalAgentModelConfig['source']
   importedFrom?: string
 }
 
-function draftFromModel(model: LocalAgentModelConfig | null): ModelDraft {
+function draftFromModel(model: LocalAgentModelConfig | null, currency: LocalAgentPricingCurrency): ModelDraft {
   return {
     id: model?.id ?? `local-${Date.now()}`,
     name: model?.name ?? '',
@@ -64,6 +70,7 @@ function draftFromModel(model: LocalAgentModelConfig | null): ModelDraft {
     reasoningReplay: model?.reasoningReplay,
     supportsVision: model?.supportsVision === true,
     contextWindow: model?.contextWindow !== undefined ? String(model.contextWindow) : '',
+    pricing: createPricingDraft(model?.pricing, currency),
     enabled: model?.enabled !== false,
     source: model?.source ?? 'manual',
     importedFrom: model?.importedFrom,
@@ -95,13 +102,15 @@ function contextWindowToIndex(value: number): number {
 }
 
 export function SettingsLocalAgentPanel() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  // 界面显示币种跟随界面语言（中文=人民币，英文=美元）；编辑器默认先展示这套价。
+  const displayCurrency = localAgentPricingCurrencyForLocale(locale)
   const config = useAppStore((s) => s.localAgentConfig)
   const loadConfig = useAppStore((s) => s.loadLocalAgentConfig)
   const saveConfig = useAppStore((s) => s.saveLocalAgentConfig)
   const importModels = useAppStore((s) => s.importLocalAgentModels)
   const [editorOpen, setEditorOpen] = useState(false)
-  const [draft, setDraft] = useState<ModelDraft>(() => draftFromModel(null))
+  const [draft, setDraft] = useState<ModelDraft>(() => draftFromModel(null, displayCurrency))
   const [deleteTarget, setDeleteTarget] = useState<LocalAgentModelConfig | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [compressionThreshold, setCompressionThreshold] = useState(String(config.compression.thresholdPercent))
@@ -183,12 +192,12 @@ export function SettingsLocalAgentPanel() {
   )
 
   const openNew = () => {
-    setDraft(draftFromModel(null))
+    setDraft(draftFromModel(null, displayCurrency))
     setEditorOpen(true)
   }
 
   const openEdit = (model: LocalAgentModelConfig) => {
-    setDraft(draftFromModel(model))
+    setDraft(draftFromModel(model, displayCurrency))
     setEditorOpen(true)
   }
 
@@ -214,6 +223,7 @@ export function SettingsLocalAgentPanel() {
       reasoningReplay: draft.protocol === 'openai_chat' ? draft.reasoningReplay : undefined,
       supportsVision: draft.supportsVision,
       contextWindow: draft.contextWindow.trim() && Number.isFinite(contextWindow) ? Math.min(MAX_LOCAL_AGENT_CONTEXT_WINDOW, Math.max(MIN_LOCAL_AGENT_CONTEXT_WINDOW, Math.trunc(contextWindow))) : undefined,
+      pricing: pricingFromDraft(draft.pricing),
       enabled: draft.enabled,
       source: draft.source,
       importedFrom: draft.importedFrom,
@@ -376,6 +386,9 @@ export function SettingsLocalAgentPanel() {
   const renderModelCard = (model: LocalAgentModelConfig) => {
     const active = config.activeModelId === model.id
     const enabled = model.enabled !== false
+    // 卡片上只展示一套价：界面语言对应的那套；这套没填就退回另一套，不至于什么都不显示。
+    const badgeCurrency = model.pricing && !model.pricing.rates[displayCurrency] ? (listLocalAgentPricingCurrencies(model.pricing)[0] ?? displayCurrency) : displayCurrency
+    const badge = { currency: badgeCurrency, tier: model.pricing?.rates[badgeCurrency] }
     return (
       <div key={model.id} className={`flex flex-wrap items-center gap-3 rounded-[18px] border px-4 py-3 ${active ? 'border-[color:var(--color-primary)]/30 bg-[color:var(--color-card)]' : 'border-[color:var(--color-border)] bg-[color:var(--color-card)]/50'}`}>
         <div className="min-w-0 flex-1">
@@ -383,6 +396,14 @@ export function SettingsLocalAgentPanel() {
             <span className="truncate text-sm font-medium text-[color:var(--color-foreground)]">{model.name || model.model || model.id}</span>
             <span className="rounded-full bg-[color:var(--color-accent)] px-1.5 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{model.protocol}</span>
             {model.source && model.source !== 'manual' ? <span className="rounded-full bg-[color:var(--color-primary)]/10 px-1.5 py-0.5 text-[10px] text-[color:var(--color-primary)]">{model.source === 'import-gateway' ? 'gateway' : 'ai-commit'}</span> : null}
+            {badge.tier ? (
+              <span className="rounded-full bg-[color:var(--color-accent)] px-1.5 py-0.5 text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">
+                {t('localAgent.settings.priceBadge', {
+                  peak: `${localAgentCostCurrencySymbol(badge.currency)}${String(badge.tier.peak.input)}`,
+                  offPeak: badge.tier.offPeak ? formatLocalAgentCost(badge.tier.offPeak.input, badge.currency) : t('localAgent.settings.priceBadgeFlat'),
+                })}
+              </span>
+            ) : null}
             {active ? <span className="rounded-full bg-[color:var(--color-success)]/15 px-1.5 py-0.5 text-[10px] text-[color:var(--color-success)]">{t('localAgent.settings.active')}</span> : null}
             {!enabled ? <span className="rounded-full bg-[color:var(--color-accent)] px-1.5 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.disabled')}</span> : null}
           </div>
@@ -910,6 +931,8 @@ export function SettingsLocalAgentPanel() {
 
       <LocalAgentBrowserSettings config={config} onPersist={persist} />
 
+      <LocalAgentSpendCard />
+
       <LocalAgentArchivedThreads />
 
       <LocalAgentStorageSettings config={config} onPersist={persist} />
@@ -1023,6 +1046,9 @@ export function SettingsLocalAgentPanel() {
                 <span className="text-[10px] font-normal leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.supportsVisionHint')}</span>
               </label>
             </div>
+          </div>
+          <div className="mt-5">
+            <LocalAgentPricingFields draft={draft.pricing} onChange={(pricing) => setDraft({ ...draft, pricing })} />
           </div>
           <div className="mt-5 flex justify-end gap-2">
             <button type="button" className="quiet-control inline-flex h-9 items-center rounded-full px-4 text-sm font-medium" onClick={() => setEditorOpen(false)}>

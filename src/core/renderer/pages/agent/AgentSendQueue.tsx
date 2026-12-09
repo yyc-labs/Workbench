@@ -11,6 +11,7 @@ import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
 import { isProjectPathDragActive, PROJECT_PATH_DRAG_MIME, readProjectPathsFromDataTransfer } from '../code/code.treeDrag'
 import { MAX_AGENT_FILES, prepareAttachedPaths, resolveProjectDragPaths } from './agentFiles'
 import { compressImageForAgent, imageFilesFromDataTransfer } from './agentImage'
+import { isAgentQueueItemUnconfirmed } from '../../lib/agentSendQueueState'
 
 /** 队列项编辑保存的补丁：附件数组缺省即清空。 */
 export type AgentQueuedMessageEditPatch = {
@@ -24,10 +25,14 @@ type AgentSendQueueProps = {
   /** 当前项目路径：拖入文件/项目树引用时据此算相对路径。 */
   projectPath?: string | null
   active: boolean
+  /** 输入框是否彻底为空（正文 / 图片 / 文件 / 上下文备注都没有）：空输入框 + 单条队列时，编辑直接回填。 */
+  composerEmpty?: boolean
   onSendNow?: (id: string) => void
   onRemove?: (id: string) => void
   onRetry?: (id: string) => void
   onEdit?: (id: string, patch: AgentQueuedMessageEditPatch) => void
+  /** 把这条排队内容整个收回输入框（连同附件/文件），不再进入卡片内编辑。 */
+  onEditToComposer?: (id: string) => void
   onMove?: (fromId: string, toId: string) => void
 }
 
@@ -59,7 +64,7 @@ function QueuePromptLine({ text }: { text: string }) {
 }
 
 /** 输入框上方的排队消息卡：消息内容即主体，动作常显；整行可点收起/展开，折叠开关在卡片顶部居中。 */
-export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove, onRetry, onEdit, onMove }: AgentSendQueueProps) {
+export function AgentSendQueue({ items, projectPath, active, composerEmpty = false, onSendNow, onRemove, onRetry, onEdit, onEditToComposer, onMove }: AgentSendQueueProps) {
   const { t } = useI18n()
   const maxImages = useAppStore((s) => s.localAgentConfig.maxImagesPerMessage)
   const [collapsed, setCollapsed] = useState(false)
@@ -103,7 +108,13 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
 
   const anySending = items.some((item) => item.sending)
   const visibleItems = collapsed ? items.slice(0, 1) : items
+  // 队列只剩这一条、输入框又是空的：编辑没有需要合并的草稿，直接收回输入框更顺。
+  const editToComposerActive = Boolean(onEditToComposer) && composerEmpty && items.length === 1
   const startEdit = (item: LocalAgentQueuedMessage) => {
+    if (editToComposerActive && onEditToComposer) {
+      onEditToComposer(item.id)
+      return
+    }
     setEditingId(item.id)
     setEditingText(item.prompt)
     setEditingAttachments(item.attachments ?? [])
@@ -436,7 +447,12 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
                             ))}
                           </div>
                         ) : null}
-                        {item.error ? <div className="mt-0.5 text-[10px] leading-4 text-[color:var(--color-destructive)]">{t('localAgent.sendQueue.failed', { error: item.error })}</div> : null}
+                        {item.error ? (
+                          <div className="mt-0.5 text-[10px] leading-4 text-[color:var(--color-destructive)]">
+                            {/* 「已受理未确认」不是发送失败：worker 可能稍后才把这条写进对话，提示成重试/移出即可。 */}
+                            {isAgentQueueItemUnconfirmed(item) ? t('localAgent.sendQueue.injectUnconfirmed') : t('localAgent.sendQueue.failed', { error: item.error })}
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-0.5">
@@ -466,12 +482,12 @@ export function AgentSendQueue({ items, projectPath, active, onSendNow, onRemove
                             </Tooltip>
                           ) : null}
                           {onEdit ? (
-                            <Tooltip content={t('localAgent.sendQueue.edit')} delayMs={120} interactive={false}>
+                            <Tooltip content={t(editToComposerActive ? 'localAgent.sendQueue.editToComposer' : 'localAgent.sendQueue.edit')} delayMs={120} interactive={false}>
                               <button
                                 type="button"
                                 className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
                                 onClick={() => startEdit(item)}
-                                aria-label={t('localAgent.sendQueue.edit')}
+                                aria-label={t(editToComposerActive ? 'localAgent.sendQueue.editToComposer' : 'localAgent.sendQueue.edit')}
                               >
                                 <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} />
                               </button>

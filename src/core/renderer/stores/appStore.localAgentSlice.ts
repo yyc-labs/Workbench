@@ -103,6 +103,45 @@ function scheduleThreadRefresh(refresh: () => void): void {
   }, THREAD_REFRESH_DEBOUNCE_MS)
 }
 
+/**
+ * 由远程设备（手机配对连接）或另一个窗口发起的 run 不经过本窗口的 startLocalAgentRun，
+ * 渲染层手里没有它的轮次；applyLocalAgentEvent 只按 runId 打补丁，未知 run 的状态事件会被整条丢掉，
+ * 页面于是停在上一轮的非运行态——状态环不转、停止按钮不出现、点停止也没反应，
+ * 直到用户在本窗口再发一条消息（startLocalAgentRun 会重拉会话）才恢复。
+ * 收到「本地还没接上的 run」的进行中状态时，补拉运行列表和正在看的会话。
+ */
+const EXTERNAL_RUN_SYNC_INTERVAL_MS = 1500
+const EXTERNAL_RUN_SYNC_TRACK_LIMIT = 200
+const externalRunSyncAt = new Map<string, number>()
+
+function syncExternalRun(get: () => AppState, event: Extract<LocalAgentRunEvent, { kind: 'status' }>): void {
+  // 终态不必再接：本地没有这一轮就没有要收尾的卡片，正文留给下次打开会话时读取。
+  if (isFinalStatus(event.status)) return
+  const state = get()
+  const threadId = event.threadId ?? event.runId
+  const knownInRuns = state.localAgentRuns.some((run) => run.id === event.runId) || (state.localAgentRunsByProjectId[event.projectId] ?? []).some((run) => run.id === event.runId)
+  const knownInTurns = state.localAgentThreadTurns.some((turn) => turn.summary.id === event.runId)
+  // 两份状态各自看：运行列表可能被刷新过而会话正文没跟上（反过来也一样），两处都要接上。
+  const needsRuns = !knownInRuns
+  const needsThread = !knownInTurns && state.localAgentThreadKey === localAgentThreadKey(event.projectId, threadId)
+  if (!needsRuns && !needsThread) return
+  const now = Date.now()
+  const last = externalRunSyncAt.get(event.runId)
+  // 状态事件每步一次、很密；按 run 限流，等磁盘上真的出现这一轮时自然接上。
+  if (last !== undefined && now - last < EXTERNAL_RUN_SYNC_INTERVAL_MS) return
+  externalRunSyncAt.set(event.runId, now)
+  if (externalRunSyncAt.size > EXTERNAL_RUN_SYNC_TRACK_LIMIT) {
+    for (const [runId, at] of externalRunSyncAt) {
+      if (now - at > EXTERNAL_RUN_SYNC_INTERVAL_MS * 10) externalRunSyncAt.delete(runId)
+    }
+  }
+  if (needsRuns) void state.loadLocalAgentRuns(event.projectId).catch(() => undefined)
+  if (!needsThread) return
+  // 正在看的会话若已有活跃轮次就不重拉：磁盘快照会盖掉正在增长的内容。
+  if (state.localAgentThreadTurns.some((turn) => isActiveStatus(turn.summary.status))) return
+  void state.loadLocalAgentThread(event.projectId, threadId).catch(() => undefined)
+}
+
 function patchSummary(summary: LocalAgentRunSummary, patch: Partial<LocalAgentRunSummary>): LocalAgentRunSummary {
   return { ...summary, ...patch }
 }
@@ -115,6 +154,13 @@ function patchRunList(list: LocalAgentRunSummary[], runId: string, patch: Partia
     return patchSummary(summary, patch)
   })
   return changed ? next : list
+}
+
+/** 运行列表按开始时间倒序截断；同一轮被重复广播（发起窗口 + 其它窗口）时只替换摘要，不重复入列。 */
+function upsertRunSummary(list: LocalAgentRunSummary[], summary: LocalAgentRunSummary): LocalAgentRunSummary[] {
+  const exists = list.some((run) => run.id === summary.id)
+  const merged = exists ? list.map((run) => (run.id === summary.id ? { ...run, ...summary } : run)) : [summary, ...list]
+  return capRunList(merged.sort((a, b) => b.startedAt - a.startedAt))
 }
 
 function mergeProjectRuns(allRuns: LocalAgentRunSummary[], projectId: string, projectRuns: LocalAgentRunSummary[]): LocalAgentRunSummary[] {
@@ -130,6 +176,13 @@ function patchThreadTurns(turns: LocalAgentRunDetail[], runId: string, patch: Pa
     return { ...turn, summary: patchSummary(turn.summary, patch) }
   })
   return changed ? next : turns
+}
+
+/** 会话里还没有这一轮时补一个只有摘要的空轮（正文随后由 message / message-delta 事件填入）；已有则只更新摘要。 */
+function upsertThreadTurn(turns: LocalAgentRunDetail[], summary: LocalAgentRunSummary): LocalAgentRunDetail[] {
+  if (turns.some((turn) => turn.summary.id === summary.id)) return patchThreadTurns(turns, summary.id, summary)
+  const next = [...turns, { summary, messages: [], changes: [], journal: [] }]
+  return capThreadTurns(next.sort((a, b) => a.summary.startedAt - b.summary.startedAt))
 }
 
 function upsertThreadMessage(turns: LocalAgentRunDetail[], runId: string, message: LocalAgentRunDetail['messages'][number]): LocalAgentRunDetail[] {
@@ -491,9 +544,25 @@ export const createLocalAgentSlice: StateCreator<AppState, [], [], LocalAgentSli
         })
       }
     }
+    // 远程（手机）/另一窗口发起的 run：先把这一轮接进本地状态，下面的补丁才不会全落在未知 runId 上。
+    if (event.kind === 'status') syncExternalRun(get, event)
     set((state) => {
       const threadProjectId = state.localAgentThreadTurns[0]?.summary.projectId ?? null
       const threadMatches = threadProjectId === event.projectId
+
+      if (event.kind === 'run-started') {
+        // 远程设备（手机）或另一个窗口发起的 run：主进程把已落盘的摘要广播过来，这里原地补出这一轮，
+        // 不做磁盘读取；正文由随后的 message / message-delta 事件按 runId 填进来。
+        const sameThread = state.localAgentThreadKey === localAgentThreadKey(event.projectId, event.threadId)
+        return {
+          localAgentRuns: upsertRunSummary(state.localAgentRuns, event.summary),
+          localAgentRunsByProjectId: {
+            ...state.localAgentRunsByProjectId,
+            [event.projectId]: upsertRunSummary(state.localAgentRunsByProjectId[event.projectId] ?? [], event.summary),
+          },
+          localAgentThreadTurns: sameThread ? upsertThreadTurn(state.localAgentThreadTurns, event.summary) : state.localAgentThreadTurns,
+        }
+      }
 
       if (event.kind === 'compress-progress') {
         return { localAgentCompressProgress: { projectId: event.projectId, threadId: event.threadId, content: event.content } }

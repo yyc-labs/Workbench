@@ -1,5 +1,6 @@
 import { type PairingPayload, parsePairingPayload, type RemoteEvent } from 'workbench-remote-protocol'
 import { create } from 'zustand'
+import { formatSpend, type RunAnchor, statusLabel } from '../lib/format'
 import { createUuid } from '../lib/uuid'
 import { createLocalStore } from '../services/local-store'
 import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, StoreStats } from '../services/local-store/types'
@@ -16,11 +17,15 @@ export type RemoteThread = {
   createdAt?: number
   updatedAt: number
   lastRunId?: string
+  /** 当前活跃 run 的开始时间（电脑时钟）；没有活跃 run 时为 null。 */
+  activeRunStartedAt?: number | null
   runCount?: number
   changeCount?: number
   modelName?: string
   archivedAt?: number | null
   pendingApprovalCount?: number
+  /** 该会话累计估算花费（电脑端算好下发）：按币种分开，缺省 = 电脑上没配那个币种的价。 */
+  spend?: { CNY?: number; USD?: number }
 }
 
 export type RemoteProject = {
@@ -47,6 +52,8 @@ export type ApprovalContextView = {
   threadId?: string
   fileOperation?: 'write' | 'delete'
   permanent?: boolean
+  /** 这条审批由子 Agent 发起时带上下发；手机只用来标注来源。 */
+  subagent?: { callId: string; goal: string; depth: number }
 }
 
 export type ApprovalView = {
@@ -82,6 +89,16 @@ export type ChatMessage = {
   createdAt: number
 }
 
+/**
+ * 一段流式增量（打字过程）。`runId` 是归属信息：手机上可能同时在跑多个会话，
+ * 渲染侧必须据此只显示当前会话的增量，否则别的会话的打字内容会串进当前窗口。
+ */
+export type StreamDelta = {
+  runId: string
+  content: string
+  reasoning?: string
+}
+
 export type PairingView = {
   requestId: string
   code: string
@@ -109,9 +126,11 @@ type AppState = {
   approvals: ApprovalView[]
   resolvedApprovals: ResolvedApproval[]
   messagesByThread: Record<string, ChatMessage[]>
-  deltas: Record<string, { content: string; reasoning?: string }>
+  deltas: Record<string, StreamDelta>
   runThread: Record<string, string>
   activeRunByThread: Record<string, string>
+  /** 手机上亲眼看到的一轮 run 的计时基准（见 format.runElapsedMs）；终态即清掉。 */
+  runAnchors: Record<string, RunAnchor>
   lastSeq: number
   syncBusy: boolean
   notice: string
@@ -251,6 +270,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     deltas: {},
     runThread: {},
     activeRunByThread: {},
+    runAnchors: {},
     lastSeq: 0,
     syncBusy: false,
     notice: '',
@@ -476,9 +496,13 @@ export const useAppStore = create<AppState>()((set, get) => {
             createdAt: Date.now(),
           }
           mergeMessages(set, get, result.threadId, [echo])
+          const sentAt = Date.now()
           set((state) => ({
             runThread: { ...state.runThread, [result.runId as string]: result.threadId as string },
             activeRunByThread: { ...state.activeRunByThread, [result.threadId as string]: result.runId as string },
+            // 这一轮是自己在手机上发起的：当场记下开始时间，运行卡片的计时从发送那一刻开始跑，
+            // 不必等主机的下一条状态事件。
+            runAnchors: { ...state.runAnchors, [result.threadId as string]: { runId: result.runId as string, startedAt: sentAt, seenAt: sentAt } },
           }))
           return result.threadId
         } catch (error) {
@@ -537,7 +561,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       clearAllCache: async () => {
         if (!store) return
         await store.clearAll()
-        set({ messagesByThread: {}, threads: [], deltas: {}, projects: [], projectFolders: [], projectTags: [], projectsLoaded: false, stats: await store.stats() })
+        set({ messagesByThread: {}, threads: [], deltas: {}, runAnchors: {}, projects: [], projectFolders: [], projectTags: [], projectsLoaded: false, stats: await store.stats() })
         set({ stats: await store.stats() })
       },
 
@@ -560,6 +584,18 @@ export const useAppStore = create<AppState>()((set, get) => {
   }
 })
 
+/**
+ * 文件浏览页需要直接用连接与本地库（它的缓存与消息缓存完全独立，没必要塞进全局 store）。
+ * 两个访问器都只在 `init()` 之后可用；页面渲染总在 init 之后。
+ */
+export function getRemoteClientInstance(): RemoteClient {
+  return client
+}
+
+export function getLocalStoreInstance(): LocalStore {
+  if (!store) throw new Error('Local store is not ready.')
+  return store
+}
 type MessageWire = {
   id: string
   role: string
@@ -691,6 +727,7 @@ function cachedThreadToRemote(thread: CachedThread): RemoteThread {
     status: thread.status,
     updatedAt: thread.updatedAt,
     archivedAt: thread.archivedAt,
+    ...(thread.spend ? { spend: thread.spend } : {}),
   }
 }
 
@@ -702,6 +739,7 @@ function remoteThreadToCached(thread: RemoteThread): CachedThread {
     status: thread.status,
     archivedAt: thread.archivedAt ?? null,
     updatedAt: thread.updatedAt,
+    ...(thread.spend ? { spend: thread.spend } : {}),
   }
 }
 
@@ -880,16 +918,38 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       const threadId = typeof data.threadId === 'string' ? data.threadId : state.runThread[runId]
       if (!threadId) return
       const status = String(data.status ?? '')
+      const active = isActiveStatus(status)
+      const rawStartedAt = Number(data.startedAt ?? 0)
+      const startedAt = Number.isFinite(rawStartedAt) && rawStartedAt > 0 ? rawStartedAt : 0
+      const now = Date.now()
+      // 同一轮的多次状态更新沿用同一个基准，换了一轮才重记：手机上的耗时只增不减，不会跳回 0。
+      const previousAnchor = state.runAnchors[threadId]
+      const anchor: RunAnchor = previousAnchor && previousAnchor.runId === runId ? previousAnchor : { runId, startedAt: startedAt || now, seenAt: now }
       setThreadMapping(runId, threadId)
       set({
         threads: updateThread(state.threads, projectId, threadId, (thread) => ({
           ...thread,
           status,
-          updatedAt: Date.now(),
+          updatedAt: now,
           lastRunId: runId,
+          // 终态清掉：运行卡片消失后不该再残留上一轮的开始时间。
+          activeRunStartedAt: active ? startedAt || (thread.activeRunStartedAt ?? null) : null,
         })),
-        activeRunByThread: isActiveStatus(status) ? { ...state.activeRunByThread, [threadId]: runId } : omitKey(state.activeRunByThread, threadId),
+        activeRunByThread: active ? { ...state.activeRunByThread, [threadId]: runId } : omitKey(state.activeRunByThread, threadId),
+        runAnchors: active ? { ...state.runAnchors, [threadId]: anchor } : omitKey(state.runAnchors, threadId),
+        // 终态后这一轮的正文已经由 message 事件落库；残留的流式碎片留在内存里只会变成关不掉的「幽灵打字」。
+        ...(TERMINAL_RUN_STATUSES.has(status) ? { deltas: withoutRunDeltas(state.deltas, runId) } : {}),
       })
+      if (!TERMINAL_RUN_STATUSES.has(status)) return
+      // 收尾「推送」：这一轮结束后把花费一起报出来（手机不连桌面时也算不了钱，所以金额由桌面算好）。
+      // 先拉一次摘要拿到最新花费，再弹提示；拉不到就只报状态，不让提示卡掉。
+      const title = state.threads.find((thread) => thread.projectId === projectId && thread.id === threadId)?.title ?? ''
+      void (async () => {
+        await refreshThreadSpends(projectId, set, get)
+        const latest = get().threads.find((thread) => thread.projectId === projectId && thread.id === threadId)
+        const amount = formatSpend(latest?.spend)
+        set({ notice: `「${title || '会话'}」${statusLabel(status)}${amount ? ` · ${amount}` : ''}` })
+      })()
       return
     }
     case 'agent.message': {
@@ -918,11 +978,14 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
     }
     case 'agent.message-delta': {
       const messageId = String(data.messageId ?? '')
-      if (!messageId) return
+      const runId = String(data.runId ?? '')
+      // 拿不到 runId 就分不清这段流式属于哪个会话：宁可丢一段增量，也不让它串到当前打开的会话里。
+      if (!messageId || !runId) return
       set({
         deltas: {
           ...state.deltas,
           [messageId]: {
+            runId,
             content: String(data.content ?? ''),
             reasoning: typeof data.reasoning === 'string' ? data.reasoning : undefined,
           },
@@ -987,6 +1050,55 @@ function isActiveStatus(status: string): boolean {
   return status === 'running' || status === 'waiting-approval' || status === 'retrying' || status === 'queued'
 }
 
+const TERMINAL_RUN_STATUSES = new Set(['success', 'failed', 'cancelled', 'undone', 'stalled'])
+
+/** 丢掉某一轮留下的流式碎片；没有命中时返回原对象，避免无意义的状态更新。 */
+function withoutRunDeltas(deltas: Record<string, StreamDelta>, runId: string): Record<string, StreamDelta> {
+  const entries = Object.entries(deltas).filter(([, delta]) => delta.runId !== runId)
+  if (entries.length === Object.keys(deltas).length) return deltas
+  return Object.fromEntries(entries)
+}
+
+/**
+ * 运行结束后轻量重拉该项目的会话摘要：只为了拿到最新的估算花费（¥/$）与计数。
+ * 只合并花费与计数，状态和时间线仍以本地事件流为准，避免旧摘要把状态倒回去。
+ * 合并结果同时回写本地缓存：离线时卡片上的金额就是上次同步到的那一份。
+ */
+async function refreshThreadSpends(projectId: string, set: (partial: Partial<AppState>) => void, get: () => AppState): Promise<void> {
+  if (get().status.status !== 'ready') return
+  try {
+    const page = (await client.request('agent.threads.list', { projectIds: [projectId], limit: THREADS_PAGE_SIZE })) as ThreadsPage
+    const fresh = page.threads ?? []
+    if (fresh.length === 0) return
+    const byKey = new Map(fresh.map((thread) => [`${thread.projectId}\u0000${thread.id}`, thread]))
+    const touched: RemoteThread[] = []
+    const merged = get().threads.map((thread) => {
+      const key = `${thread.projectId}\u0000${thread.id}`
+      const next = byKey.get(key)
+      if (!next) return thread
+      byKey.delete(key)
+      const patched = {
+        ...thread,
+        ...(next.spend ? { spend: next.spend } : {}),
+        ...(next.pendingApprovalCount === undefined ? {} : { pendingApprovalCount: next.pendingApprovalCount }),
+        ...(next.runCount === undefined ? {} : { runCount: next.runCount }),
+        ...(next.changeCount === undefined ? {} : { changeCount: next.changeCount }),
+      }
+      touched.push(patched)
+      return patched
+    })
+    // 本地目录里还没有的会话（刚在电脑上新建的第一轮）直接补进来。
+    for (const thread of byKey.values()) {
+      merged.push(thread)
+      touched.push(thread)
+    }
+    set({ threads: sortThreads(merged) })
+    if (store && touched.length > 0) await store.upsertThreads(touched.map(remoteThreadToCached)).catch(() => undefined)
+  } catch {
+    // 拿不到花费不影响完成提示；下一次 refreshAll 会把金额补上。
+  }
+}
+
 function updateThread(threads: RemoteThread[], projectId: string, threadId: string, update: (thread: RemoteThread) => RemoteThread): RemoteThread[] {
   let found = false
   const next = threads.map((thread) => {
@@ -995,13 +1107,17 @@ function updateThread(threads: RemoteThread[], projectId: string, threadId: stri
     return update(thread)
   })
   if (!found) {
+    // 目录还没刷新就先来了状态事件：这里补的 createdAt 是这条会话第一次被看到的时间，
+    // 之后只被更新 status/updatedAt，所以界面上的「正在运行」排序与计时不会来回跳。
+    const now = Date.now()
     next.unshift(
       update({
         id: threadId,
         projectId,
         title: '',
         status: 'running',
-        updatedAt: Date.now(),
+        createdAt: now,
+        updatedAt: now,
       }),
     )
   }

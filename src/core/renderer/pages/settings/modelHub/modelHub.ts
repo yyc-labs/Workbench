@@ -244,6 +244,8 @@ export function upsertLocalAgentModel(localAgent: LocalAgentConfig, draft: HubDr
     maxTokens: existing?.maxTokens,
     extendedThinking: existing?.extendedThinking,
     contextWindow: existing?.contextWindow,
+    // 计费参数只在「本地 Agent」的模型编辑里维护，模型中心改写连接信息时不能把它清掉。
+    pricing: existing?.pricing,
     source: existing?.source ?? 'manual',
     importedFrom: existing?.importedFrom,
     enabled: existing?.enabled !== false,

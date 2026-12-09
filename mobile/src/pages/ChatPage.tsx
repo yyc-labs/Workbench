@@ -5,7 +5,7 @@ import { Conversation } from '../components/Conversation'
 import { ArrowLeftIcon, RefreshIcon, SendIcon, StopIcon } from '../components/icons'
 import { NoticeBanner, useNotice } from '../components/NoticeBanner'
 import { StopRunSheet } from '../components/StopRunSheet'
-import { isActiveStatus, statusLabel } from '../lib/format'
+import { formatSpend, isActiveStatus, statusLabel } from '../lib/format'
 import { useAppStore } from '../state/appStore'
 
 export function ChatPage() {
@@ -34,6 +34,8 @@ export function ChatPage() {
 
   const thread = threads.find((item) => item.projectId === projectId && item.id === threadId)
   const project = projects.find((item) => item.id === projectId)
+  // 本会话累计花费：电脑端按模型单价与忙时/闲时算好后下发，手机只负责展示。
+  const spendLabel = formatSpend(thread?.spend)
 
   // 未连接时 openThread 只回放本地缓存；连上后 status 变化会再触发一次按需拉取。
   useEffect(() => {
@@ -50,15 +52,6 @@ export function ChatPage() {
     return () => element.removeEventListener('scroll', handleScroll)
   }, [])
 
-  // 依赖流式文本长度而不是 deltas 对象本身：store 每次更新都会换新对象，否则会反复把页面拉到底。
-  const streamedLength = useMemo(() => Object.values(deltas).reduce((sum, delta) => sum + delta.content.length + (delta.reasoning?.length ?? 0), 0), [deltas])
-
-  useEffect(() => {
-    const element = scrollRef.current
-    if (!element || !stickToBottomRef.current) return
-    element.scrollTo({ top: element.scrollHeight })
-  }, [messages.length, streamedLength, approvals.length])
-
   const threadRunIds = useMemo(() => {
     const ids = new Set(messages.map((message) => message.runId))
     for (const [runId, mappedThread] of Object.entries(runThread)) {
@@ -66,6 +59,25 @@ export function ChatPage() {
     }
     return ids
   }, [messages, runThread, threadId])
+
+  /**
+   * 只把本会话的流式增量交给对话正文：手机同时间可能还在旁观别的会话（用户在别的页面），
+   * 那些 delta 属于别的 runId，不能拼进当前窗口。
+   */
+  const threadDeltas = useMemo(() => {
+    const entries = Object.entries(deltas)
+    const scoped = entries.filter(([, delta]) => threadRunIds.has(delta.runId))
+    return scoped.length === entries.length ? deltas : Object.fromEntries(scoped)
+  }, [deltas, threadRunIds])
+
+  // 依赖流式文本长度而不是 deltas 对象本身：store 每次更新都会换新对象，否则会反复把页面拉到底。
+  const streamedLength = useMemo(() => Object.values(threadDeltas).reduce((sum, delta) => sum + delta.content.length + (delta.reasoning?.length ?? 0), 0), [threadDeltas])
+
+  useEffect(() => {
+    const element = scrollRef.current
+    if (!element || !stickToBottomRef.current) return
+    element.scrollTo({ top: element.scrollHeight })
+  }, [messages.length, streamedLength, approvals.length])
 
   const threadApprovals = approvals.filter((approval) => approval.context?.threadId === threadId || (approval.context?.runId ? threadRunIds.has(approval.context.runId) : false))
 
@@ -110,6 +122,7 @@ export function ChatPage() {
           <b>{thread?.title || '会话'}</b>
           <span>
             {project?.name ?? projectId.slice(0, 6)} · {statusLabel(thread?.status ?? '')}
+            {spendLabel ? ` · ${spendLabel}` : ''}
           </span>
         </div>
         <button type="button" className="icon-btn" aria-label="刷新" onClick={() => void actions.openThread(projectId, threadId)}>
@@ -127,7 +140,7 @@ export function ChatPage() {
 
       <div className="chat-scroll" ref={scrollRef}>
         {messages.length > 0 ? <div className="day">今天</div> : null}
-        <Conversation messages={messages} deltas={deltas} activeRunId={activeRunId} />
+        <Conversation messages={messages} deltas={threadDeltas} activeRunId={activeRunId} />
         {threadApprovals.map((approval) => (
           <ApprovalCard
             key={approval.id}

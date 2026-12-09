@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeftIcon, DatabaseIcon, TrashIcon } from '../components/icons'
+import { ArrowLeftIcon, DatabaseIcon, FolderIcon, TrashIcon } from '../components/icons'
 import { Sheet } from '../components/Sheet'
 import { formatBytes, formatRelative } from '../lib/format'
-import { useAppStore } from '../state/appStore'
+import type { FileCacheStats } from '../services/local-store/types'
+import { getLocalStoreInstance, useAppStore } from '../state/appStore'
 
 export function LocalDataPage() {
   const navigate = useNavigate()
@@ -12,9 +13,20 @@ export function LocalDataPage() {
   const cacheBusy = useAppStore((state) => state.cacheBusy)
   const actions = useAppStore((state) => state.actions)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [fileStats, setFileStats] = useState<FileCacheStats | null>(null)
+  const [fileBusy, setFileBusy] = useState(false)
+
+  const loadFileStats = async () => {
+    try {
+      setFileStats(await getLocalStoreInstance().fileCacheStats())
+    } catch {
+      setFileStats(null)
+    }
+  }
 
   useEffect(() => {
     void actions.refreshStats()
+    void loadFileStats()
   }, [actions])
 
   const logicalBytes = stats.pageCount * stats.pageSize
@@ -70,6 +82,52 @@ export function LocalDataPage() {
             {cacheBusy ? '正在压缩…' : '压缩存储'}
           </button>
         </div>
+
+        <div className="section-label" style={{ marginTop: 16 }}>
+          <span className="sec-dot" />
+          文件缓存
+        </div>
+        <div className="card pad-card" style={{ marginTop: 8 }}>
+          <div className="row row-lg" style={{ gap: 10 }}>
+            <span className="sec-ic">
+              <FolderIcon size={17} />
+            </span>
+            <div>
+              <div className="card-title">浏览过的目录与文件</div>
+              <div className="card-sub">只用于离线查看；电脑上的文件不会因为清理而变动。</div>
+            </div>
+          </div>
+          <div className="stat-row" style={{ gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+            <div>
+              <b>{fileStats?.dirs ?? 0}</b>
+              <span>目录</span>
+            </div>
+            <div>
+              <b>{fileStats?.files ?? 0}</b>
+              <span>文件正文</span>
+            </div>
+            <div>
+              <b>{formatBytes(fileStats?.bytes ?? 0)}</b>
+              <span>占用</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-quiet"
+            style={{ marginTop: 12 }}
+            disabled={fileBusy || (fileStats?.projects ?? 0) === 0}
+            onClick={() => {
+              setFileBusy(true)
+              void getLocalStoreInstance()
+                .clearFileCache()
+                .then(loadFileStats)
+                .finally(() => setFileBusy(false))
+            }}
+          >
+            {fileBusy ? '正在清理…' : '清空文件缓存'}
+          </button>
+        </div>
+        <p className="tiny-note">只清手机上的文件列表与预览内容，电脑上的文件不受影响；下次打开会重新拉取。</p>
 
         <div className="section-label" style={{ marginTop: 16 }}>
           <span className="sec-dot" />

@@ -1,4 +1,5 @@
-import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, ProjectCatalogs, StoreStats, StreamState, SyncState } from './types'
+import type { CachedFilesProject, CachedMessage, CachedProject, CachedRun, CachedThread, FileCacheStats, LocalStore, ProjectCatalogs, StoreStats, StreamState, SyncState } from './types'
+import { summarizeFileCache } from './types'
 
 const PREFIX = 'workbenchRemote.cache.'
 const PROJECTS_KEY = `${PREFIX}projects`
@@ -8,6 +9,7 @@ const RUNS_KEY = `${PREFIX}runs`
 const MESSAGES_KEY = `${PREFIX}messages`
 const SYNC_KEY = `${PREFIX}sync`
 const STREAM_KEY = `${PREFIX}stream`
+const FILES_PREFIX = `${PREFIX}files.`
 
 type Snapshot = {
   threads: Record<string, CachedThread>
@@ -183,6 +185,40 @@ export class LocalStorageStore implements LocalStore {
   async compact(): Promise<void> {
     // localStorage 没有 VACUUM 语义；重写一次即可去掉被替换的旧条目。
     this.writeAll(this.readAll())
+  }
+
+  async getFileCache(projectId: string): Promise<CachedFilesProject> {
+    const value = read<Partial<CachedFilesProject>>(`${FILES_PREFIX}${projectId}`, {})
+    return {
+      dirs: value.dirs && typeof value.dirs === 'object' ? value.dirs : {},
+      files: value.files && typeof value.files === 'object' ? value.files : {},
+    }
+  }
+
+  async setFileCache(projectId: string, cache: CachedFilesProject): Promise<void> {
+    write(`${FILES_PREFIX}${projectId}`, cache)
+  }
+
+  async listFileCacheProjectIds(): Promise<string[]> {
+    const ids: string[] = []
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index)
+      if (key?.startsWith(FILES_PREFIX)) ids.push(key.slice(FILES_PREFIX.length))
+    }
+    return ids
+  }
+
+  async fileCacheStats(): Promise<FileCacheStats> {
+    const raw = (await this.listFileCacheProjectIds()).map((projectId) => localStorage.getItem(`${FILES_PREFIX}${projectId}`) ?? '')
+    return summarizeFileCache(raw)
+  }
+
+  async clearFileCache(projectId?: string): Promise<void> {
+    if (projectId) {
+      localStorage.removeItem(`${FILES_PREFIX}${projectId}`)
+      return
+    }
+    for (const id of await this.listFileCacheProjectIds()) localStorage.removeItem(`${FILES_PREFIX}${id}`)
   }
 
   private readAll(): Snapshot {

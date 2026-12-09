@@ -1,0 +1,2070 @@
+/*
+ * 共享文件预览样式。
+ *
+ * 来源：桌面 styles/parts/code-markdown.{base,code-blocks,diagrams}.css 原样搬迁
+ * （Markdown 文档渲染 + 代码块 + 图表），只把桌面专属 token 换成 --fpv-* 别名；
+ * 下半部分是新增的预览面板 / 代码视图 / CSV / 缩放视口 / PDF 样式。
+ *
+ * 依赖的 token（--color-*、--mono）由宿主主题提供，别名在下面给了兜底，
+ * 所以这份 CSS 在桌面（global.css token）和手机（app.css token）里都能直接用。
+ */
+
+.fpv-panel,
+.code-markdown-preview-scroll-root {
+  --fpv-font-mono: var(--mono, ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace);
+  --fpv-scrollbar-size: 10px;
+  --fpv-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --fpv-side-gap: 14px;
+  --fpv-mermaid-padding: 14px;
+  --fpv-ring: var(--color-primary, #0a84ff);
+  --fpv-warning-bg: var(--warn-soft, rgba(165, 106, 33, 0.12));
+}
+.code-markdown-content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 20px 22px 28px;
+  color: var(--color-foreground);
+  font-size: 14px;
+  line-height: 1.75;
+  overflow-x: visible;
+  overflow-y: hidden;
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.code-markdown-content.session-message-markdown {
+  padding-block: 10px;
+}
+
+.code-markdown-content--viewport-scroll {
+  min-width: max-content;
+  width: max-content;
+}
+
+.code-markdown-content--viewport-scroll > :not(pre):not(table):not(.code-markdown-box-flow):not(.code-markdown-vertical-flow):not(.code-markdown-box-diagram):not(.code-markdown-mermaid-wrap) {
+  inline-size: min(100%, min(860px, var(--code-markdown-block-max-inline-size, 100%)));
+  max-inline-size: min(860px, var(--code-markdown-block-max-inline-size, 100%));
+}
+
+.code-markdown-preview-scroll-root {
+  overflow-x: auto;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+  padding-bottom: calc(var(--fpv-scrollbar-size) + 6px);
+  container-type: inline-size;
+  --code-markdown-block-max-inline-size: max(0px, calc(100cqi - var(--fpv-side-gap, 22px) * 2));
+}
+
+.code-markdown-content--performance > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+.code-markdown-content--performance > .code-mdc-meta-card {
+  content-visibility: visible;
+  contain-intrinsic-size: auto;
+}
+
+.code-markdown-visibility-placeholder {
+  min-height: 240px;
+}
+
+.code-markdown-image-placeholder {
+  display: inline-block;
+  min-height: 32px;
+  min-width: 120px;
+}
+
+.code-markdown-content--modal {
+  max-width: none;
+  font-size: 17px;
+  line-height: 1.85;
+  text-align: center;
+  min-width: 0;
+  width: auto;
+  contain: layout paint;
+  container-type: inline-size;
+  --code-markdown-block-max-inline-size: max(0px, calc(100cqi - 44px));
+}
+
+.code-markdown-content--modal > * {
+  text-align: left;
+}
+
+.code-markdown-content--modal > table,
+.code-markdown-content--modal > .code-markdown-box-flow,
+.code-markdown-content--modal > .code-markdown-vertical-flow,
+.code-markdown-content--modal > .code-markdown-box-diagram {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.code-markdown-content > :first-child {
+  margin-top: 0;
+}
+
+.code-markdown-content > :last-child {
+  margin-bottom: 0;
+}
+
+.session-message-markdown > p,
+.session-message-markdown > ul,
+.session-message-markdown > ol,
+.session-message-markdown > blockquote {
+  margin-block: 0.35em;
+}
+
+.session-message-markdown > pre,
+.session-message-markdown > table {
+  margin-block: 0.65em;
+}
+
+.code-markdown-content h1,
+.code-markdown-content h2,
+.code-markdown-content h3,
+.code-markdown-content h4,
+.code-markdown-content h5,
+.code-markdown-content h6 {
+  margin: 1.15em 0 0.55em;
+  line-height: 1.3;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.code-markdown-content h1 {
+  font-size: 1.8em;
+}
+
+.code-markdown-content h2 {
+  font-size: 1.45em;
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: 0.2em;
+}
+
+.code-markdown-content h3 {
+  font-size: 1.2em;
+}
+
+.code-markdown-content p,
+.code-markdown-content ul,
+.code-markdown-content ol,
+.code-markdown-content blockquote,
+.code-markdown-content pre,
+.code-markdown-content table {
+  margin: 0.75em 0;
+}
+
+/* 表格外层滚动容器（MarkdownPreviewSurface 统一包一层）：真遇到不可断内容时
+   在容器内部横向滚动，避免把整块预览/页面布局撑宽。 */
+.code-markdown-table-scroll {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: 0.75em 0;
+}
+
+.code-markdown-table-scroll > table {
+  margin: 0;
+}
+
+.code-markdown-content ul,
+.code-markdown-content ol {
+  padding-left: 1.35em;
+  list-style-position: outside;
+}
+
+.code-markdown-content ul {
+  list-style-type: disc;
+}
+
+.code-markdown-content ol {
+  list-style-type: decimal;
+  padding-left: 1.75em;
+}
+
+.code-markdown-content li {
+  margin: 0.18em 0 0;
+}
+
+.code-markdown-content ul > li::marker,
+.code-markdown-content ol > li::marker {
+  color: color-mix(in srgb, var(--color-primary) 72%, var(--color-muted-foreground));
+  font-weight: 700;
+}
+
+.code-markdown-content li + li {
+  margin-top: 0.3em;
+}
+
+.code-markdown-content li > p:first-child {
+  margin-top: 0;
+}
+
+.code-markdown-content li > p:last-child {
+  margin-bottom: 0;
+}
+
+.code-markdown-content p,
+.code-markdown-content li,
+.code-markdown-content blockquote {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Keep root-level text diagrams readable without turning them into a parsed block. */
+.code-markdown-content > p {
+  white-space: pre-wrap;
+}
+
+.code-markdown-content li > ul,
+.code-markdown-content li > ol {
+  margin-top: 0.35em;
+  margin-bottom: 0.12em;
+}
+
+.code-markdown-content ul.contains-task-list,
+.code-markdown-content ol.contains-task-list {
+  list-style: none;
+  padding-left: 0;
+}
+
+.code-markdown-content .task-list-item {
+  list-style: none;
+  padding-left: 0.72em;
+}
+
+.code-markdown-content .task-list-item::marker {
+  content: "";
+}
+
+.code-markdown-content .task-list-item > input[type="checkbox"] {
+  margin-right: 0.55em;
+  vertical-align: text-bottom;
+}
+
+.code-markdown-content .task-list-item:has(> input[type="checkbox"]:checked) {
+  color: color-mix(in srgb, var(--color-muted-foreground) 84%, var(--color-foreground));
+}
+
+.code-markdown-content a {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.code-markdown-content a.code-markdown-transcript-ref,
+.code-markdown-content span.code-markdown-transcript-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0 0.08rem;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 18%, var(--color-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary) 6%, var(--color-card));
+  color: color-mix(in srgb, var(--color-primary) 78%, var(--color-foreground));
+  font-family: var(--fpv-font-mono);
+  font-size: 0.92em;
+  line-height: 1.45;
+  text-decoration: none;
+  vertical-align: baseline;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.code-markdown-content a.code-markdown-transcript-ref:hover {
+  border-color: color-mix(in srgb, var(--color-primary) 42%, var(--color-border));
+  background: color-mix(in srgb, var(--color-primary) 11%, var(--color-card));
+  color: var(--color-foreground);
+  text-decoration: none;
+  box-shadow:
+    0 4px 12px rgba(15, 23, 42, 0.06),
+    0 0 0 1px color-mix(in srgb, var(--color-primary) 12%, transparent);
+}
+
+.code-markdown-content a.code-markdown-transcript-ref:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--color-card) 100%, transparent),
+    0 0 0 4px color-mix(in srgb, var(--fpv-ring) 34%, transparent);
+}
+
+.code-markdown-content a.code-markdown-transcript-ref.is-active,
+.code-markdown-content span.code-markdown-transcript-ref.is-active {
+  border-color: color-mix(in srgb, var(--color-warning) 42%, var(--color-primary));
+  background: color-mix(in srgb, var(--fpv-warning-bg) 88%, var(--color-card));
+  color: var(--color-foreground);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--color-warning) 24%, transparent),
+    0 6px 18px rgba(15, 23, 42, 0.07);
+}
+
+.code-markdown-content blockquote {
+  border-left: 3px solid color-mix(in srgb, var(--color-primary) 48%, transparent);
+  padding: 0.1em 0 0.1em 0.85em;
+  color: var(--color-muted-foreground);
+}
+
+.code-markdown-content .code-markdown-inline-code {
+  background: color-mix(in srgb, var(--color-accent) 82%, transparent);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 0.12em 0.34em;
+  font-family: var(--fpv-font-mono);
+  font-size: 0.9em;
+  white-space: pre-wrap;
+  /* 单词内部不拆分；仅在整词无法一行放下时才断开，避免表格窄列把代码芯片逐字符拆开。 */
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.code-markdown-content pre {
+  inline-size: min(100%, var(--code-markdown-block-max-inline-size, 100%));
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  background: color-mix(in srgb, var(--color-card) 92%, #000 8%);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* KaTeX 公式渲染：块级公式铺满整宽并支持横向滚动，行内公式与正文基线对齐。 */
+.code-markdown-content .katex-display {
+  inline-size: auto;
+  max-inline-size: 100%;
+  margin: 1em 0;
+  padding-block: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.code-markdown-content .katex {
+  font-size: 1.05em;
+}
+.code-markdown-content .katex-error {
+  display: inline-block;
+  border: 1px solid color-mix(in srgb, var(--color-warning) 42%, var(--color-border));
+  border-radius: 6px;
+  background: var(--fpv-warning-bg);
+  padding: 0.1em 0.4em;
+  color: var(--color-foreground);
+}
+
+.code-markdown-syntax-block {
+  border: 1px solid var(--color-border);
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* react-syntax-highlighter 会把主题自带的 Fira Code 栈和 1.5 行高写成行内样式，
+   只能在这里用 !important 拉回全局 token。字号与 .code-markdown-plain-block 对齐，
+   否则 ```svg 的「渲染 ⇄ 源码」切换、以及高亮降级时都会跳行。 */
+.code-markdown-syntax-block,
+.code-markdown-syntax-block code {
+  font-family: var(--fpv-font-mono) !important;
+  font-size: 12px;
+  line-height: 1.6 !important;
+}
+
+.code-markdown-syntax-wrap {
+  position: relative;
+  inline-size: min(100%, var(--code-markdown-block-max-inline-size, 100%));
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.code-markdown-code-toolbar {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.code-markdown-code-language {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(50%, 180px);
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 88%, transparent);
+  background: color-mix(in srgb, var(--color-card) 90%, transparent);
+  color: var(--color-muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.code-markdown-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-markdown-mermaid-wrap {
+  position: relative;
+  isolation: isolate;
+  margin: 1em 0;
+  border: 1px solid var(--color-border);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--color-card) 96%, transparent);
+  overflow: hidden;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, white 26%, transparent),
+    0 8px 24px rgba(15, 23, 42, 0.045);
+}
+
+/* ```svg 围栏默认渲染块：卡片容器与 mermaid 同构，body 顶部留出绝对定位工具栏的高度。 */
+.code-markdown-svg-block {
+  margin: 1em 0;
+  border: 1px solid var(--color-border);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--color-card) 96%, transparent);
+  overflow: hidden;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, white 26%, transparent),
+    0 8px 24px rgba(15, 23, 42, 0.045);
+}
+
+.code-markdown-svg-block-body {
+  padding: 44px 18px 18px;
+  text-align: center;
+}
+
+.code-markdown-svg-block-body img {
+  max-width: 100%;
+  height: auto;
+}
+
+.code-markdown-mermaid-wrap--zoomable {
+  touch-action: none;
+  cursor: grab;
+}
+
+.code-markdown-mermaid-wrap--zoomable.is-panning {
+  cursor: grabbing;
+}
+
+.code-markdown-mermaid-diagram {
+  --mermaid-diagram-padding: clamp(18px, 3vw, 32px);
+  min-height: 120px;
+  padding: var(--fpv-mermaid-padding);
+  overflow: auto;
+  scrollbar-gutter: stable both-edges;
+}
+
+/* Zoomable mode: the canvas leaves the flow (absolute) and is zoomed/panned
+   inside the clipped region, so the diagram's own box never grows with the
+   zoomed content and the surrounding page layout stays untouched. */
+.code-markdown-mermaid-wrap--zoomable .code-markdown-mermaid-diagram {
+  position: relative;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+.code-markdown-mermaid-wrap--zoomable .code-markdown-mermaid-canvas {
+  position: absolute;
+  inset: 0;
+  padding: var(--fpv-mermaid-padding);
+}
+
+/* The zoomable svg is sized by JS from its viewBox (fit), so the generic
+   compression rule must not clamp it. */
+.code-markdown-mermaid-wrap--zoomable .code-markdown-mermaid-canvas svg {
+  max-width: none;
+}
+
+.code-markdown-mermaid-diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  overflow: visible;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif !important;
+}
+
+.code-markdown-mermaid-diagram svg .node rect,
+.code-markdown-mermaid-diagram svg .node circle,
+.code-markdown-mermaid-diagram svg .node ellipse,
+.code-markdown-mermaid-diagram svg .node polygon,
+.code-markdown-mermaid-diagram svg .actor,
+.code-markdown-mermaid-diagram svg .entityBox,
+.code-markdown-mermaid-diagram svg .requirementBox,
+.code-markdown-mermaid-diagram svg .cluster rect,
+.code-markdown-mermaid-diagram svg .note {
+  filter: drop-shadow(0 5px 10px color-mix(in srgb, var(--color-foreground) 7%, transparent));
+}
+
+.code-markdown-mermaid-diagram svg .edgeLabel rect,
+.code-markdown-mermaid-diagram svg .labelBox {
+  filter: drop-shadow(0 2px 5px color-mix(in srgb, var(--color-foreground) 6%, transparent));
+}
+
+.code-markdown-mermaid-diagram svg .flowchart-link,
+.code-markdown-mermaid-diagram svg .messageLine0,
+.code-markdown-mermaid-diagram svg .messageLine1,
+.code-markdown-mermaid-diagram svg .relation,
+.code-markdown-mermaid-diagram svg .transition {
+  vector-effect: non-scaling-stroke;
+}
+
+.code-markdown-mermaid-diagram svg text,
+.code-markdown-mermaid-diagram svg .label,
+.code-markdown-mermaid-diagram svg .nodeLabel {
+  font-family: inherit !important;
+}
+
+.code-markdown-mermaid-wrap .code-markdown-plain-block {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.code-markdown-mermaid-error {
+  padding: 0 12px 12px;
+  color: var(--color-destructive);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.code-markdown-plain-block {
+  margin: 0;
+  inline-size: min(100%, var(--code-markdown-block-max-inline-size, 100%));
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-card) 92%, #000 8%);
+  padding: 44px 12px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.code-markdown-plain-block code {
+  font-family: var(--fpv-font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre;
+}
+
+.code-markdown-code-action-btn,
+.code-markdown-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-card) 90%, transparent);
+  color: var(--color-muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  transition:
+    background-color 120ms var(--fpv-spring),
+    color 120ms var(--fpv-spring),
+    border-color 120ms var(--fpv-spring);
+  backdrop-filter: blur(8px);
+}
+
+.code-markdown-code-action-btn {
+  width: 24px;
+  min-width: 24px;
+  padding: 0;
+}
+
+.code-markdown-code-action-btn:hover,
+.code-markdown-copy-btn:hover {
+  background: var(--color-accent);
+  color: var(--color-foreground);
+}
+
+.code-markdown-code-action-btn:focus-visible,
+.code-markdown-copy-btn:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--color-card) 100%, transparent),
+    0 0 0 4px color-mix(in srgb, var(--fpv-ring) 28%, transparent);
+}
+
+.code-markdown-copy-btn.is-success {
+  border-color: color-mix(in srgb, var(--color-success) 56%, var(--color-border));
+  color: var(--color-success);
+}
+
+.code-markdown-copy-btn.is-error {
+  border-color: color-mix(in srgb, var(--color-destructive) 56%, var(--color-border));
+  color: var(--color-destructive);
+}
+
+.code-markdown-code-preview-modal {
+  contain: layout paint style;
+}
+
+.code-markdown-code-preview-content {
+  max-width: none;
+  padding: 16px;
+}
+
+.code-markdown-syntax-block--modal,
+.code-markdown-plain-block--modal {
+  inline-size: 100%;
+  max-inline-size: none;
+}
+
+.code-markdown-plain-block--modal {
+  min-height: 100%;
+  border-radius: 16px;
+  padding-top: 16px;
+}
+
+.code-markdown-plain-block--modal code,
+.code-markdown-syntax-block--modal code {
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.code-markdown-syntax-block--modal,
+.code-markdown-syntax-block--modal code {
+  line-height: 1.7 !important;
+}
+
+/* 弹窗正文抬到 17px，代码也跟着抬一档，不再用正文里那套 12px；
+   高亮与纯文本两态一起写，避免不可高亮的语言在弹窗里小一圈。 */
+.code-markdown-content--modal .code-markdown-syntax-block,
+.code-markdown-content--modal .code-markdown-syntax-block code,
+.code-markdown-content--modal .code-markdown-plain-block code {
+  font-size: 13px;
+  line-height: 1.7 !important;
+}
+
+.code-markdown-content table {
+  width: auto;
+  max-width: 100%;
+  table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--color-card);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-foreground) 6%, transparent);
+}
+
+.code-markdown-content th,
+.code-markdown-content td {
+  /* anywhere 会参与 min-content 计算：长路径/行内代码等不可断词也能收缩，
+     表格因此不会被内容强行撑宽（break-word 不改变 min-content，仍会顶出去）。 */
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 单元格里的行内代码自带 pre-wrap + break-word，这里同样允许任意位置断开。 */
+.code-markdown-content th .code-markdown-inline-code,
+.code-markdown-content td .code-markdown-inline-code {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.code-markdown-content tbody tr:hover {
+  background: var(--color-accent);
+}
+
+.code-markdown-box-flow {
+  margin: 1em 0;
+  overflow-x: auto;
+  overflow-y: visible;
+  padding-bottom: 4px;
+}
+
+.code-markdown-box-diagram {
+  margin: 1em 0;
+  overflow-x: auto;
+  overflow-y: visible;
+  padding-bottom: 4px;
+}
+
+.code-markdown-architecture-diagram {
+  margin: 1em 0;
+  overflow-x: auto;
+  overflow-y: visible;
+  padding-bottom: 4px;
+}
+
+.code-markdown-flow-lane,
+.code-markdown-flow-story,
+.code-markdown-flow-inline-shell {
+  border-radius: 26px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 84%, transparent);
+  background: radial-gradient(circle at top left, color-mix(in srgb, var(--color-primary) 8%, transparent), transparent 34%), linear-gradient(180deg, color-mix(in srgb, var(--color-card) 98%, white 2%), color-mix(in srgb, var(--color-card) 92%, transparent));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, white 24%, transparent),
+    0 14px 32px rgba(15, 23, 42, 0.06);
+}
+
+.code-markdown-flow-lane {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 14px;
+  min-width: min(760px, 100%);
+  padding: 18px;
+}
+
+.code-markdown-flow-lane-node {
+  display: flex;
+  width: min(280px, 32vw);
+  min-width: 220px;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.code-markdown-flow-lane-node-eyebrow {
+  margin: 0;
+  padding-left: 4px;
+  color: var(--color-muted-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.code-markdown-flow-lane-card {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  justify-content: center;
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 12%, var(--color-border));
+  background: linear-gradient(180deg, color-mix(in srgb, white 14%, var(--color-card)), color-mix(in srgb, var(--color-card) 97%, transparent));
+  padding: 14px 16px;
+}
+
+.code-markdown-flow-lane-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.code-markdown-flow-lane-row-text {
+  min-width: 0;
+  color: var(--color-foreground);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.code-markdown-flow-inline-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 16%, var(--color-border));
+  background: color-mix(in srgb, var(--color-card) 90%, white 10%);
+  color: color-mix(in srgb, var(--color-primary) 72%, var(--color-foreground));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.code-markdown-flow-lane-connector {
+  display: flex;
+  min-width: 108px;
+  flex: 0 0 108px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  align-self: center;
+  color: color-mix(in srgb, var(--color-primary) 66%, var(--color-foreground));
+}
+
+.code-markdown-flow-lane-connector-line {
+  width: 18px;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.35;
+}
+
+.code-markdown-flow-lane-connector-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 14%, var(--color-border));
+  background: color-mix(in srgb, var(--color-card) 92%, white 8%);
+  color: color-mix(in srgb, var(--color-foreground) 72%, var(--color-primary));
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.code-markdown-flow-lane-connector-orb,
+.code-markdown-flow-stage-connector-orb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 16%, var(--color-border));
+  background: color-mix(in srgb, var(--color-card) 92%, white 8%);
+  color: color-mix(in srgb, var(--color-primary) 78%, var(--color-foreground));
+  font-size: 14px;
+  font-weight: 700;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 6px 18px color-mix(in srgb, var(--color-primary) 8%, transparent);
+}
+
+.code-markdown-flow-story {
+  display: flex;
+  min-width: min(720px, 100%);
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+}
+
+.code-markdown-flow-stage {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.code-markdown-flow-stage-index-rail {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.code-markdown-flow-stage-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-primary) 14%, white), color-mix(in srgb, var(--color-primary) 7%, var(--color-card)));
+  color: color-mix(in srgb, var(--color-primary) 82%, var(--color-foreground));
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.code-markdown-flow-stage-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 10%, var(--color-border));
+  background: linear-gradient(180deg, color-mix(in srgb, white 12%, var(--color-card)), color-mix(in srgb, var(--color-card) 98%, transparent));
+  padding: 16px 18px;
+}
+
+.code-markdown-flow-stage-card-header {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.code-markdown-flow-stage-title {
+  margin: 0;
+  color: var(--color-foreground);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.code-markdown-flow-branch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+}
+
+.code-markdown-flow-branch-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 10%, var(--color-border));
+  background: color-mix(in srgb, var(--color-card) 94%, white 6%);
+  padding: 14px;
+}
+
+.code-markdown-flow-branch-label {
+  margin: 0;
+  color: color-mix(in srgb, var(--color-primary) 78%, var(--color-foreground));
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.code-markdown-flow-branch-text {
+  margin: 0;
+  color: var(--color-foreground);
+  font-size: 13px;
+  line-height: 1.58;
+  overflow-wrap: anywhere;
+}
+
+.code-markdown-flow-branch-pipeline,
+.code-markdown-flow-detail-pipeline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.code-markdown-flow-detail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.code-markdown-flow-detail-text {
+  margin: 0;
+  color: color-mix(in srgb, var(--color-foreground) 84%, var(--color-muted-foreground));
+  font-size: 13px;
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+
+.code-markdown-flow-pipeline-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 12%, var(--color-border));
+  background: color-mix(in srgb, var(--color-card) 93%, white 7%);
+  color: var(--color-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.code-markdown-flow-pipeline-arrow,
+.code-markdown-flow-inline-arrow {
+  color: color-mix(in srgb, var(--color-primary) 74%, var(--color-foreground));
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.code-markdown-flow-stage-connector {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-left: 11px;
+  padding: 2px 0;
+  color: color-mix(in srgb, var(--color-primary) 66%, var(--color-foreground));
+}
+
+.code-markdown-flow-stage-connector-line {
+  width: 1px;
+  height: 18px;
+  background: currentColor;
+  opacity: 0.3;
+}
+
+.code-markdown-flow-stage-connector-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: min(100%, 420px);
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 14%, var(--color-border));
+  background: color-mix(in srgb, var(--color-card) 92%, white 8%);
+  color: color-mix(in srgb, var(--color-foreground) 72%, var(--color-primary));
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.code-markdown-flow-inline-shell {
+  padding: 18px;
+}
+
+.code-markdown-flow-inline-track {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.code-markdown-flow-inline-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 0 14px 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 14%, var(--color-border));
+  background: linear-gradient(180deg, color-mix(in srgb, white 14%, var(--color-card)), color-mix(in srgb, var(--color-card) 96%, transparent));
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.04);
+}
+
+.code-markdown-flow-inline-node-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary) 14%, var(--color-card));
+  color: color-mix(in srgb, var(--color-primary) 80%, var(--color-foreground));
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.code-markdown-flow-inline-node-title {
+  color: var(--color-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.code-markdown-zoomable-structure {
+  position: relative;
+  cursor: zoom-in;
+  transition:
+    transform 140ms var(--fpv-spring),
+    box-shadow 140ms var(--fpv-spring),
+    background-color 140ms var(--fpv-spring);
+}
+
+.code-markdown-zoomable-structure::after {
+  content: "放大";
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 18%, var(--color-border));
+  background: color-mix(in srgb, var(--color-card) 90%, white 10%);
+  color: color-mix(in srgb, var(--color-primary) 76%, var(--color-foreground));
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-2px);
+  transition:
+    opacity 140ms var(--fpv-spring),
+    transform 140ms var(--fpv-spring);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 6px 18px rgba(15, 23, 42, 0.05);
+}
+
+/* 表格已改为右键打开预览：整体 hover 不再做上移/高亮/"放大"徽章提示，
+   避免误导左键点击；表格内部（行、单元格）样式不受影响。 */
+.code-markdown-content table.code-markdown-zoomable-structure {
+  cursor: auto;
+}
+
+.code-markdown-zoomable-structure:not(table):hover,
+.code-markdown-zoomable-structure:not(table):focus-visible {
+  transform: translateY(-1px);
+}
+
+.code-markdown-zoomable-structure:not(table):hover::after,
+.code-markdown-zoomable-structure:not(table):focus-visible::after {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.code-markdown-zoomable-structure:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--color-card) 100%, transparent),
+    0 0 0 4px color-mix(in srgb, var(--fpv-ring) 34%, transparent);
+}
+
+.code-markdown-box-flow.code-markdown-zoomable-structure:hover .code-markdown-box-flow-node-card,
+.code-markdown-box-flow.code-markdown-zoomable-structure:focus-visible .code-markdown-box-flow-node-card,
+.code-markdown-vertical-flow.code-markdown-zoomable-structure:hover .code-markdown-vertical-flow-step,
+.code-markdown-vertical-flow.code-markdown-zoomable-structure:focus-visible .code-markdown-vertical-flow-step,
+.code-markdown-architecture-diagram.code-markdown-zoomable-structure:hover .code-markdown-architecture-diagram-body,
+.code-markdown-architecture-diagram.code-markdown-zoomable-structure:focus-visible .code-markdown-architecture-diagram-body,
+.code-markdown-box-diagram.code-markdown-zoomable-structure:hover .code-markdown-box-diagram-body,
+.code-markdown-box-diagram.code-markdown-zoomable-structure:focus-visible .code-markdown-box-diagram-body,
+.code-markdown-mermaid-wrap.code-markdown-zoomable-structure:hover,
+.code-markdown-mermaid-wrap.code-markdown-zoomable-structure:focus-visible {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--color-primary) 22%, transparent),
+    0 12px 28px rgba(15, 23, 42, 0.08);
+}
+
+.code-markdown-box-diagram-body {
+  display: inline-flex;
+  min-width: max-content;
+  flex-direction: column;
+  gap: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+}
+
+.code-markdown-box-diagram-svg {
+  display: block;
+  inline-size: calc(var(--diagram-columns) * 18px);
+  block-size: calc(var(--diagram-rows) * 28px);
+  overflow: visible;
+}
+
+.code-markdown-box-diagram-stroke {
+  stroke: color-mix(in srgb, var(--color-foreground) 70%, var(--color-muted-foreground));
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.9;
+}
+
+.code-markdown-box-diagram-arrow {
+  fill: color-mix(in srgb, var(--color-foreground) 72%, var(--color-muted-foreground));
+  opacity: 0.9;
+}
+
+.code-markdown-box-diagram-text {
+  fill: var(--color-foreground);
+  font-family: var(--fpv-font-mono);
+  font-size: 17px;
+  font-weight: 400;
+  letter-spacing: 0;
+  white-space: pre;
+}
+
+.code-markdown-architecture-diagram-body {
+  display: flex;
+  min-width: min(920px, 100%);
+  flex-direction: column;
+  gap: 14px;
+  border-radius: 28px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 82%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-card) 95%, white 5%), color-mix(in srgb, var(--color-card) 88%, transparent)), radial-gradient(circle at top center, color-mix(in srgb, var(--color-primary) 8%, transparent), transparent 52%);
+  padding: 18px;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, white 30%, transparent),
+    0 12px 32px rgba(15, 23, 42, 0.08);
+}
+
+.code-markdown-architecture-section {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 78%, transparent);
+  background: color-mix(in srgb, var(--color-card) 94%, white 6%);
+  padding: 18px 18px 16px;
+}
+
+.code-markdown-architecture-section-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.code-markdown-architecture-section-title {
+  margin: 0;
+  color: var(--color-foreground);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.code-markdown-architecture-section-details,
+.code-markdown-architecture-node-card-details,
+.code-markdown-architecture-node-group-details {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.code-markdown-architecture-section-details p,
+.code-markdown-architecture-node-card-details p,
+.code-markdown-architecture-node-group-details p {
+  margin: 0;
+  color: color-mix(in srgb, var(--color-foreground) 80%, var(--color-muted-foreground));
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.code-markdown-architecture-section-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.code-markdown-architecture-section-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--architecture-columns, 1), minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+
+.code-markdown-architecture-section-grid.is-single-expanded {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.code-markdown-architecture-node-card,
+.code-markdown-architecture-node-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 84%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, white 14%, var(--color-card)), color-mix(in srgb, var(--color-card) 96%, transparent));
+  padding: 16px;
+}
+
+.code-markdown-architecture-node-card.is-nested,
+.code-markdown-architecture-node-group.is-nested {
+  background: color-mix(in srgb, var(--color-card) 92%, white 8%);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, white 24%, transparent);
+}
+
+.code-markdown-architecture-node-card-title,
+.code-markdown-architecture-node-group-title {
+  margin: 0;
+  color: var(--color-foreground);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.code-markdown-architecture-node-group-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  text-align: center;
+}
+
+.code-markdown-architecture-node-card {
+  justify-content: center;
+  text-align: center;
+}
+
+.code-markdown-architecture-node-group-flow {
+  display: flex;
+  min-width: 0;
+  align-items: stretch;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.code-markdown-architecture-node-group-flow > .code-markdown-architecture-node-card.is-nested,
+.code-markdown-architecture-node-group-flow > .code-markdown-architecture-node-group.is-nested {
+  flex: 1 1 0;
+}
+
+.code-markdown-architecture-inline-connector,
+.code-markdown-architecture-section-connector {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: color-mix(in srgb, var(--color-primary) 72%, var(--color-foreground));
+}
+
+.code-markdown-architecture-inline-connector {
+  gap: 6px;
+  min-width: 52px;
+  flex: 0 0 auto;
+}
+
+.code-markdown-architecture-inline-connector-line {
+  width: 18px;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.45;
+}
+
+.code-markdown-architecture-inline-connector-arrow,
+.code-markdown-architecture-section-connector-arrow {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.code-markdown-architecture-inline-connector-label {
+  color: color-mix(in srgb, var(--color-foreground) 72%, var(--color-muted-foreground));
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.code-markdown-architecture-section-connector {
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.code-markdown-architecture-section-connector-line {
+  width: 1px;
+  height: 12px;
+  background: currentColor;
+  opacity: 0.4;
+}
+
+.code-markdown-box-flow-track {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: max-content;
+  min-width: 100%;
+}
+
+.code-markdown-box-flow-node {
+  display: flex;
+  width: max-content;
+  min-width: 0;
+  max-width: none;
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.code-markdown-box-flow-node-title {
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--color-muted-foreground);
+  letter-spacing: 0.01em;
+}
+
+.code-markdown-box-flow-node-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 18%, var(--color-border));
+  border-radius: 16px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-card) 96%, white 4%) 0%, color-mix(in srgb, var(--color-card) 100%, transparent) 100%);
+  padding: 14px 16px;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 10px 24px rgba(15, 23, 42, 0.05);
+}
+
+.code-markdown-box-flow-line {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--fpv-font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.code-markdown-box-flow-line-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--color-foreground);
+  white-space: pre;
+}
+
+.code-markdown-box-flow-line-note {
+  flex: 0 0 auto;
+  color: var(--color-muted-foreground);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.code-markdown-box-flow-connector {
+  position: relative;
+  display: flex;
+  min-width: 88px;
+  flex: 0 0 88px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: color-mix(in srgb, var(--color-primary) 55%, var(--color-foreground));
+}
+
+.code-markdown-box-flow-connector::before {
+  content: none;
+}
+
+.code-markdown-box-flow-connector-label,
+.code-markdown-box-flow-connector-arrow {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--color-card) 92%, white 8%);
+}
+
+.code-markdown-box-flow-connector-label {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 16%, var(--color-border));
+  color: color-mix(in srgb, var(--color-foreground) 70%, var(--color-primary));
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 4px 14px rgba(15, 23, 42, 0.04);
+}
+
+.code-markdown-box-flow-connector-arrow {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 18%, var(--color-border));
+  color: color-mix(in srgb, var(--color-primary) 82%, var(--color-foreground));
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 6px 18px color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+
+.code-markdown-box-flow-connector.is-none .code-markdown-box-flow-connector-arrow {
+  font-size: 10px;
+}
+
+.code-markdown-vertical-flow {
+  margin: 1em 0;
+}
+
+.code-markdown-vertical-flow-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  max-width: min(100%, 860px);
+}
+
+.code-markdown-vertical-flow-step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 18%, var(--color-border));
+  border-radius: 16px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-card) 97%, white 3%) 0%, color-mix(in srgb, var(--color-card) 100%, transparent) 100%);
+  padding: 14px 16px;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 10px 24px rgba(15, 23, 42, 0.04);
+}
+
+.code-markdown-vertical-flow-step-title {
+  color: var(--color-foreground);
+  font-family: var(--fpv-font-mono);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.code-markdown-vertical-flow-step-note {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-accent) 75%, transparent);
+  color: var(--color-muted-foreground);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.code-markdown-vertical-flow-step-details {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.code-markdown-vertical-flow-step-detail {
+  color: color-mix(in srgb, var(--color-foreground) 84%, var(--color-muted-foreground));
+  font-family: var(--fpv-font-mono);
+  font-size: 11.5px;
+  line-height: 1.72;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.code-markdown-vertical-flow-connector {
+  position: relative;
+  display: flex;
+  min-height: 30px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--color-muted-foreground);
+}
+
+.code-markdown-vertical-flow-connector::before {
+  content: none;
+}
+
+.code-markdown-vertical-flow-connector-arrow,
+.code-markdown-vertical-flow-connector-label {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-background);
+}
+
+.code-markdown-vertical-flow-connector-arrow {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 18%, var(--color-border));
+  background: color-mix(in srgb, var(--color-card) 92%, white 8%);
+  color: color-mix(in srgb, var(--color-primary) 74%, var(--color-foreground));
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 6px 18px color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+
+.code-markdown-vertical-flow-connector-label {
+  max-width: min(100%, 420px);
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 16%, var(--color-border));
+  background: color-mix(in srgb, var(--color-card) 92%, white 8%);
+  color: color-mix(in srgb, var(--color-foreground) 70%, var(--color-primary));
+  font-size: 11px;
+  line-height: 1.45;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 4px 14px rgba(15, 23, 42, 0.04);
+}
+
+.code-markdown-vertical-flow-connector.is-none .code-markdown-vertical-flow-connector-arrow {
+  font-size: 10px;
+}
+
+@media (max-width: 860px) {
+  .code-markdown-flow-lane {
+    min-width: 100%;
+    flex-direction: column;
+  }
+
+  .code-markdown-flow-lane-node {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .code-markdown-flow-lane-connector {
+    min-width: 0;
+    flex-basis: auto;
+    align-self: stretch;
+  }
+
+  .code-markdown-flow-lane-connector-line {
+    flex: 1 1 auto;
+    width: auto;
+  }
+
+  .code-markdown-flow-stage {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .code-markdown-flow-stage-index-rail {
+    justify-content: flex-start;
+  }
+
+  .code-markdown-flow-stage-connector {
+    margin-left: 0;
+  }
+
+  .code-markdown-box-flow-connector {
+    min-width: 72px;
+    flex-basis: 72px;
+  }
+
+  .code-markdown-box-flow-node-card {
+    padding: 12px 13px;
+  }
+
+  .code-markdown-vertical-flow-step {
+    padding: 12px 13px;
+  }
+}
+
+/* ==========================================================================
+ * 预览面板（宿主决定它是整页 / 抽屉 / 全屏 sheet，这里只管内部结构）
+ * ========================================================================== */
+
+.fpv-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--color-card, var(--surface, #fff));
+  color: var(--color-foreground, var(--ink, #1d1d1f));
+}
+
+.fpv-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--color-border, var(--line, rgba(0, 0, 0, 0.08)));
+}
+
+.fpv-head-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.fpv-title {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fpv-subtitle {
+  font-family: var(--fpv-font-mono);
+  font-size: 11px;
+  color: var(--color-muted-foreground, var(--ink-2, #6e6e73));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.fpv-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.fpv-btn {
+  appearance: none;
+  border: 1px solid var(--color-border, var(--line-2, rgba(0, 0, 0, 0.12)));
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  padding: 6px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.fpv-btn:active {
+  background: var(--color-accent, rgba(0, 0, 0, 0.05));
+}
+
+.fpv-btn-block {
+  width: 100%;
+  padding: 10px;
+  font-size: 12.5px;
+}
+
+.fpv-icon-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-muted-foreground, var(--ink-2, #6e6e73));
+  cursor: pointer;
+}
+
+.fpv-icon-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.fpv-icon-btn.is-active,
+.fpv-icon-btn:active {
+  background: var(--color-accent, rgba(0, 0, 0, 0.05));
+  color: var(--color-foreground, var(--ink, #1d1d1f));
+}
+
+.fpv-spin {
+  width: 14px;
+  height: 14px;
+  animation: fpv-spin 0.9s linear infinite;
+  color: var(--color-muted-foreground, var(--ink-2, #6e6e73));
+}
+
+@keyframes fpv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 唯一滚动容器：子项 flex:none，避免代码块被压扁后无法滚动（桌面 27 号文档踩过的坑）。 */
+.fpv-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 12px 28px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.fpv-body > * {
+  flex: none;
+}
+
+.fpv-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 180px;
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--color-muted-foreground, var(--ink-2, #6e6e73));
+}
+
+.fpv-note {
+  font-size: 11.5px;
+  color: var(--color-muted-foreground, var(--ink-2, #6e6e73));
+}
+
+/* ==========================================================================
+ * 只读代码视图
+ * ========================================================================== */
+
+.fpv-code {
+  border: 1px solid var(--color-border, var(--line, rgba(0, 0, 0, 0.08)));
+  border-radius: 12px;
+  background: var(--color-card, var(--surface, #fff));
+  overflow: hidden;
+}
+
+.fpv-code-scroll {
+  display: flex;
+  align-items: flex-start;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-family: var(--fpv-font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.fpv-code-gutter {
+  position: sticky;
+  left: 0;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 8px 10px 10px;
+  text-align: right;
+  color: var(--color-muted-foreground, var(--ink-3, #98989d));
+  background: var(--color-card, var(--surface, #fff));
+  border-right: 1px solid var(--color-border, var(--line, rgba(0, 0, 0, 0.08)));
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.fpv-code-pre {
+  margin: 0;
+  padding: 10px 12px;
+  flex: none;
+  min-width: 0;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.fpv-code-pre.is-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fpv-code-pre code {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* ==========================================================================
+ * CSV 表格
+ * ========================================================================== */
+
+.fpv-csv-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--color-border, var(--line, rgba(0, 0, 0, 0.08)));
+  border-radius: 12px;
+}
+
+.fpv-csv-table {
+  border-collapse: collapse;
+  font-size: 12px;
+  min-width: 100%;
+}
+
+.fpv-csv-table th,
+.fpv-csv-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--color-border, var(--line, rgba(0, 0, 0, 0.06)));
+  text-align: left;
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fpv-csv-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--color-card, var(--surface, #fff));
+  font-weight: 600;
+}
+
+/* ==========================================================================
+ * 缩放 / 漫游视口（图片）
+ * ========================================================================== */
+
+.fpv-zoom-viewport {
+  position: relative;
+  flex: 1;
+  height: 62vh;
+  min-height: 320px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--color-card, var(--surface, #fff));
+  touch-action: none;
+}
+
+.fpv-zoom-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.fpv-image {
+  display: block;
+  max-width: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.fpv-zoom-hud {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--color-popover, var(--surface, #fff));
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.18));
+  opacity: 0.92;
+}
+
+.fpv-zoom-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fpv-zoom-value {
+  min-width: 40px;
+  text-align: center;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted-foreground, var(--ink-2, #6e6e73));
+}
+
+/* ==========================================================================
+ * PDF
+ * ========================================================================== */
+
+.fpv-pdf-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+}
+
+.fpv-pdf-page {
+  display: block;
+  max-width: 100%;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.12),
+    0 6px 18px rgba(0, 0, 0, 0.08);
+}
+
+/* ==========================================================================
+ * Markdown 在面板里的排布：外层已经是滚动容器，文档自己不再套一层滚动
+ * ========================================================================== */
+
+.fpv-body .code-markdown-preview-scroll-root {
+  overflow: visible;
+  padding-bottom: 0;
+}
+
+.fpv-body .code-markdown-content {
+  max-width: none;
+  padding: 2px 0 8px;
+  font-size: 14px;
+}
+
+.fpv-body .code-markdown-preview-scroll-root .code-markdown-table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.code-markdown-highlighted code,
+.code-markdown-highlighted .token {
+  background: transparent;
+}
+
+.code-markdown-code-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--color-muted-foreground, var(--ink-2, #6e6e73));
+}
+/* ==========================================================================
+ * 表格 / 图片排版：来自桌面 `code-markdown.modal-transcript.css` 的通用部分
+ * （桌面把表格单元格留白与图片 inline 排布放在那个分片里，这里只取与 modal 无关的规则）。
+ * ========================================================================== */
+
+.code-markdown-content th {
+  background: var(--color-accent);
+  font-weight: 700;
+}
+
+.code-markdown-content th,
+.code-markdown-content td {
+  border-bottom: 1px solid var(--color-border);
+  border-right: 1px solid var(--color-border);
+  padding: 10px 12px;
+  line-height: 1.6;
+  text-align: left;
+}
+
+.code-markdown-content th:last-child,
+.code-markdown-content td:last-child {
+  border-right: 0;
+}
+
+.code-markdown-content tr:last-child td,
+.code-markdown-content tr:last-child th {
+  border-bottom: 0;
+}
+
+.code-markdown-content img {
+  /* 抵消 Tailwind preflight 的 img{display:block}：Markdown 里成排的徽章（shields.io）要按行内排。 */
+  display: inline;
+  vertical-align: middle;
+  max-width: min(100%, var(--code-markdown-block-max-inline-size, 100%));
+  height: auto;
+}
+
+.code-markdown-content .code-markdown-image-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: var(--color-accent);
+  color: var(--color-muted-foreground);
+  font-size: 11.5px;
+}
+
+.code-markdown-content .code-markdown-table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+/* ==========================================================================
+ * 代码块留白修正
+ * 桌面 `.code-markdown-content pre { padding: 10px 12px }` 的优先级高于
+ * `.code-markdown-plain-block`，会把「给绝对定位工具栏让出的 44px 顶部空间」压掉，
+ * 于是工具栏和代码首行重叠。共享层统一在这里用更高优先级拉回来。
+ * ========================================================================== */
+
+.code-markdown-content .code-markdown-plain-block,
+.code-markdown-content .code-markdown-syntax-block {
+  padding: 44px 12px 12px;
+}
+
+.code-markdown-content .code-markdown-syntax-wrap + .code-markdown-syntax-wrap {
+  margin-top: 0.75em;
+}

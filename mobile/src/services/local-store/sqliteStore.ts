@@ -1,10 +1,13 @@
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@capacitor-community/sqlite'
 import { WorkbenchNetwork } from '../../native/workbenchNetwork'
-import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, ProjectCatalogs, StoreStats, StreamState, SyncState } from './types'
+import type { CachedFilesProject, CachedMessage, CachedProject, CachedRun, CachedThread, FileCacheStats, LocalStore, ProjectCatalogs, StoreStats, StreamState, SyncState, ThreadSpend } from './types'
+import { emptyFilesProject, summarizeFileCache } from './types'
 
 const DB_NAME = 'workbench_remote'
 const STREAM_STATE_KEY = 'stream-state'
 const PROJECT_CATALOGS_KEY = 'project-catalogs'
+/** 文件缓存按项目分键存在 meta 里：目录列表 + 预览内容都是可丢弃数据，不值得为它建三张表。 */
+const FILE_CACHE_PREFIX = 'files:'
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS projects (
@@ -14,7 +17,7 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS threads (
   project_id TEXT NOT NULL, thread_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '', status TEXT,
-  archived_at INTEGER, updated_at INTEGER,
+  archived_at INTEGER, updated_at INTEGER, spend_json TEXT,
   PRIMARY KEY (project_id, thread_id)
 );
 CREATE TABLE IF NOT EXISTS runs (
@@ -68,6 +71,8 @@ export class SqliteStore implements LocalStore {
     await this.ensureColumn(db, 'projects', 'custom_type', 'TEXT')
     await this.ensureColumn(db, 'projects', 'package_manager', 'TEXT')
     await this.ensureColumn(db, 'projects', 'last_opened', 'INTEGER')
+    // 会话花费是后加的：老库补列，离线时卡片才能直接显示上次同步到的金额。
+    await this.ensureColumn(db, 'threads', 'spend_json', 'TEXT')
     this.sqlite = sqlite
     this.db = db
   }
@@ -151,20 +156,32 @@ export class SqliteStore implements LocalStore {
 
   async upsertThreads(threads: CachedThread[]): Promise<void> {
     for (const thread of threads) {
-      await this.conn().run('INSERT OR REPLACE INTO threads (project_id, thread_id, title, status, archived_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', [thread.projectId, thread.threadId, thread.title, thread.status, thread.archivedAt ?? null, thread.updatedAt])
+      await this.conn().run('INSERT OR REPLACE INTO threads (project_id, thread_id, title, status, archived_at, updated_at, spend_json) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+        thread.projectId,
+        thread.threadId,
+        thread.title,
+        thread.status,
+        thread.archivedAt ?? null,
+        thread.updatedAt,
+        thread.spend ? JSON.stringify(thread.spend) : null,
+      ])
     }
   }
 
   async listThreads(): Promise<CachedThread[]> {
     const result = await this.conn().query('SELECT * FROM threads ORDER BY updated_at DESC')
-    return (result.values ?? []).map((row: Record<string, unknown>) => ({
-      projectId: String(row.project_id),
-      threadId: String(row.thread_id),
-      title: String(row.title ?? ''),
-      status: String(row.status ?? ''),
-      archivedAt: row.archived_at === null || row.archived_at === undefined ? null : Number(row.archived_at),
-      updatedAt: Number(row.updated_at ?? 0),
-    }))
+    return (result.values ?? []).map((row: Record<string, unknown>) => {
+      const spend = parseThreadSpend(row.spend_json)
+      return {
+        projectId: String(row.project_id),
+        threadId: String(row.thread_id),
+        title: String(row.title ?? ''),
+        status: String(row.status ?? ''),
+        archivedAt: row.archived_at === null || row.archived_at === undefined ? null : Number(row.archived_at),
+        updatedAt: Number(row.updated_at ?? 0),
+        ...(spend ? { spend } : {}),
+      }
+    })
   }
 
   async upsertRuns(runs: CachedRun[]): Promise<void> {
@@ -323,6 +340,44 @@ export class SqliteStore implements LocalStore {
     if (stats.reclaimableBytes > 0) await db.run('VACUUM;', [], false)
   }
 
+  async getFileCache(projectId: string): Promise<CachedFilesProject> {
+    const result = await this.conn().query('SELECT value FROM meta WHERE key = ?', [`${FILE_CACHE_PREFIX}${projectId}`])
+    const raw = (result.values?.[0] as { value?: unknown } | undefined)?.value
+    if (typeof raw !== 'string') return emptyFilesProject()
+    try {
+      const parsed = JSON.parse(raw) as Partial<CachedFilesProject>
+      return {
+        dirs: parsed.dirs && typeof parsed.dirs === 'object' ? parsed.dirs : {},
+        files: parsed.files && typeof parsed.files === 'object' ? parsed.files : {},
+      }
+    } catch {
+      // 墏掉的 JSON 当空缓存：文件缓存可重建，不值得让整页报错。
+      return emptyFilesProject()
+    }
+  }
+
+  async setFileCache(projectId: string, cache: CachedFilesProject): Promise<void> {
+    await this.conn().run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', [`${FILE_CACHE_PREFIX}${projectId}`, JSON.stringify(cache)])
+  }
+
+  async listFileCacheProjectIds(): Promise<string[]> {
+    const result = await this.conn().query('SELECT key FROM meta WHERE key LIKE ?', [`${FILE_CACHE_PREFIX}%`])
+    return (result.values ?? []).map((row: Record<string, unknown>) => String(row.key).slice(FILE_CACHE_PREFIX.length)).filter(Boolean)
+  }
+
+  async fileCacheStats(): Promise<FileCacheStats> {
+    const result = await this.conn().query('SELECT value FROM meta WHERE key LIKE ?', [`${FILE_CACHE_PREFIX}%`])
+    return summarizeFileCache((result.values ?? []).map((row: Record<string, unknown>) => String(row.value ?? '')))
+  }
+
+  async clearFileCache(projectId?: string): Promise<void> {
+    if (projectId) {
+      await this.conn().run('DELETE FROM meta WHERE key = ?', [`${FILE_CACHE_PREFIX}${projectId}`])
+      return
+    }
+    await this.conn().run('DELETE FROM meta WHERE key LIKE ?', [`${FILE_CACHE_PREFIX}%`])
+  }
+
   private async close(): Promise<void> {
     if (this.db) {
       await this.db.close().catch(() => undefined)
@@ -347,5 +402,19 @@ function parseStringArray(raw: unknown): string[] {
     return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
   } catch {
     return []
+  }
+}
+
+/** 会话花费：脏数据当「没金额」，不让一行坏 JSON 把整张会话列表查挂。 */
+function parseThreadSpend(raw: unknown): ThreadSpend | null {
+  if (typeof raw !== 'string' || !raw) return null
+  try {
+    const parsed = JSON.parse(raw) as { CNY?: unknown; USD?: unknown }
+    const spend: ThreadSpend = {}
+    if (typeof parsed?.CNY === 'number' && Number.isFinite(parsed.CNY)) spend.CNY = parsed.CNY
+    if (typeof parsed?.USD === 'number' && Number.isFinite(parsed.USD)) spend.USD = parsed.USD
+    return spend.CNY === undefined && spend.USD === undefined ? null : spend
+  } catch {
+    return null
   }
 }

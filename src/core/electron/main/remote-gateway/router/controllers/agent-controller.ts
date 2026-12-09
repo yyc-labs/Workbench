@@ -6,9 +6,13 @@ import { type RemoteRouterDeps, resolveModelId } from '../context'
 const DEFAULT_THREADS_PAGE_SIZE = 100
 
 export async function listThreads(deps: RemoteRouterDeps, params: { projectIds?: string[]; limit?: number; cursor?: { updatedAt: number; id: string } }) {
-  const threads = await listThreadSummaries(deps.localAgent, {
-    ...(params.projectIds ? { projectIds: params.projectIds } : {}),
-  })
+  const threads = await listThreadSummaries(
+    deps.localAgent,
+    {
+      ...(params.projectIds ? { projectIds: params.projectIds } : {}),
+    },
+    deps.loadConfig().localAgent,
+  )
   // 全量会话会超出单帧上限：按 (updatedAt, id) 稳定倒序分页，客户端逐页取元信息。
   const ordered = [...threads].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
   const cursor = params.cursor

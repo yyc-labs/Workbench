@@ -33,6 +33,8 @@ export type ConnectionManagerDeps = {
   log: (level: LogLevel, message: string) => void
   /** 会话数变化时回调：渲染层靠它收到状态推送，不依赖日志是否开启。 */
   onSessionChange?: () => void
+  /** 连接关闭时的额外清理（如释放该设备的文件订阅与 watcher 引用）。 */
+  onConnectionClosed?: (connection: RemoteConnection) => void
   now?: () => number
 }
 
@@ -76,6 +78,14 @@ export class RemoteConnectionManager {
     this.connections.add(connection)
   }
 
+  /** 按连接 id 取回连接：文件订阅下行需要定位到具体设备。 */
+  find(connectionId: string): RemoteConnection | undefined {
+    for (const connection of this.connections) {
+      if (connection.id === connectionId) return connection
+    }
+    return undefined
+  }
+
   handleFrame(connection: RemoteConnection, request: RemoteRequest): void {
     if (request.type !== 'request') return
     switch (request.method) {
@@ -96,6 +106,7 @@ export class RemoteConnectionManager {
   handleClose(connection: RemoteConnection, reason: string, code: number): void {
     this.connections.delete(connection)
     this.deps.pairing.handleConnectionClosed(connection)
+    this.deps.onConnectionClosed?.(connection)
     // 关闭前 state 已置 closed，只能用 wasAuthenticated 判断；未认证就断开也要留痕，否则掉线排查无从下手。
     const who = connection.deviceName ?? connection.deviceId ?? connection.ip
     if (connection.wasAuthenticated) this.deps.log('info', `Session closed for ${who} (${reason}, code ${code}).`)

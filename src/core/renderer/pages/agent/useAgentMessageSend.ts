@@ -76,6 +76,13 @@ export function useAgentMessageSend({ projectId, threadId, turns, modelId, promp
           toast.info(t('localAgent.sendQueue.injected'))
           return
         }
+        // 超时只是没等到回执：插话可能已经被 worker 收下，并在下一步落到对话里。
+        // 这时不能再落回队列（会被自动派发成新 run，同一条消息发两次），把草稿还给用户自己定。
+        if (steered.reason === 'timeout') {
+          restoreDraft()
+          toast.warning(t('localAgent.sendQueue.injectUnconfirmed'))
+          return
+        }
       }
       enqueueMessage({
         id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,

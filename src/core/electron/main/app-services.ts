@@ -57,6 +57,7 @@ import { createQuickActionDesktopShortcuts } from './quick-actions/quickActionDe
 import { createQuickActionScheduler, type QuickActionScheduleNotifyEvent } from './quick-actions/quickActionScheduler'
 import { createQuickActionService } from './quick-actions/quickActionService'
 import { RemoteGatewayService } from './remote-gateway/remote-gateway-service'
+import type { FileWatchPort } from './remote-gateway/files/file-subscription-service'
 import { createRequirementRepository } from './requirement/requirementRepository'
 import { createRequirementService } from './requirement/requirementService'
 import type { RunTaskService } from './run-tasks/run-task-service'
@@ -104,6 +105,8 @@ export type AppServicesOptions = {
   resolveLocale: (locale: AppConfig['locale']) => MainLocale
   emitRuntimeStateChanged: (payload: RuntimeStateChangedPayload) => void
   emitTranscriptImported: (payload: TranscriptImportedEvent) => void
+  /** 文件树监听端口：远程文件浏览需反向驱动 watcher，用闭包延后取引用（watcher 在装配后才创建）。 */
+  projectTreeWatcher: FileWatchPort
 }
 
 /**
@@ -342,6 +345,8 @@ export function createAppServices(options: AppServicesOptions) {
     localAgent: localAgentService,
     safeStorage,
     appVersion: app.getVersion(),
+    // 文件浏览订阅要能反向挂/退桌面 watcher；闭包延后取值，watcher 在装配完成后才存在。
+    watchPort: options.projectTreeWatcher,
     emitRendererEvent: (event) => {
       for (const view of BrowserWindow.getAllWindows()) {
         if (!view.isDestroyed()) view.webContents.send(IPC.REMOTE_GATEWAY_EVENT, event)

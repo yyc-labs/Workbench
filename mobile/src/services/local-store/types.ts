@@ -22,6 +22,9 @@ export type ProjectCatalogs = {
   tags: CachedProjectTag[]
 }
 
+/** 会话估算花费：两种币种各一份，缺省表示电脑上没配那个币种的价。 */
+export type ThreadSpend = { CNY?: number; USD?: number }
+
 export type CachedThread = {
   projectId: string
   threadId: string
@@ -31,6 +34,8 @@ export type CachedThread = {
   updatedAt: number
   projectPath?: string
   pendingApprovalCount?: number
+  /** 估算花费（电脑端算好下发）：离线时卡片也要能看到金额，所以随会话一起缓存。 */
+  spend?: ThreadSpend
 }
 
 export type CachedRun = {
@@ -74,6 +79,75 @@ export type StreamState = {
   updatedAt: number
 }
 
+/** 文件浏览缓存（docs/todo/27）：与消息缓存完全独立，清空它不影响会话。 */
+export type CachedFileEntry = {
+  name: string
+  relativePath: string
+  kind: 'file' | 'directory'
+  isExcluded?: boolean
+}
+
+export type CachedFileDir = {
+  rev: string
+  entries: CachedFileEntry[]
+  updatedAt: number
+  /** 收到脏事件但用户还没回来看：下次进入必须重拉。 */
+  dirty?: boolean
+}
+
+export type CachedFileContent = {
+  rev: string
+  content: string
+  language: string
+  kind: string
+  size: number
+  mtimeMs: number
+  truncated: boolean
+  nextOffset: number | null
+  updatedAt: number
+}
+
+/** 一个项目的文件缓存：dirs 以 '' 表示项目根，files 以 posix 相对路径为键。 */
+export type CachedFilesProject = {
+  dirs: Record<string, CachedFileDir>
+  files: Record<string, CachedFileContent>
+}
+
+export type FileCacheStats = {
+  projects: number
+  dirs: number
+  dirtyDirs: number
+  files: number
+  bytes: number
+}
+
+export function emptyFilesProject(): CachedFilesProject {
+  return { dirs: {}, files: {} }
+}
+
+/** 统计入口：两个后端都把项目缓存存成一段 JSON，统计只靠字串长度与键数。 */
+export function summarizeFileCache(rawValues: Iterable<string>): FileCacheStats {
+  let projects = 0
+  let dirs = 0
+  let dirtyDirs = 0
+  let files = 0
+  let bytes = 0
+  for (const raw of rawValues) {
+    projects += 1
+    bytes += raw.length * 2
+    try {
+      const parsed = JSON.parse(raw) as Partial<CachedFilesProject>
+      const dirMap = parsed.dirs ?? {}
+      dirs += Object.keys(dirMap).length
+      dirtyDirs += Object.values(dirMap).filter((entry) => Boolean(entry?.dirty)).length
+      files += Object.keys(parsed.files ?? {}).length
+    } catch {
+      // 坏数据只计入字节：缓存可重建，不为它影响清理页。
+    }
+  }
+  return { projects, dirs, dirtyDirs, files, bytes }
+}
+
 export type StoreStats = {
   pageCount: number
   pageSize: number
@@ -108,6 +182,12 @@ export interface LocalStore {
   clearAll(): Promise<void>
   stats(): Promise<StoreStats>
   compact(): Promise<void>
+  /** 文件浏览缓存：读 / 写 / 枚举 / 统计 / 清理（不碰会话数据）。 */
+  getFileCache(projectId: string): Promise<CachedFilesProject>
+  setFileCache(projectId: string, cache: CachedFilesProject): Promise<void>
+  listFileCacheProjectIds(): Promise<string[]>
+  fileCacheStats(): Promise<FileCacheStats>
+  clearFileCache(projectId?: string): Promise<void>
 }
 
 export const EMPTY_STATS: StoreStats = {

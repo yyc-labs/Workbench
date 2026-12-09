@@ -18,6 +18,8 @@ export const REMOTE_EVENTS = [
   'approval.resolved',
   'thread.deleted',
   'run.deleted',
+  'files.dirty',
+  'files.changed',
 ] as const
 
 export type RemoteEventName = (typeof REMOTE_EVENTS)[number]
@@ -41,6 +43,8 @@ export const EVENT_SCOPE: Record<RemoteEventName, RemoteScope | null> = {
   'approval.resolved': 'approval:read',
   'thread.deleted': 'agent:read',
   'run.deleted': 'agent:read',
+  'files.dirty': 'project:files:read',
+  'files.changed': 'project:files:read',
 }
 
 export type RemoteEventBody = {
@@ -50,7 +54,7 @@ export type RemoteEventBody = {
   'pairing.pending': { requestId: string; expiresAt: number; deviceName: string; verificationCode: string }
   'pairing.approved': { device: { deviceId: string; name: string; platform: string }; scopes: RemoteScope[] }
   'pairing.rejected': { reason?: string }
-  'agent.status': Record<string, unknown> & { projectId: string; runId: string; status: string }
+  'agent.status': Record<string, unknown> & { projectId: string; runId: string; status: string; threadId?: string; startedAt?: number }
   'agent.retry': Record<string, unknown> & { projectId: string; runId: string }
   'agent.thread-renamed': Record<string, unknown> & { projectId: string; threadId: string; title: string }
   'agent.approval-resolved': Record<string, unknown> & { projectId: string; runId: string }
@@ -58,7 +62,16 @@ export type RemoteEventBody = {
   'agent.message-delta': Record<string, unknown> & { projectId: string; runId: string; messageId: string; content: string }
   'agent.compress-progress': Record<string, unknown> & { projectId: string; threadId: string }
   'approval.requested': { request: Record<string, unknown> & { id: string } }
-  'approval.resolved': { id: string; approved: boolean }
+  'approval.resolved': { id: string; approved: boolean; remember?: boolean }
   'thread.deleted': { projectId: string; threadId: string }
   'run.deleted': { projectId: string; threadId: string; runId: string }
+  /**
+   * 目录结构脏标记（只推「哪里变了」，不推列表也不推内容）。
+   *
+   * `dirs` 是与订阅命中的目录相对路径（'' 表示项目根）；
+   * `dropped > 0` 表示该连接因背压丢了通知，客户端应整体失效该项目缓存后重取。
+   */
+  'files.dirty': { projectId: string; dirs: string[]; rootChanged: boolean; dropped: number }
+  /** 订阅中的文件内容变更；客户端比对 `rev` 决定是否替换本地副本。 */
+  'files.changed': { projectId: string; path: string; rev: string; size: number; mtimeMs: number }
 }

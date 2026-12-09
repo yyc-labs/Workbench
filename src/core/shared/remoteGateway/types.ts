@@ -10,7 +10,16 @@ export interface RemoteGatewayConfig {
   bindAddress?: string
   /** 是否记录网关审计日志并推送给界面；关闭后不再写盘、不再推送。 */
   auditLog: boolean
+  /**
+   * 文件变更推送（docs/todo/27 §11 Q3）：
+   * - `auto`（默认）：非 WSL 项目推送，WSL 项目不推（避免后台触碰 UNC 冷启动发行版）；
+   * - `on`：一律推送；
+   * - `off`：完全不推，手机端只保留手动刷新（列表/读取接口仍可用）。
+   */
+  filesPush?: RemoteFilesPushMode
 }
+
+export type RemoteFilesPushMode = 'auto' | 'on' | 'off'
 
 export type RemoteGatewayIdentityMode = 'persistent' | 'ephemeral'
 

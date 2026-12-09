@@ -230,7 +230,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       locale: request.locale ?? null,
     })
     runs.set(runId, run)
-    emit({ kind: 'status', projectId, runId, threadId: run.summary.threadId ?? runId, status: 'running', step: 0, changeCount: 0 })
+    emit({ kind: 'status', projectId, runId, threadId: run.summary.threadId ?? runId, status: 'running', startedAt: run.summary.startedAt, step: 0, changeCount: 0 })
 
     const userMessage: LocalAgentMessage = {
       id: `user-${Date.now()}`,
@@ -320,6 +320,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         runId,
         threadId: run.summary.threadId ?? runId,
         status,
+        startedAt: run.summary.startedAt,
         step: run.summary.step,
         error: run.summary.error,
         errorCode: run.summary.errorCode,

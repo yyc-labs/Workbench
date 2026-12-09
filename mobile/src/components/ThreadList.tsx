@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { formatRelative, isActiveStatus, statusLabel } from '../lib/format'
+import { formatRelative, formatSpend, isActiveStatus, statusLabel } from '../lib/format'
 import { type RemoteProject, type RemoteThread, useAppStore } from '../state/appStore'
 import { ChevronRightIcon, ChevronUpIcon } from './icons'
 
@@ -8,6 +8,8 @@ export function ThreadRow({ thread }: { thread: RemoteThread }) {
   const navigate = useNavigate()
   const active = isActiveStatus(thread.status)
   const pending = thread.pendingApprovalCount ?? 0
+  // 花费由电脑端算好下发；没配单价或没同步到时不占位。
+  const spend = formatSpend(thread.spend)
   return (
     <button type="button" className="thread" onClick={() => navigate(`/chat/${thread.projectId}/${thread.id}`)}>
       <div className="thread-main">
@@ -15,6 +17,7 @@ export function ThreadRow({ thread }: { thread: RemoteThread }) {
         <div className={`thread-sub${active ? ' ok' : pending > 0 ? ' warn' : ''}`}>{pending > 0 ? `待审批 · ${pending} 个请求` : active ? `${statusLabel(thread.status)} · ${formatRelative(thread.updatedAt)}` : formatRelative(thread.updatedAt)}</div>
       </div>
       <div className="thread-end">
+        {spend ? <span className="chip chip-spend">{spend}</span> : null}
         {pending > 0 ? <span className="chip chip-warn">{pending}</span> : null}
         <ChevronRightIcon size={15} />
       </div>

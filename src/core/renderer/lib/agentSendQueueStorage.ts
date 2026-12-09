@@ -1,6 +1,7 @@
 import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment } from '../../shared/localAgent/types'
 import type { LocalAgentQueuedMessage } from '../stores/appStore.types'
 import { AGENT_DEMO_QUEUE_KEY } from './agentDemo'
+import { isAgentQueueItemUnconfirmed } from './agentSendQueueState'
 
 /** 输入框待发送队列按「项目 + 会话」落本地存储：界面刷新、重启后还能看到并继续排队发送。 */
 const SEND_QUEUE_STORAGE_KEY = 'yworkbench:agent-send-queue:v1'
@@ -93,7 +94,8 @@ function sanitizeQueuedMessage(value: unknown): LocalAgentQueuedMessage | null {
     modelId: item.modelId,
     prompt: item.prompt,
     createdAt: item.createdAt,
-    ...(typeof item.error === 'string' ? { error: item.error } : {}),
+    // 「已受理未确认」只对当时那一轮有意义：应用重启后插话早就随 run 结束了，别再拦住队列。
+    ...(typeof item.error === 'string' && !isAgentQueueItemUnconfirmed(item) ? { error: item.error } : {}),
     ...(attachments ? { attachments } : {}),
     ...(files ? { files } : {}),
     ...(contextNotes ? { contextNotes } : {}),

@@ -23,10 +23,35 @@ export function formatRelative(ts: number): string {
 }
 
 export function formatElapsed(startedAt: number, endedAt: number | null): string {
-  const totalSeconds = Math.max(0, Math.floor(((endedAt ?? Date.now()) - startedAt) / 1000))
+  return formatElapsedMs((endedAt ?? Date.now()) - startedAt)
+}
+
+export function formatElapsedMs(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000))
   const minutes = Math.floor(totalSeconds / 60)
   const seconds = totalSeconds % 60
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+/**
+ * 手机上亲眼看到的一轮 run：`startedAt` 是主机时钟，`seenAt` 是本机收到事件的时钟。
+ * 计时只用「seenAt 之后的本地流逝」累加，所以两台设备时钟有偏差也不会把耗时算成 0 或负数。
+ */
+export type RunAnchor = { runId: string; startedAt: number; seenAt: number }
+
+/**
+ * 运行中会话已经跑了多久（毫秒）。
+ *
+ * 优先用本机锚点（自己看见这一轮开始，计时最准）；看不到时退回主机下发的活跃 run 开始时间，
+ * 再退回会话创建时间。三者都没有则返回 null，界面不显示计时。
+ */
+export function runElapsedMs(input: { now: number; anchor?: RunAnchor; runId?: string; activeRunStartedAt?: number | null; createdAt?: number }): number | null {
+  const { now, anchor, runId, activeRunStartedAt, createdAt } = input
+  if (anchor && (!runId || anchor.runId === runId)) {
+    return Math.max(0, anchor.seenAt - anchor.startedAt) + Math.max(0, now - anchor.seenAt)
+  }
+  const startedAt = activeRunStartedAt || createdAt || 0
+  return startedAt > 0 ? Math.max(0, now - startedAt) : null
 }
 
 export function formatBytes(bytes: number): string {
@@ -43,6 +68,24 @@ export function formatBytes(bytes: number): string {
 
 export function truncate(value: string, max = 80): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value
+}
+
+/**
+ * 花费展示：手机界面是中文，所以优先人民币（与桌面「界面是中文就看 ¥ 价」同一口径）；
+ * 只配了美元价时退回美元，不做汇率换算。没有金额就返回空串，由调用方决定隐不隐藏。
+ */
+export function formatSpend(spend: { CNY?: number; USD?: number } | undefined | null): string {
+  if (!spend) return ''
+  if (typeof spend.CNY === 'number') return `¥${spendAmount(spend.CNY)}`
+  if (typeof spend.USD === 'number') return `$${spendAmount(spend.USD)}`
+  return ''
+}
+
+/** 单次调用常在分位以下，小数位与桌面保持一致（≥100 两位、≥1 三位、其余四位）。 */
+function spendAmount(amount: number): string {
+  const abs = Math.abs(amount)
+  const digits = abs >= 100 ? 2 : abs >= 1 ? 3 : 4
+  return amount.toFixed(digits)
 }
 
 export function statusLabel(status: string): string {

@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { isValidCommandRulePattern, type LocalAgentCommandRule, suggestCommandRulePattern } from '../../../shared/localAgent/commandRules'
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
+import { localAgentPricingCurrencyForLocale } from '../../../shared/localAgent/pricing'
 import { isTerminalLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentMessage, LocalAgentRunSummary, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import { localAgentThreadArchiveKey, MAX_AGENT_CONTEXT_NOTES } from '../../../shared/localAgent/types'
@@ -14,6 +15,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
 import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
+import { ProjectRunTasksDialog } from '../../components/run-tasks/ProjectRunTasksDialog'
 import { SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { PROJECT_SIDEBAR_RAIL_WIDTH, readProjectSidebarCollapsed } from '../../components/project-sidebar/useProjectSidebar'
 import { Input } from '../../components/ui/input'
@@ -51,12 +53,14 @@ import { AgentRightRail, renderAgentRightRailCollapsedItems } from './AgentRight
 import { AgentRunHeader } from './AgentRunHeader'
 import { AgentRunStatsDialog } from './AgentRunStatsDialog'
 import { AgentSendQueue } from './AgentSendQueue'
+import { AGENT_QUEUE_INJECT_UNCONFIRMED, isAgentQueueItemPendingDelivery, resolveAgentQueueSteerState } from '../../lib/agentSendQueueState'
 import { AgentSettingsPane } from './AgentSettingsPane'
 import { AgentStatusPill } from './AgentStatusPill'
 import { AgentThreadContextMenu } from './AgentThreadContextMenu'
 import type { AgentTurnTimelineItem } from './AgentTurnTimeline'
 import type { AgentWorkspaceFilesFocusRequest } from './AgentWorkspaceFilesRail'
 import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
+import { computeThreadSpend, createLocalAgentPricingResolver, formatSpendEstimate } from './agent.spend'
 import { appendEchoMessage, buildPendingEchoDetail, EMPTY_COMMAND_SUGGESTIONS, EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
 import { clearStoredGlobalThread, clearStoredProjectThreadId, readStoredGlobalThread, readStoredProjectThreadId, writeStoredGlobalThread, writeStoredProjectThreadId } from './agentActiveThreadStorage'
 import { useAgentRightRailTab } from './agentRailTab'
@@ -103,7 +107,7 @@ function storeProjectId(projectId: string): void {
  * 两处入口只传 mode（项目来源），其余状态、effect、handler 与主体 UI 全部在这里维护。
  */
 export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const navigate = useNavigate()
   const location = useLocation()
   const isGlobal = mode === 'global'
@@ -201,6 +205,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [compressingContext, setCompressingContext] = useState(false)
   // 项目右键卡片：对话区域取当前会话所属项目，独立工作区侧栏取被右键的那一行。
   const [projectMenu, setProjectMenu] = useState<{ project: SessionProjectContextTarget; position: { x: number; y: number } } | null>(null)
+  // 右键卡片里再右键「启动/停止项目」打开的任务管理弹窗：卡片右键后立刻关闭卸载，弹窗按项目 id 留在页面层。
+  const [runTasksProjectId, setRunTasksProjectId] = useState<string | null>(null)
+  const closeRunTasksDialog = useCallback(() => setRunTasksProjectId(null), [])
   // 会话行右键菜单：归档/恢复 + 删除，卡片跟着被右键的会话走。
   const [threadMenu, setThreadMenu] = useState<{ thread: LocalAgentThreadSummary; position: { x: number; y: number } } | null>(null)
   // 删除确认：会话删除与单轮删除共用一张弹窗，确认后才真正落盘。
@@ -436,6 +443,10 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const hasLocalAgentModel = config.models.some((model) => model.enabled !== false)
   const requirementsDispatchBlockedHint = !config.enabled ? t('localAgent.requirements.disabled') : !hasLocalAgentModel ? t('localAgent.requirements.noModel') : active ? t('localAgent.requirements.runningHint') : starting ? t('localAgent.requirements.startingHint') : null
   const contextBudget = resolveLocalAgentContextBudget(config.models.find((model) => model.id === modelId)?.contextWindow)
+  // 本会话花费：每一轮的用量按该轮模型的单价与当时时段折算；模型没填单价就不显示金额。
+  const pricingResolver = useMemo(() => createLocalAgentPricingResolver(config), [config])
+  const spendCurrency = localAgentPricingCurrencyForLocale(locale)
+  const sessionSpendLabel = useMemo(() => formatSpendEstimate(computeThreadSpend(activeTurns, pricingResolver, spendCurrency)), [activeTurns, pricingResolver, spendCurrency])
   const freshContextTokens = activeThreadSummary?.contextTokens ?? latestTurn?.summary.contextTokens ?? null
   // 本轮刚起跑、还没回报用量时，沿用最近一次真回报过的轮次：计量条不消失，只是标明是旧值。
   const lastReportedContextTurn = useMemo(() => {
@@ -788,34 +799,40 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     await cancelRun(chatProjectId, latestRunId)
   }, [chatProjectId, latestRunId, cancelRun])
 
-  /** 队列项「立即发送」：注入当前 run 的下一步；不接受（已收尾）时保留在队列里等自动发送。 */
+  /** 队列项「立即发送」：注入当前 run 的下一步；受理后留在队列里等落地确认。 */
   const handleQueuedSendNow = useCallback(
     async (id: string) => {
       if (!chatProjectId || !pendingKey || !latestTurn || !active) return
       const item = queuedMessages.find((message) => message.id === id)
       if (!item || item.sending) return
-      updateQueuedMessage(pendingKey, id, { sending: true, sendingAt: Date.now(), error: undefined })
+      const sendingAt = Date.now()
+      updateQueuedMessage(pendingKey, id, { sending: true, sendingAt, error: undefined })
       const result = await steerRun(chatProjectId, latestTurn.summary.id, { text: item.prompt, attachments: item.attachments, files: item.files, ...(item.contextNotes?.length ? { contextNotes: item.contextNotes } : {}) })
-      if (!result.accepted) {
-        updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, steerMessageId: undefined, error: t('localAgent.sendQueue.injectFailed') })
-      } else if (result.messageId) {
-        updateQueuedMessage(pendingKey, id, { steerMessageId: result.messageId })
+      if (result.accepted) {
+        if (result.messageId) updateQueuedMessage(pendingKey, id, { steerMessageId: result.messageId })
+        return
       }
+      // 超时只是没等到回执：worker 可能稍后真的把这条写进了对话，先维持「等待落地」，
+      // 由下面的确认逻辑按内容对销；不能当场放回队列，否则同一条消息会再发一次。
+      if (result.reason === 'timeout') return
+      updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, steerMessageId: undefined, error: t('localAgent.sendQueue.injectFailed') })
     },
     [chatProjectId, pendingKey, latestTurn, active, queuedMessages, steerRun, updateQueuedMessage, t],
   )
 
-  // 「立即发送」的落地确认：等 worker 把用户消息真正写进本轮对话后再移出队列；
-  // run 结束仍未消费则恢复为普通排队项，交给自动派发。
+  // 「立即发送」的落地确认：等 worker 真的把这条写进本轮对话后再移出队列。
+  // accepted 只代表 worker 收下了，消费要等下一个安全边界（长工具调用期间可能隔十几秒），
+  // 所以本轮结束时若仍未见到这条消息，不能静默放回自动派发（那等于再发一次），
+  // 而是标成「未确认」：不入派发，由用户决定重试还是移出；万一消息稍后才冒出来，仍会在这里被对销。
   useEffect(() => {
     if (!pendingKey) return
-    const sendingItems = queuedMessages.filter((item) => item.sending)
-    if (sendingItems.length === 0) return
+    const watching = queuedMessages.filter(isAgentQueueItemPendingDelivery)
+    if (watching.length === 0) return
     const messages = activeTurns.flatMap((turn) => turn.messages)
-    for (const item of sendingItems) {
-      const delivered = item.steerMessageId ? messages.some((message) => message.id === item.steerMessageId) : messages.some((message) => message.role === 'user' && message.interjection === true && message.at >= (item.sendingAt ?? 0) && message.content.trim() === item.prompt.trim())
-      if (delivered) removeQueuedMessage(pendingKey, item.id)
-      else if (!active) updateQueuedMessage(pendingKey, item.id, { sending: false, sendingAt: undefined, steerMessageId: undefined })
+    for (const item of watching) {
+      const resolution = resolveAgentQueueSteerState({ item, runActive: active, messages })
+      if (resolution === 'remove') removeQueuedMessage(pendingKey, item.id)
+      else if (resolution === 'flag-unconfirmed') updateQueuedMessage(pendingKey, item.id, { sending: false, error: AGENT_QUEUE_INJECT_UNCONFIRMED })
     }
   }, [activeTurns, queuedMessages, active, pendingKey, removeQueuedMessage, updateQueuedMessage])
 
@@ -1149,12 +1166,26 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   }, [])
 
   // 待发送队列已从输入框里挪到面板区右栏：和左侧计划/浏览器排在同一行。
+  // 输入框空得只剩壳时（可发送内容一样都没有），单条队列的「编辑」直接把这草稿收回输入框。
+  const composerEmpty = !prompt.trim() && attachments.length === 0 && fileAttachments.length === 0 && contextNotes.length === 0
+  const recallQueuedToComposer = useCallback(
+    (key: string, item: LocalAgentQueuedMessage) => {
+      setPrompt(item.prompt)
+      setAttachments(item.attachments ?? [])
+      setFileAttachments(item.files ?? [])
+      if (item.contextNotes?.length) setContextNotes(item.contextNotes)
+      removeQueuedMessage(key, item.id)
+      setComposerFocusToken((previous) => previous + 1)
+    },
+    [setPrompt, setAttachments, setFileAttachments, removeQueuedMessage],
+  )
   const pendingQueueNode =
     queuedMessages.length > 0 ? (
       <AgentSendQueue
         items={queuedMessages}
         projectPath={chatProject?.path ?? null}
         active={active}
+        composerEmpty={composerEmpty}
         onSendNow={(id) => {
           void handleQueuedSendNow(id)
         }}
@@ -1162,10 +1193,15 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           if (pendingKey) removeQueuedMessage(pendingKey, id)
         }}
         onRetry={(id) => {
-          if (pendingKey) updateQueuedMessage(pendingKey, id, { error: undefined })
+          // 重试等于用户确认要再发一次：连注入回执一起清掉，别让上一条次的等待状态拦住派发。
+          if (pendingKey) updateQueuedMessage(pendingKey, id, { error: undefined, sending: false, sendingAt: undefined, steerMessageId: undefined })
         }}
         onEdit={(id, patch) => {
           if (pendingKey) updateQueuedMessage(pendingKey, id, patch)
+        }}
+        onEditToComposer={(id) => {
+          const item = queuedMessages.find((message) => message.id === id)
+          if (pendingKey && item) recallQueuedToComposer(pendingKey, item)
         }}
         onMove={(fromId, toId) => {
           if (pendingKey) moveQueuedMessage(pendingKey, fromId, toId)
@@ -1202,6 +1238,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         onOpenContextNote={handleOpenContextNote}
         onRemoveContextNote={(id) => setContextNotes((previous) => previous.filter((note) => note.id !== id))}
         runMeta={runMeta}
+        spendLabel={sessionSpendLabel || null}
         pinnedToBottom={pinnedToBottom}
         onTogglePinnedToBottom={toggleConversationPinnedToBottom}
         focusRequestToken={composerFocusToken}
@@ -1340,8 +1377,13 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                     items={demoQueuedMessages}
                     projectPath={chatProject?.path ?? null}
                     active={false}
+                    composerEmpty={!prompt.trim() && attachments.length === 0}
                     onRemove={(id) => removeQueuedMessage(AGENT_DEMO_QUEUE_KEY, id)}
                     onEdit={(id, patch) => updateQueuedMessage(AGENT_DEMO_QUEUE_KEY, id, patch)}
+                    onEditToComposer={() => {
+                      const item = demoQueuedMessages[0]
+                      if (item) recallQueuedToComposer(AGENT_DEMO_QUEUE_KEY, item)
+                    }}
                     onMove={(fromId, toId) => moveQueuedMessage(AGENT_DEMO_QUEUE_KEY, fromId, toId)}
                   />
                 </div>
@@ -1587,6 +1629,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           activePane="agent"
           position={projectMenu.position}
           onClose={() => setProjectMenu(null)}
+          onOpenRunTasks={() => setRunTasksProjectId(projectMenu.project.id)}
           {...(isGlobal
             ? {
                 onOpenPane: (pane: string) => {
@@ -1596,6 +1639,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             : {})}
         />
       ) : null}
+      {runTasksProjectId ? <ProjectRunTasksDialog projectId={runTasksProjectId} onClose={closeRunTasksDialog} /> : null}
     </>
   )
 

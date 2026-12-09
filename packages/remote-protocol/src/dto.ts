@@ -11,12 +11,21 @@ export const threadSummarySchema = z.looseObject({
   createdAt: z.number(),
   updatedAt: z.number(),
   lastRunId: z.string().optional(),
+  /** 当前活跃 run 的开始时间；null/缺省 = 没有活跃 run。手机端据此本地累计运行耗时。 */
+  activeRunStartedAt: z.number().nullable().optional(),
   runCount: z.number().optional(),
   changeCount: z.number().optional(),
   modelName: z.string().optional(),
   error: z.string().nullable().optional(),
   archivedAt: z.number().nullable().optional(),
   pendingApprovalCount: z.number().optional(),
+  /** 该会话所有轮次的估算花费（主页算好下发）：按币种分开，缺省 = 没配那个币种的价。 */
+  spend: z
+    .strictObject({
+      CNY: z.number().nonnegative().optional(),
+      USD: z.number().nonnegative().optional(),
+    })
+    .optional(),
 })
 
 export type RemoteThreadSummary = z.infer<typeof threadSummarySchema>
@@ -161,3 +170,84 @@ export const authResultSchema = z.strictObject({
   streamId: z.string(),
   serverTime: z.number(),
 })
+
+export const remoteFileEntrySchema = z.strictObject({
+  name: z.string(),
+  /** posix 相对路径，与 files.read 的 path 同口径。 */
+  relativePath: z.string(),
+  kind: z.enum(['file', 'directory']),
+  /** 命中项目排除规则：仅占位展示，不可展开。 */
+  isExcluded: z.boolean().optional(),
+})
+
+export type RemoteFileEntry = z.infer<typeof remoteFileEntrySchema>
+
+export const fileListResultSchema = z.strictObject({
+  projectId: z.string(),
+  /** null = 项目根。 */
+  dir: z.string().nullable(),
+  entries: z.array(remoteFileEntrySchema),
+  /** 因网关单目录上限被裁掉的条目数（>0 时 UI 提示“仅显示前 N 项”）。 */
+  skipped: z.number().int().nonnegative(),
+  /** 目录指纹：客户端与服务端相同即内容等价，可直接复用本地缓存。 */
+  rev: z.string(),
+})
+
+export type RemoteFileListResult = z.infer<typeof fileListResultSchema>
+
+export const fileReadResultSchema = z.strictObject({
+  projectId: z.string(),
+  path: z.string(),
+  /** 内容指纹（mtime+size 派生）；用于幂等替换。 */
+  rev: z.string(),
+  mtimeMs: z.number(),
+  size: z.number().int().nonnegative(),
+  language: z.string(),
+  /** unsupported = 二进制/超大/不可预览，此时 content 为空且带 reason。 */
+  kind: z.string(),
+  encoding: z.string(),
+  content: z.string(),
+  /** 按 maxChars 截断时为 true；nextOffset 用于续拉。 */
+  truncated: z.boolean(),
+  nextOffset: z.number().int().nonnegative().nullable(),
+  unsupportedReason: z.string().optional(),
+})
+
+export type RemoteFileReadResult = z.infer<typeof fileReadResultSchema>
+
+/**
+ * 二进制分块（远程图片/PDF/音视频）。
+ *
+ * 与文本预览分开建 DTO：文本靠字符窗口，二进制靠字节窗口，两者不能混用 offset 语义。
+ * data 是 base64，客户端按 offset 拼回完整字节后才能交给图片/PDF 渲染器。
+ */
+export const fileBytesResultSchema = z.strictObject({
+  projectId: z.string(),
+  path: z.string(),
+  /** 内容指纹（mtime+size 派生），与 files.read 同口径。 */
+  rev: z.string(),
+  mtimeMs: z.number(),
+  size: z.number().int().nonnegative(),
+  kind: z.string(),
+  /** 浏览器/渲染器直接消费的 MIME，避免客户端再按扩展名猜一遍。 */
+  mimeType: z.string(),
+  encoding: z.literal('base64'),
+  /** 本次实际起始偏移（字节）；客户端用它校验拼接顺序。 */
+  offset: z.number().int().nonnegative(),
+  data: z.string(),
+  /** 下一段偏移；null = 已取到文件末尾（或本次不可传输）。 */
+  nextOffset: z.number().int().nonnegative().nullable(),
+  unsupportedReason: z.enum(['binary-preview', 'size-limit', 'unsupported-kind']).optional(),
+})
+
+export type RemoteFileBytesResult = z.infer<typeof fileBytesResultSchema>
+
+export const fileSubscribeResultSchema = z.strictObject({
+  projectId: z.string(),
+  accepted: z.strictObject({ dirs: z.array(z.string()), files: z.array(z.string()) }),
+  /** 超出每设备上限被拒的路径；客户端应自行收敛。 */
+  rejected: z.array(z.string()),
+  remaining: z.strictObject({ dirs: z.number().int().nonnegative(), files: z.number().int().nonnegative() }),
+})
+
+export type RemoteFileSubscribeResult = z.infer<typeof fileSubscribeResultSchema>

@@ -27,6 +27,7 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "workbench-agent-ui": "file:../packages/agent-ui",
+    "workbench-file-preview": "file:../packages/file-preview",
     "workbench-remote-protocol": "file:../packages/remote-protocol",
     "zod": "^4.6.7",
     "zustand": "^4.5.7"

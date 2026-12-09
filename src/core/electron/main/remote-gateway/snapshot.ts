@@ -71,10 +71,14 @@ export async function buildAgentSnapshot(
   // 先取水位再读磁盘：客户端据此只应用 seq > watermark 的缓冲事件（§8.3）。
   const watermarkSeq = deps.bridge.newestSeq()
   const projectIds = input.projectIds ?? projectIdsFromConfig(deps.config)
-  const allThreads = await listThreadSummaries(deps.localAgent, {
-    projectIds,
-    ...(input.threadIds ? { threadIds: input.threadIds } : {}),
-  })
+  const allThreads = await listThreadSummaries(
+    deps.localAgent,
+    {
+      projectIds,
+      ...(input.threadIds ? { threadIds: input.threadIds } : {}),
+    },
+    deps.config.localAgent,
+  )
   // 自动同步可按「配对之后」截断；更早的会话留给客户端点开时用 threads.history 按需拉。
   const since = input.since
   const threads = since ? allThreads.filter((thread) => thread.updatedAt >= since) : allThreads

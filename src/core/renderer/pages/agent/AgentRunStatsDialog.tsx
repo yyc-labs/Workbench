@@ -1,10 +1,13 @@
 import { ClipboardCopy } from 'lucide-react'
-import { type ReactNode, useMemo } from 'react'
-import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { localAgentPricingCurrencyForLocale } from '../../../shared/localAgent/pricing'
+import type { LocalAgentRunDetail, LocalAgentRunSummary } from '../../../shared/localAgent/types'
 import { ModalShell } from '../../components/ModalShell'
 import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
+import { useAppStore } from '../../stores/appStore'
 import { buildRunStats, buildThreadUsage, formatCompactCount, formatRunStats } from './agent.runStats'
+import { computeRunSpend, computeRunsSpend, computeThreadSpend, createLocalAgentPricingResolver, formatSpendEstimate, formatSpendPhases } from './agent.spend'
 
 type AgentRunStatsDialogProps = {
   open: boolean
@@ -23,10 +26,47 @@ function seconds(ms: number | null): string {
 
 /** 一次运行的耗时画像：上方看总账，中间看工具花在哪，下方看 token 与上下文。 */
 export function AgentRunStatsDialog({ open, onClose, detail, turns }: AgentRunStatsDialogProps) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  // 金额币种跟随界面语言（中文→人民币价、英文→美元价），不按汇率换算。
+  const currency = localAgentPricingCurrencyForLocale(locale)
+  const config = useAppStore((state) => state.localAgentConfig)
   const stats = useMemo(() => (detail ? buildRunStats(detail) : null), [detail])
   const threadUsage = useMemo(() => buildThreadUsage(turns), [turns])
-  const text = useMemo(() => (stats ? formatRunStats(stats, t, threadUsage) : ''), [stats, t, threadUsage])
+  // 花费按「每次调用发生的那一刻」折算：跨忙时/闲时分界的运行不会被一刀切。
+  const pricingResolver = useMemo(() => createLocalAgentPricingResolver(config), [config])
+  const runSpend = useMemo(() => (detail ? computeRunSpend(detail, pricingResolver, currency) : null), [detail, pricingResolver, currency])
+  const threadSpend = useMemo(() => computeThreadSpend(turns, pricingResolver, currency), [turns, pricingResolver, currency])
+  const [allRuns, setAllRuns] = useState<LocalAgentRunSummary[] | null>(null)
+
+  // 累计总消费要扫所有项目的轮次摘要：只在弹窗打开时拉一次，不在渲染期反复跑。
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    window.electronAPI
+      .listLocalAgentRuns()
+      .then((runs) => {
+        if (!cancelled) setAllRuns(runs)
+      })
+      .catch(() => {
+        if (!cancelled) setAllRuns([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open])
+
+  const totalSpend = useMemo(() => (allRuns ? computeRunsSpend(allRuns, pricingResolver, currency) : null), [allRuns, pricingResolver, currency])
+  const runAmount = runSpend ? formatSpendEstimate(runSpend) : ''
+  const threadAmount = formatSpendEstimate(threadSpend)
+  const totalAmount = totalSpend ? formatSpendEstimate(totalSpend) : ''
+  const phases = runSpend ? formatSpendPhases(runSpend) : ''
+  const text = useMemo(() => {
+    if (!stats) return ''
+    const lines = [formatRunStats(stats, t, threadUsage)]
+    lines.push(`${t('localAgent.stats.spend')}${t('localAgent.stats.spendRun')} ${runAmount || '—'} · ${t('localAgent.stats.spendThread')} ${threadAmount || '—'} · ${t('localAgent.stats.spendTotal')} ${totalAmount || '—'}`)
+    if (phases) lines.push(`${t('localAgent.stats.spendPhases')} ${phases}`)
+    return lines.join('\n')
+  }, [stats, t, threadUsage, runAmount, threadAmount, totalAmount, phases])
 
   const copy = async () => {
     if (!text) return
@@ -154,6 +194,18 @@ export function AgentRunStatsDialog({ open, onClose, detail, turns }: AgentRunSt
                   </div>
                 </Section>
               ) : null}
+
+              <Section title={t('localAgent.stats.spend')}>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] tabular-nums">
+                  <Row label={t('localAgent.stats.spendRun')} value={runAmount || '—'} />
+                  <Row label={t('localAgent.stats.spendThread')} value={threadAmount || '—'} />
+                  <Row label={t('localAgent.stats.spendTotal')} value={totalSpend ? totalAmount || '—' : t('localAgent.stats.spendLoading')} />
+                  {phases ? <Row label={t('localAgent.stats.spendPhases')} value={phases} /> : null}
+                </div>
+                {totalSpend && totalSpend.unpricedCalls > 0 ? <p className="mt-2 text-[10px] leading-4 text-[color:var(--color-warning)]">{t('localAgent.stats.spendUnpriced', { calls: String(totalSpend.unpricedCalls) })}</p> : null}
+                {!runAmount && !threadAmount && (!totalSpend || !totalAmount) ? <p className="mt-2 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.stats.spendNotConfigured')}</p> : null}
+                <p className="mt-2 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.stats.spendNote')}</p>
+              </Section>
 
               <Section title={t('localAgent.stats.context')}>
                 <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] tabular-nums">

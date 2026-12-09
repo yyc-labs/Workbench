@@ -296,6 +296,12 @@ function AgentConversationBody({
   const followFrameRef = useRef<number | null>(null)
   /** 我们自己写入的 scrollTop：滚动事件仍停在这里，就不是用户在翻看历史。 */
   const autoScrollTopRef = useRef<number | null>(null)
+  /**
+   * 我们最后一次写进 scrollTop 的落点。
+   * 跟随是逐帧写、工具运行时内容还在不停长高，「高度有没有变」判断不出用户到底滚没滚；
+   * 拿当前位置和这个落点比，比它明显靠上就只能是用户自己动手（拖滚动条 / 触控板 / 键盘）。
+   */
+  const lastWrittenScrollTopRef = useRef(0)
   /** 上一次 scroll 处理时看到的内容高度：用来区分「用户自己滚」和「内容长高/变矮」。 */
   const lastScrollHeightRef = useRef(0)
   /** 上一次 scroll 处理时的 scrollTop：变小才是用户往上滚。 */
@@ -378,6 +384,14 @@ function AgentConversationBody({
     if (!element) return
     element.scrollTop = element.scrollHeight
     autoScrollTopRef.current = element.scrollTop
+    lastWrittenScrollTopRef.current = element.scrollTop
+  }
+
+  /** 用户一动手就停掉逐帧跟随：同一帧内让出 scrollTop，不再和用户的滚动抢。 */
+  const cancelFollowLoop = () => {
+    if (followRafRef.current === null) return
+    window.cancelAnimationFrame(followRafRef.current)
+    followRafRef.current = null
   }
 
   /**
@@ -398,11 +412,13 @@ function AgentConversationBody({
       if (Math.abs(delta) <= 0.5) {
         element.scrollTop = target
         autoScrollTopRef.current = target
+        lastWrittenScrollTopRef.current = element.scrollTop
         followRafRef.current = null
         return
       }
       element.scrollTop = element.scrollTop + delta * 0.28
       autoScrollTopRef.current = element.scrollTop
+      lastWrittenScrollTopRef.current = element.scrollTop
       followRafRef.current = window.requestAnimationFrame(step)
     }
     followRafRef.current = window.requestAnimationFrame(step)
@@ -485,6 +501,22 @@ function AgentConversationBody({
   }, [])
 
   const handleScroll = () => {
+    const viewport = scrollRef.current
+    if (!viewport) return
+    // 先同步判一次「用户自己往上滚」，不能等下一帧：跟随循环是逐帧写 scrollTop 的，
+    // 到下一帧读到的只会是它刚写回去的底部位置。工具运行中内容还在长高时更是如此——
+    // 高度一直在变，下面那套「高度没变才算用户的手」永远走不到，于是拖滚动条怎么滚都被吸回去。
+    // 判据：当前位置比我们写过的落点明显靠上，并且还留着离底距离
+    // （内容变矮被夹取时落点正好贴底，不会在这里被误判成用户在滚）。
+    if (stickToBottomRef.current && scrollLockRef.current === null && viewport.scrollTop < lastWrittenScrollTopRef.current - 2) {
+      const fromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+      if (fromBottom > 8) {
+        cancelFollowLoop()
+        autoScrollTopRef.current = null
+        setFollowBottom(false)
+        applyScrollState(fromBottom)
+      }
+    }
     if (scrollFrameRef.current !== null) return
     scrollFrameRef.current = window.requestAnimationFrame(() => {
       scrollFrameRef.current = null
@@ -530,6 +562,7 @@ function AgentConversationBody({
       setFollowBottom(fromBottom < 48)
       // 已经贴底：把这次落点记成自动滚动，避免解锁瞬间的滚动事件把它当成用户离开。
       autoScrollTopRef.current = stickToBottomRef.current ? current.scrollTop : null
+      lastWrittenScrollTopRef.current = current.scrollTop
       applyScrollState(fromBottom)
     }, 450)
     element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
@@ -769,10 +802,25 @@ function AgentConversationBody({
         <div
           ref={scrollRef}
           onScroll={handleScroll}
+          onPointerDown={(event) => {
+            const element = scrollRef.current
+            if (!element) return
+            // 点在右侧滚动条槽里 = 抓住了滚动条：立刻让出跟随。
+            // 只靠「位置比我们写过的落点靠上」得等拖动真的产生位移才生效，
+            // 按住滑块或点在轨道上的那一瞬仍会被逐帧跟随拽走，手感就是“被吸着”。
+            if (event.clientX - element.getBoundingClientRect().left < element.clientWidth) return
+            if (element.scrollHeight - element.clientHeight < 8) return
+            cancelFollowLoop()
+            autoScrollTopRef.current = null
+            setFollowBottom(false)
+          }}
           onWheel={(event) => {
             // 用户向上滚就是主动离开底部：立刻生效，否则流式输出的下一次跟随会把他顶回底部。
             // 内容不满一屏时（scrollTop 已经是 0）滚轮不会移动，这时不该退出跟随。
-            if (event.deltaY < 0 && (scrollRef.current?.scrollTop ?? 0) > 0) setFollowBottom(false)
+            if (event.deltaY >= 0 || (scrollRef.current?.scrollTop ?? 0) <= 0) return
+            cancelFollowLoop()
+            autoScrollTopRef.current = null
+            setFollowBottom(false)
           }}
           className="scrollbar-quiet min-h-0 flex-1 overflow-y-auto px-6 py-6 [overflow-anchor:none] [overscroll-behavior:contain] [scrollbar-gutter:stable_both-edges]"
         >

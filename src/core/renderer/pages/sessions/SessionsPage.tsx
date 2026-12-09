@@ -4,6 +4,7 @@ import { shallow } from 'zustand/shallow'
 import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
 import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
+import { ProjectRunTasksDialog } from '../../components/run-tasks/ProjectRunTasksDialog'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useI18n } from '../../i18n'
 import { projectDisplayName } from '../../lib/projectDisplay'
@@ -21,6 +22,9 @@ export function SessionsPage() {
   const focusSessionKey = (location.state as { focusSessionKey?: string } | null)?.focusSessionKey ?? null
   const [projectHeaderCollapsed, setProjectHeaderCollapsed] = useProjectHeaderCollapsed()
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null)
+  // 右键卡片里再右键「启动/停止项目」打开的任务管理弹窗：卡片关闭即卸载，弹窗按项目 id 留在页面层。
+  const [runTasksProjectId, setRunTasksProjectId] = useState<string | null>(null)
+  const closeRunTasksDialog = useCallback(() => setRunTasksProjectId(null), [])
   const project = useAppStore((s) => {
     const found = s.projects.find((item) => item.id === projectId)
     if (!found) return undefined
@@ -78,7 +82,8 @@ export function SessionsPage() {
         ) : (
           <div className="flex flex-1 items-center justify-center text-sm text-[color:var(--color-muted-foreground)]">{t('common.workspace')}</div>
         )}
-        {project && menuPosition && <SessionProjectContextMenu project={project} position={menuPosition} onClose={() => setMenuPosition(null)} />}
+        {project && menuPosition && <SessionProjectContextMenu project={project} position={menuPosition} onClose={() => setMenuPosition(null)} onOpenRunTasks={() => setRunTasksProjectId(project.id)} />}
+        {runTasksProjectId ? <ProjectRunTasksDialog projectId={runTasksProjectId} onClose={closeRunTasksDialog} /> : null}
       </div>
     </ProjectPageShell>
   )

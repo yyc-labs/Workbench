@@ -8,6 +8,11 @@ export const REMOTE_METHODS = [
   'events.replay',
   'system.getStatus',
   'project.list',
+  'project.files.list',
+  'project.files.read',
+  'project.files.readBytes',
+  'project.files.subscribe',
+  'project.files.unsubscribe',
   'agent.threads.list',
   'agent.runs.status',
   'agent.threads.history',
@@ -58,6 +63,52 @@ export const authRequestParamsSchema = z.strictObject({
 export const eventsReplayParamsSchema = z.strictObject({
   cursor: z.number().int().nonnegative(),
   max: z.number().int().min(1).max(500).optional(),
+})
+
+export const projectListParamsSchema = z.strictObject({})
+
+export const fileListParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+  /** 目录相对路径（posix）；null 或省略 = 项目根。服务端不会预展开子目录。 */
+  dir: z.string().max(4096).nullable().optional(),
+})
+
+export const fileReadParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+  path: z.string().min(1).max(4096),
+  /** 文本分页偏移（字符数，非字节）；默认 0。 */
+  offset: z.number().int().nonnegative().optional(),
+  /** 单次返回字符数上限；默认 24K，上限 48K（帧预算 64KB 含信封与 JSON 转义）。 */
+  maxChars: z
+    .number()
+    .int()
+    .min(256)
+    .max(48 * 1024)
+    .optional(),
+})
+
+export const fileReadBytesParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+  path: z.string().min(1).max(4096),
+  /** 字节分页偏移（字节数，非字符）；默认 0。 */
+  offset: z.number().int().nonnegative().optional(),
+  /** 单次返回字节数上限；默认 24K，服务端再 clamp 到 32K（帧 64KB / base64 膨胀 4/3 + 信封余量）。 */
+  maxBytes: z.number().int().min(256).optional(),
+})
+
+// 订阅集合用 replace 语义（幂等）：不传即清空对应集合。
+export const fileSubscribeParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+  dirs: z.array(z.string().max(4096)).max(256).optional(),
+  files: z.array(z.string().max(4096)).max(32).optional(),
+})
+
+export const fileUnsubscribeParamsSchema = z.strictObject({
+  /** all=true 时忽略其它字段，清空该连接的全部文件订阅。 */
+  all: z.boolean().optional(),
+  projectId: z.string().min(1).max(128).optional(),
+  dirs: z.array(z.string().max(4096)).max(256).optional(),
+  files: z.array(z.string().max(4096)).max(32).optional(),
 })
 
 export const threadsListCursorSchema = z.strictObject({
@@ -145,6 +196,11 @@ export const METHOD_PARAMS_SCHEMAS = {
   'events.replay': eventsReplayParamsSchema,
   'system.getStatus': emptyParams,
   'project.list': emptyParams,
+  'project.files.list': fileListParamsSchema,
+  'project.files.read': fileReadParamsSchema,
+  'project.files.readBytes': fileReadBytesParamsSchema,
+  'project.files.subscribe': fileSubscribeParamsSchema,
+  'project.files.unsubscribe': fileUnsubscribeParamsSchema,
   'agent.threads.list': threadsListParamsSchema,
   'agent.runs.status': runStatusParamsSchema,
   'agent.threads.history': threadHistoryParamsSchema,
@@ -170,6 +226,13 @@ export const METHOD_SCOPE: Record<RemoteMethod, RemoteScope | null> = {
   'events.replay': null,
   'system.getStatus': 'system:read',
   'project.list': 'project:read',
+  // 文件正文与结构属敏感数据，独立 scope（默认不授予，配对时勾选）。
+  'project.files.list': 'project:files:read',
+  'project.files.read': 'project:files:read',
+  // 二进制分块与文本预览同源同敏感度：不单独开 scope，避免已配对设备被要求重新授权。
+  'project.files.readBytes': 'project:files:read',
+  'project.files.subscribe': 'project:files:read',
+  'project.files.unsubscribe': 'project:files:read',
   'agent.threads.list': 'agent:read',
   'agent.runs.status': 'agent:read',
   'agent.threads.history': 'transcript:read',
@@ -185,5 +248,5 @@ export const METHOD_SCOPE: Record<RemoteMethod, RemoteScope | null> = {
   'device.getInfo': null,
 }
 
-/** 变更类方法需要持久化幂等记录（§7.3）。 */
+/** 变更类方法需要持久化幂等记录（§7.3）。订阅/退订是连接级状态，不改变电脑侧数据，幂等性由 replace 语义保证。 */
 export const MUTATING_METHODS: RemoteMethod[] = ['agent.create', 'agent.send', 'agent.steer', 'agent.cancel', 'agent.threads.archive', 'approval.respond']

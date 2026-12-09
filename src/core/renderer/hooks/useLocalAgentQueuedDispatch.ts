@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { isTerminalLocalAgentStatus } from '../../shared/localAgent/runLifecycle'
 import { useAppStore } from '../stores/appStore'
+import { isAgentQueueItemPendingDelivery } from '../lib/agentSendQueueState'
 
 /**
  * 输入框待发送队列的派发器（全局挂载一次）：
@@ -26,7 +27,8 @@ export function useLocalAgentQueuedDispatch(): void {
   useEffect(() => {
     for (const [key, items] of Object.entries(queues)) {
       const head = items[0]
-      if (!head || head.error || head.demo || head.sending) continue
+      // error 或仍压着一次未落地的插话（sending / steerMessageId）：这时派发它等于把同一条消息再发一次。
+      if (!head || head.error || head.demo || isAgentQueueItemPendingDelivery(head)) continue
       // 总开关关闭时排队项原地保留：不去撞「已停用」错误，重新开启后自然继续。
       if (!agentEnabled) continue
       const dispatched = dispatchedRef.current.get(key)

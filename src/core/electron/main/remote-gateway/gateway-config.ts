@@ -1,5 +1,5 @@
 import { DEFAULT_PORT } from '../../../../../packages/remote-protocol/src'
-import type { RemoteGatewayConfig } from '../../../shared/remoteGateway/types'
+import type { RemoteFilesPushMode, RemoteGatewayConfig } from '../../../shared/remoteGateway/types'
 
 export function defaultRemoteGatewayConfig(): RemoteGatewayConfig {
   return {
@@ -7,6 +7,7 @@ export function defaultRemoteGatewayConfig(): RemoteGatewayConfig {
     port: DEFAULT_PORT,
     bindAddress: undefined,
     auditLog: true,
+    filesPush: 'auto',
   }
 }
 
@@ -29,7 +30,12 @@ export function normalizeRemoteGatewayConfig(input: unknown): RemoteGatewayConfi
     port: normalizePort(raw.port),
     bindAddress: normalizeBindAddress(raw.bindAddress),
     auditLog: raw.auditLog !== false,
+    filesPush: normalizeFilesPush(raw.filesPush),
   }
+}
+
+function normalizeFilesPush(value: unknown): RemoteFilesPushMode {
+  return value === 'on' || value === 'off' ? value : 'auto'
 }
 
 export function isPrivateIPv4(address: string): boolean {

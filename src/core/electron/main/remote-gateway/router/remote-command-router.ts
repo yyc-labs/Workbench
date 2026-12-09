@@ -6,6 +6,7 @@ import type { RemoteRouterDeps } from './context'
 import { cancelRun, createRun, getRunStatus, getSnapshot, getThreadHistory, listThreads, sendToThread, setThreadArchived, steerRun } from './controllers/agent-controller'
 import { listApprovals, respondApproval } from './controllers/approval-controller'
 import { getDeviceInfo } from './controllers/device-controller'
+import { listFiles, readFile, readFileBytes, subscribeFiles, unsubscribeFiles } from './controllers/files-controller'
 import { listProjects } from './controllers/project-controller'
 import { makeSystemController } from './controllers/system-controller'
 
@@ -119,6 +120,16 @@ export class RemoteCommandRouter {
         return this.systemStatus(this.deps)
       case 'project.list':
         return listProjects(this.deps)
+      case 'project.files.list':
+        return listFiles(this.deps, params as ParamsOf<'project.files.list'>)
+      case 'project.files.read':
+        return readFile(this.deps, params as ParamsOf<'project.files.read'>)
+      case 'project.files.readBytes':
+        return readFileBytes(this.deps, params as ParamsOf<'project.files.readBytes'>)
+      case 'project.files.subscribe':
+        return subscribeFiles(this.deps, connection, params as ParamsOf<'project.files.subscribe'>)
+      case 'project.files.unsubscribe':
+        return unsubscribeFiles(this.deps, connection, params as ParamsOf<'project.files.unsubscribe'>)
       case 'agent.threads.list':
         return listThreads(this.deps, params as ParamsOf<'agent.threads.list'>)
       case 'agent.runs.status':
