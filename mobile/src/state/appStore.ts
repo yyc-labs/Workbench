@@ -186,6 +186,18 @@ async function fetchAllThreadPages(): Promise<RemoteThread[]> {
   return threads
 }
 
+/**
+ * 「需要连接电脑」类提示只在离线时才有意义：已经连上了还说这句话是自相矛盾的。
+ * 每个断线周期内同一条只提醒一次，重新连上后清空，下次断线再提醒一次。
+ */
+const shownConnectHints = new Set<string>()
+
+function notifyConnectHint(set: (partial: Partial<AppState>) => void, get: () => AppState, code: string): void {
+  if (get().status.status === 'ready' || shownConnectHints.has(code)) return
+  shownConnectHints.add(code)
+  set({ notice: code })
+}
+
 export const useAppStore = create<AppState>()((set, get) => {
   const applyEvent = (event: RemoteEvent) => applyRemoteEvent(event, set, get)
 
@@ -194,7 +206,13 @@ export const useAppStore = create<AppState>()((set, get) => {
     if (!statusUnsubscribe) {
       statusUnsubscribe = client.onStatus((info) => {
         // scopes 随每次认证响应下发；重启或重连不会再有 pairing.approved 事件。
-        set(info.status === 'ready' ? { status: info, scopes: client.scopes } : { status: info })
+        if (info.status === 'ready') {
+          // 连上就重置离线提醒额度，并收掉可能还停在屏上的离线提示。
+          shownConnectHints.clear()
+          set({ status: info, scopes: client.scopes, ...(get().notice === 'OFFLINE_PULL' ? { notice: '' } : {}) })
+        } else {
+          set({ status: info })
+        }
         if (info.status === 'ready') {
           void recoverAfterReady(set, get)
             .catch(() => undefined)
@@ -405,12 +423,13 @@ export const useAppStore = create<AppState>()((set, get) => {
             })
           }
         }
-        if (history.truncated) set({ notice: 'HISTORY_TRUNCATED' })
+        // 历史被截断只发生在已连接时，再弹「更早的消息需连接电脑查看」是自相矛盾的，这里不再提醒。
       },
 
       pullThread: async (projectId: string, threadId: string) => {
         if (get().status.status !== 'ready') {
-          set({ notice: 'OFFLINE_PULL' })
+          // 离线时每次点开都弹一次太吵；每个断线周期提醒一次就够。
+          notifyConnectHint(set, get, 'OFFLINE_PULL')
           return false
         }
         try {
@@ -768,7 +787,6 @@ async function snapshotRecovery(set: (partial: Partial<AppState>) => void, get: 
   const since = get().link?.pairedAt ?? 0
   let cursor: { projectId: string; threadId: string } | null = null
   let watermark: number | null = null
-  let partial = false
   let pages = 0
   do {
     const page = (await client.request('agent.snapshot', {
@@ -807,12 +825,10 @@ async function snapshotRecovery(set: (partial: Partial<AppState>) => void, get: 
     if (store && (cachedRuns.length > 0 || cachedMessages.length > 0)) {
       await Promise.all([store.upsertRuns(cachedRuns), store.upsertMessages(cachedMessages)]).catch(() => undefined)
     }
-    if (!page.complete) partial = true
     cursor = page.nextCursor
     pages += 1
   } while (cursor && pages < MAX_SNAPSHOT_PAGES)
 
-  if (cursor) partial = true
   if (watermark !== null) {
     set({ lastSeq: Math.max(get().lastSeq, watermark) })
     if (store) await store.setStreamState({ streamId: client.streamId, watermarkSeq: get().lastSeq, updatedAt: Date.now() }).catch(() => undefined)
@@ -820,7 +836,6 @@ async function snapshotRecovery(set: (partial: Partial<AppState>) => void, get: 
     const replay = await client.replayAfter(get().lastSeq).catch(() => null)
     if (replay && !replay.missed) for (const event of replay.events) applyRemoteEvent(event, set, get)
   }
-  if (partial) set({ notice: 'SNAPSHOT_PARTIAL' })
 }
 
 function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) => void, get: () => AppState): void {
@@ -835,6 +850,8 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
     case 'connection.ready': {
       const serverTime = Number(data.serverTime ?? 0)
       const deviceId = typeof data.deviceId === 'string' ? data.deviceId : undefined
+      // 连上了就重置离线提醒额度：下次真的断线时重新提醒一次。
+      shownConnectHints.clear()
       set({ status: { ...state.status, status: 'ready', latencyMs: client.latencyMs } })
       void serverTime
       void deviceId

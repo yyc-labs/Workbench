@@ -1,16 +1,20 @@
 import { useEffect } from 'react'
 import { useAppStore } from '../state/appStore'
 
-/** 全局提示文案：store 里存的是错误码/事件码，这里统一转成用户能读懂的一句话。 */
+/**
+ * 全局提示文案：store 里存的是错误码/事件码，这里统一转成用户能读懂的一句话。
+ * 「更早的消息需连接电脑查看」这类说明已下线：它只在已连接时触发，说反了。
+ */
 const NOTICE_TEXT: Record<string, string> = {
   PERMISSION_DENIED: '当前设备缺少所需权限，请在电脑上调整。',
-  HISTORY_TRUNCATED: '更早的消息需连接电脑查看。',
   EVENT_BUFFER_MISSED: '网络恢复后已重新拉取快照。',
-  SNAPSHOT_PARTIAL: '已同步最近的部分会话，更早内容需连接电脑查看。',
   HOST_KEY_ROTATION_ANNOUNCED: '电脑公告了新密钥，将在宽限期后切换。',
   PULL_FAILED: '拉取会话失败，请检查与电脑的连接。',
   OFFLINE_PULL: '未连接电脑，无法拉取会话正文。',
   RESTORE_FAILED: '恢复会话失败，请稍后重试。',
+  // 之前这两个码直接以原文上屏了，补上文案。
+  send_failed: '消息没发出去，请检查与电脑的连接。',
+  approval_failed: '审批结果没提交成功，请重试。',
 }
 
 /**
