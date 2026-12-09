@@ -115,6 +115,7 @@ const settingsDescriptionKeyBySection: Record<Section, string> = {
   data: 'common.routeCatalog.settingsDescriptions.data',
   logs: 'common.routeCatalog.settingsDescriptions.logs',
   about: 'common.routeCatalog.settingsDescriptions.about',
+  remote: 'common.routeCatalog.settingsDescriptions.remote',
 }
 
 const settingsCatalogEntries: RouteCatalogMeta[] = [

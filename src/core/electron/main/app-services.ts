@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path, { dirname, join } from 'node:path'
-import { app, BrowserWindow, dialog, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, Notification, safeStorage, shell } from 'electron'
 import { agentLaunchCli, buildAgentLaunchProfile } from '../../shared/agentHistory/agentLaunch'
 import { isCliTool } from '../../shared/aiRuntimeProfiles'
 import { normalizeLocalAgentBrowserConfig } from '../../shared/browserAgent/types'
@@ -56,6 +56,7 @@ import { createProcessPortService } from './process-ports/process-port-service'
 import { createQuickActionDesktopShortcuts } from './quick-actions/quickActionDesktopShortcuts'
 import { createQuickActionScheduler, type QuickActionScheduleNotifyEvent } from './quick-actions/quickActionScheduler'
 import { createQuickActionService } from './quick-actions/quickActionService'
+import { RemoteGatewayService } from './remote-gateway/remote-gateway-service'
 import { createRequirementRepository } from './requirement/requirementRepository'
 import { createRequirementService } from './requirement/requirementService'
 import type { RunTaskService } from './run-tasks/run-task-service'
@@ -111,6 +112,8 @@ export type AppServicesOptions = {
  * the entrypoint can focus on lifecycle/window assembly.
  */
 let agentHistoryServiceRef: ReturnType<typeof createAgentHistoryServiceBundle>
+/** 远程网关在 Agent 服务之后才创建；审批/Agent 事件扇出先留委托。 */
+let remoteGatewayServiceRef: RemoteGatewayService | null = null
 
 export function createAppServices(options: AppServicesOptions) {
   const aiEnvironmentController = new AiEnvironmentController(
@@ -152,6 +155,8 @@ export function createAppServices(options: AppServicesOptions) {
         const mainWindow = options.getMainWindow()
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(false)
       }
+      // 同一扇出点转发给远程网关：按设备 Scope 裁剪后广播（§8.2）。
+      remoteGatewayServiceRef?.handleApprovalEvent(event)
     },
     notifyRequest: (request) => {
       const mainWindow = options.getMainWindow()
@@ -315,8 +320,24 @@ export function createAppServices(options: AppServicesOptions) {
       for (const view of BrowserWindow.getAllWindows()) {
         if (!view.isDestroyed()) view.webContents.send(IPC.LOCAL_AGENT_EVENT, event)
       }
+      remoteGatewayServiceRef?.handleAgentEvent(event)
     },
   })
+  remoteGatewayServiceRef = new RemoteGatewayService({
+    userDataPath: options.getUserDataPath(),
+    loadConfig: options.loadConfig,
+    updateConfig: options.updateConfig,
+    approvals: approvalService,
+    localAgent: localAgentService,
+    safeStorage,
+    appVersion: app.getVersion(),
+    emitRendererEvent: (event) => {
+      for (const view of BrowserWindow.getAllWindows()) {
+        if (!view.isDestroyed()) view.webContents.send(IPC.REMOTE_GATEWAY_EVENT, event)
+      }
+    },
+  })
+  const remoteGatewayService = remoteGatewayServiceRef
   const getProjectPathById = (projectId: string): string | null => {
     const project = options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)
     return project?.path ?? null
@@ -671,6 +692,7 @@ export function createAppServices(options: AppServicesOptions) {
     aiCommitService,
     aiConnectionService,
     approvalService,
+    remoteGatewayService,
     browserPanelService,
     browserRuntimeHost,
     browserRuntimeShutdown,

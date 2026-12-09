@@ -1,0 +1,58 @@
+import { useNavigate } from 'react-router-dom'
+import { formatRelative, isActiveStatus, statusLabel } from '../lib/format'
+import type { RemoteProject, RemoteThread } from '../state/appStore'
+import { ChevronRightIcon } from './icons'
+
+export function ThreadRow({ thread }: { thread: RemoteThread }) {
+  const navigate = useNavigate()
+  const active = isActiveStatus(thread.status)
+  const pending = thread.pendingApprovalCount ?? 0
+  return (
+    <button type="button" className="thread" onClick={() => navigate(`/chat/${thread.projectId}/${thread.id}`)}>
+      <div className="thread-main">
+        <div className="thread-title">{thread.title || '未命名会话'}</div>
+        <div className={`thread-sub${active ? ' ok' : pending > 0 ? ' warn' : ''}`}>{pending > 0 ? `待审批 · ${pending} 个请求` : active ? `${statusLabel(thread.status)} · ${formatRelative(thread.updatedAt)}` : formatRelative(thread.updatedAt)}</div>
+      </div>
+      <div className="thread-end">
+        {pending > 0 ? <span className="chip chip-warn">{pending}</span> : null}
+        <ChevronRightIcon size={15} />
+      </div>
+    </button>
+  )
+}
+
+export function ProjectSections({ threads, projects }: { threads: RemoteThread[]; projects: RemoteProject[] }) {
+  const visible = threads.filter((thread) => !thread.archivedAt)
+  const byProject = new Map<string, RemoteThread[]>()
+  for (const thread of visible) {
+    const list = byProject.get(thread.projectId) ?? []
+    list.push(thread)
+    byProject.set(thread.projectId, list)
+  }
+  const sections = [...byProject.entries()].sort((a, b) => {
+    const aTime = Math.max(...a[1].map((thread) => thread.updatedAt))
+    const bTime = Math.max(...b[1].map((thread) => thread.updatedAt))
+    return bTime - aTime
+  })
+  return (
+    <>
+      {sections.length === 0 ? <div className="empty">还没有会话。点右上角「+」新建一个，或先在电脑上开启远程访问。</div> : null}
+      {sections.map(([projectId, projectThreads]) => {
+        const project = projects.find((item) => item.id === projectId)
+        return (
+          <div key={projectId} className="stack stack-tight">
+            <div className="section-label" style={{ marginTop: 6 }}>
+              <span className="sec-dot" />
+              {project?.name ?? projectId.slice(0, 8)}
+            </div>
+            <div className="card list">
+              {projectThreads.map((thread) => (
+                <ThreadRow key={`${thread.projectId}-${thread.id}`} thread={thread} />
+              ))}
+            </div>
+          </div>
+        )
+      })}
+    </>
+  )
+}

@@ -56,6 +56,7 @@ import { buildSecretRecoveryPlan, listSecretRecoveryCandidates } from './config/
 import { isDestructiveEmptyWorkspaceSnapshot } from './config/config-workspace-guard'
 import { createWorkspacePersistenceCoordinator, flushWithOutcome, WORKSPACE_PERSISTENCE_FLUSH_TIMEOUT_MS, type WorkspacePersistenceFlushOutcome, type WorkspacePersistenceStatus } from './config/workspace-persistence'
 import { applyConfigSecrets, collectClearedSecretKeys, collectConfigSecrets, scrubConfigSecrets } from './config-secrets'
+import { defaultRemoteGatewayConfig, normalizeRemoteGatewayConfig } from './remote-gateway/gateway-config'
 /** 旧版 safeStorage 密钥库：只作为一次性迁移来源读，不再写入（写入路径见 secret-vault）。 */
 import { readSecretMap, readSecretMapLockedKeys } from './secret-store'
 import { encryptSecretValue, isSecretVaultAvailable, isSecretVaultCiphertext, tryDecryptSecretValue } from './secret-vault'
@@ -217,6 +218,7 @@ const DEFAULT_CONFIG: AppConfig = {
   agentHooks: DEFAULT_AGENT_HOOK_CONFIG,
   agentLogs: DEFAULT_AGENT_LOGS_CONFIG,
   aiGateway: defaultAiGatewayConfig(),
+  remoteGateway: defaultRemoteGatewayConfig(),
   aiProviderPresets: [],
   localAgent: DEFAULT_LOCAL_AGENT_CONFIG,
   browserAi: DEFAULT_BROWSER_AI_CONFIG,
@@ -1241,6 +1243,7 @@ export function loadConfig(): AppConfig {
       agentHooks: normalizeAgentHookConfig(parsed.agentHooks),
       agentLogs: normalizeAgentLogsConfig(parsed.agentLogs),
       aiGateway: normalizeAiGatewayConfig(parsed.aiGateway),
+      remoteGateway: normalizeRemoteGatewayConfig(parsed.remoteGateway),
       aiProviderPresets: normalizeAiProviderPresets(parsed.aiProviderPresets),
       localAgent: normalizeLocalAgentConfig(parsed.localAgent),
       browserAi: normalizeBrowserAiConfig(parsed.browserAi),
@@ -1302,6 +1305,7 @@ export function loadConfig(): AppConfig {
       agentHooks: normalizeAgentHookConfig(DEFAULT_CONFIG.agentHooks),
       agentLogs: normalizeAgentLogsConfig(DEFAULT_CONFIG.agentLogs),
       aiGateway: normalizeAiGatewayConfig(DEFAULT_CONFIG.aiGateway),
+      remoteGateway: normalizeRemoteGatewayConfig(DEFAULT_CONFIG.remoteGateway),
       localAgent: normalizeLocalAgentConfig(DEFAULT_CONFIG.localAgent),
       browserAi: normalizeBrowserAiConfig(DEFAULT_CONFIG.browserAi),
       shortcutPreferences: normalizeShortcutPreferences(DEFAULT_CONFIG.shortcutPreferences),
@@ -1362,6 +1366,7 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
     agentHooks: Object.hasOwn(partial, 'agentHooks') ? normalizeAgentHookConfig(partial.agentHooks) : current.agentHooks,
     agentLogs: Object.hasOwn(partial, 'agentLogs') ? normalizeAgentLogsConfig(partial.agentLogs) : normalizeAgentLogsConfig(current.agentLogs),
     aiGateway: Object.hasOwn(partial, 'aiGateway') ? normalizeAiGatewayConfig(partial.aiGateway) : normalizeAiGatewayConfig(current.aiGateway),
+    remoteGateway: Object.hasOwn(partial, 'remoteGateway') ? normalizeRemoteGatewayConfig(partial.remoteGateway) : normalizeRemoteGatewayConfig(current.remoteGateway),
     aiProviderPresets: Object.hasOwn(partial, 'aiProviderPresets') ? normalizeAiProviderPresets(partial.aiProviderPresets) : normalizeAiProviderPresets(current.aiProviderPresets),
     localAgent: Object.hasOwn(partial, 'localAgent') ? normalizeLocalAgentConfig(partial.localAgent) : normalizeLocalAgentConfig(current.localAgent),
     browserAi: Object.hasOwn(partial, 'browserAi') ? normalizeBrowserAiConfig(partial.browserAi) : normalizeBrowserAiConfig(current.browserAi),

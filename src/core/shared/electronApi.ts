@@ -15,6 +15,7 @@ import type {
 } from './browserPanel/types'
 import type { CalendarCheckResult, CalendarDay, DayInfo } from './calendar'
 import type { BackfillCodeSnapshotResult, CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotExportResult, CodeSnapshotGcResult, CodeSnapshotReadFallback, CodeSnapshotSummary, ProjectSnapshotStats } from './codeSnapshot/types'
+import type { RemoteGatewayConfig, RemoteGatewayEvent, RemoteGatewayHostKeyRotationReason, RemoteGatewayLogEntry, RemoteGatewayPairingApproveInput, RemoteGatewayPairingPayloadView, RemoteGatewaySaveResult, RemoteGatewayStatus, RemoteTrustedDevice } from './remoteGateway/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from './runTasks'
 import type { SceneValidateFileRequest, SceneValidateFileResult } from './sceneValidation/types'
 import type {
@@ -422,6 +423,21 @@ export interface AiGatewayElectronApi {
   saveCodexGatewayBinding: (input: CodexGatewayBindingSaveInput) => Promise<CodexGatewayBindingResult>
 }
 
+export interface RemoteGatewayElectronApi {
+  getRemoteGatewayStatus: () => Promise<RemoteGatewayStatus>
+  getRemoteGatewayConfig: () => Promise<RemoteGatewayConfig>
+  saveRemoteGatewayConfig: (config: RemoteGatewayConfig) => Promise<RemoteGatewaySaveResult>
+  startRemoteGateway: () => Promise<RemoteGatewayStatus>
+  stopRemoteGateway: () => Promise<RemoteGatewayStatus>
+  getRemoteGatewayPairing: (refresh?: boolean) => Promise<RemoteGatewayPairingPayloadView | null>
+  approveRemoteGatewayPairing: (input: RemoteGatewayPairingApproveInput) => Promise<boolean>
+  rejectRemoteGatewayPairing: (requestId: string) => Promise<boolean>
+  listRemoteGatewayDevices: () => Promise<RemoteTrustedDevice[]>
+  revokeRemoteGatewayDevice: (deviceId: string) => Promise<boolean>
+  regenerateRemoteGatewayHostKey: (reason: RemoteGatewayHostKeyRotationReason) => Promise<RemoteGatewayStatus>
+  getRemoteGatewayLogs: () => Promise<RemoteGatewayLogEntry[]>
+}
+
 export interface GitElectronApi {
   gitTraceEnabled: boolean
   getLatestCommit: (repoRoot: string) => Promise<LatestCommitSummary[]>
@@ -774,6 +790,7 @@ export interface SubscriptionElectronApi {
   /** 卡片窗移动/缩放后的矩形：renderer 收到后写 localStorage（主进程读不到）。 */
   onBrowserPanelCardBounds: ElectronApiSubscription<BrowserPanelGuestRect>
   onApprovalEvent: ElectronApiSubscription<import('./approval/types').ApprovalEvent>
+  onRemoteGatewayEvent: ElectronApiSubscription<RemoteGatewayEvent>
   onApprovalOpenThread: ElectronApiSubscription<import('./localAgent/types').LocalAgentOpenThreadRequest>
   onTranscriptImported: ElectronApiSubscription<TranscriptImportedEvent>
   onTranscriptFilesChanged: ElectronApiSubscription<TranscriptFilesChangedEvent>
@@ -801,6 +818,7 @@ export type ElectronApi = CoreElectronApi &
   BrowserPanelElectronApi &
   ApprovalElectronApi &
   AiGatewayElectronApi &
+  RemoteGatewayElectronApi &
   GitElectronApi &
   ProjectFileElectronApi &
   MarkdownDocumentElectronApi &

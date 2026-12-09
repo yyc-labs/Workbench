@@ -1,12 +1,83 @@
 {
   "version": 1,
-  "updatedAt": 1796105500810,
+  "updatedAt": 1796797191921,
   "tasks": [
+    {
+      "id": "desktop-dev",
+      "name": "桌面端开发 (Electron + Vite)",
+      "command": "npm run dev",
+      "readiness": {
+        "strategy": "port",
+        "port": 24681
+      }
+    },
+    {
+      "id": "mobile-dev",
+      "name": "手机端 Web 开发 (Vite)",
+      "command": "npm run dev",
+      "cwd": "mobile",
+      "readiness": {
+        "strategy": "url",
+        "urlPattern": "24690"
+      }
+    },
+    {
+      "id": "desktop-build",
+      "name": "构建桌面端（含 CLI）",
+      "command": "npm run build",
+      "readiness": {
+        "strategy": "exit"
+      },
+      "enabled": false
+    },
+    {
+      "id": "mobile-build",
+      "name": "构建手机端 Web 产物",
+      "command": "npm run build",
+      "cwd": "mobile",
+      "readiness": {
+        "strategy": "exit"
+      },
+      "enabled": false
+    },
+    {
+      "id": "mobile-android",
+      "name": "构建 Android Debug APK",
+      "command": "$env:JAVA_HOME='D:\\sdk\\jdk-21'; $env:ANDROID_HOME='D:\\sdk\\android-sdk'; .\\android\\gradlew.bat -p android assembleDebug --no-daemon",
+      "cwd": "mobile",
+      "readiness": {
+        "strategy": "exit"
+      },
+      "enabled": false
+    },
+    {
+      "id": "mobile-android-install",
+      "name": "安装到当前连接手机（构建 + 安装 + 启动）",
+      "command": "$env:JAVA_HOME='D:\\sdk\\jdk-21'; $env:ANDROID_HOME='D:\\sdk\\android-sdk'; npm run build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npx cap sync android; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .\\android\\gradlew.bat -p android assembleDebug --no-daemon; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $device = (adb devices | Where-Object { $_ -match '\\sdevice$' } | ForEach-Object { ($_.ToString() -split '\\s+')[0] } | Select-Object -First 1); if (-not $device) { Write-Error 'No connected Android device'; exit 1 }; Write-Host \"Installing to $device\"; adb -s $device shell input keyevent KEYCODE_WAKEUP; adb -s $device install -r .\\android\\app\\build\\outputs\\apk\\debug\\app-debug.apk; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; adb -s $device shell am start -n dev.workbench.remote/.MainActivity",
+      "cwd": "mobile",
+      "readiness": {
+        "strategy": "exit"
+      },
+      "enabled": true
+    },
+    {
+      "id": "mobile-android-install-only",
+      "name": "仅安装到当前连接手机（不构建）",
+      "command": "$device = (adb devices | Where-Object { $_ -match '\\sdevice$' } | ForEach-Object { ($_.ToString() -split '\\s+')[0] } | Select-Object -First 1); if (-not $device) { Write-Error 'No connected Android device'; exit 1 }; Write-Host \"Installing to $device\"; adb -s $device shell input keyevent KEYCODE_WAKEUP; adb -s $device install -r .\\android\\app\\build\\outputs\\apk\\debug\\app-debug.apk; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; adb -s $device shell am start -n dev.workbench.remote/.MainActivity",
+      "cwd": "mobile",
+      "readiness": {
+        "strategy": "exit"
+      },
+      "enabled": true
+    },
     {
       "id": "default",
       "name": "打包 Windows 安装包 (dist:win)",
       "command": "npm run dist:win",
-      "isDefault": true,
+      "readiness": {
+        "strategy": "exit"
+      },
+      "enabled": false,
       "startupMode": "terminal"
     },
     {

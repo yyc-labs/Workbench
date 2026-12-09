@@ -1,0 +1,30 @@
+export const PROTOCOL_VERSION = 1 as const
+
+/** 单帧上限；附件不走远程通道。 */
+export const MAX_FRAME_BYTES = 64 * 1024
+
+export const DEFAULT_PORT = 43128
+
+export const PAIRING_CODE_TTL_MS = 120_000
+export const AUTH_CHALLENGE_TTL_MS = 10_000
+export const SESSION_IDLE_TIMEOUT_MS = 30 * 60_000
+export const SESSION_MAX_DURATION_MS = 12 * 60 * 60_000
+export const HEARTBEAT_INTERVAL_MS = 30_000
+export const HEARTBEAT_TIMEOUT_MS = 120_000
+
+export const MAX_CONNECTIONS = 64
+export const MAX_UNAUTHENTICATED_PER_IP = 4
+export const UNAUTHENTICATED_RATE_LIMIT_PER_MINUTE = 10
+export const AUTH_FAILURE_LIMIT_PER_MINUTE = 5
+export const REQUEST_RATE_LIMIT_PER_SECOND = 20
+export const MAX_INFLIGHT_REQUESTS = 8
+export const SEND_QUEUE_BYTES_LIMIT = 1 * 1024 * 1024
+
+export const EVENT_BUFFER_MAX_ENTRIES = 2000
+export const EVENT_BUFFER_MAX_AGE_MS = 10 * 60_000
+
+export const HOST_CERT_VALIDITY_DAYS = 365
+export const HOST_CERT_RENEW_BEFORE_DAYS = 30
+export const PLANNED_ROTATION_GRACE_MS = 30 * 24 * 60 * 60_000
+
+export const COMMAND_JOURNAL_RETENTION_MS = 7 * 24 * 60 * 60_000

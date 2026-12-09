@@ -1,0 +1,228 @@
+import { AUTH_CHALLENGE_TTL_MS, authRequestParamsSchema, HEARTBEAT_TIMEOUT_MS, helloParamsSchema, pairRequestParamsSchema, type RemoteEventName, RemoteProtocolError, type RemoteRequest, type RemoteScope, SESSION_IDLE_TIMEOUT_MS, SESSION_MAX_DURATION_MS } from '../../../../../../packages/remote-protocol/src'
+import type { RemoteConnection } from '../gateway/connection'
+import type { HostIdentity } from '../host-identity'
+import type { GatewayEventBridge } from '../protocol/event-bridge'
+import type { RemoteCommandRouter } from '../router/remote-command-router'
+import type { PairingManager } from '../security/pairing-manager'
+import type { SessionManager } from '../security/session-manager'
+import type { DeviceRegistry } from '../storage/devices'
+
+type LogLevel = 'info' | 'warn' | 'error'
+
+export type ConnectionManagerDeps = {
+  hostId: string
+  getIdentity: () => HostIdentity
+  registry: DeviceRegistry
+  sessions: SessionManager
+  pairing: PairingManager
+  router: RemoteCommandRouter
+  bridge: GatewayEventBridge
+  log: (level: LogLevel, message: string) => void
+  now?: () => number
+}
+
+const AUTH_FAILURE_LIMIT_PER_MINUTE = 5
+
+export class RemoteConnectionManager {
+  private readonly deps: ConnectionManagerDeps
+  private readonly now: () => number
+  private readonly connections = new Set<RemoteConnection>()
+  private readonly authFailures = new Map<string, { start: number; count: number }>()
+  private cleanupTimer: NodeJS.Timeout | null = null
+
+  constructor(deps: ConnectionManagerDeps) {
+    this.deps = deps
+    this.now = deps.now ?? Date.now
+  }
+
+  start(): void {
+    if (this.cleanupTimer) return
+    this.cleanupTimer = setInterval(() => this.cleanup(), 30_000)
+  }
+
+  stop(): void {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer)
+      this.cleanupTimer = null
+    }
+    for (const connection of [...this.connections]) connection.close('gateway stopping')
+    this.connections.clear()
+  }
+
+  get connectionCount(): number {
+    return this.connections.size
+  }
+
+  get authenticatedCount(): number {
+    return [...this.connections].filter((connection) => connection.isAuthenticated).length
+  }
+
+  register(connection: RemoteConnection): void {
+    this.connections.add(connection)
+  }
+
+  handleFrame(connection: RemoteConnection, request: RemoteRequest): void {
+    if (request.type !== 'request') return
+    switch (request.method) {
+      case 'hello':
+        this.handleHello(connection, request)
+        return
+      case 'pair.request':
+        void this.handlePairRequest(connection, request)
+        return
+      case 'auth.request':
+        this.handleAuthRequest(connection, request)
+        return
+      default:
+        void this.deps.router.handle(connection, request)
+    }
+  }
+
+  handleClose(connection: RemoteConnection, reason: string): void {
+    this.connections.delete(connection)
+    this.deps.pairing.handleConnectionClosed(connection)
+    if (connection.isAuthenticated) this.deps.log('info', `Session closed for ${connection.deviceName ?? connection.deviceId ?? 'device'} (${reason}).`)
+  }
+
+  /** 按 Scope 过滤广播；无内容权限的设备收不到正文事件（§8.2）。 */
+  broadcast(event: RemoteEventName, data: unknown, scope: RemoteScope | null): void {
+    const entry = this.deps.bridge.publish(event, data, scope)
+    for (const connection of [...this.connections]) {
+      if (!connection.isAuthenticated) continue
+      if (scope !== null && !connection.hasScope(scope)) continue
+      connection.sendEvent(entry, this.deps.bridge.streamId)
+    }
+  }
+
+  sendTo(connection: RemoteConnection, event: RemoteEventName, data: unknown, scope: RemoteScope | null): void {
+    const entry = this.deps.bridge.publish(event, data, scope)
+    connection.sendEvent(entry, this.deps.bridge.streamId)
+  }
+
+  sendError(connection: RemoteConnection, requestId: string, error: RemoteProtocolError): void {
+    connection.sendResponse(requestId, false, { error: { code: error.code, message: error.message } })
+  }
+
+  private handleHello(connection: RemoteConnection, request: RemoteRequest): void {
+    if (connection.isAuthenticated) {
+      this.sendError(connection, request.requestId, new RemoteProtocolError('PROTOCOL_VIOLATION', 'hello is only valid before authentication.'))
+      return
+    }
+    const parsed = helloParamsSchema.safeParse(request.params ?? {})
+    if (!parsed.success) {
+      this.sendError(connection, request.requestId, new RemoteProtocolError('INVALID_PARAMS', 'Unsupported hello payload.'))
+      return
+    }
+    const challenge = this.deps.sessions.issueChallenge(connection)
+    connection.sendResponse(request.requestId, true, {
+      data: {
+        streamId: this.deps.bridge.streamId,
+        serverTime: this.now(),
+        hostId: this.deps.hostId,
+        challenge: challenge.challenge,
+        sessionId: connection.handshakeSessionId,
+        expiresAt: challenge.expiresAt,
+        authMode: parsed.data.deviceId ? 'device' : 'pairing',
+      },
+    })
+  }
+
+  private async handlePairRequest(connection: RemoteConnection, request: RemoteRequest): Promise<void> {
+    if (connection.isAuthenticated) {
+      this.sendError(connection, request.requestId, new RemoteProtocolError('CONFLICT', 'This connection is already authenticated.'))
+      return
+    }
+    const parsed = pairRequestParamsSchema.safeParse(request.params ?? {})
+    if (!parsed.success) {
+      this.sendError(connection, request.requestId, new RemoteProtocolError('INVALID_PARAMS', 'Pairing payload is invalid.'))
+      return
+    }
+    const result = await this.deps.pairing.handlePairRequest(connection, parsed.data)
+    if (!result.ok) {
+      this.sendError(connection, request.requestId, new RemoteProtocolError(result.code, result.message))
+      return
+    }
+    connection.sendResponse(request.requestId, true, { data: { requestId: result.requestId, pending: true } })
+  }
+
+  private handleAuthRequest(connection: RemoteConnection, request: RemoteRequest): void {
+    if (connection.isAuthenticated) {
+      this.sendError(connection, request.requestId, new RemoteProtocolError('CONFLICT', 'This connection is already authenticated.'))
+      return
+    }
+    const parsed = authRequestParamsSchema.safeParse(request.params ?? {})
+    if (!parsed.success) {
+      this.sendError(connection, request.requestId, new RemoteProtocolError('INVALID_PARAMS', 'Auth payload is invalid.'))
+      return
+    }
+    if (!this.allowAuthAttempt(connection.ip)) {
+      this.deps.log('warn', `Authentication rate limit hit for ${connection.ip}.`)
+      connection.close('authentication rate limited')
+      return
+    }
+    const device = this.deps.registry.find(parsed.data.deviceId)
+    if (!device || device.revokedAt) {
+      this.sendError(connection, request.requestId, new RemoteProtocolError('AUTH_FAILED', 'Unknown or revoked device.'))
+      return
+    }
+    const verified = this.deps.sessions.verifyAuthentication({
+      hostId: this.deps.hostId,
+      connection,
+      device,
+      signatureBase64Url: parsed.data.signature,
+    })
+    if (!verified) {
+      this.sendError(connection, request.requestId, new RemoteProtocolError('AUTH_FAILED', 'Signature verification failed.'))
+      return
+    }
+    this.deps.sessions.bindSession(connection, device, device.scopes)
+    this.deps.registry.touch(device.deviceId, connection.ip, this.now())
+    connection.sendResponse(request.requestId, true, {
+      data: {
+        ok: true,
+        device: { deviceId: device.deviceId, name: device.name, platform: device.platform },
+        scopes: device.scopes,
+        streamId: this.deps.bridge.streamId,
+        serverTime: this.now(),
+      },
+    })
+    this.sendTo(
+      connection,
+      'connection.ready',
+      {
+        streamId: this.deps.bridge.streamId,
+        serverTime: this.now(),
+        deviceId: device.deviceId,
+      },
+      null,
+    )
+    this.deps.log('info', `Device authenticated: ${device.name}.`)
+  }
+
+  private allowAuthAttempt(ip: string): boolean {
+    const now = this.now()
+    const window = this.authFailures.get(ip)
+    if (!window || now - window.start >= 60_000) {
+      this.authFailures.set(ip, { start: now, count: 1 })
+      return true
+    }
+    window.count += 1
+    return window.count <= AUTH_FAILURE_LIMIT_PER_MINUTE
+  }
+
+  private cleanup(): void {
+    const now = this.now()
+    for (const connection of [...this.connections]) {
+      if (!connection.isAuthenticated) {
+        if (now - connection.connectedAt > AUTH_CHALLENGE_TTL_MS * 6) connection.close('handshake timeout')
+        continue
+      }
+      const idleMs = now - connection.lastActivityAt
+      const ageMs = now - connection.connectedAt
+      if (idleMs > SESSION_IDLE_TIMEOUT_MS) connection.close('session idle timeout')
+      else if (ageMs > SESSION_MAX_DURATION_MS) connection.close('session max duration reached')
+      else if (now - connection.lastActivityAt > HEARTBEAT_TIMEOUT_MS + 30_000) connection.close('heartbeat lost')
+    }
+    this.deps.pairing.expire(now)
+  }
+}

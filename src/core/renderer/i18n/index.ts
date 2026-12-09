@@ -16,6 +16,7 @@ const settingsSectionKeyBySection: Record<Section, SettingsSectionMessageKey> = 
   data: 'settings.sections.data',
   logs: 'settings.sections.logs',
   about: 'settings.sections.about',
+  remote: 'settings.sections.remote',
 }
 
 function readMessage(locale: ResolvedLocale, key: string): string {

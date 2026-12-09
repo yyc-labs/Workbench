@@ -22,6 +22,7 @@ import { createMarkdownDocumentInvokeApi } from './invokeApi.markdownDocument'
 import { createProcessPortsInvokeApi } from './invokeApi.processPorts'
 import { createProjectFileInvokeApi } from './invokeApi.projectFiles'
 import { createQuickActionsInvokeApi } from './invokeApi.quickActions'
+import { createRemoteGatewayInvokeApi } from './invokeApi.remoteGateway'
 import { createRequirementInvokeApi } from './invokeApi.requirement'
 import { createRunTaskInvokeApi } from './invokeApi.runTasks'
 import { createRuntimeInvokeApi } from './invokeApi.runtime'
@@ -34,6 +35,7 @@ const api = {
   ...createCoreInvokeApi(),
   ...createAgentLogsInvokeApi(),
   ...createAiGatewayInvokeApi(),
+  ...createRemoteGatewayInvokeApi(),
   ...createAiConnectionInvokeApi(),
   ...createLocalAgentInvokeApi(),
   ...createApprovalInvokeApi(),

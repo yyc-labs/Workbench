@@ -29,6 +29,7 @@ import type { ProcessPortService } from '../process-ports/process-port-service'
 import type { ProjectTreeWatcher } from '../project-file/tree-watcher'
 import { toProjectFileServiceErrorMessage } from '../project-file-service'
 import type { QuickActionService } from '../quick-actions/quickActionService'
+import type { RemoteGatewayService } from '../remote-gateway/remote-gateway-service'
 import type { RequirementFilesWatcher } from '../requirement/requirementFilesWatcher'
 import type { RequirementService } from '../requirement/requirementService'
 import type { RunTaskService } from '../run-tasks/run-task-service'
@@ -59,6 +60,7 @@ export type RegisterIpcHandlersDependencies = {
   aiCommitService: AiCommitService
   aiConnectionService: AiConnectionService
   aiGatewayService: AiGatewayService
+  remoteGatewayService: RemoteGatewayService
   browserAiService: BrowserAiService
   browserScreenshotService: BrowserScreenshotService
   previewPageCaptureService: PreviewPageCaptureService

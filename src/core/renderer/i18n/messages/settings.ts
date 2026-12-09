@@ -28,6 +28,7 @@ export const settingsMessages = {
         quickActions: 'Quick Actions',
         sessionProviders: 'Session Providers',
         about: 'About',
+        remote: 'LAN Remote',
       },
       groups: {
         basic: 'Basics',
@@ -1314,6 +1315,7 @@ export const settingsMessages = {
         quickActions: '快捷操作',
         sessionProviders: '会话 Provider',
         about: '关于',
+        remote: '局域网远程',
       },
       groups: {
         basic: '基础',

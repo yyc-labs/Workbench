@@ -12,6 +12,7 @@ import { localAgentMessages } from './messages/localAgent'
 import { markdownDocumentMessages } from './messages/markdownDocument'
 import { projectMessages } from './messages/project'
 import { quickActionsMessages } from './messages/quickActions'
+import { remoteAccessMessages } from './messages/remoteAccess'
 import { requirementMessages } from './messages/requirement'
 import { settingsMessages } from './messages/settings'
 import { terminalCollectionMessages } from './messages/terminalCollection'
@@ -65,6 +66,7 @@ function mergeLocaleMessages(locale: ResolvedLocale) {
     { terminalCollection: terminalCollectionMessages[locale].terminalCollection },
     { agentHistory: agentHistoryMessages[locale].agentHistory },
     { localAgent: localAgentMessages[locale].localAgent },
+    { remoteAccess: remoteAccessMessages[locale].remoteAccess },
   )
 }
 

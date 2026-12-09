@@ -2,6 +2,7 @@ export type { ConfigRecoveryInfo, ConfigRecoveryReason } from './configSchema'
 
 import type { AiProviderPreset } from './aiProviderPresets'
 import type { LocalAgentConfig } from './localAgent/types'
+import type { RemoteGatewayConfig } from './remoteGateway/types'
 import type { SystemToolId } from './systemTools'
 import type { AiGatewayConfig, AiGatewayLogLevel, AiGatewayLogRoute, AiGatewayProtocolConversionKind, AiGatewayProviderCapabilities, AiGatewayStatus } from './types/gateway'
 import type { ProjectAccentKey, ProjectType } from './types/project'
@@ -2026,6 +2027,8 @@ export interface AppConfig {
   agentLogs?: AgentLogsConfig
   /** Local model protocol gateway for Claude/Codex compatible CLIs */
   aiGateway?: AiGatewayConfig
+  /** LAN remote control gateway for the paired mobile client. */
+  remoteGateway?: RemoteGatewayConfig
   /** User-saved provider presets (protocol + Base URL + model names, never API keys) */
   aiProviderPresets?: AiProviderPreset[]
   /** Built-in ReAct agent: standalone model list, step budget and command policy. */

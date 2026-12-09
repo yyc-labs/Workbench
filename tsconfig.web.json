@@ -8,9 +8,5 @@
       "@/*": ["src/core/renderer/*"]
     }
   },
-  "include": [
-    "src/core/renderer/**/*.ts",
-    "src/core/renderer/**/*.tsx",
-    "src/core/shared/**/*.ts"
-  ]
+  "include": ["src/core/renderer/**/*.ts", "src/core/renderer/**/*.tsx", "src/core/shared/**/*.ts", "packages/remote-protocol/src/**/*.ts"]
 }

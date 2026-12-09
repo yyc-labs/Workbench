@@ -21,6 +21,7 @@ import { registerMarkdownDocumentIpcHandlers } from './registerMarkdownDocumentI
 import { registerProcessPortsIpcHandlers } from './registerProcessPortsIpcHandlers'
 import { registerProjectFileIpcHandlers } from './registerProjectFileIpcHandlers'
 import { registerQuickActionIpcHandlers } from './registerQuickActionIpcHandlers'
+import { registerRemoteGatewayIpcHandlers } from './registerRemoteGatewayIpcHandlers'
 import { registerRequirementIpcHandlers } from './registerRequirementIpcHandlers'
 import { registerRunTaskIpcHandlers } from './registerRunTaskIpcHandlers'
 import { registerRuntimeIpcHandlers } from './registerRuntimeIpcHandlers'
@@ -56,6 +57,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDependencies): void
   registerProcessPortsIpcHandlers(deps)
   registerRunTaskIpcHandlers(deps)
   registerAiGatewayIpcHandlers(deps)
+  registerRemoteGatewayIpcHandlers(deps)
   registerAiConnectionIpcHandlers(deps)
   registerBrowserAiIpcHandlers(deps)
   registerBrowserAgentIpcHandlers(deps)

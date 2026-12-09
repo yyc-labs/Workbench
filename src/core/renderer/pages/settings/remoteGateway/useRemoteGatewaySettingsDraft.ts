@@ -1,0 +1,225 @@
+import { useCallback, useEffect, useState } from 'react'
+import type { RemoteGatewayConfig, RemoteGatewayHostKeyRotationReason, RemoteGatewayLogEntry, RemoteGatewayPairingPayloadView, RemoteGatewayStatus, RemoteScope, RemoteTrustedDevice } from '../../../../shared/remoteGateway/types'
+
+export type RemoteGatewayDraftState = {
+  config: RemoteGatewayConfig | null
+  status: RemoteGatewayStatus | null
+  devices: RemoteTrustedDevice[]
+  logs: RemoteGatewayLogEntry[]
+  pairing: RemoteGatewayPairingPayloadView | null
+  loading: boolean
+  saving: boolean
+  error: string
+  savedHint: string
+  portDraft: string
+  bindDraft: string
+  setPortDraft: (value: string) => void
+  setBindDraft: (value: string) => void
+  reload: () => Promise<void>
+  start: () => Promise<void>
+  stop: () => Promise<void>
+  refreshPairing: () => Promise<void>
+  approvePairing: (scopes: RemoteScope[]) => Promise<boolean>
+  rejectPairing: (requestId: string) => Promise<boolean>
+  revokeDevice: (deviceId: string) => Promise<boolean>
+  rotateHostKey: (reason: RemoteGatewayHostKeyRotationReason) => Promise<boolean>
+}
+
+export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
+  const [config, setConfig] = useState<RemoteGatewayConfig | null>(null)
+  const [status, setStatus] = useState<RemoteGatewayStatus | null>(null)
+  const [devices, setDevices] = useState<RemoteTrustedDevice[]>([])
+  const [logs, setLogs] = useState<RemoteGatewayLogEntry[]>([])
+  const [pairing, setPairing] = useState<RemoteGatewayPairingPayloadView | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [savedHint, setSavedHint] = useState('')
+  const [portDraft, setPortDraft] = useState('')
+  const [bindDraft, setBindDraft] = useState('')
+
+  const reload = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const [nextConfig, nextStatus, nextDevices, nextLogs] = await Promise.all([window.electronAPI.getRemoteGatewayConfig(), window.electronAPI.getRemoteGatewayStatus(), window.electronAPI.listRemoteGatewayDevices(), window.electronAPI.getRemoteGatewayLogs()])
+      setConfig(nextConfig)
+      setStatus(nextStatus)
+      setPairing(nextStatus.pairing ?? null)
+      setDevices(nextDevices)
+      setLogs(nextLogs)
+      setPortDraft(String(nextStatus.port || nextConfig.port))
+      setBindDraft(nextStatus.bindAddress ?? nextConfig.bindAddress ?? nextStatus.interfaces[0]?.address ?? '')
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'load-failed')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void reload()
+  }, [reload])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (saving) return
+      void window.electronAPI
+        .getRemoteGatewayStatus()
+        .then((next) => {
+          setStatus(next)
+          setPairing(next.pairing ?? null)
+        })
+        .catch(() => undefined)
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [saving])
+
+  useEffect(() => {
+    return window.electronAPI.onRemoteGatewayEvent((event) => {
+      if (event.kind === 'status') {
+        setStatus(event.status)
+        setPairing(event.status.pairing ?? null)
+        return
+      }
+      if (event.kind === 'pairing-resolved') {
+        void window.electronAPI
+          .listRemoteGatewayDevices()
+          .then(setDevices)
+          .catch(() => undefined)
+      }
+    })
+  }, [])
+
+  const saveAndStart = async (): Promise<boolean> => {
+    if (!bindDraft) {
+      setError('no-interface')
+      return false
+    }
+    setSaving(true)
+    setError('')
+    setSavedHint('')
+    try {
+      const result = await window.electronAPI.saveRemoteGatewayConfig({
+        enabled: true,
+        port: Number(portDraft) || 43128,
+        bindAddress: bindDraft,
+      })
+      setConfig(result.config)
+      setStatus(result.status)
+      setPairing(result.status.pairing ?? null)
+      const [nextDevices, nextLogs] = await Promise.all([window.electronAPI.listRemoteGatewayDevices(), window.electronAPI.getRemoteGatewayLogs()])
+      setDevices(nextDevices)
+      setLogs(nextLogs)
+      return result.status.running
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'save-failed')
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const start = async () => {
+    if (await saveAndStart()) setSavedHint('started')
+  }
+
+  const stop = async () => {
+    setSaving(true)
+    setError('')
+    try {
+      const next = await window.electronAPI.stopRemoteGateway()
+      setStatus(next)
+      setPairing(null)
+    } catch (stopError) {
+      setError(stopError instanceof Error ? stopError.message : 'stop-failed')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const refreshPairing = async () => {
+    const next = await window.electronAPI.getRemoteGatewayPairing(true)
+    setPairing(next)
+  }
+
+  const approvePairing = async (scopes: RemoteScope[]) => {
+    const pending = status?.pendingPairing
+    if (!pending) return false
+    try {
+      const approved = await window.electronAPI.approveRemoteGatewayPairing({ requestId: pending.requestId, scopes })
+      if (approved) {
+        const [nextStatus, nextDevices] = await Promise.all([window.electronAPI.getRemoteGatewayStatus(), window.electronAPI.listRemoteGatewayDevices()])
+        setStatus(nextStatus)
+        setDevices(nextDevices)
+      }
+      return approved
+    } catch (approveError) {
+      setError(approveError instanceof Error ? approveError.message : 'approve-failed')
+      return false
+    }
+  }
+
+  const rejectPairing = async (requestId: string) => {
+    try {
+      const rejected = await window.electronAPI.rejectRemoteGatewayPairing(requestId)
+      if (rejected) {
+        const nextStatus = await window.electronAPI.getRemoteGatewayStatus()
+        setStatus(nextStatus)
+      }
+      return rejected
+    } catch {
+      return false
+    }
+  }
+
+  const revokeDevice = async (deviceId: string) => {
+    try {
+      const revoked = await window.electronAPI.revokeRemoteGatewayDevice(deviceId)
+      if (revoked) {
+        setDevices(await window.electronAPI.listRemoteGatewayDevices())
+        setStatus(await window.electronAPI.getRemoteGatewayStatus())
+      }
+      return revoked
+    } catch (revokeError) {
+      setError(revokeError instanceof Error ? revokeError.message : 'revoke-failed')
+      return false
+    }
+  }
+
+  const rotateHostKey = async (reason: RemoteGatewayHostKeyRotationReason) => {
+    try {
+      const next = await window.electronAPI.regenerateRemoteGatewayHostKey(reason)
+      setStatus(next)
+      setSavedHint(reason === 'planned' ? 'rotation-announced' : 'rotation-done')
+      return true
+    } catch (rotateError) {
+      setError(rotateError instanceof Error ? rotateError.message : 'rotate-failed')
+      return false
+    }
+  }
+
+  return {
+    config,
+    status,
+    devices,
+    logs,
+    pairing,
+    loading,
+    saving,
+    error,
+    savedHint,
+    portDraft,
+    bindDraft,
+    setPortDraft,
+    setBindDraft,
+    reload,
+    start,
+    stop,
+    refreshPairing,
+    approvePairing,
+    rejectPairing,
+    revokeDevice,
+    rotateHostKey,
+  }
+}

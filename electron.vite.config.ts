@@ -20,7 +20,7 @@ export default defineConfig(({ command }) => ({
     build: {
       outDir: 'out/main',
       rollupOptions: {
-        external: ['node-pty', 'koffi'],
+        external: ['node-pty', 'koffi', 'ws', 'selfsigned'],
         input: {
           index: resolve(__dirname, 'src/core/electron/main/index.ts'),
           localAgentWorker: resolve(__dirname, 'src/core/electron/main/local-agent/worker/entry.ts'),

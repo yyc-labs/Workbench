@@ -191,6 +191,7 @@ const {
   browserScreenshotService,
   previewPageCaptureService,
   aiGatewayService,
+  remoteGatewayService,
   agentHookGateway,
   agentLogService,
   quickActionService,
@@ -953,6 +954,7 @@ const handleBeforeQuit = async (e: { preventDefault: () => void }) => {
     { name: 'process-manager', run: () => processManager?.stopAllImmediate() },
     { name: 'agent-hooks', run: () => agentHookGateway.stop() },
     { name: 'ai-gateway', run: () => aiGatewayService.shutdown() },
+    { name: 'remote-gateway', run: () => remoteGatewayService.shutdown() },
     { name: 'transcript-share', run: () => transcriptShareService.shutdown() },
     { name: 'browser-ai', run: () => browserAiService.cleanupOnBeforeQuit() },
     { name: 'browser-screenshot-ai', run: () => browserScreenshotAiService.cleanupOnBeforeQuit() },
@@ -1123,6 +1125,7 @@ app.whenReady().then(async () => {
               approvalService,
               shellPool,
               aiGatewayService,
+              remoteGatewayService,
               browserAiService,
               browserScreenshotService,
               previewPageCaptureService,
@@ -1218,6 +1221,14 @@ app.whenReady().then(async () => {
   void aiGatewayService.start(false).catch((error) => {
     console.warn('[ai-gateway] Failed to start from saved config.', error)
   })
+  {
+    const remoteGatewayConfig = bootConfig.remoteGateway
+    if (remoteGatewayConfig?.enabled && remoteGatewayConfig.bindAddress) {
+      void remoteGatewayService.start(false).catch((error) => {
+        console.warn('[remote-gateway] Failed to start from saved config.', error)
+      })
+    }
+  }
 
   // 冷启动 .lnk 触发：服务就绪，分发启动路由里排队的请求（冷/热共用逻辑）。
   quickActionLaunchRouter.markReady()

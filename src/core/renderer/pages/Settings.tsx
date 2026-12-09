@@ -34,6 +34,7 @@ import { SettingsAiGatewayPanel } from './settings/SettingsAiGatewayPanel'
 import { SettingsBrowserAiPanel } from './settings/SettingsBrowserAiPanel'
 import { SettingsDataCachePanel } from './settings/SettingsDataCachePanel'
 import { SettingsGeneralPanel } from './settings/SettingsGeneralPanel'
+import { SettingsLanRemotePanel } from './settings/SettingsLanRemotePanel'
 import { SettingsLocalAgentPanel } from './settings/SettingsLocalAgentPanel'
 import { SettingsModelHubPanel } from './settings/SettingsModelHubPanel'
 import { SettingsQuickActionsPanel } from './settings/SettingsQuickActionsPanel'
@@ -642,6 +643,7 @@ export function SettingsPage() {
                   }}
                 />
               )}
+              {section === 'remote' && <SettingsLanRemotePanel />}
               {section === 'about' && <SettingsAboutPanel />}
             </div>
           </main>

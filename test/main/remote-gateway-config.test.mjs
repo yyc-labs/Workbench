@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { loadTsModule } from '../helpers/load-ts-module.mjs'
+
+const { defaultRemoteGatewayConfig, isPrivateIPv4, normalizeRemoteGatewayConfig } = loadTsModule('src/core/electron/main/remote-gateway/gateway-config.ts')
+
+test('remote gateway config defaults to disabled on the standard port', () => {
+  assert.deepEqual(defaultRemoteGatewayConfig(), { enabled: false, port: 43128, bindAddress: undefined })
+})
+
+test('remote gateway config clamps ports and normalizes bind address', () => {
+  assert.equal(normalizeRemoteGatewayConfig({ port: 0 }).port, 43128)
+  assert.equal(normalizeRemoteGatewayConfig({ port: 70000 }).port, 43128)
+  assert.equal(normalizeRemoteGatewayConfig({ port: 5000.9 }).port, 5000)
+  assert.equal(normalizeRemoteGatewayConfig({ port: '4321' }).port, 4321)
+  assert.equal(normalizeRemoteGatewayConfig({ enabled: 'yes' }).enabled, false)
+  assert.equal(normalizeRemoteGatewayConfig({ bindAddress: '  ' }).bindAddress, undefined)
+  assert.equal(normalizeRemoteGatewayConfig({ bindAddress: ' 192.168.1.10 ' }).bindAddress, '192.168.1.10')
+  assert.equal(normalizeRemoteGatewayConfig(null).port, 43128)
+})
+
+test('private IPv4 detection covers RFC1918 ranges only', () => {
+  for (const address of ['10.0.0.1', '172.16.0.1', '172.31.255.254', '192.168.1.20']) {
+    assert.equal(isPrivateIPv4(address), true, address)
+  }
+  for (const address of ['172.15.0.1', '172.32.0.1', '8.8.8.8', '127.0.0.1', '192.169.1.1', 'not-an-ip']) {
+    assert.equal(isPrivateIPv4(address), false, address)
+  }
+})

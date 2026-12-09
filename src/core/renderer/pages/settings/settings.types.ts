@@ -1,4 +1,4 @@
-export const SETTINGS_SECTIONS = ['general', 'shortcuts', 'agents', 'models', 'features', 'runtime', 'transcripts', 'extensions', 'data', 'logs', 'about'] as const
+export const SETTINGS_SECTIONS = ['general', 'shortcuts', 'agents', 'models', 'features', 'runtime', 'transcripts', 'extensions', 'data', 'logs', 'about', 'remote'] as const
 
 export type Section = (typeof SETTINGS_SECTIONS)[number]
 
@@ -35,7 +35,7 @@ export const SETTINGS_GROUPS: Array<{ key: 'basic' | 'ai' | 'workspace' | 'syste
   { key: 'basic', sections: ['general', 'shortcuts'] },
   { key: 'ai', sections: ['agents', 'models', 'features'] },
   { key: 'workspace', sections: ['runtime', 'transcripts'] },
-  { key: 'system', sections: ['extensions', 'data', 'logs', 'about'] },
+  { key: 'system', sections: ['extensions', 'data', 'logs', 'about', 'remote'] },
 ]
 
 export function isSettingsSection(value: string | undefined): value is Section {

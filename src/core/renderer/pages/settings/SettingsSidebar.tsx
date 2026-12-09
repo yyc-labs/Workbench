@@ -1,4 +1,4 @@
-import { Bot, FileText, HardDrive, Info, Keyboard, Palette, Router, Sparkles, Terminal as TerminalIcon, Boxes, Wrench } from 'lucide-react'
+import { Bot, Boxes, FileText, HardDrive, Info, Keyboard, MonitorSmartphone, Palette, Router, Sparkles, Terminal as TerminalIcon, Wrench } from 'lucide-react'
 import { useI18n } from '../../i18n'
 import { SETTINGS_GROUPS, type Section } from './settings.types'
 
@@ -21,6 +21,7 @@ function SettingsSidebar({ active, onSelect }: SettingsSidebarProps) {
     data: HardDrive,
     logs: TerminalIcon,
     about: Info,
+    remote: MonitorSmartphone,
   }
   const groupLabels: Record<(typeof SETTINGS_GROUPS)[number]['key'], string> = {
     basic: t('settings.groups.basic'),

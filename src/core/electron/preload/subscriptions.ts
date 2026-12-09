@@ -4,6 +4,7 @@ import type { LocalAgentBrowserStatus } from '../../shared/browserAgent/types'
 import type { BrowserPanelAgentActivityEvent, BrowserPanelAnnotationEvent, BrowserPanelCardStateEvent, BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelTabAddedEvent, BrowserPanelTabRemovedEvent, BrowserPanelViewState } from '../../shared/browserPanel/types'
 import type { WindowStateEvent } from '../../shared/electronApi'
 import type { LocalAgentOpenThreadRequest, LocalAgentRunEvent } from '../../shared/localAgent/types'
+import type { RemoteGatewayEvent } from '../../shared/remoteGateway/types'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
 import type { ShellPoolEvent } from '../../shared/shellPool'
 import type {
@@ -111,6 +112,8 @@ export function createSubscriptionApi() {
     onBrowserPanelCardBounds: (cb: (data: BrowserPanelGuestRect) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_CARD_BOUNDS, cb),
 
     onApprovalEvent: (cb: (data: ApprovalEvent) => void) => subscribeIpcEvent(IPC.APPROVAL_EVENT, cb),
+
+    onRemoteGatewayEvent: (cb: (data: RemoteGatewayEvent) => void) => subscribeIpcEvent(IPC.REMOTE_GATEWAY_EVENT, cb),
 
     onApprovalOpenThread: (cb: (data: LocalAgentOpenThreadRequest) => void) => subscribeIpcEvent(IPC.APPROVAL_OPEN_THREAD_EVENT, cb),
 

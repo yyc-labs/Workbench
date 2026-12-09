@@ -29,6 +29,8 @@ script/clipboard-worker/bin/
 *.pid
 *.seed
 
+.tmp/
+
 # Local secrets and machine-specific settings
 .env.*
 !.env.example
