@@ -84,7 +84,7 @@ test('section always ships the memory rules, even with zero entries', () => {
   assert.match(section, /C:\/Users\/demo\/\.yworkbench\/agent-memory\/MEMORY\.md/)
   // 索引在会话创建时冻结、会过期：必须写明「文件才是权威、动手前先读文件」。
   assert.match(section, /can be stale/)
-  assert.match(section, /read the file before acting on a memory/)
+  assert.match(section, /Read the file before acting on a memory/)
   assert.match(section, /project memory index \(0 entries\):\n- \(none\)/)
   assert.match(section, /user memory index \(0 entries\):\n- \(none\)/)
 })

@@ -93,3 +93,39 @@ test('pairing payload advertises only the interface the user picked', async () =
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('refuses to start on a public bind address', async () => {
+  const dir = createTempDir()
+  const config = {
+    projects: [],
+    theme: 'system',
+    remoteGateway: { enabled: true, port: 45233, bindAddress: '8.8.8.8' },
+  }
+  const service = new RemoteGatewayService({
+    userDataPath: dir,
+    loadConfig: () => config,
+    updateConfig: async (patch) => {
+      Object.assign(config, patch)
+      return config
+    },
+    approvals: { list: () => [], respond: () => true },
+    localAgent: {
+      listRuns: async () => [],
+      listArchivedThreads: async () => [],
+      getThread: async () => [],
+    },
+    safeStorage: fakeSafeStorage(),
+    appVersion: 'test',
+    emitRendererEvent: () => undefined,
+    now: () => Date.now(),
+  })
+
+  try {
+    const status = await service.start(false)
+    assert.equal(status.running, false)
+    assert.match(status.error ?? '', /Refusing to listen/)
+  } finally {
+    await service.shutdown()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -9,6 +9,11 @@ const { ProcessManager } = loadTsModule('src/core/electron/main/runner.ts')
 const windowsShellPath = resolveFromRepo('src/core/electron/main/shell/windows-shell.ts')
 const windowsShellModule = Module._cache[windowsShellPath].exports
 windowsShellModule.resolveInteractiveShellCommand = (useWsl) => (useWsl ? { command: 'bash -i', shellKind: 'bash' } : { command: 'pwsh.exe', shellKind: 'pwsh' })
+// startHostNative 还会把命令再包一层 automation shell，同样走真实探测；一并钉住。
+windowsShellModule.buildWindowsAutomationShellLaunch = (command) => ({
+  shell: { kind: 'pwsh', command: 'pwsh.exe' },
+  args: ['-NoLogo', '-NoProfile', '-Command', command],
+})
 
 const windowsCapability = {
   hostPlatform: 'windows',

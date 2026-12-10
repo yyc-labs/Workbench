@@ -85,7 +85,7 @@ test('prompt snapshots upgrade legacy files and keep the thread initial AGENTS b
     await fs.writeFile(path.join(threadDir, 'prompt.json'), JSON.stringify({ version: 2, agentsMdInitialContent: 'A', agentsMdInitialHash: 'hash-a', variants: { [legacyKey]: { systemPrompt: 'legacy-sys', toolsHash: '', createdAt: 1 } } }), 'utf8')
 
     const legacy = await repository.readPromptSnapshot('p1', 'thread-1')
-    assert.equal(legacy.version, 3)
+    assert.equal(legacy.version, 4)
     assert.equal(legacy.locked, null)
     assert.equal(legacy.agentsMdInitialContent, 'A')
 

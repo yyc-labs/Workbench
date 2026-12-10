@@ -16,7 +16,7 @@ test('real history is listed before anything supplemented', () => {
   const plan = planHistoryJumps(stack(['/', '/learning', '/project/p1/code'], 1), '/learning')
   assert.equal(plan.currentPath, '/learning')
   assert.deepEqual(marks(plan.back), ['/:push:0'], '首页那格不占历史位，退到底由末格补出来')
-  assert.deepEqual(marks(plan.forward), ['/project/p1/code:delta:1', '/markdown:push:0', '/settings/general:push:0'])
+  assert.deepEqual(marks(plan.forward), ['/project/p1/code:delta:1', '/preview:push:0', '/settings/general:push:0'])
 })
 
 test('a project pane continues through its siblings, then the top-level pages', () => {
@@ -24,16 +24,16 @@ test('a project pane continues through its siblings, then the top-level pages', 
   assert.deepEqual(marks(plan.back), ['/:push:0'])
   assert.deepEqual(
     plan.forward.map((target) => target.path),
-    ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/learning', '/markdown', '/settings/general'],
+    ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/project/p1/agent', '/learning', '/preview', '/settings/general'],
   )
   assert.deepEqual(
     plan.forward.map((target) => target.action),
-    ['replace', 'replace', 'replace', 'replace', 'push', 'push', 'push'],
+    ['replace', 'replace', 'replace', 'replace', 'replace', 'push', 'push', 'push'],
     'pane switches replace, other pages push as new history',
   )
   assert.deepEqual(
     plan.forward.map((target) => target.pane),
-    ['aicommit', 'transcript', 'sessions', 'requirements', null, null, null],
+    ['aicommit', 'transcript', 'sessions', 'requirements', 'agent', null, null, null],
   )
 })
 
@@ -45,14 +45,14 @@ test('panes before the current one read as the backward direction', () => {
   )
   assert.deepEqual(
     plan.forward.map((target) => target.path),
-    ['/project/p1/requirements', '/learning', '/markdown', '/settings/general'],
+    ['/project/p1/requirements', '/project/p1/agent', '/learning', '/preview', '/settings/general'],
   )
 })
 
 test('the home page is supplemented with the other top-level pages', () => {
   const plan = planHistoryJumps(stack(['/']), '/')
   assert.deepEqual(plan.back, [])
-  assert.deepEqual(marks(plan.forward), ['/learning:push:0', '/markdown:push:0', '/settings/general:push:0'])
+  assert.deepEqual(marks(plan.forward), ['/learning:push:0', '/preview:push:0', '/settings/general:push:0'])
 })
 
 test('the git alias sits on the aicommit slot instead of offering itself as a target', () => {
@@ -63,27 +63,27 @@ test('the git alias sits on the aicommit slot instead of offering itself as a ta
   )
   assert.deepEqual(
     plan.forward.map((target) => target.pane),
-    ['transcript', 'sessions', 'requirements', null, null, null],
+    ['transcript', 'sessions', 'requirements', 'agent', null, null, null],
   )
 })
 
 test('pages already in history are not duplicated as structure targets', () => {
-  const plan = planHistoryJumps(stack(['/', '/markdown', '/project/p1/code'], 2), '/project/p1/code')
+  const plan = planHistoryJumps(stack(['/', '/preview', '/project/p1/code'], 2), '/project/p1/code')
   assert.deepEqual(
     plan.back.map((target) => `${target.path}:${target.delta}`),
-    ['/markdown:-1', '/:0'],
-    'markdown 是真实历史格；首页不占位，末格的位移记 0（走导航而非栈内位移）',
+    ['/preview:-1', '/:0'],
+    'preview 是真实历史格；首页不占位，末格的位移记 0（走导航而非栈内位移）',
   )
   assert.deepEqual(
     plan.forward.map((target) => target.path),
-    ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/learning', '/settings/general'],
+    ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/project/p1/agent', '/learning', '/settings/general'],
   )
 })
 
 test('home never takes a slot of its own', () => {
   const onHome = planHistoryJumps(stack(['/', '/learning', '/']), '/')
   assert.deepEqual(marks(onHome.back), ['/learning:delta:-1'], '栈里紧邻的首页格跳过，位移仍按原始栈算')
-  assert.deepEqual(marks(onHome.forward), ['/markdown:push:0', '/settings/general:push:0'], '前进方向同样跳过栈里更靠后的首页格')
+  assert.deepEqual(marks(onHome.forward), ['/preview:push:0', '/settings/general:push:0'], '前进方向同样跳过栈里更靠后的首页格')
 
   const fromProject = planHistoryJumps(stack(['/', '/learning', '/project/p1/code'], 2), '/project/p1/code')
   assert.deepEqual(marks(fromProject.back), ['/learning:delta:-1', '/:push:0'], '首页那一格换成末格补位，落点仍是首页')
@@ -102,8 +102,9 @@ test('the trail lists the pages crossed between the current one and the target',
   const plan = planHistoryJumps(stack(['/project/p1/code']), '/project/p1/code')
   assert.deepEqual(selectHistoryTrail(plan, 'forward', 1), [], 'a single step crosses nothing')
   assert.deepEqual(selectHistoryTrail(plan, 'forward', 3), ['/project/p1/aicommit', '/project/p1/transcript'], 'ordered outward from the current page')
-  assert.deepEqual(selectHistoryTrail(plan, 'forward', 6), ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/learning'])
-  assert.deepEqual(selectHistoryTrail(plan, 'forward', 7), ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/learning', '/markdown'])
+  assert.deepEqual(selectHistoryTrail(plan, 'forward', 6), ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/project/p1/agent'])
+  assert.deepEqual(selectHistoryTrail(plan, 'forward', 7), ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/project/p1/agent', '/learning'])
+  assert.deepEqual(selectHistoryTrail(plan, 'forward', 8), ['/project/p1/aicommit', '/project/p1/transcript', '/project/p1/sessions', '/project/p1/requirements', '/project/p1/agent', '/learning', '/preview'])
   assert.deepEqual(selectHistoryTrail(plan, 'back', 2), [], 'the backward direction only has one page, so nothing sits between')
 })
 

@@ -1,6 +1,7 @@
 import { Copy, Fingerprint, KeyRound, MonitorSmartphone, Play, QrCode, RefreshCw, ShieldAlert, Smartphone, Square, Trash2, Wifi } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import QRCode from 'react-qr-code'
+import { DEFAULT_REMOTE_SCOPES, REMOTE_SCOPES } from '../../../../../packages/remote-protocol/src/scopes'
 import type { RemoteGatewayInterfaceKind, RemoteScope, RemoteTrustedDevice } from '../../../shared/remoteGateway/types'
 import { ModalShell } from '../../components/ModalShell'
 import { Button } from '../../components/ui/button'
@@ -10,10 +11,6 @@ import { Select } from '../../components/ui/select'
 import { useNowTicker } from '../../hooks/useNowTicker'
 import { useI18n } from '../../i18n'
 import { useRemoteGatewaySettingsDraft } from './remoteGateway/useRemoteGatewaySettingsDraft'
-
-const ALL_SCOPES: RemoteScope[] = ['system:read', 'project:read', 'project:files:read', 'agent:read', 'transcript:read', 'agent:send', 'agent:cancel', 'approval:read', 'approval:respond']
-
-const DEFAULT_READ_SCOPES: RemoteScope[] = ['system:read', 'project:read', 'agent:read', 'transcript:read', 'approval:read']
 
 const SCOPE_LABEL_KEYS: Record<RemoteScope, string> = {
   'system:read': 'remoteAccess.scope.systemRead',
@@ -63,7 +60,7 @@ export function SettingsLanRemotePanel() {
   const running = status?.running ?? false
   const identity = status?.identity
   const pending = status?.pendingPairing ?? null
-  const [pendingScopes, setPendingScopes] = useState<RemoteScope[]>(DEFAULT_READ_SCOPES)
+  const [pendingScopes, setPendingScopes] = useState<RemoteScope[]>(DEFAULT_REMOTE_SCOPES)
   const [revokeTarget, setRevokeTarget] = useState<RemoteTrustedDevice | null>(null)
   const [compromisedOpen, setCompromisedOpen] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -73,7 +70,7 @@ export function SettingsLanRemotePanel() {
   const now = useNowTicker(Boolean(pairing))
 
   useEffect(() => {
-    setPendingScopes(DEFAULT_READ_SCOPES)
+    setPendingScopes(DEFAULT_REMOTE_SCOPES)
   }, [pending?.requestId])
 
   useEffect(() => {
@@ -329,7 +326,7 @@ export function SettingsLanRemotePanel() {
                   <div className="text-xs font-medium text-[color:var(--color-foreground)]">{t('remoteAccess.scopesLabel')}</div>
                   <p className="mt-1 text-xs text-[color:var(--color-muted-foreground)]">{t('remoteAccess.scopesHint')}</p>
                   <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                    {ALL_SCOPES.map((scope) => (
+                    {REMOTE_SCOPES.map((scope) => (
                       <label key={scope} className="flex items-center gap-2 text-xs text-[color:var(--color-foreground)]">
                         <Checkbox className="h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={pendingScopes.includes(scope)} onChange={(event) => toggleScope(scope, event.target.checked)} />
                         {t(SCOPE_LABEL_KEYS[scope])}

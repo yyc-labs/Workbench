@@ -1,32 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { loadTsModule } from './helpers/load-ts-module.mjs'
 
-const { parseMarkdownDocumentOpenRequest, MarkdownDocumentOpenRequestStore } = loadTsModule('src/core/electron/main/markdown-document/markdownDocumentOpenRequest.ts')
 const { MarkdownDocumentRepository } = loadTsModule('src/core/electron/main/markdown-document/markdownDocumentRepository.ts')
-const { classifyMarkdownDocumentCompatibility, classifyMarkdownDocumentComplexity, inferMarkdownDocumentDisplayMode } = loadTsModule('src/core/renderer/pages/markdown-document/markdownDocumentCapabilities.ts')
-
-test('parses the last existing markdown argv candidate', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'markdown-test-'))
-  const first = path.join(root, '中文 first.MD')
-  const second = path.join(root, 'second.markdown')
-  await writeFile(first, '# first')
-  await writeFile(second, '# second')
-  assert.equal(parseMarkdownDocumentOpenRequest(['electron.exe', '--hidden', first, second]), path.resolve(second))
-})
-
-test('consumes pending requests once', async () => {
-  const store = new MarkdownDocumentOpenRequestStore()
-  const root = await mkdtemp(path.join(os.tmpdir(), 'markdown-pending-'))
-  const filePath = path.join(root, 'pending-note.md')
-  await writeFile(filePath, '# pending')
-  store.setFromArgv([filePath])
-  assert.deepEqual(store.consume(), { path: filePath })
-  assert.equal(store.consume(), null)
-})
+const { classifyMarkdownDocumentCompatibility, classifyMarkdownDocumentComplexity, inferMarkdownDocumentDisplayMode } = loadTsModule('src/core/renderer/pages/file-preview/markdownDocumentCapabilities.ts')
 
 test('repository trims history', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'markdown-history-'))

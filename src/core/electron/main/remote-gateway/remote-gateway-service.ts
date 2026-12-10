@@ -24,7 +24,7 @@ import type { LocalAgentService } from '../local-agent/agent-service'
 import { type FileSubscriptionService, type FileWatchPort, FileSubscriptionService as FileSubscriptionServiceImpl } from './files/file-subscription-service'
 import { RemoteConnectionManager } from './gateway/connection-manager'
 import { LanGatewayServer } from './gateway/lan-server'
-import { isPrivateIPv4, normalizeRemoteGatewayConfig } from './gateway-config'
+import { isLoopbackIPv4, isPrivateIPv4, normalizeRemoteGatewayConfig } from './gateway-config'
 import { type HostIdentity, HostIdentityManager, type SafeStorageLike } from './host-identity'
 import { GatewayEventBridge } from './protocol/event-bridge'
 import { CommandJournal } from './router/command-journal'
@@ -317,6 +317,11 @@ export class RemoteGatewayService {
     const config = this.getConfig()
     if (!config.bindAddress) {
       this.error = 'Select a private network interface before starting.'
+      this.options.emitRendererEvent({ kind: 'status', status: await this.getStatus() })
+      return
+    }
+    if (!isPrivateIPv4(config.bindAddress) && !isLoopbackIPv4(config.bindAddress)) {
+      this.error = `Refusing to listen on ${config.bindAddress}: only private IPv4 (10/8, 172.16/12, 192.168/16) or loopback is allowed.`
       this.options.emitRendererEvent({ kind: 'status', status: await this.getStatus() })
       return
     }

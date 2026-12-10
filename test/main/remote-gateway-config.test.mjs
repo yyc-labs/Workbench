@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { defaultRemoteGatewayConfig, isPrivateIPv4, normalizeRemoteGatewayConfig } = loadTsModule('src/core/electron/main/remote-gateway/gateway-config.ts')
+const { defaultRemoteGatewayConfig, isLoopbackIPv4, isPrivateIPv4, normalizeRemoteGatewayConfig } = loadTsModule('src/core/electron/main/remote-gateway/gateway-config.ts')
 
 test('remote gateway config defaults to disabled on the standard port', () => {
   assert.deepEqual(defaultRemoteGatewayConfig(), { enabled: false, port: 43128, bindAddress: undefined, auditLog: true, filesPush: 'auto' })
@@ -40,5 +40,14 @@ test('private IPv4 detection covers RFC1918 ranges only', () => {
   }
   for (const address of ['172.15.0.1', '172.32.0.1', '8.8.8.8', '127.0.0.1', '192.169.1.1', 'not-an-ip']) {
     assert.equal(isPrivateIPv4(address), false, address)
+  }
+})
+
+test('loopback detection accepts 127/8 with valid octets', () => {
+  for (const address of ['127.0.0.1', '127.1.2.3', '127.255.255.254']) {
+    assert.equal(isLoopbackIPv4(address), true, address)
+  }
+  for (const address of ['127.0.0.256', '126.0.0.1', '10.0.0.1', '::1', 'localhost']) {
+    assert.equal(isLoopbackIPv4(address), false, address)
   }
 })

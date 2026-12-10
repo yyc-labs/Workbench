@@ -2,8 +2,6 @@ name: Verify
 
 on:
   push:
-    branches:
-      - main
   pull_request:
 
 jobs:
@@ -12,8 +10,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -21,8 +17,10 @@ jobs:
           node-version: 22
           cache: npm
 
+      # verify 只跑 typecheck / 风格 / 单测，都不加载 node-pty 原生模块。
+      # postinstall 的 electron-rebuild 在 runner 上探测不到受支持的 Visual Studio 会直接失败。
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Verify
         run: npm run verify

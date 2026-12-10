@@ -49,3 +49,9 @@ export function isPrivateIPv4(address: string): boolean {
   if (a === 192 && b === 168) return true
   return false
 }
+
+export function isLoopbackIPv4(address: string): boolean {
+  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address)
+  if (!match) return false
+  return match.slice(1).every((part) => Number(part) <= 255)
+}
