@@ -434,6 +434,16 @@ samp {
   color: var(--color-secondary-foreground);
 }
 
+a.tag {
+  text-decoration: none;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+a.tag:hover {
+  border-color: var(--color-border-hover);
+  color: var(--color-foreground);
+}
+
 /* ── Hero ── */
 
 .hero {
@@ -745,6 +755,40 @@ td {
 
 .code-comment {
   color: var(--color-muted-foreground);
+}
+
+.start-cli {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  margin-top: 20px;
+}
+
+.start-cli > div {
+  flex: 1 1 480px;
+  min-width: 0;
+}
+
+.inline-code {
+  display: inline-block;
+  padding: 6px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-secondary);
+  color: var(--color-foreground);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.inline-code:hover {
+  border-color: var(--color-border-hover);
+  background: var(--color-muted);
 }
 
 /* ── 页脚 ── */

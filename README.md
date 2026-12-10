@@ -3,7 +3,7 @@
 > 为 AI 编程打造的本地开发工作台
 
 
-![Platform](https://img.shields.io/badge/platform-Windows-0078D4) ![Electron](https://img.shields.io/badge/Electron-42-47848F) ![Mobile](https://img.shields.io/badge/mobile-Android%20%2F%20iOS-3DDC84) ![License](https://img.shields.io/badge/license-MIT-green)
+![Platform](https://img.shields.io/badge/platform-Windows-0078D4) ![Electron](https://img.shields.io/badge/Electron-42-47848F) ![Mobile](https://img.shields.io/badge/mobile-Android%20%2F%20iOS-3DDC84) ![License](https://img.shields.io/badge/license-MIT-green) [![npm](https://img.shields.io/npm/v/yworkbench?label=npm)](https://www.npmjs.com/package/yworkbench)
 
 ![Workbench 主界面](./docs/images/workbench-home.png)
 
@@ -185,7 +185,7 @@ Agent 会话
 
 ### Agent 运行时：yworkbench CLI 与 YScene
 
-**yworkbench CLI** —— 随 Workbench 分发、也可独立安装（`npm install -g yworkbench`，需 Node.js ≥ 22.5）的 Agent 运行时命令行：给 Claude Code、Codex 等编码 Agent 安装与检查 Skill、校验 `.yscene` 场景、导入会话转录、环境体检（`yworkbench doctor`）；通过 `--env` 在 Windows 与指定 WSL 发行版之间切换文件系统环境。
+**yworkbench CLI** —— 随 Workbench 分发、也可独立安装（[npm: yworkbench](https://www.npmjs.com/package/yworkbench)，`npm install -g yworkbench`，需 Node.js ≥ 22.5）的 Agent 运行时命令行：给 Claude Code、Codex 等编码 Agent 安装与检查 Skill、校验 `.yscene` 场景、导入会话转录、环境体检（`yworkbench doctor`）；通过 `--env` 在 Windows 与指定 WSL 发行版之间切换文件系统环境。
 
 **YScene** —— 文件化的可视化场景协议：Agent 只写普通文件（一个 JSON 清单 + 若干 SVG 模块），Workbench 负责合成可缩放、可交互的场景，支持分组、自动布局、跨场景连线与 text / mermaid 模块；清单损坏时降级为原文加诊断，而不是整页报错。
 
