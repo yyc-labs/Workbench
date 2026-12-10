@@ -17,6 +17,9 @@ release/
 .codex/
 CLAUDE.md
 cache/
+# agent-history 的 SQLite 缓存实现是源码，不能被上面的通用 cache/ 规则吞掉
+!src/core/electron/main/agent-history/cache/
+!src/core/electron/main/agent-history/cache/*.ts
 .workbuddy/
 
 # Runtime output and temporary verification files
