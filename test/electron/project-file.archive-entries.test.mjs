@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -36,8 +36,9 @@ test('resolveEntryRealPaths walks the validation chain per entry and rejects tra
       resolved.map((item) => item.entry.relativePath),
       ['src/utils', 'package.json'],
     )
-    assert.equal(resolved[0].realPath, join(projectPath, 'src', 'utils'))
-    assert.equal(resolved[1].realPath, join(projectPath, 'package.json'))
+    // tmpdir 可能是 8.3 短名；实现走 fs/promises realpath，只有 native 版本同样展开短名。
+    assert.equal(resolved[0].realPath, realpathSync.native(join(projectPath, 'src', 'utils')))
+    assert.equal(resolved[1].realPath, realpathSync.native(join(projectPath, 'package.json')))
 
     await assert.rejects(() => resolveEntryRealPaths(projectPath, [{ relativePath: '../outside.txt', kind: 'file' }]), /Path traversal/)
     await assert.rejects(() => resolveEntryRealPaths(projectPath, [{ relativePath: 'src', kind: 'file' }]), /not a file/)

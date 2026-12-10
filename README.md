@@ -219,6 +219,8 @@ npm install
 npm run dev        # 在浏览器里预览移动端界面
 npm run build      # 类型检查 + 构建 web 资源
 npm run cap:sync   # 同步到 Android / iOS 原生工程
+npm run android:build    # 构建 Android Debug APK（每次自动递增版本号）
+npm run android:install  # 构建并安装到当前连接的手机
 ```
 
 打包 Android 需要本机已安装 Android Studio 与 SDK。手机与电脑需在同一 Wi-Fi，在「设置 → 远程访问」里启动网关，再用手机 App 扫码配对。

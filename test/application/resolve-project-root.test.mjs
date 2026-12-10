@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -22,7 +22,8 @@ test('explicit path wins and is realpath-ed', async () => {
   const root = tempDir()
   await fs.mkdir(`${root}/.yworkbench`)
   const resolved = await resolveProjectRoot({ environment, explicitPath: `${root}/.` })
-  assert.equal(resolved.replace(/\\/g, '/').replace(/\/+$/, ''), root)
+  // tmpdir 可能是 8.3 短名（如 C:\Users\RUNNER~1）；实现走 fs/promises realpath，只有 native 版本同样展开短名。
+  assert.equal(resolved.replace(/\\/g, '/').replace(/\/+$/, ''), realpathSync.native(root).replace(/\\/g, '/'))
 })
 
 test('missing explicit path → PROJECT_ROOT_NOT_FOUND', async () => {

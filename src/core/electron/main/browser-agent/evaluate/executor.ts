@@ -46,8 +46,8 @@ type GuardedResult = { kind: 'value'; value: unknown } | { kind: 'guard' } | { k
 
 function withTimeout<T>(task: Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false }> {
   return new Promise((resolve) => {
+    // 定时器必须保持 ref：任务永不 settle 时它是唯一待处理句柄，unref 后事件循环会直接排空。
     const timer = setTimeout(() => resolve({ ok: false }), ms)
-    timer.unref?.()
     task.then(
       (value) => {
         clearTimeout(timer)
@@ -208,11 +208,15 @@ export function createEvaluateExecutor() {
         (value) => ({ kind: 'value' as const, value }),
         (error) => ({ kind: 'error' as const, error }),
       )
+      let guardTimer: NodeJS.Timeout | null = null
       const guard = new Promise<GuardedResult>((resolve) => {
-        const timer = setTimeout(() => resolve({ kind: 'guard' }), timeoutMs + EVAL_GUARD_GRACE_MS)
-        timer.unref?.()
+        guardTimer = setTimeout(() => resolve({ kind: 'guard' }), timeoutMs + EVAL_GUARD_GRACE_MS)
       })
-      return await Promise.race([evaluation, guard])
+      try {
+        return await Promise.race([evaluation, guard])
+      } finally {
+        if (guardTimer) clearTimeout(guardTimer)
+      }
     })()
     try {
       return await Promise.race([execute, aborted])

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -58,7 +59,10 @@ test('getProjectFileAutoLoadDecision keeps auto-load for small projects', async 
   assert.equal(decision.fileCountSample, 2)
 })
 
-test('getProjectFileAutoLoadDecision rescans after cache TTL expiry', async () => {
+// 清单缓存只在 ripgrep 列表路径写入；PATH 上没有 rg 时走目录扫描回退，不缓存，TTL 语义不适用。
+const ripgrepOnPath = spawnSync('rg', ['--version'], { windowsHide: true }).status === 0
+
+test('getProjectFileAutoLoadDecision rescans after cache TTL expiry', { skip: ripgrepOnPath ? false : 'ripgrep is not on PATH; the list cache is never written' }, async () => {
   const projectPath = mkdtempSync(join(tmpdir(), 'project-file-autoload-ttl-'))
   writeFileSync(join(projectPath, 'index.ts'), 'export {}', 'utf8')
 

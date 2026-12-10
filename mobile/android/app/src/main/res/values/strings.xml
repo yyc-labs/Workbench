@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Workbench Remote</string>
-    <string name="title_activity_main">Workbench Remote</string>
+    <string name="app_name">Workbench</string>
+    <string name="title_activity_main">Workbench</string>
     <string name="package_name">dev.workbench.remote</string>
     <string name="custom_url_scheme">dev.workbench.remote</string>
     <string name="scanner_title">扫描二维码</string>

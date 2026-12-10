@@ -55,6 +55,24 @@ npm run dist:win
 ${productName}-${version}-${arch}-setup.${ext}
 ```
 
+## 构建 Android APK
+
+手机端版本独立管理，规则与 Windows 安装包一致：
+
+- 版本状态：`build/android-version.json`
+- 首次构建且该文件不存在时，从 `build/win-version.json` 的当前版本起步，之后独立自增
+- 前两位（`major.minor`）未变化时，最后一位自增；`minor` 改动后归零；`major` 改动后 `minor` 和最后一位同时归零
+- `versionCode` 由版本自动换算为 `major × 10,000,000 + minor × 100,000 + build`，保证覆盖安装时单调递增
+
+在 `mobile/` 目录执行，或使用项目任务「构建 Android Debug APK」「安装到当前连接手机」：
+
+```powershell
+npm run android:build     # 构建 Debug APK
+npm run android:install   # 构建并安装到当前连接手机
+```
+
+脚本会先算出新版本并写入 `mobile/android/app/version.properties`，再执行 web 构建、`cap sync android` 和 `gradlew assembleDebug`；构建成功后才把新版本写回 `build/android-version.json`。产物命名为 `Workbench-<版本>-debug.apk`，位于 `mobile/android/app/build/outputs/apk/debug/`。直接使用 Android Studio 或 `gradlew` 构建不会自增版本，会沿用最近一次生成的 `version.properties`（不存在时回退为 `1.0` / `1`）。
+
 ## 发布产物校验
 
 发布到 GitHub Releases 或其他下载页面时，建议同时提供安装包的 SHA-256 值。

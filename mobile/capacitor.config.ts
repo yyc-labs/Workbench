@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 
 const config: CapacitorConfig = {
   appId: 'dev.workbench.remote',
-  appName: 'Workbench Remote',
+  appName: 'Workbench',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

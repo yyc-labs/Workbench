@@ -12,6 +12,9 @@ build/config.gypi
 .DS_Store
 *.log
 release/
+# script/release 是发布脚本源码，不能被上面的通用 release/ 规则吞掉
+!script/release/
+!script/release/*.mjs
 .agents/
 .claude/
 .codex/

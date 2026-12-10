@@ -9,7 +9,9 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "cap:sync": "cap sync"
+    "cap:sync": "cap sync",
+    "android:build": "node ../script/release/dist-android.mjs",
+    "android:install": "node ../script/release/dist-android.mjs --install"
   },
   "dependencies": {
     "@capacitor-community/sqlite": "^8.1.1",
