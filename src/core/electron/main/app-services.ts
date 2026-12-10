@@ -347,6 +347,13 @@ export function createAppServices(options: AppServicesOptions) {
     appVersion: app.getVersion(),
     // 文件浏览订阅要能反向挂/退桌面 watcher；闭包延后取值，watcher 在装配完成后才存在。
     watchPort: options.projectTreeWatcher,
+    // Git / 运行任务只给读口径：远程层不需要也不应该拿到任何写方法。
+    git: { readGitRepositorySnapshot: gitService.readGitRepositorySnapshot },
+    runTasks: {
+      getConfig: (projectPath) => options.getRunTaskService()?.getConfig(projectPath) ?? { config: null },
+      getState: (projectId) => options.getRunTaskService()?.getState(projectId) ?? null,
+      getTaskOutput: (projectId, taskId) => options.getRunTaskService()?.getTaskOutput(projectId, taskId) ?? '',
+    },
     emitRendererEvent: (event) => {
       for (const view of BrowserWindow.getAllWindows()) {
         if (!view.isDestroyed()) view.webContents.send(IPC.REMOTE_GATEWAY_EVENT, event)

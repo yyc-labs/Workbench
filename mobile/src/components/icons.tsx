@@ -52,6 +52,20 @@ export const ChevronLeftIcon = (props: IconProps) => base({ ...props, children: 
 
 export const ChevronUpIcon = (props: IconProps) => base({ ...props, children: <path d="m6 14.5 6-6 6 6" /> })
 
+export const ChevronDownIcon = (props: IconProps) => base({ ...props, children: <path d="m6 9.5 6 6 6-6" /> })
+
+export const CpuIcon = (props: IconProps) =>
+  base({
+    ...props,
+    children: (
+      <>
+        <rect x="6" y="6" width="12" height="12" rx="2.6" />
+        <rect x="9.8" y="9.8" width="4.4" height="4.4" rx="1.2" />
+        <path d="M10 3.4v2.6M14 3.4v2.6M10 18v2.6M14 18v2.6M3.4 10H6M3.4 14H6M18 10h2.6M18 14h2.6" />
+      </>
+    ),
+  })
+
 export const ArrowLeftIcon = (props: IconProps) => base({ ...props, children: <path d="M14.5 6 8 12l6.5 6" /> })
 
 export const MonitorIcon = (props: IconProps) =>
@@ -162,6 +176,16 @@ export const RefreshIcon = (props: IconProps) =>
     ),
   })
 
+export const SearchIcon = (props: IconProps) =>
+  base({
+    ...props,
+    children: (
+      <>
+        <circle cx="11" cy="11" r="6.4" />
+        <path d="m15.8 15.8 4.2 4.2" />
+      </>
+    ),
+  })
 export const DatabaseIcon = (props: IconProps) =>
   base({
     ...props,
@@ -228,4 +252,34 @@ export const FileIcon = (props: IconProps) =>
         <path d="M14 3.5v4h4M9 12h6M9 15.5h6" />
       </>
     ),
+  })
+
+export const MoreIcon = (props: IconProps) =>
+  base({
+    ...props,
+    children: (
+      <>
+        <circle cx="6" cy="12" r="1.6" fill="currentColor" stroke="none" />
+        <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
+        <circle cx="18" cy="12" r="1.6" fill="currentColor" stroke="none" />
+      </>
+    ),
+  })
+
+export const PencilIcon = (props: IconProps) =>
+  base({
+    ...props,
+    children: <path d="M4.5 19.5h4l9.4-9.4a2 2 0 0 0 0-2.8l-1.2-1.2a2 2 0 0 0-2.8 0L4.5 15.5Z" />,
+  })
+
+export const LayersIcon = (props: IconProps) =>
+  base({
+    ...props,
+    children: <path d="m12 4 8 4-8 4-8-4 8-4Zm8 8-8 4-8-4m16 4.5-8 4-8-4" />,
+  })
+
+export const BellIcon = (props: IconProps) =>
+  base({
+    ...props,
+    children: <path d="M12 4.5a5 5 0 0 0-5 5v3.2L5.5 16h13L17 12.7v-3.2a5 5 0 0 0-5-5Zm-2 13.2a2 2 0 0 0 4 0" />,
   })

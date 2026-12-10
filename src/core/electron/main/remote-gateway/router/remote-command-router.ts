@@ -3,10 +3,11 @@ import { HANDSHAKE_METHODS, isRemoteMethod, MAX_INFLIGHT_REQUESTS, METHOD_PARAMS
 import type { RemoteConnection } from '../gateway/connection'
 import { canCallMethod } from '../security/permission-policy'
 import type { RemoteRouterDeps } from './context'
-import { cancelRun, createRun, getRunStatus, getSnapshot, getThreadHistory, listThreads, sendToThread, setThreadArchived, steerRun } from './controllers/agent-controller'
+import { cancelRun, createRun, getRunStatus, getSnapshot, getSubagentTranscript, getThreadHistory, listModels, listQueue, listThreads, promoteQueuedRun, removeQueuedRun, renameThread, sendToThread, setThreadArchived, steerRun } from './controllers/agent-controller'
 import { listApprovals, respondApproval } from './controllers/approval-controller'
 import { getDeviceInfo } from './controllers/device-controller'
 import { listFiles, readFile, readFileBytes, subscribeFiles, unsubscribeFiles } from './controllers/files-controller'
+import { getGitStatus, getTaskOutput, getTasksStatus } from './controllers/project-insight-controller'
 import { listProjects } from './controllers/project-controller'
 import { makeSystemController } from './controllers/system-controller'
 
@@ -130,12 +131,30 @@ export class RemoteCommandRouter {
         return subscribeFiles(this.deps, connection, params as ParamsOf<'project.files.subscribe'>)
       case 'project.files.unsubscribe':
         return unsubscribeFiles(this.deps, connection, params as ParamsOf<'project.files.unsubscribe'>)
+      case 'project.git.status':
+        return getGitStatus(this.deps, params as ParamsOf<'project.git.status'>)
+      case 'project.tasks.status':
+        return getTasksStatus(this.deps, params as ParamsOf<'project.tasks.status'>)
+      case 'project.tasks.output':
+        return getTaskOutput(this.deps, params as ParamsOf<'project.tasks.output'>)
       case 'agent.threads.list':
         return listThreads(this.deps, params as ParamsOf<'agent.threads.list'>)
       case 'agent.runs.status':
         return getRunStatus(this.deps, params as ParamsOf<'agent.runs.status'>)
       case 'agent.threads.history':
         return getThreadHistory(this.deps, params as ParamsOf<'agent.threads.history'>)
+      case 'agent.subagent.transcript':
+        return getSubagentTranscript(this.deps, params as ParamsOf<'agent.subagent.transcript'>)
+      case 'agent.threads.rename':
+        return renameThread(this.deps, params as ParamsOf<'agent.threads.rename'>)
+      case 'agent.models.list':
+        return listModels(this.deps)
+      case 'agent.queue.list':
+        return listQueue(this.deps, params as ParamsOf<'agent.queue.list'>)
+      case 'agent.queue.remove':
+        return removeQueuedRun(this.deps, params as ParamsOf<'agent.queue.remove'>)
+      case 'agent.queue.promote':
+        return promoteQueuedRun(this.deps, params as ParamsOf<'agent.queue.promote'>)
       case 'agent.threads.archive':
         return setThreadArchived(this.deps, params as ParamsOf<'agent.threads.archive'>)
       case 'agent.snapshot':

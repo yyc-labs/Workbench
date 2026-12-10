@@ -2,9 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { Conversation } from '../components/Conversation'
-import { ArrowLeftIcon, RefreshIcon, SendIcon, StopIcon } from '../components/icons'
+import { ArrowLeftIcon, ChevronDownIcon, CpuIcon, LayersIcon, MoreIcon, RefreshIcon, SendIcon, StopIcon } from '../components/icons'
+import { ModelSheet, resolveModelLabel } from '../components/ModelSheet'
 import { NoticeBanner, useNotice } from '../components/NoticeBanner'
+import { QueueSheet } from '../components/QueueSheet'
+import { RenameThreadSheet } from '../components/RenameThreadSheet'
 import { StopRunSheet } from '../components/StopRunSheet'
+import { Sheet } from '../components/Sheet'
 import { formatSpend, isActiveStatus, statusLabel } from '../lib/format'
 import { useAppStore } from '../state/appStore'
 
@@ -24,10 +28,20 @@ export function ChatPage() {
   const approvals = useAppStore((state) => state.approvals)
   const actions = useAppStore((state) => state.actions)
   const notice = useNotice()
+  const models = useAppStore((state) => state.models)
+  const modelsLoaded = useAppStore((state) => state.modelsLoaded)
+  const selectedModelId = useAppStore((state) => state.selectedModelId)
+  const activeModelId = useAppStore((state) => state.activeModelId)
+  const queueItems = useAppStore((state) => state.queueByProject[projectId] ?? [])
+  const compressText = useAppStore((state) => state.compressByThread[threadId] ?? '')
 
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirmStop, setConfirmStop] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [modelOpen, setModelOpen] = useState(false)
+  const [queueOpen, setQueueOpen] = useState(false)
+  const [renameOpen, setRenameOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   // 贴底才跟随新内容；用户往上翻（例如展开某条思考）时不再被自动拉回底部。
   const stickToBottomRef = useRef(true)
@@ -133,6 +147,9 @@ export function ChatPage() {
             {spendLabel ? ` · ${spendLabel}` : ''}
           </span>
         </div>
+        <button type="button" className="icon-btn" aria-label="更多" onClick={() => setMoreOpen(true)}>
+          <MoreIcon size={16} />
+        </button>
         <button type="button" className="icon-btn" aria-label="刷新" onClick={() => void actions.openThread(projectId, threadId)}>
           <RefreshIcon size={16} />
         </button>
@@ -174,6 +191,27 @@ export function ChatPage() {
               </button>
             </div>
           ) : null}
+          {compressText ? (
+            <div className="run-strip">
+              <span className="dot dot-run pulse" />
+              <span className="compress-strip-text">正在压缩上下文{compressText ? ` · ${compressText.split('\n')[0]}` : ''}</span>
+            </div>
+          ) : null}
+          {modelsLoaded || queueItems.length > 0 ? (
+            <div className="composer-meta">
+              <button type="button" className="model-chip" onClick={() => setModelOpen(true)}>
+                <CpuIcon size={13} />
+                <span className="model-chip-label">{resolveModelLabel(models, selectedModelId, activeModelId)}</span>
+                <ChevronDownIcon size={12} />
+              </button>
+              {queueItems.length > 0 ? (
+                <button type="button" className="chip chip-soft" onClick={() => setQueueOpen(true)}>
+                  <LayersIcon size={12} />
+                  队列 {queueItems.length}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           <div className="field">
             <textarea
               rows={1}
@@ -195,6 +233,55 @@ export function ChatPage() {
       </div>
 
       <StopRunSheet open={confirmStop} onClose={() => setConfirmStop(false)} onConfirm={() => void stop()} />
+
+      {/* 头部“更多”：重命名 / 模型 / 队列都在这里，不往页头塞四个图标。 */}
+      <Sheet open={moreOpen} title="会话操作" onClose={() => setMoreOpen(false)}>
+        <div className="stack">
+          <button
+            type="button"
+            className="card sec-card"
+            onClick={() => {
+              setMoreOpen(false)
+              setRenameOpen(true)
+            }}
+          >
+            <div className="host-main" style={{ textAlign: 'left' }}>
+              <b>重命名标题</b>
+              <span>{thread?.title || '当前标题为空'}</span>
+            </div>
+          </button>
+          <button
+            type="button"
+            className="card sec-card"
+            onClick={() => {
+              setMoreOpen(false)
+              setModelOpen(true)
+            }}
+          >
+            <div className="host-main" style={{ textAlign: 'left' }}>
+              <b>模型</b>
+              <span>{resolveModelLabel(models, selectedModelId, activeModelId)}</span>
+            </div>
+          </button>
+          <button
+            type="button"
+            className="card sec-card"
+            onClick={() => {
+              setMoreOpen(false)
+              setQueueOpen(true)
+            }}
+          >
+            <div className="host-main" style={{ textAlign: 'left' }}>
+              <b>发送队列</b>
+              <span>{queueItems.length > 0 ? `排队 ${queueItems.length} 条` : '当前没有排队'}</span>
+            </div>
+          </button>
+        </div>
+      </Sheet>
+
+      <RenameThreadSheet open={renameOpen} initial={thread?.title ?? ''} onClose={() => setRenameOpen(false)} onSubmit={(title) => actions.renameThread(projectId, threadId, title)} />
+      <ModelSheet open={modelOpen} onClose={() => setModelOpen(false)} />
+      <QueueSheet open={queueOpen} projectId={projectId} onClose={() => setQueueOpen(false)} />
     </div>
   )
 }

@@ -1,6 +1,7 @@
 import { type PairingPayload, parsePairingPayload, type RemoteEvent } from 'workbench-remote-protocol'
 import { create } from 'zustand'
 import { formatSpend, type RunAnchor, statusLabel } from '../lib/format'
+import { prepareNotifications, showLocalNotice } from '../lib/notifications'
 import { createUuid } from '../lib/uuid'
 import { createLocalStore } from '../services/local-store'
 import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, RecentFileEntry, StoreStats } from '../services/local-store/types'
@@ -46,6 +47,20 @@ export type RemoteProjectFolder = { id: string; name: string; color?: string }
 
 export type RemoteProjectTag = { id: string; name: string; color?: string }
 
+/** 电脑上的可下发模型：不含任何凭据，选中后只回传 id。 */
+export type RemoteModel = {
+  id: string
+  name: string
+  protocol?: string
+  model?: string
+  contextWindow?: number
+  supportsVision?: boolean
+  enabled?: boolean
+}
+
+/** 发送队列项（只读元信息）：标题用手机已有的会话列表自行匹配。 */
+export type QueueItem = { runId: string; threadId?: string | null; createdAt?: number | null }
+
 export type ApprovalContextView = {
   projectId?: string
   runId?: string
@@ -77,6 +92,56 @@ export type ToolView = {
   detail?: string
   durationMs?: number
   errorCode?: string
+  /** 子 Agent 工具（run_subagent）的轨迹元信息：只用于展示，正文靠独立只读接口拉。 */
+  subagent?: {
+    callId: string
+    goal: string
+    depth: number
+    steps: number
+    currentTool?: string
+    status: 'running' | 'success' | 'failed' | 'cancelled' | 'stalled' | 'timeout'
+    transcriptPath?: string
+  }
+}
+
+/** 子 Agent 轨迹（只读回看）：与电脑端同一个落盘文件，手机不缓存正文以外的数据。 */
+export type SubagentTrace = {
+  callId: string
+  goal: string
+  depth: number
+  model: string
+  status: string
+  startedAt: number
+  endedAt?: number
+  messages: Array<{ id: string; role: string; content: string; toolName?: string }>
+}
+
+/** Git 只读视图：分支 + 变更文件，任何写操作都不在手机上提供。 */
+export type GitStatusView = {
+  projectId: string
+  isRepository: boolean
+  repoRoot?: string
+  branch: string
+  upstream?: string | null
+  ahead: number
+  behind: number
+  detached: boolean
+  hasConflicts: boolean
+  changedFileCount: number
+  changedFiles: Array<{ path: string; scope: string; kind: string }>
+  truncated: boolean
+  error?: string
+}
+
+/** 运行任务只读视图。 */
+export type RunTaskView = {
+  taskId: string
+  name?: string
+  state: string
+  urls?: string[]
+  error?: string
+  warning?: string
+  startedAt?: number
 }
 
 export type ChatMessage = {
@@ -108,6 +173,20 @@ export type PairingView = {
 
 type ResolvedApproval = { id: string; approved: boolean; at: number }
 
+/** `system.getStatus` 的只读快照：手机上用来回答“电脑那边到底在跑什么”。 */
+export type HostStatusView = {
+  hostId: string
+  hostName: string
+  platform: string
+  appVersion?: string
+  uptimeSec: number
+  activeSessions: number
+  runningRuns: number
+  serverTime: number
+  /** 手机本地收到这条快照的时间，用来算与电脑的时钟差。 */
+  receivedAt: number
+}
+
 type AppState = {
   initialized: boolean
   status: ClientStatusInfo
@@ -123,6 +202,24 @@ type AppState = {
   projectTags: RemoteProjectTag[]
   /** project.list 至少完成过一次（成功或失败）；用来区分「还在拉取」和「真的没有项目」。 */
   projectsLoaded: boolean
+  /** 电脑上的模型清单；`selectedModelId` 为空表示跟随电脑默认模型。 */
+  models: RemoteModel[]
+  modelsLoaded: boolean
+  activeModelId: string
+  selectedModelId: string
+  /** 按项目缓存的发送队列（只读榜单，点开队列面板时刷新）。 */
+  queueByProject: Record<string, QueueItem[]>
+  /** 电脑侧系统状态快照：`system.getStatus`，离线时保留上一份。 */
+  hostStatus: HostStatusView | null
+  /** 正在压缩上下文的会话：threadId → 最新进度文本（事件流驱动，完成即清）。 */
+  compressByThread: Record<string, string>
+  /** 项目级只读视图：Git 状态与运行任务状态，按需拉取。 */
+  gitByProject: Record<string, GitStatusView>
+  tasksByProject: Record<string, { tasks: RunTaskView[]; running: boolean; loadedAt: number }>
+  /** 任务日志尾部：key = `${projectId}\u0000${taskId}`。 */
+  taskOutputByKey: Record<string, { content: string; truncated: boolean }>
+  /** 子 Agent 轨迹缓存：按 transcriptPath，命中就不再拉。 */
+  subagentTraces: Record<string, SubagentTrace | { unsupportedReason: string }>
   /** 最近查看的文件（本机记录，跨项目合并）：项目页与项目弹窗都直接读它。 */
   recentFiles: RecentFileEntry[]
   approvals: ApprovalView[]
@@ -158,6 +255,27 @@ type AppState = {
     recordRecentFile: (projectId: string, path: string) => Promise<void>
     /** 删掉一条「最近查看」：只删浏览痕迹，不动文件内容缓存。 */
     removeRecentFile: (projectId: string, path: string) => Promise<void>
+    /** 拉电脑上的模型清单（含默认模型），失败静默保留旧值。 */
+    loadModels: () => Promise<void>
+    /** 选模型：空字符串 = 跟随电脑默认。 */
+    selectModel: (modelId: string) => void
+    /** 重命名会话标题；成功返回 true。 */
+    renameThread: (projectId: string, threadId: string, title: string) => Promise<boolean>
+    /** 拉某个项目的发送队列。 */
+    loadQueue: (projectId: string) => Promise<void>
+    /** 撤回排队项 / 提前排队项；完成后重拉队列。 */
+    removeQueueItem: (projectId: string, runId: string) => Promise<boolean>
+    promoteQueueItem: (projectId: string, runId: string) => Promise<boolean>
+    /** 拉电脑侧系统状态（主机名 / 版本 / 运行中 run 数 / 活跃连接）。 */
+    loadHostStatus: () => Promise<void>
+    /** 拉项目 Git 只读视图。 */
+    loadGitStatus: (projectId: string) => Promise<void>
+    /** 拉项目运行任务只读状态。 */
+    loadTasksStatus: (projectId: string) => Promise<void>
+    /** 拉单个任务的日志尾部（默认 8K）。 */
+    loadTaskOutput: (projectId: string, taskId: string) => Promise<void>
+    /** 拉子 Agent 轨迹（只读）；已拿过就复用缓存。 */
+    loadSubagentTrace: (path: string) => Promise<void>
     sendPrompt: (projectId: string, threadId: string | null, prompt: string) => Promise<string | null>
     steer: (projectId: string, runId: string, prompt: string) => Promise<boolean>
     cancelRun: (projectId: string, runId: string) => Promise<boolean>
@@ -217,6 +335,26 @@ async function fetchAllThreadPages(): Promise<RemoteThread[]> {
  */
 const shownConnectHints = new Set<string>()
 
+/** 手机选过的模型记在本机：换页面、重启 App 都保持同一个选择。 */
+const MODEL_CHOICE_KEY = 'wb-model-choice'
+
+function loadModelChoice(): string {
+  try {
+    return window.localStorage.getItem(MODEL_CHOICE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function saveModelChoice(modelId: string): void {
+  try {
+    if (modelId) window.localStorage.setItem(MODEL_CHOICE_KEY, modelId)
+    else window.localStorage.removeItem(MODEL_CHOICE_KEY)
+  } catch {
+    // localStorage 不可用时只是不记忆选择，不影响发送。
+  }
+}
+
 function notifyConnectHint(set: (partial: Partial<AppState>) => void, get: () => AppState, code: string): void {
   if (get().status.status === 'ready' || shownConnectHints.has(code)) return
   shownConnectHints.add(code)
@@ -255,6 +393,8 @@ export const useAppStore = create<AppState>()((set, get) => {
     set({ link, notice: '', ...(switchingHost ? { projects: [], projectFolders: [], projectTags: [], projectsLoaded: false } : {}) })
     await client.connect(link)
     markLastLink(link)
+    // 连上之后再准备通知渠道与权限（未配对时弹权限框没意义）。
+    void prepareNotifications()
   }
 
   return {
@@ -270,6 +410,17 @@ export const useAppStore = create<AppState>()((set, get) => {
     projectFolders: [],
     projectTags: [],
     projectsLoaded: false,
+    models: [],
+    modelsLoaded: false,
+    activeModelId: '',
+    selectedModelId: loadModelChoice(),
+    queueByProject: {},
+    hostStatus: null,
+    compressByThread: {},
+    gitByProject: {},
+    tasksByProject: {},
+    taskOutputByKey: {},
+    subagentTraces: {},
     recentFiles: [],
     approvals: [],
     resolvedApprovals: [],
@@ -391,11 +542,12 @@ export const useAppStore = create<AppState>()((set, get) => {
         if (get().status.status !== 'ready') return
         set({ syncBusy: true })
         try {
-          // 三个请求互相独立：其中一个慢或失败不能连累另外两个，否则列表会一直空着。
-          const [projectsResult, threadsResult, approvalsResult] = await Promise.allSettled([
+          // 四个请求互相独立：其中一个慢或失败不能连累其它，否则列表会一直空着。
+          const [projectsResult, threadsResult, approvalsResult, modelsResult] = await Promise.allSettled([
             client.request('project.list', {}) as Promise<{ projects: RemoteProject[]; folders?: RemoteProjectFolder[]; tags?: RemoteProjectTag[] }>,
             fetchAllThreadPages(),
             client.request('approval.list', {}) as Promise<{ requests: ApprovalView[] }>,
+            client.request('agent.models.list', {}) as Promise<{ models: RemoteModel[]; activeModelId?: string | null }>,
           ])
           const patch: Partial<AppState> = { projectsLoaded: true }
           if (projectsResult.status === 'fulfilled') {
@@ -405,6 +557,11 @@ export const useAppStore = create<AppState>()((set, get) => {
           }
           if (threadsResult.status === 'fulfilled') patch.threads = sortThreads(threadsResult.value)
           if (approvalsResult.status === 'fulfilled') patch.approvals = sortApprovals(approvalsResult.value.requests ?? [])
+          if (modelsResult.status === 'fulfilled') {
+            patch.models = modelsResult.value.models ?? []
+            patch.activeModelId = modelsResult.value.activeModelId ?? ''
+            patch.modelsLoaded = true
+          }
           set(patch)
           if (store && projectsResult.status === 'fulfilled') {
             const now = Date.now()
@@ -504,9 +661,164 @@ export const useAppStore = create<AppState>()((set, get) => {
         if (next) set({ recentFiles: next })
       },
 
+      loadModels: async () => {
+        if (get().status.status !== 'ready') return
+        try {
+          const result = (await client.request('agent.models.list', {})) as { models: RemoteModel[]; activeModelId?: string | null }
+          set({ models: result.models ?? [], activeModelId: result.activeModelId ?? '', modelsLoaded: true })
+        } catch {
+          // 拉不到就继续用「电脑默认」发，不阻断发送。
+        }
+      },
+
+      selectModel: (modelId: string) => {
+        saveModelChoice(modelId)
+        set({ selectedModelId: modelId })
+      },
+
+      renameThread: async (projectId: string, threadId: string, title: string) => {
+        const nextTitle = title.trim()
+        if (!nextTitle) return false
+        if (get().status.status !== 'ready') {
+          notifyConnectHint(set, get, 'OFFLINE_RENAME')
+          return false
+        }
+        try {
+          await client.request('agent.threads.rename', { projectId, threadId, title: nextTitle })
+          // 电脑端的 thread-renamed 事件也会回来，这里先乐观更新，避免标题闪一下旧值。
+          const threads = get().threads.map((thread) => (thread.projectId === projectId && thread.id === threadId ? { ...thread, title: nextTitle } : thread))
+          set({ threads })
+          return true
+        } catch (error) {
+          set({ notice: error instanceof RemoteCallError && error.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'RENAME_FAILED' })
+          return false
+        }
+      },
+
+      loadQueue: async (projectId: string) => {
+        if (get().status.status !== 'ready') return
+        try {
+          const result = (await client.request('agent.queue.list', { projectId })) as { projectId: string; items: QueueItem[] }
+          set((state) => ({ queueByProject: { ...state.queueByProject, [projectId]: result.items ?? [] } }))
+        } catch {
+          // 队列只是辅助信息，拿不到不弹错。
+        }
+      },
+
+      removeQueueItem: async (projectId: string, runId: string) => {
+        try {
+          await client.request('agent.queue.remove', { projectId, runId })
+          await get().actions.loadQueue(projectId)
+          return true
+        } catch (error) {
+          set({ notice: error instanceof RemoteCallError && error.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'QUEUE_ACTION_FAILED' })
+          await get().actions.loadQueue(projectId)
+          return false
+        }
+      },
+
+      promoteQueueItem: async (projectId: string, runId: string) => {
+        try {
+          await client.request('agent.queue.promote', { projectId, runId })
+          await get().actions.loadQueue(projectId)
+          return true
+        } catch (error) {
+          set({ notice: error instanceof RemoteCallError && error.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'QUEUE_ACTION_FAILED' })
+          await get().actions.loadQueue(projectId)
+          return false
+        }
+      },
+
+      loadHostStatus: async () => {
+        if (get().status.status !== 'ready') return
+        try {
+          const result = (await client.request('system.getStatus', {})) as Omit<HostStatusView, 'receivedAt'>
+          set({ hostStatus: { ...result, receivedAt: Date.now() } })
+        } catch {
+          // 状态只是辅助信息，拿不到就保留上一份。
+        }
+      },
+
+      loadGitStatus: async (projectId: string) => {
+        if (get().status.status !== 'ready') return
+        try {
+          const result = (await client.request('project.git.status', { projectId })) as GitStatusView
+          set((state) => ({ gitByProject: { ...state.gitByProject, [projectId]: result } }))
+        } catch {
+          // Git 视图拉不到不影响其它入口，也不弹错。
+        }
+      },
+
+      loadTasksStatus: async (projectId: string) => {
+        if (get().status.status !== 'ready') return
+        try {
+          const result = (await client.request('project.tasks.status', { projectId })) as { tasks: RunTaskView[]; running: boolean }
+          set((state) => ({ tasksByProject: { ...state.tasksByProject, [projectId]: { tasks: result.tasks ?? [], running: result.running === true, loadedAt: Date.now() } } }))
+        } catch {
+          // 同上：只读辅助信息。
+        }
+      },
+
+      loadTaskOutput: async (projectId: string, taskId: string) => {
+        if (get().status.status !== 'ready') return
+        try {
+          const result = (await client.request('project.tasks.output', { projectId, taskId, maxBytes: 8192 })) as { content: string; truncated: boolean }
+          const key = `${projectId}\u0000${taskId}`
+          set((state) => ({ taskOutputByKey: { ...state.taskOutputByKey, [key]: { content: result.content ?? '', truncated: result.truncated === true } } }))
+        } catch {
+          // 日志拿不到就保留上次内容。
+        }
+      },
+
+      loadSubagentTrace: async (path: string) => {
+        if (!path || get().subagentTraces[path]) return
+        if (get().status.status !== 'ready') return
+        try {
+          const result = (await client.request('agent.subagent.transcript', { path })) as {
+            transcript?: {
+              callId?: string
+              goal?: string
+              depth?: number
+              model?: string
+              status?: string
+              startedAt?: number
+              endedAt?: number
+              messages?: Array<{ id?: string; role?: string; content?: string; tool?: { name?: string } }>
+            }
+            unsupportedReason?: string
+          }
+          if (!result.transcript) {
+            set((state) => ({ subagentTraces: { ...state.subagentTraces, [path]: { unsupportedReason: result.unsupportedReason ?? 'not-found' } } }))
+            return
+          }
+          const raw = result.transcript
+          const trace: SubagentTrace = {
+            callId: String(raw.callId ?? ''),
+            goal: String(raw.goal ?? ''),
+            depth: Number(raw.depth ?? 1),
+            model: String(raw.model ?? ''),
+            status: String(raw.status ?? ''),
+            startedAt: Number(raw.startedAt ?? 0),
+            ...(typeof raw.endedAt === 'number' ? { endedAt: raw.endedAt } : {}),
+            messages: (raw.messages ?? []).map((message, index) => ({
+              id: String(message.id ?? `step-${index}`),
+              role: String(message.role ?? 'assistant'),
+              content: String(message.content ?? ''),
+              ...(message.tool?.name ? { toolName: String(message.tool.name) } : {}),
+            })),
+          }
+          set((state) => ({ subagentTraces: { ...state.subagentTraces, [path]: trace } }))
+        } catch {
+          set((state) => ({ subagentTraces: { ...state.subagentTraces, [path]: { unsupportedReason: 'not-found' } } }))
+        }
+      },
+
       sendPrompt: async (projectId: string, threadId: string | null, prompt: string) => {
         try {
-          const result = (threadId ? await client.request('agent.send', { projectId, threadId, prompt }) : await client.request('agent.create', { projectId, prompt })) as { runId?: string; threadId?: string }
+          // 选了模型就带上；没选（或选的已被电脑删掉）就交给电脑端回退到默认模型。
+          const modelId = get().selectedModelId
+          const params = { projectId, prompt, ...(modelId ? { modelId } : {}) }
+          const result = (threadId ? await client.request('agent.send', { ...params, threadId }) : await client.request('agent.create', params)) as { runId?: string; threadId?: string }
           if (!result?.runId || !result.threadId) return null
           const echo: ChatMessage = {
             id: `local-${createUuid()}`,
@@ -623,7 +935,7 @@ type MessageWire = {
   role: string
   content?: string
   reasoning?: string
-  tool?: { name: string; status: string; summary?: string; target?: string; detail?: string; durationMs?: number; errorCode?: string }
+  tool?: { name: string; status: string; summary?: string; target?: string; detail?: string; durationMs?: number; errorCode?: string; subagent?: ToolView['subagent'] }
   at?: number
 }
 
@@ -643,6 +955,7 @@ function toChatMessage(message: MessageWire, runId: string): ChatMessage {
           detail: message.tool.detail,
           durationMs: message.tool.durationMs,
           errorCode: message.tool.errorCode,
+          ...(message.tool.subagent ? { subagent: message.tool.subagent } : {}),
         }
       : null,
     createdAt: message.at ?? Date.now(),
@@ -961,6 +1274,8 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
         runAnchors: active ? { ...state.runAnchors, [threadId]: anchor } : omitKey(state.runAnchors, threadId),
         // 终态后这一轮的正文已经由 message 事件落库；残留的流式碎片留在内存里只会变成关不掉的「幽灵打字」。
         ...(TERMINAL_RUN_STATUSES.has(status) ? { deltas: withoutRunDeltas(state.deltas, runId) } : {}),
+        // 这一轮已经收尾：压缩提示不该继续挂在顶部。
+        ...(TERMINAL_RUN_STATUSES.has(status) ? { compressByThread: omitKey(state.compressByThread, threadId) } : {}),
       })
       if (!TERMINAL_RUN_STATUSES.has(status)) return
       // 收尾「推送」：这一轮结束后把花费一起报出来（手机不连桌面时也算不了钱，所以金额由桌面算好）。
@@ -971,6 +1286,12 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
         const latest = get().threads.find((thread) => thread.projectId === projectId && thread.id === threadId)
         const amount = formatSpend(latest?.spend)
         set({ notice: `「${title || '会话'}」${statusLabel(status)}${amount ? ` · ${amount}` : ''}` })
+        // 后台补一条系统通知：前台已有页内横幅，不重复提醒。
+        void showLocalNotice({
+          key: `run:${runId}:${status}`,
+          title: `「${title || '会话'}」${statusLabel(status)}`,
+          body: amount ? `本轮花费 ${amount}` : '这一轮已经结束，点开查看结果。',
+        })
       })()
       return
     }
@@ -1022,6 +1343,14 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       set({ threads: updateThread(state.threads, projectId, threadId, (thread) => ({ ...thread, title })) })
       return
     }
+    case 'agent.compress-progress': {
+      // 上下文压缩进度：只存最新一行文本，不落库；压缩完成后由 agent.status 清掉。
+      const threadId = String(data.threadId ?? '')
+      if (!threadId) return
+      const text = String(data.content ?? '').trim()
+      set({ compressByThread: { ...state.compressByThread, [threadId]: text } })
+      return
+    }
     case 'agent.approval-resolved': {
       const approvalId = String(data.approvalId ?? '')
       if (!approvalId) return
@@ -1032,6 +1361,12 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       const request = data.request as ApprovalView | undefined
       if (!request?.id) return
       set({ approvals: sortApprovals([request, ...state.approvals.filter((item) => item.id !== request.id)]) })
+      // 锁屏可见的文案：只给类型与命令首行，不带其它正文。
+      void showLocalNotice({
+        key: `approval:${request.id}`,
+        title: '需要你审批',
+        body: `${request.kind}${request.danger ? ' · 高危' : ''}${request.command ? ` · ${request.command}` : ''}`,
+      })
       return
     }
     case 'approval.resolved': {

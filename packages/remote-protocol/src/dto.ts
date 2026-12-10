@@ -251,3 +251,113 @@ export const fileSubscribeResultSchema = z.strictObject({
 })
 
 export type RemoteFileSubscribeResult = z.infer<typeof fileSubscribeResultSchema>
+/**
+ * 可下发模型：只够手机展示与选择，**不包含任何凭据**（不带 apiKey/apiKeyEnv/baseUrl）。
+ * 手机选完只回传 `id`，由电脑侧 `resolveModelId` 再校验一次。
+ */
+export const remoteModelSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  protocol: z.string().optional(),
+  model: z.string().optional(),
+  contextWindow: z.number().int().positive().optional(),
+  supportsVision: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+})
+
+export type RemoteModel = z.infer<typeof remoteModelSchema>
+
+export const modelListResultSchema = z.strictObject({
+  models: z.array(remoteModelSchema),
+  /** 电脑上当前的默认模型；手机会在“默认”一项上标注。 */
+  activeModelId: z.string().nullable().optional(),
+})
+
+export type RemoteModelList = z.infer<typeof modelListResultSchema>
+
+/**
+ * 发送队列项：`runId` 一定存在，其余是能顺手带上的元信息。
+ * 队列里的 run 还没落正式摘要时拿不到标题，手机用已有会话列表自行匹配。
+ */
+export const queueItemSchema = z.strictObject({
+  runId: z.string(),
+  threadId: z.string().nullable().optional(),
+  createdAt: z.number().nullable().optional(),
+})
+
+export const queueListResultSchema = z.strictObject({
+  projectId: z.string(),
+  items: z.array(queueItemSchema),
+})
+
+export type RemoteQueueList = z.infer<typeof queueListResultSchema>
+
+export const queueActionResultSchema = z.strictObject({
+  ok: z.boolean(),
+  runId: z.string().optional(),
+  /** `not-queued` / `not-found` 等结构型原因，手机直接映射文案。 */
+  reason: z.string().optional(),
+})
+
+/** Git 只读视图：手机只看“当前分支 + 改了哪些文件”，不提供任何写操作。 */
+export const gitChangedFileViewSchema = z.strictObject({
+  path: z.string(),
+  scope: z.string(),
+  kind: z.string(),
+})
+
+export const gitStatusResultSchema = z.strictObject({
+  projectId: z.string(),
+  isRepository: z.boolean(),
+  repoRoot: z.string().optional(),
+  branch: z.string(),
+  upstream: z.string().nullable().optional(),
+  ahead: z.number().int().nonnegative(),
+  behind: z.number().int().nonnegative(),
+  detached: z.boolean(),
+  hasConflicts: z.boolean(),
+  changedFileCount: z.number().int().nonnegative(),
+  changedFiles: z.array(gitChangedFileViewSchema),
+  /** 超过服务端上限被截断：UI 只展示计数。 */
+  truncated: z.boolean(),
+  error: z.string().optional(),
+})
+
+export type RemoteGitStatus = z.infer<typeof gitStatusResultSchema>
+
+/** 运行任务只读状态：在跑/就绪/失败 + 对外 URL。 */
+export const runTaskViewSchema = z.strictObject({
+  taskId: z.string(),
+  name: z.string().optional(),
+  state: z.string(),
+  urls: z.array(z.string()).optional(),
+  error: z.string().optional(),
+  warning: z.string().optional(),
+  startedAt: z.number().optional(),
+})
+
+export const tasksStatusResultSchema = z.strictObject({
+  projectId: z.string(),
+  tasks: z.array(runTaskViewSchema),
+  /** 服务端是否已停止跟踪该项目的任务（全部 idle/stopped）。 */
+  running: z.boolean(),
+})
+
+export type RemoteTasksStatus = z.infer<typeof tasksStatusResultSchema>
+
+/** 单个任务日志尾部：只回文本片段，不流式。 */
+export const taskOutputResultSchema = z.strictObject({
+  projectId: z.string(),
+  taskId: z.string(),
+  content: z.string(),
+  truncated: z.boolean(),
+})
+
+export type RemoteTaskOutput = z.infer<typeof taskOutputResultSchema>
+
+/** 子 Agent 轨迹：过大或不存在时不给内容，只回原因。 */
+export const subagentTranscriptResultSchema = z.strictObject({
+  path: z.string(),
+  transcript: z.unknown().optional(),
+  unsupportedReason: z.enum(['not-found', 'size-limit']).optional(),
+})

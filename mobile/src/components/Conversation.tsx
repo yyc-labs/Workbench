@@ -4,6 +4,7 @@ import { agentUiTranslate } from '../lib/agentUiLabels'
 import { isLegacyWebView } from '../lib/webviewSupport'
 import type { ChatMessage, ToolView } from '../state/appStore'
 import { Markdown } from './Markdown'
+import { SubagentTraceView } from './SubagentTraceView'
 import { ThinkingRow } from './ThinkingRow'
 
 type Segment = { kind: 'user'; message: AgentUiMessage } | { kind: 'system'; message: AgentUiMessage } | { kind: 'assistant'; messages: AgentUiMessage[]; active: boolean }
@@ -26,6 +27,7 @@ function toUiTool(tool: ToolView, callId: string): AgentUiToolInfo {
     detail: tool.detail,
     durationMs: tool.durationMs,
     errorCode: tool.errorCode,
+    ...(tool.subagent ? { subagent: tool.subagent } : {}),
   }
 }
 
@@ -153,7 +155,8 @@ function LegacyConversation({ messages, deltas, activeRunId, onOpenFile }: Conve
 }
 
 function SharedConversation({ messages, deltas, activeRunId, onOpenFile }: ConversationProps) {
-  const services = useMemo<AgentUiServices>(() => ({ t: agentUiTranslate }), [])
+  // 子 Agent 轨迹：共享卡片负责折叠与标题，正文（只读）由手机自己拉。
+  const services = useMemo<AgentUiServices>(() => ({ t: agentUiTranslate, renderSubagentTrace: (transcriptPath: string) => <SubagentTraceView path={transcriptPath} /> }), [])
   const segments = buildSegments(messages, activeRunId)
   const deltaList = visibleDeltas(deltas)
   return (

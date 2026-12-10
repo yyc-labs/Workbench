@@ -17,6 +17,8 @@
   --line-2: rgba(29, 29, 31, 0.14);
   --primary: #0a84ff;
   --primary-soft: rgba(10, 132, 255, 0.09);
+  /* 列表圆点/序号的降级色：等于 72% 主色 + 28% 灰 的混色（下面 color-mix 那条不生效时用它）。 */
+  --list-marker: #267ed8;
   --success: #248a63;
   --success-soft: rgba(36, 138, 99, 0.1);
   --warn: #a56a21;
@@ -28,10 +30,16 @@
   --shadow-card: 0 1px 2px rgba(29, 29, 31, 0.04), 0 10px 30px rgba(29, 29, 31, 0.05);
   --shadow-pop: 0 18px 52px rgba(29, 29, 31, 0.16);
   --mono: "SFMono-Regular", Consolas, "Cascadia Mono", monospace;
-  --code-keyword: #9a3f8f;
-  --code-string: #2f7a4f;
-  --code-number: #a56a21;
-  --code-function: #4c6bab;
+  /* 代码高亮 token：与桌面 Markdown 代码块（react-syntax-highlighter 的 One Light）逐档同色。
+     手机端 prism 只产出 class，色值只能由宿主给，改这里就等于改会话正文/文件预览的代码配色。 */
+  --code-text: #383a42;
+  --code-comment: #a0a1a7;
+  --code-keyword: #a626a4;
+  --code-constant: #b76b01;
+  --code-tag: #e45649;
+  --code-string: #50a14f;
+  --code-function: #4078f2;
+  --code-url: #0184bc;
   color-scheme: light;
 }
 
@@ -46,16 +54,22 @@
     --line: rgba(255, 255, 255, 0.09);
     --line-2: rgba(255, 255, 255, 0.16);
     --primary-soft: rgba(10, 132, 255, 0.18);
+    --list-marker: #348ce6;
     --success-soft: rgba(36, 138, 99, 0.2);
     --warn-soft: rgba(165, 106, 33, 0.22);
     --danger-soft: rgba(191, 80, 74, 0.22);
     --bubble: #2c2c31;
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.35);
     --shadow-pop: 0 18px 52px rgba(0, 0, 0, 0.55);
-    --code-keyword: #d191c9;
-    --code-string: #7fbf9a;
-    --code-number: #d3a86a;
-    --code-function: #9db8e6;
+    /* 深色一套对应桌面 One Dark，与上面浅色一一对应。 */
+    --code-text: #abb2bf;
+    --code-comment: #5c6370;
+    --code-keyword: #c678dd;
+    --code-constant: #d19a66;
+    --code-tag: #e06c75;
+    --code-string: #98c379;
+    --code-function: #61afef;
+    --code-url: #56b6c2;
     color-scheme: dark;
   }
 }
@@ -815,14 +829,14 @@ body {
 .md-code-hl .token.prolog,
 .md-code-hl .token.doctype,
 .md-code-hl .token.cdata {
-  color: var(--ink-3);
+  color: var(--code-comment);
 }
 
 .md-code-hl .token.punctuation,
 .md-code-hl .token.operator,
 .md-code-hl .token.entity,
 .md-code-hl .token.url {
-  color: var(--ink-2);
+  color: var(--code-text);
 }
 
 .md-code-hl .token.keyword,
@@ -846,7 +860,7 @@ body {
 .md-code-hl .token.constant,
 .md-code-hl .token.symbol,
 .md-code-hl .token.regex {
-  color: var(--code-number);
+  color: var(--code-constant);
 }
 
 .md-code-hl .token.function,
@@ -857,7 +871,7 @@ body {
 }
 
 .md-code-hl .token.deleted {
-  color: var(--danger);
+  color: var(--code-tag);
 }
 
 .md-code-hl .token.bold {
@@ -866,6 +880,97 @@ body {
 
 .md-code-hl .token.italic {
   font-style: italic;
+}
+
+/* 列表 marker：基础机 / 高级机各一套。
+ *
+ * 不能靠「先写实色、再写 color-mix」两条声明降级：带 var() 的声明在解析阶段算合法，
+ * 要到取值阶段才发现函数不认识，而这一阶段失效会直接变成 unset（对 color 就是继承正文色），
+ * 不会退回上一条声明——旧机器上依旧是黑圆点。所以用 @supports 把高级写法整块包起来：
+ * 不认 color-mix 的机器根本不进这块，停在 --list-marker 这档实色上。
+ */
+.code-markdown-content ul > li::marker,
+.code-markdown-content ol > li::marker {
+  color: var(--list-marker);
+  font-weight: 700;
+}
+
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  .code-markdown-content ul > li::marker,
+  .code-markdown-content ol > li::marker {
+    color: color-mix(in srgb, var(--primary) 72%, var(--ink-2));
+  }
+}
+
+/* ==========================================================================
+ * 代码块 token 配色：与桌面 Markdown 逐档对齐
+ *
+ * 桌面代码块走 react-syntax-highlighter 的 One Light / One Dark，色值写在行内样式里；
+ * 手机端走 prismjs，只产出 class。共享包（file-preview.css）的 `.token` 规则是按
+ * 「语义分桶」给的，桶内成员与 One 主题并不总是一致（例如 atrule 在桌面是橙色、
+ * 共享包归进 keyword 的紫色），所以这里按 One 主题的分组重写一遍：同一段代码在
+ * 两端落到同一个色值。
+ *
+ * One 主题的分桶：注释灰 / 正文与标点 / 关键字紫 / 数字常量橙 / 标签与属性红 /
+ * 字符串绿 / 函数与变量蓝 / url 青。桌面主题里那些 `.language-xxx` 的语言级特例
+ * 实际不会命中（桌面传给 highlighter 的语言名是 `ts`/`js` 这类缩写，匹配不到
+ * `language-javascript`），所以这里也不复刻。
+ * ========================================================================== */
+.code-markdown-highlighted code {
+  color: var(--code-text);
+}
+
+.code-markdown-highlighted .token.comment,
+.code-markdown-highlighted .token.prolog,
+.code-markdown-highlighted .token.cdata {
+  color: var(--code-comment);
+}
+
+.code-markdown-highlighted .token.doctype,
+.code-markdown-highlighted .token.punctuation,
+.code-markdown-highlighted .token.entity {
+  color: var(--code-text);
+}
+
+.code-markdown-highlighted .token.keyword {
+  color: var(--code-keyword);
+}
+
+.code-markdown-highlighted .token.attr-name,
+.code-markdown-highlighted .token.class-name,
+.code-markdown-highlighted .token.boolean,
+.code-markdown-highlighted .token.constant,
+.code-markdown-highlighted .token.number,
+.code-markdown-highlighted .token.atrule {
+  color: var(--code-constant);
+}
+
+.code-markdown-highlighted .token.property,
+.code-markdown-highlighted .token.tag,
+.code-markdown-highlighted .token.symbol,
+.code-markdown-highlighted .token.deleted,
+.code-markdown-highlighted .token.important {
+  color: var(--code-tag);
+}
+
+.code-markdown-highlighted .token.selector,
+.code-markdown-highlighted .token.string,
+.code-markdown-highlighted .token.char,
+.code-markdown-highlighted .token.builtin,
+.code-markdown-highlighted .token.inserted,
+.code-markdown-highlighted .token.regex,
+.code-markdown-highlighted .token.attr-value {
+  color: var(--code-string);
+}
+
+.code-markdown-highlighted .token.variable,
+.code-markdown-highlighted .token.operator,
+.code-markdown-highlighted .token.function {
+  color: var(--code-function);
+}
+
+.code-markdown-highlighted .token.url {
+  color: var(--code-url);
 }
 
 /* Markdown 渲染失败时的纯文本兑底。 */
@@ -2743,14 +2848,14 @@ body {
   --color-destructive: var(--danger);
   --color-destructive-background: var(--danger-soft);
 
-  /* 共享 Markdown/代码视图的 prism 配色：直接映射到手机自己这套代码 token，深浅色跟着走。 */
-  --fpv-token-comment: var(--ink-3);
-  --fpv-token-punctuation: var(--ink-2);
+  /* 共享 Markdown/代码视图的 prism 配色：同一套桌面 One Light/One Dark 色值，深浅色跟着走。 */
+  --fpv-token-comment: var(--code-comment);
+  --fpv-token-punctuation: var(--code-text);
   --fpv-token-keyword: var(--code-keyword);
   --fpv-token-string: var(--code-string);
-  --fpv-token-number: var(--code-number);
+  --fpv-token-number: var(--code-constant);
   --fpv-token-function: var(--code-function);
-  --fpv-token-deleted: var(--danger);
+  --fpv-token-deleted: var(--code-tag);
 
   --file-ts: #3178c6; --file-js: #a08000; --file-py: #3776ab; --file-go: #00a0c4;
   --file-rs: #c2410c; --file-java: #d96a00; --file-kt: #7f52ff; --file-swift: #d94a2e;
@@ -3178,11 +3283,18 @@ body {
   font: inherit;
   font-size: 14px;
   text-align: left;
-  padding: 11px 12px;
+  /* 行高收紧一档：44px 仍是拇指好点的尺寸，一屏能多看到三行。 */
+  padding: 8px 12px;
   border-radius: 12px;
 }
 
 .file-row + .file-row {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+/* 隐藏项展开后紧跟的一行：与折叠行之间同样要有分隔，否则两行会粘成一块。 */
+.file-toggle + .file-row {
   border-top: 1px solid var(--line);
   border-radius: 0;
 }
@@ -3213,6 +3325,159 @@ body {
 .file-empty {
   padding: 18px 12px;
   justify-content: center;
+}
+
+.file-crumb-ellipsis {
+  color: var(--ink-3);
+}
+
+/* ---------- 项目树：筛选 / 分组 / 隐藏项 ---------- */
+
+.file-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.file-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 12px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  color: var(--ink-3);
+}
+
+/* 聚焦时只把底色提到 surface：输入框是工具，不该比目录内容更抢眼。 */
+.file-filter:focus-within {
+  background: var(--surface);
+  border-color: var(--line-2);
+}
+
+.file-filter input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.file-filter input::placeholder {
+  color: var(--ink-3);
+}
+
+.file-filter-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--line);
+  color: var(--ink-2);
+}
+
+.file-summary {
+  margin-top: 8px;
+}
+
+.file-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.file-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 文件夹用主色软底方块，文件按扩展名取品牌色图标：两大类不再靠箭头去猜。 */
+.file-dir-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.file-type-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.file-type-svg {
+  width: 18px;
+  height: 18px;
+}
+
+.file-row-chip {
+  flex: none;
+}
+
+/* 目录名比文件名重半档：同一张卡片里两类行也能一眼分开。 */
+.file-row-dir .file-name {
+  font-weight: 500;
+}
+
+/* 隐藏项折叠行：本身要说明「藏了什么」，展开后同卡片继续往下列。 */
+.file-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  color: var(--ink-2);
+  font-size: 13px;
+  text-align: left;
+}
+
+.file-toggle:active {
+  background: var(--sunken);
+}
+
+/* 搜索命中的隐藏项是常开行：没有点击语义，就不给按下的反馈。 */
+.file-toggle-static {
+  color: var(--ink-2);
+}
+
+.file-toggle-caret {
+  display: inline-flex;
+  flex: none;
+  color: var(--ink-3);
+}
+
+.file-toggle-label {
+  flex: none;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.file-toggle-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--ink-3);
 }
 
 /* 预览层：整层只是共享预览面板的壳。
@@ -3341,4 +3606,322 @@ body {
 .recent-file-remove:active {
   background: var(--sunken);
   color: var(--ink);
+}
+
+/* ── 模型选择与发送队列（会话页 / 新建会话共用） ─────────────────────
+   两处都是「行式列表 + 右侧动作」，只依赖既有 token，深浅色跟随主题。 */
+.composer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 2px 8px;
+}
+/* 这一行里的 chip（模型 / 队列）做成同一副安静的描边胶囊，高度对齐模型 chip。 */
+.composer-meta .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11.5px;
+}
+.composer-meta .chip:active {
+  background: var(--sunken);
+}
+
+/* 输入框上方的模型 chip：跟 quiet-control 一个量级，名字过长省略，不挤压队列 chip。 */
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.model-chip .i {
+  color: var(--ink-3);
+  flex: none;
+}
+.model-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-chip:active {
+  background: var(--sunken);
+}
+
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 11px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.model-row:active {
+  background: var(--sunken);
+}
+.model-row.sel {
+  border-color: var(--line-2);
+  background: var(--primary-soft);
+}
+.model-row.off {
+  opacity: 0.5;
+}
+/* 左侧方形字符板：不引第三方图标，首字大写就够区分，选中时亮成主色。 */
+.model-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+.model-row.sel .model-glyph {
+  background: var(--surface);
+  color: var(--primary);
+}
+.model-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.model-main b {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.model-main span {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 「默认」是状态标注，不是按钮：描边胶囊比实心底块更安静。 */
+.model-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  color: var(--ink-2);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+/* 选中勾用主色实心圆收口，比一条主色描边更克制，也更像系统选择器。 */
+.model-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--color-primary-foreground);
+}
+
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.queue-index {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.queue-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.queue-main b {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.queue-main span {
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.queue-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* 压缩进度只占一行：长摘要不能把输入区顶高。 */
+.compress-strip-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ── 项目只读视图（Git / 运行任务 / 日志尾部） ─────────────────────── */
+.git-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 6px;
+  max-height: 42vh;
+  overflow: auto;
+}
+.git-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.git-scope {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-size: 10px;
+  background: var(--sunken);
+  color: var(--ink-2);
+}
+.git-scope-staged {
+  color: var(--success);
+}
+.git-scope-unstaged {
+  color: var(--warn);
+}
+.git-scope-conflicted {
+  color: var(--danger);
+}
+.git-file-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.task-state {
+  width: auto;
+  min-width: 46px;
+  padding: 2px 7px;
+  border-radius: 8px;
+}
+.task-state-running,
+.task-state-ready {
+  color: var(--success);
+}
+.task-state-starting,
+.task-state-waiting,
+.task-state-stopping {
+  color: var(--warn);
+}
+.task-state-failed {
+  color: var(--danger);
+}
+
+.task-log {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--sunken);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 56vh;
+  overflow: auto;
+}
+
+/* ── 子 Agent 轨迹回看 ───────────────────────────────────────────── */
+.subagent-trace {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  border-radius: 10px;
+  background: var(--sunken);
+}
+.subagent-goal {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.subagent-goal b {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.subagent-step {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.subagent-role {
+  flex: none;
+  min-width: 44px;
+  color: var(--ink-3);
+  font-family: var(--mono);
+}
+.subagent-text {
+  min-width: 0;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.subagent-step-tool .subagent-text {
+  font-family: var(--mono);
 }

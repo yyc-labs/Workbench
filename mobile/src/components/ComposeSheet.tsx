@@ -2,7 +2,8 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } f
 import { createPortal } from 'react-dom'
 import { pushBackOverlay } from '../lib/backOverlays'
 import { type RemoteProject, useAppStore } from '../state/appStore'
-import { CheckIcon } from './icons'
+import { CheckIcon, ChevronDownIcon, CpuIcon } from './icons'
+import { ModelSheet, resolveModelLabel } from './ModelSheet'
 import { Sheet } from './Sheet'
 
 const SKELETON_CHIPS = 8
@@ -25,9 +26,14 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
   const projectsLoaded = useAppStore((state) => state.projectsLoaded)
   const status = useAppStore((state) => state.status)
   const actions = useAppStore((state) => state.actions)
+  const models = useAppStore((state) => state.models)
+  const modelsLoaded = useAppStore((state) => state.modelsLoaded)
+  const selectedModelId = useAppStore((state) => state.selectedModelId)
+  const activeModelId = useAppStore((state) => state.activeModelId)
   const [composeProject, setComposeProject] = useState('')
   const [composeText, setComposeText] = useState('')
   const [sending, setSending] = useState(false)
+  const [modelOpen, setModelOpen] = useState(false)
   const pickRef = useRef<HTMLDivElement | null>(null)
   const [pickFade, setPickFade] = useState({ top: false, bottom: false })
   const [pathHint, setPathHint] = useState<PathHint | null>(null)
@@ -188,6 +194,13 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
             </div>
           )}
           <textarea className="field-input textarea" placeholder="描述要交给 Agent 的任务…" value={composeText} onChange={(event) => setComposeText(event.target.value)} />
+          {modelsLoaded ? (
+            <button type="button" className="model-chip" onClick={() => setModelOpen(true)}>
+              <CpuIcon size={13} />
+              <span className="model-chip-label">{resolveModelLabel(models, selectedModelId, activeModelId)}</span>
+              <ChevronDownIcon size={12} />
+            </button>
+          ) : null}
           <button type="button" className="btn btn-primary btn-block" disabled={sending || loadingProjects || !composeText.trim() || !selectedProject} onClick={() => void submit()}>
             {sending ? (
               <>
@@ -200,6 +213,8 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
           </button>
         </div>
       </Sheet>
+
+      <ModelSheet open={modelOpen} onClose={() => setModelOpen(false)} />
 
       {pathHint
         ? createPortal(

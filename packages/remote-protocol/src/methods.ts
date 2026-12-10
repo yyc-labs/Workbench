@@ -13,10 +13,19 @@ export const REMOTE_METHODS = [
   'project.files.readBytes',
   'project.files.subscribe',
   'project.files.unsubscribe',
+  'project.git.status',
+  'project.tasks.status',
+  'project.tasks.output',
   'agent.threads.list',
   'agent.runs.status',
   'agent.threads.history',
+  'agent.threads.rename',
+  'agent.subagent.transcript',
   'agent.threads.archive',
+  'agent.models.list',
+  'agent.queue.list',
+  'agent.queue.remove',
+  'agent.queue.promote',
   'agent.snapshot',
   'agent.create',
   'agent.send',
@@ -111,6 +120,28 @@ export const fileUnsubscribeParamsSchema = z.strictObject({
   files: z.array(z.string().max(4096)).max(32).optional(),
 })
 
+// 三个只读视图：Git 状态、运行任务状态、单个任务日志尾部。均不写盘。
+export const projectIdParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+})
+
+export const taskOutputParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+  taskId: z.string().min(1).max(128),
+  /** 只取尾部字节数；默认 8K，上限 16K（单帧 64KB 内留足信封余量）。 */
+  maxBytes: z
+    .number()
+    .int()
+    .min(256)
+    .max(16 * 1024)
+    .optional(),
+})
+
+/** 子 Agent 轨迹：传绝对路径，服务端再按线程目录白名单校验（越界返回 NOT_FOUND）。 */
+export const subagentTranscriptParamsSchema = z.strictObject({
+  path: z.string().min(1).max(4096),
+})
+
 export const threadsListCursorSchema = z.strictObject({
   updatedAt: z.number().int().nonnegative(),
   id: z.string().min(1).max(128),
@@ -140,6 +171,23 @@ export const threadArchiveParamsSchema = z.strictObject({
   threadId: z.string().min(1).max(128),
   /** true 归档、false 恢复；只动归档索引，正文不动。 */
   archived: z.boolean(),
+})
+
+/** 重命名只改会话标题（电脑端会顺带上锁，自动标题不再覆盖），不动正文也不删任何东西。 */
+export const threadRenameParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+  threadId: z.string().min(1).max(128),
+  title: z.string().trim().min(1).max(120),
+})
+
+/** 发送队列：只读列表 + 两个既有动作（撤回排队项 / 挪到队首），都不改会话正文。 */
+export const queueListParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+})
+
+export const queueActionParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+  runId: z.string().min(1).max(128),
 })
 
 export const snapshotParamsSchema = z.strictObject({
@@ -201,10 +249,19 @@ export const METHOD_PARAMS_SCHEMAS = {
   'project.files.readBytes': fileReadBytesParamsSchema,
   'project.files.subscribe': fileSubscribeParamsSchema,
   'project.files.unsubscribe': fileUnsubscribeParamsSchema,
+  'project.git.status': projectIdParamsSchema,
+  'project.tasks.status': projectIdParamsSchema,
+  'project.tasks.output': taskOutputParamsSchema,
   'agent.threads.list': threadsListParamsSchema,
   'agent.runs.status': runStatusParamsSchema,
   'agent.threads.history': threadHistoryParamsSchema,
+  'agent.threads.rename': threadRenameParamsSchema,
+  'agent.subagent.transcript': subagentTranscriptParamsSchema,
   'agent.threads.archive': threadArchiveParamsSchema,
+  'agent.models.list': emptyParams,
+  'agent.queue.list': queueListParamsSchema,
+  'agent.queue.remove': queueActionParamsSchema,
+  'agent.queue.promote': queueActionParamsSchema,
   'agent.snapshot': snapshotParamsSchema,
   'agent.create': agentCreateParamsSchema,
   'agent.send': agentSendParamsSchema,
@@ -233,10 +290,22 @@ export const METHOD_SCOPE: Record<RemoteMethod, RemoteScope | null> = {
   'project.files.readBytes': 'project:files:read',
   'project.files.subscribe': 'project:files:read',
   'project.files.unsubscribe': 'project:files:read',
+  // Git 与运行任务都是项目元数据的只读视图：复用 project:read，不新增 scope（已配对设备不需重配）。
+  'project.git.status': 'project:read',
+  'project.tasks.status': 'project:read',
+  'project.tasks.output': 'project:read',
+  'agent.models.list': 'agent:read',
+  'agent.queue.list': 'agent:read',
+  // 队列动作是「对本机排队任务的撤回/提前」，不改会话内容，复用取消权而非发送权。
+  'agent.queue.remove': 'agent:cancel',
+  'agent.queue.promote': 'agent:cancel',
   'agent.threads.list': 'agent:read',
   'agent.runs.status': 'agent:read',
   'agent.threads.history': 'transcript:read',
-  // 会话管理属于写操作；复用 agent:send，避免为归档恢复新增 scope 导致已配对设备失效。
+  // 会话管理属于写操作；复用 agent:send，避免为归档恢复/重命名新增 scope 导致已配对设备失效。
+  'agent.threads.rename': 'agent:send',
+  // 子 Agent 轨迹是会话正文的一部分，跟历史同 scope。
+  'agent.subagent.transcript': 'transcript:read',
   'agent.threads.archive': 'agent:send',
   'agent.snapshot': 'transcript:read',
   'agent.create': 'agent:send',
@@ -249,4 +318,4 @@ export const METHOD_SCOPE: Record<RemoteMethod, RemoteScope | null> = {
 }
 
 /** 变更类方法需要持久化幂等记录（§7.3）。订阅/退订是连接级状态，不改变电脑侧数据，幂等性由 replace 语义保证。 */
-export const MUTATING_METHODS: RemoteMethod[] = ['agent.create', 'agent.send', 'agent.steer', 'agent.cancel', 'agent.threads.archive', 'approval.respond']
+export const MUTATING_METHODS: RemoteMethod[] = ['agent.create', 'agent.send', 'agent.steer', 'agent.cancel', 'agent.threads.rename', 'agent.threads.archive', 'agent.queue.remove', 'agent.queue.promote', 'approval.respond']

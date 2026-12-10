@@ -1,11 +1,14 @@
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ConnPill } from '../components/ConnPill'
-import { CheckIcon, DatabaseIcon, KeyIcon, LockIcon, MonitorIcon } from '../components/icons'
+import { BellIcon, CheckIcon, DatabaseIcon, KeyIcon, LockIcon, MonitorIcon, RefreshIcon } from '../components/icons'
+import { notificationsEnabled, prepareNotifications, setNotificationsEnabled } from '../lib/notifications'
 import { useAppStore } from '../state/appStore'
 
 const READ_SCOPE_LABELS: Array<{ scope: string; label: string }> = [
   { scope: 'system:read', label: '查看系统状态' },
   { scope: 'project:read', label: '查看项目' },
+  { scope: 'project:files:read', label: '读取项目文件（只读）' },
   { scope: 'agent:read', label: '查看会话与运行状态' },
   { scope: 'transcript:read', label: '查看消息正文' },
   { scope: 'agent:send', label: '发送消息与插话' },
@@ -20,6 +23,13 @@ export function MePage() {
   const status = useAppStore((state) => state.status)
   const scopes = useAppStore((state) => state.scopes)
   const actions = useAppStore((state) => state.actions)
+  const hostStatus = useAppStore((state) => state.hostStatus)
+  const [notifyOn, setNotifyOn] = useState(() => notificationsEnabled())
+
+  // 进页面拉一次电脑侧状态；连上时也补一次（重连后状态才能对得上）。
+  useEffect(() => {
+    if (status.status === 'ready') void actions.loadHostStatus()
+  }, [actions, status.status])
 
   return (
     <div className="screen">
@@ -69,6 +79,44 @@ export function MePage() {
           </div>
 
           <div className="card pad-card">
+            <div className="row between" style={{ marginBottom: 8 }}>
+              <div className="card-title">这台电脑</div>
+              <button type="button" className="link" onClick={() => void actions.loadHostStatus()} disabled={status.status !== 'ready'}>
+                <RefreshIcon size={12} /> 刷新
+              </button>
+            </div>
+            {hostStatus ? (
+              <>
+                <div className="host-main" style={{ textAlign: 'left', marginBottom: 10 }}>
+                  <b>{hostStatus.hostName}</b>
+                  <span>
+                    {hostStatus.platform}
+                    {hostStatus.appVersion ? ` · Workbench ${hostStatus.appVersion}` : ''} · 已运行 {formatUptime(hostStatus.uptimeSec)}
+                  </span>
+                </div>
+                <div className="stat-row">
+                  <div>
+                    <b>{hostStatus.runningRuns}</b>
+                    <span>运行中任务</span>
+                  </div>
+                  <div>
+                    <b>{hostStatus.activeSessions}</b>
+                    <span>已连设备</span>
+                  </div>
+                  <div>
+                    <b>{clockSkewLabel(hostStatus)}</b>
+                    <span>时钟差</span>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="empty" style={{ padding: '10px 0' }}>
+                {status.status === 'ready' ? '正在读取电脑状态…' : '未连接电脑，暂无状态。'}
+              </div>
+            )}
+          </div>
+
+          <div className="card pad-card">
             <div className="card-title">本机权限</div>
             <div className="card-sub">配对时由电脑端分配，修改与撤销都在电脑</div>
             <div className="perm">
@@ -93,6 +141,27 @@ export function MePage() {
               <b>本地数据</b>
               <span>占用、按会话清理与压缩存储</span>
             </div>
+          </button>
+
+          {/* 后台通知：默认开，关掉后只留前台页内横幅。 */}
+          <button
+            type="button"
+            className="card sec-card"
+            onClick={() => {
+              const next = !notifyOn
+              setNotifyOn(next)
+              setNotificationsEnabled(next)
+              if (next) void prepareNotifications()
+            }}
+          >
+            <span className="sec-ic">
+              <BellIcon size={17} />
+            </span>
+            <div className="host-main" style={{ textAlign: 'left' }}>
+              <b>后台通知</b>
+              <span>{notifyOn ? '审批与运行结束会弹系统通知' : '已关闭，仅前台提醒'}</span>
+            </div>
+            <span className={`chip ${notifyOn ? 'chip-ok' : 'chip-soft'}`}>{notifyOn ? '开' : '关'}</span>
           </button>
 
           <div className="card sec-card">
@@ -125,4 +194,20 @@ export function MePage() {
       </div>
     </div>
   )
+}
+
+function formatUptime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '不到 1 分钟'
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分钟`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时`
+  return `${Math.floor(hours / 24)} 天`
+}
+
+/** 电脑时钟与手机时钟的差：桌面回 serverTime，手机收到时记本地时间，只用于解释倒计时类偏差。 */
+function clockSkewLabel(host: { serverTime: number; receivedAt: number }): string {
+  const skewMs = Math.round(host.serverTime - host.receivedAt)
+  if (Math.abs(skewMs) < 2000) return '基本一致'
+  return `${skewMs > 0 ? '+' : ''}${Math.round(skewMs / 1000)} s`
 }

@@ -85,3 +85,89 @@ export async function cancelRun(deps: RemoteRouterDeps, params: { projectId: str
   if (!cancelled) throw new RemoteProtocolError('NOT_FOUND', 'Run is not active.')
   return { ok: true }
 }
+
+/**
+ * 只下发可展示字段：凭据、baseUrl、环境变量名一律不出网。
+ * `enabled === false` 的模型保留在列表里（手机会灰掉），因为电脑端也允许人工启用。
+ */
+export function listModels(deps: RemoteRouterDeps) {
+  const config = deps.loadConfig()
+  const models = (config.localAgent?.models ?? []).map((model) => ({
+    id: model.id,
+    name: model.name || model.model || model.id,
+    ...(model.protocol ? { protocol: model.protocol } : {}),
+    ...(model.model ? { model: model.model } : {}),
+    ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+    ...(model.supportsVision === undefined ? {} : { supportsVision: model.supportsVision }),
+    ...(model.enabled === undefined ? {} : { enabled: model.enabled }),
+  }))
+  return { models, activeModelId: config.localAgent?.activeModelId ?? null }
+}
+
+/** 重命名会话标题：电脑侧会顺带上锁，不再由自动标题覆盖。 */
+export async function renameThread(deps: RemoteRouterDeps, params: { projectId: string; threadId: string; title: string }) {
+  const title = params.title.trim()
+  if (!title) throw new RemoteProtocolError('INVALID_PARAMS', 'Title must not be empty.')
+  const result = await deps.localAgent.renameThread(params.projectId, params.threadId, title)
+  if (!result.ok) {
+    const code = result.error === 'thread-not-found' ? 'NOT_FOUND' : result.error === 'invalid-title' ? 'INVALID_PARAMS' : 'CONFLICT'
+    throw new RemoteProtocolError(code, result.error ?? 'Rename failed.')
+  }
+  return { ok: true as const, projectId: params.projectId, threadId: params.threadId, title }
+}
+
+/** 发送队列（只读）：队列里的 run 可能还没落摘要，能拿到多少就给多少。 */
+export async function listQueue(deps: RemoteRouterDeps, params: { projectId: string }) {
+  const runIds = deps.localAgent.listQueued(params.projectId)
+  if (runIds.length === 0) return { projectId: params.projectId, items: [] }
+  let runs: Array<{ id: string; threadId?: string; createdAt?: number; startedAt?: number }> = []
+  try {
+    runs = await deps.localAgent.listRuns(params.projectId)
+  } catch {
+    runs = []
+  }
+  const byId = new Map(runs.map((run) => [run.id, run]))
+  const items = runIds.map((runId) => {
+    const run = byId.get(runId)
+    return {
+      runId,
+      ...(run?.threadId ? { threadId: run.threadId } : {}),
+      ...(typeof run?.createdAt === 'number' ? { createdAt: run.createdAt } : {}),
+    }
+  })
+  return { projectId: params.projectId, items }
+}
+
+/** 撤回排队项：只终结“还在排队”的 run，对运行中的不受影响。 */
+export async function removeQueuedRun(deps: RemoteRouterDeps, params: { projectId: string; runId: string }) {
+  const result = await deps.localAgent.removeQueued(params.projectId, params.runId)
+  if (!result.ok) {
+    const code = result.reason === 'not-found' ? 'NOT_FOUND' : 'CONFLICT'
+    throw new RemoteProtocolError(code, result.reason ?? 'Remove from queue failed.')
+  }
+  return { ok: true as const, runId: params.runId }
+}
+
+/** 提前排队项：只在队列内改顺序，不立即启动也不删任何数据。 */
+export async function promoteQueuedRun(deps: RemoteRouterDeps, params: { projectId: string; runId: string }) {
+  const result = await deps.localAgent.promoteQueued(params.projectId, params.runId)
+  if (!result.ok) {
+    const code = result.reason === 'not-found' ? 'NOT_FOUND' : 'CONFLICT'
+    throw new RemoteProtocolError(code, result.reason ?? 'Promote in queue failed.')
+  }
+  return { ok: true as const, runId: params.runId }
+}
+
+/** 子 Agent 轨迹只读：路径白名单（必须在线程目录内）由 repository 侧把关，越界一律拿不到。 */
+export async function getSubagentTranscript(deps: RemoteRouterDeps, params: { path: string }) {
+  let transcript: unknown = null
+  try {
+    transcript = await deps.localAgent.readSubagentTranscript(params.path)
+  } catch {
+    transcript = null
+  }
+  if (!transcript) return { path: params.path, unsupportedReason: 'not-found' as const }
+  // 单帧 64KB：过大就不下发正文，手机提示去电脑上看。
+  if (JSON.stringify(transcript).length > 48_000) return { path: params.path, unsupportedReason: 'size-limit' as const }
+  return { path: params.path, transcript }
+}

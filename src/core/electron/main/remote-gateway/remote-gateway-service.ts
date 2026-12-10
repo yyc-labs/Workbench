@@ -17,7 +17,8 @@ import type {
   RemotePairingAddress,
   RemoteTrustedDevice,
 } from '../../../shared/remoteGateway/types'
-import type { AppConfig, ProjectFileExternalChangeEvent, ProjectTreeChangedEvent } from '../../../shared/types'
+import type { AppConfig, GitRepositorySnapshot, ProjectFileExternalChangeEvent, ProjectTreeChangedEvent } from '../../../shared/types'
+import type { RunTaskConfigReadResult, RunTaskProgressEvent } from '../../../shared/runTasks'
 import type { ApprovalService } from '../approval/approval-service'
 import type { LocalAgentService } from '../local-agent/agent-service'
 import { type FileSubscriptionService, type FileWatchPort, FileSubscriptionService as FileSubscriptionServiceImpl } from './files/file-subscription-service'
@@ -45,6 +46,16 @@ export type RemoteGatewayServiceOptions = {
   appVersion: string
   /** 文件浏览订阅需要反向驱动桌面 watcher；由装配层（main/index.ts）注入。 */
   watchPort: FileWatchPort
+  /** Git 只读快照：只传读方法，远程层拿不到任何写入口。 */
+  git: {
+    readGitRepositorySnapshot: (repoRoot: string, traceActionId?: string, options?: { lightweight?: boolean; changedFilesLimit?: number }) => Promise<GitRepositorySnapshot>
+  }
+  /** 运行任务只读视图（状态 + 日志尾部）；启停方法刻意不注入。 */
+  runTasks: {
+    getConfig: (projectPath: string) => RunTaskConfigReadResult
+    getState: (projectId: string) => RunTaskProgressEvent | null
+    getTaskOutput: (projectId: string, taskId: string) => string
+  }
   emitRendererEvent: (event: RemoteGatewayEvent) => void
   now?: () => number
 }
@@ -335,6 +346,8 @@ export class RemoteGatewayService {
           journal: this.journal,
           bridge: this.bridge,
           files: this.files,
+          git: this.options.git,
+          runTasks: this.options.runTasks,
           now: this.now,
           log: (level, message) => this.log(level, message),
         },

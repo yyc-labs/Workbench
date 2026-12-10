@@ -103,3 +103,71 @@ test('snapshot params accept an optional non-negative since cutoff', () => {
   assert.equal(schema.safeParse({ since: -1 }).success, false)
   assert.equal(schema.safeParse({ since: 1.5 }).success, false)
 })
+
+test('rename and queue methods are scoped, mutating and strictly parsed', () => {
+  const rename = protocol.METHOD_PARAMS_SCHEMAS['agent.threads.rename']
+  assert.equal(rename.safeParse({ projectId: 'p', threadId: 't', title: '新标题' }).success, true)
+  assert.equal(rename.safeParse({ projectId: 'p', threadId: 't' }).success, false)
+  assert.equal(rename.safeParse({ projectId: 'p', threadId: 't', title: '   ' }).success, false)
+  assert.equal(rename.safeParse({ projectId: 'p', threadId: 't', title: 'x'.repeat(121) }).success, false)
+  assert.equal(protocol.METHOD_SCOPE['agent.threads.rename'], 'agent:send')
+  assert.equal(protocol.MUTATING_METHODS.includes('agent.threads.rename'), true)
+
+  assert.equal(protocol.METHOD_SCOPE['agent.models.list'], 'agent:read')
+  assert.equal(protocol.METHOD_PARAMS_SCHEMAS['agent.models.list'].safeParse({}).success, true)
+  assert.equal(protocol.METHOD_PARAMS_SCHEMAS['agent.models.list'].safeParse({ all: true }).success, false)
+
+  // 队列只读看 agent:read，两个动作复用 agent:cancel（不改内容，也不新增 scope）。
+  assert.equal(protocol.METHOD_SCOPE['agent.queue.list'], 'agent:read')
+  assert.equal(protocol.METHOD_SCOPE['agent.queue.remove'], 'agent:cancel')
+  assert.equal(protocol.METHOD_SCOPE['agent.queue.promote'], 'agent:cancel')
+  assert.equal(protocol.MUTATING_METHODS.includes('agent.queue.remove'), true)
+  assert.equal(protocol.MUTATING_METHODS.includes('agent.queue.promote'), true)
+  const queueList = protocol.METHOD_PARAMS_SCHEMAS['agent.queue.list']
+  assert.equal(queueList.safeParse({ projectId: 'p' }).success, true)
+  assert.equal(queueList.safeParse({ projectId: 'p', runId: 'r' }).success, false)
+  for (const method of ['agent.queue.remove', 'agent.queue.promote']) {
+    const schema = protocol.METHOD_PARAMS_SCHEMAS[method]
+    assert.equal(schema.safeParse({ projectId: 'p', runId: 'r' }).success, true)
+    assert.equal(schema.safeParse({ projectId: 'p', runId: 'r', extra: 1 }).success, false)
+    assert.equal(schema.safeParse({ projectId: 'p' }).success, false)
+  }
+})
+
+test('model dto never carries credentials', () => {
+  const parsed = protocol.remoteModelSchema.safeParse({
+    id: 'm1',
+    name: 'Sonnet',
+    protocol: 'anthropic_messages',
+    model: 'claude-sonnet-4',
+    contextWindow: 200_000,
+    supportsVision: true,
+    enabled: true,
+    // 电脑侧一旦误传凭据，这里必须拒收
+    apiKey: 'sk-secret',
+    baseUrl: 'https://example.invalid',
+  })
+  assert.equal(parsed.success, false)
+
+  const ok = protocol.remoteModelSchema.safeParse({ id: 'm1', name: 'Sonnet', contextWindow: 200_000 })
+  assert.equal(ok.success, true)
+})
+
+test('git, run-task and subagent views are read-only under existing scopes', () => {
+  for (const method of ['project.git.status', 'project.tasks.status', 'project.tasks.output']) {
+    assert.equal(protocol.METHOD_SCOPE[method], 'project:read')
+    assert.equal(protocol.MUTATING_METHODS.includes(method), false)
+  }
+  assert.equal(protocol.METHOD_PARAMS_SCHEMAS['project.git.status'].safeParse({ projectId: 'p' }).success, true)
+  assert.equal(protocol.METHOD_PARAMS_SCHEMAS['project.git.status'].safeParse({}).success, false)
+
+  const taskOutput = protocol.METHOD_PARAMS_SCHEMAS['project.tasks.output']
+  assert.equal(taskOutput.safeParse({ projectId: 'p', taskId: 't' }).success, true)
+  assert.equal(taskOutput.safeParse({ projectId: 'p', taskId: 't', maxBytes: 4096 }).success, true)
+  // 超过 16K 上限直接拒，防止把整份构建日志塞进单帧。
+  assert.equal(taskOutput.safeParse({ projectId: 'p', taskId: 't', maxBytes: 32 * 1024 }).success, false)
+
+  assert.equal(protocol.METHOD_SCOPE['agent.subagent.transcript'], 'transcript:read')
+  assert.equal(protocol.METHOD_PARAMS_SCHEMAS['agent.subagent.transcript'].safeParse({ path: '/tmp/a.json' }).success, true)
+  assert.equal(protocol.METHOD_PARAMS_SCHEMAS['agent.subagent.transcript'].safeParse({}).success, false)
+})

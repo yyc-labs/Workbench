@@ -17,6 +17,7 @@
     "@capacitor/app": "^9.0.2",
     "@capacitor/core": "^9.1.1",
     "@capacitor/ios": "^9.1.1",
+    "@capacitor/local-notifications": "^9.0.0",
     "katex": "^0.16.47",
     "prismjs": "^1.30.0",
     "react": "^18.3.1",

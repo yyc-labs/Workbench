@@ -15,6 +15,9 @@ const NOTICE_TEXT: Record<string, string> = {
   // 之前这两个码直接以原文上屏了，补上文案。
   send_failed: '消息没发出去，请检查与电脑的连接。',
   approval_failed: '审批结果没提交成功，请重试。',
+  RENAME_FAILED: '重命名没成功，请检查与电脑的连接。',
+  QUEUE_ACTION_FAILED: '队列操作没生效，请刷新后重试。',
+  OFFLINE_RENAME: '未连接电脑，无法重命名会话。',
 }
 
 /**

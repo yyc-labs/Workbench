@@ -27,15 +27,15 @@
 
 | 能力 | 现状 | 说明 |
 | --- | --- | --- |
-| 模型选择 | 缺 | `agent.create` / `agent.send` 的 schema 已有 `modelId`，手机从不传，只能跑电脑默认模型 |
-| 会话重命名 | 缺 | 桌面有 `renameLocalAgentThread`，事件 `agent.thread-renamed` 也下发，但协议没有 rename 方法 |
-| 发送队列 | 缺 | 桌面有 `listLocalAgentQueued / remove / promote`；手机只有 `queued` 文案 |
-| 运行任务状态与日志 | 缺 | dev server / Docker 任务状态、日志尾部、dev URL、端口占用，全部只读 |
-| Git 只读 | 缺 | 分支、脏文件、本轮改动 diff（桌面已有 change diff） |
-| 系统面板 | 缺口 | `system.getStatus` 已返回 `hostName / uptimeSec / runningRuns / activeSessions / serverTime`，手机只拿它探活；`agent.runs.status`、`device.getInfo` 从未调用 |
-| 会话内观感 | 缺 | 子代理轨迹回看、上下文压缩进度（事件已有消费方为空） |
-| 系统通知 | 缺 | `mobile/` 内零 `LocalNotification`，后台收不到"需要审批 / 跑完了" |
-| 权限清单展示 | bug | `MePage` 的 scope 列表漏了 `project:files:read`，未授予时看不出少了哪项 |
+| 模型选择 | ✅ 已连通 | `agent.models.list`（不下发凭据）+ `agent.create/send` 的 `modelId` |
+| 会话重命名 | ✅ 已连通 | `agent.threads.rename`（复用 `agent:send`，桌面 `thread-renamed` 事件回推） |
+| 发送队列 | ✅ 已连通 | `agent.queue.list` / `remove` / `promote`（两个动作复用 `agent:cancel`） |
+| 运行任务状态与日志 | ✅ 已连通（只读） | `project.tasks.status` + `project.tasks.output`（只给 8K 尾部，不流式） |
+| Git 只读 | ✅ 已连通（只读） | `project.git.status`：分支/ahead-behind/变更文件列表；**不提供 diff 正文与任何写操作** |
+| 系统面板 | ✅ 已连通 | `MePage` 的「这台电脑」块消费 `system.getStatus` |
+| 会话内观感 | ✅ 已连通 | 压缩进度行 + 子 Agent 轨迹（`agent.subagent.transcript`，超 48K 不下发正文） |
+| 系统通知 | ✅ 已连通 | `@capacitor/local-notifications`：审批请求与 run 终态后台推送，`MePage` 可开关 |
+| 权限清单展示 | ✅ 已修 | `MePage` 已补 `project:files:read` |
 
 共同点：读数据、推进已有 run、或只改手机侧展示。没有一项会删除或覆盖电脑上的权威数据。
 
@@ -83,7 +83,7 @@
 
 ## 7. 基线快照（2026-12 核对）
 
-- 协议方法 23 个、事件 19 个、scope 9 个（`system:read`、`project:read`、`project:files:read`、`agent:read`、`transcript:read`、`agent:send`、`agent:cancel`、`approval:read`、`approval:respond`），均以 `packages/remote-protocol/src/{methods,events,scopes}.ts` 为准。
+- 协议方法 32 个、事件 19 个、scope 9 个（`system:read`、`project:read`、`project:files:read`、`agent:read`、`transcript:read`、`agent:send`、`agent:cancel`、`approval:read`、`approval:respond`），均以 `packages/remote-protocol/src/{methods,events,scopes}.ts` 为准。
 - 桌面网关：`src/core/electron/main/remote-gateway/`；协议包：`packages/remote-protocol/`；移动端：`mobile/`。
 - 该快照只用于判断"某能力是否已有通道"，方法集变化时同步更新本节即可。
 

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { extensionOf, FilePreviewPanel, FilePreviewProvider, type PreviewFile } from 'workbench-file-preview'
-import { ArrowLeftIcon, ChevronRightIcon, FileIcon, FolderIcon, RefreshIcon } from '../components/icons'
+import { FileBrowserList } from '../components/FileBrowserList'
+import { ArrowLeftIcon, CloseIcon, RefreshIcon, SearchIcon } from '../components/icons'
+import { buildFileCrumbs, groupFileEntries, readLastDirectory, readShowHiddenPreference, writeLastDirectory, writeShowHiddenPreference } from '../lib/fileTreeEntries'
 import { useFilePreviewServices } from '../lib/filePreviewHost'
-import { type CachedFileContent, type CachedFileDir, type CachedFilesProject, emptyFilesProject } from '../services/local-store/types'
+import { type CachedFileContent, type CachedFileDir, type CachedFileEntry, type CachedFilesProject, emptyFilesProject } from '../services/local-store/types'
 import { RemoteCallError } from '../services/remote-client/client'
 import { getLocalStoreInstance, getRemoteClientInstance, useAppStore } from '../state/appStore'
 
@@ -50,8 +52,14 @@ export function FilesPage() {
 
   const [cache, setCache] = useState<CachedFilesProject>(emptyFilesProject())
   const [cacheReady, setCacheReady] = useState(false)
-  const [stack, setStack] = useState<string[]>([''])
+  /** 目录栈：首屏按「上次离开时的位置」起，回到文件页不必从项目根重走。 */
+  const [stack, setStack] = useState<string[]>(() => readLastDirectory(projectId) ?? [''])
   const [loadingDir, setLoadingDir] = useState<string | null>(null)
+  /** 目录内筛选词：只过滤已经拿到的这一层，不发请求。 */
+  const [query, setQuery] = useState('')
+  const [showHidden, setShowHidden] = useState(() => readShowHiddenPreference())
+  const [crumbsExpanded, setCrumbsExpanded] = useState(false)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
   /** 正在预览的文件路径；内容与形态由共享预览面板自己管理。 */
   const [previewPath, setPreviewPath] = useState<string | null>(requestedPath)
   /** 预览文件被外部改动时递增：面板据此重挂载并重取内容。 */
@@ -70,6 +78,18 @@ export function FilesPage() {
   }, [cache])
 
   const dir = stack[stack.length - 1] ?? ''
+
+  // 换目录就把滚动拉回顶部：从深层返回时不该停在上一屏的中段。
+  useEffect(() => {
+    bodyRef.current?.scrollTo({ top: 0 })
+  }, [dir])
+
+  // 记住每个项目停留的目录：下次打开文件页直接回到原处。
+  // 等本地缓存回来再写：切项目时目录栈还没重置，抢着写会把上个项目的路径写进新项目。
+  useEffect(() => {
+    if (!cacheReady) return
+    writeLastDirectory(projectId, stack)
+  }, [cacheReady, projectId, stack])
 
   /** 单事务式的本地写入：内存立刻生效，落盘按 300ms 合并（避免每进一个目录就写一次库）。 */
   const commit = useCallback(
@@ -136,8 +156,11 @@ export function FilesPage() {
         writeDir(dirKey, { rev: result.rev, entries: result.entries, dirty: false })
       } catch (cause) {
         if (cause instanceof RemoteCallError && cause.code === 'PERMISSION_DENIED') setError('这台设备没有被授予「读取项目文件」权限，请到电脑端重新配对勾选。')
-        else if (cause instanceof RemoteCallError && cause.code === 'NOT_FOUND') setError('项目或目录已不存在，可能已在电脑上被移除。')
-        else setError(cause instanceof Error ? cause.message : String(cause))
+        else if (cause instanceof RemoteCallError && cause.code === 'NOT_FOUND') {
+          setError('项目或目录已不存在，可能已在电脑上被移除。')
+          // 记住的上次目录被删掉时不要把人卡在空栈上：退回项目根重来。
+          if (dirKey !== '') setStack([''])
+        } else setError(cause instanceof Error ? cause.message : String(cause))
       } finally {
         setLoadingDir((current) => (current === dirKey ? null : current))
       }
@@ -160,7 +183,9 @@ export function FilesPage() {
   useEffect(() => {
     let alive = true
     setCacheReady(false)
-    setStack([''])
+    setStack(readLastDirectory(projectId) ?? [''])
+    setQuery('')
+    setCrumbsExpanded(false)
     // 从「最近查看」直链进来时首屏就要停在那个文件上，不要先空一下再打开。
     setPreviewPath(requestedPath)
     void getLocalStoreInstance()
@@ -268,13 +293,50 @@ export function FilesPage() {
   const currentDir = cache.dirs[dir]
   const entries = currentDir?.entries ?? []
   const cachedAt = currentDir?.updatedAt
-  const breadcrumbs = stack.map((path, index) => ({ key: path, label: index === 0 ? (project?.name ?? '项目根') : baseName(path), index }))
+  /** 分组只算一次：列表、条目数、空态共用同一份结果。 */
+  const groups = useMemo(() => groupFileEntries(entries, query), [entries, query])
+  const matchedCount = groups.directories.length + groups.files.length + groups.hidden.length
+  const filtering = query.trim().length > 0
+  /** 搜索时隐藏项自动展开：搜到的东西还藏在折叠行里等于没搜。 */
+  const hiddenOpen = showHidden || filtering
+  const crumbs = useMemo(() => buildFileCrumbs(stack, project?.name ?? '项目根', { expanded: crumbsExpanded }), [crumbsExpanded, project?.name, stack])
+
+  /** 把目录栈截到第 `index` 层，并清掉筛选词：换目录后残留的筛选只会让人困惑。 */
+  const goToDepth = useCallback((index: number) => {
+    setStack((current) => current.slice(0, index + 1))
+    setQuery('')
+    setCrumbsExpanded(false)
+  }, [])
+
+  /** 一行的点击语义：目录进栈、文件开预览；被项目排除规则跳过的目录只提示。 */
+  const openEntry = useCallback(
+    (entry: CachedFileEntry) => {
+      if (entry.kind !== 'directory') {
+        openPreview(entry.relativePath)
+        return
+      }
+      if (entry.isExcluded) {
+        setError('这个目录被项目排除规则跳过了，请在电脑上查看。')
+        return
+      }
+      setQuery('')
+      setStack((current) => [...current, entry.relativePath])
+    },
+    [openPreview],
+  )
+
+  const toggleHidden = useCallback(() => {
+    setShowHidden((current) => {
+      writeShowHiddenPreference(!current)
+      return !current
+    })
+  }, [])
 
   return (
     <div className="screen">
-      <div className="screen-body">
+      <div className="screen-body" ref={bodyRef}>
         <div className="row between">
-          <button type="button" className="icon-btn" onClick={() => (stack.length > 1 ? setStack(stack.slice(0, -1)) : navigate(-1))} aria-label="返回">
+          <button type="button" className="icon-btn" onClick={() => (stack.length > 1 ? goToDepth(stack.length - 2) : navigate(-1))} aria-label="返回上一层">
             <ArrowLeftIcon />
           </button>
           <div className="grow">
@@ -286,52 +348,63 @@ export function FilesPage() {
           </button>
         </div>
 
-        <div className="file-crumbs">
-          {breadcrumbs.map((crumb) => (
-            <button key={crumb.key || 'root'} type="button" className={crumb.index === stack.length - 1 ? 'file-crumb active' : 'file-crumb'} onClick={() => setStack(stack.slice(0, crumb.index + 1))}>
-              {crumb.label}
-            </button>
-          ))}
+        {/* 目录内筛选：只在本地过已拿到的这一层，输入即筛，不用等网络。 */}
+        <div className="file-toolbar">
+          <div className="file-filter">
+            <SearchIcon size={15} />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="筛选当前目录" aria-label="筛选当前目录" inputMode="search" enterKeyHint="search" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+            {filtering ? (
+              <button type="button" className="file-filter-clear" aria-label="清除筛选" onClick={() => setQuery('')}>
+                <CloseIcon size={12} />
+              </button>
+            ) : null}
+          </div>
         </div>
+
+        {/* 根目录不再重复项目名（标题下方已经有），深层才需要路径。 */}
+        {stack.length > 1 ? (
+          <div className="file-crumbs">
+            {crumbs.map((crumb) =>
+              crumb.ellipsis ? (
+                <button key="ellipsis" type="button" className="file-crumb file-crumb-ellipsis" aria-label="展开完整路径" onClick={() => setCrumbsExpanded(true)}>
+                  {crumb.label}
+                </button>
+              ) : (
+                <button key={crumb.index} type="button" className={crumb.index === stack.length - 1 ? 'file-crumb active' : 'file-crumb'} onClick={() => goToDepth(crumb.index)}>
+                  {crumb.label}
+                </button>
+              ),
+            )}
+          </div>
+        ) : null}
+
+        {/* 条目数 + 缓存时间合成一行：之前单独占一行只剩「缓存于」三个字。 */}
+        {currentDir ? (
+          <div className="tiny-note file-summary">
+            {filtering ? `${matchedCount} 项匹配 · 共 ${entries.length} 项` : `共 ${entries.length} 项`}
+            {cachedAt ? ` · 缓存于 ${formatClock(cachedAt)}` : ''}
+          </div>
+        ) : null}
 
         {!canRead ? <div className="card tiny-note">这台设备未获得「读取项目文件」权限：请在电脑端设置页重新扫码配对，并勾选该权限。</div> : null}
         {offline ? <div className="card tiny-note">离线：现在看到的是本地缓存，连接电脑后才会更新。</div> : null}
         {error ? <div className="card tiny-note">{error}</div> : null}
         {skipped > 0 ? <div className="card tiny-note">目录条目很多，仅显示前 500 项。</div> : null}
 
-        <div className="card list">
-          {entries.length === 0 && loadingDir === dir ? (
-            <div className="row file-empty">
-              <span className="spin spin-sm" />
-              <span className="tiny-note">读取中…</span>
-            </div>
-          ) : null}
-          {entries.length === 0 && loadingDir !== dir ? <div className="file-empty tiny-note">{currentDir ? '这个目录是空的。' : '还没有加载到内容。'}</div> : null}
-          {entries.map((entry) => (
-            <button
-              key={entry.relativePath}
-              type="button"
-              className="file-row"
-              onClick={() => {
-                if (entry.kind === 'directory') {
-                  if (entry.isExcluded) {
-                    setError('这个目录被项目排除规则跳过了，请在电脑上查看。')
-                    return
-                  }
-                  setStack([...stack, entry.relativePath])
-                  return
-                }
-                openPreview(entry.relativePath)
-              }}
-            >
-              <span className="file-icon">{entry.kind === 'directory' ? <FolderIcon /> : <FileIcon />}</span>
-              <span className="file-name">{entry.name}</span>
-              {entry.kind === 'directory' ? <ChevronRightIcon /> : null}
-            </button>
-          ))}
-        </div>
-
-        {cachedAt ? <div className="tiny-note">缓存于 {formatClock(cachedAt)}</div> : null}
+        {entries.length === 0 ? (
+          <div className="card list">
+            {loadingDir === dir ? (
+              <div className="row file-empty">
+                <span className="spin spin-sm" />
+                <span className="tiny-note">读取中…</span>
+              </div>
+            ) : (
+              <div className="file-empty tiny-note">{currentDir ? '这个目录是空的。' : '还没有加载到内容。'}</div>
+            )}
+          </div>
+        ) : (
+          <FileBrowserList groups={groups} query={query} hiddenOpen={hiddenOpen} hiddenLocked={filtering} onToggleHidden={toggleHidden} onOpen={openEntry} />
+        )}
       </div>
 
       {previewFile ? (

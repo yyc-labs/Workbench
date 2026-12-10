@@ -4,6 +4,7 @@ import { formatRelative, isActiveStatus, statusLabel } from '../lib/format'
 import { projectTypeLabel } from '../lib/projectDisplay'
 import { type RemoteProject, type RemoteThread, useAppStore } from '../state/appStore'
 import { ChevronRightIcon, FolderIcon, PlusIcon } from './icons'
+import { ProjectInsightSheet } from './ProjectInsightSheet'
 import { RecentFilesSection } from './RecentFilesSection'
 import { Sheet } from './Sheet'
 
@@ -23,6 +24,7 @@ export function ProjectSheet({ project, open, onClose, onCompose }: ProjectSheet
   const [cachedIds, setCachedIds] = useState<Set<string> | null>(null)
   const [pullingId, setPullingId] = useState<string | null>(null)
   const [restoringId, setRestoringId] = useState<string | null>(null)
+  const [insightOpen, setInsightOpen] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -106,6 +108,9 @@ export function ProjectSheet({ project, open, onClose, onCompose }: ProjectSheet
             <FolderIcon size={16} />
             浏览文件
           </button>
+          <button type="button" className="btn btn-quiet btn-block" onClick={() => setInsightOpen(true)}>
+            项目状态（Git / 运行任务）
+          </button>
         </div>
       }
     >
@@ -157,6 +162,7 @@ export function ProjectSheet({ project, open, onClose, onCompose }: ProjectSheet
           </Group>
         ) : null}
       </div>
+      <ProjectInsightSheet open={insightOpen} projectId={project.id} onClose={() => setInsightOpen(false)} />
     </Sheet>
   )
 }
