@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -35,6 +36,23 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
+
+      # 产物刚上传完时列表接口偶发短暂为空，deploy-pages 会误报 0 artifact，先轮询等可见。
+      - name: Wait for artifact availability
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 20); do
+            count=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
+              --jq '[.artifacts[] | select(.name == "github-pages")] | length')
+            if [ "$count" = "1" ]; then
+              echo "github-pages artifact is visible"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "github-pages artifact not visible after 60s"
+          exit 1
 
       - name: Deploy
         id: deployment
