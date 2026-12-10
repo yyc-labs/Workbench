@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { NoticeBanner, useNotice } from './components/NoticeBanner'
+import { Navigate, Route, Routes } from 'react-router-dom'
+import { NoticeToast } from './components/NoticeToast'
 import { SystemBackGuard } from './components/SystemBackGuard'
 import { TabBar } from './components/TabBar'
 import { ApprovalsPage } from './pages/ApprovalsPage'
@@ -13,21 +13,6 @@ import { PairingPage } from './pages/PairingPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { SessionsPage } from './pages/SessionsPage'
 import { useAppStore } from './state/appStore'
-
-/**
- * 提示浮层只在列表类页面出现；会话页由 ChatPage 内嵌到正文顶部。
- * 浮层原先贴在输入区上方 4px 处，正好压着「停止」按钮，误触会白取消一轮运行。
- */
-function NoticeToast() {
-  const { pathname } = useLocation()
-  const { text, dismiss } = useNotice()
-  if (!text || pathname.startsWith('/chat/')) return null
-  return (
-    <div className="notice-toast">
-      <NoticeBanner text={text} onDismiss={dismiss} />
-    </div>
-  )
-}
 
 function HomeRedirect() {
   const link = useAppStore((state) => state.link)

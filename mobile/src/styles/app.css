@@ -2493,20 +2493,47 @@ body {
   line-height: 1.5;
 }
 
-/* 全局提示浮层：只在列表页出现（会话页改成页内内嵌），停靠在标签栏上方，
-   不和底部输入区的「停止」再共用一段热区。 */
+/* 全局通知浮层：统一停在整个屏幕的右上角，`position: fixed` 不参与任何页面布局。
+   旧实现列表页贴底、会话页内嵌在页头下方，同一条提示会在上下两个位置跳，
+   还把正文和输入区推来推去。 */
 .notice-toast {
   position: fixed;
-  left: 16px;
-  right: 16px;
-  bottom: calc(96px + env(safe-area-inset-bottom));
+  top: calc(env(safe-area-inset-top) + 10px);
+  right: 12px;
   z-index: 65;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  width: min(320px, calc(100vw - 24px));
+  /* 只有卡片自己吃点击，浮层整体透传，不挡页头的图标按钮。 */
+  pointer-events: none;
   animation: notice-in 180ms ease-out;
+}
+
+.notice-toast > * {
+  width: 100%;
+  pointer-events: auto;
+  border-radius: 14px;
+  box-shadow: var(--shadow-pop);
+}
+
+/* 会话页右上角是页头的「更多 / 刷新」，浮层让出页头那一行，不去挡那两个按钮；
+   其余页面右上角是内容，保持贴顶的同一位置。 */
+.notice-toast.notice-toast-below-head {
+  top: calc(env(safe-area-inset-top) + 58px);
 }
 
 .notice-toast .banner.info,
 .notice-banner {
   background: linear-gradient(var(--primary-soft), var(--primary-soft)), var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-pop);
+}
+
+/* 断连提示也是同一张浮层卡片：warn 淡底叠在实色面上，半透明不会透出正文。 */
+.notice-toast .banner.warn {
+  background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--surface);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-pop);
 }
@@ -2518,32 +2545,35 @@ body {
   overflow-wrap: anywhere;
 }
 
-/* 会话页的提示条内嵌在页头下方，参与布局高度，不覆盖任何按钮 */
-.chat-notices {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 2px 16px 6px;
-}
-
-.chat-notices .banner {
-  padding: 8px 12px;
-}
-
-.chat-notices .notice-banner {
-  box-shadow: none;
-}
-
-.chat-notices .link {
+.notice-toast .link {
   flex: none;
   padding-left: 4px;
+}
+
+/* 关掉这条提示只对「本次断连」生效：重连后再断开会重新浮出来。 */
+.notice-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  opacity: 0.6;
+}
+
+.notice-close:active {
+  background: var(--sunken);
+  opacity: 1;
 }
 
 @keyframes notice-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(-8px);
   }
   to {
     opacity: 1;
@@ -2765,7 +2795,21 @@ body {
   margin-right: 4px;
 }
 
-.no-flex-gap .chat-notices > * + * {
+/* 无 gap 时的降级间距：新增的计划清单与发送方式切换同样需要。 */
+.no-flex-gap .seg-mode > * + * {
+  margin-left: 2px;
+}
+.no-flex-gap .plan-list > * + * {
+  margin-top: 7px;
+}
+.no-flex-gap .plan-row > * + * {
+  margin-left: 8px;
+}
+.no-flex-gap .plan-summary > * + * {
+  margin-left: 8px;
+}
+
+.no-flex-gap .notice-toast > * + * {
   margin-top: 8px;
 }
 
@@ -3616,7 +3660,7 @@ body {
   gap: 6px;
   padding: 0 2px 8px;
 }
-/* 这一行里的 chip（模型 / 队列）做成同一副安静的描边胶囊，高度对齐模型 chip。 */
+/* 这一行里的队列 chip 仍是描边胶囊，高度对齐模型入口（模型入口去掉了描边）。 */
 .composer-meta .chip {
   display: inline-flex;
   align-items: center;
@@ -3659,6 +3703,20 @@ body {
   white-space: nowrap;
 }
 .model-chip:active {
+  background: var(--sunken);
+}
+
+/* 输入卡里的模型入口只是「当前模型 + 可展开」的提示，不是表单控件：
+   去掉描边和底色，只留图标、名字和箭头，左边线跟下方输入文字对齐（2 + 12 = 14px）；
+   点按反馈交给浅水位，不再用一圈边框在输入区里抢眼。 */
+.composer-meta .model-chip {
+  border: 0;
+  background: none;
+  padding: 0 6px 0 12px;
+  color: var(--ink-2);
+}
+
+.composer-meta .model-chip:active {
   background: var(--sunken);
 }
 
@@ -3795,6 +3853,132 @@ body {
   gap: 6px;
 }
 
+/* ── 执行计划（对应桌面输入框上方的计划条 + 弹出清单） ──────────────── */
+/* chip 里的正文只能占一行：当前步骤很长时宁可省略，也不把输入卡顶高。 */
+.plan-chip {
+  max-width: 100%;
+}
+.plan-chip-count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.plan-chip-tag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--ink-3);
+  font-size: 9.5px;
+  line-height: 15px;
+}
+.plan-chip-current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+
+.plan-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.plan-summary b {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.plan-summary span {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.plan-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--sunken);
+  overflow: hidden;
+}
+.plan-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.3s ease;
+}
+.plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 52vh;
+  overflow: auto;
+}
+.plan-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.plan-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plan-row-done .plan-text {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+.plan-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 50%;
+}
+.plan-mark-done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.plan-mark-progress {
+  width: 8px;
+  height: 8px;
+  margin: 5px 4px 0;
+  background: var(--primary);
+}
+.plan-mark-pending {
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+/* 运行中的发送方式切换：排队 / 插话。两个选项等宽，选中项用面片抬起来。 */
+.seg-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--sunken);
+}
+.seg-mode button {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: none;
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 22px;
+}
+.seg-mode button.on {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.08);
+}
+
 /* 压缩进度只占一行：长摘要不能把输入区顶高。 */
 .compress-strip-text {
   min-width: 0;
@@ -3924,4 +4108,74 @@ body {
 }
 .subagent-step-tool .subagent-text {
   font-family: var(--mono);
+}
+
+/*
+ * 下拉同步（PullToRefresh）。
+ * 位移只由两个 CSS 变量驱动：--ptr-pull 是内容被下压的高度，--ptr-progress 是 0..1 的进度；
+ * 两者都由手势直接写进 DOM，不经过 React 渲染，长列表也不会卡。
+ * --ptr-base-pad 是各页面自己的 padding-top，由 JS 在第一次下拉时读出来，
+ * 所以这里只做「基准 + 下拉量」的加法，不改动任何页面原有的间距。
+ */
+.ptr-scroll {
+  position: relative;
+  /* 收掉 WebView 自己的下拉回弹/橡皮筋，不然会和下压动效叠在一起。 */
+  overscroll-behavior-y: contain;
+  transition: padding-top 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+/* 手指还在拖的时候不能有动画：要 1:1 跟手。 */
+.ptr-scroll[data-ptr="pull"],
+.ptr-scroll[data-ptr="ready"] {
+  transition: none;
+}
+
+.ptr-scroll[data-ptr] {
+  padding-top: calc(var(--ptr-base-pad, 0px) + var(--ptr-pull, 0px));
+}
+
+.ptr-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--ptr-pull, 0px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  overflow: hidden;
+  opacity: 0;
+  color: var(--ink-3);
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+  transition: height 220ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 160ms linear;
+}
+
+.ptr-scroll[data-ptr="pull"] .ptr-indicator,
+.ptr-scroll[data-ptr="ready"] .ptr-indicator {
+  transition: none;
+}
+
+.ptr-scroll[data-ptr] .ptr-indicator {
+  /* 拉到一半就显形：等到够阈值才出现，会让人以为没反应。 */
+  opacity: calc(0.15 + var(--ptr-progress, 0) * 0.85);
+}
+
+/* 箭头跟着进度转半圈，转到 1 就是「松手」的暗示。 */
+.ptr-icon {
+  display: flex;
+  flex: none;
+  transform: rotate(calc(var(--ptr-progress, 0) * 180deg));
+  transition: transform 120ms ease-out;
+}
+
+.ptr-icon-done {
+  color: var(--success);
+  transform: none;
+}
+
+.no-flex-gap .ptr-indicator > * + * {
+  margin-left: 6px;
 }

@@ -85,9 +85,21 @@ function visibleDeltas(deltas: ConversationProps['deltas']): Array<[string, { co
   return Object.entries(deltas).filter(([, value]) => value.content.trim().length > 0 || (value.reasoning ?? '').trim().length > 0)
 }
 
+/**
+ * `update_plan` 只作为输入卡上方的计划 chip 展示，不进对话流（与桌面同一规则）；
+ * 消息里没有计划工具时直接返回原数组，避免每帧都重建。
+ */
+function withoutPlanTools(messages: ChatMessage[]): ChatMessage[] {
+  const hasPlanTool = messages.some((message) => message.role === 'tool' && message.tool?.name === 'update_plan')
+  if (!hasPlanTool) return messages
+  return messages.filter((message) => !(message.role === 'tool' && message.tool?.name === 'update_plan'))
+}
+
 export function Conversation(props: ConversationProps) {
+  const messages = useMemo(() => withoutPlanTools(props.messages), [props.messages])
+  const scoped: ConversationProps = messages === props.messages ? props : { ...props, messages }
   // 共享对话组件依赖 Tailwind v4 的级联层/color-mix，老 WebView 加载不到；直接降级成纯文本，不硬撑布局。
-  return isLegacyWebView() ? <LegacyConversation {...props} /> : <SharedConversation {...props} />
+  return isLegacyWebView() ? <LegacyConversation {...scoped} /> : <SharedConversation {...scoped} />
 }
 
 const TOOL_STATUS_LABELS: Record<string, string> = {

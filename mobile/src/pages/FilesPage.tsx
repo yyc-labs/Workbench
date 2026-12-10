@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { extensionOf, FilePreviewPanel, FilePreviewProvider, type PreviewFile } from 'workbench-file-preview'
 import { FileBrowserList } from '../components/FileBrowserList'
 import { ArrowLeftIcon, CloseIcon, RefreshIcon, SearchIcon } from '../components/icons'
+import { pushBackOverlay } from '../lib/backOverlays'
 import { buildFileCrumbs, groupFileEntries, readLastDirectory, readShowHiddenPreference, writeLastDirectory, writeShowHiddenPreference } from '../lib/fileTreeEntries'
 import { useFilePreviewServices } from '../lib/filePreviewHost'
 import { type CachedFileContent, type CachedFileDir, type CachedFileEntry, type CachedFilesProject, emptyFilesProject } from '../services/local-store/types'
@@ -308,6 +309,31 @@ export function FilesPage() {
     setCrumbsExpanded(false)
   }, [])
 
+  /** 返回上一级：只退一层目录，筛选词与面包屑展开态一起复位。 */
+  const goUpOneLevel = useCallback(() => {
+    setStack((current) => (current.length > 1 ? current.slice(0, -1) : current))
+    setQuery('')
+    setCrumbsExpanded(false)
+  }, [])
+
+  /**
+   * 系统返回（Android 实体键 / 手势）先交给这一页消费：关预览 → 退一层目录 → 才真正离开文件页。
+   *
+   * 目录栈是页面内状态、不动 history；不登记的话系统返回会直接 `history.back()`，
+   * 在深层目录里一按就把整个文件页退掉了。
+   * 登记顺序决定消费顺序（`backOverlays` 取栈顶）：目录层先登记、预览层后登记，
+   * 于是「预览 → 上一层目录 → 离页」正好是用户期望的顺序。
+   */
+  useEffect(() => {
+    if (stack.length <= 1) return
+    return pushBackOverlay(goUpOneLevel)
+  }, [goUpOneLevel, stack.length])
+
+  useEffect(() => {
+    if (!previewPath) return
+    return pushBackOverlay(closePreview)
+  }, [closePreview, previewPath])
+
   /** 一行的点击语义：目录进栈、文件开预览；被项目排除规则跳过的目录只提示。 */
   const openEntry = useCallback(
     (entry: CachedFileEntry) => {
@@ -336,7 +362,7 @@ export function FilesPage() {
     <div className="screen">
       <div className="screen-body" ref={bodyRef}>
         <div className="row between">
-          <button type="button" className="icon-btn" onClick={() => (stack.length > 1 ? goToDepth(stack.length - 2) : navigate(-1))} aria-label="返回上一层">
+          <button type="button" className="icon-btn" onClick={() => (stack.length > 1 ? goUpOneLevel() : navigate(-1))} aria-label="返回上一层">
             <ArrowLeftIcon />
           </button>
           <div className="grow">
@@ -387,7 +413,6 @@ export function FilesPage() {
         ) : null}
 
         {!canRead ? <div className="card tiny-note">这台设备未获得「读取项目文件」权限：请在电脑端设置页重新扫码配对，并勾选该权限。</div> : null}
-        {offline ? <div className="card tiny-note">离线：现在看到的是本地缓存，连接电脑后才会更新。</div> : null}
         {error ? <div className="card tiny-note">{error}</div> : null}
         {skipped > 0 ? <div className="card tiny-note">目录条目很多，仅显示前 500 项。</div> : null}
 

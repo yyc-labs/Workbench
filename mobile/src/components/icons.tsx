@@ -283,3 +283,17 @@ export const BellIcon = (props: IconProps) =>
     ...props,
     children: <path d="M12 4.5a5 5 0 0 0-5 5v3.2L5.5 16h13L17 12.7v-3.2a5 5 0 0 0-5-5Zm-2 13.2a2 2 0 0 0 4 0" />,
   })
+
+/** 执行计划入口用：三条待办 + 两个对勾，跟桌面计划条的 ListTodo 同一个语义。 */
+export const ListTodoIcon = (props: IconProps) =>
+  base({
+    ...props,
+    children: (
+      <>
+        <path d="M10 6.6h9.4M10 12h9.4M10 17.4h9.4" />
+        <path d="m3.8 6.3 1.5 1.5L8 5.2" />
+        <path d="m3.8 11.7 1.5 1.5L8 10.6" />
+        <circle cx="5.4" cy="17.5" r="1.2" />
+      </>
+    ),
+  })

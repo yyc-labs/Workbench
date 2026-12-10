@@ -169,6 +169,9 @@ export class RemoteConnectionManager {
     }
     const result = await this.deps.pairing.handlePairRequest(connection, parsed.data)
     if (!result.ok) {
+      // 二维码过期/无效时手机侧只会拿到 AUTH_FAILED，桌面端原本连一条痕迹都没有：
+      // 用户看到的就是「扫码了电脑没反应」，所以这里必须留一行日志。
+      this.deps.log('warn', `Pairing request from ${connection.ip} rejected: ${result.message}`)
       this.sendError(connection, request.requestId, new RemoteProtocolError(result.code, result.message))
       return
     }

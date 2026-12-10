@@ -25,6 +25,7 @@ import { installWheelAxisScroll } from '../lib/wheelAxisScroll'
 import { runtimeManager } from '../runtime/RuntimeManager'
 import { useAppStore } from '../stores/appStore'
 import { GlobalProjectDropListener } from './GlobalProjectDropListener'
+import { RemotePairingToastListener } from './RemotePairingToastListener'
 import { RouteCatalogDialogHost } from './RouteCatalogDialog'
 import { TaskbarAttentionSync } from './TaskbarAttentionSync'
 import { TextInputContextMenuHost } from './TextInputContextMenuHost'
@@ -893,6 +894,7 @@ export function AppGlobalEffects() {
       <LocalAgentEventsListener />
       <AgentOpenThreadListener />
       <ApprovalEventsListener />
+      <RemotePairingToastListener />
       <TaskbarAttentionSync />
       <SessionPoller />
       <RouteHistoryRecorder />

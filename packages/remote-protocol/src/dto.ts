@@ -277,12 +277,15 @@ export type RemoteModelList = z.infer<typeof modelListResultSchema>
 
 /**
  * 发送队列项：`runId` 一定存在，其余是能顺手带上的元信息。
- * 队列里的 run 还没落正式摘要时拿不到标题，手机用已有会话列表自行匹配。
+ * `title` 是电脑端用这条 prompt 生成的一行标题（手机据此直接显示「排的是哪句话」），
+ * 还没落正式摘要时可能缺省，那时手机退回用已有会话列表匹配。
  */
 export const queueItemSchema = z.strictObject({
   runId: z.string(),
   threadId: z.string().nullable().optional(),
   createdAt: z.number().nullable().optional(),
+  title: z.string().nullable().optional(),
+  queuePosition: z.number().nullable().optional(),
 })
 
 export const queueListResultSchema = z.strictObject({

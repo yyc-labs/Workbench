@@ -58,8 +58,14 @@ export type RemoteModel = {
   enabled?: boolean
 }
 
-/** 发送队列项（只读元信息）：标题用手机已有的会话列表自行匹配。 */
-export type QueueItem = { runId: string; threadId?: string | null; createdAt?: number | null }
+/** 发送队列项（只读元信息）：`title` 是电脑端用这条 prompt 生成的一行标题，缺省时会话标题兼容。 */
+export type QueueItem = {
+  runId: string
+  threadId?: string | null
+  createdAt?: number | null
+  title?: string | null
+  queuePosition?: number | null
+}
 
 export type ApprovalContextView = {
   projectId?: string
@@ -92,6 +98,8 @@ export type ToolView = {
   detail?: string
   durationMs?: number
   errorCode?: string
+  /** `update_plan` 的结构化计划快照：手机上据此渲染输入框上方的计划 chip 与清单。 */
+  plan?: Array<{ content: string; status: 'pending' | 'in_progress' | 'done' }>
   /** 子 Agent 工具（run_subagent）的轨迹元信息：只用于展示，正文靠独立只读接口拉。 */
   subagent?: {
     callId: string
@@ -244,6 +252,8 @@ type AppState = {
     disconnect: () => void
     forgetLink: (link: SavedHostLink) => void
     refreshAll: () => Promise<void>
+    /** 下拉同步；返回 false 表示没连上电脑、什么都没拉。 */
+    syncNow: () => Promise<boolean>
     openThread: (projectId: string, threadId: string) => Promise<void>
     /** 按需拉取会话正文；离线或失败时写 notice 并返回 false。 */
     pullThread: (projectId: string, threadId: string) => Promise<boolean>
@@ -276,7 +286,7 @@ type AppState = {
     loadTaskOutput: (projectId: string, taskId: string) => Promise<void>
     /** 拉子 Agent 轨迹（只读）；已拿过就复用缓存。 */
     loadSubagentTrace: (path: string) => Promise<void>
-    sendPrompt: (projectId: string, threadId: string | null, prompt: string) => Promise<string | null>
+    sendPrompt: (projectId: string, threadId: string | null, prompt: string, options?: { queued?: boolean }) => Promise<string | null>
     steer: (projectId: string, runId: string, prompt: string) => Promise<boolean>
     cancelRun: (projectId: string, runId: string) => Promise<boolean>
     respondApproval: (id: string, approved: boolean, remember?: boolean, answers?: string[][], supplement?: string) => Promise<boolean>
@@ -581,6 +591,20 @@ export const useAppStore = create<AppState>()((set, get) => {
         }
       },
 
+      /**
+       * 下拉同步：连着就把快照重拉一遍，没连着当面说清楚。
+       * 直接调 refreshAll 时离线是静默返回的——用户拉了一把却什么都没发生，
+       * 只会更怀疑「到底同步没同步」；所以这里补一条离线提示，并返回同步是否真的发生。
+       */
+      syncNow: async () => {
+        if (get().status.status !== 'ready') {
+          notifyConnectHint(set, get, 'OFFLINE_REFRESH')
+          return false
+        }
+        await get().actions.refreshAll()
+        return true
+      },
+
       openThread: async (projectId: string, threadId: string) => {
         // 先回放本地缓存：离线冷启动也能看到已同步的正文；联网时后续请求再按 id 合并。
         if (store && (get().messagesByThread[threadId]?.length ?? 0) === 0) {
@@ -597,6 +621,8 @@ export const useAppStore = create<AppState>()((set, get) => {
           for (const message of run.messages) messages.push(toChatMessage(message, run.summary.id))
         }
         mergeMessages(set, get, threadId, messages)
+        // 队列是项目级事实：进入会话就顺手拉一次，手机上的「队列 N」入口才有内容可显示。
+        void get().actions.loadQueue(projectId)
         if (store) {
           await store.upsertMessages(messages.map((message) => toCachedMessage(message, projectId, threadId)))
           const streamId = client.streamId
@@ -813,7 +839,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         }
       },
 
-      sendPrompt: async (projectId: string, threadId: string | null, prompt: string) => {
+      sendPrompt: async (projectId: string, threadId: string | null, prompt: string, options?: { queued?: boolean }) => {
         try {
           // 选了模型就带上；没选（或选的已被电脑删掉）就交给电脑端回退到默认模型。
           const modelId = get().selectedModelId
@@ -830,17 +856,28 @@ export const useAppStore = create<AppState>()((set, get) => {
             createdAt: Date.now(),
           }
           mergeMessages(set, get, result.threadId, [echo])
+          const queued = options?.queued === true
           const sentAt = Date.now()
           set((state) => ({
             runThread: { ...state.runThread, [result.runId as string]: result.threadId as string },
-            activeRunByThread: { ...state.activeRunByThread, [result.threadId as string]: result.runId as string },
-            // 这一轮是自己在手机上发起的：当场记下开始时间，运行卡片的计时从发送那一刻开始跑，
-            // 不必等主机的下一条状态事件。
-            runAnchors: { ...state.runAnchors, [result.threadId as string]: { runId: result.runId as string, startedAt: sentAt, seenAt: sentAt } },
+            // 排队发送时真正在跑的仍是上一轮：活跃 run 与计时基准不能被这条还没开始的 run 顶掉，
+            // 否则手机上的「停止」会指向一个排队项，点下去什么也不会停。
+            ...(queued
+              ? {}
+              : {
+                  activeRunByThread: { ...state.activeRunByThread, [result.threadId as string]: result.runId as string },
+                  // 这一轮是自己在手机上发起的：当场记下开始时间，运行卡片的计时从发送那一刻开始跑，
+                  // 不必等主机的下一条状态事件。
+                  runAnchors: { ...state.runAnchors, [result.threadId as string]: { runId: result.runId as string, startedAt: sentAt, seenAt: sentAt } },
+                }),
           }))
+          // 排队的这条已经进了电脑端队列：立刻重拉一次，队列入口当场出现。
+          if (queued) void get().actions.loadQueue(projectId)
           return result.threadId
         } catch (error) {
-          set({ notice: error instanceof RemoteCallError ? error.message : 'send_failed' })
+          // 和其他失败分支一样只下发提示码：RemoteCallError 的 message 是电脑端原文（英文居多），
+          // 直接上屏就会在中文界面里冒出一句 Not connected.，文案统一由 NoticeBanner 的码表负责。
+          set({ notice: error instanceof RemoteCallError && error.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'send_failed' })
           return null
         }
       },
@@ -872,7 +909,8 @@ export const useAppStore = create<AppState>()((set, get) => {
           }))
           return true
         } catch (error) {
-          set({ notice: error instanceof RemoteCallError ? error.message : 'approval_failed' })
+          // 同上：只下发提示码，不要把电脑端原文直接当文案。
+          set({ notice: error instanceof RemoteCallError && error.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'approval_failed' })
           return false
         }
       },
@@ -935,7 +973,7 @@ type MessageWire = {
   role: string
   content?: string
   reasoning?: string
-  tool?: { name: string; status: string; summary?: string; target?: string; detail?: string; durationMs?: number; errorCode?: string; subagent?: ToolView['subagent'] }
+  tool?: { name: string; status: string; summary?: string; target?: string; detail?: string; durationMs?: number; errorCode?: string; plan?: ToolView['plan']; subagent?: ToolView['subagent'] }
   at?: number
 }
 
@@ -955,6 +993,7 @@ function toChatMessage(message: MessageWire, runId: string): ChatMessage {
           detail: message.tool.detail,
           durationMs: message.tool.durationMs,
           errorCode: message.tool.errorCode,
+          ...(message.tool.plan ? { plan: message.tool.plan } : {}),
           ...(message.tool.subagent ? { subagent: message.tool.subagent } : {}),
         }
       : null,
@@ -1260,23 +1299,29 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       // 同一轮的多次状态更新沿用同一个基准，换了一轮才重记：手机上的耗时只增不减，不会跳回 0。
       const previousAnchor = state.runAnchors[threadId]
       const anchor: RunAnchor = previousAnchor && previousAnchor.runId === runId ? previousAnchor : { runId, startedAt: startedAt || now, seenAt: now }
+      // 同一会话可能同时有「正在跑」和「排队中」两条 run：排队那条的状态事件不能把活跃 run 顶掉，
+      // 否则停止按钮会指向还没开始的那条，计时基准也会被重置。
+      const currentActiveRunId = state.activeRunByThread[threadId]
+      const queuedBehindActive = status === 'queued' && Boolean(currentActiveRunId) && currentActiveRunId !== runId
       setThreadMapping(runId, threadId)
       set({
         threads: updateThread(state.threads, projectId, threadId, (thread) => ({
           ...thread,
-          status,
+          status: queuedBehindActive ? thread.status : status,
           updatedAt: now,
           lastRunId: runId,
           // 终态清掉：运行卡片消失后不该再残留上一轮的开始时间。
           activeRunStartedAt: active ? startedAt || (thread.activeRunStartedAt ?? null) : null,
         })),
-        activeRunByThread: active ? { ...state.activeRunByThread, [threadId]: runId } : omitKey(state.activeRunByThread, threadId),
-        runAnchors: active ? { ...state.runAnchors, [threadId]: anchor } : omitKey(state.runAnchors, threadId),
+        activeRunByThread: queuedBehindActive ? state.activeRunByThread : active ? { ...state.activeRunByThread, [threadId]: runId } : omitKey(state.activeRunByThread, threadId),
+        runAnchors: queuedBehindActive ? state.runAnchors : active ? { ...state.runAnchors, [threadId]: anchor } : omitKey(state.runAnchors, threadId),
         // 终态后这一轮的正文已经由 message 事件落库；残留的流式碎片留在内存里只会变成关不掉的「幽灵打字」。
         ...(TERMINAL_RUN_STATUSES.has(status) ? { deltas: withoutRunDeltas(state.deltas, runId) } : {}),
         // 这一轮已经收尾：压缩提示不该继续挂在顶部。
         ...(TERMINAL_RUN_STATUSES.has(status) ? { compressByThread: omitKey(state.compressByThread, threadId) } : {}),
       })
+      // 队列有变动（这一条刚进排队 / 上一轮结束后队列推进）时才重拉：手机上队列入口的内容就靠它。
+      if (status === 'queued' || TERMINAL_RUN_STATUSES.has(status)) void get().actions.loadQueue(projectId)
       if (!TERMINAL_RUN_STATUSES.has(status)) return
       // 收尾「推送」：这一轮结束后把花费一起报出来（手机不连桌面时也算不了钱，所以金额由桌面算好）。
       // 先拉一次摘要拿到最新花费，再弹提示；拉不到就只报状态，不让提示卡掉。

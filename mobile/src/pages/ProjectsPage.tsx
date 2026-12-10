@@ -4,6 +4,7 @@ import { ComposeSheet } from '../components/ComposeSheet'
 import { ConnPill } from '../components/ConnPill'
 import { ChevronRightIcon, FolderIcon } from '../components/icons'
 import { ProjectSheet } from '../components/ProjectSheet'
+import { PullToRefresh } from '../components/PullToRefresh'
 import { RecentFilesSection } from '../components/RecentFilesSection'
 import { formatRelative } from '../lib/format'
 import { detectProjectEnvironment, middleTruncatePath, projectTypeLabel, resolveProjectAccentKey } from '../lib/projectDisplay'
@@ -94,7 +95,7 @@ export function ProjectsPage() {
 
   return (
     <div className="screen">
-      <div className="screen-body with-tabs">
+      <PullToRefresh className="screen-body with-tabs" onRefresh={() => actions.syncNow()}>
         <div className="stack" style={{ paddingTop: 8 }}>
           <ConnPill />
           <div>
@@ -187,7 +188,7 @@ export function ProjectsPage() {
             回到会话
           </button>
         </div>
-      </div>
+      </PullToRefresh>
 
       <ProjectSheet
         project={activeProject}

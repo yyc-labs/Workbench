@@ -1,6 +1,7 @@
-import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react'
+import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { pushBackOverlay } from '../lib/backOverlays'
+import { orderProjectsByLastSession } from '../lib/projectDisplay'
 import { type RemoteProject, useAppStore } from '../state/appStore'
 import { CheckIcon, ChevronDownIcon, CpuIcon } from './icons'
 import { ModelSheet, resolveModelLabel } from './ModelSheet'
@@ -23,6 +24,7 @@ type ComposeSheetProps = {
 /** 新建会话表单：会话页与项目弹窗共用，保证两处行为一致（含项目长按看完整路径）。 */
 export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: ComposeSheetProps) {
   const projects = useAppStore((state) => state.projects)
+  const threads = useAppStore((state) => state.threads)
   const projectsLoaded = useAppStore((state) => state.projectsLoaded)
   const status = useAppStore((state) => state.status)
   const actions = useAppStore((state) => state.actions)
@@ -43,7 +45,9 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
 
   const ready = status.status === 'ready'
   const loadingProjects = ready && !projectsLoaded
-  const selectedProject = fixedProjectId || composeProject || projects[0]?.id || ''
+  // 选择器按「项目最后一次会话」倒序：刚聊过的项目排在前面，没会话的置底并保持电脑端顺序。
+  const orderedProjects = useMemo(() => orderProjectsByLastSession(projects, threads), [projects, threads])
+  const selectedProject = fixedProjectId || composeProject || orderedProjects[0]?.id || ''
   const fixedProject = fixedProjectId ? projects.find((project) => project.id === fixedProjectId) : undefined
 
   // 面板打开时若项目还没拉过（首次连接/上次拉取失败），补一次请求并展示骨架。
@@ -66,7 +70,7 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
     update()
     element.addEventListener('scroll', update, { passive: true })
     return () => element.removeEventListener('scroll', update)
-  }, [open, projects, loadingProjects])
+  }, [open, orderedProjects, loadingProjects])
 
   useEffect(() => {
     if (!pathHint) return
@@ -145,7 +149,7 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
           ) : (
             <div>
               <div className="row between" style={{ marginBottom: 8 }}>
-                <span className="card-sub">{projectsLoaded && !loadingProjects ? `项目 · ${projects.length}` : '项目'}</span>
+                <span className="card-sub">{projectsLoaded && !loadingProjects ? `项目 · ${orderedProjects.length}` : '项目'}</span>
                 {loadingProjects ? (
                   <span className="sync-hint">
                     <span className="spin spin-sm" />
@@ -159,9 +163,9 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
                     <span key={index} className="skeleton-chip" />
                   ))}
                 </div>
-              ) : projects.length > 0 ? (
+              ) : orderedProjects.length > 0 ? (
                 <div ref={pickRef} className={`project-pick${pickFade.top ? ' fade-top' : ''}${pickFade.bottom ? ' fade-bottom' : ''}`}>
-                  {projects.map((project) => {
+                  {orderedProjects.map((project) => {
                     const selected = selectedProject === project.id
                     return (
                       <button

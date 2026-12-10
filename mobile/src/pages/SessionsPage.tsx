@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { ComposeSheet } from '../components/ComposeSheet'
 import { ConnPill } from '../components/ConnPill'
 import { MonitorIcon, PlusIcon, StopIcon } from '../components/icons'
+import { PullToRefresh } from '../components/PullToRefresh'
 import { StopRunSheet } from '../components/StopRunSheet'
 import { ProjectSections } from '../components/ThreadList'
 import { formatElapsedMs, formatSpend, isActiveStatus, runElapsedMs, statusLabel } from '../lib/format'
@@ -97,7 +98,8 @@ export function SessionsPage() {
 
   return (
     <div className="screen">
-      <div className="screen-body with-tabs">
+      {/* 下拉同步：错过一次推送时也能自己拉一把，同步完指示条会明确说「已同步」。 */}
+      <PullToRefresh className="screen-body with-tabs" onRefresh={() => actions.syncNow()}>
         <div style={{ paddingTop: 8 }} className="stack">
           <div className="row between">
             <ConnPill />
@@ -111,15 +113,6 @@ export function SessionsPage() {
               <PlusIcon size={17} />
             </button>
           </div>
-
-          {status.status !== 'ready' ? (
-            <div className="banner warn" style={{ marginTop: 4 }}>
-              {status.status === 'error' ? `连接失败：${status.message ?? ''}` : '未连接电脑，正在显示本地缓存。'}
-              <button type="button" className="link" style={{ marginLeft: 'auto' }} onClick={() => navigate('/connect')}>
-                重新连接
-              </button>
-            </div>
-          ) : null}
 
           {runningThreads.length > 0 ? (
             <div className="stack stack-tight">
@@ -135,7 +128,7 @@ export function SessionsPage() {
 
           <ProjectSections threads={threads} projects={projects} />
         </div>
-      </div>
+      </PullToRefresh>
 
       <StopRunSheet
         open={Boolean(stopThread)}

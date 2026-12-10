@@ -1,4 +1,4 @@
-import type { RemoteProject } from '../state/appStore'
+import type { RemoteProject, RemoteThread } from '../state/appStore'
 
 /** 与桌面 shared/types/project.ts 同一套强调色 key，具体色值在 app.css 里按主题给出。 */
 const ACCENT_KEYS = ['blue', 'green', 'amber', 'violet', 'cyan', 'pink', 'slate'] as const
@@ -51,4 +51,25 @@ export function detectProjectEnvironment(pathValue: string): ProjectEnvironment 
   if (/^\/?mnt\/[a-z](?:\/|$)/i.test(normalized)) return 'windows'
   if (normalized.startsWith('/')) return 'ubuntu'
   return 'unknown'
+}
+
+/**
+ * 新建会话时项目选择器的顺序：按「该项目最后一次会话」倒序，和会话页的项目分组同序。
+ * 电脑下发的项目顺序是首页那一套（最近打开/固定/分类），手机上刚聊过的项目不一定在最前面；
+ * 用户新建会话时最想选的就是刚聊完的那个项目，所以这里改成按最后会话时间排。
+ * 还没有会话（或会话都是已归档）的项目排在后面，保持传入顺序，不让它们抢前面几个位置。
+ */
+export function orderProjectsByLastSession(projects: RemoteProject[], threads: RemoteThread[]): RemoteProject[] {
+  const latestByProject = new Map<string, number>()
+  for (const thread of threads) {
+    if (thread.archivedAt) continue
+    const at = thread.updatedAt ?? 0
+    if (at <= 0) continue
+    const current = latestByProject.get(thread.projectId)
+    if (current === undefined || at > current) latestByProject.set(thread.projectId, at)
+  }
+  return projects
+    .map((project, index) => ({ project, index, at: latestByProject.get(project.id) ?? 0 }))
+    .sort((left, right) => (left.at === right.at ? left.index - right.index : right.at - left.at))
+    .map((entry) => entry.project)
 }

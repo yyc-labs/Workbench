@@ -78,6 +78,11 @@ export function useRemoteGatewaySettingsDraft(): RemoteGatewayDraftState {
         setLogs((current) => [...current, event.entry].slice(-200))
         return
       }
+      if (event.kind === 'pairing-request') {
+        // 状态推送有 150ms 合并窗口，这里直接把待配对卡片落地，扫完码立刻能看到。
+        setStatus((current) => (current ? { ...current, pendingPairing: event.pairing } : current))
+        return
+      }
       if (event.kind === 'pairing-resolved') {
         void window.electronAPI
           .listRemoteGatewayDevices()

@@ -116,11 +116,14 @@ export async function renameThread(deps: RemoteRouterDeps, params: { projectId: 
   return { ok: true as const, projectId: params.projectId, threadId: params.threadId, title }
 }
 
-/** 发送队列（只读）：队列里的 run 可能还没落摘要，能拿到多少就给多少。 */
+/**
+ * 发送队列（只读）：队列里的 run 可能还没落摘要，能拿到多少就给多少。
+ * `title` 用电脑端已经生成的一行标题（来自 prompt），手机不用为看队列再拉整段正文。
+ */
 export async function listQueue(deps: RemoteRouterDeps, params: { projectId: string }) {
   const runIds = deps.localAgent.listQueued(params.projectId)
   if (runIds.length === 0) return { projectId: params.projectId, items: [] }
-  let runs: Array<{ id: string; threadId?: string; createdAt?: number; startedAt?: number }> = []
+  let runs: Array<{ id: string; threadId?: string; createdAt?: number; startedAt?: number; title?: string; queuePosition?: number }> = []
   try {
     runs = await deps.localAgent.listRuns(params.projectId)
   } catch {
@@ -133,6 +136,8 @@ export async function listQueue(deps: RemoteRouterDeps, params: { projectId: str
       runId,
       ...(run?.threadId ? { threadId: run.threadId } : {}),
       ...(typeof run?.createdAt === 'number' ? { createdAt: run.createdAt } : {}),
+      ...(run?.title ? { title: run.title } : {}),
+      ...(typeof run?.queuePosition === 'number' ? { queuePosition: run.queuePosition } : {}),
     }
   })
   return { projectId: params.projectId, items }

@@ -1,17 +1,16 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { ConnPill } from '../components/ConnPill'
 import { CheckIcon, CloseIcon, ShieldIcon } from '../components/icons'
+import { PullToRefresh } from '../components/PullToRefresh'
 import { formatRelative } from '../lib/format'
 import { useAppStore } from '../state/appStore'
 
 export function ApprovalsPage() {
-  const navigate = useNavigate()
   const approvals = useAppStore((state) => state.approvals)
   const resolved = useAppStore((state) => state.resolvedApprovals)
   const respondApproval = useAppStore((state) => state.actions.respondApproval)
-  const status = useAppStore((state) => state.status)
+  const actions = useAppStore((state) => state.actions)
   const [busyId, setBusyId] = useState('')
 
   const respond = (id: string, approved: boolean, remember?: boolean, answers?: string[][], supplement?: string) => {
@@ -21,22 +20,13 @@ export function ApprovalsPage() {
 
   return (
     <div className="screen">
-      <div className="screen-body with-tabs">
+      <PullToRefresh className="screen-body with-tabs" onRefresh={() => actions.syncNow()}>
         <div className="stack" style={{ paddingTop: 8 }}>
           <ConnPill />
           <div>
             <h2 className="screen-title">审批</h2>
             <p className="screen-sub">来自电脑上 Agent 的请求，与桌面端同源。</p>
           </div>
-
-          {status.status !== 'ready' ? (
-            <div className="banner warn">
-              未连接电脑，审批无法响应。
-              <button type="button" className="link" style={{ marginLeft: 'auto' }} onClick={() => navigate('/connect')}>
-                重新连接
-              </button>
-            </div>
-          ) : null}
 
           {approvals.length === 0 ? (
             <div className="card empty">
@@ -66,7 +56,7 @@ export function ApprovalsPage() {
             </>
           ) : null}
         </div>
-      </div>
+      </PullToRefresh>
     </div>
   )
 }

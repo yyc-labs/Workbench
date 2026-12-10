@@ -11,6 +11,7 @@ const NOTICE_TEXT: Record<string, string> = {
   HOST_KEY_ROTATION_ANNOUNCED: '电脑公告了新密钥，将在宽限期后切换。',
   PULL_FAILED: '拉取会话失败，请检查与电脑的连接。',
   OFFLINE_PULL: '未连接电脑，无法拉取会话正文。',
+  OFFLINE_REFRESH: '未连接电脑，这次没同步任何内容。',
   RESTORE_FAILED: '恢复会话失败，请稍后重试。',
   // 之前这两个码直接以原文上屏了，补上文案。
   send_failed: '消息没发出去，请检查与电脑的连接。',
@@ -35,6 +36,21 @@ export function useNotice(): { text: string | null; dismiss: () => void } {
   }, [dismiss, notice])
 
   return { text: notice ? (NOTICE_TEXT[notice] ?? notice) : null, dismiss }
+}
+
+/**
+ * 连接不可用时的说明：原先会话页、会话列表、审批页、文件页各自内嵌一条离线横幅，
+ * 措辞和位置都不一样，还把页头往下挤。现在统一交给右上角浮层，文案只留这一份。
+ * `key` 用来认出「同一次断开」：用户手动关掉后不重复浮出，连接状态一变就重新提醒。
+ */
+export function useConnectionNotice(): { key: string; text: string } | null {
+  const status = useAppStore((state) => state.status)
+  const active = status.status === 'ready' || status.status === 'connecting' || status.status === 'authenticating'
+  if (active) return null
+  const key = `${status.status}|${status.errorCode ?? ''}|${status.message ?? ''}`
+  // 文案压到一行：右上角浮层盖住页头右侧按钮的宽度越少越好，原因仍在能说清的前提下尽量短。
+  const text = status.status === 'error' ? `连接失败：${status.message || '原因未知'}` : '未连接电脑 · 显示本地缓存'
+  return { key, text }
 }
 
 /** 提示条本体（纯展示）：调用方决定它挂在浮层里还是页面内嵌。 */
