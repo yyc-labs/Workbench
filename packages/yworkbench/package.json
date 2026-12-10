@@ -10,6 +10,18 @@
     "directory": "packages/yworkbench"
   },
   "homepage": "https://github.com/yyc-labs/Workbench#readme",
+  "keywords": [
+    "agent",
+    "cli",
+    "skills",
+    "yscene",
+    "workbench",
+    "claude-code",
+    "codex"
+  ],
+  "bugs": {
+    "url": "https://github.com/yyc-labs/Workbench/issues"
+  },
   "type": "commonjs",
   "bin": {
     "yworkbench": "./dist/yworkbench.cjs"
