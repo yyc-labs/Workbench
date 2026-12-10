@@ -1,5 +1,5 @@
 import { AlertCircle, ArrowDown, BotMessageSquare, ChevronDown, Loader2, RefreshCw } from 'lucide-react'
-import { isValidElement, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type AgentUiFileAttachment, type AgentUiImagePreview, type AgentUiMessage, AgentUiProvider, type AgentUiServices, AgentUserMessage } from '../../../../../packages/agent-ui/src'
 import { isTerminalLocalAgentStatus, parseLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
@@ -58,6 +58,49 @@ type AgentConversationProps = {
   onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void
   /** 点用户消息里的浏览器标签引用：把对应页面切回右栏浏览器（已关的标签按地址重开）。 */
   onOpenContextNote?: (note: LocalAgentContextNote) => void
+}
+
+/**
+ * 对话流的一块：稳定 key + 首屏高度估算。
+ * 虚拟列表在实测之前只有估算高度，估算离真实太远时打开会话会先落到会话中段，
+ * 所以估算按块类型和正文长度给，而不是所有块共用一个常数。
+ */
+type AgentConversationBlock = { key: string; node: ReactNode; estimate: number }
+
+/** 正文估算用的每行字符数与行高：对齐 780px 内容宽 + text-sm / leading-7 的正文。 */
+const BLOCK_ESTIMATE_CHARS_PER_LINE = 52
+const BLOCK_ESTIMATE_LINE_HEIGHT = 28
+/** 打开会话后贴底稳定期的最长时间（ms）：内容一直在长时也要把贴底还给常规跟随。 */
+const BOTTOM_STABILIZE_MAX_MS = 1600
+/** 内容高度连续这么多帧不变即认定布局稳定，可以结束稳定期。 */
+const BOTTOM_STABILIZE_STABLE_FRAMES = 6
+
+/** 文本按内容宽度换行后的估算行数；空文本算 0 行（工具消息没有正文，不该按一行计）。 */
+function estimateTextLines(text: string): number {
+  const trimmed = text.trim()
+  if (!trimmed) return 0
+  let lines = 0
+  for (const line of trimmed.split('\n')) lines += Math.max(1, Math.ceil(line.length / BLOCK_ESTIMATE_CHARS_PER_LINE))
+  return lines
+}
+
+/** 正文高度估算：行数 × 行高。 */
+function estimateTextHeight(text: string): number {
+  return estimateTextLines(text) * BLOCK_ESTIMATE_LINE_HEIGHT
+}
+
+/**
+ * 一轮助手产出的高度估算：工作过程默认收成一行头，正文按长度算。
+ * 历史会话里工具卡是收起的，所以只需把长回答算准；估得太小会把首帧落点抬到会话中段。
+ */
+function estimateTurnSegmentHeight(segment: LocalAgentMessage[]): number {
+  const body = segment.reduce((sum, message) => sum + estimateTextHeight(message.content), 0)
+  return Math.max(140, Math.min(6000, 72 + body))
+}
+
+/** 用户消息气泡的高度估算：气泡内边距 + 正文行数。 */
+function estimateUserMessageHeight(content: string): number {
+  return Math.max(72, Math.min(1200, 64 + estimateTextHeight(content)))
 }
 
 /** 压缩分隔行：进行中流式展示摘要并吸底，完成后折叠，点击可再展开。 */
@@ -263,7 +306,6 @@ function AgentConversationBody({
   const [imagePreview, setImagePreview] = useState<AgentUiImagePreview | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
-  const scrollLockRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 用户是否停在底部：只有贴底时才跟随新内容，向上翻看历史时不打扰。
   const stickToBottomRef = useRef(true)
   // 同一份意图也进 state：工作过程折叠要在渲染期读它，决定能不能自动收起。
@@ -310,6 +352,8 @@ function AgentConversationBody({
   const lastFollowHeightRef = useRef(0)
   /** 贴底跟随的缓动循环：内容一批批长出来时平滑追上，而不是每一批跳一下。 */
   const followRafRef = useRef<number | null>(null)
+  /** 打开会话后的贴底稳定期：行被实测、折叠收起、图片落位期间每帧把视口压在底部。 */
+  const stabilizeRafRef = useRef<number | null>(null)
   // 正文里可识别的位置都能落到工作区：内联引用（修正后的 `path:行号`）走 transcript-ref 协议，
   // 模型自己写的 Markdown 相对链接走项目文件点击，两者最终都交给 onOpenFile（右 rail 预览）。
   const handleInternalLinkClick = useCallback(
@@ -403,7 +447,7 @@ function AgentConversationBody({
     if (followRafRef.current !== null) return
     const step = () => {
       const element = scrollRef.current
-      if (!element || !stickToBottomRef.current || scrollLockRef.current !== null) {
+      if (!element || !stickToBottomRef.current) {
         followRafRef.current = null
         return
       }
@@ -424,12 +468,63 @@ function AgentConversationBody({
     followRafRef.current = window.requestAnimationFrame(step)
   }
 
+  /** 停掉贴底稳定期（用户动手、切会话、卸载时都要停）。 */
+  const stopStabilize = () => {
+    if (stabilizeRafRef.current === null) return
+    window.cancelAnimationFrame(stabilizeRafRef.current)
+    stabilizeRafRef.current = null
+  }
+
+  /**
+   * 打开会话后的贴底稳定期。
+   * 首帧的 scrollHeight 只有虚拟列表的估算高度，行被实测、工作过程自动收起、图片落位都会改总高；
+   * 只在挂载时写一次 scrollTop 会先停在会话中段，再被缓动一路拖下去，看起来就是「打开位置很怪」。
+   * 这里逐帧把视口压在底部，直到内容高度连续若干帧不变才放开，交给常规的缓动跟随。
+   * 期间用户任何输入（滚轮 / 拖滚动条 / 键盘）都会关掉跟随意图，稳定期随之结束。
+   */
+  const startStabilize = () => {
+    stopStabilize()
+    cancelFollowLoop()
+    const startedAt = performance.now()
+    let lastHeight = -1
+    let stableFrames = 0
+    const step = () => {
+      stabilizeRafRef.current = null
+      const element = scrollRef.current
+      if (!element || !stickToBottomRef.current) return
+      const target = element.scrollHeight - element.clientHeight
+      if (Math.abs(element.scrollTop - target) > 0.5) {
+        element.scrollTop = target
+        autoScrollTopRef.current = element.scrollTop
+        lastWrittenScrollTopRef.current = element.scrollTop
+      }
+      const height = element.scrollHeight
+      if (Math.abs(height - lastHeight) <= 1) stableFrames += 1
+      else {
+        lastHeight = height
+        stableFrames = 0
+      }
+      const settled = stableFrames >= BOTTOM_STABILIZE_STABLE_FRAMES && Math.abs(element.scrollTop - target) <= 1
+      if (settled || performance.now() - startedAt >= BOTTOM_STABILIZE_MAX_MS) {
+        // 落点与高度记成「我们自己写的」：之后的高度变化不会被误判成用户离开底部。
+        lastScrollHeightRef.current = height
+        lastScrollTopRef.current = element.scrollTop
+        lastWrittenScrollTopRef.current = element.scrollTop
+        return
+      }
+      stabilizeRafRef.current = window.requestAnimationFrame(step)
+    }
+    stabilizeRafRef.current = window.requestAnimationFrame(step)
+  }
+
   useEffect(() => {
     // 切换会话或开始新一轮时定位到最新，并重新进入跟随状态。
     stickToBottomRef.current = true
     // force 一次：页面上的初始状态是「未知」，挂载后要立刻显示成已吸附。
     publishPinnedToBottom(true, true)
     stickToBottom()
+    // 首次落点只是估算底部：稳定期里持续校准，实测/收起带来的高度变化不会再把它顶到半路。
+    startStabilize()
     setShowScrollButton(false)
   }, [detail?.summary.id])
 
@@ -448,8 +543,8 @@ function AgentConversationBody({
         followFrameRef.current = null
         const element = scrollRef.current
         if (!element) return
-        // 平滑滚动期间不抢：落点由 scrollToBottom 的解锁时机统一校准。
-        if (scrollLockRef.current !== null) return
+        // 稳定期自己每帧压到底部：这里再插一脚只会和它抢同一个 scrollTop。
+        if (stabilizeRafRef.current !== null) return
         // 贴底时：变高用缓动追上，变矮（折叠收起）立刻贴底。
         // 变矮如果也缓动，布局先缩上去、滚动再慢慢跟下来，就会看到正文「先靠上去、又被顶下来、再回去」。
         // 没贴底时一概不动 scrollTop：展开/关闭不能让滚动条自己往上跳。
@@ -467,7 +562,8 @@ function AgentConversationBody({
             startFollowLoop()
           }
         }
-        applyScrollState(element.scrollHeight - element.scrollTop - element.clientHeight)
+        // 跟随时不亮「回到最新」按钮：它本来就在底部，亮一下再灭只会闪。
+        if (!stickToBottomRef.current) applyScrollState(element.scrollHeight - element.scrollTop - element.clientHeight)
       })
     }
     const observer = new ResizeObserver(schedule)
@@ -488,27 +584,31 @@ function AgentConversationBody({
     setFollowBottom(true)
     setShowScrollButton(false)
     stickToBottom()
+    // 新消息落下后末尾布局还要重排一次（回显气泡换成真实消息、本轮产出开始长），同样先稳定在底部。
+    startStabilize()
   }, [lastUserMessageId])
 
   useEffect(() => {
     return () => {
-      if (scrollLockRef.current !== null) clearTimeout(scrollLockRef.current)
       if (metaRevealTimerRef.current !== null) clearTimeout(metaRevealTimerRef.current)
       if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current)
       if (followFrameRef.current !== null) window.cancelAnimationFrame(followFrameRef.current)
       if (followRafRef.current !== null) window.cancelAnimationFrame(followRafRef.current)
+      if (stabilizeRafRef.current !== null) window.cancelAnimationFrame(stabilizeRafRef.current)
     }
   }, [])
 
   const handleScroll = () => {
     const viewport = scrollRef.current
     if (!viewport) return
+    // 稳定期里 scrollTop 只由稳定循环写：行高实测造成的夹取不算用户在翻看历史。
+    if (stabilizeRafRef.current !== null) return
     // 先同步判一次「用户自己往上滚」，不能等下一帧：跟随循环是逐帧写 scrollTop 的，
     // 到下一帧读到的只会是它刚写回去的底部位置。工具运行中内容还在长高时更是如此——
     // 高度一直在变，下面那套「高度没变才算用户的手」永远走不到，于是拖滚动条怎么滚都被吸回去。
-    // 判据：当前位置比我们写过的落点明显靠上，并且还留着离底距离
+    // 判据：当前位置比我们写过的落点靠上（哪怕只有半像素，慢慢拖滚动条也算），并且还留着离底距离
     // （内容变矮被夹取时落点正好贴底，不会在这里被误判成用户在滚）。
-    if (stickToBottomRef.current && scrollLockRef.current === null && viewport.scrollTop < lastWrittenScrollTopRef.current - 2) {
+    if (stickToBottomRef.current && viewport.scrollTop < lastWrittenScrollTopRef.current - 0.5) {
       const fromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
       if (fromBottom > 8) {
         cancelFollowLoop()
@@ -521,7 +621,7 @@ function AgentConversationBody({
     scrollFrameRef.current = window.requestAnimationFrame(() => {
       scrollFrameRef.current = null
       const element = scrollRef.current
-      if (!element || scrollLockRef.current !== null) return
+      if (!element) return
       // 缓动跟随正在自己写 scrollTop：这些滚动事件不改跟随意图。
       if (followRafRef.current !== null) return
       // 自己刚写到这里的滚动（含浏览器滚动锚定的补偿）不算用户离开底部：
@@ -544,28 +644,20 @@ function AgentConversationBody({
     })
   }
 
-  // 平滑滚动期间会连续触发 onScroll；短暂锁住跟随与按钮状态，避免点完又闪回来。
+  /**
+   * 「回到最新」/ 重新吸附：不用浏览器平滑滚动。
+   * 平滑滚动是个独立的写者：它带着一个旧落点自己动画，途中长出来的工具卡会把它顶偏，
+   * 动画结束后还可能把位置拉回旧底部——看起来就是「点了吸附又被顶上去，然后不吸附了」。
+   * 统一交给逐帧缓动后只有一个写者，且每帧重算目标，长高的内容也能被一起追上。
+   */
   const scrollToBottom = () => {
-    const element = scrollRef.current
-    if (!element) return
+    if (!scrollRef.current) return
     setShowScrollButton(false)
-    // 点「回到最新」就是明确要求贴底：先把意图落下来，解锁时按这个意图校准。
+    // 点「回到最新」就是明确要求贴底：先落意图，缓动循环会把它带到底部。
     setFollowBottom(true)
-    if (scrollLockRef.current !== null) clearTimeout(scrollLockRef.current)
-    scrollLockRef.current = setTimeout(() => {
-      scrollLockRef.current = null
-      const current = scrollRef.current
-      if (!current) return
-      // 滚动途中可能有新内容把落点顶偏，也可能还没滚完：补到最新，保证点完就真的在底部。
-      if (stickToBottomRef.current) current.scrollTop = current.scrollHeight
-      const fromBottom = current.scrollHeight - current.scrollTop - current.clientHeight
-      setFollowBottom(fromBottom < 48)
-      // 已经贴底：把这次落点记成自动滚动，避免解锁瞬间的滚动事件把它当成用户离开。
-      autoScrollTopRef.current = stickToBottomRef.current ? current.scrollTop : null
-      lastWrittenScrollTopRef.current = current.scrollTop
-      applyScrollState(fromBottom)
-    }, 450)
-    element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
+    // 手动回到底部就走缓动，不需要再叠一层稳定期（两个循环会抢同一帧的 scrollTop）。
+    stopStabilize()
+    startFollowLoop()
   }
 
   // 吸底锁的反向控制：每次渲染刷新控制器，点锁时用到的就是最新的滚动状态。
@@ -573,16 +665,14 @@ function AgentConversationBody({
     if (!followControllerRef) return
     followControllerRef.current = {
       setPinnedToBottom: (pinned) => {
-        // 重新吸附复用「回到最新」的平滑滚动与落点校准。
+        // 重新吸附复用「回到最新」的缓动跟随与落点校准。
         if (pinned) {
           scrollToBottom()
           return
         }
-        // 解锁只改意图、不动阅读位置；顺手清掉可能在跑的贴底校准，否则它 450ms 后会把锁重新按回去。
-        if (scrollLockRef.current !== null) {
-          clearTimeout(scrollLockRef.current)
-          scrollLockRef.current = null
-        }
+        // 解锁只改意图、不动阅读位置；顺手停掉可能在跑的贴底缓动与稳定期。
+        stopStabilize()
+        cancelFollowLoop()
         autoScrollTopRef.current = null
         setFollowBottom(false)
       },
@@ -595,6 +685,7 @@ function AgentConversationBody({
   /** 时间线定位：滚到某一轮的用户消息；进入视口后才扫一次光提示落点。 */
   const scrollToTurn = useCallback((messageId: string) => {
     // 虚拟列表里目标行可能还没挂载：先按 index 滚过去，再逐帧等它出现。
+    stopStabilize()
     setFollowBottom(false)
     const index = blockIndexOfMessageRef.current(messageId)
     if (index >= 0) virtualizerRef.current?.scrollToIndex(index, { align: 'start' })
@@ -651,7 +742,7 @@ function AgentConversationBody({
     if (trackingAnchor && turnFailureByAnchor.has(trackingAnchor)) failedMessageIds.add(message.id)
   }
 
-  const blocks: ReactNode[] = []
+  const blocks: AgentConversationBlock[] = []
   // update_plan 只作为输入框上方的计划条展示，不进对话流；计数与工具分组一并排除。
   const visibleMessages = detail.messages
     .filter((message) => !(message.role === 'tool' && message.tool?.name === 'update_plan'))
@@ -669,20 +760,20 @@ function AgentConversationBody({
   const renderedFailureAnchors = new Set<string>()
   // 改动卡片同理：系统提示切断的多段会在同一轮重复收尾，同一轮只挂一次。
   const renderedChangeAnchors = new Set<string>()
-  const renderTurnFailure = (anchorId: string | null): ReactNode => {
+  const renderTurnFailure = (anchorId: string | null): AgentConversationBlock | null => {
     if (!anchorId || renderedFailureAnchors.has(anchorId)) return null
     const hit = turnFailureByAnchor.get(anchorId)
     if (!hit) return null
     renderedFailureAnchors.add(anchorId)
-    return <TurnFailureBlock key={`failure-${anchorId}`} failure={hit.failure} durationMs={hit.durationMs} />
+    return { key: `failure-${anchorId}`, estimate: 160, node: <TurnFailureBlock failure={hit.failure} durationMs={hit.durationMs} /> }
   }
   /** 该轮跑完后列出它改过的文件（整轮只出一张大卡片）；没有改动就没有这块。 */
-  const renderTurnChanges = (anchorId: string | null): ReactNode => {
+  const renderTurnChanges = (anchorId: string | null): AgentConversationBlock | null => {
     if (!anchorId || renderedChangeAnchors.has(anchorId)) return null
     const files = turnChangesByAnchor.get(anchorId)
     if (!files || files.length === 0) return null
     renderedChangeAnchors.add(anchorId)
-    return <AgentTurnChangesCard key={`changes-${anchorId}`} files={files} onOpen={onOpenChangesOverview} expanded={changesOverviewOpen} />
+    return { key: `changes-${anchorId}`, estimate: 132, node: <AgentTurnChangesCard files={files} onOpen={onOpenChangesOverview} expanded={changesOverviewOpen} /> }
   }
   // 一个用户轮内的助手产出合并成一段：思考与工具按工作过程分段折叠，正文直接渲染。
   // 一轮被系统提示（停滞提醒、压缩摘要）切成多段时，每段都带上这一轮的耗时：
@@ -695,24 +786,27 @@ function AgentConversationBody({
     const segmentDurationMs = segmentStartAt !== null && endedAt !== null && endedAt > segmentStartAt ? endedAt - segmentStartAt : null
     if (segment.length > 0) {
       const isTrailing = segment[segment.length - 1].id === trailingVisibleId
-      blocks.push(
-        <AgentTurnSegment
-          key={`turn-${segment[0].id}`}
-          messages={segment}
-          components={components}
-          projectPath={projectPath}
-          previewRootRef={scrollRef}
-          trailing={isTrailing}
-          live={isTrailing && runActive && !approvalPending}
-          running={isTrailing && runActive}
-          streamTool={isTrailing ? streamToolInfo : null}
-          meta={meta}
-          segmentDurationMs={segmentDurationMs}
-          showTurnTotal={turnEnd && turnSegmentCount > 0}
-          pinnedToBottom={followBottom}
-          forceMeta={anchorId !== null && anchorId === locatedMessageId}
-        />,
-      )
+      blocks.push({
+        key: `turn-${segment[0].id}`,
+        estimate: estimateTurnSegmentHeight(segment),
+        node: (
+          <AgentTurnSegment
+            messages={segment}
+            components={components}
+            projectPath={projectPath}
+            previewRootRef={scrollRef}
+            trailing={isTrailing}
+            live={isTrailing && runActive && !approvalPending}
+            running={isTrailing && runActive}
+            streamTool={isTrailing ? streamToolInfo : null}
+            meta={meta}
+            segmentDurationMs={segmentDurationMs}
+            showTurnTotal={turnEnd && turnSegmentCount > 0}
+            pinnedToBottom={followBottom}
+            forceMeta={anchorId !== null && anchorId === locatedMessageId}
+          />
+        ),
+      })
       turnSegmentCount += 1
     }
     if (segmentStartAt !== null && endedAt !== null && endedAt > segmentStartAt) segmentStartAt = endedAt
@@ -752,17 +846,20 @@ function AgentConversationBody({
         turnSegmentCount = 0
       }
       segmentStartAt = message.at
-      blocks.push(
-        <AgentUserMessage
-          key={message.id}
-          message={message as unknown as AgentUiMessage}
-          pending={message.id === pendingMessageId}
-          onEdit={onEditUserMessage}
-          onOpenAttachmentFile={onOpenAttachmentFile as ((file: AgentUiFileAttachment) => void) | undefined}
-          renderContextNotes={(item) => (item.contextNotes?.length ? item.contextNotes.map((note) => <AgentContextNoteChip key={note.id} note={note as unknown as LocalAgentContextNote} onOpen={onOpenContextNote} />) : null)}
-          forceMeta={message.id === locatedMessageId}
-        />,
-      )
+      blocks.push({
+        key: message.id,
+        estimate: estimateUserMessageHeight(message.content),
+        node: (
+          <AgentUserMessage
+            message={message as unknown as AgentUiMessage}
+            pending={message.id === pendingMessageId}
+            onEdit={onEditUserMessage}
+            onOpenAttachmentFile={onOpenAttachmentFile as ((file: AgentUiFileAttachment) => void) | undefined}
+            renderContextNotes={(item) => (item.contextNotes?.length ? item.contextNotes.map((note) => <AgentContextNoteChip key={note.id} note={note as unknown as LocalAgentContextNote} onOpen={onOpenContextNote} />) : null)}
+            forceMeta={message.id === locatedMessageId}
+          />
+        ),
+      })
       continue
     }
     if (message.role === 'system') {
@@ -774,7 +871,7 @@ function AgentConversationBody({
       segment = []
       // 这一轮还会继续（后面还有本轮的产出）：下一块从这里起算。
       if (!endsTurn) segmentStartAt = message.at
-      blocks.push(<CompressDivider key={message.id} message={message} components={components} previewRootRef={scrollRef} />)
+      blocks.push({ key: message.id, estimate: 112, node: <CompressDivider message={message} components={components} previewRootRef={scrollRef} /> })
       continue
     }
     segment.push(message)
@@ -786,15 +883,16 @@ function AgentConversationBody({
   const virtualRows = useVirtualRows({
     scrollRef,
     items: blocks,
-    getItemKey: (block, index) => (isValidElement(block) && block.key !== null ? String(block.key) : `block-${index}`),
-    estimateSize: () => 220,
+    getItemKey: (block) => block.key,
+    // 首屏按块类型与正文长度估算：估算离真实太远时，打开会话会先落在会话中段再被拖下去。
+    estimateSize: (block) => block.estimate,
     gap: 20,
     // 滚动由这里的跟随/锚定统一写：关掉虚拟器自带的行高变化补偿，
     // 否则折叠收起的那几帧两个写者抢 scrollTop，正文就会跳。
     adjustScrollOnItemResize: false,
   })
   virtualizerRef.current = virtualRows.virtualizer
-  blockIndexOfMessageRef.current = (messageId) => blocks.findIndex((block) => isValidElement(block) && String(block.key) === messageId)
+  blockIndexOfMessageRef.current = (messageId) => blocks.findIndex((block) => block.key === messageId)
 
   return (
     <AgentUiProvider services={agentUiServices}>
@@ -810,6 +908,7 @@ function AgentConversationBody({
             // 按住滑块或点在轨道上的那一瞬仍会被逐帧跟随拽走，手感就是“被吸着”。
             if (event.clientX - element.getBoundingClientRect().left < element.clientWidth) return
             if (element.scrollHeight - element.clientHeight < 8) return
+            stopStabilize()
             cancelFollowLoop()
             autoScrollTopRef.current = null
             setFollowBottom(false)
@@ -818,14 +917,26 @@ function AgentConversationBody({
             // 用户向上滚就是主动离开底部：立刻生效，否则流式输出的下一次跟随会把他顶回底部。
             // 内容不满一屏时（scrollTop 已经是 0）滚轮不会移动，这时不该退出跟随。
             if (event.deltaY >= 0 || (scrollRef.current?.scrollTop ?? 0) <= 0) return
+            stopStabilize()
+            cancelFollowLoop()
+            autoScrollTopRef.current = null
+            setFollowBottom(false)
+          }}
+          onKeyDown={(event) => {
+            // 键盘上翻同理：缓动跟随每帧写 scrollTop，等 scroll 事件送到时位置已经被写回底部了。
+            if (event.key !== 'ArrowUp' && event.key !== 'PageUp' && event.key !== 'Home') return
+            if ((scrollRef.current?.scrollTop ?? 0) <= 0) return
+            stopStabilize()
             cancelFollowLoop()
             autoScrollTopRef.current = null
             setFollowBottom(false)
           }}
           className="scrollbar-quiet min-h-0 flex-1 overflow-y-auto px-6 py-6 [overflow-anchor:none] [overscroll-behavior:contain] [scrollbar-gutter:stable_both-edges]"
         >
-          <div ref={contentRef} className="mx-auto w-full max-w-[780px]">
-            <VirtualRows state={virtualRows} renderItem={(block) => block} />
+          {/* 只留最外层这一条滚动条：会话内容里所有子滚动区（工具卡、思考块、代码块、表格、折叠内的独立滚动）
+              都跟着流式输出实时变高，再给它们画滚动条就只剩闪烁。滚轮/触控板照旧能滚。 */}
+          <div ref={contentRef} className="agent-silent-scroll mx-auto w-full max-w-[780px]">
+            <VirtualRows state={virtualRows} renderItem={(block) => block.node} />
             {status === 'failed' && !latestFailureInline && detail.summary.error ? (
               <div className="mt-5">
                 <TurnFailureBlock

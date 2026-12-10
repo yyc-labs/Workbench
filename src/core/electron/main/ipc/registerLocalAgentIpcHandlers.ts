@@ -1,11 +1,14 @@
 import { ipcMain } from 'electron'
 import type { LocalAgentCommandRule } from '../../../shared/localAgent/commandRules'
-import type { LocalAgentConfig, LocalAgentImportSource, LocalAgentStartRunRequest, LocalAgentSteerInput } from '../../../shared/localAgent/types'
+import type { LocalAgentConfig, LocalAgentImportSource, LocalAgentPendingSendSnapshot, LocalAgentStartRunRequest, LocalAgentSteerInput } from '../../../shared/localAgent/types'
 import { IPC } from '../ipc'
+import { clearPendingSendSnapshot, reportPendingSendSnapshot } from '../local-agent/pending-send-mirror'
 import type { RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
 export function registerLocalAgentIpcHandlers(deps: RegisterIpcHandlersDependencies): void {
   const service = deps.localAgentService
+  // 已经挂过 destroyed 清理的窗口：每次上报都挂一遍 once 会积出成堆监听器。
+  const trackedSenders = new Set<number>()
   ipcMain.handle(IPC.LOCAL_AGENT_GET_CONFIG, () => service.getConfig())
   ipcMain.handle(IPC.LOCAL_AGENT_SAVE_CONFIG, (_event, config: LocalAgentConfig) => service.saveConfig(config))
   ipcMain.handle(IPC.LOCAL_AGENT_IMPORT_MODELS, (_event, source: LocalAgentImportSource) => service.importModels(source))
@@ -31,6 +34,24 @@ export function registerLocalAgentIpcHandlers(deps: RegisterIpcHandlersDependenc
   ipcMain.handle(IPC.LOCAL_AGENT_LIST_QUEUED, (_event, projectId: string) => service.listQueued(projectId))
   ipcMain.handle(IPC.LOCAL_AGENT_REMOVE_QUEUED, (_event, projectId: string, runId: string) => service.removeQueued(projectId, runId))
   ipcMain.handle(IPC.LOCAL_AGENT_PROMOTE_QUEUED, (_event, projectId: string, runId: string) => service.promoteQueued(projectId, runId))
+  /**
+   * 桌面窗口上报「待发送队列」快照：只做只读镜像，聚合结果同步给已配对的手机。
+   * 不建 run、不写盘、不改队列——电脑上的排队语义一点没变。
+   */
+  ipcMain.handle(IPC.LOCAL_AGENT_REPORT_PENDING_SEND, (event, snapshot: LocalAgentPendingSendSnapshot) => {
+    const senderId = event.sender.id
+    if (!trackedSenders.has(senderId)) {
+      trackedSenders.add(senderId)
+      event.sender.once('destroyed', () => {
+        trackedSenders.delete(senderId)
+        const changed = clearPendingSendSnapshot(senderId)
+        if (changed.length > 0) deps.remoteGatewayService.notifyPendingSendQueue(changed)
+      })
+    }
+    const changed = reportPendingSendSnapshot(senderId, Array.isArray(snapshot) ? snapshot : [])
+    if (changed.length > 0) deps.remoteGatewayService.notifyPendingSendQueue(changed)
+    return true
+  })
   ipcMain.handle(IPC.LOCAL_AGENT_LIST_COMMAND_RULES, (_event, projectId: string) => service.listCommandRules(projectId))
   ipcMain.handle(IPC.LOCAL_AGENT_ADD_COMMAND_RULES, (_event, projectId: string, rules: LocalAgentCommandRule[]) => service.addCommandRules(projectId, rules))
   ipcMain.handle(IPC.LOCAL_AGENT_REMOVE_COMMAND_RULE, (_event, projectId: string, pattern: string) => service.removeCommandRule(projectId, pattern))

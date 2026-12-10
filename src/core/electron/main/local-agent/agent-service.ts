@@ -1437,6 +1437,21 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     return await repository.readSubagentTranscript(filePath)
   }
 
+  /**
+   * 排队项的原始 prompt（只读透出）：手机「立即发送」把它交给既有的 steer 通道插进当前这一轮，
+   * 与桌面输入卡里的「立即发送」是同一条路。没拿到快照（已派发/已撤回）就返回 null。
+   * 带图片/文件/上下文备注的排队项也返回 null：插话只送文本会丢掉这些内容，而那条排队项随后会被撤回，
+   * 所以按桌面的规矩——带附件只能排队。
+   */
+  async function readQueuedPrompt(projectId: string, runId: string): Promise<string | null> {
+    await ensureReady()
+    const snapshot = await repository.readQueuedRequest(projectId, runId).catch(() => null)
+    const request = snapshot?.request
+    if (!request) return null
+    if ((request.attachments?.length ?? 0) > 0 || (request.files?.length ?? 0) > 0 || (request.contextNotes?.length ?? 0) > 0) return null
+    return request.prompt || null
+  }
+
   /** 项目命令规则（`.yworkbench/local-agent/command-rules.json`）：列表/追加/删除，均按 projectId 定位项目。 */
   function listCommandRules(projectId: string): { rules: LocalAgentCommandRule[]; file: string } {
     const projectPath = projectPathFor(projectId)
@@ -1488,6 +1503,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     listQueued: (projectId: string) => [...(queueIndex.get(projectId) ?? [])],
     removeQueued,
     promoteQueued,
+    readQueuedPrompt,
     listCommandRules,
     addCommandRules,
     removeCommandRule,

@@ -26,7 +26,7 @@ export interface GuestShortcutRelayMessage {
   altKey?: boolean
 }
 
-/** 宿主关心的应用内快捷键：浏览器面板 / 终端集合面板开合。 */
+/** 宿主关心的应用内快捷键：浏览器面板 / 终端集合面板开合，以及面板全屏。 */
 const HOST_SHORTCUT_KEYS = new Set(['b', 'j', '`'])
 
 export interface GuestGestureRelay {
@@ -108,13 +108,19 @@ export function installGuestGestureRelay(relay: GuestGestureRelay): void {
 
   // 访客页面拥有键盘焦点时宿主收不到 keydown：只转发应用级键位，Shift/Alt 原样透传，
   // 由宿主按用户配置的加速键匹配。网页自己已处理（defaultPrevented）的按键不接管。
+  // 两个例外：F11（面板全屏，不带 Ctrl/Cmd）与 Esc（退出「只看网页」全屏）。
   window.addEventListener('keydown', (event) => {
     if (event.defaultPrevented) return
-    if (!(event.ctrlKey || event.metaKey)) return
+    if (event.key === 'Escape') {
+      relay.sendShortcut({ key: 'escape' })
+      return
+    }
+    const isFullscreenKey = event.key === 'F11'
+    if (!isFullscreenKey && !(event.ctrlKey || event.metaKey)) return
     const isBackquote = event.code === 'Backquote'
-    if (!isBackquote && !HOST_SHORTCUT_KEYS.has(event.key.toLowerCase())) return
+    if (!isFullscreenKey && !isBackquote && !HOST_SHORTCUT_KEYS.has(event.key.toLowerCase())) return
     relay.sendShortcut({
-      key: isBackquote ? '`' : event.key.toLowerCase(),
+      key: isFullscreenKey ? 'f11' : isBackquote ? '`' : event.key.toLowerCase(),
       code: event.code,
       shiftKey: event.shiftKey,
       altKey: event.altKey,

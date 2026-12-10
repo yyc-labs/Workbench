@@ -38,6 +38,7 @@ import { AgentsWorkspaceSidebar } from '../agents/AgentsWorkspaceSidebar'
 import { isOpenRequirementStatus } from '../requirements/requirementPage.utils'
 import { SessionProjectContextMenu, type SessionProjectContextTarget } from '../sessions/SessionProjectContextMenu'
 import type { AgentApprovalPreset } from './AgentApprovalMode'
+import { joinAgentQueue, splitQueueByThread } from './agentQueue'
 import { AgentBrowserPill } from './AgentBrowserPill'
 import { AgentCapabilitiesDialog } from './AgentCapabilitiesDialog'
 import { AgentChangesDialog } from './AgentChangesDialog'
@@ -135,6 +136,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const cancelRun = useAppStore((s) => s.cancelLocalAgentRun)
   const steerRun = useAppStore((s) => s.steerLocalAgentRun)
   const pendingMessages = useAppStore((s) => s.localAgentPendingMessages)
+  const queueByProjectId = useAppStore((s) => s.localAgentQueueByProjectId)
   const enqueueMessage = useAppStore((s) => s.enqueueLocalAgentMessage)
   const removeQueuedMessage = useAppStore((s) => s.removeLocalAgentQueuedMessage)
   const updateQueuedMessage = useAppStore((s) => s.updateLocalAgentQueuedMessage)
@@ -320,6 +322,18 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   }, [activeProjectIdForStorage, activeThreadIdForStorage, latestRunId])
   const pendingKey = activeThread ? localAgentPendingKey(activeThread.projectId, activeThread.threadId) : null
   const queuedMessages = pendingKey ? (pendingMessages[pendingKey] ?? EMPTY_QUEUED_MESSAGES) : EMPTY_QUEUED_MESSAGES
+  /**
+   * 输入卡（运行中的那张大卡片）上的排队条数：本会话在主进程队列里的条数
+   * + 本窗口待发送的条数（两者都属于这个会话，别的会话的不算进来）。
+   */
+  const queuedCountInThread = useMemo(() => {
+    const pendingInThread = queuedMessages.length
+    if (!activeThread) return pendingInThread
+    const projectId = activeThread.projectId
+    const projectRuns = fixedProjectId ? perProjectRuns : allProjectRuns
+    const entries = joinAgentQueue(queueByProjectId[projectId], projectRuns)
+    return pendingInThread + splitQueueByThread(entries, activeThread.threadId).mine.length
+  }, [activeThread, allProjectRuns, fixedProjectId, perProjectRuns, queueByProjectId, queuedMessages.length])
 
   // 压缩进行中在对话流末尾插入一条待定分隔行：摘要增量流式展示，完成后由落盘消息接管。
   const compressPendingMessage = useMemo<LocalAgentMessage | null>(() => {
@@ -1206,6 +1220,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         onOpenContextNote={handleOpenContextNote}
         onRemoveContextNote={(id) => setContextNotes((previous) => previous.filter((note) => note.id !== id))}
         runMeta={runMeta}
+        queuedCount={queuedCountInThread}
         spendLabel={sessionSpendLabel || null}
         pinnedToBottom={pinnedToBottom}
         onTogglePinnedToBottom={toggleConversationPinnedToBottom}

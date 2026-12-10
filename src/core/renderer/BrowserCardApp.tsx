@@ -3,7 +3,9 @@ import { resolveTheme } from './app/windowTitle'
 import { BrowserPanel } from './components/browser-panel/BrowserPanel'
 import { useBrowserCardResetGesture } from './components/browser-panel/useBrowserCardResetGesture'
 import { useI18n } from './i18n'
+import { dispatchHostShortcut } from './lib/appHostShortcut'
 import { subscribeBrowserPanelStorage, writeBrowserCardBounds } from './lib/browserPanelStorage'
+import { installWheelAxisScroll } from './lib/wheelAxisScroll'
 import { useAppStore } from './stores/appStore'
 
 /**
@@ -43,6 +45,10 @@ function BrowserCardBootstrap() {
     document.documentElement.lang = locale
   }, [locale])
 
+  // 卡片窗是独立入口，不挂 AppGlobalEffects：滚轮轴向适配（纵向滚轮量转成横向滚动）
+  // 要在这里自己装一份，否则标签条用鼠标滚轮滚不动，只能靠触控板横扫。
+  useEffect(() => installWheelAxisScroll(), [])
+
   return null
 }
 
@@ -63,6 +69,10 @@ function BrowserCardEvents({ onCardState }: { onCardState: (open: boolean) => vo
       }
     })
     const disposeCard = window.electronAPI.onBrowserPanelCardState(({ open }) => onCardState(open))
+    // 访客页回传的应用级快捷键（例如全屏的 F11）：卡片窗不挂 AppGlobalEffects，要自己派人。
+    const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey }))
+    // 窗口真实全屏状态（卡片窗的「全屏查看」就是本窗口进系统全屏）：只镜像到本窗 store。
+    const disposeFullscreen = window.electronAPI.onWindowFullscreenState(({ isFullscreen }) => store().syncBrowserPanelFullscreen(isFullscreen))
     // 窗口移动/缩放后的矩形落 localStorage（主窗口销毁时这里仍能把位置记住）。
     const disposeCardBounds = window.electronAPI.onBrowserPanelCardBounds((bounds) => writeBrowserCardBounds(bounds))
     // 与应用内面板共享 localStorage：标签/分组/最近访问在另一个窗口改动后重新读入。
@@ -73,6 +83,8 @@ function BrowserCardEvents({ onCardState }: { onCardState: (open: boolean) => vo
       disposeRemoved()
       disposeAnnotation()
       disposeCard()
+      disposeShortcut()
+      disposeFullscreen()
       disposeCardBounds()
       disposeStorage()
     }

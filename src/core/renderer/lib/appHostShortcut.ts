@@ -1,6 +1,6 @@
 export type HostShortcutMessage = {
   type: 'preview:host-shortcut'
-  /** 小写主键，例如 `b` / `j` / `` ` ``。 */
+  /** 小写主键，例如 `b` / `j` / `` ` `` / `f11`。 */
   key: string
   /** 物理键位（如 `Backquote`）：带符号的键在不同键盘布局下 `key` 会变，兜底用 code 判定。 */
   code?: string

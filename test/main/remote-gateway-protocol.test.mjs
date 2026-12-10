@@ -132,6 +132,11 @@ test('rename and queue methods are scoped, mutating and strictly parsed', () => 
     assert.equal(schema.safeParse({ projectId: 'p', runId: 'r', extra: 1 }).success, false)
     assert.equal(schema.safeParse({ projectId: 'p' }).success, false)
   }
+
+  // 队列项可以带原始 prompt（手机「立即发送」靠它走已有的 agent.steer），但仍是严格对象。
+  assert.equal(protocol.queueItemSchema.safeParse({ runId: 'r', prompt: '看下这个报错' }).success, true)
+  assert.equal(protocol.queueItemSchema.safeParse({ runId: 'r', prompt: null }).success, true)
+  assert.equal(protocol.queueItemSchema.safeParse({ runId: 'r', unknownField: 1 }).success, false)
 })
 
 test('model dto never carries credentials', () => {

@@ -50,3 +50,14 @@ test('全部没有会话时顺序原样返回', () => {
     ['a', 'b', 'c'],
   )
 })
+
+test('运行中的会话不会把项目选择器顶来顶去', () => {
+  const projects = [project('a'), project('b')]
+  // a 项目有一条会话正在跑（开跑时间 200），状态事件把 updatedAt 顶到了 999，
+  // 但 b 项目最后一轮是 500 结束的，所以 b 仍然在前。
+  const threads = [{ ...thread('a', 999), status: 'running', activeRunStartedAt: 200 }, thread('b', 500)]
+  assert.deepEqual(
+    orderProjectsByLastSession(projects, threads).map((item) => item.id),
+    ['b', 'a'],
+  )
+})

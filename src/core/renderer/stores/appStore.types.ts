@@ -259,6 +259,10 @@ export interface AppState {
   browserPanelVisible: boolean
   /** 顶层浏览器卡片窗是否打开：打开时应用内面板让位，关闭后按 restoreVisible/原状态恢复。 */
   browserPanelCardOpen: boolean
+  /** 面板是否「全屏查看」中：承载它的窗口进了系统全屏，面板铺满窗口只留自己的头部。 */
+  browserPanelFullscreen: boolean
+  /** 「只看网页」：在全屏之上再隐去面板头部/工具栏，整屏只剩网页（浏览器 F11 那种纯净感）。 */
+  browserPanelImmersive: boolean
   browserPanelTabs: BrowserPanelTab[]
   browserPanelActiveTabId: string | null
   browserPanelHistory: string[]
@@ -298,6 +302,12 @@ export interface AppState {
   applyBrowserPanelAgentActivity: (activity: { tabId: string; threadId?: string }) => void
   toggleBrowserPanel: () => void
   setBrowserPanelVisible: (visible: boolean) => void
+  /** 意图：把承载面板的窗口切到系统全屏（真实状态由窗口事件回填）。 */
+  setBrowserPanelFullscreen: (fullscreen: boolean) => void
+  /** 主进程推来的窗口真实全屏状态：只镜像，不再回打 IPC；退出全屏同时清掉无头部态。 */
+  syncBrowserPanelFullscreen: (fullscreen: boolean) => void
+  /** 「只看网页」开关（纯渲染层状态），只在全屏时生效。 */
+  setBrowserPanelImmersive: (immersive: boolean) => void
   /** 卡片窗开关（主进程广播）：打开时收应用内面板，关闭时按参数/原状态恢复。 */
   applyBrowserPanelCardState: (event: { open: boolean; restoreVisible?: boolean }) => void
   /** 另一个窗口改了标签/分组/最近访问（localStorage 共享）：重新读入本窗口 store。 */

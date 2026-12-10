@@ -219,3 +219,17 @@
       -30% 0;
   }
 }
+
+/* 会话里的滚动容器（工作过程折叠、思考块、工具卡输出、代码块/表格等，桌面端同源定义在 styles/parts/app-shell.css）：
+   这些块的高度跟着流式输出一直变，滑块长度跟着跳、整条还会反复显隐。
+   这里把「自身 + 所有子滚动区」的滚动条都关掉，只留最外层对话区那一条；
+   手指/滚轮滚动照旧，限高与滚动位置都不受影响。 */
+.agent-silent-scroll,
+.agent-silent-scroll * {
+  scrollbar-width: none;
+}
+
+.agent-silent-scroll::-webkit-scrollbar,
+.agent-silent-scroll *::-webkit-scrollbar {
+  display: none;
+}

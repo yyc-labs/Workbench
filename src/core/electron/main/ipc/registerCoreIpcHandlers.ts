@@ -16,6 +16,7 @@ import { readLocalImageAsDataUrl } from '../local-image-service'
 import { openExternalUrlWithBrowserPreflight } from '../shell/browser-preflight'
 import { openFolder, openVsCode } from '../shell/openers'
 import { applyNativeThemeSource, applyWindowBackground } from '../window/createWindow'
+import { isWindowFullscreen, setWindowFullscreen } from '../window/windowFullscreen'
 import { applyWindowsUserEnvToCurrentProcess, writeWindowsUserEnv } from '../windows-env'
 import { getBootDistro, type RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
@@ -332,6 +333,19 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
 
   ipcMain.handle(IPC.WINDOW_IS_MAXIMIZED, (event) => {
     return resolveSenderWindow(event)?.isMaximized() ?? false
+  })
+
+  // 内置浏览器「全屏查看」：全屏的是承载面板的窗口（主窗口 / 顶层卡片窗），
+  // 真实状态由 windowFullscreen 桥推回渲染层，这里的返回值只是当下的即时快照。
+  ipcMain.handle(IPC.WINDOW_FULLSCREEN_SET, (event, fullscreen: unknown) => {
+    const currentWindow = resolveSenderWindow(event)
+    if (!currentWindow) return false
+    return setWindowFullscreen(currentWindow, fullscreen === true)
+  })
+
+  ipcMain.handle(IPC.WINDOW_IS_FULLSCREEN, (event) => {
+    const currentWindow = resolveSenderWindow(event)
+    return currentWindow ? isWindowFullscreen(currentWindow) : false
   })
 
   // 自定义标题栏改用页面内拖拽（draw 区不派发 hover/pointer 事件），所以由渲染层

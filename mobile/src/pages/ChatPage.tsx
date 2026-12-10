@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
+import { AgentQueuedIndicator } from 'workbench-agent-ui'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { PlanChip, PlanSheet } from '../components/AgentPlan'
 import { Conversation } from '../components/Conversation'
-import { ArrowLeftIcon, ChevronDownIcon, CpuIcon, LayersIcon, MoreIcon, RefreshIcon, SendIcon, StopIcon } from '../components/icons'
+import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, CpuIcon, LockIcon, MoreIcon, RefreshIcon, SendIcon, StopIcon } from '../components/icons'
 import { ModelSheet, resolveModelLabel } from '../components/ModelSheet'
 import { PullToRefresh } from '../components/PullToRefresh'
 import { QueueSheet } from '../components/QueueSheet'
@@ -12,7 +13,11 @@ import { StopRunSheet } from '../components/StopRunSheet'
 import { Sheet } from '../components/Sheet'
 import { formatSpend, isActiveStatus, statusLabel } from '../lib/format'
 import { latestPlan, planProgress } from '../lib/agentPlan'
+import { queueItemsOfOtherThreads, queueItemsOfThread } from '../lib/queueCounts'
 import { useAppStore } from '../state/appStore'
+
+/** 离底多少像素算「已经在最新一条上」：只给亚像素和滚动条舍入留位，不再当作「还算贴底」的宽限。 */
+const AT_BOTTOM_GAP = 8
 
 export function ChatPage() {
   const navigate = useNavigate()
@@ -48,8 +53,30 @@ export function ChatPage() {
   // 想立刻影响正在跑的这一轮就切到「插话」。
   const [sendMode, setSendMode] = useState<'queue' | 'steer'>('queue')
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  // 贴底才跟随新内容；用户往上翻（例如展开某条思考）时不再被自动拉回底部。
+  // 贴底才跟随新内容；用户往上一翻就让出，不再用「离底 120px 以内还算贴底」这种门槛去吞掉小幅上滚。
   const stickToBottomRef = useRef(true)
+  // 同一份意图也进 state：工作过程折叠跑完要不要自动收起要读它，否则会把用户正在看的内容抽走。
+  const [followBottom, setFollowBottom] = useState(true)
+  /** 我们自己写进去的落点：滚动事件还停在这里（或更靠下），就不是用户的手。 */
+  const writtenScrollTopRef = useRef(0)
+  /** 改变「跟随底部」意图的唯一入口：ref（同步判定用）与渲染态一起翻转，值没变时不重渲染。 */
+  const applyFollow = useCallback((next: boolean) => {
+    if (stickToBottomRef.current === next) return
+    stickToBottomRef.current = next
+    setFollowBottom(next)
+  }, [])
+  /** 吸附开关：吸附中 → 解锁停住当前位置；已解锁 → 回到底部并重新吸附。 */
+  const toggleFollow = useCallback(() => {
+    const element = scrollRef.current
+    if (stickToBottomRef.current) {
+      applyFollow(false)
+      return
+    }
+    applyFollow(true)
+    if (!element) return
+    element.scrollTop = element.scrollHeight
+    writtenScrollTopRef.current = element.scrollTop
+  }, [applyFollow])
 
   const thread = threads.find((item) => item.projectId === projectId && item.id === threadId)
   const project = projects.find((item) => item.id === projectId)
@@ -65,11 +92,39 @@ export function ChatPage() {
     const element = scrollRef.current
     if (!element) return
     const handleScroll = () => {
-      stickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120
+      const distance = element.scrollHeight - element.scrollTop - element.clientHeight
+      // 真的在最新一条上（含内容变矮被夹到底）：重新跟着走。AT_BOTTOM_GAP 只给亚像素与舍入留位。
+      if (distance <= AT_BOTTOM_GAP) {
+        writtenScrollTopRef.current = element.scrollTop
+        applyFollow(true)
+        return
+      }
+      // 位置比我们自己写过的落点靠上 = 用户自己往上翻了：立刻交出跟随，不必等离开一大截。
+      if (element.scrollTop < writtenScrollTopRef.current - 0.5) applyFollow(false)
+    }
+    // 手指一拖 / 滚轮一动就交还用户：等 scroll 事件送到时，下一段流式增量已经把位置写回底部了。
+    // 只在真的离开底部时才让出：指尖放在消息上引起的微小位移不能把跟随关掉。
+    const release = () => {
+      if (element.scrollHeight - element.scrollTop - element.clientHeight > AT_BOTTOM_GAP) applyFollow(false)
     }
     element.addEventListener('scroll', handleScroll, { passive: true })
-    return () => element.removeEventListener('scroll', handleScroll)
-  }, [])
+    element.addEventListener('touchmove', release, { passive: true })
+    element.addEventListener('wheel', release, { passive: true })
+    return () => {
+      element.removeEventListener('scroll', handleScroll)
+      element.removeEventListener('touchmove', release)
+      element.removeEventListener('wheel', release)
+    }
+  }, [applyFollow])
+
+  // 换会话就重新贴底：上一段会话里翻到半路的位置不该锁死新会话的跟随。
+  useEffect(() => {
+    applyFollow(true)
+    const element = scrollRef.current
+    if (!element) return
+    element.scrollTop = element.scrollHeight
+    writtenScrollTopRef.current = element.scrollTop
+  }, [applyFollow, threadId])
 
   const threadRunIds = useMemo(() => {
     const ids = new Set(messages.map((message) => message.runId))
@@ -95,7 +150,9 @@ export function ChatPage() {
   useEffect(() => {
     const element = scrollRef.current
     if (!element || !stickToBottomRef.current) return
-    element.scrollTo({ top: element.scrollHeight })
+    element.scrollTop = element.scrollHeight
+    // 记下这次的落点：写入后紧跟的 scroll 事件属于我们自己，不能被当成用户往上翻。
+    writtenScrollTopRef.current = element.scrollTop
   }, [messages.length, streamedLength, approvals.length])
 
   const threadApprovals = approvals.filter((approval) => approval.context?.threadId === threadId || (approval.context?.runId ? threadRunIds.has(approval.context.runId) : false))
@@ -105,10 +162,21 @@ export function ChatPage() {
   // 执行计划（`update_plan`）只从本会话消息里现算：离线回放缓存正文时也照样看得到。
   const plan = useMemo(() => latestPlan(messages), [messages])
   const planStats = useMemo(() => (plan ? planProgress(plan) : null), [plan])
-  // 队列是项目级榜单，这里只拿「本会话排队的」，用来在输入卡里提示还要等几条。
-  const queuedForThread = useMemo(() => queueItems.filter((item) => item.threadId === threadId), [queueItems, threadId])
+  // 队列是项目级榜单，这里只拿「本会话排队的」，用来在输入卡上方列出还要等哪几条。
+  const queuedForThread = useMemo(() => queueItemsOfThread(queueItems, threadId), [queueItems, threadId])
+  // 别的会话的排队项不在当前对话里铺开，只折叠成一行入口：排队信息不跟到无关会话里。
+  const queuedForOtherThreads = useMemo(() => queueItemsOfOtherThreads(queueItems, threadId), [queueItems, threadId])
   // 当前活跃 run 本身还在排队（还没被电脑端派发）：这时「停止」应该是撤回，而不是取消一个没开始的 run。
   const activeIsQueued = Boolean(activeRunId) && queueItems.some((item) => item.runId === activeRunId)
+  /**
+   * 本会话排着几条 = 电脑端队列里属于它的 + 电脑窗口里还没进队列的。
+   * 后半部分不在 queueItems 里（那是主进程队列），只能从会话目录的 pendingSendCount 拿，
+   * 否则电脑上排队时手机的大卡片永远是空的。
+   */
+  const desktopPendingQueued = thread?.pendingSendCount ?? 0
+  const queuedInThread = queuedForThread.length + desktopPendingQueued
+  // 输入卡上方只列「还在等」的排队项：活跃的那条已经由运行卡的「排队中 · 撤回」接管，不再重复列一遍。
+  const waitingForThread = activeIsQueued ? queuedForThread.filter((item) => item.runId !== activeRunId) : queuedForThread
 
   // 运行已经结束（或被别处停掉）时收起确认面板，避免对着一个已完成的运行点「停止」。
   useEffect(() => {
@@ -192,7 +260,7 @@ export function ChatPage() {
       {/* 提示与离线说明都交给全局的右上角浮层，不再占用页头下方的布局高度。 */}
       <PullToRefresh className="chat-scroll" scrollRef={scrollRef} onRefresh={refreshThread}>
         {messages.length > 0 ? <div className="day">今天</div> : null}
-        <Conversation messages={messages} deltas={threadDeltas} activeRunId={activeRunId} onOpenFile={openProjectFile} />
+        <Conversation messages={messages} deltas={threadDeltas} activeRunId={activeRunId} onOpenFile={openProjectFile} pinnedToBottom={followBottom} />
         {threadApprovals.map((approval) => (
           <ApprovalCard
             key={approval.id}
@@ -205,6 +273,38 @@ export function ChatPage() {
       </PullToRefresh>
 
       <div className="composer">
+        {/* 输入卡上方的独立信息区：执行计划与本会话排队都在这里，和输入卡之间留出间距，
+            卡里只保留「这一轮的状态 + 输入」。 */}
+        {planStats || waitingForThread.length > 0 || queuedForOtherThreads.length > 0 ? (
+          <div className="composer-above">
+            {planStats ? <PlanChip progress={planStats} active={running} onOpen={() => setPlanOpen(true)} /> : null}
+            {waitingForThread.length > 0 ? (
+              <button type="button" className="queued-panel" onClick={() => setQueueOpen(true)}>
+                <span className="queued-panel-head">
+                  {/* 排队图标即「有排队消息」：本会话排了几条一眼可见。 */}
+                  <AgentQueuedIndicator count={waitingForThread.length} size={12} title={`本会话有 ${waitingForThread.length} 条消息在排队`} />
+                  <b>已排队 {waitingForThread.length} 条</b>
+                  <span className="queued-panel-note">本轮结束后自动开始</span>
+                </span>
+                {/* 排的是哪句话要能直接看到：队列项带着电脑端用这条 prompt 生成的一行标题。 */}
+                {waitingForThread.slice(0, 2).map((item, index) => (
+                  <span key={item.runId} className="queued-panel-item">
+                    <span className="queued-panel-index">{index + 1}</span>
+                    <span className="queued-panel-text">{item.title || '排队中的消息'}</span>
+                  </span>
+                ))}
+                {waitingForThread.length > 2 ? <span className="queued-panel-more">另有 {waitingForThread.length - 2} 条</span> : null}
+              </button>
+            ) : null}
+            {queuedForOtherThreads.length > 0 ? (
+              <button type="button" className="queued-other" onClick={() => setQueueOpen(true)} aria-label={`其他会话 ${queuedForOtherThreads.length} 条排队，点开看队列`}>
+                <AgentQueuedIndicator count={queuedForOtherThreads.length} size={11} showCount />
+                <span className="queued-other-text">其他会话 {queuedForOtherThreads.length} 条</span>
+                <ChevronRightIcon size={12} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {/* 运行状态与输入合成一张卡：状态行在上、输入行在下，停止只出现在状态行里，
             不再和发送按钮挤同一个热区，也不会被通知浮层压住。 */}
         <div className="composer-card">
@@ -212,6 +312,8 @@ export function ChatPage() {
             <div className="run-strip">
               <span className={activeIsQueued ? 'dot dot-warn' : 'dot dot-run pulse'} />
               <span>{activeIsQueued ? '排队中' : '正在运行'}</span>
+              {/* 运行中的大卡片：本会话还有几条排着队（含电脑窗口里待发送的那部分）。 */}
+              {queuedInThread > 0 ? <AgentQueuedIndicator count={queuedInThread} size={11} showCount title={`本会话排队 ${queuedInThread} 条${desktopPendingQueued > 0 ? `，其中 ${desktopPendingQueued} 条在电脑窗口待发送` : ''}`} /> : null}
               {/* 运行中发送方式：排队=进电脑端队列，插话=直接补充到当前这一轮。 */}
               <div className="seg-mode" role="group" aria-label="运行中的发送方式">
                 <button type="button" className={sendMode === 'queue' ? 'on' : undefined} aria-pressed={sendMode === 'queue'} onClick={() => setSendMode('queue')}>
@@ -227,38 +329,26 @@ export function ChatPage() {
               </button>
             </div>
           ) : null}
-          {queuedForThread.length > 0 ? (
-            <div className="run-strip">
-              <span className="dot dot-warn" />
-              <span className="compress-strip-text">已排队 {queuedForThread.length} 条 · 本轮结束后自动开始</span>
-              <button type="button" className="link" onClick={() => setQueueOpen(true)}>
-                查看
-              </button>
-            </div>
-          ) : null}
           {compressText ? (
             <div className="run-strip">
               <span className="dot dot-run pulse" />
               <span className="compress-strip-text">正在压缩上下文{compressText ? ` · ${compressText.split('\n')[0]}` : ''}</span>
             </div>
           ) : null}
-          {modelsLoaded || queueItems.length > 0 || planStats ? (
-            <div className="composer-meta">
+          {/* 模型入口在左、吸附开关在右：吸附中自动跟随新内容；向上翻会自动解锁，点一下回到底部。 */}
+          <div className="composer-meta">
+            {modelsLoaded ? (
               <button type="button" className="model-chip" onClick={() => setModelOpen(true)}>
                 <CpuIcon size={13} />
                 <span className="model-chip-label">{resolveModelLabel(models, selectedModelId, activeModelId)}</span>
                 <ChevronDownIcon size={12} />
               </button>
-              {/* 执行计划与队列都是「当前这一轮的事实」，同排展示：计划是进度，队列是还要等几条。 */}
-              {planStats ? <PlanChip progress={planStats} active={running} onOpen={() => setPlanOpen(true)} /> : null}
-              {queueItems.length > 0 ? (
-                <button type="button" className="chip chip-soft" onClick={() => setQueueOpen(true)}>
-                  <LayersIcon size={12} />
-                  队列 {queueItems.length}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
+            ) : null}
+            <button type="button" className={`stick-chip${followBottom ? ' on' : ''}`} aria-pressed={followBottom} aria-label={followBottom ? '已吸附：新内容自动跟随，点按取消吸附' : '已取消吸附，点按回到底部并重新吸附'} onClick={toggleFollow}>
+              {followBottom ? <LockIcon size={12} /> : <ChevronDownIcon size={12} />}
+              <span>{followBottom ? '吸附' : '回到底部'}</span>
+            </button>
+          </div>
           <div className="field">
             <textarea
               rows={1}

@@ -7,10 +7,14 @@ import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { AGENT_DEMO_ENTRY_VISIBLE } from '../../lib/agentDemo'
 import { projectDisplayName } from '../../lib/projectDisplay'
+import { useAppStore } from '../../stores/appStore'
+import { localAgentThreadKey } from '../../stores/appStore.localAgentSlice'
 import { AgentHistoryList } from '../agent/AgentHistoryList'
+import { countQueuedByThread } from '../agent/agentQueue'
 import { AgentStatusIndicator } from '../agent/AgentStatusIndicator'
 import { localAgentStatusLabelKey } from '../agent/agent.ui'
 import { AgentsSidebarSectionResizer } from './AgentsSidebarSectionResizer'
+import { readAgentsSidebarExpandedProjects, readAgentsSidebarFullThreadProjects, saveAgentsSidebarExpandedProjects, saveAgentsSidebarFullThreadProjects } from './agentsSidebarProjectFold'
 import { AGENTS_SIDEBAR_RECENT_HEIGHT_COMPACT_DEFAULT, AGENTS_SIDEBAR_RECENT_HEIGHT_DEFAULT } from './agentsSidebarRecentHeight'
 import { useAgentsSidebarRecentHeight } from './useAgentsSidebarRecentHeight'
 
@@ -84,35 +88,45 @@ export function AgentsWorkspaceSidebar({
     return map
   }, [threads])
   // 项目行各自展开/收起，可同时展开多个；不是单开互斥的手风琴。
-  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set())
+  // 展开状态落 localStorage：重开窗口 / 切页回来沿用上次展开的项目，不用每次重新点开。
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set(readAgentsSidebarExpandedProjects()))
   const toggleProject = (projectId: string) => {
-    setExpandedProjects((previous) => {
-      const next = new Set(previous)
-      if (next.has(projectId)) next.delete(projectId)
-      else next.add(projectId)
-      return next
-    })
+    const next = new Set(expandedProjects)
+    if (next.has(projectId)) next.delete(projectId)
+    else next.add(projectId)
+    setExpandedProjects(next)
+    saveAgentsSidebarExpandedProjects(next)
   }
-  // 展开项目里「显示全部会话」的项目；默认每个项目只露预览条数。
-  const [fullThreadProjects, setFullThreadProjects] = useState<Set<string>>(() => new Set())
+  // 展开项目里「显示全部会话」的项目；默认每个项目只露预览条数，开合状态同样持久化。
+  const [fullThreadProjects, setFullThreadProjects] = useState<Set<string>>(() => new Set(readAgentsSidebarFullThreadProjects()))
   const toggleFullThreads = (projectId: string) => {
-    setFullThreadProjects((previous) => {
-      const next = new Set(previous)
-      if (next.has(projectId)) next.delete(projectId)
-      else next.add(projectId)
-      return next
-    })
+    const next = new Set(fullThreadProjects)
+    if (next.has(projectId)) next.delete(projectId)
+    else next.add(projectId)
+    setFullThreadProjects(next)
+    saveAgentsSidebarFullThreadProjects(next)
   }
 
   // 与「最近项目」卡片同一口径：按最近打开倒序；默认就平铺全部项目。
   const sortedProjects = useMemo(() => sortProjectsByRecency(projects), [projects])
+  // 排队镜像 + run 摘要 join 出「每个会话排了几条」：会话行上的排队图标靠它定位，
+  // 只点亮真有排队的那个会话，而不是把项目里其他会话的排队也算到当前行上。
+  const queueByProject = useAppStore((s) => s.localAgentQueueByProjectId)
+  const runsByProject = useAppStore((s) => s.localAgentRunsByProjectId)
+  const pendingMessages = useAppStore((s) => s.localAgentPendingMessages)
+  const queuedCountByThread = useMemo(() => countQueuedByThread(queueByProject, runsByProject), [queueByProject, runsByProject])
+  /**
+   * 本会话的排队条数 = 主进程队列（手机 / 另一个窗口发起的排队 run）+ 本窗口待发送队列。
+   * 桌面在运行中再发消息走的是后者（输入卡上方那张队列卡），只算主进程队列就会「明明排了却看不到图标」。
+   */
+  const queuedCountOf = (thread: LocalAgentThreadSummary) => (queuedCountByThread.get(thread.projectId)?.get(thread.id) ?? 0) + (pendingMessages[localAgentThreadKey(thread.projectId, thread.id)]?.length ?? 0)
   const recentThreads = useMemo(() => [...threads].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40), [threads])
   // 「最近对话」区块高度可拖、可持久化；展开态与折叠轨浮层卡片共用同一条偏好记录，
   // 只是没拖过时两者默认高度不同（卡片更矮，优先把空间让给项目列表）。
   const recentResize = useAgentsSidebarRecentHeight({
     defaultHeight: compactRecent ? AGENTS_SIDEBAR_RECENT_HEIGHT_COMPACT_DEFAULT : AGENTS_SIDEBAR_RECENT_HEIGHT_DEFAULT,
   })
-  const recentList = <AgentHistoryList threads={recentThreads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} projectNameOf={projectNameOf} emptyText={t('localAgent.noChats')} onThreadContextMenu={onThreadContextMenu} />
+  const recentList = <AgentHistoryList threads={recentThreads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} projectNameOf={projectNameOf} queuedCountOf={queuedCountOf} emptyText={t('localAgent.noChats')} onThreadContextMenu={onThreadContextMenu} />
 
   return (
     <aside className="flex h-full w-full min-w-0 flex-col bg-[color:var(--color-card)]/30 transition-colors hover:bg-[color:var(--color-card)]/60">
@@ -218,7 +232,7 @@ export function AgentsWorkspaceSidebar({
                             <>
                               {/* 展开全部时仍然限高，超出在组内滚动，避免一个项目把整栏顶穿。 */}
                               <div className={showAllThreads ? 'max-h-[248px] overflow-y-auto' : undefined}>
-                                <AgentHistoryList threads={showAllThreads ? projectThreads : projectThreads.slice(0, PROJECT_THREAD_PREVIEW_LIMIT)} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} compact onThreadContextMenu={onThreadContextMenu} />
+                                <AgentHistoryList threads={showAllThreads ? projectThreads : projectThreads.slice(0, PROJECT_THREAD_PREVIEW_LIMIT)} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} compact queuedCountOf={queuedCountOf} onThreadContextMenu={onThreadContextMenu} />
                               </div>
                               {projectThreads.length > PROJECT_THREAD_PREVIEW_LIMIT ? (
                                 <button
@@ -248,7 +262,7 @@ export function AgentsWorkspaceSidebar({
         <div className="flex min-h-0 flex-1 flex-col px-2 pb-2">
           <div className="shrink-0 px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.recent')}</div>
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <AgentHistoryList threads={threads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} emptyText={t('localAgent.noChats')} onThreadContextMenu={onThreadContextMenu} />
+            <AgentHistoryList threads={threads} selectedThreadId={selectedThreadId} onSelectThread={onOpenThread} queuedCountOf={queuedCountOf} emptyText={t('localAgent.noChats')} onThreadContextMenu={onThreadContextMenu} />
           </div>
         </div>
       )}

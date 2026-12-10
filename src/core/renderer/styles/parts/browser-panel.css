@@ -52,19 +52,68 @@
   background: var(--color-card-solid);
 }
 
+/* 卡片窗头部不走系统拖拽区（-webkit-app-region: drag）：系统拖拽区在卡片窗上
+   命中不稳定，抓手和标签之间的空白时常按下去拖不动。改为由渲染层 useWindowDrag
+   按屏幕坐标移动窗口，命中判定回到 DOM（标签/按钮仍是 data-no-drag，不参与拖动）。 */
 .browser-panel.is-card .browser-panel-header {
   border-radius: 0;
-  -webkit-app-region: drag;
+  cursor: grab;
+  user-select: none;
 }
 
-.browser-panel.is-card .browser-panel-header button,
-.browser-panel.is-card .browser-panel-header input {
-  -webkit-app-region: no-drag;
+.browser-panel.is-card .browser-panel-header:active {
+  cursor: grabbing;
 }
 
-/* 卡片窗的拖动抓手：header 整条已是窗口拖动区，这里提供显式可见的入口。 */
+/* 卡片窗的拖动抓手：与 header 空白处同一套拖动，这里提供显式可见的入口。 */
 .browser-panel.is-card .browser-panel-card-drag {
-  -webkit-app-region: drag;
+  cursor: grab;
+}
+
+/* 全屏查看网页：承载面板的窗口已进系统全屏，面板铺满整个窗口，只留自己的头部与
+   工具栏，让网页吃掉剩下的整块。路由卡片/应用头部本来就被它盖住，不需要让位；
+   四边拉伸命中区（--browser-panel-frame-*）全部归零，原生视图贴满面板 body。 */
+.browser-panel.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  width: auto;
+  height: auto;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--color-card-solid);
+  --browser-panel-frame-top: 0px;
+  --browser-panel-frame-right: 0px;
+  --browser-panel-frame-bottom: 0px;
+  --browser-panel-frame-left: 0px;
+}
+
+.browser-panel.is-fullscreen .browser-panel-header {
+  border-radius: 0;
+}
+
+/* 卡片窗全屏后没有可拖动的意义，抓手也只保留视觉（useWindowDrag 已停用）。 */
+.browser-panel.is-fullscreen .browser-panel-header,
+.browser-panel.is-fullscreen .browser-panel-card-drag {
+  cursor: default;
+}
+
+/* 全屏那一档对内嵌在 Agent 右栏的面板同样成立：rail 只是常规文档流里的一列，
+   全屏时必须整块脱离 rail 排版铺满窗口 —— 否则窗口进了系统全屏，面板还留在右栏里。
+   单独写组合选择器：`.is-embedded` 与 `.is-fullscreen` 优先级相同，只靠文件顺序太脆。 */
+.browser-panel.is-embedded.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: var(--color-card-solid);
+  --browser-panel-frame-top: 0px;
+  --browser-panel-frame-right: 0px;
+  --browser-panel-frame-bottom: 0px;
+  --browser-panel-frame-left: 0px;
 }
 
 .browser-card-window {
@@ -165,6 +214,24 @@
 
 .browser-panel-tab-strip::-webkit-scrollbar {
   display: none;
+}
+
+/* 标签条两端渐隐：滚轮纵向量会被转成横向滚动（lib/wheelAxisScroll），
+   用渐隐告诉用户「这一侧还有标签」，否则超出的标签看起来就是被截断了。
+   mask 值用 black/transparent 关键字（只取 alpha），不参与主题配色。 */
+.browser-panel-tab-strip.is-scroll-start {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, black 18px);
+  mask-image: linear-gradient(to right, transparent 0, black 18px);
+}
+
+.browser-panel-tab-strip.is-scroll-end {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, black calc(100% - 18px), transparent 100%);
+}
+
+.browser-panel-tab-strip.is-scroll-start.is-scroll-end {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, black 18px, black calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, black 18px, black calc(100% - 18px), transparent 100%);
 }
 
 .browser-panel-tab {

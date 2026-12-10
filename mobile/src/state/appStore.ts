@@ -2,6 +2,8 @@ import { type PairingPayload, parsePairingPayload, type RemoteEvent } from 'work
 import { create } from 'zustand'
 import { formatSpend, type RunAnchor, statusLabel } from '../lib/format'
 import { prepareNotifications, showLocalNotice } from '../lib/notifications'
+import { applyQueueCountsToThreads } from '../lib/queueCounts'
+import { orderThreadsByRecency } from '../lib/threadOrder'
 import { createUuid } from '../lib/uuid'
 import { createLocalStore } from '../services/local-store'
 import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, RecentFileEntry, StoreStats } from '../services/local-store/types'
@@ -25,6 +27,10 @@ export type RemoteThread = {
   modelName?: string
   archivedAt?: number | null
   pendingApprovalCount?: number
+  /** 该会话排队中的条数：会话卡片的「有排队消息」图标靠它，0/缺省不显示。 */
+  queuedCount?: number
+  /** 电脑窗口里待发送的条数（还没进主进程队列）：与 queuedCount 一起计入图标，但手机不能操作。 */
+  pendingSendCount?: number
   /** 该会话累计估算花费（电脑端算好下发）：按币种分开，缺省 = 电脑上没配那个币种的价。 */
   spend?: { CNY?: number; USD?: number }
 }
@@ -65,6 +71,11 @@ export type QueueItem = {
   createdAt?: number | null
   title?: string | null
   queuePosition?: number | null
+  /**
+   * 原始 prompt：「立即发送」靠它走已有的 `agent.steer`（与桌面输入卡里的同一个动作）。
+   * 电脑端因长度/帧预算裁掉时不给，这一条也就不会出现「立即发送」入口。
+   */
+  prompt?: string | null
 }
 
 export type ApprovalContextView = {
@@ -276,6 +287,8 @@ type AppState = {
     /** 撤回排队项 / 提前排队项；完成后重拉队列。 */
     removeQueueItem: (projectId: string, runId: string) => Promise<boolean>
     promoteQueueItem: (projectId: string, runId: string) => Promise<boolean>
+    /** 立即发送排队项：插进同会话正在跑的那一轮（agent.steer）再撤回排队项，与桌面同一个动作。 */
+    sendQueuedNow: (projectId: string, runId: string) => Promise<boolean>
     /** 拉电脑侧系统状态（主机名 / 版本 / 运行中 run 数 / 活跃连接）。 */
     loadHostStatus: () => Promise<void>
     /** 拉项目 Git 只读视图。 */
@@ -725,7 +738,12 @@ export const useAppStore = create<AppState>()((set, get) => {
         if (get().status.status !== 'ready') return
         try {
           const result = (await client.request('agent.queue.list', { projectId })) as { projectId: string; items: QueueItem[] }
-          set((state) => ({ queueByProject: { ...state.queueByProject, [projectId]: result.items ?? [] } }))
+          const items = result.items ?? []
+          // 顺手把排队条数写回会话目录：会话卡片上的排队图标不必等下一次整表同步才出现。
+          set((state) => ({
+            queueByProject: { ...state.queueByProject, [projectId]: items },
+            threads: applyQueueCountsToThreads(state.threads, projectId, items),
+          }))
         } catch {
           // 队列只是辅助信息，拿不到不弹错。
         }
@@ -746,6 +764,45 @@ export const useAppStore = create<AppState>()((set, get) => {
       promoteQueueItem: async (projectId: string, runId: string) => {
         try {
           await client.request('agent.queue.promote', { projectId, runId })
+          await get().actions.loadQueue(projectId)
+          return true
+        } catch (error) {
+          set({ notice: error instanceof RemoteCallError && error.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'QUEUE_ACTION_FAILED' })
+          await get().actions.loadQueue(projectId)
+          return false
+        }
+      },
+
+      sendQueuedNow: async (projectId: string, runId: string) => {
+        const item = (get().queueByProject[projectId] ?? []).find((entry) => entry.runId === runId)
+        const prompt = item?.prompt?.trim() ?? ''
+        // 正文没下发（太长 / 帧预算）就拿不到能插话的内容：留在队列里按原顺序跑，不谎报成功。
+        if (!prompt) {
+          set({ notice: 'QUEUE_SEND_NOW_UNAVAILABLE' })
+          return false
+        }
+        // 一步动作要跑两条通道（插话用 agent:send、撤回用 agent:cancel）。缺任何一个就先拒，
+        // 否则会出现「插进去了但撤不回排队项」——本轮结束后同一条再跑一次。
+        const scopes = get().scopes
+        if (!scopes.includes('agent:send') || !scopes.includes('agent:cancel')) {
+          set({ notice: 'PERMISSION_DENIED' })
+          return false
+        }
+        const threadId = item?.threadId ?? get().runThread[runId]
+        const activeRunId = threadId ? get().activeRunByThread[threadId] : undefined
+        if (!activeRunId) {
+          set({ notice: 'QUEUE_SEND_NOW_NO_RUN' })
+          return false
+        }
+        try {
+          // 与桌面「立即发送」同一个动作：先插进当前这一轮（agent.steer），受理后再把排队的这条撤回。
+          // 顺序不能反：先撤回再插话，一旦插话被拒（本轮正在收尾）这条消息就丢了。
+          const steered = (await client.request('agent.steer', { projectId, runId: activeRunId, prompt })) as { ok?: boolean }
+          if (!steered?.ok) {
+            set({ notice: 'QUEUE_SEND_NOW_REJECTED' })
+            return false
+          }
+          await client.request('agent.queue.remove', { projectId, runId })
           await get().actions.loadQueue(projectId)
           return true
         } catch (error) {
@@ -846,17 +903,22 @@ export const useAppStore = create<AppState>()((set, get) => {
           const params = { projectId, prompt, ...(modelId ? { modelId } : {}) }
           const result = (threadId ? await client.request('agent.send', { ...params, threadId }) : await client.request('agent.create', params)) as { runId?: string; threadId?: string }
           if (!result?.runId || !result.threadId) return null
-          const echo: ChatMessage = {
-            id: `local-${createUuid()}`,
-            runId: result.runId,
-            role: 'user',
-            content: prompt,
-            reasoning: null,
-            tool: null,
-            createdAt: Date.now(),
-          }
-          mergeMessages(set, get, result.threadId, [echo])
+          // 排队发送不做乐观回显：这一轮还只在电脑端队列里等，先在正文里落一条用户气泡会看起来
+          // 像已经发出去了（桌面的排队消息同样只排在输入框上方）。手机改由输入卡上方的排队面板
+          // 显示排的是哪几句，等电脑端真正派发时再由 `agent.message` 把这条消息落进正文。
           const queued = options?.queued === true
+          if (!queued) {
+            const echo: ChatMessage = {
+              id: `local-${createUuid()}`,
+              runId: result.runId,
+              role: 'user',
+              content: prompt,
+              reasoning: null,
+              tool: null,
+              createdAt: Date.now(),
+            }
+            mergeMessages(set, get, result.threadId, [echo])
+          }
           const sentAt = Date.now()
           set((state) => ({
             runThread: { ...state.runThread, [result.runId as string]: result.threadId as string },
@@ -1117,8 +1179,13 @@ function remoteThreadToCached(thread: RemoteThread): CachedThread {
   }
 }
 
+/**
+ * 会话目录顺序：最近活跃在前，运行中的会话停在开跑那一刻的位置（基准见 lib/threadOrder）。
+ * 状态事件会不停刷新 updatedAt，直接按它排的话并行的会话会一直互相顶位、列表来回切换；
+ * 等这一轮结束、状态回到终态，才重新按真实更新时间落位。
+ */
 function sortThreads(threads: RemoteThread[]): RemoteThread[] {
-  return [...threads].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+  return orderThreadsByRecency(threads)
 }
 
 function sortApprovals(approvals: ApprovalView[]): ApprovalView[] {
@@ -1286,6 +1353,16 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       set({ pairing: null, status: { status: 'error', errorCode: 'AUTH_FAILED', message: 'Pairing was rejected on the desktop.' } })
       client.disconnect()
       return
+    case 'agent.pending-send': {
+      // 电脑窗口里「待发送」的排队条数：只读展示，不给手机上任何操作入口。
+      const projectId = String(data.projectId ?? '')
+      const threadId = String(data.threadId ?? '')
+      if (!projectId || !threadId) return
+      const raw = Number(data.count ?? 0)
+      const count = Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0
+      set({ threads: updateThread(state.threads, projectId, threadId, (thread) => (thread.pendingSendCount === count ? thread : { ...thread, pendingSendCount: count })) })
+      return
+    }
     case 'agent.status': {
       const projectId = String(data.projectId ?? '')
       const runId = String(data.runId ?? '')
@@ -1299,22 +1376,24 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       // 同一轮的多次状态更新沿用同一个基准，换了一轮才重记：手机上的耗时只增不减，不会跳回 0。
       const previousAnchor = state.runAnchors[threadId]
       const anchor: RunAnchor = previousAnchor && previousAnchor.runId === runId ? previousAnchor : { runId, startedAt: startedAt || now, seenAt: now }
-      // 同一会话可能同时有「正在跑」和「排队中」两条 run：排队那条的状态事件不能把活跃 run 顶掉，
-      // 否则停止按钮会指向还没开始的那条，计时基准也会被重置。
+      // 同一会话可能同时有「正在跑」和「排队中」两条 run：排队的这一条不管收到什么状态（排队、被撤回、
+      // 被「立即发送」插走），都只关它自己的事，不能顶掉或清空正在跑的那一轮——否则停止按钮会指向
+      // 没开始的那条，手机还会以为这一轮已经结束（撤回 / 立即发送都会把排队项送到终态）。
       const currentActiveRunId = state.activeRunByThread[threadId]
-      const queuedBehindActive = status === 'queued' && Boolean(currentActiveRunId) && currentActiveRunId !== runId
+      const sideRunOfThread = Boolean(currentActiveRunId) && currentActiveRunId !== runId
       setThreadMapping(runId, threadId)
       set({
         threads: updateThread(state.threads, projectId, threadId, (thread) => ({
           ...thread,
-          status: queuedBehindActive ? thread.status : status,
+          status: sideRunOfThread ? thread.status : status,
           updatedAt: now,
-          lastRunId: runId,
+          // 侧路 run 不动「当前这一轮」的指针：会话页的计时与停止目标都按它走。
+          lastRunId: sideRunOfThread ? thread.lastRunId : runId,
           // 终态清掉：运行卡片消失后不该再残留上一轮的开始时间。
-          activeRunStartedAt: active ? startedAt || (thread.activeRunStartedAt ?? null) : null,
+          activeRunStartedAt: sideRunOfThread ? thread.activeRunStartedAt : active ? startedAt || (thread.activeRunStartedAt ?? null) : null,
         })),
-        activeRunByThread: queuedBehindActive ? state.activeRunByThread : active ? { ...state.activeRunByThread, [threadId]: runId } : omitKey(state.activeRunByThread, threadId),
-        runAnchors: queuedBehindActive ? state.runAnchors : active ? { ...state.runAnchors, [threadId]: anchor } : omitKey(state.runAnchors, threadId),
+        activeRunByThread: sideRunOfThread ? state.activeRunByThread : active ? { ...state.activeRunByThread, [threadId]: runId } : omitKey(state.activeRunByThread, threadId),
+        runAnchors: sideRunOfThread ? state.runAnchors : active ? { ...state.runAnchors, [threadId]: anchor } : omitKey(state.runAnchors, threadId),
         // 终态后这一轮的正文已经由 message 事件落库；残留的流式碎片留在内存里只会变成关不掉的「幽灵打字」。
         ...(TERMINAL_RUN_STATUSES.has(status) ? { deltas: withoutRunDeltas(state.deltas, runId) } : {}),
         // 这一轮已经收尾：压缩提示不该继续挂在顶部。
@@ -1323,6 +1402,9 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       // 队列有变动（这一条刚进排队 / 上一轮结束后队列推进）时才重拉：手机上队列入口的内容就靠它。
       if (status === 'queued' || TERMINAL_RUN_STATUSES.has(status)) void get().actions.loadQueue(projectId)
       if (!TERMINAL_RUN_STATUSES.has(status)) return
+      // 侧路 run（排队项被撤回 / 被「立即发送」插走）从来没真正跑过：不报「本轮结束」，也不弹系统通知，
+      // 否则用户点完「立即发送」会立刻收到一条「已取消」。
+      if (sideRunOfThread) return
       // 收尾「推送」：这一轮结束后把花费一起报出来（手机不连桌面时也算不了钱，所以金额由桌面算好）。
       // 先拉一次摘要拿到最新花费，再弹提示；拉不到就只报状态，不让提示卡掉。
       const title = state.threads.find((thread) => thread.projectId === projectId && thread.id === threadId)?.title ?? ''

@@ -328,6 +328,13 @@ body {
   color: var(--warn);
 }
 
+/* 运行中的大卡片上的「有排队消息」：与列表行同源，灰调不抢眼。 */
+.chip-queue {
+  background: var(--sunken);
+  color: var(--ink-3);
+  gap: 3px;
+}
+
 .chip-danger {
   background: var(--danger-soft);
   color: var(--danger);
@@ -562,6 +569,16 @@ body {
   color: var(--warn);
 }
 
+/* 会话行元信息里的「有排队消息」：图标 + 条数跟在时间后面，失焦时不抢标题的视线。 */
+.thread-sub-queued {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  vertical-align: -1px;
+  color: var(--ink-3);
+}
+
 .thread.thread-older .thread-title {
   font-weight: 500;
   color: var(--ink-2);
@@ -619,6 +636,7 @@ body {
 }
 
 .progress {
+  position: relative;
   height: 3px;
   margin-top: 11px;
   border-radius: 999px;
@@ -626,21 +644,42 @@ body {
   overflow: hidden;
 }
 
+/* 运行中的蓝光：一条两倍宽的重复渐变横条，图案周期正好等于进度条宽度。
+   每轮只平移一个周期，首尾画面完全相同，所以看上去是「一条跑出去、下一条同时进来」，
+   而不是整条走光后停顿一下再从左边重新冒出来；linear 让整轮速度一致，不忽快忽慢。 */
 .progress i {
+  position: absolute;
+  top: 0;
+  left: 0;
   display: block;
-  width: 34%;
+  width: 200%;
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(10, 132, 255, 0.25), var(--primary), rgba(10, 132, 255, 0.25));
-  animation: sweep 2.2s ease-in-out infinite;
+  /* 周期 50%（= 进度条宽度）：0-17% 是带柔和收尾的光带，17-50% 留空，两头都收到全透明，接缝处看不出跳变。 */
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(10, 132, 255, 0) 0%,
+    rgba(10, 132, 255, 0.25) 4.25%,
+    var(--primary) 8.5%,
+    rgba(10, 132, 255, 0.25) 12.75%,
+    rgba(10, 132, 255, 0) 17%,
+    rgba(10, 132, 255, 0) 50%
+  );
+  animation: progress-run 2.4s linear infinite;
 }
 
-@keyframes sweep {
-  0% {
-    transform: translateX(-36%);
+@keyframes progress-run {
+  from {
+    transform: translateX(-50%);
   }
-  100% {
-    transform: translateX(300%);
+  to {
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress i {
+    animation: none;
   }
 }
 
@@ -1443,6 +1482,30 @@ body {
   flex: none;
   padding: 6px 14px calc(14px + env(safe-area-inset-bottom));
   background: linear-gradient(to top, var(--canvas) 62%, transparent);
+}
+
+/* 输入卡上方的独立信息区（执行计划 / 本会话排队）：和输入卡之间靠 padding-bottom 留出间距，
+   输入卡本身只保留「这一轮的状态 + 输入」。 */
+.composer-above {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0 2px 8px;
+}
+
+/* 这一行里的计划 chip 是独立控件：描边胶囊 + surface 底，从输入卡里拿出来后仍然像一个按钮。 */
+.composer-above .chip {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11.5px;
+}
+
+.composer-above .chip:active {
+  background: var(--sunken);
 }
 
 /* 输入卡：运行状态行 + 输入行合成一张面，避免两个卡片堆在底部。 */
@@ -3720,6 +3783,34 @@ body {
   background: var(--sunken);
 }
 
+/* 模型入口右侧的吸附开关：吸附中亮主色（跟随新内容），解锁后变成「回到底部」。
+   margin-left: auto 靠右，不跟模型名字抢宽度；高度对齐模型入口。 */
+.stick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.stick-chip:active {
+  background: var(--sunken);
+}
+
+/* 吸附中：主色淡底 + 主色文字，别用实色填充，输入区里不要抢眼。 */
+.stick-chip.on {
+  border-color: transparent;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
 .model-row {
   display: flex;
   align-items: center;
@@ -3809,6 +3900,111 @@ body {
   color: var(--color-primary-foreground);
 }
 
+/* 本会话的排队消息（输入卡上方）：整块可点开队列面板，所以不再做「卡片 + 查看链接」的嵌套点击区。 */
+.queued-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink-2);
+  text-align: left;
+}
+
+.queued-panel:active {
+  background: var(--sunken);
+}
+
+.queued-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.queued-panel-head b {
+  flex: none;
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.queued-panel-note {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queued-panel-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.queued-panel-index {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--sunken);
+  color: var(--ink-3);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+  text-align: center;
+}
+
+.queued-panel-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queued-panel-more {
+  padding-left: 21px;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+/* 别的会话的排队项：折叠成一行入口，默认不把无关会话的排队铺在当前对话里。 */
+.queued-other {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11px;
+  text-align: left;
+}
+
+.queued-other:active {
+  background: var(--sunken);
+}
+
+.queued-other-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .queue-row {
   display: flex;
   align-items: center;
@@ -3851,6 +4047,12 @@ body {
 .queue-actions {
   display: flex;
   gap: 6px;
+}
+
+/* 「立即发送」是这一行里的主行动，但队列本身不是页面主角：只给柔和浅底 + 主色文字。 */
+.btn-send-now {
+  background: var(--primary-soft);
+  color: var(--primary);
 }
 
 /* ── 执行计划（对应桌面输入框上方的计划条 + 弹出清单） ──────────────── */
@@ -4141,9 +4343,11 @@ body {
   right: 0;
   height: var(--ptr-pull, 0px);
   display: flex;
+  /* 竖排：一行 11px 文字在上、2.5px 进度线在下，尽量不占视觉重量。 */
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 7px;
   overflow: hidden;
   opacity: 0;
   color: var(--ink-3);
@@ -4163,19 +4367,53 @@ body {
   opacity: calc(0.15 + var(--ptr-progress, 0) * 0.85);
 }
 
-/* 箭头跟着进度转半圈，转到 1 就是「松手」的暗示。 */
-.ptr-icon {
-  display: flex;
+/* 进度线：宽度直接跟 --ptr-progress 走，填满就是「松手」。 */
+.ptr-track {
+  width: 46px;
+  height: 2.5px;
   flex: none;
-  transform: rotate(calc(var(--ptr-progress, 0) * 180deg));
-  transition: transform 120ms ease-out;
+  border-radius: 999px;
+  background: var(--line-2);
+  overflow: hidden;
 }
 
-.ptr-icon-done {
+.ptr-fill {
+  display: block;
+  height: 100%;
+  width: calc(var(--ptr-progress, 0) * 100%);
+  border-radius: 999px;
+  background: var(--primary);
+  transition: background-color 160ms ease-out;
+}
+
+.ptr-scroll[data-ptr="ready"] .ptr-label {
+  color: var(--primary);
+}
+
+/* 同步中：进度线切成不确定态（42% 宽来回滑），不假装知道还剩多少。 */
+.ptr-scroll[data-ptr="syncing"] .ptr-fill {
+  width: 42%;
+  animation: ptr-slide 1s ease-in-out infinite;
+}
+
+.ptr-scroll[data-ptr="done"] .ptr-label {
   color: var(--success);
-  transform: none;
+}
+
+.ptr-scroll[data-ptr="done"] .ptr-fill {
+  width: 100%;
+  background: var(--success);
+}
+
+@keyframes ptr-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(240%);
+  }
 }
 
 .no-flex-gap .ptr-indicator > * + * {
-  margin-left: 6px;
+  margin-top: 7px;
 }

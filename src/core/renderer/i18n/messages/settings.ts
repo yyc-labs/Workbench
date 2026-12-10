@@ -770,6 +770,10 @@ export const settingsMessages = {
             title: 'Toggle Browser Panel',
             description: 'On the code page, open or close the built-in browser panel (third column or floating).',
           },
+          browserPanelFullscreen: {
+            title: 'Fullscreen Browser',
+            description: 'F11 takes the browser panel (or the top-level browser card) fullscreen with its own tabs and address bar; Shift+F11 hides the panel header too and leaves only the page; Esc exits either one.',
+          },
           learningSave: {
             title: 'Save Current Note',
             description: 'Save the current Learning Center note when there are unsaved changes.',
@@ -2055,6 +2059,10 @@ export const settingsMessages = {
           browserPanel: {
             title: '开合浏览器面板',
             description: '在代码页打开或收起内置浏览器面板（第三列或悬浮层）。',
+          },
+          browserPanelFullscreen: {
+            title: '全屏看网页',
+            description: 'F11 把浏览器面板（或顶层浏览器卡片窗）切到系统全屏，保留面板自己的标签与地址栏；Shift+F11 连面板头部一起隐去，整屏只剩网页；Esc 退出这两档。',
           },
           learningSave: {
             title: '保存当前笔记',

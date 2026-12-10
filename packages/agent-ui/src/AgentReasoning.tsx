@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useAgentUi } from './services'
 import { STREAM_TAIL_CHARS, STREAM_TAIL_CLASS, STREAM_TAIL_SETTLE_MS } from './streamTail'
 import { useHoverCapability } from './ui/useHoverCapability'
+import { useSettledClip } from './useSettledClip'
 
 /** 鼠标移出这段思考后等这么久再收起，与工作过程折叠保持一致。 */
 const AUTO_COLLAPSE_DELAY_MS = 600
@@ -21,15 +22,12 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
   // 用户手动展开过：触屏没有 hover 态，点开就该留住，不能再靠「指针移出」把它收回去。
   const userOpenedRef = useRef(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const stickToBottomRef = useRef(true)
   /** 指针还停在这段思考里 = 用户正在看，先不收；移出去后重新计时。 */
   const [hovering, setHovering] = useState(false)
   // 触屏（手机/平板）没有 hover：下面所有“移出再收”的逻辑都要让位给用户点击。
   const canHover = useHoverCapability()
   /** 收起期间的固定内容高度：流式文本还在长，盒子边缩边长会看着来回冕。 */
   const [frozenHeight, setFrozenHeight] = useState<number | null>(null)
-  /** 上一次 scroll 处理时的内容高度：用来区分「用户拖滚动条」和「流式文字长高」。 */
-  const lastScrollHeightRef = useRef(0)
   const [tailPhase, setTailPhase] = useState<'active' | 'settling' | 'off'>(streaming ? 'active' : 'off')
   const tailLength = tailPhase === 'off' ? 0 : Math.min(STREAM_TAIL_CHARS, text.length)
   const headText = tailLength > 0 ? text.slice(0, text.length - tailLength) : text
@@ -50,7 +48,6 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
     if (userCollapsedRef.current) return
     if (streaming) {
       setOpen(true)
-      stickToBottomRef.current = true
       return
     }
     // 鼠标还停在这段思考上：等它移出去再重新计时。
@@ -65,39 +62,13 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
     return () => clearTimeout(timer)
   }, [streaming, hovering, canHover])
 
-  // 用户主动上滚要同步解除跟随：等 scroll 事件到了，流式输出的下一帧渲染已经把位置写回底部。
-  useEffect(() => {
-    const element = scrollRef.current
-    if (!element || !open || !streaming) return
-    const release = () => {
-      stickToBottomRef.current = false
-    }
-    const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0) release()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') release()
-    }
-    element.addEventListener('wheel', onWheel, { passive: true })
-    element.addEventListener('touchmove', release, { passive: true })
-    element.addEventListener('keydown', onKeyDown)
-    return () => {
-      element.removeEventListener('wheel', onWheel)
-      element.removeEventListener('touchmove', release)
-      element.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open, streaming])
-
   useEffect(() => {
     if (open) setFrozenHeight(null)
   }, [open])
 
-  // 思考区限高后需要自己吸底：流式期间跟随最新内容，但用户向上翻看时不打扰。
-  useEffect(() => {
-    const element = scrollRef.current
-    if (!element || !open || !streaming || !stickToBottomRef.current) return
-    element.scrollTop = element.scrollHeight
-  }, [text, open, streaming])
+  // 与工作过程折叠同一套：流式中不限高，刚写完也不限高（那样会当场裁掉一大截、把滚动条顶出来），
+  // 只有收起过、又展开回看时才收成小窗。
+  const clipping = useSettledClip({ open, settled: !streaming })
 
   return (
     <div className="min-w-0" onPointerEnter={canHover ? () => setHovering(true) : undefined} onPointerLeave={canHover ? () => setHovering(false) : undefined}>
@@ -131,25 +102,7 @@ export function AgentReasoning({ text, streaming }: AgentReasoningProps) {
         }}
       >
         <div className="min-h-0 overflow-hidden">
-          <div
-            ref={scrollRef}
-            style={frozenHeight !== null ? { height: frozenHeight } : undefined}
-            className="scrollbar-quiet mt-1 ml-1.5 max-h-[min(40vh,240px)] overflow-x-hidden overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
-            onScroll={() => {
-              const element = scrollRef.current
-              if (!element) return
-              const distance = element.scrollHeight - element.scrollTop - element.clientHeight
-              const heightChanged = element.scrollHeight !== lastScrollHeightRef.current
-              lastScrollHeightRef.current = element.scrollHeight
-              // 滚回底部就恢复跟随。
-              if (distance < 48) {
-                stickToBottomRef.current = true
-                return
-              }
-              // 内容高度没变却离开了底部 = 用户自己拖的滚动条；高度在变则由滚轮/触摸同步解除。
-              if (!heightChanged) stickToBottomRef.current = false
-            }}
-          >
+          <div ref={scrollRef} style={frozenHeight !== null ? { height: frozenHeight } : undefined} className={`mt-1 ml-1.5 overflow-x-hidden border-l border-[color:var(--color-border)] pl-3 ${clipping ? 'agent-silent-scroll max-h-[min(40vh,240px)] overflow-y-auto' : ''}`}>
             <p className={`whitespace-pre-wrap break-words text-xs leading-6 text-[color:var(--color-muted-foreground)] ${tailPhase === 'settling' ? 'agent-stream-tail-settling' : ''}`}>
               {headText}
               {tailText ? <span className={STREAM_TAIL_CLASS}>{tailText}</span> : null}

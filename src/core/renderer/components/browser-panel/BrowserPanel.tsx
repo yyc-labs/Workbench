@@ -1,8 +1,10 @@
-import { ArrowLeft, ArrowRight, Globe, GripVertical, Highlighter, Loader2, LocateFixed, PanelRight, PictureInPicture2, Plus, RotateCw, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Fullscreen, Globe, GripVertical, Highlighter, Loader2, LocateFixed, Maximize2, Minimize2, PanelRight, PictureInPicture2, Plus, RotateCw, X } from 'lucide-react'
 import { type CSSProperties, Fragment, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { resolveProjectAccentKey } from '../../../shared/types/project'
 import type { BrowserPanelAnnotation } from '../../../shared/browserPanel/annotation'
+import { useWindowDrag } from '../../app/useWindowDrag'
 import { useI18n } from '../../i18n'
+import { APP_HOST_SHORTCUT_EVENT } from '../../lib/appHostShortcut'
 import { annotationToContextNote, requestAgentContextNotes } from '../../lib/browserAnnotationContext'
 import { registerBrowserPanelGestureHandler, setBrowserPanelGuestRect } from '../../lib/browserPanelGuestBridge'
 import {
@@ -16,8 +18,11 @@ import {
   browserTabLabel,
   clampBrowserPanelDockWidth,
   clampBrowserPanelFloatRect,
+  matchesBrowserFullscreenShortcut,
+  matchesBrowserImmersiveShortcut,
   normalizeBrowserUrlInput,
   resizeBrowserPanelFloatRect,
+  resolveBrowserPanelFullscreenLevel,
   shouldCloseBrowserAnnotation,
   stepBrowserPanelGuestDrag,
 } from '../../lib/browserPanelModel'
@@ -40,11 +45,15 @@ import { BrowserPanelGuest } from './BrowserPanelGuest'
  * 三种形态共用一个 DOM 节点：
  * - docked：贴住页面第三列槽位；
  * - floating：悬浮，可拖动标题区、四边拉伸；上边界停在应用窗口头部下方；
- * - embedded：内嵌在 Agent 页右栏的浏览器 tab 里（随 rail 排版，没有悬浮/关闭整个的概念）。
+ * - embedded：内嵌在 Agent 页右栏的浏览器 tab 里（随 rail 排版，不渲染关闭/悬浮/拖宽等面板级控件）。
+ *
+ * 全屏查看（`is-fullscreen`，头部按钮 / F11）与「只看网页」（`is-immersive`，Shift+F11）不属于形态：
+ * 三种宿主都有这两档 —— 全屏的是承载面板的窗口（主窗口或卡片窗），面板改成铺满窗口，
+ * 无头部档再把面板自己的头部/工具栏一起隐去。
  */
 
 export interface BrowserPanelProps {
-  /** 内嵌在 Agent 右栏：随 rail 排版，不渲染关闭/悬浮/拖宽等面板级控件。 */
+  /** 内嵌在 Agent 右栏：随 rail 排版，不渲染关闭/悬浮/拖宽等面板级控件（全屏两档仍有）。 */
   embedded?: boolean
   /** 顶层卡片窗（独立置顶 BrowserWindow）：铺满窗口、无面板级拖动/缩放，关闭 = 收起窗口。 */
   detached?: boolean
@@ -73,6 +82,12 @@ const ZERO_RECT = { x: 0, y: 0, width: 0, height: 0 }
 const EMPTY_ANNOTATIONS: BrowserPanelAnnotation[] = []
 /** 压在内置浏览器之上的应用浮层（DOM 浮层永远盖不过原生视图，相交时视图让位）。 */
 const BROWSER_PANEL_OVERLAY_SELECTOR = '.app-route-card, [data-app-route-card-extension], [role="menu"], [role="listbox"], [role="dialog"]'
+/**
+ * 全屏时的让位名单：面板铺满整个窗口，页面级浮层（路由操作卡、文件快捷卡）本来就压在
+ * 面板下面，用户也点不到它们，再让位只会把整屏网页变成空白。只保留真正盖在最上层的
+ * 菜单/弹窗：它们是 body 级 portal，全屏时也得能看得见。
+ */
+const BROWSER_PANEL_FULLSCREEN_OVERLAY_SELECTOR = '[role="menu"], [role="listbox"], [role="dialog"]'
 
 type DragState = { pointerX: number; pointerY: number; startRect: BrowserPanelRect; frameId: number }
 
@@ -164,6 +179,21 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   const { t } = useI18n()
   // 宿主标记：内嵌在 rail 时由 rail 版式发布，卡片窗是独立顶层宿主。
   const viewHost = detached ? 'card' : embedded ? 'rail' : 'panel'
+  // 面板全屏（状态来自主进程的窗口事件）：全屏时卡片窗拖动、悬浮拖动与拉伸都要停用，
+  // 面板也会改成铺满窗口的布局。
+  const fullscreen = useAppStore((s) => s.browserPanelFullscreen)
+  const immersive = useAppStore((s) => s.browserPanelImmersive)
+  const setFullscreen = useAppStore((s) => s.setBrowserPanelFullscreen)
+  const setImmersive = useAppStore((s) => s.setBrowserPanelImmersive)
+  // 三档：off 普通面板 / chrome 窗口全屏（保留头部）/ immersive 全屏且只剩网页。
+  // 三个宿主（悬浮/停靠、Agent 右 rail、卡片窗）都能进这两档：全屏的全是承载面板的窗口。
+  const fullscreenLevel = resolveBrowserPanelFullscreenLevel(fullscreen, immersive)
+  const activeFullscreen = fullscreenLevel !== 'off'
+  const activeImmersive = fullscreenLevel === 'immersive'
+  // 卡片窗没有系统标题栏：header 兼作窗口拖动区。这里走渲染层拖动（按屏幕坐标移动
+  // 窗口），不用 -webkit-app-region：系统拖拽区在卡片窗上命中不稳定，抓手/空白处
+  // 时常按下去拖不动。标签、按钮等 data-no-drag 目标照常可点。
+  const cardWindowDrag = useWindowDrag({ enabled: detached && !activeFullscreen, ignoreSelector: '[data-no-drag="true"]', doubleClickMaximize: false })
   const tabs = useAppStore((s) => s.browserPanelTabs)
   const activeTabId = useAppStore((s) => s.browserPanelActiveTabId)
   const history = useAppStore((s) => s.browserPanelHistory)
@@ -205,6 +235,9 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   const [stripFitsAll, setStripFitsAll] = useState(false)
   const stripRef = useRef<HTMLDivElement | null>(null)
   const measureRef = useRef<HTMLDivElement | null>(null)
+  // 标签条两端渐隐：滚轮纵向量在这里被转成横向滚动（lib/wheelAxisScroll），
+  // 用渐隐告诉用户「两侧还有标签」，否则标签条看起来就是被截断了。
+  const [stripEdges, setStripEdges] = useState({ start: false, end: false })
   // 右键胶囊的关闭全部标签卡片：第一下只改文案，第二下才真正关闭。
   const [groupMenu, setGroupMenu] = useState<{ group: BrowserPanelGroup; label: string; x: number; y: number } | null>(null)
   const [groupMenuArmed, setGroupMenuArmed] = useState(false)
@@ -428,7 +461,8 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
       if (lastTabId) void window.electronAPI.setBrowserPanelViewBounds({ tabId: lastTabId, rect: ZERO_RECT, visible: false, host: viewHost }).catch(() => undefined)
     }
     schedulePublish()
-  }, [hidden, viewTabId, schedulePublish, mode, dockWidth, dockRect?.x, dockRect?.y, dockRect?.width, dockRect?.height, floatRect.x, floatRect.y, floatRect.width, floatRect.height])
+    // activeFullscreen：进/出全屏时面板盒子从槽位/悬浮矩形变成整窗，立即重出一次 bounds，不等 ResizeObserver。
+  }, [activeFullscreen, hidden, viewTabId, schedulePublish, mode, dockWidth, dockRect?.x, dockRect?.y, dockRect?.width, dockRect?.height, floatRect.x, floatRect.y, floatRect.width, floatRect.height])
 
   // 失败后重试/重新导航会把状态切回 loading：重新出版一次，把主进程刚隐藏的视图放回来。
   const activeStatus = activeState?.status
@@ -447,7 +481,7 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
       if (panel && body) {
         const a = body.getBoundingClientRect()
         if (a.width > 1 && a.height > 1) {
-          for (const overlay of document.querySelectorAll(BROWSER_PANEL_OVERLAY_SELECTOR)) {
+          for (const overlay of document.querySelectorAll(activeFullscreen ? BROWSER_PANEL_FULLSCREEN_OVERLAY_SELECTOR : BROWSER_PANEL_OVERLAY_SELECTOR)) {
             if (panel.contains(overlay)) continue
             const b = overlay.getBoundingClientRect()
             if (b.width <= 1 || b.height <= 1) continue
@@ -478,7 +512,7 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
       window.removeEventListener('resize', check)
       window.clearInterval(timer)
     }
-  }, [schedulePublish, visible])
+  }, [activeFullscreen, schedulePublish, visible])
 
   // 尺寸/布局变化（侧栏折叠、槽位调整、窗口缩放）也重发一次；位置变化由几何依赖覆盖。
   // ResizeObserver 在布局之后、绘制之前触发：这里直接出版（不再等下一帧 rAF），
@@ -502,6 +536,8 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
     registerBrowserPanelGestureHandler((tabId, message) => {
       const state = useAppStore.getState()
       if (!visibleRef.current || state.browserPanelActiveTabId !== tabId) return false
+      // 全屏时面板铺满窗口：Ctrl/Cmd+右键拖动没有意义，直接吃掉，别把全屏面板拖去屏外/触发面导航。
+      if (useAppStore.getState().browserPanelFullscreen) return true
       const gesture = { ...message, type: 'preview:mouse-gesture' } as PreviewMouseGestureMessage
       const step = stepBrowserPanelGuestDrag(guestDragRef.current, gesture, floatRectRef.current, readBrowserPanelViewport(), modeRef.current)
       guestDragRef.current = step.drag
@@ -538,6 +574,143 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   const republishAfterRetry = useCallback(() => {
     window.requestAnimationFrame(() => publishBoundsNow())
   }, [publishBoundsNow])
+
+  // ── 全屏查看：「带头部全屏」与「只看网页（无头部全屏）」两档共用窗口全屏 ──
+  /**
+   * 全屏是不是本宿主开的。同一窗口里会同时挂载两份面板（全局层 + Agent 右 rail），
+   * 收起/卸载不能随手把别人的全屏收掉 —— 只有开它的那份宿主负责收尾。
+   */
+  const fullscreenOwnerRef = useRef(false)
+  const enterChromeFullscreen = useCallback(() => {
+    const state = useAppStore.getState()
+    fullscreenOwnerRef.current = true
+    state.setBrowserPanelImmersive(false)
+    if (!state.browserPanelFullscreen) setFullscreen(true)
+  }, [setFullscreen])
+
+  /** 「只看网页」切换：没全屏就先进全屏，已经无头部就退回普通面板。 */
+  const toggleImmersive = useCallback(() => {
+    const state = useAppStore.getState()
+    if (state.browserPanelImmersive) {
+      fullscreenOwnerRef.current = false
+      state.setBrowserPanelImmersive(false)
+      // 无头部是全屏的一层：退出这一档直接回到普通面板（浏览器里 Esc 就是这个语义）。
+      setFullscreen(false)
+      return
+    }
+    // 空白标签没有页面可看：无头部后就只能对着空屏，根本没地方输入地址，直接不许进。
+    const activeUrl = state.browserPanelTabs.find((tab) => tab.id === state.browserPanelActiveTabId)?.url
+    if (!activeUrl) return
+    fullscreenOwnerRef.current = true
+    if (!state.browserPanelFullscreen) setFullscreen(true)
+    state.setBrowserPanelImmersive(true)
+  }, [setFullscreen])
+
+  /** 退出任何一档全屏：窗口回普通大小，头部自然回来。 */
+  const exitFullscreen = useCallback(() => {
+    const state = useAppStore.getState()
+    fullscreenOwnerRef.current = false
+    state.setBrowserPanelImmersive(false)
+    if (state.browserPanelFullscreen) setFullscreen(false)
+  }, [setFullscreen])
+
+  // 挂载时对齐一次真实窗口状态：renderer 重载 / HMR 后 store 是新的，而窗口可能还在全屏里，
+  // 只靠事件会错过那次切换，面板就会带着“假全屏”状态丢掉铺满布局。
+  // 三个宿主（悬浮/停靠、Agent 右 rail、卡片窗）都要对：窗口全屏只有本面板会触发，
+  // rail 版漏掉一次对齐，就会出现「窗口已全屏、面板还在右栏」且再点全屏按钮没反应。
+  useEffect(() => {
+    void window.electronAPI
+      .isWindowFullscreen()
+      .then((isFullscreen) => useAppStore.getState().syncBrowserPanelFullscreen(isFullscreen))
+      .catch(() => undefined)
+  }, [])
+
+  /**
+   * 键盘入口（悬浮/停靠、Agent 右 rail、卡片窗都适用）：
+   * - F11 / ⌃⌘F：带头部全屏开合；已经在全屏（含无头部）时按它就是退出；
+   * - Shift+F11 / ⌃⌘⇧F：直接进「只看网页」，再按一次退回普通布局；
+   * - Esc：退出任何一档全屏。
+   * 访客页（网页本体）拥有键盘焦点时拿不到宿主 keydown，这三个键由访客预加载回传后
+   * 走 `app:host-shortcut`；两条路共用同一套匹配函数。
+   */
+  useEffect(() => {
+    if (!visible) return
+    /** 三条快捷键的统一处理：返回值只用于宿主 keydown 判定要不要 preventDefault。 */
+    const applyShortcut = (input: { key: string; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; altKey?: boolean }): boolean => {
+      const state = useAppStore.getState()
+      if (matchesBrowserImmersiveShortcut(input)) {
+        toggleImmersive()
+        return true
+      }
+      if (matchesBrowserFullscreenShortcut(input)) {
+        // 已经全屏（含无头部）时 F11 就是“退出全屏”，不再一层层往下退，和浏览器手感一致。
+        if (state.browserPanelFullscreen) exitFullscreen()
+        else enterChromeFullscreen()
+        return true
+      }
+      if (input.key.toLowerCase() === 'escape') {
+        if (!state.browserPanelFullscreen) return false
+        exitFullscreen()
+        return true
+      }
+      return false
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat) return
+      // 地址栏/输入框里的 Esc 是「放弃编辑」，页内标注的 Esc 归页面自己，都不抢。
+      if (event.key === 'Escape') {
+        const target = event.target as HTMLElement | null
+        if (target?.closest('input, textarea, [contenteditable="true"]')) return
+        if (useAppStore.getState().browserPanelAnnotatingTabId) return
+      }
+      if (!applyShortcut(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    const onHostShortcut = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string; shiftKey?: boolean; altKey?: boolean }>).detail
+      if (!detail?.key) return
+      // 访客只回传主键与 Shift/Alt（F11/Esc 都不带 Ctrl），所以不能像开合键那样补 ctrlKey。
+      applyShortcut({ key: detail.key, shiftKey: Boolean(detail.shiftKey), altKey: Boolean(detail.altKey) })
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener(APP_HOST_SHORTCUT_EVENT, onHostShortcut)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener(APP_HOST_SHORTCUT_EVENT, onHostShortcut)
+    }
+  }, [enterChromeFullscreen, exitFullscreen, toggleImmersive, visible])
+
+  // 「只看网页」时面板头部/工具栏不渲染：靠它们打开的 DOM 浮层（标注列表、分组菜单）
+  // 这时既点不到也看不见（DOM 永远在原生视图下面），进无头部时直接收掉。
+  useEffect(() => {
+    if (!activeImmersive) return
+    setAnnotationTray(null)
+    setGroupMenu(null)
+  }, [activeImmersive])
+
+  // 面板收起 / 切到卡片窗 / 本宿主被压制（rail 切走 tab、下架）时退出全屏（连同无头部态）。
+  // 只收自己开的那一份：同窗口里另一份面板的全屏不受影响。
+  useEffect(() => {
+    if (visible) return
+    if (!fullscreenOwnerRef.current) return
+    const state = useAppStore.getState()
+    fullscreenOwnerRef.current = false
+    if (state.browserPanelImmersive) state.setBrowserPanelImmersive(false)
+    if (state.browserPanelFullscreen) setFullscreen(false)
+  }, [setFullscreen, visible])
+
+  // 宿主卸载（rail 切走 tab、卡片窗销毁、窗口关闭）时把窗口从全屏里放出来。
+  useEffect(() => {
+    return () => {
+      if (!fullscreenOwnerRef.current) return
+      const state = useAppStore.getState()
+      fullscreenOwnerRef.current = false
+      if (state.browserPanelImmersive) state.setBrowserPanelImmersive(false)
+      if (state.browserPanelFullscreen) setFullscreen(false)
+    }
+  }, [setFullscreen])
 
   const submitAddress = useCallback(() => {
     // 地址栏也接受本地文件：file://、Windows 盘符路径与 UNC 路径都直接打开。
@@ -633,6 +806,37 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
     setStripFitsAll((current) => (current === fits ? current : fits))
   }, [])
 
+  /** 重算「两端还有没有内容」：滚轮横向滚到哪儿决定哪一侧渐隐。 */
+  const syncStripEdges = useCallback(() => {
+    const strip = stripRef.current
+    if (!strip) return
+    const max = strip.scrollWidth - strip.clientWidth
+    const start = strip.scrollLeft > 1
+    const end = max > 1 && strip.scrollLeft < max - 1
+    setStripEdges((current) => (current.start === start && current.end === end ? current : { start, end }))
+  }, [])
+
+  useLayoutEffect(() => {
+    const strip = stripRef.current
+    if (!strip) return
+    const sync = () => syncStripEdges()
+    sync()
+    // 滚动位置、容器宽度、标签增删都会改变两端渐隐的得失。
+    strip.addEventListener('scroll', sync, { passive: true })
+    window.addEventListener('resize', sync)
+    const resizeObserver = new ResizeObserver(sync)
+    resizeObserver.observe(strip)
+    const mutationObserver = new MutationObserver(sync)
+    mutationObserver.observe(strip, { childList: true, subtree: true, characterData: true })
+    return () => {
+      strip.removeEventListener('scroll', sync)
+      window.removeEventListener('resize', sync)
+      resizeObserver.disconnect()
+      mutationObserver.disconnect()
+    }
+    // 无头部全屏会真的不渲染 tab 条，退出后元素是新的：用 activeImmersive 把监听重新绑上去。
+  }, [activeImmersive, syncStripEdges, visible])
+
   useLayoutEffect(() => {
     if (!groupedTabs) {
       setStripFitsAll(false)
@@ -647,7 +851,7 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
       observer.disconnect()
       window.removeEventListener('resize', remeasureStrip)
     }
-  }, [groupSections, groupedTabs, remeasureStrip, visible])
+  }, [activeImmersive, groupSections, groupedTabs, remeasureStrip, visible])
 
   const handleGroupCapsuleClick = (id: BrowserPanelGroup, expanded: boolean) => {
     // 用户手动切分组/展开标签 = 接管浏览器：退出「聚焦」跟随。
@@ -806,7 +1010,7 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
       }
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [activeGroupId, activeTabId, groupedTabs, stripFitsAll, tabsKey, visible])
+  }, [activeGroupId, activeImmersive, activeTabId, groupedTabs, stripFitsAll, tabsKey, visible])
 
   const renderTabItem = (tab: BrowserPanelTab) => {
     const isActive = tab.id === activeTab?.id
@@ -857,7 +1061,8 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   // ── 悬浮拖动：固定手柄或标题区空白处按下即进入自由拖动，按视口钳制（由调用方 model 保证）。 ──
   const startFloatDrag = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
-      if (mode !== 'floating' || event.button !== 0) return
+      // 全屏时面板铺满窗口，拖动没有意义（也不应该把全屏面板拖到屏外）。
+      if (mode !== 'floating' || fullscreen || event.button !== 0) return
       event.preventDefault()
       ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
       const state: DragState = { pointerX: event.clientX, pointerY: event.clientY, startRect: floatRect, frameId: 0 }
@@ -887,7 +1092,7 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
     },
-    [applyLiveFloatRect, floatRect, mode],
+    [applyLiveFloatRect, floatRect, fullscreen, mode],
   )
 
   const handleHeaderPointerDown = useCallback(
@@ -967,22 +1172,31 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
 
   // 层级走 CSS（`.browser-panel` 的 z-index）：面板压在页面内容之上，但恒在应用 chrome 之下。
   // 内嵌在 rail 时随排版走；卡片窗铺满自己的窗口，都不用 fixed 几何。
-  const panelStyle: CSSProperties | undefined =
-    embedded || detached
+  // 全屏时几何必须走内联：拖动/resize 会直接把 left/top/width/height 写进 DOM，
+  // 内联样式优先级高于 `.is-fullscreen{inset:0}`，不清掉就会把全屏面板顶偏。
+  // 内嵌在 rail 的面板也一样：全屏那一档要脱离 rail 那一列，铺满整个窗口。
+  const fullscreenPanelStyle: CSSProperties = { left: 0, top: 0, width: '100%', height: '100%' }
+  const panelStyle: CSSProperties | undefined = embedded
+    ? activeFullscreen
+      ? fullscreenPanelStyle
+      : undefined
+    : detached
       ? undefined
-      : mode === 'docked' && dockRect
-        ? {
-            left: dockRect.x,
-            top: dockRect.y,
-            width: dockWidth,
-            height: dockRect.height,
-          }
-        : {
-            left: floatRect.x,
-            top: floatRect.y,
-            width: floatRect.width,
-            height: floatRect.height,
-          }
+      : activeFullscreen
+        ? fullscreenPanelStyle
+        : mode === 'docked' && dockRect
+          ? {
+              left: dockRect.x,
+              top: dockRect.y,
+              width: dockWidth,
+              height: dockRect.height,
+            }
+          : {
+              left: floatRect.x,
+              top: floatRect.y,
+              width: floatRect.width,
+              height: floatRect.height,
+            }
 
   const newTabButton = (
     <button type="button" className="browser-panel-icon-btn browser-panel-new-tab shrink-0" onClick={openTabInCurrentGroup} title={t('codeWorkspace.browserPanelNewTab')} aria-label={t('codeWorkspace.browserPanelNewTab')}>
@@ -995,156 +1209,181 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   return (
     <div
       ref={panelRef}
-      className={detached ? `browser-panel is-card${visible ? '' : ' is-hidden'}` : embedded ? `browser-panel nodrag is-embedded${visible ? '' : ' is-hidden'}` : `browser-panel surface-card nodrag is-${mode}${mode === 'docked' && dockFlush ? ' is-flush-adjacent' : ''}${visible ? '' : ' is-hidden'}`}
+      className={
+        detached
+          ? `browser-panel is-card${activeFullscreen ? ' is-fullscreen' : ''}${activeImmersive ? ' is-immersive' : ''}${visible ? '' : ' is-hidden'}`
+          : embedded
+            ? `browser-panel nodrag is-embedded${activeFullscreen ? ' is-fullscreen' : ''}${activeImmersive ? ' is-immersive' : ''}${visible ? '' : ' is-hidden'}`
+            : `browser-panel surface-card nodrag ${activeFullscreen ? 'is-fullscreen' : `is-${mode}${mode === 'docked' && dockFlush ? ' is-flush-adjacent' : ''}`}${activeImmersive ? ' is-immersive' : ''}${visible ? '' : ' is-hidden'}`
+      }
       style={panelStyle}
       aria-hidden={!visible}
     >
-      <div className="browser-panel-header app-chrome" onPointerDown={embedded || detached ? undefined : handleHeaderPointerDown} title={embedded || detached ? undefined : t('codeWorkspace.browserPanelDragHint')}>
-        {detached ? (
-          // 卡片窗：拖动抓手是窗口级 drag 区（真移动 OS 窗口），不是移动面板 DOM。
-          <div className="browser-panel-drag-handle browser-panel-card-drag" title={t('codeWorkspace.browserPanelDragHandle')} aria-hidden="true">
-            <GripVertical className="h-3.5 w-3.5" />
-          </div>
-        ) : !embedded && mode === 'floating' ? (
-          <button type="button" className="browser-panel-drag-handle" onPointerDown={startFloatDrag} title={t('codeWorkspace.browserPanelDragHandle')} aria-label={t('codeWorkspace.browserPanelDragHandle')}>
-            <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        ) : null}
-        <div ref={stripRef} className="browser-panel-tab-strip">
-          {groupedTabs
-            ? groupSections.map((section) => {
-                const expanded = stripFitsAll || expandedGroupSet.has(section.id)
-                return (
+      {activeImmersive ? null : (
+        <>
+          <div className="browser-panel-header app-chrome" onPointerDown={detached ? cardWindowDrag.onPointerDown : embedded ? undefined : handleHeaderPointerDown} title={embedded || detached ? undefined : t('codeWorkspace.browserPanelDragHint')}>
+            {detached ? (
+              // 卡片窗：拖动抓手（真移动 OS 窗口，由 header 的渲染层拖动接管），不是移动面板 DOM。
+              <div className="browser-panel-drag-handle browser-panel-card-drag" title={t('codeWorkspace.browserPanelDragHandle')} aria-hidden="true">
+                <GripVertical className="h-3.5 w-3.5" />
+              </div>
+            ) : !embedded && mode === 'floating' ? (
+              <button type="button" className="browser-panel-drag-handle" onPointerDown={startFloatDrag} title={t('codeWorkspace.browserPanelDragHandle')} aria-label={t('codeWorkspace.browserPanelDragHandle')}>
+                <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : null}
+            <div ref={stripRef} className={`browser-panel-tab-strip${stripEdges.start ? ' is-scroll-start' : ''}${stripEdges.end ? ' is-scroll-end' : ''}`}>
+              {groupedTabs
+                ? groupSections.map((section) => {
+                    const expanded = stripFitsAll || expandedGroupSet.has(section.id)
+                    return (
+                      <Fragment key={section.id}>
+                        <BrowserPanelGroupCapsule
+                          groupId={section.id}
+                          label={section.label}
+                          count={section.tabs.length}
+                          accent={section.accent}
+                          active={section.id === group}
+                          expanded={!stripFitsAll && expandedGroupSet.has(section.id)}
+                          onClick={() => handleGroupCapsuleClick(section.id, expanded)}
+                          onContextMenu={(event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            const rect = event.currentTarget.getBoundingClientRect()
+                            setGroupMenu({ group: section.id, label: section.label, x: rect.left, y: rect.top })
+                            setGroupMenuArmed(false)
+                          }}
+                        />
+                        {expanded ? section.tabs.length === 0 ? stripFitsAll ? null : <span className="browser-panel-group-empty">{t('codeWorkspace.browserPanelGroupEmpty')}</span> : section.tabs.map((tab) => renderTabItem(tab)) : null}
+                      </Fragment>
+                    )
+                  })
+                : groupTabs.map((tab) => renderTabItem(tab))}
+            </div>
+            {newTabButton}
+            {groupedTabs ? (
+              <div ref={measureRef} className="browser-panel-group-measure" aria-hidden="true">
+                {groupSections.map((section) => (
                   <Fragment key={section.id}>
-                    <BrowserPanelGroupCapsule
-                      groupId={section.id}
-                      label={section.label}
-                      count={section.tabs.length}
-                      accent={section.accent}
-                      active={section.id === group}
-                      expanded={!stripFitsAll && expandedGroupSet.has(section.id)}
-                      onClick={() => handleGroupCapsuleClick(section.id, expanded)}
-                      onContextMenu={(event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        const rect = event.currentTarget.getBoundingClientRect()
-                        setGroupMenu({ group: section.id, label: section.label, x: rect.left, y: rect.top })
-                        setGroupMenuArmed(false)
-                      }}
-                    />
-                    {expanded ? section.tabs.length === 0 ? stripFitsAll ? null : <span className="browser-panel-group-empty">{t('codeWorkspace.browserPanelGroupEmpty')}</span> : section.tabs.map((tab) => renderTabItem(tab)) : null}
+                    <BrowserPanelGroupCapsule label={section.label} count={section.tabs.length} accent={section.accent} />
+                    {section.tabs.map((tab) => renderTabItem(tab))}
                   </Fragment>
-                )
-              })
-            : groupTabs.map((tab) => renderTabItem(tab))}
-        </div>
-        {newTabButton}
-        {groupedTabs ? (
-          <div ref={measureRef} className="browser-panel-group-measure" aria-hidden="true">
-            {groupSections.map((section) => (
-              <Fragment key={section.id}>
-                <BrowserPanelGroupCapsule label={section.label} count={section.tabs.length} accent={section.accent} />
-                {section.tabs.map((tab) => renderTabItem(tab))}
-              </Fragment>
-            ))}
-          </div>
-        ) : null}
-        <div className="browser-panel-header-actions">
-          {/* 网页标注：所有宿主（含 Agent 右栏内嵌）都有，内嵌时不提供面板级控件。 */}
-          <button
-            type="button"
-            className={`browser-panel-icon-btn browser-panel-annotate-btn${annotating ? ' is-annotating' : ''}`}
-            data-no-drag="true"
-            disabled={!activeTab?.url}
-            onClick={() => void toggleAnnotation()}
-            title={annotating ? t('codeWorkspace.browserAnnotationStop') : t('codeWorkspace.browserAnnotationStart')}
-            aria-label={annotating ? t('codeWorkspace.browserAnnotationStop') : t('codeWorkspace.browserAnnotationStart')}
-            aria-pressed={annotating}
-          >
-            <Highlighter className="h-3.5 w-3.5" strokeWidth={1.9} />
-          </button>
-          {activeAnnotations.length > 0 ? (
-            <button
-              type="button"
-              className={`browser-panel-annotation-pill${annotationTray ? ' is-open' : ''}`}
-              data-no-drag="true"
-              onClick={(event) => (annotationTray ? setAnnotationTray(null) : openAnnotationTray(event.currentTarget))}
-              title={t('codeWorkspace.browserAnnotationTrayTitle')}
-              aria-label={t('codeWorkspace.browserAnnotationTrayTitle')}
-            >
-              <span className="browser-panel-annotation-pill-count">{activeAnnotations.length}</span>
-              <span className="browser-panel-annotation-pill-label">{t('codeWorkspace.browserAnnotationPill')}</span>
-            </button>
-          ) : null}
-          {embedded ? null : (
-            <>
-              {detached ? null : (
+                ))}
+              </div>
+            ) : null}
+            <div className="browser-panel-header-actions">
+              {/* 网页标注：所有宿主（含 Agent 右栏内嵌）都有，内嵌时不提供面板级控件。 */}
+              <button
+                type="button"
+                className={`browser-panel-icon-btn browser-panel-annotate-btn${annotating ? ' is-annotating' : ''}`}
+                data-no-drag="true"
+                disabled={!activeTab?.url}
+                onClick={() => void toggleAnnotation()}
+                title={annotating ? t('codeWorkspace.browserAnnotationStop') : t('codeWorkspace.browserAnnotationStart')}
+                aria-label={annotating ? t('codeWorkspace.browserAnnotationStop') : t('codeWorkspace.browserAnnotationStart')}
+                aria-pressed={annotating}
+              >
+                <Highlighter className="h-3.5 w-3.5" strokeWidth={1.9} />
+              </button>
+              {activeAnnotations.length > 0 ? (
                 <button
                   type="button"
-                  className="browser-panel-icon-btn"
-                  disabled={mode !== 'docked' && !canDock}
-                  onClick={() => onSetMode?.(mode === 'docked' ? 'floating' : 'docked')}
-                  title={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : canDock ? t('codeWorkspace.browserPanelDock') : t('codeWorkspace.browserPanelDockUnavailable')}
-                  aria-label={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : t('codeWorkspace.browserPanelDock')}
+                  className={`browser-panel-annotation-pill${annotationTray ? ' is-open' : ''}`}
+                  data-no-drag="true"
+                  onClick={(event) => (annotationTray ? setAnnotationTray(null) : openAnnotationTray(event.currentTarget))}
+                  title={t('codeWorkspace.browserAnnotationTrayTitle')}
+                  aria-label={t('codeWorkspace.browserAnnotationTrayTitle')}
                 >
-                  {mode === 'docked' ? <PictureInPicture2 className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
-                </button>
-              )}
-              {detached ? (
-                // 顶层卡片窗专用：窗口被拖丢（屏幕边缘 / 多屏切换）后一键回位。
-                <button type="button" className="browser-panel-icon-btn" onClick={() => void window.electronAPI.resetBrowserCardPosition().catch(() => undefined)} title={t('codeWorkspace.browserPanelResetPosition')} aria-label={t('codeWorkspace.browserPanelResetPosition')}>
-                  <LocateFixed className="h-3.5 w-3.5" />
+                  <span className="browser-panel-annotation-pill-count">{activeAnnotations.length}</span>
+                  <span className="browser-panel-annotation-pill-label">{t('codeWorkspace.browserAnnotationPill')}</span>
                 </button>
               ) : null}
-              <button type="button" className="browser-panel-icon-btn" onClick={onClose} title={t('codeWorkspace.browserPanelClose')} aria-label={t('codeWorkspace.browserPanelClose')}>
-                <X className="h-3.5 w-3.5" />
+              {/* 全屏两档：三个宿主（悬浮/停靠、Agent 右 rail、卡片窗）都有，rail 里也能整屏看网页。 */}
+              <button
+                type="button"
+                className="browser-panel-icon-btn"
+                onClick={fullscreen ? exitFullscreen : enterChromeFullscreen}
+                title={fullscreen ? t('codeWorkspace.browserPanelExitFullscreen') : t('codeWorkspace.browserPanelFullscreen')}
+                aria-label={fullscreen ? t('codeWorkspace.browserPanelExitFullscreen') : t('codeWorkspace.browserPanelFullscreen')}
+                aria-pressed={fullscreen}
+              >
+                {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
               </button>
-            </>
-          )}
-        </div>
-      </div>
+              {/* 只看网页：连面板自己的头部/工具栏一起隐去，整屏只剩网页（Shift+F11 同效）。 */}
+              <button type="button" className="browser-panel-icon-btn" disabled={!activeTab?.url} onClick={toggleImmersive} title={t('codeWorkspace.browserPanelImmersive')} aria-label={t('codeWorkspace.browserPanelImmersive')} aria-pressed={activeImmersive}>
+                <Fullscreen className="h-3.5 w-3.5" />
+              </button>
+              {embedded ? null : (
+                <>
+                  {detached ? null : (
+                    <button
+                      type="button"
+                      className="browser-panel-icon-btn"
+                      disabled={mode !== 'docked' && !canDock}
+                      onClick={() => onSetMode?.(mode === 'docked' ? 'floating' : 'docked')}
+                      title={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : canDock ? t('codeWorkspace.browserPanelDock') : t('codeWorkspace.browserPanelDockUnavailable')}
+                      aria-label={mode === 'docked' ? t('codeWorkspace.browserPanelFloat') : t('codeWorkspace.browserPanelDock')}
+                    >
+                      {mode === 'docked' ? <PictureInPicture2 className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
+                    </button>
+                  )}
+                  {detached ? (
+                    // 顶层卡片窗专用：窗口被拖丢（屏幕边缘 / 多屏切换）后一键回位。
+                    <button type="button" className="browser-panel-icon-btn" onClick={() => void window.electronAPI.resetBrowserCardPosition().catch(() => undefined)} title={t('codeWorkspace.browserPanelResetPosition')} aria-label={t('codeWorkspace.browserPanelResetPosition')}>
+                      <LocateFixed className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
+                  <button type="button" className="browser-panel-icon-btn" onClick={onClose} title={t('codeWorkspace.browserPanelClose')} aria-label={t('codeWorkspace.browserPanelClose')}>
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
 
-      <div className="browser-panel-toolbar" data-no-drag="true">
-        <button type="button" className="browser-panel-icon-btn" onClick={handleBack} disabled={!canGoBack} title={t('codeWorkspace.htmlPreviewBack')} aria-label={t('codeWorkspace.htmlPreviewBack')}>
-          <ArrowLeft className="h-3.5 w-3.5" />
-        </button>
-        <button type="button" className="browser-panel-icon-btn" onClick={handleForward} disabled={!canGoForward} title={t('codeWorkspace.htmlPreviewForward')} aria-label={t('codeWorkspace.htmlPreviewForward')}>
-          <ArrowRight className="h-3.5 w-3.5" />
-        </button>
-        <button type="button" className="browser-panel-icon-btn" onClick={handleReload} disabled={!activeTab?.url} title={t('codeWorkspace.htmlRefresh')} aria-label={t('codeWorkspace.htmlRefresh')}>
-          <RotateCw className="h-3.5 w-3.5" />
-        </button>
-        <div className="browser-panel-address">
-          {loading ? <Loader2 className="browser-panel-address-spinner h-3 w-3 animate-spin" aria-hidden="true" /> : null}
-          <input
-            type="text"
-            className="browser-panel-address-input"
-            value={addressDraft}
-            spellCheck={false}
-            placeholder={t('codeWorkspace.htmlPreviewUrlHint')}
-            onChange={(event) => setAddressDraft(event.target.value)}
-            onFocus={(event) => {
-              setAddressFocused(true)
-              event.currentTarget.select()
-            }}
-            onBlur={() => {
-              setAddressFocused(false)
-              setAddressDraft(activeUrl)
-            }}
-            onKeyDown={(event) => {
-              event.stopPropagation()
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                submitAddress()
-              } else if (event.key === 'Escape') {
-                event.preventDefault()
-                setAddressDraft(activeUrl)
-                event.currentTarget.blur()
-              }
-            }}
-          />
-        </div>
-      </div>
+          <div className="browser-panel-toolbar" data-no-drag="true">
+            <button type="button" className="browser-panel-icon-btn" onClick={handleBack} disabled={!canGoBack} title={t('codeWorkspace.htmlPreviewBack')} aria-label={t('codeWorkspace.htmlPreviewBack')}>
+              <ArrowLeft className="h-3.5 w-3.5" />
+            </button>
+            <button type="button" className="browser-panel-icon-btn" onClick={handleForward} disabled={!canGoForward} title={t('codeWorkspace.htmlPreviewForward')} aria-label={t('codeWorkspace.htmlPreviewForward')}>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+            <button type="button" className="browser-panel-icon-btn" onClick={handleReload} disabled={!activeTab?.url} title={t('codeWorkspace.htmlRefresh')} aria-label={t('codeWorkspace.htmlRefresh')}>
+              <RotateCw className="h-3.5 w-3.5" />
+            </button>
+            <div className="browser-panel-address">
+              {loading ? <Loader2 className="browser-panel-address-spinner h-3 w-3 animate-spin" aria-hidden="true" /> : null}
+              <input
+                type="text"
+                className="browser-panel-address-input"
+                value={addressDraft}
+                spellCheck={false}
+                placeholder={t('codeWorkspace.htmlPreviewUrlHint')}
+                onChange={(event) => setAddressDraft(event.target.value)}
+                onFocus={(event) => {
+                  setAddressFocused(true)
+                  event.currentTarget.select()
+                }}
+                onBlur={() => {
+                  setAddressFocused(false)
+                  setAddressDraft(activeUrl)
+                }}
+                onKeyDown={(event) => {
+                  event.stopPropagation()
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    submitAddress()
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    setAddressDraft(activeUrl)
+                    event.currentTarget.blur()
+                  }
+                }}
+              />
+            </div>
+          </div>
+        </>
+      )}
 
       <div className="browser-panel-body">
         {tabs.length === 0 ? (
@@ -1212,7 +1451,7 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
         )}
       </div>
 
-      {embedded || detached ? null : mode === 'docked' ? (
+      {embedded || detached || activeFullscreen ? null : mode === 'docked' ? (
         <div className="browser-panel-dock-resize" onPointerDown={startDockResize}>
           <div className="browser-panel-dock-resize-line" />
         </div>

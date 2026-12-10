@@ -6,6 +6,7 @@ import type {
   LocalAgentConfig,
   LocalAgentImportResult,
   LocalAgentImportSource,
+  LocalAgentPendingSendSnapshot,
   LocalAgentRunContextView,
   LocalAgentRunDetail,
   LocalAgentRunSummary,
@@ -64,6 +65,8 @@ export function createLocalAgentInvokeApi() {
     removeLocalAgentQueued: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_REMOVE_QUEUED, projectId, runId) as Promise<{ ok: boolean; reason?: string }>,
 
     promoteLocalAgentQueued: (projectId: string, runId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_PROMOTE_QUEUED, projectId, runId) as Promise<{ ok: boolean; reason?: string }>,
+
+    reportLocalAgentPendingSendQueue: (snapshot: LocalAgentPendingSendSnapshot) => ipcRenderer.invoke(IPC.LOCAL_AGENT_REPORT_PENDING_SEND, snapshot) as Promise<boolean>,
 
     listLocalAgentCommandRules: (projectId: string) => ipcRenderer.invoke(IPC.LOCAL_AGENT_LIST_COMMAND_RULES, projectId) as Promise<{ rules: LocalAgentCommandRule[]; file: string }>,
 

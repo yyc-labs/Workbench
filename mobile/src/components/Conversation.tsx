@@ -43,7 +43,7 @@ function toUiMessage(message: ChatMessage): AgentUiMessage {
 }
 
 /** 按用户消息切轮：每轮的用户气泡与助手产出分开渲染，助手段内由共享组件再分折叠/正文。 */
-function buildSegments(messages: ChatMessage[], activeRunId: string | null | undefined): Segment[] {
+function buildSegments(messages: ChatMessage[], activeRunId: string | null | undefined, liveDeltas: AgentUiMessage[]): Segment[] {
   const segments: Segment[] = []
   let assistant: AgentUiMessage[] = []
   let assistantActive = false
@@ -69,6 +69,13 @@ function buildSegments(messages: ChatMessage[], activeRunId: string | null | und
     if (activeRunId && raw.runId === activeRunId) assistantActive = true
   }
   flush()
+  // 流式增量（还没落盘的那条助手消息）接在当前这一轮的助手段里，而不是在正文末尾另起一块：
+  // 思考跟着工作过程折叠、正文按顺序流式展开，和桌面端走同一条渲染流水线。
+  if (liveDeltas.length > 0) {
+    const tail = segments[segments.length - 1]
+    if (tail && tail.kind === 'assistant') segments[segments.length - 1] = { ...tail, messages: [...tail.messages, ...liveDeltas], active: true }
+    else segments.push({ kind: 'assistant', messages: liveDeltas, active: true })
+  }
   return segments
 }
 
@@ -78,11 +85,21 @@ type ConversationProps = {
   activeRunId?: string | null
   /** 正文里项目内相对链接的出口（文件页预览）；不传则链接点击被吃掉，不跳转。 */
   onOpenFile?: (path: string) => void
+  /** 对话是否贴底：贴底时工作过程跑完才自动收起（与桌面同一规则）。 */
+  pinnedToBottom?: boolean
 }
 
 /** 只要有正文或思考就显示：只看 content 时，纯思考阶段（还没出正文）会什么都看不到。 */
 function visibleDeltas(deltas: ConversationProps['deltas']): Array<[string, { content: string; reasoning?: string }]> {
   return Object.entries(deltas).filter(([, value]) => value.content.trim().length > 0 || (value.reasoning ?? '').trim().length > 0)
+}
+
+/**
+ * 流式增量 → 一条「还没落盘」的助手消息：id 直接用 message id（落盘后同一个 id 接管，行 key 不跳），
+ * 思考与正文分别交给共享段组件按工作过程/正文渲染。
+ */
+function liveDeltasToMessages(deltas: ConversationProps['deltas']): AgentUiMessage[] {
+  return visibleDeltas(deltas).map(([id, delta]) => ({ id, role: 'assistant' as const, content: delta.content, reasoning: delta.reasoning, at: Date.now() }))
 }
 
 /**
@@ -166,14 +183,15 @@ function LegacyConversation({ messages, deltas, activeRunId, onOpenFile }: Conve
   )
 }
 
-function SharedConversation({ messages, deltas, activeRunId, onOpenFile }: ConversationProps) {
+function SharedConversation({ messages, deltas, activeRunId, onOpenFile, pinnedToBottom = true }: ConversationProps) {
   // 子 Agent 轨迹：共享卡片负责折叠与标题，正文（只读）由手机自己拉。
   const services = useMemo<AgentUiServices>(() => ({ t: agentUiTranslate, renderSubagentTrace: (transcriptPath: string) => <SubagentTraceView path={transcriptPath} /> }), [])
-  const segments = buildSegments(messages, activeRunId)
-  const deltaList = visibleDeltas(deltas)
+  // 流式增量直接拼进当前这一轮的助手段；不再在正文末尾另挂一块「贴在输入框上方」的流式区。
+  const liveDeltas = useMemo(() => liveDeltasToMessages(deltas), [deltas])
+  const segments = buildSegments(messages, activeRunId, liveDeltas)
   return (
     <AgentUiProvider services={services}>
-      {segments.length === 0 && deltaList.length === 0 ? <div className="day">还没有消息</div> : null}
+      {segments.length === 0 ? <div className="day">还没有消息</div> : null}
       {segments.map((segment, index) => {
         if (segment.kind === 'user') return <AgentUserMessage key={segment.message.id} message={segment.message} />
         if (segment.kind === 'system') {
@@ -184,14 +202,19 @@ function SharedConversation({ messages, deltas, activeRunId, onOpenFile }: Conve
           )
         }
         const trailing = index === segments.length - 1
-        return <AgentTurnSegment key={segment.messages[0]?.id ?? `segment-${index}`} messages={segment.messages} renderMarkdown={({ content }) => <Markdown text={content} onOpenFile={onOpenFile} />} trailing={trailing} live={trailing && segment.active} streamTool={null} pinnedToBottom />
+        return (
+          <AgentTurnSegment
+            key={segment.messages[0]?.id ?? `segment-${index}`}
+            messages={segment.messages}
+            renderMarkdown={({ content }) => <Markdown text={content} onOpenFile={onOpenFile} />}
+            trailing={trailing}
+            live={trailing && segment.active}
+            running={trailing && segment.active}
+            streamTool={null}
+            pinnedToBottom={pinnedToBottom}
+          />
+        )
       })}
-      {deltaList.map(([id, delta]) => (
-        <div key={`delta-${id}`}>
-          {delta.reasoning?.trim() ? <ThinkingRow text={delta.reasoning} live /> : null}
-          {delta.content.trim() ? <Markdown text={delta.content} onOpenFile={onOpenFile} /> : null}
-        </div>
-      ))}
     </AgentUiProvider>
   )
 }

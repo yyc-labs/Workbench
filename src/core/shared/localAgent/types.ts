@@ -587,6 +587,20 @@ export interface LocalAgentRunDetail {
   journal: LocalAgentJournalEntry[]
 }
 
+/**
+ * 桌面窗口上报的「待发送队列」条目：渲染进程里排着、还没进主进程 run 队列的消息。
+ * 只用于展示（会话卡片的排队图标与手机端的只读展示），不参与任何调度。
+ */
+export interface LocalAgentPendingSendEntry {
+  projectId: string
+  threadId: string
+  /** 该会话在这个窗口里待发送的条数。 */
+  count: number
+}
+
+/** 一个窗口的整份快照：`[]` 表示这个窗口已经没有待发送消息。 */
+export type LocalAgentPendingSendSnapshot = LocalAgentPendingSendEntry[]
+
 export interface LocalAgentThreadSummary {
   id: string
   projectId: string

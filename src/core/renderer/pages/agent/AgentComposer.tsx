@@ -15,6 +15,7 @@ import { AgentApprovalMode, type AgentApprovalPreset } from './AgentApprovalMode
 import { AgentContextNoteChip } from './AgentContextNoteChip'
 import { AgentImageLightbox, type AgentImagePreviewState } from './AgentImageLightbox'
 import { imageFilesFromDataTransfer } from './agentImage'
+import { AgentQueuedIndicator } from '../../../../../packages/agent-ui/src/AgentQueuedIndicator'
 
 type AgentComposerProps = {
   projectName: string
@@ -40,6 +41,8 @@ type AgentComposerProps = {
   onOpenContextNote?: (note: LocalAgentContextNote) => void
   /** 项目名同一行的右侧运行摘要（步数 / 改动数等）。 */
   runMeta?: string | null
+  /** 本会话排队中的条数：主进程队列 + 本窗口待发送，>0 时在卡片头上挂一枚排队图标。 */
+  queuedCount?: number
   /** 当前会话已花费（估算金额，多币种已拼接好）；空串 = 模型没配单价，不显示。 */
   spendLabel?: string | null
   /** 对话是否吸附在底部（undefined = 当前没有对话，不显示吸底锁）。 */
@@ -350,6 +353,7 @@ export function AgentComposer({
   onAttachContextNote,
   onOpenContextNote,
   runMeta,
+  queuedCount = 0,
   spendLabel,
   pinnedToBottom,
   onTogglePinnedToBottom,
@@ -626,7 +630,7 @@ export function AgentComposer({
             <span className="rounded-full bg-[color:var(--color-popover)] px-3 py-1 text-[11px] font-medium text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)]">{tabDragActive ? t('localAgent.dropBrowserTabHint') : t('localAgent.dropFilesHint')}</span>
           </div>
         ) : null}
-        {projectName || runMeta || spendLabel || storagePath || typeof pinnedToBottom === 'boolean' ? (
+        {projectName || runMeta || spendLabel || storagePath || queuedCount > 0 || typeof pinnedToBottom === 'boolean' ? (
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-1 pt-0.5 pb-1">
             {projectName ? (
               <span className="inline-flex h-6 max-w-[260px] items-center gap-1.5 rounded-full text-[11px] font-medium text-[color:var(--color-muted-foreground)]">
@@ -652,6 +656,14 @@ export function AgentComposer({
                 </Tooltip>
               ) : null}
               {runMeta ? <span className="text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{runMeta}</span> : null}
+              {/* 运行中的大卡片：本会话还有几条排着队，一眼可见（主进程队列 + 本窗口待发送）。 */}
+              {queuedCount > 0 ? (
+                <Tooltip delayMs={140} interactive={false} content={t('localAgent.queue.threadBadge', { count: String(queuedCount) })}>
+                  <span className="inline-flex h-6 shrink-0 items-center rounded-full border border-[color:var(--color-border)] px-2 text-[color:var(--color-muted-foreground)]">
+                    <AgentQueuedIndicator count={queuedCount} size={12} showCount />
+                  </span>
+                </Tooltip>
+              ) : null}
               {spendLabel ? (
                 <Tooltip delayMs={140} interactive={false} content={t('localAgent.spend.sessionHint')}>
                   <span className="inline-flex h-6 items-center rounded-full border border-[color:var(--color-border)] px-2 text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{t('localAgent.spend.session', { amount: spendLabel })}</span>

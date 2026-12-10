@@ -1,6 +1,5 @@
 import { type MutableRefObject, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { isAtScrollTop, isPullTriggered, PULL_SLOP, PULL_THRESHOLD, pullProgress, resolvePullDistance } from '../lib/pullToRefresh'
-import { CheckIcon, RefreshIcon } from './icons'
 
 type PullPhase = 'idle' | 'pull' | 'ready' | 'syncing' | 'done'
 
@@ -37,6 +36,7 @@ export type PullToRefreshProps = {
  * - 只有滚到顶、且是竖向手势时才接管；横向列表（分类筛选、最近项目）的滑动不受影响。
  * - `--ptr-base-pad` 在第一次下拉时从计算样式里读，各页面自己的 `padding-top` 不会被冲掉。
  * - 触发后停在阈值高度等结果，同步完把「已同步」亮一下再收回，不再让用户猜到底同步没同步。
+ * - 指示器只有一行 11px 文字 + 一条 2.5px 进度线：不铺底色、不压内容，长正文页面下拉时也不打断阅读。
  */
 export function PullToRefresh({ className, onRefresh, disabled = false, scrollRef: outerRef, children }: PullToRefreshProps) {
   const elementRef = useRef<HTMLDivElement | null>(null)
@@ -181,10 +181,11 @@ export function PullToRefresh({ className, onRefresh, disabled = false, scrollRe
   return (
     <div className={`ptr-scroll ${className}`} ref={assignRef} data-ptr={active ? phase : undefined}>
       <div className="ptr-indicator" role="status" aria-live="polite" aria-hidden={!active}>
-        {/* 图标外再包一层：旋转交给这层，svg 自己的基础描边样式（`.i`）不会被 className 顶掉。 */}
-        <span className={phase === 'done' ? 'ptr-icon ptr-icon-done' : 'ptr-icon'}>{phase === 'done' ? <CheckIcon size={13} /> : <RefreshIcon size={13} />}</span>
-        {phase === 'syncing' ? <span className="spin spin-sm" /> : null}
         <span className="ptr-label">{active ? PHASE_LABEL[phase] : ''}</span>
+        {/* 进度线：宽度直接由 `--ptr-progress` 驱动；同步中切成不确定态，见 app.css 的 ptr-* 段。 */}
+        <span className="ptr-track" aria-hidden="true">
+          <span className="ptr-fill" />
+        </span>
       </div>
       {children}
     </div>

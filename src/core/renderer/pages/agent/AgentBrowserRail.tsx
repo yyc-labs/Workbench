@@ -8,6 +8,7 @@ import { useAppStore } from '../../stores/appStore'
  *
  * 与主窗口的 Ctrl+B 面板共用同一批原生 WebContentsView 与 store，但 Agent 页没有
  * 悬浮/收起整个面板的概念——打开浏览器 tab 就是打开浏览器，切走 tab 即离开；
+ * 想要整屏看网页时用面板头部的全屏两档（F11 带头部 / Shift+F11 只看网页）。
  * 标签条按「用户 / 各项目」分组呈现，点击分组药丸就地展开/收起该组标签页。
  */
 export function AgentBrowserRail({ projectId, threadId }: { projectId: string; threadId?: string | null }) {

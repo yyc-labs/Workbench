@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { AgentQueuedIndicator } from 'workbench-agent-ui'
 import { ComposeSheet } from '../components/ComposeSheet'
 import { ConnPill } from '../components/ConnPill'
 import { MonitorIcon, PlusIcon, StopIcon } from '../components/icons'
@@ -7,25 +8,12 @@ import { PullToRefresh } from '../components/PullToRefresh'
 import { StopRunSheet } from '../components/StopRunSheet'
 import { ProjectSections } from '../components/ThreadList'
 import { formatElapsedMs, formatSpend, isActiveStatus, runElapsedMs, statusLabel } from '../lib/format'
+import { orderThreadsByStart } from '../lib/threadOrder'
 import { useNow } from '../lib/useNow'
 import { type RemoteThread, useAppStore } from '../state/appStore'
 
 function threadKey(thread: RemoteThread): string {
   return `${thread.projectId}/${thread.id}`
-}
-
-/**
- * 运行中的会话按「先后顺序」固定排列：先开始的在前，只用 createdAt 排序，
- * 不再跟着 updatedAt 走。这样并行的多个会话各占一张卡，任何一条收到状态事件
- * 都不会把另一条挤下去，位置也不会来回跳。缺 createdAt 的旧缓存退回 id 排序，
- * 保证顺序同样是确定的。
- */
-function orderRunning(threads: RemoteThread[]): RemoteThread[] {
-  return [...threads].sort((a, b) => {
-    const startDiff = (a.createdAt ?? 0) - (b.createdAt ?? 0)
-    if (startDiff !== 0) return startDiff
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-  })
 }
 
 function RunningThreadCard({ thread, now, onStop }: { thread: RemoteThread; now: number; onStop: () => void }) {
@@ -39,6 +27,8 @@ function RunningThreadCard({ thread, now, onStop }: { thread: RemoteThread; now:
   const awaiting = pending > 0 || thread.status === 'waiting-approval'
   // 运行中的卡片显示「到目前为止」的花费：每轮结束会由电脑端重算。
   const spend = formatSpend(thread.spend)
+  // 排队条数：电脑端队列 + 电脑窗口里还没进队列的（与列表行、对话页同一个口径）。
+  const queued = (thread.queuedCount ?? 0) + (thread.pendingSendCount ?? 0)
   return (
     <div className="card run-card" onClick={() => navigate(`/chat/${thread.projectId}/${thread.id}`)}>
       <div className="run-head">
@@ -50,6 +40,12 @@ function RunningThreadCard({ thread, now, onStop }: { thread: RemoteThread; now:
       <div className="run-meta">
         <span className="chip chip-project">{projectName}</span>
         {pending > 0 ? <span className="chip chip-warn">待审批 {pending} 个</span> : null}
+        {queued > 0 ? (
+          <span className="chip chip-queue" title={`本会话有 ${queued} 条消息在排队`}>
+            <AgentQueuedIndicator count={queued} size={11} showCount />
+            <span>排队</span>
+          </span>
+        ) : null}
         {spend ? <span className="chip chip-spend">{spend}</span> : null}
       </div>
       <div className="progress">
@@ -90,7 +86,9 @@ export function SessionsPage() {
     if (composeOpen && ready && !projectsLoaded) void actions.refreshAll()
   }, [composeOpen, ready, projectsLoaded, actions])
 
-  const runningThreads = useMemo(() => orderRunning(threads.filter((thread) => !thread.archivedAt && isActiveStatus(thread.status))), [threads])
+  // 运行中的会话按「先开始的在前」固定排列：只认这一轮的开始时间，不跟着状态事件刷新的
+  // updatedAt 走，并行的多条会话任何一条收到事件都不会把另一条挤下去（规则见 lib/threadOrder）。
+  const runningThreads = useMemo(() => orderThreadsByStart(threads.filter((thread) => !thread.archivedAt && isActiveStatus(thread.status))), [threads])
   // 只在真的有运行中会话时每秒走一格：空闲页面不空转定时器。
   const now = useNow(runningThreads.length > 0)
   // 停止确认只认被点的那一条；那一条自己结束（或被桌面端停掉）时面板自动收起。

@@ -163,6 +163,10 @@ export function createCoreInvokeApi() {
 
     isWindowMaximized: () => ipcRenderer.invoke(IPC.WINDOW_IS_MAXIMIZED),
 
+    setWindowFullscreen: (fullscreen: boolean) => ipcRenderer.invoke(IPC.WINDOW_FULLSCREEN_SET, fullscreen) as Promise<boolean>,
+
+    isWindowFullscreen: () => ipcRenderer.invoke(IPC.WINDOW_IS_FULLSCREEN) as Promise<boolean>,
+
     setWindowPosition: (x: number, y: number) => ipcRenderer.invoke(IPC.WINDOW_SET_POSITION, x, y) as Promise<boolean>,
 
     setTaskbarBadge: (payload: TaskbarBadgePayload) => ipcRenderer.invoke(IPC.WINDOW_TASKBAR_BADGE, payload) as Promise<boolean>,

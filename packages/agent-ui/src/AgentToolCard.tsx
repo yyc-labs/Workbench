@@ -236,18 +236,18 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: AgentUi
             {tool.detail ? (
               <section className="border-t border-[color:var(--color-border)] px-3 py-2">
                 <div className="mb-1 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceReport')}</div>
-                <div className="max-h-[320px] overflow-auto overscroll-contain whitespace-pre-wrap break-words text-[12px] leading-5 text-[color:var(--color-foreground)]">{tool.detail}</div>
+                <div className="agent-silent-scroll max-h-[320px] overflow-auto whitespace-pre-wrap break-words text-[12px] leading-5 text-[color:var(--color-foreground)]">{tool.detail}</div>
               </section>
             ) : null}
             {tool.target ? (
               <section className="border-t border-[color:var(--color-border)] px-3 py-2">
                 <div className="mb-1 text-[10px] font-medium text-[color:var(--color-muted-foreground)]">{t('localAgent.subagent.traceGoal')}</div>
-                <div className="max-h-[160px] overflow-auto overscroll-contain whitespace-pre-wrap break-words text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{tool.target}</div>
+                <div className="agent-silent-scroll max-h-[160px] overflow-auto whitespace-pre-wrap break-words text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{tool.target}</div>
               </section>
             ) : null}
           </div>
         ) : tool.detail ? (
-          <pre className="max-h-[420px] overflow-auto border-t border-[color:var(--color-border)] px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] whitespace-pre-wrap">{tool.detail}</pre>
+          <pre className="agent-silent-scroll max-h-[420px] overflow-auto border-t border-[color:var(--color-border)] px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] whitespace-pre-wrap">{tool.detail}</pre>
         ) : null}
       </Collapse>
     </div>

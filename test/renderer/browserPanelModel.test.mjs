@@ -9,6 +9,9 @@ const {
   clampBrowserPanelDockWidth,
   createBrowserPanelTab,
   matchesBrowserPanelAccelerator,
+  matchesBrowserFullscreenShortcut,
+  matchesBrowserImmersiveShortcut,
+  resolveBrowserPanelFullscreenLevel,
   normalizeBrowserPanelGeometry,
   normalizeBrowserPanelTabs,
   normalizeBrowserUrlInput,
@@ -233,6 +236,39 @@ test('matchesBrowserPanelAccelerator 严格对齐修饰键并支持禁用', () =
   assert.equal(matchesBrowserPanelAccelerator('CommandOrControl+Alt+B', { key: 'b', ctrlKey: true }), false)
   assert.equal(matchesBrowserPanelAccelerator('disabled', { key: 'b', ctrlKey: true }), false)
   assert.equal(matchesBrowserPanelAccelerator(undefined, { key: 'b', ctrlKey: true }), false)
+})
+
+test('matchesBrowserFullscreenShortcut 只认 F11 与 macOS 的 ⌃⌘F', () => {
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'F11' }), true)
+  // 带修饰键的 F11 不算全屏（Alt+F11 / Ctrl+F11 留给系统或页面）。
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'F11', ctrlKey: true }), false)
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'F11', altKey: true }), false)
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'f', ctrlKey: true, metaKey: true }), true)
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'f', metaKey: true }), false)
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'f', ctrlKey: true }), false)
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'f', ctrlKey: true, metaKey: true, shiftKey: true }), false)
+  // 与面板开合（Ctrl+B / Ctrl+Shift+B）完全不相交。
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'b', ctrlKey: true }), false)
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'b', ctrlKey: true, shiftKey: true }), false)
+})
+
+test('matchesBrowserImmersiveShortcut 只认 Shift+F11 / ⌃⌘⇧F，且与 F11 不重叠', () => {
+  assert.equal(matchesBrowserImmersiveShortcut({ key: 'F11', shiftKey: true }), true)
+  assert.equal(matchesBrowserImmersiveShortcut({ key: 'f', ctrlKey: true, metaKey: true, shiftKey: true }), true)
+  // 不够 Shift / 多了 Alt / 光按 F11 都不算「只看网页」。
+  assert.equal(matchesBrowserImmersiveShortcut({ key: 'F11' }), false)
+  assert.equal(matchesBrowserImmersiveShortcut({ key: 'F11', shiftKey: true, altKey: true }), false)
+  assert.equal(matchesBrowserImmersiveShortcut({ key: 'F11', shiftKey: true, ctrlKey: true }), false)
+  // 两档互斥：同一个按键不会同时命中。
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'F11', shiftKey: true }), false)
+  assert.equal(matchesBrowserFullscreenShortcut({ key: 'F11' }), true)
+})
+
+test('resolveBrowserPanelFullscreenLevel：无头部依赖窗口全屏', () => {
+  assert.equal(resolveBrowserPanelFullscreenLevel(false, false), 'off')
+  assert.equal(resolveBrowserPanelFullscreenLevel(false, true), 'off')
+  assert.equal(resolveBrowserPanelFullscreenLevel(true, false), 'chrome')
+  assert.equal(resolveBrowserPanelFullscreenLevel(true, true), 'immersive')
 })
 
 test('stepBrowserPanelGuestDrag：悬浮形态 Ctrl/Cmd+右键拖动按指针位移移动面板', () => {

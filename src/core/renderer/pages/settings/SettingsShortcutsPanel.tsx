@@ -337,6 +337,12 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
           titleKey: 'settings.shortcuts.items.browserPanel.title',
           descriptionKey: 'settings.shortcuts.items.browserPanel.description',
         },
+        {
+          id: 'code-browser-panel-fullscreen',
+          trigger: 'F11',
+          titleKey: 'settings.shortcuts.items.browserPanelFullscreen.title',
+          descriptionKey: 'settings.shortcuts.items.browserPanelFullscreen.description',
+        },
       ],
     },
     {

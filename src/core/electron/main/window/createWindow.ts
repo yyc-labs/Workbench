@@ -3,6 +3,7 @@ import { join } from 'path'
 import type { AppConfig } from '../../../shared/types'
 import { resolveAppResourcePath } from '../app-resource-path'
 import { IPC } from '../ipc'
+import { bridgeWindowFullscreen } from './windowFullscreen'
 
 export type ThemeMode = AppConfig['theme']
 
@@ -113,6 +114,8 @@ export function createWindow(options: CreateWindowOptions): BrowserWindow {
   mainWindow.on('unmaximize', () => {
     onWindowStateChange(false)
   })
+  // 内置浏览器面板的全屏：窗口进系统全屏，面板铺满窗口并保留自己的头部。
+  bridgeWindowFullscreen(mainWindow)
   mainWindow.on('ready-to-show', () => {
     if (!showOnReady) return
     mainWindow.show()

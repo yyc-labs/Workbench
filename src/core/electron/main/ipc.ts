@@ -57,6 +57,8 @@ export const IPC = {
   LOCAL_AGENT_LIST_QUEUED: 'local-agent:list-queued',
   LOCAL_AGENT_REMOVE_QUEUED: 'local-agent:remove-queued',
   LOCAL_AGENT_PROMOTE_QUEUED: 'local-agent:promote-queued',
+  /** 桌面窗口上报自己的「待发送队列」快照（只用于展示与下发手机，不参与调度）。 */
+  LOCAL_AGENT_REPORT_PENDING_SEND: 'local-agent:report-pending-send',
   LOCAL_AGENT_LIST_COMMAND_RULES: 'local-agent:list-command-rules',
   LOCAL_AGENT_ADD_COMMAND_RULES: 'local-agent:add-command-rules',
   LOCAL_AGENT_REMOVE_COMMAND_RULE: 'local-agent:remove-command-rule',
@@ -399,6 +401,11 @@ export const IPC = {
   WINDOW_SET_POSITION: 'window:set-position',
   WINDOW_TASKBAR_BADGE: 'window:taskbar-badge',
   WINDOW_STATE: 'window:state',
+  /** 窗口系统全屏（内置浏览器面板「全屏查看」用，发送者所在的窗口）。 */
+  WINDOW_FULLSCREEN_SET: 'window:fullscreen-set',
+  WINDOW_IS_FULLSCREEN: 'window:is-fullscreen',
+  /** 主进程 → 渲染层：窗口真实进入/退出全屏（renderer 只镜像，不自己记状态）。 */
+  WINDOW_FULLSCREEN_STATE: 'window:fullscreen-state',
   WINDOW_OPEN_APP_VIEW: 'window:open-app-view',
   WINDOW_HAS_APP_VIEW: 'window:has-app-view',
   TRAY_PANEL_SHOW_MAIN: 'tray-panel:show-main',

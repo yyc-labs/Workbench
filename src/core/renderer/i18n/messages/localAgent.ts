@@ -375,6 +375,12 @@ export const localAgentMessages = {
       },
       queue: {
         title: 'Queued tasks ({count})',
+        /** 输入卡上方的排队轨道标题：只算当前会话的条数。 */
+        threadTitle: 'Queued in this chat ({count})',
+        /** 别的会话的排队项收进这一行，展开后仍可撤回/置顶/跳转。 */
+        otherThreads: 'Other chats ({count})',
+        /** 会话卡片元信息里的徽标：鼠标悬停说明这枚图标是什么意思。 */
+        threadBadge: '{count} message(s) queued in this chat',
         promote: 'Move to front',
         remove: 'Withdraw',
         empty: 'No queued tasks for this project.',
@@ -1398,6 +1404,12 @@ The first two passes are read-only. Every write is checked against the sha256 ca
       },
       queue: {
         title: '排队任务 {count} 个',
+        /** 输入卡上方的排队轨道标题：只算当前会话的条数。 */
+        threadTitle: '本会话排队 {count} 条',
+        /** 别的会话的排队项收进这一行，展开后仍可撤回/置顶/跳转。 */
+        otherThreads: '其他会话 {count} 条',
+        /** 会话卡片元信息里的徽标：鼠标悬停说明这枚图标是什么意思。 */
+        threadBadge: '本会话有 {count} 条消息在排队',
         promote: '置顶',
         remove: '撤回',
         empty: '该项目没有排队任务。',

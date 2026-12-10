@@ -6,6 +6,7 @@ import { AgentToolGroupHeader } from './AgentToolRunGroup'
 import { formatAgentMessageTime, formatAgentTurnDuration, localAgentStatusLabelKey } from './helpers'
 import { useStreamReveal } from './reveal'
 import { useAgentUi } from './services'
+import { useSettledClip } from './useSettledClip'
 import type { AgentUiMessage, AgentUiRunStatus, AgentUiToolInfo } from './types'
 import { Tooltip } from './ui/Tooltip'
 import { useHoverCapability } from './ui/useHoverCapability'
@@ -74,14 +75,13 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
   const [hovering, setHovering] = useState(false)
   // 触屏（手机/平板）没有 hover：下面所有“移出再收”的逻辑都要让位给用户点击。
   const canHover = useHoverCapability()
-  // 滚动跟随：foldStickToBottomRef = 还想跟着最新产出。
+  // 折叠内部的滚动容器：只在「跑完回看」时限高并独立滚动，运行中不再自成一滚（见下方容器类名）。
   const foldScrollRef = useRef<HTMLDivElement | null>(null)
-  const foldStickToBottomRef = useRef(true)
-  /** 上一次 scroll 处理时的内容高度：用来区分「用户拖滚动条」和「内容刚落地的几帧」。 */
-  const lastFoldScrollHeightRef = useRef(0)
   useEffect(() => {
     if (userCollapsedRef.current) return
-    if (working) {
+    // 运行中（还在跑工具 / 还在产出正文）整块保持展开：
+    // “这一步跑完先收起、下一步又展开”会让对话高度来回跳，右侧滚动条跟着一直闪。
+    if (working || active) {
       setOpen(true)
       return
     }
@@ -98,42 +98,7 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
       setOpen(false)
     }, AUTO_COLLAPSE_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [working, pinnedToBottom, hovering, canHover])
-
-  // 新一段工作开始：重新进入跟随，上一轮翻到一半的位置不再锁住下一段。
-  useEffect(() => {
-    if (working) foldStickToBottomRef.current = true
-  }, [working])
-
-  // 跟随写在这里（每次渲染后校准一次）：一批工具卡同时落地时，内容要分好几帧才被实测完，
-  // 只靠 resize 观察会漏掉后面几拍，位置就停在半路。
-  useEffect(() => {
-    const element = foldScrollRef.current
-    if (!element || !open || !working || !foldStickToBottomRef.current) return
-    element.scrollTop = element.scrollHeight
-  })
-  // 用户主动上滚必须同步解除：等 scroll 事件送到时，下一帧渲染已经把位置写回底部了。
-  useEffect(() => {
-    const element = foldScrollRef.current
-    if (!element || !open) return
-    const release = () => {
-      foldStickToBottomRef.current = false
-    }
-    const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0) release()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') release()
-    }
-    element.addEventListener('wheel', onWheel, { passive: true })
-    element.addEventListener('touchmove', release, { passive: true })
-    element.addEventListener('keydown', onKeyDown)
-    return () => {
-      element.removeEventListener('wheel', onWheel)
-      element.removeEventListener('touchmove', release)
-      element.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open])
+  }, [working, active, pinnedToBottom, hovering, canHover])
 
   const runningLabel =
     runningTools.length > 0
@@ -145,6 +110,8 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
           ? t('localAgent.reasoning.active')
           : t('localAgent.workLog.active')
   const lastEntryIndex = entries.length - 1
+  // 限高（收成小窗 + 独立滚动）只在「收起过、又展开回看」时才上；跑完那一刻不限高。
+  const clipping = useSettledClip({ open, settled: !working && !active })
 
   // 组开合：用户点过就以用户为准；否则「有运行中的工具」或「末尾活跃组」默认展开，历史组默认收起。
   const [groupOpenMap, setGroupOpenMap] = useState<Record<string, boolean>>({})
@@ -239,8 +206,7 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
         {reasoningChars > 0 ? <span className="shrink-0 text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.reasoning.chars', { count: String(reasoningChars) })}</span> : null}
         <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)] transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
       </button>
-      {/* 收起用 grid-rows 过渡（不再直接卸载）：组内是虚拟列表，常驻的只有视口附近几行，
-          代价可控；直接卸载会让整块「啪」一下消失，对话高度瞬间被抽走。 */}
+      {/* 收起用 grid-rows 过渡（不再直接卸载）：直接卸载会让整块「啪」一下消失，对话高度瞬间被抽走。 */}
       <div
         className={`grid ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}
         style={{
@@ -252,25 +218,14 @@ function AgentWorkFold({ entries, working, active, streamTool, pinnedToBottom }:
         }}
       >
         <div className="min-h-0 overflow-hidden">
-          <div
-            ref={foldScrollRef}
-            onScroll={() => {
-              const element = foldScrollRef.current
-              if (!element) return
-              const distance = element.scrollHeight - element.scrollTop - element.clientHeight
-              const heightChanged = element.scrollHeight !== lastFoldScrollHeightRef.current
-              lastFoldScrollHeightRef.current = element.scrollHeight
-              // 滚回底部就恢复跟随。
-              if (distance < 48) {
-                foldStickToBottomRef.current = true
-                return
-              }
-              // 内容高度没变却离开了底部 = 用户自己拖的滚动条；高度在变则多半是刚长出来的内容还没跟上，
-              // 交给渲染后的校准，不能据此把跟随关掉。
-              if (!heightChanged) foldStickToBottomRef.current = false
-            }}
-            className="scrollbar-quiet ml-1.5 mt-1.5 max-h-[min(48vh,420px)] overflow-x-hidden overflow-y-auto border-l border-[color:var(--color-border)] pl-3 [scrollbar-gutter:stable]"
-          >
+          {/*
+            这块只在「跑完 — 收起过 — 手动展开回看」时才限高并独立滚动：运行中它正是用户此刻
+            盯着的内容，限高就会把滚轮/手指全吃进这个小盒子里；刚跑完那一刻也不限高，
+            否则会在原地砍掉几百像素、把滚动条顶出来（交给收起动画减高度）。
+            滚动条本身不画（agent-silent-scroll）：这块高度跟着工具调用一直变，滑块长度跟着跳、
+            整条还会反复显隐，比正文变化更抢眼；滚轮/触控板照旧能滚。
+          */}
+          <div ref={foldScrollRef} className={`ml-1.5 mt-1.5 overflow-x-hidden border-l border-[color:var(--color-border)] pl-3 ${clipping ? 'agent-silent-scroll max-h-[min(48vh,420px)] overflow-y-auto' : ''}`}>
             <VirtualRows state={virtualRows} renderItem={renderFoldRow} />
           </div>
         </div>

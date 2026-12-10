@@ -380,6 +380,45 @@ export function matchesBrowserPanelAccelerator(accelerator: BrowserPanelToggleAc
   return input.key.toLowerCase() === key.toLowerCase()
 }
 
+/**
+ * 全屏查看网页的快捷键：F11（Windows/Linux 习惯）与 ⌃⌘F（macOS 习惯）。
+ *
+ * 刻意不复用 Ctrl+B 那一组：面板开合可以配成 Ctrl+Shift+B，若全屏也用字母键，
+ * 两条判定会同时命中同一个按键。F11 在页面里也要能生效，所以访客预加载会单独转发它。
+ */
+export function matchesBrowserFullscreenShortcut(input: BrowserPanelShortcutInput): boolean {
+  const key = input.key.toLowerCase()
+  const noExtraModifiers = !input.shiftKey && !input.altKey
+  if (key === 'f11') return noExtraModifiers && !input.ctrlKey && !input.metaKey
+  // macOS 的全屏是 ⌃⌘F；Windows 上 ctrl+meta 基本按不出来，不会误触。
+  return key === 'f' && noExtraModifiers && Boolean(input.ctrlKey) && Boolean(input.metaKey)
+}
+
+/**
+ * 「只看网页」那一档（无头部全屏）的快捷键：Shift+F11 / ⌃⌘⇧F。
+ *
+ * 与 F11 区分：F11 是“带面板头部的全屏”，加 Shift 才是“连头部都不要、只剩网页”；
+ * 两档都靠 `matchesBrowserFullscreenShortcut` 排除对方，不会同时命中。
+ */
+export function matchesBrowserImmersiveShortcut(input: BrowserPanelShortcutInput): boolean {
+  const key = input.key.toLowerCase()
+  if (!input.shiftKey || input.altKey) return false
+  if (key === 'f11') return !input.ctrlKey && !input.metaKey
+  return key === 'f' && Boolean(input.ctrlKey) && Boolean(input.metaKey)
+}
+
+/**
+ * 当前该展示哪一档全屏：`off` 普通面板 / `chrome` 窗口全屏但保留面板头部 /
+ * `immersive` 窗口全屏且连面板头部都没有（只剩网页）。
+ * 无头部依赖窗口全屏，所以窗口一退出全屏就自动落回 `off`。
+ */
+export type BrowserPanelFullscreenLevel = 'off' | 'chrome' | 'immersive'
+
+export function resolveBrowserPanelFullscreenLevel(fullscreen: boolean, immersive: boolean): BrowserPanelFullscreenLevel {
+  if (!fullscreen) return 'off'
+  return immersive ? 'immersive' : 'chrome'
+}
+
 /** 标注浮层的可见性判定输入：一个宿主（rail / 悬浮层 / 卡片窗）当前的视角。 */
 export interface BrowserPanelAnnotationCloseInput {
   /** 标注模式是不是本宿主点开的；不是就别替别的宿主收尾。 */

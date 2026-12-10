@@ -29,7 +29,7 @@
 | --- | --- | --- |
 | 模型选择 | ✅ 已连通 | `agent.models.list`（不下发凭据）+ `agent.create/send` 的 `modelId` |
 | 会话重命名 | ✅ 已连通 | `agent.threads.rename`（复用 `agent:send`，桌面 `thread-renamed` 事件回推） |
-| 发送队列 | ✅ 已连通 | `agent.queue.list` / `remove` / `promote`（两个动作复用 `agent:cancel`） |
+| 发送队列 | ✅ 已连通 | `agent.queue.list` / `remove` / `promote`（两个动作复用 `agent:cancel`）；列表可带排队项原始 `prompt`，手机「立即发送」= `agent.steer` 插进当前这一轮 + `agent.queue.remove` 撤回排队项（与桌面同一个动作，未新增协议方法） |
 | 运行任务状态与日志 | ✅ 已连通（只读） | `project.tasks.status` + `project.tasks.output`（只给 8K 尾部，不流式） |
 | Git 只读 | ✅ 已连通（只读） | `project.git.status`：分支/ahead-behind/变更文件列表；**不提供 diff 正文与任何写操作** |
 | 系统面板 | ✅ 已连通 | `MePage` 的「这台电脑」块消费 `system.getStatus` |
@@ -38,6 +38,11 @@
 | 权限清单展示 | ✅ 已修 | `MePage` 已补 `project:files:read` |
 
 共同点：读数据、推进已有 run、或只改手机侧展示。没有一项会删除或覆盖电脑上的权威数据。
+
+两个已知的窄口径例外，都是为了让手机能走和桌面完全一样的通道，不新增能力：
+
+- **排队项 `prompt` 随队列列表下发**：这是「立即发送」的唯一输入，不下发就只能另开一个方法或让手机自己维护 prompt 副本（都不做）。只给还没开始跑、且是纯文本的那一条（带图片/文件/上下文备注的排队项按桌面规矩只能排队），单条上限 8K 字符（与 `steerRun` 的插话上限一致）、总计 12K 字符（单帧预算），超出就只给标题；手机拿不到正文就不显示该入口。
+- **插话成功后由手机追加一次 `agent.queue.remove`**：与桌面渲染层「插进当前这一轮后把队列项移出」同一顺序；先插话后撤回，插话被拒时排队项原样留在队列里，不会丢消息。
 
 ## 3. 第二类：不做的能力
 

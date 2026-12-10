@@ -5,6 +5,7 @@ import { type LocalAgentConfig, type LocalAgentRunSummary, localAgentThreadArchi
 import { projectIdFromPath } from '../../../shared/rules'
 import type { AppConfig } from '../../../shared/types'
 import type { LocalAgentService } from '../local-agent/agent-service'
+import { pendingSendCountOf } from '../local-agent/pending-send-mirror'
 
 /** 花费只保留 4 位小数（与界面展示一致）：网关不必下发一堆浮点尾巴。 */
 function roundSpend(amount: number): number {
@@ -42,6 +43,16 @@ export async function listThreadSummaries(localAgent: LocalAgentService, filter?
     pendingCountByThread.set(threadId, (pendingCountByThread.get(threadId) ?? 0) + 1)
   }
   const resolve = createLocalAgentPricingResolver(agentConfig)
+  // 排队条数按会话算：手机端会话卡片用它决定要不要挂「有排队消息」图标，
+  // 只点亮真在排队的那一个会话。run 状态就是队列索引的上游，不再为这个数字多读一遍磁盘。
+  const queuedCountByThread = new Map<string, number>()
+  for (const run of runs) {
+    if (run.status !== 'queued') continue
+    const threadId = localAgentThreadIdOf(run)
+    queuedCountByThread.set(threadId, (queuedCountByThread.get(threadId) ?? 0) + 1)
+  }
+  // 桌面窗口里还没进队列的「待发送」也从镜像里补上：手机端把它和 queuedCount 一起看成「排着几条」，
+  // 但它是只读的（手机不能撤回也不能插话），所以单开一个字段下发。
   const wantedProjectIds = filter?.projectIds ? new Set(filter.projectIds) : null
   const wantedThreads = filter?.threadIds ? new Set(filter.threadIds.map((item) => `${item.projectId}\u0000${item.threadId}`)) : null
   return groupLocalAgentThreads(runs, archivedAtByKey)
@@ -49,7 +60,7 @@ export async function listThreadSummaries(localAgent: LocalAgentService, filter?
     .filter((thread) => (wantedThreads ? wantedThreads.has(`${thread.projectId}\u0000${thread.id}`) : true))
     .map((thread) => {
       const spend = threadSpend(runsByThread.get(thread.id) ?? [], resolve)
-      return { ...thread, pendingApprovalCount: pendingCountByThread.get(thread.id) ?? 0, ...(spend ? { spend } : {}) }
+      return { ...thread, pendingApprovalCount: pendingCountByThread.get(thread.id) ?? 0, queuedCount: queuedCountByThread.get(thread.id) ?? 0, pendingSendCount: pendingSendCountOf(thread.projectId, thread.id), ...(spend ? { spend } : {}) }
     })
 }
 

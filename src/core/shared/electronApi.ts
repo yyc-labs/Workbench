@@ -211,6 +211,7 @@ export type ProcessExitEvent = { projectId: string; code: number | null }
 export type RuntimeStateChangedEvent = { reason: string; projectId?: string; sessionName?: string }
 export type AiCommitStatusEvent = { projectId: string; status: 'running' | 'success' | 'error' }
 export type WindowStateEvent = { isMaximized: boolean }
+export type WindowFullscreenStateEvent = { isFullscreen: boolean }
 export type AppNavigateEvent = { path: string }
 export type WindowCaptureRect = { x: number; y: number; width: number; height: number }
 export type TrayPanelSize = { width: number; height: number }
@@ -296,6 +297,9 @@ export interface CoreElectronApi {
   toggleMaximizeWindow: () => Promise<boolean>
   closeWindow: () => Promise<boolean>
   isWindowMaximized: () => Promise<boolean>
+  /** 把当前窗口（主窗口 / 顶层卡片窗）设为系统全屏；返回值只是即时快照。 */
+  setWindowFullscreen: (fullscreen: boolean) => Promise<boolean>
+  isWindowFullscreen: () => Promise<boolean>
   setWindowPosition: (x: number, y: number) => Promise<boolean>
   setTaskbarBadge: (payload: TaskbarBadgePayload) => Promise<boolean>
   openAppViewWindow: (viewPath: AppViewPath) => Promise<boolean>
@@ -394,6 +398,8 @@ export interface LocalAgentElectronApi {
   listLocalAgentQueued: (projectId: string) => Promise<string[]>
   removeLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
   promoteLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
+  /** 窗口把「待发送队列」快照报给主进程：只用于展示与下发手机，不参与调度。 */
+  reportLocalAgentPendingSendQueue: (snapshot: import('./localAgent/types').LocalAgentPendingSendSnapshot) => Promise<boolean>
   /** 项目级命令免问规则：`{ rules, file }`，file 是项目内相对路径（界面展示）。 */
   listLocalAgentCommandRules: (projectId: string) => Promise<{ rules: import('./localAgent/commandRules').LocalAgentCommandRule[]; file: string }>
   /** 保存「以后不再询问」规则；返回保存后的完整列表。 */
@@ -814,6 +820,8 @@ export interface SubscriptionElectronApi {
   onBrowserScreenshotProgress: ElectronApiSubscription<BrowserScreenshotProgress>
   onBrowserScreenshotViewerData: ElectronApiSubscription<import('./types').BrowserScreenshotViewerPayload>
   onWindowState: ElectronApiSubscription<WindowStateEvent>
+  /** 当前窗口真实进入/退出系统全屏（浏览器面板「全屏查看」的权威状态来源）。 */
+  onWindowFullscreenState: ElectronApiSubscription<WindowFullscreenStateEvent>
   onAppNavigate: ElectronApiSubscription<AppNavigateEvent>
   onCodeFocusSearch: ElectronApiSignalSubscription
   onCodeToggleViewMode: ElectronApiSignalSubscription

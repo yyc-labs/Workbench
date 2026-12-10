@@ -3,8 +3,8 @@ import { CheckIcon, ListTodoIcon } from './icons'
 import { Sheet } from './Sheet'
 
 /**
- * 执行计划入口：桌面上是输入框上方的计划条 + 弹出清单，手机收成同一行的计划 chip，
- * 点开是一张只读清单。计划本身由 Agent 用 `update_plan` 维护，手机上不提供改写入口——
+ * 执行计划入口：桌面上是输入框上方的计划条 + 弹出清单，手机上收成输入卡上方、与输入框隔开的
+ * 计划 chip，点开是一张只读清单。计划本身由 Agent 用 `update_plan` 维护，手机上不提供改写入口——
  * 要改就在对话框里直接说，避免手机绕过电脑上的权威运行状态。
  */
 export function PlanChip({ progress, active, onOpen }: { progress: PlanProgress; active: boolean; onOpen: () => void }) {

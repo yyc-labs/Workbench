@@ -45,6 +45,8 @@ export type BrowserPanelActionsSlice = Pick<
   AppState,
   | 'browserPanelVisible'
   | 'browserPanelCardOpen'
+  | 'browserPanelFullscreen'
+  | 'browserPanelImmersive'
   | 'browserPanelTabs'
   | 'browserPanelActiveTabId'
   | 'browserPanelHistory'
@@ -67,6 +69,9 @@ export type BrowserPanelActionsSlice = Pick<
   | 'applyBrowserPanelAgentActivity'
   | 'toggleBrowserPanel'
   | 'setBrowserPanelVisible'
+  | 'setBrowserPanelFullscreen'
+  | 'syncBrowserPanelFullscreen'
+  | 'setBrowserPanelImmersive'
   | 'applyBrowserPanelCardState'
   | 'syncBrowserPanelStoreFromStorage'
   | 'openBrowserUrlInPanel'
@@ -158,6 +163,8 @@ if (typeof window !== 'undefined') {
 export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPanelActionsSlice> = (set, get) => ({
   browserPanelVisible: false,
   browserPanelCardOpen: false,
+  browserPanelFullscreen: false,
+  browserPanelImmersive: false,
   browserPanelTabs: initialTabs,
   browserPanelActiveTabId: initialBrowserPanelActiveTabId(initialTabs, initialGroup),
   browserPanelHistory: readBrowserPanelHistory(),
@@ -278,6 +285,28 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
       return
     }
     set({ browserPanelVisible: visible })
+  },
+
+  setBrowserPanelFullscreen: (fullscreen) => {
+    if (!window.electronAPI) return
+    // 只表达意图：真实状态由窗口的 enter/leave-full-screen 事件回填，两边不会错位。
+    void window.electronAPI.setWindowFullscreen(fullscreen).catch(() => undefined)
+  },
+
+  syncBrowserPanelFullscreen: (fullscreen) => {
+    const state = get()
+    if (fullscreen) {
+      if (!state.browserPanelFullscreen) set({ browserPanelFullscreen: true })
+      return
+    }
+    // 窗口离开全屏时「只看网页」也自动失效：无头部本身就是全屏的一层（不单独记忆）。
+    if (!state.browserPanelFullscreen && !state.browserPanelImmersive) return
+    set({ browserPanelFullscreen: false, browserPanelImmersive: false })
+  },
+
+  setBrowserPanelImmersive: (immersive) => {
+    if (get().browserPanelImmersive === immersive) return
+    set({ browserPanelImmersive: immersive })
   },
 
   applyBrowserPanelCardState: (event) => {

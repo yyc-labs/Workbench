@@ -8,6 +8,7 @@ export const REMOTE_EVENTS = [
   'pairing.approved',
   'pairing.rejected',
   'agent.status',
+  'agent.pending-send',
   'agent.retry',
   'agent.thread-renamed',
   'agent.approval-resolved',
@@ -33,6 +34,7 @@ export const EVENT_SCOPE: Record<RemoteEventName, RemoteScope | null> = {
   'pairing.approved': null,
   'pairing.rejected': null,
   'agent.status': 'agent:read',
+  'agent.pending-send': 'agent:read',
   'agent.retry': 'agent:read',
   'agent.thread-renamed': 'agent:read',
   'agent.approval-resolved': 'agent:read',
@@ -55,6 +57,11 @@ export type RemoteEventBody = {
   'pairing.approved': { device: { deviceId: string; name: string; platform: string }; scopes: RemoteScope[] }
   'pairing.rejected': { reason?: string }
   'agent.status': Record<string, unknown> & { projectId: string; runId: string; status: string; threadId?: string; startedAt?: number }
+  /**
+   * 电脑端窗口里「待发送」的排队条数变化（还没进主进程 run 队列那一部分）。
+   * 手机只读展示，不做任何操作；count 为 0 表示这个会话已经不排了。
+   */
+  'agent.pending-send': { projectId: string; threadId: string; count: number }
   'agent.retry': Record<string, unknown> & { projectId: string; runId: string }
   'agent.thread-renamed': Record<string, unknown> & { projectId: string; threadId: string; title: string }
   'agent.approval-resolved': Record<string, unknown> & { projectId: string; runId: string }

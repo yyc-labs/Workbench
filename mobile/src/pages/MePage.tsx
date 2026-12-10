@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ConnPill } from '../components/ConnPill'
-import { BellIcon, CheckIcon, DatabaseIcon, KeyIcon, LockIcon, MonitorIcon, RefreshIcon } from '../components/icons'
+import { BellIcon, CheckIcon, DatabaseIcon, KeyIcon, LockIcon, MonitorIcon } from '../components/icons'
+import { PullToRefresh } from '../components/PullToRefresh'
 import { notificationsEnabled, prepareNotifications, setNotificationsEnabled } from '../lib/notifications'
 import { useAppStore } from '../state/appStore'
 
@@ -31,9 +32,19 @@ export function MePage() {
     if (status.status === 'ready') void actions.loadHostStatus()
   }, [actions, status.status])
 
+  /**
+   * 下拉同步：会话/项目快照和「这台电脑」的状态一起重拉。
+   * 原来这张卡片右上角挂着一个很小的「刷新」链接，现在并进下拉——同一个动作，不必再占一个热区。
+   */
+  const refreshMe = useCallback(async () => {
+    const synced = await actions.syncNow()
+    if (synced) await actions.loadHostStatus()
+    return synced
+  }, [actions])
+
   return (
     <div className="screen">
-      <div className="screen-body with-tabs">
+      <PullToRefresh className="screen-body with-tabs" onRefresh={refreshMe}>
         <div className="stack" style={{ paddingTop: 8 }}>
           <ConnPill />
           <h2 className="screen-title">我的</h2>
@@ -79,11 +90,8 @@ export function MePage() {
           </div>
 
           <div className="card pad-card">
-            <div className="row between" style={{ marginBottom: 8 }}>
-              <div className="card-title">这台电脑</div>
-              <button type="button" className="link" onClick={() => void actions.loadHostStatus()} disabled={status.status !== 'ready'}>
-                <RefreshIcon size={12} /> 刷新
-              </button>
+            <div className="card-title" style={{ marginBottom: 8 }}>
+              这台电脑
             </div>
             {hostStatus ? (
               <>
@@ -188,10 +196,10 @@ export function MePage() {
             取消与此电脑的配对
           </button>
           <p className="tiny-note" style={{ textAlign: 'center' }}>
-            仅同一 Wi-Fi 可用；退到后台可能断开，回前台自动重连。
+            仅同一 Wi-Fi 可用；退到后台可能断开，回前台自动重连。下拉可重新同步状态。
           </p>
         </div>
-      </div>
+      </PullToRefresh>
     </div>
   )
 }

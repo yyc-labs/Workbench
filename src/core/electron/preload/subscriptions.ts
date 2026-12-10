@@ -2,7 +2,7 @@ import { type IpcRendererEvent, ipcRenderer } from 'electron'
 import type { ApprovalEvent } from '../../shared/approval/types'
 import type { LocalAgentBrowserStatus } from '../../shared/browserAgent/types'
 import type { BrowserPanelAgentActivityEvent, BrowserPanelAnnotationEvent, BrowserPanelCardStateEvent, BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelTabAddedEvent, BrowserPanelTabRemovedEvent, BrowserPanelViewState } from '../../shared/browserPanel/types'
-import type { WindowStateEvent } from '../../shared/electronApi'
+import type { WindowFullscreenStateEvent, WindowStateEvent } from '../../shared/electronApi'
 import type { LocalAgentOpenThreadRequest, LocalAgentRunEvent } from '../../shared/localAgent/types'
 import type { RemoteGatewayEvent } from '../../shared/remoteGateway/types'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
@@ -164,6 +164,8 @@ export function createSubscriptionApi() {
     onBrowserScreenshotViewerData: (cb: (data: BrowserScreenshotViewerPayload) => void) => subscribeIpcEvent(IPC.BROWSER_SCREENSHOT_VIEWER_DATA, cb),
 
     onWindowState: (cb: (data: WindowStateEvent) => void) => subscribeIpcEvent(IPC.WINDOW_STATE, cb),
+
+    onWindowFullscreenState: (cb: (data: WindowFullscreenStateEvent) => void) => subscribeIpcEvent(IPC.WINDOW_FULLSCREEN_STATE, cb),
 
     onAppNavigate: (cb: (data: { path: string }) => void) => subscribeIpcEvent(IPC.APP_NAVIGATE, cb),
 

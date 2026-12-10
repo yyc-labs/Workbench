@@ -19,6 +19,10 @@ export const threadSummarySchema = z.looseObject({
   error: z.string().nullable().optional(),
   archivedAt: z.number().nullable().optional(),
   pendingApprovalCount: z.number().optional(),
+  /** 该会话排队中的条数：手机端的会话卡片靠它决定要不要挂「有排队消息」图标。 */
+  queuedCount: z.number().optional(),
+  /** 电脑窗口里「待发送」的条数（还没进主进程队列）：手机只读展示，不提供任何操作。 */
+  pendingSendCount: z.number().optional(),
   /** 该会话所有轮次的估算花费（主页算好下发）：按币种分开，缺省 = 没配那个币种的价。 */
   spend: z
     .strictObject({
@@ -286,6 +290,12 @@ export const queueItemSchema = z.strictObject({
   createdAt: z.number().nullable().optional(),
   title: z.string().nullable().optional(),
   queuePosition: z.number().nullable().optional(),
+  /**
+   * 这条排队项的原始 prompt：手机「立即发送」要把它交给已有的 `agent.steer` 插进当前这一轮
+   * （与桌面输入卡里的「立即发送」同一个能力，不另开通道）。
+   * 超过插话长度上限或撑不下单帧时不下发，手机不显示该入口。
+   */
+  prompt: z.string().nullable().optional(),
 })
 
 export const queueListResultSchema = z.strictObject({

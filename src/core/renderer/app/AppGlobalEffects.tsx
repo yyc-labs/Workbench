@@ -9,6 +9,7 @@ import { DockerLaunchPromptDialog } from '../components/run-tasks/DockerLaunchPr
 import { ToastViewport, toast } from '../components/ui/toast'
 import { readEffectiveTheme } from '../hooks/useEffectiveTheme'
 import { useLocalAgentQueuedDispatch } from '../hooks/useLocalAgentQueuedDispatch'
+import { useLocalAgentPendingSendReport } from '../hooks/useLocalAgentPendingSendReport'
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
 import { isDemoApproval } from '../lib/agentDemo'
@@ -687,6 +688,8 @@ function BrowserPanelGlobalListener() {
     const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey }))
     // 顶层卡片窗开关：打开时收应用内面板让位，关闭时按原状态恢复。
     const disposeCard = window.electronAPI.onBrowserPanelCardState((event) => useAppStore.getState().applyBrowserPanelCardState(event))
+    // 窗口真实全屏状态（浏览器面板「全屏查看」）：renderer 只镜像，不自己记状态。
+    const disposeFullscreen = window.electronAPI.onWindowFullscreenState(({ isFullscreen }) => useAppStore.getState().syncBrowserPanelFullscreen(isFullscreen))
     // 卡片窗里改过标签/分组/最近访问（共享 localStorage）：回到面板时看到的是同一份。
     const disposeStorage = subscribeBrowserPanelStorage(() => useAppStore.getState().syncBrowserPanelStoreFromStorage())
     // 卡片窗矩形：启动时把 localStorage 里的值回灌给主进程（窗口创建前就能拿到），
@@ -710,6 +713,7 @@ function BrowserPanelGlobalListener() {
       disposeGesture()
       disposeShortcut()
       disposeCard()
+      disposeFullscreen()
       disposeStorage()
       disposeCardBounds()
     }
@@ -878,6 +882,8 @@ export function TerminalWindowEffects() {
 
 export function AppGlobalEffects() {
   useLocalAgentQueuedDispatch()
+  // 把本窗口的待发送队列报给主进程：手机端只读展示，不参与调度（docs/design 里有口径）。
+  useLocalAgentPendingSendReport()
   return (
     <>
       <AppInit />

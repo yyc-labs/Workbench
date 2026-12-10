@@ -2,6 +2,7 @@ import { RemoteProtocolError } from '../../../../../../../packages/remote-protoc
 import { listThreadSummaries, projectIdsFromConfig } from '../../agent-threads'
 import { buildAgentSnapshot, buildThreadHistory } from '../../snapshot'
 import { type RemoteRouterDeps, resolveModelId } from '../context'
+import { applyQueuePromptBudget } from '../queue-prompt-budget'
 
 const DEFAULT_THREADS_PAGE_SIZE = 100
 
@@ -119,6 +120,8 @@ export async function renameThread(deps: RemoteRouterDeps, params: { projectId: 
 /**
  * 发送队列（只读）：队列里的 run 可能还没落摘要，能拿到多少就给多少。
  * `title` 用电脑端已经生成的一行标题（来自 prompt），手机不用为看队列再拉整段正文。
+ * `prompt` 只在需要用的时候才下发：手机「立即发送」把它交给已有的 `agent.steer`，
+ * 与桌面输入卡里的「立即发送」同一条路（多余长度与单帧预算由 `applyQueuePromptBudget` 裁）。
  */
 export async function listQueue(deps: RemoteRouterDeps, params: { projectId: string }) {
   const runIds = deps.localAgent.listQueued(params.projectId)
@@ -130,17 +133,20 @@ export async function listQueue(deps: RemoteRouterDeps, params: { projectId: str
     runs = []
   }
   const byId = new Map(runs.map((run) => [run.id, run]))
-  const items = runIds.map((runId) => {
+  const items: Array<{ runId: string; threadId?: string; createdAt?: number; title?: string; queuePosition?: number; prompt?: string }> = []
+  for (const runId of runIds) {
     const run = byId.get(runId)
-    return {
+    const prompt = await deps.localAgent.readQueuedPrompt(params.projectId, runId).catch(() => null)
+    items.push({
       runId,
       ...(run?.threadId ? { threadId: run.threadId } : {}),
       ...(typeof run?.createdAt === 'number' ? { createdAt: run.createdAt } : {}),
       ...(run?.title ? { title: run.title } : {}),
       ...(typeof run?.queuePosition === 'number' ? { queuePosition: run.queuePosition } : {}),
-    }
-  })
-  return { projectId: params.projectId, items }
+      ...(prompt ? { prompt } : {}),
+    })
+  }
+  return { projectId: params.projectId, items: applyQueuePromptBudget(items) }
 }
 
 /** 撤回排队项：只终结“还在排队”的 run，对运行中的不受影响。 */

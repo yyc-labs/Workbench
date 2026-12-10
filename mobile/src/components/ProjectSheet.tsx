@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { formatRelative, isActiveStatus, statusLabel } from '../lib/format'
 import { projectTypeLabel } from '../lib/projectDisplay'
+import { orderThreadsByRecency, threadOrderTime } from '../lib/threadOrder'
 import { type RemoteProject, type RemoteThread, useAppStore } from '../state/appStore'
 import { ChevronRightIcon, FolderIcon, PlusIcon } from './icons'
 import { ProjectInsightSheet } from './ProjectInsightSheet'
@@ -45,12 +46,13 @@ export function ProjectSheet({ project, open, onClose, onCompose }: ProjectSheet
     }
   }, [actions, open, project?.id])
 
-  const projectThreads = useMemo(() => (project ? threads.filter((thread) => thread.projectId === project.id) : []), [project, threads])
+  const projectThreads = useMemo(() => (project ? orderThreadsByRecency(threads.filter((thread) => thread.projectId === project.id)) : []), [project, threads])
   const activeThreads = projectThreads.filter((thread) => !thread.archivedAt)
   const archivedThreads = projectThreads.filter((thread) => thread.archivedAt)
   const cutoff = link?.pairedAt ?? 0
-  // 本地有正文缓存 = 可用；缓存层不可用时退回按配对时间判断，避免把全部会话都说成未同步。
-  const isAvailable = (thread: RemoteThread) => (cachedIds ? cachedIds.has(thread.id) : thread.updatedAt >= cutoff)
+  // 本地有正文缓存 = 可用；缓存层不可用时退回按配对时间判断（运行中的会话用开跑时间），
+  // 避免把全部会话都说成未同步，也不会因为状态事件让分组来回跳。
+  const isAvailable = (thread: RemoteThread) => (cachedIds ? cachedIds.has(thread.id) : threadOrderTime(thread) >= cutoff)
   const availableThreads = activeThreads.filter(isAvailable)
   const pullableThreads = activeThreads.filter((thread) => !isAvailable(thread))
 

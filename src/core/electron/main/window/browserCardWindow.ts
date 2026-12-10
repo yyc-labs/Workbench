@@ -4,6 +4,7 @@ import type { BrowserPanelCardStateEvent, BrowserPanelGuestRect } from '../../..
 import { resolveAppResourcePath } from '../app-resource-path'
 import { IPC } from '../ipc'
 import { getWindowBackgroundColor, type ThemeMode } from './createWindow'
+import { bridgeWindowFullscreen } from './windowFullscreen'
 
 /**
  * 顶层浏览器卡片窗（固定快捷键 Ctrl+Alt+Win+Space / ⌃⌥⌘Space）。
@@ -92,7 +93,9 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
   }
 
   function rememberBounds(win: BrowserWindow): void {
-    if (win.isDestroyed() || !win.isVisible()) return
+    // 系统全屏期间 getBounds() 是屏幕矩形：落盘会把「全屏后的尺寸」写成下次唤起的大小，
+    // 退出全屏时窗口自己会回到原矩形，不必也不该在这里记。
+    if (win.isDestroyed() || !win.isVisible() || win.isFullScreen()) return
     lastBounds = win.getBounds()
     // 拖动/缩放会连发事件：合并成一次写盘，松手后再落。
     if (persistTimer !== null) clearTimeout(persistTimer)
@@ -128,7 +131,8 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
       movable: true,
       minimizable: false,
       maximizable: false,
-      fullscreenable: false,
+      // 面板的「全屏查看」在卡片窗里就是窗口自己进系统全屏（连任务栏一起盖住）。
+      fullscreenable: true,
       hasShadow: true,
       roundedCorners: true,
       title: 'Workbench',
@@ -145,6 +149,7 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     win.setAlwaysOnTop(true, 'pop-up-menu')
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
     win.webContents.setZoomFactor(1)
+    bridgeWindowFullscreen(win)
 
     win.on('close', (event) => {
       // 收起 ≠ 关闭：销毁窗口会连同一批 WebContentsView 一起回收；退出流程放行。
@@ -189,6 +194,9 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
   function hide(options: { restoreVisible?: boolean } = {}): void {
     const win = cardWindow
     if (!win || win.isDestroyed() || !win.isVisible()) return
+    // 收起前先退出系统全屏：下次唤起应回到用户调好的卡片大小，而不是又铺满整屏。
+    // 退出全屏会把 bounds 恢复成进入前的矩形，所以要在 setFullScreen 之后再读。
+    if (win.isFullScreen()) win.setFullScreen(false)
     lastBounds = win.getBounds()
     // 收起前把最后位置写盘，避免收起后短时间内退出丢掉这一笔。
     flushBounds(win)
@@ -209,6 +217,8 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
   function resetPosition(): void {
     const win = cardWindow
     if (!win || win.isDestroyed() || !win.isVisible()) return
+    // 全屏时位置由系统接管，挪窗口没有意义：先让用户退出全屏再复位。
+    if (win.isFullScreen()) return
     // 用当前尺寸回位：复位的是「拖丢的位置」，不替用户改他调过的大小。
     const current = win.getBounds()
     const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea

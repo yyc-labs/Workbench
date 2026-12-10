@@ -239,6 +239,15 @@ export class RemoteGatewayService {
     return this.audit.recent()
   }
 
+  /**
+   * 电脑窗口里「待发送」的排队条数变了：只推变化的那几个会话。
+   * 手机只读展示，没有任何撤回/插话入口，也拿不到正文。
+   */
+  notifyPendingSendQueue(deltas: ReadonlyArray<{ projectId: string; threadId: string; count: number }>): void {
+    if (!this.running || !this.connections || deltas.length === 0) return
+    for (const delta of deltas) this.connections.broadcast('agent.pending-send', delta, 'agent:read')
+  }
+
   /** 桌面删除会话/运行后调用；手机本地清理只认这两条事件（§8.2）。传入 runId 表示只删了该轮，会话仍在。 */
   notifyThreadDeleted(projectId: string, threadId: string, runId?: string): void {
     if (!this.running || !this.connections) return

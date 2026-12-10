@@ -18,6 +18,10 @@ const NOTICE_TEXT: Record<string, string> = {
   approval_failed: '审批结果没提交成功，请重试。',
   RENAME_FAILED: '重命名没成功，请检查与电脑的连接。',
   QUEUE_ACTION_FAILED: '队列操作没生效，请刷新后重试。',
+  // 「立即发送」走的是既有的 steer + 撤回两条通道，失败分三种：没正文、没有正在跑的轮次、这一轮不收插话。
+  QUEUE_SEND_NOW_UNAVAILABLE: '这条排队消息的正文没拿到，已留在队列里等待。',
+  QUEUE_SEND_NOW_NO_RUN: '当前会话没有正在跑的轮次，这条仍在队列里等待。',
+  QUEUE_SEND_NOW_REJECTED: '这一轮正在收尾，没能插进去，排队项仍在队列里。',
   OFFLINE_RENAME: '未连接电脑，无法重命名会话。',
 }
 

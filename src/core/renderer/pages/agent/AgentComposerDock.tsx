@@ -57,7 +57,7 @@ export function AgentComposerDock({ projectId, threadId, plan, planActive, brows
             {hasBrowser ? <AgentBrowserPill threadId={threadId} status={browserStatus} /> : null}
           </div>
           <div className="flex min-w-0 max-w-[500px] flex-[1.4] flex-col gap-1.5">
-            {queueEntries.length > 0 ? <AgentQueueRail projectId={projectId} entries={queueEntries} onSelectThread={onSelectThread} /> : null}
+            {queueEntries.length > 0 ? <AgentQueueRail projectId={projectId} threadId={threadId} entries={queueEntries} onSelectThread={onSelectThread} /> : null}
             {sendQueue}
           </div>
         </div>
