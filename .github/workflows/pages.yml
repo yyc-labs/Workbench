@@ -31,7 +31,7 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
-      # 站点是纯静态文件，图片走 raw.githubusercontent，不需要构建步骤。
+      # 站点是纯静态文件，图片已随 site/assets 一起提交，不需要构建步骤。
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

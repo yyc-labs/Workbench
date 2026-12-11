@@ -8,8 +8,8 @@
     <meta property="og:type" content="website" />
     <meta property="og:title" content="Workbench · 为 AI 编程打造的本地开发工作台" />
     <meta property="og:description" content="围绕本地项目组织的桌面工作台：内置本地 Agent、AI Runtime、终端、Git、需求、会话记录与文档在同一界面协作。" />
-    <meta property="og:image" content="https://raw.githubusercontent.com/yyc-labs/Workbench/main/icon/Y-1024-1024.png" />
-    <link rel="icon" href="https://raw.githubusercontent.com/yyc-labs/Workbench/main/icon/Y.ico" />
+    <meta property="og:image" content="https://yyc-labs.github.io/Workbench/assets/Y-1024-1024.png" />
+    <link rel="icon" href="assets/Y.ico" />
     <link rel="stylesheet" href="styles.css" />
     <script>
       // 首屏前落定主题，避免刷新时闪烁。属性语义与 renderer 一致：data-theme-mode + data-theme。
@@ -34,7 +34,7 @@
     <header class="site-header app-chrome">
       <div class="wrap site-header__inner">
         <a class="brand" href="#top">
-          <img class="brand__logo" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/icon/Y.png" alt="Workbench 图标" width="24" height="24" />
+          <img class="brand__logo" src="assets/Y.png" alt="Workbench 图标" width="24" height="24" />
           <span class="brand__name">Workbench</span>
         </a>
         <nav class="site-nav" id="site-nav" aria-label="页面导航">
@@ -78,7 +78,7 @@
             <a class="btn btn--secondary button-interactive" href="https://github.com/yyc-labs/Workbench/releases" target="_blank" rel="noreferrer">下载 Releases</a>
           </div>
           <figure class="shot surface-card">
-            <img class="shot__img" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/workbench-home.png" alt="Workbench 主界面" width="1298" height="768" />
+            <img class="shot__img" src="assets/workbench-home.png" alt="Workbench 主界面" width="1298" height="768" />
           </figure>
         </div>
       </section>
@@ -166,7 +166,7 @@
 
           <div class="feature-grid">
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/agents.png" alt="内置本地 Agent 界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/agents.png" alt="内置本地 Agent 界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">内置本地 Agent</h3>
                 <p class="feature__text">不依赖任何外部 CLI 的 ReAct Agent：工具调用以运行组形式折叠展示，写操作有校验、三档审批与撤销，长会话自动压缩上下文；支持多 run 并行、子 Agent 委派、发送队列、检查点恢复与项目级命令规则。</p>
@@ -174,7 +174,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/ai-runtime.png" alt="AI Runtime 界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/ai-runtime.png" alt="AI Runtime 界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">AI Runtime</h3>
                 <p class="feature__text">按项目配置并一键启动外部 AI Agent CLI（Claude Code、Codex、codebuddy），支持并行运行多个 AI Coding 会话。Runtime Profile 显式区分 Windows Native 与 WSL 执行路径。</p>
@@ -182,7 +182,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/ai-gateway.png" alt="模型中枢配置界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/ai-gateway.png" alt="模型中枢配置界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">模型中枢</h3>
                 <p class="feature__text">统一 Provider 配置：AI 网关、Claude、Codex、本地 Agent 与 AI 提交共用一份模型参数；一个本地端点提供 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 三种协议入口。</p>
@@ -190,7 +190,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/sessions.png" alt="会话页界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/sessions.png" alt="会话页界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">会话页</h3>
                 <p class="feature__text">自动聚合本机各 Agent CLI 的历史会话（Claude Code、Codex、codebuddy、Qoder、Grok 等），按项目回溯每一轮对话与改动；支持把会话上下文 Handoff 给另一个 Agent 续聊。</p>
@@ -198,7 +198,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/transcript.png" alt="Transcript 会话记录界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/transcript.png" alt="Transcript 会话记录界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">Transcript</h3>
                 <p class="feature__text">把短暂的 Agent 会话变成可回溯的项目历史：会话内容与代码双向跳转，引用保留当时的文件快照，可生成分享快照。按下 Ctrl + Shift + L，Agent 自己总结本次会话并导入转录库。</p>
@@ -206,7 +206,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/ai-notifications.png" alt="AI 消息通知界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/ai-notifications.png" alt="AI 消息通知界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">消息通知</h3>
                 <p class="feature__text">任务完成或需要确认时，桌面通知与飞书会实时收到提醒，点击通知可直接跳到对应会话。</p>
@@ -214,7 +214,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/requirements.png" alt="需求页界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/requirements.png" alt="需求页界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">需求页</h3>
                 <p class="feature__text">需求以 Markdown 卡片管理：状态、优先级、排期一屏切换，正文可直接引用项目文件与图片附件；「生成通道」把需求整理成结构化提示词后一键派发到 Agent 会话执行。</p>
@@ -222,7 +222,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/workspace.png" alt="集成开发工作区界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/workspace.png" alt="集成开发工作区界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">集成开发工作区</h3>
                 <p class="feature__text">文件树、Monaco 编辑器（TextMate 语法）、Markdown 预览（GFM / Mermaid / KaTeX / 滚动同步 / 分栏），图片、视频、CSV、HTML、PDF、Word 直接预览。</p>
@@ -230,7 +230,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/project-runner.png" alt="终端与运行任务界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/project-runner.png" alt="终端与运行任务界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">终端与运行任务</h3>
                 <p class="feature__text">基于 node-pty 与 xterm.js 的交互式终端（Ctrl + J 呼出）；通过运行任务配置管理项目运行配置，自动识别启动脚本、一键启动；开发服务统一管理，支持多项目并行。</p>
@@ -238,7 +238,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/ai-commit.png" alt="Git 与 AI Commit 界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/ai-commit.png" alt="Git 与 AI Commit 界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">Git 与 AI Commit</h3>
                 <p class="feature__text">未提交文件树、提交历史、分支与 Stash 在同一页面分栏协作；AI Commit 基于项目改动生成标准化提交信息，支持本地 Agent 通道与提示词复制。</p>
@@ -246,7 +246,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/browser-screenshot.png" alt="内置浏览器面板截图" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/browser-screenshot.png" alt="内置浏览器面板截图" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">浏览器面板与浏览器 Agent</h3>
                 <p class="feature__text">代码页内嵌浏览器（Ctrl + B），可停靠或悬浮；页面上可直接做选区标注并写下笔记，标注随快照进入 Agent 上下文。Agent 通过一组浏览器工具操作同一个浏览器。</p>
@@ -254,7 +254,7 @@
             </article>
 
             <article class="feature surface-card surface-card-hover">
-              <img class="feature__media" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/learning.png" alt="学习中心界面" width="1298" height="768" loading="lazy" />
+              <img class="feature__media" src="assets/learning.png" alt="学习中心界面" width="1298" height="768" loading="lazy" />
               <div class="feature__body">
                 <h3 class="feature__title">学习中心</h3>
                 <p class="feature__text">本地学习笔记与可复用 Markdown 资料：分类、标签、收件箱与回顾筛选，引用关联双向可查；可以维护自建 Skill 库。</p>
@@ -291,27 +291,27 @@
 
           <div class="phones">
             <figure class="phone">
-              <div class="phone__bezel"><img class="phone__screen" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/mobile-sessions.png" alt="手机端会话列表" width="540" height="1140" loading="lazy" /></div>
+              <div class="phone__bezel"><img class="phone__screen" src="assets/mobile-sessions.png" alt="手机端会话列表" width="540" height="1140" loading="lazy" /></div>
               <figcaption class="phone__caption">会话列表：按项目聚合，带花费与时间</figcaption>
             </figure>
             <figure class="phone">
-              <div class="phone__bezel"><img class="phone__screen" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/mobile-chat.png" alt="手机端对话页" width="540" height="1140" loading="lazy" /></div>
+              <div class="phone__bezel"><img class="phone__screen" src="assets/mobile-chat.png" alt="手机端对话页" width="540" height="1140" loading="lazy" /></div>
               <figcaption class="phone__caption">对话：工作过程、工具卡、排队 / 插话、模型切换</figcaption>
             </figure>
             <figure class="phone">
-              <div class="phone__bezel"><img class="phone__screen" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/mobile-projects.png" alt="手机端项目页" width="540" height="1140" loading="lazy" /></div>
+              <div class="phone__bezel"><img class="phone__screen" src="assets/mobile-projects.png" alt="手机端项目页" width="540" height="1140" loading="lazy" /></div>
               <figcaption class="phone__caption">项目与最近查看的文件</figcaption>
             </figure>
             <figure class="phone">
-              <div class="phone__bezel"><img class="phone__screen" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/mobile-project-sheet.png" alt="手机端项目弹窗" width="540" height="1140" loading="lazy" /></div>
+              <div class="phone__bezel"><img class="phone__screen" src="assets/mobile-project-sheet.png" alt="手机端项目弹窗" width="540" height="1140" loading="lazy" /></div>
               <figcaption class="phone__caption">项目弹窗：新建会话、浏览文件、项目状态</figcaption>
             </figure>
             <figure class="phone">
-              <div class="phone__bezel"><img class="phone__screen" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/mobile-files.png" alt="手机端文件浏览" width="540" height="1140" loading="lazy" /></div>
+              <div class="phone__bezel"><img class="phone__screen" src="assets/mobile-files.png" alt="手机端文件浏览" width="540" height="1140" loading="lazy" /></div>
               <figcaption class="phone__caption">文件浏览：目录树与只读预览</figcaption>
             </figure>
             <figure class="phone">
-              <div class="phone__bezel"><img class="phone__screen" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/docs/images/mobile-me.png" alt="手机端我的页面" width="540" height="1140" loading="lazy" /></div>
+              <div class="phone__bezel"><img class="phone__screen" src="assets/mobile-me.png" alt="手机端我的页面" width="540" height="1140" loading="lazy" /></div>
               <figcaption class="phone__caption">我的：连接状态、这台电脑、本机权限</figcaption>
             </figure>
           </div>
@@ -470,7 +470,7 @@ npm run dev</code></pre>
         <div class="site-footer__main">
           <div class="site-footer__brand">
             <a class="brand" href="#top">
-              <img class="brand__logo" src="https://raw.githubusercontent.com/yyc-labs/Workbench/main/icon/Y.png" alt="Workbench 图标" width="24" height="24" />
+              <img class="brand__logo" src="assets/Y.png" alt="Workbench 图标" width="24" height="24" />
               <span class="brand__name">Workbench</span>
             </a>
             <p class="site-footer__tagline">为 AI 编程打造的本地开发工作台</p>
