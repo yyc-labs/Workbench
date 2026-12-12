@@ -130,11 +130,29 @@ type TranscriptListSidebarProps = {
   t: (key: MessageKey | SettingsSectionMessageKey, values?: InterpolationValues) => string
   /** plain：作为折叠轨浮层卡片内容渲染，外框与标题由卡片壳提供，不再套自己的卡片。 */
   variant?: 'card' | 'plain'
+  /** 全出血页面追加的侧栏底色（project-flush-side）。 */
+  className?: string
 }
 
 type TranscriptListRow = { kind: 'group'; key: string; id: string; label: string; count: number; collapsed: boolean } | { kind: 'session'; key: string; summary: TranscriptSessionSummary }
 
-export function TranscriptListSidebar({ listStatus, summaries, resolvedActiveTranscriptId, deletingTranscriptId, transcriptCountLabel, locale, formatDateTime, formatTranscriptSourceType, onRefreshList, onSelectTranscript, onRenameTranscript, onDeleteTranscript, t, variant = 'card' }: TranscriptListSidebarProps) {
+export function TranscriptListSidebar({
+  listStatus,
+  summaries,
+  resolvedActiveTranscriptId,
+  deletingTranscriptId,
+  transcriptCountLabel,
+  locale,
+  formatDateTime,
+  formatTranscriptSourceType,
+  onRefreshList,
+  onSelectTranscript,
+  onRenameTranscript,
+  onDeleteTranscript,
+  t,
+  variant = 'card',
+  className,
+}: TranscriptListSidebarProps) {
   const isPlain = variant === 'plain'
   const sourceGroups = useMemo(() => {
     const groups = new Map<
@@ -319,7 +337,7 @@ export function TranscriptListSidebar({ listStatus, summaries, resolvedActiveTra
   }
 
   return (
-    <aside className={`flex h-full w-full min-h-0 flex-col overflow-hidden ${isPlain ? '' : 'rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]'}`}>
+    <aside className={`flex h-full w-full min-h-0 flex-col overflow-hidden ${isPlain ? '' : 'rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]'} ${className ?? ''}`}>
       {isPlain ? (
         <div className="flex shrink-0 items-center justify-between gap-3 px-3 pb-1">
           <p className="truncate text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{transcriptCountLabel}</p>
@@ -412,7 +430,7 @@ export function TranscriptMainContent({
   const [markdownPreviewFontSize, setMarkdownPreviewFontSize] = useMarkdownPreviewFontSize()
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
+    <main className="project-flush-main flex min-h-0 min-w-0 flex-col overflow-hidden">
       {!resolvedActiveTranscriptId ? (
         <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
           <FileText className="h-10 w-10 text-[color:var(--color-muted-foreground)]/70" />

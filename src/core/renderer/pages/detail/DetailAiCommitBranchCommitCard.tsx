@@ -62,7 +62,7 @@ export function DetailAiCommitBranchCommitCard(props: DetailAiCommitBranchCommit
   ) : null
 
   return (
-    <section className="shrink-0 rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3">
+    <section className="project-flush-rail-card shrink-0 rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3">
       <div className="mb-1.5 flex items-center justify-between">
         <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]/85">{t('detail.branchSectionTitle')}</p>
         {!props.loading && syncStatusPills ? <span className="flex items-center gap-1">{syncStatusPills}</span> : null}

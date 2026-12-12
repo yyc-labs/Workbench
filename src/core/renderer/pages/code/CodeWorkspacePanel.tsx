@@ -1,4 +1,4 @@
-import { Files } from 'lucide-react'
+import { File as FileIcon, Folder, Globe } from 'lucide-react'
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
@@ -10,8 +10,9 @@ import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-
 import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
-import { SidebarGestureHost } from '../../components/SidebarGestureHost'
 import { openUrlPopoverItem, type UrlPopoverItem } from '../../components/UrlPopover'
+import { Tooltip } from '../../components/ui/tooltip'
+import { useSidebarGestureToggle } from '../../hooks/useSidebarGestureToggle'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
 import { CodeFileTreeCard } from './CodeFileTreeCard'
@@ -50,13 +51,6 @@ const CODE_TREE_MAX_WIDTH = 560
 const CODE_TREE_MIN_EDITOR_WIDTH = 360
 const CODE_TREE_DEFAULT_WIDTH = 280
 
-/** 折叠轨上的文件状态位：用扩展名缩写代替图标，无需按后缀映射图标表。 */
-function fileExtLabel(relativePath: string): string {
-  const name = relativePath.split('/').pop() ?? relativePath
-  const dot = name.lastIndexOf('.')
-  const ext = dot > 0 ? name.slice(dot + 1) : name
-  return ext.slice(0, 3).toUpperCase()
-}
 const SMART_EMPTY_FILE_CANDIDATES = ['README.md', 'readme.md', 'AGENTS.md', 'AGENT.md', 'package.json', 'src/main.tsx', 'src/main.ts', 'src/index.tsx', 'src/index.ts', 'src/App.tsx', 'src/App.ts', 'app/page.tsx', 'pages/index.tsx', 'main.py']
 type CodeWorkspacePanelProps = {
   projectId: string
@@ -120,7 +114,6 @@ export function CodeWorkspacePanel({
       ? {
           lastCodeFile: found.lastCodeFile,
           codeSession: found.codeSession,
-          lastMarkdownPreviewMode: found.lastMarkdownPreviewMode,
           codeFileDrawerState: found.codeFileDrawerState,
         }
       : undefined
@@ -128,11 +121,9 @@ export function CodeWorkspacePanel({
   const persistedLastCodeFile = projectCodeMeta?.lastCodeFile
   const rawPersistedProjectCodeSession = projectCodeMeta?.codeSession
   const persistedProjectCodeSession = useMemo(() => normalizeProjectCodeSession(rawPersistedProjectCodeSession), [rawPersistedProjectCodeSession])
-  const persistedLastMarkdownPreviewMode = projectCodeMeta?.lastMarkdownPreviewMode
   const persistedCodeFileDrawerState = projectCodeMeta?.codeFileDrawerState
   const setProjectCodeSession = useAppStore((s) => s.setProjectCodeSession)
   const setProjectLastCodeFile = useAppStore((s) => s.setProjectLastCodeFile)
-  const setProjectLastMarkdownPreviewMode = useAppStore((s) => s.setProjectLastMarkdownPreviewMode)
   const setProjectCodeFileDrawerState = useAppStore((s) => s.setProjectCodeFileDrawerState)
   // 终端集合面板（Ctrl+J）：chrome 入口按钮 + 运行中徽标（纯 store 派生，面板隐藏时也准确）。
   const revealTerminal = useAppStore((s) => s.revealTerminal)
@@ -196,7 +187,8 @@ export function CodeWorkspacePanel({
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(NARROW_VIEWPORT_QUERY).matches)
   const [isExplorerOpen, setIsExplorerOpen] = useState(() => !window.matchMedia(NARROW_VIEWPORT_QUERY).matches)
   // 面板停靠：本页只提供第三列槽位与 grid track，面板本体挂在 App 壳层。
-  const { docked: browserPanelDocked, dockWidth: browserPanelDockWidth, slotRef: browserPanelDockSlotRef } = useBrowserPanelDockSlot({ enabled: activePane === 'code' && !isNarrowViewport, flush: isFlushLayout })
+  // Code 页工作区已经贴窗全出血：停靠浏览器面板也按贴边处理，外侧不再留圆角。
+  const { docked: browserPanelDocked, dockWidth: browserPanelDockWidth, slotRef: browserPanelDockSlotRef } = useBrowserPanelDockSlot({ enabled: activePane === 'code' && !isNarrowViewport, flush: true, gestureToggle: true })
   // 第三列的 grid track（停靠且非窄视口时参与布局）。放在这里是因为下面文件树拖拽的
   // apply 也要写同一列，否则拖拽期间面板会被挤到第二行。
   const browserPanelTrack = browserPanelDocked ? ` ${browserPanelDockWidth}px` : ''
@@ -207,7 +199,7 @@ export function CodeWorkspacePanel({
     isResizing: isResizingTree,
     railWidth,
     startResize,
-  } = useProjectSidebar({ pane: 'code', defaultWidth: CODE_TREE_DEFAULT_WIDTH, minWidth: CODE_TREE_MIN_WIDTH, maxWidth: CODE_TREE_MAX_WIDTH, minRestWidth: CODE_TREE_MIN_EDITOR_WIDTH })
+  } = useProjectSidebar({ pane: 'code', gestureToggle: false, defaultWidth: CODE_TREE_DEFAULT_WIDTH, minWidth: CODE_TREE_MIN_WIDTH, maxWidth: CODE_TREE_MAX_WIDTH, minRestWidth: CODE_TREE_MIN_EDITOR_WIDTH })
   // 折叠态文件树卡片的锚点（折叠轨上的触发按钮）：null = 卡片关闭。
   // 卡片靠它定位，因此侧栏展开/切页/窄视口等轨道按钮消失的场景必须回落 null（见下方同步 effect）。
   const [treeCardAnchor, setTreeCardAnchor] = useState<HTMLElement | null>(null)
@@ -223,7 +215,6 @@ export function CodeWorkspacePanel({
   const [locateFolderRequest, setLocateFolderRequest] = useState<{ relativePath: string; token: number } | null>(null)
   const editorRef = useRef<MonacoCodeEditorHandle | null>(null)
   const previewScrollRef = useRef<HTMLDivElement | null>(null)
-  const pageRootRef = useRef<HTMLDivElement | null>(null)
   const fileSearchInputRef = useRef<HTMLInputElement | null>(null)
   const contentSearchInputRef = useRef<HTMLInputElement | null>(null)
   const layoutGridRef = useRef<HTMLDivElement | null>(null)
@@ -379,11 +370,8 @@ export function CodeWorkspacePanel({
     activeRelativePath,
     editorValue,
     isNarrowViewport,
-    persistedLastMarkdownPreviewMode,
-    projectId,
     projectPath,
     onProjectFileLinkClick: handleMarkdownProjectFileLinkClick,
-    setProjectLastMarkdownPreviewMode,
     themeMode,
   })
   const activeLanguage = activeFile?.language ?? inferLanguageFromRelativePath(activeRelativePath ?? '')
@@ -458,9 +446,9 @@ export function CodeWorkspacePanel({
       if (!normalizedPath) return false
 
       // 被排除条目在树中进入解释视图；tab / 会话恢复等入口点击同样拦截，避免走文件读取。
-      const excludedKind = excludedPathKinds.get(normalizedPath)
-      if (excludedKind) {
-        return openExcludedEntry(normalizedPath, excludedKind)
+      const excludedEntry = excludedPathKinds.get(normalizedPath)
+      if (excludedEntry) {
+        return openExcludedEntry(normalizedPath, excludedEntry.kind, excludedEntry.excludedBy)
       }
 
       const opened = await openFile(normalizedPath, forceReload)
@@ -571,6 +559,22 @@ export function CodeWorkspacePanel({
     setIsLeftSidebarCollapsed(false)
     refreshRootIfStale()
   }, [refreshRootIfStale])
+  // 文件树开合手势：窄视口走抽屉态，其余走折叠态；展开时顺手补一次根目录刷新。
+  useSidebarGestureToggle({
+    id: 'code',
+    side: 'left',
+    toggle: () => {
+      if (isNarrowViewport) {
+        setIsExplorerOpen((current) => !current)
+        return
+      }
+      if (isLeftSidebarCollapsed) {
+        handleExpandSidebar()
+        return
+      }
+      setIsLeftSidebarCollapsed(true)
+    },
+  })
 
   // 文件树宽度拖拽：公共层 useProjectSidebar 负责钳制/rAF/持久化，本页只做 grid 模板映射。
   const startTreeResize = useCallback(
@@ -869,6 +873,9 @@ export function CodeWorkspacePanel({
     handleExecuteScriptInSystemTerminal,
     handleFindTreeNodeFilesByName,
     handleSearchFoldersInFolder,
+    handleExcludeTreeNodeFolder,
+    handleIncludeTreeNodeFolder,
+    handleRemoveTreeNodeProjectExclusion,
     handleFolderSearchContextMenu,
     handleOpenContentSearchResult,
     handleOpenSmartEmptyFile,
@@ -892,6 +899,7 @@ export function CodeWorkspacePanel({
     openFileWithTreeLocate,
     projectId,
     projectPath,
+    reloadTree: handleReloadTree,
     selectionScopeKey,
     setActiveContentSearchLocation,
     setIsExplorerOpen,
@@ -1032,24 +1040,7 @@ export function CodeWorkspacePanel({
   )
 
   return (
-    <div ref={pageRootRef} className="relative flex h-full min-h-0 flex-col">
-      <SidebarGestureHost
-        pageRootRef={pageRootRef}
-        onToggleHeader={() => {
-          window.dispatchEvent(new CustomEvent('app:toggle-project-header'))
-        }}
-        onToggleLeftSidebar={() => {
-          if (isNarrowViewport) {
-            setIsExplorerOpen((current) => !current)
-            return
-          }
-          if (isLeftSidebarCollapsed) {
-            handleExpandSidebar()
-            return
-          }
-          setIsLeftSidebarCollapsed(true)
-        }}
-      />
+    <div className="relative flex h-full min-h-0 flex-col">
       <CodeWorkspaceChrome
         activeRelativePath={activeRelativePath}
         activePane={activePane}
@@ -1107,15 +1098,15 @@ export function CodeWorkspacePanel({
       />
 
       <div className="min-h-0 flex-1">
-        <div ref={layoutGridRef} className={`code-layout-grid h-full${isResizingTree ? ' is-resizing-tree' : ''}${isFlushLayout ? ' is-flush' : ''}${browserPanelDocked ? ' has-browser-panel' : ''}`} style={layoutGridStyle}>
+        <div ref={layoutGridRef} className={`code-layout-grid relative h-full${isResizingTree ? ' is-resizing-tree' : ''}${isFlushLayout ? ' is-flush' : ''}${browserPanelDocked ? ' has-browser-panel' : ''}`} style={layoutGridStyle}>
           {!isNarrowViewport && isLeftSidebarCollapsed ? (
             <CollapsedSidebarRail expandLabel={t('codeWorkspace.expandSidebar')} onExpand={handleExpandSidebar} visible={activePane === 'code'}>
               <SidebarRailItem label={t('codeWorkspace.fileTreeCardTitle')} active={treeCardAnchor !== null} onClick={handleToggleTreeCard}>
-                <Files className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <Folder className="h-4 w-4" strokeWidth={1.8} />
               </SidebarRailItem>
               {activeRelativePath ? (
                 <SidebarRailItem label={activeRelativePath} onClick={() => {}} className={isDirty ? 'text-[color:var(--color-warning)]' : undefined}>
-                  {fileExtLabel(activeRelativePath)}
+                  <FileIcon className="h-4 w-4" strokeWidth={1.8} />
                 </SidebarRailItem>
               ) : null}
             </CollapsedSidebarRail>
@@ -1137,6 +1128,9 @@ export function CodeWorkspacePanel({
               onToggleDirectory={handleToggleTreeDirectory}
               onLocateNodeFolder={locateNodeFolderInTree}
               onSearchFoldersInFolder={handleSearchFoldersInFolder}
+              onExcludeNodeFolder={handleExcludeTreeNodeFolder}
+              onIncludeNodeFolder={handleIncludeTreeNodeFolder}
+              onRemoveNodeProjectExclusion={handleRemoveTreeNodeProjectExclusion}
               onOpenNodeFolder={handleOpenTreeNodeFolder}
               onOpenNodeTerminal={handleOpenTreeNodeTerminal}
               onOpenNodeTerminalEmbedded={handleOpenTreeNodeEmbeddedTerminal}
@@ -1190,6 +1184,9 @@ export function CodeWorkspacePanel({
                 locateFolderRequest={locateFolderRequest}
                 onLocateNodeFolder={locateNodeFolderInTree}
                 onSearchFoldersInFolder={handleSearchFoldersInFolder}
+                onExcludeNodeFolder={handleExcludeTreeNodeFolder}
+                onIncludeNodeFolder={handleIncludeTreeNodeFolder}
+                onRemoveNodeProjectExclusion={handleRemoveTreeNodeProjectExclusion}
                 onApplyContentSearchScopePreset={applyContentSearchScopePreset}
                 onChangeContentSearchQuery={handleContentSearchQueryChange}
                 onContentSearchHistoryNavigate={cycleContentSearchHistory}
@@ -1244,7 +1241,7 @@ export function CodeWorkspacePanel({
                     onLongPress={startTreeResize}
                     resizing={isResizingTree}
                     longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
-                    className="absolute -right-4 top-1/2 z-20 -translate-y-1/2"
+                    className="absolute -right-5 top-1/2 z-20 -translate-y-1/2"
                     ariaLabel={t('codeWorkspace.collapseSidebar')}
                   />
                 ))}
@@ -1267,6 +1264,7 @@ export function CodeWorkspacePanel({
                 onRunAction={runAction}
                 effectiveMarkdownPreviewMode={effectiveMarkdownPreviewMode}
                 excludedNodeKind={activeFile?.excludedNodeKind ?? 'file'}
+                excludedBy={activeFile?.excludedBy ?? null}
                 fileKind={activeKind}
                 fileMtimeMs={activeFile?.mtimeMs ?? null}
                 fileSize={activeFileSize}
@@ -1321,6 +1319,18 @@ export function CodeWorkspacePanel({
           )}
 
           {browserPanelDocked && <div ref={browserPanelDockSlotRef} className="browser-panel-dock-slot" aria-hidden="true" />}
+          {!isNarrowViewport && !browserPanelVisible && (
+            <Tooltip content={`${t('codeWorkspace.browserPanelTitle')} (Ctrl+B)`} side="left" className="absolute right-0 top-1/2 z-20 -translate-y-1/2">
+              <button
+                type="button"
+                onClick={() => toggleBrowserPanel()}
+                aria-label={t('codeWorkspace.browserPanelTitle')}
+                className="inline-flex h-12 w-5 items-center justify-center rounded-l-[10px] bg-[color:var(--color-card)] text-[color:var(--color-muted-foreground)] shadow-[0_3px_12px_rgba(15,23,42,0.10)] backdrop-blur-md transition-colors hover:text-[color:var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/40"
+              >
+                <Globe className="h-[13px] w-[13px]" strokeWidth={1.8} />
+              </button>
+            </Tooltip>
+          )}
         </div>
       </div>
       <TranscriptContentDrawer open={Boolean(transcriptContentDrawer)} target={transcriptContentDrawer} projectId={projectId} projectPath={projectPath} onClose={() => setTranscriptContentDrawer(null)} onOpenInTranscriptPage={handleOpenTranscriptPageReference} />

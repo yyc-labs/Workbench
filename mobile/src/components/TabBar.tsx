@@ -1,12 +1,13 @@
 import { NavLink } from 'react-router-dom'
 import { useAppStore } from '../state/appStore'
-import { ChatIcon, FolderIcon, ShieldIcon, UserIcon } from './icons'
+import { ChatIcon, FileIcon, FolderIcon, ShieldIcon, UserIcon } from './icons'
 
 export function TabBar() {
   const approvals = useAppStore((state) => state.approvals.length)
   const items = [
     { to: '/sessions', label: '会话', icon: ChatIcon },
     { to: '/projects', label: '项目', icon: FolderIcon },
+    { to: '/files', label: '文件', icon: FileIcon },
     { to: '/approvals', label: '审批', icon: ShieldIcon, badge: approvals },
     { to: '/me', label: '我的', icon: UserIcon },
   ]

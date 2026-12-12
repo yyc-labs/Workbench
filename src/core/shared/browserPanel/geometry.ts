@@ -19,6 +19,9 @@ export interface BrowserPanelViewport {
   insetHeaderCard?: number
 }
 
+/** 面板头部高度（CSS px）：独立窗口按 Agent 视口 1:1 展示时，窗口高度 = 视口 + 头部。 */
+export const BROWSER_PANEL_HEADER_HEIGHT = 34
+
 export const BROWSER_PANEL_VIEWPORT_PADDING = 12
 export const BROWSER_PANEL_FLOAT_MIN_WIDTH = 340
 export const BROWSER_PANEL_FLOAT_MIN_HEIGHT = 240

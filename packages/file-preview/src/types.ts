@@ -13,6 +13,8 @@ export type PreviewFile = {
   path: string
   /** 展示名，缺省时取路径最后一段。 */
   name?: string
+  /** 副标题；缺省时展示 `path`（外部文件用它避免显示缓存路径）。 */
+  subtitle?: string
   kind: PreviewKind
   /** 主进程判定的语言标识（代码高亮 / Markdown 判定用）。 */
   language?: string

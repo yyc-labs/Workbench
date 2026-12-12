@@ -35,6 +35,10 @@ type CodeFileTreeCardProps = {
   onToggleDirectory: (relativePath: string) => void
   onLocateNodeFolder?: (relativePath: string) => void | Promise<void>
   onSearchFoldersInFolder?: (payload: CodeTreeContextMenuPayload) => void | Promise<void>
+  /** 12：项目级排除右键项（排除该文件夹 / 不被排除 / 取消项目排除）。 */
+  onExcludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
+  onIncludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
+  onRemoveNodeProjectExclusion?: (relativePath: string, nodeName: string) => void | Promise<void>
   onOpenNodeFolder: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onOpenNodeTerminal: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onOpenNodeTerminalEmbedded?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
@@ -105,6 +109,9 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
   onToggleDirectory,
   onLocateNodeFolder,
   onSearchFoldersInFolder,
+  onExcludeNodeFolder,
+  onIncludeNodeFolder,
+  onRemoveNodeProjectExclusion,
   onOpenNodeFolder,
   onOpenNodeTerminal,
   onOpenNodeTerminalEmbedded,
@@ -225,6 +232,9 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
             onSelectFile={onSelectFile}
             onLocateNodeFolder={onLocateNodeFolder}
             onSearchFoldersInFolder={onSearchFoldersInFolder}
+            onExcludeNodeFolder={onExcludeNodeFolder}
+            onIncludeNodeFolder={onIncludeNodeFolder}
+            onRemoveNodeProjectExclusion={onRemoveNodeProjectExclusion}
             onOpenNodeFolder={onOpenNodeFolder}
             onOpenNodeTerminal={onOpenNodeTerminal}
             onOpenNodeTerminalEmbedded={onOpenNodeTerminalEmbedded}

@@ -1,6 +1,7 @@
 import type { ProjectFileContentMatch, ProjectFileContentSearchOptions, ProjectFileContentSearchResponse, ProjectFileContentSearchResult } from '../../../shared/types'
 import {
   byteOffsetToUtf16Index,
+  createRgExcludeGlobs,
   decodeRgOutputData,
   execFileUtf8WithLimits,
   fileDepth,
@@ -16,11 +17,11 @@ import {
   RG_CONTENT_SEARCH_MAX_BUFFER,
   RG_CONTENT_SEARCH_MAX_COLUMNS,
   RG_CONTENT_SEARCH_TIMEOUT_MS,
-  RG_EXCLUDE_GLOBS,
   resolveRoot,
   shouldSkipListedFilePath,
   toContentSearchResultRecord,
 } from './shared'
+import { getProjectFileExclusions } from './tree-service'
 
 export async function searchProjectContent(projectPath: string, query: string, options?: ProjectFileContentSearchOptions): Promise<ProjectFileContentSearchResponse> {
   const normalizedQuery = query.trim()
@@ -35,6 +36,9 @@ export async function searchProjectContent(projectPath: string, query: string, o
   const rootRealPath = await resolveRoot(projectPath)
   const caseSensitive = options?.caseSensitive === true
   const includeGlobs = normalizeContentSearchIncludeGlobs(options?.includeGlobs)
+  // 与文件树同一套排除口径（全局配置 + 项目级 include/exclude），不再只吃硬编码默认清单：
+  // 项目级「不被排除」的目录（如 build/）在内容搜索里也要能命中。
+  const exclusions = getProjectFileExclusions(projectPath)
   const args = [
     '--json',
     '--hidden',
@@ -48,7 +52,7 @@ export async function searchProjectContent(projectPath: string, query: string, o
     '--max-count',
     String(MAX_CONTENT_SEARCH_MATCHES_PER_FILE),
     ...includeGlobs.flatMap((glob) => ['--glob', glob]),
-    ...RG_EXCLUDE_GLOBS.flatMap((glob) => ['--glob', glob]),
+    ...createRgExcludeGlobs(exclusions).flatMap((glob) => ['--glob', glob]),
     '-e',
     normalizedQuery,
     '.',
@@ -87,7 +91,7 @@ export async function searchProjectContent(projectPath: string, query: string, o
 
     const relativePath = normalizeListedRelativePath(decodeRgOutputData(parsed.data?.path))
     if (!relativePath) continue
-    if (shouldSkipListedFilePath(relativePath)) continue
+    if (shouldSkipListedFilePath(relativePath, exclusions)) continue
     if (fileDepth(relativePath) > MAX_TREE_DEPTH) continue
 
     const matchLineNumber = parsed.data?.line_number

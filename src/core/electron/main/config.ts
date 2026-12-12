@@ -7,6 +7,7 @@ import { getCodexScopeCacheKey } from '../../shared/codexScope'
 import { type ConfigRecoveryInfo, CURRENT_CONFIG_SCHEMA_VERSION } from '../../shared/configSchema'
 import { DEFAULT_LOCAL_AGENT_CONFIG, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS } from '../../shared/projectDocLinks'
+import { normalizeProjectCodeExclusions } from '../../shared/projectExclusions'
 import { normalizeSystemToolPath, normalizeSystemToolPaths } from '../../shared/systemTools'
 import type {
   AgentHookFeishuNotifyEvent,
@@ -947,16 +948,20 @@ function normalizeDocLinkTags(input: AppConfig['docLinkTags'] | unknown): NonNul
 const TERMINAL_DOCK_MIN_HEIGHT = 160
 const TERMINAL_DOCK_MAX_TITLE_ENTRIES = 200
 const TERMINAL_DOCK_MAX_TITLE_LENGTH = 80
+const TERMINAL_DOCK_MAX_ORDER_ENTRIES = 500
 
-/** 终端集合面板（Ctrl+J）几何 clamp：sizeRatio [0.2, 0.8]。 */
+/** 终端集合面板（Ctrl+J）几何 clamp：sizeRatio [0.2, 0.8]、列表宽度 [160, 360]。 */
 const FLOATING_PANEL_MIN_SIZE_RATIO = 0.2
 const FLOATING_PANEL_MAX_SIZE_RATIO = 0.8
 const FLOATING_PANEL_DEFAULT_SIZE_RATIO = 0.35
+const FLOATING_PANEL_MIN_LIST_WIDTH = 160
+const FLOATING_PANEL_MAX_LIST_WIDTH = 360
+const FLOATING_PANEL_DEFAULT_LIST_WIDTH = 208
 
-/** 项目终端 title 覆盖表归一化：仅保留 titles（open/height 已随项目坞下线废弃）。 */
+/** 项目终端 title / order 归一化：titles 为覆盖标题表，order 为展示顺序（去重、限长）。 */
 function normalizeProjectTerminalDock(value: unknown): SavedProject['terminalDock'] | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const raw = value as { titles?: unknown }
+  const raw = value as { titles?: unknown; order?: unknown }
 
   const titleEntries: Array<[string, string]> = []
   if (raw.titles && typeof raw.titles === 'object' && !Array.isArray(raw.titles)) {
@@ -971,10 +976,26 @@ function normalizeProjectTerminalDock(value: unknown): SavedProject['terminalDoc
     }
   }
 
-  // 无 titles 时不落空对象：等价于未配置。
-  if (titleEntries.length === 0) return undefined
+  const orderEntries: string[] = []
+  if (Array.isArray(raw.order)) {
+    const seen = new Set<string>()
+    for (const rawKey of raw.order) {
+      if (typeof rawKey !== 'string') continue
+      const key = rawKey.trim()
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      orderEntries.push(key.slice(0, 200))
+      if (orderEntries.length >= TERMINAL_DOCK_MAX_ORDER_ENTRIES) break
+    }
+  }
 
-  return { titles: Object.fromEntries(titleEntries) }
+  // 无任何有效字段时不落空对象：等价于未配置。
+  if (titleEntries.length === 0 && orderEntries.length === 0) return undefined
+
+  return {
+    ...(titleEntries.length > 0 ? { titles: Object.fromEntries(titleEntries) } : {}),
+    ...(orderEntries.length > 0 ? { order: orderEntries } : {}),
+  }
 }
 
 function normalizeAgentHookConfig(value: AppConfig['agentHooks'] | unknown): NonNullable<AppConfig['agentHooks']> {
@@ -1108,7 +1129,7 @@ function normalizeRequirementDispatchConfig(value: AppConfig['requirementDispatc
 function normalizeFloatingPanel(value: unknown): FloatingTerminalPanelState | undefined {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const raw = value as { dock?: unknown; sizeRatio?: unknown; hidden?: unknown }
+  const raw = value as { dock?: unknown; sizeRatio?: unknown; listWidth?: unknown; hidden?: unknown }
   const clampNumber = (input: unknown, fallback: number, min: number, max: number): number => {
     const parsed = typeof input === 'number' ? input : Number(input)
     if (!Number.isFinite(parsed)) return fallback
@@ -1119,6 +1140,7 @@ function normalizeFloatingPanel(value: unknown): FloatingTerminalPanelState | un
   return {
     dock,
     sizeRatio: clampNumber(raw.sizeRatio, FLOATING_PANEL_DEFAULT_SIZE_RATIO, FLOATING_PANEL_MIN_SIZE_RATIO, FLOATING_PANEL_MAX_SIZE_RATIO),
+    listWidth: clampNumber(raw.listWidth, FLOATING_PANEL_DEFAULT_LIST_WIDTH, FLOATING_PANEL_MIN_LIST_WIDTH, FLOATING_PANEL_MAX_LIST_WIDTH),
     hidden: raw.hidden === true,
   }
 }
@@ -1192,6 +1214,8 @@ export function loadConfig(): AppConfig {
                 }
               : undefined,
             codeSession,
+            // 项目级排除配置：相对路径归一化，空配置归一为 undefined（不写进快照）。
+            codeFileExclusions: normalizeProjectCodeExclusions(project.codeFileExclusions),
             terminalDock,
           }
         })
@@ -1225,6 +1249,7 @@ export function loadConfig(): AppConfig {
                 }
               : undefined,
             codeSession,
+            codeFileExclusions: normalizeProjectCodeExclusions(project.codeFileExclusions),
             terminalDock,
           }
         })
@@ -1407,6 +1432,14 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
   // 旧字段仅作兼容镜像，真实来源是 systemToolPaths。
   updated.windowsPwshPath = updated.systemToolPaths.pwsh
   configureSystemToolPaths(updated.systemToolPaths)
+
+  // 项目级排除配置随 workspace 快照整体写入：落盘前统一归一化，读路径（loadConfig）再兜一层。
+  if (Array.isArray(partial.projects)) {
+    updated.projects = partial.projects.map((project) => ({ ...project, codeFileExclusions: normalizeProjectCodeExclusions(project.codeFileExclusions) }))
+  }
+  if (Array.isArray(partial.removedProjects)) {
+    updated.removedProjects = partial.removedProjects.map((project) => ({ ...project, codeFileExclusions: normalizeProjectCodeExclusions(project.codeFileExclusions) }))
+  }
 
   if (isDestructiveEmptyWorkspaceSnapshot(partial, current)) {
     updated.projects = current.projects

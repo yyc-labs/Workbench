@@ -59,6 +59,8 @@ export function TextInputContextMenuHost() {
 
   useEffect(() => {
     const handleContextMenu = (event: MouseEvent) => {
+      // Ctrl/Cmd + 右键是开合侧栏的手势键，不弹输入框卡片。
+      if (event.ctrlKey || event.metaKey) return
       const node = event.target instanceof Element ? event.target : null
       const descriptor = describeTextInputTarget(node)
       if (!node || !descriptor || !isTextEditingTarget(descriptor)) return

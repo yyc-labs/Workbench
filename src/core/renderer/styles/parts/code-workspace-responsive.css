@@ -41,15 +41,23 @@
     top: 40px;
     left: 0;
     right: 0;
-    height: min(420px, calc(100% - 40px));
+    height: 78%;
+    max-height: calc(100% - 56px);
     border: 0;
     border-radius: 0 0 20px 20px;
     box-shadow: none;
   }
 
-  .recent-project-drawer-current {
-    max-width: min(42vw, 220px);
-    font-size: 11px;
-    padding: 4px 9px;
+  .recent-project-drawer-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .recent-project-drawer-rail {
+    border-left: 0;
+    border-right: 0;
+  }
+
+  .recent-project-history {
+    display: none;
   }
 }

@@ -295,7 +295,7 @@ export function DetailPage() {
       {/* 条件挂载：关闭时零开销（不订阅 store、不执行任何弹窗渲染）。 */}
       {runTasksOpen && <RunTasksDialog project={project} open onClose={closeRunTasksDialog} />}
 
-      <div ref={codePaneRef} className={`absolute inset-0 overflow-hidden ${activePane === 'code' ? '' : 'pointer-events-none invisible opacity-0'}`} aria-hidden={activePane !== 'code'}>
+      <div ref={codePaneRef} className={`absolute -bottom-6 -left-6 -right-6 -top-3 overflow-hidden sm:-left-8 sm:-right-8 ${activePane === 'code' ? '' : 'pointer-events-none invisible opacity-0'}`} aria-hidden={activePane !== 'code'}>
         <div className="h-full min-h-0 w-full min-w-0">
           <Suspense fallback={<DetailPaneFallback />}>
             {hasMountedCodePane && (
@@ -337,7 +337,7 @@ export function DetailPage() {
         </div>
       </div>
 
-      <div ref={aiCommitPaneRef} className={`absolute inset-0 ${activePane === 'aicommit' ? 'overflow-x-auto overflow-y-hidden' : 'overflow-hidden pointer-events-none invisible opacity-0'}`} aria-hidden={activePane !== 'aicommit'}>
+      <div ref={aiCommitPaneRef} className={`absolute -bottom-6 -left-6 -right-6 -top-3 sm:-left-8 sm:-right-8 ${activePane === 'aicommit' ? 'overflow-x-auto overflow-y-hidden' : 'overflow-hidden pointer-events-none invisible opacity-0'}`} aria-hidden={activePane !== 'aicommit'}>
         <div className="h-full min-h-0 w-full min-w-[1060px] overflow-hidden">
           <Suspense fallback={<DetailPaneFallback />}>{hasMountedAiCommitPane && <DetailAiCommitPaneHost key={projectRenderKey} projectId={project.id} projectPath={resolvedProjectPath} aiCommitConfig={aiCommitConfig} activePane={activePane} onCloseProjectContextMenu={() => setMenuPos(null)} />}</Suspense>
         </div>

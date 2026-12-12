@@ -10,6 +10,14 @@ import type { WaitTarget } from './types'
  */
 export interface TargetResolver {
   locate(target: WaitTarget): Locator
+  /** 全部匹配（不取 first）：可见性判定 / 多匹配报错都要看全集。 */
+  locateAll(target: WaitTarget): Locator
+  /**
+   * 动作路径专用：优先取可见匹配。
+   * 页面里常同时存在「弹层里的可见副本」和「模板里的隐藏副本」，`getByText().first()`
+   * 会抓住隐藏的那个，于是点击一路报 not stable / not visible 直到超时。
+   */
+  locateVisible(target: WaitTarget): Locator
   /** 需要 snapshot 身份校验的动作路径（点击/输入等）。 */
   locateVerified(target: WaitTarget): Promise<Locator>
 }
@@ -47,19 +55,30 @@ export function createTargetResolver(deps: TargetResolverDeps): TargetResolver {
     return root
   }
 
-  function locate(target: WaitTarget): Locator {
+  function locateAll(target: WaitTarget): Locator {
     if (target.ref) {
       if (target.frame && target.frame.length > 0) throw new TargetResolveError('INVALID_ARGS', 'ref targets cannot use a frame chain.')
-      return deps.page.locator(`[data-agent-ref="${target.ref.replace(/"/g, '\\"')}"]`).first()
+      return deps.page.locator(`[data-agent-ref="${target.ref.replace(/"/g, '\\"')}"]`)
     }
     const root = rootFor(target)
     const exact = target.exact === true
-    if (target.role && target.name) return root.getByRole(target.role as Parameters<Page['getByRole']>[0], { name: target.name, exact }).first()
-    if (target.label) return root.getByLabel(target.label, { exact }).first()
-    if (target.placeholder) return root.getByPlaceholder(target.placeholder, { exact }).first()
-    if (target.text) return root.getByText(target.text, { exact }).first()
-    if (target.selector) return root.locator(target.selector).first()
-    throw new TargetResolveError('TARGET_NOT_FOUND', 'The wait target needs ref / selector / role+name / label / text / placeholder.')
+    if (target.role && target.name) return root.getByRole(target.role as Parameters<Page['getByRole']>[0], { name: target.name, exact })
+    if (target.label) return root.getByLabel(target.label, { exact })
+    if (target.placeholder) return root.getByPlaceholder(target.placeholder, { exact })
+    if (target.text) return root.getByText(target.text, { exact })
+    if (target.selector) return root.locator(target.selector)
+    if (target.xpath) return root.locator(`xpath=${target.xpath}`)
+    throw new TargetResolveError('TARGET_NOT_FOUND', 'The wait target needs ref / selector / xpath / role+name / label / text / placeholder.')
+  }
+
+  function locate(target: WaitTarget): Locator {
+    return locateAll(target).first()
+  }
+
+  function locateVisible(target: WaitTarget): Locator {
+    const all = locateAll(target)
+    // 可见过滤只改「挑哪个」，不改匹配集：全不可见时退回 first，让调用方报 not visible 而不是 not found。
+    return all.filter({ visible: true }).first()
   }
 
   async function locateVerified(target: WaitTarget): Promise<Locator> {
@@ -71,5 +90,5 @@ export function createTargetResolver(deps: TargetResolverDeps): TargetResolver {
     return locate(target)
   }
 
-  return { locate, locateVerified }
+  return { locate, locateAll, locateVisible, locateVerified }
 }

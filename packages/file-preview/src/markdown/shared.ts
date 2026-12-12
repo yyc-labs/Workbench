@@ -1,5 +1,5 @@
 const MARKDOWN_PREVIEW_SOURCE_LINE_SELECTOR = '[data-source-start-line][data-source-end-line]'
-const MARKDOWN_PREVIEW_REVEAL_HIGHLIGHT_CLASS = 'code-markdown-source-reveal'
+export const MARKDOWN_PREVIEW_REVEAL_HIGHLIGHT_CLASS = 'code-markdown-source-reveal'
 const MARKDOWN_PREVIEW_REVEAL_HIGHLIGHT_DURATION_MS = 1800
 
 export const MARKDOWN_PREVIEW_SCROLL_ROOT_SELECTOR = '.code-markdown-preview-scroll-root'
@@ -97,7 +97,7 @@ function parseSourceLineAttribute(value: string | null): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
-function findMarkdownPreviewSourceElement(container: HTMLElement, targetLine: number): { element: HTMLElement; startLine: number; endLine: number } | null {
+export function findMarkdownPreviewSourceElement(container: HTMLElement, targetLine: number): { element: HTMLElement; startLine: number; endLine: number } | null {
   const candidates = Array.from(container.querySelectorAll<HTMLElement>(MARKDOWN_PREVIEW_SOURCE_LINE_SELECTOR))
   let containing: { element: HTMLElement; startLine: number; endLine: number; lineSpan: number } | null = null
   let nextClosest: { element: HTMLElement; startLine: number; endLine: number } | null = null

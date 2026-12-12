@@ -190,7 +190,7 @@ export function DetailAiCommitStashCard({ busy, enabled, hasStash, onOperationRe
 
   return (
     <>
-      <section className="flex min-h-[180px] w-full min-w-0 flex-1 overflow-hidden rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
+      <section className="project-flush-rail-card flex min-h-[180px] w-full min-w-0 flex-1 overflow-hidden rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex shrink-0 items-center gap-1.5 border-b border-[color:var(--color-border)] px-3 py-2">
             <Archive className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-primary)]" />

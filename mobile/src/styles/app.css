@@ -452,7 +452,7 @@ body {
   bottom: calc(16px + env(safe-area-inset-bottom));
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   padding: 6px;
   height: 64px;
   border-radius: 999px;
@@ -2962,6 +2962,7 @@ body {
   --fpv-token-string: var(--code-string);
   --fpv-token-number: var(--code-constant);
   --fpv-token-function: var(--code-function);
+  --fpv-token-property: var(--code-function);
   --fpv-token-deleted: var(--code-tag);
 
   --file-ts: #3178c6; --file-js: #a08000; --file-py: #3776ab; --file-go: #00a0c4;
@@ -4416,4 +4417,192 @@ body {
 
 .no-flex-gap .ptr-indicator > * + * {
   margin-top: 7px;
+}
+
+/* ---------- 文件中心（底部「文件」Tab） ---------- */
+
+.file-center-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.file-center-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 13px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  box-shadow: var(--shadow-card);
+}
+
+.file-center-action:active {
+  background: var(--sunken);
+}
+
+.file-center-action:disabled {
+  opacity: 0.6;
+}
+
+.file-center-action-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.file-center-action-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.file-center-action-text b {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-center-action-text small {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Markdown 目录：边缘滑出的侧边抽屉 + 底部弹窗 ---------- */
+
+/* 盖在预览层之上；抽屉收起时整层不拦触摸，正文照常滚动。 */
+.toc-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.toc-layer[data-toc-active='true'] {
+  pointer-events: auto;
+  visibility: visible;
+}
+
+.toc-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.28);
+  opacity: max(var(--toc-p-left, 0), var(--toc-p-right, 0));
+}
+
+/* 左右各一张独立的卡：各自跟手、各自吸附，不会因为换边而互相抢状态。 */
+.toc-drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: min(78vw, 420px);
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: max(12px, env(safe-area-inset-top)) 0 calc(12px + env(safe-area-inset-bottom));
+  /* 与底部弹窗同一个底：不透明，正文不会从卡片后面透出来。 */
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+
+.toc-drawer--left {
+  left: 0;
+  border-radius: 0 20px 20px 0;
+  transform: translateX(calc((var(--toc-p-left, 0) - 1) * 100%));
+}
+
+.toc-drawer--right {
+  right: 0;
+  border-radius: 20px 0 0 20px;
+  transform: translateX(calc((1 - var(--toc-p-right, 0)) * 100%));
+}
+
+.toc-drawer.is-settling {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toc-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px 8px 16px;
+}
+
+.toc-head h3 {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.toc-list {
+  padding: 0 8px;
+}
+
+/* 只有抽屉里的列表自己滚；底部弹窗交给 .sheet-body 滚。
+   列表在弹窗里若也带 overflow + overscroll-behavior: contain，会变成「无溢出却吞手势」的滚动容器，弹窗就滚不动了。 */
+.toc-drawer .toc-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.toc-item {
+  appearance: none;
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.toc-item:active {
+  background: var(--sunken);
+}
+
+.toc-item.is-active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.toc-item-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.toc-note {
+  padding: 8px 10px;
+}
+
+/* 跳转命中：共享包的样式表里没有这条，手机端自己补一份。 */
+.fpv-body .code-markdown-source-reveal {
+  border-radius: 8px;
+  background: var(--primary-soft);
+  box-shadow: 0 0 0 2px var(--primary-soft);
+  transition: background-color 240ms ease-out;
 }

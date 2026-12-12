@@ -1,5 +1,5 @@
 import { PanelLeft } from 'lucide-react'
-import { Children, Fragment, isValidElement, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { Children, Fragment, isValidElement, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CollapsedSidebarCard } from '../../components/project-sidebar/CollapsedSidebarCard'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
@@ -42,7 +42,7 @@ type AgentWorkspaceSidebarFrameProps = {
 
 /**
  * Agent 工作区侧栏外壳：项目页与全局页共用同一套折叠/拖宽逻辑。
- * 展开时与内容区之间是悬浮分隔线（按住可拖宽，双击折叠），折叠时换成 72px 悬浮轨。
+ * 展开时与内容区之间是悬浮分隔线（按住可拖宽，双击折叠），折叠时换成 40px 裸图标贴边轨。
  */
 export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, minWidth, maxWidth, minRestWidth, expandToken = 0, collapseToken = 0, onCollapsedChange, restRef, collapsedItems, cardTitle, children }: AgentWorkspaceSidebarFrameProps) {
   const { t } = useI18n()
@@ -127,11 +127,43 @@ export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, 
   // 右下侧栏随对话区宽度重算时平滑过渡；拖拽期间关闭过渡，避免和指针实时宽度打架。
   const widthTransition = restRef && transitionReady && !sidebar.isResizing ? 'transition-[width] duration-200 ease-out' : ''
 
+  // 右侧折叠轨要贴住窗口右缘：宿主页面（项目页外层 / 全局页）的左右内边距不一致，
+  // 写死负边距会在某一侧内缩或被窗口裁掉，这里按工作区到视口的实测间距外扩。
+  const rightRailRef = useRef<HTMLDivElement | null>(null)
+  const [rightEdgeOffset, setRightEdgeOffset] = useState(0)
+  useLayoutEffect(() => {
+    if (side !== 'right' || !sidebar.collapsed) return
+    const update = () => {
+      const host = rightRailRef.current?.parentElement
+      if (!host) return
+      const gap = document.documentElement.clientWidth - host.getBoundingClientRect().right
+      setRightEdgeOffset(Math.max(0, Math.round(gap)))
+    }
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [side, sidebar.collapsed])
+
+  // 左侧同理：项目页外壳自带左右内边距，Agents 独立窗口没有；写死 -24/-32 会把轨道和标题行一起推出窗口。
+  const leftRailHostRef = useRef<HTMLDivElement | null>(null)
+  const [leftEdgeOffset, setLeftEdgeOffset] = useState(0)
+  useLayoutEffect(() => {
+    if (side !== 'left' || !sidebar.collapsed) return
+    const update = () => {
+      const host = leftRailHostRef.current?.parentElement
+      if (!host) return
+      setLeftEdgeOffset(Math.max(0, Math.round(host.getBoundingClientRect().left)))
+    }
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [side, sidebar.collapsed])
+
   if (sidebar.collapsed) {
-    // 没有可列出的条目时 CollapsedSidebarRail 自身只会渲染中间的展开按钮卡，样式与正常折叠态一致。
+    // 没有可列出的条目时 CollapsedSidebarRail 自身只会渲染中间的展开按钮，样式与正常折叠态一致。
     const rail = (
       <>
-        <CollapsedSidebarRail side={side} expandLabel={t('common.sidebar.expand')} onExpand={expand} overlay={side === 'right'} className={side === 'right' ? 'h-full w-full' : 'w-[72px] shrink-0'}>
+        <CollapsedSidebarRail side={side} expandLabel={t('common.sidebar.expand')} onExpand={expand} overlay={side === 'right'} className={side === 'right' ? 'h-full w-full' : 'w-10 shrink-0'} placeholderStyle={side === 'left' ? { marginLeft: -leftEdgeOffset } : undefined}>
           {cardTitle ? (
             <SidebarRailItem label={cardTitle} active={cardAnchor !== null} tooltipSide={side === 'right' ? 'left' : 'right'} onClick={toggleCard}>
               <PanelLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -159,9 +191,19 @@ export function AgentWorkspaceSidebarFrame({ pane, side = 'left', defaultWidth, 
         ) : null}
       </>
     )
-    // 右栏折叠后悬浮在内容区上，不占布局；留出滚动条宽度，让主内容滚动条停在最外侧。
-    if (side === 'right') return <div className="pointer-events-none absolute inset-y-0 right-[var(--scrollbar-size)] z-30 w-[72px]">{rail}</div>
-    return rail
+    // 右栏折叠后悬浮在内容区上，不占布局；整条轨道贴住窗口右缘。
+    if (side === 'right')
+      return (
+        <div ref={rightRailRef} className="pointer-events-none absolute inset-y-0 z-30 w-10" style={{ right: -rightEdgeOffset }}>
+          {rail}
+        </div>
+      )
+    // display: contents 只做宿主测量（取父级工作区的左缘），不生成盒子，不影响 flex 布局。
+    return (
+      <div ref={leftRailHostRef} className="contents">
+        {rail}
+      </div>
+    )
   }
 
   const divider = <SidebarEdgeDivider isResizing={sidebar.isResizing} onToggleCollapsed={() => sidebar.setCollapsed(true)} onStartResize={(event) => sidebar.startResize(event, resizeTargetRef.current)} />

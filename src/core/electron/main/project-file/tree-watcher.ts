@@ -1,6 +1,6 @@
 import * as fs from 'node:fs'
 import type { ProjectFileExternalChangeEvent, ProjectTreeChangedEvent } from '../../../shared/types'
-import { isExcludedDirectory, resolveRoot, toPosixRelativePath } from './shared'
+import { hasExcludedDirectorySegment, resolveRoot, toPosixRelativePath } from './shared'
 import { getProjectFileExclusions, invalidateProjectFileListCache } from './tree-service'
 
 /** 外部批量写入（git checkout、资源管理器拷贝）会连发事件，聚合成一个平稳窗口再通知 renderer。 */
@@ -318,8 +318,8 @@ export class ProjectTreeWatcher {
     }
     const segments = toPosixRelativePath(filename).split('/').filter(Boolean)
     if (segments.length === 0) return
-    const exclusions = getProjectFileExclusions()
-    if (segments.some((segment) => isExcludedDirectory(segment, exclusions))) return
+    // 排除判定按项目合并（含项目级 include/exclude）：被排除目录内的变更不触发树刷新。
+    if (hasExcludedDirectorySegment(segments.join('/'), getProjectFileExclusions(key))) return
 
     // 关注文件（聚焦 + trackFiles）的内容改写：不参与目录结构刷新，但单独走外部变更通知链路。
     // rename 命中关注文件（被删除/改名）同样通知，由 renderer 侧 stat 比对判定后果。

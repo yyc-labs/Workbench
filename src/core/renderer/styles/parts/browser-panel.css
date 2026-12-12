@@ -26,9 +26,13 @@
   height: 100%;
 }
 
-/* 零间距布局：只保留外侧圆角，与编辑器面板拼接。 */
+/* Code 页工作区贴窗全出血：停靠面板的四角也贴齐窗口/分栏，不再留外侧圆角。 */
 .browser-panel.is-docked.is-flush-adjacent {
-  border-radius: 0 16px 16px 0;
+  border-radius: 0;
+}
+
+.browser-panel.is-docked.is-flush-adjacent .browser-panel-header {
+  border-radius: 0;
 }
 
 /* Agent 右栏内嵌：随 rail 排版、与右栏平铺，没有悬浮/关闭整个面板的概念。 */
@@ -312,6 +316,12 @@
 .browser-panel-icon-btn:disabled {
   opacity: 0.38;
   cursor: default;
+}
+
+/* 卡片窗置顶档：按下=常驻最前（软蓝底 + 主色图标），弹起=普通窗口（保持中性）。 */
+.browser-panel-pin-btn.is-pinned {
+  background: color-mix(in srgb, var(--color-primary) 14%, transparent);
+  color: var(--color-primary);
 }
 
 .browser-panel-header-actions {

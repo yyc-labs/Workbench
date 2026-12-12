@@ -95,6 +95,7 @@ import type {
   ManagedProcessSnapshot,
   ProcessInfo,
   ProjectAccentKey,
+  ProjectCodeExclusionsConfig,
   ProjectCodeFileDrawerState,
   ProjectCodeSession,
   ProjectDocLink,
@@ -282,6 +283,11 @@ export interface AppState {
   browserPanelViewStates: Record<string, BrowserPanelViewState>
   /** 「聚焦」跟随的会话：Agent 在该会话的标签上操作时，面板自动切到对应标签；用户手动切页即取消。 */
   browserPanelFocusThreadId: string | null
+  /**
+   * 独立窗是为了看哪个会话干活打开的：该会话运行结束后自动关窗取回（视图回 rail/面板）。
+   * null = 本次开窗与 Agent 运行无关（全局快捷键 / 浏览器自己的页面），不自动收回。
+   */
+  browserPanelCardAgentThreadId: string | null
   /** 网页标注：按标签分组的标注列表（会话级，不落盘）。 */
   browserPanelAnnotations: Record<string, import('../../shared/browserPanel/annotation').BrowserPanelAnnotation[]>
   /** 正在标注模式的标签：null 表示没在标注。 */
@@ -300,6 +306,11 @@ export interface AppState {
   stopBrowserPanelFocus: () => void
   /** Agent 操作标签（主进程广播）：按当前聚焦会话决定是否跟随切换。 */
   applyBrowserPanelAgentActivity: (activity: { tabId: string; threadId?: string }) => void
+  /**
+   * 在独立浏览器窗按 Agent 视口 1:1 查看某标签（非置顶）。
+   * 该会话正在运行时记下标记，运行结束自动取回（关窗）。
+   */
+  openAgentTabInBrowserCard: (tabId: string, options?: { chromeHeight?: number }) => void
   toggleBrowserPanel: () => void
   setBrowserPanelVisible: (visible: boolean) => void
   /** 意图：把承载面板的窗口切到系统全屏（真实状态由窗口事件回填）。 */
@@ -504,6 +515,8 @@ export interface AppState {
   addCollectionTerminal: (projectId: string, cwd: string) => Promise<boolean>
   /** 重命名终端；空标题删除覆盖条目并回落默认 title。 */
   renameTerminal: (projectId: string, processKey: string, title: string) => void
+  /** 提交项目内终端展示顺序（拖拽排序）；立即持久化。 */
+  reorderCollectionTerminals: (projectId: string, orderedKeys: string[]) => void
   /** 按 kind 分发停止逻辑；toolbox 与解析失败忽略。 */
   stopCollectionTerminal: (projectId: string, processKey: string) => void
   /** 一键停止全部项目全部终端（当前清单内的非 toolbox 进程）。 */
@@ -512,6 +525,8 @@ export interface AppState {
   stopProjectTerminals: (projectId: string) => void
   setFloatingPanelDock: (dock: FloatingTerminalDock) => void
   setFloatingPanelSizeRatio: (sizeRatio: number) => void
+  /** 右侧终端列表宽度（px，clamp [160, 360]），拖动分隔线时调用。 */
+  setFloatingPanelListWidth: (listWidth: number) => void
   requestProjectTerminalFocus: (projectId: string, processKey: string) => void
   consumePendingTerminalFocus: () => { projectId: string; processKey: string } | null
   runTaskConfigs: Record<string, RunTaskConfigFile | null>
@@ -655,7 +670,7 @@ export interface AppState {
   setProjectLastCodeFile: (projectId: string, relativePath?: string) => Promise<void>
   setProjectCodeOpen: (projectId: string, relativePath?: string, session?: ProjectCodeSession) => Promise<void>
   setProjectCodeSession: (projectId: string, session?: ProjectCodeSession) => Promise<void>
-  setProjectLastMarkdownPreviewMode: (projectId: string, mode?: 'edit' | 'preview' | 'split') => Promise<void>
+  setProjectCodeExclusions: (projectId: string, exclusions?: ProjectCodeExclusionsConfig) => Promise<void>
   setProjectCodeFileDrawerState: (projectId: string, state: ProjectCodeFileDrawerState) => Promise<void>
   clearAllProjectLastCodeFiles: () => Promise<void>
   setStartupDefaultFilter: (filter?: StartupDefaultFilter) => Promise<void>

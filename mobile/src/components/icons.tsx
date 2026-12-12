@@ -297,3 +297,15 @@ export const ListTodoIcon = (props: IconProps) =>
       </>
     ),
   })
+
+/** Markdown 目录入口用：三个圆点 + 三条标题行。 */
+export const ListIcon = (props: IconProps) =>
+  base({
+    ...props,
+    children: (
+      <>
+        <path d="M4.6 6.5h.01M4.6 12h.01M4.6 17.5h.01" />
+        <path d="M9 6.5h10.4M9 12h10.4M9 17.5h10.4" />
+      </>
+    ),
+  })

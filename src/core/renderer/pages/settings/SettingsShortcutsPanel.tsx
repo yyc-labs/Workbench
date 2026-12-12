@@ -259,6 +259,12 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
           descriptionKey: 'settings.shortcuts.items.globalBrowserCardReset.description',
         },
         {
+          id: 'global-browser-card-pin',
+          trigger: 'Ctrl+Alt+Win+P / ⌃⌥⌘P',
+          titleKey: 'settings.shortcuts.items.globalBrowserCardPin.title',
+          descriptionKey: 'settings.shortcuts.items.globalBrowserCardPin.description',
+        },
+        {
           id: 'global-recent',
           trigger: 'Ctrl/Cmd+Shift+P',
           titleKey: 'settings.shortcuts.items.globalRecent.title',

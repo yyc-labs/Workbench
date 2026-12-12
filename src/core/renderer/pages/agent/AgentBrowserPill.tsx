@@ -1,9 +1,9 @@
 import { Globe } from 'lucide-react'
 import type { LocalAgentBrowserStatus, LocalAgentBrowserTabInfo } from '../../../shared/browserAgent/types'
+import { BROWSER_PANEL_HEADER_HEIGHT } from '../../../shared/browserPanel/geometry'
+import { selectThreadBrowserTabs } from '../../hooks/useAgentBrowserStatus'
 import { useI18n } from '../../i18n'
-import { openBrowserInAgentRail } from '../../lib/browserPanelEvents'
 import { useAppStore } from '../../stores/appStore'
-import { selectThreadBrowserTabs } from './useAgentBrowserStatus'
 
 function hostOf(tab: LocalAgentBrowserTabInfo): string {
   try {
@@ -22,27 +22,18 @@ type AgentBrowserPillProps = {
 /** 当前会话有 Agent 标签页时显示浏览器状态与聚焦入口；页面本体在共用内嵌浏览器视图里。 */
 export function AgentBrowserPill({ threadId, status }: AgentBrowserPillProps) {
   const { t } = useI18n()
-  const setActiveTab = useAppStore((s) => s.setActiveBrowserPanelTab)
-  const focusThreadId = useAppStore((s) => s.browserPanelFocusThreadId)
-  const startFocus = useAppStore((s) => s.startBrowserPanelFocus)
-  const stopFocus = useAppStore((s) => s.stopBrowserPanelFocus)
+  const openAgentTabInBrowserCard = useAppStore((s) => s.openAgentTabInBrowserCard)
 
   const tabs = selectThreadBrowserTabs(status, threadId)
   if (tabs.length === 0) return null
   const active = tabs.find((tab) => tab.active) ?? tabs[0]
   const host = hostOf(active)
-  const focusing = threadId !== null && focusThreadId === threadId
 
+  // 聚焦 = 在独立浏览器窗里按 Agent 视口 1:1 查看当前标签（非置顶）；运行中打开的窗口跑完会自动取回。
+  // 应用内 rail 在运行中不展示 Agent 标签（会挤压 Agent 版面），只留提示。
   const handleFocus = () => {
     if (!threadId) return
-    if (focusing) {
-      stopFocus()
-      return
-    }
-    // 先打开右栏（打开动作会自己校准活动标签），再进入聚焦，避免被打开流程里的切换提前取消。
-    openBrowserInAgentRail()
-    setActiveTab(active.id)
-    startFocus(threadId, active.id)
+    openAgentTabInBrowserCard(active.id, { chromeHeight: BROWSER_PANEL_HEADER_HEIGHT })
   }
 
   return (
@@ -53,15 +44,8 @@ export function AgentBrowserPill({ threadId, status }: AgentBrowserPillProps) {
         <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-px text-[10px]">{t('localAgent.browser.pill.embedded')}</span>
       </span>
       <span className="flex shrink-0 items-center gap-1">
-        <button
-          type="button"
-          aria-pressed={focusing}
-          title={t(focusing ? 'localAgent.browser.pill.focusingHint' : 'localAgent.browser.pill.focusHint')}
-          className={`inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors ${focusing ? 'text-[color:var(--color-primary)]' : 'hover:bg-[color:var(--color-accent)]/70 hover:text-[color:var(--color-foreground)]'}`}
-          onClick={handleFocus}
-        >
-          {focusing ? <span aria-hidden="true" className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--color-primary)]" /> : null}
-          {t(focusing ? 'localAgent.browser.pill.focusing' : 'localAgent.browser.pill.focus')}
+        <button type="button" title={t('localAgent.browser.pill.focusHint')} className="inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[color:var(--color-accent)]/70 hover:text-[color:var(--color-foreground)]" onClick={handleFocus}>
+          {t('localAgent.browser.pill.focus')}
         </button>
       </span>
     </div>

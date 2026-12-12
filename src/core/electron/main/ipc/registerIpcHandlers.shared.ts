@@ -81,9 +81,17 @@ export type RegisterIpcHandlersDependencies = {
   localAgentService: LocalAgentService
   browserAgentService: BrowserAgentService
   browserPanelService: BrowserPanelService
+  /** 打开顶层浏览器卡片窗（可按 Agent 视口 1:1 定尺寸；pinned 缺省沿用当前档位）。 */
+  openBrowserCard: (options?: { pinned?: boolean; width?: number; height?: number }) => void
   /** 收起顶层浏览器卡片窗（restoreVisible：顺手在主窗口展开应用内面板）。 */
   closeBrowserCard: (options?: { restoreVisible?: boolean }) => void
   isBrowserCardOpen: () => boolean
+  /** 卡片窗当前是否置顶档。 */
+  isBrowserCardPinned: () => boolean
+  /** 卡片窗切置顶档/普通窗口档（头部图钉与全局快捷键共用）。 */
+  setBrowserCardPinned: (pinned: boolean) => void
+  /** 卡片窗置顶档持久化回灌（renderer localStorage → 主进程内存）。 */
+  setBrowserCardStoredPinned: (pinned: boolean) => void
   /** 卡片窗矩形持久化回灌（renderer localStorage → 主进程内存）。 */
   setBrowserCardStoredBounds: (bounds: import('../../../shared/browserPanel/types').BrowserPanelGuestRect | null) => void
   /** 卡片窗复位到鼠标所在显示器的默认居中位置。 */

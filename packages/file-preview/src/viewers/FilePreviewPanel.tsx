@@ -1,5 +1,6 @@
 import { ChevronLeft, Copy, LoaderCircle, WrapText } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { normalizePreviewFontSize, PREVIEW_FONT_SIZE_DEFAULT, previewFontScale } from '../fontSize'
 import { copyText, useFilePreview, useFilePreviewT } from '../host'
 import { MarkdownView } from '../markdown/MarkdownView'
 import type { PreviewFile } from '../types'
@@ -8,6 +9,7 @@ import { CsvView } from './CsvView'
 import { ImageView } from './ImageView'
 import { PdfView } from './PdfView'
 import { resolveViewer } from './registry'
+import { rawPreviewFontScale, usePinchFontSize } from './usePinchFontSize'
 
 /**
  * 文件预览面板：头部（文件名/路径/动作）+ 唯一滚动正文。
@@ -15,17 +17,38 @@ import { resolveViewer } from './registry'
  * 布局只依赖 `.fpv-*` 类名，宿主自己决定「它是整页、抽屉还是全屏 sheet」——
  * 手机端把它放进固定定位的浮层，桌面以后如果要复用它，可以放进右栏。
  */
+/** 宿主拿到的 Markdown 上下文：正文 + 唯一滚动容器，目录之类的浮层由宿主自己渲染。 */
+export type FilePreviewMarkdownContext = {
+  isMarkdown: boolean
+  markdownMode: 'preview' | 'source'
+  text: string
+  /** 正文是否已全部加载（还有「加载更多」时为 false）。 */
+  complete: boolean
+  /** `.fpv-body`。 */
+  scrollRef: RefObject<HTMLDivElement | null>
+  /** 目录跳转依赖渲染出来的标题，宿主可以据此把源码态切回预览态。 */
+  setMarkdownMode: (mode: 'preview' | 'source') => void
+}
+
 export type FilePreviewPanelProps = {
   file: PreviewFile
   onClose?: () => void
   className?: string
   /** Markdown 初值：预览还是源码。 */
   defaultMarkdownMode?: 'preview' | 'source'
+  /** 文本预览字号（px）；不传时面板内部维护。 */
+  fontSize?: number
+  /** 双指调字号结束后的提交；宿主据此持久化并在多个预览间共享。 */
+  onFontSizeChange?: (fontSize: number) => void
+  /** 追加在头部动作区末尾的宿主动作。 */
+  headerActions?: ReactNode
+  /** Markdown 上下文变化时通知宿主；面板卸载时传 null。 */
+  onMarkdownContextChange?: (context: FilePreviewMarkdownContext | null) => void
 }
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error'
 
-export function FilePreviewPanel({ file, onClose, className, defaultMarkdownMode = 'preview' }: FilePreviewPanelProps) {
+export function FilePreviewPanel({ file, onClose, className, defaultMarkdownMode = 'preview', fontSize, onFontSizeChange, headerActions, onMarkdownContextChange }: FilePreviewPanelProps) {
   const services = useFilePreview()
   const t = useFilePreviewT()
   const resolution = useMemo(() => resolveViewer(file), [file])
@@ -37,6 +60,70 @@ export function FilePreviewPanel({ file, onClose, className, defaultMarkdownMode
   const [csvMode, setCsvMode] = useState<'table' | 'text'>('table')
   const [wrap, setWrap] = useState(false)
   const requestRef = useRef(0)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const [innerFontSize, setInnerFontSize] = useState(() => normalizePreviewFontSize(fontSize ?? PREVIEW_FONT_SIZE_DEFAULT))
+  const [fontHud, setFontHud] = useState<number | null>(null)
+  const hudTimerRef = useRef<number | null>(null)
+  const activeFontSize = fontSize ?? innerFontSize
+  const textual = resolution.kind === 'markdown' || resolution.kind === 'code' || resolution.kind === 'csv'
+
+  useEffect(() => {
+    if (fontSize !== undefined) setInnerFontSize(normalizePreviewFontSize(fontSize))
+  }, [fontSize])
+
+  useEffect(
+    () => () => {
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current)
+    },
+    [],
+  )
+
+  const onMarkdownContextChangeRef = useRef(onMarkdownContextChange)
+
+  useEffect(() => {
+    onMarkdownContextChangeRef.current = onMarkdownContextChange
+  }, [onMarkdownContextChange])
+
+  useEffect(() => {
+    onMarkdownContextChangeRef.current?.({
+      isMarkdown: resolution.kind === 'markdown',
+      markdownMode,
+      text,
+      complete: nextOffset === null,
+      scrollRef: bodyRef,
+      setMarkdownMode,
+    })
+  }, [markdownMode, nextOffset, resolution.kind, text])
+
+  useEffect(
+    () => () => {
+      onMarkdownContextChangeRef.current?.(null)
+    },
+    [],
+  )
+
+  const applyFontScale = useCallback((scale: number) => {
+    panelRef.current?.style.setProperty('--fpv-font-scale', String(scale))
+  }, [])
+
+  usePinchFontSize(bodyRef, {
+    value: activeFontSize,
+    enabled: textual,
+    onPreview: (next) => applyFontScale(rawPreviewFontScale(next)),
+    onCommit: (next) => {
+      // 手势中直接改过 DOM 样式：提交时先把变量落回归一化值，避免 React 因 prop 未变而不重设。
+      applyFontScale(previewFontScale(next))
+      setInnerFontSize(next)
+      onFontSizeChange?.(next)
+      setFontHud(next)
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current)
+      hudTimerRef.current = window.setTimeout(() => {
+        hudTimerRef.current = null
+        setFontHud(null)
+      }, 900)
+    },
+  })
 
   const loadText = useCallback(
     async (offset: number) => {
@@ -129,7 +216,7 @@ export function FilePreviewPanel({ file, onClose, className, defaultMarkdownMode
   })()
 
   return (
-    <div className={className ? `fpv-panel ${className}` : 'fpv-panel'}>
+    <div ref={panelRef} className={className ? `fpv-panel ${className}` : 'fpv-panel'} style={{ '--fpv-font-scale': previewFontScale(activeFontSize) } as CSSProperties}>
       <div className="fpv-head">
         {onClose ? (
           <button type="button" className="fpv-icon-btn" onClick={onClose} aria-label={t('filePreview.close')}>
@@ -138,7 +225,7 @@ export function FilePreviewPanel({ file, onClose, className, defaultMarkdownMode
         ) : null}
         <div className="fpv-head-title">
           <div className="fpv-title">{name}</div>
-          <div className="fpv-subtitle">{file.path}</div>
+          <div className="fpv-subtitle">{file.subtitle ?? file.path}</div>
         </div>
         <div className="fpv-actions">
           {resolution.kind === 'markdown' ? (
@@ -168,10 +255,11 @@ export function FilePreviewPanel({ file, onClose, className, defaultMarkdownMode
               <Copy />
             </button>
           ) : null}
+          {headerActions}
           {state === 'loading' ? <LoaderCircle className="fpv-spin" /> : null}
         </div>
       </div>
-      <div className="fpv-body">
+      <div className="fpv-body" ref={bodyRef}>
         {body}
         {nextOffset !== null ? (
           <button type="button" className="fpv-btn fpv-btn-block" onClick={() => void loadText(nextOffset)}>
@@ -179,6 +267,7 @@ export function FilePreviewPanel({ file, onClose, className, defaultMarkdownMode
           </button>
         ) : null}
       </div>
+      {fontHud !== null ? <div className="fpv-font-hud">{t('filePreview.fontSize', { percent: Math.round((fontHud / PREVIEW_FONT_SIZE_DEFAULT) * 100) })}</div> : null}
     </div>
   )
 }

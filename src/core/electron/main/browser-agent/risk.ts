@@ -24,8 +24,10 @@ function normalizeDeclared(value: unknown): BrowserRiskLevel {
 export function detectStepRisk(action: string, label: string | undefined, hasNavigation: boolean): BrowserRiskLevel {
   if (action === 'screenshot' || action === 'waitFor' || action === 'assertVisible' || action === 'assertText') return 0
   if (action === 'hover' || action === 'scroll') return 0
-  if (action === 'fill') return 1
+  if (action === 'fill' || action === 'fillFields') return 1
   if (action === 'select') return 1
+  // 上传把本机文件交给页面：和 submit/share 同级，不静默发生。
+  if (action === 'upload') return 2
   if (action === 'goto' || hasNavigation) return 1
   if (action === 'click' || action === 'press') {
     const text = label ?? ''

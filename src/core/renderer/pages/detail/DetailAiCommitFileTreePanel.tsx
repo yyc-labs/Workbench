@@ -333,7 +333,7 @@ export function DetailAiCommitFileTreePanel({
   }
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
+    <div className="project-flush-side flex h-full min-h-0 w-full flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]">
       <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-4">
         <div className="inline-flex min-w-0 items-center gap-2">
           <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-primary)]/10 text-[color:var(--color-primary)]">

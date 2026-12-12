@@ -1,0 +1,55 @@
+/* 项目子路由统一采用代码页的全出血布局：侧栏 sunken 混色、主区实色，无描边 / 圆角 / 阴影。 */
+.project-flush {
+  min-height: 0;
+  min-width: 0;
+}
+
+.project-flush .project-flush-side,
+.project-flush .project-flush-side.surface-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: color-mix(in srgb, var(--color-background-sunken) 52%, var(--color-card-solid));
+}
+
+.project-flush .project-flush-main,
+.project-flush .project-flush-main.surface-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--color-card-solid);
+}
+
+/* 右栏里的配置 / 分支 / Stash 不再单独浮卡，直接平铺在 sunken 底上。 */
+.project-flush .project-flush-rail-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+/* 组件间隔为 0 的紧靠式：面板贴合，靠分隔线分界，与代码页一致。 */
+.is-flush-gap {
+  gap: 0;
+}
+
+/* 没有折叠手柄的右栏（如 AI 提交）用发丝线补出分界。 */
+.project-flush.is-flush .project-flush-divide {
+  border-left: 1px solid var(--color-border);
+}
+
+.project-flush.is-flush .project-flush-stack {
+  gap: 0;
+}
+
+.project-flush.is-flush .project-flush-stack > * + * {
+  border-top: 1px solid var(--color-border);
+}
+
+.project-flush.is-flush .project-flush-rail-card + .project-flush-rail-card {
+  border-top: 1px solid var(--color-border);
+}

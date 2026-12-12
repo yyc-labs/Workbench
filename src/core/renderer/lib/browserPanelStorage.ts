@@ -170,6 +170,18 @@ export function writeBrowserCardBounds(bounds: BrowserPanelGuestRect): void {
   })
 }
 
+const CARD_PINNED_STORAGE_KEY = 'yyc-workbench.browser-card.pinned'
+
+/** 顶层卡片窗的置顶档（全局一份）；没有记录时返回 null，由主进程按默认置顶开窗。 */
+export function readBrowserCardPinned(): boolean | null {
+  const raw = readJson(CARD_PINNED_STORAGE_KEY)
+  return typeof raw === 'boolean' ? raw : null
+}
+
+export function writeBrowserCardPinned(pinned: boolean): void {
+  writeJson(CARD_PINNED_STORAGE_KEY, pinned)
+}
+
 /**
  * 跨窗口同步：主窗口与应用内面板、顶层卡片窗各持一份 store，
  * 标签/分组/最近访问落 localStorage；storage 事件只发给「其他」同源窗口，写者不回调，天然无回环。

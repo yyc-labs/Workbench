@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import type { BrowserPanelCardStateEvent } from '../shared/browserPanel/types'
 import { resolveTheme } from './app/windowTitle'
 import { BrowserPanel } from './components/browser-panel/BrowserPanel'
 import { useBrowserCardResetGesture } from './components/browser-panel/useBrowserCardResetGesture'
@@ -52,9 +53,17 @@ function BrowserCardBootstrap() {
   return null
 }
 
-function BrowserCardEvents({ onCardState }: { onCardState: (open: boolean) => void }) {
+function BrowserCardEvents({ open, onCardState }: { open: boolean; onCardState: (event: BrowserPanelCardStateEvent) => void }) {
   useEffect(() => {
     const store = () => useAppStore.getState()
+    // 独立窗是「聚焦查看」的主场：Agent 切到别的标签时跟着切（与面板 autoFocus 同义）。
+    const disposeActivity = window.electronAPI.onBrowserPanelAgentActivity((activity) => {
+      if (!open) return
+      const state = store()
+      if (state.localAgentConfig.browser.autoFocusPanel === false) return
+      if (!state.browserPanelTabs.some((tab) => tab.id === activity.tabId)) return
+      state.setActiveBrowserPanelTab(activity.tabId)
+    })
     const disposeState = window.electronAPI.onBrowserPanelState((state) => store().applyBrowserPanelViewState(state))
     const disposeAdded = window.electronAPI.onBrowserPanelTabAdded(({ tab }) => store().upsertBrowserPanelTabRecord(tab))
     const disposeRemoved = window.electronAPI.onBrowserPanelTabRemoved(({ tabId }) => store().removeBrowserPanelTabRecord(tabId))
@@ -68,7 +77,7 @@ function BrowserCardEvents({ onCardState }: { onCardState: (open: boolean) => vo
         if (event.reason === 'navigated') store().clearBrowserPanelAnnotations(event.tabId)
       }
     })
-    const disposeCard = window.electronAPI.onBrowserPanelCardState(({ open }) => onCardState(open))
+    const disposeCard = window.electronAPI.onBrowserPanelCardState((event) => onCardState(event))
     // 访客页回传的应用级快捷键（例如全屏的 F11）：卡片窗不挂 AppGlobalEffects，要自己派人。
     const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey }))
     // 窗口真实全屏状态（卡片窗的「全屏查看」就是本窗口进系统全屏）：只镜像到本窗 store。
@@ -78,6 +87,7 @@ function BrowserCardEvents({ onCardState }: { onCardState: (open: boolean) => vo
     // 与应用内面板共享 localStorage：标签/分组/最近访问在另一个窗口改动后重新读入。
     const disposeStorage = subscribeBrowserPanelStorage(() => store().syncBrowserPanelStoreFromStorage())
     return () => {
+      disposeActivity()
       disposeState()
       disposeAdded()
       disposeRemoved()
@@ -88,7 +98,7 @@ function BrowserCardEvents({ onCardState }: { onCardState: (open: boolean) => vo
       disposeCardBounds()
       disposeStorage()
     }
-  }, [onCardState])
+  }, [onCardState, open])
   return null
 }
 
@@ -96,24 +106,45 @@ export function BrowserCardApp() {
   // 先按“未打开”挂载：窗口是首次唤起时才创建的，renderer 加载可能晚于一次快速收起，
   // 挂载后向主进程问一次真实状态，避免默认可见把视图抢进已经藏起来的窗口。
   const [open, setOpen] = useState(false)
-  const handleCardState = useCallback((next: boolean) => setOpen(next), [])
+  const [pinned, setPinned] = useState(true)
+  const [maximized, setMaximized] = useState(false)
+  const handleCardState = useCallback((event: BrowserPanelCardStateEvent) => {
+    setOpen(event.open)
+    setPinned(event.pinned)
+  }, [])
   const closeCard = useCallback(() => {
     void window.electronAPI.closeBrowserPanelCard().catch(() => undefined)
+  }, [])
+  // 主进程改完档位会广播回来，这里只发起请求，不自己猜结果。
+  const togglePinned = useCallback(() => {
+    void window.electronAPI.setBrowserCardPinned(!pinned).catch(() => undefined)
+  }, [pinned])
+  // 最大化同理：只表达意图，图标跟主进程推回的窗口真实状态走。
+  const toggleMaximized = useCallback(() => {
+    void window.electronAPI.toggleMaximizeWindow().catch(() => undefined)
   }, [])
   useBrowserCardResetGesture(open)
 
   useEffect(() => {
     void window.electronAPI
       .getBrowserPanelCardState()
-      .then((isOpen) => setOpen(isOpen))
+      .then((state) => handleCardState(state))
       .catch(() => undefined)
+  }, [handleCardState])
+
+  useEffect(() => {
+    void window.electronAPI
+      .isWindowMaximized()
+      .then((next) => setMaximized(Boolean(next)))
+      .catch(() => undefined)
+    return window.electronAPI.onWindowState(({ isMaximized }) => setMaximized(Boolean(isMaximized)))
   }, [])
 
   return (
     <div className="browser-card-window">
       <BrowserCardBootstrap />
-      <BrowserCardEvents onCardState={handleCardState} />
-      <BrowserPanel detached projectId="" visible={open} mode="floating" onClose={closeCard} />
+      <BrowserCardEvents open={open} onCardState={handleCardState} />
+      <BrowserPanel detached projectId="" visible={open} mode="floating" cardPinned={pinned} onToggleCardPinned={togglePinned} cardMaximized={maximized} onToggleCardMaximized={toggleMaximized} onClose={closeCard} />
     </div>
   )
 }

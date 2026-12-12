@@ -50,7 +50,7 @@ type AgentConversationProps = {
   onOpenChangesOverview?: () => void
   /** 右栏概览当前就是展开状态：卡片的点击语义变为收起。 */
   changesOverviewOpen?: boolean
-  /** 右 rail 折叠时，时间线让开 72px 折叠轨，停在展开按钮左侧。 */
+  /** 右 rail 折叠时，时间线让开 40px 折叠轨，停在展开按钮左侧。 */
   railCollapsed?: boolean
   /** 用户消息「编辑」：把内容填入输入框（不自动发送）。 */
   onEditUserMessage?: (content: string) => void
@@ -344,12 +344,20 @@ function AgentConversationBody({
    * 拿当前位置和这个落点比，比它明显靠上就只能是用户自己动手（拖滚动条 / 触控板 / 键盘）。
    */
   const lastWrittenScrollTopRef = useRef(0)
+  /**
+   * 我们写 scrollTop 那一刻的布局（内容高 + 视口高）。
+   * 工具卡落地、工作过程按「已吸附」自动收起都会改这两个值，浏览器随之把 scrollTop 夹到新的最大位置；
+   * 位置变小但布局动过，就只能是布局夹取，不能当成用户离开了底部。
+   */
+  const lastWrittenLayoutRef = useRef({ scrollHeight: 0, clientHeight: 0 })
   /** 上一次 scroll 处理时看到的内容高度：用来区分「用户自己滚」和「内容长高/变矮」。 */
   const lastScrollHeightRef = useRef(0)
   /** 上一次 scroll 处理时的 scrollTop：变小才是用户往上滚。 */
   const lastScrollTopRef = useRef(0)
   /** 上一次跟随检查时的内容高度：用来分辨「长高」和「折叠收起变矮」。 */
   const lastFollowHeightRef = useRef(0)
+  /** 触屏拖动时上一帧的手指位置：靠它判断用户是不是在往上翻看。 */
+  const touchYRef = useRef<number | null>(null)
   /** 贴底跟随的缓动循环：内容一批批长出来时平滑追上，而不是每一批跳一下。 */
   const followRafRef = useRef<number | null>(null)
   /** 打开会话后的贴底稳定期：行被实测、折叠收起、图片落位期间每帧把视口压在底部。 */
@@ -422,13 +430,19 @@ function AgentConversationBody({
     setShowScrollButton((current) => (current === next ? current : next))
   }
 
+  /** 记下这次写入的落点与当时的布局：滚动事件靠它分辨「用户的手」和「布局自己把位置夹下去」。 */
+  const noteAutoScroll = (element: HTMLElement) => {
+    autoScrollTopRef.current = element.scrollTop
+    lastWrittenScrollTopRef.current = element.scrollTop
+    lastWrittenLayoutRef.current = { scrollHeight: element.scrollHeight, clientHeight: element.clientHeight }
+  }
+
   /** 立刻贴底，并记住这次写入，后面的滚动事件不会把它误判成用户在翻看历史。 */
   const stickToBottom = () => {
     const element = scrollRef.current
     if (!element) return
     element.scrollTop = element.scrollHeight
-    autoScrollTopRef.current = element.scrollTop
-    lastWrittenScrollTopRef.current = element.scrollTop
+    noteAutoScroll(element)
   }
 
   /** 用户一动手就停掉逐帧跟随：同一帧内让出 scrollTop，不再和用户的滚动抢。 */
@@ -455,14 +469,12 @@ function AgentConversationBody({
       const delta = target - element.scrollTop
       if (Math.abs(delta) <= 0.5) {
         element.scrollTop = target
-        autoScrollTopRef.current = target
-        lastWrittenScrollTopRef.current = element.scrollTop
+        noteAutoScroll(element)
         followRafRef.current = null
         return
       }
       element.scrollTop = element.scrollTop + delta * 0.28
-      autoScrollTopRef.current = element.scrollTop
-      lastWrittenScrollTopRef.current = element.scrollTop
+      noteAutoScroll(element)
       followRafRef.current = window.requestAnimationFrame(step)
     }
     followRafRef.current = window.requestAnimationFrame(step)
@@ -473,6 +485,14 @@ function AgentConversationBody({
     if (stabilizeRafRef.current === null) return
     window.cancelAnimationFrame(stabilizeRafRef.current)
     stabilizeRafRef.current = null
+  }
+
+  /** 用户真的动手了：立刻让出跟随，保留当前阅读位置。 */
+  const releaseFollow = () => {
+    stopStabilize()
+    cancelFollowLoop()
+    autoScrollTopRef.current = null
+    setFollowBottom(false)
   }
 
   /**
@@ -495,8 +515,7 @@ function AgentConversationBody({
       const target = element.scrollHeight - element.clientHeight
       if (Math.abs(element.scrollTop - target) > 0.5) {
         element.scrollTop = target
-        autoScrollTopRef.current = element.scrollTop
-        lastWrittenScrollTopRef.current = element.scrollTop
+        noteAutoScroll(element)
       }
       const height = element.scrollHeight
       if (Math.abs(height - lastHeight) <= 1) stableFrames += 1
@@ -611,6 +630,14 @@ function AgentConversationBody({
     if (stickToBottomRef.current && viewport.scrollTop < lastWrittenScrollTopRef.current - 0.5) {
       const fromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
       if (fromBottom > 8) {
+        const written = lastWrittenLayoutRef.current
+        const layoutChanged = Math.abs(viewport.scrollHeight - written.scrollHeight) > 0.5 || Math.abs(viewport.clientHeight - written.clientHeight) > 0.5
+        if (layoutChanged) {
+          // 写完之后布局自己动过（工具卡落地、工作过程按「已吸附」自动收起、底部区域长高）：
+          // 位置是被浏览器夹下去的，不是用户的手。此时解除吸附就再也跟不回来，继续贴底。
+          startFollowLoop()
+          return
+        }
         cancelFollowLoop()
         autoScrollTopRef.current = null
         setFollowBottom(false)
@@ -639,7 +666,7 @@ function AgentConversationBody({
       const movedUp = element.scrollTop < lastScrollTopRef.current - 1
       lastScrollHeightRef.current = element.scrollHeight
       lastScrollTopRef.current = element.scrollTop
-      if (!heightChanged) setFollowBottom(movedUp ? false : fromBottom < 48)
+      if (!heightChanged) setFollowBottom(movedUp && fromBottom > 8 ? false : fromBottom < 48)
       applyScrollState(fromBottom)
     })
   }
@@ -671,10 +698,7 @@ function AgentConversationBody({
           return
         }
         // 解锁只改意图、不动阅读位置；顺手停掉可能在跑的贴底缓动与稳定期。
-        stopStabilize()
-        cancelFollowLoop()
-        autoScrollTopRef.current = null
-        setFollowBottom(false)
+        releaseFollow()
       },
     }
     return () => {
@@ -908,28 +932,35 @@ function AgentConversationBody({
             // 按住滑块或点在轨道上的那一瞬仍会被逐帧跟随拽走，手感就是“被吸着”。
             if (event.clientX - element.getBoundingClientRect().left < element.clientWidth) return
             if (element.scrollHeight - element.clientHeight < 8) return
-            stopStabilize()
-            cancelFollowLoop()
-            autoScrollTopRef.current = null
-            setFollowBottom(false)
+            releaseFollow()
           }}
           onWheel={(event) => {
             // 用户向上滚就是主动离开底部：立刻生效，否则流式输出的下一次跟随会把他顶回底部。
             // 内容不满一屏时（scrollTop 已经是 0）滚轮不会移动，这时不该退出跟随。
             if (event.deltaY >= 0 || (scrollRef.current?.scrollTop ?? 0) <= 0) return
-            stopStabilize()
-            cancelFollowLoop()
-            autoScrollTopRef.current = null
-            setFollowBottom(false)
+            releaseFollow()
           }}
           onKeyDown={(event) => {
             // 键盘上翻同理：缓动跟随每帧写 scrollTop，等 scroll 事件送到时位置已经被写回底部了。
             if (event.key !== 'ArrowUp' && event.key !== 'PageUp' && event.key !== 'Home') return
             if ((scrollRef.current?.scrollTop ?? 0) <= 0) return
-            stopStabilize()
-            cancelFollowLoop()
-            autoScrollTopRef.current = null
-            setFollowBottom(false)
+            releaseFollow()
+          }}
+          onTouchStart={(event) => {
+            touchYRef.current = event.touches[0]?.clientY ?? null
+          }}
+          onTouchMove={(event) => {
+            // 触屏没有滚轮/滚动条可抓：手指往下拖就是主动往上翻看。
+            // 布局自己把位置夹下去不再解除吸附后，这条得自己认，否则触屏在流式期间翻不上去。
+            const y = event.touches[0]?.clientY ?? null
+            const previous = touchYRef.current
+            touchYRef.current = y
+            if (y === null || previous === null || y - previous <= 0) return
+            if ((scrollRef.current?.scrollTop ?? 0) <= 0) return
+            releaseFollow()
+          }}
+          onTouchEnd={() => {
+            touchYRef.current = null
           }}
           className="scrollbar-quiet min-h-0 flex-1 overflow-y-auto px-6 py-6 [overflow-anchor:none] [overscroll-behavior:contain] [scrollbar-gutter:stable_both-edges]"
         >

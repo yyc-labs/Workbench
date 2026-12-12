@@ -3,7 +3,8 @@ import { useSidebarGesture } from '../hooks/useSidebarGesture'
 import { SidebarGestureOverlay } from './SidebarGestureOverlay'
 
 type SidebarGestureHostProps = {
-  pageRootRef: RefObject<HTMLElement | null>
+  /** 限定手势生效范围；不传则整个窗口都算（全局宿主用）。 */
+  pageRootRef?: RefObject<HTMLElement | null>
   onBeforeToggle?: () => void
   onToggleLeftSidebar?: () => void
   onToggleRightSidebar?: () => void

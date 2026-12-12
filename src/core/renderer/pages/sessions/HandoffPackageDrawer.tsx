@@ -52,7 +52,7 @@ export function HandoffPackageDrawer({ target, projectPath, onOpenSourceSession,
   const [packagePath, setPackagePath] = useState('')
   const [readError, setReadError] = useState('')
   const asideRef = useRef<HTMLElement | null>(null)
-  const { width: storedWidth, isResizing, startResize } = useProjectSidebar({ pane: 'handoff-package', side: 'right', defaultWidth: DRAWER_DEFAULT_WIDTH, minWidth: 380, maxWidth: 1240, minRestWidth: 420 })
+  const { width: storedWidth, isResizing, startResize } = useProjectSidebar({ pane: 'handoff-package', side: 'right', gestureToggle: false, defaultWidth: DRAWER_DEFAULT_WIDTH, minWidth: 380, maxWidth: 1240, minRestWidth: 420 })
 
   useEffect(() => {
     if (!target) {

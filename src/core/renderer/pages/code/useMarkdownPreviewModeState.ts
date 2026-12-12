@@ -24,11 +24,8 @@ type UseMarkdownPreviewModeStateOptions = {
   activeRelativePath: string | null
   editorValue: string
   isNarrowViewport: boolean
-  persistedLastMarkdownPreviewMode: string | undefined
-  projectId: string
   projectPath: string
   onProjectFileLinkClick: (relativePath: string, rootRelativeFallback?: string | null, line?: number) => void
-  setProjectLastMarkdownPreviewMode: (projectId: string, mode: MarkdownPreviewMode) => Promise<void>
   themeMode: 'system' | 'light' | 'dark'
 }
 
@@ -55,29 +52,14 @@ function sliceMarkdownLines(markdown: string, startLine: number, endLine: number
     .trim()
 }
 
-function normalizeMarkdownPreviewMode(value: string | undefined): MarkdownPreviewMode {
-  if (value === 'preview' || value === 'split') {
-    return value
-  }
-  return 'edit'
-}
-
-export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, isNarrowViewport, persistedLastMarkdownPreviewMode, projectId, projectPath, onProjectFileLinkClick, setProjectLastMarkdownPreviewMode, themeMode }: UseMarkdownPreviewModeStateOptions) {
-  const [markdownPreviewMode, setMarkdownPreviewMode] = useState<MarkdownPreviewMode>(() => normalizeMarkdownPreviewMode(persistedLastMarkdownPreviewMode))
+export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, isNarrowViewport, projectPath, onProjectFileLinkClick, themeMode }: UseMarkdownPreviewModeStateOptions) {
+  const [markdownPreviewMode, setMarkdownPreviewMode] = useState<MarkdownPreviewMode>('preview')
   const effectiveTheme = useEffectiveTheme()
   const [structuredPreview, setStructuredPreview] = useState<MarkdownStructuredPreviewState | null>(null)
   const [codePreview, setCodePreview] = useState<MarkdownCodePreviewState | null>(null)
   const [previewEditorValue, setPreviewEditorValue] = useState(editorValue)
   const previousPreviewPathRef = useRef(activeRelativePath)
   const previousPreviewModeRef = useRef<MarkdownPreviewMode>('edit')
-
-  useEffect(() => {
-    setMarkdownPreviewMode(normalizeMarkdownPreviewMode(persistedLastMarkdownPreviewMode))
-  }, [persistedLastMarkdownPreviewMode, projectId])
-
-  useEffect(() => {
-    void setProjectLastMarkdownPreviewMode(projectId, markdownPreviewMode)
-  }, [markdownPreviewMode, projectId, setProjectLastMarkdownPreviewMode])
 
   const isMarkdownFile = useMemo(() => {
     const normalized = (activeRelativePath ?? '').toLowerCase()
@@ -147,6 +129,12 @@ export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, i
 
   const monacoTheme = useMemo(() => (effectiveTheme === 'dark' ? 'vs-dark' : resolveMonacoTheme(themeMode)), [effectiveTheme, themeMode])
 
+  // 树刷新/展开集合变化会让 onProjectFileLinkClick 换身份，进而重建整份 components：
+  // createMarkdownComponents 每次都返回新的标签组件，React 视为类型变更 → 整棵子树卸载重挂，
+  // 懒渲染块状态归零，预览闪一下。回调经 ref 间接调用，components 身份只跟随真正影响渲染的值。
+  const onProjectFileLinkClickRef = useRef(onProjectFileLinkClick)
+  onProjectFileLinkClickRef.current = onProjectFileLinkClick
+
   const markdownComponents = useMemo<Components>(
     () =>
       createMarkdownComponents({
@@ -156,7 +144,9 @@ export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, i
         onCodeBlockExpand: (payload) => {
           setCodePreview(payload)
         },
-        onProjectFileLinkClick,
+        onProjectFileLinkClick: (relativePath, rootRelativeFallback, line) => {
+          onProjectFileLinkClickRef.current(relativePath, rootRelativeFallback, line)
+        },
         onStructuredBlockClick: (payload) => {
           const markdownBodyLineOffset = parsedMarkdownPreviewDoc?.markdownBodyLineOffset ?? 0
           const bodyStartLine = Math.max(1, payload.startLine - markdownBodyLineOffset)
@@ -171,7 +161,7 @@ export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, i
         projectPath,
         themeMode: effectiveTheme,
       }),
-    [activeRelativePath, effectiveTheme, enableMarkdownSyntaxHighlight, markdownPreviewContent, onProjectFileLinkClick, parsedMarkdownPreviewDoc?.markdownBodyLineOffset, projectPath],
+    [activeRelativePath, effectiveTheme, enableMarkdownSyntaxHighlight, markdownPreviewContent, parsedMarkdownPreviewDoc?.markdownBodyLineOffset, projectPath],
   )
 
   const structuredPreviewComponents = useMemo<Components>(
@@ -182,12 +172,12 @@ export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, i
         enableMarkdownSyntaxHighlight,
         onProjectFileLinkClick: (relativePath, rootRelativeFallback, line) => {
           setStructuredPreview(null)
-          onProjectFileLinkClick(relativePath, rootRelativeFallback, line)
+          onProjectFileLinkClickRef.current(relativePath, rootRelativeFallback, line)
         },
         projectPath,
         themeMode: effectiveTheme,
       }),
-    [activeRelativePath, effectiveTheme, enableMarkdownSyntaxHighlight, onProjectFileLinkClick, projectPath],
+    [activeRelativePath, effectiveTheme, enableMarkdownSyntaxHighlight, projectPath],
   )
 
   const handlePasteImage = useCallback(

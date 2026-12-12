@@ -1,4 +1,4 @@
-import { Archive, ClipboardCopy, Copy, FileSearch, FolderOpen, FolderSearch, Play, Search, SquareTerminal, TerminalSquare } from 'lucide-react'
+import { Archive, ClipboardCopy, Copy, FileSearch, FolderCheck, FolderMinus, FolderOpen, FolderSearch, Play, Search, SquareTerminal, TerminalSquare, Undo2 } from 'lucide-react'
 import { type ComponentType, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { ProjectFileNodeKind } from '../../../shared/types'
 import { ContextCascader, type ContextCascaderSection } from '../../components/ui/ContextCascader'
@@ -14,6 +14,8 @@ export interface CodeTreeContextMenuPayload {
   nodeKind: ProjectFileNodeKind
   /** 仅搜索结果 match 行附加；文件树与 file 行不附加。 */
   lineNumber?: number
+  /** 排除来源（文件树右键时由节点数据带出）：决定「取消项目排除」入口是否可见。 */
+  excludedBy?: 'global' | 'project'
 }
 
 type ContextMenuAction = () => void | Promise<void>
@@ -49,6 +51,14 @@ interface CodeTreeContextMenuProps {
   onFindFilesByName?: ContextMenuAction
   /** 17：搜索文件夹（仅 directory 时由调用方传入；在右键目录子树内按名称找文件夹）。 */
   onSearchFoldersInFolder?: ContextMenuAction
+  /** 12：把该目录加入项目级排除（仅未排除的 directory，由调用方传入）。 */
+  onExcludeFolder?: ContextMenuAction
+  /** 12：项目级不排除（override），压过全局同名排除；仅已排除的 directory。 */
+  onIncludeFolder?: ContextMenuAction
+  /** 12：仅撤销项目排除条目（排除来源为 project 时额外提供，结束后回落到全局判定）。 */
+  onRemoveProjectExclusion?: ContextMenuAction
+  /** 右键节点当前的排除来源（null/undefined = 未排除），由文件树节点数据带出。 */
+  nodeExcludedBy?: 'global' | 'project' | null
   /** 13.3：在系统终端中运行脚本（resolveExecutableScript 命中时由调用方传入）。 */
   onRunScriptInSystemTerminal?: ContextMenuAction
   /** 13.3：在内置终端中运行脚本（resolveExecutableScript 命中时由调用方传入）。 */
@@ -140,6 +150,10 @@ export function CodeTreeContextMenu({
   onCopyZipToClipboard,
   onFindFilesByName,
   onSearchFoldersInFolder,
+  onExcludeFolder,
+  onIncludeFolder,
+  onRemoveProjectExclusion,
+  nodeExcludedBy = null,
   onLocateNodeFolder,
   onRunScriptInSystemTerminal,
   onRunScriptInEmbeddedTerminal,
@@ -235,6 +249,22 @@ export function CodeTreeContextMenu({
     searchItems.push({ id: 'search-folders-in-folder', label: t('codeFileTree.searchFoldersInFolder'), icon: actionIcon(FolderSearch, 'muted'), onSelect: onSearchFoldersInFolder })
   }
   if (searchItems.length > 0) sections.push({ id: 'search', label: t('codeFileTree.sectionSearch'), items: searchItems })
+
+  // 12：项目级排除/不排除（仅目录）。未排除 → 排除该文件夹；已排除 → 不被排除（override），
+  // 来源为项目排除时额外提供「取消项目排除」（撤销后回落到全局判定）。
+  if (nodeKind === 'directory') {
+    const excludeItems: ContextCascaderSection['items'] = []
+    if (!nodeExcludedBy && onExcludeFolder) {
+      excludeItems.push({ id: 'exclude-folder', label: t('codeFileTree.excludeFolder'), icon: actionIcon(FolderMinus, 'muted'), onSelect: onExcludeFolder })
+    }
+    if (nodeExcludedBy && onIncludeFolder) {
+      excludeItems.push({ id: 'include-folder', label: t('codeFileTree.includeFolder'), icon: actionIcon(FolderCheck, 'muted'), onSelect: onIncludeFolder })
+    }
+    if (nodeExcludedBy === 'project' && onRemoveProjectExclusion) {
+      excludeItems.push({ id: 'remove-project-exclusion', label: t('codeFileTree.removeProjectExclusion'), icon: actionIcon(Undo2, 'muted'), onSelect: onRemoveProjectExclusion })
+    }
+    if (excludeItems.length > 0) sections.push({ id: 'exclude', label: t('codeFileTree.sectionExclude'), items: excludeItems })
+  }
 
   const copyItems: ContextCascaderSection['items'] = [
     { id: 'copy-name', label: nodeKind === 'directory' ? t('codeFileTree.copyDirectoryName') : t('codeFileTree.copyFileName'), icon: actionIcon(Copy, 'muted'), onSelect: onCopyName },

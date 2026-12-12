@@ -1,6 +1,7 @@
 import type { StateCreator } from 'zustand'
 import { BROWSER_PANEL_ANNOTATIONS_PER_TAB_MAX, type BrowserPanelAnnotation } from '../../shared/browserPanel/annotation'
 import type { BrowserPanelViewState } from '../../shared/browserPanel/types'
+import { isLocalAgentRunBusy } from '../../shared/localAgent/threads'
 import {
   BROWSER_PANEL_MAX_TABS,
   type BrowserPanelGeometry,
@@ -56,6 +57,7 @@ export type BrowserPanelActionsSlice = Pick<
   | 'browserPanelGroup'
   | 'browserPanelViewStates'
   | 'browserPanelFocusThreadId'
+  | 'browserPanelCardAgentThreadId'
   | 'browserPanelAnnotations'
   | 'browserPanelAnnotatingTabId'
   | 'addBrowserPanelAnnotation'
@@ -67,6 +69,7 @@ export type BrowserPanelActionsSlice = Pick<
   | 'startBrowserPanelFocus'
   | 'stopBrowserPanelFocus'
   | 'applyBrowserPanelAgentActivity'
+  | 'openAgentTabInBrowserCard'
   | 'toggleBrowserPanel'
   | 'setBrowserPanelVisible'
   | 'setBrowserPanelFullscreen'
@@ -176,6 +179,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
   browserPanelGroup: initialGroup,
   browserPanelViewStates: {},
   browserPanelFocusThreadId: null,
+  browserPanelCardAgentThreadId: null,
   browserPanelAnnotations: {},
   browserPanelAnnotatingTabId: null,
 
@@ -254,6 +258,19 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     state.setActiveBrowserPanelTab(targetTabId)
   },
 
+  openAgentTabInBrowserCard: (tabId, options) => {
+    const state = get()
+    const tab = state.browserPanelTabs.find((item) => item.id === tabId)
+    if (!tab) return
+    state.setActiveBrowserPanelTab(tabId)
+    // 只有「看正在干活的会话」才自动取回；空闲时手动聚焦打开的窗由用户自己关。
+    const threadId = tab.threadId ?? null
+    const busy = threadId ? state.localAgentRuns.some((run) => (run.threadId ?? run.id) === threadId && isLocalAgentRunBusy(run.status)) : false
+    set({ browserPanelCardAgentThreadId: busy ? threadId : null })
+    const chromeHeight = options?.chromeHeight
+    void window.electronAPI?.openBrowserPanelCard({ pinned: false, tabId, ...(chromeHeight && chromeHeight > 0 ? { chromeHeight } : {}) }).catch(() => undefined)
+  },
+
   toggleBrowserPanel: () => {
     const state = get()
     if (state.browserPanelVisible) {
@@ -318,7 +335,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
       return
     }
     if (!get().browserPanelCardOpen) return
-    set({ browserPanelCardOpen: false, browserPanelVisible: event.restoreVisible === true || visibleBeforeBrowserCard })
+    set({ browserPanelCardOpen: false, browserPanelVisible: event.restoreVisible === true || visibleBeforeBrowserCard, browserPanelCardAgentThreadId: null })
     visibleBeforeBrowserCard = false
   },
 

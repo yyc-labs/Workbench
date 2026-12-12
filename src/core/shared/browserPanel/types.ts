@@ -10,6 +10,8 @@ export type BrowserPanelHost = 'panel' | 'rail' | 'card'
 /** 卡片窗开关状态：主进程广播给所有渲染窗口（主窗口据此让位/恢复应用内面板）。 */
 export interface BrowserPanelCardStateEvent {
   open: boolean
+  /** 置顶档：true = 顶层卡片（常驻最前、不进任务栏、跨虚拟桌面）；false = 普通窗口（可被盖住、进任务栏）。 */
+  pinned: boolean
   /** 关闭卡片后直接在主窗口展开面板（应用内 Ctrl+B 的意图）。 */
   restoreVisible?: boolean
 }
@@ -46,6 +48,11 @@ export interface BrowserPanelTabRecord {
   threadId?: string
   /** 文档纪元：主框架导航一次 +1，快照据此判断是否失效。 */
   documentEpoch: number
+  /**
+   * Agent 标签自己的运行视口（CSS px）。页面布局始终按它渲染，
+   * 用户面板/rail 只做等比缩放展示；缺省沿用全局设置。
+   */
+  viewport?: { width: number; height: number }
 }
 
 export interface BrowserPanelGuestGestureMessage {

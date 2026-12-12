@@ -2,8 +2,32 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { ProjectFileServiceError, byteOffsetToUtf16Index, filterListedFilePaths, fuzzyPathMatch, inferLanguageFromPath, inferPreviewKindFromPath, normalizeContentSearchIncludeGlobs, normalizeImageExtension, normalizeListedRelativePath, normalizeRelativeInput, shouldSkipListedFilePath, validateRelativePathLooksSafe } =
-  loadTsModule('src/core/electron/main/project-file/shared.ts')
+const {
+  ProjectFileServiceError,
+  byteOffsetToUtf16Index,
+  createRgExcludeGlobs,
+  filterListedFilePaths,
+  fuzzyPathMatch,
+  inferLanguageFromPath,
+  inferPreviewKindFromPath,
+  normalizeContentSearchIncludeGlobs,
+  normalizeImageExtension,
+  normalizeListedRelativePath,
+  normalizeRelativeInput,
+  resolveDirectoryExclusion,
+  shouldSkipListedFilePath,
+  validateRelativePathLooksSafe,
+} = loadTsModule('src/core/electron/main/project-file/shared.ts')
+
+function createExclusions(overrides = {}) {
+  return {
+    directories: new Set(['node_modules', 'dist', 'build']),
+    files: new Set(['.DS_Store']),
+    projectExcludedDirectories: new Set(),
+    projectIncludedDirectories: new Set(),
+    ...overrides,
+  }
+}
 
 test('byteOffsetToUtf16Index 将 rg 的字节偏移转换为字符索引', () => {
   // 中文占 3 字节：'abc' 的字节偏移 6 对应字符索引 2。
@@ -62,4 +86,61 @@ test('.yscene 走文本读取链路并按 json 高亮，模块 SVG 仍是独立�
   assert.equal(inferLanguageFromPath('docs/examples/yscene/architecture.yscene'), 'json')
   assert.equal(inferPreviewKindFromPath('docs/examples/yscene/modules/renderer.svg'), 'image')
   assert.equal(inferPreviewKindFromPath('package.json'), 'text')
+})
+
+test('resolveDirectoryExclusion 仅命中全局名字时标记 global', () => {
+  const exclusions = createExclusions()
+  assert.deepEqual(resolveDirectoryExclusion('node_modules', 'node_modules', exclusions), { excluded: true, source: 'global' })
+  assert.deepEqual(resolveDirectoryExclusion('src', 'src', exclusions), { excluded: false })
+  // 祖先段命中全局名单：a/node_modules 也算排除（任意深度按名字）。
+  assert.deepEqual(resolveDirectoryExclusion('node_modules', 'a/node_modules', exclusions), { excluded: true, source: 'global' })
+})
+
+test('resolveDirectoryExclusion 项目 include 压过全局同名排除（含子树）', () => {
+  const exclusions = createExclusions({ projectIncludedDirectories: new Set(['build']) })
+  assert.deepEqual(resolveDirectoryExclusion('build', 'build', exclusions), { excluded: false })
+  assert.deepEqual(resolveDirectoryExclusion('src', 'build/src', exclusions), { excluded: false })
+  // 不扩散到其他同名目录：别的 build 仍按全局名字排除。
+  assert.deepEqual(resolveDirectoryExclusion('build', 'packages/app/build', exclusions), { excluded: true, source: 'global' })
+})
+
+test('resolveDirectoryExclusion 项目排除标记 project', () => {
+  const exclusions = createExclusions({ projectExcludedDirectories: new Set(['src/generated']) })
+  assert.deepEqual(resolveDirectoryExclusion('generated', 'src/generated', exclusions), { excluded: true, source: 'project' })
+  assert.deepEqual(resolveDirectoryExclusion('sub', 'src/generated/sub', exclusions), { excluded: true, source: 'project' })
+  assert.deepEqual(resolveDirectoryExclusion('other', 'src/other', exclusions), { excluded: false })
+})
+
+test('resolveDirectoryExclusion 项目规则按最长路径命中（更具体优先）', () => {
+  const exclusions = createExclusions({
+    projectIncludedDirectories: new Set(['build']),
+    projectExcludedDirectories: new Set(['build/cache']),
+  })
+  assert.deepEqual(resolveDirectoryExclusion('cache', 'build/cache', exclusions), { excluded: true, source: 'project' })
+  assert.deepEqual(resolveDirectoryExclusion('src', 'build/src', exclusions), { excluded: false })
+})
+
+test('shouldSkipListedFilePath / createRgExcludeGlobs 遵循项目级 include 与 exclude', () => {
+  const exclusions = createExclusions({ projectIncludedDirectories: new Set(['build']), projectExcludedDirectories: new Set(['src/gen']) })
+  assert.equal(shouldSkipListedFilePath('build/app/main.ts', exclusions), false)
+  assert.equal(shouldSkipListedFilePath('src/gen/api.ts', exclusions), true)
+  assert.equal(shouldSkipListedFilePath('dist/app.js', exclusions), true)
+
+  const globs = createRgExcludeGlobs(exclusions)
+  // include 覆盖的全局名不再生成粗排除 glob（否则 rg 直接不返回这些文件）。
+  assert.equal(globs.includes('!build/**'), false)
+  assert.equal(globs.includes('!**/build/**'), false)
+  // 其他全局名单与项目排除仍生成排除 glob。
+  assert.ok(globs.includes('!**/node_modules/**'))
+  assert.ok(globs.includes('!src/gen/**'))
+})
+
+test('createRgExcludeGlobs 放弃覆盖了项目 include 的祖先排除 glob', () => {
+  const exclusions = createExclusions({
+    projectIncludedDirectories: new Set(['build/keep']),
+    projectExcludedDirectories: new Set(['build']),
+  })
+  const globs = createRgExcludeGlobs(exclusions)
+  assert.equal(globs.includes('!build/**'), false)
+  assert.equal(globs.includes('!**/build/**'), false)
 })

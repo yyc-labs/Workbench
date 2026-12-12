@@ -56,6 +56,7 @@ const TOOL_PARAM_ORDER: Record<string, readonly string[]> = {
   browser_inject_css: ['scope', 'styleId', 'remove', 'description'],
   browser_screenshot: ['ref', 'fullPage'],
   browser_tabs: ['action', 'tabId', 'url'],
+  browser_set_viewport: ['width', 'height', 'tabId', 'reset'],
   browser_close: [],
 }
 

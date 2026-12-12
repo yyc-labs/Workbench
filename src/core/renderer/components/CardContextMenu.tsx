@@ -1,6 +1,6 @@
 import { useEffect, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { BookOpen, Bot, BotMessageSquare, Check, ChevronRight, Code2, FileText, FolderOpen, History, ListChecks, type LucideIcon, Pin, Play, RefreshCw, Square, Terminal, Trash2, Zap } from 'lucide-react'
+import { BookOpen, Bot, BotMessageSquare, Check, ChevronRight, Code2, FileText, FolderOpen, History, ListChecks, type LucideIcon, Pin, Play, RefreshCw, Square, Tags, Terminal, Trash2, Zap } from 'lucide-react'
 import type { AiRuntimeProfile, CliTool } from '../../shared/types'
 import { getAiRuntimeProfileCli, getAiRuntimeProfileLabel } from '../../shared/aiRuntimeProfiles'
 import { useI18n } from '../i18n'
@@ -71,6 +71,8 @@ interface CardContextMenuProps {
   activePane?: ProjectPane
   /** 展示在主要操作右侧的信息 popover 数据;传入时渲染 hover 触发的信息按钮。 */
   info?: CardContextMenuInfo
+  /** 点击弹窗内非按钮区域时触发(等同点击项目卡片进入项目);未传入时该区域保持无动作。 */
+  onEnterProject?: () => void | Promise<unknown>
   /** Stacking layer for the menu surface (default 9998, matching the original CSS). */
   zIndex?: number
 }
@@ -135,7 +137,7 @@ function getPrimaryActionClass(tone: MenuTone = 'default') {
     case 'danger':
       return 'bg-[color:var(--color-destructive-background)] text-[color:var(--color-destructive)] hover:bg-[color:var(--color-destructive-background)]/80'
     default:
-      return 'bg-[color:var(--color-card)]/70 text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]/75'
+      return 'bg-[color:var(--color-accent)]/60 text-[color:var(--color-foreground)] hover:bg-[color:var(--color-accent)]'
   }
 }
 
@@ -243,6 +245,7 @@ export function CardContextMenu({
   onOpenPane,
   activePane,
   info,
+  onEnterProject,
   zIndex = 9998,
 }: CardContextMenuProps) {
   const { t } = useI18n()
@@ -275,6 +278,18 @@ export function CardContextMenu({
       }
     },
     [onClose],
+  )
+
+  // 弹窗空白/信息区点击等价于点击卡片本身；按钮与其它可交互控件各自处理，不落到这里。
+  const handleSurfaceClick = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      event.stopPropagation()
+      if (!onEnterProject) return
+      const target = event.target
+      if (target instanceof Element && target.closest('button, a[href], input, textarea, select, [role="button"], [role="menuitem"], [role="menuitemradio"]')) return
+      void handleClick(onEnterProject)
+    },
+    [handleClick, onEnterProject],
   )
 
   const infoItems = info?.items.map((item) =>
@@ -452,21 +467,18 @@ export function CardContextMenu({
       label: t('common.folder'),
       icon: <FolderOpen className="h-4 w-4" />,
       action: onOpenFolder,
-      tone: 'default',
     },
     {
       key: 'terminal',
       label: t('common.terminal'),
       icon: <Terminal className="h-4 w-4" />,
       action: onOpenPathTerminal,
-      tone: 'primary',
     },
     {
       key: 'vscode',
       label: 'VS Code',
       icon: <Code2 className="h-4 w-4" />,
       action: onOpenVsCode,
-      tone: 'success',
     },
   ]
 
@@ -489,7 +501,7 @@ export function CardContextMenu({
     {
       key: 'metadata',
       label: t('common.classificationTags'),
-      icon: <FolderOpen className="h-3.5 w-3.5" />,
+      icon: <Tags className="h-3.5 w-3.5" />,
       show: Boolean(onEditMetadata),
       action: onEditMetadata ?? (() => undefined),
       tone: 'default',
@@ -520,8 +532,8 @@ export function CardContextMenu({
 
   const viewportPadding = 10
   const pointerGap = 8
-  const menuWidth = Math.min(372, Math.max(300, window.innerWidth - viewportPadding * 2))
-  const estimatedMenuHeight = 196 + (onOpenPane ? 104 : 0) + (utilityActions.length > 0 ? 44 : 0) + (dangerActions.length > 0 ? 44 : 0)
+  const menuWidth = Math.min(384, Math.max(304, window.innerWidth - viewportPadding * 2))
+  const estimatedMenuHeight = 196 + (onOpenPane ? 84 : 0) + (dangerActions.length > 0 ? 48 : 0)
   const menuHeight = measuredMenuHeight ?? estimatedMenuHeight
   const { menuLeft, menuTop, opensUpward } = getClampedMenuPosition({
     x,
@@ -541,12 +553,12 @@ export function CardContextMenu({
   })
 
   const dangerActionsBlock = dangerActions.length > 0 && (
-    <div className={`grid gap-1.5 border-[color:var(--color-border)] ${opensUpward ? 'border-b pb-2' : 'border-t pt-2'}`} style={{ gridTemplateColumns: `repeat(${dangerActions.length}, minmax(0, 1fr))` }}>
+    <div className={`grid gap-0.5 border-[color:var(--color-border)]/70 ${opensUpward ? 'border-b pb-1.5' : 'border-t pt-1.5'}`} style={{ gridTemplateColumns: `repeat(${dangerActions.length}, minmax(0, 1fr))` }}>
       {dangerActions.map((item) => (
         <button
           key={item.label}
           disabled={item.disabled}
-          className={`group flex min-w-0 items-center justify-center gap-1.5 rounded-[14px] px-2.5 py-2 text-[12px] font-medium text-[color:var(--color-destructive)] transition-colors hover:bg-[color:var(--color-destructive-background)] ${item.disabled ? 'cursor-not-allowed opacity-60' : ''}`}
+          className={`group flex min-w-0 items-center justify-center gap-1.5 rounded-[10px] px-2 py-2 text-[11.5px] font-medium text-[color:var(--color-destructive)] transition-colors hover:bg-[color:var(--color-destructive-background)] ${item.disabled ? 'cursor-not-allowed opacity-60' : ''}`}
           onClick={() => {
             void handleClick(item.action)
           }}
@@ -643,20 +655,20 @@ export function CardContextMenu({
     <>
       <div
         ref={menuRef}
-        className="fixed rounded-[24px] p-2"
+        className={`fixed rounded-[22px] p-2${onEnterProject ? ' cursor-pointer' : ''}`}
         style={{
           zIndex,
           top: menuTop,
           left: menuLeft,
           width: menuWidth,
-          background: 'linear-gradient(180deg, color-mix(in srgb, var(--color-popover) 96%, var(--color-primary) 4%) 0%, var(--color-popover) 100%)',
-          border: '1px solid var(--color-border)',
-          backdropFilter: 'saturate(132%) blur(10px)',
-          WebkitBackdropFilter: 'saturate(132%) blur(10px)',
+          background: 'linear-gradient(180deg, color-mix(in srgb, var(--color-popover) 98%, var(--color-primary) 2%) 0%, var(--color-popover) 48%)',
+          border: '1px solid color-mix(in srgb, var(--color-border) 92%, transparent)',
+          backdropFilter: 'saturate(150%) blur(14px)',
+          WebkitBackdropFilter: 'saturate(150%) blur(14px)',
           boxShadow: 'var(--shadow-popover)',
         }}
         onPointerDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
+        onClick={handleSurfaceClick}
         onContextMenu={(e) => e.preventDefault()}
       >
         {actionError && (
@@ -674,38 +686,28 @@ export function CardContextMenu({
 
         {opensUpward && dangerActionsBlock}
 
-        <div
-          className={`relative overflow-hidden rounded-[18px] border px-3 py-2.5 ${opensUpward && dangerActions.length > 0 ? 'mt-2' : ''}`}
-          style={{
-            borderColor: 'color-mix(in srgb, var(--color-border) 84%, transparent)',
-            // background:
-            //   'linear-gradient(135deg, color-mix(in srgb, var(--color-primary) 12%, transparent), color-mix(in srgb, var(--color-card) 92%, transparent))',
-          }}
-        >
-          <div className="pointer-events-none absolute -right-6 -top-8 h-20 w-20 rounded-full blur-2xl" style={{ background: 'color-mix(in srgb, var(--color-primary) 20%, transparent)' }} />
-          <div className="relative flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-[color:var(--color-muted-foreground)]">{t('common.projectActions')}</div>
-              <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs font-medium text-[color:var(--color-foreground)]">
-                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isRuntimeActive ? 'bg-[color:var(--color-success)]' : 'bg-[color:var(--color-muted-foreground)]/55'}`} />
-                <span className="truncate">{runtimeStatusLabel}</span>
-              </div>
-            </div>
-            <div className="flex shrink-0 flex-col items-end gap-1">
+        <div className="px-2 pb-2.5 pt-1.5">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[color:var(--color-muted-foreground)]">{t('common.projectActions')}</span>
+            <span className="flex shrink-0 items-center gap-1">
               <span className="rounded-full bg-[color:var(--color-accent)] px-2 py-0.5 text-[10px] font-medium text-primary">{cliLabel}</span>
-              <span className={`rounded-full px-2 py-0.5 text-[10px] ${isDevRunning || isDevStopping ? 'bg-[color:var(--color-success-background)] text-[color:var(--color-success)]' : 'bg-[color:var(--color-secondary)] text-[color:var(--color-muted-foreground)]'}`}>{devStatusLabel}</span>
-            </div>
+              <span className={`rounded-full px-2 py-0.5 text-[10px] ${isDevRunning || isDevStopping ? 'bg-[color:var(--color-success-background)] text-[color:var(--color-success)]' : 'bg-[color:var(--color-accent)] text-[color:var(--color-muted-foreground)]'}`}>{devStatusLabel}</span>
+            </span>
+          </div>
+          <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[color:var(--color-foreground)]">
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isRuntimeActive ? 'bg-[color:var(--color-success)]' : 'bg-[color:var(--color-muted-foreground)]/55'}`} />
+            <span className="truncate">{runtimeStatusLabel}</span>
           </div>
         </div>
 
-        <div className="mt-2 grid gap-1.5" style={{ gridTemplateColumns: `repeat(${Math.max(1, primaryActions.length + (info ? 1 : 0))}, minmax(0, 1fr))` }}>
+        <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${Math.max(1, primaryActions.length + (info ? 1 : 0))}, minmax(0, 1fr))` }}>
           {primaryActions.map((item) => (
             <button
-              key={item.label}
+              key={item.key}
               disabled={item.disabled}
-              className={`group min-w-0 rounded-[15px] border px-2.5 py-2 text-left transition-colors ${getPrimaryActionClass(item.tone)} ${item.disabled ? 'cursor-not-allowed opacity-60 hover:bg-transparent' : ''}`}
+              className={`group flex min-w-0 items-center gap-1.5 rounded-[14px] border px-2 py-2.5 text-left transition-colors ${getPrimaryActionClass(item.tone)} ${item.disabled ? 'cursor-not-allowed opacity-60' : ''}`}
               style={{ borderColor: getToneBorderColor(item.tone) }}
-              title={item.title}
+              title={item.title ?? item.label}
               onClick={() => {
                 void handleClick(item.action)
               }}
@@ -720,20 +722,18 @@ export function CardContextMenu({
                   : undefined
               }
             >
-              <span className="flex min-w-0 items-center gap-2">
-                <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] bg-[color:var(--color-card)]/80">{item.icon}</span>
-                <span className="min-w-0 truncate text-[13px] font-semibold tracking-[-0.01em]">{item.label}</span>
-              </span>
+              <span className="inline-flex shrink-0 items-center justify-center">{item.icon}</span>
+              <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold">{item.label}</span>
             </button>
           ))}
           {info && (
             <UrlPopover items={infoItems ?? []} tagOptions={info.tagOptions} zIndex={zIndex + 20} forcePopover triggerClassName="w-full">
               <button
                 type="button"
-                className="group flex h-full min-w-0 w-full items-center gap-2 rounded-[15px] border px-2.5 py-2 text-left transition-colors hover:bg-[color:var(--color-accent)]/75"
+                className="group flex h-full min-w-0 w-full items-center gap-1.5 rounded-[14px] border bg-[color:var(--color-accent)]/60 px-2 py-2.5 text-left text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]"
                 style={{ borderColor: 'color-mix(in srgb, var(--color-border) 82%, transparent)' }}
                 aria-label={t('common.projectInfo')}
-                title={t('common.projectInfo')}
+                title={t('common.links')}
                 onClick={() => {
                   const openDefault = info?.onOpenDefault
                   const first = infoItems?.[0]
@@ -747,19 +747,19 @@ export function CardContextMenu({
                   })
                 }}
               >
-                <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] bg-[color:var(--color-card)]/80">
+                <span className="inline-flex shrink-0 items-center justify-center">
                   <BookOpen className="h-4 w-4" />
                 </span>
-                <span className="min-w-0 truncate text-[13px] font-semibold tracking-[-0.01em]">{t('common.links')}</span>
+                <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold">{t('common.links')}</span>
               </button>
             </UrlPopover>
           )}
         </div>
 
         {onOpenPane && (
-          <div className="mt-2 rounded-[16px] border p-1.5" style={{ borderColor: 'color-mix(in srgb, var(--color-border) 78%, transparent)', background: 'color-mix(in srgb, var(--color-background-sunken) 34%, transparent)' }}>
-            <div className="px-1.5 pb-1 pt-0.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[color:var(--color-muted-foreground)]">{t('home.projectPagesTitle')}</div>
-            <div className="grid grid-cols-3 gap-1">
+          <div className="mt-2.5">
+            <div className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[color:var(--color-muted-foreground)]">{t('home.projectPagesTitle')}</div>
+            <div className="mt-0.5 grid grid-cols-3 gap-0.5">
               {PROJECT_PANES.map((pane) => {
                 const meta = PROJECT_PANE_ENTRY_META[pane]
                 const Icon = meta.icon
@@ -768,7 +768,7 @@ export function CardContextMenu({
                   <button
                     key={pane}
                     type="button"
-                    className={`group flex min-w-0 items-center gap-1.5 rounded-[11px] px-2 py-1.5 text-left transition-colors ${isActivePane ? 'bg-primary/10' : 'hover:bg-[color:var(--color-accent)]/75'}`}
+                    className={`group flex min-w-0 items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors ${isActivePane ? 'bg-primary/10' : 'hover:bg-[color:var(--color-accent)]'}`}
                     onMouseEnter={() => {
                       if (isActivePane) return
                       panePreloadRef.current?.cancel()
@@ -790,7 +790,7 @@ export function CardContextMenu({
                     }}
                   >
                     <Icon className={`h-4 w-4 shrink-0 ${isActivePane ? 'text-primary' : 'text-[color:var(--color-muted-foreground)] group-hover:text-[color:var(--color-foreground)]'}`} strokeWidth={1.8} />
-                    <span className={`min-w-0 truncate text-[11px] font-medium ${isActivePane ? 'text-primary' : 'text-[color:var(--color-foreground)]'}`}>{t(meta.labelKey)}</span>
+                    <span className={`min-w-0 truncate text-[11.5px] font-medium ${isActivePane ? 'text-primary' : 'text-[color:var(--color-foreground)]'}`}>{t(meta.labelKey)}</span>
                   </button>
                 )
               })}
@@ -798,58 +798,71 @@ export function CardContextMenu({
           </div>
         )}
 
-        <div
-          className="mt-2 grid grid-cols-3 gap-1.5 rounded-[16px] border p-1.5"
-          style={{
-            borderColor: 'color-mix(in srgb, var(--color-border) 78%, transparent)',
-            background: 'color-mix(in srgb, var(--color-background-sunken) 34%, transparent)',
-          }}
-        >
+        <div className="mt-1.5 grid grid-cols-3 gap-0.5 border-t border-[color:var(--color-border)]/70 pt-1.5">
           {openActions.map((item) => (
             <button
               key={item.label}
-              className="group flex min-w-0 items-center gap-1.5 rounded-[11px] px-2 py-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]/75"
+              className="group flex min-w-0 items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors hover:bg-[color:var(--color-accent)]"
               onClick={() => {
                 void handleClick(item.action)
               }}
             >
-              <span className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[color:var(--color-accent)] ${getIconToneClass(item.tone)}`}>{item.icon}</span>
-              <span className="min-w-0 truncate text-[11px] font-medium text-[color:var(--color-foreground)]">{item.label}</span>
+              <span className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] bg-[color:var(--color-accent)] ${getIconToneClass(item.tone)}`}>{item.icon}</span>
+              <span className="min-w-0 truncate text-[11.5px] font-medium text-[color:var(--color-foreground)]">{item.label}</span>
             </button>
           ))}
         </div>
 
         {utilityActions.length > 0 && (
-          <div className="mt-2 grid gap-1.5" style={{ gridTemplateColumns: `repeat(${utilityActions.length}, minmax(0, 1fr))` }}>
+          <div className="mt-1.5 flex items-center gap-0.5 border-t border-[color:var(--color-border)]/70 pt-1.5">
             {utilityActions.map((item) => {
               const isAiProfileAction = item.key === 'ai-profile'
+              const isIconOnly = item.key === 'pin' || item.key === 'metadata'
 
-              return (
-                <div key={item.key} className="relative min-w-0">
+              if (isIconOnly) {
+                return (
                   <button
-                    ref={isAiProfileAction ? profileMenuTriggerRef : undefined}
-                    className="group flex w-full min-w-0 items-center justify-center gap-1.5 rounded-[14px] px-2.5 py-2 text-[12px] font-medium text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/70 hover:text-[color:var(--color-foreground)]"
-                    aria-haspopup={isAiProfileAction && canChooseAiRuntimeProfile ? 'menu' : undefined}
-                    aria-expanded={isAiProfileAction && canChooseAiRuntimeProfile ? profileMenuOpen : undefined}
+                    key={item.key}
+                    type="button"
+                    className={`group inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] transition-colors hover:bg-[color:var(--color-accent)] ${getIconToneClass(item.tone)}`}
+                    title={item.label}
+                    aria-label={item.label}
                     onClick={() => {
-                      if (isAiProfileAction && canChooseAiRuntimeProfile) {
-                        setProfileMenuOpen((current) => !current)
-                        return
-                      }
                       void handleClick(item.action)
                     }}
                   >
-                    <span className={`shrink-0 ${getIconToneClass(item.tone)}`}>{item.icon}</span>
-                    <span className="truncate">{item.label}</span>
-                    {isAiProfileAction && canChooseAiRuntimeProfile ? <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-transform ${profileMenuOpen ? 'rotate-90' : ''}`} /> : null}
+                    {item.icon}
                   </button>
-                </div>
+                )
+              }
+
+              return (
+                <button
+                  key={item.key}
+                  ref={isAiProfileAction ? profileMenuTriggerRef : undefined}
+                  type="button"
+                  className="group flex min-w-0 flex-1 items-center gap-1.5 rounded-[10px] px-2 py-2 text-left text-[11.5px] font-medium text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                  aria-haspopup={isAiProfileAction && canChooseAiRuntimeProfile ? 'menu' : undefined}
+                  aria-expanded={isAiProfileAction && canChooseAiRuntimeProfile ? profileMenuOpen : undefined}
+                  title={item.label}
+                  onClick={() => {
+                    if (isAiProfileAction && canChooseAiRuntimeProfile) {
+                      setProfileMenuOpen((current) => !current)
+                      return
+                    }
+                    void handleClick(item.action)
+                  }}
+                >
+                  <span className="shrink-0">{item.icon}</span>
+                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  {isAiProfileAction && canChooseAiRuntimeProfile ? <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-transform ${profileMenuOpen ? 'rotate-90' : ''}`} /> : null}
+                </button>
               )
             })}
           </div>
         )}
 
-        {!opensUpward && dangerActionsBlock && <div className="mt-2">{dangerActionsBlock}</div>}
+        {!opensUpward && dangerActionsBlock && <div className="mt-1.5">{dangerActionsBlock}</div>}
       </div>
       {profileSubmenu}
     </>,

@@ -4,13 +4,13 @@ import type { BrowserAiTaskRecord, LearningCategory, LearningNote, LearningNoteS
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { useI18n } from '../i18n'
 import { useBackToPreviousRoute } from '../hooks/useBackToPreviousRoute'
+import { useSidebarGestureToggle } from '../hooks/useSidebarGestureToggle'
 import { useAppStore } from '../stores/appStore'
 import { LearningBrowserAiDialog } from './learning/browser-ai/LearningBrowserAiDialog'
 import { BrowserScreenshotDialog } from './learning/browser-screenshot/BrowserScreenshotDialog'
 import { LearningBrowserAiHistoryView } from './learning/browser-ai/LearningBrowserAiHistoryView'
 import { LearningBrowserAiPreferencesDialog } from './learning/browser-ai/LearningBrowserAiPreferencesDialog'
 import { LearningCenterHeader } from './learning/layout/LearningCenterHeader'
-import { LearningSidebarGestureController } from './learning/layout/LearningSidebarGestureController'
 import { LearningDeleteNoteDialog } from './learning/notes/LearningDeleteNoteDialog'
 import { LearningEditorPanel } from './learning/notes/LearningEditorPanel'
 import { LearningFrontmatterDialog } from './learning/notes/LearningFrontmatterDialog'
@@ -119,7 +119,6 @@ export function LearningCenterPage() {
     if (typeof window === 'undefined') return false
     return window.localStorage.getItem(LEARNING_AUTO_SAVE_STORAGE_KEY) === '1'
   })
-  const pageRootRef = useRef<HTMLDivElement | null>(null)
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const editorHistoryRef = useRef<LearningEditorSnapshot[]>([])
   const editorHistoryIndexRef = useRef(-1)
@@ -694,10 +693,12 @@ export function LearningCenterPage() {
     return 'minmax(0,1fr)'
   }, [leftSidebarCollapsed, rightSidebarCollapsed])
   const selectedCategoryName = categories.find((category) => category.id === (selectedNote?.categoryId ?? selectedCategoryId))?.name ?? t('common.uncategorized')
+  // Ctrl/Cmd + 右键开合左右侧栏：切之前先收掉编辑器右键卡片，避免浮层悬在正在变形的布局上。
+  useSidebarGestureToggle({ id: 'learning-left', side: 'left', toggle: () => setLeftSidebarCollapsed((current) => !current), beforeToggle: closeEditorContextMenu })
+  useSidebarGestureToggle({ id: 'learning-right', side: 'right', toggle: () => setRightSidebarCollapsed((current) => !current), beforeToggle: closeEditorContextMenu })
 
   return (
-    <div ref={pageRootRef} className="flex h-full min-h-0 flex-col px-6 pb-6 pt-5 sm:px-8">
-      <LearningSidebarGestureController pageRootRef={pageRootRef} onBeforeToggle={closeEditorContextMenu} onToggleLeftSidebar={() => setLeftSidebarCollapsed((current) => !current)} onToggleRightSidebar={() => setRightSidebarCollapsed((current) => !current)} />
+    <div className="flex h-full min-h-0 flex-col px-6 pb-6 pt-5 sm:px-8">
       <div className="flex h-full min-h-0 w-full flex-col gap-4">
         <LearningCenterHeader
           onBack={() => {

@@ -22,6 +22,164 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- 打开方式：只关联 Markdown / 代码 / 文本类，不抢 html、pdf、office、图片。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/markdown" />
+                <data android:mimeType="text/x-markdown" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/javascript" />
+                <data android:mimeType="application/x-javascript" />
+                <data android:mimeType="text/javascript" />
+                <data android:mimeType="application/typescript" />
+                <data android:mimeType="text/x-typescript" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/x-yaml" />
+                <data android:mimeType="text/yaml" />
+                <data android:mimeType="application/toml" />
+                <data android:mimeType="application/x-sh" />
+                <data android:mimeType="application/x-shellscript" />
+                <data android:mimeType="application/sql" />
+                <data android:mimeType="text/x-python" />
+                <data android:mimeType="text/x-java-source" />
+                <data android:mimeType="text/x-csrc" />
+                <data android:mimeType="text/x-c++src" />
+                <data android:mimeType="text/x-csharp" />
+                <data android:mimeType="text/x-go" />
+                <data android:mimeType="text/x-rust" />
+                <data android:mimeType="text/x-ruby" />
+                <data android:mimeType="text/x-php" />
+                <data android:mimeType="text/x-swift" />
+                <data android:mimeType="text/x-kotlin" />
+            </intent-filter>
+
+            <!-- 有的文件管理器只给 application/octet-stream：再按后缀兜一层。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.md" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.markdown" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.mdx" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.json" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.jsonc" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.js" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.mjs" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.cjs" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.jsx" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.ts" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.mts" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.cts" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.tsx" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.py" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.go" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.rs" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.java" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.kt" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.kts" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.c" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.h" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.cc" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.cpp" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.cxx" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.hpp" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.cs" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.rb" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.php" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.swift" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.sql" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.sh" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.bash" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.zsh" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.yaml" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.yml" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.toml" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.ini" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.conf" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.cfg" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.xml" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.css" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.scss" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.sass" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.less" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.vue" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.svelte" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.graphql" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.gql" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.proto" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.txt" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.log" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.MD" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.JSON" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.JS" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.TS" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.PY" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.JAVA" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.XML" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.YAML" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.CSS" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.SH" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.SQL" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.TXT" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.md" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.markdown" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.mdx" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.json" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.jsonc" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.js" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.mjs" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.cjs" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.jsx" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.ts" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.mts" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.cts" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.tsx" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.py" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.go" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.rs" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.java" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.kt" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.kts" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.c" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.h" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.cc" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.cpp" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.cxx" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.hpp" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.cs" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.rb" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.php" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.swift" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.sql" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.sh" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.bash" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.zsh" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.yaml" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.yml" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.toml" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.ini" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.conf" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.cfg" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.xml" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.css" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.scss" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.sass" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.less" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.vue" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.svelte" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.graphql" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.gql" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.proto" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.txt" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.log" />
+            </intent-filter>
+
         </activity>
 
         <activity

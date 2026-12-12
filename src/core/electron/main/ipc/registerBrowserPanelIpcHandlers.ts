@@ -56,8 +56,12 @@ function broadcast(channel: string, payload: unknown): void {
 
 export function registerBrowserPanelIpcHandlers(deps: {
   browserPanelService: BrowserPanelService
+  openBrowserCard: (options?: { pinned?: boolean; width?: number; height?: number }) => void
   closeBrowserCard: (options?: { restoreVisible?: boolean }) => void
   isBrowserCardOpen: () => boolean
+  isBrowserCardPinned: () => boolean
+  setBrowserCardPinned: (pinned: boolean) => void
+  setBrowserCardStoredPinned: (pinned: boolean) => void
   setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => void
   resetBrowserCardPosition: () => void
 }): void {
@@ -219,6 +223,21 @@ export function registerBrowserPanelIpcHandlers(deps: {
     void service.stopAnnotation(tabId, 'user')
   })
 
+  // 卡片窗打开：提示卡 / 「聚焦」入口用。带 tabId + chromeHeight 时按标签运行视口 1:1 定窗口大小。
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_OPEN, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const tabId = readString(record.tabId)
+    const chromeHeight = readNumber(record.chromeHeight)
+    const viewport = tabId ? service.getRecord(tabId)?.viewport : undefined
+    const sized = viewport && chromeHeight !== null && chromeHeight > 0 ? { width: viewport.width, height: viewport.height + chromeHeight } : {}
+    deps.openBrowserCard({
+      ...(record.pinned === true || record.pinned === false ? { pinned: record.pinned } : {}),
+      ...sized,
+    })
+    return true
+  })
+
   // 卡片窗收起：关闭按钮、快捷键与应用内 Ctrl+B 共用；restoreVisible 表示顺手在主窗口展开面板。
   ipcMain.handle(IPC.BROWSER_PANEL_CARD_CLOSE, (event, payload: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return false
@@ -229,8 +248,22 @@ export function registerBrowserPanelIpcHandlers(deps: {
 
   // 渲染窗口重载后重新对齐卡片状态（HMR / 崩溃恢复时 store 是新的）。
   ipcMain.handle(IPC.BROWSER_PANEL_CARD_STATE_QUERY, (event) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return { open: false, pinned: true }
+    return { open: deps.isBrowserCardOpen(), pinned: deps.isBrowserCardPinned() }
+  })
+
+  // 卡片窗置顶档切换：头部图钉与全局快捷键共用同一个入口，主进程改完广播回所有渲染窗口。
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_SET_PINNED, (event, payload: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return false
-    return deps.isBrowserCardOpen()
+    deps.setBrowserCardPinned((payload as Record<string, unknown> | null)?.pinned === true)
+    return true
+  })
+
+  // 置顶档的持久化回灌：renderer 拥有 localStorage，主进程只接收并记住（窗口创建前就能拿到）。
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_SET_STORED_PINNED, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    deps.setBrowserCardStoredPinned((payload as Record<string, unknown> | null)?.pinned === true)
+    return true
   })
 
   // 卡片窗矩形的持久化回灌：renderer 拥有 localStorage，主进程只接收并记住。

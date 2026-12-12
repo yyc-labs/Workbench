@@ -51,6 +51,10 @@ type CodeWorkspaceSidebarProps = {
   onLocateNodeFolder?: (relativePath: string) => void | Promise<void>
   /** 17：右键「搜索文件夹」（directory 节点菜单项）。 */
   onSearchFoldersInFolder?: (payload: CodeTreeContextMenuPayload) => void | Promise<void>
+  /** 12：右键「排除该文件夹」/「不被排除」/「取消项目排除」（项目级排除，仅目录）。 */
+  onExcludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
+  onIncludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
+  onRemoveNodeProjectExclusion?: (relativePath: string, nodeName: string) => void | Promise<void>
   onApplyContentSearchScopePreset: (preset: ContentSearchScopePreset) => void
   onChangeContentSearchQuery: (nextValue: string) => void
   onContentSearchHistoryNavigate?: (direction: 'older' | 'newer') => void
@@ -140,6 +144,9 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
   locateFolderRequest,
   onLocateNodeFolder,
   onSearchFoldersInFolder,
+  onExcludeNodeFolder,
+  onIncludeNodeFolder,
+  onRemoveNodeProjectExclusion,
   onApplyContentSearchScopePreset,
   onChangeContentSearchQuery,
   onContentSearchHistoryNavigate,
@@ -288,6 +295,9 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
             locateFolderRequest={locateFolderRequest}
             onLocateNodeFolder={onLocateNodeFolder}
             onSearchFoldersInFolder={onSearchFoldersInFolder}
+            onExcludeNodeFolder={onExcludeNodeFolder}
+            onIncludeNodeFolder={onIncludeNodeFolder}
+            onRemoveNodeProjectExclusion={onRemoveNodeProjectExclusion}
             onToggleDirectory={onToggleTreeDirectory}
             onSelectFile={onSelectTreeFile}
             onSelectExcluded={onSelectExcluded}
@@ -442,6 +452,9 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
           activeRelativePath={activeRelativePath}
           activeFileDirty={activeFileDirty}
           onSelectFile={handleSelectContentSearchFile}
+          onExcludeNodeFolder={onExcludeNodeFolder}
+          onIncludeNodeFolder={onIncludeNodeFolder}
+          onRemoveNodeProjectExclusion={onRemoveNodeProjectExclusion}
           onOpenNodeFolder={onOpenTreeNodeFolder}
           onOpenNodeTerminal={onOpenTreeNodeTerminal}
           onOpenNodeTerminalEmbedded={onOpenTreeNodeEmbeddedTerminal}

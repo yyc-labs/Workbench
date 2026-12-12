@@ -45,7 +45,7 @@ export const BUILTIN_AGENT_LAUNCH_TEMPLATES: Readonly<Record<string, AgentLaunch
     printStdin: true,
   },
   qodercli: { binary: 'qodercli', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER], printArgs: ['-p'], printStdin: true },
-  'qodercli-cn': { binary: 'qodercli-cn', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER], printArgs: ['-p'], printStdin: true },
+  'qodercli-cn': { binary: 'qoderclicn', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--dangerously-skip-permissions'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER], printArgs: ['-p'], printStdin: true },
   grok: { binary: 'grok', args: [AGENT_LAUNCH_PROMPT_PLACEHOLDER], autoApproveArgs: ['--always-approve'], resumeArgs: ['--resume', AGENT_LAUNCH_SESSION_ID_PLACEHOLDER], printArgs: ['-p', AGENT_LAUNCH_PROMPT_PLACEHOLDER] },
   opencode: { binary: 'opencode', args: ['run', AGENT_LAUNCH_PROMPT_PLACEHOLDER], printArgs: ['run', AGENT_LAUNCH_PROMPT_PLACEHOLDER] },
 }

@@ -9,9 +9,11 @@ type FileExcludedViewerProps = {
   nodeKind: ProjectFileNodeKind
   projectPath: string
   relativePath: string
+  /** 排除来源：全局忽略 / 项目排除。缺省（如需求页自建树）时只显示通用提示。 */
+  excludedBy?: 'global' | 'project' | null
 }
 
-export function FileExcludedViewer({ nodeKind, projectPath, relativePath }: FileExcludedViewerProps) {
+export function FileExcludedViewer({ nodeKind, projectPath, relativePath, excludedBy = null }: FileExcludedViewerProps) {
   const { t } = useI18n()
 
   const handleRevealInExplorer = async () => {
@@ -25,6 +27,7 @@ export function FileExcludedViewer({ nodeKind, projectPath, relativePath }: File
       <div className="code-file-viewer-unsupported code-file-viewer--center">
         <h2 className="code-file-viewer-unsupported-title">{t('codeWorkspace.excludedEntryTitle')}</h2>
         <p className="code-file-viewer-unsupported-hint">{nodeKind === 'directory' ? t('codeWorkspace.excludedEntryDirectoryHint') : t('codeWorkspace.excludedEntryFileHint')}</p>
+        {excludedBy ? <p className="code-file-viewer-unsupported-hint">{excludedBy === 'project' ? t('codeWorkspace.excludedByProject') : t('codeWorkspace.excludedByGlobal')}</p> : null}
         <p className="code-file-viewer-unsupported-meta">
           <span className="code-file-viewer-unsupported-path">{relativePath}</span>
         </p>

@@ -2,11 +2,18 @@ import { execFile } from 'node:child_process'
 import type { Dirent, Stats } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { inferCodeLanguage } from '../../../shared/codeLanguage'
 import type { ProjectFileContentSearchResult, ProjectFileNode, ProjectFilePreviewKind } from '../../../shared/types'
 
 export interface ProjectFileExclusions {
+  /** 全局忽略目录名（任意深度按名字匹配）。 */
   directories: ReadonlySet<string>
+  /** 全局忽略文件名（任意深度按名字匹配）。 */
   files: ReadonlySet<string>
+  /** 项目级排除目录：相对路径，命中该路径及其子树。 */
+  projectExcludedDirectories: ReadonlySet<string>
+  /** 项目级不排除目录（override）：相对路径，命中该路径及其子树。 */
+  projectIncludedDirectories: ReadonlySet<string>
 }
 
 export const MAX_TEXT_FILE_SIZE = 1024 * 1024
@@ -30,28 +37,43 @@ export const EXCLUDED_DIRECTORIES = new Set(['.git', 'node_modules', 'dist', 'bu
 
 export const EXCLUDED_FILES = new Set(['.DS_Store', 'Thumbs.db'])
 
-export const RG_EXCLUDE_GLOBS = (() => {
-  const globs = new Set<string>()
-  for (const directory of EXCLUDED_DIRECTORIES) {
-    globs.add(`!${directory}/**`)
-    globs.add(`!**/${directory}/**`)
-  }
-  for (const file of EXCLUDED_FILES) {
-    globs.add(`!${file}`)
-    globs.add(`!**/${file}`)
-  }
-  return Array.from(globs)
-})()
+/** 无项目配置时的排除基线：全局默认清单 + 空的项目级清单。 */
+export const DEFAULT_PROJECT_FILE_EXCLUSIONS: ProjectFileExclusions = {
+  directories: EXCLUDED_DIRECTORIES,
+  files: EXCLUDED_FILES,
+  projectExcludedDirectories: new Set(),
+  projectIncludedDirectories: new Set(),
+}
 
 export function createRgExcludeGlobs(exclusions: ProjectFileExclusions): string[] {
   const globs = new Set<string>()
+  // 项目 include 是「保留」语义，rg glob 只有排除语义表达不了：当某个全局忽略名出现在
+  // 项目 include 路径的任一段里，对应的 !name/** 必须放弃（否则 rg 直接不返回这些文件，
+  // 后续 filterListedFilePaths 无从找回），由逐前缀后过滤兜住精度。
+  const protectedNames = new Set<string>()
+  for (const included of exclusions.projectIncludedDirectories) {
+    for (const segment of included.split('/')) protectedNames.add(segment)
+  }
   for (const directory of exclusions.directories) {
+    if (protectedNames.has(directory)) continue
     globs.add(`!${directory}/**`)
     globs.add(`!**/${directory}/**`)
   }
   for (const file of exclusions.files) {
     globs.add(`!${file}`)
     globs.add(`!**/${file}`)
+  }
+  // 项目排除按精确相对路径生成 glob；其下存在项目 include（更具体）时同样放弃粗排除。
+  for (const directoryPath of exclusions.projectExcludedDirectories) {
+    let hasIncludedDescendant = false
+    for (const included of exclusions.projectIncludedDirectories) {
+      if (included.startsWith(`${directoryPath}/`)) {
+        hasIncludedDescendant = true
+        break
+      }
+    }
+    if (hasIncludedDescendant) continue
+    globs.add(`!${directoryPath}/**`)
   }
   return Array.from(globs)
 }
@@ -320,40 +342,46 @@ export async function openValidatedFileHandle(projectPath: string, relativePath:
 }
 
 export function inferLanguageFromPath(relativePath: string): string {
-  const lower = relativePath.toLowerCase()
-  const fileName = lower.split('/').pop() ?? lower
-
-  if (fileName === '.env' || fileName.startsWith('.env.')) return 'ini'
-  if (fileName === '.envrc') return 'shell'
-
-  if (lower.endsWith('.d.ts') || lower.endsWith('.ts') || lower.endsWith('.tsx')) return 'typescript'
-  if (lower.endsWith('.mjs') || lower.endsWith('.cjs') || lower.endsWith('.js') || lower.endsWith('.jsx')) return 'javascript'
-  if (lower.endsWith('.json')) return 'json'
-  // .yscene 清单是 JSON 文本，源码视图按 json 高亮。
-  if (lower.endsWith('.yscene')) return 'json'
-  if (lower.endsWith('.css')) return 'css'
-  if (lower.endsWith('.scss')) return 'scss'
-  if (lower.endsWith('.less')) return 'less'
-  if (lower.endsWith('.vue')) return 'vue'
-  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html'
-  if (lower.endsWith('.md') || lower.endsWith('.mdx') || lower.endsWith('.mdc')) return 'markdown'
-  if (lower.endsWith('.py')) return 'python'
-  if (lower.endsWith('.go')) return 'go'
-  if (lower.endsWith('.rs')) return 'rust'
-  if (lower.endsWith('.java')) return 'java'
-  if (lower.endsWith('.kt') || lower.endsWith('.kts')) return 'kotlin'
-  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return 'yaml'
-  if (lower.endsWith('.xml')) return 'xml'
-  if (lower.endsWith('.sh') || lower.endsWith('.bash')) return 'shell'
-  if (lower.endsWith('.toml')) return 'toml'
-  return 'plaintext'
+  return inferCodeLanguage(relativePath)
 }
 
-export function isExcludedDirectory(name: string, exclusions: ProjectFileExclusions = { directories: EXCLUDED_DIRECTORIES, files: EXCLUDED_FILES }): boolean {
+export type DirectoryExclusionSource = 'global' | 'project'
+
+export type DirectoryExclusionResolution = { excluded: false } | { excluded: true; source: DirectoryExclusionSource }
+
+/**
+ * 项目级目录规则匹配：对该路径自身及全部祖先逐级取「最长命中」。
+ * 更具体的路径优先（include build + exclude build/cache 时，build/cache 仍被排除）；
+ * 同一路径同时出现在两张清单时 include 胜出（正常操作会互斥维护，这里只兜底手改配置）。
+ */
+function matchProjectDirectoryRule(relativePath: string, exclusions: ProjectFileExclusions): 'include' | 'exclude' | null {
+  if (exclusions.projectIncludedDirectories.size === 0 && exclusions.projectExcludedDirectories.size === 0) return null
+  const segments = relativePath.split('/')
+  for (let depth = segments.length; depth >= 1; depth -= 1) {
+    const prefix = segments.slice(0, depth).join('/')
+    if (exclusions.projectIncludedDirectories.has(prefix)) return 'include'
+    if (exclusions.projectExcludedDirectories.has(prefix)) return 'exclude'
+  }
+  return null
+}
+
+/**
+ * 目录排除判定的唯一入口（枚举目录 / rg 列表后过滤 / 自动加载探测共用）：
+ * 项目 include（更具体或同级）→ 不排除；项目 exclude → 排除；否则按全局名字排除。
+ */
+export function resolveDirectoryExclusion(name: string, relativePath: string, exclusions: ProjectFileExclusions = DEFAULT_PROJECT_FILE_EXCLUSIONS): DirectoryExclusionResolution {
+  const projectRule = matchProjectDirectoryRule(relativePath, exclusions)
+  if (projectRule === 'include') return { excluded: false }
+  if (projectRule === 'exclude') return { excluded: true, source: 'project' }
+  if (isExcludedDirectory(name, exclusions)) return { excluded: true, source: 'global' }
+  return { excluded: false }
+}
+
+export function isExcludedDirectory(name: string, exclusions: ProjectFileExclusions = DEFAULT_PROJECT_FILE_EXCLUSIONS): boolean {
   return exclusions.directories.has(name)
 }
 
-export function isExcludedFile(name: string, exclusions: ProjectFileExclusions = { directories: EXCLUDED_DIRECTORIES, files: EXCLUDED_FILES }): boolean {
+export function isExcludedFile(name: string, exclusions: ProjectFileExclusions = DEFAULT_PROJECT_FILE_EXCLUSIONS): boolean {
   return exclusions.files.has(name)
 }
 
@@ -378,16 +406,17 @@ export function normalizeListedRelativePath(rawPath: string): string | null {
   return normalized
 }
 
-export function hasExcludedDirectorySegment(relativePath: string, exclusions: ProjectFileExclusions = { directories: EXCLUDED_DIRECTORIES, files: EXCLUDED_FILES }): boolean {
+export function hasExcludedDirectorySegment(relativePath: string, exclusions: ProjectFileExclusions = DEFAULT_PROJECT_FILE_EXCLUSIONS): boolean {
   const segments = relativePath.split('/')
   if (segments.length <= 1) return false
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    if (isExcludedDirectory(segments[i], exclusions)) return true
+  for (let i = 1; i < segments.length; i += 1) {
+    const directoryPath = segments.slice(0, i).join('/')
+    if (resolveDirectoryExclusion(segments[i - 1], directoryPath, exclusions).excluded) return true
   }
   return false
 }
 
-export function shouldSkipListedFilePath(relativePath: string, exclusions: ProjectFileExclusions = { directories: EXCLUDED_DIRECTORIES, files: EXCLUDED_FILES }): boolean {
+export function shouldSkipListedFilePath(relativePath: string, exclusions: ProjectFileExclusions = DEFAULT_PROJECT_FILE_EXCLUSIONS): boolean {
   const segments = relativePath.split('/')
   const fileName = segments[segments.length - 1]
   if (!fileName) return true
@@ -496,7 +525,7 @@ export function toContentSearchResultRecord(results: Map<string, ProjectFileCont
   return next
 }
 
-export function filterListedFilePaths(listedPaths: string[], exclusions: ProjectFileExclusions = { directories: EXCLUDED_DIRECTORIES, files: EXCLUDED_FILES }, maxFiles: number = MAX_TREE_FILES): FilterListedPathsResult {
+export function filterListedFilePaths(listedPaths: string[], exclusions: ProjectFileExclusions = DEFAULT_PROJECT_FILE_EXCLUSIONS, maxFiles: number = MAX_TREE_FILES): FilterListedPathsResult {
   let skippedFiles = 0
   const acceptedPaths: string[] = []
 
@@ -522,7 +551,7 @@ export function filterListedFilePaths(listedPaths: string[], exclusions: Project
   return { acceptedPaths, skippedFiles }
 }
 
-export async function scanDirectoryForAutoLoadThreshold(rootRealPath: string, absoluteDirPath: string, depth: number, limit: number, counters: AutoLoadProbeCounters, exclusions: ProjectFileExclusions = { directories: EXCLUDED_DIRECTORIES, files: EXCLUDED_FILES }): Promise<void> {
+export async function scanDirectoryForAutoLoadThreshold(rootRealPath: string, absoluteDirPath: string, depth: number, limit: number, counters: AutoLoadProbeCounters, exclusions: ProjectFileExclusions = DEFAULT_PROJECT_FILE_EXCLUSIONS): Promise<void> {
   if (counters.filesSeen > limit) return
   if (depth > MAX_TREE_DEPTH) return
 
@@ -541,7 +570,7 @@ export async function scanDirectoryForAutoLoadThreshold(rootRealPath: string, ab
     if (!relativePath || relativePath.startsWith('..')) continue
 
     if (entry.isDirectory()) {
-      if (isExcludedDirectory(entry.name, exclusions)) continue
+      if (resolveDirectoryExclusion(entry.name, relativePath, exclusions).excluded) continue
       await scanDirectoryForAutoLoadThreshold(rootRealPath, entryAbsolutePath, depth + 1, limit, counters, exclusions)
       continue
     }

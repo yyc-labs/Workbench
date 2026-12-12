@@ -1,12 +1,13 @@
 import { existsSync, promises as fs } from 'node:fs'
 import { join, resolve as resolvePath, sep } from 'node:path'
 import { app, type BrowserWindow, nativeTheme, session, WebContentsView } from 'electron'
-import { BROWSER_DOWNLOAD_MAX_BYTES, BROWSER_DOWNLOAD_MAX_CONCURRENT, BROWSER_DOWNLOAD_RUN_BUDGET_BYTES, BROWSER_DOWNLOAD_THREAD_BUDGET_BYTES } from '../../../shared/browserAgent/types'
+import { BROWSER_DOWNLOAD_MAX_BYTES, BROWSER_DOWNLOAD_MAX_CONCURRENT, BROWSER_DOWNLOAD_RUN_BUDGET_BYTES, BROWSER_DOWNLOAD_THREAD_BUDGET_BYTES, type BrowserRuntimeViewport, DEFAULT_BROWSER_RUNTIME_VIEWPORT, normalizeBrowserRuntimeViewport } from '../../../shared/browserAgent/types'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import { type BrowserPanelGuestDragState, stepBrowserPanelGuestDrag } from '../../../shared/browserPanel/guestDrag'
 import type { BrowserPanelAgentActivityEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewState } from '../../../shared/browserPanel/types'
 import { APP_BROWSER_PARTITION } from '../../../shared/types'
 import type { BrowserRuntimeHost } from '../browser-runtime/host'
+import { presentationFitScale } from '../browser-runtime/viewport'
 import { IPC } from '../ipc'
 import { createBrowserAnnotationController } from './annotation-controller'
 import { clampRectToContent, isUsableRect, toViewBounds } from './geometry'
@@ -38,6 +39,8 @@ export interface BrowserPanelServiceOptions {
   emitToRenderers: (channel: string, payload: unknown) => void
   /** Agent 运行宿主；缺省时 Agent 视图退回主窗口（降级路径，健康检查会暴露视口问题）。 */
   runtimeHost?: BrowserRuntimeHost
+  /** 全局运行视口（设置页）：新标签的默认值；标签可被 Agent 工具单独覆盖。 */
+  getRuntimeViewport?: () => BrowserRuntimeViewport
   /** 项目根目录：Agent 标签的 file:// 导航只允许停在项目内。 */
   getProjectPath?: (projectId: string | undefined) => string | null
   /** Agent 标签下载落盘目录（线程 downloads）；返回 null 表示拒绝。 */
@@ -60,6 +63,14 @@ interface ManagedTab {
   status: 'loading' | 'ready' | 'error' | 'crashed'
   error?: string
   lastActiveAt: number
+  /** 最近一次面板出版：Agent 改视口后按同一矩形重新缩放展示。 */
+  presentation?: { rect: BrowserPanelGuestRect; host: BrowserPanelHost; win: BrowserWindow }
+  /** 已下发的设备模拟参数键（布局视口 + 缩放）；未建立调试会话时为空。 */
+  emulationKey?: string
+  /** 正在下发中的参数键：拖动窗口时避免每帧排队一条命令。 */
+  pendingEmulationKey?: string
+  /** 设备模拟不可用（调试会话被占用等）：退回「页面跟随面板尺寸」的旧行为。 */
+  emulationUnavailable?: boolean
 }
 
 const VIEW_BORDER_RADIUS = 12
@@ -195,6 +206,74 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
 
   const background = (): string => (nativeTheme.shouldUseDarkColors ? '#09090b' : '#ffffff')
 
+  function defaultViewport(): BrowserRuntimeViewport {
+    return normalizeBrowserRuntimeViewport(options.getRuntimeViewport?.() ?? DEFAULT_BROWSER_RUNTIME_VIEWPORT)
+  }
+
+  /** 标签自己的运行视口；没有单独设定时跟随全局设置。 */
+  function tabViewport(tab: ManagedTab): BrowserRuntimeViewport {
+    const viewport = tab.record.viewport
+    if (viewport && viewport.width > 0 && viewport.height > 0) return { width: viewport.width, height: viewport.height, deviceScaleFactor: 1 }
+    return defaultViewport()
+  }
+
+  /**
+   * 独立卡片窗展示：页面布局视口恒定为标签运行视口，窗口矩形只通过设备模拟 scale 等比缩放（不放大）。
+   * 窗口按「视口 + 头部」打开时 scale=1（1:1）；用户手动缩小窗口才等比适配。
+   * 调试会话不可用（被占用等）时只打一次警告：视图 bounds 仍是窗口矩形，页面退回跟随窗口尺寸。
+   */
+  function applyPresentationEmulation(tab: ManagedTab, scale: number): void {
+    const view = tab.view
+    if (!view || view.webContents.isDestroyed() || tab.emulationUnavailable) return
+    const viewport = tabViewport(tab)
+    const key = `${viewport.width}x${viewport.height}@${scale.toFixed(4)}`
+    if (tab.emulationKey === key || tab.pendingEmulationKey === key) return
+    try {
+      const debuggerSession = view.webContents.debugger
+      if (!debuggerSession.isAttached()) debuggerSession.attach('1.3')
+      tab.pendingEmulationKey = key
+      void debuggerSession
+        .sendCommand('Emulation.setDeviceMetricsOverride', {
+          width: viewport.width,
+          height: viewport.height,
+          deviceScaleFactor: 1,
+          mobile: false,
+          scale,
+          screenWidth: viewport.width,
+          screenHeight: viewport.height,
+        })
+        .then(() => {
+          if (tab.pendingEmulationKey !== key) return
+          tab.pendingEmulationKey = undefined
+          tab.emulationKey = key
+        })
+        .catch((error) => {
+          tab.pendingEmulationKey = undefined
+          tab.emulationUnavailable = true
+          console.warn('[browser-panel] viewport emulation failed; the page will follow the panel size', { tabId: tab.record.id, error: error instanceof Error ? error.message : String(error) })
+        })
+    } catch (error) {
+      tab.emulationUnavailable = true
+      console.warn('[browser-panel] viewport emulation unavailable; the page will follow the panel size', { tabId: tab.record.id, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /** 视图回到宿主/隐藏、或换到不钉布局的宿主：撤掉设备模拟，页面按真实视图尺寸渲染。 */
+  function clearPresentationEmulation(tab: ManagedTab): void {
+    const hadEmulation = tab.emulationKey !== undefined || tab.pendingEmulationKey !== undefined
+    tab.emulationKey = undefined
+    tab.pendingEmulationKey = undefined
+    if (!hadEmulation) return
+    const view = tab.view
+    if (!view || view.webContents.isDestroyed()) return
+    try {
+      const debuggerSession = view.webContents.debugger
+      if (debuggerSession.isAttached()) void debuggerSession.sendCommand('Emulation.clearDeviceMetricsOverride').catch(() => undefined)
+    } catch {
+      // 调试会话已释放：页面按真实视图尺寸渲染。
+    }
+  }
+
   function configureSession(): void {
     if (sessionConfigured) return
     sessionConfigured = true
@@ -300,11 +379,15 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       tab.visible = false
       tab.host = null
       tab.hostWindow = null
+      clearPresentationEmulation(tab)
+      tab.presentation = undefined
       return
     }
     // 无宿主（降级）：只隐藏，不把视口改成 0。
     if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.setVisible(false)
     tab.visible = false
+    clearPresentationEmulation(tab)
+    tab.presentation = undefined
   }
 
   function detachView(tab: ManagedTab): void {
@@ -313,6 +396,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     tab.view = null
     tab.visible = false
     tab.activeHost = null
+    tab.presentation = undefined
+    tab.emulationKey = undefined
+    tab.pendingEmulationKey = undefined
+    tab.emulationUnavailable = false
     if (tab.record.owner === 'agent') options.runtimeHost?.detach(tab.record.id)
     const win = tab.hostWindow
     tab.hostWindow = null
@@ -376,8 +463,13 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
 
   function attachAgentView(tab: ManagedTab): WebContentsView | null {
     const view = buildView(tab.record)
+    // 新 webContents：之前的设备模拟会话随旧视图一起释放。
+    tab.emulationKey = undefined
+    tab.pendingEmulationKey = undefined
+    tab.emulationUnavailable = false
+    tab.presentation = undefined
     const host = options.runtimeHost
-    const adopted = host ? host.adopt(tab.record.id, view) : false
+    const adopted = host ? host.adopt(tab.record.id, view, tabViewport(tab)) : false
     if (!adopted) {
       // 宿主不可用：退回主窗口隐藏视图；健康检查会把零视口暴露为 PAGE_VIEWPORT_UNAVAILABLE。
       const win = options.getMainWindow()
@@ -582,6 +674,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   function createTab(record: BrowserPanelTabRecord): ManagedTab {
+    if (record.owner === 'agent' && !record.viewport) {
+      const viewport = defaultViewport()
+      record.viewport = { width: viewport.width, height: viewport.height }
+    }
     const tab: ManagedTab = {
       record,
       view: null,
@@ -679,6 +775,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       ...(opener.record.projectId ? { projectId: opener.record.projectId } : {}),
       ...(opener.record.scopeId ? { scopeId: opener.record.scopeId } : {}),
       ...(opener.record.threadId ? { threadId: opener.record.threadId } : {}),
+      // 弹窗/新标签继承打开者自己的运行视口。
+      ...(owner === 'agent' && opener.record.viewport ? { viewport: { ...opener.record.viewport } } : {}),
       documentEpoch: 0,
     }
     const tab = createTab(record)
@@ -796,6 +894,11 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
         }
       })()
       const bounds = clampRectToContent(toViewBounds(rect, zoom), contentWidth, contentHeight)
+      // 只有独立卡片窗按运行视口 1:1 展示（窗口不够大时才等比适配）；
+      // 应用内面板/rail 回到旧行为：页面跟随面板尺寸，由上层「Agent 运行中不展示该标签」避免挤压。
+      if (host === 'card') applyPresentationEmulation(tab, presentationFitScale(tabViewport(tab), bounds))
+      else clearPresentationEmulation(tab)
+      tab.presentation = { rect: { ...rect }, host, win: targetWindow }
       const presented = options.runtimeHost?.present(tabId, targetWindow, bounds) ?? false
       if (presented) {
         // 运行宿主托管的视图现在挂在这个窗口上：记录宿主窗口，访客手势据此定向投递。
@@ -893,6 +996,23 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   /**
+   * 改某标签自己的运行视口（Agent 工具）：更新记录与宿主固定视口；
+   * 正在面板展示时按同一矩形重算缩放。返回 null 表示标签不存在或不是 Agent 标签。
+   */
+  function setViewport(tabId: string, value: { width: number; height: number }): BrowserPanelTabRecord | null {
+    const tab = tabs.get(tabId)
+    if (!tab || tab.record.owner !== 'agent') return null
+    const viewport = normalizeBrowserRuntimeViewport({ width: value.width, height: value.height, deviceScaleFactor: 1 })
+    tab.record.viewport = { width: viewport.width, height: viewport.height }
+    options.runtimeHost?.setViewport(tabId, viewport)
+    const presentation = tab.presentation
+    if (tab.visible && presentation && !presentation.win.isDestroyed()) {
+      setBounds(tabId, presentation.rect, true, presentation.host, presentation.win)
+    }
+    return tab.record
+  }
+
+  /**
    * 卡片窗收起/销毁前：把还挂在该窗口上的视图收回。
    * 渲染窗口可能来不及（或错过）出版隐藏消息，主进程兜底：用户视图只隐藏，
    * Agent 视图 park 回运行宿主（关闭节流 + 固定视口，工具链仍能继续用）。
@@ -946,6 +1066,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     options.runtimeHost?.parkAll()
     for (const tab of tabs.values()) {
       if (tab.record.owner !== 'agent') continue
+      clearPresentationEmulation(tab)
+      tab.presentation = undefined
       tab.visible = false
       tab.host = null
       tab.hostWindow = null
@@ -1218,6 +1340,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     goForward,
     setActive,
     setBounds,
+    setViewport,
     beginGuestDrag,
     endGuestDrag,
     stepGuestDrag,

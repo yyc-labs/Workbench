@@ -60,6 +60,8 @@ export interface BuildTerminalCollectionModelInput {
   runTaskConfigs?: Record<string, RunTaskConfigFile | null>
   /** 用户自定义 title 覆盖表：projectId → processKey → title。 */
   titles?: Record<string, Record<string, string>>
+  /** 用户自定义展示顺序：projectId → processKey[]（未列入的终端追加在已列入项之后）。 */
+  orders?: Record<string, string[]>
   /** 序号兜底名本地化注入（script/float 无覆盖 title 时使用）；缺省用中文默认值。 */
   ordinalLabels?: { script?: (token: string) => string; terminal?: (token: string) => string; agent?: (token: string) => string }
   /** 启动中乐观占位（主进程清单尚未收录的 `::float::` 终端），合并为 starting 状态项。 */
@@ -133,6 +135,27 @@ const KIND_ORDER: Record<TerminalProcessKind, number> = {
   float: 3,
   script: 4,
   toolbox: 5,
+}
+
+/**
+ * 应用用户拖拽顺序：已列入 order 的终端按 order 排在前；
+ * 未列入的新终端保持原 kind/启动顺序追加在后（sort 稳定）。
+ */
+export function applyTerminalOrder<T extends { processKey: string }>(terminals: readonly T[], order: readonly string[]): T[] {
+  if (order.length === 0) return [...terminals]
+  const orderIndex = new Map<string, number>()
+  order.forEach((key, index) => {
+    if (!orderIndex.has(key)) orderIndex.set(key, index)
+  })
+  if (orderIndex.size === 0) return [...terminals]
+  return [...terminals].sort((a, b) => {
+    const aIndex = orderIndex.get(a.processKey)
+    const bIndex = orderIndex.get(b.processKey)
+    if (aIndex == null && bIndex == null) return 0
+    if (aIndex == null) return 1
+    if (bIndex == null) return -1
+    return aIndex - bIndex
+  })
 }
 
 export function buildTerminalCollectionModel(input: BuildTerminalCollectionModelInput): TerminalCollectionModel {
@@ -234,6 +257,7 @@ export function buildTerminalCollectionModel(input: BuildTerminalCollectionModel
       if (kindDiff !== 0) return kindDiff
       return (startTimes.get(a.processKey) ?? Number.MAX_SAFE_INTEGER) - (startTimes.get(b.processKey) ?? Number.MAX_SAFE_INTEGER)
     })
+    const orderedTerminals = applyTerminalOrder(terminals, input.orders?.[projectId] ?? [])
 
     // 启动中占位排在该组末尾（最新创建）。
     const pendingItems: CollectionTerminalItem[] = (pendingByProject.get(projectId) ?? []).map((pending) => ({
@@ -242,7 +266,7 @@ export function buildTerminalCollectionModel(input: BuildTerminalCollectionModel
       title: pending.title,
       status: 'starting',
     }))
-    const allTerminals = [...terminals, ...pendingItems]
+    const allTerminals = [...orderedTerminals, ...pendingItems]
 
     groups.push({
       projectId,

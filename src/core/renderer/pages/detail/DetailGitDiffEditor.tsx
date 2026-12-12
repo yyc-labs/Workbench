@@ -6,6 +6,7 @@ import { MONO_FONT_STACK } from '../../lib/fonts'
 import { getMonacoOverflowWidgetsContainer, installMonacoFindWidgetHoverGuard, type MonacoThemeName, syncMonacoOverflowWidgetsTheme } from '../../lib/monacoEnvironment'
 import { monacoLineHeightForFontSize } from '../../lib/monacoFontPreference'
 import { loadMonacoEditorModule } from '../../lib/monacoPreload'
+import { ensureTextmateForLanguage, syncTextmateTheme } from '../../lib/textmate/textmate.monaco'
 import { inferLanguageFromRelativePath } from '../code/code.helpers'
 
 type DetailGitDiffEditorProps = {
@@ -57,6 +58,11 @@ export function DetailGitDiffEditor({ filePath, original, modified, jumpRef, onR
 
       const initial = initialContentRef.current
       const initialTypography = typographyRef.current
+      // 与代码页编辑器同源：差异视图也要走 TextMate，否则同一文件在两处高亮不一致。
+      await syncTextmateTheme(monaco, themeRef.current)
+      await ensureTextmateForLanguage(monaco, initial.language)
+      if (disposed) return
+
       const modelId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
       const originalModel = monaco.editor.createModel(initial.original, initial.language, monaco.Uri.parse(`inmemory://git-diff-sides/original/${modelId}`))
       const modifiedModel = monaco.editor.createModel(initial.modified, initial.language, monaco.Uri.parse(`inmemory://git-diff-sides/modified/${modelId}`))
@@ -132,6 +138,7 @@ export function DetailGitDiffEditor({ filePath, original, modified, jumpRef, onR
     if (!runtime.monaco) return
     runtime.monaco.editor.setTheme(themeRef.current)
     syncMonacoOverflowWidgetsTheme(themeRef.current)
+    void syncTextmateTheme(runtime.monaco, themeRef.current)
   }, [effectiveTheme])
 
   useEffect(() => {
@@ -144,8 +151,14 @@ export function DetailGitDiffEditor({ filePath, original, modified, jumpRef, onR
   useEffect(() => {
     const runtime = runtimeRef.current
     if (!runtime.monaco || !runtime.originalModel || !runtime.modifiedModel) return
-    if (runtime.originalModel.getLanguageId() !== language) runtime.monaco.editor.setModelLanguage(runtime.originalModel, language)
-    if (runtime.modifiedModel.getLanguageId() !== language) runtime.monaco.editor.setModelLanguage(runtime.modifiedModel, language)
+    if (runtime.originalModel.getLanguageId() !== language) {
+      void ensureTextmateForLanguage(runtime.monaco, language)
+      runtime.monaco.editor.setModelLanguage(runtime.originalModel, language)
+    }
+    if (runtime.modifiedModel.getLanguageId() !== language) {
+      void ensureTextmateForLanguage(runtime.monaco, language)
+      runtime.monaco.editor.setModelLanguage(runtime.modifiedModel, language)
+    }
   }, [language])
 
   useEffect(() => {

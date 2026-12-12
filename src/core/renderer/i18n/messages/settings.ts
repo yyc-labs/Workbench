@@ -716,11 +716,15 @@ export const settingsMessages = {
           },
           globalBrowserCard: {
             title: 'Summon Browser Card',
-            description: 'Open or hide the built-in browser as a standalone always-on-top card. It shares the same tabs and login state as the Ctrl+B panel, and works even when the app is not focused.',
+            description: 'Open or hide the built-in browser as a standalone card window. It shares the same tabs and login state as the Ctrl+B panel, and works even when the app is not focused.',
           },
           globalBrowserCardReset: {
             title: 'Re-center Browser Card',
-            description: 'Move the always-on-top browser card opened by Ctrl+Alt+Win+Space back to the centered position on the display under the cursor. It keeps the current window size, works even when the app is not focused, and does nothing while the card is closed.',
+            description: 'Move the browser card opened by Ctrl+Alt+Win+Space back to the centered position on the display under the cursor. It keeps the current window size, works even when the app is not focused, and does nothing while the card is closed.',
+          },
+          globalBrowserCardPin: {
+            title: 'Toggle Browser Card Always-on-top',
+            description: 'Switch the browser card between always-on-top and a normal window (can be covered by other windows, shows in the taskbar). The choice is remembered, works even when the app is not focused, and does not open the card while it is closed.',
           },
           globalRecent: {
             title: 'Toggle All Projects',
@@ -2006,11 +2010,15 @@ export const settingsMessages = {
           },
           globalBrowserCard: {
             title: '唤起浏览器卡片',
-            description: '把内置浏览器作为独立置顶卡片唤起或收起；与 Ctrl+B 面板共用同一份标签和登录态，应用不在前台时也能使用。',
+            description: '把内置浏览器作为独立窗口唤起或收起；与 Ctrl+B 面板共用同一份标签和登录态，应用不在前台时也能使用。',
           },
           globalBrowserCardReset: {
             title: '复位顶层浏览器窗口',
-            description: '把 Ctrl+Alt+Win+Space 打开的置顶浏览器窗移回鼠标所在屏幕的默认居中位置。保留当前窗口大小，应用不在前台时也能用；窗口没打开时按了不做事。',
+            description: '把 Ctrl+Alt+Win+Space 打开的浏览器窗移回鼠标所在屏幕的默认居中位置。保留当前窗口大小，应用不在前台时也能用；窗口没打开时按了不做事。',
+          },
+          globalBrowserCardPin: {
+            title: '切换浏览器窗置顶',
+            description: '在「置顶」与「普通窗口」（可被其他窗口盖住、出现在任务栏）之间切换浏览器窗。选择会被记住，应用不在前台时也能用；窗口没打开时只记档位，不会把窗口拉出来。',
           },
           globalRecent: {
             title: '开关全部项目抽屉',

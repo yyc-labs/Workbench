@@ -10,7 +10,7 @@
   display: flex;
   min-height: 0;
   flex: 1;
-  gap: 14px;
+  gap: var(--component-gap, 12px);
   padding: 14px clamp(16px, 3vw, 32px) 20px;
 }
 .markdown-document-sidebar {
@@ -99,6 +99,12 @@
   flex-direction: column;
   overflow: hidden;
   border-radius: 14px;
+}
+/* 组件间隔为 0 的紧靠式：与 project 页同一套全出血面板——面板贴合、去描边/圆角/阴影，
+   侧栏走 sunken 混色，分界只留侧栏右缘那条可拖宽的 SidebarEdgeDivider。 */
+.markdown-document-workspace.is-flush .markdown-document-body {
+  gap: 0;
+  padding: 0;
 }
 .markdown-document-meta {
   display: flex;
@@ -365,6 +371,12 @@
     padding: 10px 12px 14px;
   }
   .markdown-document-sidebar {
+    box-shadow: var(--shadow-popover);
+  }
+  /* 窄视口侧栏是悬浮抽屉：紧靠式下也保留卡片质感，否则抽屉贴边后没有边界。 */
+  .markdown-document-workspace.is-flush .markdown-document-sidebar {
+    border-radius: 14px;
+    background: var(--color-card);
     box-shadow: var(--shadow-popover);
   }
   .markdown-document-mode {

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import type { ApprovalRequest } from '../../shared/approval/types'
+import { isLocalAgentRunBusy } from '../../shared/localAgent/threads'
+import { GlobalSidebarGestureHost } from '../components/GlobalSidebarGestureHost'
 import { GlobalTitleTooltipBridge } from '../components/GlobalTitleTooltipBridge'
 import { HistoryGestureStage } from '../components/HistoryGestureStage'
 // import { FolderOpen, Map } from 'lucide-react' // 暂时隐藏右下角悬浮入口，恢复按钮时一并恢复
+import { ProjectDocLinksDialog } from '../components/ProjectDocLinksDialog'
 import { RecentProjectsDrawer, RecentProjectsMetaDialogHost } from '../components/RecentProjectsDrawer'
 import { DockerLaunchPromptDialog } from '../components/run-tasks/DockerLaunchPromptDialog'
 import { ToastViewport, toast } from '../components/ui/toast'
 import { readEffectiveTheme } from '../hooks/useEffectiveTheme'
-import { useLocalAgentQueuedDispatch } from '../hooks/useLocalAgentQueuedDispatch'
 import { useLocalAgentPendingSendReport } from '../hooks/useLocalAgentPendingSendReport'
+import { useLocalAgentQueuedDispatch } from '../hooks/useLocalAgentQueuedDispatch'
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
 import { isDemoApproval } from '../lib/agentDemo'
@@ -17,7 +20,7 @@ import { APP_HOST_SHORTCUT_EVENT, dispatchHostShortcut } from '../lib/appHostSho
 import { openBrowserInAgentRail } from '../lib/browserPanelEvents'
 import { consumeBrowserPanelGesture, getBrowserPanelGuestRect } from '../lib/browserPanelGuestBridge'
 import { matchesBrowserPanelAccelerator } from '../lib/browserPanelModel'
-import { readBrowserCardBounds, subscribeBrowserPanelStorage, writeBrowserCardBounds } from '../lib/browserPanelStorage'
+import { readBrowserCardBounds, readBrowserCardPinned, subscribeBrowserPanelStorage, writeBrowserCardBounds, writeBrowserCardPinned } from '../lib/browserPanelStorage'
 import { dispatchPreviewMouseGesture, type PreviewMouseGestureMessage } from '../lib/previewMouseGesture'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
@@ -398,6 +401,7 @@ function GlobalRecentProjectsDrawerHost() {
   const clearProjectLastOpened = useAppStore((s) => s.clearProjectLastOpened)
   const [open, setOpen] = useState(false)
   const [metaDialogProjectId, setMetaDialogProjectId] = useState<string | null>(null)
+  const [docLinksProjectId, setDocLinksProjectId] = useState<string | null>(null)
   const { t } = useI18n()
 
   const currentProjectId = useMemo(() => getProjectIdFromPath(location.pathname), [location.pathname])
@@ -443,6 +447,8 @@ function GlobalRecentProjectsDrawerHost() {
     [clearProjectLastOpened],
   )
   const closeMetaDialog = useCallback(() => setMetaDialogProjectId(null), [])
+  const docLinksProject = useAppStore((s) => (docLinksProjectId ? s.projects.find((project) => project.id === docLinksProjectId) : undefined))
+  const closeDocLinksDialog = useCallback(() => setDocLinksProjectId(null), [])
 
   return (
     <>
@@ -468,9 +474,10 @@ function GlobalRecentProjectsDrawerHost() {
         </button>
       </div> */}
 
-      <RecentProjectsDrawer open={open} currentProjectId={currentProjectId} onClose={closeDrawer} onSelectProject={handleSelectProject} onMoveToBottom={handleMoveProjectToBottom} onEditProjectMetadata={setMetaDialogProjectId} />
+      <RecentProjectsDrawer open={open} currentProjectId={currentProjectId} onClose={closeDrawer} onSelectProject={handleSelectProject} onMoveToBottom={handleMoveProjectToBottom} onEditProjectMetadata={setMetaDialogProjectId} onManageProjectLinks={setDocLinksProjectId} />
 
       {metaDialogProjectId && <RecentProjectsMetaDialogHost projectId={metaDialogProjectId} onClose={closeMetaDialog} />}
+      {docLinksProject && <ProjectDocLinksDialog open project={docLinksProject} onClose={closeDocLinksDialog} />}
     </>
   )
 }
@@ -687,7 +694,11 @@ function BrowserPanelGlobalListener() {
     })
     const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey }))
     // 顶层卡片窗开关：打开时收应用内面板让位，关闭时按原状态恢复。
-    const disposeCard = window.electronAPI.onBrowserPanelCardState((event) => useAppStore.getState().applyBrowserPanelCardState(event))
+    // 置顶档由主进程权威，这里顺手落盘：卡片窗没开时用快捷键切档也能记住。
+    const disposeCard = window.electronAPI.onBrowserPanelCardState((event) => {
+      useAppStore.getState().applyBrowserPanelCardState(event)
+      writeBrowserCardPinned(event.pinned)
+    })
     // 窗口真实全屏状态（浏览器面板「全屏查看」）：renderer 只镜像，不自己记状态。
     const disposeFullscreen = window.electronAPI.onWindowFullscreenState(({ isFullscreen }) => useAppStore.getState().syncBrowserPanelFullscreen(isFullscreen))
     // 卡片窗里改过标签/分组/最近访问（共享 localStorage）：回到面板时看到的是同一份。
@@ -696,12 +707,14 @@ function BrowserPanelGlobalListener() {
     // 之后主进程在移动/缩放后广播回来落盘。
     const storedCardBounds = readBrowserCardBounds()
     if (storedCardBounds) void window.electronAPI.setBrowserCardStoredBounds(storedCardBounds).catch(() => undefined)
+    const storedCardPinned = readBrowserCardPinned()
+    if (storedCardPinned !== null) void window.electronAPI.setBrowserCardStoredPinned(storedCardPinned).catch(() => undefined)
     const disposeCardBounds = window.electronAPI.onBrowserPanelCardBounds((bounds) => writeBrowserCardBounds(bounds))
     // 渲染窗口重载（HMR / 崩溃恢复）后 store 是新的：重新对齐卡片状态，避免 Ctrl+B 把视图抢回来。
     void window.electronAPI
       .getBrowserPanelCardState()
-      .then((open) => {
-        if (open) useAppStore.getState().applyBrowserPanelCardState({ open: true })
+      .then((state) => {
+        if (state.open) useAppStore.getState().applyBrowserPanelCardState(state)
       })
       .catch(() => undefined)
     return () => {
@@ -719,6 +732,23 @@ function BrowserPanelGlobalListener() {
     }
   }, [])
 
+  return null
+}
+
+/**
+ * 独立窗是「看 Agent 干活」打开的（提示卡 / 聚焦）：该会话运行结束自动关窗取回，
+ * 视图回到 rail / 应用内面板。全局快捷键等与运行无关打开的窗没有标记，不自动收回。
+ */
+function BrowserCardAgentAutoReturn() {
+  const cardOpen = useAppStore((s) => s.browserPanelCardOpen)
+  const threadId = useAppStore((s) => s.browserPanelCardAgentThreadId)
+  const runs = useAppStore((s) => s.localAgentRuns)
+  useEffect(() => {
+    if (!cardOpen || !threadId) return
+    const busy = runs.some((run) => (run.threadId ?? run.id) === threadId && isLocalAgentRunBusy(run.status))
+    if (busy) return
+    void window.electronAPI.closeBrowserPanelCard().catch(() => undefined)
+  }, [cardOpen, threadId, runs])
   return null
 }
 
@@ -890,6 +920,8 @@ export function AppGlobalEffects() {
       <ThemeSync />
       <LocaleSync />
       <ComponentGapSync />
+      {/* 必须排在其它 document 捕获监听之前：Ctrl+右键手势整段序列由它独占。 */}
+      <GlobalSidebarGestureHost />
       <ProcessOutputListener />
       <TerminalInventoryListener />
       <ShellPoolListener />
@@ -914,6 +946,7 @@ export function AppGlobalEffects() {
       <TerminalCollectionShortcutListener />
       <BrowserPanelShortcutListener />
       <BrowserPanelGlobalListener />
+      <BrowserCardAgentAutoReturn />
       <AgentBrowserRestoreListener />
       <GlobalProjectDropListener />
       <TextInputContextMenuHost />

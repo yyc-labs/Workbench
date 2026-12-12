@@ -42,13 +42,13 @@ type AgentTurnTimelineProps = {
   onLocate: (anchorMessageId: string) => void
   /** 打开改动文件（右栏预览）。 */
   onOpenFile: (relativePath: string) => void
-  /** 右 rail 折叠时让开 72px 折叠轨（展开按钮所在列）。 */
+  /** 右 rail 折叠时让开 40px 折叠轨（展开按钮所在列）。 */
   railCollapsed?: boolean
 }
 
 const MAX_MARKERS = 24
 const HIDE_DELAY_MS = 160
-const COLLAPSED_RAIL_WIDTH = 72
+const COLLAPSED_RAIL_WIDTH = 40
 
 /** 对话右缘的轮次时间线：悬停/点击出预览卡，快速定位某一轮与它改过的文件。 */
 export function AgentTurnTimeline({ items, onLocate, onOpenFile, railCollapsed = false }: AgentTurnTimelineProps) {

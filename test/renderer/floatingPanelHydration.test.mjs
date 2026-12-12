@@ -9,7 +9,7 @@ const { hydrateFloatingPanel } = loadTsModule('src/core/renderer/stores/appStore
 
 test('hydrateFloatingPanel restores persisted dock and sizeRatio', () => {
   const panel = hydrateFloatingPanel({ dock: 'left', sizeRatio: 0.5, hidden: false })
-  assert.deepEqual(panel, { dock: 'left', sizeRatio: 0.5, hidden: true })
+  assert.deepEqual(panel, { dock: 'left', sizeRatio: 0.5, listWidth: 208, hidden: true })
 })
 
 test('hydrateFloatingPanel forces hidden true so restarts open collapsed', () => {

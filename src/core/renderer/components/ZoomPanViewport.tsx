@@ -7,6 +7,8 @@ export type ZoomPanViewportController = {
   fitToContent: () => void
   resetZoom: () => void
   focusElement: (target: Element | null) => void
+  /** 以视口中心为锚点做一次离散缩放（工具栏 +/- 按钮），倍率夹在与滚轮同一区间。 */
+  zoomBy: (factor: number) => void
 }
 
 type ZoomPanViewportProps = {
@@ -16,6 +18,8 @@ type ZoomPanViewportProps = {
   viewportElementRef?: MutableRefObject<HTMLDivElement | null>
   /** 视口命令句柄；挂载时写入，卸载时置空。 */
   controllerRef?: MutableRefObject<ZoomPanViewportController | null>
+  /** 倍率变化回调（百分比整数），供外部工具栏显示，内部角标不再需要时也可用。 */
+  onZoomChange?: (percent: number) => void
   resetKey: string
 }
 
@@ -58,11 +62,16 @@ function hasVectorContent(canvas: HTMLDivElement): boolean {
   return Array.from(canvas.querySelectorAll('img')).some((img) => isSvgImageSrc(img.currentSrc || img.getAttribute('src') || ''))
 }
 
-export function ZoomPanViewport({ captureTargetRef, children, viewportElementRef, controllerRef, resetKey }: ZoomPanViewportProps) {
+export function ZoomPanViewport({ captureTargetRef, children, viewportElementRef, controllerRef, onZoomChange, resetKey }: ZoomPanViewportProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLDivElement | null>(null)
   const badgeRef = useRef<HTMLDivElement | null>(null)
   const fitRef = useRef<(() => void) | null>(null)
+  const onZoomChangeRef = useRef(onZoomChange)
+
+  useEffect(() => {
+    onZoomChangeRef.current = onZoomChange
+  }, [onZoomChange])
   const zoomRef = useRef(1)
   const committedZoomRef = useRef(1)
   const lastFitZoomRef = useRef(1)
@@ -85,6 +94,7 @@ export function ZoomPanViewport({ captureTargetRef, children, viewportElementRef
   // composited (still soft) scale is pending, and restores once the layout-zoom
   // commit has re-rasterized the vector content sharply.
   const syncZoomBadge = useCallback(() => {
+    onZoomChangeRef.current?.(Math.round(zoomRef.current * 100))
     const badge = badgeRef.current
     if (!badge) return
     badge.textContent = `${Math.round(zoomRef.current * 100)}%`
@@ -382,13 +392,37 @@ export function ZoomPanViewport({ captureTargetRef, children, viewportElementRef
     [syncZoomBadge],
   )
 
+  // 离散缩放（工具栏 +/-）：锚定视口中心，一步到位写入 layout zoom；视口
+  // 尺寸变化只做位移补偿，不会再把画面吸回 fit。
+  const zoomBy = useCallback(
+    (factor: number) => {
+      const viewport = viewportRef.current
+      const canvas = canvasRef.current
+      if (!viewport || !canvas) return
+      const nextZoom = clampWheelZoom(zoomRef.current * factor)
+      if (nextZoom === zoomRef.current) return
+      const anchor = { x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 }
+      const scale = nextZoom / zoomRef.current
+      zoomRef.current = nextZoom
+      committedZoomRef.current = nextZoom
+      offsetRef.current = {
+        x: anchor.x - (anchor.x - offsetRef.current.x) * scale,
+        y: anchor.y - (anchor.y - offsetRef.current.y) * scale,
+      }
+      userAdjustedRef.current = true
+      applyCanvasTransform(canvas, nextZoom, nextZoom, offsetRef.current)
+      syncZoomBadge()
+    },
+    [syncZoomBadge],
+  )
+
   useEffect(() => {
     if (!controllerRef) return
-    controllerRef.current = { fitToContent, resetZoom, focusElement }
+    controllerRef.current = { fitToContent, resetZoom, focusElement, zoomBy }
     return () => {
       controllerRef.current = null
     }
-  }, [controllerRef, fitToContent, resetZoom, focusElement])
+  }, [controllerRef, fitToContent, resetZoom, focusElement, zoomBy])
 
   return (
     <div

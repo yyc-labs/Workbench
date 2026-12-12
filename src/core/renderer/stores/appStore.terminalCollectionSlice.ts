@@ -42,8 +42,13 @@ function clampSizeRatio(ratio: number): number {
   return Math.min(0.8, Math.max(0.2, ratio))
 }
 
+function clampListWidth(width: number): number {
+  if (!Number.isFinite(width)) return 208
+  return Math.min(360, Math.max(160, width))
+}
+
 /** 面板几何默认值。重启/renderer 刷新后 hidden 恒为 true（收起不打扰工作区）。 */
-const DEFAULT_FLOATING_PANEL: FloatingTerminalPanelState = { dock: 'bottom', sizeRatio: 0.35, hidden: true }
+const DEFAULT_FLOATING_PANEL: FloatingTerminalPanelState = { dock: 'bottom', sizeRatio: 0.35, listWidth: 208, hidden: true }
 
 /**
  * 从 config.floatingPanel 水合面板几何：dock/sizeRatio 恢复持久化值，hidden 强制 true。
@@ -54,9 +59,11 @@ const DEFAULT_FLOATING_PANEL: FloatingTerminalPanelState = { dock: 'bottom', siz
 export function hydrateFloatingPanel(saved: FloatingTerminalPanelState | undefined | null): FloatingTerminalPanelState {
   const dock = saved?.dock
   const sizeRatio = saved?.sizeRatio
+  const listWidth = saved?.listWidth
   return {
     dock: dock === 'top' || dock === 'bottom' || dock === 'left' || dock === 'right' ? dock : DEFAULT_FLOATING_PANEL.dock,
     sizeRatio: typeof sizeRatio === 'number' && Number.isFinite(sizeRatio) ? clampSizeRatio(sizeRatio) : DEFAULT_FLOATING_PANEL.sizeRatio,
+    listWidth: typeof listWidth === 'number' && Number.isFinite(listWidth) ? clampListWidth(listWidth) : DEFAULT_FLOATING_PANEL.listWidth,
     hidden: true,
   }
 }
@@ -104,11 +111,13 @@ export type TerminalCollectionActionsSlice = Pick<
   | 'setCollectionShowToolbox'
   | 'addCollectionTerminal'
   | 'renameTerminal'
+  | 'reorderCollectionTerminals'
   | 'stopCollectionTerminal'
   | 'stopAllCollectionTerminals'
   | 'stopProjectTerminals'
   | 'setFloatingPanelDock'
   | 'setFloatingPanelSizeRatio'
+  | 'setFloatingPanelListWidth'
   | 'requestProjectTerminalFocus'
   | 'consumePendingTerminalFocus'
 >
@@ -300,11 +309,32 @@ export const createTerminalCollectionSlice: StateCreator<AppState, [], [], Termi
         if (trimmed) titles[processKey] = trimmed.slice(0, 80)
         else delete titles[processKey]
         const hasTitles = Object.keys(titles).length > 0
-        return { ...project, terminalDock: hasTitles ? { titles } : undefined }
+        const order = project.terminalDock?.order
+        const terminalDock = hasTitles || order?.length ? { ...(hasTitles ? { titles } : {}), ...(order?.length ? { order } : {}) } : undefined
+        return { ...project, terminalDock }
       }),
     }))
     // 标题持久化唯一触发点（人工重命名，低频）：直接提交，由主进程 WorkspacePersistenceCoordinator
     // 统一防抖合并落盘（D11/D24）——不再维护 renderer 侧第二套定时器。
+    void persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
+  },
+
+  /** 提交拖拽排序：按项目保存展示顺序；与 titles 共存，互不覆盖。 */
+  reorderCollectionTerminals: (projectId, orderedKeys) => {
+    const order = [...new Set(orderedKeys.map((key) => key.trim()).filter(Boolean))]
+    const project = get().projects.find((item) => item.id === projectId)
+    if (!project) return
+    const current = project.terminalDock?.order ?? []
+    if (current.length === order.length && current.every((key, index) => key === order[index])) return
+    set((state) => ({
+      projects: state.projects.map((item) => {
+        if (item.id !== projectId) return item
+        const titles = item.terminalDock?.titles
+        const hasTitles = Boolean(titles && Object.keys(titles).length > 0)
+        const terminalDock = hasTitles || order.length ? { ...(hasTitles ? { titles } : {}), ...(order.length ? { order } : {}) } : undefined
+        return { ...item, terminalDock }
+      }),
+    }))
     void persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
   },
 
@@ -379,6 +409,12 @@ export const createTerminalCollectionSlice: StateCreator<AppState, [], [], Termi
 
   setFloatingPanelSizeRatio: (sizeRatio) => {
     const next = { ...get().floatingPanel, sizeRatio: clampSizeRatio(sizeRatio) }
+    set({ floatingPanel: next })
+    persistFloatingPanel(next)
+  },
+
+  setFloatingPanelListWidth: (listWidth) => {
+    const next = { ...get().floatingPanel, listWidth: clampListWidth(listWidth) }
     set({ floatingPanel: next })
     persistFloatingPanel(next)
   },

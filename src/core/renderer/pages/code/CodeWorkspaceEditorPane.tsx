@@ -101,6 +101,8 @@ type CodeWorkspaceEditorPaneProps = {
   editorValue: string
   effectiveMarkdownPreviewMode: MarkdownPreviewMode
   excludedNodeKind: ProjectFileNodeKind
+  /** 排除来源：解释视图据此区分全局忽略 / 项目排除。 */
+  excludedBy?: 'global' | 'project' | null
   fileKind: ProjectFilePreviewKind
   fileMtimeMs: number | null
   fileSize: number
@@ -169,6 +171,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   editorValue,
   effectiveMarkdownPreviewMode,
   excludedNodeKind,
+  excludedBy = null,
   fileKind,
   fileMtimeMs,
   fileSize,
@@ -389,7 +392,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
           ) : fileKind === 'unsupported' ? (
             <FileUnsupportedViewer size={fileSize} mtimeMs={fileMtimeMs ?? 0} projectPath={projectPath} relativePath={activeRelativePath} unsupportedReason={fileUnsupportedReason} />
           ) : fileKind === 'excluded' ? (
-            <FileExcludedViewer nodeKind={excludedNodeKind} projectPath={projectPath} relativePath={activeRelativePath} />
+            <FileExcludedViewer nodeKind={excludedNodeKind} excludedBy={excludedBy} projectPath={projectPath} relativePath={activeRelativePath} />
           ) : (
             <MonacoCodeEditor
               ref={editorRef}

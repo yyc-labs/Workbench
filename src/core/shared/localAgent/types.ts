@@ -998,6 +998,8 @@ export const LOCAL_AGENT_TOOL_DESCRIPTORS: readonly LocalAgentToolDescriptor[] =
   { name: 'browser_wait_for', source: 'app', available: true },
   { name: 'browser_screenshot', source: 'app', available: true, requiresVision: true, classic: true },
   { name: 'browser_tabs', source: 'app', available: true },
+  /** 标签自己的运行视口：页面布局尺寸，与用户面板/窗口尺寸互不影响。 */
+  { name: 'browser_set_viewport', source: 'app', available: true },
   { name: 'browser_close', source: 'app', available: true },
   { name: 'browser_steps', source: 'app', available: true },
   { name: 'browser_run', source: 'app', available: true, requiresBrowserTrust: true },

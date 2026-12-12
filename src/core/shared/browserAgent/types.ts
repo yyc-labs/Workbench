@@ -85,6 +85,8 @@ export interface LocalAgentBrowserTabInfo {
   title: string
   url: string
   active: boolean
+  /** 该标签自己的运行视口（缺省用全局设置）；用户面板只缩放展示，不改布局。 */
+  viewport?: BrowserRuntimeViewport
   health?: LocalAgentBrowserTabHealth
 }
 

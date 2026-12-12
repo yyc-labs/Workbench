@@ -19,6 +19,6 @@ export class ElementCondition implements WaitConditionInstance {
     const reason: UnmatchedReason = result.reason ?? (this.state === 'enabled' ? 'not_enabled' : this.state === 'visible' ? 'not_visible' : 'not_found')
     // hidden / detached 对 ref 失效视为满足（适配层处理）；其余 ref 丢失不可恢复。
     const satisfiable = !(reason === 'ref_lost')
-    return { matched: false, satisfiable, reason }
+    return { matched: false, satisfiable, reason, ...(result.detail ? { detail: result.detail } : {}) }
   }
 }

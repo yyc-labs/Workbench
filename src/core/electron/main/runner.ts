@@ -427,11 +427,11 @@ class ProcessManager {
     }
   }
 
-  resize(projectId: string, cols: number, rows: number): void {
+  resize(projectId: string, cols: number, rows: number): boolean {
     const ctrl = this.resizeCtrls.get(projectId)
-    if (ctrl) {
-      ctrl.emit({ cols, rows })
-    }
+    if (!ctrl) return false
+    ctrl.emit({ cols, rows })
+    return true
   }
 
   isRunning(projectId: string): boolean {

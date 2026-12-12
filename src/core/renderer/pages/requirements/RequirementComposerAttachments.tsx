@@ -1,8 +1,7 @@
 import { ImageOff, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { ModalShell } from '../../components/ModalShell'
+import { ImagePreviewLightbox } from '../../components/ImagePreviewLightbox'
 import { Tooltip } from '../../components/ui/tooltip'
-import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import { joinProjectPath } from '../../lib/projectPaths'
 import { isDirectImageSrc, joinPosixPaths, toProjectWorkbenchImageUrl } from '../code/code.markdown'
 import { toFileUrlFromAbsolutePath } from '../code/code.markdownUrls'
@@ -76,19 +75,7 @@ function AttachmentThumb({ attachment, projectPath, onRemove }: { attachment: Re
           <X className="h-2.5 w-2.5" />
         </button>
       </div>
-      <ModalShell open={isPreviewOpen} onClose={() => setIsPreviewOpen(false)} widthClassName="max-w-[min(1440px,calc(100vw-32px))]" baseZIndex={1240} ariaLabel={attachment.name} overlayClassName="backdrop-blur-0 bg-black/35" panelClassName="code-markdown-image-preview-modal p-4 sm:p-5">
-        <div className="flex h-full min-h-0 flex-col">
-          <div className="mb-3 flex min-w-0 items-center justify-between gap-4">
-            <p className="truncate text-sm font-semibold text-[color:var(--color-foreground)]">{attachment.name}</p>
-            <button type="button" className="quiet-control flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 text-[color:var(--color-muted-foreground)]" onClick={() => setIsPreviewOpen(false)}>
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <ZoomPanViewport resetKey={displaySrc}>
-            <div className="code-markdown-image-preview-canvas">{displaySrc ? <img src={displaySrc} alt={attachment.name} draggable={false} /> : null}</div>
-          </ZoomPanViewport>
-        </div>
-      </ModalShell>
+      <ImagePreviewLightbox open={isPreviewOpen} onClose={() => setIsPreviewOpen(false)} src={displaySrc} title={attachment.name} baseZIndex={1240} />
     </>
   )
 }

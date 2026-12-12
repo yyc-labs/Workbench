@@ -5,7 +5,7 @@ import { useI18n } from '../i18n'
 import { describeRouteHistoryPath, type RouteHistoryEntry, type RouteHistoryIcon } from '../lib/routeHistoryDisplay'
 import { useAppStore } from '../stores/appStore'
 
-const iconMap: Record<RouteHistoryIcon, LucideIcon> = {
+export const routeHistoryIconMap: Record<RouteHistoryIcon, LucideIcon> = {
   home: Home,
   learning: GraduationCap,
   preview: FileSearch,
@@ -28,7 +28,7 @@ function toVisibleTrail(trail: string[]): Array<{ kind: 'node'; path: string } |
 }
 
 function Chip({ entry, tone }: { entry: RouteHistoryEntry; tone: 'current' | 'step' }) {
-  const Icon = iconMap[entry.icon]
+  const Icon = routeHistoryIconMap[entry.icon]
   return (
     <span className={`history-gesture-chip history-gesture-chip--${tone}`}>
       <Icon className="history-gesture-chip__icon" strokeWidth={1.75} />
@@ -38,7 +38,7 @@ function Chip({ entry, tone }: { entry: RouteHistoryEntry; tone: 'current' | 'st
 }
 
 function TargetGlyph({ entry }: { entry: RouteHistoryEntry }) {
-  const Icon = iconMap[entry.icon]
+  const Icon = routeHistoryIconMap[entry.icon]
   return <Icon className="history-gesture-stage__icon" strokeWidth={1.4} />
 }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { TERMINAL_FONT_METRICS, TERMINAL_LIST_WIDTH, TERMINAL_PANEL_HEADER_HEIGHT, TERMINAL_SCROLLBAR_WIDTH, computeTerminalPanelViewport } = loadTsModule('src/core/renderer/lib/terminalViewportSize.ts')
+const { TERMINAL_FONT_METRICS, TERMINAL_LIST_WIDTH, TERMINAL_PANEL_HEADER_HEIGHT, TERMINAL_SCROLLBAR_WIDTH, computeTerminalPanelViewport, resolveTerminalListWidth } = loadTsModule('src/core/renderer/lib/terminalViewportSize.ts')
 
 // 与 Consolas 13px / lineHeight 1.45 对应的典型单元格尺寸
 const CELL = { width: 7.15, height: 21 }
@@ -26,6 +26,51 @@ test('bottom dock：宽取视口宽、高取 ratio 视口高，扣边框/列表/
   // areaWidth = 1477 - 2 - 208 = 1267 → floor((1267-14)/7.15) = 175
   // areaHeight = trunc(873*0.35) - 2 - 36 = 267 → floor(267/21) = 12
   assert.deepEqual({ cols, rows }, { cols: 175, rows: 12 })
+})
+
+test('自定义列表宽度参与视口预测（拖宽列表 = 少列）', () => {
+  const wideList = computeTerminalPanelViewport({
+    dock: 'bottom',
+    sizeRatio: 0.35,
+    windowWidth: 1477,
+    windowHeight: 873,
+    listWidth: 360,
+    cellSize: CELL,
+  })
+  const narrowList = computeTerminalPanelViewport({
+    dock: 'bottom',
+    sizeRatio: 0.35,
+    windowWidth: 1477,
+    windowHeight: 873,
+    listWidth: 160,
+    cellSize: CELL,
+  })
+  // 360 → areaWidth 1115 → floor((1115-14)/7.15) = 153
+  assert.deepEqual(wideList, { cols: 153, rows: 12 })
+  // 160 → areaWidth 1315 → floor((1315-14)/7.15) = 181
+  assert.deepEqual(narrowList, { cols: 181, rows: 12 })
+})
+
+test('列表宽度收敛：clamp [160, 360]，窄面板至少给终端区留 240px', () => {
+  assert.equal(resolveTerminalListWidth(undefined, 1477), 208)
+  assert.equal(resolveTerminalListWidth(100, 1477), 160)
+  assert.equal(resolveTerminalListWidth(999, 1477), 360)
+  // 侧停靠面板仅 200px：上限 160，保证不把终端区挤成负宽。
+  assert.equal(resolveTerminalListWidth(360, 200), 160)
+  assert.equal(resolveTerminalListWidth(260, 500), 260)
+})
+
+test('侧停靠窄面板的视口按收敛后的列表宽度计算', () => {
+  const { cols } = computeTerminalPanelViewport({
+    dock: 'left',
+    sizeRatio: 0.2,
+    windowWidth: 1000,
+    windowHeight: 800,
+    listWidth: 360,
+    cellSize: CELL,
+  })
+  // panelWidth 200 → 列表收敛到 160 → areaWidth 38 → floor((38-14)/7.15) = 3
+  assert.equal(cols, 3)
 })
 
 test('left dock：宽取 ratio 视口宽（小数截断）、高取视口高', () => {

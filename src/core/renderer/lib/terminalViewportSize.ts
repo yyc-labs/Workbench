@@ -27,10 +27,25 @@ export const TERMINAL_FONT_METRICS = {
 export const TERMINAL_PANEL_HEADER_HEIGHT = 36
 /** 面板右侧终端列表宽度（含其 1px border-l，border-box）。 */
 export const TERMINAL_LIST_WIDTH = 208
+/** 列表宽度用户可拖拽范围。 */
+export const TERMINAL_LIST_MIN_WIDTH = 160
+export const TERMINAL_LIST_MAX_WIDTH = 360
+/** 面板再窄也要给终端区留的最小宽度。 */
+const TERMINAL_MIN_CONTENT_WIDTH = 240
 /** 面板 1px 边框（四边）。 */
 export const TERMINAL_PANEL_BORDER = 1
 /** FitAddon 在 scrollback≠0 时扣除的滚动条宽度（xterm ViewportConstants.DEFAULT_SCROLL_BAR_WIDTH）。 */
 export const TERMINAL_SCROLLBAR_WIDTH = 14
+
+/**
+ * 列表实际渲染宽度：按用户值 clamp [160, 360]，再按面板宽度收敛（至少给终端区留 240px）。
+ * 侧停靠窄面板时返回小于用户值的结果；用户拖拽得到的原始值仍保留在配置里，宽面板时恢复。
+ */
+export function resolveTerminalListWidth(listWidth: number | undefined, panelWidth: number): number {
+  const requested = Math.min(TERMINAL_LIST_MAX_WIDTH, Math.max(TERMINAL_LIST_MIN_WIDTH, listWidth ?? TERMINAL_LIST_WIDTH))
+  const panelCap = Math.max(TERMINAL_LIST_MIN_WIDTH, Math.floor(panelWidth - TERMINAL_MIN_CONTENT_WIDTH))
+  return Math.min(requested, panelCap)
+}
 
 /** canvas 度量不可用时的兜底单元格尺寸（Consolas 13px：0.55em 步进 + 1.45 行高）。 */
 const TERMINAL_CELL_SIZE_FALLBACK = { width: 7.15, height: 21 }
@@ -45,6 +60,8 @@ export interface TerminalPanelViewportInput {
   sizeRatio: number
   windowWidth: number
   windowHeight: number
+  /** 右侧列表实际宽度（用户可拖拽调整）；缺省按 TERMINAL_LIST_WIDTH。 */
+  listWidth?: number
   /** 测试注入；缺省时走 measureTerminalCellSize()。 */
   cellSize?: TerminalCellSize
 }
@@ -100,7 +117,8 @@ export function computeTerminalPanelViewport(input: TerminalPanelViewportInput):
   const panelWidth = horizontal ? input.windowWidth : input.sizeRatio * input.windowWidth
   const panelHeight = horizontal ? input.sizeRatio * input.windowHeight : input.windowHeight
 
-  const areaWidth = Math.trunc(panelWidth) - TERMINAL_PANEL_BORDER * 2 - TERMINAL_LIST_WIDTH
+  const listWidth = resolveTerminalListWidth(input.listWidth, Math.trunc(panelWidth))
+  const areaWidth = Math.trunc(panelWidth) - TERMINAL_PANEL_BORDER * 2 - listWidth
   const areaHeight = Math.trunc(panelHeight) - TERMINAL_PANEL_BORDER * 2 - TERMINAL_PANEL_HEADER_HEIGHT
 
   const cell = input.cellSize ?? measureTerminalCellSize()
@@ -114,6 +132,7 @@ export function computeTerminalPanelViewport(input: TerminalPanelViewportInput):
 export interface TerminalPanelGeometry {
   dock: 'bottom' | 'top' | 'left' | 'right'
   sizeRatio: number
+  listWidth?: number
 }
 
 /**
@@ -124,6 +143,7 @@ export function predictCurrentPanelViewport(panel: TerminalPanelGeometry): { col
   return computeTerminalPanelViewport({
     dock: panel.dock,
     sizeRatio: panel.sizeRatio,
+    listWidth: panel.listWidth,
     windowWidth: window.innerWidth,
     windowHeight: window.innerHeight,
   })

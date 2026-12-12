@@ -1,6 +1,6 @@
 import { Dirent, promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { ProjectFileAutoLoadDecision, ProjectFileNode, ProjectFileTreeOptions, ProjectFileTreeResult } from '../../../shared/types'
+import type { ProjectCodeExclusionsConfig, ProjectFileAutoLoadDecision, ProjectFileNode, ProjectFileTreeOptions, ProjectFileTreeResult } from '../../../shared/types'
 import { loadConfig } from '../config'
 import {
   type AutoLoadProbeCounters,
@@ -13,7 +13,6 @@ import {
   fileNameFromRelativePath,
   filterListedFilePaths,
   fuzzyPathMatch,
-  isExcludedDirectory,
   isExcludedFile,
   LARGE_PROJECT_AUTOLOAD_FILE_LIMIT,
   MAX_DIRECTORY_ENTRIES,
@@ -25,6 +24,7 @@ import {
   PROJECT_FILE_LIST_CACHE_TTL_MS,
   type ProjectFileExclusions,
   ProjectFileServiceError,
+  resolveDirectoryExclusion,
   resolveRoot,
   type ScanCounters,
   scanDirectoryForAutoLoadThreshold,
@@ -40,11 +40,27 @@ interface ProjectFileListCacheEntry {
 
 const projectFileListCache = new Map<string, ProjectFileListCacheEntry>()
 
-export function getProjectFileExclusions(): ProjectFileExclusions {
+/** 项目路径匹配归一：分隔符统一、去尾斜杠、大小写不敏感（Windows/WSL UNC 均适用）。 */
+function normalizeProjectPathForMatch(value: string): string {
+  return value.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+function findProjectCodeExclusions(projectPath: string): ProjectCodeExclusionsConfig | undefined {
+  const normalized = normalizeProjectPathForMatch(projectPath)
+  if (!normalized) return undefined
+  const matched = (loadConfig().projects ?? []).find((project) => typeof project.path === 'string' && normalizeProjectPathForMatch(project.path) === normalized)
+  return matched?.codeFileExclusions
+}
+
+/** 全局忽略清单 + 项目级配置合并；无匹配项目时退化为纯全局（与历史行为一致）。 */
+export function getProjectFileExclusions(projectPath?: string): ProjectFileExclusions {
   const configured = loadConfig().codeFileExclusions
+  const projectExclusions = projectPath ? findProjectCodeExclusions(projectPath) : undefined
   return {
     directories: new Set(configured?.directories ?? []),
     files: new Set(configured?.files ?? []),
+    projectExcludedDirectories: new Set(projectExclusions?.excludedDirectories ?? []),
+    projectIncludedDirectories: new Set(projectExclusions?.includedDirectories ?? []),
   }
 }
 
@@ -64,7 +80,7 @@ function getProjectTreeScanMaxFiles(): number {
 }
 
 function projectFileCacheKey(rootRealPath: string, exclusions: ProjectFileExclusions): string {
-  return `${rootRealPath}\0${Array.from(exclusions.directories).join('\0')}\0${Array.from(exclusions.files).join('\0')}`
+  return [rootRealPath, Array.from(exclusions.directories).sort().join('\0'), Array.from(exclusions.files).sort().join('\0'), Array.from(exclusions.projectExcludedDirectories).sort().join('\0'), Array.from(exclusions.projectIncludedDirectories).sort().join('\0')].join('\0')
 }
 
 function setProjectFileListCache(rootRealPath: string, exclusions: ProjectFileExclusions, paths: string[]): void {
@@ -146,7 +162,7 @@ async function scanDirectoryFallback(rootRealPath: string, absoluteDirPath: stri
     }
 
     if (entry.isDirectory()) {
-      if (isExcludedDirectory(entry.name, exclusions)) {
+      if (resolveDirectoryExclusion(entry.name, relativePath, exclusions).excluded) {
         counters.skippedDirectories += 1
         continue
       }
@@ -193,6 +209,19 @@ async function scanDirectoryFallback(rootRealPath: string, absoluteDirPath: stri
 
 async function listProjectDirectoryChildren(rootRealPath: string, directoryRelativePath: string | null, exclusions: ProjectFileExclusions): Promise<ProjectFileTreeResult> {
   const normalizedDirectoryRelativePath = directoryRelativePath ? normalizeRelativeInput(directoryRelativePath) : null
+  // 目标目录本身被排除时返回空清单：排除语义在整条链路上保持一致，也避免恢复链把排除目录的
+  // 旧内容重新挂回占位节点（占位节点不可展开，children 只会在 arborist 里泄漏渲染）。
+  if (normalizedDirectoryRelativePath) {
+    const segments = normalizedDirectoryRelativePath.split('/')
+    if (resolveDirectoryExclusion(segments[segments.length - 1], normalizedDirectoryRelativePath, exclusions).excluded) {
+      return {
+        rootPath: rootRealPath,
+        directoryRelativePath: normalizedDirectoryRelativePath,
+        nodes: [],
+        skipped: { directories: 0, files: 0 },
+      }
+    }
+  }
   const targetDirectoryPath = normalizedDirectoryRelativePath ? path.join(rootRealPath, normalizedDirectoryRelativePath) : rootRealPath
   const directoryRealPath = await fs.realpath(targetDirectoryPath)
   ensureWithinRoot(rootRealPath, directoryRealPath)
@@ -239,7 +268,8 @@ async function listProjectDirectoryChildren(rootRealPath: string, directoryRelat
     }
 
     if (entry.isDirectory()) {
-      if (isExcludedDirectory(entry.name, exclusions)) {
+      const resolution = resolveDirectoryExclusion(entry.name, relativePath, exclusions)
+      if (resolution.excluded) {
         // 被排除的目录仍以占位节点出现在原位置，点击后进入解释视图而非展开。
         nodes.push({
           name: entry.name,
@@ -247,6 +277,7 @@ async function listProjectDirectoryChildren(rootRealPath: string, directoryRelat
           kind: 'directory',
           hasChildren: false,
           isExcluded: true,
+          excludedBy: resolution.source,
         })
         includedEntries += 1
         continue
@@ -274,6 +305,7 @@ async function listProjectDirectoryChildren(rootRealPath: string, directoryRelat
         relativePath,
         kind: 'file',
         isExcluded: true,
+        excludedBy: 'global',
       })
       includedEntries += 1
       continue
@@ -302,12 +334,12 @@ async function listProjectDirectoryChildren(rootRealPath: string, directoryRelat
 
 export async function listProjectDirectoryFiles(projectPath: string, directoryRelativePath: string | null): Promise<ProjectFileTreeResult> {
   const rootRealPath = await resolveRoot(projectPath)
-  return listProjectDirectoryChildren(rootRealPath, directoryRelativePath, getProjectFileExclusions())
+  return listProjectDirectoryChildren(rootRealPath, directoryRelativePath, getProjectFileExclusions(projectPath))
 }
 
 export async function listProjectFiles(projectPath: string, options: ProjectFileTreeOptions = {}): Promise<ProjectFileTreeResult> {
   const rootRealPath = await resolveRoot(projectPath)
-  const exclusions = getProjectFileExclusions()
+  const exclusions = getProjectFileExclusions(projectPath)
   if (options.invalidateCache) {
     invalidateProjectFileListCache(rootRealPath)
   }
@@ -316,7 +348,7 @@ export async function listProjectFiles(projectPath: string, options: ProjectFile
 
 export async function getProjectFileAutoLoadDecision(projectPath: string): Promise<ProjectFileAutoLoadDecision> {
   const rootRealPath = await resolveRoot(projectPath)
-  const exclusions = getProjectFileExclusions()
+  const exclusions = getProjectFileExclusions(projectPath)
   const autoLoadLimit = getProjectTreeAutoLoadLimit()
   const scanMaxFiles = getProjectTreeScanMaxFiles()
   const cached = getProjectFileListFromCache(rootRealPath, exclusions)
@@ -422,7 +454,7 @@ export async function searchProjectFiles(projectPath: string, query: string, fol
   if (!normalizedQuery) return []
 
   const rootRealPath = await resolveRoot(projectPath)
-  const exclusions = getProjectFileExclusions()
+  const exclusions = getProjectFileExclusions(projectPath)
   const folderPrefix = await resolveSearchScopePrefix(rootRealPath, folderRelativePath)
   const resolvedPaths = await resolveProjectFileListForSearch(rootRealPath, exclusions)
 
@@ -456,7 +488,7 @@ export async function searchProjectDirectories(projectPath: string, query: strin
   if (!normalizedQuery) return []
 
   const rootRealPath = await resolveRoot(projectPath)
-  const exclusions = getProjectFileExclusions()
+  const exclusions = getProjectFileExclusions(projectPath)
   const folderPrefix = await resolveSearchScopePrefix(rootRealPath, folderRelativePath)
   const resolvedPaths = await resolveProjectFileListForSearch(rootRealPath, exclusions)
 

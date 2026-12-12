@@ -114,6 +114,9 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
       rightClickSelectsWord: true,
       macOptionIsMeta: true,
       scrollback: XTERM_SCROLLBACK_LINES,
+      // 浅色终端下 CLI 常输出假设深色底的前景色（truecolor / 256 色近白），
+      // 按 xterm 的最小对比度算法自动压暗到可读，不改主题本身。
+      minimumContrastRatio: effectiveTheme === 'light' ? 4.5 : 1,
       theme: initialTheme,
     })
 
@@ -123,7 +126,7 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
     term.open(containerRef.current)
     containerRef.current.style.backgroundColor = initialTheme.background ?? ''
     // 先按容器实际宽度同步 fit 再写输出：open 后默认 80 列，长路径 prompt 会先换行，
-    // 等 80ms 防抖的 fit 生效才回流成一行（可见的分行闪烁）。
+    // 等 fit 生效才回流成一行（可见的分行闪烁）。
     fitAddon.fit()
     term.focus()
 
@@ -205,19 +208,46 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
       return true
     })
 
-    term.onResize(({ cols, rows }) => {
-      window.electronAPI.resizeTerminal(projectIdRef.current, cols, rows)
-    })
+    // ── pty 尺寸对齐 ──────────────────────────────────────────────
+    // 首帧 fit 早于 onResize 注册，pty 尺寸只能依赖启动预测；预测与实际不一致时
+    // （面板隐藏时启动、列表宽度改变等）不会再有补发，TUI 会按旧列数绘制并让光标错位。
+    // 这里主动按当前 cols/rows 对齐，并在 pty 尚未注册时重试（最多约 2s）。
+    let ptySyncDisposed = false
+    let ptySyncAttempts = 0
+    let ptySyncTimer: number | undefined
+    const syncPtySize = () => {
+      if (ptySyncDisposed) return
+      window.clearTimeout(ptySyncTimer)
+      const scheduleRetry = () => {
+        if (ptySyncDisposed || ptySyncAttempts >= 8) return
+        ptySyncAttempts += 1
+        ptySyncTimer = window.setTimeout(syncPtySize, 250)
+      }
+      void window.electronAPI
+        .resizeTerminal(projectIdRef.current, term.cols, term.rows)
+        .then((applied) => {
+          if (ptySyncDisposed) return
+          if (applied) {
+            ptySyncAttempts = 0
+            return
+          }
+          scheduleRetry()
+        })
+        .catch(scheduleRetry)
+    }
+    term.onResize(() => syncPtySize())
+    syncPtySize()
 
     xtermRef.current = term
 
-    // ── Fit debounce: 80ms ──────────────────────────────
-    let fitTimer: ReturnType<typeof setTimeout>
+    // ── Fit：按帧合并后立即回流（拖分隔线/停靠时文字即时换行，不再等 80ms 防抖）──
+    let fitFrame = 0
     const scheduleFit = () => {
-      clearTimeout(fitTimer)
-      fitTimer = setTimeout(() => {
+      if (fitFrame) return
+      fitFrame = requestAnimationFrame(() => {
+        fitFrame = 0
         fitAddon.fit()
-      }, 80)
+      })
     }
 
     scheduleFit()
@@ -228,7 +258,9 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
     observer.observe(containerRef.current)
 
     return () => {
-      clearTimeout(fitTimer)
+      ptySyncDisposed = true
+      window.clearTimeout(ptySyncTimer)
+      if (fitFrame) cancelAnimationFrame(fitFrame)
       observer.disconnect()
       term.dispose()
       xtermRef.current = null
@@ -239,6 +271,7 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
     const theme = resolveTerminalTheme(effectiveTheme, variant)
     if (xtermRef.current) {
       xtermRef.current.options.theme = { ...theme }
+      xtermRef.current.options.minimumContrastRatio = effectiveTheme === 'light' ? 4.5 : 1
     }
     if (containerRef.current) {
       containerRef.current.style.backgroundColor = theme.background ?? ''

@@ -11,9 +11,11 @@ import { ModalShell } from '../components/ModalShell'
 import { ProjectRouteHeader } from '../components/ProjectRouteHeader'
 import { CollapsedSidebarCard } from '../components/project-sidebar/CollapsedSidebarCard'
 import { CollapsedSidebarRail, SidebarRailItem } from '../components/project-sidebar/CollapsedSidebarRail'
+import { SidebarEdgeDivider } from '../components/project-sidebar/SidebarEdgeDivider'
 import { SidebarRailButton } from '../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../components/project-sidebar/useProjectSidebar'
 import { useBackToPreviousRoute } from '../hooks/useBackToPreviousRoute'
+import { useComponentGapFlush } from '../hooks/useComponentGapFlush'
 import { useI18n } from '../i18n'
 import { projectDisplayName } from '../lib/projectDisplay'
 import { preloadProjectPane } from '../lib/projectPagePreload'
@@ -154,6 +156,7 @@ export function RequirementsPage() {
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(REQUIREMENTS_SPLIT_QUERY).matches)
   const { collapsed: isTreeCollapsed, setCollapsed: setIsTreeCollapsed, width: treeWidth, isResizing: isTreeResizing, railWidth, startResize: startTreeResize } = useProjectSidebar({ pane: 'requirements', defaultWidth: 260, minWidth: 200, maxWidth: 460, minRestWidth: 760 })
   const { collapsed: isListCollapsed, setCollapsed: setIsListCollapsed, width: listWidth, isResizing: isListResizing, startResize: startListResize } = useProjectSidebar({ pane: 'requirements-list', side: 'right', defaultWidth: 360, minWidth: 300, maxWidth: 460, minRestWidth: 760 })
+  const isFlushLayout = useComponentGapFlush()
   // 折叠轨卡片锚点：左栏（文件树）与右栏（需求列表）各自记住触发的轨道按钮。
   const [treeCardAnchor, setTreeCardAnchor] = useState<HTMLElement | null>(null)
   const [listCardAnchor, setListCardAnchor] = useState<HTMLElement | null>(null)
@@ -747,7 +750,7 @@ export function RequirementsPage() {
     grid.style.gridTemplateColumns = `${treePx}px minmax(0,1fr) ${listPx}px`
   }
 
-  const startFiltersResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+  const startFiltersResize = (event: React.PointerEvent<HTMLElement>) => {
     const grid = layoutGridRef.current
     if (!grid) return
     startTreeResize(event, {
@@ -756,7 +759,7 @@ export function RequirementsPage() {
     })
   }
 
-  const startListResizeHandler = (event: React.PointerEvent<HTMLButtonElement>) => {
+  const startListResizeHandler = (event: React.PointerEvent<HTMLElement>) => {
     const grid = layoutGridRef.current
     if (!grid) return
     startListResize(event, {
@@ -767,8 +770,8 @@ export function RequirementsPage() {
 
   return (
     <div className="relative flex h-full flex-col">
-      <div className="min-h-0 flex-1 overflow-x-hidden px-6 pb-6 pt-3 sm:px-8">
-        <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3">
+      <div className="min-h-0 flex-1 overflow-x-hidden">
+        <div className="project-flush flex h-full min-h-0 w-full min-w-0 flex-col">
           <ProjectRouteHeader
             title={projectDisplayName(project)}
             titleTooltip={project.path}
@@ -799,9 +802,9 @@ export function RequirementsPage() {
             }
           />
 
-          {errorText && <p className="shrink-0 rounded-xl bg-[color:var(--color-destructive-background)] px-3 py-2 text-xs text-[color:var(--color-destructive)]">{errorText}</p>}
+          {errorText && <p className="mx-6 mt-3 mb-3 shrink-0 rounded-xl bg-[color:var(--color-destructive-background)] px-3 py-2 text-xs text-[color:var(--color-destructive)] sm:mx-8">{errorText}</p>}
 
-          <div ref={layoutGridRef} className="grid min-h-0 flex-1 gap-[var(--component-gap)] overflow-y-auto min-[1080px]:grid-cols-[260px_minmax(0,1fr)_360px] min-[1080px]:overflow-visible" style={layoutGridStyle}>
+          <div ref={layoutGridRef} className={`grid min-h-0 flex-1 gap-[var(--component-gap)] overflow-y-auto min-[1080px]:grid-cols-[260px_minmax(0,1fr)_360px] min-[1080px]:overflow-visible ${isFlushLayout ? 'is-flush is-flush-gap' : ''}`} style={layoutGridStyle}>
             {!isNarrowViewport && isTreeCollapsed ? (
               <CollapsedSidebarRail expandLabel={t('common.sidebar.expand')} onExpand={() => setIsTreeCollapsed(false)}>
                 <SidebarRailItem label={t('requirement.tree.title')} active={treeCardAnchor !== null} onClick={toggleTreeCard}>
@@ -823,20 +826,26 @@ export function RequirementsPage() {
             ) : (
               <div className={`relative min-h-0 ${isNarrowViewport ? 'hidden' : 'block'}`}>
                 <RequirementFileTreePane projectId={projectId} projectPath={project.path} tree={tree} locateRequest={treeLocateRequest} activeRelativePath={viewTarget?.kind === 'file' ? viewTarget.id : null} onOpenFile={handlePreviewFile} onCollapse={() => setIsTreeCollapsed(true)} />
-                <SidebarRailButton
-                  side="left"
-                  collapsed={false}
-                  onClick={() => setIsTreeCollapsed(true)}
-                  onLongPress={startFiltersResize}
-                  resizing={isTreeResizing}
-                  longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
-                  className="absolute -right-3.5 top-1/2 z-20 -translate-y-1/2"
-                  ariaLabel={t('common.sidebar.collapse')}
-                />
+                {isFlushLayout ? (
+                  <div className="absolute inset-y-0 right-0 z-20 flex">
+                    <SidebarEdgeDivider isResizing={isTreeResizing} onToggleCollapsed={() => setIsTreeCollapsed(true)} onStartResize={startFiltersResize} />
+                  </div>
+                ) : (
+                  <SidebarRailButton
+                    side="left"
+                    collapsed={false}
+                    onClick={() => setIsTreeCollapsed(true)}
+                    onLongPress={startFiltersResize}
+                    resizing={isTreeResizing}
+                    longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                    className="absolute -right-5 top-1/2 z-20 -translate-y-1/2"
+                    ariaLabel={t('common.sidebar.collapse')}
+                  />
+                )}
               </div>
             )}
 
-            <section className={`surface-card flex flex-col overflow-hidden rounded-[20px] ${isNarrowViewport ? 'h-[560px]' : 'h-full min-h-0'}`}>
+            <section className={`project-flush-main surface-card flex flex-col overflow-hidden rounded-[20px] ${isNarrowViewport ? 'h-[560px]' : 'h-full min-h-0'}`}>
               <RequirementViewerTabs targets={viewHistory} activeId={viewKey} onSelect={handleSelectTarget} onClose={handleCloseTarget} onCloseAll={handleViewerCloseAll} t={t} />
               <div className="min-h-0 flex-1 overflow-hidden">
                 {viewTarget?.kind === 'aiDraft' ? (
@@ -968,18 +977,23 @@ export function RequirementsPage() {
                   onDispatch={(id) => void handleOpenDispatch(id)}
                   t={t}
                 />
-                {!isNarrowViewport && (
-                  <SidebarRailButton
-                    side="right"
-                    collapsed={false}
-                    onClick={() => setIsListCollapsed(true)}
-                    onLongPress={startListResizeHandler}
-                    resizing={isListResizing}
-                    longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
-                    className="absolute -left-3.5 top-1/2 z-20 -translate-y-1/2"
-                    ariaLabel={t('common.sidebar.collapse')}
-                  />
-                )}
+                {!isNarrowViewport &&
+                  (isFlushLayout ? (
+                    <div className="absolute inset-y-0 left-0 z-20 flex">
+                      <SidebarEdgeDivider isResizing={isListResizing} onToggleCollapsed={() => setIsListCollapsed(true)} onStartResize={startListResizeHandler} />
+                    </div>
+                  ) : (
+                    <SidebarRailButton
+                      side="right"
+                      collapsed={false}
+                      onClick={() => setIsListCollapsed(true)}
+                      onLongPress={startListResizeHandler}
+                      resizing={isListResizing}
+                      longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                      className="absolute -left-5 top-1/2 z-20 -translate-y-1/2"
+                      ariaLabel={t('common.sidebar.collapse')}
+                    />
+                  ))}
               </div>
             )}
           </div>

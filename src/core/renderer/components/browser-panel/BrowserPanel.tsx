@@ -1,8 +1,11 @@
-import { ArrowLeft, ArrowRight, Fullscreen, Globe, GripVertical, Highlighter, Loader2, LocateFixed, Maximize2, Minimize2, PanelRight, PictureInPicture2, Plus, RotateCw, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Copy, Fullscreen, Globe, GripVertical, Highlighter, Loader2, LocateFixed, Maximize2, Minimize2, PanelRight, PictureInPicture2, Pin, PinOff, Plus, RotateCw, Square, X } from 'lucide-react'
 import { type CSSProperties, Fragment, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { resolveProjectAccentKey } from '../../../shared/types/project'
 import type { BrowserPanelAnnotation } from '../../../shared/browserPanel/annotation'
+import { BROWSER_PANEL_HEADER_HEIGHT } from '../../../shared/browserPanel/geometry'
+import { isLocalAgentRunBusy } from '../../../shared/localAgent/threads'
+import { resolveProjectAccentKey } from '../../../shared/types/project'
 import { useWindowDrag } from '../../app/useWindowDrag'
+import { useAgentBrowserStatus } from '../../hooks/useAgentBrowserStatus'
 import { useI18n } from '../../i18n'
 import { APP_HOST_SHORTCUT_EVENT } from '../../lib/appHostShortcut'
 import { annotationToContextNote, requestAgentContextNotes } from '../../lib/browserAnnotationContext'
@@ -31,9 +34,10 @@ import { readBrowserPanelViewport } from '../../lib/browserPanelViewport'
 import { beginBrowserTabDrag, endBrowserTabDrag, writeBrowserTabDrag } from '../../lib/browserTabDrag'
 import type { PreviewMouseGestureMessage } from '../../lib/previewMouseGesture'
 import { useAppStore } from '../../stores/appStore'
-import { toast } from '../ui/toast'
 import { ContextCascader } from '../ui/ContextCascader'
+import { toast } from '../ui/toast'
 import { BrowserPanelAnnotationTray } from './BrowserPanelAnnotationTray'
+import { BrowserPanelBusyState } from './BrowserPanelBusyState'
 import { BrowserPanelGuest } from './BrowserPanelGuest'
 
 /**
@@ -73,6 +77,14 @@ export interface BrowserPanelProps {
   onSetMode?: (mode: BrowserPanelMode) => void
   onSetDockWidth?: (width: number) => void
   onSetFloatRect?: (rect: BrowserPanelRect) => void
+  /** 顶层卡片窗当前是否置顶档（仅 detached 用）。 */
+  cardPinned?: boolean
+  /** 顶层卡片窗切置顶档/普通窗口档（仅 detached 用）。 */
+  onToggleCardPinned?: () => void
+  /** 顶层卡片窗当前是否最大化（仅 detached 用）。 */
+  cardMaximized?: boolean
+  /** 顶层卡片窗最大化/还原（仅 detached 用）。 */
+  onToggleCardMaximized?: () => void
   /** 收起面板（Ctrl+B / 关闭按钮）。 */
   onClose?: () => void
 }
@@ -175,7 +187,27 @@ function BrowserPanelGroupCapsule({
   )
 }
 
-export function BrowserPanel({ embedded = false, detached = false, projectId, agentThreadId = null, visible = true, mode = 'docked', dockWidth = 0, floatRect = ZERO_RECT, dockRect = null, canDock = false, dockFlush = false, onSetMode, onSetDockWidth, onSetFloatRect, onClose }: BrowserPanelProps) {
+export function BrowserPanel({
+  embedded = false,
+  detached = false,
+  projectId,
+  agentThreadId = null,
+  visible = true,
+  mode = 'docked',
+  dockWidth = 0,
+  floatRect = ZERO_RECT,
+  dockRect = null,
+  canDock = false,
+  dockFlush = false,
+  onSetMode,
+  onSetDockWidth,
+  onSetFloatRect,
+  cardPinned = true,
+  onToggleCardPinned,
+  cardMaximized = false,
+  onToggleCardMaximized,
+  onClose,
+}: BrowserPanelProps) {
   const { t } = useI18n()
   // 宿主标记：内嵌在 rail 时由 rail 版式发布，卡片窗是独立顶层宿主。
   const viewHost = detached ? 'card' : embedded ? 'rail' : 'panel'
@@ -203,6 +235,7 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   const setGroup = useAppStore((s) => s.setBrowserPanelGroup)
   const removeHistoryEntry = useAppStore((s) => s.removeBrowserPanelHistoryEntry)
   const setActiveTab = useAppStore((s) => s.setActiveBrowserPanelTab)
+  const openAgentTabInBrowserCard = useAppStore((s) => s.openAgentTabInBrowserCard)
   const stopFocus = useAppStore((s) => s.stopBrowserPanelFocus)
   const closeTab = useAppStore((s) => s.closeBrowserPanelTab)
   const closeGroupTabs = useAppStore((s) => s.closeBrowserPanelGroupTabs)
@@ -214,11 +247,25 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   const setAnnotatingTabId = useAppStore((s) => s.setBrowserPanelAnnotatingTabId)
   const removeAnnotation = useAppStore((s) => s.removeBrowserPanelAnnotation)
 
+  const localAgentRuns = useAppStore((s) => s.localAgentRuns)
+  const browserStatus = useAgentBrowserStatus()
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const groupTabs = useMemo(() => tabs.filter((tab) => browserPanelTabGroup(tab) === group), [tabs, group])
   const activeState = activeTab ? viewStates[activeTab.id] : undefined
   const activeUrl = activeState?.url ?? activeTab?.url ?? ''
-  const viewTabId = activeTab?.url ? activeTab.id : null
+  // 「AI 正在用的标签」：所属会话有进行中的运行（含等待审批/重试）。
+  // 应用内面板/rail 不展示这种页面（展示会按面板尺寸挤变形），只给提示；独立卡片窗照常展示。
+  const busyThreadIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const run of localAgentRuns) {
+      if (!run.threadId || !isLocalAgentRunBusy(run.status)) continue
+      ids.add(run.threadId)
+    }
+    return ids
+  }, [localAgentRuns])
+  const agentBusy = !detached && activeTab?.owner === 'agent' && Boolean(activeTab.threadId) && busyThreadIds.has(activeTab.threadId as string)
+  const busyTabViewport = agentBusy && activeTab ? (browserStatus?.tabs.find((tab) => tab.id === activeTab.id)?.viewport ?? null) : null
+  const viewTabId = activeTab?.url && !agentBusy ? activeTab.id : null
 
   const panelRef = useRef<HTMLDivElement | null>(null)
   const publishedTabRef = useRef<string | null>(null)
@@ -226,6 +273,15 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   const boundsFrameRef = useRef<number | null>(null)
   const overlapHiddenRef = useRef(false)
   const lastBoundsLogRef = useRef(0)
+
+  /** 「AI 正在用的标签」：在独立浏览器窗按运行视口 1:1 打开（非置顶）；运行结束会自动取回。 */
+  const openAgentTabInCard = useCallback(
+    (tabId: string) => {
+      const header = panelRef.current?.querySelector<HTMLElement>('.browser-panel-header')
+      openAgentTabInBrowserCard(tabId, { chromeHeight: header?.offsetHeight ?? BROWSER_PANEL_HEADER_HEIGHT })
+    },
+    [openAgentTabInBrowserCard],
+  )
   const [addressDraft, setAddressDraft] = useState('')
   const [addressFocused, setAddressFocused] = useState(false)
   // 内嵌右栏时标签条按「用户 / 各项目」分组：点击分组药丸就地展开/收起该组标签。
@@ -247,6 +303,8 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
   const resizeRef = useRef<{ pointerX: number; pointerY: number; startRect: BrowserPanelRect; edge: BrowserPanelResizeEdge; frameId: number } | null>(null)
   const dockResizeRef = useRef<{ pointerX: number; startWidth: number; frameId: number } | null>(null)
   const guestDragRef = useRef<BrowserPanelGuestDragState | null>(null)
+  /** 停靠形态下正在进行的 Ctrl/⌘+右键序列：这一轮整体交回应用级手势，只吞掉收尾的 contextmenu。 */
+  const dockedGuestGestureRef = useRef(false)
   // 主进程是否已接管本轮访客拖动：接管期间原生视图由主进程直接 setBounds，
   // renderer 再出版会用滞后一帧的矩形把视图拉回去，所以这里必须抑制出版。
   const guestDragMainRef = useRef(false)
@@ -538,6 +596,18 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
       if (!visibleRef.current || state.browserPanelActiveTabId !== tabId) return false
       // 全屏时面板铺满窗口：Ctrl/Cmd+右键拖动没有意义，直接吃掉，别把全屏面板拖去屏外/触发面导航。
       if (useAppStore.getState().browserPanelFullscreen) return true
+      // 停靠形态没有「拖动面板」这回事：Ctrl/⌘+右键序列交回应用级手势，在网页里左滑即可折叠/展开右侧面板；
+      // 这一轮的 contextmenu 仍要吞掉，否则在网页里 Ctrl+右键轻点会弹出全局右键卡片。
+      if (modeRef.current === 'docked') {
+        if (message.eventType === 'mousedown') {
+          const rightButton = message.button === 2 || (message.buttons & 2) !== 0
+          dockedGuestGestureRef.current = rightButton && Boolean(message.ctrlKey || message.metaKey)
+        }
+        if (dockedGuestGestureRef.current) {
+          if (message.eventType === 'contextmenu') dockedGuestGestureRef.current = false
+          return message.eventType === 'contextmenu'
+        }
+      }
       const gesture = { ...message, type: 'preview:mouse-gesture' } as PreviewMouseGestureMessage
       const step = stepBrowserPanelGuestDrag(guestDragRef.current, gesture, floatRectRef.current, readBrowserPanelViewport(), modeRef.current)
       guestDragRef.current = step.drag
@@ -1328,10 +1398,27 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
                     </button>
                   )}
                   {detached ? (
-                    // 顶层卡片窗专用：窗口被拖丢（屏幕边缘 / 多屏切换）后一键回位。
-                    <button type="button" className="browser-panel-icon-btn" onClick={() => void window.electronAPI.resetBrowserCardPosition().catch(() => undefined)} title={t('codeWorkspace.browserPanelResetPosition')} aria-label={t('codeWorkspace.browserPanelResetPosition')}>
-                      <LocateFixed className="h-3.5 w-3.5" />
-                    </button>
+                    <>
+                      {/* 顶层卡片窗专用：置顶档 ⇄ 普通窗口档（可被盖住、进任务栏）。 */}
+                      <button
+                        type="button"
+                        className={`browser-panel-icon-btn browser-panel-pin-btn${cardPinned ? ' is-pinned' : ''}`}
+                        onClick={onToggleCardPinned}
+                        title={cardPinned ? t('codeWorkspace.browserPanelUnpin') : t('codeWorkspace.browserPanelPin')}
+                        aria-label={cardPinned ? t('codeWorkspace.browserPanelUnpin') : t('codeWorkspace.browserPanelPin')}
+                        aria-pressed={cardPinned}
+                      >
+                        {cardPinned ? <Pin className="h-3.5 w-3.5" /> : <PinOff className="h-3.5 w-3.5" />}
+                      </button>
+                      {/* 顶层卡片窗专用：窗口被拖丢（屏幕边缘 / 多屏切换）后一键回位。 */}
+                      <button type="button" className="browser-panel-icon-btn" onClick={() => void window.electronAPI.resetBrowserCardPosition().catch(() => undefined)} title={t('codeWorkspace.browserPanelResetPosition')} aria-label={t('codeWorkspace.browserPanelResetPosition')}>
+                        <LocateFixed className="h-3.5 w-3.5" />
+                      </button>
+                      {/* 顶层卡片窗专用：窗口最大化/还原（区别于上面的系统全屏）。 */}
+                      <button type="button" className="browser-panel-icon-btn" onClick={onToggleCardMaximized} title={cardMaximized ? t('common.restore') : t('common.maximize')} aria-label={cardMaximized ? t('common.restore') : t('common.maximize')} aria-pressed={cardMaximized}>
+                        {cardMaximized ? <Copy className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
+                      </button>
+                    </>
                   ) : null}
                   <button type="button" className="browser-panel-icon-btn" onClick={onClose} title={t('codeWorkspace.browserPanelClose')} aria-label={t('codeWorkspace.browserPanelClose')}>
                     <X className="h-3.5 w-3.5" />
@@ -1429,7 +1516,11 @@ export function BrowserPanel({ embedded = false, detached = false, projectId, ag
         ) : (
           groupTabs.map((tab) =>
             tab.url ? (
-              <BrowserPanelGuest key={tab.id} tabId={tab.id} active={tab.id === activeTab?.id} viewState={viewStates[tab.id]} onRetry={handleRetry} />
+              agentBusy && tab.id === activeTab?.id ? (
+                <BrowserPanelBusyState key={tab.id} viewport={busyTabViewport} onOpenExternal={() => openAgentTabInCard(tab.id)} />
+              ) : (
+                <BrowserPanelGuest key={tab.id} tabId={tab.id} active={tab.id === activeTab?.id} viewState={viewStates[tab.id]} onRetry={handleRetry} />
+              )
             ) : (
               <div key={tab.id} className={`browser-panel-guest${tab.id === activeTab?.id ? ' is-active' : ' is-inactive'}`}>
                 <div className="browser-panel-empty">

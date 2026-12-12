@@ -223,6 +223,7 @@ export function createAppServices(options: AppServicesOptions) {
       }
     },
     runtimeHost: browserRuntimeHost,
+    getRuntimeViewport: () => normalizeLocalAgentBrowserConfig(options.loadConfig().localAgent?.browser).runtimeViewport,
     getProjectPath: (projectId) => {
       if (!projectId) return null
       return options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)?.path ?? null

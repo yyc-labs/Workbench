@@ -53,6 +53,8 @@ type ActiveCodeFile = Omit<ProjectFileReadResult, 'content' | 'encoding'> & {
   kind: ProjectFilePreviewKind
   /** 仅 kind==='excluded' 时有效：记录被排除条目是目录还是文件，供解释视图展示。 */
   excludedNodeKind?: ProjectFileNodeKind
+  /** 仅 kind==='excluded' 时有效：排除来源（全局忽略 / 项目排除）。 */
+  excludedBy?: 'global' | 'project'
 }
 
 function toActiveCodeFile(result: ProjectFileReadResult): ActiveCodeFile {
@@ -255,7 +257,7 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
   )
 
   const openExcludedEntry = useCallback(
-    async (relativePath: string, nodeKind: ProjectFileNodeKind): Promise<boolean> => {
+    async (relativePath: string, nodeKind: ProjectFileNodeKind, excludedBy?: 'global' | 'project'): Promise<boolean> => {
       const normalizedPath = relativePath.trim()
       if (!normalizedPath) return false
       if (activeRelativePath === normalizedPath) return true
@@ -275,6 +277,7 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
         language: '',
         kind: 'excluded',
         excludedNodeKind: nodeKind,
+        excludedBy,
         mimeType: undefined,
       })
       setActiveRelativePath(normalizedPath)

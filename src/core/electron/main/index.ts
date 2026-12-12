@@ -1128,8 +1128,12 @@ app.whenReady().then(async () => {
               localAgentService,
               browserAgentService,
               browserPanelService,
+              openBrowserCard: (options) => browserCardWindowController.show(options),
               closeBrowserCard: (options) => browserCardWindowController.close(options),
               isBrowserCardOpen: () => browserCardWindowController.isOpen(),
+              isBrowserCardPinned: () => browserCardWindowController.isPinned(),
+              setBrowserCardPinned: (pinned) => browserCardWindowController.setPinned(pinned),
+              setBrowserCardStoredPinned: (pinned) => browserCardWindowController.setStoredPinned(pinned),
               setBrowserCardStoredBounds: (bounds) => browserCardWindowController.setStoredBounds(bounds),
               resetBrowserCardPosition: () => browserCardWindowController.resetPosition(),
               approvalService,
@@ -1225,6 +1229,7 @@ app.whenReady().then(async () => {
     sendGlobalYworkbenchHelpShortcut,
     () => browserCardWindowController.toggle(),
     () => browserCardWindowController.resetPosition(),
+    () => browserCardWindowController.togglePinned(),
   )
   prewarmActiveWindowPaste()
   agentHookGateway.start()

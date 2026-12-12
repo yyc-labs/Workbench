@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { buildProjectFileRefHref, extractInlineFileLinkTokens, inlineProjectFileLinkTokens, localAbsolutePathFromFileUrl, parseMarkdownLinkRefLine, parseProjectFileRefHref } = loadTsModule('src/core/renderer/lib/markdownProjectFileLink.ts')
+const { buildProjectFileRefDisplayLabel, buildProjectFileRefHref, extractInlineFileLinkTokens, inlineProjectFileLinkTokens, localAbsolutePathFromFileUrl, parseFileRefTextToken, parseMarkdownLinkRefLine, parseProjectFileRefHref } = loadTsModule('src/core/renderer/lib/markdownProjectFileLink.ts')
 
 test('行号优先级：label 尾部 :行号 最优', () => {
   assert.deepEqual(parseMarkdownLinkRefLine('src/core/shared/rules.ts:107', 'src/core/shared/rules.ts'), { line: 107, column: null })
@@ -70,4 +70,19 @@ test('内联引用 href 编码与解析成对', () => {
 test('file:// URL 还原本地绝对路径', () => {
   assert.equal(localAbsolutePathFromFileUrl('file:///D:/proj/src/a.ts'), 'D:/proj/src/a.ts')
   assert.equal(localAbsolutePathFromFileUrl('src/a.ts'), null)
+})
+
+test('整段路径 token 解析：行列后缀与 Windows 盘符', () => {
+  assert.deepEqual(parseFileRefTextToken('src/a/b.ts:12'), { token: 'src/a/b.ts:12', path: 'src/a/b.ts', line: 12, column: null })
+  assert.deepEqual(parseFileRefTextToken('src/a/b.ts:12:5'), { token: 'src/a/b.ts:12:5', path: 'src/a/b.ts', line: 12, column: 5 })
+  assert.deepEqual(parseFileRefTextToken('D:\\proj\\src\\c.ts:3'), { token: 'D:\\proj\\src\\c.ts:3', path: 'D:\\proj\\src\\c.ts', line: 3, column: null })
+  assert.equal(parseFileRefTextToken('见 src/a/b.ts:12 的实现'), null)
+  assert.equal(parseFileRefTextToken('src/components'), null)
+})
+
+test('胶囊展示文本只留文件名:行号', () => {
+  assert.equal(buildProjectFileRefDisplayLabel('zzh/ai4s-frontend/src/pages/Build/ToolBox/index.tsx', 171, null), 'index.tsx:171')
+  assert.equal(buildProjectFileRefDisplayLabel('laga_agent/src/factory.py', 131, 7), 'factory.py:131:7')
+  assert.equal(buildProjectFileRefDisplayLabel('docs/README.md', null, null), 'README.md')
+  assert.equal(buildProjectFileRefDisplayLabel('D:\\proj\\src\\c.ts', 3, null), 'c.ts:3')
 })

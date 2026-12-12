@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useSidebarGestureToggle } from '../../hooks/useSidebarGestureToggle'
 
 /** 折叠按钮长按多久后进入拖宽模式（与各页既有手感一致：按住即拖）。 */
 export const PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS = 48
 
-/** 折叠后侧栏保留的窄轨宽度（容纳会话轨同款悬浮卡片：w-12 条目 + 卡片内边距）。 */
-export const PROJECT_SIDEBAR_RAIL_WIDTH = 72
+/** 折叠后侧栏保留的窄轨宽度（40px 贴边图标块铺满轨道）。 */
+export const PROJECT_SIDEBAR_RAIL_WIDTH = 40
 
 export type ProjectSidebarPane = 'agent' | 'agent-rail' | 'aicommit' | 'agents' | 'code' | 'file-preview' | 'handoff-package' | 'requirements' | 'requirements-list' | 'sessions' | 'transcript' | 'transcript-reference' | 'yscene-inspector'
 
@@ -31,6 +32,8 @@ export type UseProjectSidebarOptions = {
    * 缺省按 window.innerWidth 计算；传入后 minRestWidth 才真正落到内容区，而不是连左侧栏/应用外框一起算。
    */
   getAvailableWidth?: () => number | null
+  /** 只借拖宽能力、没有折叠态的抽屉：传 false 就不参与 Ctrl+右键开合手势。 */
+  gestureToggle?: boolean
 }
 
 export type ProjectSidebarResizeTarget = {
@@ -87,7 +90,7 @@ function writeItem(key: string, value: string) {
 }
 
 export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSidebarController {
-  const { pane, side = 'left', defaultWidth, minWidth = 200, maxWidth = 560, minRestWidth = 360, getAvailableWidth } = options
+  const { pane, side = 'left', defaultWidth, minWidth = 200, maxWidth = 560, minRestWidth = 360, getAvailableWidth, gestureToggle = true } = options
   const legacy = LEGACY_KEYS[pane]
   const collapsedKey = collapsedKeyFor(pane)
   const widthKey = legacy?.width ?? `app:project-sidebar-${pane}-width`
@@ -128,6 +131,14 @@ export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSid
   useEffect(() => {
     writeItem(collapsedKey, collapsed ? '1' : '0')
   }, [collapsedKey, collapsed])
+
+  const collapsedRef = useRef(collapsed)
+  useEffect(() => {
+    collapsedRef.current = collapsed
+  }, [collapsed])
+
+  // Ctrl/Cmd + 右键手势默认直接翻转折叠态；开合逻辑特殊的页面传 gestureToggle: false 后自行注册。
+  useSidebarGestureToggle({ id: pane, side, enabled: gestureToggle, toggle: () => setCollapsedState(!collapsedRef.current) })
 
   const resizeRef = useRef<{ rafId: number | null; latestX: number; side: 'left' | 'right'; startWidth: number; startX: number; available: number; target: ProjectSidebarResizeTarget } | null>(null)
 

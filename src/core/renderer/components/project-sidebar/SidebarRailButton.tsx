@@ -1,6 +1,5 @@
-import { useRef } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Button } from '../ui/button'
+import { useRef } from 'react'
 
 type SidebarRailButtonProps = {
   side: 'left' | 'right'
@@ -19,6 +18,7 @@ const DEFAULT_LONG_PRESS_MS = 380
 /** 位移小于该距离时不视为拖拽，松开后仍触发点击 */
 const DRAG_THRESHOLD_PX = 12
 
+/** 侧栏折叠按钮（月牙条）：贴面板边缘、连接侧直角、外端圆角，阴影只朝内容区一侧。 */
 export function SidebarRailButton({ side, collapsed, onClick, className, ariaLabel, resizing = false, onLongPress, longPressMs = DEFAULT_LONG_PRESS_MS }: SidebarRailButtonProps) {
   const Icon = side === 'left' ? (collapsed ? ChevronRight : ChevronLeft) : collapsed ? ChevronLeft : ChevronRight
 
@@ -78,14 +78,13 @@ export function SidebarRailButton({ side, collapsed, onClick, className, ariaLab
   }
 
   const resizingClass = resizing ? 'ring-2 ring-[color:var(--color-primary)] bg-[color:var(--color-primary)]/15 text-[color:var(--color-primary)] scale-110 cursor-col-resize' : ''
+  const edgeTabClass = side === 'left' ? 'rounded-r-[10px] shadow-[5px_0_14px_rgba(15,23,42,0.10)] hover:shadow-[6px_0_18px_rgba(15,23,42,0.14)]' : 'rounded-l-[10px] shadow-[-5px_0_14px_rgba(15,23,42,0.10)] hover:shadow-[-6px_0_18px_rgba(15,23,42,0.14)]'
 
   return (
-    <Button
+    <button
       type="button"
-      variant="outline"
-      size="icon"
       data-resizing={resizing ? 'true' : undefined}
-      className={`relative h-8 w-8 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-card)]/96 shadow-[0_8px_20px_rgba(15,23,42,0.10)] backdrop-blur-md transition-transform before:absolute before:-inset-3 before:content-[''] ${resizingClass} ${className}`}
+      className={`h-12 w-5 shrink-0 bg-[color:var(--color-card)] text-[color:var(--color-muted-foreground)] backdrop-blur-md transition-[color,box-shadow,transform] before:absolute before:-inset-3 before:content-[''] hover:text-[color:var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/40 ${edgeTabClass} ${resizingClass} ${className}`}
       style={{ touchAction: 'none' }}
       onClick={handleClick}
       onPointerDown={onLongPress ? handlePointerDown : undefined}
@@ -95,7 +94,7 @@ export function SidebarRailButton({ side, collapsed, onClick, className, ariaLab
       aria-label={ariaLabel}
       title={ariaLabel}
     >
-      <Icon className="h-3.5 w-3.5" />
-    </Button>
+      <Icon className="h-[13px] w-[13px]" strokeWidth={1.8} />
+    </button>
   )
 }

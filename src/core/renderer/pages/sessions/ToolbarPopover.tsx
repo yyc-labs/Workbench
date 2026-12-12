@@ -16,11 +16,13 @@ interface ToolbarPopoverProps {
   placement?: 'below' | 'left-top' | 'right-top'
   /** 返回 false 时外点/Esc 不关闭（进行中锁定，由内容方自己判定）。 */
   canDismiss?: () => boolean
+  /** 面板层级；宿主处于更高 z-index 的弹层（如全部项目抽屉 20001）时需要覆盖。 */
+  zIndex?: number
   children: ReactNode
 }
 
 /** 工具栏「紧凑按钮 + portal 浮层」通用面板：document 捕获阶段判外点关闭，Esc 关闭；不加全屏拦截层，外点不会被吞。 */
-export function ToolbarPopover({ open, onClose, anchorRef, width = 360, maxHeight = 460, align = 'end', placement = 'below', canDismiss, children }: ToolbarPopoverProps) {
+export function ToolbarPopover({ open, onClose, anchorRef, width = 360, maxHeight = 460, align = 'end', placement = 'below', canDismiss, zIndex = POPOVER_Z_INDEX, children }: ToolbarPopoverProps) {
   const panelRef = useRef<HTMLDivElement | null>(null)
   const [layout, setLayout] = useState({ top: 0, left: 0, maxHeight })
 
@@ -87,7 +89,7 @@ export function ToolbarPopover({ open, onClose, anchorRef, width = 360, maxHeigh
     <div
       ref={panelRef}
       className="fixed flex flex-col overflow-hidden rounded-[18px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)]/96 shadow-[var(--shadow-popover)] backdrop-blur-[22px]"
-      style={{ top: layout.top, left: layout.left, width: Math.min(width, window.innerWidth - VIEWPORT_PADDING * 2), maxHeight: layout.maxHeight, zIndex: POPOVER_Z_INDEX }}
+      style={{ top: layout.top, left: layout.left, width: Math.min(width, window.innerWidth - VIEWPORT_PADDING * 2), maxHeight: layout.maxHeight, zIndex }}
       // 锚点在头部悬浮卡里：面板是卡片的延伸，宿主卡片靠这个标记认它。
       data-app-route-card-extension=""
       role="dialog"

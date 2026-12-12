@@ -227,7 +227,7 @@ export function LearningNotesSidebar({
           </div>
         </ScrollArea>
       </Card>
-      <LearningSidebarRailButton side="left" collapsed={false} onClick={onCollapse} className="absolute -right-4 top-1/2 z-20 -translate-y-1/2" />
+      <LearningSidebarRailButton side="left" collapsed={false} onClick={onCollapse} className="absolute -right-5 top-1/2 z-20 -translate-y-1/2" />
     </div>
   )
 }

@@ -20,3 +20,9 @@ export const ACTION_MARKER_MAX_PER_TAB = 20
 export const WAIT_VALUE_MIN_MS = 100
 export const WAIT_VALUE_MAX_MS = 10_000
 export const GLOB_MAX_CHARS = 500
+/**
+ * 在途请求多久完全没有响应就算「异常长连接」并排除。
+ * 有些站点的埋点/长轮询永远不返回响应，pendingCount 会一直非 0，
+ * networkQuiet / networkidle 就永远无法满足（实测审核表页 20s+ 仍 pending 3 个）。
+ */
+export const NO_RESPONSE_GRACE_MS = 15_000

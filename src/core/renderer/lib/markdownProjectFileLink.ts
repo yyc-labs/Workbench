@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { parseFileLinkLineRef, stripPathLineSuffix } from '../../shared/markdownFileLinkRef'
 import { resolveCandidateRelativePath } from './agentHistoryFileLinks'
+import { fileNameFromRelativePath } from './projectPaths'
 
 /**
  * 「代码引用」行号/路径变体的解析规则统一在 shared/markdownFileLinkRef，
@@ -79,7 +80,12 @@ export function localAbsolutePathFromFileUrl(href: string): string | null {
 
 /** 行内代码内容「整段就是一个项目文件路径」时解析成 token；夹杂其他内容一律不认。 */
 function parseInlineCodeToken(content: string): { token: string; path: string; line: number | null; column: number | null } | null {
-  const raw = content.trim()
+  return parseFileRefTextToken(content)
+}
+
+/** 整段文本恰好是一个 `path[:行号[:列]]` token 时解析；夹杂其他内容返回 null。 */
+export function parseFileRefTextToken(text: string): { token: string; path: string; line: number | null; column: number | null } | null {
+  const raw = text.trim()
   if (!raw) return null
   const matches = [...raw.matchAll(FILE_PATH_TOKEN_PATTERN)]
   if (matches.length !== 1) return null
@@ -91,6 +97,17 @@ function parseInlineCodeToken(content: string): { token: string; path: string; l
   const path = cleanToken(match[0].slice(0, match[0].length - suffix.length))
   if (!looksLikeFilePath(path)) return null
   return { token, path, line: match[1] ? Number(match[1]) : null, column: match[2] ? Number(match[2]) : null }
+}
+
+/**
+ * 引用胶囊的展示文本：只留「文件名:行号[:列]」。
+ * 完整路径由调用方放进 hover 提示，点击仍走链接 href，不受展示文本影响。
+ */
+export function buildProjectFileRefDisplayLabel(path: string, line: number | null, column: number | null): string {
+  const base = fileNameFromRelativePath(path)
+  const lineSuffix = line && line > 0 ? `:${line}` : ''
+  const columnSuffix = lineSuffix && column && column > 0 ? `:${column}` : ''
+  return `${base}${lineSuffix}${columnSuffix}`
 }
 
 /** 从文本中提取项目文件 token 候选（跳过围栏代码，默认也跳过行内代码；链接内的 label 也一并收集用于 stat 复用）。 */

@@ -14,6 +14,8 @@ type ModalShellProps = {
   panelClassName?: string
   /** 进行中的弹窗（正在拉起 agent 等）关掉它等于把结果丢在半路：置 false 屏蔽 Esc 与点遮罩，只留显式按钮出口。 */
   dismissible?: boolean
+  /** 无卡片外框的全屏模式：面板铺满视口、去掉背景/描边/圆角/内边距，遮罩与点空白关闭由调用方自己处理。 */
+  plain?: boolean
 }
 
 const MODAL_SHELL_BASE_Z_INDEX = 10040
@@ -29,7 +31,7 @@ export function getModalPanelZIndex(): number | null {
   return top ? top.baseZIndex + 1 : null
 }
 
-function ModalShell({ open, onClose, children, widthClassName = 'max-w-[760px]', baseZIndex = MODAL_SHELL_BASE_Z_INDEX, ariaLabel, overlayClassName = '', panelClassName = '', dismissible = true }: ModalShellProps) {
+function ModalShell({ open, onClose, children, widthClassName = 'max-w-[760px]', baseZIndex = MODAL_SHELL_BASE_Z_INDEX, ariaLabel, overlayClassName = '', panelClassName = '', dismissible = true, plain = false }: ModalShellProps) {
   const { t } = useI18n()
   const modalIdRef = useRef<number>(0)
   // 用 ref 读，避免 dismissible 翻转时重跑注册 effect（那会把弹窗从 Esc 栈里弹出再压回，改变嵌套弹窗的关闭顺序）。
@@ -80,26 +82,32 @@ function ModalShell({ open, onClose, children, widthClassName = 'max-w-[760px]',
     // Portal 合成事件沿 React 树冒泡：不在容器上截断 contextmenu，弹窗内
     // 右键会冒回宿主卡片/页面的右键处理器（如 ProjectCard 的卡片菜单）。
     // 只 stopPropagation 不 preventDefault，保留默认行为与全局手势 capture。
-    <div className="fixed inset-0 flex items-center justify-center p-4" style={{ zIndex: baseZIndex }} onContextMenu={(event) => event.stopPropagation()}>
-      <button
-        type="button"
-        className={`modal-overlay-backdrop absolute inset-0 bg-black/25 backdrop-blur-[1px] ${overlayClassName}`.trim()}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation()
-          if (!dismissible) return
-          onClose()
-        }}
-        aria-label={t('common.closeDialog')}
-      />
+    <div className={plain ? 'fixed inset-0' : 'fixed inset-0 flex items-center justify-center p-4'} style={{ zIndex: baseZIndex }} onContextMenu={(event) => event.stopPropagation()} onPointerDown={plain ? (event) => event.stopPropagation() : undefined}>
+      {plain ? null : (
+        <button
+          type="button"
+          className={`modal-overlay-backdrop absolute inset-0 bg-black/25 backdrop-blur-[1px] ${overlayClassName}`.trim()}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation()
+            if (!dismissible) return
+            onClose()
+          }}
+          aria-label={t('common.closeDialog')}
+        />
+      )}
       <div
-        className={`relative w-full ${widthClassName} rounded-[20px] border p-5 ${panelClassName}`.trim()}
-        style={{
-          zIndex: baseZIndex + 1,
-          background: 'var(--color-popover)',
-          borderColor: 'var(--color-border)',
-          boxShadow: 'var(--shadow-popover)',
-        }}
+        className={plain ? `relative h-full w-full ${panelClassName}`.trim() : `relative w-full ${widthClassName} rounded-[20px] border p-5 ${panelClassName}`.trim()}
+        style={
+          plain
+            ? { zIndex: baseZIndex + 1 }
+            : {
+                zIndex: baseZIndex + 1,
+                background: 'var(--color-popover)',
+                borderColor: 'var(--color-border)',
+                boxShadow: 'var(--shadow-popover)',
+              }
+        }
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"

@@ -143,6 +143,150 @@ html, body { margin: 0; height: 0; overflow: hidden; }
 </div>`,
 )
 
+/**
+ * 上传验收页：把真实站点上的两种文件输入形态搬进本地，避免再拿别人的网站做上传测试。
+ * - 拖拽框：`span[role=button]` 里包隐藏 `input[type=file]`，change 后**清空原生 input**
+ *   （ByteDance 的 atsx-upload 就是这样，所以回执不能只靠 `input.files`）。
+ * - 原生 `input[type=file][multiple]`：保留 files，覆盖「读得到就报真名」的分支。
+ */
+const uploadPage = page(
+  'Upload Fixture',
+  `<h1>Upload Fixture</h1>
+<section data-form-field-id="attachment_resume">
+  <label class="field-label" for="resume-input">简历附件</label>
+  <span class="upload-box" role="button" tabindex="0">将你的简历拖拽至此处 <span class="pick" role="button">选择文件</span>
+    <input id="resume-input" type="file" accept=".pdf,.doc,.docx" hidden />
+  </span>
+  <p id="resume-state">(empty)</p>
+</section>
+<section data-form-field-id="attachment_plain">
+  <label class="field-label" for="plain-input">作品附件</label>
+  <input id="plain-input" type="file" multiple accept=".pdf,.doc" />
+  <p id="plain-state">(empty)</p>
+</section>
+<script>
+const describe = (input) => Array.from(input.files || []).map((file) => file.name + ' (' + file.size + ' B)').join(', ') || '(empty)';
+const resumeInput = document.getElementById('resume-input');
+resumeInput.addEventListener('change', () => {
+  document.getElementById('resume-state').textContent = 'received: ' + describe(resumeInput);
+  resumeInput.value = '';
+});
+const plainInput = document.getElementById('plain-input');
+plainInput.addEventListener('change', () => {
+  document.getElementById('plain-state').textContent = 'received: ' + describe(plainInput);
+});
+</script>`,
+)
+
+/**
+ * 表单验收页：把「label 落在深层字段容器里」的形态搬进本地（对齐真实工作台表单）。
+ * 控件到 `[data-form-field-id]` 祖先隔了 7 层 wrapper —— 早先目标名解析只往上扫 6 层，
+ * 在这页上 click/fill 摘要会全部丢目标名；修好后应能拿到 `学校名称* / 学历类型* / 添加`。
+ * 右侧下拉默认折叠，点字段容器展并渲染 option，用来验收 click 摘要 + option ref。
+ */
+const formPage = page(
+  'Form Fixture',
+  `<h1>Form Fixture</h1>
+<section data-form-field-id="candidate_name">
+  <div class="field-label">姓名</div>
+  <input id="name-input" type="text" />
+</section>
+<section data-form-field-id="school" data-form-field-i18n-name="学校名称">
+  <div class="field-label">学校名称*</div>
+  <div><div><div><div><div><div><div>
+    <input id="school-input" type="text" />
+  </div></div></div></div></div></div></div>
+</section>
+<section data-form-field-id="education_type" data-form-field-i18n-name="学历类型">
+  <div class="field-label">学历类型*</div>
+  <div class="select-box" id="education-selector">
+    <div><div><div><div><div><div>
+      <input id="education-input" type="search" role="combobox" autocomplete="off" readonly />
+    </div></div></div></div></div></div>
+  </div>
+  <div id="education-menu" hidden>
+    <div role="option">统招全日制</div>
+    <div role="option">自考</div>
+  </div>
+</section>
+<button id="add-experience" type="button">添加</button>
+<p id="form-state">school: (empty)</p>
+<script>
+document.getElementById('school-input').addEventListener('input', (event) => {
+  document.getElementById('form-state').textContent = 'school: ' + (event.target.value || '(empty)');
+});
+document.getElementById('education-selector').addEventListener('click', () => {
+  const menu = document.getElementById('education-menu');
+  menu.hidden = !menu.hidden;
+});
+document.getElementById('education-menu').addEventListener('click', (event) => {
+  const picked = event.target.closest('[role="option"]');
+  if (!picked) return;
+  document.getElementById('education-menu').hidden = true;
+  document.getElementById('education-selector').dataset.value = picked.textContent;
+  document.getElementById('education-selector').append(picked.textContent + ' ');
+});
+</script>`,
+)
+
+/**
+ * 自定义下拉验收页：两种真站形态搬进本地。
+ * - 选中后只把值写在容器的 `data-value` + 展示文本上，`input.value` 始终不回写
+ *   （`mode:"form"` 靠展示文本读出选中值，并标 `(from display text)`）。
+ * - 输入框自己 stopPropagation：点它没有任何变化，点外层容器才展开
+ *   （复现「首点无效」→ 兜底换祖先容器再点一次）。
+ *
+ * 类名故意取 `combo__*`：不能落在旧版写死的 `[class*="select__selector"]` 上，
+ * 否则旧逻辑也能读到值，就验不出「读不出来」这个坑了。
+ */
+const comboPage = page(
+  'Combo Fixture',
+  `<style>
+.combo__control { display: flex; gap: 6px; align-items: center; width: 240px; padding: 6px; border: 1px solid #ccc; }
+.combo__display { flex: 1; }
+.combo__entry input { width: 60px; }
+.combo__menu { width: 240px; border: 1px solid #ccc; }
+</style>
+<h1>Combo Fixture</h1>
+<section data-form-field-id="city" data-form-field-i18n-name="意向城市">
+  <div class="field-label">意向城市*</div>
+  <div class="combo">
+    <div class="combo__control" id="city-selector">
+      <span class="combo__display" id="city-selection">请选择</span>
+      <span class="combo__entry"><input id="city-input" type="search" role="combobox" aria-haspopup="listbox" aria-expanded="false" readonly /></span>
+    </div>
+    <div class="combo__menu" id="city-dropdown" hidden>
+      <div class="combo__option" role="option">深圳</div>
+      <div class="combo__option" role="option">广州</div>
+    </div>
+  </div>
+</section>
+<p id="combo-state">city: (empty)</p>
+<script>
+const selector = document.getElementById('city-selector');
+const input = document.getElementById('city-input');
+const dropdown = document.getElementById('city-dropdown');
+const selection = document.getElementById('city-selection');
+// 点输入框自己什么都不做（也不向上冒泡）：只有点外层 selector 才展开。
+input.addEventListener('click', (event) => { event.stopPropagation(); });
+selector.addEventListener('click', () => {
+  const open = dropdown.hidden;
+  dropdown.hidden = !open;
+  input.setAttribute('aria-expanded', open ? 'true' : 'false');
+});
+dropdown.addEventListener('click', (event) => {
+  const picked = event.target.closest('[role="option"]');
+  if (!picked) return;
+  dropdown.hidden = true;
+  input.setAttribute('aria-expanded', 'false');
+  selection.textContent = picked.textContent;
+  // 选中值只落在容器属性和展示文本上，input.value 保持为空（真站常见）。
+  selector.setAttribute('data-value', picked.textContent);
+  document.getElementById('combo-state').textContent = 'city: ' + picked.textContent;
+});
+</script>`,
+)
+
 const indexPage = page(
   'Browser Fixture',
   `<h1>Browser Fixture</h1>
@@ -157,6 +301,9 @@ const indexPage = page(
   <li><a href="/download-page">/download-page</a> · <a href="/huge-page">/huge-page</a></li>
   <li><a href="/csp">/csp</a> (style-src 'self')</li>
   <li><a href="/zero-root">/zero-root</a> (body height:0 + fixed layout)</li>
+  <li><a href="/upload">/upload</a> (隐藏 file input + 会清空 input 的拖拽框)</li>
+  <li><a href="/form">/form</a> (深层字段容器 label + 可展开下拉)</li>
+  <li><a href="/combo">/combo</a> (自定义下拉：选中值不回写 input + 首点无效)</li>
 </ul>`,
 )
 
@@ -175,6 +322,9 @@ const server = createServer((req, res) => {
   if (route === '/download-page') return html(res, downloadPage)
   if (route === '/huge-page') return html(res, hugePage)
   if (route === '/zero-root') return html(res, zeroRootPage)
+  if (route === '/upload') return html(res, uploadPage)
+  if (route === '/form') return html(res, formPage)
+  if (route === '/combo') return html(res, comboPage)
   if (route === '/csp') {
     return html(res, cspPage, {
       'content-security-policy': "default-src 'self'; style-src 'self'; script-src 'self' 'unsafe-inline'",

@@ -63,8 +63,8 @@ function RowAction({ label, icon, onClick, disabled }: { label: string; icon: Re
 /** 右栏需求列表：按排期分桶的行式时间线，条目只暴露「往下一步 / 排今晚 / 派发」三个动作，正文在中间查看区看。 */
 export function RequirementList({ groups, activeId, busyId, loading, totalCount, onSelect, onAdvance, onScheduleTonight, onDispatch, t }: RequirementListProps) {
   return (
-    <section className="surface-card flex h-full min-h-0 flex-col overflow-hidden rounded-[20px]">
-      <div className="mx-3 my-3 min-h-0 flex-1 overflow-y-auto rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/70 px-3 py-2">
+    <section className="project-flush-side surface-card flex h-full min-h-0 flex-col overflow-hidden rounded-[20px]">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         {loading && totalCount === 0 && <p className="px-1 py-6 text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</p>}
         {!loading && totalCount === 0 && (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">

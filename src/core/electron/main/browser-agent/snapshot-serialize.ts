@@ -66,6 +66,8 @@ export function buildSnapshotResult(
     searchComplete?: boolean
     maxChars?: number
     note?: string
+    /** 构建标签（`版本+git short sha`）：header 里报出来，免得靠错误文案猜新旧包。 */
+    build?: string
   },
 ): SnapshotResult {
   const shaped = shapeSnapshotNodes(record, input.nodes, input.maxChars)
@@ -73,11 +75,14 @@ export function buildSnapshotResult(
     snapshotId: record.id,
     pageUrl: record.pageUrl,
     title: record.title,
+    ...(input.build ? { build: input.build } : {}),
     epoch: record.documentEpoch,
     totalNodes: record.totalNodes,
     scannedNodes: record.scannedNodes,
     indexedNodes: record.indexedNodes,
     captureTruncated: record.captureTruncated,
+    unindexedInteractive: record.unindexedInteractive,
+    ...(record.unindexedInteractiveSamples.length > 0 ? { unindexedInteractiveSamples: record.unindexedInteractiveSamples } : {}),
     documentStale: input.documentStale,
     nodes: shaped.nodes,
     ...(input.nextCursor ? { nextCursor: input.nextCursor } : {}),
@@ -88,9 +93,17 @@ export function buildSnapshotResult(
   }
 }
 
+/** 漏索引控件：计数 + 具体是谁（否则模型无法判断要不要改用 selector）。 */
+function unindexedLabel(result: SnapshotResult): string {
+  if (!result.unindexedInteractive) return ''
+  const samples = result.unindexedInteractiveSamples ?? []
+  return ` · ${result.unindexedInteractive} visible control(s) not indexed${samples.length > 0 ? `: ${samples.join(' / ')}` : ''}`
+}
+
 /** 工具卡/模型的文本形式：一行一个节点，带祖先路径与 ref。 */
 export function formatSnapshotText(result: SnapshotResult): string {
-  const header = [`URL: ${result.pageUrl}`, `snapshot: ${result.snapshotId} · ${result.indexedNodes}/${result.scannedNodes} indexed · ${result.totalNodes} elements${result.captureTruncated ? ' (index truncated)' : ''}`]
+  const build = result.build ? ` · build ${result.build}` : ''
+  const header = [`URL: ${result.pageUrl}`, `snapshot: ${result.snapshotId} · ${result.indexedNodes}/${result.scannedNodes} indexed · ${result.totalNodes} elements${result.captureTruncated ? ' (index truncated)' : ''}${unindexedLabel(result)}${build}`]
   if (result.documentStale) header.push('document: STALE (page navigated since this snapshot)')
   if (result.matches !== undefined) header.push(`matches: ${result.matches}${result.searchComplete === false ? ' (search incomplete)' : ''}`)
   const lines = result.nodes.map((node) => {
@@ -98,7 +111,7 @@ export function formatSnapshotText(result: SnapshotResult): string {
     const name = node.name ? ` "${node.name}"` : ''
     const text = node.text ? ` ${node.text}` : ''
     const value = node.value ? ` value="${node.value}"` : ''
-    const state = [node.checked === true ? 'checked' : '', node.enabled === false ? 'disabled' : '', node.placeholder ? `placeholder="${node.placeholder}"` : ''].filter(Boolean).join(' ')
+    const state = [node.checked === true ? 'checked' : '', node.enabled === false ? 'disabled' : '', node.placeholder ? `placeholder="${node.placeholder}"` : '', node.fieldId ? `field="${node.fieldId}"` : ''].filter(Boolean).join(' ')
     return `- ${node.path}${ref} · ${node.role}${name}${text}${value}${state ? ` (${state})` : ''}`
   })
   const tail = result.nextCursor ? [`… nextCursor: ${result.nextCursor}`] : []

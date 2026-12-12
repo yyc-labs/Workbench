@@ -1,11 +1,10 @@
-import { Bell, Bot, ChevronRight, CircleAlert, FileCode2, ScrollText, Shield, Terminal, TriangleAlert, X } from 'lucide-react'
+import { Bell, Bot, ChevronRight, CircleAlert, FileCode2, ScrollText, Shield, Terminal, TriangleAlert } from 'lucide-react'
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import ReactMarkdown from 'react-markdown'
 import type { AgentHistoryPreviewMessage } from '../../../shared/types/agentHistory'
 import type { AgentHistoryRenderingConfig } from '../../../shared/types/agentHistoryRendering'
-import { ModalShell } from '../../components/ModalShell'
-import { ZoomPanViewport } from '../../components/ZoomPanViewport'
+import { ImagePreviewLightbox } from '../../components/ImagePreviewLightbox'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
 import { extractFilePathCandidates, inlineMessageFileLinks, resolveCandidateRelativePath, SESSION_FILE_LINK_SCHEME } from '../../lib/agentHistoryFileLinks'
@@ -175,23 +174,7 @@ function TagImage({ source, alt, projectPath }: { source: string; alt: string; p
           setIsPreviewOpen(true)
         }}
       />
-      <ModalShell open={isPreviewOpen} onClose={() => setIsPreviewOpen(false)} widthClassName="max-w-[min(1440px,calc(100vw-32px))]" baseZIndex={1240} ariaLabel={t('codeMarkdown.imagePreviewAria')} overlayClassName="backdrop-blur-0 bg-black/35" panelClassName="code-markdown-image-preview-modal p-4 sm:p-5">
-        <div className="flex h-full min-h-0 flex-col">
-          <div className="mb-3 flex min-w-0 items-center justify-between gap-4">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-[color:var(--color-foreground)]">{imageTitle}</p>
-            </div>
-            <button type="button" className="quiet-control flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 text-[color:var(--color-muted-foreground)]" onClick={() => setIsPreviewOpen(false)} title={t('common.close')}>
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <ZoomPanViewport resetKey={displaySrc}>
-            <div className="code-markdown-image-preview-canvas">
-              <img src={displaySrc} alt={imageTitle} draggable={false} />
-            </div>
-          </ZoomPanViewport>
-        </div>
-      </ModalShell>
+      <ImagePreviewLightbox open={isPreviewOpen} onClose={() => setIsPreviewOpen(false)} src={displaySrc} title={imageTitle} baseZIndex={1240} />
     </>
   )
 }

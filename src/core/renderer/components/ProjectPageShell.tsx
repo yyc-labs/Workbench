@@ -59,6 +59,8 @@ interface ProjectPageShellProps {
   onProjectHeaderCollapsedChange?: (collapsed: boolean) => void
   /** Class for the inner content container (width/layout differs per page). */
   contentClassName?: string
+  /** 全出血页面：去掉内容区默认内边距，由页面自行接管顶部工具行。 */
+  bleed?: boolean
   onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
   children: ReactNode
 }
@@ -68,12 +70,12 @@ interface ProjectPageShellProps {
  * ProjectRouteHeader into the app window chrome (see AppHeaderSlotTarget), so
  * this shell only lays out page content below the chrome.
  */
-export function ProjectPageShell({ title, titleTooltip, titleBadge, onBack, activePane, onPreloadPane, onSelectPane, actions, contentClassName, onContextMenu, children }: ProjectPageShellProps) {
+export function ProjectPageShell({ title, titleTooltip, titleBadge, onBack, activePane, onPreloadPane, onSelectPane, actions, contentClassName, bleed = false, onContextMenu, children }: ProjectPageShellProps) {
   return (
     <div className="relative flex h-full flex-col" onContextMenu={onContextMenu}>
       <ProjectRouteHeader title={title} titleTooltip={titleTooltip} titleBadge={titleBadge} onBack={onBack} activePane={activePane} onPreloadPane={onPreloadPane} onSelectPane={onSelectPane} actions={actions} />
 
-      <div className="min-h-0 flex-1 px-6 pb-6 pt-3 sm:px-8">
+      <div className={bleed ? 'min-h-0 flex-1' : 'min-h-0 flex-1 px-6 pb-6 pt-3 sm:px-8'}>
         <div className={contentClassName}>{children}</div>
       </div>
     </div>

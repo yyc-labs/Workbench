@@ -785,13 +785,13 @@ export function useProjectTreeExplorer({ projectPath, loadPaused = false, autoLo
     })()
   }, [expandedDirectories, loadDirectory, loadPaused, tree.isRefreshingRoot, tree.nodes, tree.status])
 
-  // 被排除条目不应进入 tab / session / 最近打开等普通文件链路，收集其路径与类型供上层拦截。
+  // 被排除条目不应进入 tab / session / 最近打开等普通文件链路，收集其路径、类型与排除来源供上层拦截。
   const excludedPathKinds = useMemo(() => {
-    const result = new Map<string, ProjectFileNodeKind>()
+    const result = new Map<string, { kind: ProjectFileNodeKind; excludedBy?: 'global' | 'project' }>()
     const walk = (items: ProjectFileNode[]) => {
       for (const item of items) {
         if (item.isExcluded) {
-          result.set(item.relativePath, item.kind)
+          result.set(item.relativePath, { kind: item.kind, excludedBy: item.excludedBy })
           continue
         }
         if (item.children && item.children.length > 0) {

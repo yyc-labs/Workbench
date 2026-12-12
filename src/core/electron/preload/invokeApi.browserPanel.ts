@@ -2,7 +2,7 @@ import { ipcRenderer } from 'electron'
 import type { BrowserPanelAnnotationLabels } from '../../shared/browserPanel/annotation'
 import type { BrowserPanelViewport } from '../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../shared/browserPanel/guestDrag'
-import type { BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord } from '../../shared/browserPanel/types'
+import type { BrowserPanelCardStateEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord } from '../../shared/browserPanel/types'
 import { IPC } from '../main/ipc'
 
 export function createBrowserPanelInvokeApi() {
@@ -22,8 +22,13 @@ export function createBrowserPanelInvokeApi() {
       ipcRenderer.send(IPC.BROWSER_PANEL_GUEST_DRAG_END, { tabId })
     },
     closeBrowserPanelView: (tabId: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CLOSE, { tabId }) as Promise<boolean>,
+    openBrowserPanelCard: (options?: { pinned?: boolean; tabId?: string; chromeHeight?: number }) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_OPEN, options ?? {}) as Promise<boolean>,
     closeBrowserPanelCard: (options?: { restoreVisible?: boolean }) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_CLOSE, options ?? {}) as Promise<boolean>,
-    getBrowserPanelCardState: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_STATE_QUERY) as Promise<boolean>,
+    getBrowserPanelCardState: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_STATE_QUERY) as Promise<BrowserPanelCardStateEvent>,
+    /** 顶层卡片窗切置顶档/普通窗口档。 */
+    setBrowserCardPinned: (pinned: boolean) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_SET_PINNED, { pinned }) as Promise<boolean>,
+    /** 渲染窗口把 localStorage 里的置顶档回灌给主进程（窗口创建前就能拿到）。 */
+    setBrowserCardStoredPinned: (pinned: boolean) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_SET_STORED_PINNED, { pinned }) as Promise<boolean>,
     /** 渲染窗口把 localStorage 里的卡片窗矩形回灌给主进程（下次创建窗口时还原）。 */
     setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_SET_STORED_BOUNDS, bounds) as Promise<boolean>,
     /** 顶层卡片窗回到鼠标所在显示器的默认居中位置（保留窗口大小）。 */

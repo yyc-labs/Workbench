@@ -49,8 +49,7 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
   })
 
   ipcMain.handle(IPC.PROCESS_RESIZE, (_event, projectId: string, cols: number, rows: number) => {
-    deps.getProcessManager()?.resize(projectId, cols, rows)
-    return true
+    return Boolean(deps.getProcessManager()?.resize(projectId, cols, rows))
   })
 
   ipcMain.handle(IPC.WINDOW_CAPTURE_RECT, async (_event, rect: { x: number; y: number; width: number; height: number }) => {

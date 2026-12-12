@@ -39,7 +39,7 @@ function failure(message: string): { ok: false; error: string } {
 export function normalizeWaitTarget(value: unknown): WaitTarget | null {
   if (!isRecord(value)) return null
   const target: WaitTarget = {}
-  for (const key of ['ref', 'selector', 'role', 'name', 'label', 'placeholder', 'text'] as const) {
+  for (const key of ['ref', 'selector', 'xpath', 'role', 'name', 'label', 'placeholder', 'text'] as const) {
     const field = value[key]
     if (typeof field === 'string' && field.trim()) target[key] = field.trim()
   }

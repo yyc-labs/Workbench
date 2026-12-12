@@ -67,7 +67,8 @@ export function SessionsPage() {
       projectHeaderCollapsed={projectHeaderCollapsed}
       onProjectHeaderCollapsedChange={setProjectHeaderCollapsed}
       actions={projectId ? <ProjectHeaderActions projectId={projectId} /> : undefined}
-      contentClassName="flex h-full min-h-0 w-full min-w-0 flex-col gap-3"
+      bleed
+      contentClassName="flex h-full min-h-0 w-full min-w-0 flex-col"
     >
       <div
         className="flex min-h-0 flex-1 flex-col"

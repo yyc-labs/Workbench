@@ -1,4 +1,5 @@
 import { type MutableRefObject, useEffect, useRef } from 'react'
+import { useSidebarGestureToggle } from '../../hooks/useSidebarGestureToggle'
 import { useAppStore } from '../../stores/appStore'
 
 /**
@@ -11,8 +12,13 @@ import { useAppStore } from '../../stores/appStore'
 export interface BrowserPanelDockSlot {
   /** 当前页是否可以停靠（窄视口/非目标页为 false，面板只能悬浮）。 */
   enabled: boolean
-  /** 零间距布局：停靠面板只保留外侧圆角（Code 页的 flush 模式）。 */
+  /** 贴窗全出血布局：停靠面板四角贴齐窗口/分栏，不再保留外侧圆角（Code 页）。 */
   flush?: boolean
+  /**
+   * 停靠列在本页右侧：登记右侧 Ctrl/Cmd + 右键手势（左滑）折叠/展开面板。
+   * 本页右侧已有别的侧栏时不要开，否则一次手势会把两栏一起翻。
+   */
+  gestureToggle?: boolean
 }
 
 export interface BrowserPanelDockSlotState {
@@ -22,7 +28,7 @@ export interface BrowserPanelDockSlotState {
   slotRef: MutableRefObject<HTMLDivElement | null>
 }
 
-export function useBrowserPanelDockSlot({ enabled, flush = false }: BrowserPanelDockSlot): BrowserPanelDockSlotState {
+export function useBrowserPanelDockSlot({ enabled, flush = false, gestureToggle = false }: BrowserPanelDockSlot): BrowserPanelDockSlotState {
   const slotRef = useRef<HTMLDivElement | null>(null)
   const visible = useAppStore((s) => s.browserPanelVisible)
   const mode = useAppStore((s) => s.browserPanelGeometry.mode)
@@ -30,8 +36,17 @@ export function useBrowserPanelDockSlot({ enabled, flush = false }: BrowserPanel
   const setCanDock = useAppStore((s) => s.setBrowserPanelCanDock)
   const setDockFlush = useAppStore((s) => s.setBrowserPanelDockFlush)
   const setDockRect = useAppStore((s) => s.setBrowserPanelDockRect)
+  const setVisible = useAppStore((s) => s.setBrowserPanelVisible)
 
   const docked = enabled && visible && mode === 'docked'
+
+  // 面板收起后仍保持登记（几何仍是 docked），否则收起后没法再用手势展开。
+  useSidebarGestureToggle({
+    id: 'browser-panel-dock',
+    side: 'right',
+    enabled: enabled && gestureToggle && mode === 'docked',
+    toggle: () => setVisible(!visible),
+  })
 
   useEffect(() => {
     setCanDock(enabled)

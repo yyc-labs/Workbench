@@ -145,7 +145,7 @@ function HistoryPane({
 }: Pick<DetailAiCommitMiddleColumnProps, 'commitHistoryItems' | 'expandedCommitHashes' | 'hasMoreCommits' | 'loadingMoreCommits' | 'onLoadMoreCommits' | 'setExpandedCommitHashes' | 'showCommitHistoryLoading'>) {
   const { t } = useI18n()
   return (
-    <section className="flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3.5" style={{ contain: 'layout paint', isolation: 'isolate' }}>
+    <section className="project-flush-main flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3.5" style={{ contain: 'layout paint', isolation: 'isolate' }}>
       <PaneHeader icon={History} title={t('detail.middlePanelHistoryTitle')} description={t('detail.middlePanelHistoryDescription')} />
       {showCommitHistoryLoading ? (
         <HistoryLoadingState />
@@ -203,7 +203,7 @@ function LogPane({
   }
 
   return (
-    <section className="flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3.5" style={{ contain: 'layout paint', isolation: 'isolate' }}>
+    <section className="project-flush-main flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3.5" style={{ contain: 'layout paint', isolation: 'isolate' }}>
       <PaneHeader icon={GitCommitHorizontal} title={t('detail.middlePanelLogTitle')} description={t('detail.middlePanelLogDescription')} trailing={statusTrailing} />
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60">
         {gitErrors.length > 0 && (
@@ -267,7 +267,7 @@ function LogPane({
 
 export function DetailAiCommitMiddleColumn(props: DetailAiCommitMiddleColumnProps) {
   return (
-    <div className="grid min-h-0 min-w-0 flex-1 grid-rows-2 gap-3">
+    <div className="project-flush-stack grid min-h-0 min-w-0 flex-1 grid-rows-2 gap-3">
       <HistoryPane
         commitHistoryItems={props.commitHistoryItems}
         expandedCommitHashes={props.expandedCommitHashes}

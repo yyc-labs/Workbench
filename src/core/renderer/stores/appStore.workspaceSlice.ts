@@ -1,5 +1,6 @@
 import { arrayMove } from '@dnd-kit/sortable'
 import type { StateCreator } from 'zustand'
+import { normalizeProjectCodeExclusions } from '../../shared/projectExclusions'
 import { normalizeRememberedDirectories } from '../../shared/rememberedDirectories'
 import type { ProjectCodeSession, ProjectInfo } from '../../shared/types'
 import { applySavedProjectSnapshot, createEntityId, createFallbackProject, persistWorkspace, toRemovedProjectSnapshot } from './appStore.helpers'
@@ -80,8 +81,8 @@ export type WorkspaceActionsSlice = Pick<
   | 'setProjectSharedDocLinkGroups'
   | 'setProjectLastCodeFile'
   | 'setProjectCodeSession'
+  | 'setProjectCodeExclusions'
   | 'setProjectCodeOpen'
-  | 'setProjectLastMarkdownPreviewMode'
   | 'setProjectCodeFileDrawerState'
   | 'clearAllProjectLastCodeFiles'
   | 'togglePin'
@@ -294,19 +295,20 @@ export const createWorkspaceActionsSlice: StateCreator<AppState, [], [], Workspa
     await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
   },
 
+  setProjectCodeExclusions: async (projectId, exclusions) => {
+    // 归一化交给共享层单一事实源：相对路径校验、去重、上限与空配置归一。
+    const normalized = normalizeProjectCodeExclusions(exclusions)
+    set((state) => ({
+      projects: state.projects.map((project) => (project.id === projectId ? { ...project, codeFileExclusions: normalized } : project)),
+    }))
+    await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
+  },
+
   setProjectCodeOpen: async (projectId, relativePath, session) => {
     const normalizedLastCodeFile = relativePath?.trim() || undefined
     const normalizedSession = normalizeCodeSessionInput(session, get().projects.find((project) => project.id === projectId)?.codeSession?.expandedDirectories)
     set((state) => ({
       projects: state.projects.map((project) => (project.id === projectId ? { ...project, lastCodeFile: normalizedLastCodeFile, codeSession: normalizedSession } : project)),
-    }))
-    await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
-  },
-
-  setProjectLastMarkdownPreviewMode: async (projectId, mode) => {
-    const normalized = mode === 'edit' || mode === 'preview' || mode === 'split' ? mode : undefined
-    set((state) => ({
-      projects: state.projects.map((project) => (project.id === projectId ? { ...project, lastMarkdownPreviewMode: normalized } : project)),
     }))
     await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
   },

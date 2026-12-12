@@ -56,9 +56,8 @@ export function createClaudeAgentHistoryProvider(deps: { getHomeDir: () => strin
 export function createClaudeStyleAgentHistoryProvider(agent: ClaudeStyleAgent, homeDirName: string, deps: { getHomeDir: () => string }): AgentHistoryProvider {
   return {
     id: agent,
-    // 续聊按各家 CLI 的 `--help` 认定：claude/qodercli 都有 `-r, --resume [id]`；
-    // qodercli-cn 本机没装，未实测就先不放行（provider 契约：未验证即关）。
-    capabilities: { preview: true, fullTranscript: true, incrementalRead: true, nativeResume: agent !== 'qodercli-cn' },
+    // 续聊按各家 CLI 的 `--help` 认定：claude 与两家 qoder CLI 都有 `-r, --resume [id]`。
+    capabilities: { preview: true, fullTranscript: true, incrementalRead: true, nativeResume: true },
     // 三家共用 claude 的 argv 形态，但续聊只放行给已验证过的：模板里没写 resumeArgs 即不支持。
     launch: builtinAgentLaunchTemplate(agent),
     parserVersion: CLAUDE_PARSER_VERSION,

@@ -1,4 +1,5 @@
 import { type Dispatch, type SetStateAction, useCallback, useRef, useState } from 'react'
+import { applyProjectExclusionChange } from '../../../shared/projectExclusions'
 import type { ProjectFileNodeKind } from '../../../shared/types'
 import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
@@ -18,10 +19,12 @@ type UseCodeTreePathActionsArgs = {
   isNarrowViewport: boolean
   openContentSearchMatch: (relativePath: string, lineNumber: number, column: number, endLine?: number) => Promise<void> | void
   openFile: (relativePath: string) => Promise<boolean> | void
-  openExcludedEntry: (relativePath: string, nodeKind: ProjectFileNodeKind) => Promise<boolean> | void
+  openExcludedEntry: (relativePath: string, nodeKind: ProjectFileNodeKind, excludedBy?: 'global' | 'project') => Promise<boolean> | void
   openFileWithTreeLocate: (relativePath: string) => Promise<boolean> | void
   projectId: string
   projectPath: string
+  /** 项目级排除变更后重载文件树（主进程配置内存已同步，走手动刷新链路拿到新占位节点）；复用页可不传。 */
+  reloadTree?: () => void
   /** 当前选择上下文标识，用于批量复制前的快照校验（§5.3）。 */
   selectionScopeKey: string
   setActiveContentSearchLocation: (value: { relativePath: string; lineNumber: number; column: number }) => void
@@ -34,8 +37,9 @@ type PendingScriptExecution = {
   nodeKind: ProjectFileNodeKind
 }
 
-export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatch, openFile, openExcludedEntry, openFileWithTreeLocate, projectId, projectPath, selectionScopeKey, setActiveContentSearchLocation, setIsExplorerOpen }: UseCodeTreePathActionsArgs) {
+export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatch, openFile, openExcludedEntry, openFileWithTreeLocate, projectId, projectPath, reloadTree, selectionScopeKey, setActiveContentSearchLocation, setIsExplorerOpen }: UseCodeTreePathActionsArgs) {
   const { t } = useI18n()
+  const setProjectCodeExclusions = useAppStore((s) => s.setProjectCodeExclusions)
   const collapseExplorerIfNeeded = useCallback(() => {
     if (isNarrowViewport) {
       setIsExplorerOpen(false)
@@ -56,11 +60,54 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
   )
 
   const handleSelectExcluded = useCallback(
-    (relativePath: string, nodeKind: ProjectFileNodeKind) => {
-      void openExcludedEntry(relativePath, nodeKind)
+    (relativePath: string, nodeKind: ProjectFileNodeKind, excludedBy?: 'global' | 'project') => {
+      void openExcludedEntry(relativePath, nodeKind, excludedBy)
       collapseExplorerIfNeeded()
     },
     [collapseExplorerIfNeeded, openExcludedEntry],
+  )
+
+  // ── 12 项目级排除 ───────────────────────────────────────────
+  // 只改本项目配置（全局忽略清单不动）：右键目录 → 排除 / 不被排除 / 取消项目排除。
+  // 主进程按 projectPath 合并配置，写入走既有 workspace 快照链路；成功后手动刷新树拿到新占位节点。
+  const applyProjectExclusion = useCallback(
+    async (action: 'exclude' | 'include' | 'remove-exclude', relativePath: string) => {
+      const project = useAppStore.getState().projects.find((item) => item.id === projectId)
+      if (!project) return
+      const next = applyProjectExclusionChange(project.codeFileExclusions, { action, relativePath })
+      try {
+        await setProjectCodeExclusions(projectId, next)
+      } catch {
+        toast.error(t('codeFileTree.excludeFolderFailed'))
+        return
+      }
+      if (action === 'exclude') toast.success(t('codeFileTree.excludeFolderSuccess'))
+      else if (action === 'include') toast.success(t('codeFileTree.includeFolderSuccess'))
+      else toast.success(t('codeFileTree.projectExclusionUpdated'))
+      reloadTree?.()
+    },
+    [projectId, reloadTree, setProjectCodeExclusions, t],
+  )
+
+  const handleExcludeTreeNodeFolder = useCallback(
+    (relativePath: string) => {
+      void applyProjectExclusion('exclude', relativePath)
+    },
+    [applyProjectExclusion],
+  )
+
+  const handleIncludeTreeNodeFolder = useCallback(
+    (relativePath: string) => {
+      void applyProjectExclusion('include', relativePath)
+    },
+    [applyProjectExclusion],
+  )
+
+  const handleRemoveTreeNodeProjectExclusion = useCallback(
+    (relativePath: string) => {
+      void applyProjectExclusion('remove-exclude', relativePath)
+    },
+    [applyProjectExclusion],
   )
 
   const handleOpenTreeNodeFolder = useCallback(
@@ -486,6 +533,9 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
     handleFindTreeNodeFilesByName,
     handleFolderSearchContextMenu,
     handleSearchFoldersInFolder,
+    handleExcludeTreeNodeFolder,
+    handleIncludeTreeNodeFolder,
+    handleRemoveTreeNodeProjectExclusion,
     handleOpenContentSearchResult,
     handleOpenSmartEmptyFile,
     handleOpenTreeNodeFolder,

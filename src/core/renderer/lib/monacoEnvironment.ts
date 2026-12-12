@@ -1,7 +1,7 @@
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker'
-import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker'
 import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker'
 import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker'
+import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker'
 import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
 import { readEffectiveTheme } from '../hooks/useEffectiveTheme'
 
@@ -41,7 +41,8 @@ export function ensureMonacoEnvironmentConfigured(): void {
       if (label === 'json') return new JsonWorker()
       if (label === 'css' || label === 'scss' || label === 'less') return new CssWorker()
       if (label === 'html' || label === 'handlebars' || label === 'razor') return new HtmlWorker()
-      if (label === 'typescript' || label === 'javascript') return new TsWorker()
+      // react 语言 id 复用同一套 TS worker（见 monacoReactLanguages.ts）。
+      if (label === 'typescript' || label === 'javascript' || label === 'typescriptreact' || label === 'javascriptreact') return new TsWorker()
       return new EditorWorker()
     },
   }

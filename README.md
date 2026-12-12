@@ -177,7 +177,7 @@ Agent 会话
 
 ### 桌面集成
 
-系统托盘面板 · 全局快捷键（首页 Ctrl+Alt+H（唤起窗口并复位默认标签）/ 主题切换 Ctrl+Alt+L / 会话捕获 Ctrl+Shift+K / 浏览器截图 Ctrl+Shift+S / Agent 会话总结 Ctrl+Shift+L / 顶层浏览器卡片 Ctrl+Alt+Win+Space）· 应用内快捷键（终端面板 Ctrl+J / 浏览器面板 Ctrl+B / 路由目录 Ctrl+Shift+H）· 开机自启 · 多窗口 · 中英双语 · 深浅色主题 · 项目主题色自定义
+系统托盘面板 · 全局快捷键（首页 Ctrl+Alt+H（唤起窗口并复位默认标签）/ 主题切换 Ctrl+Alt+L / 会话捕获 Ctrl+Shift+K / 浏览器截图 Ctrl+Shift+S / Agent 会话总结 Ctrl+Shift+L / 顶层浏览器卡片 Ctrl+Alt+Win+Space（Ctrl+Alt+Win+P 在置顶与普通窗口间切换））· 应用内快捷键（终端面板 Ctrl+J / 浏览器面板 Ctrl+B / 路由目录 Ctrl+Shift+H）· 开机自启 · 多窗口 · 中英双语 · 深浅色主题 · 项目主题色自定义
 
 设置里还有两个排障入口：**进程与端口**只读列出监听 TCP 端口的进程、PID 与命令行；**Agent 日志工作台**汇总 AI Gateway 请求与 Hook 事件，可按来源、级别、路由过滤，查看结构化 JSON 与流程视图，并导出 Markdown。
 

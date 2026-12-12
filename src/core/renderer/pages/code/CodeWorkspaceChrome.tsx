@@ -173,7 +173,7 @@ export function CodeWorkspaceChrome({
               </button>
             </TerminalsQuickCard>
           )}
-          {onToggleBrowserPanel && (
+          {onToggleBrowserPanel && isNarrowViewport && (
             <button
               type="button"
               className={`quiet-control inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)] transition-colors hover:bg-[color:var(--color-accent)] ${browserPanelActive ? 'text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}

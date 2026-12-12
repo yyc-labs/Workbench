@@ -286,7 +286,7 @@ function Get-AiCommitAgentLaunchTemplate([string]$Agent) {
     'codebuddy' = @{ Binary = 'codebuddy'; Args = @('-p'); UseStdin = $true }
     'codex' = @{ Binary = 'codex'; Args = @('exec'); UseStdin = $true }
     'qodercli' = @{ Binary = 'qodercli'; Args = @('-p'); UseStdin = $true }
-    'qodercli-cn' = @{ Binary = 'qodercli-cn'; Args = @('-p'); UseStdin = $true }
+    'qodercli-cn' = @{ Binary = 'qoderclicn'; Args = @('-p'); UseStdin = $true }
     'grok' = @{ Binary = 'grok'; Args = @('-p', $script:AiCommitAgentPromptPlaceholder); UseStdin = $false }
     'opencode' = @{ Binary = 'opencode'; Args = @('run', $script:AiCommitAgentPromptPlaceholder); UseStdin = $false }
   }

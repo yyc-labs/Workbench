@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { buildTerminalCollectionModel, resolveTerminalCollectionWake } = loadTsModule('src/core/renderer/lib/terminalCollectionModel.ts')
+const { applyTerminalOrder, buildTerminalCollectionModel, resolveTerminalCollectionWake } = loadTsModule('src/core/renderer/lib/terminalCollectionModel.ts')
 
 function snapshot(processId, startTime = 1) {
   return { processId, projectId: processId.split('::')[0], backend: 'host', pid: null, startTime }
@@ -68,6 +68,37 @@ test('title override wins and run task name applies', () => {
   // kind 排序：run → primary → float。
   assert.deepEqual(titles, ['Build', '我的终端'])
   assert.equal(model.groups[0].runningCount, 1)
+})
+
+test('applyTerminalOrder puts listed keys first in order and appends the rest stably', () => {
+  const terminals = [{ processKey: 'a' }, { processKey: 'b' }, { processKey: 'c' }]
+  assert.deepEqual(
+    applyTerminalOrder(terminals, ['c', 'a']).map((terminal) => terminal.processKey),
+    ['c', 'a', 'b'],
+  )
+  // 重复 key 只认第一次；未知 key 忽略；无 order 时保持原顺序。
+  assert.deepEqual(
+    applyTerminalOrder(terminals, ['b', 'ghost', 'b']).map((terminal) => terminal.processKey),
+    ['b', 'a', 'c'],
+  )
+  assert.deepEqual(
+    applyTerminalOrder(terminals, []).map((terminal) => terminal.processKey),
+    ['a', 'b', 'c'],
+  )
+})
+
+test('custom order overrides kind order; new terminals append after ordered ones', () => {
+  const model = buildTerminalCollectionModel({
+    inventory: [snapshot('alpha', 1), snapshot('alpha::float::0', 2), snapshot('alpha::run::dev', 3)],
+    projects: [{ id: 'alpha', path: '/alpha', name: 'Alpha', type: 'unknown', command: '' }],
+    runTaskConfigs: { alpha: { version: 1, tasks: [{ id: 'dev', name: 'Dev', command: 'echo' }] } },
+    runTaskStates: { alpha: { dev: { state: 'running' } } },
+    orders: { alpha: ['alpha::float::0', 'alpha'] },
+  })
+  assert.deepEqual(
+    model.groups[0].terminals.map((terminal) => terminal.processKey),
+    ['alpha::float::0', 'alpha', 'alpha::run::dev'],
+  )
 })
 
 test('duplicate float titles get ordinal suffix', () => {

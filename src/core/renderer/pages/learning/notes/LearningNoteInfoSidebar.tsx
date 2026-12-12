@@ -160,7 +160,7 @@ export function LearningNoteInfoSidebar({
           </Button>
         </div>
       </Card>
-      <LearningSidebarRailButton side="right" collapsed={false} onClick={onCollapse} className="absolute -left-4 top-1/2 z-20 -translate-y-1/2" />
+      <LearningSidebarRailButton side="right" collapsed={false} onClick={onCollapse} className="absolute -left-5 top-1/2 z-20 -translate-y-1/2" />
     </div>
   )
 }

@@ -51,7 +51,8 @@ type SidebarGestureTracker = {
 }
 
 type UseSidebarGestureOptions = {
-  pageRootRef: RefObject<HTMLElement | null>
+  /** 限定手势生效范围；不传则整个窗口都算（全局宿主用）。 */
+  pageRootRef?: RefObject<HTMLElement | null>
   onBeforeToggle?: () => void
   onToggleLeftSidebar?: () => void
   onToggleRightSidebar?: () => void
@@ -145,6 +146,7 @@ export function useSidebarGesture({ pageRootRef, onBeforeToggle, onToggleLeftSid
   useEffect(() => {
     const isEventInsidePage = (target: EventTarget | null) => {
       if (!(target instanceof Node)) return false
+      if (!pageRootRef) return true
       // Preview guests (webview/iframe) forward their mouse sequence as
       // synthetic events dispatched directly on `document` (target ===
       // document); they originate inside this page, so accept them.

@@ -191,3 +191,27 @@ export function revealMarkdownPreviewSourceLine(container: HTMLElement, lineNumb
   target.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' })
   return true
 }
+
+const MARKDOWN_PREVIEW_SWEEP_CLASS = 'code-markdown-source-sweep'
+const MARKDOWN_PREVIEW_SWEEP_DURATION_MS = 900
+
+/**
+ * 单次扫光定位目标块：直接挂在既有渲染块上，不新增包裹元素。
+ * 先移除旧类并强制重排，重复定位时动画可以重播。
+ */
+export function sweepMarkdownPreviewSourceLine(container: HTMLElement, lineNumber: number): boolean {
+  const targetLine = Math.max(1, Math.floor(lineNumber))
+  const target = findMarkdownPreviewSourceElement(container, targetLine)?.element
+  if (!target) return false
+
+  container.querySelectorAll<HTMLElement>(`.${MARKDOWN_PREVIEW_SWEEP_CLASS}`).forEach((element) => {
+    element.classList.remove(MARKDOWN_PREVIEW_SWEEP_CLASS)
+  })
+  void target.offsetWidth
+  target.classList.add(MARKDOWN_PREVIEW_SWEEP_CLASS)
+  window.setTimeout(() => {
+    target.classList.remove(MARKDOWN_PREVIEW_SWEEP_CLASS)
+  }, MARKDOWN_PREVIEW_SWEEP_DURATION_MS)
+  target.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' })
+  return true
+}

@@ -1,12 +1,12 @@
 import { type ReactNode, useEffect, useMemo } from 'react'
 import type { LocalAgentBrowserStatus } from '../../../shared/browserAgent/types'
 import type { LocalAgentPlanItem } from '../../../shared/localAgent/types'
+import { selectThreadBrowserTabs } from '../../hooks/useAgentBrowserStatus'
 import { useAppStore } from '../../stores/appStore'
 import { AgentBrowserPill } from './AgentBrowserPill'
 import { AgentPlanBar } from './AgentPlanBar'
 import { AgentQueueRail } from './AgentQueueRail'
 import { joinAgentQueue } from './agentQueue'
-import { selectThreadBrowserTabs } from './useAgentBrowserStatus'
 
 type AgentComposerDockProps = {
   projectId: string

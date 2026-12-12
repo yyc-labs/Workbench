@@ -74,6 +74,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions = {}) {
       scannedNodes: input.payload.scannedNodes,
       indexedNodes: input.payload.indexedNodes,
       captureTruncated: input.payload.captureTruncated,
+      unindexedInteractive: input.payload.unindexedInteractive ?? 0,
+      unindexedInteractiveSamples: input.payload.unindexedInteractiveSamples ?? [],
       createdAt: now(),
       lastAccessAt: now(),
       nodes: input.payload.nodes,

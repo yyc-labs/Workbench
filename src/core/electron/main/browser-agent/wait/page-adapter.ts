@@ -1,4 +1,4 @@
-import type { Page } from 'playwright-core'
+import type { Locator, Page } from 'playwright-core'
 import type { TargetResolver } from './target-resolver'
 import type { UnmatchedReason, WaitElementState, WaitPage, WaitTarget } from './types'
 
@@ -25,7 +25,13 @@ export function createWaitPage(binding: WaitPageBinding): WaitPage {
     },
     viewport: async () => {
       try {
-        return await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))
+        return await page.evaluate(() => ({
+          width: window.innerWidth,
+          height: window.innerHeight,
+          dpr: Math.round((window.devicePixelRatio || 1) * 100) / 100,
+          outerWidth: window.outerWidth,
+          outerHeight: window.outerHeight,
+        }))
       } catch {
         return null
       }
@@ -54,31 +60,45 @@ export function createWaitPage(binding: WaitPageBinding): WaitPage {
         return { exists: false, text: '' }
       }
     },
-    elementState: async (target: WaitTarget, state: WaitElementState): Promise<{ matched: boolean; reason?: UnmatchedReason }> => {
-      const locator = resolver.locate(target)
-      const count = await locator.count().catch(() => 0)
+    elementState: async (target: WaitTarget, state: WaitElementState): Promise<{ matched: boolean; reason?: UnmatchedReason; detail?: string }> => {
+      // 同一目标常同时命中「弹层里的可见副本」与「模板里的隐藏副本」，
+      // 只判 first() 会把「屏幕上明明看得见」报成 not_visible 直到超时。
+      const all = resolver.locateAll(target)
+      const count = await all.count().catch(() => 0)
       const missingReason: UnmatchedReason = target.ref ? 'ref_lost' : 'not_found'
+      const matches = async (): Promise<Locator[]> => (count > 0 ? await all.all().catch(() => []) : [])
+      const countTrue = async (probe: (one: Locator) => Promise<boolean>): Promise<number> => {
+        let hits = 0
+        for (const one of await matches()) {
+          if (await probe(one).catch(() => false)) hits += 1
+        }
+        return hits
+      }
       switch (state) {
         case 'attached':
           return count > 0 ? { matched: true } : { matched: false, reason: missingReason }
         case 'detached':
-          return count === 0 ? { matched: true } : { matched: false }
+          return count === 0 ? { matched: true } : { matched: false, detail: `${count} match(es) still attached` }
         case 'visible': {
           if (count === 0) return { matched: false, reason: missingReason }
-          return (await locator.isVisible().catch(() => false)) ? { matched: true } : { matched: false, reason: 'not_visible' }
+          const visible = await countTrue((one) => one.isVisible())
+          return visible > 0 ? { matched: true } : { matched: false, reason: 'not_visible', detail: `${count} match(es), 0 visible` }
         }
         case 'hidden': {
-          // hidden = 不可见（含 detached / ref 失效）。
+          // hidden = 不可见（含 detached / ref 失效）；多匹配时要求全部不可见。
           if (count === 0) return { matched: true }
-          return (await locator.isVisible().catch(() => false)) ? { matched: false, reason: 'not_visible' } : { matched: true }
+          const visible = await countTrue((one) => one.isVisible())
+          return visible > 0 ? { matched: false, reason: 'not_visible', detail: `${visible} of ${count} match(es) still visible` } : { matched: true }
         }
         case 'enabled': {
           if (count === 0) return { matched: false, reason: missingReason }
-          return (await locator.isEnabled().catch(() => true)) ? { matched: true } : { matched: false, reason: 'not_enabled' }
+          const enabled = await countTrue((one) => one.isEnabled())
+          return enabled > 0 ? { matched: true } : { matched: false, reason: 'not_enabled', detail: `${count} match(es), 0 enabled` }
         }
         case 'disabled': {
           if (count === 0) return { matched: false, reason: missingReason }
-          return (await locator.isEnabled().catch(() => true)) ? { matched: false, reason: 'not_enabled' } : { matched: true }
+          const enabled = await countTrue((one) => one.isEnabled())
+          return enabled > 0 ? { matched: false, reason: 'not_enabled', detail: `${enabled} of ${count} match(es) enabled` } : { matched: true }
         }
       }
     },

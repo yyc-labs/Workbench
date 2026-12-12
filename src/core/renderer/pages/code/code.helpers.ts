@@ -1,3 +1,4 @@
+import { inferCodeLanguage } from '../../../shared/codeLanguage'
 import type { ProjectFileNode } from '../../../shared/types'
 import type { CodeFileDrawerState } from './code.types'
 
@@ -62,30 +63,7 @@ export function removeCodeFilePathFromDrawerState(state: CodeFileDrawerState, re
 }
 
 export function inferLanguageFromRelativePath(relativePath: string): string {
-  const lower = relativePath.toLowerCase()
-  const fileName = lower.split('/').pop() ?? lower
-
-  if (fileName === '.env' || fileName.startsWith('.env.')) return 'ini'
-  if (fileName === '.envrc') return 'shell'
-
-  if (lower.endsWith('.d.ts') || lower.endsWith('.ts') || lower.endsWith('.tsx')) return 'typescript'
-  if (lower.endsWith('.mjs') || lower.endsWith('.cjs') || lower.endsWith('.js') || lower.endsWith('.jsx')) return 'javascript'
-  if (lower.endsWith('.json')) return 'json'
-  if (lower.endsWith('.ini')) return 'ini'
-  if (lower.endsWith('.toml')) return 'toml'
-  if (lower.endsWith('.css')) return 'css'
-  if (lower.endsWith('.scss')) return 'scss'
-  if (lower.endsWith('.less')) return 'less'
-  if (lower.endsWith('.vue')) return 'vue'
-  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html'
-  if (lower.endsWith('.md') || lower.endsWith('.mdx') || lower.endsWith('.mdc')) return 'markdown'
-  if (lower.endsWith('.py')) return 'python'
-  if (lower.endsWith('.go')) return 'go'
-  if (lower.endsWith('.rs')) return 'rust'
-  if (lower.endsWith('.java')) return 'java'
-  if (lower.endsWith('.kt') || lower.endsWith('.kts')) return 'kotlin'
-  if (lower.endsWith('.yaml') || lower.endsWith('.yml')) return 'yaml'
-  return 'plaintext'
+  return inferCodeLanguage(relativePath)
 }
 
 export function sortTreeNodes(nodes: ProjectFileNode[]): ProjectFileNode[] {

@@ -8,11 +8,13 @@ import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { MarkdownPreviewFontSizeControl, useMarkdownPreviewFontSize } from '../../components/MarkdownPreviewFontSizeControl'
 import { MarkdownPreviewSideGapControl, useMarkdownPreviewSideGap } from '../../components/MarkdownPreviewSideGapControl'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
+import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
+import { useComponentGapFlush } from '../../hooks/useComponentGapFlush'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
 import type { FilePreviewDisplayMode } from '../../stores/appStore.filePreviewSlice'
@@ -63,6 +65,7 @@ function modeLabel(mode: FilePreviewDisplayMode, kind: string, t: ReturnType<typ
 export function FilePreviewPage() {
   const { t, formatDateTime } = useI18n()
   const goBack = useBackToPreviousRoute('/')
+  const isFlushLayout = useComponentGapFlush()
   const history = useAppStore((state) => state.filePreviewHistory)
   const active = useAppStore((state) => state.filePreviewActive)
   const value = useAppStore((state) => state.filePreviewValue)
@@ -108,7 +111,7 @@ export function FilePreviewPage() {
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(BROWSER_PANEL_DOCK_MIN_VIEWPORT_QUERY).matches)
   // 内置浏览器面板（Ctrl+B）：面板本体挂在 App 壳层，本页只提供右侧第三列槽位，
   // 停靠时预留布局宽度，与 Code 页一致。
-  const { docked: browserPanelDocked, dockWidth: browserPanelDockWidth, slotRef: browserPanelDockSlotRef } = useBrowserPanelDockSlot({ enabled: !isNarrowViewport })
+  const { docked: browserPanelDocked, dockWidth: browserPanelDockWidth, slotRef: browserPanelDockSlotRef } = useBrowserPanelDockSlot({ enabled: !isNarrowViewport, flush: isFlushLayout, gestureToggle: true })
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null)
   const [pendingRemovePath, setPendingRemovePath] = useState<string | null>(null)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
@@ -241,7 +244,7 @@ export function FilePreviewPage() {
   }, [])
   // 长按折叠按钮拖拽调宽：拖拽期间直接写 DOM 宽度，松手后由公共层统一钳制并持久化（同 Code 页）。
   const handleStartSidebarResize = useCallback(
-    (event: PointerEvent<HTMLButtonElement>) => {
+    (event: PointerEvent<HTMLElement>) => {
       startSidebarResize(event, {
         measure: () => sidebarRef.current?.getBoundingClientRect().width ?? FILE_PREVIEW_SIDEBAR_DEFAULT_WIDTH,
         apply: (width) => {
@@ -479,7 +482,7 @@ export function FilePreviewPage() {
   const showPreviewFontSize = active?.kind === 'markdown' && (mode === 'preview' || mode === 'split')
 
   return (
-    <div ref={pageRootRef} className="markdown-document-workspace">
+    <div ref={pageRootRef} className={isFlushLayout ? 'markdown-document-workspace project-flush is-flush' : 'markdown-document-workspace'}>
       <AppRouteHeader
         title={t('filePreview.title')}
         icon={
@@ -552,24 +555,30 @@ export function FilePreviewPage() {
       ) : null}
       <div className="markdown-document-body">
         {!sidebarCollapsed || drawerOpen ? (
-          <aside ref={sidebarRef} className={drawerOpen ? 'markdown-document-sidebar surface-card is-open' : 'markdown-document-sidebar surface-card'} style={drawerOpen || sidebarWidth === null ? undefined : { width: sidebarWidth }}>
+          <aside ref={sidebarRef} className={`markdown-document-sidebar surface-card${drawerOpen ? ' is-open' : ''}${isFlushLayout ? ' project-flush-side' : ''}`} style={drawerOpen || sidebarWidth === null ? undefined : { width: sidebarWidth }}>
             {historyListPanel}
-            <SidebarRailButton
-              side="left"
-              collapsed={false}
-              onClick={() => {
-                setDrawerOpen(false)
-                setSidebarCollapsed(true)
-              }}
-              onLongPress={drawerOpen ? undefined : handleStartSidebarResize}
-              longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
-              resizing={isSidebarResizing}
-              className="absolute -right-4 top-1/2 z-20 -translate-y-1/2"
-              ariaLabel={t('filePreview.collapseSidebar')}
-            />
+            {isFlushLayout && !drawerOpen ? (
+              <div className="absolute inset-y-0 right-0 z-20 flex">
+                <SidebarEdgeDivider isResizing={isSidebarResizing} onToggleCollapsed={() => setSidebarCollapsed(true)} onStartResize={handleStartSidebarResize} />
+              </div>
+            ) : (
+              <SidebarRailButton
+                side="left"
+                collapsed={false}
+                onClick={() => {
+                  setDrawerOpen(false)
+                  setSidebarCollapsed(true)
+                }}
+                onLongPress={drawerOpen ? undefined : handleStartSidebarResize}
+                longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                resizing={isSidebarResizing}
+                className="absolute -right-5 top-1/2 z-20 -translate-y-1/2"
+                ariaLabel={t('filePreview.collapseSidebar')}
+              />
+            )}
           </aside>
         ) : (
-          <CollapsedSidebarRail className="w-[72px] shrink-0" expandLabel={t('filePreview.expandSidebar')} onExpand={handleExpandHistorySidebar}>
+          <CollapsedSidebarRail className={isFlushLayout ? 'w-10 shrink-0' : 'w-10 shrink-0 -ml-[clamp(16px,_3vw,_32px)] max-[760px]:-ml-3'} expandLabel={t('filePreview.expandSidebar')} onExpand={handleExpandHistorySidebar}>
             <SidebarRailItem label={t('filePreview.recent')} active={historyCardAnchor !== null} onClick={handleToggleHistoryCard}>
               <History className="h-3.5 w-3.5" strokeWidth={1.8} />
             </SidebarRailItem>
@@ -580,7 +589,7 @@ export function FilePreviewPage() {
             ) : null}
           </CollapsedSidebarRail>
         )}
-        <main className="markdown-document-main surface-card">
+        <main className={isFlushLayout ? 'markdown-document-main surface-card project-flush-main' : 'markdown-document-main surface-card'}>
           {active ? (
             <div className="markdown-document-meta">
               <span className="truncate">{active.path}</span>

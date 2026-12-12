@@ -13,26 +13,34 @@
   grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
   gap: var(--component-gap, 12px);
   min-height: 0;
+  position: relative;
+}
+
+/* 全出血工作区：文件树与编辑器不再是浮卡，去描边、圆角与阴影，只靠底色分层。 */
+.code-layout-grid .code-tree-panel.surface-card,
+.code-layout-grid .code-editor-panel.surface-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.code-layout-grid .code-tree-panel.surface-card {
+  background: color-mix(in srgb, var(--color-background-sunken) 52%, var(--color-card-solid));
+}
+
+.code-layout-grid .code-editor-panel.surface-card {
+  background: var(--color-card-solid);
 }
 
 .code-layout-grid.is-flush {
   gap: 0;
 }
 
+/* 零间距时只留一条发丝线，不再补双描边。 */
 .code-layout-grid.is-flush .code-tree-panel {
-  border-radius: 16px 0 0 16px;
-  border-right-width: 0;
-}
-
-.code-layout-grid.is-flush .code-editor-panel {
-  border-radius: 0 16px 16px 0;
-  border-left-width: 0;
-}
-
-/* 浏览器面板停靠成第三列时，中间列不再拥有右侧圆角（面板本体在 App 壳层，自身只保留外侧圆角）。 */
-.code-layout-grid.is-flush.has-browser-panel .code-editor-panel {
-  border-radius: 0;
-  border-right-width: 0;
+  border-right: 1px solid var(--color-border);
 }
 
 .code-layout-grid.is-resizing-tree {

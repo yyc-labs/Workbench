@@ -7,10 +7,12 @@ import type { AgentHistoryRenderMode } from '../../../shared/types/agentHistoryR
 import { DEFAULT_AGENT_HISTORY_TAG_RULES } from '../../../shared/types/agentHistoryRendering'
 import { CollapsedSidebarCard } from '../../components/project-sidebar/CollapsedSidebarCard'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
+import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { Input } from '../../components/ui/input'
 import { Select } from '../../components/ui/select'
+import { useComponentGapFlush } from '../../hooks/useComponentGapFlush'
 import { useI18n } from '../../i18n'
 import { createCustomAgentHistoryRule, loadAgentHistoryRenderingConfig, saveAgentHistoryRenderingConfig } from '../../lib/agentHistoryRendering'
 import { copyTextToClipboard } from '../code/code.clipboard'
@@ -109,6 +111,7 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.matchMedia(SESSIONS_SPLIT_QUERY).matches)
   const { collapsed: isListCollapsed, setCollapsed: setIsListCollapsed, width: listWidth, isResizing: isListResizing, railWidth, startResize } = useProjectSidebar({ pane: 'sessions', defaultWidth: SESSIONS_LIST_DEFAULT_WIDTH, minWidth: 300, maxWidth: 560, minRestWidth: 480 })
+  const isFlushLayout = useComponentGapFlush()
   // 折叠轨卡片锚点：卡片按触发按钮的视口矩形定位（与 code 页文件树卡同款）。
   const [listCardAnchor, setListCardAnchor] = useState<HTMLElement | null>(null)
   const toggleListCard = useCallback((event: React.MouseEvent<HTMLButtonElement>) => {
@@ -512,7 +515,7 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
 
   // 操作列不再占独立网格列，改为悬浮渲染在详情面板内部右缘（见 SessionActionRail）；折叠时列表列收窄为窄轨宽度。
   const listGridStyle = isNarrowViewport ? undefined : isListCollapsed ? { gridTemplateColumns: `${railWidth}px minmax(0,1fr)` } : listWidth ? { gridTemplateColumns: `${listWidth}px minmax(0,1fr)` } : undefined
-  const startListResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+  const startListResize = (event: React.PointerEvent<HTMLElement>) => {
     const grid = listGridRef.current
     if (!grid) return
     startResize(event, {
@@ -529,7 +532,7 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
 
   /** 会话列表本体：展开态铺在网格里，折叠态作为轨道浮层卡片内容复用同一份渲染。 */
   const renderSessionListPanel = (variant: 'panel' | 'card') => (
-    <section className={`flex min-h-0 w-full flex-1 flex-col overflow-hidden ${variant === 'card' ? 'rounded-[16px] bg-[color:var(--color-muted)]/20' : 'rounded-[20px] border border-[color:var(--color-border)]/75 bg-[color:var(--color-muted)]/25'}`}>
+    <section className={`flex min-h-0 w-full flex-1 flex-col overflow-hidden ${variant === 'card' ? 'rounded-[16px] bg-[color:var(--color-muted)]/20' : 'project-flush-side'}`}>
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--color-border)]/60 px-4 py-2.5">
         <p className="text-[13px] font-semibold text-[color:var(--color-foreground)]">{t('agentHistory.tab')}</p>
         <div className="flex min-w-0 items-center gap-2">
@@ -608,38 +611,44 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
     </section>
   )
 
+  const hasStatusNotice = (searchQuery.trim().length >= 3 && (fulltextCoverage?.status === 'partial' || fulltextDegraded)) || isPartial || issueLabels.length > 0
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
+    <div className="flex min-h-0 flex-1 flex-col">
       <SessionHeaderControls searchQuery={searchQuery} onSearchQueryChange={setSearchQuery} activePanel={activePanel} onTogglePanel={togglePanel} globalAnchorRef={globalAnchorRef} searchInputRef={searchInputRef} renderingAnchorRef={renderingAnchorRef} onCardClose={handleHeaderCardClose} />
 
-      {((searchQuery.trim().length >= 3 && fulltextCoverage?.status === 'partial') || (searchQuery.trim().length >= 3 && fulltextDegraded)) && (
-        <p className="px-1 text-[11px] text-[color:var(--color-muted-foreground)]/75">
-          {fulltextCoverage?.status === 'partial' ? t('agentHistory.fulltextCoveragePartial') : ''} {fulltextDegraded ? t('agentHistory.shortQueryMetadataOnly') : ''}
-        </p>
-      )}
+      {hasStatusNotice && (
+        <div className="flex shrink-0 flex-col gap-3 px-6 pb-3 pt-3 sm:px-8">
+          {((searchQuery.trim().length >= 3 && fulltextCoverage?.status === 'partial') || (searchQuery.trim().length >= 3 && fulltextDegraded)) && (
+            <p className="px-1 text-[11px] text-[color:var(--color-muted-foreground)]/75">
+              {fulltextCoverage?.status === 'partial' ? t('agentHistory.fulltextCoveragePartial') : ''} {fulltextDegraded ? t('agentHistory.shortQueryMetadataOnly') : ''}
+            </p>
+          )}
 
-      {isPartial && <div className="rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-muted)]/40 px-3 py-1.5 text-xs text-[color:var(--color-muted-foreground)]">{t('agentHistory.partialWarning')}</div>}
+          {isPartial && <div className="rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-muted)]/40 px-3 py-1.5 text-xs text-[color:var(--color-muted-foreground)]">{t('agentHistory.partialWarning')}</div>}
 
-      {issueLabels.length > 0 && (
-        <div className="rounded-lg border border-[color:var(--color-border)] px-3 py-1.5 text-xs">
-          <button type="button" className="flex w-full items-center justify-between gap-2 text-left text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]" aria-expanded={issuesOpen} onClick={() => setIssuesOpen((prev) => !prev)}>
-            <span>{t('agentHistory.issuesTitle', { count: issueLabels.length })}</span>
-            <ChevronDown className={`h-3 w-3 transition-transform ${issuesOpen ? 'rotate-180' : ''}`} />
-          </button>
-          {issuesOpen && (
-            <ul className="mt-1.5 flex flex-col gap-1">
-              {issueLabels.map((issue) => (
-                <li key={issue.key} className="text-[color:var(--color-muted-foreground)]">
-                  <span className="mr-1.5 font-medium">{issue.agent}</span>
-                  {issue.text}
-                </li>
-              ))}
-            </ul>
+          {issueLabels.length > 0 && (
+            <div className="rounded-lg border border-[color:var(--color-border)] px-3 py-1.5 text-xs">
+              <button type="button" className="flex w-full items-center justify-between gap-2 text-left text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]" aria-expanded={issuesOpen} onClick={() => setIssuesOpen((prev) => !prev)}>
+                <span>{t('agentHistory.issuesTitle', { count: issueLabels.length })}</span>
+                <ChevronDown className={`h-3 w-3 transition-transform ${issuesOpen ? 'rotate-180' : ''}`} />
+              </button>
+              {issuesOpen && (
+                <ul className="mt-1.5 flex flex-col gap-1">
+                  {issueLabels.map((issue) => (
+                    <li key={issue.key} className="text-[color:var(--color-muted-foreground)]">
+                      <span className="mr-1.5 font-medium">{issue.agent}</span>
+                      {issue.text}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
         </div>
       )}
 
-      <div ref={listGridRef} className="relative grid min-h-0 flex-1 grid-cols-1 gap-[var(--component-gap)] lg:grid-cols-[400px_minmax(0,1fr)]" style={listGridStyle}>
+      <div ref={listGridRef} className={`project-flush relative grid min-h-0 flex-1 grid-cols-1 gap-[var(--component-gap)] lg:grid-cols-[400px_minmax(0,1fr)] ${isFlushLayout ? 'is-flush is-flush-gap' : ''}`} style={listGridStyle}>
         {!isNarrowViewport && isListCollapsed ? (
           <CollapsedSidebarRail expandLabel={t('common.sidebar.expand')} onExpand={() => setIsListCollapsed(false)}>
             <SidebarRailItem label={t('agentHistory.tab')} active={listCardAnchor !== null} onClick={toggleListCard}>
@@ -664,14 +673,17 @@ export function SessionHistoryPanel({ projectId, projectPath, focusSessionKey, p
         ) : (
           <div className="relative flex min-h-0 min-w-0 flex-col">
             {renderSessionListPanel('panel')}
-            {!isNarrowViewport && (
-              <SidebarRailButton side="left" collapsed={false} onClick={() => setIsListCollapsed(true)} onLongPress={startListResize} resizing={isListResizing} longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS} className="absolute -right-4 top-1/2 z-20 -translate-y-1/2" ariaLabel={t('common.sidebar.collapse')} />
-            )}
+            {!isNarrowViewport &&
+              (isFlushLayout ? (
+                <div className="absolute inset-y-0 right-0 z-20 flex">
+                  <SidebarEdgeDivider isResizing={isListResizing} onToggleCollapsed={() => setIsListCollapsed(true)} onStartResize={startListResize} />
+                </div>
+              ) : (
+                <SidebarRailButton side="left" collapsed={false} onClick={() => setIsListCollapsed(true)} onLongPress={startListResize} resizing={isListResizing} longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS} className="absolute -right-5 top-1/2 z-20 -translate-y-1/2" ariaLabel={t('common.sidebar.collapse')} />
+              ))}
           </div>
         )}
-        <section
-          className={`min-h-0 min-w-0 flex-col overflow-hidden rounded-[22px] border border-[color:var(--color-border)]/75 bg-[color:var(--color-card)] shadow-[0_10px_35px_rgb(15_23_42/0.04)] lg:relative lg:flex lg:flex-1 ${selectedSession ? 'flex max-lg:absolute max-lg:inset-0 max-lg:z-20 max-lg:shadow-[var(--shadow-popover)]' : 'flex max-lg:hidden'}`}
-        >
+        <section className={`project-flush-main min-h-0 min-w-0 flex-col overflow-hidden lg:relative lg:flex lg:flex-1 ${selectedSession ? 'flex max-lg:absolute max-lg:inset-0 max-lg:z-20 max-lg:shadow-[var(--shadow-popover)]' : 'flex max-lg:hidden'}`}>
           {selectedSession ? (
             <SessionDetailPane key={selectedSession.sessionKey} projectId={projectId} projectPath={projectPath} renderingConfig={renderingConfig} session={selectedSession} providers={providers} onBack={() => setSelectedKey(null)} />
           ) : (

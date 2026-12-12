@@ -60,7 +60,7 @@ export function SceneInspector({ target, projectPath, onOpenDocument, onClose, r
   /** 已显示内容属于哪个文档：换文档要重新出加载态，同文档刷新则原地替换。 */
   const shownDocRef = useRef<{ path: string; content: string } | null>(null)
   const asideRef = useRef<HTMLElement | null>(null)
-  const { width: storedWidth, isResizing, startResize } = useProjectSidebar({ pane: 'yscene-inspector', side: 'right', defaultWidth: DRAWER_DEFAULT_WIDTH, minWidth: 340, maxWidth: 1100, minRestWidth: 420 })
+  const { width: storedWidth, isResizing, startResize } = useProjectSidebar({ pane: 'yscene-inspector', side: 'right', gestureToggle: false, defaultWidth: DRAWER_DEFAULT_WIDTH, minWidth: 340, maxWidth: 1100, minRestWidth: 420 })
 
   useEffect(() => {
     if (!target) {

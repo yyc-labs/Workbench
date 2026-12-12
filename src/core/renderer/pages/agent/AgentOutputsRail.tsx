@@ -1,9 +1,12 @@
-import { ArrowLeft, Camera, FilePlus2, Maximize2 } from 'lucide-react'
+import { ArrowLeft, Camera, ExternalLink, FilePlus2, Maximize2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
 import { FileIcon } from '../../components/FileIcon'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
+import { joinProjectPath } from '../../lib/projectPaths'
+import { useAppStore } from '../../stores/appStore'
 import { endProjectPathDrag, writeProjectPathsToDataTransfer } from '../code/code.treeDrag'
 import { RequirementFilePreview } from '../requirements/RequirementFilePreview'
 import { ToolbarPopover } from '../sessions/ToolbarPopover'
@@ -161,7 +164,18 @@ type AgentOutputDetailProps = {
 /** 产出详情（整栏钻取）：直接预览新建文件内容。 */
 export function AgentOutputDetail({ projectId, projectPath, selected, onBack }: AgentOutputDetailProps) {
   const { t } = useI18n()
+  const navigate = useNavigate()
+  const openFilePreview = useAppStore((state) => state.openFilePreview)
   const previewFontControls = useAgentPreviewFont()
+  const canOpenOriginal = selected.path.trim().length > 0
+
+  // 原文件预览页按扩展名分发查看器（Markdown 默认预览态），比右栏只读预览更完整。
+  const handleOpenOriginal = () => {
+    if (!canOpenOriginal) return
+    const absolutePath = selected.scope === 'absolute' ? selected.path : joinProjectPath(projectPath, selected.path)
+    navigate('/preview')
+    void openFilePreview(absolutePath, { refreshHistory: true })
+  }
 
   return (
     <section className="flex h-full min-h-0 flex-col">
@@ -186,6 +200,17 @@ export function AgentOutputDetail({ projectId, projectPath, selected, onBack }: 
         >
           {selected.path}
         </span>
+        <Tooltip content={t('localAgent.rail.openOriginalFile')} delayMs={80}>
+          <button
+            type="button"
+            aria-label={t('localAgent.rail.openOriginalFile')}
+            disabled={!canOpenOriginal}
+            onClick={handleOpenOriginal}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
       </div>
       <div className="min-h-0 flex-1 px-2 pb-2" onContextMenuCapture={previewFontControls.handleContextMenuCapture}>
         {selected.scope === 'absolute' ? (

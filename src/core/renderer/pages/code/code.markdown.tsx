@@ -1,23 +1,20 @@
 import type { Element as HastElement } from 'hast'
-import { Check, Copy, Maximize2, X } from 'lucide-react'
+import { Check, Copy, Maximize2 } from 'lucide-react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { Children, createElement, isValidElement, useCallback, useEffect, useMemo, useState } from 'react'
 import type { Components, ExtraProps } from 'react-markdown'
 import ReactMarkdown from 'react-markdown'
 import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
+import { containsLinkSyntax, extractTranscriptRefHref, splitFileLinkTarget } from '../../../shared/markdownFileLinkRef'
 import { projectIdFromPath } from '../../../shared/rules'
-import { ContentCaptureButton, getContentCaptureLabel } from '../../components/ContentCaptureButton'
-import { ModalShell } from '../../components/ModalShell'
-import { ZoomPanViewport } from '../../components/ZoomPanViewport'
-import { useScrollableContentCapture } from '../../hooks/useScrollableContentCapture'
+import { FileIcon } from '../../components/FileIcon'
+import { ImagePreviewLightbox } from '../../components/ImagePreviewLightbox'
 import { useI18n } from '../../i18n'
 import { resolveCandidateRelativePath } from '../../lib/agentHistoryFileLinks'
-import { localAbsolutePathFromFileUrl, parseMarkdownLinkRefLine } from '../../lib/markdownProjectFileLink'
-import { containsLinkSyntax, extractTranscriptRefHref, splitFileLinkTarget } from '../../../shared/markdownFileLinkRef'
+import { buildProjectFileRefDisplayLabel, localAbsolutePathFromFileUrl, parseFileRefTextToken, parseMarkdownLinkRefLine, parseProjectFileRefHref } from '../../lib/markdownProjectFileLink'
 import { fileNameFromRelativePath, joinProjectPath } from '../../lib/projectPaths'
 import { isSvgImageSrc, pinSvgImageIntrinsicSize } from '../../lib/svgImageIntrinsicSize'
-import { decodeSvgSourceTextFromDataUrl, rasterizeSvgToPngBase64 } from '../../lib/svgRaster'
 import { copyTextToClipboard } from './code.clipboard'
 import { buildYycWorkbenchPreviewUrl } from './code.helpers'
 import { MermaidBlock } from './code.markdownMermaid'
@@ -390,29 +387,7 @@ function AsyncMarkdownImage({ resolvedSrc, projectPath, alt, props }: { resolved
   const [imageRef, isNearViewport] = useMarkdownNearViewport<HTMLElement>(MARKDOWN_CODE_BLOCK_PRELOAD_ROOT_MARGIN)
   const [displaySrc, setDisplaySrc] = useState(() => toProjectWorkbenchImageUrl(resolvedSrc, projectPath) || (isDirectImageSrc(resolvedSrc) ? resolvedSrc : ''))
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const imageCapture = useScrollableContentCapture()
   const isSvgImage = isSvgImageSrc(resolvedSrc) || isSvgImageSrc(displaySrc)
-  const [svgCopyStatus, setSvgCopyStatus] = useState<'idle' | 'running' | 'success' | 'error'>('idle')
-
-  useEffect(() => {
-    if (svgCopyStatus === 'idle' || svgCopyStatus === 'running') return
-    const timer = window.setTimeout(() => setSvgCopyStatus('idle'), svgCopyStatus === 'error' ? 2200 : 1600)
-    return () => window.clearTimeout(timer)
-  }, [svgCopyStatus])
-
-  const copySvgAsImage = useCallback(async () => {
-    setSvgCopyStatus('running')
-    try {
-      const pngBase64 = await rasterizeSvgToPngBase64(displaySrc, decodeSvgSourceTextFromDataUrl(displaySrc))
-      const copied = await window.electronAPI.writeClipboardImagePngBase64(pngBase64)
-      setSvgCopyStatus(copied ? 'success' : 'error')
-    } catch {
-      // Rasterizing can fail when the canvas is tainted (cross-origin svg);
-      // fall back to the screenshot capture path.
-      const captured = await imageCapture.capture()
-      setSvgCopyStatus(captured ? 'success' : 'error')
-    }
-  }, [displaySrc, imageCapture])
 
   useEffect(() => {
     let cancelled = false
@@ -500,58 +475,7 @@ function AsyncMarkdownImage({ resolvedSrc, projectPath, alt, props }: { resolved
           openPreview()
         }}
       />
-      <ModalShell open={isPreviewOpen} onClose={() => setIsPreviewOpen(false)} widthClassName="max-w-[min(1440px,calc(100vw-32px))]" baseZIndex={1240} ariaLabel={t('codeMarkdown.imagePreviewAria')} overlayClassName="backdrop-blur-0 bg-black/35" panelClassName="code-markdown-image-preview-modal p-4 sm:p-5">
-        <div className="flex h-full min-h-0 flex-col">
-          <div className="mb-3 flex min-w-0 items-center justify-between gap-4">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-[color:var(--color-foreground)]">{alt || t('codeMarkdown.imagePreviewTitle')}</p>
-            </div>
-            <div className="flex min-w-0 items-center gap-2">
-              {isSvgImage ? (
-                <ContentCaptureButton
-                  label={getContentCaptureLabel(svgCopyStatus, t)}
-                  status={svgCopyStatus}
-                  onCapture={() => {
-                    if (svgCopyStatus !== 'idle') return
-                    void copySvgAsImage()
-                  }}
-                />
-              ) : (
-                <ContentCaptureButton
-                  label={getContentCaptureLabel(imageCapture.status, t)}
-                  status={imageCapture.status}
-                  onCapture={() => {
-                    void imageCapture.capture()
-                  }}
-                />
-              )}
-              <button type="button" className="quiet-control flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 text-[color:var(--color-muted-foreground)]" onClick={() => setIsPreviewOpen(false)} title={t('common.close')}>
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-          <ZoomPanViewport captureTargetRef={imageCapture.targetRef} resetKey={displaySrc}>
-            <div
-              ref={(node) => {
-                imageCapture.contentRef.current = node
-              }}
-              data-capture-surface="image-preview"
-              className="code-markdown-image-preview-canvas"
-            >
-              <img
-                src={displaySrc}
-                alt={alt}
-                draggable={false}
-                onLoad={(event) => {
-                  // svg-as-img with percentage root dimensions lays out at 0x0
-                  // in this max-content chain; pin intrinsic px from natural size.
-                  if (isSvgImage) pinSvgImageIntrinsicSize(event)
-                }}
-              />
-            </div>
-          </ZoomPanViewport>
-        </div>
-      </ModalShell>
+      <ImagePreviewLightbox open={isPreviewOpen} onClose={() => setIsPreviewOpen(false)} src={displaySrc} title={alt || t('codeMarkdown.imagePreviewTitle')} />
     </>
   )
 }
@@ -718,6 +642,29 @@ function isTranscriptReferenceHref(value: string): boolean {
   return value.trim().toLowerCase().startsWith('transcript-ref://')
 }
 
+type InternalTranscriptRefDisplay = { label: string; title: string; iconPath: string }
+
+/**
+ * 转录引用胶囊只展示「文件名:行号[:列]」，完整路径进 hover 提示。
+ * 句中内联引用从 href 取路径；整行引用（`transcript-ref://<id>`）只能从 label 还原路径。
+ * label 不是纯路径时返回 null，保持原文不缩短。
+ */
+function buildInternalTranscriptRefDisplay(href: string, labelText: string): InternalTranscriptRefDisplay | null {
+  const parsedHref = parseProjectFileRefHref(href)
+  const token = parsedHref ? null : parseFileRefTextToken(labelText)
+  const path = parsedHref?.relativePath ?? token?.path
+  if (!path) return null
+  const line = parsedHref?.line ?? token?.line ?? null
+  const column = token?.column ?? null
+  const lineSuffix = line ? `:${line}` : ''
+  const columnSuffix = lineSuffix && column ? `:${column}` : ''
+  return {
+    label: buildProjectFileRefDisplayLabel(path, line, column),
+    title: `${path}${lineSuffix}${columnSuffix}`,
+    iconPath: path,
+  }
+}
+
 type MarkdownHeadingTagName = 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
 
 function createHeadingComponentWithAnchor<TagName extends MarkdownHeadingTagName>(tagName: TagName, lineOffset: number): NonNullable<Components[TagName]> {
@@ -851,12 +798,22 @@ export function createMarkdownComponents({
       }
       const linkRef = projectLink?.primary ? parseMarkdownLinkRefLine(extractHastText(anchorNode as HastElement | undefined) || extractPlainTextFromReactNode(children), link) : null
       const external = Boolean(link) && shouldOpenInSystemBrowser(link)
+      const internalLabelText = internal ? extractHastText(anchorNode as HastElement | undefined) || extractPlainTextFromReactNode(children) : ''
+      const internalDisplay = internal ? buildInternalTranscriptRefDisplay(link, internalLabelText) : null
+      const internalContent = internalDisplay ? (
+        <>
+          <FileIcon path={internalDisplay.iconPath} className="code-markdown-transcript-ref-icon" />
+          <span className="code-markdown-transcript-ref-label">{internalDisplay.label}</span>
+        </>
+      ) : (
+        children
+      )
       const resolvedClassName = [className, internal ? 'code-markdown-transcript-ref rounded-[8px] px-1.5 py-0.5 transition-all duration-150' : '', internal && activeInternalHref === link ? 'is-active bg-[color:var(--color-warning-background)] text-[color:var(--color-foreground)]' : ''].filter(Boolean).join(' ')
 
       if (internal && !canConsumeInternal) {
         return (
-          <span className={resolvedClassName || undefined} title={link}>
-            {children}
+          <span className={resolvedClassName || undefined} title={internalDisplay?.title ?? link}>
+            {internalContent}
           </span>
         )
       }
@@ -868,6 +825,8 @@ export function createMarkdownComponents({
           href={link || href}
           target={external ? '_blank' : props.target}
           rel={external ? 'noopener noreferrer' : props.rel}
+          title={internalDisplay?.title ?? props.title}
+          aria-label={internalDisplay?.title}
           onClick={(event) => {
             props.onClick?.(event)
             if (event.defaultPrevented) return
@@ -892,7 +851,7 @@ export function createMarkdownComponents({
             void window.electronAPI.openExternal(link)
           }}
         >
-          {children}
+          {internalContent}
         </a>
       )
     },

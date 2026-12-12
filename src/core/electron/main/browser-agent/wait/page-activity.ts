@@ -1,4 +1,4 @@
-import { STREAM_GRACE_MS } from './constants'
+import { NO_RESPONSE_GRACE_MS, STREAM_GRACE_MS } from './constants'
 import type { PopupAttempt, TrackedDownload, TrackedResponse, WaitActivitySnapshot } from './types'
 
 const RESPONSE_BUFFER_SIZE = 50
@@ -31,6 +31,7 @@ export class PageActivityState {
 
   private readonly now: () => number
   private readonly streamGraceMs: number
+  private readonly noResponseGraceMs: number
   private pending = new Map<number, PendingRequest>()
   private nextSeq = 1
   private lastNetworkActivityAt: number | null = null
@@ -40,9 +41,10 @@ export class PageActivityState {
   private websocketOpenCount = 0
   private lastWebsocketFrameAt: number | null = null
 
-  constructor(options: { now?: () => number; streamGraceMs?: number } = {}) {
+  constructor(options: { now?: () => number; streamGraceMs?: number; noResponseGraceMs?: number } = {}) {
     this.now = options.now ?? (() => Date.now())
     this.streamGraceMs = options.streamGraceMs ?? STREAM_GRACE_MS
+    this.noResponseGraceMs = options.noResponseGraceMs ?? NO_RESPONSE_GRACE_MS
     this.bufferSince = this.now()
   }
 
@@ -151,6 +153,12 @@ export class PageActivityState {
     let excluded = 0
     for (const request of this.pending.values()) {
       if (request.finishedAt !== undefined) continue
+      // 完全没拿到响应、且已经等了很久：埋点/长轮询/先连接后不回的请求会永远 pending，
+      // 不排除掉的话 networkQuiet 在这类页面上永远等不到（条件永远「不静」）。
+      if (!request.persistent && request.responseReceivedAt === undefined && now - request.startedAt > this.noResponseGraceMs) {
+        excluded += 1
+        continue
+      }
       if (!request.persistent && request.responseReceivedAt !== undefined && (request.resourceType === 'xhr' || request.resourceType === 'fetch') && now - request.responseReceivedAt > this.streamGraceMs) {
         excluded += 1
         continue

@@ -12,6 +12,8 @@ Workbench 是一个以本地项目为中心的 Windows 桌面开发工作台。�
 
 代码工作区提供项目文件树、文件读取、编辑、保存、差异查看和 Markdown 预览。编辑器基于 Monaco Editor，适合浏览源代码、进行局部修改以及查看 AI 修改后的结果。
 
+代码高亮统一走 TextMate：语法来自 `tm-grammars` 依赖，由 `script/gen-textmate-manifest.mjs` 生成 `lib/textmate/tm-grammars.manifest.ts` 清单，按 scope 懒加载（打开某种语言才拉对应语法分片）。代码页编辑器、只读预览（`MonacoTextViewer`）和 Git 差异编辑器共用同一套分词与主题色表；`.tsx` / `.jsx` 使用独立语言 id（`typescriptreact` / `javascriptreact`）挂 JSX 语法，并复用 Monaco TS 语言服务。项目文件到语言 id 的映射收敛在 `src/core/shared/codeLanguage.ts`，主进程与 Renderer 共用。没有语言服务时普通标识符会落在默认前景色上，`lib/textmate/textmate.identifierRecolor.ts` 会把这些"语法没覆盖的标识符"补成主题变量色（近似 VS Code 语义高亮）；Markdown、HTML 系、配置、CSS、Shell 等正文/配置类语言不参与补色。
+
 ### Git 工作流
 
 Git 模块负责读取仓库状态、分支、提交记录、文件差异和冲突信息，并提供暂存及常用操作。Git 能力属于主进程领域服务，Renderer 只消费经过 IPC 契约约束的数据和操作结果。
@@ -124,6 +126,8 @@ graph TD
 ### Renderer
 
 Renderer 负责页面路由、复用组件、主题、编辑器、终端显示、应用状态和用户交互。页面按产品领域拆分，跨页面状态以 Zustand Store 为统一来源。
+
+可折叠侧栏的开合手势是全局能力：`components/GlobalSidebarGestureHost` 在 App 壳层统一接管 Ctrl/Cmd + 右键滑动（左右滑开合对应一侧侧栏，下滑开合项目页头部），侧栏通过 `hooks/useSidebarGestureToggle` 登记自己的切换动作即可接入——`components/project-sidebar/useProjectSidebar` 默认自动登记，新增侧栏无需再在页面里挂手势；只有开合逻辑特殊（如窄视口走抽屉态）或只借拖宽能力的抽屉才需要显式处理。
 
 ### Preload
 

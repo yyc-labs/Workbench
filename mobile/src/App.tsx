@@ -1,11 +1,13 @@
 import { useEffect } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { NoticeToast } from './components/NoticeToast'
+import { OpenWithBridge } from './components/OpenWithBridge'
 import { SystemBackGuard } from './components/SystemBackGuard'
 import { TabBar } from './components/TabBar'
 import { ApprovalsPage } from './pages/ApprovalsPage'
 import { ChatPage } from './pages/ChatPage'
 import { ConnectPage } from './pages/ConnectPage'
+import { FileCenterPage } from './pages/FileCenterPage'
 import { FilesPage } from './pages/FilesPage'
 import { LocalDataPage } from './pages/LocalDataPage'
 import { MePage } from './pages/MePage'
@@ -79,10 +81,20 @@ export default function App() {
         />
         <Route path="/me/data" element={<LocalDataPage />} />
         <Route path="/chat/:projectId/:threadId" element={<ChatPage />} />
+        <Route
+          path="/files"
+          element={
+            <>
+              <FileCenterPage />
+              <TabBar />
+            </>
+          }
+        />
         <Route path="/files/:projectId" element={<FilesPage />} />
         <Route path="*" element={<Navigate to="/sessions" replace />} />
       </Routes>
       <NoticeToast />
+      <OpenWithBridge />
       <SystemBackGuard />
     </>
   )

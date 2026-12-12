@@ -35,7 +35,7 @@ interface CodeFileTreeProps {
   expandedDirectories?: Set<string>
   onToggleDirectory?: (relativePath: string) => void
   onSelectFile: (relativePath: string, lineTarget?: FileSearchLineTarget) => void
-  onSelectExcluded?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void
+  onSelectExcluded?: (relativePath: string, nodeKind: ProjectFileNodeKind, excludedBy?: 'global' | 'project') => void
   onOpenNodeFolder: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onOpenNodeTerminal: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   /** 在内置终端面板中按节点所在目录新开交互 shell；省略时不渲染该右键项。 */
@@ -67,6 +67,12 @@ interface CodeFileTreeProps {
   onLocateNodeFolder?: (relativePath: string) => void | Promise<void>
   /** 17：右键「搜索文件夹」（directory 节点菜单项；透传右键 payload 供弹层定位）。 */
   onSearchFoldersInFolder?: (payload: CodeTreeContextMenuPayload) => void | Promise<void>
+  /** 12：右键「排除该文件夹」（项目级排除；仅目录）。 */
+  onExcludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
+  /** 12：右键「不被排除」（项目级 override，压过全局排除；仅已排除目录）。 */
+  onIncludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
+  /** 12：右键「取消项目排除」（仅排除来源为项目的目录）。 */
+  onRemoveNodeProjectExclusion?: (relativePath: string, nodeName: string) => void | Promise<void>
   /** 选择上下文标识（项目 + 模式 + 解析后查询）：变化时清空选择、锚点与右键快照（16 号计划 §8）。 */
   selectionScopeKey?: string
   /** 项目根路径，供批量复制绝对路径与快照校验使用。 */
@@ -317,6 +323,7 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, act
       relativePath: data.relativePath,
       nodeName: data.name,
       nodeKind: data.kind,
+      excludedBy: data.excludedBy,
     })
   }
   // 拖出走「选中集合」而不是单行：Ctrl/Shift 多选后整批拖进需求输入框才符合手感。
@@ -434,6 +441,9 @@ export const CodeFileTree = memo(function CodeFileTree({
   locateFolderRequest = null,
   onLocateNodeFolder,
   onSearchFoldersInFolder,
+  onExcludeNodeFolder,
+  onIncludeNodeFolder,
+  onRemoveNodeProjectExclusion,
   selectionScopeKey = '',
   projectPath = '',
   onSelectedCountChange,
@@ -522,7 +532,7 @@ export const CodeFileTree = memo(function CodeFileTree({
       if (data.isExcluded === true) {
         // 排除行普通点击同样取消全部选中（无修饰键点击的统一语义）。
         clearSelectionOnPlainClick()
-        onSelectExcluded?.(data.relativePath, data.kind)
+        onSelectExcluded?.(data.relativePath, data.kind, data.excludedBy)
         return
       }
       const tree = treeRef.current
@@ -982,6 +992,10 @@ export const CodeFileTree = memo(function CodeFileTree({
           onFindFilesByName={onFindNodeFilesByName ? () => onFindNodeFilesByName(contextMenu) : undefined}
           onLocateNodeFolder={onLocateNodeFolder ? () => onLocateNodeFolder(contextMenu.relativePath) : undefined}
           onSearchFoldersInFolder={onSearchFoldersInFolder ? () => onSearchFoldersInFolder(contextMenu) : undefined}
+          onExcludeFolder={onExcludeNodeFolder ? () => onExcludeNodeFolder(contextMenu.relativePath, contextMenu.nodeName) : undefined}
+          onIncludeFolder={onIncludeNodeFolder ? () => onIncludeNodeFolder(contextMenu.relativePath, contextMenu.nodeName) : undefined}
+          onRemoveProjectExclusion={onRemoveNodeProjectExclusion ? () => onRemoveNodeProjectExclusion(contextMenu.relativePath, contextMenu.nodeName) : undefined}
+          nodeExcludedBy={contextMenu.excludedBy ?? null}
           onCopyName={() => onCopyNodeName(contextMenu.nodeName, contextMenu.nodeKind)}
           onCopyRelativePath={() => onCopyNodeRelativePath(contextMenu.relativePath, contextMenu.nodeKind)}
           onCopyAbsolutePath={() => onCopyNodeAbsolutePath(contextMenu.relativePath, contextMenu.nodeKind)}

@@ -14,6 +14,8 @@ export interface ConditionResult {
   matched: boolean
   satisfiable: boolean
   reason?: UnmatchedReason
+  /** 给模型的补充信息（例如「3 个匹配、0 个可见」），跟 reason 一起拼成 unmatched 字串。 */
+  detail?: string
   observed?: Partial<BrowserWaitObserved>
 }
 

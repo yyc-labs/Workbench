@@ -5,17 +5,19 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
 import { buildLineAnchor, buildRefKey } from '../../shared/codeSnapshot/objectKey'
 import type { TranscriptReference, TranscriptShareBindingMode, TranscriptShareEntry, TranscriptShareHost, TranscriptViewerMode } from '../../shared/types'
-import { CardContextMenu } from '../components/CardContextMenu'
 import { useBrowserPanelDockSlot } from '../components/browser-panel/useBrowserPanelDockSlot'
+import { CardContextMenu } from '../components/CardContextMenu'
 import { getContentCaptureLabel } from '../components/ContentCaptureButton'
 import { ModalShell } from '../components/ModalShell'
 import { ProjectHeaderActions } from '../components/ProjectHeaderActions'
 import { ProjectMetaDialog } from '../components/ProjectMetaDialog'
 import { CollapsedSidebarCard } from '../components/project-sidebar/CollapsedSidebarCard'
 import { CollapsedSidebarRail, SidebarRailItem } from '../components/project-sidebar/CollapsedSidebarRail'
+import { SidebarEdgeDivider } from '../components/project-sidebar/SidebarEdgeDivider'
 import { SidebarRailButton } from '../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../components/project-sidebar/useProjectSidebar'
 import { RunTasksDialog } from '../components/run-tasks/RunTasksDialog'
+import { useComponentGapFlush } from '../hooks/useComponentGapFlush'
 import { useProjectContextMenuProps } from '../hooks/useProjectContextMenuProps'
 import { useScrollableContentCapture } from '../hooks/useScrollableContentCapture'
 import { formatStructuredBlockKind as formatStructuredBlockKindLabel, formatTranscriptSourceType, useI18n, useLocale } from '../i18n'
@@ -177,6 +179,7 @@ export function TranscriptPage() {
   // 内置浏览器面板（Ctrl+B）：面板本体挂在 App 壳层，本页只提供右侧第三列槽位。
   const { docked: browserPanelDocked, dockWidth: browserPanelDockWidth, slotRef: browserPanelDockSlotRef } = useBrowserPanelDockSlot({ enabled: canDockBrowserPanel })
   const { collapsed: isTranscriptListCollapsed, setCollapsed: setIsTranscriptListCollapsed, width: transcriptListWidth, isResizing: isTranscriptListResizing, railWidth, startResize } = useProjectSidebar({ pane: 'transcript', defaultWidth: TRANSCRIPT_LIST_DEFAULT_WIDTH, minWidth: 220, maxWidth: 520, minRestWidth: 420 })
+  const isFlushLayout = useComponentGapFlush()
   // 代码查看列：与左栏同源的折叠/拖宽能力，未持久化时默认 520px。
   const {
     collapsed: isReferenceColumnCollapsed,
@@ -716,7 +719,7 @@ export function TranscriptPage() {
   /** 拖拽时重建整条模板：主内容恒为 1fr，代码查看/浏览器两列跟在后面。 */
   const buildGridTemplate = (listTrack: string, referenceTrack: string) => `${listTrack} minmax(0,1fr)${referenceTrack}${browserPanelTrack}`
   const readGridTracks = (grid: HTMLElement) => window.getComputedStyle(grid).gridTemplateColumns.split(' ')
-  const startTranscriptResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+  const startTranscriptResize = (event: React.PointerEvent<HTMLElement>) => {
     const grid = transcriptGridRef.current
     if (!grid) return
     startResize(event, {
@@ -730,7 +733,7 @@ export function TranscriptPage() {
       },
     })
   }
-  const startReferenceColumnResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+  const startReferenceColumnResize = (event: React.PointerEvent<HTMLElement>) => {
     const grid = transcriptGridRef.current
     if (!grid) return
     startReferenceResize(event, {
@@ -766,8 +769,8 @@ export function TranscriptPage() {
         setMenuPos({ x: event.clientX, y: event.clientY })
       }}
     >
-      <div className="min-h-0 flex-1 overflow-x-hidden px-6 pb-6 pt-3 sm:px-8">
-        <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3">
+      <div className="min-h-0 flex-1 overflow-x-hidden">
+        <div className="project-flush flex h-full min-h-0 w-full min-w-0 flex-col">
           <TranscriptPageHeader
             project={project}
             navigateToPane={(pane) => navigate(`/project/${projectId}/${pane}`)}
@@ -789,7 +792,7 @@ export function TranscriptPage() {
             isActive={isActive}
           />
 
-          <div ref={transcriptGridRef} className="grid min-h-0 flex-1 gap-[var(--component-gap)] min-[1080px]:grid-cols-[280px_minmax(0,1fr)]" style={transcriptLayoutGridStyle}>
+          <div ref={transcriptGridRef} className={`grid min-h-0 flex-1 gap-[var(--component-gap)] min-[1080px]:grid-cols-[280px_minmax(0,1fr)] ${isFlushLayout ? 'is-flush is-flush-gap' : ''}`} style={transcriptLayoutGridStyle}>
             {!isNarrowViewport && isTranscriptListCollapsed && (
               <CollapsedSidebarRail expandLabel={t('transcript.expandListSidebar')} onExpand={() => setIsTranscriptListCollapsed(false)}>
                 <SidebarRailItem label={t('transcript.listTitle')} active={listCardAnchor !== null} onClick={toggleListCard}>
@@ -813,6 +816,7 @@ export function TranscriptPage() {
             {showTranscriptListSidebar && (
               <div className="relative flex h-full min-h-0">
                 <TranscriptListSidebar
+                  className="project-flush-side"
                   listStatus={listStatus}
                   summaries={summaries}
                   resolvedActiveTranscriptId={resolvedActiveTranscriptId}
@@ -834,18 +838,23 @@ export function TranscriptPage() {
                   }}
                   t={t}
                 />
-                {!isNarrowViewport && (
-                  <SidebarRailButton
-                    side="left"
-                    collapsed={false}
-                    onClick={() => setIsTranscriptListCollapsed(true)}
-                    onLongPress={startTranscriptResize}
-                    resizing={isTranscriptListResizing}
-                    longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
-                    className="absolute -right-4 top-1/2 z-20 -translate-y-1/2"
-                    ariaLabel={t('transcript.collapseListSidebar')}
-                  />
-                )}
+                {!isNarrowViewport &&
+                  (isFlushLayout ? (
+                    <div className="absolute inset-y-0 right-0 z-20 flex">
+                      <SidebarEdgeDivider isResizing={isTranscriptListResizing} onToggleCollapsed={() => setIsTranscriptListCollapsed(true)} onStartResize={startTranscriptResize} />
+                    </div>
+                  ) : (
+                    <SidebarRailButton
+                      side="left"
+                      collapsed={false}
+                      onClick={() => setIsTranscriptListCollapsed(true)}
+                      onLongPress={startTranscriptResize}
+                      resizing={isTranscriptListResizing}
+                      longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                      className="absolute -right-5 top-1/2 z-20 -translate-y-1/2"
+                      ariaLabel={t('transcript.collapseListSidebar')}
+                    />
+                  ))}
               </div>
             )}
 
@@ -870,17 +879,23 @@ export function TranscriptPage() {
             />
             {referenceColumnVisible && visibleReference && (
               <div className="relative flex h-full min-h-0">
-                <SidebarRailButton
-                  side="right"
-                  collapsed={false}
-                  onClick={() => setIsReferenceColumnCollapsed(true)}
-                  onLongPress={startReferenceColumnResize}
-                  resizing={isReferenceColumnResizing}
-                  longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
-                  className="absolute -left-4 top-1/2 z-20 -translate-y-1/2"
-                  ariaLabel={t('referenceDrawer.collapseColumn')}
-                />
-                <TranscriptReferencePanel projectId={project.id} projectPath={project.path} projectName={projectDisplayName(project)} reference={visibleReference} currentCodeSession={project.codeSession} onClose={closeReferenceView} onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace} />
+                {isFlushLayout ? (
+                  <div className="absolute inset-y-0 left-0 z-20 flex">
+                    <SidebarEdgeDivider isResizing={isReferenceColumnResizing} onToggleCollapsed={() => setIsReferenceColumnCollapsed(true)} onStartResize={startReferenceColumnResize} />
+                  </div>
+                ) : (
+                  <SidebarRailButton
+                    side="right"
+                    collapsed={false}
+                    onClick={() => setIsReferenceColumnCollapsed(true)}
+                    onLongPress={startReferenceColumnResize}
+                    resizing={isReferenceColumnResizing}
+                    longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                    className="absolute -left-5 top-1/2 z-20 -translate-y-1/2"
+                    ariaLabel={t('referenceDrawer.collapseColumn')}
+                  />
+                )}
+                <TranscriptReferencePanel projectId={project.id} projectPath={project.path} projectName={projectDisplayName(project)} reference={visibleReference} onClose={closeReferenceView} onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace} />
               </div>
             )}
             {referenceRailVisible && visibleReference && (
@@ -970,7 +985,7 @@ export function TranscriptPage() {
           }}
           onClose={() => setReferenceCardAnchor(null)}
         >
-          <TranscriptReferencePanel variant="card" projectId={project.id} projectPath={project.path} projectName={projectDisplayName(project)} reference={visibleReference} currentCodeSession={project.codeSession} onClose={closeReferenceView} onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace} />
+          <TranscriptReferencePanel variant="card" projectId={project.id} projectPath={project.path} projectName={projectDisplayName(project)} reference={visibleReference} onClose={closeReferenceView} onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace} />
         </CollapsedSidebarCard>
       )}
 
@@ -978,7 +993,7 @@ export function TranscriptPage() {
       {visibleReference && !referenceColumnSupported
         ? createPortal(
             <div className="fixed inset-y-3 right-3 z-[80] flex w-[min(600px,calc(100vw-1.5rem))] overflow-hidden rounded-[24px] border border-[color:var(--color-border)] bg-[color:var(--color-popover)]/96 shadow-[var(--shadow-popover)] backdrop-blur-[18px]">
-              <TranscriptReferencePanel variant="card" projectId={project.id} projectPath={project.path} projectName={projectDisplayName(project)} reference={visibleReference} currentCodeSession={project.codeSession} onClose={closeReferenceView} onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace} />
+              <TranscriptReferencePanel variant="card" projectId={project.id} projectPath={project.path} projectName={projectDisplayName(project)} reference={visibleReference} onClose={closeReferenceView} onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace} />
             </div>,
             document.body,
           )

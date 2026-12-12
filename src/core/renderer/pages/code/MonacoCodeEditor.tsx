@@ -6,13 +6,13 @@ import { getMonacoOverflowWidgetsContainer, installMonacoFindWidgetHoverGuard, t
 import { monacoLineHeightForFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
 import { loadMonacoEditorModule } from '../../lib/monacoPreload'
 import type { RunAction } from '../../lib/runActions/types'
-import { collectRelativeImportBindings, resolveRelativeImportDefinition, type RelativeImportBinding } from './code.definitionFallback'
+import { ensureTextmateForLanguage, syncTextmateTheme } from '../../lib/textmate/textmate.monaco'
+import { collectRelativeImportBindings, type RelativeImportBinding, resolveRelativeImportDefinition } from './code.definitionFallback'
 import { extractRelativeImportRanges, resolveFilePathFromModelUri, resolveImportCandidatePaths, resolveImportTarget } from './code.importLink'
 import { MonacoCodeEditorFindBar } from './MonacoCodeEditorFindBar'
 import { MonacoEditorContextMenu } from './MonacoEditorContextMenu'
 import { acquireMonacoModelCacheKey, createMonacoModelUri, getMonacoViewState, getOrCreateMonacoModel, releaseMonacoModelCacheKey, saveMonacoViewState, toMonacoModelCacheKey } from './monacoModelCache'
 import { TranscriptReferenceHoverCard } from './TranscriptReferenceHoverCard'
-import { ensureTextmateForLanguage, syncTextmateTheme } from './textmate.monaco'
 import { useMonacoRunCodeLens } from './useMonacoRunCodeLens'
 import { useMonacoSearchWidget } from './useMonacoSearchWidget'
 import { useMonacoTranscriptGutter } from './useMonacoTranscriptGutter'
@@ -80,7 +80,8 @@ const EMPTY_TRANSCRIPT_FILE_REFERENCES: TranscriptFileReference[] = []
 const REVEAL_HIGHLIGHT_DURATION_MS = 2200
 
 // Languages with built-in Monaco formatters (json/css/html/ts 及变体)。
-const FORMATTABLE_LANGUAGES = new Set(['json', 'jsonc', 'json5', 'css', 'scss', 'less', 'html', 'handlebars', 'razor', 'typescript', 'javascript'])
+// jsonc / json5 走独立语言 id 承载注释语法，但 Monaco 的 JSON 格式器只注册在 json 上，不能列入。
+const FORMATTABLE_LANGUAGES = new Set(['json', 'css', 'scss', 'less', 'html', 'handlebars', 'razor', 'typescript', 'javascript', 'typescriptreact', 'javascriptreact'])
 
 const CODE_OPEN_SCHEME = 'codeopen'
 
@@ -156,7 +157,7 @@ function ensureImportLinkSupport(monaco: typeof import('monaco-editor')): void {
 
 // Ctrl+点击定义的回退：内置 TS worker 只认识已创建 Model 的文件，冷文件跨文件定义无法解析。
 // 这里不引入全量语言服务，仅对「相对路径 import 的本地标识符」解析目标文件并文本定位声明行。
-const DEFINITION_FALLBACK_LANGUAGES = ['typescript', 'javascript']
+const DEFINITION_FALLBACK_LANGUAGES = ['typescript', 'javascript', 'typescriptreact', 'javascriptreact']
 
 let definitionFallbackSupportInstalled = false
 let activeDefinitionProjectPath: string | null = null

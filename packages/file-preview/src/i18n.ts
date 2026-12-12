@@ -35,6 +35,7 @@ const DEFAULT_MESSAGES: Record<string, string> = {
   'filePreview.zoomOut': '缩小',
   'filePreview.zoomReset': '复位',
   'filePreview.sourceEmpty': '这个文件是空的。',
+  'filePreview.fontSize': '字号 {percent}%',
   'codeMarkdown.rendering': '正在渲染图表…',
   'codeMarkdown.unknownRenderError': '图表渲染失败。',
   'codeMarkdown.mermaidContextExpand': '查看大图',

@@ -86,9 +86,9 @@ export function toSavedProjects(projects: ProjectInfo[]): Array<{
   folderId?: string
   tagIds: string[]
   lastCodeFile?: string
-  lastMarkdownPreviewMode?: 'edit' | 'preview' | 'split'
   codeFileDrawerState?: ProjectInfo['codeFileDrawerState']
   codeSession?: ProjectInfo['codeSession']
+  codeFileExclusions?: ProjectInfo['codeFileExclusions']
   terminalDock?: ProjectInfo['terminalDock']
 }> {
   return projects.map((p) => ({
@@ -108,9 +108,9 @@ export function toSavedProjects(projects: ProjectInfo[]): Array<{
     folderId: p.folderId,
     tagIds: p.tagIds ?? [],
     lastCodeFile: p.lastCodeFile,
-    lastMarkdownPreviewMode: p.lastMarkdownPreviewMode,
     codeFileDrawerState: p.codeFileDrawerState,
     codeSession: p.codeSession,
+    codeFileExclusions: p.codeFileExclusions,
     terminalDock: p.terminalDock,
   }))
 }
@@ -132,9 +132,9 @@ export function toRemovedProjectSnapshot(project: ProjectInfo): RemovedProjectSn
     folderId: project.folderId,
     tagIds: project.tagIds ?? [],
     lastCodeFile: project.lastCodeFile,
-    lastMarkdownPreviewMode: project.lastMarkdownPreviewMode,
     codeFileDrawerState: project.codeFileDrawerState,
     codeSession: project.codeSession,
+    codeFileExclusions: project.codeFileExclusions,
     terminalDock: project.terminalDock,
     removedAt: Date.now(),
   }
@@ -158,9 +158,9 @@ export function applySavedProjectSnapshot(
     folderId?: string
     tagIds?: string[]
     lastCodeFile?: string
-    lastMarkdownPreviewMode?: 'edit' | 'preview' | 'split'
     codeFileDrawerState?: ProjectInfo['codeFileDrawerState']
     codeSession?: ProjectInfo['codeSession']
+    codeFileExclusions?: ProjectInfo['codeFileExclusions']
     terminalDock?: ProjectInfo['terminalDock']
   },
 ): ProjectInfo {
@@ -181,9 +181,9 @@ export function applySavedProjectSnapshot(
   if (hasSavedField('folderId')) project.folderId = saved.folderId
   if (hasSavedField('tagIds')) project.tagIds = saved.tagIds ?? []
   if (hasSavedField('lastCodeFile')) project.lastCodeFile = saved.lastCodeFile
-  if (hasSavedField('lastMarkdownPreviewMode')) project.lastMarkdownPreviewMode = saved.lastMarkdownPreviewMode
   if (hasSavedField('codeFileDrawerState')) project.codeFileDrawerState = saved.codeFileDrawerState
   if (hasSavedField('codeSession')) project.codeSession = saved.codeSession
+  if (hasSavedField('codeFileExclusions')) project.codeFileExclusions = saved.codeFileExclusions
   if (hasSavedField('terminalDock')) project.terminalDock = saved.terminalDock
   return project
 }

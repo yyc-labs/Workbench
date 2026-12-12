@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Button } from '../../../components/ui/button'
+import { SidebarRailButton } from '../../../components/project-sidebar/SidebarRailButton'
 import { Tooltip } from '../../../components/ui/tooltip'
 import { useI18n } from '../../../i18n'
 
@@ -34,9 +34,5 @@ export function LearningSidebarRailButton({ side, collapsed, onClick, className 
     )
   }
 
-  return (
-    <Button type="button" variant="outline" size="icon" className={`h-8 w-8 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-card)]/96 shadow-[0_8px_20px_rgba(15,23,42,0.10)] backdrop-blur-md ${className}`} onClick={onClick} aria-label={label} title={label}>
-      <Icon className="h-3.5 w-3.5" />
-    </Button>
-  )
+  return <SidebarRailButton side={side} collapsed={false} onClick={onClick} className={className} ariaLabel={label} />
 }

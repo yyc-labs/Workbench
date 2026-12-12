@@ -35,6 +35,8 @@ export function TextSelectionContextMenuHost() {
       rightPressRef.current = event.button === 2 ? { x: event.clientX, y: event.clientY } : null
     }
     const handleContextMenu = (event: MouseEvent) => {
+      // Ctrl/Cmd + 右键是开合侧栏的手势键，不弹文字卡片。
+      if (event.ctrlKey || event.metaKey) return
       const press = rightPressRef.current
       rightPressRef.current = null
       // 键盘唤起（ContextMenu 键 / Shift+F10）没有按下轨迹，clientX/Y 也是 0。

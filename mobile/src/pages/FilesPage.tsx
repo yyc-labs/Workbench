@@ -3,9 +3,12 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { extensionOf, FilePreviewPanel, FilePreviewProvider, type PreviewFile } from 'workbench-file-preview'
 import { FileBrowserList } from '../components/FileBrowserList'
 import { ArrowLeftIcon, CloseIcon, RefreshIcon, SearchIcon } from '../components/icons'
+import { MarkdownTocLayer } from '../components/MarkdownTocLayer'
 import { pushBackOverlay } from '../lib/backOverlays'
 import { buildFileCrumbs, groupFileEntries, readLastDirectory, readShowHiddenPreference, writeLastDirectory, writeShowHiddenPreference } from '../lib/fileTreeEntries'
 import { useFilePreviewServices } from '../lib/filePreviewHost'
+import { usePreviewFontSize } from '../lib/previewFontSize'
+import { useMarkdownToc } from '../lib/useMarkdownToc'
 import { type CachedFileContent, type CachedFileDir, type CachedFileEntry, type CachedFilesProject, emptyFilesProject } from '../services/local-store/types'
 import { RemoteCallError } from '../services/remote-client/client'
 import { getLocalStoreInstance, getRemoteClientInstance, useAppStore } from '../state/appStore'
@@ -281,6 +284,8 @@ export function FilesPage() {
   }, [navigate, projectId, requestedPath])
 
   const previewServices = useFilePreviewServices({ client, projectId, offline, readCachedText, writeCachedText, onOpenFile: openPreview })
+  const [previewFontSize, setPreviewFontSize] = usePreviewFontSize()
+  const toc = useMarkdownToc()
 
   /**
    * 预览文件的类型由扩展名判定（远程列表只给 file/directory）：
@@ -436,8 +441,9 @@ export function FilesPage() {
         <div className="file-preview-sheet file-preview-sheet--panel">
           <FilePreviewProvider services={previewServices}>
             {/* key 带上 rev：外部改动后整块重挂载，避免旧内容与新内容混在同一个滚动容器里。 */}
-            <FilePreviewPanel key={`${previewFile.path}:${previewRev}`} file={previewFile} onClose={closePreview} />
+            <FilePreviewPanel key={`${previewFile.path}:${previewRev}`} file={previewFile} fontSize={previewFontSize} onFontSizeChange={setPreviewFontSize} onClose={closePreview} headerActions={toc.headerAction} onMarkdownContextChange={toc.setContext} />
           </FilePreviewProvider>
+          <MarkdownTocLayer toc={toc} />
         </div>
       ) : null}
     </div>

@@ -1,4 +1,9 @@
-import { type LocalAgentRunSummary, type LocalAgentThreadSummary, localAgentThreadArchiveKey } from './types'
+import { type LocalAgentRunStatus, type LocalAgentRunSummary, type LocalAgentThreadSummary, localAgentThreadArchiveKey } from './types'
+
+/** 「会话正被 Agent 使用」的运行状态：排队、运行中、等审批、重连都算占用。 */
+export function isLocalAgentRunBusy(status: LocalAgentRunStatus): boolean {
+  return status === 'queued' || status === 'running' || status === 'waiting-approval' || status === 'retrying'
+}
 
 /** 线程内最后一次 update_plan 即「当前计划」；中间的快照只是过程记录。 */
 export function latestLocalAgentPlan(messages: Array<{ role: string; tool?: { name: string; plan?: import('./types').LocalAgentPlanItem[] } | null }>): import('./types').LocalAgentPlanItem[] | null {

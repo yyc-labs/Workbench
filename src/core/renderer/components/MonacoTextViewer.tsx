@@ -1,11 +1,12 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { IDisposable, editor as MonacoEditor } from 'monaco-editor'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { useEffectiveTheme } from '../hooks/useEffectiveTheme'
 import { useMonacoEditorFontSize } from '../hooks/useMonacoEditorFontSize'
 import { MONO_FONT_STACK } from '../lib/fonts'
-import { installMonacoFindWidgetHoverGuard, getMonacoOverflowWidgetsContainer, syncMonacoOverflowWidgetsTheme, type MonacoThemeName } from '../lib/monacoEnvironment'
+import { getMonacoOverflowWidgetsContainer, installMonacoFindWidgetHoverGuard, type MonacoThemeName, syncMonacoOverflowWidgetsTheme } from '../lib/monacoEnvironment'
 import { monacoLineHeightForFontSize } from '../lib/monacoFontPreference'
 import { loadMonacoEditorModule } from '../lib/monacoPreload'
+import { ensureTextmateForLanguage, syncTextmateTheme } from '../lib/textmate/textmate.monaco'
 
 export type MonacoTextViewerHiddenLineRange = {
   startLineNumber: number
@@ -27,6 +28,8 @@ type MonacoTextViewerProps = {
   padding?: { top: number; bottom: number }
   stickyScroll?: boolean
   focusOnReveal?: boolean
+  /** 关掉 Monaco 自带右键菜单，让宿主接管 contextmenu（例如自定义字号菜单）。 */
+  disableContextMenu?: boolean
   contentWidget?: MonacoTextViewerContentWidget | null
   hiddenLineRanges?: MonacoTextViewerHiddenLineRange[]
 }
@@ -50,6 +53,8 @@ export interface MonacoTextViewerHandle {
   revealPosition: (lineNumber: number, column?: number, topLineOffset?: number) => void
   highlightLine: (lineNumber: number) => void
   highlightRange: (startLineNumber: number, endLineNumber?: number) => void
+  /** 目标行单次扫光（约 1s），用于引用定位提示；不替代 highlightRange 的常驻高亮。 */
+  flashLine: (lineNumber: number) => void
   openFindWidget: () => void
 }
 
@@ -71,7 +76,25 @@ function createMonacoModelUri(modelNamespace: string, filePath: string): string 
 }
 
 export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextViewerProps>(function MonacoTextViewer(
-  { value, filePath, language, readOnly, modelNamespace, onChange, onSave, prepareMonaco, fontFamily = MONO_FONT_STACK, fontSize: fontSizeOverride, lineHeight: lineHeightOverride, padding = { top: 10, bottom: 10 }, stickyScroll = false, focusOnReveal = true, contentWidget = null, hiddenLineRanges = [] },
+  {
+    value,
+    filePath,
+    language,
+    readOnly,
+    modelNamespace,
+    onChange,
+    onSave,
+    prepareMonaco,
+    fontFamily = MONO_FONT_STACK,
+    fontSize: fontSizeOverride,
+    lineHeight: lineHeightOverride,
+    padding = { top: 10, bottom: 10 },
+    stickyScroll = false,
+    focusOnReveal = true,
+    disableContextMenu = false,
+    contentWidget = null,
+    hiddenLineRanges = [],
+  },
   ref,
 ) {
   // 与 diff 编辑器同源：调用方不指定字号时跟随「编辑器字号」偏好，避免抽屉与对比视图两套尺寸。
@@ -86,13 +109,17 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
     syncGuard: false,
     subscription: null as IDisposable | null,
     highlightDecorations: [] as string[],
+    sweepDecorations: [] as string[],
+    sweepTimer: null as number | null,
     pendingRevealPosition: null as { lineNumber: number; column: number; topLineOffset?: number } | null,
     pendingHighlightLine: null as number | null,
     pendingHighlightRange: null as { startLineNumber: number; endLineNumber: number } | null,
+    pendingFlashLine: null as number | null,
     contentWidget: null as MonacoEditor.IContentWidget | null,
   })
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
+  const disableContextMenuRef = useRef(disableContextMenu)
   const prepareMonacoRef = useRef(prepareMonaco)
   const contentWidgetRef = useRef(contentWidget)
   const latestPropsRef = useRef({
@@ -235,6 +262,35 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
     return true
   }
 
+  /** 目标行单次扫光：重建 decoration 才能重播动画；结束后移除，常驻高亮由 highlightRange 负责。 */
+  const flashLineInEditor = (lineNumber: number): boolean => {
+    const runtime = editorRuntimeRef.current
+    const editor = runtime.editor
+    const model = runtime.model
+    const monaco = runtime.monaco
+    if (!editor || !model || !monaco) return false
+
+    const safeLine = Math.min(Math.max(1, Math.floor(lineNumber)), model.getLineCount())
+    if (runtime.sweepTimer != null) {
+      window.clearTimeout(runtime.sweepTimer)
+      runtime.sweepTimer = null
+    }
+    runtime.sweepDecorations = editor.deltaDecorations(runtime.sweepDecorations, [
+      {
+        range: new monaco.Range(safeLine, 1, safeLine, model.getLineMaxColumn(safeLine)),
+        options: {
+          isWholeLine: true,
+          className: 'monaco-text-viewer-sweep-line',
+        },
+      },
+    ])
+    runtime.sweepTimer = window.setTimeout(() => {
+      runtime.sweepTimer = null
+      runtime.sweepDecorations = editor.deltaDecorations(runtime.sweepDecorations, [])
+    }, 1000)
+    return true
+  }
+
   const flushPendingEditorActions = (): void => {
     const runtime = editorRuntimeRef.current
 
@@ -257,6 +313,12 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
         runtime.pendingHighlightRange = null
       }
     }
+
+    if (runtime.pendingFlashLine != null) {
+      if (flashLineInEditor(runtime.pendingFlashLine)) {
+        runtime.pendingFlashLine = null
+      }
+    }
   }
 
   useImperativeHandle(
@@ -273,6 +335,10 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
       highlightRange: (startLineNumber: number, endLineNumber = startLineNumber) => {
         if (highlightRangeInEditor(startLineNumber, endLineNumber)) return
         editorRuntimeRef.current.pendingHighlightRange = { startLineNumber, endLineNumber }
+      },
+      flashLine: (lineNumber: number) => {
+        if (flashLineInEditor(lineNumber)) return
+        editorRuntimeRef.current.pendingFlashLine = lineNumber
       },
       openFindWidget: () => {
         const editor = editorRuntimeRef.current.editor
@@ -291,6 +357,11 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
   useEffect(() => {
     onSaveRef.current = onSave
   }, [onSave])
+
+  useEffect(() => {
+    disableContextMenuRef.current = disableContextMenu
+    editorRuntimeRef.current.editor?.updateOptions({ contextmenu: !disableContextMenu })
+  }, [disableContextMenu])
 
   useEffect(() => {
     prepareMonacoRef.current = prepareMonaco
@@ -325,6 +396,11 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
 
       const initialProps = latestPropsRef.current
       const effectiveLanguage = initialProps.language || 'plaintext'
+      // 与代码页编辑器同源：只读面板也要走 TextMate，否则同一文件在两处高亮不一致。
+      await syncTextmateTheme(monaco, theme)
+      await ensureTextmateForLanguage(monaco, effectiveLanguage)
+      if (disposed) return
+
       const model = monaco.editor.createModel(initialProps.value, effectiveLanguage, monaco.Uri.parse(createMonacoModelUri(modelNamespace, initialProps.filePath)))
       const editor = monaco.editor.create(container, {
         model,
@@ -342,6 +418,7 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
         theme,
         readOnly: initialProps.readOnly,
         stickyScroll: { enabled: initialProps.stickyScroll },
+        contextmenu: !disableContextMenuRef.current,
       })
       syncMonacoOverflowWidgetsTheme(theme)
 
@@ -385,6 +462,10 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
       removeHoverGuard()
       if (editorRuntimeRef.current.editor) {
         editorRuntimeRef.current.editor.deltaDecorations(editorRuntimeRef.current.highlightDecorations, [])
+        editorRuntimeRef.current.editor.deltaDecorations(editorRuntimeRef.current.sweepDecorations, [])
+      }
+      if (editorRuntimeRef.current.sweepTimer != null) {
+        window.clearTimeout(editorRuntimeRef.current.sweepTimer)
       }
       editorRuntimeRef.current.subscription?.dispose()
       if (editorRuntimeRef.current.contentWidget) {
@@ -397,9 +478,12 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
       editorRuntimeRef.current.monaco = null
       editorRuntimeRef.current.subscription = null
       editorRuntimeRef.current.highlightDecorations = []
+      editorRuntimeRef.current.sweepDecorations = []
+      editorRuntimeRef.current.sweepTimer = null
       editorRuntimeRef.current.pendingRevealPosition = null
       editorRuntimeRef.current.pendingHighlightLine = null
       editorRuntimeRef.current.pendingHighlightRange = null
+      editorRuntimeRef.current.pendingFlashLine = null
       editorRuntimeRef.current.contentWidget = null
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -409,6 +493,7 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
     if (!runtime.monaco) return
     runtime.monaco.editor.setTheme(theme)
     syncMonacoOverflowWidgetsTheme(theme)
+    void syncTextmateTheme(runtime.monaco, theme)
   }, [theme])
 
   useEffect(() => {
@@ -438,6 +523,7 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
     if (!model || !monaco) return
     const nextLanguage = language || 'plaintext'
     if (model.getLanguageId() !== nextLanguage) {
+      void ensureTextmateForLanguage(monaco, nextLanguage)
       monaco.editor.setModelLanguage(model, nextLanguage)
     }
   }, [language])

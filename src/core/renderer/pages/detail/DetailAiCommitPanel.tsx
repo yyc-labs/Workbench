@@ -3,9 +3,11 @@ import { type Dispatch, type MutableRefObject, type MouseEvent as ReactMouseEven
 import type { AiCommitUndoState } from '../../../shared/types'
 import { CollapsedSidebarCard } from '../../components/project-sidebar/CollapsedSidebarCard'
 import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
+import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { toast } from '../../components/ui/toast'
+import { useComponentGapFlush } from '../../hooks/useComponentGapFlush'
 import { useI18n } from '../../i18n'
 import { DetailAiCommitActionRow } from './DetailAiCommitActionRow'
 import { DetailAiCommitBranchCommitCard } from './DetailAiCommitBranchCommitCard'
@@ -144,13 +146,14 @@ function DetailAiCommitPanel({
   const diffContentRef = useRef<DetailGitDiffContentHandle | null>(null)
   const commitTreeColRef = useRef<HTMLDivElement | null>(null)
   const { collapsed: isCommitTreeCollapsed, setCollapsed: setIsCommitTreeCollapsed, width: commitTreeWidth, isResizing: isCommitTreeResizing, railWidth, startResize } = useProjectSidebar({ pane: 'aicommit', defaultWidth: 300, minWidth: 240, maxWidth: 520, minRestWidth: 700 })
+  const isFlushLayout = useComponentGapFlush()
   // 折叠轨卡片锚点：变更文件树收起后由轨道按钮唤出（内容与展开态同源）。
   const [commitTreeCardAnchor, setCommitTreeCardAnchor] = useState<HTMLElement | null>(null)
   const toggleCommitTreeCard = (event: ReactMouseEvent<HTMLButtonElement>) => {
     const anchor = event.currentTarget
     setCommitTreeCardAnchor((current) => (current === anchor ? null : anchor))
   }
-  const startCommitTreeResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+  const startCommitTreeResize = (event: React.PointerEvent<HTMLElement>) => {
     const el = commitTreeColRef.current
     if (!el) return
     startResize(event, {
@@ -989,11 +992,11 @@ function DetailAiCommitPanel({
           </div>
         </CollapsedSidebarCard>
       )}
-      <div className="relative flex h-full min-h-0 min-w-0 flex-col" style={{ contain: 'layout paint', isolation: 'isolate' }}>
+      <div className={`project-flush relative flex h-full min-h-0 min-w-0 flex-col${isFlushLayout ? ' is-flush' : ''}`} style={{ contain: 'layout paint', isolation: 'isolate' }}>
         <div className="flex h-full min-h-0 flex-col gap-[var(--component-gap)]">
-          <section className="flex min-h-0 flex-1 gap-[var(--component-gap)] overflow-hidden">
+          <section className={`flex min-h-0 flex-1 gap-[var(--component-gap)] overflow-hidden${isFlushLayout ? ' is-flush-gap' : ''}`}>
             {isCommitTreeCollapsed ? (
-              <CollapsedSidebarRail className="w-[72px] shrink-0" expandLabel={t('common.sidebar.expand')} onExpand={() => setIsCommitTreeCollapsed(false)} visible={activePane === 'aicommit'}>
+              <CollapsedSidebarRail className="w-10 shrink-0" expandLabel={t('common.sidebar.expand')} onExpand={() => setIsCommitTreeCollapsed(false)} visible={activePane === 'aicommit'}>
                 <SidebarRailItem label={t('detail.workingTreeTitle')} active={commitTreeCardAnchor !== null} onClick={toggleCommitTreeCard}>
                   <Files className="h-3.5 w-3.5" strokeWidth={1.8} />
                 </SidebarRailItem>
@@ -1031,16 +1034,22 @@ function DetailAiCommitPanel({
                   repoRoot={gitSnapshot?.repoRoot ?? ''}
                   stagingFilePath={stagingFilePath}
                 />
-                <SidebarRailButton
-                  side="left"
-                  collapsed={false}
-                  onClick={() => setIsCommitTreeCollapsed(true)}
-                  onLongPress={startCommitTreeResize}
-                  resizing={isCommitTreeResizing}
-                  longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
-                  className="absolute -right-3.5 top-1/2 z-20 -translate-y-1/2"
-                  ariaLabel={t('common.sidebar.collapse')}
-                />
+                {isFlushLayout ? (
+                  <div className="absolute inset-y-0 right-0 z-20 flex">
+                    <SidebarEdgeDivider isResizing={isCommitTreeResizing} onToggleCollapsed={() => setIsCommitTreeCollapsed(true)} onStartResize={startCommitTreeResize} />
+                  </div>
+                ) : (
+                  <SidebarRailButton
+                    side="left"
+                    collapsed={false}
+                    onClick={() => setIsCommitTreeCollapsed(true)}
+                    onLongPress={startCommitTreeResize}
+                    resizing={isCommitTreeResizing}
+                    longPressMs={PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS}
+                    className="absolute -right-5 top-1/2 z-20 -translate-y-1/2"
+                    ariaLabel={t('common.sidebar.collapse')}
+                  />
+                )}
               </div>
             )}
 
@@ -1117,7 +1126,7 @@ function DetailAiCommitPanel({
                   setExpandedCommitHashes={setExpandedCommitHashes}
                   showCommitHistoryLoading={showCommitHistoryLoading}
                 />
-                <div className="flex h-full min-h-0 w-[min(340px,27%)] min-w-[280px] shrink-0 flex-col gap-3 overflow-y-auto pb-1">
+                <div className={`project-flush-side project-flush-divide flex h-full min-h-0 w-[min(340px,27%)] min-w-[280px] shrink-0 flex-col gap-3 overflow-y-auto pb-1${isFlushLayout ? ' is-flush-gap' : ''}`}>
                   {projectConfigCard}
                   {branchCommitCard}
                   {stashCard}

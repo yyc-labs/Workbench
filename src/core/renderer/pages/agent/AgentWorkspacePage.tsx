@@ -15,16 +15,18 @@ import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ProjectHeaderActions } from '../../components/ProjectHeaderActions'
 import { ProjectPageShell, useProjectHeaderCollapsed } from '../../components/ProjectPageShell'
 import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
-import { ProjectRunTasksDialog } from '../../components/run-tasks/ProjectRunTasksDialog'
 import { SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { PROJECT_SIDEBAR_RAIL_WIDTH, readProjectSidebarCollapsed } from '../../components/project-sidebar/useProjectSidebar'
+import { ProjectRunTasksDialog } from '../../components/run-tasks/ProjectRunTasksDialog'
 import { Input } from '../../components/ui/input'
 import type { SelectOption } from '../../components/ui/select'
 import { toast } from '../../components/ui/toast'
+import { selectThreadBrowserTabs, useAgentBrowserStatus } from '../../hooks/useAgentBrowserStatus'
 import { agentComposerDraftKey, useAgentComposerDraft } from '../../hooks/useAgentDraft'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useI18n } from '../../i18n'
 import { AGENT_DEMO_ENTRY_VISIBLE, AGENT_DEMO_QUEUE_KEY, DEMO_QUEUE_PROJECT_ID, DEMO_THREAD_ID, isDemoApproval } from '../../lib/agentDemo'
+import { AGENT_QUEUE_INJECT_UNCONFIRMED, isAgentQueueItemPendingDelivery, resolveAgentQueueSteerState } from '../../lib/agentSendQueueState'
 import { appendAnnotationsToContextNote, BROWSER_CONTEXT_NOTES_EVENT, browserTabIdFromContextNote, browserUrlFromContextNote, consumePendingContextNotes, readBrowserContextNotes } from '../../lib/browserAnnotationContext'
 import { AGENT_RAIL_OPEN_BROWSER_EVENT, openBrowserInAgentRail } from '../../lib/browserPanelEvents'
 import { browserPanelTabGroup } from '../../lib/browserPanelModel'
@@ -38,7 +40,6 @@ import { AgentsWorkspaceSidebar } from '../agents/AgentsWorkspaceSidebar'
 import { isOpenRequirementStatus } from '../requirements/requirementPage.utils'
 import { SessionProjectContextMenu, type SessionProjectContextTarget } from '../sessions/SessionProjectContextMenu'
 import type { AgentApprovalPreset } from './AgentApprovalMode'
-import { joinAgentQueue, splitQueueByThread } from './agentQueue'
 import { AgentBrowserPill } from './AgentBrowserPill'
 import { AgentCapabilitiesDialog } from './AgentCapabilitiesDialog'
 import { AgentChangesDialog } from './AgentChangesDialog'
@@ -54,7 +55,6 @@ import { AgentRightRail, renderAgentRightRailCollapsedItems } from './AgentRight
 import { AgentRunHeader } from './AgentRunHeader'
 import { AgentRunStatsDialog } from './AgentRunStatsDialog'
 import { AgentSendQueue } from './AgentSendQueue'
-import { AGENT_QUEUE_INJECT_UNCONFIRMED, isAgentQueueItemPendingDelivery, resolveAgentQueueSteerState } from '../../lib/agentSendQueueState'
 import { AgentSettingsPane } from './AgentSettingsPane'
 import { AgentStatusPill } from './AgentStatusPill'
 import { AgentThreadContextMenu } from './AgentThreadContextMenu'
@@ -64,8 +64,8 @@ import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
 import { computeThreadSpend, createLocalAgentPricingResolver, formatSpendEstimate } from './agent.spend'
 import { appendEchoMessage, buildPendingEchoDetail, EMPTY_COMMAND_SUGGESTIONS, EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
 import { clearStoredGlobalThread, clearStoredProjectThreadId, readStoredGlobalThread, readStoredProjectThreadId, writeStoredGlobalThread, writeStoredProjectThreadId } from './agentActiveThreadStorage'
+import { joinAgentQueue, splitQueueByThread } from './agentQueue'
 import { useAgentRightRailTab } from './agentRailTab'
-import { selectThreadBrowserTabs, useAgentBrowserStatus } from './useAgentBrowserStatus'
 import { useAgentComposerAttachments } from './useAgentComposerAttachments'
 import { useAgentMessageSend } from './useAgentMessageSend'
 import { useAgentRequirements } from './useAgentRequirements'
@@ -217,9 +217,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const [railExpandToken, setRailExpandToken] = useState(0)
   const [railCollapseToken, setRailCollapseToken] = useState(0)
   const [railCollapsed, setRailCollapsed] = useState(false)
-  // 左栏折叠后折叠轨仍占 72px 列：只用它让对话区的标题行伸进轨上，正文布局保持原样。
+  // 左栏折叠后轨道占 40px 列：标题行只向左借 16px，保留窗口边呼吸位，不贴着轨道整段伸满。
   const [leftRailCollapsed, setLeftRailCollapsed] = useState(() => readProjectSidebarCollapsed(isGlobal ? 'agents' : 'agent'))
-  const headerExtendLeftStyle = leftRailCollapsed ? { marginLeft: -PROJECT_SIDEBAR_RAIL_WIDTH } : undefined
+  const headerExtendLeftStyle = leftRailCollapsed ? { marginLeft: -(PROJECT_SIDEBAR_RAIL_WIDTH - 24) } : undefined
   const [composerFocusToken, setComposerFocusToken] = useState(0)
   // 输入框顶部右侧的复制入口：复制当前会话的落盘目录，供排查时直接定位。
   const [storagePath, setStoragePath] = useState<string | null>(null)
@@ -1332,7 +1332,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           <AgentSettingsPane onBack={() => setSettingsOpen(false)} projectId={chatProjectId || null} />
         ) : isGlobal && demoDetail ? (
           <>
-            <div style={headerExtendLeftStyle} className="flex items-center gap-2 border-b border-[color:var(--color-border)] px-6 py-3">
+            <div style={headerExtendLeftStyle} className="relative z-50 flex items-center gap-2 border-b border-[color:var(--color-border)] px-6 py-3 transition-[margin-left] duration-200 ease-out">
               <Sparkles className="h-4 w-4 shrink-0 text-[color:var(--color-primary)]" strokeWidth={1.8} />
               <h2 className="shrink-0 text-sm font-semibold text-[color:var(--color-foreground)]">{t('localAgent.demo.title')}</h2>
               <AgentStatusPill status={demoDetail.summary.status} />
@@ -1396,7 +1396,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           </>
         ) : activeThread && mergedDetail && latestTurn ? (
           <>
-            <div style={headerExtendLeftStyle}>
+            <div style={headerExtendLeftStyle} className="relative z-50 transition-[margin-left] duration-200 ease-out">
               <AgentRunHeader
                 summary={latestTurn.summary}
                 title={mergedDetail.summary.title}
@@ -1662,6 +1662,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
   return (
     <ProjectPageShell
+      bleed
       title={chatProject ? projectDisplayName(chatProject) : t('common.workspace')}
       titleTooltip={chatProject?.path}
       onBack={goBack}

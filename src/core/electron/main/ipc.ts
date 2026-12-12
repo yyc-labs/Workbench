@@ -94,12 +94,16 @@ export const IPC = {
   BROWSER_PANEL_ANNOTATION_CANCEL: 'browser-panel:annotation-cancel',
   /** 主进程 → 渲染层：标注创建成功 / 标注模式结束。 */
   BROWSER_PANEL_ANNOTATION: 'browser-panel:annotation',
+  /** 渲染层 → 主进程：打开独立浏览器窗（可按 Agent 视口 1:1 定尺寸）。 */
+  BROWSER_PANEL_CARD_OPEN: 'browser-panel:card-open',
   BROWSER_PANEL_CARD_CLOSE: 'browser-panel:card-close',
   BROWSER_PANEL_CARD_STATE: 'browser-panel:card-state',
   BROWSER_PANEL_CARD_STATE_QUERY: 'browser-panel:card-state-query',
   BROWSER_PANEL_CARD_BOUNDS: 'browser-panel:card-bounds',
   BROWSER_PANEL_CARD_SET_STORED_BOUNDS: 'browser-panel:card-set-stored-bounds',
   BROWSER_PANEL_CARD_RESET_POSITION: 'browser-panel:card-reset-position',
+  BROWSER_PANEL_CARD_SET_PINNED: 'browser-panel:card-set-pinned',
+  BROWSER_PANEL_CARD_SET_STORED_PINNED: 'browser-panel:card-set-stored-pinned',
   APPROVAL_EVENT: 'approval:event',
   APPROVAL_LIST: 'approval:list',
   APPROVAL_RESPOND: 'approval:respond',

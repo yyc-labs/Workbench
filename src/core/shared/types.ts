@@ -656,6 +656,8 @@ export interface FloatingTerminalPanelState {
   dock: FloatingTerminalDock
   /** 停靠时占宽/高比例，clamp [0.2, 0.8]。 */
   sizeRatio: number
+  /** 右侧终端列表宽度（px），clamp [160, 360]；缺省按默认 208。 */
+  listWidth?: number
   /** 面板隐藏时不渲染，但会话在主进程继续保活，可在 设置 → 日志 查看。 */
   hidden: boolean
 }
@@ -1817,6 +1819,8 @@ export interface ProjectCodeSession {
 /** 项目终端自定义 tab title 覆盖表：processKey → 用户命名；缺省/空串 = 用默认 title。 */
 export interface ProjectTerminalDockState {
   titles?: Record<string, string>
+  /** 终端列表展示顺序（processKey）；未列入的新终端排在已列入项之后。 */
+  order?: string[]
 }
 
 export interface ProjectInfo {
@@ -1853,12 +1857,12 @@ export interface ProjectInfo {
   tagIds?: string[]
   /** Last file opened in Code page, stored as project-relative path */
   lastCodeFile?: string
-  /** Last selected markdown view mode in Code page (edit/preview/split) */
-  lastMarkdownPreviewMode?: 'edit' | 'preview' | 'split'
   /** Drawer state for code file quick access */
   codeFileDrawerState?: ProjectCodeFileDrawerState
   /** Per-project Code page session snapshot (recent tabs + cursor positions) */
   codeSession?: ProjectCodeSession
+  /** 项目级代码排除配置：只作用于当前项目，压过全局 codeFileExclusions。 */
+  codeFileExclusions?: ProjectCodeExclusionsConfig
   /** 项目终端坞（code 工作区底部面板）的项目级状态与自定义 tab title */
   terminalDock?: ProjectTerminalDockState
 }
@@ -2082,12 +2086,12 @@ export interface SavedProject {
   tagIds?: string[]
   /** Last file opened in Code page, stored as project-relative path */
   lastCodeFile?: string
-  /** Last selected markdown view mode in Code page (edit/preview/split) */
-  lastMarkdownPreviewMode?: 'edit' | 'preview' | 'split'
   /** Drawer state for code file quick access */
   codeFileDrawerState?: ProjectCodeFileDrawerState
   /** Per-project Code page session snapshot (recent tabs + cursor positions) */
   codeSession?: ProjectCodeSession
+  /** 项目级代码排除配置：只作用于当前项目，压过全局 codeFileExclusions。 */
+  codeFileExclusions?: ProjectCodeExclusionsConfig
   /** 项目终端坞（code 工作区底部面板）的项目级状态与自定义 tab title */
   terminalDock?: ProjectTerminalDockState
 }
@@ -2123,6 +2127,8 @@ export interface ProjectFileNode {
   children?: ProjectFileNode[]
   /** 该条目被项目排除配置命中，仅作占位展示，点击进入解释视图而非打开内容。 */
   isExcluded?: boolean
+  /** 排除来源：global = 全局忽略清单，project = 本项目排除清单。 */
+  excludedBy?: 'global' | 'project'
 }
 
 export interface ProjectFileTreeResult {
@@ -2165,6 +2171,17 @@ export interface ProjectFileExternalChangeEvent {
 export interface ProjectFileExclusionsConfig {
   directories: string[]
   files: string[]
+}
+
+/**
+ * 项目级代码排除配置：相对路径（posix）精确匹配，作用于该路径及其子树；
+ * 与全局 ProjectFileExclusionsConfig 并存，项目级规则更具体时优先。
+ */
+export interface ProjectCodeExclusionsConfig {
+  /** 项目级排除的目录相对路径 */
+  excludedDirectories: string[]
+  /** 项目级不排除的目录相对路径（压过全局同名排除） */
+  includedDirectories: string[]
 }
 
 export interface ProjectFileAutoLoadDecision {

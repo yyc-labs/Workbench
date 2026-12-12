@@ -1,12 +1,14 @@
 import { nativeImage, powerMonitor } from 'electron'
 import type { Locator, Page } from 'playwright-core'
 import type { BrowserPageExecutionState, LocalAgentBrowserConfig, LocalAgentBrowserErrorCode, LocalAgentBrowserStatus, LocalAgentBrowserTabHealth, LocalAgentBrowserTabInfo } from '../../../shared/browserAgent/types'
+import { type BrowserRuntimeViewport, normalizeBrowserRuntimeViewport } from '../../../shared/browserAgent/types'
 import { evaluateBrowserNavigation, originMatchesRule, parseHttpUrl } from '../../../shared/browserAgent/urlPolicy'
 import type { BrowserPanelTabEvent, BrowserPanelTabRecord } from '../../../shared/browserPanel/types'
 import type { ApprovalService } from '../approval/approval-service'
 import type { BrowserPanelService } from '../browser-panel/browser-panel-service'
 import type { BrowserRuntimeHost } from '../browser-runtime/host'
 import { RuntimeHostError } from '../browser-runtime/host'
+import { appBuildLabel } from '../build-info'
 import { MAX_OUTPUT_IMAGE_BYTES, MAX_OUTPUT_IMAGE_DIMENSION } from '../local-agent/image-format'
 import { resizeToFit } from '../local-agent/image-normalize'
 import { type ActionMarkerStore, buildActionMarker, createActionMarkerStore } from './action-markers'
@@ -14,14 +16,16 @@ import { createAgentBrowserBridge } from './agent-bridge'
 import { executeBrowserRun } from './browser-run/executor'
 import { BrowserStepError, executeBrowserSteps } from './browser-steps/executor'
 import { type BrowserStep, countStepNodes, normalizeBrowserStepsInput } from './browser-steps/schema'
+import { cleanErrorMessage } from './error-text'
 import { assessEvaluateRisk, createEvaluateExecutor, EVAL_DEFAULT_TIMEOUT_MS, EVAL_DESCRIPTION_MAX_CHARS, EVAL_MAX_TIMEOUT_MS, EVAL_SCRIPT_MAX_CHARS, isFunctionExpression } from './evaluate'
-import { BrowserPathError, isFilePageInsideProject, resolveProjectHtmlTarget } from './file-path'
+import { BrowserPathError, isFilePageInsideProject, resolveProjectHtmlTarget, resolveUploadTargets } from './file-path'
 import { createCssInjector, InjectError } from './inject'
+import { clickWithNoChangeFallback, describeClickRetry } from './click-effect'
 import { assessBrowserRisk, type BrowserRiskLevel } from './risk'
-import { collectBrowserSnapshotIndex, describeBrowserRef } from './snapshot-script'
+import { captureInteractionSignature, collectBrowserSnapshotIndex, collectFormState, describeActionTarget, describeBrowserRef, scrollDocumentInPage } from './snapshot-script'
 import { buildSnapshotResult, formatSnapshotText } from './snapshot-serialize'
 import { createSnapshotStore } from './snapshot-store'
-import type { SnapshotRecord } from './snapshot-types'
+import type { FormStatePayload, SnapshotRecord } from './snapshot-types'
 import { runWait } from './wait/manager'
 import { PageActivityTracker } from './wait/page-activity'
 import { createWaitPage } from './wait/page-adapter'
@@ -35,6 +39,7 @@ const DEFAULT_SCROLL_AMOUNT = 600
 const SNAPSHOT_MAX_NODES = 4_000
 const OVERVIEW_PAGE_SIZE = 60
 const SEARCH_PAGE_SIZE = 40
+const FORM_MAX_FIELDS = 200
 const MAX_CSS_BYTES = 64 * 1024
 
 export interface BrowserAgentToolInput {
@@ -162,7 +167,13 @@ function waitStatusDetail(result: BrowserWaitResult): string {
   if (result.observed.url) lines.push(`URL: ${result.observed.url}`)
   if (result.observed.title) lines.push(`Title: ${result.observed.title}`)
   if (result.observed.pageVisibility) lines.push(`Visibility: ${result.observed.pageVisibility}`)
-  if (result.observed.viewport) lines.push(`Viewport: ${result.observed.viewport.width}×${result.observed.viewport.height}`)
+  if (result.observed.viewport) {
+    const { width, height, dpr, outerWidth, outerHeight } = result.observed.viewport
+    const parts = [`${width}×${height} css`]
+    if (dpr && dpr !== 1) parts.push(`dpr ${dpr} → ${Math.round(width * dpr)}×${Math.round(height * dpr)} device px`)
+    if (outerWidth && outerHeight && (outerWidth !== width || outerHeight !== height)) parts.push(`window ${outerWidth}×${outerHeight}`)
+    lines.push(`Viewport: ${parts.join(' · ')}`)
+  }
   if (result.matched.length > 0) lines.push(`Matched: ${result.matched.join(', ')}`)
   if (result.unmatched.length > 0) lines.push(`Unmatched: ${result.unmatched.join(', ')}`)
   if (result.observed.text?.tail) lines.push('', 'Text tail:', result.observed.text.tail)
@@ -181,6 +192,33 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   const trackerByPage = new WeakMap<Page, PageActivityTracker>()
   const pageByTabId = new Map<string, Page>()
   const markers: ActionMarkerStore = createActionMarkerStore()
+  // 标签消失（用户关闭 / 切项目）时留一条痕迹：否则 agent 只能看到「tab 不存在了」，
+  // 无法区分「用户自己关了」和「应用重启丢了」，也不能把前情转告用户。
+  const recentlyClosed: Array<{ id: string; url: string; title: string; owner: string; closedAt: number }> = []
+  let knownTabs = new Map<string, { url: string; title: string; owner: string }>()
+  const RECENTLY_CLOSED_TTL_MS = 30 * 60_000
+  const RECENTLY_CLOSED_MAX = 12
+
+  function trackTabLifecycle(): void {
+    const now = Date.now()
+    const current = new Map<string, { url: string; title: string; owner: string }>()
+    for (const record of deps.panel.listTabs()) current.set(record.id, { url: record.url, title: record.title, owner: record.owner })
+    for (const [id, meta] of knownTabs) {
+      if (current.has(id)) continue
+      recentlyClosed.unshift({ id, ...meta, closedAt: now })
+    }
+    while (recentlyClosed.length > RECENTLY_CLOSED_MAX) recentlyClosed.pop()
+    for (let index = recentlyClosed.length - 1; index >= 0; index -= 1) {
+      if (now - recentlyClosed[index].closedAt > RECENTLY_CLOSED_TTL_MS) recentlyClosed.splice(index, 1)
+    }
+    knownTabs = current
+  }
+
+  function recentlyClosedDetail(): string {
+    if (recentlyClosed.length === 0) return ''
+    const lines = recentlyClosed.slice(0, 5).map((item) => `  ${item.id} · ${item.title || '(untitled)'} · ${shortUrl(item.url)} · closed ${formatDuration(Date.now() - item.closedAt)} ago`)
+    return ['[recently closed tabs — no longer open; tell the user instead of assuming they exist]', ...lines].join('\n')
+  }
   const evaluator = createEvaluateExecutor()
   const injector = createCssInjector({
     getWebContents: (tabId) => deps.panel.getWebContents(tabId),
@@ -244,6 +282,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       title: record.title,
       url: record.url,
       active: [...activeByScope.values()].includes(record.id),
+      ...(record.viewport ? { viewport: { width: record.viewport.width, height: record.viewport.height, deviceScaleFactor: 1 } } : {}),
     }))
     const cfg = config()
     return {
@@ -268,6 +307,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     if (statusTimer) return
     statusTimer = setTimeout(() => {
       statusTimer = null
+      trackTabLifecycle()
       try {
         deps.emitStatus(getStatus())
       } catch {
@@ -507,10 +547,20 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
   function isActionabilityTimeout(error: unknown): boolean {
     if (!(error instanceof Error)) return false
     if (error.name === 'TimeoutError') return true
-    return /waiting for element to be visible|element is not stable|outside of the viewport|element is not enabled|element is not visible/i.test(error.message)
+    return /intercepts pointer events|subtree intercepts|waiting for element to be visible|element is not stable|outside of the viewport|element is not enabled|element is not visible/i.test(error.message)
   }
 
-  async function clickLocator(locator: Locator, options: { timeout: number; clickCount?: number }): Promise<void> {
+  async function clickLocator(locator: Locator, options: { timeout: number; clickCount?: number; force?: boolean; position?: { x: number; y: number } }): Promise<void> {
+    if (options.force === true) {
+      // force：被浮层/占位层遮住时直接合成点击，不行再跑一次元素自身 click()。
+      try {
+        await locator.click({ ...options, timeout: Math.min(options.timeout, 5_000), force: true })
+        return
+      } catch {
+        await locator.evaluate((element) => (element as HTMLElement).click())
+        return
+      }
+    }
     try {
       await locator.click(options)
       return
@@ -527,29 +577,40 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     }
   }
 
-  async function fillLocator(locator: Locator, text: string): Promise<void> {
+  async function fillLocator(locator: Locator, text: string, options: { timeout?: number; force?: boolean } = {}): Promise<void> {
+    const timeout = options.timeout ?? ACTION_TIMEOUT_MS
+    if (options.force === true) {
+      // force：直接走原生 setter，受控表单读得到 value，遮罩层也不拦。
+      await setNativeValue(locator, text)
+      return
+    }
     try {
-      await locator.fill(text, { timeout: ACTION_TIMEOUT_MS })
+      await locator.fill(text, { timeout })
       return
     } catch (error) {
       if (!isActionabilityTimeout(error)) throw error
       const usable = (await locator.isVisible().catch(() => false)) && (await locator.isEnabled().catch(() => false))
       if (!usable) throw error
       try {
-        await locator.fill(text, { force: true, timeout: Math.min(ACTION_TIMEOUT_MS, 3_000) })
+        await locator.fill(text, { force: true, timeout: Math.min(timeout, 3_000) })
         return
       } catch {
-        await locator.evaluate((element, value) => {
-          const input = element as HTMLInputElement
-          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
-          input.focus()
-          if (setter) setter.call(input, value)
-          else input.value = value
-          input.dispatchEvent(new Event('input', { bubbles: true }))
-          input.dispatchEvent(new Event('change', { bubbles: true }))
-        }, text)
+        await setNativeValue(locator, text)
       }
     }
+  }
+
+  /** React 受控输入：必须走原型链 setter + input/change，直接 input.value 会被框架覆盖回去。 */
+  async function setNativeValue(locator: Locator, text: string): Promise<void> {
+    await locator.evaluate((element, value) => {
+      const input = element as HTMLInputElement
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      input.focus()
+      if (setter) setter.call(input, value)
+      else input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    }, text)
   }
 
   async function visibleOnly(locator: Locator): Promise<Locator[]> {
@@ -620,7 +681,8 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     if (error instanceof BrowserStepError) return { ok: false, code: error.code as LocalAgentBrowserErrorCode, summary: error.message, error: error.message }
     if (error instanceof InjectError) return { ok: false, code: error.code, summary: error.message, error: error.message }
     if (error instanceof RuntimeHostError) return { ok: false, code: error.code, summary: error.message, error: error.message }
-    const message = error instanceof Error ? error.message : String(error)
+    const raw = error instanceof Error ? error.message : String(error)
+    const message = cleanErrorMessage(raw)
     const isTimeout = error instanceof Error && error.name === 'TimeoutError'
     return { ok: false, code: isTimeout ? 'ACTION_TIMEOUT' : 'ACTION_FAILED', summary: message, error: message }
   }
@@ -636,6 +698,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       title: record.title,
       url: record.url,
       active: record.id === activeId,
+      ...(record.viewport ? { viewport: { width: record.viewport.width, height: record.viewport.height, deviceScaleFactor: 1 } } : {}),
     }))
   }
 
@@ -756,6 +819,9 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     const mode = readString(args, 'mode') || 'overview'
     const tabId = ctx.record.id
     const currentEpoch = deps.panel.getRecord(tabId)?.documentEpoch ?? 0
+    // 每个返回都带上跑的是哪一版（主进程构建时注入的 git short sha）：
+    // 用户跑的是已安装包，光看版本号分不出新旧，以前只能靠错误文案猜。
+    const build = appBuildLabel()
 
     const resolveRecord = (): SnapshotRecord => {
       const snapshotId = readString(args, 'snapshotId')
@@ -765,20 +831,25 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       return record
     }
 
+    const refresh = args.refresh === true
+    const collect = async (): Promise<SnapshotRecord> => {
+      const payload = await ctx.page.evaluate(collectBrowserSnapshotIndex, SNAPSHOT_MAX_NODES)
+      return snapshots.create({ tabId, documentEpoch: currentEpoch, payload })
+    }
+
     if (mode === 'overview') {
       const snapshotId = readString(args, 'snapshotId')
       let record: SnapshotRecord
-      if (snapshotId) {
+      if (snapshotId && !refresh) {
         record = resolveRecord()
       } else {
-        const payload = await ctx.page.evaluate(collectBrowserSnapshotIndex, SNAPSHOT_MAX_NODES)
-        record = snapshots.create({ tabId, documentEpoch: currentEpoch, payload })
+        record = await collect()
       }
       const offset = Math.max(0, Math.trunc(Number(args.cursor) || 0))
       const limit = readNumber(args, 'limit', OVERVIEW_PAGE_SIZE, 1, 200)
       const maxChars = readNumber(args, 'maxChars', 12_000, 1_000, 40_000)
       const slice = record.nodes.slice(offset, offset + limit)
-      const result = buildSnapshotResult(record, { nodes: slice, documentStale: record.documentEpoch !== currentEpoch, maxChars })
+      const result = buildSnapshotResult(record, { nodes: slice, documentStale: record.documentEpoch !== currentEpoch, maxChars, build })
       const consumed = offset + result.nodes.length
       const nextCursor = consumed < record.nodes.length ? String(consumed) : undefined
       if (nextCursor) result.nextCursor = nextCursor
@@ -798,6 +869,7 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           captureTruncated: record.captureTruncated,
           nextCursor,
           documentStale: result.documentStale,
+          build,
           text,
           ...(annotationPayload(tabId) ?? {}),
         },
@@ -805,23 +877,37 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
     }
 
     if (mode === 'search') {
-      const record = resolveRecord()
+      // 动态表单（点“添加”后长出新字段）靠缓存索引搜不到：refresh、无缓存或页面已导航时按活 DOM 重建。
+      const cached = refresh ? null : snapshots.latest(tabId)
+      const record = cached && cached.documentEpoch === currentEpoch ? cached : await collect()
       const query = readString(args, 'query').toLowerCase()
       const role = readString(args, 'role').toLowerCase()
       const matches = record.nodes.filter((node) => {
         if (role && node.role.toLowerCase() !== role) return false
         if (!query) return true
-        return [node.name, node.text, node.placeholder, node.href, node.value].some((field) => typeof field === 'string' && field.toLowerCase().includes(query))
+        return [node.name, node.text, node.placeholder, node.href, node.value, node.fieldId].some((field) => typeof field === 'string' && field.toLowerCase().includes(query))
       })
       const offset = Math.max(0, Math.trunc(Number(args.cursor) || 0))
       const limit = readNumber(args, 'limit', SEARCH_PAGE_SIZE, 1, 100)
       const slice = matches.slice(offset, offset + limit)
+      // 索引完整 ≠ 页面上没有：还要确认「没有可见交互元素漏掉」，否则 0 命中是假阴性。
+      const searchComplete = !record.captureTruncated && record.unindexedInteractive === 0
+      const unindexedHint = record.unindexedInteractiveSamples.length > 0 ? `（如：${record.unindexedInteractiveSamples.join(' / ')}）` : ''
+      const note =
+        matches.length === 0
+          ? record.captureTruncated
+            ? '索引不完整（captureTruncated），无法确认页面没有该目标。'
+            : record.unindexedInteractive > 0
+              ? `索引内无命中，但页面上还有 ${record.unindexedInteractive} 个可见控件没被索引${unindexedHint}；试 refresh:true 或改 selector（该类控件通常在弹层里）。`
+              : undefined
+          : undefined
       const result = buildSnapshotResult(record, {
         nodes: slice,
         documentStale: record.documentEpoch !== currentEpoch,
         matches: matches.length,
-        searchComplete: !record.captureTruncated,
-        note: matches.length === 0 && record.captureTruncated ? '索引不完整（captureTruncated），无法确认页面没有该目标。' : undefined,
+        searchComplete,
+        build,
+        ...(note ? { note } : {}),
       })
       const consumed = offset + result.nodes.length
       const nextCursor = consumed < matches.length ? String(consumed) : undefined
@@ -829,9 +915,42 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
       const text = formatSnapshotText(result)
       return {
         ok: true,
-        summary: `${matches.length} match(es)${record.captureTruncated ? ' (index incomplete)' : ''}`,
+        summary: `${matches.length} match(es)${searchComplete ? '' : ' (index incomplete)'}`,
         detail: text,
-        data: { snapshotId: record.id, matches: matches.length, searchComplete: !record.captureTruncated, nextCursor, captureTruncated: record.captureTruncated, text },
+        data: {
+          snapshotId: record.id,
+          matches: matches.length,
+          searchComplete,
+          nextCursor,
+          captureTruncated: record.captureTruncated,
+          unindexedInteractive: record.unindexedInteractive,
+          ...(record.unindexedInteractiveSamples.length > 0 ? { unindexedInteractiveSamples: record.unindexedInteractiveSamples } : {}),
+          build,
+          text,
+        },
+      }
+    }
+
+    if (mode === 'form') {
+      // 控件级读模型：label / 必填 / 当前值 / 校验错误 / 是否为空，一次给全。
+      const state: FormStatePayload = await ctx.page.evaluate(collectFormState, FORM_MAX_FIELDS)
+      const lines = state.fields.map((field) => {
+        const tags = [field.required ? 'required' : '', field.kind, field.fieldId ? `field=${field.fieldId}` : ''].filter(Boolean)
+        const head = `- ${field.label || '(unlabeled)'} [${tags.join(' ')}]`
+        const value = field.checked !== undefined ? (field.checked ? 'checked' : 'unchecked') : field.value ? field.value : '(empty)'
+        // 自定义下拉的选中值只能从展示文本读：不标出来源的话，模型会以为 input.value 真有这个值。
+        const source = field.valueFrom === 'display' ? ' (from display text)' : ''
+        const error = field.error ? ` · error: ${field.error}` : ''
+        return `${head} = ${value}${source}${error}`
+      })
+      const header = [`URL: ${ctx.page.url()}`, `form: ${state.fields.length} field(s) · ${state.emptyRequired} required empty · ${state.errorCount} error(s)${state.truncated ? ' (truncated)' : ''} · build ${build}`]
+      const note = state.emptyRequired > 0 ? `Still missing ${state.emptyRequired} required value(s); submitting now would be rejected.` : state.fields.length === 0 ? 'No visible form control was found; take an overview snapshot instead.' : 'All required fields are filled.'
+      const text = [...header, '', ...lines, '', note].join('\n')
+      return {
+        ok: true,
+        summary: `${state.fields.length} field(s) · ${state.emptyRequired} required empty`,
+        detail: text,
+        data: { url: ctx.page.url(), emptyRequired: state.emptyRequired, errorCount: state.errorCount, truncated: state.truncated, build, fields: state.fields, text },
       }
     }
 
@@ -850,12 +969,12 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
         parentRef = parent.parentRef
       }
       const children = record.nodes.filter((item) => item.parentRef === ref).slice(0, 20)
-      const result = buildSnapshotResult(record, { nodes: [...nodes, ...children], documentStale: record.documentEpoch !== currentEpoch })
+      const result = buildSnapshotResult(record, { nodes: [...nodes, ...children], documentStale: record.documentEpoch !== currentEpoch, build })
       const text = formatSnapshotText(result)
-      return { ok: true, summary: `${node.role}${node.name ? ` "${node.name}"` : ''}`, detail: text, data: { snapshotId: record.id, ref, text } }
+      return { ok: true, summary: `${node.role}${node.name ? ` "${node.name}"` : ''}`, detail: text, data: { snapshotId: record.id, ref, build, text } }
     }
 
-    throw new BrowserToolError('INVALID_ARGS', 'mode must be overview, search or node.')
+    throw new BrowserToolError('INVALID_ARGS', 'mode must be overview, search, form or node.')
   }
 
   async function executeWait(input: BrowserAgentToolInput, ctx: PageContext, args: Record<string, unknown>): Promise<BrowserToolOutcome> {
@@ -1071,9 +1190,30 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
             const locator = await locatorForAction(ctx.page, ctx.record.id, args, true)
             const label = (await locator.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 80)
             const marker = await createMarker(ctx, actionTarget(args), () => locator.innerText({ timeout: 1_000 }).catch(() => ''))
-            await clickLocator(locator, { timeout: ACTION_TIMEOUT_MS, clickCount: args.doubleClick === true ? 2 : 1 })
-            await ctx.page.waitForTimeout(150)
-            return { ok: true, summary: label ? `Clicked "${label}"` : 'Clicked element', data: { url: ctx.page.url(), ref: readString(args, 'ref') || null, actionId: marker.actionId } }
+            // 点击前后各采一次交互签名：只回 clicked 的话，模型分不清“打开了下拉”和“什么也没发生”。
+            const before = await ctx.page.evaluate(captureInteractionSignature).catch(() => null)
+            // 无可见变化时自动「同目标重试 → 换祖先容器」：8–9s 的首点无效是实测过的真实形态。
+            const clicked = await clickWithNoChangeFallback(before, locator, {
+              timeoutMs: ACTION_TIMEOUT_MS,
+              clickCount: args.doubleClick === true ? 2 : 1,
+              settleMs: 150,
+              remainingMs: 20_000,
+              click: clickLocator,
+              signature: () => ctx.page.evaluate(captureInteractionSignature).catch(() => null),
+            })
+            const effectNote = clicked.effect && clicked.effect !== 'no visible change' ? ` · ${clicked.effect}` : ''
+            const retryNote = describeClickRetry(clicked)
+            return {
+              ok: true,
+              summary: label ? `Clicked "${label}"${effectNote}${retryNote ? ` ${retryNote}` : ''}` : `Clicked element${effectNote}${retryNote ? ` ${retryNote}` : ''}`,
+              data: {
+                url: ctx.page.url(),
+                ref: readString(args, 'ref') || null,
+                actionId: marker.actionId,
+                effect: clicked.effect,
+                ...(clicked.retried ? { retried: clicked.rescuedBy || 'none' } : {}),
+              },
+            }
           })
         }
         case 'browser_type': {
@@ -1122,13 +1262,25 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
         case 'browser_scroll': {
           const direction = readString(args, 'direction') || 'down'
           const amount = readNumber(args, 'amount', DEFAULT_SCROLL_AMOUNT, 50, 10_000)
-          return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, async ({ page }) => {
-            const delta = direction === 'up' ? -amount : amount
-            if (direction === 'top') await page.evaluate(() => window.scrollTo(0, 0))
-            else if (direction === 'bottom') await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
-            else await page.evaluate((top) => window.scrollBy(0, top), delta)
-            await page.waitForTimeout(100)
-            return { ok: true, summary: `Scrolled ${direction}`, data: { url: page.url() } }
+          return await runAction(input, { tabId: readString(args, 'tabId') || undefined }, async (ctx) => {
+            const alignArg = readString(args, 'align')
+            const align: ScrollLogicalPosition = alignArg === 'start' ? 'start' : alignArg === 'end' ? 'end' : 'center'
+            // 给了目标就滚到元素，否则滚整个页面（自动识别真正的滚动容器）。
+            const selector = readString(args, 'selector')
+            if (readString(args, 'ref') || selector) {
+              const locator = readString(args, 'ref') ? await locatorForAction(ctx.page, ctx.record.id, args, false) : ctx.page.locator(selector).filter({ visible: true }).first()
+              await locator.evaluate((element, block) => (element as HTMLElement).scrollIntoView({ block, inline: 'nearest' }), align)
+              return { ok: true, summary: `Scrolled to element (align ${align})`, data: { url: ctx.page.url() } }
+            }
+            const mode: 'up' | 'down' | 'top' | 'bottom' = direction === 'top' || direction === 'bottom' || direction === 'up' ? direction : 'down'
+            const result = await ctx.page.evaluate(scrollDocumentInPage, { mode, amount })
+            const max = Math.max(0, result.scrollHeight - result.clientHeight)
+            const percent = max > 0 ? Math.round((result.scrollTop / max) * 100) : 100
+            return {
+              ok: true,
+              summary: `Scrolled ${direction} · ${result.container} ${result.scrollTop}/${max}px (${percent}%)`,
+              data: { url: ctx.page.url(), container: result.container, scrollTop: result.scrollTop, max },
+            }
           })
         }
         case 'browser_wait_for': {
@@ -1207,20 +1359,25 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
             }))
             return {
               ok: true,
-              summary: `${all.length} tab(s) across owners`,
-              detail: all
-                .map((tab) => {
-                  const head = `${tab.owner === 'agent' ? '[agent]' : '[user] '} ${tab.id} · ${tab.title || '(untitled)'} · ${shortUrl(tab.url)}`
-                  const markers = annotationDetail(tab.id)
-                  return markers
-                    ? `${head}\n${markers
-                        .split('\n')
-                        .map((line) => `  ${line}`)
-                        .join('\n')}`
-                    : head
-                })
+              summary: `${all.length} tab(s) across owners${recentlyClosed.length > 0 ? ` · ${recentlyClosed.length} recently closed` : ''}`,
+              detail: [
+                all
+                  .map((tab) => {
+                    const head = `${tab.owner === 'agent' ? '[agent]' : '[user] '} ${tab.id} · ${tab.title || '(untitled)'} · ${shortUrl(tab.url)}`
+                    const markers = annotationDetail(tab.id)
+                    return markers
+                      ? `${head}\n${markers
+                          .split('\n')
+                          .map((line) => `  ${line}`)
+                          .join('\n')}`
+                      : head
+                  })
+                  .join('\n'),
+                recentlyClosedDetail(),
+              ]
+                .filter(Boolean)
                 .join('\n'),
-              data: { tabs: all },
+              data: { tabs: all, recentlyClosed: recentlyClosed.slice(0, 10) },
             }
           }
           const tabs = await listScopeTabsWithHealth(input)
@@ -1230,20 +1387,47 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
           })
           return {
             ok: true,
-            summary: `${tabs.length} tab(s)`,
-            detail: enriched
-              .map((tab) => {
-                const head = `${tab.active ? '*' : ' '} ${tab.id} · ${tab.title || '(untitled)'} · ${shortUrl(tab.url)}`
-                const markers = annotationDetail(tab.id)
-                return markers
-                  ? `${head}\n${markers
-                      .split('\n')
-                      .map((line) => `  ${line}`)
-                      .join('\n')}`
-                  : head
-              })
+            summary: `${tabs.length} tab(s)${recentlyClosed.length > 0 ? ` · ${recentlyClosed.length} recently closed` : ''}`,
+            detail: [
+              enriched
+                .map((tab) => {
+                  const head = `${tab.active ? '*' : ' '} ${tab.id} · ${tab.title || '(untitled)'} · ${shortUrl(tab.url)}${tab.viewport ? ` · ${tab.viewport.width}×${tab.viewport.height}` : ''}`
+                  const markers = annotationDetail(tab.id)
+                  return markers
+                    ? `${head}\n${markers
+                        .split('\n')
+                        .map((line) => `  ${line}`)
+                        .join('\n')}`
+                    : head
+                })
+                .join('\n'),
+              recentlyClosedDetail(),
+            ]
+              .filter(Boolean)
               .join('\n'),
-            data: { tabs: enriched },
+            data: { tabs: enriched, recentlyClosed: recentlyClosed.slice(0, 10) },
+          }
+        }
+        case 'browser_set_viewport': {
+          const tabId = readString(args, 'tabId')
+          const target = tabId ? deps.panel.getRecord(tabId) : activeRecord(input)
+          if (!target) return { ok: false, code: 'NO_ACTIVE_TAB', summary: 'No Agent tab is open in this conversation.', error: 'No active tab.' }
+          if (!isOwned(target, input)) return { ok: false, code: 'TAB_ACCESS_DENIED', summary: 'Only Agent tabs owned by this conversation can change their viewport.', error: 'Tab access denied.' }
+          let viewport: BrowserRuntimeViewport
+          if (args.reset === true) {
+            viewport = normalizeBrowserRuntimeViewport(cfg.runtimeViewport)
+          } else {
+            const width = Number(args.width)
+            const height = Number(args.height)
+            if (!Number.isFinite(width) || !Number.isFinite(height)) throw new BrowserToolError('INVALID_ARGS', 'width and height are required unless reset=true.')
+            viewport = normalizeBrowserRuntimeViewport({ width, height, deviceScaleFactor: 1 })
+          }
+          const record = deps.panel.setViewport(target.id, { width: viewport.width, height: viewport.height })
+          if (!record) return { ok: false, code: 'TAB_NOT_FOUND', summary: 'Tab not found.', error: 'Tab not found.' }
+          return {
+            ok: true,
+            summary: `Viewport ${viewport.width}×${viewport.height}`,
+            data: { tabId: record.id, viewport: { width: viewport.width, height: viewport.height } },
           }
         }
         case 'browser_close': {
@@ -1288,9 +1472,41 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
                     throw stepErrorFrom(error)
                   }
                 },
-                resolveTarget: (target) => {
+                resolveTarget: (target, options) => {
                   try {
-                    return resolver.locate(target)
+                    // 动作路径用可见优先：页面常同时有「弹层里的可见副本」和「模板里的隐藏副本」。
+                    // upload 例外：隐藏的 input[type=file] 才是真目标。
+                    return options?.allowHidden ? resolver.locate(target) : resolver.locateVisible(target)
+                  } catch (error) {
+                    throw stepErrorFrom(error)
+                  }
+                },
+                describeTarget: async (locator) => {
+                  // 只为了摘要里的一句名字：不拿超时去卡步骤，拿不到就算了。
+                  try {
+                    const name = await locator.evaluate(describeActionTarget, undefined, { timeout: 1_000 })
+                    return typeof name === 'string' ? name : ''
+                  } catch {
+                    return ''
+                  }
+                },
+                click: async (locator, options) => {
+                  try {
+                    await clickLocator(locator, options)
+                  } catch (error) {
+                    throw stepErrorFrom(error)
+                  }
+                },
+                fill: async (locator, text, options) => {
+                  try {
+                    await fillLocator(locator, text, options)
+                  } catch (error) {
+                    throw stepErrorFrom(error)
+                  }
+                },
+                resolveUploadFiles: async (files) => {
+                  try {
+                    return await resolveUploadTargets(input.projectPath, files)
                   } catch (error) {
                     throw stepErrorFrom(error)
                   }
@@ -1311,6 +1527,23 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
                     throw stepErrorFrom(error)
                   }
                 },
+                interactionSignature: () => ctx.page.evaluate(captureInteractionSignature).catch(() => null),
+                scrollDocument: async ({ direction, amount }) => {
+                  try {
+                    const result = await ctx.page.evaluate(scrollDocumentInPage, { mode: direction, amount })
+                    const percent = result.scrollHeight > result.clientHeight ? Math.round((result.scrollTop / (result.scrollHeight - result.clientHeight)) * 100) : 100
+                    return `${result.container} ${result.scrollTop}/${Math.max(0, result.scrollHeight - result.clientHeight)}px (${percent}%)`
+                  } catch (error) {
+                    throw stepErrorFrom(error)
+                  }
+                },
+                scrollToElement: async (locator, align, timeoutMs) => {
+                  try {
+                    await locator.evaluate((element, block) => (element as HTMLElement).scrollIntoView({ block, inline: 'nearest' }), align, { timeout: timeoutMs })
+                  } catch (error) {
+                    throw stepErrorFrom(error)
+                  }
+                },
                 runWait: (waitInput) =>
                   runWait(waitInput, {
                     page: waitPage,
@@ -1326,12 +1559,18 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
             )
             await guardPage(ctx.page, input.projectPath)
             const lines = outcome.steps.map((step, index) => `${index + 1}. ${step.action} · ${step.summary} · ${formatDuration(step.durationMs)}`)
-            const detail = [`URL: ${outcome.finalUrl}`, `Title: ${outcome.title || '(untitled)'}`, `risk: L${risk.level}`, '', ...lines, ...(outcome.error ? ['', `FAILED at step ${outcome.failedStep}: ${outcome.error}`] : [])].join('\n')
+            // 批量步骤中途失败时，已完成的步骤同样要回带：否则模型只知道第 2 步失败，
+            // 不知道第 1 步已经把页面改成什么了（只能再拍一次快照去猜）。
+            const doneNote = !outcome.ok && outcome.steps.length > 0 ? `\nAlready ran: ${outcome.steps.map((step, index) => `${index + 1}. ${step.action} · ${step.summary}`).join(' | ')}` : ''
+            // 前缀同时进 error：模型看到的是 error 字段，只看 summary 的话「第几步失败 / 前面跑了几步」会丢。
+            const failedNote = !outcome.ok && outcome.failedStep ? `Failed at step ${outcome.failedStep}${outcome.steps.length > 0 ? ` (${outcome.steps.length} step(s) ran before)` : ''}: ` : ''
+            const failureText = outcome.error ? `${failedNote}${outcome.error}${doneNote}` : undefined
+            const detail = [`URL: ${outcome.finalUrl}`, `Title: ${outcome.title || '(untitled)'}`, `risk: L${risk.level}`, '', ...lines, ...(failureText ? ['', `FAILED at step ${outcome.failedStep}: ${failureText}`] : [])].join('\n')
             const image = outcome.screenshots.length > 0 ? encodeScreenshot(outcome.screenshots[outcome.screenshots.length - 1], cfg) : undefined
             const lastActionId = [...outcome.steps].reverse().find((step) => step.actionId)?.actionId
             return {
               ok: outcome.ok,
-              summary: outcome.ok ? `${outcome.steps.length} step(s) · ${shortUrl(outcome.finalUrl)}` : `Failed at step ${outcome.failedStep}: ${outcome.error}`,
+              summary: outcome.ok ? `${outcome.steps.length} step(s) · ${shortUrl(outcome.finalUrl)}` : `Failed at step ${outcome.failedStep}${outcome.steps.length > 0 ? ` (${outcome.steps.length} step(s) ran before)` : ''}: ${outcome.error}`,
               detail,
               data: {
                 url: outcome.finalUrl,
@@ -1340,9 +1579,9 @@ export function createBrowserAgentService(deps: BrowserAgentServiceDeps) {
                 failedStep: outcome.failedStep,
                 risk: risk.level,
                 ...(lastActionId ? { actionId: lastActionId } : {}),
-                ...(outcome.error ? { error: outcome.error } : {}),
+                ...(failureText ? { error: failureText } : {}),
               },
-              ...(outcome.error ? { error: outcome.error, code: outcome.code ?? 'ACTION_FAILED' } : {}),
+              ...(failureText ? { error: failureText, code: outcome.code ?? 'ACTION_FAILED' } : {}),
               ...(image ? { image: { ...image, label: outcome.title || 'steps screenshot' } } : {}),
             }
           })

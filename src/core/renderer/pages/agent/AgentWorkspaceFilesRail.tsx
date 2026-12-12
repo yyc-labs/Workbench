@@ -278,8 +278,10 @@ export const AgentWorkspaceFilesRail = memo(function AgentWorkspaceFilesRail({ p
   const showNoResults = flatMode && !isSearching && visibleNodes.length === 0
 
   return (
-    <section className="flex h-full min-h-0 w-full flex-col">
-      <div className={`min-h-0 flex-1 flex-col ${previewPath ? 'hidden' : 'flex'}`}>
+    <section className="relative flex h-full min-h-0 w-full flex-col overflow-hidden">
+      {/* 预览开启时只让文件树不可见但保留布局：display:none 会把测量高度压成 0，
+          CodeFileTree 退化成骨架屏并卸载 arborist 列表，返回时滚动位置清零。 */}
+      <div className={`min-h-0 flex-1 flex-col ${previewPath ? 'invisible' : 'flex'}`} aria-hidden={previewPath ? true : undefined}>
         <div className="code-panel-header">
           <div className="relative flex min-w-0 flex-1 items-center">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-[color:var(--color-secondary-foreground)]" strokeWidth={2} />
@@ -306,7 +308,7 @@ export const AgentWorkspaceFilesRail = memo(function AgentWorkspaceFilesRail({ p
           </Tooltip>
         </div>
 
-        {/* 容器靠 .code-tree-virtual-wrap 的 flex:1 撑高，父层必须是 flex-col；预览态由外层 hidden 保树状态。 */}
+        {/* 容器靠 .code-tree-virtual-wrap 的 flex:1 撑高，父层必须是 flex-col；预览态由外层 invisible 保树状态与滚动位置。 */}
         <div className="relative flex min-h-0 flex-1 flex-col">
           <CodeFileTree
             nodes={visibleNodes}
@@ -366,7 +368,7 @@ export const AgentWorkspaceFilesRail = memo(function AgentWorkspaceFilesRail({ p
       </div>
 
       {previewPath ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="absolute inset-0 z-10 flex min-h-0 flex-col overflow-hidden bg-[color:var(--color-card-solid)]">
           <div className="code-panel-header">
             <Tooltip content={t('localAgent.rail.back')} delayMs={80}>
               <button

@@ -129,7 +129,12 @@ export function DetailGitProjectConfigCard({ enabled, repoRoot }: DetailGitProje
               <>
                 <span className={`rounded-full px-1.5 py-px text-[9.5px] font-medium ${isLocal ? 'bg-[color:var(--color-primary)]/10 text-[color:var(--color-primary)]' : 'text-[color:var(--color-muted-foreground)]/80'}`}>{isLocal ? t('detail.gitConfigLocalBadge') : t('detail.gitConfigInherited')}</span>
                 {isLocal && (
-                  <button type="button" className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={() => void save(key, '')} title={t('detail.gitConfigReset')}>
+                  <button
+                    type="button"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                    onClick={() => void save(key, '')}
+                    title={t('detail.gitConfigReset')}
+                  >
                     <RotateCcw className="h-3 w-3" />
                   </button>
                 )}
@@ -187,7 +192,7 @@ export function DetailGitProjectConfigCard({ enabled, repoRoot }: DetailGitProje
 
   return (
     <>
-      <section className="shrink-0 rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3">
+      <section className="project-flush-rail-card shrink-0 rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3">
         <div className="flex items-center justify-between gap-2">
           <div className="inline-flex min-w-0 items-center gap-2">
             <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[color:var(--color-primary)]/10 text-[color:var(--color-primary)]">

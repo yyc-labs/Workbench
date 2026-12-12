@@ -90,7 +90,7 @@ export function RequirementFileTreePane({ projectId, projectPath, tree, locateRe
   const showEmpty = !hasTreeContent && tree.status === 'ready'
 
   return (
-    <section className="surface-card flex h-full min-h-0 w-full flex-col overflow-hidden rounded-[20px]">
+    <section className="project-flush-side surface-card flex h-full min-h-0 w-full flex-col overflow-hidden rounded-[20px]">
       <header className="flex shrink-0 items-center gap-1 border-b border-[color:var(--color-border)]/60 px-3 py-2.5">
         <span className="min-w-0 flex-1 truncate text-xs font-semibold tracking-wide text-[color:var(--color-muted-foreground)]">{t('requirement.tree.title')}</span>
         <Tooltip content={t('requirement.tree.refresh')} delayMs={80}>

@@ -1,9 +1,10 @@
 import type { BrowserPageExecutionState } from '../../../../shared/browserAgent/types'
 
-/** 等待目标：ref 需要 snapshotId；selector 走 Playwright CSS（穿透 open Shadow DOM）。 */
+/** 等待目标：ref 需要 snapshotId；selector 走 Playwright CSS（穿透 open Shadow DOM）；xpath 走 Playwright XPath。 */
 export interface WaitTarget {
   ref?: string
   selector?: string
+  xpath?: string
   role?: string
   name?: string
   label?: string
@@ -118,17 +119,17 @@ export interface WaitPage {
   url(): string
   title(): Promise<string>
   visibility(): Promise<'visible' | 'hidden' | 'prerender'>
-  viewport(): Promise<{ width: number; height: number } | null>
+  viewport(): Promise<{ width: number; height: number; dpr?: number; outerWidth?: number; outerHeight?: number } | null>
   readyState(): Promise<'loading' | 'interactive' | 'complete'>
   readText(target?: WaitTarget): Promise<{ exists: boolean; text: string } | null>
-  elementState(target: WaitTarget, state: WaitElementState): Promise<{ matched: boolean; reason?: UnmatchedReason }>
+  elementState(target: WaitTarget, state: WaitElementState): Promise<{ matched: boolean; reason?: UnmatchedReason; detail?: string }>
 }
 
 export interface BrowserWaitObserved {
   url?: string
   title?: string
   pageVisibility?: 'visible' | 'hidden' | 'prerender'
-  viewport?: { width: number; height: number }
+  viewport?: { width: number; height: number; dpr?: number; outerWidth?: number; outerHeight?: number }
   text?: { changed: boolean; length: number; stableForMs: number; tail?: string }
   dom?: { quietForMs: number }
   network?: { pendingCount: number; quietForMs: number; excludedPersistentCount: number }

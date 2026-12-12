@@ -1,4 +1,4 @@
-import { BrowserWindow, nativeTheme } from 'electron'
+import { BrowserWindow, clipboard, nativeTheme, type WebContents, type WebFrameMain } from 'electron'
 import { join } from 'path'
 import type { AppConfig } from '../../../shared/types'
 import { resolveAppResourcePath } from '../app-resource-path'
@@ -6,6 +6,40 @@ import { IPC } from '../ipc'
 import { bridgeWindowFullscreen } from './windowFullscreen'
 
 export type ThemeMode = AppConfig['theme']
+
+/**
+ * 读预览访客的当前选区。普通页面文字与 contenteditable 走 Selection；
+ * input/textarea 的选区不进 Selection，单独读 selectionStart/End。
+ */
+const PREVIEW_SELECTION_SCRIPT = `(() => {
+  const active = document.activeElement
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+    const start = active.selectionStart
+    const end = active.selectionEnd
+    if (typeof start === 'number' && typeof end === 'number' && end > start) return active.value.slice(start, end)
+    return ''
+  }
+  return window.getSelection() ? window.getSelection().toString() : ''
+})()`
+
+/** 逐帧读选区：选区可能在预览页内嵌的 iframe 里，主帧读不到就换下一帧。 */
+async function readPreviewSelection(guest: WebContents): Promise<string> {
+  let frames: WebFrameMain[]
+  try {
+    frames = guest.mainFrame.framesInSubtree
+  } catch {
+    return ''
+  }
+  for (const frame of frames) {
+    try {
+      const text = await frame.executeJavaScript(PREVIEW_SELECTION_SCRIPT)
+      if (typeof text === 'string' && text) return text
+    } catch {
+      // 帧已销毁或暂不响应：继续找下一帧。
+    }
+  }
+  return ''
+}
 
 export function resolveEffectiveTheme(theme: ThemeMode, shouldUseDarkColors: boolean): 'light' | 'dark' {
   if (theme === 'system') {
@@ -87,6 +121,25 @@ export function createWindow(options: CreateWindowOptions): BrowserWindow {
     webPreferences.contextIsolation = true
     webPreferences.nodeIntegration = false
     webPreferences.sandbox = true
+  })
+
+  // 预览访客聚焦时，Ctrl/Cmd+C 会被应用菜单的复制角色先吃掉，访客页面收不到、剪贴板为空。
+  // 这里在宿主侧接管：读访客选区后由主进程写剪贴板（不依赖窗口焦点）。
+  const previewGuests = new Set<WebContents>()
+  mainWindow.webContents.on('did-attach-webview', (_event, guestContents) => {
+    previewGuests.add(guestContents)
+    guestContents.once('destroyed', () => previewGuests.delete(guestContents))
+  })
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' && input.type !== 'rawKeyDown') return
+    if (!(input.control || input.meta) || input.shift || input.alt) return
+    if (input.key.toLowerCase() !== 'c') return
+    const focusedGuest = Array.from(previewGuests).find((guest) => !guest.isDestroyed() && guest.isFocused())
+    if (!focusedGuest) return
+    event.preventDefault()
+    void readPreviewSelection(focusedGuest).then((text) => {
+      if (text) clipboard.writeText(text)
+    })
   })
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown' && input.type !== 'rawKeyDown') return

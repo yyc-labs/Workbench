@@ -21,7 +21,8 @@ interface EvaluatedCondition {
 }
 
 function formatUnmatched(entry: EvaluatedCondition): string {
-  return entry.result.reason ? `${entry.instance.label()}:${entry.result.reason}` : entry.instance.label()
+  const label = entry.result.reason ? `${entry.instance.label()}:${entry.result.reason}` : entry.instance.label()
+  return entry.result.detail ? `${label} (${entry.result.detail})` : label
 }
 
 /** includeTail 优先取文本类条件的目标；element/url 等条件的目标只是退路。 */
@@ -125,8 +126,12 @@ export async function runWait(input: BrowserWaitInput, options: RunWaitOptions):
     }
     if (input.includeTail) {
       const tail = await readTail(options.page, tailTarget(input.conditions))
-      const textObserved = observed.text ?? { changed: lastSnapshot.domVersion > 0, length: tail?.length ?? 0, stableForMs: 0 }
-      observed.text = { ...textObserved, ...(tail ? { tail } : {}) }
+      // 没读过文本就不编造：以前没有文本条件时也会写 `changed:true, length:0`，
+      // 看起来像「文本变了但读到空」，实际上什么都没观测。
+      if (observed.text || tail) {
+        const textObserved = observed.text ?? { changed: Boolean(tail), length: tail?.length ?? 0, stableForMs: 0 }
+        observed.text = { ...textObserved, ...(tail ? { tail } : {}) }
+      }
     }
     return {
       status,

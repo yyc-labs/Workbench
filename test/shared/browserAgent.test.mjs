@@ -148,3 +148,16 @@ test('browser descriptors and specs stay in sync', () => {
   assert.equal(isHtmlFilePath('demo/index.htm'), true)
   assert.equal(isHtmlFilePath('demo/index.js'), false)
 })
+
+test('presentation fit scale keeps the agent layout size and never upscales', () => {
+  const { presentationFitScale } = loadTsModule('src/core/electron/main/browser-runtime/viewport.ts')
+  assert.equal(presentationFitScale({ width: 1280, height: 800 }, { width: 1280, height: 800 }), 1)
+  // 面板更窄：按较紧的一边等比缩小，布局尺寸不变。
+  assert.equal(presentationFitScale({ width: 1280, height: 800 }, { width: 900, height: 600 }), 900 / 1280)
+  assert.equal(presentationFitScale({ width: 1280, height: 800 }, { width: 900, height: 480 }), 480 / 800)
+  // 面板比视口大：不放大（糊），布局仍是 1280×800。
+  assert.equal(presentationFitScale({ width: 1280, height: 800 }, { width: 1920, height: 1080 }), 1)
+  // 无效输入回 1，调用方据此走降级路径。
+  assert.equal(presentationFitScale({ width: 1280, height: 800 }, { width: 0, height: 0 }), 1)
+  assert.equal(presentationFitScale({ width: 0, height: 0 }, { width: 900, height: 600 }), 1)
+})

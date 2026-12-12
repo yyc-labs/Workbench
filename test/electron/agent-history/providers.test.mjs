@@ -550,13 +550,10 @@ test('provider 能力表：界面判据与主进程放行一致，仅桌面端�
     Object.keys(byId).filter((id) => byId[id].builtin),
     ['claude', 'codebuddy', 'codex', 'qodercli', 'qodercli-cn', 'grok', 'workbuddy'],
   )
-  for (const id of ['claude', 'codebuddy', 'codex', 'grok', 'qodercli']) {
+  for (const id of ['claude', 'codebuddy', 'codex', 'grok', 'qodercli', 'qodercli-cn']) {
     assert.equal(byId[id].resumeSupported, true, `${id} 的 resume 已验证却没点亮`)
     assert.equal(byId[id].launchSupported, true)
   }
-  // 未实测的 CLI：能拉起派发，但续聊不点亮（resume-service 也会拒）。
-  assert.equal(byId['qodercli-cn'].resumeSupported, false)
-  assert.equal(byId['qodercli-cn'].launchSupported, true)
   // 仅桌面端：续聊、自动拉起、免确认全关。
   assert.deepEqual(caps('workbuddy'), { resumeSupported: false, launchSupported: false, autoApproveSupported: false })
 })
@@ -577,9 +574,9 @@ test('qodercli reuses the claude row shape under ~/.qoder/projects and resumes',
   assert.equal(session.agent, 'qodercli')
   assert.equal(session.sessionId, 's-1')
   assert.equal(session.title, '帮我修 bug')
-  // qodercli --help 有 -r/--resume；qodercli-cn 本机没装，未实测即保持关闭。
+  // 两家 qoder CLI 的 --help 都有 -r/--resume。
   assert.equal(provider.capabilities.nativeResume, true)
-  assert.equal(qoderMod.createQoderAgentHistoryProvider('qodercli-cn', { getHomeDir: () => root }).capabilities.nativeResume, false)
+  assert.equal(qoderMod.createQoderAgentHistoryProvider('qodercli-cn', { getHomeDir: () => root }).capabilities.nativeResume, true)
   // claude 保持已验证的 resume
   assert.equal(claudeMod.createClaudeAgentHistoryProvider({ getHomeDir: () => root }).capabilities.nativeResume, true)
 })

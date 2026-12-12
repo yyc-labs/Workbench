@@ -75,13 +75,23 @@ export function createBrowserRuntimeHost(deps: BrowserRuntimeHostDeps) {
 
   function ensurePosition(win: BrowserWindow): void {
     if (mode !== 'offscreen' || win.isDestroyed()) return
-    const { width, height } = deps.getViewport()
+    // 按窗口实际内容尺寸定位：单标签视口可能大于全局设置（宿主会被撑大）。
+    let width = deps.getViewport().width
+    let height = deps.getViewport().height
     try {
-      const [currentWidth, currentHeight] = win.getSize()
+      const [contentWidth, contentHeight] = win.getContentSize()
+      if (contentWidth > 0 && contentHeight > 0) {
+        width = contentWidth
+        height = contentHeight
+      }
+    } catch {
+      // 读取失败时退回全局视口尺寸。
+    }
+    try {
       for (const position of offscreenCandidates(width, height)) {
         win.setPosition(position.x, position.y)
         const [x, y] = win.getPosition()
-        if (!intersectsAnyDisplay(x, y, Math.max(currentWidth, width), Math.max(currentHeight, height))) return
+        if (!intersectsAnyDisplay(x, y, width, height)) return
       }
     } catch {
       // 平台可能拒绝屏幕外定位：健康数据会暴露可见性问题。
@@ -201,12 +211,13 @@ export function createBrowserRuntimeHost(deps: BrowserRuntimeHostDeps) {
     }
   }
 
-  /** Agent 视图创建后落到宿主：固定视口、可见、关闭节流。 */
-  function adopt(tabId: string, view: WebContentsView): boolean {
+  /** Agent 视图创建后落到宿主：固定视口、可见、关闭节流。视口按标签独立（缺省用全局设置）。 */
+  function adopt(tabId: string, view: WebContentsView, viewportOverride?: BrowserRuntimeViewport): boolean {
     const win = ensureHost()
     if (!win) return false
-    const viewport = { ...deps.getViewport() }
+    const viewport = { ...(viewportOverride ?? deps.getViewport()) }
     fitHostToViewport(win, viewport)
+    ensurePosition(win)
     views.set(tabId, { view, viewport })
     hosted.add(tabId)
     try {
@@ -268,6 +279,23 @@ export function createBrowserRuntimeHost(deps: BrowserRuntimeHostDeps) {
       // 忽略。
     }
     setThrottling(tabId, false)
+    return true
+  }
+
+  /**
+   * 运行中改某个标签自己的视口（Agent 工具 / 面板层调用）。
+   * 宿主上的视图立刻落到新固定视口；正在主窗口展示的视图由下次 park 生效。
+   */
+  function setViewport(tabId: string, viewport: BrowserRuntimeViewport): boolean {
+    const entry = views.get(tabId)
+    if (!entry) return false
+    entry.viewport = { ...viewport }
+    const win = hostWindow
+    if (win && !win.isDestroyed()) {
+      fitHostToViewport(win, entry.viewport)
+      ensurePosition(win)
+    }
+    if (hosted.has(tabId)) applyFixedBounds(tabId)
     return true
   }
 
@@ -366,6 +394,7 @@ export function createBrowserRuntimeHost(deps: BrowserRuntimeHostDeps) {
     present,
     park,
     parkAll,
+    setViewport,
     detach,
     ensureVisible,
     isHosted: isHostedTab,

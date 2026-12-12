@@ -344,10 +344,19 @@ export interface BrowserPanelElectronApi {
   beginBrowserPanelGuestDrag: (input: { tabId: string; drag: import('./browserPanel/guestDrag').BrowserPanelGuestDragState; viewport: import('./browserPanel/geometry').BrowserPanelViewport; host: BrowserPanelHost }) => void
   endBrowserPanelGuestDrag: (tabId: string) => void
   closeBrowserPanelView: (tabId: string) => Promise<boolean>
+  /**
+   * 打开独立浏览器窗（与应用内面板共用同一批浏览器视图）。
+   * 传 tabId + chromeHeight 时按该标签运行视口 1:1 定窗口大小（头部占 chromeHeight）。
+   */
+  openBrowserPanelCard: (options?: { pinned?: boolean; tabId?: string; chromeHeight?: number }) => Promise<boolean>
   /** 收起顶层浏览器卡片窗（与应用内面板共用同一批浏览器视图）。 */
   closeBrowserPanelCard: (options?: { restoreVisible?: boolean }) => Promise<boolean>
-  /** 当前卡片窗是否打开（渲染窗口重载后对齐状态）。 */
-  getBrowserPanelCardState: () => Promise<boolean>
+  /** 卡片窗当前状态（渲染窗口重载后对齐状态）。 */
+  getBrowserPanelCardState: () => Promise<BrowserPanelCardStateEvent>
+  /** 卡片窗切置顶档/普通窗口档。 */
+  setBrowserCardPinned: (pinned: boolean) => Promise<boolean>
+  /** 渲染窗口把 localStorage 里的卡片窗置顶档回灌给主进程。 */
+  setBrowserCardStoredPinned: (pinned: boolean) => Promise<boolean>
   /** 渲染窗口把 localStorage 里的卡片窗矩形回灌给主进程。 */
   setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => Promise<boolean>
   /** 卡片窗复位到鼠标所在显示器的默认居中位置（保留窗口大小）。 */
