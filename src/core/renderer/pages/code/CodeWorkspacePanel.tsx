@@ -2,7 +2,7 @@ import { File as FileIcon, Folder, Globe } from 'lucide-react'
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
-import type { ProjectFileContentMatch, ProjectFileNodeKind, ProjectFileReadResult, TranscriptFileReference } from '../../../shared/types'
+import type { ProjectFileContentMatch, ProjectFileNodeKind, ProjectFileReadResult, ProjectQuickFolder, TranscriptFileReference } from '../../../shared/types'
 import { useBrowserPanelDockSlot } from '../../components/browser-panel/useBrowserPanelDockSlot'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import type { ProjectPanePreload } from '../../components/ProjectPaneTabs'
@@ -29,6 +29,7 @@ import { resolveTreeNodeSearchScope } from './code.pathActions'
 import { buildKnownFilePathSet } from './code.tree'
 import type { FileSearchLineTarget } from './code.types'
 import { FolderFileSearchPopover } from './FolderFileSearchPopover'
+import { ProjectQuickFoldersDialog } from './ProjectQuickFoldersDialog'
 import type { MonacoCodeEditorHandle } from './MonacoCodeEditor'
 import { TranscriptContentDrawer, type TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
 import { useCodeFileState } from './useCodeFileState'
@@ -52,6 +53,7 @@ const CODE_TREE_MIN_EDITOR_WIDTH = 360
 const CODE_TREE_DEFAULT_WIDTH = 280
 
 const SMART_EMPTY_FILE_CANDIDATES = ['README.md', 'readme.md', 'AGENTS.md', 'AGENT.md', 'package.json', 'src/main.tsx', 'src/main.ts', 'src/index.tsx', 'src/index.ts', 'src/App.tsx', 'src/App.ts', 'app/page.tsx', 'pages/index.tsx', 'main.py']
+const EMPTY_QUICK_FOLDERS: ProjectQuickFolder[] = []
 type CodeWorkspacePanelProps = {
   projectId: string
   projectPath: string
@@ -125,6 +127,10 @@ export function CodeWorkspacePanel({
   const setProjectCodeSession = useAppStore((s) => s.setProjectCodeSession)
   const setProjectLastCodeFile = useAppStore((s) => s.setProjectLastCodeFile)
   const setProjectCodeFileDrawerState = useAppStore((s) => s.setProjectCodeFileDrawerState)
+  // 项目内快捷目录：卡片列表来自 store，增删改走 setProjectQuickFolders 落盘。
+  const quickFolders = useAppStore((s) => s.projects.find((p) => p.id === projectId)?.quickFolders ?? EMPTY_QUICK_FOLDERS, shallow)
+  const setProjectQuickFolders = useAppStore((s) => s.setProjectQuickFolders)
+  const [quickFoldersDialogOpen, setQuickFoldersDialogOpen] = useState(false)
   // 终端集合面板（Ctrl+J）：chrome 入口按钮 + 运行中徽标（纯 store 派生，面板隐藏时也准确）。
   const revealTerminal = useAppStore((s) => s.revealTerminal)
   const terminalPanelActive = useAppStore((s) => !s.floatingPanel.hidden && s.collectionActiveProjectId === projectId)
@@ -212,7 +218,8 @@ export function CodeWorkspacePanel({
   } | null>(null)
   const [locateRequestToken, setLocateRequestToken] = useState(0)
   // 17：右键「定位所在文件夹」请求；token 单调递增，空 relativePath = 项目根下的文件（滚到顶部）。
-  const [locateFolderRequest, setLocateFolderRequest] = useState<{ relativePath: string; token: number } | null>(null)
+  // target 由快捷目录扩展：first-child/last-child 时定位到目录首/末子项。
+  const [locateFolderRequest, setLocateFolderRequest] = useState<{ relativePath: string; token: number; target?: 'self' | 'first-child' | 'last-child' } | null>(null)
   const editorRef = useRef<MonacoCodeEditorHandle | null>(null)
   const previewScrollRef = useRef<HTMLDivElement | null>(null)
   const fileSearchInputRef = useRef<HTMLInputElement | null>(null)
@@ -459,6 +466,26 @@ export function CodeWorkspacePanel({
     },
     [excludedPathKinds, locateFileInTree, openExcludedEntry, openFile],
   )
+
+  // 项目内快捷目录：file 目标直接打开并定位；first-child/last-child 先展开目录，
+  // 再让文件树把视口滚到该目录的首/末子项（CodeFileTree 内解析子项路径）。
+  const activateQuickFolder = useCallback(
+    async (folder: ProjectQuickFolder) => {
+      const relativePath = folder.relativePath.trim()
+      if (!relativePath) return
+      if (folder.target === 'file') {
+        await openFileWithTreeLocate(relativePath)
+        setIsExplorerOpen(true)
+        return
+      }
+      await revealDirectoryInTree(relativePath)
+      setIsExplorerOpen(true)
+      const locateTarget = folder.target === 'last-child' ? 'last-child' : 'first-child'
+      setLocateFolderRequest((prev) => ({ relativePath, token: (prev?.token ?? 0) + 1, target: locateTarget }))
+    },
+    [openFileWithTreeLocate, revealDirectoryInTree],
+  )
+
   const { captureCurrentModeScroll, handleEditorScrollStateChange, handlePreviewScroll, resetScrollSyncState } = useCodeWorkspaceScrollSync({
     activeRelativePath,
     editorRef,
@@ -876,6 +903,7 @@ export function CodeWorkspacePanel({
     handleExcludeTreeNodeFolder,
     handleIncludeTreeNodeFolder,
     handleRemoveTreeNodeProjectExclusion,
+    handleRemoveTreeNodeProjectInclusion,
     handleFolderSearchContextMenu,
     handleOpenContentSearchResult,
     handleOpenSmartEmptyFile,
@@ -1081,6 +1109,11 @@ export function CodeWorkspacePanel({
         onQuickOpenFile={openFileFromQuickDrawer}
         onQuickToggleFavorite={toggleFavoriteForPath}
         onQuickRemovePath={removePathFromQuickDrawer}
+        quickFolders={quickFolders}
+        onActivateQuickFolder={(folder) => {
+          void activateQuickFolder(folder)
+        }}
+        onManageQuickFolders={() => setQuickFoldersDialogOpen(true)}
         onSwitchPane={onSwitchPane}
         onToggleFavorite={toggleFavoriteForPath}
         projectHeaderCollapsed={projectHeaderCollapsed}
@@ -1131,6 +1164,7 @@ export function CodeWorkspacePanel({
               onExcludeNodeFolder={handleExcludeTreeNodeFolder}
               onIncludeNodeFolder={handleIncludeTreeNodeFolder}
               onRemoveNodeProjectExclusion={handleRemoveTreeNodeProjectExclusion}
+              onRemoveNodeProjectInclusion={handleRemoveTreeNodeProjectInclusion}
               onOpenNodeFolder={handleOpenTreeNodeFolder}
               onOpenNodeTerminal={handleOpenTreeNodeTerminal}
               onOpenNodeTerminalEmbedded={handleOpenTreeNodeEmbeddedTerminal}
@@ -1187,6 +1221,7 @@ export function CodeWorkspacePanel({
                 onExcludeNodeFolder={handleExcludeTreeNodeFolder}
                 onIncludeNodeFolder={handleIncludeTreeNodeFolder}
                 onRemoveNodeProjectExclusion={handleRemoveTreeNodeProjectExclusion}
+                onRemoveNodeProjectInclusion={handleRemoveTreeNodeProjectInclusion}
                 onApplyContentSearchScopePreset={applyContentSearchScopePreset}
                 onChangeContentSearchQuery={handleContentSearchQueryChange}
                 onContentSearchHistoryNavigate={cycleContentSearchHistory}
@@ -1389,6 +1424,7 @@ export function CodeWorkspacePanel({
         busy={isScriptConfirmBusy}
         widthClassName="max-w-[420px]"
       />
+      {quickFoldersDialogOpen && <ProjectQuickFoldersDialog open projectId={projectId} projectPath={projectPath} folders={quickFolders} onSave={setProjectQuickFolders} onClose={() => setQuickFoldersDialogOpen(false)} />}
     </div>
   )
 }

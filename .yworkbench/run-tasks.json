@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": 1796835676777,
+  "updatedAt": 1797131083479,
   "tasks": [
     {
       "id": "desktop-dev",
@@ -79,7 +79,6 @@
       "readiness": {
         "strategy": "exit"
       },
-      "enabled": false,
       "startupMode": "terminal"
     },
     {

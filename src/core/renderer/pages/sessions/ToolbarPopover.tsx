@@ -76,6 +76,9 @@ export function ToolbarPopover({ open, onClose, anchorRef, width = 360, maxHeigh
       const target = event.target as Node | null
       if (!target) return
       if (panelRef.current?.contains(target) || anchorRef.current?.contains(target)) return
+      // 面板内控件（Select/菜单等）的浮层 portal 到 body 上，不在 panelRef 子树内；
+      // 按全局浮层约定排除，否则点击选项会被当成外点，把整个卡片关掉。
+      if (target instanceof Element && target.closest('[role="listbox"], [role="menu"], [data-floating-layer], [data-app-route-card-extension]')) return
       if (canDismiss && !canDismiss()) return
       onClose()
     }

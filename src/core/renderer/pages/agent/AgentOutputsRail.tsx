@@ -1,12 +1,9 @@
-import { ArrowLeft, Camera, ExternalLink, FilePlus2, Maximize2 } from 'lucide-react'
+import { ArrowLeft, Camera, FilePlus2, FileSearch, Maximize2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
 import { FileIcon } from '../../components/FileIcon'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
-import { joinProjectPath } from '../../lib/projectPaths'
-import { useAppStore } from '../../stores/appStore'
 import { endProjectPathDrag, writeProjectPathsToDataTransfer } from '../code/code.treeDrag'
 import { RequirementFilePreview } from '../requirements/RequirementFilePreview'
 import { ToolbarPopover } from '../sessions/ToolbarPopover'
@@ -15,7 +12,7 @@ import { AgentImageLightbox } from './AgentImageLightbox'
 import { AgentPreviewFontMenu } from './AgentPreviewFontMenu'
 import { formatAgentMessageTime } from './agent.ui'
 import { useAgentPreviewFont } from './agentPreviewFont'
-import { type AggregatedSessionChange, aggregateSessionChanges } from './agentRail.changes'
+import { type AggregatedSessionChange, aggregateSessionChanges, changePreviewTarget } from './agentRail.changes'
 import { type AgentImageOutput, collectSessionImageOutputs } from './agentRail.images'
 
 type AgentOutputsListProps = {
@@ -138,15 +135,28 @@ export function AgentOutputsList({ projectId, turns, selectedThreadId, onSelect,
             <ImageOutputCard key={`image:${image.path}`} output={image} />
           ))}
           {outputs.map((change) => (
-            <AgentFileCard
-              key={change.path}
-              path={change.path}
-              draggable={change.scope !== 'absolute'}
-              tone="output"
-              icon={<FileIcon path={change.path} className="h-[18px] w-[18px] shrink-0" />}
-              onClick={() => onSelect(change)}
-              trailing={<span className="text-[10px] tabular-nums text-[color:var(--color-success)]">+{change.added}</span>}
-            />
+            <div key={change.path} className="flex w-full min-w-0 items-center gap-1">
+              <div className="min-w-0 flex-1">
+                <AgentFileCard
+                  path={change.path}
+                  draggable={change.scope !== 'absolute'}
+                  tone="output"
+                  icon={<FileIcon path={change.path} className="h-[18px] w-[18px] shrink-0" />}
+                  onClick={() => onSelect(change)}
+                  trailing={<span className="text-[10px] tabular-nums text-[color:var(--color-success)]">+{change.added}</span>}
+                />
+              </div>
+              <Tooltip content={t('localAgent.rail.openOriginalFile')} delayMs={80}>
+                <button
+                  type="button"
+                  aria-label={t('localAgent.rail.openOriginalFile')}
+                  onClick={() => onSelect(change)}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                >
+                  <FileSearch className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            </div>
           ))}
         </>
       )}
@@ -164,18 +174,8 @@ type AgentOutputDetailProps = {
 /** 产出详情（整栏钻取）：直接预览新建文件内容。 */
 export function AgentOutputDetail({ projectId, projectPath, selected, onBack }: AgentOutputDetailProps) {
   const { t } = useI18n()
-  const navigate = useNavigate()
-  const openFilePreview = useAppStore((state) => state.openFilePreview)
   const previewFontControls = useAgentPreviewFont()
-  const canOpenOriginal = selected.path.trim().length > 0
-
-  // 原文件预览页按扩展名分发查看器（Markdown 默认预览态），比右栏只读预览更完整。
-  const handleOpenOriginal = () => {
-    if (!canOpenOriginal) return
-    const absolutePath = selected.scope === 'absolute' ? selected.path : joinProjectPath(projectPath, selected.path)
-    navigate('/preview')
-    void openFilePreview(absolutePath, { refreshHistory: true })
-  }
+  const previewTarget = changePreviewTarget(selected, projectPath)
 
   return (
     <section className="flex h-full min-h-0 flex-col">
@@ -200,37 +200,22 @@ export function AgentOutputDetail({ projectId, projectPath, selected, onBack }: 
         >
           {selected.path}
         </span>
-        <Tooltip content={t('localAgent.rail.openOriginalFile')} delayMs={80}>
-          <button
-            type="button"
-            aria-label={t('localAgent.rail.openOriginalFile')}
-            disabled={!canOpenOriginal}
-            onClick={handleOpenOriginal}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-          </button>
-        </Tooltip>
       </div>
       <div className="min-h-0 flex-1 px-2 pb-2" onContextMenuCapture={previewFontControls.handleContextMenuCapture}>
-        {selected.scope === 'absolute' ? (
-          <p className="flex h-full items-center justify-center px-6 text-center text-[11px] leading-relaxed text-[color:var(--color-muted-foreground)]">{t('localAgent.rail.externalOutputHint')}</p>
-        ) : (
-          <RequirementFilePreview
-            key={selected.path}
-            projectId={projectId}
-            projectPath={projectPath}
-            relativePath={selected.path}
-            previewFont={previewFontControls.previewFont}
-            onRevealFolder={(relativePath) => {
-              void window.electronAPI.revealProjectFileInFileManager(projectPath, relativePath)
-            }}
-            onOpenInCodePage={(relativePath) => {
-              void window.electronAPI.openProjectFilePath(projectPath, relativePath)
-            }}
-            t={t}
-          />
-        )}
+        <RequirementFilePreview
+          key={selected.path}
+          projectId={projectId}
+          projectPath={previewTarget.projectPath}
+          relativePath={previewTarget.relativePath}
+          previewFont={previewFontControls.previewFont}
+          onRevealFolder={(relativePath) => {
+            void window.electronAPI.revealProjectFileInFileManager(previewTarget.projectPath, relativePath)
+          }}
+          onOpenInCodePage={(relativePath) => {
+            void window.electronAPI.openProjectFilePath(previewTarget.projectPath, relativePath)
+          }}
+          t={t}
+        />
       </div>
 
       {previewFontControls.menu ? (

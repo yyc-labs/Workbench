@@ -91,7 +91,9 @@ export function AgentOverviewRail({ projectId, projectPath, turns, selectedThrea
   const loadProjectRequirements = useAppStore((state) => state.loadProjectRequirements)
 
   const changes = useMemo(() => aggregateSessionChanges(projectId, turns), [projectId, turns])
+  // 新建且未撤销的文件进「产出」；审阅只显示其余改动，同一文件不在两处重复出现。
   const outputs = useMemo(() => changes.filter((change) => change.kind === 'create' && !change.undone), [changes])
+  const reviewChanges = useMemo(() => changes.filter((change) => !(change.kind === 'create' && !change.undone)), [changes])
   const imageOutputs = useMemo(() => collectSessionImageOutputs(turns), [turns])
   const openCount = useMemo(() => summaries.filter((item) => isOpenRequirementStatus(item.status)).length, [summaries])
 
@@ -202,9 +204,11 @@ export function AgentOverviewRail({ projectId, projectPath, turns, selectedThrea
     }
   }, [detail, openSections])
 
+  const openOriginal = (change: AggregatedSessionChange) => setDetail({ kind: 'output', change })
+
   if (detail) {
     return detail.kind === 'review' ? (
-      <AgentReviewDetail projectId={projectId} projectPath={projectPath} turns={turns} selected={detail.change} onSelect={(change) => setDetail({ kind: 'review', change })} onBack={() => setDetail(null)} />
+      <AgentReviewDetail projectId={projectId} projectPath={projectPath} changes={reviewChanges} selected={detail.change} onSelect={(change) => setDetail({ kind: 'review', change })} onOpenOriginal={openOriginal} onBack={() => setDetail(null)} />
     ) : (
       <AgentOutputDetail projectId={projectId} projectPath={projectPath} selected={detail.change} onBack={() => setDetail(null)} />
     )
@@ -273,8 +277,8 @@ export function AgentOverviewRail({ projectId, projectPath, turns, selectedThrea
         <AgentOutputsList projectId={projectId} turns={turns} selectedThreadId={selectedThreadId} imageOrder={outputOrder} onSelect={(change) => setDetail({ kind: 'output', change })} />
       </OverviewSection>
 
-      <OverviewSection sectionKey="review" open={openSections.review} onToggle={() => toggleSection('review')} icon={<FilePenLine className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" strokeWidth={1.7} />} title={t('localAgent.rail.tabReview')} count={changes.length} maxHeight={sectionHeights.review}>
-        <AgentChangesList projectId={projectId} turns={turns} selectedThreadId={selectedThreadId} onSelect={(change) => setDetail({ kind: 'review', change })} />
+      <OverviewSection sectionKey="review" open={openSections.review} onToggle={() => toggleSection('review')} icon={<FilePenLine className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" strokeWidth={1.7} />} title={t('localAgent.rail.tabReview')} count={reviewChanges.length} maxHeight={sectionHeights.review}>
+        <AgentChangesList changes={reviewChanges} turns={turns} selectedThreadId={selectedThreadId} onSelect={(change) => setDetail({ kind: 'review', change })} onOpenOriginal={openOriginal} />
       </OverviewSection>
     </div>
   )

@@ -35,10 +35,11 @@ type CodeFileTreeCardProps = {
   onToggleDirectory: (relativePath: string) => void
   onLocateNodeFolder?: (relativePath: string) => void | Promise<void>
   onSearchFoldersInFolder?: (payload: CodeTreeContextMenuPayload) => void | Promise<void>
-  /** 12：项目级排除右键项（排除该文件夹 / 不被排除 / 取消项目排除）。 */
+  /** 12：项目级排除右键项（未排除→排除该文件夹；全局排除→不被排除；override 放行→恢复全局排除；项目排除→取消项目排除）。 */
   onExcludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
   onIncludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
   onRemoveNodeProjectExclusion?: (relativePath: string, nodeName: string) => void | Promise<void>
+  onRemoveNodeProjectInclusion?: (relativePath: string, nodeName: string) => void | Promise<void>
   onOpenNodeFolder: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onOpenNodeTerminal: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
   onOpenNodeTerminalEmbedded?: (relativePath: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
@@ -112,6 +113,7 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
   onExcludeNodeFolder,
   onIncludeNodeFolder,
   onRemoveNodeProjectExclusion,
+  onRemoveNodeProjectInclusion,
   onOpenNodeFolder,
   onOpenNodeTerminal,
   onOpenNodeTerminalEmbedded,
@@ -235,6 +237,7 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
             onExcludeNodeFolder={onExcludeNodeFolder}
             onIncludeNodeFolder={onIncludeNodeFolder}
             onRemoveNodeProjectExclusion={onRemoveNodeProjectExclusion}
+            onRemoveNodeProjectInclusion={onRemoveNodeProjectInclusion}
             onOpenNodeFolder={onOpenNodeFolder}
             onOpenNodeTerminal={onOpenNodeTerminal}
             onOpenNodeTerminalEmbedded={onOpenNodeTerminalEmbedded}
@@ -253,6 +256,7 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
             onFindNodeFilesByName={onFindNodeFilesByName}
             selectionScopeKey={selectionScopeKey}
             projectPath={projectPath}
+            rememberScrollPosition
             onCopySelectedRelativePaths={onCopySelectedRelativePaths}
             onCopySelectedAbsolutePaths={onCopySelectedAbsolutePaths}
             onCopySelectedNames={onCopySelectedNames}

@@ -49,7 +49,7 @@
   }
 
   .recent-project-drawer-split {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) 240px;
   }
 
   .recent-project-drawer-rail {

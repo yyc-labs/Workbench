@@ -308,7 +308,8 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
 }
 
 .code-markdown-content--modal a.code-markdown-transcript-ref,
-.code-markdown-content--modal span.code-markdown-transcript-ref {
+.code-markdown-content--modal span.code-markdown-transcript-ref,
+.code-markdown-content--modal a.code-markdown-link-chip {
   gap: 0.45rem;
   padding: 0.22rem 0.75rem;
   font-size: 0.98em;
@@ -649,6 +650,7 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
 .transcript-structured-preview-modal .code-markdown-flow-branch-card,
 .transcript-structured-preview-modal .code-markdown-content a.code-markdown-transcript-ref,
 .transcript-structured-preview-modal .code-markdown-content span.code-markdown-transcript-ref,
+.transcript-structured-preview-modal .code-markdown-content a.code-markdown-link-chip,
 .transcript-structured-preview-modal .code-markdown-box-flow-connector-arrow,
 .transcript-structured-preview-modal .code-markdown-box-flow-connector-label,
 .transcript-structured-preview-modal .code-markdown-flow-lane-connector-orb,
@@ -689,6 +691,7 @@ body.gesture-active .transcript-structured-preview-modal {
 body.gesture-active .transcript-structured-preview-modal .code-markdown-zoomable-structure,
 body.gesture-active .transcript-structured-preview-modal .code-markdown-zoomable-structure::after,
 body.gesture-active .transcript-structured-preview-modal .code-markdown-transcript-ref,
+body.gesture-active .transcript-structured-preview-modal .code-markdown-link-chip,
 body.gesture-active .transcript-structured-preview-modal .code-markdown-code-toolbar,
 body.gesture-active .transcript-structured-preview-modal .code-markdown-code-language,
 body.gesture-active .transcript-structured-preview-modal .code-markdown-code-action-btn,
@@ -720,8 +723,11 @@ body.gesture-active .transcript-structured-preview-modal .code-markdown-zoomable
 }
 
 body.gesture-active .transcript-structured-preview-modal .code-markdown-transcript-ref,
+body.gesture-active .transcript-structured-preview-modal .code-markdown-link-chip,
 body.gesture-active .transcript-structured-preview-modal .code-markdown-transcript-ref:hover,
-body.gesture-active .transcript-structured-preview-modal .code-markdown-transcript-ref:focus-visible {
+body.gesture-active .transcript-structured-preview-modal .code-markdown-transcript-ref:focus-visible,
+body.gesture-active .transcript-structured-preview-modal .code-markdown-link-chip:hover,
+body.gesture-active .transcript-structured-preview-modal .code-markdown-link-chip:focus-visible {
   box-shadow: none !important;
 }
 

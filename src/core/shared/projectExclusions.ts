@@ -30,8 +30,8 @@ function isSameOrDescendantPath(candidate: string, base: string): boolean {
 }
 
 export type ProjectExclusionChange = {
-  /** exclude = 加入项目排除；include = 加入项目不排除（override）；remove-exclude = 仅撤销项目排除条目。 */
-  action: 'exclude' | 'include' | 'remove-exclude'
+  /** exclude = 加入项目排除；include = 加入项目不排除（override）；remove-exclude / remove-include = 仅撤销对应条目。 */
+  action: 'exclude' | 'include' | 'remove-exclude' | 'remove-include'
   relativePath: string
 }
 
@@ -41,6 +41,7 @@ export type ProjectExclusionChange = {
  *   本清单中冗余的后代条目也一并收拢；祖先条目保留——更具体的规则在合并判定里优先，
  *   不影响兄弟目录的现状。
  * - remove-exclude 只撤销该路径自身的排除条目，之后回落到全局判定。
+ * - remove-include 只撤销该路径自身的「不排除」override，之后回落到全局判定。
  */
 export function applyProjectExclusionChange(current: ProjectCodeExclusionsConfig | undefined, change: ProjectExclusionChange): ProjectCodeExclusionsConfig | undefined {
   const target = normalizeRememberedDirectories([change.relativePath], 1)?.[0]
@@ -65,8 +66,10 @@ export function applyProjectExclusionChange(current: ProjectCodeExclusionsConfig
     for (const path of included) {
       if (path !== target && isSameOrDescendantPath(path, target)) included.delete(path)
     }
-  } else {
+  } else if (change.action === 'remove-exclude') {
     excluded.delete(target)
+  } else {
+    included.delete(target)
   }
 
   return normalizeProjectCodeExclusions({

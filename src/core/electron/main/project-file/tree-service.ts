@@ -292,6 +292,7 @@ async function listProjectDirectoryChildren(rootRealPath: string, directoryRelat
         // slower on WSL / mounted Windows disks.
         hasChildren: true,
         isLoaded: false,
+        ...(resolution.projectIncluded ? { projectIncluded: true } : {}),
       })
       includedEntries += 1
       continue

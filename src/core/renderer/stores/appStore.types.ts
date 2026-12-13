@@ -98,6 +98,7 @@ import type {
   ProjectCodeExclusionsConfig,
   ProjectCodeFileDrawerState,
   ProjectCodeSession,
+  ProjectQuickFolder,
   ProjectDocLink,
   ProjectDocTagOption,
   ProjectFileAutoLoadDecision,
@@ -671,6 +672,7 @@ export interface AppState {
   setProjectCodeOpen: (projectId: string, relativePath?: string, session?: ProjectCodeSession) => Promise<void>
   setProjectCodeSession: (projectId: string, session?: ProjectCodeSession) => Promise<void>
   setProjectCodeExclusions: (projectId: string, exclusions?: ProjectCodeExclusionsConfig) => Promise<void>
+  setProjectQuickFolders: (projectId: string, folders: ProjectQuickFolder[]) => Promise<void>
   setProjectCodeFileDrawerState: (projectId: string, state: ProjectCodeFileDrawerState) => Promise<void>
   clearAllProjectLastCodeFiles: () => Promise<void>
   setStartupDefaultFilter: (filter?: StartupDefaultFilter) => Promise<void>

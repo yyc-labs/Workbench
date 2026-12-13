@@ -3,6 +3,7 @@ import { type CSSProperties, memo, type KeyboardEvent as ReactKeyboardEvent, use
 import type { ProjectInfo } from '../../shared/types'
 import { resolveProjectAccentKey } from '../../shared/types/project'
 import { useOpenProjectTerminal } from '../hooks/useOpenProjectTerminal'
+import { useProjectPanelContextMenu } from '../hooks/useProjectPanelContextMenu'
 import { useI18n, useLocale } from '../i18n'
 import { middleTruncatePath, projectDisplayName } from '../lib/projectDisplay'
 import { formatRecentProjectOpened } from '../lib/recentProjectTime'
@@ -11,6 +12,8 @@ import { ProjectContextMenu } from './ProjectContextMenu'
 import { ProjectMetaDialog } from './ProjectMetaDialog'
 import { RecentProjectDetailPanel } from './RecentProjectDetailPanel'
 import { RecentProjectOverviewPanel } from './RecentProjectOverviewPanel'
+import { RecentProjectsLeftArt } from './RecentProjectsLeftArt'
+import { RouteCatalogPanel } from './RouteCatalogPanel'
 import { RouteHistoryPanel } from './RouteHistoryPanel'
 import { RunTasksDialog } from './run-tasks/RunTasksDialog'
 import { Input } from './ui/input'
@@ -218,6 +221,7 @@ export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, c
   const [narrowMoreOpen, setNarrowMoreOpen] = useState(false)
   const narrowBarRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const infoPaneRef = useRef<HTMLDivElement | null>(null)
   const shouldScrollToActiveRef = useRef(false)
   const initialActiveAppliedRef = useRef(false)
   const mouseXRef = useRef<number | null>(null)
@@ -344,6 +348,8 @@ export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, c
     },
     [activeProjectId, handleOpenContextMenu],
   )
+
+  useProjectPanelContextMenu(infoPaneRef, handleWingOpenContextMenu)
 
   const handleSearchKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -557,9 +563,8 @@ export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, c
 
           <div className={`recent-project-drawer-split ${activeProject ? '' : 'is-empty'}`}>
             {activeProject && (
-              <div className="recent-project-drawer-info">
-                <RecentProjectOverviewPanel project={activeProject} variant="wing" isCurrentProject={activeProject.id === currentProjectId} onEnterProject={handleWingEnter} onOpenTerminal={handleWingTerminal} onEditMetadata={handleWingEditMetadata} onOpenContextMenu={handleWingOpenContextMenu} />
-                <RecentProjectDetailPanel project={activeProject} onManageLinks={handleWingManageLinks} onOpenContextMenu={handleWingOpenContextMenu} />
+              <div ref={infoPaneRef} className="recent-project-drawer-info">
+                <RecentProjectsLeftArt />
               </div>
             )}
             <div className="recent-project-drawer-rail">
@@ -621,7 +626,10 @@ export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, c
               </div>
             </div>
 
-            <RouteHistoryPanel onClose={onClose} />
+            <div className="recent-project-drawer-right">
+              <RouteHistoryPanel onClose={onClose} />
+              <RouteCatalogPanel onClose={onClose} />
+            </div>
           </div>
 
           <div className="recent-project-drawer-footer">
@@ -649,7 +657,9 @@ export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, c
         </div>
       </aside>
 
-      {contextMenu && contextMenuProject && <ProjectContextMenu project={contextMenuProject} x={contextMenu.x} y={contextMenu.y} zIndex={20002} onClose={handleCloseContextMenu} onActionComplete={onClose} onEditMetadata={onEditProjectMetadata} onEnterProject={onSelectProject} onOpenRunConfig={handleOpenRunConfig} />}
+      {contextMenu && contextMenuProject && (
+        <ProjectContextMenu project={contextMenuProject} x={contextMenu.x} y={contextMenu.y} zIndex={20002} onClose={handleCloseContextMenu} onActionComplete={onClose} onEditMetadata={onEditProjectMetadata} onManageLinks={onManageProjectLinks} onEnterProject={onSelectProject} onOpenRunConfig={handleOpenRunConfig} />
+      )}
 
       {runConfigOpen && runConfigProject && <RunTasksDialog project={runConfigProject} open onClose={closeRunConfigDialog} baseZIndex={20010} />}
     </>

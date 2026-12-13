@@ -1823,6 +1823,17 @@ export interface ProjectTerminalDockState {
   order?: string[]
 }
 
+/** 项目内「快捷目录」：点击后在应用文件树内定位（首/末子项或指定文件）。 */
+export type ProjectQuickFolderTarget = 'first-child' | 'last-child' | 'file'
+
+export interface ProjectQuickFolder {
+  id: string
+  name: string
+  /** 项目根相对路径；first-child/last-child 时为目录，file 时为文件路径。 */
+  relativePath: string
+  target: ProjectQuickFolderTarget
+}
+
 export interface ProjectInfo {
   id: string
   path: string
@@ -1865,6 +1876,8 @@ export interface ProjectInfo {
   codeFileExclusions?: ProjectCodeExclusionsConfig
   /** 项目终端坞（code 工作区底部面板）的项目级状态与自定义 tab title */
   terminalDock?: ProjectTerminalDockState
+  /** 项目内快捷目录：一键在应用文件树内定位到目录首/末子项或指定文件。 */
+  quickFolders?: ProjectQuickFolder[]
 }
 
 export interface ProcessInfo {
@@ -2094,6 +2107,8 @@ export interface SavedProject {
   codeFileExclusions?: ProjectCodeExclusionsConfig
   /** 项目终端坞（code 工作区底部面板）的项目级状态与自定义 tab title */
   terminalDock?: ProjectTerminalDockState
+  /** 项目内快捷目录：一键在应用文件树内定位到目录首/末子项或指定文件。 */
+  quickFolders?: ProjectQuickFolder[]
 }
 
 export interface RemovedProjectSnapshot extends SavedProject {
@@ -2129,6 +2144,8 @@ export interface ProjectFileNode {
   isExcluded?: boolean
   /** 排除来源：global = 全局忽略清单，project = 本项目排除清单。 */
   excludedBy?: 'global' | 'project'
+  /** 目录因自身的项目级「不排除」override 而可见（全局忽略清单按名字排除它）；右键提供「恢复全局排除」撤销 override。 */
+  projectIncluded?: boolean
 }
 
 export interface ProjectFileTreeResult {

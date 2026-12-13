@@ -235,7 +235,8 @@
 }
 
 .code-markdown-content a.code-markdown-transcript-ref,
-.code-markdown-content span.code-markdown-transcript-ref {
+.code-markdown-content span.code-markdown-transcript-ref,
+.code-markdown-content a.code-markdown-link-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
@@ -255,19 +256,33 @@
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
-.code-markdown-content .code-markdown-transcript-ref-icon {
+.code-markdown-content .code-markdown-transcript-ref-icon,
+.code-markdown-content .code-markdown-link-chip-icon {
   width: 13px;
   height: 13px;
   flex: none;
 }
 
-.code-markdown-content .code-markdown-transcript-ref-label {
+.code-markdown-content .code-markdown-transcript-ref-label,
+.code-markdown-content .code-markdown-link-chip-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.code-markdown-content a.code-markdown-transcript-ref:hover {
+/* 长链接像行内代码一样按需换行，避免整条卡片撑满一行或溢出。 */
+.code-markdown-content a.code-markdown-link-chip {
+  white-space: normal;
+}
+
+.code-markdown-content .code-markdown-link-chip-label {
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.code-markdown-content a.code-markdown-transcript-ref:hover,
+.code-markdown-content a.code-markdown-link-chip:hover {
   border-color: color-mix(in srgb, var(--color-primary) 42%, var(--color-border));
   background: color-mix(in srgb, var(--color-primary) 11%, var(--color-card));
   color: var(--color-foreground);
@@ -277,7 +292,8 @@
     0 0 0 1px color-mix(in srgb, var(--color-primary) 12%, transparent);
 }
 
-.code-markdown-content a.code-markdown-transcript-ref:focus-visible {
+.code-markdown-content a.code-markdown-transcript-ref:focus-visible,
+.code-markdown-content a.code-markdown-link-chip:focus-visible {
   outline: none;
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--color-card) 100%, transparent),

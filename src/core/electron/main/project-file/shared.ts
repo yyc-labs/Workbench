@@ -347,7 +347,7 @@ export function inferLanguageFromPath(relativePath: string): string {
 
 export type DirectoryExclusionSource = 'global' | 'project'
 
-export type DirectoryExclusionResolution = { excluded: false } | { excluded: true; source: DirectoryExclusionSource }
+export type DirectoryExclusionResolution = { excluded: false; projectIncluded?: boolean } | { excluded: true; source: DirectoryExclusionSource }
 
 /**
  * 项目级目录规则匹配：对该路径自身及全部祖先逐级取「最长命中」。
@@ -368,10 +368,15 @@ function matchProjectDirectoryRule(relativePath: string, exclusions: ProjectFile
 /**
  * 目录排除判定的唯一入口（枚举目录 / rg 列表后过滤 / 自动加载探测共用）：
  * 项目 include（更具体或同级）→ 不排除；项目 exclude → 排除；否则按全局名字排除。
+ * projectIncluded 仅在「该路径自身」命中 include 且全局按名字会排除它时置位：
+ * 这是右键可撤销的放行 override（祖先 include 带来的可见不算，撤销入口落在祖先节点）。
  */
 export function resolveDirectoryExclusion(name: string, relativePath: string, exclusions: ProjectFileExclusions = DEFAULT_PROJECT_FILE_EXCLUSIONS): DirectoryExclusionResolution {
   const projectRule = matchProjectDirectoryRule(relativePath, exclusions)
-  if (projectRule === 'include') return { excluded: false }
+  if (projectRule === 'include') {
+    const projectIncluded = exclusions.projectIncludedDirectories.has(relativePath) && isExcludedDirectory(name, exclusions)
+    return projectIncluded ? { excluded: false, projectIncluded: true } : { excluded: false }
+  }
   if (projectRule === 'exclude') return { excluded: true, source: 'project' }
   if (isExcludedDirectory(name, exclusions)) return { excluded: true, source: 'global' }
   return { excluded: false }

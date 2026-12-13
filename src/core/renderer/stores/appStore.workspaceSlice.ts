@@ -1,6 +1,7 @@
 import { arrayMove } from '@dnd-kit/sortable'
 import type { StateCreator } from 'zustand'
 import { normalizeProjectCodeExclusions } from '../../shared/projectExclusions'
+import { normalizeProjectQuickFolders } from '../../shared/projectQuickFolders'
 import { normalizeRememberedDirectories } from '../../shared/rememberedDirectories'
 import type { ProjectCodeSession, ProjectInfo } from '../../shared/types'
 import { applySavedProjectSnapshot, createEntityId, createFallbackProject, persistWorkspace, toRemovedProjectSnapshot } from './appStore.helpers'
@@ -82,6 +83,7 @@ export type WorkspaceActionsSlice = Pick<
   | 'setProjectLastCodeFile'
   | 'setProjectCodeSession'
   | 'setProjectCodeExclusions'
+  | 'setProjectQuickFolders'
   | 'setProjectCodeOpen'
   | 'setProjectCodeFileDrawerState'
   | 'clearAllProjectLastCodeFiles'
@@ -300,6 +302,17 @@ export const createWorkspaceActionsSlice: StateCreator<AppState, [], [], Workspa
     const normalized = normalizeProjectCodeExclusions(exclusions)
     set((state) => ({
       projects: state.projects.map((project) => (project.id === projectId ? { ...project, codeFileExclusions: normalized } : project)),
+    }))
+    await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
+  },
+
+  setProjectQuickFolders: async (projectId, folders) => {
+    // 归一化交给共享层单一事实源：路径校验、去重、上限与非法 target 过滤。
+    // 空列表写回 undefined，避免把空数组写进 workspace 快照。
+    const normalized = normalizeProjectQuickFolders(folders)
+    const quickFolders = normalized.length > 0 ? normalized : undefined
+    set((state) => ({
+      projects: state.projects.map((project) => (project.id === projectId ? { ...project, quickFolders } : project)),
     }))
     await persistWorkspace(get().projects, get().folders, get().tags, get().config.removedProjects)
   },

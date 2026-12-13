@@ -1,6 +1,6 @@
 import { useEffect, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { BookOpen, Bot, BotMessageSquare, Check, ChevronRight, Code2, FileText, FolderOpen, History, ListChecks, type LucideIcon, Pin, Play, RefreshCw, Square, Tags, Terminal, Trash2, Zap } from 'lucide-react'
+import { BookOpen, Bot, BotMessageSquare, Check, ChevronRight, Code2, FileText, FolderOpen, History, Link2, ListChecks, type LucideIcon, Pin, Play, RefreshCw, Square, Tags, Terminal, Trash2, Zap } from 'lucide-react'
 import type { AiRuntimeProfile, CliTool } from '../../shared/types'
 import { getAiRuntimeProfileCli, getAiRuntimeProfileLabel } from '../../shared/aiRuntimeProfiles'
 import { useI18n } from '../i18n'
@@ -64,6 +64,8 @@ interface CardContextMenuProps {
   onOpenVsCode: () => void | Promise<unknown>
   onTogglePin?: () => void | Promise<unknown>
   onEditMetadata?: () => void | Promise<unknown>
+  /** 打开项目资料/链接管理；传入后底部工具区渲染对应入口。 */
+  onManageLinks?: () => void | Promise<unknown>
   onRemoveProject?: () => void | Promise<unknown>
   /** 传入后渲染「项目页面」直达区：点击卡片某个面板并跳转。 */
   onOpenPane?: (pane: ProjectPane) => void | Promise<unknown>
@@ -241,6 +243,7 @@ export function CardContextMenu({
   onOpenVsCode,
   onTogglePin,
   onEditMetadata,
+  onManageLinks,
   onRemoveProject,
   onOpenPane,
   activePane,
@@ -504,6 +507,14 @@ export function CardContextMenu({
       icon: <Tags className="h-3.5 w-3.5" />,
       show: Boolean(onEditMetadata),
       action: onEditMetadata ?? (() => undefined),
+      tone: 'default',
+    },
+    {
+      key: 'manage-links',
+      label: t('documentation.manageLinks'),
+      icon: <Link2 className="h-3.5 w-3.5" />,
+      show: Boolean(onManageLinks),
+      action: onManageLinks ?? (() => undefined),
       tone: 'default',
     },
   ]
@@ -817,7 +828,7 @@ export function CardContextMenu({
           <div className="mt-1.5 flex items-center gap-0.5 border-t border-[color:var(--color-border)]/70 pt-1.5">
             {utilityActions.map((item) => {
               const isAiProfileAction = item.key === 'ai-profile'
-              const isIconOnly = item.key === 'pin' || item.key === 'metadata'
+              const isIconOnly = item.key === 'pin' || item.key === 'metadata' || item.key === 'manage-links'
 
               if (isIconOnly) {
                 return (

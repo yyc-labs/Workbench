@@ -98,10 +98,14 @@ test('resolveDirectoryExclusion 仅命中全局名字时标记 global', () => {
 
 test('resolveDirectoryExclusion 项目 include 压过全局同名排除（含子树）', () => {
   const exclusions = createExclusions({ projectIncludedDirectories: new Set(['build']) })
-  assert.deepEqual(resolveDirectoryExclusion('build', 'build', exclusions), { excluded: false })
+  // 自身路径命中 include 且全局按名字会排除 → 标记 projectIncluded（右键可撤销的放行 override）。
+  assert.deepEqual(resolveDirectoryExclusion('build', 'build', exclusions), { excluded: false, projectIncluded: true })
+  // 祖先 include 带出的可见不算该节点自身的 override。
   assert.deepEqual(resolveDirectoryExclusion('src', 'build/src', exclusions), { excluded: false })
   // 不扩散到其他同名目录：别的 build 仍按全局名字排除。
   assert.deepEqual(resolveDirectoryExclusion('build', 'packages/app/build', exclusions), { excluded: true, source: 'global' })
+  // 全局名单并不排除它时，include 条目只是冗余配置，不提供撤销入口。
+  assert.deepEqual(resolveDirectoryExclusion('src', 'src', createExclusions({ projectIncludedDirectories: new Set(['src']) })), { excluded: false })
 })
 
 test('resolveDirectoryExclusion 项目排除标记 project', () => {

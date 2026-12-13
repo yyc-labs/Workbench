@@ -16,6 +16,8 @@ export interface CodeTreeContextMenuPayload {
   lineNumber?: number
   /** 排除来源（文件树右键时由节点数据带出）：决定「取消项目排除」入口是否可见。 */
   excludedBy?: 'global' | 'project'
+  /** 目录因自身的项目级「不排除」override 而可见（全局按名字排除它）：决定「恢复全局排除」入口。 */
+  projectIncluded?: boolean
 }
 
 type ContextMenuAction = () => void | Promise<void>
@@ -57,8 +59,12 @@ interface CodeTreeContextMenuProps {
   onIncludeFolder?: ContextMenuAction
   /** 12：仅撤销项目排除条目（排除来源为 project 时额外提供，结束后回落到全局判定）。 */
   onRemoveProjectExclusion?: ContextMenuAction
+  /** 12：撤销「在本项目不排除」override（仅被全局排除、靠自身 projectIncluded 放行的目录），恢复全局排除。 */
+  onRemoveProjectInclusion?: ContextMenuAction
   /** 右键节点当前的排除来源（null/undefined = 未排除），由文件树节点数据带出。 */
   nodeExcludedBy?: 'global' | 'project' | null
+  /** 右键节点是否处于项目级「不排除」override 下（由文件树节点数据带出）。 */
+  nodeProjectIncluded?: boolean
   /** 13.3：在系统终端中运行脚本（resolveExecutableScript 命中时由调用方传入）。 */
   onRunScriptInSystemTerminal?: ContextMenuAction
   /** 13.3：在内置终端中运行脚本（resolveExecutableScript 命中时由调用方传入）。 */
@@ -153,7 +159,9 @@ export function CodeTreeContextMenu({
   onExcludeFolder,
   onIncludeFolder,
   onRemoveProjectExclusion,
+  onRemoveProjectInclusion,
   nodeExcludedBy = null,
+  nodeProjectIncluded = false,
   onLocateNodeFolder,
   onRunScriptInSystemTerminal,
   onRunScriptInEmbeddedTerminal,
@@ -250,18 +258,27 @@ export function CodeTreeContextMenu({
   }
   if (searchItems.length > 0) sections.push({ id: 'search', label: t('codeFileTree.sectionSearch'), items: searchItems })
 
-  // 12：项目级排除/不排除（仅目录）。未排除 → 排除该文件夹；已排除 → 不被排除（override），
-  // 来源为项目排除时额外提供「取消项目排除」（撤销后回落到全局判定）。
+  // 12：项目级排除/不排除（仅目录），按当前状态给出唯一入口：未排除 → 排除该文件夹；
+  // 全局排除 → 不被排除（override）；被 override 放行 → 恢复全局排除；项目排除 → 只撤销项目条目（回落到全局判定）。
   if (nodeKind === 'directory') {
     const excludeItems: ContextCascaderSection['items'] = []
-    if (!nodeExcludedBy && onExcludeFolder) {
-      excludeItems.push({ id: 'exclude-folder', label: t('codeFileTree.excludeFolder'), icon: actionIcon(FolderMinus, 'muted'), onSelect: onExcludeFolder })
+    if (!nodeExcludedBy) {
+      if (nodeProjectIncluded && onRemoveProjectInclusion) {
+        excludeItems.push({ id: 'remove-project-inclusion', label: t('codeFileTree.restoreGlobalExclusion'), icon: actionIcon(Undo2, 'muted'), onSelect: onRemoveProjectInclusion })
+      } else if (onExcludeFolder) {
+        excludeItems.push({ id: 'exclude-folder', label: t('codeFileTree.excludeFolder'), icon: actionIcon(FolderMinus, 'muted'), onSelect: onExcludeFolder })
+      }
     }
-    if (nodeExcludedBy && onIncludeFolder) {
+    if (nodeExcludedBy === 'global' && onIncludeFolder) {
       excludeItems.push({ id: 'include-folder', label: t('codeFileTree.includeFolder'), icon: actionIcon(FolderCheck, 'muted'), onSelect: onIncludeFolder })
     }
-    if (nodeExcludedBy === 'project' && onRemoveProjectExclusion) {
-      excludeItems.push({ id: 'remove-project-exclusion', label: t('codeFileTree.removeProjectExclusion'), icon: actionIcon(Undo2, 'muted'), onSelect: onRemoveProjectExclusion })
+    if (nodeExcludedBy === 'project') {
+      if (onRemoveProjectExclusion) {
+        excludeItems.push({ id: 'remove-project-exclusion', label: t('codeFileTree.removeProjectExclusion'), icon: actionIcon(Undo2, 'muted'), onSelect: onRemoveProjectExclusion })
+      } else if (onIncludeFolder) {
+        // 兜底：调用方未提供撤销回调时，仍保留 override 入口，避免排除组为空。
+        excludeItems.push({ id: 'include-folder', label: t('codeFileTree.includeFolder'), icon: actionIcon(FolderCheck, 'muted'), onSelect: onIncludeFolder })
+      }
     }
     if (excludeItems.length > 0) sections.push({ id: 'exclude', label: t('codeFileTree.sectionExclude'), items: excludeItems })
   }

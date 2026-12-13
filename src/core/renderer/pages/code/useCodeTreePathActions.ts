@@ -68,10 +68,10 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
   )
 
   // ── 12 项目级排除 ───────────────────────────────────────────
-  // 只改本项目配置（全局忽略清单不动）：右键目录 → 排除 / 不被排除 / 取消项目排除。
+  // 只改本项目配置（全局忽略清单不动）：右键目录 → 排除 / 不被排除 / 取消项目排除 / 恢复全局排除。
   // 主进程按 projectPath 合并配置，写入走既有 workspace 快照链路；成功后手动刷新树拿到新占位节点。
   const applyProjectExclusion = useCallback(
-    async (action: 'exclude' | 'include' | 'remove-exclude', relativePath: string) => {
+    async (action: 'exclude' | 'include' | 'remove-exclude' | 'remove-include', relativePath: string) => {
       const project = useAppStore.getState().projects.find((item) => item.id === projectId)
       if (!project) return
       const next = applyProjectExclusionChange(project.codeFileExclusions, { action, relativePath })
@@ -83,6 +83,7 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
       }
       if (action === 'exclude') toast.success(t('codeFileTree.excludeFolderSuccess'))
       else if (action === 'include') toast.success(t('codeFileTree.includeFolderSuccess'))
+      else if (action === 'remove-include') toast.success(t('codeFileTree.restoreGlobalExclusionSuccess'))
       else toast.success(t('codeFileTree.projectExclusionUpdated'))
       reloadTree?.()
     },
@@ -106,6 +107,13 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
   const handleRemoveTreeNodeProjectExclusion = useCallback(
     (relativePath: string) => {
       void applyProjectExclusion('remove-exclude', relativePath)
+    },
+    [applyProjectExclusion],
+  )
+
+  const handleRemoveTreeNodeProjectInclusion = useCallback(
+    (relativePath: string) => {
+      void applyProjectExclusion('remove-include', relativePath)
     },
     [applyProjectExclusion],
   )
@@ -536,6 +544,7 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
     handleExcludeTreeNodeFolder,
     handleIncludeTreeNodeFolder,
     handleRemoveTreeNodeProjectExclusion,
+    handleRemoveTreeNodeProjectInclusion,
     handleOpenContentSearchResult,
     handleOpenSmartEmptyFile,
     handleOpenTreeNodeFolder,

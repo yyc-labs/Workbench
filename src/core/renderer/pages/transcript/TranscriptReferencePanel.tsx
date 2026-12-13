@@ -376,9 +376,9 @@ export function TranscriptReferencePanel({ projectId, projectPath, projectName, 
 
   return (
     <aside className={`flex h-full min-h-0 w-full flex-col overflow-hidden ${isCard ? 'bg-transparent' : 'project-flush-side'} ${className ?? ''}`} aria-label={t('referenceDrawer.panelTitle')}>
-      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-[color:var(--color-border)] px-3.5 py-2">
-        <FileIcon path={reference.relativePath} className="h-3.5 w-3.5" />
-        <Tooltip content={filenameTooltip} side="bottom" align="start" className="min-w-[4.5em] shrink">
+      <div className="flex shrink-0 flex-nowrap items-center gap-2 border-b border-[color:var(--color-border)] px-3.5 py-2">
+        <FileIcon path={reference.relativePath} className="h-3.5 w-3.5 shrink-0" />
+        <Tooltip content={filenameTooltip} side="bottom" align="start" className="min-w-0 shrink">
           <span className="block truncate font-mono text-[13px] font-semibold text-[color:var(--color-foreground)]">{fileNameFromRelativePath(reference.relativePath)}</span>
         </Tooltip>
         <span className="shrink-0 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)] px-1.5 py-0.5 font-mono text-[10.5px] text-[color:var(--color-muted-foreground)]">{lineLabel}</span>

@@ -1,11 +1,13 @@
-import { Code2, Globe, PanelLeftOpen, Save, SquareTerminal, Star, X } from 'lucide-react'
+import { Code2, Globe, PanelLeftOpen, Save, SquareTerminal, Star, X, Zap } from 'lucide-react'
 import { AppHeaderPortal } from '../../app/AppHeaderSlots'
 import { ModalShell } from '../../components/ModalShell'
 import type { ProjectPanePreload } from '../../components/ProjectPaneTabs'
 import { TerminalsQuickCard } from '../../components/terminal-collection/TerminalsQuickCard'
 import type { UrlPopoverItem } from '../../components/UrlPopover'
 import { useI18n } from '../../i18n'
+import type { ProjectQuickFolder } from '../../../shared/types'
 import { CodeFileQuickCard } from './CodeFileQuickCard'
+import { ProjectQuickFoldersCard } from './ProjectQuickFoldersCard'
 import type { DiscardUnsavedConfirmState } from './useCodeFileState'
 
 type CodeWorkspaceChromeProps = {
@@ -48,6 +50,9 @@ type CodeWorkspaceChromeProps = {
   onQuickOpenFile: (relativePath: string) => void
   onQuickToggleFavorite: (relativePath: string) => void
   onQuickRemovePath: (relativePath: string) => void
+  quickFolders: ProjectQuickFolder[]
+  onActivateQuickFolder: (folder: ProjectQuickFolder) => void
+  onManageQuickFolders: () => void
   projectHeaderCollapsed: boolean
   projectDevUrlActionVisible?: boolean
   projectDevUrlPending?: boolean
@@ -97,6 +102,9 @@ export function CodeWorkspaceChrome({
   onQuickOpenFile,
   onQuickToggleFavorite,
   onQuickRemovePath,
+  quickFolders,
+  onActivateQuickFolder,
+  onManageQuickFolders,
   projectHeaderCollapsed,
   projectDevUrlActionVisible = false,
   projectDevUrlPending = false,
@@ -146,6 +154,16 @@ export function CodeWorkspaceChrome({
               <PanelLeftOpen className="h-3.5 w-3.5" />
             </button>
           </CodeFileQuickCard>
+          <ProjectQuickFoldersCard folders={quickFolders} onActivate={onActivateQuickFolder} onManage={onManageQuickFolders}>
+            <button
+              type="button"
+              className="quiet-control inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]"
+              title={t('codeWorkspace.quickFoldersTitle')}
+              aria-label={t('codeWorkspace.quickFoldersTitle')}
+            >
+              <Zap className="h-3.5 w-3.5" />
+            </button>
+          </ProjectQuickFoldersCard>
           {isNarrowViewport && (
             <button
               type="button"

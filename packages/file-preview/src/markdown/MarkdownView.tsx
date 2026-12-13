@@ -1,4 +1,4 @@
-import { Check, Copy, LoaderCircle, Maximize2 } from 'lucide-react'
+import { Check, Copy, ExternalLink, FileText, Folder, Globe, LoaderCircle, Maximize2 } from 'lucide-react'
 import { type ComponentProps, createElement, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
@@ -378,14 +378,31 @@ export function MarkdownView({ text, sourcePath, className, onCodeBlockExpand, o
       ...base,
       a({ href, children, ...props }: ComponentProps<'a'> & ExtraProps) {
         const link = typeof href === 'string' ? href.trim() : ''
-        const external = /^(?:https?:|mailto:)/i.test(link)
+        const external = /^(?:https?:|mailto:|tel:|file:)/i.test(link)
+        const network = /^https?:/i.test(link)
         const inProject = Boolean(link) && !external && !link.startsWith('#')
+        const absoluteFileLink = /^file:/i.test(link) || /^(?:\/|[A-Za-z]:[\\/])/.test(link)
+        // 共享层拿不到项目目录信息：以 `/` 结尾的相对链接按文件夹处理，其余保持文件图标。
+        const folderLink = !network && !link.startsWith('#') && (link.split(/[?#]/, 1)[0] ?? '').endsWith('/')
+        // 与桌面 md 预览一致：链接统一渲染成转录引用同款胶囊；锚点与纯图片链接保持原样。
+        const chipEnabled = Boolean(link) && !link.startsWith('#') && plainTextOf(children).trim().length > 0
+        const chipIcon = network ? (
+          <Globe className="code-markdown-link-chip-icon" aria-hidden="true" />
+        ) : folderLink ? (
+          <Folder className="code-markdown-link-chip-icon" aria-hidden="true" />
+        ) : inProject || absoluteFileLink ? (
+          <FileText className="code-markdown-link-chip-icon" aria-hidden="true" />
+        ) : (
+          <ExternalLink className="code-markdown-link-chip-icon" aria-hidden="true" />
+        )
         return (
           <a
             {...props}
+            className={[props.className, chipEnabled ? 'code-markdown-link-chip rounded-[8px] px-1.5 py-0.5 transition-all duration-150' : ''].filter(Boolean).join(' ') || undefined}
             href={link || href}
             target={external ? '_blank' : undefined}
             rel={external ? 'noopener noreferrer' : undefined}
+            title={chipEnabled && external ? link : props.title}
             data-md-link={inProject ? 'project' : external ? 'external' : undefined}
             onClick={(event) => {
               props.onClick?.(event)
@@ -411,7 +428,14 @@ export function MarkdownView({ text, sourcePath, className, onCodeBlockExpand, o
               }
             }}
           >
-            {children}
+            {chipEnabled ? (
+              <>
+                {chipIcon}
+                <span className="code-markdown-link-chip-label">{children}</span>
+              </>
+            ) : (
+              children
+            )}
           </a>
         )
       },

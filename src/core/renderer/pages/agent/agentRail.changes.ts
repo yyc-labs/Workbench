@@ -1,5 +1,20 @@
 import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
 
+/**
+ * 把变更解析为文件预览所需的 projectPath + relativePath。
+ * 项目内文件直接用项目路径 + 相对路径；项目外绝对路径以所在目录为 root、文件名为相对路径，
+ * 这样 readProjectFile 的越界校验能放行，且不改动主进程契约。
+ */
+export function changePreviewTarget(change: AggregatedSessionChange, projectPath: string): { projectPath: string; relativePath: string } {
+  if (change.scope !== 'absolute') return { projectPath, relativePath: change.path }
+  const normalized = change.path.replace(/\\/g, '/')
+  const slashIndex = normalized.lastIndexOf('/')
+  if (slashIndex < 0) return { projectPath, relativePath: normalized }
+  const directory = normalized.slice(0, slashIndex)
+  const root = /^[A-Za-z]:$/.test(directory) ? `${directory}/` : directory
+  return { projectPath: root || projectPath, relativePath: normalized.slice(slashIndex + 1) }
+}
+
 /** 会话内同一文件多次写入后的聚合产出：original 取最早一次备份，drift 校验取最晚一次 afterSha。 */
 export interface AggregatedSessionChange {
   path: string

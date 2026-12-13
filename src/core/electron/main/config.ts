@@ -8,6 +8,7 @@ import { type ConfigRecoveryInfo, CURRENT_CONFIG_SCHEMA_VERSION } from '../../sh
 import { DEFAULT_LOCAL_AGENT_CONFIG, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS } from '../../shared/projectDocLinks'
 import { normalizeProjectCodeExclusions } from '../../shared/projectExclusions'
+import { normalizeProjectQuickFolders } from '../../shared/projectQuickFolders'
 import { normalizeSystemToolPath, normalizeSystemToolPaths } from '../../shared/systemTools'
 import type {
   AgentHookFeishuNotifyEvent,
@@ -958,6 +959,12 @@ const FLOATING_PANEL_MIN_LIST_WIDTH = 160
 const FLOATING_PANEL_MAX_LIST_WIDTH = 360
 const FLOATING_PANEL_DEFAULT_LIST_WIDTH = 208
 
+/** 项目内快捷目录归一化：空配置归一为 undefined，不写进快照。 */
+function normalizeProjectQuickFoldersField(value: unknown): SavedProject['quickFolders'] {
+  const normalized = normalizeProjectQuickFolders(value)
+  return normalized.length > 0 ? normalized : undefined
+}
+
 /** 项目终端 title / order 归一化：titles 为覆盖标题表，order 为展示顺序（去重、限长）。 */
 function normalizeProjectTerminalDock(value: unknown): SavedProject['terminalDock'] | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -1216,6 +1223,7 @@ export function loadConfig(): AppConfig {
             codeSession,
             // 项目级排除配置：相对路径归一化，空配置归一为 undefined（不写进快照）。
             codeFileExclusions: normalizeProjectCodeExclusions(project.codeFileExclusions),
+            quickFolders: normalizeProjectQuickFoldersField(project.quickFolders),
             terminalDock,
           }
         })
@@ -1250,6 +1258,7 @@ export function loadConfig(): AppConfig {
               : undefined,
             codeSession,
             codeFileExclusions: normalizeProjectCodeExclusions(project.codeFileExclusions),
+            quickFolders: normalizeProjectQuickFoldersField(project.quickFolders),
             terminalDock,
           }
         })
@@ -1435,10 +1444,18 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
 
   // 项目级排除配置随 workspace 快照整体写入：落盘前统一归一化，读路径（loadConfig）再兜一层。
   if (Array.isArray(partial.projects)) {
-    updated.projects = partial.projects.map((project) => ({ ...project, codeFileExclusions: normalizeProjectCodeExclusions(project.codeFileExclusions) }))
+    updated.projects = partial.projects.map((project) => ({
+      ...project,
+      codeFileExclusions: normalizeProjectCodeExclusions(project.codeFileExclusions),
+      quickFolders: normalizeProjectQuickFoldersField(project.quickFolders),
+    }))
   }
   if (Array.isArray(partial.removedProjects)) {
-    updated.removedProjects = partial.removedProjects.map((project) => ({ ...project, codeFileExclusions: normalizeProjectCodeExclusions(project.codeFileExclusions) }))
+    updated.removedProjects = partial.removedProjects.map((project) => ({
+      ...project,
+      codeFileExclusions: normalizeProjectCodeExclusions(project.codeFileExclusions),
+      quickFolders: normalizeProjectQuickFoldersField(project.quickFolders),
+    }))
   }
 
   if (isDestructiveEmptyWorkspaceSnapshot(partial, current)) {

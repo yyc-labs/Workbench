@@ -7,6 +7,7 @@ import { useI18n } from '../i18n'
 import { projectDisplayName } from '../lib/projectDisplay'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { isProjectPane, type ProjectPane } from '../lib/projectPaneNavigation'
+import { isBigRoutePath } from '../lib/bigRoutes'
 import { describeRouteHistoryPath } from '../lib/routeHistoryDisplay'
 import { groupRouteHistory, type RouteHistoryGroup } from '../lib/routeHistoryGroups'
 import { ToolbarPopover } from '../pages/sessions/ToolbarPopover'
@@ -50,8 +51,15 @@ export const RouteHistoryPanel = memo(function RouteHistoryPanel({ onClose }: Ro
   const [popover, setPopover] = useState<PopoverState | null>(null)
   const currentPath = location.pathname
 
-  const groups = useMemo(() => groupRouteHistory(routeHistory), [routeHistory])
+  // 常驻大路由由右栏下方固定展示，历史里剔除这些页面，避免同一入口出现两次。
+  const groups = useMemo(() => {
+    const all = groupRouteHistory(routeHistory)
+    const pages = all.pages.filter((group) => !isBigRoutePath(group.ref))
+    const totalVisits = all.projects.reduce((sum, group) => sum + group.visitCount, 0) + pages.reduce((sum, group) => sum + group.visitCount, 0)
+    return { projects: all.projects, pages, totalVisits }
+  }, [routeHistory])
   const groupCount = groups.projects.length + groups.pages.length
+  const isEmpty = groupCount === 0
 
   const describe = useCallback((path: string) => describeRouteHistoryPath(path, { projects, t, settingsLabel: t('settings.title'), getSettingsSectionLabel }), [projects, t, getSettingsSectionLabel])
 
@@ -162,7 +170,7 @@ export const RouteHistoryPanel = memo(function RouteHistoryPanel({ onClose }: Ro
   }
 
   return (
-    <aside className="recent-project-history" aria-label={t('common.routeHistoryTitle')}>
+    <aside className={`recent-project-history${isEmpty ? ' is-empty' : ''}`} aria-label={t('common.routeHistoryTitle')}>
       <div className="recent-project-history-head">
         <span className="recent-project-history-title">{t('common.routeHistoryTitle')}</span>
         <span className="recent-project-history-count-badge">{groupCount}</span>
@@ -183,10 +191,12 @@ export const RouteHistoryPanel = memo(function RouteHistoryPanel({ onClose }: Ro
         {groups.pages.map(renderRow)}
         {groups.totalVisits <= 1 && <div className="recent-project-history-empty">{t('common.routeHistoryEmpty')}</div>}
       </div>
-      <div className="recent-project-history-foot">
-        <span>{t('common.routeHistoryMergeHint')}</span>
-        <span>{t('common.routeHistoryVisits', { count: groups.totalVisits })}</span>
-      </div>
+      {!isEmpty && (
+        <div className="recent-project-history-foot">
+          <span>{t('common.routeHistoryMergeHint')}</span>
+          <span>{t('common.routeHistoryVisits', { count: groups.totalVisits })}</span>
+        </div>
+      )}
 
       {poppedGroup && (
         <ToolbarPopover open onClose={closePopover} anchorRef={anchorRef} placement="left-top" width={POPOVER_WIDTH} maxHeight={340} zIndex={POPOVER_Z_INDEX}>

@@ -1,5 +1,5 @@
 import type { Element as HastElement } from 'hast'
-import { Check, Copy, Maximize2 } from 'lucide-react'
+import { Check, Copy, ExternalLink, Folder, Globe, Maximize2 } from 'lucide-react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { Children, createElement, isValidElement, useCallback, useEffect, useMemo, useState } from 'react'
 import type { Components, ExtraProps } from 'react-markdown'
@@ -717,6 +717,95 @@ function resolveProjectRelativeMarkdownLinkCandidates(href: string, activeRelati
   return { primary, rootRelativeFallback: rootRelativeFallback && rootRelativeFallback !== primary ? rootRelativeFallback : null }
 }
 
+type ProjectLinkTargetKind = 'file' | 'directory' | 'missing'
+
+const PROJECT_LINK_KIND_CACHE_TTL_MS = 15_000
+const PROJECT_LINK_KIND_CACHE_LIMIT = 1000
+const projectLinkKindCache = new Map<string, { kind: ProjectLinkTargetKind; at: number }>()
+const projectLinkKindPending = new Map<string, Promise<ProjectLinkTargetKind>>()
+
+function projectLinkKindCacheKey(projectPath: string, relativePath: string): string {
+  return `${projectPath}\n${relativePath}`
+}
+
+function readCachedProjectLinkKind(key: string): ProjectLinkTargetKind | null {
+  const entry = projectLinkKindCache.get(key)
+  if (!entry) return null
+  if (Date.now() - entry.at > PROJECT_LINK_KIND_CACHE_TTL_MS) {
+    projectLinkKindCache.delete(key)
+    return null
+  }
+  return entry.kind
+}
+
+function rememberProjectLinkKind(key: string, kind: ProjectLinkTargetKind): void {
+  if (projectLinkKindCache.size >= PROJECT_LINK_KIND_CACHE_LIMIT) {
+    const oldestKey = projectLinkKindCache.keys().next().value
+    if (oldestKey !== undefined) projectLinkKindCache.delete(oldestKey)
+  }
+  projectLinkKindCache.set(key, { kind, at: Date.now() })
+}
+
+/** 只列一次链接的父目录来确认目标种类：比逐段下行解析轻，目录列表在主进程另有短 TTL 缓存。 */
+async function resolveProjectLinkTargetKind(projectPath: string, relativePath: string): Promise<ProjectLinkTargetKind> {
+  const key = projectLinkKindCacheKey(projectPath, relativePath)
+  const cached = readCachedProjectLinkKind(key)
+  if (cached) return cached
+  const pending = projectLinkKindPending.get(key)
+  if (pending) return pending
+
+  const promise = (async (): Promise<ProjectLinkTargetKind> => {
+    const segments = relativePath.split('/').filter(Boolean)
+    const targetName = segments.pop()
+    if (!targetName) return 'missing'
+    try {
+      const listing = await window.electronAPI.listProjectDirectoryFiles(projectPath, segments.length > 0 ? segments.join('/') : null)
+      const normalizedName = targetName.toLowerCase()
+      const node = listing.nodes.find((item) => item.name.toLowerCase() === normalizedName)
+      if (!node) return 'missing'
+      return node.kind === 'directory' ? 'directory' : 'file'
+    } catch {
+      return 'missing'
+    }
+  })()
+
+  projectLinkKindPending.set(key, promise)
+  try {
+    const kind = await promise
+    rememberProjectLinkKind(key, kind)
+    return kind
+  } finally {
+    projectLinkKindPending.delete(key)
+  }
+}
+
+function useProjectLinkTargetKind(projectPath: string, relativePath: string | null): ProjectLinkTargetKind | 'unknown' {
+  const [kind, setKind] = useState<ProjectLinkTargetKind | 'unknown'>(() => (projectPath && relativePath ? (readCachedProjectLinkKind(projectLinkKindCacheKey(projectPath, relativePath)) ?? 'unknown') : 'unknown'))
+
+  useEffect(() => {
+    if (!projectPath || !relativePath) {
+      setKind('unknown')
+      return
+    }
+    let active = true
+    void resolveProjectLinkTargetKind(projectPath, relativePath).then((next) => {
+      if (active) setKind(next)
+    })
+    return () => {
+      active = false
+    }
+  }, [projectPath, relativePath])
+
+  return kind
+}
+
+/** 项目内链接图标：确认是文件夹就用 Folder，其余（文件/未解析到）沿用扩展名图标。 */
+function ProjectLinkChipIcon({ projectPath, relativePath }: { projectPath: string; relativePath: string }) {
+  const kind = useProjectLinkTargetKind(projectPath, relativePath)
+  if (kind === 'directory') return <Folder className="code-markdown-link-chip-icon" aria-hidden="true" />
+  return <FileIcon path={relativePath} className="code-markdown-link-chip-icon" />
+}
+
 export function createMarkdownComponents({
   activeRelativePath,
   activeInternalHref = null,
@@ -796,10 +885,15 @@ export function createMarkdownComponents({
         const projectRelative = absolutePath ? resolveCandidateRelativePath(projectPath, absolutePath) : null
         if (projectRelative) projectLink = { primary: projectRelative, rootRelativeFallback: null }
       }
-      const linkRef = projectLink?.primary ? parseMarkdownLinkRefLine(extractHastText(anchorNode as HastElement | undefined) || extractPlainTextFromReactNode(children), link) : null
+      const anchorText = extractHastText(anchorNode as HastElement | undefined) || extractPlainTextFromReactNode(children)
+      const linkRef = projectLink?.primary ? parseMarkdownLinkRefLine(anchorText, link) : null
       const external = Boolean(link) && shouldOpenInSystemBrowser(link)
-      const internalLabelText = internal ? extractHastText(anchorNode as HastElement | undefined) || extractPlainTextFromReactNode(children) : ''
+      const internalLabelText = internal ? anchorText : ''
       const internalDisplay = internal ? buildInternalTranscriptRefDisplay(link, internalLabelText) : null
+      const isAnchorLink = link.startsWith('#')
+      const isNetworkLink = /^https?:/i.test(link)
+      // 全站 md 预览统一成转录引用同款胶囊卡片；锚点与「文字里只有图片」的链接保持原样。
+      const chipEnabled = internal || (Boolean(link) && !isAnchorLink && anchorText.trim().length > 0)
       const internalContent = internalDisplay ? (
         <>
           <FileIcon path={internalDisplay.iconPath} className="code-markdown-transcript-ref-icon" />
@@ -808,12 +902,30 @@ export function createMarkdownComponents({
       ) : (
         children
       )
-      const resolvedClassName = [className, internal ? 'code-markdown-transcript-ref rounded-[8px] px-1.5 py-0.5 transition-all duration-150' : '', internal && activeInternalHref === link ? 'is-active bg-[color:var(--color-warning-background)] text-[color:var(--color-foreground)]' : ''].filter(Boolean).join(' ')
+      const chipIcon = chipEnabled && projectLink?.primary ? <ProjectLinkChipIcon projectPath={projectPath} relativePath={projectLink.primary} /> : isNetworkLink ? <Globe className="code-markdown-link-chip-icon" aria-hidden="true" /> : <ExternalLink className="code-markdown-link-chip-icon" aria-hidden="true" />
+      const linkContent =
+        internal || !chipEnabled ? (
+          internalContent
+        ) : (
+          <>
+            {chipIcon}
+            <span className="code-markdown-link-chip-label">{children}</span>
+          </>
+        )
+      const chipTitle = internal ? internalDisplay?.title : projectLink?.primary ? `${projectLink.primary}${linkRef?.line ? `:${linkRef.line}` : ''}` : external ? link : undefined
+      const resolvedClassName = [
+        className,
+        internal ? 'code-markdown-transcript-ref' : '',
+        chipEnabled ? 'code-markdown-link-chip rounded-[8px] px-1.5 py-0.5 transition-all duration-150' : '',
+        internal && activeInternalHref === link ? 'is-active bg-[color:var(--color-warning-background)] text-[color:var(--color-foreground)]' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
 
       if (internal && !canConsumeInternal) {
         return (
           <span className={resolvedClassName || undefined} title={internalDisplay?.title ?? link}>
-            {internalContent}
+            {linkContent}
           </span>
         )
       }
@@ -825,7 +937,7 @@ export function createMarkdownComponents({
           href={link || href}
           target={external ? '_blank' : props.target}
           rel={external ? 'noopener noreferrer' : props.rel}
-          title={internalDisplay?.title ?? props.title}
+          title={chipTitle ?? props.title}
           aria-label={internalDisplay?.title}
           onClick={(event) => {
             props.onClick?.(event)
@@ -851,7 +963,7 @@ export function createMarkdownComponents({
             void window.electronAPI.openExternal(link)
           }}
         >
-          {internalContent}
+          {linkContent}
         </a>
       )
     },

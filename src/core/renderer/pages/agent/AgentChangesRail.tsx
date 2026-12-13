@@ -1,4 +1,4 @@
-import { ArrowLeft, FilePenLine, FilePlus2, Folder, FolderTree, Trash2 } from 'lucide-react'
+import { ArrowLeft, FilePenLine, FilePlus2, FileSearch, Folder, FolderTree, Trash2 } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { LocalAgentChangeDiffResult, LocalAgentRunDetail } from '../../../shared/localAgent/types'
 import { Tooltip } from '../../components/ui/tooltip'
@@ -11,20 +11,21 @@ import { DetailGitDiffEditor } from '../detail/DetailGitDiffEditor'
 import { ToolbarPopover } from '../sessions/ToolbarPopover'
 import { AgentFileCard } from './AgentFileCard'
 import { isLocalAgentRunActive } from './agent.ui'
-import { type AggregatedSessionChange, aggregateSessionChanges } from './agentRail.changes'
+import type { AggregatedSessionChange } from './agentRail.changes'
 
 type AgentChangesListProps = {
-  projectId: string
-  /** 当前会话的全部轮次；无会话时传空数组。 */
+  /** 已在「产出」展示的文件不重复出现，由概览传入去重后的改动。 */
+  changes: AggregatedSessionChange[]
+  /** 当前会话的全部轮次；仅用于判断是否正在运行。 */
   turns: LocalAgentRunDetail[]
   selectedThreadId: string | null
   onSelect: (change: AggregatedSessionChange) => void
+  onOpenOriginal: (change: AggregatedSessionChange) => void
 }
 
 /** 概览「审阅」分区内容：本会话 Agent 编辑过的文件卡片列表（限高与折叠由分区容器负责）。 */
-export function AgentChangesList({ projectId, turns, selectedThreadId, onSelect }: AgentChangesListProps) {
+export function AgentChangesList({ changes, turns, selectedThreadId, onSelect, onOpenOriginal }: AgentChangesListProps) {
   const { t } = useI18n()
-  const changes = useMemo(() => aggregateSessionChanges(projectId, turns), [projectId, turns])
   const latestTurn = turns[turns.length - 1] ?? null
   const running = latestTurn ? isLocalAgentRunActive(latestTurn.summary.status) : false
 
@@ -38,27 +39,40 @@ export function AgentChangesList({ projectId, turns, selectedThreadId, onSelect 
         changes.map((change) => {
           const Icon = change.kind === 'create' ? FilePlus2 : change.kind === 'delete' ? Trash2 : FilePenLine
           return (
-            <AgentFileCard
-              key={change.path}
-              path={change.path}
-              draggable={change.scope !== 'absolute'}
-              tone="review"
-              icon={<Icon className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" strokeWidth={1.7} />}
-              onClick={() => onSelect(change)}
-              trailing={
-                <>
-                  {change.scope === 'absolute' ? <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.rail.externalTag')}</span> : null}
-                  {change.subagent ? (
-                    <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]" title={change.subagent.goal}>
-                      {t('localAgent.subagent.changeTag')}
-                    </span>
-                  ) : null}
-                  {change.undone ? <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.undone')}</span> : null}
-                  <span className="text-[10px] tabular-nums text-[color:var(--color-success)]">+{change.added}</span>
-                  <span className="text-[10px] tabular-nums text-[color:var(--color-destructive)]">-{change.removed}</span>
-                </>
-              }
-            />
+            <div key={change.path} className="flex w-full min-w-0 items-center gap-1">
+              <div className="min-w-0 flex-1">
+                <AgentFileCard
+                  path={change.path}
+                  draggable={change.scope !== 'absolute'}
+                  tone="review"
+                  icon={<Icon className="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" strokeWidth={1.7} />}
+                  onClick={() => onSelect(change)}
+                  trailing={
+                    <>
+                      {change.scope === 'absolute' ? <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.rail.externalTag')}</span> : null}
+                      {change.subagent ? (
+                        <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]" title={change.subagent.goal}>
+                          {t('localAgent.subagent.changeTag')}
+                        </span>
+                      ) : null}
+                      {change.undone ? <span className="rounded-full border border-[color:var(--color-border)]/60 px-1.5 py-px text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.undone')}</span> : null}
+                      <span className="text-[10px] tabular-nums text-[color:var(--color-success)]">+{change.added}</span>
+                      <span className="text-[10px] tabular-nums text-[color:var(--color-destructive)]">-{change.removed}</span>
+                    </>
+                  }
+                />
+              </div>
+              <Tooltip content={t('localAgent.rail.openOriginalFile')} delayMs={80}>
+                <button
+                  type="button"
+                  aria-label={t('localAgent.rail.openOriginalFile')}
+                  onClick={() => onOpenOriginal(change)}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+                >
+                  <FileSearch className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            </div>
           )
         })
       )}
@@ -69,17 +83,18 @@ export function AgentChangesList({ projectId, turns, selectedThreadId, onSelect 
 type AgentReviewDetailProps = {
   projectId: string
   projectPath: string
-  turns: LocalAgentRunDetail[]
+  /** 已在「产出」展示的文件不重复出现在目录卡片里，由概览传入去重后的改动。 */
+  changes: AggregatedSessionChange[]
   selected: AggregatedSessionChange
   onSelect: (change: AggregatedSessionChange) => void
+  onOpenOriginal: (change: AggregatedSessionChange) => void
   onBack: () => void
 }
 
 type DiffState = 'loading' | 'ready' | 'error'
 
 /** 审阅详情（整栏钻取）：首次写入前 vs 当前磁盘的 diff。 */
-export function AgentReviewDetail({ projectId, projectPath, turns, selected, onSelect, onBack }: AgentReviewDetailProps) {
-  const changes = useMemo(() => aggregateSessionChanges(projectId, turns), [projectId, turns])
+export function AgentReviewDetail({ projectId, projectPath, changes, selected, onSelect, onOpenOriginal, onBack }: AgentReviewDetailProps) {
   const [diff, setDiff] = useState<LocalAgentChangeDiffResult | null>(null)
   const [diffState, setDiffState] = useState<DiffState>('loading')
 
@@ -106,7 +121,7 @@ export function AgentReviewDetail({ projectId, projectPath, turns, selected, onS
     }
   }, [projectId, selected])
 
-  return <ChangeDiffView projectId={projectId} projectPath={projectPath} selected={selected} diff={diff} diffState={diffState} changes={changes} onSelect={onSelect} onBack={onBack} />
+  return <ChangeDiffView projectId={projectId} projectPath={projectPath} selected={selected} diff={diff} diffState={diffState} changes={changes} onSelect={onSelect} onOpenOriginal={onOpenOriginal} onBack={onBack} />
 }
 
 function SectionEmpty({ icon, title, hint }: { icon: ReactNode; title: string; hint: string }) {
@@ -137,10 +152,11 @@ type ChangeDiffViewProps = {
   diffState: DiffState
   changes: AggregatedSessionChange[]
   onSelect: (change: AggregatedSessionChange) => void
+  onOpenOriginal: (change: AggregatedSessionChange) => void
   onBack: () => void
 }
 
-function ChangeDiffView({ projectId, projectPath, selected, diff, diffState, changes, onSelect, onBack }: ChangeDiffViewProps) {
+function ChangeDiffView({ projectId, projectPath, selected, diff, diffState, changes, onSelect, onOpenOriginal, onBack }: ChangeDiffViewProps) {
   const { t } = useI18n()
   // 列表行是聚合快照；diff 返回后以主进程解析出的 path 为准。
   const filePath = diff?.ok ? diff.path : selected.path
@@ -204,7 +220,17 @@ function ChangeDiffView({ projectId, projectPath, selected, diff, diffState, cha
             <FolderTree className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
-        {projectPath && selected.scope !== 'absolute' ? <FileViewerOpenButton projectPath={projectPath} relativePath={filePath} iconOnly /> : null}
+        <Tooltip content={t('localAgent.rail.openOriginalFile')} delayMs={80}>
+          <button
+            type="button"
+            aria-label={t('localAgent.rail.openOriginalFile')}
+            onClick={() => onOpenOriginal(selected)}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
+          >
+            <FileSearch className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+        {selected.scope === 'absolute' ? <FileViewerOpenButton filePath={filePath} iconOnly /> : projectPath ? <FileViewerOpenButton projectPath={projectPath} relativePath={filePath} iconOnly /> : null}
       </div>
 
       <ToolbarPopover open={foldersOpen} onClose={() => setFoldersOpen(false)} anchorRef={foldersAnchorRef} width={300} maxHeight={430} placement="left-top">

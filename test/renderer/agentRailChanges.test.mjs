@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { aggregateSessionChanges } = loadTsModule('src/core/renderer/pages/agent/agentRail.changes.ts')
+const { aggregateSessionChanges, changePreviewTarget } = loadTsModule('src/core/renderer/pages/agent/agentRail.changes.ts')
 
 function makeTurn(runId, overrides = {}) {
   return {
@@ -63,4 +63,14 @@ test('按最近修改时间倒序', () => {
     result.map((item) => item.path),
     ['new.ts', 'mid.ts', 'old.ts'],
   )
+})
+
+test('changePreviewTarget: 项目内文件沿用项目路径与相对路径', () => {
+  assert.deepEqual(changePreviewTarget({ scope: 'project', path: 'docs/readme.md' }, 'D:/proj'), { projectPath: 'D:/proj', relativePath: 'docs/readme.md' })
+})
+
+test('changePreviewTarget: 项目外绝对路径拆成所在目录与文件名', () => {
+  assert.deepEqual(changePreviewTarget({ scope: 'absolute', path: 'C:\\Users\\me\\notes.md' }, 'D:/proj'), { projectPath: 'C:/Users/me', relativePath: 'notes.md' })
+  assert.deepEqual(changePreviewTarget({ scope: 'absolute', path: 'C:/notes.md' }, 'D:/proj'), { projectPath: 'C:/', relativePath: 'notes.md' })
+  assert.deepEqual(changePreviewTarget({ scope: 'absolute', path: 'notes.md' }, 'D:/proj'), { projectPath: 'D:/proj', relativePath: 'notes.md' })
 })

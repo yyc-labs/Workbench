@@ -1,4 +1,4 @@
-import { ArrowDownToLine, Check, ChevronDown, ChevronRight, Code2, Columns2, Eye, FileText, Folder, FolderOpen, RefreshCw, Share2, Trash2, TriangleAlert } from 'lucide-react'
+import { ArrowDownToLine, Check, ChevronDown, ChevronRight, FileText, Folder, FolderOpen, RefreshCw, Share2, Trash2, TriangleAlert } from 'lucide-react'
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
 import type { Components } from 'react-markdown'
 import type { TranscriptSession, TranscriptSessionSummary, TranscriptViewerMode } from '../../../shared/types'
@@ -15,22 +15,8 @@ import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { inferLanguageFromRelativePath } from '../code/code.helpers'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
+import { TranscriptModeMenu } from './TranscriptModeMenu'
 import { TranscriptTreeContextMenu, type TranscriptTreeContextMenuPayload } from './TranscriptTreeContextMenu'
-
-function TranscriptModeButton({ active, disabled = false, icon, label, onClick }: { active: boolean; disabled?: boolean; icon: JSX.Element; label: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${active ? 'bg-primary text-white' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'}`}
-      onClick={onClick}
-      disabled={disabled}
-      title={label}
-    >
-      {icon}
-      {label}
-    </button>
-  )
-}
 
 type TranscriptPageHeaderProps = {
   project: {
@@ -453,12 +439,12 @@ export function TranscriptMainContent({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                {(effectiveMode === 'preview' || effectiveMode === 'split') && <MarkdownPreviewSideGapControl className="markdown-preview-number-control--header" value={markdownPreviewSideGap} onChange={setMarkdownPreviewSideGap} />}
-                {(effectiveMode === 'preview' || effectiveMode === 'split') && <MarkdownPreviewFontSizeControl className="markdown-preview-number-control--header" value={markdownPreviewFontSize} onChange={setMarkdownPreviewFontSize} />}
+              <div className="flex flex-nowrap shrink-0 items-center justify-end gap-2">
+                {(effectiveMode === 'preview' || effectiveMode === 'split') && <MarkdownPreviewSideGapControl className="markdown-preview-number-control--header shrink-0" value={markdownPreviewSideGap} onChange={setMarkdownPreviewSideGap} />}
+                {(effectiveMode === 'preview' || effectiveMode === 'split') && <MarkdownPreviewFontSizeControl className="markdown-preview-number-control--header shrink-0" value={markdownPreviewFontSize} onChange={setMarkdownPreviewFontSize} />}
                 <button
                   type="button"
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[color:var(--color-border)] px-3.5 text-xs font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[color:var(--color-border)] px-3.5 text-xs font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
                   onClick={onOpenShareModal}
                   disabled={effectiveMode === 'editor'}
                   title={effectiveMode === 'editor' ? t('transcript.preview') : t('transcript.shareTitle')}
@@ -466,11 +452,7 @@ export function TranscriptMainContent({
                   <Share2 className="h-3.5 w-3.5" />
                   {t('transcript.share')}
                 </button>
-                <div className="quiet-control inline-flex items-center gap-1 rounded-full border border-[color:var(--color-border)] p-1">
-                  <TranscriptModeButton active={effectiveMode === 'preview'} icon={<Eye className="h-3.5 w-3.5" />} label={t('transcript.preview')} onClick={() => setTranscriptMode(session.id, 'preview')} />
-                  <TranscriptModeButton active={effectiveMode === 'editor'} icon={<Code2 className="h-3.5 w-3.5" />} label={t('transcript.editor')} onClick={() => setTranscriptMode(session.id, 'editor')} />
-                  <TranscriptModeButton active={effectiveMode === 'split'} disabled={isNarrowViewport} icon={<Columns2 className="h-3.5 w-3.5" />} label={t('transcript.split')} onClick={() => setTranscriptMode(session.id, 'split')} />
-                </div>
+                <TranscriptModeMenu mode={effectiveMode} isNarrowViewport={isNarrowViewport} onChange={(mode) => setTranscriptMode(session.id, mode)} t={t} />
               </div>
             </div>
           </div>

@@ -46,15 +46,16 @@ type CodeWorkspaceSidebarProps = {
   isSearchingFiles: boolean
   locateRequestToken: number
   /** 17：右键「定位所在文件夹」请求（token 单调递增；relativePath 为空 = 项目根）。 */
-  locateFolderRequest?: { relativePath: string; token: number } | null
+  locateFolderRequest?: { relativePath: string; token: number; target?: 'self' | 'first-child' | 'last-child' } | null
   /** 17：右键「定位所在文件夹」（file 节点菜单项）。 */
   onLocateNodeFolder?: (relativePath: string) => void | Promise<void>
   /** 17：右键「搜索文件夹」（directory 节点菜单项）。 */
   onSearchFoldersInFolder?: (payload: CodeTreeContextMenuPayload) => void | Promise<void>
-  /** 12：右键「排除该文件夹」/「不被排除」/「取消项目排除」（项目级排除，仅目录）。 */
+  /** 12：右键「排除该文件夹」/「不被排除」/「恢复全局排除」/「取消项目排除」（项目级排除，仅目录）。 */
   onExcludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
   onIncludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
   onRemoveNodeProjectExclusion?: (relativePath: string, nodeName: string) => void | Promise<void>
+  onRemoveNodeProjectInclusion?: (relativePath: string, nodeName: string) => void | Promise<void>
   onApplyContentSearchScopePreset: (preset: ContentSearchScopePreset) => void
   onChangeContentSearchQuery: (nextValue: string) => void
   onContentSearchHistoryNavigate?: (direction: 'older' | 'newer') => void
@@ -147,6 +148,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
   onExcludeNodeFolder,
   onIncludeNodeFolder,
   onRemoveNodeProjectExclusion,
+  onRemoveNodeProjectInclusion,
   onApplyContentSearchScopePreset,
   onChangeContentSearchQuery,
   onContentSearchHistoryNavigate,
@@ -298,6 +300,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
             onExcludeNodeFolder={onExcludeNodeFolder}
             onIncludeNodeFolder={onIncludeNodeFolder}
             onRemoveNodeProjectExclusion={onRemoveNodeProjectExclusion}
+            onRemoveNodeProjectInclusion={onRemoveNodeProjectInclusion}
             onToggleDirectory={onToggleTreeDirectory}
             onSelectFile={onSelectTreeFile}
             onSelectExcluded={onSelectExcluded}
@@ -318,6 +321,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
             onFindNodeFilesByName={onFindTreeNodeFilesByName}
             selectionScopeKey={selectionScopeKey}
             projectPath={projectPath}
+            rememberScrollPosition
             onSelectedCountChange={handleSelectedCountChange}
             onCopySelectedRelativePaths={onCopySelectedRelativePaths}
             onCopySelectedAbsolutePaths={onCopySelectedAbsolutePaths}
@@ -455,6 +459,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
           onExcludeNodeFolder={onExcludeNodeFolder}
           onIncludeNodeFolder={onIncludeNodeFolder}
           onRemoveNodeProjectExclusion={onRemoveNodeProjectExclusion}
+          onRemoveNodeProjectInclusion={onRemoveNodeProjectInclusion}
           onOpenNodeFolder={onOpenTreeNodeFolder}
           onOpenNodeTerminal={onOpenTreeNodeTerminal}
           onOpenNodeTerminalEmbedded={onOpenTreeNodeEmbeddedTerminal}

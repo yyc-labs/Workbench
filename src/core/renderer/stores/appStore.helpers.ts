@@ -90,6 +90,7 @@ export function toSavedProjects(projects: ProjectInfo[]): Array<{
   codeSession?: ProjectInfo['codeSession']
   codeFileExclusions?: ProjectInfo['codeFileExclusions']
   terminalDock?: ProjectInfo['terminalDock']
+  quickFolders?: ProjectInfo['quickFolders']
 }> {
   return projects.map((p) => ({
     path: p.path,
@@ -112,6 +113,7 @@ export function toSavedProjects(projects: ProjectInfo[]): Array<{
     codeSession: p.codeSession,
     codeFileExclusions: p.codeFileExclusions,
     terminalDock: p.terminalDock,
+    quickFolders: p.quickFolders,
   }))
 }
 
@@ -136,6 +138,7 @@ export function toRemovedProjectSnapshot(project: ProjectInfo): RemovedProjectSn
     codeSession: project.codeSession,
     codeFileExclusions: project.codeFileExclusions,
     terminalDock: project.terminalDock,
+    quickFolders: project.quickFolders,
     removedAt: Date.now(),
   }
 }
@@ -162,6 +165,7 @@ export function applySavedProjectSnapshot(
     codeSession?: ProjectInfo['codeSession']
     codeFileExclusions?: ProjectInfo['codeFileExclusions']
     terminalDock?: ProjectInfo['terminalDock']
+    quickFolders?: ProjectInfo['quickFolders']
   },
 ): ProjectInfo {
   const hasSavedField = <K extends keyof typeof saved>(key: K): boolean => Object.hasOwn(saved, key)
@@ -185,6 +189,7 @@ export function applySavedProjectSnapshot(
   if (hasSavedField('codeSession')) project.codeSession = saved.codeSession
   if (hasSavedField('codeFileExclusions')) project.codeFileExclusions = saved.codeFileExclusions
   if (hasSavedField('terminalDock')) project.terminalDock = saved.terminalDock
+  if (hasSavedField('quickFolders')) project.quickFolders = saved.quickFolders
   return project
 }
 

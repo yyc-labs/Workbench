@@ -9,6 +9,7 @@ import { useI18n } from '../../i18n'
 import { CodeFileTreeSkeleton } from './CodeFileTreeSkeleton'
 import { CodeTreeContextMenu, type CodeTreeContextMenuPayload } from './CodeTreeContextMenu'
 import { getSharedDndManager } from './code.dndManager'
+import { readCodeFileTreeScrollTop, writeCodeFileTreeScrollTop } from './code.fileTreeScrollMemory'
 import { defaultSelectedZipName } from './code.pathActions'
 import { endProjectPathDrag, writeProjectPathsToDataTransfer } from './code.treeDrag'
 import { buildContextMenuSnapshot, buildNodeLookup, buildValidIdSet, type CodeTreeContextMenuSnapshot, collectFlatResultIds, collectNodeIdsInTreeOrder, getVisibleRangeIds, planActiveSync, toggleSelectionId } from './code.treeSelection'
@@ -19,6 +20,16 @@ const MAX_LOCATE_SCROLL_ATTEMPTS = 6
 /** 17 定位所在文件夹：闪烁高亮时长（与 code-tree-row-locate-flash 动画同源）。 */
 const LOCATE_HIGHLIGHT_DURATION_MS = 1800
 const MAX_FOLLOW_SCROLL_ATTEMPTS = 6
+/** 滚动位落盘防抖：滚动停止后一次性写 localStorage（滚动过程只更新 ref）。 */
+const TREE_SCROLL_PERSIST_DEBOUNCE_MS = 400
+/** 附着滚动监听的重试上限：树的 listEl 可能晚于 effect 一帧就绪。 */
+const MAX_SCROLL_LISTENER_ATTACH_ATTEMPTS = 30
+/** 恢复滚动位的逐帧重试上限：懒加载目录分批撑高滚动区，需多帧逼近目标。 */
+const MAX_RESTORE_SCROLL_ATTEMPTS = 60
+/** 恢复滚动位的放弃时限：超过后按当前可滚动高度落位，避免无限等待懒加载。 */
+const RESTORE_SCROLL_DEADLINE_MS = 4000
+/** 恢复时允许的高度容差：scrollTop 可能带小数，落盘取整后与 maxTop 相差 1~2px 属于「已在底部」。 */
+const TREE_SCROLL_RESTORE_TOLERANCE_PX = 2
 
 /** 命中文件在 ProjectFileNode 上的附加字段：供 fileHoverCard 消费方渲染悬浮命中卡片。 */
 interface ContentSearchNodeExtras {
@@ -61,22 +72,34 @@ interface CodeFileTreeProps {
   /** 扁平搜索模式下查询携带的行区间目标（`path:N` / `path:N-M`），点击结果时透传给 onSelectFile。 */
   flatListLineTarget?: FileSearchLineTarget | null
   locateRequestToken?: number
-  /** 17：右键「定位所在文件夹」请求（token 单调递增；relativePath 为空 = 项目根，滚到顶部）。 */
-  locateFolderRequest?: { relativePath: string; token: number } | null
+  /**
+   * 目录定位请求（token 单调递增；relativePath 为空 = 项目根，滚到顶部）。
+   * target 缺省/self = 定位目录本身（右键「定位所在文件夹」/ 搜索结果跳转的现有行为）；
+   * first-child/last-child = 快捷目录专用，定位到该目录的首/末子项。
+   */
+  locateFolderRequest?: { relativePath: string; token: number; target?: 'self' | 'first-child' | 'last-child' } | null
   /** 17：右键「定位所在文件夹」（file 节点菜单项；在树内跳转并展开所在目录）。 */
   onLocateNodeFolder?: (relativePath: string) => void | Promise<void>
   /** 17：右键「搜索文件夹」（directory 节点菜单项；透传右键 payload 供弹层定位）。 */
   onSearchFoldersInFolder?: (payload: CodeTreeContextMenuPayload) => void | Promise<void>
   /** 12：右键「排除该文件夹」（项目级排除；仅目录）。 */
   onExcludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
-  /** 12：右键「不被排除」（项目级 override，压过全局排除；仅已排除目录）。 */
+  /** 12：右键「不被排除」（项目级 override，压过全局排除；仅来源为全局排除的目录）。 */
   onIncludeNodeFolder?: (relativePath: string, nodeName: string) => void | Promise<void>
   /** 12：右键「取消项目排除」（仅排除来源为项目的目录）。 */
   onRemoveNodeProjectExclusion?: (relativePath: string, nodeName: string) => void | Promise<void>
+  /** 12：右键「恢复全局排除」（仅靠项目级 override 放行、全局按名字排除的目录；撤销 override）。 */
+  onRemoveNodeProjectInclusion?: (relativePath: string, nodeName: string) => void | Promise<void>
   /** 选择上下文标识（项目 + 模式 + 解析后查询）：变化时清空选择、锚点与右键快照（16 号计划 §8）。 */
   selectionScopeKey?: string
   /** 项目根路径，供批量复制绝对路径与快照校验使用。 */
   projectPath?: string
+  /**
+   * 记住并恢复文件树自身滚动位（按 projectPath 落 localStorage）：
+   * 滚动只更新内存 ref，停止滚动 / 卸载时写一次；恢复优先于「跟随激活文件」的自动滚动。
+   * 扁平搜索列表不记忆（两棵树共用同一个 DOM 尺寸但语义不同）。
+   */
+  rememberScrollPosition?: boolean
   /** 只读选择数量通知（onSelect 驱动，不回写树；§4.2）。 */
   onSelectedCountChange?: (count: number) => void
   /** 行可拖出（文件与目录）：多选时拖走整个选中集合，否则拖走当前行；载荷是项目相对路径，目录带尾斜杠（见 code.treeDrag）。 */
@@ -324,6 +347,7 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, act
       nodeName: data.name,
       nodeKind: data.kind,
       excludedBy: data.excludedBy,
+      projectIncluded: data.projectIncluded,
     })
   }
   // 拖出走「选中集合」而不是单行：Ctrl/Shift 多选后整批拖进需求输入框才符合手感。
@@ -444,8 +468,10 @@ export const CodeFileTree = memo(function CodeFileTree({
   onExcludeNodeFolder,
   onIncludeNodeFolder,
   onRemoveNodeProjectExclusion,
+  onRemoveNodeProjectInclusion,
   selectionScopeKey = '',
   projectPath = '',
+  rememberScrollPosition = false,
   onSelectedCountChange,
   draggableNodes = false,
   selectedRelativePaths = null,
@@ -473,7 +499,19 @@ export const CodeFileTree = memo(function CodeFileTree({
   const previousActivePathRef = useRef(activeRelativePath)
   const suppressFollowScrollRef = useRef(false)
   const suppressFollowScrollTimerRef = useRef<number | null>(null)
+  // 滚动位记忆：滚动过程只写 ref，停止滚动 / 卸载时落一次 localStorage。
+  const scrollMemoryKey = rememberScrollPosition && projectPath ? projectPath : null
+  const scrollBootstrappedRef = useRef(false)
+  const previousFlatFileListModeRef = useRef(flatFileListMode)
+  const pendingRestoreScrollTopRef = useRef<number | null>(null)
+  const restoreScrollAttemptsRef = useRef(0)
+  const restoreScrollDeadlineRef = useRef(0)
+  const restoreScrollDeadlineTimerRef = useRef<number | null>(null)
+  // 暂停「跟随激活文件」自动滚动的粘性开关：恢复滚动位成功、或用户手动接管视口时置位，
+  // 直到用户真正切换激活文件（null → 文件 的首屏会话恢复不算切换）才解除。
+  const suppressAutoFollowRef = useRef(false)
   const { containerRef, size } = useContainerSize(hasNodes)
+  const isMeasuring = size.width <= 0 || size.height <= 0
   const [contextMenu, setContextMenu] = useState<CodeTreeContextMenuPayload | null>(null)
   // 右键菜单打开时生成的不可变快照（§5.2）：菜单存续期间不受树选择变化影响。
   const [contextMenuSnapshot, setContextMenuSnapshot] = useState<CodeTreeContextMenuSnapshot | null>(null)
@@ -496,6 +534,162 @@ export const CodeFileTree = memo(function CodeFileTree({
       suppressFollowScrollTimerRef.current = null
     }, 200)
   }, [])
+
+  /**
+   * 恢复收尾：按当前可滚动高度落位，清 pending。
+   * 只要本次挂载存在记忆位置，就开启粘性跟随抑制——即使最终只能落在钳制位置，
+   * 也不允许「跟随激活文件」把它覆盖成当前文件的位置。
+   */
+  const finalizePendingTreeScrollRestore = useCallback((tree: TreeApi<ProjectFileNode> | null) => {
+    if (restoreScrollDeadlineTimerRef.current != null) {
+      window.clearTimeout(restoreScrollDeadlineTimerRef.current)
+      restoreScrollDeadlineTimerRef.current = null
+    }
+    const listElement = tree?.listEl.current
+    const target = pendingRestoreScrollTopRef.current
+    if (listElement && target != null) {
+      const maxTop = Math.max(0, listElement.scrollHeight - listElement.clientHeight)
+      const nextTop = Math.min(target, maxTop)
+      if (Math.abs(listElement.scrollTop - nextTop) > 1) {
+        listElement.scrollTop = nextTop
+      }
+    }
+    pendingRestoreScrollTopRef.current = null
+    restoreScrollAttemptsRef.current = 0
+    suppressAutoFollowRef.current = true
+  }, [])
+
+  /**
+   * 逐帧逼近上次滚动位：懒加载目录分批撑高滚动区，高度尚未补齐时先等待（返回 false 让调用方续帧）。
+   * 不按中途高度落位，避免恢复过程把视口先甩到当前内容的底部。
+   */
+  const applyPendingTreeScrollRestore = useCallback(
+    (tree: TreeApi<ProjectFileNode>): boolean => {
+      const target = pendingRestoreScrollTopRef.current
+      if (target == null) return true
+      const listElement = tree.listEl.current
+      if (!listElement) return false
+      const maxTop = Math.max(0, listElement.scrollHeight - listElement.clientHeight)
+      // scrollTop 在不同 DPI / 缩放下的取值可能带小数，而落盘时取整：
+      // 直接比较会把「滚到最底部」判成永远差 1~2px，导致放弃恢复后被拉回激活文件。
+      if (target > maxTop + TREE_SCROLL_RESTORE_TOLERANCE_PX) return false
+      const nextTop = Math.min(target, maxTop)
+      if (Math.abs(listElement.scrollTop - nextTop) > 1) {
+        listElement.scrollTop = nextTop
+      }
+      finalizePendingTreeScrollRestore(tree)
+      return true
+    },
+    [finalizePendingTreeScrollRestore],
+  )
+
+  /** 用户显式定位 / 主动操作时放弃尚未完成的滚动位恢复（显式意图优先）。 */
+  const cancelPendingTreeScrollRestore = useCallback(() => {
+    if (restoreScrollDeadlineTimerRef.current != null) {
+      window.clearTimeout(restoreScrollDeadlineTimerRef.current)
+      restoreScrollDeadlineTimerRef.current = null
+    }
+    if (pendingRestoreScrollTopRef.current == null) return
+    pendingRestoreScrollTopRef.current = null
+    restoreScrollAttemptsRef.current = 0
+  }, [])
+
+  // 进入树形模式时读取上次滚动位；退出搜索重挂的树同样重新恢复，而不是回到顶部。
+  useEffect(() => {
+    const wasFlatFileList = previousFlatFileListModeRef.current
+    previousFlatFileListModeRef.current = flatFileListMode
+    if (flatFileListMode || !scrollMemoryKey) return
+    if (wasFlatFileList) scrollBootstrappedRef.current = false
+    if (scrollBootstrappedRef.current) return
+    scrollBootstrappedRef.current = true
+    const storedScrollTop = readCodeFileTreeScrollTop(scrollMemoryKey)
+    if (storedScrollTop == null) return
+    pendingRestoreScrollTopRef.current = storedScrollTop
+    restoreScrollAttemptsRef.current = 0
+    restoreScrollDeadlineRef.current = Date.now() + RESTORE_SCROLL_DEADLINE_MS
+    // 兜底时限：懒加载迟迟撑不满高度（或树不再触发跟随 effect）时按当前高度落位，避免 pending 挂死。
+    if (restoreScrollDeadlineTimerRef.current != null) {
+      window.clearTimeout(restoreScrollDeadlineTimerRef.current)
+    }
+    restoreScrollDeadlineTimerRef.current = window.setTimeout(() => {
+      restoreScrollDeadlineTimerRef.current = null
+      if (pendingRestoreScrollTopRef.current == null) return
+      finalizePendingTreeScrollRestore(treeRef.current)
+    }, RESTORE_SCROLL_DEADLINE_MS)
+  }, [finalizePendingTreeScrollRestore, flatFileListMode, scrollMemoryKey])
+
+  // 用户主动操作（滚轮 / 触摸 / 指针 / 键盘）即视为接管文件树视口：
+  // 放弃未完成的滚动恢复，并暂停「跟随激活文件」的自动滚动——
+  // 否则目录懒加载 / 树刷新时会把用户刚滚到的位置又拉回激活文件。
+  useEffect(() => {
+    if (!scrollMemoryKey || !hasNodes) return
+    const container = containerRef.current
+    if (!container) return
+    const handleViewportTakeover = () => {
+      cancelPendingTreeScrollRestore()
+      suppressAutoFollowRef.current = true
+    }
+    container.addEventListener('wheel', handleViewportTakeover, { passive: true })
+    container.addEventListener('touchstart', handleViewportTakeover, { passive: true })
+    container.addEventListener('pointerdown', handleViewportTakeover)
+    container.addEventListener('keydown', handleViewportTakeover)
+    return () => {
+      container.removeEventListener('wheel', handleViewportTakeover)
+      container.removeEventListener('touchstart', handleViewportTakeover)
+      container.removeEventListener('pointerdown', handleViewportTakeover)
+      container.removeEventListener('keydown', handleViewportTakeover)
+    }
+  }, [cancelPendingTreeScrollRestore, containerRef, hasNodes, scrollMemoryKey])
+
+  // 滚动停止后落一次 localStorage（滚动过程只更新闭包变量）；卸载 / 切走前补写最后位置。
+  useEffect(() => {
+    if (!scrollMemoryKey || flatFileListMode || !hasNodes || isMeasuring) return
+    let listElement: HTMLDivElement | null = null
+    let latest = 0
+    let lastWritten = 0
+    let timer: number | null = null
+    let frameId = 0
+    let attempts = 0
+    const flush = () => {
+      timer = null
+      if (latest === lastWritten) return
+      lastWritten = latest
+      writeCodeFileTreeScrollTop(scrollMemoryKey, latest)
+    }
+    const handleScroll = () => {
+      if (!listElement) return
+      latest = listElement.scrollTop
+      // 恢复尚未落位：不记录中途的部分位置，避免覆盖上次记忆。
+      if (pendingRestoreScrollTopRef.current != null) return
+      if (timer != null) window.clearTimeout(timer)
+      timer = window.setTimeout(flush, TREE_SCROLL_PERSIST_DEBOUNCE_MS)
+    }
+    // 树的 listEl 可能晚于本 effect 一帧就绪：按帧重试附着滚动监听。
+    const attach = () => {
+      const current = treeRef.current?.listEl.current
+      if (!current) {
+        attempts += 1
+        if (attempts < MAX_SCROLL_LISTENER_ATTACH_ATTEMPTS) {
+          frameId = window.requestAnimationFrame(attach)
+        }
+        return
+      }
+      listElement = current
+      latest = current.scrollTop
+      lastWritten = pendingRestoreScrollTopRef.current ?? latest
+      current.addEventListener('scroll', handleScroll, { passive: true })
+    }
+    attach()
+    return () => {
+      window.cancelAnimationFrame(frameId)
+      if (!listElement) return
+      listElement.removeEventListener('scroll', handleScroll)
+      if (timer != null) window.clearTimeout(timer)
+      if (pendingRestoreScrollTopRef.current == null && latest !== lastWritten) {
+        writeCodeFileTreeScrollTop(scrollMemoryKey, latest)
+      }
+    }
+  }, [flatFileListMode, hasNodes, isMeasuring, scrollMemoryKey])
 
   const handleToggleDirectory = useCallback(
     (relativePath: string) => {
@@ -667,7 +861,6 @@ export const CodeFileTree = memo(function CodeFileTree({
     },
     [contextMenuSnapshot, onCopySelectedAbsolutePaths, onCopySelectedFiles, onCopySelectedNames, onCopySelectedRelativePaths, onCopySelectedZipToClipboard, validIdSet],
   )
-  const isMeasuring = size.width <= 0 || size.height <= 0
   const initialOpenState = useMemo(() => {
     if (flatFileListMode || !expandedDirectories) return {}
     const state: Record<string, boolean> = {}
@@ -708,8 +901,41 @@ export const CodeFileTree = memo(function CodeFileTree({
     if (locateRequestToken === handledLocateRequestTokenRef.current) return
     handledLocateRequestTokenRef.current = locateRequestToken
     if (!activeRelativePath) return
+    // 显式定位（tab / 搜索 / 快捷目录）优先于恢复滚动位。
+    cancelPendingTreeScrollRestore()
     return revealTreeNodePath(activeRelativePath)
-  }, [locateRequestToken, activeRelativePath, revealTreeNodePath])
+  }, [cancelPendingTreeScrollRestore, locateRequestToken, activeRelativePath, revealTreeNodePath])
+
+  // 快捷目录 first-child/last-child：目录子项可能刚由 reveal 展开、尚未进入 nodeLookup/arborist，
+  // 需在若干帧内反复解析首/末子项再定位（复用 revealTreeNodePath 的重试思路）。子项暂未加载时
+  // 回退到目录本身，避免定位落空。
+  const nodeLookupRef = useRef(nodeLookup)
+  nodeLookupRef.current = nodeLookup
+  const revealFolderChild = useCallback((folderPath: string, target: 'first-child' | 'last-child'): (() => void) => {
+    let cancelled = false
+    let frameId = 0
+    let attempts = 0
+    const reveal = () => {
+      if (cancelled) return
+      const tree = treeRef.current
+      if (!tree) return
+      const children = (nodeLookupRef.current.get(folderPath)?.children ?? []).filter((child) => !isPlaceholderNode(child))
+      const child = target === 'first-child' ? children[0] : children[children.length - 1]
+      const usedFallback = !child
+      const targetPath = child?.relativePath ?? folderPath
+      // 子项尚未加载时（usedFallback）即使目录行已居中也不能停，需继续按帧重试等子项进入树。
+      if (!usedFallback && centerTreeNodeInViewport(tree, targetPath)) return
+      void tree.scrollTo(targetPath, 'center')
+      attempts += 1
+      if (attempts >= MAX_LOCATE_SCROLL_ATTEMPTS) return
+      frameId = window.requestAnimationFrame(reveal)
+    }
+    reveal()
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(frameId)
+    }
+  }, [])
 
   // 17：右键「定位所在文件夹」——与 tab 定位同一套 reveal，目标为文件夹路径；
   // 空路径 = 项目根下的文件（所在目录即根），滚到顶部即可。
@@ -726,6 +952,8 @@ export const CodeFileTree = memo(function CodeFileTree({
     // 会连续变更 nodes/expandedDirectories，跟随 effect 在本 effect 之后声明，同一 commit 内
     // 会把视图拉回激活文件，覆盖掉定位滚动（未展开文件夹搜索点击后跳错位置的根因）。
     renewSuppressFollowScroll()
+    // 显式定位优先于恢复滚动位。
+    cancelPendingTreeScrollRestore()
     if (!folderPath) {
       const listElement = treeRef.current?.listEl.current
       if (listElement) listElement.scrollTop = 0
@@ -744,12 +972,13 @@ export const CodeFileTree = memo(function CodeFileTree({
         window.cancelAnimationFrame(flashFrame)
       }
     }
-    const cancelReveal = revealTreeNodePath(folderPath)
+    const target = locateFolderRequest.target ?? 'self'
+    const cancelReveal = target === 'first-child' || target === 'last-child' ? revealFolderChild(folderPath, target) : revealTreeNodePath(folderPath)
     return () => {
       window.cancelAnimationFrame(flashFrame)
       cancelReveal()
     }
-  }, [locateFolderRequest, renewSuppressFollowScroll, revealTreeNodePath])
+  }, [cancelPendingTreeScrollRestore, locateFolderRequest, renewSuppressFollowScroll, revealFolderChild, revealTreeNodePath])
 
   useEffect(() => {
     // 统一时序（§2.3）：scope 清理优先于 active 同步（C1）。
@@ -768,8 +997,12 @@ export const CodeFileTree = memo(function CodeFileTree({
 
     // 文件切换时重新定位，清除用户主动展开/折叠目录时的滚动抑制。
     if (activeRelativePath !== previousActivePathRef.current) {
+      // 首屏会话恢复是 null → 文件：这段 transition 属于「还原」而非用户切换，
+      // 不能解除恢复滚动位后的粘性跟随抑制，否则树会被自动拉回当前文件。
+      const isInitialActivePathAssignment = previousActivePathRef.current == null
       previousActivePathRef.current = activeRelativePath
       suppressFollowScrollRef.current = false
+      if (!isInitialActivePathAssignment) suppressAutoFollowRef.current = false
     }
 
     // 跟随当前文件：按 planActiveSync 决策同步选中集合并确保高亮行可见
@@ -810,6 +1043,23 @@ export const CodeFileTree = memo(function CodeFileTree({
       }
 
       syncSelectionForActiveFile(currentTree)
+
+      // 恢复上次滚动位优先于「跟随激活文件」：首屏不把视口强拉回当前文件。
+      // 懒加载目录分批撑高滚动区，逐帧逼近目标；超时或用户接管后放弃。
+      if (pendingRestoreScrollTopRef.current != null) {
+        if (Date.now() > restoreScrollDeadlineRef.current) {
+          finalizePendingTreeScrollRestore(currentTree)
+          return
+        }
+        if (!applyPendingTreeScrollRestore(currentTree)) {
+          attempts += 1
+          if (attempts < MAX_RESTORE_SCROLL_ATTEMPTS) {
+            frameId = window.requestAnimationFrame(followActiveFile)
+          }
+        }
+        return
+      }
+
       if (!activeRelativePath) return
       // react-arborist 的行组件在 isFocused 时会抢占 DOM 焦点；搜索结果返回等
       // nodes 变化会触发本逻辑，若无条件 focus 会把搜索输入框的焦点抢走。
@@ -819,6 +1069,10 @@ export const CodeFileTree = memo(function CodeFileTree({
       if (treeHasDomFocus) {
         currentTree.focus(activeRelativePath, { scroll: false })
       }
+
+      // 恢复滚动位 / 用户接管视口后粘性抑制自动 reveal：懒加载期间 nodes 持续变化，
+      // 跟随激活文件会把视口又拉回当前文件；直到用户显式切换激活文件才解除。
+      if (suppressAutoFollowRef.current) return
 
       // 用户主动展开/折叠目录时抑制自动滚动，避免查看目录内容时视图被拉回当前文件位置。
       // 目录懒加载期间 nodes/expandedDirectories 持续变化，通过续期抑制窗口保证加载完成前不跳回。
@@ -839,7 +1093,7 @@ export const CodeFileTree = memo(function CodeFileTree({
       cancelled = true
       window.cancelAnimationFrame(frameId)
     }
-  }, [activeRelativePath, expandedDirectories, flatFileListMode, nodes, selectionScopeKey, validIdSet, renewSuppressFollowScroll])
+  }, [activeRelativePath, applyPendingTreeScrollRestore, expandedDirectories, finalizePendingTreeScrollRestore, flatFileListMode, nodes, selectionScopeKey, validIdSet, renewSuppressFollowScroll])
 
   useEffect(() => {
     if (flatFileListMode) {
@@ -899,6 +1153,9 @@ export const CodeFileTree = memo(function CodeFileTree({
     return () => {
       if (suppressFollowScrollTimerRef.current != null) {
         window.clearTimeout(suppressFollowScrollTimerRef.current)
+      }
+      if (restoreScrollDeadlineTimerRef.current != null) {
+        window.clearTimeout(restoreScrollDeadlineTimerRef.current)
       }
     }
   }, [])
@@ -995,7 +1252,9 @@ export const CodeFileTree = memo(function CodeFileTree({
           onExcludeFolder={onExcludeNodeFolder ? () => onExcludeNodeFolder(contextMenu.relativePath, contextMenu.nodeName) : undefined}
           onIncludeFolder={onIncludeNodeFolder ? () => onIncludeNodeFolder(contextMenu.relativePath, contextMenu.nodeName) : undefined}
           onRemoveProjectExclusion={onRemoveNodeProjectExclusion ? () => onRemoveNodeProjectExclusion(contextMenu.relativePath, contextMenu.nodeName) : undefined}
+          onRemoveProjectInclusion={onRemoveNodeProjectInclusion ? () => onRemoveNodeProjectInclusion(contextMenu.relativePath, contextMenu.nodeName) : undefined}
           nodeExcludedBy={contextMenu.excludedBy ?? null}
+          nodeProjectIncluded={contextMenu.projectIncluded === true}
           onCopyName={() => onCopyNodeName(contextMenu.nodeName, contextMenu.nodeKind)}
           onCopyRelativePath={() => onCopyNodeRelativePath(contextMenu.relativePath, contextMenu.nodeKind)}
           onCopyAbsolutePath={() => onCopyNodeAbsolutePath(contextMenu.relativePath, contextMenu.nodeKind)}

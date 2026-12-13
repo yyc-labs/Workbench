@@ -56,6 +56,16 @@ test('applyProjectExclusionChange remove-exclude 只撤销该路径条目', () =
   })
 })
 
+test('applyProjectExclusionChange remove-include 只撤销该路径的放行 override（回落全局判定）', () => {
+  const config = { excludedDirectories: [], includedDirectories: ['dist', 'dist/cache'] }
+  assert.deepEqual(applyProjectExclusionChange(config, { action: 'remove-include', relativePath: 'dist' }), {
+    excludedDirectories: [],
+    includedDirectories: ['dist/cache'],
+  })
+  // 撤销后两张清单皆空 → 归一为 undefined，回落到纯全局配置。
+  assert.equal(applyProjectExclusionChange({ excludedDirectories: [], includedDirectories: ['dist'] }, { action: 'remove-include', relativePath: 'dist' }), undefined)
+})
+
 test('applyProjectExclusionChange 非法路径返回原配置不改动', () => {
   const config = { excludedDirectories: ['src'], includedDirectories: [] }
   assert.equal(applyProjectExclusionChange(config, { action: 'exclude', relativePath: '../evil' }), config)

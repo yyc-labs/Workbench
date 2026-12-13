@@ -100,7 +100,8 @@ export function renderAgentRightRailCollapsedItems({ tab, requirementItems, turn
   }
   const changes = aggregateSessionChanges(projectId, turns)
   const outputs = changes.filter((change) => change.kind === 'create' && !change.undone).slice(0, 3)
-  const review = changes.slice(0, 2)
+  // 与概览一致：产出已展示的新建文件不再在审阅里重复出现。
+  const review = changes.filter((change) => !(change.kind === 'create' && !change.undone)).slice(0, 2)
   return [
     ...renderAgentRequirementRailItems(requirementItems.slice(0, 3), onExpand),
     ...outputs.map((change) => (
