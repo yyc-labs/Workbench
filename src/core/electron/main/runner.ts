@@ -3,6 +3,7 @@ import type { BrowserWindow } from 'electron'
 import type { IPty } from 'node-pty'
 import { basename } from 'path'
 import { parseRunTaskProcessKey } from '../../shared/runTasks'
+import { buildTerminalEnv, buildTerminalEnvPrefix, TERMINAL_TERM_NAME } from '../../shared/terminalCapabilities'
 import type { BackendMode, Capability, ManagedProcessSnapshot, PtySize, TerminalInventoryEvent, TerminalInventorySnapshot } from '../../shared/types'
 import { toHostAccessiblePath } from './host-path'
 import { ResizeController } from './resize-controller'
@@ -527,12 +528,16 @@ class ProcessManager {
    *  harmless to export but add noise.  Single quotes with escape. */
   private wslEnvPrefix(): string {
     const env = this.capability.wslEnv
-    if (!env) return ''
     const parts: string[] = []
-    for (const [k, v] of Object.entries(env)) {
-      if (['_', 'PWD', 'OLDPWD', 'SHLVL', 'TERM'].includes(k)) continue
-      parts.push(`export ${k}='${v.replace(/'/g, "'\\''")}'`)
+    if (env) {
+      for (const [k, v] of Object.entries(env)) {
+        if (['_', 'PWD', 'OLDPWD', 'SHLVL', 'TERM'].includes(k)) continue
+        parts.push(`export ${k}='${v.replace(/'/g, "'\\''")}'`)
+      }
     }
+    // Terminal capability vars must come last so they win over any same-name var in wslEnv.
+    const terminalExports = buildTerminalEnvPrefix().replace(/ && $/, '')
+    parts.push(...terminalExports.split(' && '))
     return parts.join(' && ') + ' && '
   }
 
@@ -547,11 +552,11 @@ class ProcessManager {
     const launch = buildWindowsAutomationShellLaunch(command)
     try {
       const pty = ptySpawn(resolveWindowsSystemExecutable(launch.shell.command), launch.args, {
-        name: 'xterm-color',
+        name: TERMINAL_TERM_NAME,
         cols: initialSize?.cols ?? DEFAULT_PTY_COLS,
         rows: initialSize?.rows ?? DEFAULT_PTY_ROWS,
         cwd: hostCwd,
-        env: process.env as Record<string, string>,
+        env: buildTerminalEnv(process.env) as Record<string, string>,
       })
       return this.finalizePtyStart(projectId, pty, 'direct-pty')
     } catch {
@@ -577,7 +582,7 @@ class ProcessManager {
     const attachCmd = hasCommand ? tmuxManager.attachOrCreateCommand(sessionName, wrappedCommand, wslPath) : tmuxManager.attachOrCreateCommand(sessionName)
 
     const pty = ptySpawn('wsl.exe', this.wslShellArgs(attachCmd), {
-      name: 'xterm-color',
+      name: TERMINAL_TERM_NAME,
       cols: initialSize?.cols ?? DEFAULT_PTY_COLS,
       rows: initialSize?.rows ?? DEFAULT_PTY_ROWS,
     })
@@ -605,18 +610,18 @@ class ProcessManager {
       const escapedCmd = command.replace(/'/g, "'\\''")
       const shellCmd = `${this.wslEnvPrefix()}cd '${wslPath}' && exec bash -lc '${escapedCmd}'`
       pty = ptySpawn(resolveWindowsSystemExecutable('wsl.exe'), this.wslShellArgs(shellCmd), {
-        name: 'xterm-color',
+        name: TERMINAL_TERM_NAME,
         cols: initialSize?.cols ?? DEFAULT_PTY_COLS,
         rows: initialSize?.rows ?? DEFAULT_PTY_ROWS,
       })
     } else {
       // direct-pty (Linux/macOS)
       pty = ptySpawn('/bin/bash', ['-lc', command], {
-        name: 'xterm-color',
+        name: TERMINAL_TERM_NAME,
         cols: initialSize?.cols ?? DEFAULT_PTY_COLS,
         rows: initialSize?.rows ?? DEFAULT_PTY_ROWS,
         cwd,
-        env: process.env as Record<string, string>,
+        env: buildTerminalEnv(process.env) as Record<string, string>,
       })
     }
 
@@ -668,7 +673,7 @@ class ProcessManager {
       cwd: hostCwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: true,
-      env: { ...process.env },
+      env: buildTerminalEnv(process.env),
     })
 
     const stdoutDecoder = new ProcessOutputDecoder()

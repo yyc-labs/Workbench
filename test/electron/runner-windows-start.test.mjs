@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import Module from 'node:module'
+import test from 'node:test'
 import { loadTsModule, resolveFromRepo } from '../helpers/load-ts-module.mjs'
 
 const { ProcessManager } = loadTsModule('src/core/electron/main/runner.ts')
@@ -98,6 +98,12 @@ test('host-native pty spawns with the forwarded initial size', () => {
   assert.equal(started, true)
   assert.equal(spawnOptions.cols, 120)
   assert.equal(spawnOptions.rows, 30)
+  // Terminal capability declaration: 256 color + truecolor so Agent TUIs don't downgrade.
+  assert.equal(spawnOptions.name, 'xterm-256color')
+  assert.equal(spawnOptions.env.TERM, 'xterm-256color')
+  assert.equal(spawnOptions.env.COLORTERM, 'truecolor')
+  assert.equal(spawnOptions.env.TERM_PROGRAM, 'Workbench')
+  assert.equal(spawnOptions.env.FORCE_HYPERLINK, '1')
 })
 
 test('Windows host-native pty uses absolute cmd path for packaged environments', () => {
@@ -137,4 +143,55 @@ test('Windows host-native pty uses absolute cmd path for packaged environments',
       process.env.comspec = originalLowerComspec
     }
   }
+})
+
+test('POSIX direct-pty declares terminal capabilities and overrides inherited TERM', () => {
+  const posixCapability = { ...windowsCapability, hostPlatform: 'linux', hasWsl: false, backend: 'direct-pty' }
+  const manager = new ProcessManager(posixCapability)
+  let spawnOptions = null
+
+  manager.getPtySpawn = () => (_file, _args, options) => {
+    spawnOptions = options
+    return createFakePty()
+  }
+
+  const originalTerm = process.env.TERM
+  process.env.TERM = 'dumb'
+  try {
+    const started = withPlatform('linux', () => manager.start('project-posix', 'echo hi', '/repo', false))
+    assert.equal(started, true)
+    assert.equal(spawnOptions.name, 'xterm-256color', 'node-pty POSIX uses name over env.TERM')
+    assert.equal(spawnOptions.env.TERM, 'xterm-256color', 'inherited dumb TERM must be overridden')
+    assert.equal(spawnOptions.env.COLORTERM, 'truecolor')
+    assert.equal(spawnOptions.env.TERM_PROGRAM, 'Workbench')
+    assert.equal(spawnOptions.env.FORCE_HYPERLINK, '1')
+  } finally {
+    if (originalTerm === undefined) {
+      delete process.env.TERM
+    } else {
+      process.env.TERM = originalTerm
+    }
+  }
+})
+
+test('wslEnvPrefix always injects terminal capability vars and keeps terminal TERM authoritative', () => {
+  const manager = new ProcessManager({ ...windowsCapability, wslEnv: undefined })
+
+  const empty = manager.wslEnvPrefix()
+  assert.match(empty, /export TERM='xterm-256color'/)
+  assert.match(empty, /export COLORTERM='truecolor'/)
+  assert.match(empty, /export TERM_PROGRAM='Workbench'/)
+  assert.match(empty, /export FORCE_HYPERLINK='1'/)
+
+  const withEnv = new ProcessManager({
+    ...windowsCapability,
+    wslEnv: { TERM: 'dumb', PATH: '/usr/bin', API: "it's" },
+  })
+  const prefix = withEnv.wslEnvPrefix()
+  assert.match(prefix, /export TERM='xterm-256color'/)
+  assert.doesNotMatch(prefix, /export TERM='dumb'/)
+  assert.match(prefix, /export PATH='\/usr\/bin'/)
+  assert.match(prefix, /export API='it'\\''s'/)
+  // Terminal exports come last (highest priority).
+  assert.ok(prefix.indexOf("export TERM='xterm-256color'") > prefix.indexOf("export PATH='/usr/bin'"))
 })

@@ -1,4 +1,4 @@
-import { MONO_FONT_STACK } from './fonts'
+import { TERMINAL_FONT_STACK } from './fonts'
 
 /**
  * 终端视口尺寸预测：在没有任何 Terminal 视图挂载时（面板隐藏、项目卡启动 dev server 等），
@@ -15,11 +15,19 @@ import { MONO_FONT_STACK } from './fonts'
  * 因此面板侧常量（header 高度 / 列表宽度）也由此文件单一提供。
  */
 
-/** 终端字体规格：Terminal.tsx 的 XTerm 选项与此保持单一事实源。 */
+/**
+ * 终端字体规格：Terminal.tsx 的 XTerm 选项与此保持单一事实源。
+ * fontFamily 用终端专用栈（首选仍为 Consolas，保证 measureText('W') 度量不漂移）；
+ * 若更换首选字体，必须同步 TERMINAL_CELL_SIZE_FALLBACK(:51) 与
+ * test/renderer/terminalViewportSize.test.mjs 的 CELL 常量，否则 spawn 尺寸预测会差列。
+ */
 export const TERMINAL_FONT_METRICS = {
-  fontFamily: MONO_FONT_STACK,
+  fontFamily: TERMINAL_FONT_STACK,
   fontSize: 13,
-  lineHeight: 1.45,
+  // 行高压到 1（xterm 下限）：>1 会把每个字符单元格纵向撑高，行块之间出现空隙，
+  // 用 █/─ 画的 ASCII art 会被拉散、框线不再连贯。Orca 默认同样是 1。
+  // xterm 的 lineHeight 是倍率而非固定值，1 表示行高等于字体高度、行与行紧贴。
+  lineHeight: 1,
   letterSpacing: 0.2,
 } as const
 
@@ -47,8 +55,8 @@ export function resolveTerminalListWidth(listWidth: number | undefined, panelWid
   return Math.min(requested, panelCap)
 }
 
-/** canvas 度量不可用时的兜底单元格尺寸（Consolas 13px：0.55em 步进 + 1.45 行高）。 */
-const TERMINAL_CELL_SIZE_FALLBACK = { width: 7.15, height: 21 }
+/** canvas 度量不可用时的兜底单元格尺寸（Consolas 13px：0.55em 步进 + 行高倍率 1，约 15px 高）。 */
+const TERMINAL_CELL_SIZE_FALLBACK = { width: 7.15, height: 15 }
 
 export interface TerminalCellSize {
   width: number

@@ -1,6 +1,8 @@
 import { FitAddon } from '@xterm/addon-fit'
+import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { type ILink, type ITheme, Terminal as XTerm } from '@xterm/xterm'
 import { memo, useEffect, useRef } from 'react'
+import { installTerminalCapabilityReplies } from '../lib/terminalCapabilityReplies'
 import { extractTerminalLinks } from '../lib/terminalLinks'
 import { TERMINAL_FONT_METRICS } from '../lib/terminalViewportSize'
 import '@xterm/xterm/css/xterm.css'
@@ -111,7 +113,8 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
       fontFamily: TERMINAL_FONT_METRICS.fontFamily,
       allowProposedApi: true,
       convertEol: true,
-      rightClickSelectsWord: true,
+      // 右键直接粘贴（Windows 终端习惯），不让 xterm 抢占右键去选词。
+      rightClickSelectsWord: false,
       macOptionIsMeta: true,
       scrollback: XTERM_SCROLLBACK_LINES,
       // 浅色终端下 CLI 常输出假设深色底的前景色（truecolor / 256 色近白），
@@ -122,6 +125,18 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
 
     const fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
+
+    // Unicode 11 宽度表：让 emoji/新符号的列宽与现代 CLI 的判定一致，减少混排错位。
+    // 加载失败时沿用 xterm 默认表，不影响终端基本工作。
+    try {
+      const unicode11 = new Unicode11Addon()
+      term.loadAddon(unicode11)
+      if (term.unicode?.versions.includes('11')) {
+        term.unicode.activeVersion = '11'
+      }
+    } catch (err) {
+      console.warn('[terminal] unicode11 addon 不可用，沿用默认 Unicode 版本', err)
+    }
 
     term.open(containerRef.current)
     containerRef.current.style.backgroundColor = initialTheme.background ?? ''
@@ -138,6 +153,12 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
     }
 
     term.onData((data: string) => {
+      sendInput(projectIdRef.current, data)
+    })
+
+    // XTVERSION 应答：xterm 6.0.0 不内置，补上避免 CLI 因探测不到终端型号而降级。
+    // 颜色类查询（OSC 4/10/11/12）xterm 已内置且色值随 theme 实时更新，不重复注册。
+    const capabilityReplies = installTerminalCapabilityReplies(term, (data) => {
       sendInput(projectIdRef.current, data)
     })
 
@@ -208,6 +229,24 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
       return true
     })
 
+    // 右键直接粘贴：拦掉系统菜单，把剪贴板内容按 bracketed paste 写进 pty。
+    // .xterm 已在全局选区菜单的排除列表里，这里不会和"选中文字右键复制"冲突；
+    // 复制仍走 Ctrl+Shift+C / Ctrl+C（有选区）。
+    const handleContextMenu = (event: MouseEvent) => {
+      event.preventDefault()
+      void navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (!text || !xtermRef.current) return
+          xtermRef.current.paste(text)
+          xtermRef.current.focus()
+        })
+        .catch(() => {
+          // 剪贴板不可读（权限/非安全上下文）时静默降级，右键不报错。
+        })
+    }
+    containerRef.current.addEventListener('contextmenu', handleContextMenu)
+
     // ── pty 尺寸对齐 ──────────────────────────────────────────────
     // 首帧 fit 早于 onResize 注册，pty 尺寸只能依赖启动预测；预测与实际不一致时
     // （面板隐藏时启动、列表宽度改变等）不会再有补发，TUI 会按旧列数绘制并让光标错位。
@@ -262,6 +301,8 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
       window.clearTimeout(ptySyncTimer)
       if (fitFrame) cancelAnimationFrame(fitFrame)
       observer.disconnect()
+      containerRef.current?.removeEventListener('contextmenu', handleContextMenu)
+      capabilityReplies.dispose()
       term.dispose()
       xtermRef.current = null
     }
