@@ -335,6 +335,10 @@ type AppState = {
     loadCliSessionHistory: (sessionId: string) => Promise<void>
     /** 上滑加载更早一页；返回是否真的有新增（用于保持滚动位置）。 */
     loadCliSessionHistoryPage: (sessionId: string) => Promise<boolean>
+    /** 订阅会话正文增量；订阅成功后立刻拉一次历史。返回是否连上电脑。 */
+    subscribeCliSession: (sessionId: string) => Promise<boolean>
+    /** 离开会话页时退订；传空/undefined 清空该连接的全部 CLI 订阅。 */
+    unsubscribeCliSession: (sessionId?: string) => Promise<void>
     sendPrompt: (projectId: string, threadId: string | null, prompt: string, options?: { queued?: boolean }) => Promise<string | null>
     steer: (projectId: string, runId: string, prompt: string) => Promise<boolean>
     cancelRun: (projectId: string, runId: string) => Promise<boolean>
@@ -355,6 +359,8 @@ let eventUnsubscribe: (() => void) | null = null
 let statusUnsubscribe: (() => void) | null = null
 /** 定时清理本地 CLI 缓存：只启动一次，App 生命周期内常驻。 */
 let cliCleanupTimer: ReturnType<typeof setInterval> | null = null
+/** 当前订阅的 CLI 会话：断线重连后要重新订阅，服务端按连接记账不会跨连接保留。 */
+let activeCliSessionId: string | null = null
 
 function cleanupCliCache(): void {
   const cutoff = Date.now() - CLI_RETENTION_MS
@@ -522,6 +528,10 @@ export const useAppStore = create<AppState>()((set, get) => {
           void recoverAfterReady(set, get)
             .catch(() => undefined)
             .then(() => get().actions.refreshAll())
+            .then(() => {
+              // 重连是另一条连接：服务端按连接记账，正在看的 CLI 会话必须重新订阅。
+              if (activeCliSessionId) void get().actions.subscribeCliSession(activeCliSessionId)
+            })
         }
       })
     }
@@ -1050,7 +1060,11 @@ export const useAppStore = create<AppState>()((set, get) => {
         const now = Date.now()
         const cachedViews = cached.map(cachedToCli).filter((m) => withinCliRetention(m, now))
         set((state) => ({
-          cliMessagesBySession: { ...state.cliMessagesBySession, [sessionId]: cachedViews },
+          // merge 而非覆盖：订阅先于拉取，竞态窗口里先到的 cli.message 不能被缓存回放冲掉。
+          cliMessagesBySession: {
+            ...state.cliMessagesBySession,
+            [sessionId]: mergeCliMessages(cachedViews, state.cliMessagesBySession[sessionId] ?? []),
+          },
           cliHistoryState: { ...state.cliHistoryState, [sessionId]: { hasMore: true, loading: false } },
         }))
         if (get().status.status !== 'ready') return
@@ -1100,6 +1114,32 @@ export const useAppStore = create<AppState>()((set, get) => {
         } catch {
           set((state) => ({ cliHistoryState: { ...state.cliHistoryState, [sessionId]: { ...current, loading: false } } }))
           return false
+        }
+      },
+
+      subscribeCliSession: async (sessionId) => {
+        if (!sessionId || get().status.status !== 'ready') return false
+        try {
+          const result = (await client.request('cli.session.subscribe', { sessionId })) as { sessionId?: string } | undefined
+          // 桌面按 sessionId 反查源文件失败会回 NOT_FOUND，这里不记锚点也不改正文。
+          if (!result?.sessionId) return false
+          activeCliSessionId = sessionId
+          // 先订阅再拉历史：竞态窗口里先到的事件由 mergeCliMessages 按 id 去重，不丢也不重复。
+          await get().actions.loadCliSessionHistory(sessionId)
+          return true
+        } catch {
+          return false
+        }
+      },
+
+      unsubscribeCliSession: async (sessionId) => {
+        // 只有退订当前锚点（或显式 all）才清本地记录，避免页面切换时误清另一个会话。
+        if (!sessionId || activeCliSessionId === sessionId) activeCliSessionId = null
+        if (get().status.status !== 'ready') return
+        try {
+          await client.request('cli.session.unsubscribe', sessionId ? { sessionId } : { all: true })
+        } catch {
+          // 退订失败不阻塞切页：连接关闭/网关停止时服务端也会清理订阅。
         }
       },
 
@@ -1727,6 +1767,24 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       const threadId = String(data.threadId ?? '')
       const runId = String(data.runId ?? '')
       if (store) void store.clearRun(projectId, threadId, runId)
+      return
+    }
+    case 'cli.message': {
+      const sessionId = String(data.sessionId ?? '')
+      if (!sessionId || !Array.isArray(data.messages)) return
+      const now = Date.now()
+      const incoming = (data.messages as CliMessageView[]).map((message) => normalizeCliMessage(message, sessionId)).filter((message) => withinCliRetention(message, now))
+      if (incoming.length === 0) return
+      const merged = mergeCliMessages(get().cliMessagesBySession[sessionId] ?? [], incoming)
+      const history = state.cliHistoryState[sessionId] ?? { hasMore: true, loading: false }
+      set({
+        cliMessagesBySession: { ...state.cliMessagesBySession, [sessionId]: merged },
+        // cursorAt 是向上翻页的最早游标：实时增量都是新消息，不能把游标顶到最新。
+        cliHistoryState: { ...state.cliHistoryState, [sessionId]: { ...history, cursorAt: history.cursorAt ?? merged[0]?.at } },
+        // 会话列表还没刷新时也让消息数跟着变，避免「正文在涨、卡片数字不动」。
+        cliSessions: state.cliSessions.some((item) => item.sessionId === sessionId) ? state.cliSessions.map((item) => (item.sessionId === sessionId ? { ...item, messageCount: merged.length } : item)) : state.cliSessions,
+      })
+      if (store) void store.upsertCliMessages(incoming.map(cliToCached)).catch(() => undefined)
       return
     }
     case 'hostKey.announced':

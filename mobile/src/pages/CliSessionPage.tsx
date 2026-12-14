@@ -40,6 +40,8 @@ export function CliSessionPage() {
   const historyState = useAppStore((state) => state.cliHistoryState[sessionId])
   const loadHistory = useAppStore((state) => state.actions.loadCliSessionHistory)
   const loadPage = useAppStore((state) => state.actions.loadCliSessionHistoryPage)
+  const subscribeCliSession = useAppStore((state) => state.actions.subscribeCliSession)
+  const unsubscribeCliSession = useAppStore((state) => state.actions.unsubscribeCliSession)
   const session = sessions.find((s) => s.sessionId === sessionId)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -49,9 +51,14 @@ export function CliSessionPage() {
   /** 每个会话只在正文首次到达时滚到底一次；翻早页插入消息不能把用户从原位置拽走。 */
   const initialScrollRef = useRef<string | null>(null)
 
+  // 先订阅再拉历史（subscribe 内部会拉一次）；离开页面退订，桌面端据此停止对该会话的扇出。
   useEffect(() => {
-    if (sessionId) void loadHistory(sessionId)
-  }, [sessionId, loadHistory])
+    if (!sessionId) return
+    void subscribeCliSession(sessionId)
+    return () => {
+      void unsubscribeCliSession(sessionId)
+    }
+  }, [sessionId, subscribeCliSession, unsubscribeCliSession])
 
   const chatMessages = useMemo(() => messages.map(toChatMessage), [messages])
 

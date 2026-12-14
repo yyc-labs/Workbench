@@ -22,6 +22,7 @@ import type { RunTaskConfigReadResult, RunTaskProgressEvent } from '../../../sha
 import type { AppConfig, GitRepositorySnapshot, ProjectFileExternalChangeEvent, ProjectTreeChangedEvent } from '../../../shared/types'
 import type { ApprovalService } from '../approval/approval-service'
 import type { LocalAgentService } from '../local-agent/agent-service'
+import { CliSessionSubscriptionService } from './cli/cli-session-subscription-service'
 import { type FileSubscriptionService, FileSubscriptionService as FileSubscriptionServiceImpl, type FileWatchPort } from './files/file-subscription-service'
 import { RemoteConnectionManager } from './gateway/connection-manager'
 import { LanGatewayServer } from './gateway/lan-server'
@@ -61,6 +62,8 @@ export type RemoteGatewayServiceOptions = {
   cliTranscript: {
     listSessions: (projectId?: string) => CliTranscriptSession[]
     getSessionHistory: (sessionId: string, before?: number, limit?: number) => CliTranscriptMessage[]
+    findFileBySessionId: (sessionId: string) => string | null
+    getSessionMessageCount: (sessionId: string) => number
   }
   emitRendererEvent: (event: RemoteGatewayEvent) => void
   now?: () => number
@@ -82,6 +85,7 @@ export class RemoteGatewayService {
   private bridge: GatewayEventBridge | null = null
   private router: RemoteCommandRouter | null = null
   private readonly files: FileSubscriptionService
+  private cliSubscriptions: CliSessionSubscriptionService | null = null
   private running = false
   private error: string | undefined
   private actualPort = 0
@@ -314,6 +318,15 @@ export class RemoteGatewayService {
     }
   }
 
+  /**
+   * CLI transcript 消费到新落盘消息时由装配层调用：按会话精确投递给订阅者。
+   * 不走 broadcast，避免每台设备都收到所有会话的增量；权限仍由 transcript:read 统一把关。
+   */
+  handleCliMessages(sessionId: string, messages: CliTranscriptMessage[]): void {
+    if (!this.running || !this.cliSubscriptions) return
+    this.cliSubscriptions.fanout(sessionId, messages)
+  }
+
   async shutdown(): Promise<void> {
     await this.doStop(false)
   }
@@ -356,6 +369,14 @@ export class RemoteGatewayService {
       pairing.setAddresses(this.pairingAddresses(config.port))
       this.pairing = pairing
 
+      const cliSubscriptions = new CliSessionSubscriptionService({
+        getConnections: () => this.connections,
+        sessionExists: (sessionId) => Boolean(this.options.cliTranscript.findFileBySessionId(sessionId)),
+        messageCountOf: (sessionId) => this.options.cliTranscript.getSessionMessageCount(sessionId),
+        log: (level, message) => this.log(level, message),
+      })
+      this.cliSubscriptions = cliSubscriptions
+
       const router = new RemoteCommandRouter(
         {
           approvals: this.options.approvals,
@@ -366,6 +387,7 @@ export class RemoteGatewayService {
           journal: this.journal,
           bridge: this.bridge,
           files: this.files,
+          cliSubscriptions,
           git: this.options.git,
           runTasks: this.options.runTasks,
           cliTranscript: this.options.cliTranscript,
@@ -386,7 +408,10 @@ export class RemoteGatewayService {
         bridge: this.bridge,
         log: (level, message) => this.log(level, message),
         onSessionChange: () => this.publishStatus(),
-        onConnectionClosed: (connection) => this.files.release(connection.id),
+        onConnectionClosed: (connection) => {
+          this.files.release(connection.id)
+          this.cliSubscriptions?.release(connection.id)
+        },
         now: this.now,
       })
       this.connections = connections
@@ -441,6 +466,8 @@ export class RemoteGatewayService {
     }
     // 先退订：释放 watcher 的 remote 引用并清掉待发合并窗口，避免停机后仍有定时器跑。
     this.files.releaseAll()
+    this.cliSubscriptions?.releaseAll()
+    this.cliSubscriptions = null
     this.connections?.stop()
     await this.server?.stop()
     this.connections = null

@@ -10,6 +10,7 @@ import type { BrowserRuntimeHost } from '../browser-runtime/host'
 import { presentationFitScale } from '../browser-runtime/viewport'
 import { IPC } from '../ipc'
 import { createBrowserAnnotationController } from './annotation-controller'
+import { buildBrowserPageContextMenuDismissScript, buildBrowserPageContextMenuShowScript } from './context-menu-script'
 import { clampRectToContent, isUsableRect, toViewBounds } from './geometry'
 
 /**
@@ -50,6 +51,8 @@ export interface BrowserPanelServiceOptions {
   /** ask 档：逐条审批下载。auto / full 档不询问。 */
   isDownloadApprovalRequired?: () => boolean
   approveDownload?: (input: DownloadApprovalInput) => Promise<boolean>
+  /** 页内右键卡片的文案（主进程文案表，按当前语言取）。 */
+  getContextMenuLabels?: () => { copy: string; paste: string }
 }
 
 interface ManagedTab {
@@ -327,6 +330,48 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     return () => eventListeners.delete(listener)
   }
 
+  /**
+   * 页内右键卡片：页面自己处理了右键（preventDefault）时 Electron 根本不会发 context-menu，
+   * 所以这里只在页面没处理时才补一张复制/粘贴卡片，不覆盖页面自己的右键监听。
+   * 卡片画在页面里（原生视图压着宿主 DOM），动作经预加载桥回传，由主进程操作剪贴板。
+   */
+  const contextMenuOpenTabs = new Set<string>()
+
+  function dismissPageContextMenu(tabId: string): void {
+    if (!contextMenuOpenTabs.delete(tabId)) return
+    const wc = getWebContents(tabId)
+    if (!wc) return
+    void wc.executeJavaScript(buildBrowserPageContextMenuDismissScript(), true).catch(() => undefined)
+  }
+
+  function handlePageContextMenu(tab: ManagedTab, wc: Electron.WebContents, params: Electron.ContextMenuParams): void {
+    const id = tab.record.id
+    if (wc.isDestroyed()) return
+    const canCopy = params.selectionText.trim().length > 0 && params.editFlags.canCopy !== false
+    const canPaste = params.isEditable && params.editFlags.canPaste !== false
+    // 既没选区又不在输入框里：没有可提供的能力，顺手收起可能还开着的卡片。
+    if (!canCopy && !canPaste) {
+      dismissPageContextMenu(id)
+      return
+    }
+    const labels = options.getContextMenuLabels?.() ?? { copy: 'Copy', paste: 'Paste' }
+    contextMenuOpenTabs.add(id)
+    void wc.executeJavaScript(buildBrowserPageContextMenuShowScript({ x: params.x, y: params.y, canCopy, canPaste, copyLabel: labels.copy, pasteLabel: labels.paste }), true).catch(() => contextMenuOpenTabs.delete(id))
+  }
+
+  function runPageContextMenuAction(tabId: string, kind: 'copy' | 'paste'): boolean {
+    const wc = getWebContents(tabId)
+    contextMenuOpenTabs.delete(tabId)
+    if (!wc) return false
+    try {
+      if (kind === 'copy') wc.copy()
+      else wc.paste()
+      return true
+    } catch {
+      return false
+    }
+  }
+
   function navState(wc: Electron.WebContents): { canGoBack: boolean; canGoForward: boolean; url: string } {
     try {
       const history = wc.navigationHistory
@@ -351,7 +396,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     const view = tab.view
     if (!view || view.webContents.isDestroyed()) return
     view.setVisible(visible)
-    if (!visible) return
+    if (!visible) {
+      dismissPageContextMenu(tab.record.id)
+      return
+    }
     // 同一窗口同一时刻只显示一个受管视图（面板 / rail 的 active-host 仲裁落到这里）。
     const win = tab.hostWindow
     if (!win) return
@@ -375,6 +423,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   function parkAgentView(tab: ManagedTab): void {
+    dismissPageContextMenu(tab.record.id)
     if (options.runtimeHost?.park(tab.record.id)) {
       tab.visible = false
       tab.host = null
@@ -393,6 +442,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   function detachView(tab: ManagedTab): void {
     const view = tab.view
     if (!view) return
+    contextMenuOpenTabs.delete(tab.record.id)
     tab.view = null
     tab.visible = false
     tab.activeHost = null
@@ -596,10 +646,16 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       tab.record.documentEpoch += 1
       tab.status = 'ready'
       tab.error = undefined
+      contextMenuOpenTabs.delete(id)
       // 页面换了：标注浮层随旧文档一起销毁，标注模式必须同步结束。
       annotation.handleNavigated(id)
       emitState(tab)
       emitTabEvent({ type: 'tab-navigated', tabId: id, url, owner: tab.record.owner })
+    })
+
+    // 页面没有自己处理右键时才收到这条事件：补一张页内复制/粘贴卡片（不改动页面监听）。
+    wc.on('context-menu', (_event, params) => {
+      handlePageContextMenu(tab, wc, params)
     })
 
     wc.on('did-finish-load', () => {
@@ -1364,6 +1420,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     submitAnnotation: (tabId: string, payload: unknown) => annotation.submit(tabId, payload),
     updateAnnotationNote: (tabId: string, payload: unknown) => annotation.updateNote(tabId, payload),
     isAnnotationActive: (tabId: string) => annotation.isActive(tabId),
+    /** 页内右键卡片：复制/粘贴动作由主进程对受管 webContents 执行。 */
+    runPageContextMenuAction,
     /** 标签上的网页标注：Agent 工具按 tabId 读，渲染层 store 只是镜像。 */
     listAnnotations: (tabId: string) => annotation.list(tabId),
     onTabEvent,

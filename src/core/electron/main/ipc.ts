@@ -92,6 +92,8 @@ export const IPC = {
   /** 访客页面 → 主进程：改一条已有标注的备注。 */
   BROWSER_PANEL_ANNOTATION_UPDATE: 'browser-panel:annotation-update',
   BROWSER_PANEL_ANNOTATION_CANCEL: 'browser-panel:annotation-cancel',
+  /** 访客页面 → 主进程：页内右键卡片选了复制/粘贴。 */
+  BROWSER_PANEL_CONTEXT_MENU_ACTION: 'browser-panel:context-menu-action',
   /** 主进程 → 渲染层：标注创建成功 / 标注模式结束。 */
   BROWSER_PANEL_ANNOTATION: 'browser-panel:annotation',
   /** 渲染层 → 主进程：打开独立浏览器窗（可按 Agent 视口 1:1 定尺寸）。 */

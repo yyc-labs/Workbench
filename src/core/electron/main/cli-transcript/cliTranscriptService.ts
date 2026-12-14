@@ -11,6 +11,9 @@ import { CliTranscriptWatcher } from './cliTranscriptWatcher'
 /** 手机端只读最近 7 天的 CLI 会话正文，更早的由本地缓存/清理策略管理。 */
 export const CLI_HISTORY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 
+/** 新增消息扇出口：由远程网关装配后挂上，本地索引更新不依赖它是否挂接。 */
+export type CliMessageSink = (sessionId: string, messages: CliTranscriptMessage[]) => void
+
 /**
  * CLI Agent transcript 服务：组合增量监听 + Hook 归属 + 只读查询接口。
  * 由 app-services 装配；remote-command-router 调 listSessions/getSessionHistory 下发给手机。
@@ -20,6 +23,7 @@ export class CliTranscriptService {
   private readonly watcher: CliTranscriptWatcher
   private readonly now: () => number
   private useHookAttribution = true
+  private messageSink: CliMessageSink | null = null
 
   constructor(options: {
     cursorPath: string
@@ -27,16 +31,36 @@ export class CliTranscriptService {
     pollIntervalMs?: number
     useHookAttribution?: boolean
     now?: () => number
+    onMessages?: CliMessageSink
   }) {
     this.store = new CliTranscriptStore(options.cursorPath)
     this.now = options.now ?? Date.now
     this.useHookAttribution = options.useHookAttribution ?? true
-    this.watcher = new CliTranscriptWatcher(this.store, options.roots ?? DEFAULT_CLI_TRANSCRIPT_ROOTS, options.pollIntervalMs)
+    this.messageSink = options.onMessages ?? null
+    this.watcher = new CliTranscriptWatcher(this.store, options.roots ?? DEFAULT_CLI_TRANSCRIPT_ROOTS, options.pollIntervalMs, (sessionId, messages) => this.messageSink?.(sessionId, messages))
     this.backfillProjectIds()
   }
 
   start(): void {
     this.watcher.start()
+  }
+
+  /**
+   * 网关装配完成后再挂扇出：本 Service 要先于 RemoteGatewayService 创建（后者注入只读查询口径），
+   * 因此不能在构造时拿到连接管理器。
+   */
+  setMessageSink(sink: CliMessageSink | null): void {
+    this.messageSink = sink
+  }
+
+  /** 远程订阅先按会话 id 确认文件存在，再把该会话的增量绑定到正确的文件游标。 */
+  findFileBySessionId(sessionId: string): string | null {
+    this.backfillProjectIds()
+    return this.store.findFileBySessionId(sessionId)
+  }
+
+  getSessionMessageCount(sessionId: string): number {
+    return this.store.getSessionMessageCount(sessionId)
   }
 
   dispose(): void {

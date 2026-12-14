@@ -3,6 +3,15 @@ import * as path from 'path'
 import type { CliAgentKind, CliTranscriptMessage, CliTranscriptSession } from '../../../shared/cliTranscript'
 import { inferSessionIdFromFileName, parseCliTranscriptLine } from './cliTranscriptParser'
 
+/**
+ * CodeBuddy 等 Agent 把子代理的会话写在 subagents/agent-xxx 目录下。
+ * 这些不是用户主动开的 CLI 会话：既没有独立标题，sessionId 也会串到主会话的展示里，
+ * 因此扫描、游标加载、登记三处统一跳过，避免它们出现在手机会话列表。
+ */
+export function isSubagentTranscriptPath(filePath: string): boolean {
+  return /(^|\/)subagents\//i.test(filePath.replace(/\\/g, '/'))
+}
+
 /** 单个文件的增量游标。 */
 interface FileCursor {
   path: string
@@ -58,6 +67,9 @@ export class CliTranscriptStore {
       if (!fs.existsSync(this.cursorPath)) return
       const data = JSON.parse(fs.readFileSync(this.cursorPath, 'utf8')) as CursorFile
       for (const [filePath, cursor] of Object.entries(data)) {
+        // 存量游标里的子代理文件直接丢弃：留着它们会在 scanAll 时重建出假会话。
+        // 下次 saveCursors 会把这些键从磁盘上一并清掉。
+        if (isSubagentTranscriptPath(filePath)) continue
         // 冷启动全量重扫：sessions/messages 只存在于内存，进程重启后为空。
         // 若沿用磁盘上的末尾偏移，consumeFile 会因 size === offset 直接跳过旧文件，
         // 历史会话永远建不出来。这里归零偏移，让首次 scanAll 重建索引。
@@ -91,6 +103,7 @@ export class CliTranscriptStore {
 
   /** 注册/发现一个文件；返回是否新登记。 */
   registerFile(agentKind: CliAgentKind, filePath: string): boolean {
+    if (isSubagentTranscriptPath(filePath)) return false
     if (this.cursors.has(filePath)) return false
     let sessionId = ''
     try {
@@ -110,8 +123,11 @@ export class CliTranscriptStore {
     return true
   }
 
-  /** 增量读取一个文件：只读 offset 之后的新字节，半行保护，解析并入索引。 */
-  consumeFile(filePath: string): number {
+  /**
+   * 增量读取一个文件：只读 offset 之后的新字节，半行保护，解析并入索引。
+   * onMessages 回吐本次真正新增的消息，供远程网关按会话扇出；轮转重读属历史重建，不回吐。
+   */
+  consumeFile(filePath: string, onMessages?: (sessionId: string, messages: CliTranscriptMessage[]) => void): number {
     const cursor = this.cursors.get(filePath)
     if (!cursor) return 0
     let stat: fs.Stats
@@ -124,7 +140,9 @@ export class CliTranscriptStore {
     }
     // 截断或轮转：文件变小（size < offset）→ 归零重读。
     // 不用 mtime 判断（毫秒精度下连续重写可能相同，导致 flaky）；等长重写属已知边界。
+    let rewound = false
     if (stat.size < cursor.offset) {
+      rewound = true
       cursor.offset = 0
       cursor.pending = ''
       cursor.sessionCwd = undefined
@@ -161,6 +179,7 @@ export class CliTranscriptStore {
     cursor.offset = stat.size
     cursor.mtimeMs = stat.mtimeMs
 
+    const added: CliTranscriptMessage[] = []
     for (let i = 0; i < lines.length; i++) {
       const listBefore = this.messages.get(cursor.sessionId) ?? []
       const parsed = parseCliTranscriptLine(cursor.agentKind, lines[i], listBefore.length, cursor.sessionCwd)
@@ -185,10 +204,13 @@ export class CliTranscriptStore {
       const list = this.messages.get(cursor.sessionId) ?? []
       list.push(msg)
       this.messages.set(cursor.sessionId, list)
+      added.push(msg)
       this.ensureSession(cursor, msg.cwd ?? cursor.sessionCwd)
     }
     const finalList = this.messages.get(cursor.sessionId) ?? []
     this.updateSession(cursor, finalList)
+    // 只推本次新落盘的增量；rekey 后一律用最终 sessionId，避免订阅方按旧 id 找不到会话。
+    if (onMessages && !rewound && added.length > 0) onMessages(cursor.sessionId, added)
     return lines.length
   }
 
@@ -290,5 +312,18 @@ export class CliTranscriptStore {
 
   getSession(sessionId: string): CliTranscriptSession | undefined {
     return this.sessions.get(sessionId)
+  }
+
+  /** 按会话 id 反查源文件：远程订阅靠它确认会话存在并把增量绑定到正确的文件游标。 */
+  findFileBySessionId(sessionId: string): string | null {
+    for (const cursor of this.cursors.values()) {
+      if (cursor.sessionId === sessionId) return cursor.path
+    }
+    return null
+  }
+
+  /** 订阅回执用的当前消息数；手机据此判断首屏拉取是否落后于实时事件。 */
+  getSessionMessageCount(sessionId: string): number {
+    return (this.messages.get(sessionId) ?? []).length
   }
 }

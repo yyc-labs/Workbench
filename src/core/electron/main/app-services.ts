@@ -225,6 +225,10 @@ export function createAppServices(options: AppServicesOptions) {
     },
     runtimeHost: browserRuntimeHost,
     getRuntimeViewport: () => normalizeLocalAgentBrowserConfig(options.loadConfig().localAgent?.browser).runtimeViewport,
+    getContextMenuLabels: () => ({
+      copy: translateMain(options.getLocale(), 'browserPageMenu.copy'),
+      paste: translateMain(options.getLocale(), 'browserPageMenu.paste'),
+    }),
     getProjectPath: (projectId) => {
       if (!projectId) return null
       return options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)?.path ?? null
@@ -369,6 +373,8 @@ export function createAppServices(options: AppServicesOptions) {
     cliTranscript: {
       listSessions: (projectId) => cliTranscriptService.listSessions(projectId),
       getSessionHistory: (sessionId, before, limit) => cliTranscriptService.getSessionHistory(sessionId, before, limit),
+      findFileBySessionId: (sessionId) => cliTranscriptService.findFileBySessionId(sessionId),
+      getSessionMessageCount: (sessionId) => cliTranscriptService.getSessionMessageCount(sessionId),
     },
     emitRendererEvent: (event) => {
       for (const view of BrowserWindow.getAllWindows()) {
@@ -377,6 +383,8 @@ export function createAppServices(options: AppServicesOptions) {
     },
   })
   const remoteGatewayService = remoteGatewayServiceRef
+  // CLI transcript 的增量扇出：Service 创建早于网关，这里拿到连接管理器后再挂接。
+  cliTranscriptService.setMessageSink((sessionId, messages) => remoteGatewayService.handleCliMessages(sessionId, messages))
   const getProjectPathById = (projectId: string): string | null => {
     const project = options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)
     return project?.path ?? null

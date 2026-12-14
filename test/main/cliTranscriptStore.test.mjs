@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { CliTranscriptStore, sliceCompleteLines } = loadTsModule('src/core/electron/main/cli-transcript/cliTranscriptStore.ts')
+const { CliTranscriptStore, isSubagentTranscriptPath, sliceCompleteLines } = loadTsModule('src/core/electron/main/cli-transcript/cliTranscriptStore.ts')
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'cli-store-'))
@@ -146,6 +146,139 @@ test('Hook markCurrent 后 isCurrent / projectId 生效，endCurrent 后清除',
 
     store.endCurrent('proj-a', 'sess-1')
     assert.equal(store.getSession('sess-1').isCurrent, false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ── 远程订阅：会话反查 + 增量回吐 ──────────────────────────
+test('findFileBySessionId 反查源文件，getSessionMessageCount 返回条数', () => {
+  const dir = tmpDir()
+  const file = path.join(dir, 'sess-1.jsonl')
+  try {
+    const store = new CliTranscriptStore(path.join(dir, 'cursor.json'))
+    store.registerFile('claude-code', file)
+    assert.equal(store.findFileBySessionId('sess-1'), file)
+    assert.equal(store.findFileBySessionId('unknown'), null)
+    assert.equal(store.getSessionMessageCount('sess-1'), 0)
+
+    fs.writeFileSync(file, `${claudeLine('第一条', 'u1')}\n`)
+    store.consumeFile(file)
+    assert.equal(store.getSessionMessageCount('sess-1'), 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('consumeFile 只回吐本次新增；无新增与轮转重读都不回吐', () => {
+  const dir = tmpDir()
+  const file = path.join(dir, 'sess-1.jsonl')
+  try {
+    const store = new CliTranscriptStore(path.join(dir, 'cursor.json'))
+    store.registerFile('claude-code', file)
+    const batches = []
+    const collect = (sessionId, messages) => batches.push({ sessionId, messages })
+
+    fs.writeFileSync(file, `${claudeLine('第一条', 'u1')}\n`)
+    assert.equal(store.consumeFile(file, collect), 1)
+    assert.equal(batches.length, 1)
+    assert.equal(batches[0].sessionId, 'sess-1')
+    assert.deepEqual(
+      batches[0].messages.map((m) => m.content),
+      ['第一条'],
+    )
+
+    store.consumeFile(file, collect)
+    assert.equal(batches.length, 1)
+
+    fs.appendFileSync(file, `${claudeLine('第二条', 'u2')}\n`)
+    store.consumeFile(file, collect)
+    assert.equal(batches.length, 2)
+    assert.deepEqual(
+      batches[1].messages.map((m) => m.content),
+      ['第二条'],
+    )
+
+    // 轮转重写属历史重建：回吐整段历史会让订阅者收到重复推送。
+    fs.writeFileSync(file, `${claudeLine('新内容', 'u3')}\n`)
+    store.consumeFile(file, collect)
+    assert.equal(batches.length, 2)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ── 子代理目录：不登记为独立会话 ────────────────────────────
+test('isSubagentTranscriptPath 识别两种分隔符与大小写', () => {
+  assert.equal(isSubagentTranscriptPath('C:/x/proj/s1/subagents/agent-abc/a.jsonl'), true)
+  assert.equal(isSubagentTranscriptPath('C:\\x\\proj\\s1\\SubAgents\\agent-abc\\a.jsonl'), true)
+  assert.equal(isSubagentTranscriptPath('C:/x/proj/s1/tool-results/a.jsonl'), false)
+  assert.equal(isSubagentTranscriptPath('C:/x/proj/s1/a.jsonl'), false)
+})
+
+test('registerFile 拒绝子代理文件，不产生游标', () => {
+  const dir = tmpDir()
+  const cursorPath = path.join(dir, 'cursor.json')
+  const subagent = path.join(dir, 's1', 'subagents', 'agent-abc', 'a.jsonl')
+  const normal = path.join(dir, 's1', 'main.jsonl')
+  try {
+    const store = new CliTranscriptStore(cursorPath)
+    assert.equal(store.registerFile('codebuddy', subagent), false)
+    assert.equal(store.findFileBySessionId('agent-abc'), null)
+    assert.equal(store.registerFile('codebuddy', normal), true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('loadCursors 丢弃存量子代理游标，saveCursors 后从磁盘清除', () => {
+  const dir = tmpDir()
+  const cursorPath = path.join(dir, 'cursor.json')
+  const subagent = path.join(dir, 's1', 'subagents', 'agent-abc', 'a.jsonl')
+  const normal = path.join(dir, 's1', 'main.jsonl')
+  try {
+    fs.writeFileSync(
+      cursorPath,
+      JSON.stringify({
+        [subagent]: { agentKind: 'codebuddy', sessionId: 'agent-abc', offset: 100, pending: '' },
+        [normal]: { agentKind: 'codebuddy', sessionId: 'main', offset: 0, pending: '' },
+      }),
+    )
+    const store = new CliTranscriptStore(cursorPath)
+    assert.equal(store.findFileBySessionId('agent-abc'), null)
+    assert.equal(store.registerFile('codebuddy', subagent), false)
+    store.saveCursors()
+    const saved = JSON.parse(fs.readFileSync(cursorPath, 'utf8'))
+    assert.equal(Object.keys(saved).length, 1)
+    assert.equal(saved[normal].sessionId, 'main')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('consumeFile 回吐使用内容里的真实 sessionId（rekey 之后）', () => {
+  const dir = tmpDir()
+  // 文件名推断出 derived，内容声明 real-1：消费时会 rekey 到真实 id。
+  const file = path.join(dir, 'derived.jsonl')
+  try {
+    const store = new CliTranscriptStore(path.join(dir, 'cursor.json'))
+    store.registerFile('claude-code', file)
+    const batches = []
+    const line = JSON.stringify({
+      type: 'user',
+      uuid: 'u1',
+      timestamp: '2026-12-01T16:12:29Z',
+      sessionId: 'real-1',
+      cwd: 'D:\\proj',
+      message: { role: 'user', content: 'hi' },
+    })
+    fs.writeFileSync(file, `${line}\n`)
+    store.consumeFile(file, (sessionId, messages) => batches.push({ sessionId, messages }))
+
+    assert.equal(batches.length, 1)
+    assert.equal(batches[0].sessionId, 'real-1')
+    assert.equal(store.findFileBySessionId('real-1'), file)
+    assert.equal(store.findFileBySessionId('derived'), null)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

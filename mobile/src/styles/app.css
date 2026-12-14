@@ -635,6 +635,21 @@ body {
   flex-wrap: wrap;
 }
 
+/* CLI 会话标题常是超长路径：允许卡片收缩并强制断行，避免撑出横向滚动条。 */
+.cli-sessions-body {
+  overflow-x: hidden;
+}
+
+.cli-sessions-stack .run-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cli-sessions-stack .run-title {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .progress {
   position: relative;
   height: 3px;
@@ -823,6 +838,23 @@ body {
   max-width: none;
   margin: 0;
   padding: 0;
+}
+
+/*
+ * 横条根因：链接 chip 是 inline-flex，作为行内元素参与 baseline 对齐时会按
+ * descender 下沉，把所在 LI/UL 的 scrollWidth 撑出几个 px，于是正文
+ * （overflow-y:hidden 令 overflow-x 的 visible 计算成 auto）冒出横向滚动条。
+ * 改成 inline 虽能消除溢出，但 chip 会退化成蓝色下划线文字、胶囊卡片没了。
+ * 用 inline-grid + grid-auto-flow:column 替代：grid 不参与 flex 那种 baseline
+ * 下沉，既保持圆角底色卡片外观，又让 max-width:100% 约束生效不再撑宽
+ * （真机验证 scrollWidth 与 clientWidth 对齐）。长链接仍走 label 的 ellipsis。
+ */
+.msg-ai .code-markdown-content a.code-markdown-link-chip {
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .msg-ai .code-markdown-table-scroll {

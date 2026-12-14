@@ -25,8 +25,8 @@ export function CliSessionsPage() {
 
   return (
     <div className="screen">
-      <PullToRefresh className="screen-body" onRefresh={() => loadCliSessions()}>
-        <div className="stack" style={{ paddingTop: 8 }}>
+      <PullToRefresh className="screen-body cli-sessions-body" onRefresh={() => loadCliSessions()}>
+        <div className="stack cli-sessions-stack" style={{ paddingTop: 8 }}>
           <div className="row" style={{ gap: 8 }}>
             <button type="button" className="icon-btn" onClick={() => navigate('/sessions')} aria-label="返回">
               <ArrowLeftIcon />

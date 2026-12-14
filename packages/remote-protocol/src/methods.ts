@@ -37,6 +37,8 @@ export const REMOTE_METHODS = [
   // CLI Agent（用户自己账号、直连官网）transcript 只读可视化：来源为磁盘 jsonl + Hook 归属。
   'cli.sessions.list',
   'cli.session.history',
+  'cli.session.subscribe',
+  'cli.session.unsubscribe',
 ] as const
 
 export type RemoteMethod = (typeof REMOTE_METHODS)[number]
@@ -156,6 +158,20 @@ export const cliSessionHistoryParamsSchema = z.strictObject({
   sessionId: z.string().min(1).max(128),
   before: z.number().int().nonnegative().optional(),
   limit: z.number().int().min(1).max(500).optional(),
+})
+
+/**
+ * CLI 会话订阅：按连接记账，订阅后该会话文件的新增消息以 `cli.message` 实时下发。
+ * 回执带 messageCount 供客户端判断首屏是否需要重拉（订阅与拉历史之间可能有新消息）。
+ */
+export const cliSessionSubscribeParamsSchema = z.strictObject({
+  sessionId: z.string().min(1).max(128),
+})
+
+/** all=true 忽略 sessionId，清空该连接的全部 CLI 会话订阅。 */
+export const cliSessionUnsubscribeParamsSchema = z.strictObject({
+  sessionId: z.string().min(1).max(128).optional(),
+  all: z.boolean().optional(),
 })
 
 export const threadsListCursorSchema = z.strictObject({
@@ -288,6 +304,8 @@ export const METHOD_PARAMS_SCHEMAS = {
   'device.getInfo': emptyParams,
   'cli.sessions.list': cliSessionsListParamsSchema,
   'cli.session.history': cliSessionHistoryParamsSchema,
+  'cli.session.subscribe': cliSessionSubscribeParamsSchema,
+  'cli.session.unsubscribe': cliSessionUnsubscribeParamsSchema,
 } as const satisfies Record<RemoteMethod, z.ZodType>
 
 export type MethodParams = {
@@ -336,6 +354,9 @@ export const METHOD_SCOPE: Record<RemoteMethod, RemoteScope | null> = {
   // CLI transcript 是会话正文，与 agent 历史同敏感度，复用 transcript:read（不新增 scope，已配对设备不需重配）。
   'cli.sessions.list': 'transcript:read',
   'cli.session.history': 'transcript:read',
+  // 订阅/退订只改连接级状态，不改变电脑侧数据；与正文同 scope，不是 MUTATING_METHODS。
+  'cli.session.subscribe': 'transcript:read',
+  'cli.session.unsubscribe': 'transcript:read',
 }
 
 /** 变更类方法需要持久化幂等记录（§7.3）。订阅/退订是连接级状态，不改变电脑侧数据，幂等性由 replace 语义保证。 */

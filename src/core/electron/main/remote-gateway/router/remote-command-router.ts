@@ -5,7 +5,7 @@ import { canCallMethod } from '../security/permission-policy'
 import type { RemoteRouterDeps } from './context'
 import { cancelRun, createRun, getRunStatus, getSnapshot, getSubagentTranscript, getThreadHistory, listModels, listQueue, listThreads, promoteQueuedRun, removeQueuedRun, renameThread, sendToThread, setThreadArchived, steerRun } from './controllers/agent-controller'
 import { listApprovals, respondApproval } from './controllers/approval-controller'
-import { getCliSessionHistory, listCliSessions } from './controllers/cli-controller'
+import { getCliSessionHistory, listCliSessions, subscribeCliSession, unsubscribeCliSession } from './controllers/cli-controller'
 import { getDeviceInfo } from './controllers/device-controller'
 import { listFiles, readFile, readFileBytes, subscribeFiles, unsubscribeFiles } from './controllers/files-controller'
 import { listProjects } from './controllers/project-controller'
@@ -178,6 +178,10 @@ export class RemoteCommandRouter {
         return listCliSessions(this.deps, params as ParamsOf<'cli.sessions.list'>)
       case 'cli.session.history':
         return getCliSessionHistory(this.deps, params as ParamsOf<'cli.session.history'>)
+      case 'cli.session.subscribe':
+        return subscribeCliSession(this.deps, connection, params as ParamsOf<'cli.session.subscribe'>)
+      case 'cli.session.unsubscribe':
+        return unsubscribeCliSession(this.deps, connection, params as ParamsOf<'cli.session.unsubscribe'>)
       default:
         throw new RemoteProtocolError('UNKNOWN_METHOD', 'Unknown method.')
     }

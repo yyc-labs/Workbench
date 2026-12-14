@@ -130,8 +130,8 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
 
   function rememberBounds(win: BrowserWindow): void {
     // 系统全屏期间 getBounds() 是屏幕矩形：落盘会把「全屏后的尺寸」写成下次唤起的大小，
-    // 退出全屏时窗口自己会回到原矩形，不必也不该在这里记。最大化同理。
-    if (win.isDestroyed() || !win.isVisible() || win.isFullScreen() || win.isMaximized()) return
+    // 退出全屏时窗口自己会回到原矩形，不必也不该在这里记。最大化、最小化同理。
+    if (win.isDestroyed() || !win.isVisible() || win.isFullScreen() || win.isMaximized() || win.isMinimized()) return
     lastBounds = win.getBounds()
     // 拖动/缩放会连发事件：合并成一次写盘，松手后再落。
     if (persistTimer !== null) clearTimeout(persistTimer)
@@ -165,7 +165,7 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
       skipTaskbar: true,
       resizable: true,
       movable: true,
-      minimizable: false,
+      minimizable: true,
       maximizable: true,
       // 面板的「全屏查看」在卡片窗里就是窗口自己进系统全屏（连任务栏一起盖住）。
       fullscreenable: true,
@@ -256,10 +256,12 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     // 退出全屏会把 bounds 恢复成进入前的矩形，所以要在 setFullScreen 之后再读。
     if (win.isFullScreen()) win.setFullScreen(false)
     // 最大化同理：收起后回到用户调好的卡片大小，不把铺满屏幕的矩形写盘。
-    // unmaximize 未必立刻生效，落盘用还原矩形（getNormalBounds）而不是当前矩形。
+    // unmaximize 未必立刻生效，落盘用还原矩形（getNormalBounds）而不是当前矩形；
+    // 最小化的窗口 getBounds() 是屏幕外坐标，同样只认还原矩形。
     const wasMaximized = win.isMaximized()
+    const wasMinimized = win.isMinimized()
     if (wasMaximized) win.unmaximize()
-    lastBounds = wasMaximized ? win.getNormalBounds() : win.getBounds()
+    lastBounds = wasMaximized || wasMinimized ? win.getNormalBounds() : win.getBounds()
     // 收起前把最后位置写盘，避免收起后短时间内退出丢掉这一笔。
     flushBounds(win, lastBounds)
     win.hide()
@@ -272,6 +274,11 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
   }
 
   function toggle(): void {
+    // 最小化后 isVisible() 可能仍是 true：快捷键要先还原窗口，不能当成「再点一次收起」。
+    if (cardWindow && !cardWindow.isDestroyed() && cardWindow.isMinimized()) {
+      show()
+      return
+    }
     if (isOpen()) close()
     else show()
   }

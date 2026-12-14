@@ -223,6 +223,15 @@ export function registerBrowserPanelIpcHandlers(deps: {
     void service.stopAnnotation(tabId, 'user')
   })
 
+  // 访客页面（页内右键卡片）→ 主进程：只认受管视图与复制/粘贴两种动作，页面拿不到通用 IPC。
+  ipcMain.on(IPC.BROWSER_PANEL_CONTEXT_MENU_ACTION, (event, payload: unknown) => {
+    const tabId = service.findTabIdByWebContents(event.sender.id)
+    if (!tabId) return
+    const kind = (payload as Record<string, unknown> | null)?.kind
+    if (kind !== 'copy' && kind !== 'paste') return
+    service.runPageContextMenuAction(tabId, kind)
+  })
+
   // 卡片窗打开：提示卡 / 「聚焦」入口用。带 tabId + chromeHeight 时按标签运行视口 1:1 定窗口大小。
   ipcMain.handle(IPC.BROWSER_PANEL_CARD_OPEN, (event, payload: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return false

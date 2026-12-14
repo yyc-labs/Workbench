@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Copy, Fullscreen, Globe, GripVertical, Highlighter, Loader2, LocateFixed, Maximize2, Minimize2, PanelRight, PictureInPicture2, Pin, PinOff, Plus, RotateCw, Square, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Copy, Fullscreen, Globe, GripVertical, Highlighter, Loader2, LocateFixed, Maximize2, Minimize2, Minus, PanelRight, PictureInPicture2, Pin, PinOff, Plus, RotateCw, Square, X } from 'lucide-react'
 import { type CSSProperties, Fragment, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { BrowserPanelAnnotation } from '../../../shared/browserPanel/annotation'
 import { BROWSER_PANEL_HEADER_HEIGHT } from '../../../shared/browserPanel/geometry'
@@ -1413,6 +1413,10 @@ export function BrowserPanel({
                       {/* 顶层卡片窗专用：窗口被拖丢（屏幕边缘 / 多屏切换）后一键回位。 */}
                       <button type="button" className="browser-panel-icon-btn" onClick={() => void window.electronAPI.resetBrowserCardPosition().catch(() => undefined)} title={t('codeWorkspace.browserPanelResetPosition')} aria-label={t('codeWorkspace.browserPanelResetPosition')}>
                         <LocateFixed className="h-3.5 w-3.5" />
+                      </button>
+                      {/* 顶层卡片窗专用：最小化到系统（置顶档不进任务栏，用全局快捷键唤回）。 */}
+                      <button type="button" className="browser-panel-icon-btn" onClick={() => void window.electronAPI.minimizeWindow().catch(() => undefined)} title={t('common.minimize')} aria-label={t('common.minimize')}>
+                        <Minus className="h-3.5 w-3.5" />
                       </button>
                       {/* 顶层卡片窗专用：窗口最大化/还原（区别于上面的系统全屏）。 */}
                       <button type="button" className="browser-panel-icon-btn" onClick={onToggleCardMaximized} title={cardMaximized ? t('common.restore') : t('common.maximize')} aria-label={cardMaximized ? t('common.restore') : t('common.maximize')} aria-pressed={cardMaximized}>

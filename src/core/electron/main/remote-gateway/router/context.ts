@@ -5,6 +5,7 @@ import type { RunTaskConfigReadResult, RunTaskProgressEvent } from '../../../../
 import type { AppConfig, GitRepositorySnapshot } from '../../../../shared/types'
 import type { ApprovalService } from '../../approval/approval-service'
 import type { LocalAgentService } from '../../local-agent/agent-service'
+import type { CliSessionSubscriptionService } from '../cli/cli-session-subscription-service'
 import type { FileSubscriptionService } from '../files/file-subscription-service'
 import type { GatewayEventBridge } from '../protocol/event-bridge'
 import type { CommandJournal } from './command-journal'
@@ -19,6 +20,8 @@ export type RemoteRouterDeps = {
   bridge: GatewayEventBridge
   /** 文件浏览的每连接订阅集合（docs/todo/27）。 */
   files: FileSubscriptionService
+  /** CLI 会话正文的每连接订阅集合。 */
+  cliSubscriptions: CliSessionSubscriptionService
   /** Git 只读快照（只注入读方法，写操作不进远程层）。 */
   git: {
     readGitRepositorySnapshot: (repoRoot: string, traceActionId?: string, options?: { lightweight?: boolean; changedFilesLimit?: number }) => Promise<GitRepositorySnapshot>
@@ -33,6 +36,10 @@ export type RemoteRouterDeps = {
   cliTranscript: {
     listSessions: (projectId?: string) => CliTranscriptSession[]
     getSessionHistory: (sessionId: string, before?: number, limit?: number) => CliTranscriptMessage[]
+    /** 订阅时确认会话存在并绑定文件游标。 */
+    findFileBySessionId: (sessionId: string) => string | null
+    /** 订阅回执里的当前消息数。 */
+    getSessionMessageCount: (sessionId: string) => number
   }
   now?: () => number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void

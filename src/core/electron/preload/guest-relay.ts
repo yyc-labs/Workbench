@@ -43,6 +43,17 @@ if (browserTabId) {
   } catch {
     // 页面占用同名键时放弃：标注功能不可用，浏览与手势不受影响。
   }
+  // 页内右键卡片（主进程注入的页面脚本）→ 主进程的唯一出口：只回传复制/粘贴动作，
+  // 剪贴板读写由主进程对受管 webContents 执行，不向页面暴露任何通用 IPC。
+  try {
+    contextBridge.exposeInMainWorld('__wbBrowserContextMenu', {
+      action: (kind: 'copy' | 'paste') => {
+        ipcRenderer.send('browser-panel:context-menu-action', { kind })
+      },
+    })
+  } catch {
+    // 页面占用同名键时放弃：右键卡片不可用，浏览与手势不受影响。
+  }
 } else {
   installGuestGestureRelay({
     sendMouse: (message) => ipcRenderer.sendToHost('preview:mouse-gesture', { type: 'preview:mouse-gesture', ...message }),

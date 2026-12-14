@@ -66,6 +66,10 @@ const mainMessages = {
         failedBody: '\"{name}\" failed: {error}',
       },
     },
+    browserPageMenu: {
+      copy: 'Copy',
+      paste: 'Paste',
+    },
     approval: {
       notification: {
         title: 'Approval needed',
@@ -215,6 +219,10 @@ const mainMessages = {
         failedTitle: '快捷操作执行失败',
         failedBody: '「{name}」执行失败：{error}',
       },
+    },
+    browserPageMenu: {
+      copy: '复制',
+      paste: '粘贴',
     },
     approval: {
       notification: {

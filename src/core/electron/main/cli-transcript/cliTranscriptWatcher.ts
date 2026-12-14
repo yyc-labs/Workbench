@@ -1,7 +1,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import type { CliTranscriptRoot } from '../../../shared/cliTranscript'
-import { CliTranscriptStore } from './cliTranscriptStore'
+import type { CliTranscriptMessage, CliTranscriptRoot } from '../../../shared/cliTranscript'
+import { CliTranscriptStore, isSubagentTranscriptPath } from './cliTranscriptStore'
 
 const WATCH_DEBOUNCE_MS = 500
 const DEFAULT_POLL_INTERVAL_MS = 30_000
@@ -21,6 +21,8 @@ export class CliTranscriptWatcher {
     private readonly store: CliTranscriptStore,
     private readonly roots: CliTranscriptRoot[],
     private readonly pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    /** 由 Service 注入：把增量交给远程网关扇出；本地索引更新与这个回调完全解耦。 */
+    private readonly onMessages?: (sessionId: string, messages: CliTranscriptMessage[]) => void,
   ) {}
 
   start(): void {
@@ -89,13 +91,14 @@ export class CliTranscriptWatcher {
       const root = this.roots.find((r) => this.expandHome(r.path) === dir)
       if (!root) continue
       const full = path.join(dir, name)
+      if (isSubagentTranscriptPath(full)) continue
       try {
         if (!fs.statSync(full).isFile()) continue
       } catch {
         continue
       }
       this.store.registerFile(root.kind, full)
-      this.store.consumeFile(full)
+      this.store.consumeFile(full, this.onMessages)
     }
   }
 
@@ -125,10 +128,13 @@ export class CliTranscriptWatcher {
       if (entry.name.startsWith('.') || entry.name.startsWith('~')) continue
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) {
+        // 整个子代理目录树都不是独立会话，直接在目录层剪枝。
+        if (entry.name.toLowerCase() === 'subagents') continue
         this.walk(full, root, depth + 1)
       } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        if (isSubagentTranscriptPath(full)) continue
         this.store.registerFile(root.kind, full)
-        this.store.consumeFile(full)
+        this.store.consumeFile(full, this.onMessages)
       }
     }
   }

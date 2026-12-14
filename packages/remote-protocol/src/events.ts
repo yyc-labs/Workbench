@@ -19,6 +19,8 @@ export const REMOTE_EVENTS = [
   'approval.resolved',
   'thread.deleted',
   'run.deleted',
+  /** CLI Agent 会话正文增量：订阅该会话的设备实时收到新落盘的消息。 */
+  'cli.message',
   'files.dirty',
   'files.changed',
 ] as const
@@ -45,6 +47,8 @@ export const EVENT_SCOPE: Record<RemoteEventName, RemoteScope | null> = {
   'approval.resolved': 'approval:read',
   'thread.deleted': 'agent:read',
   'run.deleted': 'agent:read',
+  // CLI transcript 正文与 agent 历史同敏感度，复用 transcript:read。
+  'cli.message': 'transcript:read',
   'files.dirty': 'project:files:read',
   'files.changed': 'project:files:read',
 }
@@ -72,6 +76,11 @@ export type RemoteEventBody = {
   'approval.resolved': { id: string; approved: boolean; remember?: boolean }
   'thread.deleted': { projectId: string; threadId: string }
   'run.deleted': { projectId: string; threadId: string; runId: string }
+  /**
+   * CLI Agent 会话的增量消息。按会话订阅投递，只有订阅了该 sessionId 的设备能收到；
+   * 消息形状与 cli.session.history 返回的一致，手机按 id 去重后直接 append。
+   */
+  'cli.message': Record<string, unknown> & { sessionId: string; messages: unknown[] }
   /**
    * 目录结构脏标记（只推「哪里变了」，不推列表也不推内容）。
    *
