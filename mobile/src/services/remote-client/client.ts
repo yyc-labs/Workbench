@@ -40,6 +40,9 @@ type PendingCall = {
   timer: number
 }
 
+/** 单个响应帧上限：与网关发送队列上限一致，容纳会话列表等大索引响应。 */
+const RESPONSE_FRAME_MAX_BYTES = 1024 * 1024
+
 const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000, 30000]
 const PAIRING_TIMEOUT_MS = 180_000
 /** 回前台探活：系统挂起后可能收不到 closed 事件，状态还停在 ready，短超时用来判定僵尸连接。 */
@@ -313,8 +316,15 @@ export class RemoteClient {
   }
 
   private handleFrame(frame: string): void {
-    const parsed = parseRemoteFrame(frame, 256 * 1024)
-    if (!parsed.ok) return
+    // 响应帧（如会话列表）可能携带成百上千条索引，256KB 不够；与服务端的发送队列上限对齐。
+    // 被拒的帧必须让在途请求失败，否则调用方只能等 20s 超时，错误被吞掉后表现为“空列表”。
+    const parsed = parseRemoteFrame(frame, RESPONSE_FRAME_MAX_BYTES)
+    if (!parsed.ok) {
+      if (parsed.code === 'PAYLOAD_TOO_LARGE') {
+        this.rejectPending(new RemoteCallError('PAYLOAD_TOO_LARGE', parsed.message))
+      }
+      return
+    }
     const envelope = parsed.envelope
     if (envelope.type === 'response') {
       this.settleResponse(envelope)

@@ -1,6 +1,6 @@
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@capacitor-community/sqlite'
 import { WorkbenchNetwork } from '../../native/workbenchNetwork'
-import type { CachedFilesProject, CachedMessage, CachedProject, CachedRun, CachedThread, FileCacheStats, LocalStore, ProjectCatalogs, RecentFileEntry, StoreStats, StreamState, SyncState, ThreadSpend } from './types'
+import type { CachedCliMessage, CachedFilesProject, CachedMessage, CachedProject, CachedRun, CachedThread, FileCacheStats, LocalStore, ProjectCatalogs, RecentFileEntry, StoreStats, StreamState, SyncState, ThreadSpend } from './types'
 import { emptyFilesProject, mergeRecentFile, parseRecentFiles, summarizeFileCache } from './types'
 
 const DB_NAME = 'workbench_remote'
@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_run ON messages(run_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
+CREATE TABLE IF NOT EXISTS cli_messages (
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
+  content TEXT, reasoning TEXT, tool_json TEXT, at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_cli_messages_session ON cli_messages(session_id, at);
+CREATE INDEX IF NOT EXISTS idx_cli_messages_at ON cli_messages(at);
 CREATE TABLE IF NOT EXISTS sync_state (
   run_id TEXT PRIMARY KEY,
   stream_id TEXT NOT NULL,
@@ -234,6 +240,29 @@ export class SqliteStore implements LocalStore {
       createdAt: Number(row.created_at ?? 0),
       updatedAt: Number(row.updated_at ?? 0),
     }))
+  }
+
+  async upsertCliMessages(messages: CachedCliMessage[]): Promise<void> {
+    for (const message of messages) {
+      await this.conn().run('INSERT OR REPLACE INTO cli_messages (id, session_id, role, content, reasoning, tool_json, at) VALUES (?, ?, ?, ?, ?, ?, ?)', [message.id, message.sessionId, message.role, message.content, message.reasoning, message.toolJson, message.at])
+    }
+  }
+
+  async listCliMessages(sessionId: string): Promise<CachedCliMessage[]> {
+    const result = await this.conn().query('SELECT * FROM cli_messages WHERE session_id = ? ORDER BY at ASC', [sessionId])
+    return (result.values ?? []).map((row: Record<string, unknown>) => ({
+      id: String(row.id),
+      sessionId: String(row.session_id),
+      role: String(row.role),
+      content: String(row.content ?? ''),
+      reasoning: row.reasoning === null || row.reasoning === undefined ? null : String(row.reasoning),
+      toolJson: row.tool_json === null || row.tool_json === undefined ? null : String(row.tool_json),
+      at: Number(row.at ?? 0),
+    }))
+  }
+
+  async clearCliMessagesBefore(before: number): Promise<void> {
+    await this.conn().run('DELETE FROM cli_messages WHERE at < ?', [before])
   }
 
   async setSyncState(state: SyncState): Promise<void> {

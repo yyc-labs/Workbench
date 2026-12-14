@@ -6,7 +6,7 @@ import { applyQueueCountsToThreads } from '../lib/queueCounts'
 import { orderThreadsByRecency } from '../lib/threadOrder'
 import { createUuid } from '../lib/uuid'
 import { createLocalStore } from '../services/local-store'
-import type { CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, RecentFileEntry, StoreStats } from '../services/local-store/types'
+import type { CachedCliMessage, CachedMessage, CachedProject, CachedRun, CachedThread, LocalStore, RecentFileEntry, StoreStats } from '../services/local-store/types'
 import { EMPTY_STATS } from '../services/local-store/types'
 import { type ClientStatusInfo, RemoteCallError, RemoteClient, type SavedHostLink } from '../services/remote-client/client'
 import { lastLink, loadLinks, markLastLink, removeLink, saveLink } from '../services/remote-client/links'
@@ -173,6 +173,30 @@ export type ChatMessage = {
   createdAt: number
 }
 
+/** CLI Agent（用户自己账号、直连官网）会话与消息：来自电脑端 transcript 只读接口。 */
+export type CliSessionView = {
+  sessionId: string
+  agentKind: string
+  projectId?: string
+  cwd?: string
+  title: string
+  firstAt: number
+  lastActivityAt: number
+  messageCount: number
+  isCurrent?: boolean
+}
+export type CliMessageView = {
+  id: string
+  role: string
+  content: string
+  at: number
+  reasoning?: string
+  tool?: { callId: string; name: string; status: string; detail?: string; result?: string }
+  sessionId: string
+  projectId?: string
+  cwd?: string
+}
+
 /**
  * 一段流式增量（打字过程）。`runId` 是归属信息：手机上可能同时在跑多个会话，
  * 渲染侧必须据此只显示当前会话的增量，否则别的会话的打字内容会串进当前窗口。
@@ -239,6 +263,12 @@ type AppState = {
   taskOutputByKey: Record<string, { content: string; truncated: boolean }>
   /** 子 Agent 轨迹缓存：按 transcriptPath，命中就不再拉。 */
   subagentTraces: Record<string, SubagentTrace | { unsupportedReason: string }>
+  /** CLI Agent 会话列表与消息缓存（手机只读，权威在电脑）。 */
+  cliSessions: CliSessionView[]
+  cliMessagesBySession: Record<string, CliMessageView[]>
+  /** CLI 正文分页游标与状态：cursorAt 是当前最早一条的 at，用作取更早一页的 before。 */
+  cliHistoryState: Record<string, { cursorAt?: number; hasMore: boolean; loading: boolean }>
+  cliLoaded: boolean
   /** 最近查看的文件（本机记录，跨项目合并）：项目页与项目弹窗都直接读它。 */
   recentFiles: RecentFileEntry[]
   approvals: ApprovalView[]
@@ -299,6 +329,12 @@ type AppState = {
     loadTaskOutput: (projectId: string, taskId: string) => Promise<void>
     /** 拉子 Agent 轨迹（只读）；已拿过就复用缓存。 */
     loadSubagentTrace: (path: string) => Promise<void>
+    /** 拉 CLI Agent 会话列表（可选按项目过滤）。 */
+    loadCliSessions: (projectId?: string) => Promise<void>
+    /** 首次打开 CLI 会话：回放本地缓存 + 拉最近一页。 */
+    loadCliSessionHistory: (sessionId: string) => Promise<void>
+    /** 上滑加载更早一页；返回是否真的有新增（用于保持滚动位置）。 */
+    loadCliSessionHistoryPage: (sessionId: string) => Promise<boolean>
     sendPrompt: (projectId: string, threadId: string | null, prompt: string, options?: { queued?: boolean }) => Promise<string | null>
     steer: (projectId: string, runId: string, prompt: string) => Promise<boolean>
     cancelRun: (projectId: string, runId: string) => Promise<boolean>
@@ -317,10 +353,23 @@ let store: LocalStore | null = null
 let initPromise: Promise<void> | null = null
 let eventUnsubscribe: (() => void) | null = null
 let statusUnsubscribe: (() => void) | null = null
+/** 定时清理本地 CLI 缓存：只启动一次，App 生命周期内常驻。 */
+let cliCleanupTimer: ReturnType<typeof setInterval> | null = null
+
+function cleanupCliCache(): void {
+  const cutoff = Date.now() - CLI_RETENTION_MS
+  void store?.clearCliMessagesBefore(cutoff).catch(() => undefined)
+}
 
 /** 会话目录超过单帧上限，按 (updatedAt, id) 游标逐页取元信息；正文仍由 openThread 按需拉。 */
 const THREADS_PAGE_SIZE = 100
 const THREADS_MAX_PAGES = 20
+
+/** CLI 会话正文分页：单页控制在帧预算内，只回看最近 7 天。 */
+const CLI_PAGE_SIZE = 60
+const CLI_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+/** 本地 CLI 缓存定时清理周期（6 小时）。 */
+const CLI_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000
 
 type ThreadsPage = {
   complete: boolean
@@ -350,6 +399,76 @@ async function fetchAllThreadPages(): Promise<RemoteThread[]> {
     cursor = result.nextCursor
   }
   return threads
+}
+
+// ── CLI 会话消息：分页 + 本地缓存 ────────────────────────────
+function cliToCached(message: CliMessageView): CachedCliMessage {
+  return {
+    id: message.id,
+    sessionId: message.sessionId,
+    role: message.role,
+    content: message.content,
+    at: message.at,
+    reasoning: message.reasoning ?? null,
+    toolJson: message.tool ? JSON.stringify(message.tool) : null,
+  }
+}
+
+function cachedToCli(message: CachedCliMessage): CliMessageView {
+  let tool: CliMessageView['tool']
+  if (message.toolJson) {
+    try {
+      tool = JSON.parse(message.toolJson) as CliMessageView['tool']
+    } catch {
+      tool = undefined
+    }
+  }
+  return {
+    id: message.id,
+    sessionId: message.sessionId,
+    role: message.role,
+    content: message.content,
+    at: message.at,
+    reasoning: message.reasoning ?? undefined,
+    tool,
+  }
+}
+
+/** 按 id 去重、按时间升序；分页追加时把更早的消息并到前面。 */
+function mergeCliMessages(...groups: CliMessageView[][]): CliMessageView[] {
+  const byId = new Map<string, CliMessageView>()
+  for (const group of groups) {
+    for (const message of group) byId.set(message.id, message)
+  }
+  return [...byId.values()].sort((a, b) => a.at - b.at)
+}
+
+/** 7 天兜底：服务端已过滤，这里再挡一道（含本地缓存回放）。 */
+function withinCliRetention(message: CliMessageView, now: number): boolean {
+  return message.at >= now - CLI_RETENTION_MS
+}
+
+/** 远端下发的 CLI 消息 → 视图模型（字段收口到一处）。 */
+function normalizeCliMessage(m: CliMessageView, sessionId: string): CliMessageView {
+  return {
+    id: String(m.id ?? ''),
+    role: String(m.role ?? ''),
+    content: String(m.content ?? ''),
+    at: Number(m.at ?? 0),
+    reasoning: m.reasoning ? String(m.reasoning) : undefined,
+    tool: m.tool
+      ? {
+          callId: String(m.tool.callId ?? ''),
+          name: String(m.tool.name ?? ''),
+          status: String(m.tool.status ?? ''),
+          detail: m.tool.detail ? String(m.tool.detail) : undefined,
+          result: m.tool.result ? String(m.tool.result) : undefined,
+        }
+      : undefined,
+    sessionId: String(m.sessionId ?? sessionId),
+    projectId: m.projectId ? String(m.projectId) : undefined,
+    cwd: m.cwd ? String(m.cwd) : undefined,
+  }
 }
 
 /**
@@ -444,6 +563,10 @@ export const useAppStore = create<AppState>()((set, get) => {
     tasksByProject: {},
     taskOutputByKey: {},
     subagentTraces: {},
+    cliSessions: [],
+    cliMessagesBySession: {},
+    cliHistoryState: {},
+    cliLoaded: false,
     recentFiles: [],
     approvals: [],
     resolvedApprovals: [],
@@ -470,6 +593,9 @@ export const useAppStore = create<AppState>()((set, get) => {
             store = null
           }
           ensureSubscriptions()
+          // 本地 CLI 缓存只留最近 7 天：启动时清一次，并每 6 小时清一次。
+          cleanupCliCache()
+          if (!cliCleanupTimer) cliCleanupTimer = setInterval(cleanupCliCache, CLI_CLEANUP_INTERVAL_MS)
           const links = loadLinks()
           const saved = lastLink(links)
           set({ initialized: true, links, link: saved, stats: store ? await store.stats() : EMPTY_STATS })
@@ -895,6 +1021,87 @@ export const useAppStore = create<AppState>()((set, get) => {
           set((state) => ({ subagentTraces: { ...state.subagentTraces, [path]: { unsupportedReason: 'not-found' } } }))
         }
       },
+      loadCliSessions: async (projectId) => {
+        if (get().status.status !== 'ready') return
+        try {
+          const result = (await client.request('cli.sessions.list', { ...(projectId ? { projectId } : {}), limit: 100 })) as {
+            sessions?: CliSessionView[]
+          }
+          const sessions = (result.sessions ?? []).map((s) => ({
+            sessionId: String(s.sessionId ?? ''),
+            agentKind: String(s.agentKind ?? ''),
+            projectId: s.projectId ? String(s.projectId) : undefined,
+            cwd: s.cwd ? String(s.cwd) : undefined,
+            title: String(s.title ?? ''),
+            firstAt: Number(s.firstAt ?? 0),
+            lastActivityAt: Number(s.lastActivityAt ?? 0),
+            messageCount: Number(s.messageCount ?? 0),
+            isCurrent: Boolean(s.isCurrent),
+          }))
+          set({ cliSessions: sessions, cliLoaded: true })
+        } catch {
+          set({ cliLoaded: true })
+        }
+      },
+      loadCliSessionHistory: async (sessionId) => {
+        if (!sessionId) return
+        // 先回放本地缓存：连不上电脑时也能看到最近看过的正文。
+        const cached = store ? await store.listCliMessages(sessionId).catch(() => []) : []
+        const now = Date.now()
+        const cachedViews = cached.map(cachedToCli).filter((m) => withinCliRetention(m, now))
+        set((state) => ({
+          cliMessagesBySession: { ...state.cliMessagesBySession, [sessionId]: cachedViews },
+          cliHistoryState: { ...state.cliHistoryState, [sessionId]: { hasMore: true, loading: false } },
+        }))
+        if (get().status.status !== 'ready') return
+        try {
+          const result = (await client.request('cli.session.history', { sessionId, limit: CLI_PAGE_SIZE })) as { messages?: CliMessageView[] }
+          const fresh = (result.messages ?? []).map((m) => normalizeCliMessage(m, sessionId)).filter((m) => withinCliRetention(m, now))
+          const merged = mergeCliMessages(fresh, cachedViews)
+          set((state) => ({
+            cliMessagesBySession: { ...state.cliMessagesBySession, [sessionId]: merged },
+            cliHistoryState: {
+              ...state.cliHistoryState,
+              [sessionId]: { cursorAt: merged[0]?.at, hasMore: fresh.length >= CLI_PAGE_SIZE, loading: false },
+            },
+          }))
+          if (store) await store.upsertCliMessages(merged.map(cliToCached)).catch(() => undefined)
+        } catch {
+          // 保留已回放的缓存，不把列表清空（离线可看）。
+          set((state) => ({ cliHistoryState: { ...state.cliHistoryState, [sessionId]: { ...state.cliHistoryState[sessionId], loading: false } } }))
+        }
+      },
+
+      loadCliSessionHistoryPage: async (sessionId) => {
+        if (!sessionId || get().status.status !== 'ready') return false
+        const current = get().cliHistoryState[sessionId]
+        if (!current || current.loading || !current.hasMore) return false
+        set((state) => ({
+          cliHistoryState: { ...state.cliHistoryState, [sessionId]: { ...current, loading: true } },
+        }))
+        try {
+          const params: { sessionId: string; limit: number; before?: number } = { sessionId, limit: CLI_PAGE_SIZE }
+          if (current.cursorAt !== undefined) params.before = current.cursorAt
+          const result = (await client.request('cli.session.history', params)) as { messages?: CliMessageView[] }
+          const now = Date.now()
+          const older = (result.messages ?? []).map((m) => normalizeCliMessage(m, sessionId)).filter((m) => withinCliRetention(m, now))
+          const existing = get().cliMessagesBySession[sessionId] ?? []
+          const merged = mergeCliMessages(existing, older)
+          const added = merged.length - existing.length
+          set((state) => ({
+            cliMessagesBySession: { ...state.cliMessagesBySession, [sessionId]: merged },
+            cliHistoryState: {
+              ...state.cliHistoryState,
+              [sessionId]: { cursorAt: merged[0]?.at, hasMore: older.length >= CLI_PAGE_SIZE, loading: false },
+            },
+          }))
+          if (added > 0 && store) await store.upsertCliMessages(older.map(cliToCached)).catch(() => undefined)
+          return added > 0
+        } catch {
+          set((state) => ({ cliHistoryState: { ...state.cliHistoryState, [sessionId]: { ...current, loading: false } } }))
+          return false
+        }
+      },
 
       sendPrompt: async (projectId: string, threadId: string | null, prompt: string, options?: { queued?: boolean }) => {
         try {
@@ -995,7 +1202,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       clearAllCache: async () => {
         if (!store) return
         await store.clearAll()
-        set({ messagesByThread: {}, threads: [], deltas: {}, runAnchors: {}, projects: [], projectFolders: [], projectTags: [], projectsLoaded: false, recentFiles: [], stats: await store.stats() })
+        set({ messagesByThread: {}, threads: [], deltas: {}, runAnchors: {}, projects: [], projectFolders: [], projectTags: [], projectsLoaded: false, recentFiles: [], cliMessagesBySession: {}, cliHistoryState: {}, stats: await store.stats() })
         set({ stats: await store.stats() })
       },
 

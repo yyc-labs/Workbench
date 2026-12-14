@@ -6,6 +6,8 @@ import { SystemBackGuard } from './components/SystemBackGuard'
 import { TabBar } from './components/TabBar'
 import { ApprovalsPage } from './pages/ApprovalsPage'
 import { ChatPage } from './pages/ChatPage'
+import { CliSessionPage } from './pages/CliSessionPage'
+import { CliSessionsPage } from './pages/CliSessionsPage'
 import { ConnectPage } from './pages/ConnectPage'
 import { FileCenterPage } from './pages/FileCenterPage'
 import { FilesPage } from './pages/FilesPage'
@@ -81,6 +83,8 @@ export default function App() {
         />
         <Route path="/me/data" element={<LocalDataPage />} />
         <Route path="/chat/:projectId/:threadId" element={<ChatPage />} />
+        <Route path="/cli" element={<CliSessionsPage />} />
+        <Route path="/cli/:sessionId" element={<CliSessionPage />} />
         <Route
           path="/files"
           element={

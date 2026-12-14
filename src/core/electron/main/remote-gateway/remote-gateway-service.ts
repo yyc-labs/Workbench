@@ -2,6 +2,7 @@ import os from 'node:os'
 import { join } from 'node:path'
 import { REMOTE_CLOSE_CODES } from '../../../../../packages/remote-protocol/src'
 import type { ApprovalEvent } from '../../../shared/approval/types'
+import type { CliTranscriptMessage, CliTranscriptSession } from '../../../shared/cliTranscript'
 import { listLanHosts } from '../../../shared/lanHosts'
 import type { LocalAgentRunEvent } from '../../../shared/localAgent/types'
 import type {
@@ -17,11 +18,11 @@ import type {
   RemotePairingAddress,
   RemoteTrustedDevice,
 } from '../../../shared/remoteGateway/types'
-import type { AppConfig, GitRepositorySnapshot, ProjectFileExternalChangeEvent, ProjectTreeChangedEvent } from '../../../shared/types'
 import type { RunTaskConfigReadResult, RunTaskProgressEvent } from '../../../shared/runTasks'
+import type { AppConfig, GitRepositorySnapshot, ProjectFileExternalChangeEvent, ProjectTreeChangedEvent } from '../../../shared/types'
 import type { ApprovalService } from '../approval/approval-service'
 import type { LocalAgentService } from '../local-agent/agent-service'
-import { type FileSubscriptionService, type FileWatchPort, FileSubscriptionService as FileSubscriptionServiceImpl } from './files/file-subscription-service'
+import { type FileSubscriptionService, FileSubscriptionService as FileSubscriptionServiceImpl, type FileWatchPort } from './files/file-subscription-service'
 import { RemoteConnectionManager } from './gateway/connection-manager'
 import { LanGatewayServer } from './gateway/lan-server'
 import { isLoopbackIPv4, isPrivateIPv4, normalizeRemoteGatewayConfig } from './gateway-config'
@@ -55,6 +56,11 @@ export type RemoteGatewayServiceOptions = {
     getConfig: (projectPath: string) => RunTaskConfigReadResult
     getState: (projectId: string) => RunTaskProgressEvent | null
     getTaskOutput: (projectId: string, taskId: string) => string
+  }
+  /** CLI Agent transcript 只读视图；不注入任何写方法。 */
+  cliTranscript: {
+    listSessions: (projectId?: string) => CliTranscriptSession[]
+    getSessionHistory: (sessionId: string, before?: number, limit?: number) => CliTranscriptMessage[]
   }
   emitRendererEvent: (event: RemoteGatewayEvent) => void
   now?: () => number
@@ -362,6 +368,7 @@ export class RemoteGatewayService {
           files: this.files,
           git: this.options.git,
           runTasks: this.options.runTasks,
+          cliTranscript: this.options.cliTranscript,
           now: this.now,
           log: (level, message) => this.log(level, message),
         },

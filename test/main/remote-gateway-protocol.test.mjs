@@ -176,3 +176,26 @@ test('git, run-task and subagent views are read-only under existing scopes', () 
   assert.equal(protocol.METHOD_PARAMS_SCHEMAS['agent.subagent.transcript'].safeParse({ path: '/tmp/a.json' }).success, true)
   assert.equal(protocol.METHOD_PARAMS_SCHEMAS['agent.subagent.transcript'].safeParse({}).success, false)
 })
+
+test('CLI transcript methods are read-only and reuse transcript scope', () => {
+  assert.equal(protocol.isRemoteMethod('cli.sessions.list'), true)
+  assert.equal(protocol.isRemoteMethod('cli.session.history'), true)
+
+  // 会话正文敏感度同 agent 历史：复用 transcript:read，不新增 scope（已配对设备不需重配）。
+  assert.equal(protocol.METHOD_SCOPE['cli.sessions.list'], 'transcript:read')
+  assert.equal(protocol.METHOD_SCOPE['cli.session.history'], 'transcript:read')
+  // 两个方法都不在 mutating 列表：手机端无写入口。
+  assert.equal(protocol.MUTATING_METHODS.includes('cli.sessions.list'), false)
+  assert.equal(protocol.MUTATING_METHODS.includes('cli.session.history'), false)
+
+  const list = protocol.METHOD_PARAMS_SCHEMAS['cli.sessions.list']
+  assert.equal(list.safeParse({}).success, true)
+  assert.equal(list.safeParse({ projectId: 'proj-a' }).success, true)
+  assert.equal(list.safeParse({ projectId: 42 }).success, false)
+
+  const history = protocol.METHOD_PARAMS_SCHEMAS['cli.session.history']
+  assert.equal(history.safeParse({ sessionId: 'sess-1' }).success, true)
+  assert.equal(history.safeParse({ sessionId: 'sess-1', limit: 100, before: 1000 }).success, true)
+  assert.equal(history.safeParse({ sessionId: 'sess-1', limit: 9999 }).success, false)
+  assert.equal(history.safeParse({}).success, false)
+})

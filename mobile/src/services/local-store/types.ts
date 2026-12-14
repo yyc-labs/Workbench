@@ -64,6 +64,17 @@ export type CachedMessage = {
   updatedAt: number
 }
 
+/** CLI Agent 会话消息缓存：按 sessionId 分组，只保留最近 7 天（定时清理）。 */
+export type CachedCliMessage = {
+  id: string
+  sessionId: string
+  role: string
+  content: string
+  at: number
+  reasoning: string | null
+  toolJson: string | null
+}
+
 export type SyncState = {
   runId: string
   streamId: string
@@ -210,6 +221,10 @@ export interface LocalStore {
   upsertRuns(runs: CachedRun[]): Promise<void>
   upsertMessages(messages: CachedMessage[]): Promise<void>
   listMessages(threadId: string): Promise<CachedMessage[]>
+  /** CLI 会话消息缓存：写入 / 读取 / 按时间清理（只删 at < before 的旧消息）。 */
+  upsertCliMessages(messages: CachedCliMessage[]): Promise<void>
+  listCliMessages(sessionId: string): Promise<CachedCliMessage[]>
+  clearCliMessagesBefore(before: number): Promise<void>
   setSyncState(state: SyncState): Promise<void>
   getSyncState(runId: string): Promise<SyncState | null>
   getStreamState(): Promise<StreamState | null>

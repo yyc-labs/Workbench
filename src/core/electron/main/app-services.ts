@@ -36,6 +36,7 @@ import { createBrowserRuntimeHost } from './browser-runtime/host'
 import { createBrowserRuntimeShutdown } from './browser-runtime/shutdown'
 import { createCalendarService, readBuiltinYearCalendar } from './calendar/calendar-service'
 import { createCalendarUpdater } from './calendar/calendar-updater'
+import { CliTranscriptService } from './cli-transcript/cliTranscriptService'
 import { createCodeSnapshotService } from './code-snapshot/codeSnapshotService'
 import { createGitBaselineReader } from './code-snapshot/git-baseline'
 import { createGitService } from './git/git-service'
@@ -56,8 +57,8 @@ import { createProcessPortService } from './process-ports/process-port-service'
 import { createQuickActionDesktopShortcuts } from './quick-actions/quickActionDesktopShortcuts'
 import { createQuickActionScheduler, type QuickActionScheduleNotifyEvent } from './quick-actions/quickActionScheduler'
 import { createQuickActionService } from './quick-actions/quickActionService'
-import { RemoteGatewayService } from './remote-gateway/remote-gateway-service'
 import type { FileWatchPort } from './remote-gateway/files/file-subscription-service'
+import { RemoteGatewayService } from './remote-gateway/remote-gateway-service'
 import { createRequirementRepository } from './requirement/requirementRepository'
 import { createRequirementService } from './requirement/requirementService'
 import type { RunTaskService } from './run-tasks/run-task-service'
@@ -338,6 +339,16 @@ export function createAppServices(options: AppServicesOptions) {
       remoteGatewayServiceRef?.handleAgentEvent(event)
     },
   })
+  // CLI Agent transcript 服务：只读增量监听 + Hook 归属，供手机端可视化。
+  // 需在 RemoteGatewayService 之前创建，远程层要注入它的只读查询口径。
+  const cliConfig = options.loadConfig().cliTranscript
+  const cliTranscriptService = new CliTranscriptService({
+    cursorPath: join(options.getUserDataPath(), 'cli-transcript-cursors.json'),
+    useHookAttribution: cliConfig?.useHookAttribution ?? true,
+    pollIntervalMs: cliConfig?.pollIntervalMs,
+  })
+  if (cliConfig?.enabled !== false) cliTranscriptService.start()
+
   remoteGatewayServiceRef = new RemoteGatewayService({
     userDataPath: options.getUserDataPath(),
     loadConfig: options.loadConfig,
@@ -354,6 +365,10 @@ export function createAppServices(options: AppServicesOptions) {
       getConfig: (projectPath) => options.getRunTaskService()?.getConfig(projectPath) ?? { config: null },
       getState: (projectId) => options.getRunTaskService()?.getState(projectId) ?? null,
       getTaskOutput: (projectId, taskId) => options.getRunTaskService()?.getTaskOutput(projectId, taskId) ?? '',
+    },
+    cliTranscript: {
+      listSessions: (projectId) => cliTranscriptService.listSessions(projectId),
+      getSessionHistory: (sessionId, before, limit) => cliTranscriptService.getSessionHistory(sessionId, before, limit),
     },
     emitRendererEvent: (event) => {
       for (const view of BrowserWindow.getAllWindows()) {
@@ -607,6 +622,7 @@ export function createAppServices(options: AppServicesOptions) {
     onLogsChanged: () => sendToAllWindows(IPC.AGENT_LOGS_CHANGED),
     onEvent: (event) => {
       options.getMainWindow()?.webContents.send(IPC.AGENT_HOOK_EVENT, event)
+      cliTranscriptService.handleHookEvent(event)
       void feishuNotifier.notifyIfNeeded(event).catch(() => undefined)
       desktopNotifier.notifyIfNeeded(event)
     },
@@ -740,6 +756,7 @@ export function createAppServices(options: AppServicesOptions) {
     previewPageCaptureService,
     aiGatewayService,
     agentHookGateway,
+    cliTranscriptService,
     agentLogService,
     quickActionService,
     quickActionScheduler,

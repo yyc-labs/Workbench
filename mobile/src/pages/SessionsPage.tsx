@@ -107,9 +107,14 @@ export function SessionsPage() {
           </div>
           <div className="row between" style={{ marginTop: 4 }}>
             <h2 className="screen-title">会话</h2>
-            <button type="button" className="icon-btn icon-btn-soft" aria-label="新建会话" onClick={() => setComposeOpen(true)}>
-              <PlusIcon size={17} />
-            </button>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="link" onClick={() => navigate('/cli')}>
+                CLI 会话
+              </button>
+              <button type="button" className="icon-btn icon-btn-soft" aria-label="新建会话" onClick={() => setComposeOpen(true)}>
+                <PlusIcon size={17} />
+              </button>
+            </div>
           </div>
 
           {runningThreads.length > 0 ? (

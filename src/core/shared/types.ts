@@ -2025,6 +2025,14 @@ export interface AppConfig {
   runtimeLauncherScript?: string
   /** Keep runtime tmux sessions alive when app quits */
   runtimeKeepAliveOnQuit?: boolean
+  /** CLI Agent（Claude Code / CodeBuddy / Codex）transcript 增量监听与手机可视化 */
+  cliTranscript?: {
+    enabled?: boolean
+    /** 未配 Hook 时是否按 cwd 归类（始终可用；Hook 是精确归属的增强） */
+    useHookAttribution?: boolean
+    /** 兜底轮询间隔毫秒 */
+    pollIntervalMs?: number
+  }
   /** 用户显式指定的 PowerShell 7 (pwsh.exe) 路径；留空 = 自动探测 PATH 与常见安装位置。
    *  @deprecated 已并入 systemToolPaths.pwsh，仅保留旧配置兼容与镜像写入。 */
   windowsPwshPath?: string

@@ -756,6 +756,26 @@ body {
   padding: 6px 16px 12px;
 }
 
+/*
+ * CLI 会话正文：transcript 里常有超长无空格 token（blob id、内联 JSON）。
+ * flex 子项默认 min-width:auto 不会收缩，会被这类内容撑宽、带出横向滚动条。
+ * 这一页额外收紧宽度，并让长串在任意字符处断行；老 WebView 不支持 anywhere 时退回 break-word。
+ */
+.cli-chat-scroll {
+  overflow-x: hidden;
+}
+
+.cli-chat-scroll > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cli-chat-scroll pre,
+.cli-chat-scroll code {
+  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
 .day {
   text-align: center;
   font-size: 10.5px;
@@ -1120,6 +1140,25 @@ body {
   padding: 7px 0;
   font-size: 11.5px;
   color: var(--ink-2);
+}
+
+/*
+ * CLI 会话走老 WebView 的纯文本降级路径时，工具结果（含超长无空格 JSON）落在 .tool-row
+ * 的第二个 span 里。flex 子项默认 min-width:auto 不会收缩，会把这一行撑宽、带出横向滚动。
+ * 这里只收紧这一页：工具名不参与收缩，结果串允许在任意字符处断行。
+ */
+.cli-chat-scroll .tool-row {
+  align-items: flex-start;
+}
+
+.cli-chat-scroll .tool-row .mono {
+  flex: none;
+}
+
+.cli-chat-scroll .tool-row > span + span {
+  min-width: 0;
+  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 .tool-row + .tool-row {

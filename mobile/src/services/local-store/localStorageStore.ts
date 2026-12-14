@@ -1,4 +1,4 @@
-import type { CachedFilesProject, CachedMessage, CachedProject, CachedRun, CachedThread, FileCacheStats, LocalStore, ProjectCatalogs, RecentFileEntry, StoreStats, StreamState, SyncState } from './types'
+import type { CachedCliMessage, CachedFilesProject, CachedMessage, CachedProject, CachedRun, CachedThread, FileCacheStats, LocalStore, ProjectCatalogs, RecentFileEntry, StoreStats, StreamState, SyncState } from './types'
 import { mergeRecentFile, parseRecentFiles, summarizeFileCache } from './types'
 
 const PREFIX = 'workbenchRemote.cache.'
@@ -7,6 +7,7 @@ const PROJECT_CATALOGS_KEY = `${PREFIX}project-catalogs`
 const THREADS_KEY = `${PREFIX}threads`
 const RUNS_KEY = `${PREFIX}runs`
 const MESSAGES_KEY = `${PREFIX}messages`
+const CLI_MESSAGES_KEY = `${PREFIX}cli-messages`
 const SYNC_KEY = `${PREFIX}sync`
 const STREAM_KEY = `${PREFIX}stream`
 const FILES_PREFIX = `${PREFIX}files.`
@@ -41,6 +42,7 @@ export class LocalStorageStore implements LocalStore {
     if (!localStorage.getItem(THREADS_KEY)) write(THREADS_KEY, {})
     if (!localStorage.getItem(RUNS_KEY)) write(RUNS_KEY, {})
     if (!localStorage.getItem(MESSAGES_KEY)) write(MESSAGES_KEY, {})
+    if (!localStorage.getItem(CLI_MESSAGES_KEY)) write(CLI_MESSAGES_KEY, {})
     if (!localStorage.getItem(SYNC_KEY)) write(SYNC_KEY, {})
   }
 
@@ -100,6 +102,30 @@ export class LocalStorageStore implements LocalStore {
     return Object.values(read<Record<string, CachedMessage>>(MESSAGES_KEY, {}))
       .filter((message) => message.threadId === threadId)
       .sort((a, b) => a.createdAt - b.createdAt)
+  }
+
+  async upsertCliMessages(messages: CachedCliMessage[]): Promise<void> {
+    const map = read<Record<string, CachedCliMessage>>(CLI_MESSAGES_KEY, {})
+    for (const message of messages) map[message.id] = message
+    write(CLI_MESSAGES_KEY, map)
+  }
+
+  async listCliMessages(sessionId: string): Promise<CachedCliMessage[]> {
+    return Object.values(read<Record<string, CachedCliMessage>>(CLI_MESSAGES_KEY, {}))
+      .filter((message) => message.sessionId === sessionId)
+      .sort((a, b) => a.at - b.at)
+  }
+
+  async clearCliMessagesBefore(before: number): Promise<void> {
+    const map = read<Record<string, CachedCliMessage>>(CLI_MESSAGES_KEY, {})
+    let changed = false
+    for (const [id, message] of Object.entries(map)) {
+      if (message.at < before) {
+        delete map[id]
+        changed = true
+      }
+    }
+    if (changed) write(CLI_MESSAGES_KEY, map)
   }
 
   async setSyncState(state: SyncState): Promise<void> {
@@ -162,6 +188,7 @@ export class LocalStorageStore implements LocalStore {
     localStorage.removeItem(THREADS_KEY)
     localStorage.removeItem(RUNS_KEY)
     localStorage.removeItem(MESSAGES_KEY)
+    localStorage.removeItem(CLI_MESSAGES_KEY)
     localStorage.removeItem(SYNC_KEY)
     localStorage.removeItem(STREAM_KEY)
     localStorage.removeItem(RECENT_FILES_KEY)

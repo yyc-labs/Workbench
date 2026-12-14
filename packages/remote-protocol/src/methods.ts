@@ -34,6 +34,9 @@ export const REMOTE_METHODS = [
   'approval.list',
   'approval.respond',
   'device.getInfo',
+  // CLI Agent（用户自己账号、直连官网）transcript 只读可视化：来源为磁盘 jsonl + Hook 归属。
+  'cli.sessions.list',
+  'cli.session.history',
 ] as const
 
 export type RemoteMethod = (typeof REMOTE_METHODS)[number]
@@ -140,6 +143,19 @@ export const taskOutputParamsSchema = z.strictObject({
 /** 子 Agent 轨迹：传绝对路径，服务端再按线程目录白名单校验（越界返回 NOT_FOUND）。 */
 export const subagentTranscriptParamsSchema = z.strictObject({
   path: z.string().min(1).max(4096),
+})
+
+/** CLI Agent 会话列表：可选按项目过滤（手机当前项目上下文）。 */
+export const cliSessionsListParamsSchema = z.strictObject({
+  projectId: z.string().min(1).max(128).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+})
+
+/** CLI Agent 会话历史：分页 + 条数上限，避免大文件整包下发。 */
+export const cliSessionHistoryParamsSchema = z.strictObject({
+  sessionId: z.string().min(1).max(128),
+  before: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(500).optional(),
 })
 
 export const threadsListCursorSchema = z.strictObject({
@@ -270,6 +286,8 @@ export const METHOD_PARAMS_SCHEMAS = {
   'approval.list': emptyParams,
   'approval.respond': approvalRespondParamsSchema,
   'device.getInfo': emptyParams,
+  'cli.sessions.list': cliSessionsListParamsSchema,
+  'cli.session.history': cliSessionHistoryParamsSchema,
 } as const satisfies Record<RemoteMethod, z.ZodType>
 
 export type MethodParams = {
@@ -315,6 +333,9 @@ export const METHOD_SCOPE: Record<RemoteMethod, RemoteScope | null> = {
   'approval.list': 'approval:read',
   'approval.respond': 'approval:respond',
   'device.getInfo': null,
+  // CLI transcript 是会话正文，与 agent 历史同敏感度，复用 transcript:read（不新增 scope，已配对设备不需重配）。
+  'cli.sessions.list': 'transcript:read',
+  'cli.session.history': 'transcript:read',
 }
 
 /** 变更类方法需要持久化幂等记录（§7.3）。订阅/退订是连接级状态，不改变电脑侧数据，幂等性由 replace 语义保证。 */

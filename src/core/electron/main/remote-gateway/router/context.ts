@@ -1,5 +1,6 @@
 import os from 'node:os'
 import { basename } from 'node:path'
+import type { CliTranscriptMessage, CliTranscriptSession } from '../../../../shared/cliTranscript'
 import type { RunTaskConfigReadResult, RunTaskProgressEvent } from '../../../../shared/runTasks'
 import type { AppConfig, GitRepositorySnapshot } from '../../../../shared/types'
 import type { ApprovalService } from '../../approval/approval-service'
@@ -27,6 +28,11 @@ export type RemoteRouterDeps = {
     getConfig: (projectPath: string) => RunTaskConfigReadResult
     getState: (projectId: string) => RunTaskProgressEvent | null
     getTaskOutput: (projectId: string, taskId: string) => string
+  }
+  /** CLI Agent transcript 只读视图（磁盘 jsonl + Hook 归属），不注入任何写方法。 */
+  cliTranscript: {
+    listSessions: (projectId?: string) => CliTranscriptSession[]
+    getSessionHistory: (sessionId: string, before?: number, limit?: number) => CliTranscriptMessage[]
   }
   now?: () => number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void

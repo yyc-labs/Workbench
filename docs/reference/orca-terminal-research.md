@@ -218,3 +218,37 @@ Orca 移动端有一整套 `mobile/src/terminal/document/` 体系：`terminal-in
 4. 想给终端加右键/菜单交互 → 查 §5.4，注意 `.xterm` 已在全局选区菜单排除列表。
 5. 想做移动端 Agent 可视化 → 查 §6，先做只读、复用会话页，别碰 xterm。
 6. 要重新扒 Orca → 查 §2 的下载方式与关键文件表。
+
+---
+
+## 8. 各家 CLI Agent transcript 目录与格式（统一化探索，2026-12-14）
+
+实施计划 `docs/development/plans/2026-12-14-cli-agent-transcript-mobile-plan.md` 的数据源探索结果。**全部来自本机实际文件抽样**，是归一化 parser 的对照基准。
+
+### 8.1 目录与格式对照表
+
+| Agent | transcript 根目录 | 文件命名 | 顶层 `type` | 角色字段 | 正文块 | 会话 id 字段 | cwd 字段 | 时间字段 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Claude Code | `~/.claude/projects/<编码cwd>/` | `<uuid>.jsonl` | `user` / `assistant` | `message.role` | `message.content`=string 或 `[{type:text\|thinking\|tool_use\|tool_result}]` | `sessionId` | 顶层 `cwd` | `timestamp`（ISO 字符串） |
+| CodeBuddy Code | `~/.codebuddy/projects/<编码cwd>/` | `<id>.jsonl` | `message` | 顶层 `role`=`user\|assistant` | `content`=`[{type:input_text\|output_text}]` | `sessionId` | 顶层 `cwd` | `timestamp`（**毫秒整数**） |
+| Codex | `~/.codex/sessions/YYYY/MM/DD/` | `rollout-<ts>-<uuid>.jsonl` | `session_meta` / `response_item` / `event_msg` | `payload.role` | `payload.content`=`[{type:input_text\|output_text}]` | `payload.session_id` | `payload.cwd` | 顶层 `timestamp`（ISO） |
+
+### 8.2 关键差异与解析陷阱
+
+- **顶层 `type` 必须严格匹配**：grep `"type":"string"`/`"object"` 等是 `message.content[]` 内部或 schema 字段被误抓，**不是顶层记录类型**。解析只认每行的顶层 `type`。
+- **角色位置不同**：Claude 在 `message.role`；CodeBuddy 在顶层 `role`；Codex 在 `payload.role`（且只有 `response_item.payload.type==='message'` 才算对话）。
+- **正文块类型不同**：Claude 用 `text`/`thinking`/`tool_use`/`tool_result`；CodeBuddy/Codex 用 `input_text`/`output_text`（CodeBuddy 的 `tool_result` 需再抽样确认）。统一化为 `{kind: text|thinking|tool_use|tool_result, text}`。
+- **时间格式不同**：Claude/Codex 是 ISO 字符串，CodeBuddy 是毫秒整数 → 统一 `Date.parse` / `Number` 后归一到毫秒。
+- **正文形态不同**：Claude `content` 可能是纯字符串（直接当 text），另两家恒为数组。
+- **非对话 type 一律跳过**：`queue-operation`/`attachment`/`last-prompt`/`system`/`summary`/`file-history-snapshot`/`api-request*`/`session_meta`/`event_msg`/`turn_aborted` 等 bookkeeping 行。
+- **Codex 归属在 payload 里**：`session_id`/`cwd` 不在顶层，要从 `payload` 取；`session_meta.payload` 才有 cwd，对话行的 `response_item.payload` 可能不带 cwd——需把会话级 cwd 缓存后回填到该文件的所有消息。
+
+### 8.3 统一化方向（给 parser）
+
+统一 message 结构（对齐 `packages/agent-ui`）：
+```
+{ id, role: 'user'|'assistant', timestampMs, blocks: [{ kind, text, toolName?, toolUseId? }], sessionId, projectId? }
+```
+- 每个 Agent 一个 adapter：`parseClaudeLine` / `parseCodeBuddyLine` / `parseCodexLine`，各自把顶层类型+角色+块映射到统一结构，非对话行返回 null。
+- `projectId` 由 `cwd` 经 `findTranscriptImportProject`（`transcriptPathMatch.ts:10`）反查，查不到归"未知项目"。
+- 会话 id 以**文件内容里的值**为准（Claude/CodeBuddy 顶层、Codex payload），Hook 的 sessionId 仅作兜底键（计划 §风险 6）。
