@@ -85,7 +85,6 @@ type AgentOverviewRailProps = {
  */
 export function AgentOverviewRail({ projectId, projectPath, turns, selectedThreadId, modelId, dispatchBlockedHint, onOpenThread, onOpenPage }: AgentOverviewRailProps) {
   const { t } = useI18n()
-  const loadThread = useAppStore((state) => state.loadLocalAgentThread)
   const summaries = useAppStore((state) => state.requirementSummariesByProjectId[projectId] ?? EMPTY_SUMMARIES)
   const requirementListStatus = useAppStore((state) => state.requirementListStatusByProjectId[projectId] ?? 'idle')
   const loadProjectRequirements = useAppStore((state) => state.loadProjectRequirements)
@@ -116,17 +115,6 @@ export function AgentOverviewRail({ projectId, projectPath, turns, selectedThrea
       return next
     })
   }, [])
-
-  // 运行中 store 只 patch changeCount，改动明细要重拉线程才会出现新文件。
-  const latestTurn = turns[turns.length - 1] ?? null
-  const changeCountSignal = latestTurn?.summary.changeCount ?? 0
-  const prevSignalRef = useRef<number | null>(null)
-  useEffect(() => {
-    const prev = prevSignalRef.current
-    prevSignalRef.current = changeCountSignal
-    if (prev === null || prev === changeCountSignal || !selectedThreadId) return
-    void loadThread(projectId, selectedThreadId)
-  }, [changeCountSignal, loadThread, projectId, selectedThreadId])
 
   // 分区高度分配：短区按自然高度，长区（有滚动条）吃掉剩余空间；都放不下时平分区平均。
   const listRef = useRef<HTMLDivElement | null>(null)

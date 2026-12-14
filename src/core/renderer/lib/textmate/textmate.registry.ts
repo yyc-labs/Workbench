@@ -42,11 +42,17 @@ function normalizeRawGrammar(scopeName: string, value: unknown): IRawGrammar {
 }
 
 function normalizeRawTheme(value: unknown): IRawTheme {
-  const raw = value as { name?: string; tokenColors?: unknown }
-  const settings = Array.isArray(raw.tokenColors) ? raw.tokenColors : []
+  const raw = value as { name?: string; tokenColors?: unknown; colors?: Record<string, string> }
+  const tokenColors = Array.isArray(raw.tokenColors) ? raw.tokenColors : []
+  const foreground = raw.colors?.['editor.foreground']
+  const background = raw.colors?.['editor.background']
+  // VS Code 主题把默认前景/背景放在 colors 里，tokenColors 本身没有空 scope 的默认规则；
+  // 而 vscode-textmate 不读 colors，缺省会退回 #000000/#FFFFFF（深色主题下正文与标点变黑）。
+  // 显式注入一条空 scope 的默认 settings，色表第一个色位就是主题的默认前景色。
+  const defaults = foreground || background ? [{ scope: '', settings: { ...(foreground ? { foreground } : {}), ...(background ? { background } : {}) } }] : []
   return {
     name: raw.name,
-    settings: settings as IRawTheme['settings'],
+    settings: [...defaults, ...tokenColors] as IRawTheme['settings'],
   }
 }
 

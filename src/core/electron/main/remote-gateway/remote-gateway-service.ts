@@ -2,9 +2,7 @@ import os from 'node:os'
 import { join } from 'node:path'
 import { REMOTE_CLOSE_CODES } from '../../../../../packages/remote-protocol/src'
 import type { ApprovalEvent } from '../../../shared/approval/types'
-import type { CliTranscriptMessage, CliTranscriptSession } from '../../../shared/cliTranscript'
 import { listLanHosts } from '../../../shared/lanHosts'
-import type { LocalAgentRunEvent } from '../../../shared/localAgent/types'
 import type {
   RemoteGatewayConfig,
   RemoteGatewayEvent,
@@ -22,7 +20,9 @@ import type { RunTaskConfigReadResult, RunTaskProgressEvent } from '../../../sha
 import type { AppConfig, GitRepositorySnapshot, ProjectFileExternalChangeEvent, ProjectTreeChangedEvent } from '../../../shared/types'
 import type { ApprovalService } from '../approval/approval-service'
 import type { LocalAgentService } from '../local-agent/agent-service'
-import { CliSessionSubscriptionService } from './cli/cli-session-subscription-service'
+import type { AgentRuntimeBroadcast } from '../../../shared/agentRuntime/runtimeApi'
+import type { RemoteAgentRuntimePort } from './agent-runtime/agent-runtime-port'
+import { AgentSessionSubscriptionService } from './agent-runtime/agent-session-subscription-service'
 import { type FileSubscriptionService, FileSubscriptionService as FileSubscriptionServiceImpl, type FileWatchPort } from './files/file-subscription-service'
 import { RemoteConnectionManager } from './gateway/connection-manager'
 import { LanGatewayServer } from './gateway/lan-server'
@@ -58,13 +58,8 @@ export type RemoteGatewayServiceOptions = {
     getState: (projectId: string) => RunTaskProgressEvent | null
     getTaskOutput: (projectId: string, taskId: string) => string
   }
-  /** CLI Agent transcript 只读视图；不注入任何写方法。 */
-  cliTranscript: {
-    listSessions: (projectId?: string) => CliTranscriptSession[]
-    getSessionHistory: (sessionId: string, before?: number, limit?: number) => CliTranscriptMessage[]
-    findFileBySessionId: (sessionId: string) => string | null
-    getSessionMessageCount: (sessionId: string) => number
-  }
+  /** 统一会话运行时：远程层只拿会话动作，不接触连接与事件存储。 */
+  agentRuntime: RemoteAgentRuntimePort
   emitRendererEvent: (event: RemoteGatewayEvent) => void
   now?: () => number
 }
@@ -85,7 +80,7 @@ export class RemoteGatewayService {
   private bridge: GatewayEventBridge | null = null
   private router: RemoteCommandRouter | null = null
   private readonly files: FileSubscriptionService
-  private cliSubscriptions: CliSessionSubscriptionService | null = null
+  private runtimeSubscriptions: AgentSessionSubscriptionService | null = null
   private running = false
   private error: string | undefined
   private actualPort = 0
@@ -249,25 +244,6 @@ export class RemoteGatewayService {
     return this.audit.recent()
   }
 
-  /**
-   * 电脑窗口里「待发送」的排队条数变了：只推变化的那几个会话。
-   * 手机只读展示，没有任何撤回/插话入口，也拿不到正文。
-   */
-  notifyPendingSendQueue(deltas: ReadonlyArray<{ projectId: string; threadId: string; count: number }>): void {
-    if (!this.running || !this.connections || deltas.length === 0) return
-    for (const delta of deltas) this.connections.broadcast('agent.pending-send', delta, 'agent:read')
-  }
-
-  /** 桌面删除会话/运行后调用；手机本地清理只认这两条事件（§8.2）。传入 runId 表示只删了该轮，会话仍在。 */
-  notifyThreadDeleted(projectId: string, threadId: string, runId?: string): void {
-    if (!this.running || !this.connections) return
-    if (runId) {
-      this.connections.broadcast('run.deleted', { projectId, threadId, runId }, 'agent:read')
-      return
-    }
-    this.connections.broadcast('thread.deleted', { projectId, threadId }, 'agent:read')
-  }
-
   /** 文件树结构脏（来自 ProjectTreeWatcher）：按订阅命中裁剪后在网关侧合并下发。 */
   handleProjectTreeChanged(event: ProjectTreeChangedEvent): void {
     if (!this.running) return
@@ -289,42 +265,13 @@ export class RemoteGatewayService {
     this.connections.broadcast('approval.resolved', { id: event.id, approved: event.approved, remember: event.remember }, 'approval:read')
   }
 
-  handleAgentEvent(event: LocalAgentRunEvent): void {
-    if (!this.running || !this.connections) return
-    switch (event.kind) {
-      case 'status':
-        this.connections.broadcast('agent.status', event, 'agent:read')
-        return
-      case 'retry':
-        this.connections.broadcast('agent.retry', event, 'agent:read')
-        return
-      case 'thread-renamed':
-        this.connections.broadcast('agent.thread-renamed', event, 'agent:read')
-        return
-      case 'approval-resolved':
-        this.connections.broadcast('agent.approval-resolved', event, 'agent:read')
-        return
-      case 'message':
-        this.connections.broadcast('agent.message', event, 'transcript:read')
-        return
-      case 'message-delta':
-        this.connections.broadcast('agent.message-delta', event, 'transcript:read')
-        return
-      case 'compress-progress':
-        this.connections.broadcast('agent.compress-progress', event, 'transcript:read')
-        return
-      default:
-        return
-    }
-  }
-
   /**
-   * CLI transcript 消费到新落盘消息时由装配层调用：按会话精确投递给订阅者。
+   * 统一会话事件（含 CLI transcript 归一后的事件）：按会话精确投递给订阅者。
    * 不走 broadcast，避免每台设备都收到所有会话的增量；权限仍由 transcript:read 统一把关。
    */
-  handleCliMessages(sessionId: string, messages: CliTranscriptMessage[]): void {
-    if (!this.running || !this.cliSubscriptions) return
-    this.cliSubscriptions.fanout(sessionId, messages)
+  handleAgentRuntimeBroadcast(payload: AgentRuntimeBroadcast): void {
+    if (!this.running || !this.runtimeSubscriptions) return
+    this.runtimeSubscriptions.fanout(payload)
   }
 
   async shutdown(): Promise<void> {
@@ -369,14 +316,11 @@ export class RemoteGatewayService {
       pairing.setAddresses(this.pairingAddresses(config.port))
       this.pairing = pairing
 
-      const cliSubscriptions = new CliSessionSubscriptionService({
+      const runtimeSubscriptions = new AgentSessionSubscriptionService({
         getConnections: () => this.connections,
-        sessionExists: (sessionId) => Boolean(this.options.cliTranscript.findFileBySessionId(sessionId)),
-        messageCountOf: (sessionId) => this.options.cliTranscript.getSessionMessageCount(sessionId),
         log: (level, message) => this.log(level, message),
       })
-      this.cliSubscriptions = cliSubscriptions
-
+      this.runtimeSubscriptions = runtimeSubscriptions
       const router = new RemoteCommandRouter(
         {
           approvals: this.options.approvals,
@@ -387,10 +331,10 @@ export class RemoteGatewayService {
           journal: this.journal,
           bridge: this.bridge,
           files: this.files,
-          cliSubscriptions,
+          runtimeSubscriptions,
+          agentRuntime: this.options.agentRuntime,
           git: this.options.git,
           runTasks: this.options.runTasks,
-          cliTranscript: this.options.cliTranscript,
           now: this.now,
           log: (level, message) => this.log(level, message),
         },
@@ -410,7 +354,7 @@ export class RemoteGatewayService {
         onSessionChange: () => this.publishStatus(),
         onConnectionClosed: (connection) => {
           this.files.release(connection.id)
-          this.cliSubscriptions?.release(connection.id)
+          this.runtimeSubscriptions?.release(connection.id)
         },
         now: this.now,
       })
@@ -466,8 +410,8 @@ export class RemoteGatewayService {
     }
     // 先退订：释放 watcher 的 remote 引用并清掉待发合并窗口，避免停机后仍有定时器跑。
     this.files.releaseAll()
-    this.cliSubscriptions?.releaseAll()
-    this.cliSubscriptions = null
+    this.runtimeSubscriptions?.releaseAll()
+    this.runtimeSubscriptions = null
     this.connections?.stop()
     await this.server?.stop()
     this.connections = null

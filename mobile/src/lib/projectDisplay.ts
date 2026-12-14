@@ -1,5 +1,4 @@
-import type { RemoteProject, RemoteThread } from '../state/appStore'
-import { threadOrderTime } from './threadOrder'
+import type { RemoteProject } from '../state/appStore'
 
 /** 与桌面 shared/types/project.ts 同一套强调色 key，具体色值在 app.css 里按主题给出。 */
 const ACCENT_KEYS = ['blue', 'green', 'amber', 'violet', 'cyan', 'pink', 'slate'] as const
@@ -62,17 +61,3 @@ export function detectProjectEnvironment(pathValue: string): ProjectEnvironment 
  * 也不会因为某条会话在跑就被实时重排。
  * 还没有会话（或会话都是已归档）的项目排在后面，保持传入顺序，不让它们抢前面几个位置。
  */
-export function orderProjectsByLastSession(projects: RemoteProject[], threads: RemoteThread[]): RemoteProject[] {
-  const latestByProject = new Map<string, number>()
-  for (const thread of threads) {
-    if (thread.archivedAt) continue
-    const at = threadOrderTime(thread)
-    if (at <= 0) continue
-    const current = latestByProject.get(thread.projectId)
-    if (current === undefined || at > current) latestByProject.set(thread.projectId, at)
-  }
-  return projects
-    .map((project, index) => ({ project, index, at: latestByProject.get(project.id) ?? 0 }))
-    .sort((left, right) => (left.at === right.at ? left.index - right.index : right.at - left.at))
-    .map((entry) => entry.project)
-}

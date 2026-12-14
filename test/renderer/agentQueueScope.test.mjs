@@ -3,32 +3,28 @@ import test from 'node:test'
 
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { countQueuedByThread, joinAgentQueue, splitQueueByThread } = loadTsModule('src/core/renderer/pages/agent/agentQueue.ts')
+const { countQueuedSessionsByThread, queuedSessionSignature, splitQueueByThread } = loadTsModule('src/core/renderer/pages/agent/agentQueue.ts')
 
-function run(id, threadId, extra = {}) {
-  return { id, threadId, title: `run-${id}`, model: 'model', modelName: 'Model', ...extra }
+function item(runId, threadId, position = 0) {
+  return {
+    runId,
+    threadId,
+    ref: { agentId: 'native', connectionId: 'c1', projectId: 'p1', sessionId: threadId },
+    position,
+    title: `run-${runId}`,
+    modelId: 'm1',
+    modelName: 'Model',
+    model: 'm1',
+    startedAt: position,
+  }
 }
 
-test('排队条数按会话算：项目里别的会话的排队不会算到当前会话头上', () => {
-  const counts = countQueuedByThread({ p1: ['r1', 'r2', 'r3'], p2: ['r9'] }, { p1: [run('r1', 't1'), run('r2', 't1'), run('r3', 't2')], p2: [run('r9', 't9')] })
-  assert.equal(counts.get('p1')?.get('t1'), 2)
-  assert.equal(counts.get('p1')?.get('t2'), 1)
-  assert.equal(counts.get('p2')?.get('t9'), 1)
-})
+function meta(projectId, sessionId, turn, protocol = 'native') {
+  return { ref: { agentId: 'native', connectionId: 'c1', projectId, sessionId }, title: `t-${sessionId}`, capabilities: { protocol }, turn }
+}
 
-test('拿不到 run 摘要的排队项回落到 runId，不挂到已有会话上', () => {
-  const counts = countQueuedByThread({ p1: ['unknown'] }, { p1: [run('r1', 't1')] })
-  assert.equal(counts.get('p1')?.get('unknown'), 1)
-  assert.equal(counts.get('p1')?.get('t1'), undefined)
-})
-
-test('空队列、缺快照的项目不进结果', () => {
-  const counts = countQueuedByThread({ p1: [], p2: undefined }, {})
-  assert.equal(counts.size, 0)
-})
-
-test('按会话拆队列：本会话的直接列出，别的会话留给折叠行', () => {
-  const entries = joinAgentQueue(['r1', 'r2', 'r3'], [run('r1', 't1'), run('r2', 't2'), run('r3', 't1')])
+test('按会话拆队列：本会话的直接列出，别的会话留给折叠行；threadId 为空时全部算其他', () => {
+  const entries = [item('r1', 't1'), item('r2', 't2', 1), item('r3', 't1', 2)]
   const { mine, others } = splitQueueByThread(entries, 't1')
   assert.deepEqual(
     mine.map((entry) => entry.runId),
@@ -38,14 +34,30 @@ test('按会话拆队列：本会话的直接列出，别的会话留给折叠�
     others.map((entry) => entry.runId),
     ['r2'],
   )
+  const empty = splitQueueByThread(entries, null)
+  assert.equal(empty.mine.length, 0)
+  assert.deepEqual(
+    empty.others.map((entry) => entry.runId),
+    ['r1', 'r2', 'r3'],
+  )
 })
 
-test('会话还没定下来（threadId 为空）时全部算其他会话', () => {
-  const entries = joinAgentQueue(['r1'], [run('r1', 't1')])
-  const split = splitQueueByThread(entries, null)
-  assert.equal(split.mine.length, 0)
-  assert.deepEqual(
-    split.others.map((entry) => entry.runId),
-    ['r1'],
-  )
+test('排队条数按会话算：只统计 native 的 queued 轮次', () => {
+  const sessions = [meta('p1', 't1', { status: 'queued', queuePosition: 1, operationId: 'r1' }), meta('p1', 't2', { status: 'running', startedAt: 1, operationId: 'r2', delivery: 'sent' }), meta('p2', 't9', { status: 'queued', queuePosition: 1, operationId: 'r9' })]
+  const counts = countQueuedSessionsByThread(sessions)
+  assert.equal(counts.get('p1:t1'), 1)
+  assert.equal(counts.get('p1:t2'), undefined)
+  assert.equal(counts.get('p2:t9'), 1)
+})
+
+test('排队失效信号：只含本项目 native 的 queued 轮次，随 run/位置变化', () => {
+  const queuedA = meta('p1', 't1', { status: 'queued', queuePosition: 1, operationId: 'r1' })
+  const queuedB = meta('p1', 't2', { status: 'queued', queuePosition: 2, operationId: 'r2' })
+  const running = meta('p1', 't3', { status: 'running', startedAt: 1, operationId: 'r3', delivery: 'sent' })
+  const otherProject = meta('p2', 't9', { status: 'queued', queuePosition: 1, operationId: 'r9' })
+  const signature = queuedSessionSignature([queuedA, queuedB, running, otherProject], 'p1')
+  assert.equal(signature, 't1:r1:1|t2:r2:2')
+  // 同一会话换成新的排队 run，信号必须变化（否则项目级队列不会重拉）。
+  const next = queuedSessionSignature([meta('p1', 't1', { status: 'queued', queuePosition: 2, operationId: 'r4' }), queuedB], 'p1')
+  assert.notEqual(next, signature)
 })

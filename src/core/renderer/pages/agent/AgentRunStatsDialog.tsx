@@ -43,7 +43,7 @@ export function AgentRunStatsDialog({ open, onClose, detail, turns }: AgentRunSt
     if (!open) return
     let cancelled = false
     window.electronAPI
-      .listLocalAgentRuns()
+      .listAgentRuntimeNativeRuns()
       .then((runs) => {
         if (!cancelled) setAllRuns(runs)
       })

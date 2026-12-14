@@ -1,5 +1,5 @@
 import type { LocalAgentMessage } from '../../shared/localAgent/types'
-import type { LocalAgentQueuedMessage } from '../stores/appStore.types'
+import type { AgentPendingMessage } from '../stores/appStore.types'
 
 /**
  * 「立即发送」已受理、但没能在本轮对话里确认到落地的条目标记。
@@ -11,7 +11,7 @@ import type { LocalAgentQueuedMessage } from '../stores/appStore.types'
 export const AGENT_QUEUE_INJECT_UNCONFIRMED = 'inject-unconfirmed'
 
 /** 条目带着「已受理未确认」标记：既不参与自动派发，也不按普通发送失败渲染。 */
-export function isAgentQueueItemUnconfirmed(item: Pick<LocalAgentQueuedMessage, 'error'>): boolean {
+export function isAgentQueueItemUnconfirmed(item: Pick<AgentPendingMessage, 'error'>): boolean {
   return item.error === AGENT_QUEUE_INJECT_UNCONFIRMED
 }
 
@@ -19,7 +19,7 @@ export function isAgentQueueItemUnconfirmed(item: Pick<LocalAgentQueuedMessage, 
  * 条目是否还压着一次「已受理、未落地」的插话：派发器看到它就跳过，避免同一条消息被再发一次。
  * 回执消息 id 一直保留，直到落地确认把条目移出队列，或用户点重试/移出。
  */
-export function isAgentQueueItemPendingDelivery(item: Pick<LocalAgentQueuedMessage, 'sending' | 'steerMessageId' | 'error'>): boolean {
+export function isAgentQueueItemPendingDelivery(item: Pick<AgentPendingMessage, 'sending' | 'steerMessageId' | 'error'>): boolean {
   if (isAgentQueueItemUnconfirmed(item)) return true
   return Boolean(item.sending) || Boolean(item.steerMessageId)
 }
@@ -33,7 +33,7 @@ type AgentQueueThreadMessage = Pick<LocalAgentMessage, 'id' | 'role' | 'content'
 }
 
 type AgentQueueSteerStateInput = {
-  item: LocalAgentQueuedMessage
+  item: AgentPendingMessage
   /** 该会话当前是否还有活动 run：结束了就不可能再被消费。 */
   runActive: boolean
   /** 当前会话已拿到的所有消息（含插话）。 */

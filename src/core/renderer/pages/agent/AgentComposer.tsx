@@ -1,5 +1,5 @@
 import { ArrowUp, Check, Copy, Folder, FolderOpen, Globe, Loader2, Lock, LockOpen, Plus, Square, X } from 'lucide-react'
-import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type DragEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { LocalAgentCommandPolicy, LocalAgentContextBreakdown, LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentSendWhileRunning } from '../../../shared/localAgent/types'
 import { FileIcon } from '../../components/FileIcon'
@@ -62,7 +62,19 @@ type AgentComposerProps = {
   modelOptions: SelectOption[]
   onModelChange: (modelId: string) => void
   onManageModels: () => void
+  /** 合并的本机模型 / ACP Agent 目标选择；传入时替代模型下拉。 */
+  targetOptions?: SelectOption[]
+  targetValue?: string
+  onTargetChange?: (value: string) => void
+  /** 目标可选（本机需选到模型，ACP Agent 直接可用）。 */
+  targetReady?: boolean
+  /** 外部 Agent 的会话控制（模式/配置）：渲染在本机审批模式的位置。 */
+  sessionControls?: ReactNode
+  /** 外部 Agent 的模型选择：渲染在目标选择器旁。 */
+  targetModelControl?: ReactNode
   onOpenCapabilities: () => void
+  /** 目标不是本机 Agent 时没有本机能力面板，隐藏「+」入口。 */
+  capabilitiesAvailable?: boolean
   active: boolean
   busy: boolean
   autoFocus?: boolean
@@ -365,7 +377,14 @@ export function AgentComposer({
   modelOptions,
   onModelChange,
   onManageModels,
+  targetOptions,
+  targetValue = '',
+  onTargetChange,
+  targetReady = false,
+  sessionControls,
+  targetModelControl,
   onOpenCapabilities,
+  capabilitiesAvailable = true,
   browserEnabled = false,
   browserOpening = false,
   onOpenBrowser,
@@ -418,7 +437,8 @@ export function AgentComposer({
   }
   const dragOverLoggedRef = useRef(false)
   const [imagePreview, setImagePreview] = useState<AgentImagePreviewState | null>(null)
-  const canSend = Boolean(value.trim() || attachments.length || fileAttachments.length || contextNotes.length) && !busy && !disabled && (demoMode || (Boolean(modelId) && modelOptions.length > 0))
+  const hasTargetOptions = (targetOptions?.length ?? 0) > 0
+  const canSend = Boolean(value.trim() || attachments.length || fileAttachments.length || contextNotes.length) && !busy && !disabled && (demoMode || (hasTargetOptions ? targetReady : Boolean(modelId) && modelOptions.length > 0))
   const queueActionLabel = active && sendWhileRunning === 'interject' && attachments.length === 0 && fileAttachments.length === 0 && contextNotes.length === 0 ? t('localAgent.sendQueue.sendNow') : t('localAgent.sendQueue.send')
 
   const handleFileDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -775,7 +795,7 @@ export function AgentComposer({
 
         <div className="flex items-center justify-between gap-2 px-1 pb-0.5 pt-1.5">
           <div className="flex min-w-0 items-center gap-2">
-            {demoMode ? null : (
+            {demoMode || !capabilitiesAvailable ? null : (
               <button
                 type="button"
                 className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]"
@@ -787,6 +807,7 @@ export function AgentComposer({
               </button>
             )}
             {approvalPolicy && onApprovalPolicyChange ? <AgentApprovalMode policy={approvalPolicy} onChange={onApprovalPolicyChange} /> : null}
+            {sessionControls}
             {browserEnabled && onOpenBrowser && !demoMode ? (
               <Tooltip content={t(browserOpening ? 'localAgent.browser.pill.opening' : 'localAgent.browser.pill.open')}>
                 <button
@@ -831,7 +852,10 @@ export function AgentComposer({
                 canCompress={canCompressContext}
               />
             ) : null}
-            {demoMode ? null : modelOptions.length > 0 ? (
+            {targetModelControl}
+            {demoMode ? null : hasTargetOptions ? (
+              <Select ariaLabel={t('localAgent.agentTarget')} value={targetValue} options={targetOptions ?? []} onChange={(next) => onTargetChange?.(next)} textSize="xs" matchTriggerWidth={false} minDropdownWidth={240} triggerClassName="h-7 px-2.5 text-[11px]" />
+            ) : modelOptions.length > 0 ? (
               <Select ariaLabel={t('localAgent.model')} value={modelId} options={modelOptions} onChange={onModelChange} textSize="xs" matchTriggerWidth={false} minDropdownWidth={220} triggerClassName="h-7 px-2.5 text-[11px]" />
             ) : (
               <button type="button" className="text-[11px] text-[color:var(--color-warning)] hover:underline" onClick={onManageModels}>

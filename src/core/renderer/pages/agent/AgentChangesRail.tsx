@@ -104,7 +104,7 @@ export function AgentReviewDetail({ projectId, projectPath, changes, selected, o
     const startedAt = Date.now()
     console.log(`[agent-rail-changes] diff start ${selected.path} first=${selected.firstRunId}#${selected.firstSeq} last=${selected.lastRunId}#${selected.lastSeq}`)
     void window.electronAPI
-      .getLocalAgentChangeDiff(projectId, selected.firstRunId, selected.firstSeq, selected.lastRunId, selected.lastSeq)
+      .getAgentRuntimeNativeChangeDiff(projectId, selected.firstRunId, selected.firstSeq, selected.lastRunId, selected.lastSeq)
       .then((result) => {
         if (cancelled) return
         console.log(`[agent-rail-changes] diff end ${selected.path} +${Date.now() - startedAt}ms ok=${result.ok}`)

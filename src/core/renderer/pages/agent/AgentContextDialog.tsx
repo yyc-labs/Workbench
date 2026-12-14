@@ -55,7 +55,7 @@ export function AgentContextDialog({ open, onClose, summary }: AgentContextDialo
     let cancelled = false
     setLoading(true)
     window.electronAPI
-      .getLocalAgentRunContext(projectId, runId)
+      .getAgentRuntimeNativeRunContext(projectId, runId)
       .then((next) => {
         if (cancelled) return
         setLoaded({ runId, view: next })

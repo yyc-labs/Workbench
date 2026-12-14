@@ -7,7 +7,7 @@ import { Tooltip } from '../../components/ui/tooltip'
 import { FileIcon } from '../../components/FileIcon'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
-import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
+import type { AgentPendingMessage } from '../../stores/appStore.types'
 import { isProjectPathDragActive, PROJECT_PATH_DRAG_MIME, readProjectPathsFromDataTransfer } from '../code/code.treeDrag'
 import { MAX_AGENT_FILES, prepareAttachedPaths, resolveProjectDragPaths } from './agentFiles'
 import { compressImageForAgent, imageFilesFromDataTransfer } from './agentImage'
@@ -21,7 +21,7 @@ export type AgentQueuedMessageEditPatch = {
 }
 
 type AgentSendQueueProps = {
-  items: LocalAgentQueuedMessage[]
+  items: AgentPendingMessage[]
   /** 当前项目路径：拖入文件/项目树引用时据此算相对路径。 */
   projectPath?: string | null
   active: boolean
@@ -110,7 +110,7 @@ export function AgentSendQueue({ items, projectPath, active, composerEmpty = fal
   const visibleItems = collapsed ? items.slice(0, 1) : items
   // 队列只剩这一条、输入框又是空的：编辑没有需要合并的草稿，直接收回输入框更顺。
   const editToComposerActive = Boolean(onEditToComposer) && composerEmpty && items.length === 1
-  const startEdit = (item: LocalAgentQueuedMessage) => {
+  const startEdit = (item: AgentPendingMessage) => {
     if (editToComposerActive && onEditToComposer) {
       onEditToComposer(item.id)
       return
@@ -121,7 +121,7 @@ export function AgentSendQueue({ items, projectPath, active, composerEmpty = fal
     setEditingFiles(item.files ?? [])
     setEditError(null)
   }
-  const saveEdit = (item: LocalAgentQueuedMessage) => {
+  const saveEdit = (item: AgentPendingMessage) => {
     const next = editingText.trim()
     if (!next && editingAttachments.length === 0 && editingFiles.length === 0) return
     onEdit?.(item.id, {
@@ -247,7 +247,7 @@ export function AgentSendQueue({ items, projectPath, active, composerEmpty = fal
   }
 
   const interjectHint = () => (!active ? t('localAgent.sendQueue.autoHint') : t('localAgent.sendQueue.sendNowHint'))
-  const interjectDisabled = (item: LocalAgentQueuedMessage) => !active || item.sending || anySending
+  const interjectDisabled = (item: AgentPendingMessage) => !active || item.sending || anySending
   const toggleCollapsed = () => {
     if (items.length < 2) return
     if (window.getSelection()?.toString()) return

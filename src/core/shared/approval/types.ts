@@ -7,6 +7,8 @@ export interface ApprovalContext {
   projectId?: string
   runId?: string
   threadId?: string
+  /** 统一会话归属（Agent Runtime）：手机的审批卡据此跳回对应会话。 */
+  sessionRef?: { agentId: string; connectionId: string; projectId: string | null; sessionId: string }
   /** kind='file-write' 的操作类型：写入或删除，决定审批文案。 */
   fileOperation?: 'write' | 'delete'
   /** 删除无法备份（二进制/超大/链接）时为 true，提示不可撤销。 */

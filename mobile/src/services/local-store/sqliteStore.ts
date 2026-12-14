@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
  */
 export class SqliteStore implements LocalStore {
   readonly backend = 'sqlite' as const
-  private sqlite: SQLiteConnection | null = null
   private db: SQLiteDBConnection | null = null
 
   async init(): Promise<void> {
@@ -81,7 +80,6 @@ export class SqliteStore implements LocalStore {
     await this.ensureColumn(db, 'projects', 'last_opened', 'INTEGER')
     // 会话花费是后加的：老库补列，离线时卡片才能直接显示上次同步到的金额。
     await this.ensureColumn(db, 'threads', 'spend_json', 'TEXT')
-    this.sqlite = sqlite
     this.db = db
   }
 
@@ -337,9 +335,21 @@ export class SqliteStore implements LocalStore {
   }
 
   async clearAll(): Promise<void> {
-    await this.close()
-    await CapacitorSQLite.deleteDatabase({ database: DB_NAME, readonly: false })
-    await this.init()
+    // 不能先 close 再 deleteDatabase：closeConnection 会把连接从插件连接池移除，
+    // deleteDatabase 随后找不到连接直接抛错，store 会停在 db = null 的坏状态。
+    // 保留连接逐表清空，再 VACUUM 归还文件页。
+    const db = this.conn()
+    await db.execute('BEGIN;')
+    try {
+      for (const table of ['messages', 'runs', 'threads', 'projects', 'cli_messages', 'sync_state', 'meta']) {
+        await db.run(`DELETE FROM ${table}`, [])
+      }
+      await db.execute('COMMIT;')
+    } catch (error) {
+      await db.execute('ROLLBACK;')
+      throw error
+    }
+    await db.execute('VACUUM;')
   }
 
   async stats(): Promise<StoreStats> {
@@ -424,17 +434,6 @@ export class SqliteStore implements LocalStore {
     const next = (await this.listRecentFiles()).filter((item) => !(item.projectId === projectId && item.path === path))
     await this.conn().run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', [RECENT_FILES_KEY, JSON.stringify(next)])
     return next
-  }
-
-  private async close(): Promise<void> {
-    if (this.db) {
-      await this.db.close().catch(() => undefined)
-      this.db = null
-    }
-    if (this.sqlite) {
-      await this.sqlite.closeConnection(DB_NAME, false).catch(() => undefined)
-      this.sqlite = null
-    }
   }
 
   private conn(): SQLiteDBConnection {

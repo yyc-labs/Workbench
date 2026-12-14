@@ -20,6 +20,3 @@ export function requiresDesktopConfirmation(request: ApprovalRequest): boolean {
   if (request.kind === 'file-write' && request.context?.permanent === true) return true
   return false
 }
-
-/** 事件 data 里带正文的消息事件要求 transcript:read（§8.2）；Scope 映射已覆盖，这里只是显式说明。 */
-export const CONTENT_EVENTS: RemoteEventName[] = ['agent.message', 'agent.message-delta', 'agent.compress-progress']

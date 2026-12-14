@@ -12,12 +12,15 @@ export default defineConfig({
     alias: {
       'workbench-remote-protocol': resolve(__dirname, '../packages/remote-protocol/src/index.ts'),
       'workbench-agent-ui': resolve(__dirname, '../packages/agent-ui/src/index.ts'),
+      'workbench-agent-runtime': resolve(__dirname, '../src/core/shared/agentRuntime/index.ts'),
       'workbench-file-preview': resolve(__dirname, '../packages/file-preview/src/index.ts'),
     },
   },
   server: {
     port: 24690,
     strictPort: true,
+    // 统一会话契约来自 src/core/shared（mobile 工程目录之外），开发态需要放行读取。
+    fs: { allow: [resolve(__dirname, '..')] },
   },
   build: {
     outDir: 'dist',

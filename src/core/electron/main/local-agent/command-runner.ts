@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { isWslUncPath } from '../host-path'
+import { resolveProjectShellTarget } from '../host-path'
 import { buildWindowsPwshLaunch, WINDOWS_PWSH_REQUIRED_MESSAGE } from '../shell/windows-shell'
 import { wslBridge } from '../wsl-bridge'
 
@@ -24,18 +24,6 @@ export interface RunCommandResult {
   timedOut: boolean
   cancelled: boolean
   durationMs: number
-}
-
-export function wslDistroFromPath(pathValue: string): string | null {
-  const match = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]+([^\\/]+)/i.exec(pathValue)
-  return match?.[1] ?? null
-}
-
-/** Project path → shell target; shared by the one-shot runner and the shell pool. */
-export function resolveProjectShellTarget(projectPath: string, wslDistro: string): { useWsl: boolean; distro: string } {
-  const fromPath = wslDistroFromPath(projectPath)
-  const useWsl = Boolean(fromPath) || (process.platform === 'win32' && projectPath.startsWith('/'))
-  return { useWsl, distro: fromPath ?? wslDistro }
 }
 
 function shellQuote(value: string): string {

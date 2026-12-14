@@ -10,7 +10,8 @@ import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
 import { parseProjectFileRefHref } from '../../lib/markdownProjectFileLink'
 import { useAppStore } from '../../stores/appStore'
-import type { LocalAgentRetryState } from '../../stores/appStore.types'
+import { agentThreadKey } from '../../lib/agentThreadKeys'
+import type { AgentRuntimeRetryState } from '../../stores/appStore.types'
 import { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
 import { AgentContextNoteChip } from './AgentContextNoteChip'
@@ -244,7 +245,7 @@ function TurnFailureBlock({ failure, durationMs }: { failure: AgentTurnFailure; 
   )
 }
 
-function AgentRetryLine({ retry }: { retry: LocalAgentRetryState }) {
+function AgentRetryLine({ retry }: { retry: AgentRuntimeRetryState }) {
   const { t } = useI18n()
   const { until } = retry
   const [now, setNow] = useState(() => Date.now())
@@ -422,7 +423,8 @@ function AgentConversationBody({
   }, [timeline])
   const status = detail?.summary.status
   // 自动重连只作用于当前展示的这一轮 run；收到消息/状态推进后由 store 清除。
-  const retryState = useAppStore((s) => (detail ? s.localAgentRetryByRunId[detail.summary.id] : undefined))
+  const retryKey = detail ? agentThreadKey(detail.summary.projectId, detail.summary.threadId ?? detail.summary.id) : null
+  const retryState = useAppStore((s) => (retryKey ? s.agentRuntimeRetryByThread[retryKey] : undefined))
 
   /** 贴底按钮只在翻转时更新：值没变就不重渲染整段会话。 */
   const applyScrollState = (fromBottom: number) => {

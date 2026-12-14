@@ -3,7 +3,7 @@ import type { ApprovalEvent } from '../../shared/approval/types'
 import type { LocalAgentBrowserStatus } from '../../shared/browserAgent/types'
 import type { BrowserPanelAgentActivityEvent, BrowserPanelAnnotationEvent, BrowserPanelCardStateEvent, BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelTabAddedEvent, BrowserPanelTabRemovedEvent, BrowserPanelViewState } from '../../shared/browserPanel/types'
 import type { WindowFullscreenStateEvent, WindowStateEvent } from '../../shared/electronApi'
-import type { LocalAgentOpenThreadRequest, LocalAgentRunEvent } from '../../shared/localAgent/types'
+import type { LocalAgentOpenThreadRequest } from '../../shared/localAgent/types'
 import type { RemoteGatewayEvent } from '../../shared/remoteGateway/types'
 import type { RunTaskProgressEvent } from '../../shared/runTasks'
 import type { ShellPoolEvent } from '../../shared/shellPool'
@@ -65,6 +65,7 @@ function createFanoutSubscription<T>(channel: string) {
 
 const subscribeAiCommitOutput = createFanoutSubscription<AiCommitOutputData>(IPC.AI_COMMIT_OUTPUT)
 const subscribeAiCommitStatus = createFanoutSubscription<AiCommitStatusData>(IPC.AI_COMMIT_STATUS)
+const subscribeAgentRuntimeEvent = createFanoutSubscription<import('../../shared/agentRuntime/runtimeApi').AgentRuntimeBroadcast>(IPC.AGENT_RUNTIME_EVENT)
 
 // 进程端口扫描是低频后台任务：只有 renderer 订阅时才通知主进程开始/停止扫描。
 let processPortsWatchers = 0
@@ -109,7 +110,7 @@ export function createSubscriptionApi() {
 
     onAgentHookEvent: (cb: (data: AgentHookEnvelope) => void) => subscribeIpcEvent(IPC.AGENT_HOOK_EVENT, cb),
 
-    onLocalAgentEvent: (cb: (data: LocalAgentRunEvent) => void) => subscribeIpcEvent(IPC.LOCAL_AGENT_EVENT, cb),
+    onAgentRuntimeEvent: (cb: (data: import('../../shared/agentRuntime/runtimeApi').AgentRuntimeBroadcast) => void) => subscribeAgentRuntimeEvent(cb),
 
     onBrowserAgentStatus: (cb: (data: LocalAgentBrowserStatus) => void) => subscribeIpcEvent(IPC.BROWSER_AGENT_STATUS, cb),
 

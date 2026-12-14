@@ -28,6 +28,7 @@
 | 能力 | 现状 | 说明 |
 | --- | --- | --- |
 | 模型选择 | ✅ 已连通 | `agent.models.list`（不下发凭据）+ `agent.create/send` 的 `modelId` |
+| 新建会话选择 Agent | ✅ 已连通 | `agent.agents.list`（native / ACP 可用性）+ `agent.session.create` 的 `agentId`；手机记住上次选择，ACP 会话沿用电脑端保存的模式偏好 |
 | 会话重命名 | ✅ 已连通 | `agent.threads.rename`（复用 `agent:send`，桌面 `thread-renamed` 事件回推） |
 | 发送队列 | ✅ 已连通 | `agent.queue.list` / `remove` / `promote`（两个动作复用 `agent:cancel`）；列表可带排队项原始 `prompt`，手机「立即发送」= `agent.steer` 插进当前这一轮 + `agent.queue.remove` 撤回排队项（与桌面同一个动作，未新增协议方法） |
 | 运行任务状态与日志 | ✅ 已连通（只读） | `project.tasks.status` + `project.tasks.output`（只给 8K 尾部，不流式） |

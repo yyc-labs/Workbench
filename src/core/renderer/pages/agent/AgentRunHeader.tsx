@@ -2,6 +2,7 @@ import { Activity, Check, Eye, GitCompare, History, Lock, Pencil, ScrollText, Un
 import { useState } from 'react'
 import type { LocalAgentRunStatus, LocalAgentRunSummary } from '../../../shared/localAgent/types'
 import { useI18n } from '../../i18n'
+import { agentThreadKey } from '../../lib/agentThreadKeys'
 import { useAppStore } from '../../stores/appStore'
 import { AgentCheckpointRestoreDialog } from './AgentCheckpointRestoreDialog'
 import { AgentStatusPill } from './AgentStatusPill'
@@ -28,7 +29,8 @@ export function AgentRunHeader({ summary, onOpenChanges, onOpenJournal, onOpenCo
   const [renaming, setRenaming] = useState(false)
   const [draft, setDraft] = useState('')
   const [renameSaving, setRenameSaving] = useState(false)
-  const retrying = useAppStore((s) => Boolean(s.localAgentRetryByRunId[summary.id]))
+  const retryKey = agentThreadKey(summary.projectId, summary.threadId ?? summary.id)
+  const retrying = useAppStore((s) => Boolean(s.agentRuntimeRetryByThread[retryKey]))
   const canUndo = isLocalAgentRunFinal(summary.status) && (summary.changeCount ?? 0) > 0
   const canRestoreCheckpoint = isLocalAgentRunFinal(summary.status) && Boolean(summary.checkpointRef)
   const displayTitle = title ?? summary.title ?? t('localAgent.runTitleFallback')

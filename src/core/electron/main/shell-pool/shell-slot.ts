@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { resolveProjectShellTarget } from '../local-agent/command-runner'
+import { resolveProjectShellTarget } from '../host-path'
 import { type ResolvedWindowsPowerShell, resolveWindowsPwshStrict, WINDOWS_PWSH_REQUIRED_MESSAGE } from '../shell/windows-shell'
 import { wslBridge } from '../wsl-bridge'
 

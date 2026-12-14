@@ -107,6 +107,79 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   golang: 'go',
 }
 
+/** Prism 的 TS/TSX 只给关键字、字符串、函数名上色，普通标识符是裸文本，这里补成变量色。 */
+const IDENTIFIER_COLOR_GRAMMARS = new Set(['typescript', 'tsx'])
+
+/** JSX 里的表达式容器：即使外层 tag 被跳过，也要继续下钻给内部代码补色。 */
+const TRAVERSE_TOKEN_CLASSES = new Set(['script', 'spread'])
+
+/** 这些 token 内部不是可着色的变量（字符串、注释、已命名的符号、JSX 文本等），整段跳过。 */
+const SKIP_TOKEN_CLASSES = new Set([
+  'attr-name',
+  'attr-value',
+  'boolean',
+  'builtin',
+  'cdata',
+  'char',
+  'class-name',
+  'comment',
+  'constant',
+  'deleted',
+  'doctype',
+  'function',
+  'inserted',
+  'key',
+  'keyword',
+  'number',
+  'operator',
+  'plain-text',
+  'prolog',
+  'property',
+  'punctuation',
+  'regex',
+  'script-punctuation',
+  'string',
+  'symbol',
+  'tag',
+  'url',
+])
+
+const HTML_CHUNK_PATTERN = /<[^>]*>|[^<]+/g
+const SPAN_CLASS_PATTERN = /class="([^"]*)"/
+// 第一组匹配 HTML 实体（&lt; 等），避免把实体里的字母当成标识符替换。
+const IDENTIFIER_PATTERN = /(&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);)|([A-Za-z_$][A-Za-z0-9_$]*)/g
+
+function resolveSpanSkip(tag: string, parentSkip: boolean): boolean {
+  const match = SPAN_CLASS_PATTERN.exec(tag)
+  if (!match) return parentSkip
+  const classes = match[1].split(/\s+/)
+  if (classes.some((name) => TRAVERSE_TOKEN_CLASSES.has(name))) return false
+  return parentSkip || classes.some((name) => SKIP_TOKEN_CLASSES.has(name))
+}
+
+function wrapPlainIdentifiers(text: string): string {
+  return text.replace(IDENTIFIER_PATTERN, (source, _entity: string, identifier: string | undefined) => (identifier ? `<span class="token variable">${identifier}</span>` : source))
+}
+
+/**
+ * 在 Prism 输出上补变量色：只处理不在 token span 内的裸文本。
+ * JSX 表达式容器（script / spread / interpolation）不跳过，会继续下钻到内部标识符。
+ */
+function colorizeIdentifierTokens(html: string): string {
+  const skipStack: boolean[] = []
+  return html.replace(HTML_CHUNK_PATTERN, (chunk) => {
+    if (chunk.startsWith('<')) {
+      if (chunk.startsWith('</span')) {
+        skipStack.pop()
+      } else if (chunk.startsWith('<span')) {
+        skipStack.push(resolveSpanSkip(chunk, skipStack[skipStack.length - 1] ?? false))
+      }
+      return chunk
+    }
+    return skipStack[skipStack.length - 1] ? chunk : wrapPlainIdentifiers(chunk)
+  })
+}
+
 /**
  * 返回高亮后的 HTML 片段；语法未收录或语言未标注时返回 null，让调用方退回纯文本。
  * Prism 的 `highlight` 会先转义原文再加 token span，这里直接交给 dangerouslySetInnerHTML 是安全的。
@@ -116,5 +189,6 @@ export function highlightCode(code: string, language: string | undefined): strin
   const grammarName = LANGUAGE_ALIASES[language.toLowerCase()] ?? language.toLowerCase()
   const grammar = (Prism.languages as Record<string, Prism.Grammar | undefined>)[grammarName]
   if (!grammar || grammarName === 'plain') return null
-  return Prism.highlight(code, grammar, grammarName)
+  const html = Prism.highlight(code, grammar, grammarName)
+  return IDENTIFIER_COLOR_GRAMMARS.has(grammarName) ? colorizeIdentifierTokens(html) : html
 }

@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useMemo } from 'react'
+import type { AgentNativeQueueItem } from '../../../shared/agentRuntime/runtimeApi'
 import type { LocalAgentBrowserStatus } from '../../../shared/browserAgent/types'
 import type { LocalAgentPlanItem } from '../../../shared/localAgent/types'
 import { selectThreadBrowserTabs } from '../../hooks/useAgentBrowserStatus'
@@ -6,7 +7,9 @@ import { useAppStore } from '../../stores/appStore'
 import { AgentBrowserPill } from './AgentBrowserPill'
 import { AgentPlanBar } from './AgentPlanBar'
 import { AgentQueueRail } from './AgentQueueRail'
-import { joinAgentQueue } from './agentQueue'
+import { nativeQueueRailItems, queuedSessionSignature } from './agentQueue'
+
+const EMPTY_NATIVE_QUEUE: AgentNativeQueueItem[] = []
 
 type AgentComposerDockProps = {
   projectId: string
@@ -31,17 +34,18 @@ type AgentComposerDockProps = {
  * 一边内容变长只在自己那一栏里截断，不会把另一栏挤窄或盖住；队列默认分到更宽的一份。
  */
 export function AgentComposerDock({ projectId, threadId, plan, planActive, browserStatus, sendQueue, onSelectThread, composer }: AgentComposerDockProps) {
-  const queue = useAppStore((s) => s.localAgentQueueByProjectId[projectId])
-  const runs = useAppStore((s) => s.localAgentRunsByProjectId[projectId])
-  const refreshQueue = useAppStore((s) => s.refreshLocalAgentQueue)
+  const sessions = useAppStore((s) => s.agentRuntimeSessions)
+  const queue = useAppStore((s) => s.agentRuntimeNativeQueue[projectId])
+  const loadNativeQueue = useAppStore((s) => s.loadAgentRuntimeNativeQueue)
 
-  // 排队快照在这里拉一次：轨道只在有内容时挂载，自己无法感知「磁盘上还有排队」。
+  // 项目级队列以主进程为准（同一会话可能排多条）；会话元信息里的排队签名变化时重拉一次。
+  const queueSignature = useMemo(() => queuedSessionSignature(sessions, projectId), [sessions, projectId])
   useEffect(() => {
     if (!projectId) return
-    void refreshQueue(projectId).catch(() => undefined)
-  }, [projectId, refreshQueue])
+    void loadNativeQueue(projectId)
+  }, [projectId, queueSignature, loadNativeQueue])
 
-  const queueEntries = useMemo(() => joinAgentQueue(queue, runs), [queue, runs])
+  const queueEntries = useMemo(() => nativeQueueRailItems(queue ?? EMPTY_NATIVE_QUEUE), [queue])
   const browserTabs = selectThreadBrowserTabs(browserStatus, threadId)
   const hasPlan = Boolean(plan && plan.length > 0)
   const hasBrowser = browserTabs.length > 0
@@ -57,7 +61,7 @@ export function AgentComposerDock({ projectId, threadId, plan, planActive, brows
             {hasBrowser ? <AgentBrowserPill threadId={threadId} status={browserStatus} /> : null}
           </div>
           <div className="flex min-w-0 max-w-[500px] flex-[1.4] flex-col gap-1.5">
-            {queueEntries.length > 0 ? <AgentQueueRail projectId={projectId} threadId={threadId} entries={queueEntries} onSelectThread={onSelectThread} /> : null}
+            {queueEntries.length > 0 ? <AgentQueueRail threadId={threadId} entries={queueEntries} onSelectThread={onSelectThread} /> : null}
             {sendQueue}
           </div>
         </div>

@@ -1,4 +1,4 @@
-import { derivePairingCode, encodePairingPayload, type PairingPayload, type RemoteScope, randomNonce } from '../../../../../../packages/remote-protocol/src'
+import { derivePairingCode, encodePairingPayload, PROTOCOL_VERSION, type PairingPayload, type RemoteScope, randomNonce } from '../../../../../../packages/remote-protocol/src'
 import type { RemotePairingAddress, RemotePendingPairing, RemoteTrustedDevice } from '../../../../shared/remoteGateway/types'
 import type { RemoteConnection } from '../gateway/connection'
 import type { DeviceRegistry } from '../storage/devices'
@@ -103,7 +103,7 @@ export class PairingManager {
     this.options.onPending?.(view)
     this.options.log?.('info', `Pairing request from ${params.deviceName} (${params.platform}).`)
     connection.sendJson({
-      v: 1,
+      v: PROTOCOL_VERSION,
       type: 'event',
       event: 'pairing.pending',
       streamId: 'pairing',
@@ -141,7 +141,7 @@ export class PairingManager {
     if (!pending || pending.view.requestId !== requestId) return false
     this.pending = null
     pending.connection.sendJson({
-      v: 1,
+      v: PROTOCOL_VERSION,
       type: 'event',
       event: 'pairing.rejected',
       streamId: 'pairing',
@@ -165,7 +165,7 @@ export class PairingManager {
     if (this.pending && this.pending.expiresAt <= now) {
       const requestId = this.pending.view.requestId
       this.pending.connection.sendJson({
-        v: 1,
+        v: PROTOCOL_VERSION,
         type: 'event',
         event: 'pairing.rejected',
         streamId: 'pairing',
@@ -181,7 +181,7 @@ export class PairingManager {
 
   private buildPayload(nonce: string, expiresAt: number): string {
     const payload: PairingPayload = {
-      v: 1,
+      v: PROTOCOL_VERSION,
       hostId: this.options.hostId,
       addr: this.addresses.length > 0 ? this.addresses : [{ ip: '127.0.0.1', port: 0 }],
       spki: this.options.spkiFingerprint,

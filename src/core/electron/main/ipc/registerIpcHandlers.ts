@@ -1,6 +1,7 @@
 import { registerAgentCapabilityIpcHandlers } from './registerAgentCapabilityIpcHandlers'
 import { registerAgentHistoryIpcHandlers } from './registerAgentHistoryIpcHandlers'
 import { registerAgentLogsIpcHandlers } from './registerAgentLogsIpcHandlers'
+import { registerAgentRuntimeIpcHandlers } from './registerAgentRuntimeIpcHandlers'
 import { registerAiConnectionIpcHandlers } from './registerAiConnectionIpcHandlers'
 import { registerAiGatewayIpcHandlers } from './registerAiGatewayIpcHandlers'
 import { registerApprovalIpcHandlers } from './registerApprovalIpcHandlers'
@@ -49,6 +50,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDependencies): void
   registerCodeSnapshotIpcHandlers(deps)
   registerLearningIpcHandlers(deps)
   registerLocalAgentIpcHandlers(deps)
+  registerAgentRuntimeIpcHandlers(deps)
   registerApprovalIpcHandlers(deps)
   registerSkillIpcHandlers(deps)
   registerSceneIpcHandlers(deps)

@@ -74,13 +74,16 @@ function AppViewWindowBootstrap({ viewPath }: { viewPath: '/learning' | '/previe
 }
 
 function AgentsWindowEventsBridge() {
-  const applyLocalAgentEvent = useAppStore((state) => state.applyLocalAgentEvent)
+  const applyRuntimeBroadcast = useAppStore((state) => state.applyAgentRuntimeBroadcast)
   const applyApprovalEvent = useAppStore((state) => state.applyApprovalEvent)
   const loadApprovals = useAppStore((state) => state.loadApprovals)
   const requestAgentOpenThread = useAppStore((state) => state.requestAgentOpenThread)
   useEffect(() => {
     void loadApprovals()
-    const disposeLocalAgent = window.electronAPI.onLocalAgentEvent(applyLocalAgentEvent)
+    // 统一会话广播：页面自己归约 event/snapshot，这里补会话目录（角标/判忙）与 native 瞬时信号。
+    const disposeRuntime = window.electronAPI.onAgentRuntimeEvent((payload) => {
+      if (payload.kind === 'session-meta' || payload.kind === 'native-signal') applyRuntimeBroadcast(payload)
+    })
     const disposeApproval = window.electronAPI.onApprovalEvent(applyApprovalEvent)
     // 先收下目标再交给页面消费：窗口懒加载/页面未挂载时也不会丢。
     const disposeOpenThread = window.electronAPI.onApprovalOpenThread(requestAgentOpenThread)
@@ -100,7 +103,7 @@ function AgentsWindowEventsBridge() {
       }
     })
     return () => {
-      disposeLocalAgent()
+      disposeRuntime()
       disposeApproval()
       disposeOpenThread()
       disposeBrowserState()
@@ -108,7 +111,7 @@ function AgentsWindowEventsBridge() {
       disposeBrowserRemoved()
       disposeBrowserAnnotation()
     }
-  }, [applyLocalAgentEvent, applyApprovalEvent, loadApprovals, requestAgentOpenThread])
+  }, [applyRuntimeBroadcast, applyApprovalEvent, loadApprovals, requestAgentOpenThread])
   return null
 }
 

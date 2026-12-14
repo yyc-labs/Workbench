@@ -36,6 +36,8 @@ export type AgentUiToolInfo = {
   callId: string
   name: string
   source: AgentUiToolSource
+  /** ACP 工具类别（execute / read / edit / ...）；本地工具为空。 */
+  kind?: string
   status: AgentUiToolStatus
   summary?: string
   detail?: string

@@ -1,3 +1,4 @@
+import { wslDistroFromUncPath } from '../../infrastructure/environment/wsl'
 import { wslBridge } from './wsl-bridge'
 
 function normalizePathValue(pathValue: string): string {
@@ -33,9 +34,7 @@ export function normalizeWindowsHostPath(pathValue: string, defaultDistro?: stri
   if (wslUncMatch) {
     const authority = wslUncMatch[1]
     const distro = wslUncMatch[2]
-    const rest = wslUncMatch[3]
-      ? `\\${wslUncMatch[3].replace(/\//g, '\\')}`
-      : ''
+    const rest = wslUncMatch[3] ? `\\${wslUncMatch[3].replace(/\//g, '\\')}` : ''
     return `\\\\${authority}\\${distro}${rest}`
   }
 
@@ -57,4 +56,17 @@ export function normalizeWindowsHostPath(pathValue: string, defaultDistro?: stri
 export function toHostAccessiblePath(pathValue: string, defaultDistro?: string): string {
   if (process.platform !== 'win32') return pathValue
   return normalizeWindowsHostPath(pathValue, defaultDistro)
+}
+
+/** 从 WSL UNC（\\wsl.localhost / \\wsl$）解析发行版；Windows 原生路径返回 null。 */
+export function wslDistroFromPath(pathValue: string): string | null {
+  return wslDistroFromUncPath(normalizePathValue(pathValue))
+}
+
+/** 项目路径 → shell 目标；run_command、shell-pool 与 ACP Host Terminal 共用同一判定。 */
+export function resolveProjectShellTarget(projectPath: string, wslDistro: string): { useWsl: boolean; distro: string } {
+  const fromPath = wslDistroFromPath(projectPath)
+  const normalized = normalizePathValue(projectPath)
+  const useWsl = Boolean(fromPath) || (process.platform === 'win32' && normalized.startsWith('/'))
+  return { useWsl, distro: fromPath ?? wslDistro }
 }

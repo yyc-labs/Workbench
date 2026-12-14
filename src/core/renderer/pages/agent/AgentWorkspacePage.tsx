@@ -7,7 +7,8 @@ import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/conte
 import { localAgentPricingCurrencyForLocale } from '../../../shared/localAgent/pricing'
 import { isTerminalLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
-import { localAgentThreadArchiveKey, MAX_AGENT_CONTEXT_NOTES } from '../../../shared/localAgent/types'
+import type { AgentConfigOption, AgentSessionRef } from '../../../shared/agentRuntime/types'
+import { MAX_AGENT_CONTEXT_NOTES } from '../../../shared/localAgent/types'
 import type { RequirementSummary } from '../../../shared/types/requirement'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
 import { ApprovalCard } from '../../components/approval/ApprovalCard'
@@ -18,8 +19,9 @@ import type { ProjectPaneTab } from '../../components/ProjectPaneTabs'
 import { SidebarRailItem } from '../../components/project-sidebar/CollapsedSidebarRail'
 import { PROJECT_SIDEBAR_RAIL_WIDTH, readProjectSidebarCollapsed } from '../../components/project-sidebar/useProjectSidebar'
 import { ProjectRunTasksDialog } from '../../components/run-tasks/ProjectRunTasksDialog'
+import { Checkbox } from '../../components/ui/checkbox'
 import { Input } from '../../components/ui/input'
-import type { SelectOption } from '../../components/ui/select'
+import { Select, type SelectOption } from '../../components/ui/select'
 import { toast } from '../../components/ui/toast'
 import { selectThreadBrowserTabs, useAgentBrowserStatus } from '../../hooks/useAgentBrowserStatus'
 import { agentComposerDraftKey, useAgentComposerDraft } from '../../hooks/useAgentDraft'
@@ -34,8 +36,8 @@ import { resolveLocalAgentCompressNotice } from '../../lib/localAgentCompressErr
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { useAppStore } from '../../stores/appStore'
-import { localAgentPendingKey, localAgentThreadKey } from '../../stores/appStore.localAgentSlice'
-import type { LocalAgentQueuedMessage } from '../../stores/appStore.types'
+import { agentPendingKey, agentThreadKey } from '../../lib/agentThreadKeys'
+import type { AgentPendingMessage } from '../../stores/appStore.types'
 import { AgentsWorkspaceSidebar } from '../agents/AgentsWorkspaceSidebar'
 import { isOpenRequirementStatus } from '../requirements/requirementPage.utils'
 import { SessionProjectContextMenu, type SessionProjectContextTarget } from '../sessions/SessionProjectContextMenu'
@@ -51,6 +53,7 @@ import { AgentConversation, type AgentConversationFollowController } from './Age
 import { AgentEmptyHero } from './AgentEmptyHero'
 import { AgentJournalDialog } from './AgentJournalDialog'
 import { AgentQuestionPanel } from './AgentQuestionPanel'
+import { AgentQueueRail } from './AgentQueueRail'
 import { AgentRightRail, renderAgentRightRailCollapsedItems } from './AgentRightRail'
 import { AgentRunHeader } from './AgentRunHeader'
 import { AgentRunStatsDialog } from './AgentRunStatsDialog'
@@ -62,9 +65,16 @@ import type { AgentTurnTimelineItem } from './AgentTurnTimeline'
 import type { AgentWorkspaceFilesFocusRequest } from './AgentWorkspaceFilesRail'
 import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
 import { computeThreadSpend, createLocalAgentPricingResolver, formatSpendEstimate } from './agent.spend'
-import { appendEchoMessage, buildPendingEchoDetail, EMPTY_COMMAND_SUGGESTIONS, EMPTY_LOCAL_AGENT_RUNS, groupLocalAgentThreads, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
-import { clearStoredGlobalThread, clearStoredProjectThreadId, readStoredGlobalThread, readStoredProjectThreadId, writeStoredGlobalThread, writeStoredProjectThreadId } from './agentActiveThreadStorage'
-import { joinAgentQueue, splitQueueByThread } from './agentQueue'
+import { appendEchoMessage, buildPendingEchoDetail, EMPTY_COMMAND_SUGGESTIONS, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
+import { runtimeQueueRailItems } from './agentQueue'
+import { runtimeMetaInSessions, runtimeTurnDetailOf, workspaceThreadOf } from './runtimeWorkspaceProjection'
+import { nativeTurnsOf } from './nativeRuntimeProjection'
+import { AgentRuntimeActionCards } from './runtime/AgentRuntimeSessionCards'
+import { AgentRuntimeSessionHeader } from './runtime/AgentRuntimeSessionHeader'
+import { subscribeAgentRuntimeEvents } from '../../stores/appStore.agentRuntimeSlice'
+import { sessionRefKey } from '../../../shared/agentRuntime/sessionKeys'
+import { visibleConfigOptions } from '../../../shared/agentRuntime/runtimeUi'
+import { clearStoredGlobalThread, clearStoredProjectThreadId, readStoredGlobalThread, readStoredPickedAgent, readStoredProjectThreadId, writeStoredGlobalThread, writeStoredPickedAgent, writeStoredProjectThreadId } from './agentActiveThreadStorage'
 import { useAgentRightRailTab } from './agentRailTab'
 import { useAgentComposerAttachments } from './useAgentComposerAttachments'
 import { useAgentMessageSend } from './useAgentMessageSend'
@@ -83,7 +93,7 @@ type ActiveThread = { projectId: string; threadId: string }
 
 const AGENTS_PROJECT_STORAGE_KEY = 'app:agents-current-project-id'
 const EMPTY_REQUIREMENT_SUMMARIES: RequirementSummary[] = []
-const EMPTY_QUEUED_MESSAGES: LocalAgentQueuedMessage[] = []
+const EMPTY_QUEUED_MESSAGES: AgentPendingMessage[] = []
 
 /** 记住上次在 Agents 工作区选中的项目，重开页面/独立窗口时恢复，而不是永远落到第一个。 */
 function readStoredProjectId(): string | null {
@@ -119,42 +129,49 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const openAgentSettings = useCallback(() => setSettingsOpen(true), [])
 
   const projects = useAppStore((s) => s.projects, shallow)
-  const perProjectRuns = useAppStore((s) => (fixedProjectId ? (s.localAgentRunsByProjectId[fixedProjectId] ?? EMPTY_LOCAL_AGENT_RUNS) : EMPTY_LOCAL_AGENT_RUNS))
-  const allProjectRuns = useAppStore((s) => (isGlobal ? s.localAgentRuns : EMPTY_LOCAL_AGENT_RUNS))
   const config = useAppStore((s) => s.localAgentConfig)
   const saveConfig = useAppStore((s) => s.saveLocalAgentConfig)
-  const threadTurns = useAppStore((s) => s.localAgentThreadTurns, shallow)
-  const threadKey = useAppStore((s) => s.localAgentThreadKey)
+  const runtimeSessions = useAppStore((s) => s.agentRuntimeSessions)
+  const runtimeAgents = useAppStore((s) => s.agentRuntimeAgents)
+  const runtimeSessionsLoaded = useAppStore((s) => s.agentRuntimeSessionsLoaded)
+  const runtimeSnapshots = useAppStore((s) => s.agentRuntimeSnapshots)
+  const runtimeSnapshotStatus = useAppStore((s) => s.agentRuntimeSnapshotStatus)
+  const loadRuntimeSessions = useAppStore((s) => s.loadAgentRuntimeSessions)
+  const loadRuntimeAgents = useAppStore((s) => s.loadAgentRuntimeAgents)
+  const openRuntimeSession = useAppStore((s) => s.openAgentRuntimeSession)
+  const createRuntimeSession = useAppStore((s) => s.createAgentRuntimeSession)
+  const warmRuntimeConnection = useAppStore((s) => s.warmAgentRuntimeConnection)
+  const archiveRuntimeSession = useAppStore((s) => s.archiveAgentRuntimeSession)
+  const renameRuntimeSession = useAppStore((s) => s.renameAgentRuntimeSession)
+  const setRuntimeMode = useAppStore((s) => s.setAgentRuntimeMode)
+  const setRuntimeModel = useAppStore((s) => s.setAgentRuntimeModel)
+  const setRuntimeConfigOption = useAppStore((s) => s.setAgentRuntimeConfigOption)
+  const applyRuntimeBroadcast = useAppStore((s) => s.applyAgentRuntimeBroadcast)
   const approvalRequests = useAppStore((s) => s.approvalRequests)
   const approvalsLoaded = useAppStore((s) => s.approvalsLoaded)
   const pendingOpenThread = useAppStore((s) => s.pendingAgentOpenThread)
   const consumeAgentOpenThread = useAppStore((s) => s.consumeAgentOpenThread)
-  const loadRuns = useAppStore((s) => s.loadLocalAgentRuns)
   const loadConfig = useAppStore((s) => s.loadLocalAgentConfig)
   const loadWorkspaceConfig = useAppStore((s) => s.loadConfig)
-  const loadThread = useAppStore((s) => s.loadLocalAgentThread)
-  const cancelRun = useAppStore((s) => s.cancelLocalAgentRun)
-  const steerRun = useAppStore((s) => s.steerLocalAgentRun)
-  const pendingMessages = useAppStore((s) => s.localAgentPendingMessages)
-  const queueByProjectId = useAppStore((s) => s.localAgentQueueByProjectId)
-  const enqueueMessage = useAppStore((s) => s.enqueueLocalAgentMessage)
-  const removeQueuedMessage = useAppStore((s) => s.removeLocalAgentQueuedMessage)
-  const updateQueuedMessage = useAppStore((s) => s.updateLocalAgentQueuedMessage)
-  const moveQueuedMessage = useAppStore((s) => s.moveLocalAgentQueuedMessage)
+  const cancelRuntimeTurn = useAppStore((s) => s.cancelAgentRuntimeTurn)
+  const sendRuntimePrompt = useAppStore((s) => s.sendAgentRuntimePrompt)
+  const respondRuntimeElicitation = useAppStore((s) => s.respondAgentRuntimeElicitation)
+  const pendingMessages = useAppStore((s) => s.agentPendingMessages)
+  const nativeQueueByProject = useAppStore((s) => s.agentRuntimeNativeQueue)
+  const enqueueMessage = useAppStore((s) => s.enqueueAgentPendingMessage)
+  const removeQueuedMessage = useAppStore((s) => s.removeAgentPendingMessage)
+  const updateQueuedMessage = useAppStore((s) => s.updateAgentPendingMessage)
+  const moveQueuedMessage = useAppStore((s) => s.moveAgentPendingMessage)
   const respondApproval = useAppStore((s) => s.respondApproval)
   const addCommandRules = useAppStore((s) => s.addLocalAgentCommandRules)
-  const commandRuleSuggestions = useAppStore((s) => s.localAgentCommandSuggestions, shallow)
-  const dismissCommandRuleSuggestions = useAppStore((s) => s.dismissLocalAgentCommandSuggestions)
-  const compressContext = useAppStore((s) => s.compressLocalAgentContext)
-  const compressProgress = useAppStore((s) => s.localAgentCompressProgress)
-  const undoRun = useAppStore((s) => s.undoLocalAgentRun)
-  const renameThread = useAppStore((s) => s.renameLocalAgentThread)
-  const archivedThreads = useAppStore((s) => s.localAgentArchivedThreads, shallow)
-  const archivedLoaded = useAppStore((s) => s.localAgentArchivedLoaded)
-  const loadArchivedThreads = useAppStore((s) => s.loadLocalAgentArchivedThreads)
-  const setThreadArchived = useAppStore((s) => s.setLocalAgentThreadArchived)
+  const commandRuleSuggestions = useAppStore((s) => s.agentRuntimeCommandSuggestions, shallow)
+  const dismissCommandRuleSuggestions = useAppStore((s) => s.dismissAgentRuntimeCommandSuggestions)
+  const compressContext = useAppStore((s) => s.compressAgentRuntimeNativeContext)
+  const compressProgress = useAppStore((s) => s.agentRuntimeCompressProgress)
+  const undoRun = useAppStore((s) => s.undoAgentRuntimeNativeRun)
+  const archivedLoaded = runtimeSessionsLoaded
   const toggleProjectPin = useAppStore((s) => s.togglePin)
-  const clearThread = useAppStore((s) => s.clearLocalAgentThread)
+  const clearRuntimeSnapshot = useAppStore((s) => s.closeAgentRuntimeSession)
   const shellPoolSlots = useAppStore((s) => s.shellPoolSlots)
   // 演示会话放在 store：切换路由/页面卸载时继续跑，审批和系统通知照常触发。
   const demoDetail = useAppStore((s) => s.agentDemoDetail)
@@ -180,9 +197,15 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       setFrozenSettingsChanged(false)
       return
     }
+    // 外部 Agent 没有「冻结提示词」语义，别按本机线程去查设置版本。
+    const target = runtimeSessions.find((meta) => meta.ref.projectId === activeThread.projectId && meta.ref.sessionId === activeThread.threadId)
+    if (target && target.capabilities.protocol !== 'native') {
+      setFrozenSettingsChanged(false)
+      return
+    }
     let cancelled = false
     void window.electronAPI
-      .getLocalAgentThreadPromptStatus(activeThread.projectId, activeThread.threadId)
+      .getAgentRuntimeNativePromptStatus(activeThread.projectId, activeThread.threadId)
       .then((status) => {
         if (!cancelled) setFrozenSettingsChanged(status.changed)
       })
@@ -192,8 +215,10 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     return () => {
       cancelled = true
     }
-  }, [activeThread, config.browser.enabled, config.maxSubagentDepth])
+  }, [activeThread, runtimeSessions, config.browser.enabled, config.maxSubagentDepth])
   const [modelId, setModelId] = useState('')
+  // 用户显式选择的 ACP Agent；null = 跟随当前会话（本机会话即本机）。
+  const [pickedAgentId, setPickedAgentId] = useState<string | null>(null)
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
   const [journalOpen, setJournalOpen] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
@@ -243,10 +268,12 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
   // 声明右栏可作为 Ctrl+B 面板的固定落点：槽位在 AgentBrowserRail 挂载时才存在，
   // 这里提前让面板头部按钮可用，点击后由页面切到浏览器 tab 再把槽位带出来。
+  // 外部 Agent 会话不渲染右栏，也不再声明落点。
   useEffect(() => {
-    setRailDockAvailable(Boolean(chatProjectId))
+    const target = activeThread ? runtimeSessions.find((meta) => meta.ref.projectId === activeThread.projectId && meta.ref.sessionId === activeThread.threadId) : null
+    setRailDockAvailable(Boolean(chatProjectId) && (!target || target.capabilities.protocol === 'native'))
     return () => setRailDockAvailable(false)
-  }, [chatProjectId, setRailDockAvailable])
+  }, [activeThread, chatProjectId, runtimeSessions, setRailDockAvailable])
 
   // 进入 Agent 页时浏览器原本是打开状态：直接落到右栏浏览器 tab（本页没有悬浮形态）。
   const browserPanelVisible = useAppStore((s) => s.browserPanelVisible)
@@ -280,11 +307,18 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     conversationFollowRef.current?.setPinnedToBottom(conversationPinnedToBottom !== true)
   }
 
-  const runs = isGlobal ? allProjectRuns : perProjectRuns
-  // 归档索引按 `projectId + threadId` 映射：会话摘要带上 archivedAt 后，页面只过滤一次就能同时作用于
-  // 最近对话、项目展开列表与搜索结果。
-  const archivedAtByKey = useMemo(() => new Map(archivedThreads.map((item) => [localAgentThreadArchiveKey(item.projectId, item.threadId), item.archivedAt])), [archivedThreads])
-  const threads = useMemo(() => groupLocalAgentThreads(runs, archivedAtByKey), [runs, archivedAtByKey])
+  // 线程列表来自统一会话目录：本机与 ACP 同列表，来源在历史行里区分。
+  // 只读会话（transcript）没有可操作内容，不进对话工作台，回看走转录页。
+  const threads = useMemo(
+    () =>
+      runtimeSessions
+        .filter((meta) => meta.capabilities.actions.send)
+        .map(workspaceThreadOf)
+        .sort((a, b) => b.updatedAt - a.updatedAt),
+    [runtimeSessions],
+  )
+  const sourceByThreadKey = useMemo(() => new Map(threads.map((thread) => [agentThreadKey(thread.projectId, thread.id), thread.source])), [threads])
+  const sourceOfThread = useCallback((thread: LocalAgentThreadSummary) => sourceByThreadKey.get(agentThreadKey(thread.projectId, thread.id)) ?? null, [sourceByThreadKey])
   const visibleThreads = useMemo(() => threads.filter((thread) => !thread.archivedAt), [threads])
   const filteredThreads = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -296,8 +330,18 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   }, [visibleThreads, query, projectById])
 
   const activeThreadSummary = activeThread ? (threads.find((thread) => thread.id === activeThread.threadId && thread.projectId === activeThread.projectId) ?? null) : null
-  const expectedKey = activeThread ? localAgentThreadKey(activeThread.projectId, activeThread.threadId) : null
-  const activeTurns = expectedKey && threadKey === expectedKey ? threadTurns : []
+  const activeMeta = activeThread ? runtimeMetaInSessions(runtimeSessions, activeThread.projectId, activeThread.threadId) : null
+  const activeKey = activeMeta ? sessionRefKey(activeMeta.ref) : null
+  const activeSnapshot = activeKey ? runtimeSnapshots[activeKey] : undefined
+  // 非本机来源只读渲染同一套对话；本机仍走轮次扩展（改动/日志/用量）。
+  const externalSession = activeMeta !== null && activeMeta.capabilities.protocol !== 'native'
+  const externalDetail = useMemo(() => (externalSession ? runtimeTurnDetailOf(activeSnapshot) : null), [externalSession, activeSnapshot])
+  // Agent 目标选择需要探测结果（label / 可用性 / 登录方式），进页补拉一次。
+  useEffect(() => {
+    if (runtimeAgents.length === 0) void loadRuntimeAgents()
+  }, [runtimeAgents.length, loadRuntimeAgents])
+  const threadTurns = useMemo(() => (externalSession ? [] : (nativeTurnsOf(activeSnapshot) ?? [])), [externalSession, activeSnapshot])
+  const activeTurns = threadTurns
   const latestTurn = activeTurns[activeTurns.length - 1] ?? null
   const latestRunId = latestTurn?.summary.id ?? null
   const activeProjectIdForStorage = activeThread?.projectId ?? null
@@ -309,7 +353,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     }
     let cancelled = false
     void window.electronAPI
-      .getLocalAgentStoragePaths(activeProjectIdForStorage, activeThreadIdForStorage)
+      .getAgentRuntimeNativeStoragePaths(activeProjectIdForStorage, activeThreadIdForStorage)
       .then((paths) => {
         if (!cancelled) setStoragePath(paths.threadDir ?? paths.runDir)
       })
@@ -320,7 +364,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       cancelled = true
     }
   }, [activeProjectIdForStorage, activeThreadIdForStorage, latestRunId])
-  const pendingKey = activeThread ? localAgentPendingKey(activeThread.projectId, activeThread.threadId) : null
+  const pendingKey = activeThread ? agentPendingKey(activeThread.projectId, activeThread.threadId) : null
   const queuedMessages = pendingKey ? (pendingMessages[pendingKey] ?? EMPTY_QUEUED_MESSAGES) : EMPTY_QUEUED_MESSAGES
   /**
    * 输入卡（运行中的那张大卡片）上的排队条数：本会话在主进程队列里的条数
@@ -329,11 +373,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const queuedCountInThread = useMemo(() => {
     const pendingInThread = queuedMessages.length
     if (!activeThread) return pendingInThread
-    const projectId = activeThread.projectId
-    const projectRuns = fixedProjectId ? perProjectRuns : allProjectRuns
-    const entries = joinAgentQueue(queueByProjectId[projectId], projectRuns)
-    return pendingInThread + splitQueueByThread(entries, activeThread.threadId).mine.length
-  }, [activeThread, allProjectRuns, fixedProjectId, perProjectRuns, queueByProjectId, queuedMessages.length])
+    const nativeInThread = (nativeQueueByProject[activeThread.projectId] ?? []).filter((item) => item.threadId === activeThread.threadId).length
+    return pendingInThread + nativeInThread
+  }, [activeThread, nativeQueueByProject, queuedMessages.length])
 
   // 压缩进行中在对话流末尾插入一条待定分隔行：摘要增量流式展示，完成后由落盘消息接管。
   const compressPendingMessage = useMemo<LocalAgentMessage | null>(() => {
@@ -400,6 +442,17 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       }),
     [activeTurns],
   )
+  const loadRuns = useCallback(
+    async (projectId?: string) => {
+      await loadRuntimeSessions({ projectId, limit: 200 })
+      // 统一会话目录按页返回：翻到没有游标为止，长列表下侧栏不丢会话。
+      for (let page = 0; page < 20 && useAppStore.getState().agentRuntimeSessionsCursor; page += 1) {
+        await loadRuntimeSessions({ projectId, limit: 200, append: true })
+      }
+      return useAppStore.getState().agentRuntimeSessions
+    },
+    [loadRuntimeSessions],
+  )
   const onRunStarted = useCallback(
     (started: ActiveThread) => {
       setActiveThread({ projectId: started.projectId, threadId: started.threadId })
@@ -407,10 +460,155 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     },
     [isGlobal, loadRuns],
   )
+  // 输入框目标 Agent：当前会话是 ACP 时默认续发该 Agent；用户显式选择（含显式回本机）优先。
+  const sessionAgentId = activeMeta && activeMeta.capabilities.protocol !== 'native' ? activeMeta.ref.agentId : 'native'
+  const targetAgentId = pickedAgentId ?? sessionAgentId
+  const targetOptions = useMemo<SelectOption[]>(() => {
+    const nativeOptions = config.models.filter((model) => model.enabled !== false).map((model) => ({ value: `native:${model.id}`, label: model.name || model.model || model.id, description: t('agentRuntime.sources.native') }))
+    const acpAgents = runtimeAgents.filter((agent) => agent.protocol === 'acp')
+    const agentOptions = acpAgents.filter((agent) => agent.available).map((agent) => ({ value: `agent:${agent.agentId}`, label: agent.label, description: t('agentRuntime.sources.acp') }))
+    // 当前目标的 Agent 暂时不可用（探测失败/已下线）也要留在列表里，避免输入框显示空值。
+    for (const agentId of [sessionAgentId, pickedAgentId]) {
+      if (!agentId || agentId === 'native' || agentOptions.some((option) => option.value === `agent:${agentId}`)) continue
+      const known = acpAgents.find((agent) => agent.agentId === agentId)
+      agentOptions.push({ value: `agent:${agentId}`, label: known?.label ?? agentId, description: known?.errorCode ?? t('agentRuntime.badges.disconnected') })
+    }
+    return [...nativeOptions, ...agentOptions]
+  }, [config.models, runtimeAgents, sessionAgentId, pickedAgentId, t])
+  const targetValue = targetAgentId === 'native' ? (modelId ? `native:${modelId}` : '') : `agent:${targetAgentId}`
+  const targetReady = targetAgentId !== 'native' || (Boolean(modelId) && config.models.some((model) => model.enabled !== false))
+  const handleTargetChange = useCallback((value: string) => {
+    if (value.startsWith('native:')) {
+      setModelId(value.slice('native:'.length))
+      setPickedAgentId('native')
+      writeStoredPickedAgent('native')
+      return
+    }
+    if (value.startsWith('agent:')) {
+      const agentId = value.slice('agent:'.length)
+      setPickedAgentId(agentId)
+      writeStoredPickedAgent(agentId)
+    }
+  }, [])
+  // 没有可用本机模型时默认落到一个可用 ACP Agent：优先用户上次记住的选择。
+  useEffect(() => {
+    if (sessionAgentId !== 'native' || pickedAgentId) return
+    if (config.models.some((model) => model.enabled !== false)) return
+    const stored = readStoredPickedAgent()
+    const storedAgent = stored && stored !== 'native' ? runtimeAgents.find((agent) => agent.agentId === stored && agent.available) : undefined
+    const firstAgent = storedAgent ?? runtimeAgents.find((agent) => agent.protocol === 'acp' && agent.available)
+    if (firstAgent) setPickedAgentId(firstAgent.agentId)
+  }, [sessionAgentId, pickedAgentId, config.models, runtimeAgents])
+
+  // ACP 连接预热：选中 Agent（含历史会话打开后）就提前拉起进程 + initialize，
+  // 第一次发送不用再等冷启动；失败不打扰用户，真正的错误留给建会话/发送时报。
+  useEffect(() => {
+    if (targetAgentId === 'native' || !chatProjectId) return
+    void warmRuntimeConnection(targetAgentId, chatProjectId)
+  }, [targetAgentId, chatProjectId, warmRuntimeConnection])
+
+  // ── ACP 选型即备会话 ─────────────────────────────────────
+  // 模式 / 模型 / 配置这些基础信息挂在 Agent 会话上（session/new 返回），
+  // 选中 ACP Agent 的那一刻就建会话并渲染，不能等用户先发第一条消息才有得改。
+  const [preparingAcpSession, setPreparingAcpSession] = useState(false)
+  const preparedSessionRef = useRef<AgentSessionRef | null>(null)
+  const preparedSessionKeyRef = useRef<string | null>(null)
+  const preparingSessionKeyRef = useRef<string | null>(null)
+  const preparingCountRef = useRef(0)
+  /** 只认最后一次选型请求；旧请求晚到时归档，不能把用户已经切走的页面再拽回去。 */
+  const prepareRequestSeqRef = useRef(0)
+  const mountedRef = useRef(false)
+
+  // StrictMode 会挂载两次：用 ref 记录真实挂载，异步建会话完成时才能区分「真的卸载」和开发态重挂。
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const archivePreparedIfEmpty = useCallback(
+    (ref: AgentSessionRef) => {
+      // 只归档确认还空着的会话；快照缺失时宁可留着，也不能误删用户已经发过消息的会话。
+      const snapshot = useAppStore.getState().agentRuntimeSnapshots[sessionRefKey(ref)]
+      if (!snapshot) return
+      if (snapshot.messages.length === 0 && snapshot.queue.length === 0 && snapshot.session.turn.status === 'idle') {
+        void archiveRuntimeSession(ref, true).catch(() => undefined)
+      }
+    },
+    [archiveRuntimeSession],
+  )
+
+  useEffect(() => {
+    if (targetAgentId === 'native') {
+      prepareRequestSeqRef.current += 1
+      const previous = preparedSessionRef.current
+      preparedSessionRef.current = null
+      preparedSessionKeyRef.current = null
+      if (previous) archivePreparedIfEmpty(previous)
+      return
+    }
+    // 会话记忆恢复完成前不抢跑：否则无本机模型时一进页面就建新会话，把上次打开的会话顶掉。
+    if (!threadMemoryHydrated) return
+    if (!chatProjectId) return
+    const key = `${chatProjectId}:${targetAgentId}`
+    // 当前就在该 Agent 的会话里：沿用现有会话，基础信息已经可改。
+    if (externalSession && sessionAgentId === targetAgentId) {
+      preparedSessionKeyRef.current = key
+      return
+    }
+    if (preparedSessionKeyRef.current === key || preparingSessionKeyRef.current === key) return
+
+    // 换目标 Agent：上一个只为选型建出来、还没发过消息的会话归档，别留空壳。
+    const previous = preparedSessionRef.current
+    if (previous && (previous.agentId !== targetAgentId || previous.projectId !== chatProjectId)) archivePreparedIfEmpty(previous)
+    preparedSessionRef.current = null
+    preparedSessionKeyRef.current = null
+
+    const seq = prepareRequestSeqRef.current + 1
+    prepareRequestSeqRef.current = seq
+    preparingSessionKeyRef.current = key
+    preparingCountRef.current += 1
+    setPreparingAcpSession(true)
+    void createRuntimeSession({ agentId: targetAgentId, projectId: chatProjectId })
+      .then((snapshot) => {
+        if (seq !== prepareRequestSeqRef.current || !mountedRef.current) {
+          archivePreparedIfEmpty(snapshot.session.ref)
+          return
+        }
+        preparedSessionRef.current = snapshot.session.ref
+        preparedSessionKeyRef.current = key
+        setActiveThread({ projectId: chatProjectId, threadId: snapshot.session.ref.sessionId })
+      })
+      .catch((error) => {
+        if (seq === prepareRequestSeqRef.current && mountedRef.current) toast.error(error instanceof Error ? error.message : String(error), { durationMs: 6000 })
+      })
+      .finally(() => {
+        if (preparingSessionKeyRef.current === key) preparingSessionKeyRef.current = null
+        preparingCountRef.current = Math.max(0, preparingCountRef.current - 1)
+        if (preparingCountRef.current === 0 && mountedRef.current) setPreparingAcpSession(false)
+      })
+  }, [chatProjectId, targetAgentId, externalSession, sessionAgentId, threadMemoryHydrated, createRuntimeSession, archivePreparedIfEmpty])
+
+  // 离开自动建出来的会话（切会话 / 新建对话）时，空会话直接归档。
+  const lastActiveThreadKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    const current = activeThread ? `${activeThread.projectId}:${activeThread.threadId}` : null
+    const prepared = preparedSessionRef.current
+    if (prepared && current !== `${prepared.projectId}:${prepared.sessionId}` && lastActiveThreadKeyRef.current === `${prepared.projectId}:${prepared.sessionId}`) {
+      preparedSessionRef.current = null
+      preparedSessionKeyRef.current = null
+      archivePreparedIfEmpty(prepared)
+    }
+    lastActiveThreadKeyRef.current = current
+  }, [activeThread, archivePreparedIfEmpty])
+
   const { starting, echoMessage, handleSend, clearEcho } = useAgentMessageSend({
     projectId: chatProjectId,
     threadId: activeThread?.threadId ?? null,
-    turns: activeTurns,
+    ref: activeMeta?.ref ?? null,
+    turns: externalSession ? (externalDetail ? [externalDetail] : []) : activeTurns,
+    targetAgentId,
     modelId,
     prompt,
     setPrompt,
@@ -421,12 +619,13 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     contextNotes,
     setContextNotes,
     active,
-    latestTurn,
+    latestTurn: externalSession ? null : latestTurn,
     queuedMessages,
     composerDraftKey,
     onStarted: onRunStarted,
   })
   const displayDetail = appendEchoMessage(mergedDetail, echoMessage)
+  const externalDisplayDetail = appendEchoMessage(externalDetail, echoMessage)
   // 会话结束的免问建议不再占据对话流：落成左下角一条常驻 toast，点「查看」才在弹窗里逐条处理。
   const displayRuleSuggestions = displayDetail ? (commandRuleSuggestions[displayDetail.summary.id] ?? EMPTY_COMMAND_SUGGESTIONS) : EMPTY_COMMAND_SUGGESTIONS
   const [rulesDialogRunId, setRulesDialogRunId] = useState<string | null>(null)
@@ -449,6 +648,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const echoModel = config.models.find((item) => item.id === modelId)
   const pendingDetail = buildPendingEchoDetail(echoMessage, { projectId: chatProjectId, projectPath: chatProject?.path ?? '', modelId, modelName: echoModel?.name ?? '', model: echoModel?.model ?? '' })
   const approval = latestTurn ? (approvalRequests.find((request) => request.context?.runId === latestTurn.summary.id) ?? (approvalsLoaded ? null : (latestTurn.summary.pendingApproval ?? null))) : null
+  // 外部会话的审批请求按 sessionRef 归属匹配：Agent 页也把 ACP 的审批卡放在输入区上方。
+  const externalApproval = externalSession && activeMeta ? (approvalRequests.find((request) => request.context?.sessionRef?.sessionId === activeMeta.ref.sessionId && request.context?.sessionRef?.agentId === activeMeta.ref.agentId) ?? null) : null
   const requirementSummaries = useAppStore((s) => (chatProjectId ? (s.requirementSummariesByProjectId[chatProjectId] ?? EMPTY_REQUIREMENT_SUMMARIES) : EMPTY_REQUIREMENT_SUMMARIES))
   const openRequirementItems = useMemo(() => requirementSummaries.filter((item) => isOpenRequirementStatus(item.status)), [requirementSummaries])
   const hasLocalAgentModel = config.models.some((model) => model.enabled !== false)
@@ -485,10 +686,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     void loadConfig()
   }, [loadConfig])
 
-  // 归档索引与列表同批拉：恢复上次打开的会话前先知道哪些已被归档，避免已归档会话被复活一下。
-  useEffect(() => {
-    void loadArchivedThreads().catch(() => undefined)
-  }, [loadArchivedThreads])
+  // 统一会话广播：快照/事件归约后，页面从这里取线程与轮次。
+  useEffect(() => subscribeAgentRuntimeEvents(applyRuntimeBroadcast), [applyRuntimeBroadcast])
 
   // 项目页：项目由路由固定，切项目即重置会话并重拉列表；全局页：进页加载全部会话。
   // runsLoaded 标记本轮列表拉取结束，决定何时尝试恢复上次打开的会话。
@@ -543,21 +742,38 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     setModelId(enabledModels.find((model) => model.id === config.activeModelId)?.id ?? enabledModels[0].id)
   }, [config.models, config.activeModelId, modelId])
 
+  // 切换会话时回到「跟随会话来源」；显式选择的 Agent 只对下一次目标生效，不跨会话残留。
   useEffect(() => {
-    if (!activeThread) {
-      clearThread()
+    setPickedAgentId(null)
+  }, [activeThread?.projectId, activeThread?.threadId])
+
+  // 新建态恢复上次显式选择的 Agent（桌面端同样记住）：有会话时跟随会话来源，不抢用户的显式选择。
+  useEffect(() => {
+    if (!threadMemoryHydrated || activeThread || pickedAgentId) return
+    const stored = readStoredPickedAgent()
+    if (!stored) return
+    if (stored === 'native') {
+      if (config.models.some((model) => model.enabled !== false)) setPickedAgentId('native')
       return
     }
-    if (threadKey === localAgentThreadKey(activeThread.projectId, activeThread.threadId)) return
-    void loadThread(activeThread.projectId, activeThread.threadId)
-  }, [activeThread, threadKey, loadThread, clearThread])
+    if (runtimeAgents.some((agent) => agent.agentId === stored && agent.available)) setPickedAgentId(stored)
+  }, [threadMemoryHydrated, activeThread, pickedAgentId, runtimeAgents, config.models])
+
+  const activeSnapshotStatus = activeKey ? runtimeSnapshotStatus[activeKey] : undefined
+  useEffect(() => {
+    if (!activeThread || !activeMeta || !activeKey) return
+    // 同一会话只要发起过加载（loading/ready/error）就不再自动重试：
+    // 失败后继续重试会形成 set → 重渲染 → effect 再 set 的自我循环，直接撞上 React 更新深度上限。
+    if (useAppStore.getState().agentRuntimeActiveKey === activeKey && activeSnapshotStatus !== undefined) return
+    void openRuntimeSession(activeMeta.ref)
+  }, [activeThread, activeMeta, activeKey, activeSnapshotStatus, openRuntimeSession])
 
   useEffect(() => {
     return () => {
       if (focusSearchFrameRef.current !== null) cancelAnimationFrame(focusSearchFrameRef.current)
-      clearThread()
+      if (activeKey) clearRuntimeSnapshot()
     }
-  }, [clearThread])
+  }, [clearRuntimeSnapshot, activeKey])
 
   // 恢复上次打开的会话：列表拉完只尝试一次；会话已不存在就清掉记录，留在新建态。
   // 放在审批自动打开之前声明，保证审批目标优先（同一提交里后执行的 setActiveThread 胜出）。
@@ -702,6 +918,24 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     resetComposerState()
   }, [isGlobal, exitAgentDemo, resetComposerState])
 
+  // 首轮异步失败（缺密钥/模型配置等由 LocalAgent 在启动时校验）：统一 send 只负责受理，
+  // 这里按会话失败态把草稿还给用户；发送时新建的空会话直接归档并退回新建态，别在侧栏留幽灵。
+  useEffect(() => {
+    if (!echoMessage || starting || !activeMeta) return
+    if (activeMeta.turn.status !== 'failed') return
+    if ((activeMeta.turn.finishedAt ?? 0) < echoMessage.at) return
+    clearEcho()
+    if (!nativeTurnsOf(activeSnapshot)?.length) {
+      void archiveRuntimeSession(activeMeta.ref, true)
+      handleNewChat()
+    }
+    setPrompt(echoMessage.content)
+    setAttachments(echoMessage.attachments ?? [])
+    setFileAttachments(echoMessage.files ?? [])
+    setContextNotes(echoMessage.contextNotes ?? [])
+    toast.error(t('localAgent.runStartedError', { error: activeMeta.turn.errorCode ?? 'send-failed' }), { durationMs: 6000 })
+  }, [echoMessage, starting, activeMeta, activeSnapshot, archiveRuntimeSession, handleNewChat, clearEcho, setPrompt, setAttachments, setFileAttachments, setContextNotes, t])
+
   const handleSelectThread = useCallback(
     (thread: LocalAgentThreadSummary) => {
       setSettingsOpen(false)
@@ -711,10 +945,13 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       }
       setActiveThread({ projectId: thread.projectId, threadId: thread.id })
       resetComposerState()
+      // ACP / transcript 会话：点开就拉快照，模式 / 模型 / 配置等基础信息不用等下一轮渲染。
+      const meta = runtimeMetaInSessions(runtimeSessions, thread.projectId, thread.id)
+      if (meta && meta.capabilities.protocol !== 'native') void openRuntimeSession(meta.ref)
       const enabled = config.models.filter((model) => model.enabled !== false)
       if (enabled.some((model) => model.id === thread.modelId)) setModelId(thread.modelId)
     },
-    [isGlobal, exitAgentDemo, resetComposerState, config.models],
+    [isGlobal, exitAgentDemo, resetComposerState, config.models, runtimeSessions, openRuntimeSession],
   )
 
   const handleNewChatInProject = useCallback(
@@ -736,7 +973,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         const target = targetProjectId || chatProjectId
         if (!target) return
         const latestRuns = await loadRuns()
-        if (!latestRuns.some((run) => run.projectId === target && (run.threadId ?? run.id) === threadId)) {
+        if (!latestRuns.some((meta) => meta.ref.projectId === target && meta.ref.sessionId === threadId)) {
           toast.warning(t('localAgent.requirements.sessionMissing'))
           return
         }
@@ -753,7 +990,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       }
       if (!fixedProjectId) return
       const latestRuns = await loadRuns(fixedProjectId)
-      if (!latestRuns.some((run) => (run.threadId ?? run.id) === threadId)) {
+      if (!latestRuns.some((meta) => meta.ref.sessionId === threadId)) {
         toast.warning(t('localAgent.requirements.sessionMissing'))
         return
       }
@@ -806,29 +1043,40 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   )
 
   const handleStop = useCallback(async () => {
-    if (!chatProjectId || !latestRunId) return
-    await cancelRun(chatProjectId, latestRunId)
-  }, [chatProjectId, latestRunId, cancelRun])
+    if (!activeMeta) return
+    await cancelRuntimeTurn(activeMeta.ref)
+  }, [activeMeta, cancelRuntimeTurn])
 
   /** 队列项「立即发送」：注入当前 run 的下一步；受理后留在队列里等落地确认。 */
   const handleQueuedSendNow = useCallback(
     async (id: string) => {
-      if (!chatProjectId || !pendingKey || !latestTurn || !active) return
+      if (!pendingKey || !latestTurn || !activeMeta) return
       const item = queuedMessages.find((message) => message.id === id)
       if (!item || item.sending) return
-      const sendingAt = Date.now()
-      updateQueuedMessage(pendingKey, id, { sending: true, sendingAt, error: undefined })
-      const result = await steerRun(chatProjectId, latestTurn.summary.id, { text: item.prompt, attachments: item.attachments, files: item.files, ...(item.contextNotes?.length ? { contextNotes: item.contextNotes } : {}) })
-      if (result.accepted) {
-        if (result.messageId) updateQueuedMessage(pendingKey, id, { steerMessageId: result.messageId })
+      // 统一 send 只在轮次进行中才会插话；其余活跃态（审批/收尾）直接排进统一队列，旧队列看不到它。
+      if (latestTurn.summary.status !== 'running') {
+        updateQueuedMessage(pendingKey, id, { error: t('localAgent.sendQueue.injectFailed') })
         return
       }
-      // 超时只是没等到回执：worker 可能稍后真的把这条写进了对话，先维持「等待落地」，
-      // 由下面的确认逻辑按内容对销；不能当场放回队列，否则同一条消息会再发一次。
-      if (result.reason === 'timeout') return
-      updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, steerMessageId: undefined, error: t('localAgent.sendQueue.injectFailed') })
+      updateQueuedMessage(pendingKey, id, { sending: true, sendingAt: Date.now(), error: undefined })
+      try {
+        const result = await sendRuntimePrompt(activeMeta.ref, {
+          text: item.prompt,
+          ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+          ...(item.files?.length ? { files: item.files } : {}),
+          ...(item.contextNotes?.length ? { contextNotes: item.contextNotes } : {}),
+          ...(item.modelId ? { modelId: item.modelId } : {}),
+        })
+        // 已受理：留在队列里，由下面的内容对销确认真正落地；steerMessageId 仅旧链路提供，这里不再伪造。
+        if (result.mode === 'queued') updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, error: t('localAgent.sendQueue.injectFailed') })
+      } catch (error) {
+        // 超时只是没等到回执：worker 可能稍后真的把这条写进了对话，先维持「等待落地」，
+        // 由下面的确认逻辑按内容对销；不能当场放回队列，否则同一条消息会再发一次。
+        if (error instanceof Error && error.message === 'timeout') return
+        updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, steerMessageId: undefined, error: t('localAgent.sendQueue.injectFailed') })
+      }
     },
-    [chatProjectId, pendingKey, latestTurn, active, queuedMessages, steerRun, updateQueuedMessage, t],
+    [pendingKey, latestTurn, activeMeta, queuedMessages, sendRuntimePrompt, updateQueuedMessage, t],
   )
 
   // 「立即发送」的落地确认：等 worker 真的把这条写进本轮对话后再移出队列。
@@ -876,9 +1124,9 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   )
 
   const refreshSelectedThread = useCallback(async () => {
-    if (!activeThread) return
-    await loadThread(activeThread.projectId, activeThread.threadId)
-  }, [activeThread, loadThread])
+    if (!activeMeta) return
+    await openRuntimeSession(activeMeta.ref)
+  }, [activeMeta, openRuntimeSession])
 
   const openJournal = useCallback(async () => {
     await refreshSelectedThread()
@@ -898,15 +1146,19 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     if (!result.ok) {
       const compressNotice = resolveLocalAgentCompressNotice(result, t)
       toast[compressNotice.kind](compressNotice.title, { description: compressNotice.description, durationMs: 5_000 })
+      return
     }
-  }, [chatProjectId, activeThread, compressingContext, compressContext, t])
+    // 压缩摘要落在存储里：重取统一快照，对话末尾的分隔行由 extras 驱动。
+    await refreshSelectedThread()
+  }, [chatProjectId, activeThread, compressingContext, compressContext, t, refreshSelectedThread])
 
   const handleUndo = useCallback(async () => {
-    if (!chatProjectId || !latestTurn) return
+    if (!chatProjectId || !activeThread || !latestTurn) return
     setUndoBusy(true)
-    const result = await undoRun(chatProjectId, latestTurn.summary.id)
+    const result = await undoRun(chatProjectId, activeThread.threadId, latestTurn.summary.id)
     setUndoBusy(false)
     setUndoOpen(false)
+    if (result.ok) await refreshSelectedThread()
     if (!result.ok) {
       if (result.error) toast.warning(t('localAgent.undoFailed', { error: result.error }))
       else toast.info(t('localAgent.undoNothing'))
@@ -915,7 +1167,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     const skipped = result.skipped.length > 0 ? ` · ${t('localAgent.undoSkipped', { count: String(result.skipped.length) })}` : ''
     if (result.reverted.length === 0) toast.info(t('localAgent.undoNothing'))
     else toast.success(`${t('localAgent.undoDone', { count: String(result.reverted.length) })}${skipped}`)
-  }, [chatProjectId, latestTurn, undoRun, t])
+  }, [chatProjectId, activeThread, latestTurn, undoRun, t, refreshSelectedThread])
 
   // 对话区域右键：打开当前会话所属项目的右键卡片（输入框/侧栏不受影响）。
   const handleConversationContextMenu = useCallback(
@@ -932,30 +1184,37 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     setProjectMenu({ project, position })
   }, [])
 
-  // 会话重命名：写主进程后由 store 刷新列表；失败给一条 toast。
+  // 会话重命名：统一会话写入后由广播刷新列表；失败给一条 toast。
   const handleRenameThread = useCallback(
     async (next: string) => {
-      if (!activeThread) return { ok: false as const }
-      const result = await renameThread(activeThread.projectId, activeThread.threadId, next)
+      if (!activeMeta) return { ok: false as const }
+      const result = await renameRuntimeSession(activeMeta.ref, next)
       if (!result.ok) toast.error(t('localAgent.rename.failed'))
+      else await loadRuns(activeMeta.ref.projectId ?? undefined)
       return result
     },
-    [activeThread, renameThread, t],
+    [activeMeta, renameRuntimeSession, loadRuns, t],
   )
 
   /** 归档/恢复会话：只动归档索引，成功后侧栏与搜索里立刻不再列出它（归档）或重新出现（恢复）。 */
   const handleSetThreadArchived = useCallback(
     async (thread: LocalAgentThreadSummary, archived: boolean) => {
-      const result = await setThreadArchived(thread.projectId, thread.id, archived)
+      const target = runtimeMetaInSessions(runtimeSessions, thread.projectId, thread.id)
+      if (!target) {
+        toast.error(t('localAgent.archive.failed'))
+        return
+      }
+      const result = await archiveRuntimeSession(target.ref, archived)
       if (!result.ok) {
         toast.error(result.error === 'thread-running' ? t('localAgent.archive.running') : t('localAgent.archive.failed'))
         return
       }
       toast.success(archived ? t('localAgent.archive.done') : t('localAgent.archive.restored'))
+      await loadRuns(thread.projectId)
       // 归档的正是当前会话：对话区回到新建态，免得列表里已经没了它还留着正文。
       if (archived && activeThread?.projectId === thread.projectId && activeThread.threadId === thread.id) handleNewChat()
     },
-    [activeThread, handleNewChat, setThreadArchived, t],
+    [activeThread, handleNewChat, loadRuns, runtimeSessions, archiveRuntimeSession, t],
   )
 
   // 侧栏会话行右键：只给会话自身的动作（归档/恢复）；项目动作仍走项目行右键卡片。
@@ -1037,7 +1296,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     setSettingsOpen(false)
     if (!demoDetail) {
       setActiveThread(null)
-      clearThread()
       setPrompt('')
       clearEcho()
     }
@@ -1066,7 +1324,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         compressing: t('localAgent.context.compressing'),
       },
     })
-  }, [demoDetail, currentProjectId, projectById, clearThread, clearEcho, t, startAgentDemo])
+  }, [demoDetail, currentProjectId, projectById, clearEcho, t, startAgentDemo])
   const exitDemo = useCallback(() => {
     exitAgentDemo()
   }, [exitAgentDemo])
@@ -1151,7 +1409,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   // 输入框空得只剩壳时（可发送内容一样都没有），单条队列的「编辑」直接把这草稿收回输入框。
   const composerEmpty = !prompt.trim() && attachments.length === 0 && fileAttachments.length === 0 && contextNotes.length === 0
   const recallQueuedToComposer = useCallback(
-    (key: string, item: LocalAgentQueuedMessage) => {
+    (key: string, item: AgentPendingMessage) => {
       setPrompt(item.prompt)
       setAttachments(item.attachments ?? [])
       setFileAttachments(item.files ?? [])
@@ -1192,9 +1450,93 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     ) : null
 
   // 吸底锁跟着对话区的滚动状态走：没有对话（新对话页）时传 undefined，header 不挂锁。
+  // 输入卡在两种来源下共用：本机保留模型/审批/上下文等本机专属控件，ACP 只暴露目标与发送。
+  const nativeComposer = targetAgentId === 'native'
+  // sending 是正在跑的这一轮，不算排队；否则每次 ACP 发送都会先挂一枚“排队”徽标。
+  const composerQueuedCount = externalSession && targetAgentId === sessionAgentId ? (activeSnapshot?.queue.filter((turn) => turn.state !== 'sending').length ?? 0) : queuedCountInThread
+  const composerSendWhileRunning = externalSession && targetAgentId === sessionAgentId ? (activeMeta?.capabilities.actions.steer ? 'interject' : 'queue') : config.sendWhileRunning
+  // ACP 排队项走和 native 同一块排队面板：输入框上方展示正文与撤回/置顶，不在对话流里单独画卡。
+  const runtimeQueueItems = useMemo(() => (externalSession ? runtimeQueueRailItems(activeSnapshot) : []), [externalSession, activeSnapshot])
+  const composerAuthHint = externalSession && targetAgentId === sessionAgentId && activeMeta && (activeMeta.auth === 'required' || activeMeta.auth === 'failed') ? t('agentRuntime.workspace.authHint') : undefined
+  // 外部会话的模式/模型/配置与输入框同排：只有目标仍是当前会话的 Agent 时才生效。
+  // 用快照里的会话（比列表元信息更新）驱动模式/配置/模型控件。
+  const activeExternalMeta = externalSession && targetAgentId === sessionAgentId ? (activeSnapshot?.session ?? activeMeta) : null
+  const acpModes = activeExternalMeta?.availableModes ?? []
+  // 有的 Agent 把模式同时塞进 configOptions（CodeBuddy 的 Permission Mode）：已有 modes 清单时不再重复渲染。
+  const acpConfigOptions = visibleConfigOptions(activeExternalMeta?.configOptions ?? [], acpModes.length > 0)
+  const isModelConfig = (option: AgentConfigOption) => option.type === 'select' && Boolean(option.options?.length) && /model|模型/i.test(`${option.id} ${option.name}`)
+  const acpModelConfig = acpConfigOptions.find(isModelConfig) ?? null
+  const acpOtherConfigs = acpConfigOptions.filter((option) => option !== acpModelConfig)
+  const runtimeSessionControls =
+    activeExternalMeta && (acpModes.length > 0 || acpOtherConfigs.length > 0) ? (
+      <>
+        {acpModes.length > 0 ? (
+          <Select
+            ariaLabel={t('agentRuntime.detail.mode')}
+            value={activeExternalMeta.mode ?? acpModes[0]?.id ?? ''}
+            onChange={(modeId) => void setRuntimeMode(activeExternalMeta.ref, modeId)}
+            textSize="xs"
+            className="min-w-[148px] shrink-0"
+            matchTriggerWidth={false}
+            minDropdownWidth={200}
+            triggerClassName="h-7 px-2.5 text-[11px]"
+            options={acpModes.map((mode) => ({ value: mode.id, label: mode.name, description: mode.description }))}
+          />
+        ) : null}
+        {acpOtherConfigs.map((option) =>
+          option.type === 'select' && option.options?.length ? (
+            <Select
+              key={option.id}
+              ariaLabel={option.name}
+              value={String(option.currentValue ?? option.options[0]?.value ?? '')}
+              onChange={(value) => void setRuntimeConfigOption(activeExternalMeta.ref, option.id, value)}
+              textSize="xs"
+              className="min-w-[132px] shrink-0"
+              matchTriggerWidth={false}
+              minDropdownWidth={200}
+              triggerClassName="h-7 px-2.5 text-[11px]"
+              options={option.options.map((choice) => ({ value: choice.value, label: choice.name, description: choice.description }))}
+            />
+          ) : option.type === 'boolean' ? (
+            <label key={option.id} className="flex items-center gap-1.5 text-[11px] text-[color:var(--color-muted-foreground)]">
+              <Checkbox checked={option.currentValue === true} onChange={(event) => void setRuntimeConfigOption(activeExternalMeta.ref, option.id, event.target.checked)} />
+              {option.name}
+            </label>
+          ) : null,
+        )}
+      </>
+    ) : null
+  const runtimeModelControl = activeExternalMeta ? (
+    (activeExternalMeta.availableModels?.length ?? 0) > 0 ? (
+      <Select
+        ariaLabel={t('localAgent.model')}
+        value={activeExternalMeta.model ?? activeExternalMeta.availableModels?.[0]?.id ?? ''}
+        onChange={(modelId) => void setRuntimeModel(activeExternalMeta.ref, modelId)}
+        textSize="xs"
+        className="min-w-[120px] shrink-0"
+        matchTriggerWidth={false}
+        minDropdownWidth={200}
+        triggerClassName="h-7 px-2.5 text-[11px]"
+        options={(activeExternalMeta.availableModels ?? []).map((model) => ({ value: model.id, label: model.name, description: model.description }))}
+      />
+    ) : acpModelConfig?.options?.length ? (
+      <Select
+        ariaLabel={acpModelConfig.name}
+        value={String(acpModelConfig.currentValue ?? acpModelConfig.options[0]?.value ?? '')}
+        onChange={(value) => void setRuntimeConfigOption(activeExternalMeta.ref, acpModelConfig.id, value)}
+        textSize="xs"
+        className="min-w-[120px] shrink-0"
+        matchTriggerWidth={false}
+        minDropdownWidth={200}
+        triggerClassName="h-7 px-2.5 text-[11px]"
+        options={acpModelConfig.options.map((choice) => ({ value: choice.value, label: choice.name, description: choice.description }))}
+      />
+    ) : null
+  ) : null
+
   const renderComposer = (pinnedToBottom?: boolean) => (
     <>
-      {!config.enabled ? (
+      {!config.enabled && nativeComposer ? (
         <div className="mx-auto mb-1 flex w-full max-w-[840px] items-center gap-1.5 px-2 text-[10px] leading-4 text-[color:var(--color-warning)]">
           <Info className="h-3 w-3 shrink-0" strokeWidth={1.8} />
           <span className="min-w-0">{t('localAgent.disabledHint')}</span>
@@ -1203,7 +1545,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           </button>
         </div>
       ) : null}
-      {frozenSettingsChanged ? (
+      {frozenSettingsChanged && nativeComposer ? (
         <div className="mx-auto mb-1 flex w-full max-w-[840px] items-center gap-1.5 px-2 text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">
           <Info className="h-3 w-3 shrink-0" strokeWidth={1.8} />
           <span>{t('localAgent.frozenSettingsChanged')}</span>
@@ -1219,15 +1561,15 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         onAttachContextNote={handleAttachContextNote}
         onOpenContextNote={handleOpenContextNote}
         onRemoveContextNote={(id) => setContextNotes((previous) => previous.filter((note) => note.id !== id))}
-        runMeta={runMeta}
-        queuedCount={queuedCountInThread}
-        spendLabel={sessionSpendLabel || null}
+        runMeta={externalSession ? null : runMeta}
+        queuedCount={composerQueuedCount}
+        spendLabel={externalSession ? null : sessionSpendLabel || null}
         pinnedToBottom={pinnedToBottom}
         onTogglePinnedToBottom={toggleConversationPinnedToBottom}
         focusRequestToken={composerFocusToken}
         onOpenAttachmentFile={handleOpenAttachmentFile}
-        approvalPolicy={config.commandPolicy}
-        onApprovalPolicyChange={handleApprovalPolicyChange}
+        approvalPolicy={nativeComposer ? config.commandPolicy : undefined}
+        onApprovalPolicyChange={nativeComposer ? handleApprovalPolicyChange : undefined}
         onSend={() => {
           void handleSend()
         }}
@@ -1236,27 +1578,39 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         }}
         modelId={modelId}
         modelOptions={modelOptions}
-        onModelChange={setModelId}
+        onModelChange={(next) => {
+          setModelId(next)
+          setPickedAgentId('native')
+          writeStoredPickedAgent('native')
+        }}
         onManageModels={openAgentSettings}
+        targetOptions={targetOptions}
+        targetValue={targetValue}
+        onTargetChange={handleTargetChange}
+        targetReady={targetReady}
+        sessionControls={runtimeSessionControls}
+        targetModelControl={runtimeModelControl}
         onOpenCapabilities={() => setCapabilitiesOpen(true)}
-        browserEnabled={config.browser.enabled}
+        capabilitiesAvailable={nativeComposer}
+        browserEnabled={nativeComposer && config.browser.enabled}
         browserOpening={false}
         onOpenBrowser={handleOpenBrowser}
         active={active}
-        disabled={!config.enabled}
-        sendWhileRunning={config.sendWhileRunning}
-        busy={starting}
-        contextTokens={contextTokens}
-        contextBreakdown={contextBreakdown}
-        contextCalculating={contextCalculating}
-        onCompressContext={handleCompressContext}
+        disabled={!nativeComposer ? false : !config.enabled}
+        disabledHint={composerAuthHint}
+        sendWhileRunning={composerSendWhileRunning}
+        busy={starting || preparingAcpSession}
+        contextTokens={nativeComposer ? contextTokens : null}
+        contextBreakdown={nativeComposer ? contextBreakdown : null}
+        contextCalculating={nativeComposer ? contextCalculating : false}
+        onCompressContext={nativeComposer ? handleCompressContext : undefined}
         compressingContext={compressingContext}
-        canCompressContext={Boolean(latestTurn && !active)}
-        contextBudget={contextBudget.usableTokens}
-        contextWindow={contextBudget.window}
-        contextCompressThresholdPercent={config.compression.enabled ? config.compression.thresholdPercent : undefined}
-        sentMessages={contextReportTurn?.summary.sentMessages}
-        totalMessages={contextReportTurn?.summary.totalMessages}
+        canCompressContext={nativeComposer && Boolean(latestTurn && !active)}
+        contextBudget={nativeComposer ? contextBudget.usableTokens : undefined}
+        contextWindow={nativeComposer ? contextBudget.window : undefined}
+        contextCompressThresholdPercent={nativeComposer && config.compression.enabled ? config.compression.thresholdPercent : undefined}
+        sentMessages={nativeComposer ? contextReportTurn?.summary.sentMessages : undefined}
+        totalMessages={nativeComposer ? contextReportTurn?.summary.totalMessages : undefined}
         autoFocus={!activeThread}
       />
     </>
@@ -1321,9 +1675,10 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             demoRunning={demoDetail ? isLocalAgentRunActive(demoDetail.summary.status) : false}
             onOpenSettings={openAgentSettings}
             onSearch={focusSearch}
+            sourceOf={sourceOfThread}
           />
         ) : (
-          <AgentsWorkspaceSidebar mode="project" threads={visibleThreads} selectedThreadId={activeThread?.threadId ?? null} onNewChat={handleNewChat} onOpenThread={handleSelectThread} onOpenSettings={openAgentSettings} onThreadContextMenu={handleSidebarThreadContextMenu} />
+          <AgentsWorkspaceSidebar mode="project" threads={visibleThreads} selectedThreadId={activeThread?.threadId ?? null} onNewChat={handleNewChat} onOpenThread={handleSelectThread} onOpenSettings={openAgentSettings} onThreadContextMenu={handleSidebarThreadContextMenu} sourceOf={sourceOfThread} />
         )}
       </AgentWorkspaceSidebarFrame>
 
@@ -1393,6 +1748,55 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               />
             </div>
             <div className="border-t border-[color:var(--color-border)] px-6 py-3 text-center text-[11px] text-[color:var(--color-muted-foreground)]">{demoDetail.summary.status === 'success' ? `${t('localAgent.demo.hint')} · ${t('localAgent.demo.appendHint')}` : t('localAgent.demo.hint')}</div>
+          </>
+        ) : externalSession && activeSnapshot && externalDetail ? (
+          <>
+            <div style={headerExtendLeftStyle} className="relative z-50 transition-[margin-left] duration-200 ease-out">
+              <AgentRuntimeSessionHeader snapshot={activeSnapshot} />
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>
+              <AgentConversation
+                detail={externalDisplayDetail}
+                projectPath={activeSnapshot.session.cwd ?? chatProject?.path ?? ''}
+                approvalPending={Boolean(externalApproval) || activeSnapshot.pendingPermissions.length > 0}
+                pendingReply={Boolean(echoMessage)}
+                pendingMessageId={echoMessage?.id ?? null}
+                onPinnedToBottomChange={setConversationPinnedToBottom}
+                followControllerRef={conversationFollowRef}
+                onOpenFile={handleOpenConversationFile}
+                onOpenAttachmentFile={handleOpenAttachmentFile}
+              />
+            </div>
+            <div className="px-6 pb-6 pt-3">
+              {externalApproval && externalApproval.kind !== 'question' ? (
+                <div className="mx-auto w-full max-w-[720px] pb-2">
+                  <ApprovalCard
+                    request={externalApproval}
+                    onDecision={(approved, remember) => {
+                      void respondApproval(externalApproval.id, approved, remember)
+                    }}
+                  />
+                </div>
+              ) : null}
+              {externalApproval?.kind === 'question' ? (
+                <AgentQuestionPanel
+                  key={externalApproval.id}
+                  request={externalApproval}
+                  onDecision={(approved, remember, answers, supplement) => {
+                    void respondApproval(externalApproval.id, approved, remember, answers, supplement)
+                  }}
+                />
+              ) : null}
+              <div className="mx-auto w-full max-w-[720px] pb-2">
+                <AgentRuntimeActionCards snapshot={activeSnapshot} t={t} onRespondElicitation={(input) => void respondRuntimeElicitation(input)} />
+              </div>
+              {runtimeQueueItems.length > 0 ? (
+                <div className="mx-auto w-full max-w-[840px] pb-2">
+                  <AgentQueueRail threadId={activeThread?.threadId ?? null} entries={runtimeQueueItems} onSelectThread={(threadId) => void openThreadById(threadId)} />
+                </div>
+              ) : null}
+              {renderComposer(conversationPinnedToBottom ?? undefined)}
+            </div>
           </>
         ) : activeThread && mergedDetail && latestTurn ? (
           <>
@@ -1495,7 +1899,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         )}
       </main>
 
-      {chatProjectId ? (
+      {chatProjectId && !externalSession ? (
         <AgentWorkspaceSidebarFrame
           pane="agent-rail"
           side="right"

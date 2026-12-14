@@ -11,6 +11,8 @@ export const REMOTE_CLOSE_CODES = {
   sessionIdle: 4004,
   sessionExpired: 4005,
   protocolViolation: 4006,
+  /** 客户端协议版本过旧：必须升级 App，不能靠重连解决。 */
+  upgradeRequired: 4007,
 } as const
 
 export type RemoteCloseCode = (typeof REMOTE_CLOSE_CODES)[keyof typeof REMOTE_CLOSE_CODES]

@@ -1,4 +1,4 @@
-import { AppWindow, ArrowDown, Bot, Camera, ChevronDown, ChevronRight, ChevronsUpDown, FileCode2, FileText, FolderTree, Globe, Hand, Image, Keyboard, ListTodo, ListTree, Loader2, MousePointerClick, PencilLine, Play, ScrollText, Search, Square, Terminal, Timer, Type, X } from 'lucide-react'
+import { AppWindow, ArrowDown, ArrowRightLeft, Bot, Camera, ChevronDown, ChevronRight, ChevronsUpDown, FileCode2, FileText, FolderTree, Globe, Hand, Image, Keyboard, ListTodo, ListTree, Loader2, MousePointerClick, PencilLine, Play, ScrollText, Search, Square, Terminal, Timer, Trash2, Type, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { FileIcon } from './FileIcon'
 import { localAgentToolStatusKey } from './helpers'
@@ -44,6 +44,30 @@ const TOOL_ICONS = {
 
 function toolIcon(name: string) {
   return TOOL_ICONS[name as keyof typeof TOOL_ICONS] ?? PencilLine
+}
+
+/** 外部 Agent 只有协议 kind，没有本地工具名：按 kind 选图标。 */
+function externalToolIcon(kind: string | undefined) {
+  switch (kind) {
+    case 'execute':
+      return Terminal
+    case 'read':
+      return FileText
+    case 'edit':
+      return PencilLine
+    case 'delete':
+      return Trash2
+    case 'move':
+      return ArrowRightLeft
+    case 'search':
+      return Search
+    case 'fetch':
+      return Globe
+    case 'think':
+      return Bot
+    default:
+      return PencilLine
+  }
 }
 
 /** 文件类工具：图标圆圈内直接显示目标文件的类型图标，比统一 PencilLine 更好认。 */
@@ -131,7 +155,7 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: AgentUi
   const traceRunning = tool.subagent?.status === 'running'
   // 子代理运行中默认展开过程，结束后保留用户当前选择（回看时不弹开）。
   const [traceOpen, setTraceOpen] = useState(traceRunning)
-  const Icon = toolIcon(tool.name)
+  const Icon = tool.source === 'external' ? externalToolIcon(tool.kind) : toolIcon(tool.name)
   // run_subagent 只有单行目标时也算可展开：展开块里的「目标」仍是有用的回看信息。
   const hasDetail = Boolean(tool.detail) || Boolean(tool.subagent?.transcriptPath) || Boolean(tool.name === 'run_subagent' && tool.target)
   // 运行中的卡没有 durationMs：按消息创建时间本地走表，让用户知道已经跑了多久。

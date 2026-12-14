@@ -276,7 +276,7 @@ export class RemoteClient {
     return {
       missed: result.missed,
       events: result.events.map((item) => ({
-        v: 1 as const,
+        v: PROTOCOL_VERSION,
         type: 'event' as const,
         event: item.event,
         streamId: this.streamId,
@@ -463,6 +463,7 @@ function describeFatalClose(code: number): { errorCode: string; message: string 
   if (code === REMOTE_CLOSE_CODES.deviceRevoked) return { errorCode: 'AUTH_FAILED', message: 'This device was removed on the desktop. Pair again to continue.' }
   if (code === REMOTE_CLOSE_CODES.hostKeyChanged) return { errorCode: 'HOST_KEY_CHANGED', message: 'The desktop security key changed. Scan the pairing code again.' }
   if (code === REMOTE_CLOSE_CODES.protocolViolation) return { errorCode: 'PROTOCOL_VIOLATION', message: 'The desktop closed the connection because of a protocol error.' }
+  if (code === REMOTE_CLOSE_CODES.upgradeRequired) return { errorCode: 'UPGRADE_REQUIRED', message: 'This app version is no longer supported. Update Workbench Remote to continue.' }
   return null
 }
 

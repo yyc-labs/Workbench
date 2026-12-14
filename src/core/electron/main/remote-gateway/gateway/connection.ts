@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws'
-import { HEARTBEAT_TIMEOUT_MS, MAX_FRAME_BYTES, parseRemoteFrame, REMOTE_CLOSE_CODES, REQUEST_RATE_LIMIT_PER_SECOND, type RemoteEnvelope, type RemoteErrorCode, type RemoteRequest, type RemoteResponse, type RemoteScope, SEND_QUEUE_BYTES_LIMIT } from '../../../../../../packages/remote-protocol/src'
+import { HEARTBEAT_TIMEOUT_MS, MAX_FRAME_BYTES, parseRemoteFrame, PROTOCOL_VERSION, REMOTE_CLOSE_CODES, REQUEST_RATE_LIMIT_PER_SECOND, type RemoteEnvelope, type RemoteErrorCode, type RemoteRequest, type RemoteResponse, type RemoteScope, SEND_QUEUE_BYTES_LIMIT } from '../../../../../../packages/remote-protocol/src'
 import type { BufferedEvent } from '../protocol/buffer'
 
 export type ConnectionState = 'awaiting-auth' | 'authenticated' | 'closed'
@@ -105,7 +105,7 @@ export class RemoteConnection {
 
   sendResponse(requestId: string, ok: boolean, input?: { data?: unknown; error?: { code: RemoteErrorCode; message: string } }): void {
     const response: RemoteResponse = {
-      v: 1,
+      v: PROTOCOL_VERSION,
       type: 'response',
       requestId,
       ok,
@@ -115,7 +115,7 @@ export class RemoteConnection {
     // 超限响应不能静默丢弃：客户端会一直挂到超时，且无法据此调整分页。
     if (!this.sendJson(response) && input?.data !== undefined) {
       this.sendJson({
-        v: 1,
+        v: PROTOCOL_VERSION,
         type: 'response',
         requestId,
         ok: false,
@@ -126,13 +126,12 @@ export class RemoteConnection {
 
   sendEvent(entry: BufferedEvent, streamId: string): void {
     if (this.socket.bufferedAmount > SEND_QUEUE_BYTES_LIMIT) {
-      // 慢消费者：可合并的 delta 直接丢弃，其它事件保留在缓冲里等待客户端追平。
-      if (entry.event === 'agent.message-delta') return
+      // 慢消费者：终止连接，客户端重连后按游标补齐；不再对旧的事件类型做静默丢弃。
       this.terminate('slow consumer')
       return
     }
     this.sendJson({
-      v: 1,
+      v: PROTOCOL_VERSION,
       type: 'event',
       event: entry.event,
       streamId,
@@ -200,6 +199,11 @@ export class RemoteConnection {
     }
     const parsed = parseRemoteFrame(text, MAX_FRAME_BYTES)
     if (!parsed.ok) {
+      if (parsed.code === 'UPGRADE_REQUIRED') {
+        // 旧版本重连也没用：用专用关闭码让客户端提示升级，而不是反复重试。
+        this.close(parsed.message, REMOTE_CLOSE_CODES.upgradeRequired)
+        return
+      }
       if (parsed.code === 'PAYLOAD_TOO_LARGE') this.close('payload too large', REMOTE_CLOSE_CODES.protocolViolation)
       else this.close('protocol violation', REMOTE_CLOSE_CODES.protocolViolation)
       return

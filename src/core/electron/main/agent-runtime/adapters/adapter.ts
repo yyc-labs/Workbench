@@ -1,0 +1,97 @@
+/**
+ * Adapter 注册表与探测缓存（docs/reference/agent-runtime-architecture.md §9）。
+ *
+ * Adapter 差异（命令、能力、探测结果）是这一层的职责；Session / IPC / Remote 只消费统一契约。
+ */
+import { canonicalJson } from '../../../../shared/agentRuntime/sessionKeys'
+import type { AgentConnectionKey, AgentProbeResult, AgentRuntimeEnv, AgentRuntimeProtocol } from '../../../../shared/agentRuntime/types'
+
+export class AgentUnsupportedError extends Error {
+  readonly code = 'unsupported'
+
+  constructor(feature: string) {
+    super(`Agent does not support ${feature}`)
+    this.name = 'AgentUnsupportedError'
+  }
+}
+
+export interface AgentAdapterDescriptor {
+  agentId: string
+  label: string
+  protocol: AgentRuntimeProtocol
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+  /** 默认 false：v2 必须显式开启 */
+  enableV2?: boolean
+}
+
+/** 配置指纹：command / args / env / v2 开关任一变化即视为新连接。 */
+export function buildConfigFingerprint(descriptor: Pick<AgentAdapterDescriptor, 'command' | 'args' | 'env' | 'enableV2'>): string {
+  return canonicalJson({
+    command: descriptor.command,
+    args: descriptor.args ?? [],
+    env: descriptor.env ?? {},
+    enableV2: descriptor.enableV2 === true,
+  })
+}
+
+export function buildConnectionKey(descriptor: AgentAdapterDescriptor, input: { projectId: string | null; env: AgentRuntimeEnv; cwd: string }): AgentConnectionKey {
+  return {
+    agentId: descriptor.agentId,
+    projectId: input.projectId,
+    env: input.env,
+    cwd: input.cwd,
+    configFingerprint: buildConfigFingerprint(descriptor),
+  }
+}
+
+export interface AgentAdapterLike {
+  readonly agentId: string
+  probe(): Promise<AgentProbeResult>
+}
+
+export class AgentAdapterRegistry {
+  private readonly adapters = new Map<string, AgentAdapterLike>()
+
+  register(adapter: AgentAdapterLike): void {
+    this.adapters.set(adapter.agentId, adapter)
+  }
+
+  get(agentId: string): AgentAdapterLike | null {
+    return this.adapters.get(agentId) ?? null
+  }
+
+  list(): AgentAdapterLike[] {
+    return [...this.adapters.values()]
+  }
+}
+
+/** 探测结果缓存；每次连接前应重新校验版本（调用方传 force=true）。 */
+export class ProbeCache {
+  private result: AgentProbeResult | null = null
+  private at = 0
+  private inflight: Promise<AgentProbeResult> | null = null
+
+  constructor(
+    private readonly probe: () => Promise<AgentProbeResult>,
+    private readonly ttlMs = 60_000,
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  async get(force = false): Promise<AgentProbeResult> {
+    if (!force && this.result && this.now() - this.at < this.ttlMs) return this.result
+    if (this.inflight) return this.inflight
+    this.inflight = (async () => {
+      try {
+        const result = await this.probe()
+        this.result = result
+        this.at = this.now()
+        return result
+      } finally {
+        this.inflight = null
+      }
+    })()
+    return this.inflight
+  }
+}

@@ -98,29 +98,6 @@ export const threadHistoryResultSchema = z.strictObject({
   runs: z.array(runDetailSchema),
 })
 
-export const agentSnapshotSchema = z.strictObject({
-  streamId: z.string(),
-  scope: z.strictObject({ projectIds: z.array(z.string()) }),
-  complete: z.boolean(),
-  /** 本次快照读取的全局事件水位：客户端据此裁剪并发事件（§8.3）。 */
-  watermarkSeq: z.number().int().nonnegative(),
-  /** 还有下一页时给出续拉游标；null 表示当前 scope 已遍历完。 */
-  nextCursor: z.strictObject({ projectId: z.string(), threadId: z.string() }).nullable(),
-  runs: z.array(
-    z.strictObject({
-      summary: looseObject,
-      messages: z.array(looseObject),
-      journal: z.array(looseObject),
-      watermarkSeq: z.number().int().nonnegative(),
-      messagesTruncated: z.boolean(),
-      journalTruncated: z.boolean(),
-    }),
-  ),
-  capturedAt: z.number(),
-})
-
-export type AgentSnapshot = z.infer<typeof agentSnapshotSchema>
-
 export const approvalListResultSchema = z.strictObject({
   requests: z.array(looseObject),
 })

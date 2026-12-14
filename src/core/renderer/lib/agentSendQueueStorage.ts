@@ -1,5 +1,5 @@
 import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment } from '../../shared/localAgent/types'
-import type { LocalAgentQueuedMessage } from '../stores/appStore.types'
+import type { AgentPendingMessage } from '../stores/appStore.types'
 import { AGENT_DEMO_QUEUE_KEY } from './agentDemo'
 import { isAgentQueueItemUnconfirmed } from './agentSendQueueState'
 
@@ -25,7 +25,7 @@ function safeRemove(key: string): void {
   }
 }
 
-function writeSnapshot(value: Record<string, LocalAgentQueuedMessage[]>): boolean {
+function writeSnapshot(value: Record<string, AgentPendingMessage[]>): boolean {
   try {
     window.localStorage.setItem(SEND_QUEUE_STORAGE_KEY, JSON.stringify(value))
     return true
@@ -80,9 +80,9 @@ function sanitizeContextNotes(value: unknown): LocalAgentContextNote[] | undefin
   return notes.length > 0 ? notes : undefined
 }
 
-function sanitizeQueuedMessage(value: unknown): LocalAgentQueuedMessage | null {
+function sanitizeQueuedMessage(value: unknown): AgentPendingMessage | null {
   if (!value || typeof value !== 'object') return null
-  const item = value as Partial<LocalAgentQueuedMessage>
+  const item = value as Partial<AgentPendingMessage>
   if (typeof item.id !== 'string' || typeof item.projectId !== 'string' || typeof item.threadId !== 'string' || typeof item.modelId !== 'string' || typeof item.prompt !== 'string' || typeof item.createdAt !== 'number') return null
   const attachments = sanitizeImageAttachments(item.attachments)
   const files = sanitizeFileAttachments(item.files)
@@ -102,16 +102,16 @@ function sanitizeQueuedMessage(value: unknown): LocalAgentQueuedMessage | null {
   }
 }
 
-export function loadPersistedAgentSendQueue(): Record<string, LocalAgentQueuedMessage[]> {
+export function loadPersistedAgentSendQueue(): Record<string, AgentPendingMessage[]> {
   const raw = safeGet(SEND_QUEUE_STORAGE_KEY)
   if (!raw) return {}
   try {
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const queue: Record<string, LocalAgentQueuedMessage[]> = {}
+    const queue: Record<string, AgentPendingMessage[]> = {}
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (key === AGENT_DEMO_QUEUE_KEY || !Array.isArray(value)) continue
-      const items = value.map(sanitizeQueuedMessage).filter((item): item is LocalAgentQueuedMessage => item !== null)
+      const items = value.map(sanitizeQueuedMessage).filter((item): item is AgentPendingMessage => item !== null)
       if (items.length > 0) queue[key] = items
     }
     return queue
@@ -121,7 +121,7 @@ export function loadPersistedAgentSendQueue(): Record<string, LocalAgentQueuedMe
 }
 
 /** 全量重写队列快照；运行期字段（sending/sendingAt/steerMessageId）与演示队列不落盘。 */
-export function persistAgentSendQueue(queue: Record<string, LocalAgentQueuedMessage[]>): void {
+export function persistAgentSendQueue(queue: Record<string, AgentPendingMessage[]>): void {
   if (typeof window === 'undefined') return
   const snapshot = buildSnapshot(queue, true)
   if (Object.keys(snapshot).length === 0) {
@@ -135,12 +135,12 @@ export function persistAgentSendQueue(queue: Record<string, LocalAgentQueuedMess
   else writeSnapshot(fallback)
 }
 
-function buildSnapshot(queue: Record<string, LocalAgentQueuedMessage[]>, keepImages: boolean): Record<string, LocalAgentQueuedMessage[]> {
+function buildSnapshot(queue: Record<string, AgentPendingMessage[]>, keepImages: boolean): Record<string, AgentPendingMessage[]> {
   let budget = MAX_IMAGE_TOTAL_CHARS
-  const stored: Record<string, LocalAgentQueuedMessage[]> = {}
+  const stored: Record<string, AgentPendingMessage[]> = {}
   for (const [key, list] of Object.entries(queue)) {
     if (key === AGENT_DEMO_QUEUE_KEY) continue
-    const items: LocalAgentQueuedMessage[] = []
+    const items: AgentPendingMessage[] = []
     for (const item of list) {
       const attachments: LocalAgentImageAttachment[] = []
       if (keepImages) {

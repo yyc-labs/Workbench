@@ -70,6 +70,10 @@ Transcript 模块负责导入、解析、持久化和浏览 AI 会话记录。�
 - `runs/messages/events/changes` 四条追加日志在写入时跳过与上次内容完全相同的行（summary/消息指纹），不再重复落盘。
 - 设置页「磁盘占用」按分类（上下文/备份/日志/附件/子代理/其它）显示体积，并提供两个手动动作：**压实存储**（`repository.compactThreadStorage()`：旧版未压缩 context 就地转 gzip、上下文按份数回收、追加日志按「同键取最后一条」去重重写；重写前再 `stat` 一次，期间被追加过就放弃，写入侧靠 `.compact.lock` 让路）与**打开目录**。旧位置清除留下的 `<home>/.yworkbench/local-agent-backups/` 只做占用展示 + 跳转，删不删由用户决定。
 
+### Agent 运行时（统一会话模型）
+
+本机 Agent 的 `runs/threads` 仍是本地 Agent 的权威存储，但展示与远程不再直接消费它：`main/agent-runtime/` 把本机 Agent、ACP Agent（Qoder CN / CodeBuddy）与 CLI transcript 包装成同一套 Connection → Session → Thread 契约，统一由 `AgentRuntimeService` 门面暴露给 IPC、远程网关与手机。会话列表按 `native / acp / transcript` 三源合并，事件先落 `userData/agent-runtime/sessions/<hash>/events.jsonl` 再发布，快照由 shared 的幂等归约（`shared/agentRuntime/threadProjection.ts`）重建；能力快照决定 UI 与手机是否渲染插话、取消、模式/配置等入口。ACP 协议、Host Services、子会话与断线续传的完整约束见 [多 Agent 运行时架构](./agent-runtime-architecture.md)。
+
 ### 内置 Agent 的记忆
 
 记忆是一份属于 Agent 的资料，不是检索库：**正文留在 Markdown 文件里，进系统提示词的只有标题索引**。项目记忆在 `<项目>/.yworkbench/memory/MEMORY.md`（目录自带 `.gitignore`，默认不进版本库），用户记忆在 `<home>/.yworkbench/agent-memory/MEMORY.md`（跨项目、跨 Windows/WSL 共用一份）。
@@ -163,6 +167,8 @@ Shared 保存跨 Main、Preload 和 Renderer 使用的类型、配置模型、Ru
 
 ## 相关文档
 
+- [多 Agent 运行时架构（参考 Zed ACP）](./agent-runtime-architecture.md)
+- [移动端远程能力边界](./remote-mobile-boundary.md)
 - [Agent Hook Gateway](./hooks/agent-hook-gateway.md)
 - [Transcript Import API](./hooks/transcript-import-api.md)
 - [发布流程](../release/release-process.md)

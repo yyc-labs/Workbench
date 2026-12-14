@@ -3,6 +3,7 @@ import type { ElectronApi } from '../../shared/electronApi'
 import { createAgentCapabilityInvokeApi } from './invokeApi.agentCapability'
 import { createAgentHistoryInvokeApi } from './invokeApi.agentHistory'
 import { createAgentLogsInvokeApi } from './invokeApi.agentLogs'
+import { createAgentRuntimeInvokeApi } from './invokeApi.agentRuntime'
 import { createAiConnectionInvokeApi } from './invokeApi.aiConnection'
 import { createAiGatewayInvokeApi } from './invokeApi.aiGateway'
 import { createApprovalInvokeApi } from './invokeApi.approval'
@@ -38,6 +39,7 @@ const api = {
   ...createRemoteGatewayInvokeApi(),
   ...createAiConnectionInvokeApi(),
   ...createLocalAgentInvokeApi(),
+  ...createAgentRuntimeInvokeApi(),
   ...createApprovalInvokeApi(),
   ...createBrowserAgentInvokeApi(),
   ...createBrowserPanelInvokeApi(),

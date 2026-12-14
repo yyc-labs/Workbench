@@ -5,9 +5,6 @@ import { OpenWithBridge } from './components/OpenWithBridge'
 import { SystemBackGuard } from './components/SystemBackGuard'
 import { TabBar } from './components/TabBar'
 import { ApprovalsPage } from './pages/ApprovalsPage'
-import { ChatPage } from './pages/ChatPage'
-import { CliSessionPage } from './pages/CliSessionPage'
-import { CliSessionsPage } from './pages/CliSessionsPage'
 import { ConnectPage } from './pages/ConnectPage'
 import { FileCenterPage } from './pages/FileCenterPage'
 import { FilesPage } from './pages/FilesPage'
@@ -15,7 +12,8 @@ import { LocalDataPage } from './pages/LocalDataPage'
 import { MePage } from './pages/MePage'
 import { PairingPage } from './pages/PairingPage'
 import { ProjectsPage } from './pages/ProjectsPage'
-import { SessionsPage } from './pages/SessionsPage'
+import { RuntimeSessionPage } from './pages/RuntimeSessionPage'
+import { RuntimeSessionsPage } from './pages/RuntimeSessionsPage'
 import { useAppStore } from './state/appStore'
 
 function HomeRedirect() {
@@ -49,7 +47,7 @@ export default function App() {
           path="/sessions"
           element={
             <>
-              <SessionsPage />
+              <RuntimeSessionsPage />
               <TabBar />
             </>
           }
@@ -82,9 +80,11 @@ export default function App() {
           }
         />
         <Route path="/me/data" element={<LocalDataPage />} />
-        <Route path="/chat/:projectId/:threadId" element={<ChatPage />} />
-        <Route path="/cli" element={<CliSessionsPage />} />
-        <Route path="/cli/:sessionId" element={<CliSessionPage />} />
+        <Route path="/session/:ref" element={<RuntimeSessionPage />} />
+        {/* 旧链接兼容：/chat 与 /cli 都反查到统一会话；会话目录没有时展示查找中。 */}
+        <Route path="/chat/:projectId/:threadId" element={<RuntimeSessionPage />} />
+        <Route path="/cli" element={<Navigate to="/sessions" replace />} />
+        <Route path="/cli/:sessionId" element={<RuntimeSessionPage />} />
         <Route
           path="/files"
           element={

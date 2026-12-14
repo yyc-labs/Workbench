@@ -67,3 +67,6 @@ docs/*
 !docs/release/**
 !docs/development/
 docs/development/*
+
+# 开源代码参考仓库
+references/

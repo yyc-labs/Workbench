@@ -8,7 +8,8 @@ import { PullToRefresh } from '../components/PullToRefresh'
 import { RecentFilesSection } from '../components/RecentFilesSection'
 import { formatRelative } from '../lib/format'
 import { detectProjectEnvironment, middleTruncatePath, projectTypeLabel, resolveProjectAccentKey } from '../lib/projectDisplay'
-import { type RemoteProject, type RemoteProjectTag, type RemoteThread, useAppStore } from '../state/appStore'
+import { encodeSessionRef, runtimeSessionActionable } from '../lib/runtimeSession'
+import { type RemoteProject, type RemoteProjectTag, useAppStore } from '../state/appStore'
 
 const RECENT_RAIL_LIMIT = 10
 
@@ -16,7 +17,7 @@ type ProjectFilter = { type: 'all' } | { type: 'pinned' } | { type: 'uncategoriz
 
 export function ProjectsPage() {
   const navigate = useNavigate()
-  const threads = useAppStore((state) => state.threads)
+  const sessions = useAppStore((state) => state.runtimeSessions)
   const projects = useAppStore((state) => state.projects)
   const projectFolders = useAppStore((state) => state.projectFolders)
   const projectTags = useAppStore((state) => state.projectTags)
@@ -89,7 +90,7 @@ export function ProjectsPage() {
     [projects],
   )
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null
-  const sessionCount = (projectId: string) => threads.filter((thread: RemoteThread) => thread.projectId === projectId && !thread.archivedAt).length
+  const sessionCount = (projectId: string) => sessions.filter((session) => session.ref.projectId === projectId && session.state !== 'archived' && runtimeSessionActionable(session)).length
 
   const openProject = (projectId: string) => setActiveProjectId(projectId)
 
@@ -203,9 +204,9 @@ export function ProjectsPage() {
         open={composeProjectId !== null}
         fixedProjectId={composeProjectId}
         onClose={() => setComposeProjectId(null)}
-        onCreated={(projectId, threadId) => {
+        onCreated={(ref) => {
           setComposeProjectId(null)
-          navigate(`/chat/${projectId}/${threadId}`)
+          navigate(`/session/${encodeSessionRef(ref)}`)
         }}
       />
     </div>

@@ -2,12 +2,12 @@ import { ArrowLeft, ArrowRight, Copy, Fullscreen, Globe, GripVertical, Highlight
 import { type CSSProperties, Fragment, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { BrowserPanelAnnotation } from '../../../shared/browserPanel/annotation'
 import { BROWSER_PANEL_HEADER_HEIGHT } from '../../../shared/browserPanel/geometry'
-import { isLocalAgentRunBusy } from '../../../shared/localAgent/threads'
 import { resolveProjectAccentKey } from '../../../shared/types/project'
 import { useWindowDrag } from '../../app/useWindowDrag'
 import { useAgentBrowserStatus } from '../../hooks/useAgentBrowserStatus'
 import { useI18n } from '../../i18n'
 import { APP_HOST_SHORTCUT_EVENT } from '../../lib/appHostShortcut'
+import { isAgentThreadBusy } from '../../lib/agentRuntimeState'
 import { annotationToContextNote, requestAgentContextNotes } from '../../lib/browserAnnotationContext'
 import { registerBrowserPanelGestureHandler, setBrowserPanelGuestRect } from '../../lib/browserPanelGuestBridge'
 import {
@@ -247,23 +247,15 @@ export function BrowserPanel({
   const setAnnotatingTabId = useAppStore((s) => s.setBrowserPanelAnnotatingTabId)
   const removeAnnotation = useAppStore((s) => s.removeBrowserPanelAnnotation)
 
-  const localAgentRuns = useAppStore((s) => s.localAgentRuns)
+  const runtimeSessions = useAppStore((s) => s.agentRuntimeSessions)
   const browserStatus = useAgentBrowserStatus()
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const groupTabs = useMemo(() => tabs.filter((tab) => browserPanelTabGroup(tab) === group), [tabs, group])
   const activeState = activeTab ? viewStates[activeTab.id] : undefined
   const activeUrl = activeState?.url ?? activeTab?.url ?? ''
-  // 「AI 正在用的标签」：所属会话有进行中的运行（含等待审批/重试）。
+  // 「AI 正在用的标签」：所属会话有进行中的运行（含排队/等待审批）。
   // 应用内面板/rail 不展示这种页面（展示会按面板尺寸挤变形），只给提示；独立卡片窗照常展示。
-  const busyThreadIds = useMemo(() => {
-    const ids = new Set<string>()
-    for (const run of localAgentRuns) {
-      if (!run.threadId || !isLocalAgentRunBusy(run.status)) continue
-      ids.add(run.threadId)
-    }
-    return ids
-  }, [localAgentRuns])
-  const agentBusy = !detached && activeTab?.owner === 'agent' && Boolean(activeTab.threadId) && busyThreadIds.has(activeTab.threadId as string)
+  const agentBusy = !detached && activeTab?.owner === 'agent' && Boolean(activeTab.threadId) && isAgentThreadBusy(runtimeSessions, activeTab.threadId as string)
   const busyTabViewport = agentBusy && activeTab ? (browserStatus?.tabs.find((tab) => tab.id === activeTab.id)?.viewport ?? null) : null
   const viewTabId = activeTab?.url && !agentBusy ? activeTab.id : null
 

@@ -181,31 +181,31 @@ test('auth rate limit counts failures only and recovers after the window', () =>
 test('event fan-out filters by scope while replay applies the same filter', async () => {
   const clock = { value: 1_000 }
   const { manager, bridge } = createManager(clock)
-  const readOnly = fakeConnection('10.0.0.10', ['agent:read'])
-  const full = fakeConnection('10.0.0.11', ['agent:read', 'transcript:read'])
+  const readOnly = fakeConnection('10.0.0.10', ['approval:read'])
+  const full = fakeConnection('10.0.0.11', ['approval:read', 'transcript:read'])
   const anonymous = fakeConnection('10.0.0.12')
   readOnly.state = 'authenticated'
   full.state = 'authenticated'
   for (const connection of [readOnly, full, anonymous]) manager.register(connection)
 
-  manager.broadcast('agent.status', { projectId: 'p', runId: 'r', status: 'running' }, 'agent:read')
-  manager.broadcast('agent.message', { projectId: 'p', runId: 'r', content: 'secret body' }, 'transcript:read')
+  manager.broadcast('approval.requested', { request: { id: 'a1' } }, 'approval:read')
+  manager.broadcast('agent.session-event', { sessionRef: { sessionId: 's' }, seq: 1, eventId: 'e1', event: { type: 'message' } }, 'transcript:read')
 
   assert.deepEqual(
     readOnly.events.map((event) => event.event),
-    ['agent.status'],
+    ['approval.requested'],
   )
   assert.deepEqual(
     full.events.map((event) => event.event),
-    ['agent.status', 'agent.message'],
+    ['approval.requested', 'agent.session-event'],
   )
   assert.equal(anonymous.events.length, 0)
 
-  // 重放走同一套 Scope 口径：代理状态可见、正文事件不可见。
+  // 重放走同一套 Scope 口径：审批事件可见、会话正文事件不可见。
   const replayBridge = new GatewayEventBridge({ now: () => clock.value })
-  replayBridge.publish('agent.message', { content: 'buffered secret' }, 'transcript:read')
-  replayBridge.publish('agent.status', { status: 'running' }, 'agent:read')
-  replayBridge.publish('thread.deleted', { projectId: 'p', threadId: 't' }, 'agent:read')
+  replayBridge.publish('agent.session-event', { event: { type: 'message', content: 'buffered secret' } }, 'transcript:read')
+  replayBridge.publish('approval.requested', { request: { id: 'a2' } }, 'approval:read')
+  replayBridge.publish('files.dirty', { projectId: 'p' }, 'project:files:read')
   const router = new RemoteCommandRouter(
     {
       approvals: { list: () => [], respond: () => true },
@@ -220,7 +220,7 @@ test('event fan-out filters by scope while replay applies the same filter', asyn
     },
     () => 0,
   )
-  const reconnecting = fakeConnection('10.0.0.13', ['agent:read'])
+  const reconnecting = fakeConnection('10.0.0.13', ['approval:read'])
   reconnecting.state = 'authenticated'
   await router.handle(reconnecting, { type: 'request', requestId: 'replay-1', seq: 1, method: 'events.replay', params: { cursor: 0 } })
   const replay = reconnecting.responses.at(-1)
@@ -228,20 +228,20 @@ test('event fan-out filters by scope while replay applies the same filter', asyn
   assert.equal(replay.data.missed, false)
   assert.deepEqual(
     replay.data.events.map((event) => event.event),
-    ['agent.status', 'thread.deleted'],
+    ['approval.requested'],
   )
   assert.equal(
-    replay.data.events.some((event) => event.event === 'agent.message'),
+    replay.data.events.some((event) => event.event === 'agent.session-event' || event.event === 'files.dirty'),
     false,
   )
 
-  // S6：只有 agent:read 的设备调用需要 transcript:read 的历史方法，直接拒绝且不返回正文。
+  // S6：只有 approval:read 的设备调用需要 transcript:read 的历史方法，直接拒绝且不返回正文。
   await router.handle(reconnecting, {
     type: 'request',
     requestId: 'history-1',
     seq: 2,
-    method: 'agent.threads.history',
-    params: { projectId: 'p', threadId: 't' },
+    method: 'agent.session.history',
+    params: { session: { agentId: 'native', connectionId: 'c1', projectId: 'p', sessionId: 't' } },
   })
   const denied = reconnecting.responses.at(-1)
   assert.equal(denied.ok, false)

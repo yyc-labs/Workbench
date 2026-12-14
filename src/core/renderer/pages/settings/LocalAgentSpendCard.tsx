@@ -22,7 +22,7 @@ export function LocalAgentSpendCard() {
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const next = await window.electronAPI.listLocalAgentRuns()
+      const next = await window.electronAPI.listAgentRuntimeNativeRuns()
       setRuns(next)
     } catch {
       setRuns([])

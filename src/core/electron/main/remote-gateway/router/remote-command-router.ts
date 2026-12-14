@@ -3,9 +3,26 @@ import { HANDSHAKE_METHODS, isRemoteMethod, MAX_INFLIGHT_REQUESTS, METHOD_PARAMS
 import type { RemoteConnection } from '../gateway/connection'
 import { canCallMethod } from '../security/permission-policy'
 import type { RemoteRouterDeps } from './context'
-import { cancelRun, createRun, getRunStatus, getSnapshot, getSubagentTranscript, getThreadHistory, listModels, listQueue, listThreads, promoteQueuedRun, removeQueuedRun, renameThread, sendToThread, setThreadArchived, steerRun } from './controllers/agent-controller'
+import { listModels } from './controllers/agent-controller'
+import {
+  ackRuntimeSession,
+  archiveRuntimeSession,
+  createRuntimeSession,
+  cancelRuntimeSession,
+  getRuntimeSessionHistory,
+  listRuntimeAgents,
+  listRuntimeSessions,
+  loadRuntimeSession,
+  removeRuntimeQueued,
+  renameRuntimeSession,
+  resolveRuntimeDelivery,
+  sendRuntimePrompt,
+  setRuntimeConfig,
+  setRuntimeMode,
+  subscribeRuntimeSession,
+  unsubscribeRuntimeSession,
+} from './controllers/agent-session-controller'
 import { listApprovals, respondApproval } from './controllers/approval-controller'
-import { getCliSessionHistory, listCliSessions, subscribeCliSession, unsubscribeCliSession } from './controllers/cli-controller'
 import { getDeviceInfo } from './controllers/device-controller'
 import { listFiles, readFile, readFileBytes, subscribeFiles, unsubscribeFiles } from './controllers/files-controller'
 import { listProjects } from './controllers/project-controller'
@@ -138,50 +155,47 @@ export class RemoteCommandRouter {
         return getTasksStatus(this.deps, params as ParamsOf<'project.tasks.status'>)
       case 'project.tasks.output':
         return getTaskOutput(this.deps, params as ParamsOf<'project.tasks.output'>)
-      case 'agent.threads.list':
-        return listThreads(this.deps, params as ParamsOf<'agent.threads.list'>)
-      case 'agent.runs.status':
-        return getRunStatus(this.deps, params as ParamsOf<'agent.runs.status'>)
-      case 'agent.threads.history':
-        return getThreadHistory(this.deps, params as ParamsOf<'agent.threads.history'>)
-      case 'agent.subagent.transcript':
-        return getSubagentTranscript(this.deps, params as ParamsOf<'agent.subagent.transcript'>)
-      case 'agent.threads.rename':
-        return renameThread(this.deps, params as ParamsOf<'agent.threads.rename'>)
       case 'agent.models.list':
         return listModels(this.deps)
-      case 'agent.queue.list':
-        return listQueue(this.deps, params as ParamsOf<'agent.queue.list'>)
-      case 'agent.queue.remove':
-        return removeQueuedRun(this.deps, params as ParamsOf<'agent.queue.remove'>)
-      case 'agent.queue.promote':
-        return promoteQueuedRun(this.deps, params as ParamsOf<'agent.queue.promote'>)
-      case 'agent.threads.archive':
-        return setThreadArchived(this.deps, params as ParamsOf<'agent.threads.archive'>)
-      case 'agent.snapshot':
-        return getSnapshot(this.deps, params as ParamsOf<'agent.snapshot'>)
-      case 'agent.create':
-        return createRun(this.deps, params as ParamsOf<'agent.create'>)
-      case 'agent.send':
-        return sendToThread(this.deps, params as ParamsOf<'agent.send'>)
-      case 'agent.steer':
-        return steerRun(this.deps, params as ParamsOf<'agent.steer'>)
-      case 'agent.cancel':
-        return cancelRun(this.deps, params as ParamsOf<'agent.cancel'>)
+      case 'agent.agents.list':
+        return listRuntimeAgents(this.deps)
       case 'approval.list':
         return listApprovals(this.deps)
       case 'approval.respond':
         return respondApproval(this.deps, params as ParamsOf<'approval.respond'>)
       case 'device.getInfo':
         return getDeviceInfo(this.deps, connection)
-      case 'cli.sessions.list':
-        return listCliSessions(this.deps, params as ParamsOf<'cli.sessions.list'>)
-      case 'cli.session.history':
-        return getCliSessionHistory(this.deps, params as ParamsOf<'cli.session.history'>)
-      case 'cli.session.subscribe':
-        return subscribeCliSession(this.deps, connection, params as ParamsOf<'cli.session.subscribe'>)
-      case 'cli.session.unsubscribe':
-        return unsubscribeCliSession(this.deps, connection, params as ParamsOf<'cli.session.unsubscribe'>)
+      case 'agent.session.create':
+        return createRuntimeSession(this.deps, params as ParamsOf<'agent.session.create'>)
+      case 'agent.sessions.list':
+        return listRuntimeSessions(this.deps, params as ParamsOf<'agent.sessions.list'>)
+      case 'agent.session.history':
+        return getRuntimeSessionHistory(this.deps, params as ParamsOf<'agent.session.history'>)
+      case 'agent.session.load':
+        return loadRuntimeSession(this.deps, params as ParamsOf<'agent.session.load'>)
+      case 'agent.session.subscribe':
+        return subscribeRuntimeSession(this.deps, connection, params as ParamsOf<'agent.session.subscribe'>)
+      case 'agent.session.unsubscribe':
+        return unsubscribeRuntimeSession(this.deps, connection, params as ParamsOf<'agent.session.unsubscribe'>)
+      case 'agent.session.ack':
+        return ackRuntimeSession(this.deps, connection, params as ParamsOf<'agent.session.ack'>)
+      case 'agent.session.send':
+        return sendRuntimePrompt(this.deps, params as ParamsOf<'agent.session.send'>)
+      case 'agent.session.cancel':
+        return cancelRuntimeSession(this.deps, params as ParamsOf<'agent.session.cancel'>)
+      case 'agent.session.mode.set':
+        return setRuntimeMode(this.deps, params as ParamsOf<'agent.session.mode.set'>)
+      case 'agent.session.config.set':
+        return setRuntimeConfig(this.deps, params as ParamsOf<'agent.session.config.set'>)
+      case 'agent.session.archive':
+        return archiveRuntimeSession(this.deps, params as ParamsOf<'agent.session.archive'>)
+      case 'agent.session.rename':
+        return renameRuntimeSession(this.deps, params as ParamsOf<'agent.session.rename'>)
+      case 'agent.session.queue.remove':
+        return removeRuntimeQueued(this.deps, params as ParamsOf<'agent.session.queue.remove'>)
+      case 'agent.session.delivery.resolve':
+        return resolveRuntimeDelivery(this.deps, params as ParamsOf<'agent.session.delivery.resolve'>)
+      // @deprecated 旧版手机 CLI 通道；统一页面落地后删除。
       default:
         throw new RemoteProtocolError('UNKNOWN_METHOD', 'Unknown method.')
     }

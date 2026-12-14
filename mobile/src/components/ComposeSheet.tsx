@@ -1,8 +1,10 @@
 import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { pushBackOverlay } from '../lib/backOverlays'
-import { orderProjectsByLastSession } from '../lib/projectDisplay'
+import { orderProjectsByLastRuntimeSession } from '../lib/runtimeSession'
+import type { AgentSessionRef } from 'workbench-agent-runtime'
 import { type RemoteProject, useAppStore } from '../state/appStore'
+import { AgentSheet, runtimeAgentLabelOf, selectableRuntimeAgents } from './AgentSheet'
 import { CheckIcon, ChevronDownIcon, CpuIcon } from './icons'
 import { ModelSheet, resolveModelLabel } from './ModelSheet'
 import { Sheet } from './Sheet'
@@ -18,13 +20,13 @@ type ComposeSheetProps = {
   /** 项目已锁定时（项目弹窗里新建）不再显示项目选择器。 */
   fixedProjectId?: string | null
   onClose: () => void
-  onCreated: (projectId: string, threadId: string) => void
+  onCreated: (ref: AgentSessionRef) => void
 }
 
 /** 新建会话表单：会话页与项目弹窗共用，保证两处行为一致（含项目长按看完整路径）。 */
 export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: ComposeSheetProps) {
   const projects = useAppStore((state) => state.projects)
-  const threads = useAppStore((state) => state.threads)
+  const sessions = useAppStore((state) => state.runtimeSessions)
   const projectsLoaded = useAppStore((state) => state.projectsLoaded)
   const status = useAppStore((state) => state.status)
   const actions = useAppStore((state) => state.actions)
@@ -32,10 +34,14 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
   const modelsLoaded = useAppStore((state) => state.modelsLoaded)
   const selectedModelId = useAppStore((state) => state.selectedModelId)
   const activeModelId = useAppStore((state) => state.activeModelId)
+  const runtimeAgents = useAppStore((state) => state.runtimeAgents)
+  const runtimeAgentsLoaded = useAppStore((state) => state.runtimeAgentsLoaded)
+  const selectedRuntimeAgentId = useAppStore((state) => state.selectedRuntimeAgentId)
   const [composeProject, setComposeProject] = useState('')
   const [composeText, setComposeText] = useState('')
   const [sending, setSending] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
+  const [agentOpen, setAgentOpen] = useState(false)
   const pickRef = useRef<HTMLDivElement | null>(null)
   const [pickFade, setPickFade] = useState({ top: false, bottom: false })
   const [pathHint, setPathHint] = useState<PathHint | null>(null)
@@ -46,7 +52,7 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
   const ready = status.status === 'ready'
   const loadingProjects = ready && !projectsLoaded
   // 选择器按「项目最后一次会话」倒序：刚聊过的项目排在前面，没会话的置底并保持电脑端顺序。
-  const orderedProjects = useMemo(() => orderProjectsByLastSession(projects, threads), [projects, threads])
+  const orderedProjects = useMemo(() => orderProjectsByLastRuntimeSession(projects, sessions), [projects, sessions])
   const selectedProject = fixedProjectId || composeProject || orderedProjects[0]?.id || ''
   const fixedProject = fixedProjectId ? projects.find((project) => project.id === fixedProjectId) : undefined
 
@@ -54,6 +60,17 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
   useEffect(() => {
     if (open && ready && !projectsLoaded) void actions.refreshAll()
   }, [actions, open, projectsLoaded, ready])
+
+  // Agent 清单按需拉：新增 ACP Agent、电脑上刚装好都能在一次打开后看到。
+  useEffect(() => {
+    if (open && ready && !runtimeAgentsLoaded) void actions.loadRuntimeAgents()
+  }, [actions, open, ready, runtimeAgentsLoaded])
+
+  const agentChoices = useMemo(() => selectableRuntimeAgents(runtimeAgents, models, modelsLoaded), [runtimeAgents, models, modelsLoaded])
+  const usableAgents = agentChoices.filter((agent) => agent.available)
+  // 记住的选择失效时回落：优先本机（保持旧行为），没有可用本机模型再落到第一个可用 ACP Agent。
+  const composeAgentId = usableAgents.some((agent) => agent.agentId === selectedRuntimeAgentId) ? selectedRuntimeAgentId : usableAgents.some((agent) => agent.agentId === 'native') ? 'native' : (usableAgents[0]?.agentId ?? 'native')
+  const agentReady = composeAgentId === 'native' ? !modelsLoaded || models.some((model) => model.enabled !== false) : usableAgents.some((agent) => agent.agentId === composeAgentId)
 
   // 项目超出可视高度时给上下渐隐，提示还能继续滑动。
   useEffect(() => {
@@ -124,13 +141,20 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
   const submit = async () => {
     const projectId = selectedProject
     const prompt = composeText.trim()
-    if (!projectId || !prompt) return
+    if (!projectId || !prompt || !agentReady) return
     setSending(true)
     try {
-      const threadId = await actions.sendPrompt(projectId, null, prompt)
-      if (threadId) {
+      // 统一会话：先建会话（目标 Agent 可带本机模型），再发送首条消息；两步都成功才关闭表单。
+      actions.selectRuntimeAgent(composeAgentId)
+      const ref = await actions.createRuntimeSession(projectId, {
+        agentId: composeAgentId,
+        ...(composeAgentId === 'native' && selectedModelId ? { modelId: selectedModelId } : {}),
+      })
+      if (!ref) return
+      const sent = await actions.sendRuntimePrompt(ref, prompt)
+      if (sent) {
         setComposeText('')
-        onCreated(projectId, threadId)
+        onCreated(ref)
       }
     } finally {
       setSending(false)
@@ -198,14 +222,19 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
             </div>
           )}
           <textarea className="field-input textarea" placeholder="描述要交给 Agent 的任务…" value={composeText} onChange={(event) => setComposeText(event.target.value)} />
-          {modelsLoaded ? (
+          <button type="button" className="model-chip" onClick={() => setAgentOpen(true)}>
+            <CpuIcon size={13} />
+            <span className="model-chip-label">{runtimeAgentLabelOf(runtimeAgents, composeAgentId)}</span>
+            <ChevronDownIcon size={12} />
+          </button>
+          {composeAgentId === 'native' && modelsLoaded ? (
             <button type="button" className="model-chip" onClick={() => setModelOpen(true)}>
               <CpuIcon size={13} />
               <span className="model-chip-label">{resolveModelLabel(models, selectedModelId, activeModelId)}</span>
               <ChevronDownIcon size={12} />
             </button>
           ) : null}
-          <button type="button" className="btn btn-primary btn-block" disabled={sending || loadingProjects || !composeText.trim() || !selectedProject} onClick={() => void submit()}>
+          <button type="button" className="btn btn-primary btn-block" disabled={sending || loadingProjects || !composeText.trim() || !selectedProject || !agentReady} onClick={() => void submit()}>
             {sending ? (
               <>
                 <span className="spin spin-light" />
@@ -218,6 +247,7 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
         </div>
       </Sheet>
 
+      <AgentSheet open={agentOpen} selectedAgentId={composeAgentId} onClose={() => setAgentOpen(false)} onSelect={(agentId) => actions.selectRuntimeAgent(agentId)} />
       <ModelSheet open={modelOpen} onClose={() => setModelOpen(false)} />
 
       {pathHint

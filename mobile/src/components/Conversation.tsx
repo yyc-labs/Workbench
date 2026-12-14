@@ -4,7 +4,6 @@ import { agentUiTranslate } from '../lib/agentUiLabels'
 import { isLegacyWebView } from '../lib/webviewSupport'
 import type { ChatMessage, ToolView } from '../state/appStore'
 import { Markdown } from './Markdown'
-import { SubagentTraceView } from './SubagentTraceView'
 import { ThinkingRow } from './ThinkingRow'
 
 type Segment = { kind: 'user'; message: AgentUiMessage } | { kind: 'system'; message: AgentUiMessage } | { kind: 'assistant'; messages: AgentUiMessage[]; active: boolean }
@@ -184,8 +183,8 @@ function LegacyConversation({ messages, deltas, activeRunId, onOpenFile }: Conve
 }
 
 function SharedConversation({ messages, deltas, activeRunId, onOpenFile, pinnedToBottom = true }: ConversationProps) {
-  // 子 Agent 轨迹：共享卡片负责折叠与标题，正文（只读）由手机自己拉。
-  const services = useMemo<AgentUiServices>(() => ({ t: agentUiTranslate, renderSubagentTrace: (transcriptPath: string) => <SubagentTraceView path={transcriptPath} /> }), [])
+  // 统一会话的子 Agent 以子会话形式出现；工具卡不再单独拉 transcript 文件。
+  const services = useMemo<AgentUiServices>(() => ({ t: agentUiTranslate }), [])
   // 流式增量直接拼进当前这一轮的助手段；不再在正文末尾另挂一块「贴在输入框上方」的流式区。
   const liveDeltas = useMemo(() => liveDeltasToMessages(deltas), [deltas])
   const segments = buildSegments(messages, activeRunId, liveDeltas)

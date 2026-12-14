@@ -19,6 +19,14 @@ const settingsSectionKeyBySection: Record<Section, SettingsSectionMessageKey> = 
   remote: 'settings.sections.remote',
 }
 
+/** 外部 Agent（ACP）的工具名就是协议给的 title，不是本地工具枚举：缺 key 时直接显示原名。 */
+function missingMessage(key: string): string {
+  if (key.startsWith('localAgent.tools.') && key.endsWith('.title')) {
+    return key.slice('localAgent.tools.'.length, -'.title'.length)
+  }
+  return key
+}
+
 function readMessage(locale: ResolvedLocale, key: string): string {
   const tree = messages[locale] as Record<string, unknown>
   const segments = key.split('.')
@@ -26,12 +34,12 @@ function readMessage(locale: ResolvedLocale, key: string): string {
 
   for (const segment of segments) {
     if (!current || typeof current !== 'object' || !(segment in current)) {
-      return key
+      return missingMessage(key)
     }
     current = (current as Record<string, unknown>)[segment]
   }
 
-  return typeof current === 'string' ? current : key
+  return typeof current === 'string' ? current : missingMessage(key)
 }
 
 function interpolate(template: string, values?: InterpolationValues): string {

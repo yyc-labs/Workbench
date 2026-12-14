@@ -7,6 +7,7 @@ import { app, BrowserWindow, dialog, Notification, safeStorage, shell } from 'el
 import { agentLaunchCli, buildAgentLaunchProfile } from '../../shared/agentHistory/agentLaunch'
 import { isCliTool } from '../../shared/aiRuntimeProfiles'
 import { normalizeLocalAgentBrowserConfig } from '../../shared/browserAgent/types'
+import { computeLocalAgentRunsSpend, createLocalAgentPricingResolver } from '../../shared/localAgent/spend'
 import { DEFAULT_LOCAL_AGENT_CONFIG, type LocalAgentLifecycleHookEvent, type LocalAgentOpenThreadRequest, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
 import { projectIdFromPath } from '../../shared/rules'
 import { getEffectiveRunTasks } from '../../shared/runTasks'
@@ -23,6 +24,7 @@ import { createAgentHistoryResumeService } from './agent-history/resume-service'
 import type { AgentHistoryScanService } from './agent-history/scan-service'
 import type { AgentHistoryWatchService } from './agent-history/watch-service'
 import { createAgentLogService } from './agent-logs/agent-log-service'
+import { AgentRuntimeService } from './agent-runtime/agent-runtime-service'
 import { createAiCommitService } from './ai-commit/ai-commit-service'
 import { createAiConnectionService } from './ai-connection/ai-connection-service'
 import { AiEnvironmentController } from './ai-environment/environment-controller'
@@ -304,6 +306,8 @@ export function createAppServices(options: AppServicesOptions) {
   let localAgentAppTools: LocalAgentAppToolExecutor | null = null
   // 内置 Agent 生命周期钩子转发到 Hook 网关；网关创建顺序在服务之后，同样先留委托。
   let localAgentHookSink: ((event: LocalAgentLifecycleHookEvent) => void) | null = null
+  // Agent Runtime 门面在本地 Agent / transcript 之后创建；事件入口先留委托。
+  let agentRuntimeServiceRef: AgentRuntimeService | null = null
   const localAgentService = createLocalAgentService({
     getUserDataPath: options.getUserDataPath,
     getLocalAgentDataRoot: options.getLocalAgentDataRoot,
@@ -334,13 +338,26 @@ export function createAppServices(options: AppServicesOptions) {
     // 停用内置 Agent 只回收 worker 与预热 shell；浏览器标签是用户可见资源，不在这里销毁。
     releaseBackgroundResources: () => undefined,
     onLifecycleEvent: (event) => localAgentHookSink?.(event),
-    onThreadDeleted: (projectId, threadId, runId) => remoteGatewayServiceRef?.notifyThreadDeleted(projectId, threadId, runId),
     emitEvent: (event) => {
-      // Agent 运行事件要送达所有已挂载监听器的窗口（主窗口 + Agents 等独立视图窗口），否则独立窗口里运行状态与审批会失联。
-      for (const view of BrowserWindow.getAllWindows()) {
-        if (!view.isDestroyed()) view.webContents.send(IPC.LOCAL_AGENT_EVENT, event)
+      // 统一会话模型：本机 Agent 的实时事件归一后落进 Agent Runtime 事件存储。
+      void agentRuntimeServiceRef?.ingestNativeEvent(event).catch(() => undefined)
+      // 压缩进度 / 重连 / 命令规则候选不属于 Thread 归约，走统一广播的 native-signal。
+      if (event.kind === 'compress-progress') {
+        agentRuntimeServiceRef?.publishNativeSignal({ kind: 'compress-progress', projectId: event.projectId, threadId: event.threadId, content: event.content })
+      } else if (event.kind === 'retry') {
+        agentRuntimeServiceRef?.publishNativeSignal({
+          kind: 'retry',
+          projectId: event.projectId,
+          threadId: event.threadId ?? event.runId,
+          runId: event.runId,
+          attempt: event.attempt,
+          maxRetries: event.maxRetries,
+          delayMs: event.delayMs,
+          errorCode: event.errorCode,
+        })
+      } else if (event.kind === 'command-rules-suggested') {
+        agentRuntimeServiceRef?.publishNativeSignal({ kind: 'command-rules-suggested', projectId: event.projectId, runId: event.runId, ...(event.threadId ? { threadId: event.threadId } : {}), item: event.item })
       }
-      remoteGatewayServiceRef?.handleAgentEvent(event)
     },
   })
   // CLI Agent transcript 服务：只读增量监听 + Hook 归属，供手机端可视化。
@@ -352,6 +369,120 @@ export function createAppServices(options: AppServicesOptions) {
     pollIntervalMs: cliConfig?.pollIntervalMs,
   })
   if (cliConfig?.enabled !== false) cliTranscriptService.start()
+
+  // Agent Runtime 门面：统一列表/快照/发送/审批/调试；native 与 transcript 作为 Adapter 接入，
+  // ACP Agent（Qoder CN / CodeBuddy）在本机安装并通过 probe 后可用。
+  const getProjectPathById = (projectId: string | null): string | null => {
+    if (!projectId) return null
+    return options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)?.path ?? null
+  }
+  const resolveRuntimeEnv = (projectId: string | null) => {
+    const projectPath = getProjectPathById(projectId)
+    const normalized = (projectPath ?? '').replace(/\\/g, '/')
+    const wsl = normalized.match(/^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)/i)
+    if (wsl) return { kind: 'wsl' as const, distro: wsl[1] }
+    return { kind: 'windows' as const }
+  }
+  const agentRuntimeService = new AgentRuntimeService({
+    eventsRootDir: join(options.getUserDataPath(), 'agent-runtime', 'sessions'),
+    backupsDir: join(options.getUserDataPath(), 'agent-runtime', 'backups'),
+    getEnv: (projectId) => resolveRuntimeEnv(projectId),
+    getProjectPath: getProjectPathById,
+    listProjectPaths: () => options.loadConfig().projects.map((item) => item.path),
+    emit: (payload) => {
+      sendToAllWindows(IPC.AGENT_RUNTIME_EVENT, payload)
+      // 统一会话事件同时扇出到远程网关：按会话订阅精确投递，避免广播全量正文。
+      remoteGatewayServiceRef?.handleAgentRuntimeBroadcast(payload)
+    },
+    native: {
+      source: {
+        listRuns: (projectId) => localAgentService.listRuns(projectId),
+        getThread: (projectId, threadId) => localAgentService.getThread(projectId, threadId),
+        listArchivedThreads: (projectId) => localAgentService.listArchivedThreads(projectId),
+        startRun: (request) => localAgentService.startRun(request),
+        steerRun: (projectId, runId, input) => localAgentService.steerRun(projectId, runId, input),
+        cancelRun: (projectId, runId) => localAgentService.cancelRun(projectId, runId),
+        renameThread: (projectId, threadId, title) => localAgentService.renameThread(projectId, threadId, title),
+        setThreadArchived: (projectId, threadId, archived) => localAgentService.setThreadArchived(projectId, threadId, archived),
+        listQueued: async (projectId) => localAgentService.listQueued(projectId),
+        removeQueued: (projectId, runId) => localAgentService.removeQueued(projectId, runId),
+        promoteQueued: (projectId, runId) => localAgentService.promoteQueued(projectId, runId),
+        undoRun: (projectId, runId) => localAgentService.undoRun(projectId, runId),
+        compressContext: (projectId, threadId) => localAgentService.compressContext({ projectId, threadId }),
+        getThreadPromptStatus: (projectId, threadId) => localAgentService.getThreadPromptStatus(projectId, threadId),
+        getRunContext: (projectId, runId) => localAgentService.getRunContext(projectId, runId),
+        getChangeDiff: (projectId, firstRunId, firstSeq, lastRunId, lastSeq) => localAgentService.getChangeDiff(projectId, firstRunId, firstSeq, lastRunId, lastSeq),
+        previewCheckpoint: (projectId, runId) => localAgentService.previewCheckpoint(projectId, runId),
+        restoreCheckpoint: (projectId, runId, paths, removeUntracked) => localAgentService.restoreCheckpoint(projectId, runId, paths, removeUntracked),
+        listCommandRules: (projectId) => localAgentService.listCommandRules(projectId),
+        addCommandRules: (projectId, rules) => localAgentService.addCommandRules(projectId, rules),
+        removeCommandRule: (projectId, pattern) => localAgentService.removeCommandRule(projectId, pattern),
+        getStoragePaths: (projectId, threadId) => localAgentService.getStoragePaths(projectId, threadId),
+        deleteThread: (projectId, threadId) => localAgentService.deleteThread(projectId, threadId),
+        deleteRun: (projectId, runId) => localAgentService.deleteRun(projectId, runId),
+        readSubagentTranscript: (filePath) => localAgentService.readSubagentTranscript(filePath),
+      },
+      resolveModelId: () => {
+        const agentConfig = normalizeLocalAgentConfig(options.loadConfig().localAgent)
+        const enabled = agentConfig.models.filter((model) => model.enabled !== false)
+        return enabled.find((model) => model.id === agentConfig.activeModelId)?.id ?? enabled[0]?.id ?? ''
+      },
+      // 会话花费随目录下发：手机列表不再自己维护计价，只看桌面算好的两种币种。
+      resolveThreadSpend: (runs) => {
+        const resolve = createLocalAgentPricingResolver(normalizeLocalAgentConfig(options.loadConfig().localAgent))
+        const spend: { CNY?: number; USD?: number } = {}
+        for (const currency of ['CNY', 'USD'] as const) {
+          const estimate = computeLocalAgentRunsSpend(runs, resolve, currency)
+          if (estimate.pricedCalls > 0) spend[currency] = Math.round(estimate.amount * 10_000) / 10_000
+        }
+        return spend.CNY === undefined && spend.USD === undefined ? undefined : spend
+      },
+    },
+    transcript: {
+      listSessions: (projectId) => cliTranscriptService.listSessions(projectId),
+      getSessionHistory: (sessionId, before, limit) => cliTranscriptService.getSessionHistory(sessionId, before, limit),
+    },
+    approvals: {
+      permission: async (request) => {
+        const cwd = getProjectPathById(request.sessionRef.projectId) ?? ''
+        const decision = await approvalService.request({
+          source: 'cli',
+          kind: 'command',
+          command: request.title,
+          cwd,
+          timeoutSec: 0,
+          context: { ...(request.sessionRef.projectId ? { projectId: request.sessionRef.projectId } : {}), sessionRef: request.sessionRef },
+        })
+        if (!decision.approved) return { outcome: 'reject-once' }
+        const allowOnce = request.options.find((option) => option.kind === 'allow-once')
+        return { outcome: 'allow-once', optionId: allowOnce?.optionId ?? request.options[0]?.optionId }
+      },
+      host: async (input) => {
+        const sessionRef = input.sessionRef
+        const decision = await approvalService.request({
+          source: 'cli',
+          kind: input.operation === 'fs-write' ? 'file-write' : 'command',
+          command: input.title,
+          cwd: input.cwd,
+          timeoutSec: 0,
+          ...(sessionRef || input.operation === 'fs-write'
+            ? {
+                context: {
+                  ...(sessionRef ? { sessionRef, ...(sessionRef.projectId ? { projectId: sessionRef.projectId } : {}) } : {}),
+                  ...(input.operation === 'fs-write' ? { fileOperation: 'write' as const } : {}),
+                },
+              }
+            : {}),
+        })
+        return decision.approved
+      },
+    },
+    openUrl: async (url) => {
+      await shell.openExternal(url)
+    },
+    now: () => Date.now(),
+  })
+  agentRuntimeServiceRef = agentRuntimeService
 
   remoteGatewayServiceRef = new RemoteGatewayService({
     userDataPath: options.getUserDataPath(),
@@ -370,12 +501,7 @@ export function createAppServices(options: AppServicesOptions) {
       getState: (projectId) => options.getRunTaskService()?.getState(projectId) ?? null,
       getTaskOutput: (projectId, taskId) => options.getRunTaskService()?.getTaskOutput(projectId, taskId) ?? '',
     },
-    cliTranscript: {
-      listSessions: (projectId) => cliTranscriptService.listSessions(projectId),
-      getSessionHistory: (sessionId, before, limit) => cliTranscriptService.getSessionHistory(sessionId, before, limit),
-      findFileBySessionId: (sessionId) => cliTranscriptService.findFileBySessionId(sessionId),
-      getSessionMessageCount: (sessionId) => cliTranscriptService.getSessionMessageCount(sessionId),
-    },
+    agentRuntime: agentRuntimeService,
     emitRendererEvent: (event) => {
       for (const view of BrowserWindow.getAllWindows()) {
         if (!view.isDestroyed()) view.webContents.send(IPC.REMOTE_GATEWAY_EVENT, event)
@@ -383,12 +509,10 @@ export function createAppServices(options: AppServicesOptions) {
     },
   })
   const remoteGatewayService = remoteGatewayServiceRef
-  // CLI transcript 的增量扇出：Service 创建早于网关，这里拿到连接管理器后再挂接。
-  cliTranscriptService.setMessageSink((sessionId, messages) => remoteGatewayService.handleCliMessages(sessionId, messages))
-  const getProjectPathById = (projectId: string): string | null => {
-    const project = options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)
-    return project?.path ?? null
-  }
+  // CLI transcript 增量统一喂 Agent Runtime：手机与桌面都从统一事件流取正文。
+  cliTranscriptService.setMessageSink((sessionId, messages) => {
+    agentRuntimeServiceRef?.ingestTranscriptMessages(sessionId, messages)
+  })
   // 代码引用快照：转录引用定格用的对象库 + 后台回填队列（数据落在 userData，不进用户仓库）。
   const codeSnapshotService = createCodeSnapshotService({
     getProjectPathById,
@@ -750,6 +874,7 @@ export function createAppServices(options: AppServicesOptions) {
     browserRuntimeShutdown,
     shellPool,
     localAgentService,
+    agentRuntimeService,
     browserAgentService,
     transcriptService,
     requirementService,

@@ -377,48 +377,56 @@ export interface BrowserAgentElectronApi {
   focusBrowserAgent: () => Promise<boolean>
 }
 
+export interface AgentRuntimeElectronApi {
+  listAgentRuntimeAgents: (force?: boolean) => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeAgentInfo[]>
+  listAgentRuntimeSessions: (query: import('./agentRuntime/runtimeApi').AgentRuntimeListQuery) => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeSessionList>
+  listAgentRuntimeRemoteSessions: (agentId: string, projectId: string | null) => Promise<import('./agentRuntime/types').AgentSessionMeta[]>
+  getAgentRuntimeSnapshot: (ref: import('./agentRuntime/types').AgentSessionRef) => Promise<import('./agentRuntime/types').AgentThreadSnapshot | null>
+  getAgentRuntimeHistory: (ref: import('./agentRuntime/types').AgentSessionRef, afterSeq?: number) => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeHistoryResult>
+  createAgentRuntimeSession: (input: import('./agentRuntime/runtimeApi').AgentRuntimeCreateSessionRequest) => Promise<import('./agentRuntime/types').AgentThreadSnapshot>
+  loadAgentRuntimeSession: (ref: import('./agentRuntime/types').AgentSessionRef, options?: { title?: string }) => Promise<import('./agentRuntime/types').AgentThreadSnapshot>
+  /** 预热 ACP 连接：只建立/复用进程，不建会话、不加载历史。 */
+  warmAgentRuntimeConnection: (agentId: string, projectId: string | null) => Promise<boolean>
+  sendAgentRuntimePrompt: (ref: import('./agentRuntime/types').AgentSessionRef, input: import('./agentRuntime/types').AgentPromptInput) => Promise<import('./agentRuntime/types').AgentPromptResult>
+  cancelAgentRuntimeTurn: (ref: import('./agentRuntime/types').AgentSessionRef) => Promise<void>
+  removeAgentRuntimeQueued: (ref: import('./agentRuntime/types').AgentSessionRef, operationId: string) => Promise<boolean>
+  promoteAgentRuntimeQueued: (ref: import('./agentRuntime/types').AgentSessionRef, operationId: string) => Promise<boolean>
+  listAgentRuntimeNativeQueue: (projectId: string) => Promise<import('./agentRuntime/runtimeApi').AgentNativeQueueItem[]>
+  listAgentRuntimeNativeRuns: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentRunSummary[]>
+  undoAgentRuntimeNativeRun: (projectId: string, threadId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentUndoResult>
+  compressAgentRuntimeNativeContext: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentCompressResult>
+  getAgentRuntimeNativePromptStatus: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentThreadPromptStatus>
+  getAgentRuntimeNativeRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentRunContextView>
+  getAgentRuntimeNativeChangeDiff: (projectId: string, firstRunId: string, firstSeq: number, lastRunId: string, lastSeq: number) => Promise<import('./localAgent/types').LocalAgentChangeDiffResult>
+  previewAgentRuntimeNativeCheckpoint: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentCheckpointPreview>
+  restoreAgentRuntimeNativeCheckpoint: (projectId: string, runId: string, paths: string[], removeUntracked: string[]) => Promise<import('./localAgent/types').LocalAgentCheckpointRestoreResult>
+  listAgentRuntimeNativeCommandRules: (projectId: string) => Promise<{ rules: import('./localAgent/commandRules').LocalAgentCommandRule[]; file: string }>
+  addAgentRuntimeNativeCommandRules: (projectId: string, rules: import('./localAgent/commandRules').LocalAgentCommandRule[]) => Promise<import('./localAgent/commandRules').LocalAgentCommandRule[]>
+  removeAgentRuntimeNativeCommandRule: (projectId: string, pattern: string) => Promise<import('./localAgent/commandRules').LocalAgentCommandRule[]>
+  getAgentRuntimeNativeStoragePaths: (projectId: string, threadId: string | null) => Promise<import('./localAgent/types').LocalAgentStoragePaths>
+  deleteAgentRuntimeNativeThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentDeleteThreadResult>
+  deleteAgentRuntimeNativeRun: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentDeleteRunResult>
+  readAgentRuntimeNativeSubagentTranscript: (filePath: string) => Promise<import('./localAgent/types').LocalAgentSubagentTranscript | null>
+  resolveAgentRuntimeUnknown: (ref: import('./agentRuntime/types').AgentSessionRef, operationId: string) => Promise<void>
+  archiveAgentRuntimeSession: (ref: import('./agentRuntime/types').AgentSessionRef, archived: boolean) => Promise<void>
+  renameAgentRuntimeSession: (ref: import('./agentRuntime/types').AgentSessionRef, title: string) => Promise<void>
+  setAgentRuntimeMode: (ref: import('./agentRuntime/types').AgentSessionRef, modeId: string) => Promise<void>
+  setAgentRuntimeModel: (ref: import('./agentRuntime/types').AgentSessionRef, modelId: string) => Promise<void>
+  setAgentRuntimeConfigOption: (ref: import('./agentRuntime/types').AgentSessionRef, optionId: string, value: unknown) => Promise<void>
+  authenticateAgentRuntime: (agentId: string, projectId: string | null, methodId: string) => Promise<import('./agentRuntime/types').AgentAuthResult>
+  respondAgentRuntimeElicitation: (input: import('./agentRuntime/runtimeApi').AgentRuntimeElicitationResponse) => Promise<unknown>
+  getAgentRuntimeDebug: (query: import('./agentRuntime/runtimeApi').AgentRuntimeDebugQuery) => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeDebugSnapshot>
+}
+
 export interface LocalAgentElectronApi {
   getLocalAgentConfig: () => Promise<import('./localAgent/types').LocalAgentConfig>
   saveLocalAgentConfig: (config: import('./localAgent/types').LocalAgentConfig) => Promise<import('./localAgent/types').LocalAgentConfig>
   importLocalAgentModels: (source: import('./localAgent/types').LocalAgentImportSource) => Promise<import('./localAgent/types').LocalAgentImportResult>
-  listLocalAgentRuns: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentRunSummary[]>
-  getLocalAgentThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentRunDetail[]>
-  renameLocalAgentThread: (projectId: string, threadId: string, title: string) => Promise<{ ok: boolean; error?: string }>
-  /** 已归档会话：侧栏过滤与设置页「归档对话」共用同一份索引。 */
-  listLocalAgentArchivedThreads: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentArchivedThread[]>
-  /** 归档 / 恢复会话：只改归档索引，不动会话正文。 */
-  setLocalAgentThreadArchived: (projectId: string, threadId: string, archived: boolean) => Promise<{ ok: boolean; error?: string }>
-  /** 删除会话：不可逆，运行中/排队中的会话会被拒绝。 */
-  deleteLocalAgentThread: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentDeleteThreadResult>
-  /** 删除单轮运行：删到最后一轮时连会话一起删。 */
-  deleteLocalAgentRun: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentDeleteRunResult>
-  getLocalAgentRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentRunContextView>
-  getLocalAgentStoragePaths: (projectId: string, threadId: string | null) => Promise<import('./localAgent/types').LocalAgentStoragePaths>
   getLocalAgentStorageInfo: () => Promise<import('./localAgent/types').LocalAgentStorageInfo>
   relocateLocalAgentStorage: () => Promise<import('./localAgent/types').LocalAgentStorageRelocationResult>
   clearLocalAgentLegacyStorage: () => Promise<import('./localAgent/types').LocalAgentStorageCleanupResult>
   getLocalAgentStorageUsage: () => Promise<import('./localAgent/types').LocalAgentStorageUsage>
   compactLocalAgentStorage: () => Promise<import('./localAgent/types').LocalAgentStorageCompactResult>
-  getLocalAgentThreadPromptStatus: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentThreadPromptStatus>
-  readLocalAgentSubagentTranscript: (filePath: string) => Promise<import('./localAgent/types').LocalAgentSubagentTranscript | null>
-  startLocalAgentRun: (request: import('./localAgent/types').LocalAgentStartRunRequest) => Promise<import('./localAgent/types').LocalAgentStartRunResult>
-  cancelLocalAgentRun: (projectId: string, runId: string) => Promise<boolean>
-  steerLocalAgentRun: (projectId: string, runId: string, input: import('./localAgent/types').LocalAgentSteerInput) => Promise<import('./localAgent/types').LocalAgentSteerResult>
-  listLocalAgentQueued: (projectId: string) => Promise<string[]>
-  removeLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
-  promoteLocalAgentQueued: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
-  /** 窗口把「待发送队列」快照报给主进程：只用于展示与下发手机，不参与调度。 */
-  reportLocalAgentPendingSendQueue: (snapshot: import('./localAgent/types').LocalAgentPendingSendSnapshot) => Promise<boolean>
-  /** 项目级命令免问规则：`{ rules, file }`，file 是项目内相对路径（界面展示）。 */
-  listLocalAgentCommandRules: (projectId: string) => Promise<{ rules: import('./localAgent/commandRules').LocalAgentCommandRule[]; file: string }>
-  /** 保存「以后不再询问」规则；返回保存后的完整列表。 */
-  addLocalAgentCommandRules: (projectId: string, rules: import('./localAgent/commandRules').LocalAgentCommandRule[]) => Promise<import('./localAgent/commandRules').LocalAgentCommandRule[]>
-  removeLocalAgentCommandRule: (projectId: string, pattern: string) => Promise<import('./localAgent/commandRules').LocalAgentCommandRule[]>
-  compressLocalAgentContext: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentCompressResult>
-  undoLocalAgentRun: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentUndoResult>
-  getLocalAgentChangeDiff: (projectId: string, firstRunId: string, firstSeq: number, lastRunId: string, lastSeq: number) => Promise<import('./localAgent/types').LocalAgentChangeDiffResult>
-  previewLocalAgentCheckpoint: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentCheckpointPreview>
-  restoreLocalAgentCheckpoint: (projectId: string, runId: string, paths: string[], removeUntracked: string[]) => Promise<import('./localAgent/types').LocalAgentCheckpointRestoreResult>
 }
 
 export interface ApprovalElectronApi {
@@ -793,7 +801,8 @@ export interface SubscriptionElectronApi {
   onAiCommitOutput: ElectronApiSubscription<ProcessOutputEvent>
   onAiCommitStatus: ElectronApiSubscription<AiCommitStatusEvent>
   onAgentHookEvent: ElectronApiSubscription<AgentHookEnvelope>
-  onLocalAgentEvent: ElectronApiSubscription<import('./localAgent/types').LocalAgentRunEvent>
+  /** Agent Runtime 广播：快照 / 带 seq 的事件 / 会话元信息 / native 瞬时信号 / 认证结果。 */
+  onAgentRuntimeEvent: ElectronApiSubscription<import('./agentRuntime/runtimeApi').AgentRuntimeBroadcast>
   onBrowserAgentStatus: ElectronApiSubscription<import('./browserAgent/types').LocalAgentBrowserStatus>
   onBrowserPanelState: ElectronApiSubscription<BrowserPanelViewState>
   /** Agent 在某个标签上操作：renderer 的「聚焦」模式据此把面板切到该标签。 */
@@ -843,6 +852,7 @@ export type ElectronApi = CoreElectronApi &
   AgentLogsElectronApi &
   AiConnectionElectronApi &
   LocalAgentElectronApi &
+  AgentRuntimeElectronApi &
   BrowserAgentElectronApi &
   BrowserPanelElectronApi &
   ApprovalElectronApi &

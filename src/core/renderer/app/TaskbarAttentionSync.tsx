@@ -2,20 +2,15 @@ import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useI18n } from '../i18n'
 import { isDemoApproval } from '../lib/agentDemo'
+import { agentThreadKey } from '../lib/agentThreadKeys'
 import { useAppStore } from '../stores/appStore'
-import { localAgentThreadKey } from '../stores/appStore.localAgentSlice'
+import { activeAgentRuntimeThreadKey } from '../stores/appStore.agentRuntimeSlice'
 
 function isAgentPath(pathname: string): boolean {
   return pathname === '/agents' || /^\/project\/[^/]+\/agent\/?$/.test(pathname)
 }
 
-/** 完成任务只认需要人回来看的终态；用户主动取消/撤销不提醒。 */
-function countsAsCompleted(status: string): boolean {
-  return status === 'success' || status === 'failed' || status === 'stalled'
-}
-
 const BADGE_SIZE = 64
-
 /** Windows 任务栏 overlay 是 16px 小图，数字要尽量粗、对比要稳。 */
 function drawBadge(count: number): string | null {
   const canvas = document.createElement('canvas')
@@ -56,7 +51,7 @@ export function TaskbarAttentionSync() {
   const { t } = useI18n()
   const location = useLocation()
   const approvalRequests = useAppStore((s) => s.approvalRequests)
-  const viewedThreadKey = useAppStore((s) => s.localAgentThreadKey)
+  const viewedThreadKey = useAppStore(activeAgentRuntimeThreadKey)
   const unreadByThread = useAppStore((s) => s.agentUnreadRunsByThread)
   const markAgentRunUnread = useAppStore((s) => s.markAgentRunUnread)
   const clearAgentUnreadThread = useAppStore((s) => s.clearAgentUnreadThread)
@@ -69,13 +64,18 @@ export function TaskbarAttentionSync() {
   markRef.current = markAgentRunUnread
 
   useEffect(() => {
-    return window.electronAPI.onLocalAgentEvent((event) => {
-      if (event.kind !== 'status' || !countsAsCompleted(event.status)) return
-      const threadKey = localAgentThreadKey(event.projectId, event.threadId ?? event.runId)
+    return window.electronAPI.onAgentRuntimeEvent((payload) => {
+      // 本机 Agent 的轮次终态：成功/失败才提醒（取消、撤销不打扰）。
+      if (payload.kind !== 'event' || payload.sessionRef.agentId !== 'native') return
+      if (payload.event.type !== 'turn-updated') return
+      const turn = payload.event.turn
+      if (turn.status !== 'completed' && turn.status !== 'failed') return
+      const threadKey = agentThreadKey(payload.sessionRef.projectId ?? '', payload.sessionRef.sessionId)
       // 正在看（页面命中 + 窗口在前台）就不打扰；其它会话、后台运行都累计未读。
       const onScreen = isAgentPath(pathnameRef.current) && viewedThreadKeyRef.current === threadKey && document.visibilityState === 'visible' && document.hasFocus()
       if (onScreen) return
-      markRef.current(threadKey, event.runId)
+      // 同一次终态重复广播用 finish 时间收敛成一条；同一会话的不同轮次仍分别累计。
+      markRef.current(threadKey, `${payload.sessionRef.sessionId}:${turn.finishedAt}`)
     })
   }, [])
 

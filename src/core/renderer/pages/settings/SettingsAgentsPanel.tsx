@@ -1,12 +1,13 @@
-import { Bot, ChevronDown, KeyRound, type LucideIcon, Terminal } from 'lucide-react'
+import { Bot, Boxes, ChevronDown, KeyRound, type LucideIcon } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import type { AiEnvironmentConfig, AiExecutionMode, Capability, ClaudeRuntimeProfile } from '../../../shared/types'
 import { useI18n } from '../../i18n'
 import { SettingsAgentInstallCommandsPanel } from './SettingsAgentInstallCommandsPanel'
 import { SettingsAiRuntimePanel } from './SettingsAiRuntimePanel'
 import { SettingsCodexPanel } from './SettingsCodexPanel'
+import { SettingsRuntimeAgentsPanel } from './SettingsRuntimeAgentsPanel'
 
-type AgentsSection = 'claude' | 'codex'
+type AgentsSection = 'claude' | 'codex' | 'acp'
 
 type SettingsAgentsPanelProps = {
   capability: Capability | null
@@ -67,6 +68,10 @@ function SettingsAgentsPanel({ capability, mode, aiEnvironment, profiles, active
 
       <CompactSection open={openSection === 'codex'} onToggle={() => setOpenSection((current) => (current === 'codex' ? null : 'codex'))} icon={KeyRound} title={t('settings.agents.tabs.codex')} description={t('settings.agents.codexSummary')}>
         <SettingsCodexPanel capability={capability} embedded />
+      </CompactSection>
+
+      <CompactSection open={openSection === 'acp'} onToggle={() => setOpenSection((current) => (current === 'acp' ? null : 'acp'))} icon={Boxes} title={t('settings.agents.acp.title')} description={t('settings.agents.acp.summary')}>
+        <SettingsRuntimeAgentsPanel />
       </CompactSection>
 
       <div className="[&>section]:rounded-[24px]">

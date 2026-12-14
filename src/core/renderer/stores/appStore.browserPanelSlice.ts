@@ -1,7 +1,7 @@
 import type { StateCreator } from 'zustand'
 import { BROWSER_PANEL_ANNOTATIONS_PER_TAB_MAX, type BrowserPanelAnnotation } from '../../shared/browserPanel/annotation'
 import type { BrowserPanelViewState } from '../../shared/browserPanel/types'
-import { isLocalAgentRunBusy } from '../../shared/localAgent/threads'
+import { isAgentThreadBusy } from '../lib/agentRuntimeState'
 import {
   BROWSER_PANEL_MAX_TABS,
   type BrowserPanelGeometry,
@@ -265,7 +265,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     state.setActiveBrowserPanelTab(tabId)
     // 只有「看正在干活的会话」才自动取回；空闲时手动聚焦打开的窗由用户自己关。
     const threadId = tab.threadId ?? null
-    const busy = threadId ? state.localAgentRuns.some((run) => (run.threadId ?? run.id) === threadId && isLocalAgentRunBusy(run.status)) : false
+    const busy = threadId ? isAgentThreadBusy(state.agentRuntimeSessions, threadId) : false
     set({ browserPanelCardAgentThreadId: busy ? threadId : null })
     const chromeHeight = options?.chromeHeight
     void window.electronAPI?.openBrowserPanelCard({ pinned: false, tabId, ...(chromeHeight && chromeHeight > 0 ? { chromeHeight } : {}) }).catch(() => undefined)

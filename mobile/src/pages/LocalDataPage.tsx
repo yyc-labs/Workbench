@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeftIcon, DatabaseIcon, FolderIcon, TrashIcon } from '../components/icons'
+import { ArrowLeftIcon, DatabaseIcon, FolderIcon } from '../components/icons'
 import { Sheet } from '../components/Sheet'
-import { formatBytes, formatRelative } from '../lib/format'
+import { formatBytes } from '../lib/format'
 import type { FileCacheStats } from '../services/local-store/types'
 import { getLocalStoreInstance, useAppStore } from '../state/appStore'
 
 export function LocalDataPage() {
   const navigate = useNavigate()
   const stats = useAppStore((state) => state.stats)
-  const threads = useAppStore((state) => state.threads)
   const cacheBusy = useAppStore((state) => state.cacheBusy)
   const actions = useAppStore((state) => state.actions)
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -73,10 +72,6 @@ export function LocalDataPage() {
               <b>{formatBytes(stats.shmBytes)}</b>
               <span>-shm</span>
             </div>
-            <div>
-              <b>{threads.length}</b>
-              <span>缓存会话</span>
-            </div>
           </div>
           <button type="button" className="btn btn-quiet" style={{ marginTop: 12 }} disabled={cacheBusy} onClick={() => void actions.compactCache()}>
             {cacheBusy ? '正在压缩…' : '压缩存储'}
@@ -128,26 +123,6 @@ export function LocalDataPage() {
           </button>
         </div>
         <p className="tiny-note">只清手机上的文件列表与预览内容，电脑上的文件不受影响；下次打开会重新拉取。</p>
-
-        <div className="section-label" style={{ marginTop: 16 }}>
-          <span className="sec-dot" />
-          按会话清理
-        </div>
-        <div className="card list" style={{ marginTop: 8 }}>
-          {threads.length === 0 ? <div className="empty">还没有缓存任何会话。</div> : null}
-          {threads.map((thread) => (
-            <div key={`${thread.projectId}-${thread.id}`} className="thread" style={{ cursor: 'default' }}>
-              <div className="thread-main">
-                <div className="thread-title">{thread.title || '未命名会话'}</div>
-                <div className="thread-sub">{formatRelative(thread.updatedAt)}</div>
-              </div>
-              <button type="button" className="icon-btn" aria-label="清理缓存" onClick={() => void actions.clearThreadCache(thread.projectId, thread.id)}>
-                <TrashIcon size={14} />
-              </button>
-            </div>
-          ))}
-        </div>
-        <p className="tiny-note">清理会同时失效同步游标；下次进入会话会从电脑重新拉取完整历史。</p>
 
         <button type="button" className="danger-row" style={{ marginTop: 16 }} onClick={() => setConfirmOpen(true)}>
           清空全部本地数据

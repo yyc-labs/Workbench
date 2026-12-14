@@ -4,6 +4,8 @@
  */
 const PROJECT_THREAD_KEY_PREFIX = 'app:agent-current-thread:'
 const GLOBAL_THREAD_STORAGE_KEY = 'app:agents-current-thread'
+/** 新建对话时上次显式选择的 Agent：'native' 或 ACP agentId。 */
+const PICKED_AGENT_STORAGE_KEY = 'app:agents-picked-agent'
 
 export type StoredAgentThread = { projectId: string; threadId: string }
 
@@ -67,4 +69,14 @@ export function writeStoredGlobalThread(thread: StoredAgentThread): void {
 
 export function clearStoredGlobalThread(): void {
   removeString(GLOBAL_THREAD_STORAGE_KEY)
+}
+
+/** 新建对话默认目标：用户上次显式选择的 Agent。 */
+export function readStoredPickedAgent(): string | null {
+  return readString(PICKED_AGENT_STORAGE_KEY)
+}
+
+export function writeStoredPickedAgent(agentId: string | null): void {
+  if (agentId) writeString(PICKED_AGENT_STORAGE_KEY, agentId)
+  else removeString(PICKED_AGENT_STORAGE_KEY)
 }

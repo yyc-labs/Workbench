@@ -24,7 +24,7 @@ function useSubagentTranscript(path: string, active: boolean) {
     setLoading(true)
     const read = () => {
       window.electronAPI
-        .readLocalAgentSubagentTranscript(path)
+        .readAgentRuntimeNativeSubagentTranscript(path)
         .then((value) => {
           if (cancelled) return
           setTranscript(value)

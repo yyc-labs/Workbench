@@ -94,8 +94,6 @@ export interface LocalAgentServiceDependencies {
   getLocale: () => LocalAgentLocale
   /** 停用内置 Agent 时回收 worker 之外的驻留资源（内置浏览器由装配层关闭）。 */
   releaseBackgroundResources?: () => void
-  /** 会话/单轮被删除后通知装配层（远程网关据此广播 thread.deleted / run.deleted）。 */
-  onThreadDeleted?: (projectId: string, threadId: string, runId?: string) => void
 }
 
 export type LocalAgentService = ReturnType<typeof createLocalAgentService>
@@ -859,7 +857,6 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     try {
       const deleted = await repository.deleteThread(projectId, threadId)
       if (!deleted) return { ok: false, error: 'thread-not-found' }
-      dependencies.onThreadDeleted?.(projectId, threadId)
       return { ok: true }
     } catch (error) {
       return { ok: false, error: errorMessage(error) }
@@ -883,10 +880,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       if (!deleted) return { ok: false, error: 'run-not-found' }
       if (deleted.remainingRuns === 0) {
         await repository.deleteThread(projectId, deleted.threadId)
-        dependencies.onThreadDeleted?.(projectId, deleted.threadId)
         return { ok: true, threadId: deleted.threadId, threadDeleted: true }
       }
-      dependencies.onThreadDeleted?.(projectId, deleted.threadId, runId)
       return { ok: true, threadId: deleted.threadId, threadDeleted: false }
     } catch (error) {
       return { ok: false, error: errorMessage(error) }

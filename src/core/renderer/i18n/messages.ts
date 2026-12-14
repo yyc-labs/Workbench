@@ -1,6 +1,7 @@
 import { APP_DISPLAY_NAME } from '../../shared/appName'
 import type { AppLocale } from '../../shared/types'
 import { agentHistoryMessages } from './messages/agentHistory'
+import { agentRuntimeMessages } from './messages/agentRuntime'
 import { aiAndRuntimeMessages } from './messages/aiAndRuntime'
 import { codeMessages } from './messages/code'
 import { commonMessages } from './messages/common'
@@ -66,6 +67,7 @@ function mergeLocaleMessages(locale: ResolvedLocale) {
     { terminalCollection: terminalCollectionMessages[locale].terminalCollection },
     { agentHistory: agentHistoryMessages[locale].agentHistory },
     { localAgent: localAgentMessages[locale].localAgent },
+    { agentRuntime: agentRuntimeMessages[locale].agentRuntime },
     { remoteAccess: remoteAccessMessages[locale].remoteAccess },
   )
 }

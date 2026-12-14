@@ -47,7 +47,7 @@ const NOOP_SET_IS_EXPLORER_OPEN = () => undefined
  * 完整右键动作（复制/zip/终端/脚本/按名搜索/定位）；预览同样复用代码页查看器，各类型自带工具按钮。
  * 白底栏 + 卡片承载，树常驻挂载，预览态只隐藏不卸载。
  *
- * memo 是必需的：对话流式每帧都会换掉 localAgentThreadTurns 引用并重渲染 AgentWorkspacePage，
+ * memo 是必需的：对话流式每帧都会换掉统一快照的 turns 引用并重渲染 AgentWorkspacePage，
  * 本栏数据全来自文件树 hook、与流式内容无关，不拦一层就会每帧重建 arborist 可见节点、
  * 重渲染全部行与行内 Tooltip，鼠标悬停的行 hover 高亮被反复打断（行高亮闪烁）。
  */

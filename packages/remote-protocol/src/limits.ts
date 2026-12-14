@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = 1 as const
+export const PROTOCOL_VERSION = 2 as const
 
 /** 单帧上限；附件不走远程通道。 */
 export const MAX_FRAME_BYTES = 64 * 1024

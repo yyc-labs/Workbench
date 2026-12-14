@@ -31,7 +31,7 @@ import {
   normalizeLocalAgentRetryConfig,
 } from '../../../../shared/localAgent/types'
 import { capabilityGroupKey, capabilityGroupToolSurface, resolveCapabilityGroup } from '../capability-group'
-import { resolveProjectShellTarget } from '../command-runner'
+import { resolveProjectShellTarget } from '../../host-path'
 import type { LocalAgentDiagnosticEntry } from '../diagnostics'
 import { LlmRequestError } from '../llm-client'
 import { sha256Text } from '../path-utils'
@@ -698,7 +698,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
           maxFileWriteBytes: request.maxFileWriteBytes,
           getCommandPolicy: () => run.policy,
           getRetryConfig: () => run.retry,
-          onRetry: (notice) => emit({ kind: 'retry', projectId, runId, ...notice }),
+          onRetry: (notice) => emit({ kind: 'retry', projectId, runId, threadId: run.summary.threadId ?? runId, ...notice }),
           onReasoningReplayDowngrade,
           exclusions: request.exclusions,
           tools: childTools.definitions,
@@ -846,7 +846,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         maxFileWriteBytes: request.maxFileWriteBytes,
         getCommandPolicy: () => run.policy,
         getRetryConfig: () => run.retry,
-        onRetry: (notice) => emit({ kind: 'retry', projectId, runId, ...notice }),
+        onRetry: (notice) => emit({ kind: 'retry', projectId, runId, threadId: run.summary.threadId ?? runId, ...notice }),
         onReasoningReplayDowngrade,
         exclusions: request.exclusions,
         tools,

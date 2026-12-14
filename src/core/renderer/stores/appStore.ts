@@ -2,6 +2,8 @@ import { createWithEqualityFn } from 'zustand/traditional'
 import { defaultAiRuntimeProfileIdForCli, defaultAiRuntimeProfiles } from '../../shared/aiRuntimeProfiles'
 import { PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS } from '../../shared/projectDocLinks'
 import { createAgentDemoSlice } from './appStore.agentDemoSlice'
+import { createAgentRuntimeSlice } from './appStore.agentRuntimeSlice'
+import { createAgentSendQueueSlice } from './appStore.agentSendQueueSlice'
 import { createApprovalSlice } from './appStore.approvalSlice'
 import { createAttentionSlice } from './appStore.attentionSlice'
 import { createBrowserAiActionsSlice } from './appStore.browserAiSlice'
@@ -11,7 +13,7 @@ import { createDocLinkLibraryActionsSlice } from './appStore.docLinkLibrarySlice
 import { createFilePreviewActionsSlice } from './appStore.filePreviewSlice'
 import { bindWorkspaceHydrationSource, initialThemeMode, loadPersistedProcessUrls } from './appStore.helpers'
 import { createInitActionsSlice } from './appStore.initSlice'
-import { createLocalAgentSlice } from './appStore.localAgentSlice'
+import { createLocalAgentConfigSlice } from './appStore.localAgentConfigSlice'
 import { createNavigationSlice } from './appStore.navigationSlice'
 import { createProcessActionsSlice } from './appStore.processSlice'
 import { createQuickActionsSlice } from './appStore.quickActionsSlice'
@@ -79,6 +81,23 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   skillCategories: [],
   selectedSkill: null,
   skillsLoading: false,
+  agentRuntimeAgents: [],
+  agentRuntimeAgentsLoading: false,
+  agentRuntimeSessions: [],
+  agentRuntimeSessionsLoaded: false,
+  agentRuntimeSessionsLoading: false,
+  agentRuntimeSessionsCursor: null,
+  agentRuntimeActiveKey: null,
+  agentRuntimeSnapshots: {},
+  agentRuntimeSnapshotStatus: {},
+  agentRuntimeNativeQueue: {},
+  agentRuntimeLastSeq: {},
+  agentRuntimeCompressProgress: null,
+  agentRuntimeRetryByThread: {},
+  agentRuntimeCommandSuggestions: {},
+  agentRuntimeDebug: null,
+  agentRuntimeDebugLoading: false,
+  agentRuntimeError: null,
 
   ...createInitActionsSlice(...args),
   ...createSettingsActionsSlice(...args),
@@ -93,7 +112,9 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   ...createCodeSnapshotActionsSlice(...args),
   ...createRequirementActionsSlice(...args),
   ...createBrowserAiActionsSlice(...args),
-  ...createLocalAgentSlice(...args),
+  ...createLocalAgentConfigSlice(...args),
+  ...createAgentSendQueueSlice(...args),
+  ...createAgentRuntimeSlice(...args),
   ...createApprovalSlice(...args),
   ...createAttentionSlice(...args),
   ...createAgentDemoSlice(...args),

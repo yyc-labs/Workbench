@@ -1,28 +1,12 @@
 import type { AiProviderPreset } from '../../shared/aiProviderPresets'
 import type { ApprovalEvent, ApprovalRequest } from '../../shared/approval/types'
+import type { AgentNativeQueueItem, AgentRuntimeAgentInfo, AgentRuntimeBroadcast, AgentRuntimeCreateSessionRequest, AgentRuntimeDebugQuery, AgentRuntimeDebugSnapshot, AgentRuntimeElicitationResponse, AgentRuntimeListQuery } from '../../shared/agentRuntime/runtimeApi'
+import type { AgentAuthResult, AgentPromptInput, AgentPromptResult, AgentSessionMeta, AgentSessionRef, AgentThreadSnapshot } from '../../shared/agentRuntime/types'
 import type { BrowserPanelViewState } from '../../shared/browserPanel/types'
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
 import type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from '../../shared/localAgent/commandRules'
-import type {
-  LocalAgentArchivedThread,
-  LocalAgentCompressResult,
-  LocalAgentConfig,
-  LocalAgentDeleteRunResult,
-  LocalAgentDeleteThreadResult,
-  LocalAgentErrorCode,
-  LocalAgentFileAttachment,
-  LocalAgentImageAttachment,
-  LocalAgentImportResult,
-  LocalAgentImportSource,
-  LocalAgentOpenThreadRequest,
-  LocalAgentRunDetail,
-  LocalAgentRunEvent,
-  LocalAgentRunSummary,
-  LocalAgentStartRunRequest,
-  LocalAgentStartRunResult,
-  LocalAgentUndoResult,
-} from '../../shared/localAgent/types'
+import type { LocalAgentCompressResult, LocalAgentConfig, LocalAgentErrorCode, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentImportResult, LocalAgentImportSource, LocalAgentOpenThreadRequest, LocalAgentRunDetail, LocalAgentUndoResult } from '../../shared/localAgent/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from '../../shared/runTasks'
 import type { ShellPoolSlotSnapshot, ShellPoolTranscriptEntry } from '../../shared/shellPool'
 import type { SystemToolId } from '../../shared/systemTools'
@@ -173,10 +157,12 @@ import type { MarkdownDocumentCompatibility, MarkdownDocumentComplexity } from '
 import type { FilePreviewActive, FilePreviewDisplayMode } from './appStore.filePreviewSlice'
 
 /** 手动压缩的流式摘要进度；只用于界面预览。 */
-export type LocalAgentCompressProgress = { projectId: string; threadId: string; content: string }
+export type AgentRuntimeCompressProgress = { projectId: string; threadId: string; content: string }
 
-/** 请求级自动重连的界面状态：收到 retry 事件写入，链路恢复或终态时清除。 */
-export type LocalAgentRetryState = { attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode /** 下一次重试的绝对时间（delayMs=0 时为 null）。 */; until: number | null }
+/** 请求级自动重连的界面状态：收到 retry 信号写入，链路恢复或终态时清除。 */
+export type AgentRuntimeRetryState = { attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode /** 下一次重试的绝对时间（delayMs=0 时为 null）。 */; until: number | null }
+
+export type AgentRuntimeSnapshotStatus = 'loading' | 'ready' | 'error'
 
 declare global {
   interface Window {
@@ -185,7 +171,7 @@ declare global {
 }
 
 /** 输入框里等待发送的消息（运行中默认排队；可单条点「立即发送」注入当前 run）。 */
-export interface LocalAgentQueuedMessage {
+export interface AgentPendingMessage {
   id: string
   projectId: string
   threadId: string
@@ -350,29 +336,36 @@ export interface AppState {
   setBrowserPanelDockFlush: (flush: boolean) => void
   setBrowserPanelRailDockAvailable: (available: boolean) => void
   localAgentConfig: LocalAgentConfig
-  localAgentRuns: LocalAgentRunSummary[]
-  localAgentRunsByProjectId: Record<string, LocalAgentRunSummary[]>
-  /** 已归档会话索引：侧栏隐藏它们，设置页「归档对话」据此展示与恢复。 */
-  localAgentArchivedThreads: LocalAgentArchivedThread[]
-  /** 归档索引是否已拉过（会话恢复要等它落地，否则会短暂复活已归档会话）。 */
-  localAgentArchivedLoaded: boolean
-  localAgentThreadTurns: LocalAgentRunDetail[]
-  localAgentThreadKey: string | null
-  localAgentBusyProjectId: string | null
-  /** 各项目排队中的 runId（顺序即执行序）；真相在主进程磁盘队列，这里是渲染镜像。 */
-  localAgentQueueByProjectId: Record<string, string[]>
-  /** 手动压缩的流式摘要进度；只用于预览，压缩结束即清空。 */
-  localAgentCompressProgress: LocalAgentCompressProgress | null
-  /** 输入框待发送队列：key = `${projectId}:${threadId}`，每项是一条完整的新消息。 */
-  localAgentPendingMessages: Record<string, LocalAgentQueuedMessage[]>
-  /** 各 run 的自动重连状态（key = runId）；只在运行中短暂存在。 */
-  localAgentRetryByRunId: Record<string, LocalAgentRetryState>
   /** 项目命令免问规则（key = projectId）：与项目内 `.yworkbench/local-agent/command-rules.json` 对齐。 */
   localAgentCommandRules: LocalAgentCommandRule[]
   localAgentCommandRulesFile: string
   localAgentCommandRulesProjectId: string | null
+  /** 输入框待发送队列：key = `${projectId}:${threadId}`，每项是一条完整的新消息。 */
+  agentPendingMessages: Record<string, AgentPendingMessage[]>
+  // ── Agent Runtime（统一会话模型） ──────────────────────────
+  agentRuntimeAgents: AgentRuntimeAgentInfo[]
+  agentRuntimeAgentsLoading: boolean
+  agentRuntimeSessions: AgentSessionMeta[]
+  agentRuntimeSessionsLoaded: boolean
+  agentRuntimeSessionsLoading: boolean
+  agentRuntimeSessionsCursor: string | null
+  /** 当前打开的会话（sessionRefKey）；页面据此选择快照。 */
+  agentRuntimeActiveKey: string | null
+  agentRuntimeSnapshots: Record<string, AgentThreadSnapshot>
+  agentRuntimeSnapshotStatus: Record<string, AgentRuntimeSnapshotStatus>
+  /** native 项目级排队项：实体在 LocalAgentService，按项目缓存。 */
+  agentRuntimeNativeQueue: Record<string, AgentNativeQueueItem[]>
+  /** 已应用事件的最大 seq：断线续传与事件去重的客户端水位。 */
+  agentRuntimeLastSeq: Record<string, number>
+  /** native 手动压缩的流式摘要进度；只用于预览，压缩结束即清空。 */
+  agentRuntimeCompressProgress: AgentRuntimeCompressProgress | null
+  /** native 请求级自动重连状态（key = `${projectId}:${threadId}`）；只在运行中短暂存在。 */
+  agentRuntimeRetryByThread: Record<string, AgentRuntimeRetryState>
   /** 尚未确认的「以后不再询问」候选（key = runId）：run 结束后在对话末尾提示保存。 */
-  localAgentCommandSuggestions: Record<string, LocalAgentCommandSuggestion[]>
+  agentRuntimeCommandSuggestions: Record<string, LocalAgentCommandSuggestion[]>
+  agentRuntimeDebug: AgentRuntimeDebugSnapshot | null
+  agentRuntimeDebugLoading: boolean
+  agentRuntimeError: string | null
   /** 未看过的完成运行：key = `${projectId}:${threadId}`，value = runId 列表（按会话收纳）。 */
   agentUnreadRunsByThread: Record<string, string[]>
   markAgentRunUnread: (threadKey: string, runId: string) => void
@@ -577,36 +570,48 @@ export interface AppState {
   loadLocalAgentConfig: () => Promise<LocalAgentConfig>
   saveLocalAgentConfig: (config: LocalAgentConfig) => Promise<LocalAgentConfig>
   importLocalAgentModels: (source: LocalAgentImportSource) => Promise<LocalAgentImportResult>
-  loadLocalAgentRuns: (projectId?: string) => Promise<LocalAgentRunSummary[]>
-  loadLocalAgentThread: (projectId: string, threadId: string) => Promise<LocalAgentRunDetail[]>
-  renameLocalAgentThread: (projectId: string, threadId: string, title: string) => Promise<{ ok: boolean; error?: string }>
-  loadLocalAgentArchivedThreads: (projectId?: string) => Promise<LocalAgentArchivedThread[]>
-  setLocalAgentThreadArchived: (projectId: string, threadId: string, archived: boolean) => Promise<{ ok: boolean; error?: string }>
-  deleteLocalAgentThread: (projectId: string, threadId: string) => Promise<LocalAgentDeleteThreadResult>
-  deleteLocalAgentRun: (projectId: string, runId: string) => Promise<LocalAgentDeleteRunResult>
-  startLocalAgentRun: (request: LocalAgentStartRunRequest, options?: { loadThread?: boolean }) => Promise<LocalAgentStartRunResult>
-  cancelLocalAgentRun: (projectId: string, runId: string) => Promise<boolean>
-  steerLocalAgentRun: (projectId: string, runId: string, input: import('../../shared/localAgent/types').LocalAgentSteerInput) => Promise<import('../../shared/localAgent/types').LocalAgentSteerResult>
-  refreshLocalAgentQueue: (projectId: string) => Promise<string[]>
-  removeQueuedLocalAgentRun: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
-  promoteQueuedLocalAgentRun: (projectId: string, runId: string) => Promise<{ ok: boolean; reason?: string }>
-  compressLocalAgentContext: (projectId: string, threadId: string) => Promise<LocalAgentCompressResult>
-  undoLocalAgentRun: (projectId: string, runId: string) => Promise<LocalAgentUndoResult>
-  applyLocalAgentEvent: (event: LocalAgentRunEvent) => void
-  enqueueLocalAgentMessage: (message: LocalAgentQueuedMessage) => void
+  loadAgentRuntimeAgents: (force?: boolean) => Promise<AgentRuntimeAgentInfo[]>
+  loadAgentRuntimeSessions: (query?: Partial<AgentRuntimeListQuery> & { append?: boolean }) => Promise<void>
+  loadAgentRuntimeRemoteSessions: (agentId: string, projectId: string | null) => Promise<void>
+  openAgentRuntimeSession: (ref: AgentSessionRef) => Promise<void>
+  refreshAgentRuntimeSession: (ref: AgentSessionRef) => Promise<void>
+  closeAgentRuntimeSession: () => void
+  createAgentRuntimeSession: (input: AgentRuntimeCreateSessionRequest) => Promise<AgentThreadSnapshot>
+  /** 预热 ACP 连接：只建立/复用进程，不建会话、不加载历史。 */
+  warmAgentRuntimeConnection: (agentId: string, projectId: string | null) => Promise<boolean>
+  /** operationId 缺省时由 store 生成。 */
+  sendAgentRuntimePrompt: (ref: AgentSessionRef, input: Omit<AgentPromptInput, 'operationId'> & { operationId?: string }) => Promise<AgentPromptResult>
+  cancelAgentRuntimeTurn: (ref: AgentSessionRef) => Promise<void>
+  removeAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string) => Promise<boolean>
+  promoteAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string) => Promise<boolean>
+  loadAgentRuntimeNativeQueue: (projectId: string) => Promise<AgentNativeQueueItem[]>
+  resolveAgentRuntimeUnknown: (ref: AgentSessionRef, operationId: string) => Promise<void>
+  archiveAgentRuntimeSession: (ref: AgentSessionRef, archived: boolean) => Promise<{ ok: boolean; error?: string }>
+  renameAgentRuntimeSession: (ref: AgentSessionRef, title: string) => Promise<{ ok: boolean; error?: string }>
+  /** native 专属：撤销一轮（成功后统一快照由主进程重读并广播）。 */
+  undoAgentRuntimeNativeRun: (projectId: string, threadId: string, runId: string) => Promise<LocalAgentUndoResult>
+  /** native 专属：压缩会话上下文（成功后统一快照由主进程重读并广播）。 */
+  compressAgentRuntimeNativeContext: (projectId: string, threadId: string) => Promise<LocalAgentCompressResult>
+  setAgentRuntimeMode: (ref: AgentSessionRef, modeId: string) => Promise<void>
+  setAgentRuntimeModel: (ref: AgentSessionRef, modelId: string) => Promise<void>
+  setAgentRuntimeConfigOption: (ref: AgentSessionRef, optionId: string, value: unknown) => Promise<void>
+  authenticateAgentRuntime: (agentId: string, projectId: string | null, methodId: string) => Promise<AgentAuthResult>
+  respondAgentRuntimeElicitation: (input: AgentRuntimeElicitationResponse) => Promise<void>
+  loadAgentRuntimeDebug: (query?: AgentRuntimeDebugQuery) => Promise<void>
+  applyAgentRuntimeBroadcast: (payload: AgentRuntimeBroadcast) => void
+  enqueueAgentPendingMessage: (message: AgentPendingMessage) => void
   /** 放回队首（自动派发失败时恢复原顺序）。 */
-  prependLocalAgentMessage: (message: LocalAgentQueuedMessage) => void
+  prependAgentPendingMessage: (message: AgentPendingMessage) => void
   /** 拖动排序：把 fromId 移到 toId 所在位置。 */
-  moveLocalAgentQueuedMessage: (key: string, fromId: string, toId: string) => void
-  removeLocalAgentQueuedMessage: (key: string, id: string) => void
+  moveAgentPendingMessage: (key: string, fromId: string, toId: string) => void
+  removeAgentPendingMessage: (key: string, id: string) => void
   /** 原子地取走队首：自动派发与手动操作共用，避免重复发送。 */
-  takeLocalAgentQueuedMessage: (key: string) => LocalAgentQueuedMessage | null
-  updateLocalAgentQueuedMessage: (key: string, id: string, patch: Partial<LocalAgentQueuedMessage>) => void
-  clearLocalAgentThread: () => void
+  takeAgentPendingMessage: (key: string) => AgentPendingMessage | null
+  updateAgentPendingMessage: (key: string, id: string, patch: Partial<AgentPendingMessage>) => void
   loadLocalAgentCommandRules: (projectId: string) => Promise<LocalAgentCommandRule[]>
   addLocalAgentCommandRules: (projectId: string, rules: LocalAgentCommandRule[]) => Promise<LocalAgentCommandRule[]>
   removeLocalAgentCommandRule: (projectId: string, pattern: string) => Promise<LocalAgentCommandRule[]>
-  dismissLocalAgentCommandSuggestions: (runId: string) => void
+  dismissAgentRuntimeCommandSuggestions: (runId: string) => void
   loadApprovals: () => Promise<ApprovalRequest[]>
   respondApproval: (id: string, approved: boolean, remember?: boolean, answers?: string[][], supplement?: string) => Promise<boolean>
   applyApprovalEvent: (event: ApprovalEvent) => void

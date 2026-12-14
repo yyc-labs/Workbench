@@ -31,7 +31,7 @@ export function AgentCheckpointRestoreDialog({ open, projectId, runId, onClose, 
     setLoading(true)
     setPreview(null)
     setResultNote(null)
-    void window.electronAPI.previewLocalAgentCheckpoint(projectId, runId).then((value) => {
+    void window.electronAPI.previewAgentRuntimeNativeCheckpoint(projectId, runId).then((value) => {
       setPreview(value)
       // 默认全选可恢复文件；用户手改过的文件默认不选，避免顺手覆盖。
       setSelected(new Set(value.ok ? value.files.filter((file) => !file.userModifiedAfterRun).map((file) => file.path) : []))
@@ -53,7 +53,7 @@ export function AgentCheckpointRestoreDialog({ open, projectId, runId, onClose, 
     if (!canRestore) return
     setBusy(true)
     try {
-      const result = await window.electronAPI.restoreLocalAgentCheckpoint(projectId, runId, [...selected], [...selectedUntracked])
+      const result = await window.electronAPI.restoreAgentRuntimeNativeCheckpoint(projectId, runId, [...selected], [...selectedUntracked])
       setResultNote(t(result.ok ? 'localAgent.checkpoint.restoreDone' : 'localAgent.checkpoint.restorePartial', { restored: String(result.restored.length + result.removed.length), skipped: String(result.skipped.length) }))
       if (result.ok) onRestored()
       else void onRestored()

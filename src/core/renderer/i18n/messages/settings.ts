@@ -201,7 +201,7 @@ export const settingsMessages = {
       agents: {
         kicker: 'Agents / Models',
         title: 'Agents / Models',
-        description: 'Manage Claude and Codex model/runtime configuration without mixing in gateway traffic or diagnostics.',
+        description: 'Manage Claude, Codex and ACP agent configuration without mixing in gateway traffic or diagnostics.',
         tabs: {
           claude: 'Claude',
           codex: 'Codex',
@@ -221,6 +221,22 @@ export const settingsMessages = {
           codexTitle: 'Codex',
           codexDescription: 'Launch with `codex` after installation.',
           note: 'This page only provides copyable commands and does not execute installation inside the app.',
+        },
+        acp: {
+          title: 'ACP Agents',
+          summary: 'Sign-in for external ACP agents, managed per project.',
+          description: 'Sign in to Qoder CN, CodeBuddy and other ACP agents here. The conversation composer only selects which agent to use.',
+          project: 'Sign-in project',
+          projectHint: 'Sign-in and the agent process use this project path. Switch projects to sign in separately.',
+          refresh: 'Refresh',
+          traffic: 'Traffic',
+          unavailable: 'Unavailable',
+          noMethods: 'No sign-in method declared',
+          signIn: 'Sign in',
+          signedIn: 'Signed in',
+          signInFailed: 'Sign-in failed',
+          noProjects: 'Add a project first.',
+          empty: 'No ACP agent detected.',
         },
       },
       aiGateway: {
@@ -1496,7 +1512,7 @@ export const settingsMessages = {
       agents: {
         kicker: 'Agent 与模型',
         title: 'Agent 与模型',
-        description: '这里只管理 Claude 和 Codex 的模型与运行时配置，不再混入网关流量和排障日志。',
+        description: '这里管理 Claude、Codex 与 ACP Agent 的配置，不再混入网关流量和排障日志。',
         tabs: {
           claude: 'Claude',
           codex: 'Codex',
@@ -1516,6 +1532,22 @@ export const settingsMessages = {
           codexTitle: 'Codex',
           codexDescription: '安装后可直接通过 `codex` 命令启动。',
           note: '这个页面只提供可复制命令，不会在应用内直接执行安装。',
+        },
+        acp: {
+          title: 'ACP Agent 登录',
+          summary: '外部 ACP Agent 的登录管理，按项目生效。',
+          description: '在这里登录 Qoder CN、CodeBuddy 等 ACP Agent；对话页输入框只负责选择使用哪个 Agent。',
+          project: '登录项目',
+          projectHint: '登录与 Agent 进程会使用这个项目路径；换项目需要分别登录。',
+          refresh: '刷新',
+          traffic: '通信记录',
+          unavailable: '不可用',
+          noMethods: '未声明登录方式',
+          signIn: '登录',
+          signedIn: '已登录',
+          signInFailed: '登录失败',
+          noProjects: '请先添加一个项目。',
+          empty: '没有检测到 ACP Agent。',
         },
       },
       aiGateway: {

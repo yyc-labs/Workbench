@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import type { ApprovalRequest } from '../../shared/approval/types'
-import { isLocalAgentRunBusy } from '../../shared/localAgent/threads'
 import { GlobalSidebarGestureHost } from '../components/GlobalSidebarGestureHost'
 import { GlobalTitleTooltipBridge } from '../components/GlobalTitleTooltipBridge'
 import { HistoryGestureStage } from '../components/HistoryGestureStage'
@@ -11,7 +10,6 @@ import { RecentProjectsDrawer, RecentProjectsMetaDialogHost } from '../component
 import { DockerLaunchPromptDialog } from '../components/run-tasks/DockerLaunchPromptDialog'
 import { ToastViewport, toast } from '../components/ui/toast'
 import { readEffectiveTheme } from '../hooks/useEffectiveTheme'
-import { useLocalAgentPendingSendReport } from '../hooks/useLocalAgentPendingSendReport'
 import { useLocalAgentQueuedDispatch } from '../hooks/useLocalAgentQueuedDispatch'
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
@@ -21,6 +19,7 @@ import { openBrowserInAgentRail } from '../lib/browserPanelEvents'
 import { consumeBrowserPanelGesture, getBrowserPanelGuestRect } from '../lib/browserPanelGuestBridge'
 import { matchesBrowserPanelAccelerator } from '../lib/browserPanelModel'
 import { readBrowserCardBounds, readBrowserCardPinned, subscribeBrowserPanelStorage, writeBrowserCardBounds, writeBrowserCardPinned } from '../lib/browserPanelStorage'
+import { isAgentThreadBusy } from '../lib/agentRuntimeState'
 import { dispatchPreviewMouseGesture, type PreviewMouseGestureMessage } from '../lib/previewMouseGesture'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
@@ -28,6 +27,7 @@ import { matchesTerminalCollectionAccelerator } from '../lib/terminalCollectionA
 import { installWheelAxisScroll } from '../lib/wheelAxisScroll'
 import { runtimeManager } from '../runtime/RuntimeManager'
 import { useAppStore } from '../stores/appStore'
+import { activeAgentRuntimeThreadKey, subscribeAgentRuntimeEvents } from '../stores/appStore.agentRuntimeSlice'
 import { GlobalProjectDropListener } from './GlobalProjectDropListener'
 import { RemotePairingToastListener } from './RemotePairingToastListener'
 import { RouteCatalogDialogHost } from './RouteCatalogDialog'
@@ -742,13 +742,12 @@ function BrowserPanelGlobalListener() {
 function BrowserCardAgentAutoReturn() {
   const cardOpen = useAppStore((s) => s.browserPanelCardOpen)
   const threadId = useAppStore((s) => s.browserPanelCardAgentThreadId)
-  const runs = useAppStore((s) => s.localAgentRuns)
+  const sessions = useAppStore((s) => s.agentRuntimeSessions)
   useEffect(() => {
     if (!cardOpen || !threadId) return
-    const busy = runs.some((run) => (run.threadId ?? run.id) === threadId && isLocalAgentRunBusy(run.status))
-    if (busy) return
+    if (isAgentThreadBusy(sessions, threadId)) return
     void window.electronAPI.closeBrowserPanelCard().catch(() => undefined)
-  }, [cardOpen, threadId, runs])
+  }, [cardOpen, threadId, sessions])
   return null
 }
 
@@ -782,12 +781,20 @@ function AppInit() {
   return null
 }
 
-function LocalAgentEventsListener() {
-  const applyLocalAgentEvent = useAppStore((s) => s.applyLocalAgentEvent)
+/**
+ * 统一会话广播的全局入口：页面自己归约 event/snapshot，这里只维护会话目录（角标/卡片判忙）
+ * 与 native 瞬时信号（压缩进度 / 重连 / 命令规则候选）。长会话快照不在这里常驻。
+ */
+function AgentRuntimeBroadcastListener() {
+  const applyBroadcast = useAppStore((s) => s.applyAgentRuntimeBroadcast)
 
-  useEffect(() => {
-    return window.electronAPI.onLocalAgentEvent(applyLocalAgentEvent)
-  }, [applyLocalAgentEvent])
+  useEffect(
+    () =>
+      subscribeAgentRuntimeEvents((payload) => {
+        if (payload.kind === 'session-meta' || payload.kind === 'native-signal') applyBroadcast(payload)
+      }),
+    [applyBroadcast],
+  )
 
   return null
 }
@@ -810,6 +817,9 @@ function isAgentPath(pathname: string): boolean {
 
 function approvalTarget(request: ApprovalRequest): { projectId?: string; threadId?: string } {
   if (isDemoApproval(request)) return {}
+  // 外部 Agent（ACP）的审批只带 sessionRef：按会话 id 打开对应 Agent 页。
+  const sessionRef = request.context?.sessionRef
+  if (sessionRef) return { projectId: sessionRef.projectId ?? undefined, threadId: sessionRef.sessionId }
   return { projectId: request.context?.projectId, threadId: request.context?.threadId }
 }
 
@@ -817,6 +827,8 @@ function approvalTarget(request: ApprovalRequest): { projectId?: string; threadI
 function isApprovalVisible(request: ApprovalRequest, pathname: string, viewedThreadKey: string | null): boolean {
   if (isDemoApproval(request)) return pathname === '/agents'
   if (!isAgentPath(pathname)) return false
+  const sessionRef = request.context?.sessionRef
+  if (sessionRef) return viewedThreadKey === `${sessionRef.projectId ?? ''}:${sessionRef.sessionId}`
   const projectId = request.context?.projectId
   const threadId = request.context?.threadId
   if (!projectId || !threadId) return false
@@ -826,7 +838,7 @@ function isApprovalVisible(request: ApprovalRequest, pathname: string, viewedThr
 function ApprovalEventsListener() {
   const applyApprovalEvent = useAppStore((s) => s.applyApprovalEvent)
   const loadApprovals = useAppStore((s) => s.loadApprovals)
-  const viewedThreadKey = useAppStore((s) => s.localAgentThreadKey)
+  const viewedThreadKey = useAppStore(activeAgentRuntimeThreadKey)
   const { t } = useI18n()
   const location = useLocation()
   const pathnameRef = useRef(location.pathname)
@@ -912,8 +924,6 @@ export function TerminalWindowEffects() {
 
 export function AppGlobalEffects() {
   useLocalAgentQueuedDispatch()
-  // 把本窗口的待发送队列报给主进程：手机端只读展示，不参与调度（docs/design 里有口径）。
-  useLocalAgentPendingSendReport()
   return (
     <>
       <AppInit />
@@ -929,7 +939,7 @@ export function AppGlobalEffects() {
       <DockerLaunchPromptDialog />
       <TranscriptImportListener />
       <RuntimeStateListener />
-      <LocalAgentEventsListener />
+      <AgentRuntimeBroadcastListener />
       <AgentOpenThreadListener />
       <ApprovalEventsListener />
       <RemotePairingToastListener />

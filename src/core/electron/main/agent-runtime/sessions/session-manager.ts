@@ -1,0 +1,659 @@
+/**
+ * 会话编排（docs/reference/agent-runtime-architecture.md §6 / §13.3）。
+ *
+ * 负责：会话元信息、发送/插话/排队、事件先落盘再归约发布、权限与 Elicitation 快照、
+ * 模式/配置切换、归档与标题。协议细节由 SessionBackend（Adapter）提供，
+ * ACP 通知通过 ingestAcpUpdate 映射成统一事件。
+ */
+import type {
+  AgentAuthResult,
+  AgentCapabilityDraft,
+  AgentCapabilitySnapshot,
+  AgentCreateSessionInput,
+  AgentModeInfo,
+  AgentModelInfo,
+  AgentPermissionRequest,
+  AgentPromptInput,
+  AgentQueuedTurn,
+  AgentRuntimeEvent,
+  AgentRuntimeMessage,
+  AgentRuntimeProtocol,
+  AgentSessionMeta,
+  AgentSessionRef,
+  AgentSessionSummary,
+  AgentSteerInput,
+  AgentSteerResult,
+  AgentThreadSnapshot,
+} from '../../../../shared/agentRuntime/types'
+import { sessionRefKey, sessionRefsEqual } from '../../../../shared/agentRuntime/sessionKeys'
+import { mapAcpSessionUpdate, type AcpSessionUpdateLike } from '../../../../shared/agentRuntime/eventMapping'
+import type { SessionEventStore } from '../events/event-store'
+import type { AgentEventBus } from '../events/event-bus'
+import { createEmptyThread, reduceThread, replayThread } from './thread-projection'
+import { AgentTurnScheduler, type ScheduledTurn } from './turn-scheduler'
+import type { PersistedQueueTurn, PersistedSessionQueue, SessionQueueStore } from './queue-store'
+
+export interface SessionBackend {
+  readonly agentId: string
+  readonly connectionId: string
+  readonly projectId: string | null
+  readonly protocol: AgentRuntimeProtocol
+  readonly capabilities: AgentCapabilitySnapshot
+  readonly cwd?: string
+  createSession(input: AgentCreateSessionInput): Promise<AgentSessionRef>
+  loadSession?(sessionId: string): Promise<AgentSessionRef>
+  listSessions?(): Promise<AgentSessionRef[]>
+  /** 历史列表的元信息版（title / updatedAt / cwd），优先于 listSessions 使用。 */
+  listSessionSummaries?(): Promise<AgentSessionSummary[]>
+  sendPrompt(ref: AgentSessionRef, input: AgentPromptInput): Promise<unknown>
+  steer?(ref: AgentSessionRef, input: AgentSteerInput): Promise<AgentSteerResult>
+  /** operationId 是当前轮的 native runId（外部发起、本进程没有 activeRun 记录时用它）。 */
+  cancel(ref: AgentSessionRef, operationId?: string): void
+  fork?(ref: AgentSessionRef): Promise<AgentSessionRef>
+  closeSession?(ref: AgentSessionRef): Promise<void>
+  setMode?(ref: AgentSessionRef, modeId: string): Promise<void>
+  setModel?(ref: AgentSessionRef, modelId: string): Promise<void>
+  setConfigOption?(ref: AgentSessionRef, optionId: string, value: unknown): Promise<void>
+  authenticate?(methodId: string): Promise<AgentAuthResult>
+  /** 已有权威快照（native 的 threads/）：作为 load 基线，再叠加事件 */
+  loadSnapshot?(ref: AgentSessionRef): Promise<AgentThreadSnapshot | null>
+  /** 快照权威来源；缺省按 history.load 推断 */
+  snapshotAuthority?: 'agent' | 'local'
+  /** session/new / load 声明的可选模式；能力未开放时 UI 不渲染切换入口。 */
+  initialModes?(ref: AgentSessionRef): AgentModeInfo[] | undefined
+  /** session/new / load 声明的当前模式；缺省 UI 用清单首项兜底。 */
+  initialMode?(ref: AgentSessionRef): string | undefined
+  /** session/new / load 声明的可选模型与当前模型。 */
+  initialModels?(ref: AgentSessionRef): AgentModelInfo[] | undefined
+  initialModel?(ref: AgentSessionRef): string | undefined
+  /** 会话建立后才能确认的能力（如 modes/configOptions 由 session/new 响应或通知暴露）。 */
+  sessionCapabilities?(ref: AgentSessionRef): AgentCapabilityDraft | undefined
+  close(reason?: string): Promise<void>
+}
+
+export interface AgentSessionManagerOptions {
+  store: SessionEventStore
+  bus: AgentEventBus
+  now?: () => number
+  /** 队列持久化：每次排队状态变化防抖落盘，重启后由 restoreQueues 恢复 */
+  queueStore?: SessionQueueStore
+  /** 快照变化回调：IPC / remote 在这里广播 */
+  onSnapshotChange?: (snapshot: AgentThreadSnapshot) => void
+  onSessionMetaChange?: (meta: AgentSessionMeta) => void
+}
+
+export type SessionSendMode = 'sent' | 'steer' | 'queued'
+
+export interface SessionSendResult {
+  mode: SessionSendMode
+  operationId: string
+  duplicate?: boolean
+}
+
+interface SessionRecord {
+  meta: AgentSessionMeta
+  backend: SessionBackend
+  snapshot: AgentThreadSnapshot
+  stream: { turnSeq: number; assistantMessageId: string; userMessageId: string }
+  activeOperationId: string | null
+}
+
+function nowDefault(): number {
+  return Date.now()
+}
+
+/** 会话级能力补丁：只允许把响应/通知里已确认的项置 true，不覆盖连接级声明。 */
+function applyCapabilityDraft(base: AgentCapabilitySnapshot, draft?: AgentCapabilityDraft): AgentCapabilitySnapshot {
+  if (!draft) return base
+  return {
+    protocol: draft.protocol ?? base.protocol,
+    protocolVersion: draft.protocolVersion ?? base.protocolVersion,
+    actions: { ...base.actions, ...(draft.actions ?? {}) },
+    history: { ...base.history, ...(draft.history ?? {}) },
+    interactions: { ...base.interactions, ...(draft.interactions ?? {}) },
+    subagents: { ...base.subagents, ...(draft.subagents ?? {}) },
+    authentication: { ...base.authentication, ...(draft.authentication ?? {}) },
+  }
+}
+
+export class AgentSessionManager {
+  private readonly options: AgentSessionManagerOptions
+  private readonly now: () => number
+  private readonly records = new Map<string, SessionRecord>()
+  private readonly scheduler = new AgentTurnScheduler()
+  private readonly backends = new Map<string, SessionBackend>()
+  private readonly pendingPrompts = new Map<string, AgentPromptInput>()
+  /** shutdown 后仍有 Turn 在收尾：late emit 直接丢弃，避免往已清空记录里写事件。 */
+  private disposed = false
+
+  constructor(options: AgentSessionManagerOptions) {
+    this.options = options
+    this.now = options.now ?? nowDefault
+  }
+
+  registerBackend(backend: SessionBackend): void {
+    this.backends.set(backend.connectionId, backend)
+  }
+
+  unregisterBackend(connectionId: string): void {
+    this.backends.delete(connectionId)
+  }
+
+  getSnapshot(ref: AgentSessionRef): AgentThreadSnapshot | null {
+    return this.records.get(sessionRefKey(ref))?.snapshot ?? null
+  }
+
+  /** 会话在存储侧被删除后丢掉内存记录，避免快照继续返回已不存在的会话。 */
+  forgetSession(ref: AgentSessionRef): void {
+    this.records.delete(sessionRefKey(ref))
+  }
+
+  getSessionMeta(ref: AgentSessionRef): AgentSessionMeta | null {
+    return this.records.get(sessionRefKey(ref))?.meta ?? null
+  }
+
+  /** 记录当前绑定的 backend：连接被空闲回收后，调用方据此判断是否需要重新 load。 */
+  getBackend(ref: AgentSessionRef): SessionBackend | null {
+    return this.records.get(sessionRefKey(ref))?.backend ?? null
+  }
+
+  listSessions(): AgentSessionMeta[] {
+    return [...this.records.values()].map((record) => record.meta).sort((left, right) => right.updatedAt - left.updatedAt)
+  }
+
+  private recordOf(ref: AgentSessionRef): SessionRecord {
+    const record = this.records.get(sessionRefKey(ref))
+    if (!record) throw new Error(`Unknown agent session: ${ref.sessionId}`)
+    return record
+  }
+
+  private backendFor(ref: AgentSessionRef): SessionBackend {
+    const backend = this.backends.get(ref.connectionId)
+    if (!backend) throw new Error(`No backend registered for connection ${ref.connectionId}`)
+    return backend
+  }
+
+  private createMeta(ref: AgentSessionRef, backend: SessionBackend, title?: string): AgentSessionMeta {
+    const at = this.now()
+    const modes = backend.initialModes?.(ref)
+    const mode = backend.initialMode?.(ref)
+    const models = backend.initialModels?.(ref)
+    const model = backend.initialModel?.(ref)
+    return {
+      ref,
+      title: title ?? '新会话',
+      state: 'active',
+      connection: 'ready',
+      auth: 'unknown',
+      turn: { status: 'idle' },
+      capabilities: applyCapabilityDraft(backend.capabilities, backend.sessionCapabilities?.(ref)),
+      cwd: backend.cwd,
+      createdAt: at,
+      updatedAt: at,
+      children: [],
+      ...(modes?.length ? { availableModes: modes } : {}),
+      ...(mode ? { mode } : {}),
+      ...(models?.length ? { availableModels: models } : {}),
+      ...(model ? { model } : {}),
+    }
+  }
+
+  private ensureRecord(ref: AgentSessionRef, backend: SessionBackend, title?: string): SessionRecord {
+    const key = sessionRefKey(ref)
+    const existing = this.records.get(key)
+    if (existing) return existing
+    const meta = this.createMeta(ref, backend, title)
+    const record: SessionRecord = {
+      meta,
+      backend,
+      snapshot: createEmptyThread(meta),
+      stream: { turnSeq: 0, assistantMessageId: `${ref.sessionId}:assistant:0`, userMessageId: `${ref.sessionId}:user:0` },
+      activeOperationId: null,
+    }
+    this.records.set(key, record)
+    return record
+  }
+
+  async createSession(backend: SessionBackend, input: AgentCreateSessionInput = {}, title?: string): Promise<AgentThreadSnapshot> {
+    this.registerBackend(backend)
+    const ref = await backend.createSession(input)
+    const record = this.ensureRecord(ref, backend, title)
+    // 会话建立期间的回放通知可能已经先登记了记录（标题为默认值）：这里补上调用方标题。
+    if (title && record.meta.title !== title) {
+      const meta = { ...record.meta, title, updatedAt: this.now() }
+      record.meta = meta
+      record.snapshot = { ...record.snapshot, session: { ...record.snapshot.session, title } }
+    }
+    await this.emit(ref, { type: 'session-updated', session: record.meta })
+    return record.snapshot
+  }
+
+  /**
+   * 有 load 能力时由 Agent 回放正文，否则用本地事件日志重建并标注 authority=local。
+   * 重建始终从「快照基线 + 全部事件」重放，避免与内存里的实时快照叠加造成重复。
+   */
+  async loadSession(backend: SessionBackend, sessionId: string, options: { title?: string } = {}): Promise<AgentThreadSnapshot> {
+    this.registerBackend(backend)
+    const ref = backend.loadSession ? await backend.loadSession(sessionId) : { agentId: backend.agentId, connectionId: backend.connectionId, projectId: backend.projectId, sessionId }
+    const record = this.ensureRecord(ref, backend, options.title)
+    record.backend = backend
+    const modes = backend.initialModes?.(ref)
+    const mode = backend.initialMode?.(ref)
+    const models = backend.initialModels?.(ref)
+    const model = backend.initialModel?.(ref)
+    const meta: AgentSessionMeta = {
+      ...record.meta,
+      title: options.title ?? record.meta.title,
+      capabilities: applyCapabilityDraft(backend.capabilities, backend.sessionCapabilities?.(ref)),
+      updatedAt: this.now(),
+      ...(modes?.length ? { availableModes: modes } : {}),
+      ...(mode ? { mode } : {}),
+      ...(models?.length ? { availableModels: models } : {}),
+      ...(model ? { model } : {}),
+    }
+    const read = await this.options.store.read(ref)
+    let snapshot = createEmptyThread(meta)
+    const seeded = backend.loadSnapshot ? await backend.loadSnapshot(ref) : null
+    if (seeded) {
+      snapshot = { ...seeded, session: { ...seeded.session, ...meta } }
+    } else if (read.snapshot) {
+      const restored = read.snapshot as AgentThreadSnapshot
+      if (restored?.session?.ref) snapshot = { ...restored, session: { ...restored.session, ...meta } }
+    }
+    const envelopes = read.events.map((event) => ({ sessionRef: event.sessionRef, event: event.payload as AgentRuntimeEvent }))
+    snapshot = replayThread(snapshot, envelopes)
+    // meta 只补后端侧最新信息（能力/模式/路径）；轮次、归档状态、标题以事件重放为准，
+    // 否则重启后会把「上次运行中/已归档」覆盖回初始值。
+    const session: AgentSessionMeta = {
+      ...snapshot.session,
+      title: options.title ?? snapshot.session.title,
+      capabilities: meta.capabilities,
+      ...(meta.cwd !== undefined ? { cwd: meta.cwd } : {}),
+      ...(meta.mode !== undefined ? { mode: meta.mode } : {}),
+      ...(meta.availableModes?.length ? { availableModes: meta.availableModes } : {}),
+      ...(meta.configOptions?.length ? { configOptions: meta.configOptions } : {}),
+      ...(meta.parent ? { parent: meta.parent } : {}),
+    }
+    snapshot = {
+      ...snapshot,
+      authority: backend.snapshotAuthority ?? (backend.capabilities.history.load ? 'agent' : 'local'),
+      replay: 'live',
+      session,
+    }
+    snapshot = this.applyLiveQueue(ref, snapshot)
+    record.snapshot = snapshot
+    record.meta = snapshot.session
+    // 重启/重开后继续发送：轮次序号接着历史走，别让 user:1 / assistant:1 覆盖旧消息。
+    this.syncTurnSeq(record, ref)
+    this.notifySnapshot(record)
+    return snapshot
+  }
+
+  /**
+   * 重放出的队列与进程内调度器可能不一致（崩溃前最后一次防抖写丢失、取消未落事件）：
+   * 队列以调度器为准；重启后遗留的 running 轮次没有进程承载，改为 interrupted。
+   */
+  private applyLiveQueue(ref: AgentSessionRef, snapshot: AgentThreadSnapshot): AgentThreadSnapshot {
+    const next: AgentThreadSnapshot = { ...snapshot, queue: this.queueSnapshot(ref) }
+    if (next.session.turn.status === 'running' && !this.scheduler.hasRunning(ref)) {
+      return { ...next, session: { ...next.session, turn: { status: 'failed', finishedAt: this.now(), errorCode: 'interrupted', delivery: 'unknown' } } }
+    }
+    return next
+  }
+
+  /** 队列状态变化后落盘；Prompt 正文随条目保存，重启后才能继续排队或被重发。 */
+  private persistQueue(ref: AgentSessionRef): void {
+    const store = this.options.queueStore
+    if (!store) return
+    const turns: PersistedQueueTurn[] = this.scheduler.snapshot(ref).map((turn) => {
+      const prompt = this.pendingPrompts.get(turn.operationId)
+      return { ...turn, ...(prompt ? { prompt } : {}) }
+    })
+    store.save(ref, turns)
+    // 排队状态直接决定崩溃后是否重发：不等待防抖窗口，立即合并写入。
+    void store.flush(ref).catch(() => undefined)
+  }
+
+  /** 启动恢复：queued 继续排队，sending 由调度器降级为 delivery-unknown，禁止自动重发。 */
+  restoreQueues(entries: ReadonlyArray<PersistedSessionQueue>): void {
+    const items: Array<{ sessionRef: AgentSessionRef; turn: AgentQueuedTurn }> = []
+    for (const entry of entries) {
+      for (const turn of entry.turns) {
+        const { prompt, ...queued } = turn
+        if (prompt) this.pendingPrompts.set(turn.operationId, prompt)
+        items.push({ sessionRef: entry.sessionRef, turn: queued })
+      }
+    }
+    this.scheduler.restore(items)
+  }
+
+  private notifySnapshot(record: SessionRecord): void {
+    try {
+      this.options.onSnapshotChange?.(record.snapshot)
+      this.options.onSessionMetaChange?.(record.meta)
+    } catch {
+      /* 消费方异常不能打断归约 */
+    }
+  }
+
+  /** 轮次序号从已有消息 id 的 `<session>:user|assistant:<n>` 后缀续上，避免重开后被 0/1 覆盖。 */
+  private syncTurnSeq(record: SessionRecord, ref: AgentSessionRef): void {
+    let max = record.stream.turnSeq
+    for (const message of record.snapshot.messages) {
+      const match = /:(?:user|assistant):(\d+)$/.exec(message.id)
+      if (match) max = Math.max(max, Number(match[1]))
+    }
+    if (max === record.stream.turnSeq) return
+    record.stream.turnSeq = max
+    record.stream.assistantMessageId = `${ref.sessionId}:assistant:${max}`
+    record.stream.userMessageId = `${ref.sessionId}:user:${max}`
+  }
+
+  private nextTurnStream(ref: AgentSessionRef): SessionRecord['stream'] {
+    const record = this.recordOf(ref)
+    record.stream.turnSeq += 1
+    record.stream.assistantMessageId = `${ref.sessionId}:assistant:${record.stream.turnSeq}`
+    record.stream.userMessageId = `${ref.sessionId}:user:${record.stream.turnSeq}`
+    return record.stream
+  }
+
+  private async emit(ref: AgentSessionRef, event: AgentRuntimeEvent, protocolEventId?: string): Promise<void> {
+    if (this.disposed) return
+    const record = this.recordOf(ref)
+    await this.options.store.append({ sessionRef: ref, source: record.backend.protocol, eventType: event.type, payload: event, protocolEventId })
+    const reduced = reduceThread(record.snapshot, { sessionRef: ref, event })
+    const updatedAt = this.now()
+    const session = { ...reduced.session, updatedAt }
+    record.snapshot = { ...reduced, session }
+    record.meta = session
+    this.notifySnapshot(record)
+  }
+
+  /** 非 ACP Adapter（native 等）把已归一化的事件交给统一落盘与归约。 */
+  async applyEvent(ref: AgentSessionRef, event: AgentRuntimeEvent, protocolEventId?: string): Promise<void> {
+    await this.emit(ref, event, protocolEventId)
+  }
+
+  /** 外部已有会话（如 native thread 首轮落盘后）注册进统一记录。 */
+  registerSession(ref: AgentSessionRef, backend: SessionBackend, options: { title?: string } = {}): AgentThreadSnapshot {
+    this.registerBackend(backend)
+    return this.ensureRecord(ref, backend, options.title).snapshot
+  }
+
+  /** 只生成会话元信息用于列表展示，不建记录、不触发加载（ACP history.list 场景）。 */
+  describeSession(ref: AgentSessionRef, backend: SessionBackend, title?: string): AgentSessionMeta {
+    return this.records.get(sessionRefKey(ref))?.meta ?? this.createMeta(ref, backend, title)
+  }
+
+  /** ACP session/update → 事件；messageId / blockIndex 由会话流分配。 */
+  async ingestAcpUpdate(ref: AgentSessionRef, update: AcpSessionUpdateLike, options: { protocolEventId?: string } = {}): Promise<void> {
+    const record = this.recordOf(ref)
+    const messageId = typeof update.messageId === 'string' ? update.messageId : update.sessionUpdate === 'user_message_chunk' ? record.stream.userMessageId : record.stream.assistantMessageId
+    const blockIndex = typeof update.contentIndex === 'number' ? update.contentIndex : 0
+    const mapping = mapAcpSessionUpdate({ sessionRef: ref, messageId, blockIndex, now: this.now() }, update)
+    // 本轮运行中的 user_message_chunk 只是 Agent 对刚发 prompt 的回显；宿主已落过用户消息，跳过避免重复气泡。
+    const skipLiveUserEcho = update.sessionUpdate === 'user_message_chunk' && record.activeOperationId !== null
+    for (const event of mapping.events) {
+      if (skipLiveUserEcho && event.type === 'message' && event.message.role === 'user') continue
+      await this.emit(ref, event, options.protocolEventId)
+    }
+    for (const passthrough of mapping.passthrough) {
+      await this.options.store.append({ sessionRef: ref, source: record.backend.protocol, eventType: `acp:${passthrough.kind}`, payload: passthrough, protocolEventId: options.protocolEventId })
+    }
+  }
+
+  async ingestPermissionRequest(request: AgentPermissionRequest): Promise<void> {
+    await this.emit(request.sessionRef, { type: 'permission-requested', request })
+  }
+
+  async resolvePermission(sessionRef: AgentSessionRef, requestId: string, approved: boolean): Promise<void> {
+    await this.emit(sessionRef, { type: 'permission-resolved', requestId, approved })
+  }
+
+  async ingestElicitation(request: NonNullable<AgentThreadSnapshot['pendingElicitations']>[number]): Promise<void> {
+    await this.emit(request.sessionRef, { type: 'elicitation-requested', request })
+  }
+
+  async resolveElicitation(sessionRef: AgentSessionRef, requestId: string, cancelled?: boolean): Promise<void> {
+    await this.emit(sessionRef, { type: 'elicitation-resolved', requestId, cancelled })
+  }
+
+  /** 队列快照 + 正文预览：UI 队列卡展示用户输入，而不是内部 operationId。 */
+  private queueSnapshot(ref: AgentSessionRef): AgentQueuedTurn[] {
+    return this.scheduler.snapshot(ref).map((turn) => {
+      const text = this.pendingPrompts.get(turn.operationId)?.text.trim()
+      return text ? { ...turn, text } : turn
+    })
+  }
+
+  async sendPrompt(ref: AgentSessionRef, input: AgentPromptInput): Promise<SessionSendResult> {
+    const record = this.recordOf(ref)
+    const backend = this.backendFor(ref)
+    // 「真的在跑」以进程内 activeOperationId / 调度器为准：重开后重放出的 running 没有承载进程，
+    // 若继续按 running 排队，第一条消息会永远卡在队列里，所以这里要先探测出来按空闲处理。
+    const actuallyRunning = record.activeOperationId !== null || this.scheduler.hasRunning(ref)
+    const enqueued = this.scheduler.enqueue({ operationId: input.operationId, sessionRef: ref, messageRef: input.messageRef ?? input.operationId })
+    this.pendingPrompts.set(input.operationId, input)
+    if (enqueued.kind === 'completed') return { mode: 'queued', operationId: input.operationId, duplicate: true }
+    if (enqueued.kind === 'existing') {
+      const turn = enqueued.turn
+      return { mode: turn.state === 'sending' ? 'sent' : 'queued', operationId: input.operationId, duplicate: true }
+    }
+
+    // 插话：仅在能力声明与真实运行中同时成立
+    if (actuallyRunning && record.meta.turn.status === 'running' && record.meta.capabilities.actions.steer && backend.steer) {
+      this.scheduler.withdraw(input.operationId)
+      this.pendingPrompts.delete(input.operationId)
+      const result = await backend.steer(ref, {
+        text: input.text,
+        operationId: input.operationId,
+        ...(input.messageRef ? { messageRef: input.messageRef } : {}),
+        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+        ...(input.files?.length ? { files: input.files } : {}),
+        ...(input.contextNotes?.length ? { contextNotes: input.contextNotes } : {}),
+      })
+      this.persistQueue(ref)
+      return { mode: result.mode, operationId: input.operationId }
+    }
+
+    if (!actuallyRunning) {
+      // 空闲直接派发：不要先把这条消息广播成 queued，再立刻改成 sending——
+      // 首发消息会因此闪一下「排队中」并短暂顶起排队徽标。
+      this.drain()
+      const turn = this.scheduler.snapshot(ref).find((item) => item.operationId === input.operationId)
+      const mode = turn?.state === 'queued' ? 'queued' : 'sent'
+      if (mode === 'queued') {
+        await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+        this.persistQueue(ref)
+      }
+      return { mode, operationId: input.operationId }
+    }
+
+    await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+    this.persistQueue(ref)
+    return { mode: 'queued', operationId: input.operationId }
+  }
+
+  private drain(): void {
+    let next = this.scheduler.takeNext()
+    while (next) {
+      void this.runTurn(next)
+      next = this.scheduler.takeNext()
+    }
+  }
+
+  private async runTurn(turn: ScheduledTurn): Promise<void> {
+    const ref = turn.sessionRef
+    const record = this.records.get(sessionRefKey(ref))
+    if (!record) {
+      this.scheduler.finish(turn.operationId, 'failed')
+      return
+    }
+    const startedAt = this.now()
+    record.activeOperationId = turn.operationId
+    this.nextTurnStream(ref)
+    const prompt = this.pendingPrompts.get(turn.operationId)
+    // ACP 实时 prompt 不回显 user_message_chunk：宿主把用户输入落成本地消息，
+    // 刷新、重开、回放都以它为准，渲染层不用再依赖一次性的乐观回显。
+    if (record.backend.protocol === 'acp') {
+      const input = prompt ?? { text: turn.messageRef, operationId: turn.operationId, messageRef: turn.messageRef }
+      const userMessage: AgentRuntimeMessage = {
+        id: record.stream.userMessageId,
+        role: 'user',
+        content: input.text,
+        at: startedAt,
+        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+        ...(input.files?.length ? { files: input.files } : {}),
+        ...(input.contextNotes?.length ? { contextNotes: input.contextNotes.map((note) => ({ ...note, kind: note.kind === 'browser-tab' || note.kind === 'browser-annotation' ? note.kind : ('other' as const) })) } : {}),
+      }
+      await this.emit(ref, { type: 'message', message: userMessage })
+    }
+    await this.emit(ref, { type: 'turn-updated', turn: { status: 'running', startedAt, operationId: turn.operationId, delivery: 'sent' } })
+    const queue = this.queueSnapshot(ref)
+    await this.emit(ref, { type: 'queue', queue })
+    // 发送中状态必须尽快落盘：崩溃恢复据此判为 delivery-unknown，而不是重新排队造成重复发送。
+    this.persistQueue(ref)
+    try {
+      await record.backend.sendPrompt(ref, prompt ?? { text: turn.messageRef, operationId: turn.operationId, messageRef: turn.messageRef })
+      record.activeOperationId = null
+      if (record.meta.turn.status === 'cancelled') {
+        this.scheduler.finish(turn.operationId, 'cancelled')
+      } else {
+        this.scheduler.finish(turn.operationId, 'completed')
+        await this.emit(ref, { type: 'turn-updated', turn: { status: 'completed', finishedAt: this.now() } })
+      }
+    } catch (error) {
+      record.activeOperationId = null
+      const cancelled = (error as { code?: unknown }).code === 'cancelled'
+      this.scheduler.finish(turn.operationId, cancelled ? 'cancelled' : 'failed')
+      if (!cancelled) {
+        const detail = (error as { detail?: unknown }).detail
+        const errorCode = typeof detail === 'string' && detail ? detail : typeof (error as { code?: unknown }).code === 'number' ? String((error as { code: number }).code) : 'send-failed'
+        await this.emit(ref, { type: 'turn-updated', turn: { status: 'failed', finishedAt: this.now(), errorCode, delivery: 'sent' } })
+        await this.emit(ref, { type: 'error', errorCode, operationId: turn.operationId })
+      }
+    } finally {
+      this.pendingPrompts.delete(turn.operationId)
+      record.activeOperationId = null
+      await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+      this.persistQueue(ref)
+      this.drain()
+    }
+  }
+
+  async cancel(ref: AgentSessionRef): Promise<void> {
+    const record = this.recordOf(ref)
+    const turn = record.meta.turn
+    const turnOperationId = turn.status === 'running' || turn.status === 'waiting-approval' ? turn.operationId : undefined
+    this.backendFor(ref).cancel(ref, record.activeOperationId ?? turnOperationId)
+    const operationId = record.activeOperationId
+    if (operationId) this.scheduler.finish(operationId, 'cancelled')
+    record.activeOperationId = null
+    await this.emit(ref, { type: 'turn-updated', turn: { status: 'cancelled', finishedAt: this.now() } })
+    this.persistQueue(ref)
+  }
+
+  async setMode(ref: AgentSessionRef, modeId: string): Promise<void> {
+    const backend = this.backendFor(ref)
+    if (!backend.setMode) throw new Error('Backend does not support setMode')
+    await backend.setMode(ref, modeId)
+    await this.emit(ref, { type: 'mode', mode: modeId })
+  }
+
+  async setModel(ref: AgentSessionRef, modelId: string): Promise<void> {
+    const backend = this.backendFor(ref)
+    if (!backend.setModel) throw new Error('Backend does not support setModel')
+    await backend.setModel(ref, modelId)
+    const record = this.recordOf(ref)
+    await this.emit(ref, { type: 'session-updated', session: { ...record.meta, model: modelId } })
+  }
+
+  async setConfigOption(ref: AgentSessionRef, optionId: string, value: unknown): Promise<void> {
+    const backend = this.backendFor(ref)
+    if (!backend.setConfigOption) throw new Error('Backend does not support setConfigOption')
+    await backend.setConfigOption(ref, optionId, value)
+    const record = this.recordOf(ref)
+    const options = (record.meta.configOptions ?? []).map((option) => (option.id === optionId ? { ...option, currentValue: value as typeof option.currentValue } : option))
+    await this.emit(ref, { type: 'config', options })
+  }
+
+  async fork(ref: AgentSessionRef, title?: string): Promise<AgentThreadSnapshot> {
+    const backend = this.backendFor(ref)
+    if (!backend.fork) throw new Error('Backend does not support fork')
+    const child = await backend.fork(ref)
+    const record = this.ensureRecord(child, backend, title)
+    await this.emit(child, { type: 'session-updated', session: record.meta })
+    return record.snapshot
+  }
+
+  async archive(ref: AgentSessionRef, archived: boolean): Promise<void> {
+    const record = this.recordOf(ref)
+    const meta: AgentSessionMeta = { ...record.meta, state: archived ? 'archived' : 'active', updatedAt: this.now() }
+    record.meta = meta
+    record.snapshot = { ...record.snapshot, session: meta }
+    await this.emit(ref, { type: 'session-updated', session: meta })
+  }
+
+  async rename(ref: AgentSessionRef, title: string): Promise<void> {
+    const record = this.recordOf(ref)
+    const meta: AgentSessionMeta = { ...record.meta, title, updatedAt: this.now() }
+    record.meta = meta
+    record.snapshot = { ...record.snapshot, session: meta }
+    await this.emit(ref, { type: 'session-updated', session: meta })
+  }
+
+  async closeSession(ref: AgentSessionRef): Promise<void> {
+    const record = this.recordOf(ref)
+    if (record.backend.closeSession) await record.backend.closeSession(ref)
+    const meta: AgentSessionMeta = { ...record.meta, state: 'closed', updatedAt: this.now() }
+    record.meta = meta
+    await this.emit(ref, { type: 'session-updated', session: meta })
+  }
+
+  queuedTurns(ref: AgentSessionRef): AgentQueuedTurn[] {
+    return this.queueSnapshot(ref)
+  }
+
+  /** 撤回仍在 queued 的发送；sending / delivery-unknown 不走这里。 */
+  async removeQueued(ref: AgentSessionRef, operationId: string): Promise<boolean> {
+    this.recordOf(ref)
+    if (!this.scheduler.withdraw(operationId)) return false
+    this.pendingPrompts.delete(operationId)
+    await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+    this.persistQueue(ref)
+    this.drain()
+    return true
+  }
+
+  /** 置顶仍在 queued 的发送：只改会话内顺序；空闲时立即派发。 */
+  async promoteQueued(ref: AgentSessionRef, operationId: string): Promise<boolean> {
+    this.recordOf(ref)
+    if (!this.scheduler.promote(operationId)) return false
+    await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+    this.persistQueue(ref)
+    if (!this.scheduler.hasRunning(ref)) this.drain()
+    return true
+  }
+
+  /** delivery-unknown：用户选择丢弃或重发后清理排期记录；重发由调用方重新提交 prompt。 */
+  async resolveDeliveryUnknown(ref: AgentSessionRef, operationId: string): Promise<void> {
+    this.recordOf(ref)
+    this.scheduler.resolveDeliveryUnknown(operationId)
+    this.pendingPrompts.delete(operationId)
+    await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+    this.persistQueue(ref)
+  }
+
+  findSessionByRef(ref: AgentSessionRef): AgentSessionMeta | null {
+    const records = [...this.records.values()]
+    const found = records.find((record) => sessionRefsEqual(record.meta.ref, ref))
+    return found?.meta ?? null
+  }
+
+  async closeAll(reason = 'session manager shutdown'): Promise<void> {
+    this.disposed = true
+    await Promise.allSettled([...this.backends.values()].map((backend) => backend.close(reason)))
+    this.backends.clear()
+    this.records.clear()
+  }
+}

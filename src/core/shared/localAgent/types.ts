@@ -623,6 +623,8 @@ export interface LocalAgentThreadSummary {
   titleLocked?: boolean
   /** 归档时间戳：非空即已归档（侧栏隐藏，只在设置页可查看/恢复）。 */
   archivedAt?: number | null
+  /** 估算花费（两种币种各一份）：桌面按模型单价算好随目录下发，手机列表直接展示。 */
+  spend?: { CNY?: number; USD?: number }
 }
 
 /**
@@ -708,7 +710,7 @@ export type LocalAgentRunEvent =
   /** 会话重命名：runId 为线程首条 run；title/locked 同步进所有窗口的列表与标题。 */
   | { kind: 'thread-renamed'; projectId: string; runId: string; threadId: string; title: string; locked: boolean }
   /** 请求级自动重连：第 attempt 次重试前推送，界面据此展示「k/N 次、Xs 后重连」。 */
-  | { kind: 'retry'; projectId: string; runId: string; attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode }
+  | { kind: 'retry'; projectId: string; runId: string /** 所属会话：界面按会话收敛重连提示。 */; threadId?: string; attempt: number; maxRetries: number; delayMs: number; errorCode: LocalAgentErrorCode }
   /** 手动压缩的摘要流式进度：只用于界面预览，不落盘。 */
   | { kind: 'compress-progress'; projectId: string; threadId: string; content: string }
   /**

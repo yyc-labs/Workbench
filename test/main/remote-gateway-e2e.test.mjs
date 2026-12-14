@@ -62,7 +62,7 @@ class TestClient {
 
   request(method, params, timeoutMs = 5000) {
     const requestId = `req-${++this.seq}`
-    const frame = JSON.stringify({ v: 1, type: 'request', requestId, seq: this.seq, method, params })
+    const frame = JSON.stringify({ v: 2, type: 'request', requestId, seq: this.seq, method, params })
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`Timeout: ${method}`)), timeoutMs)
       this.pending.set(requestId, {
@@ -161,7 +161,7 @@ test('remote gateway completes pairing, auth-scoped calls and planned rotation o
     const client = new TestClient(socket)
 
     const device = createDeviceKey()
-    const hello = await client.request('hello', { v: 1, deviceId: 'dev-1', deviceName: 'Test Phone', platform: 'android' })
+    const hello = await client.request('hello', { v: 2, deviceId: 'dev-1', deviceName: 'Test Phone', platform: 'android' })
     assert.equal(hello.ok, true)
     const helloData = hello.data
     assert.equal(helloData.hostId.length > 0, true)
@@ -197,12 +197,13 @@ test('remote gateway completes pairing, auth-scoped calls and planned rotation o
     assert.equal(info.data.deviceId, 'dev-1')
     assert.equal(info.data.scopes.includes('agent:send'), false)
 
-    const denied = await client.request('agent.send', { projectId: 'p', threadId: 't', prompt: 'hi' })
+    const sessionRef = { agentId: 'native', connectionId: 'c1', projectId: 'p', sessionId: 't' }
+    const denied = await client.request('agent.session.send', { session: sessionRef, text: 'hi', operationId: 'op-1' })
     assert.equal(denied.ok, false)
     assert.equal(denied.error.code, 'PERMISSION_DENIED')
 
     // 归档/恢复属于写操作：只有 agent:send 的设备才能调，读权限设备必须被拒。
-    const archiveDenied = await client.request('agent.threads.archive', { projectId: 'p', threadId: 't', archived: false })
+    const archiveDenied = await client.request('agent.session.archive', { session: sessionRef, archived: false })
     assert.equal(archiveDenied.ok, false)
     assert.equal(archiveDenied.error.code, 'PERMISSION_DENIED')
 

@@ -157,6 +157,11 @@ async function installLanguageTokenizer(monaco: typeof Monaco, languageId: strin
   if (!grammar) return
 
   const provider = buildEncodedProvider(grammar, languageId)
+  // Monaco 内置 basic-languages 会为 typescript/javascript/python 等语言注册惰性 Monarch 工厂。
+  // 该工厂若在我们 setTokensProvider 之后才 resolve，会用 Monarch 覆盖 TextMate 分词
+  // （症状：.ts 变量全黑，.tsx 正常）。registerTokensProviderFactory 会 dispose 旧工厂，
+  // 阻止这次迟到的覆盖；随后再同步注册我们的 provider。
+  monaco.languages.registerTokensProviderFactory(languageId, { create: () => provider })
   const disposable = monaco.languages.setTokensProvider(languageId, provider)
   tokenProviderDisposableByLanguage.set(languageId, disposable)
 }
@@ -181,16 +186,19 @@ function isTextmateManagedLanguage(languageId: string): boolean {
  */
 function resolveIdentifierRecolorState(base: 'vs' | 'vs-dark' | 'hc-black' | 'hc-light', colors: (string | null)[]): { variableIndex: number; defaultIndexes: ReadonlySet<number> } {
   const isLight = base === 'vs' || base === 'hc-light'
-  const defaultForeground = base === 'hc-black' ? '#ffffff' : isLight ? '#000000' : '#d4d4d4'
   const variableForeground = isLight ? '#001080' : '#9cdcfe'
+  // 色表第 1 位固定是 registry 的默认前景色（normalizeRawTheme 已把主题
+  // colors.editor.foreground 注入为默认 settings）。按它反查而不是按主题名硬编码，
+  // 否则深色主题的默认文字会落在 #000000 上、补色永远匹配不到。
+  const defaultForeground = (colors[1] ?? '').toLowerCase()
 
-  const defaultIndexes = new Set<number>([0])
+  const defaultIndexes = new Set<number>([0, 1])
   let variableIndex = -1
   for (let i = 0; i < colors.length; i++) {
     const color = colors[i]
     if (!color) continue
     const normalized = color.toLowerCase()
-    if (normalized === defaultForeground) defaultIndexes.add(i)
+    if (defaultForeground && normalized === defaultForeground) defaultIndexes.add(i)
     if (variableIndex < 0 && normalized === variableForeground) variableIndex = i
   }
   return { variableIndex, defaultIndexes }
