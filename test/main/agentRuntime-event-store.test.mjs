@@ -153,6 +153,68 @@ test('stats: 统计事件数与字节数', async () => {
   })
 })
 
+test('内存上限：超过 maxEvents 自动压缩，释放内存事件并保留快照', async () => {
+  await withStore(async (root) => {
+    const store = new SessionEventStore({ rootDir: root, flushIntervalMs: 0, maxEvents: 3 })
+    for (let index = 0; index < 4; index += 1) {
+      await store.append({ sessionRef: ref, source: 'acp', eventType: 'mode', payload: { type: 'mode', mode: `m${index}` } })
+    }
+    const stats = await store.stats(ref)
+    assert.equal(stats.events, 0, '超限后内存事件应被清空')
+    assert.equal(stats.seq, 4, 'seq 必须保持单调，不能被压缩重置')
+
+    const read = await store.read(ref)
+    assert.equal(read.events.length, 0)
+    assert.equal(read.snapshot?.session?.mode, 'm3', '快照应含压缩前的全部事件')
+
+    // 压缩后续写：seq 接续，重开进程能从快照恢复正文。
+    const next = await store.append({ sessionRef: ref, source: 'acp', eventType: 'mode', payload: { type: 'mode', mode: 'after' } })
+    assert.equal(next.seq, 5)
+    await store.close()
+
+    const reopened = new SessionEventStore({ rootDir: root, flushIntervalMs: 0, maxEvents: 3 })
+    const recovered = await reopened.read(ref)
+    assert.equal(recovered.snapshot?.session?.mode, 'm3')
+    assert.equal(recovered.events.length, 1)
+    assert.equal(recovered.events[0].payload.mode, 'after')
+    await reopened.close()
+  })
+})
+
+test('内存上限：超过 maxBytes 自动压缩', async () => {
+  await withStore(async (root) => {
+    const store = new SessionEventStore({ rootDir: root, flushIntervalMs: 0, maxBytes: 1024 })
+    const payload = { type: 'message-block', messageId: 'm', blockId: 'b', op: 'append', block: { blockId: 'b', kind: 'text', text: 'x'.repeat(400), status: 'streaming' } }
+    for (let index = 0; index < 4; index += 1) {
+      await store.append({ sessionRef: ref, source: 'acp', eventType: 'message-block', payload })
+    }
+    const stats = await store.stats(ref)
+    assert.ok(stats.events < 4, '字节数超限后应发生过压缩，内存事件显著减少')
+    assert.equal(stats.seq, 4)
+    const read = await store.read(ref)
+    assert.ok(read.snapshot, '压缩后应保留快照')
+    await store.close()
+  })
+})
+
+test('自动压缩：并发 append 不丢事件，seq 连续', async () => {
+  await withStore(async (root) => {
+    const store = new SessionEventStore({ rootDir: root, flushIntervalMs: 0, maxEvents: 2 })
+    const appends = Array.from({ length: 8 }, (_, index) => store.append({ sessionRef: ref, source: 'acp', eventType: 'mode', payload: { type: 'mode', mode: `c${index}` } }))
+    const events = await Promise.all(appends)
+    assert.deepEqual(
+      events.map((event) => event.seq),
+      [1, 2, 3, 4, 5, 6, 7, 8],
+    )
+    await store.close()
+
+    const reopened = new SessionEventStore({ rootDir: root, flushIntervalMs: 0, maxEvents: 2 })
+    const read = await reopened.read(ref)
+    assert.equal(read.snapshot?.session?.mode, 'c7', '并发事件应全部进入快照，不丢最后一条')
+    await reopened.close()
+  })
+})
+
 test('隐私: 带 authorization 的事件落盘后为 [redacted]，发布帧同样脱敏', async () => {
   await withStore(async (root) => {
     const bus = new AgentEventBus()

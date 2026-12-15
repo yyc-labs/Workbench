@@ -11,10 +11,13 @@
  */
 import { mkdir, open, readFile, rename, stat, truncate, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { conservativeCapabilities } from '../../../../shared/agentRuntime/capabilities'
 import { AGENT_EVENT_SCHEMA_VERSION, type AgentStoredEvent, createStoredEvent, isAgentStoredEvent, storedEventDedupeKeys, toSessionEventEnvelope } from '../../../../shared/agentRuntime/eventEnvelope'
 import { byteLength, redactAgentPayload } from '../../../../shared/agentRuntime/redaction'
 import { normalizeSessionRef, sessionRefKey, sessionStoragePath } from '../../../../shared/agentRuntime/sessionKeys'
-import type { AgentRuntimeProtocol, AgentSessionEventEnvelope, AgentSessionRef } from '../../../../shared/agentRuntime/types'
+import { createEmptyThread, replayThread } from '../../../../shared/agentRuntime/threadProjection'
+import type { AgentRuntimeEvent, AgentRuntimeProtocol, AgentSessionEventEnvelope, AgentSessionMeta, AgentSessionRef, AgentThreadSnapshot } from '../../../../shared/agentRuntime/types'
+import { stripReplayedHistory } from '../sessions/history-replay'
 import type { AgentEventBus } from './event-bus'
 
 export interface SessionEventStoreOptions {
@@ -69,9 +72,20 @@ interface SessionState {
   flushTask: Promise<void> | null
   bytes: number
   truncatedTail: boolean
+  /** 压缩进行中：新事件必须等压缩结束再入队，否则会被 compact 的「清空日志」抹掉。 */
+  compacting: Promise<void> | null
 }
 
 const DEFAULT_FLUSH_INTERVAL = 50
+/**
+ * 单会话内存中的事件预算。磁盘事件日志保留完整历史，但内存里反复堆叠整段对话
+ * （尤其 ACP 流式期间每块文本都是一条事件）会让主进程内存随对话长度线性飙升。
+ * 到达阈值即把权威快照落盘、清空内存事件与去重索引；seq 保持单调，故可安全续写。
+ */
+const DEFAULT_MAX_IN_MEMORY_EVENTS = 2000
+const DEFAULT_MAX_IN_MEMORY_BYTES = 8 * 1024 * 1024
+/** 压缩后保留的最近去重键数量：既释放历史内存，又维持短期重复投递的幂等。 */
+const COMPACT_DEDUPE_RETAIN = 512
 
 /** 单事件序列化上限：超限结构化截断并标注（§8.2 默认单事件 4MiB）。 */
 export const MAX_EVENT_BYTES = 4 * 1024 * 1024
@@ -307,11 +321,15 @@ export class SessionEventStore {
   private readonly states = new Map<string, SessionState>()
   private readonly now: () => number
   private readonly flushIntervalMs: number
+  private readonly maxEvents: number
+  private readonly maxBytes: number
 
   constructor(options: SessionEventStoreOptions) {
     this.options = options
     this.now = options.now ?? (() => Date.now())
     this.flushIntervalMs = Math.max(0, Math.floor(options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL))
+    this.maxEvents = Math.max(1, Math.floor(options.maxEvents ?? DEFAULT_MAX_IN_MEMORY_EVENTS))
+    this.maxBytes = Math.max(1024, Math.floor(options.maxBytes ?? DEFAULT_MAX_IN_MEMORY_BYTES))
   }
 
   private stateFor(ref: AgentSessionRef): SessionState {
@@ -334,6 +352,7 @@ export class SessionEventStore {
       flushTask: null,
       bytes: 0,
       truncatedTail: false,
+      compacting: null,
     }
     this.states.set(key, state)
     return state
@@ -410,6 +429,8 @@ export class SessionEventStore {
   async append(input: AppendSessionEventInput): Promise<AgentStoredEvent> {
     const state = this.stateFor(input.sessionRef)
     await this.ensureLoaded(state)
+    // 压缩会清空事件日志与内存索引：进行中时的新事件先等一等，避免被"清空"抹掉。
+    if (state.compacting) await state.compacting
     const eventId = input.eventId?.trim() || `${input.source}:${state.seq + state.pending.length + 1}`
     const seq = state.seq + state.pending.length + 1
     const receivedAt = input.receivedAt ?? this.now()
@@ -454,7 +475,30 @@ export class SessionEventStore {
     state.events.push(candidate)
     state.pending.push(candidate)
     this.scheduleFlush(state)
-    return promise
+    const compactTask = this.maybeCompact(state)
+    // 触发压缩的那一次 append 也等压缩完成再 resolve：对调用方而言"超限即已压缩"是同步可见的，
+    // 也避免调用方在压缩落盘前读到尚未清空的内存事件。
+    return compactTask
+      ? promise.then(async (event) => {
+          await compactTask
+          return event
+        })
+      : promise
+  }
+
+  /**
+   * 内存预算超限时就地压缩：同步置 compacting 闸门，后续 append 会先等待，
+   * 避免把新事件写进即将被清空的事件日志。快照由存储层从自身事件归约，
+   * 不依赖调用方可能滞后的内存快照（ACP 流式通知可并发抵达）。
+   */
+  private maybeCompact(state: SessionState): Promise<void> | null {
+    if (state.compacting) return state.compacting
+    if (state.events.length <= this.maxEvents && state.bytes <= this.maxBytes) return null
+    const task = this.compactState(state, undefined).finally(() => {
+      if (state.compacting === task) state.compacting = null
+    })
+    state.compacting = task
+    return task
   }
 
   private scheduleFlush(state: SessionState): void {
@@ -553,20 +597,80 @@ export class SessionEventStore {
     return { events: [...state.events], snapshot, snapshotSeq, truncatedTail: state.truncatedTail }
   }
 
-  /** 压缩：写快照后清空事件日志；seq 保持单调，后续事件从 seq+1 继续。 */
-  async compact(sessionRef: AgentSessionRef, snapshot: unknown): Promise<void> {
+  /**
+   * 从已有快照 + 当前内存事件归约出完整快照。压缩落盘用这份自算结果，
+   * 避免依赖外部（manager）快照的时序——ACP 通知可能并发抵达，外部快照未必含最新事件。
+   */
+  private async reduceSnapshot(state: SessionState): Promise<AgentThreadSnapshot> {
+    const protocol: AgentRuntimeProtocol = state.events[state.events.length - 1]?.source ?? 'acp'
+    const first = state.events[0]?.receivedAt ?? this.now()
+    const last = state.events[state.events.length - 1]?.receivedAt ?? first
+    const base: AgentSessionMeta = {
+      ref: state.ref,
+      title: state.ref.sessionId,
+      state: 'active',
+      connection: 'disconnected',
+      auth: 'unknown',
+      turn: { status: 'idle' },
+      capabilities: conservativeCapabilities(protocol),
+      createdAt: first,
+      updatedAt: last,
+      children: [],
+    }
+    let snapshot = createEmptyThread(base)
+    try {
+      const raw = JSON.parse(await readFile(join(state.dir, 'snapshot.json'), 'utf8'))
+      if (isRecord(raw) && isRecord(raw.snapshot)) {
+        const restored = raw.snapshot as unknown as AgentThreadSnapshot
+        if (restored?.session?.ref) snapshot = restored
+      }
+    } catch {
+      /* 还没有历史快照 */
+    }
+    const envelopes = stripReplayedHistory(state.events.map((event) => ({ sessionRef: event.sessionRef, event: event.payload as AgentRuntimeEvent })))
+    return replayThread(snapshot, envelopes)
+  }
+
+  /**
+   * 压缩：写快照后清空事件日志与内存索引；seq 保持单调，后续事件从 seq+1 继续。
+   * 显式传入 snapshot 时以它为准（兼容既有调用）；否则由存储层自行归约。
+   * 并发调用共享同一个进行中的任务，不会重复落盘，也不会用旧快照覆盖新快照。
+   */
+  async compact(sessionRef: AgentSessionRef, snapshot?: unknown): Promise<void> {
     const state = this.stateFor(sessionRef)
     await this.ensureLoaded(state)
+    if (state.compacting) return state.compacting
+    const task = this.compactState(state, snapshot).finally(() => {
+      if (state.compacting === task) state.compacting = null
+    })
+    state.compacting = task
+    return task
+  }
+
+  private async compactState(state: SessionState, snapshot: unknown | undefined): Promise<void> {
     if (state.timer) {
       clearTimeout(state.timer)
       state.timer = null
     }
     await this.flush(state)
+    const persistedSnapshot = snapshot ?? (await this.reduceSnapshot(state))
     const snapshotPath = join(state.dir, 'snapshot.json')
     const tmpPath = `${snapshotPath}.tmp`
-    await writeFile(tmpPath, JSON.stringify({ snapshotSeq: state.seq, savedAt: this.now(), snapshot }), 'utf8')
+    await writeFile(tmpPath, JSON.stringify({ snapshotSeq: state.seq, savedAt: this.now(), snapshot: persistedSnapshot }), 'utf8')
     await rename(tmpPath, snapshotPath)
     await writeFile(this.eventsPath(state), '', 'utf8')
+
+    // 只清空 events 不足以省内存：seen 的每个去重键都指向同一事件对象，不清就会被
+    // GC 根继续引用，等于"压缩了却没释放"。保留最近若干条去重键维持短期重复投递幂等，
+    // 其余全部丢弃；events 已落进快照，历史不丢。
+    const retainedKeys = new Set<string>()
+    for (const event of state.events.slice(-COMPACT_DEDUPE_RETAIN)) {
+      for (const key of storedEventDedupeKeys(event)) retainedKeys.add(key)
+    }
+    for (const key of [...state.seen.keys()]) {
+      if (!retainedKeys.has(key)) state.seen.delete(key)
+    }
+    state.pendingByKey.clear()
     state.events = []
     state.bytes = 0
   }
