@@ -663,6 +663,65 @@ test('浏览器 MCP：声明 http MCP 时注入 session/new，session/load 复�
   }
 })
 
+test('浏览器 MCP：重启后 load 旧会话，ask_user 仍绑定到该会话', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-service-mcp-rebind-'))
+  try {
+    const transportFor = () =>
+      scriptedAcpTransport((frame, respond) => {
+        if (frame.method === 'initialize') {
+          respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { load: true } } } })
+        }
+        if (frame.method === 'session/new') respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1' } })
+        if (frame.method === 'session/load') respond({ jsonrpc: '2.0', id: frame.id, result: {} })
+      })
+    const issued = []
+    const browserMcp = {
+      issue: async (context) => {
+        issued.push(context)
+        return { type: 'http', name: 'workbench-browser', url: 'http://127.0.0.1:9/mcp', headers: [{ name: 'Authorization', value: `Bearer token-${issued.length}` }] }
+      },
+      dispose: async () => undefined,
+    }
+    const baseOptions = {
+      eventsRootDir: join(root, 'sessions'),
+      getEnv: () => ({ kind: 'windows' }),
+      getProjectPath: () => 'D:/proj',
+      listProjectPaths: () => ['D:/proj'],
+      emit: () => undefined,
+      acpDescriptors: [ACP_DESCRIPTOR],
+      browserMcp,
+      eventFlushIntervalMs: 0,
+    }
+    const firstAgent = transportFor()
+    const first = new AgentRuntimeService({ ...baseOptions, acpTransportFactory: () => firstAgent.transport })
+    let ref
+    try {
+      const created = await first.createSession({ agentId: 'qodercn', projectId: 'proj-1' })
+      ref = created.session.ref
+      assert.ok(issued[0].sessionRef(), '新会话创建后 ask_user 应已绑定')
+    } finally {
+      await first.dispose()
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+
+    // 模拟重启：全新 service 的内存缓存为空，只加载旧会话
+    const secondAgent = transportFor()
+    const second = new AgentRuntimeService({ ...baseOptions, acpTransportFactory: () => secondAgent.transport })
+    try {
+      await second.loadSession(ref)
+      const bound = issued.at(-1).sessionRef()
+      assert.ok(bound, '旧会话 load 后 ask_user 应绑定到会话')
+      assert.equal(bound.sessionId, 'sess-1')
+      assert.equal(bound.projectId, 'proj-1')
+    } finally {
+      await second.dispose()
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+})
+
 const { collectSessionHostRoots } = loadTsModule('src/core/electron/main/agent-runtime/agent-runtime-service.ts')
 
 test('collectSessionHostRoots: 已识别会话只返回所属项目与会话 cwd，不 realpath 其它项目根', () => {
@@ -699,4 +758,174 @@ test('collectSessionHostRoots: 会话不可识别时用连接 scope 兜底，不
 
   const unresolved = collectSessionHostRoots({ sessionRef: null, resolveProjectPath: () => null })
   assert.deepEqual(unresolved, [])
+})
+
+test('ask_user 提问期间 turn 切成 waiting-approval，回答后恢复 running', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-service-ask-user-'))
+  try {
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    let ref
+    const service = new AgentRuntimeService({
+      eventsRootDir: join(root, 'sessions'),
+      getEnv: () => ({ kind: 'windows' }),
+      getProjectPath: () => 'D:/proj',
+      listProjectPaths: () => ['D:/proj'],
+      emit: () => undefined,
+      native: { source: createNativeSource(), resolveModelId: () => 'm1', resolveThreadSpend: () => ({ CNY: 2.5 }) },
+      transcript: createTranscriptSource(),
+      acpDescriptors: [],
+      approvals: {
+        question: async () => {
+          assert.equal(service.manager.getSessionMeta(ref).turn.status, 'waiting-approval')
+          await gate
+          return { approved: true, remember: false, answers: [['red']], supplement: '' }
+        },
+      },
+      eventFlushIntervalMs: 0,
+      now: () => 100,
+    })
+    try {
+      const snapshot = await service.createSession({ agentId: 'native', projectId: 'proj-1' })
+      ref = snapshot.session.ref
+      await service.manager.applyEvent(ref, { type: 'turn-updated', turn: { status: 'running', startedAt: 100, operationId: 'op-1', delivery: 'sent' } })
+
+      const asking = service.askUserViaMcp(ref, { questions: [{ question: 'red or blue?', options: ['red', 'blue'] }] })
+      // 审批回调里已断言 turn 为 waiting-approval；先放行再 await，避免与 gate 互相等待。
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      release()
+      const result = await asking
+      assert.equal(result.isError, false)
+      assert.equal(service.manager.getSessionMeta(ref).turn.status, 'running')
+    } finally {
+      await service.dispose()
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+})
+
+test('ACP：同项目同种 Agent 可新建多个，但同时只允许一个在跑', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-service-dup-'))
+  try {
+    let seq = 0
+    const agent = scriptedAcpTransport((frame, respond) => {
+      if (frame.method === 'initialize') respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1, agentCapabilities: {} } })
+      if (frame.method === 'session/new') respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: `sess-${++seq}` } })
+      if (frame.method === 'session/prompt') respond({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } })
+    })
+    const service = new AgentRuntimeService({
+      eventsRootDir: join(root, 'sessions'),
+      getEnv: () => ({ kind: 'windows' }),
+      getProjectPath: () => 'D:/proj',
+      listProjectPaths: () => ['D:/proj'],
+      emit: () => undefined,
+      acpDescriptors: [ACP_DESCRIPTOR],
+      acpTransportFactory: () => agent.transport,
+      eventFlushIntervalMs: 0,
+    })
+    try {
+      // 停掉的会话 state 仍是 active，不能因「已存在」挡住新建。
+      const first = await service.createSession({ agentId: 'qodercn', projectId: 'proj-1' })
+      const second = await service.createSession({ agentId: 'qodercn', projectId: 'proj-1' })
+
+      // 把第一个会话置为运行中：第二个会话此时不能开跑。
+      await service.manager.applyEvent(first.session.ref, { type: 'turn-updated', turn: { status: 'running', startedAt: 100, operationId: 'op-1', delivery: 'sent' } })
+      await assert.rejects(service.sendPrompt(second.session.ref, { text: 'hi', operationId: 'op-2' }), (error) => error.message === 'ACP_SESSION_BUSY')
+
+      // 第一个结束后，第二个可以正常跑。
+      await service.manager.applyEvent(first.session.ref, { type: 'turn-updated', turn: { status: 'completed', finishedAt: 200 } })
+      await service.sendPrompt(second.session.ref, { text: 'hi', operationId: 'op-3' })
+    } finally {
+      await service.dispose()
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+})
+
+test('ACP 总开关关闭：列出灰显条目、不拉起进程，新建/预热被拦而本地 Agent 可用', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-service-acp-off-'))
+  try {
+    const agent = scriptedAcpTransport((frame, respond) => {
+      if (frame.method === 'initialize') respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1 } })
+      if (frame.method === 'session/new') respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1' } })
+    })
+    const service = new AgentRuntimeService({
+      eventsRootDir: join(root, 'sessions'),
+      getEnv: () => ({ kind: 'windows' }),
+      getProjectPath: () => 'D:/proj',
+      listProjectPaths: () => ['D:/proj'],
+      emit: () => undefined,
+      acpDescriptors: [ACP_DESCRIPTOR],
+      acpEnabled: () => false,
+      acpTransportFactory: () => agent.transport,
+      eventFlushIntervalMs: 0,
+      native: { source: createNativeSource(), resolveModelId: () => 'm1' },
+    })
+    try {
+      const acp = (await service.listAgents()).find((item) => item.agentId === 'qodercn')
+      assert.ok(acp)
+      assert.equal(acp.available, false)
+      assert.equal(acp.acp, true)
+      // 灰显条目来自描述符：探测/建连都不发生。
+      assert.equal(agent.lines.length, 0)
+      assert.equal(await service.warmConnection('qodercn', 'proj-1'), false)
+      await assert.rejects(service.createSession({ agentId: 'qodercn', projectId: 'proj-1' }), (error) => error.message === 'ACP_DISABLED')
+      assert.equal(agent.lines.length, 0)
+      // 本地 Agent 不依赖 ACP 进程，仍可用。
+      const local = await service.createSession({ agentId: 'native', projectId: 'proj-1', title: '本地会话' })
+      assert.equal(local.session.ref.agentId, 'native')
+    } finally {
+      await service.dispose()
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+})
+
+test('ACP 总开关从开到关：adapter 释放、旧会话续发被拦，重开恢复', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-service-acp-toggle-'))
+  try {
+    let enabled = true
+    const agent = scriptedAcpTransport((frame, respond) => {
+      if (frame.method === 'initialize') respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1 } })
+      if (frame.method === 'session/new') respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1' } })
+      if (frame.method === 'session/prompt') respond({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } })
+    })
+    const service = new AgentRuntimeService({
+      eventsRootDir: join(root, 'sessions'),
+      getEnv: () => ({ kind: 'windows' }),
+      getProjectPath: () => 'D:/proj',
+      listProjectPaths: () => ['D:/proj'],
+      emit: () => undefined,
+      acpDescriptors: () => [ACP_DESCRIPTOR],
+      acpEnabled: () => enabled,
+      acpTransportFactory: () => agent.transport,
+      eventFlushIntervalMs: 0,
+    })
+    try {
+      const created = await service.createSession({ agentId: 'qodercn', projectId: 'proj-1' })
+      assert.equal((await service.listAgents()).find((item) => item.agentId === 'qodercn').available, true)
+
+      enabled = false
+      service.refreshAcpAdapters()
+      assert.equal((await service.listAgents()).find((item) => item.agentId === 'qodercn').available, false)
+      await assert.rejects(service.sendPrompt(created.session.ref, { text: '继续', operationId: 'op-off' }), (error) => error.message === 'ACP_DISABLED')
+
+      enabled = true
+      service.refreshAcpAdapters()
+      assert.equal((await service.listAgents()).find((item) => item.agentId === 'qodercn').available, true)
+    } finally {
+      await service.dispose()
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
 })

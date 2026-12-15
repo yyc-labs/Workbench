@@ -714,6 +714,8 @@ export interface AppState {
   setHomeRecentRailCount: (count: number) => Promise<void>
   /** ACP 每连接并发会话数（1–12，默认 4）。 */
   setAgentRuntimeAcpConcurrency: (count: number) => Promise<void>
+  /** ACP 总开关：关闭时释放所有 ACP 连接并禁止新建/发送，默认开启。 */
+  setAgentRuntimeAcpEnabled: (enabled: boolean) => Promise<void>
   /** 用户自定义 ACP Agent 列表（内置固定，配置只追加）；保存后重新探测并刷新列表。 */
   setAgentRuntimeAcpAgents: (agents: AgentRuntimeAcpAgentConfig[]) => Promise<void>
   createFolder: (name: string, color?: string) => Promise<void>

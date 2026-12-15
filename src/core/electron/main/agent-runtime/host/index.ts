@@ -44,17 +44,17 @@ export class HostServices {
   }
 
   advertisement(): HostCapabilityAdvertisement {
-    const filesystem = this.options.filesystem
-    const terminal = this.options.terminal
     const elicitation = this.options.elicitation
     return {
-      filesystem: { readTextFile: !!filesystem, writeTextFile: !!filesystem },
+      // fs / terminal 实现保留在本门面，但不对 agent 声明：ACP agent 一律用自身内置工具。
+      // 广告字段仍保留（类型契约不变），恒为 false，合成的 clientCapabilities 里不会出现 fs / terminal。
+      filesystem: { readTextFile: false, writeTextFile: false },
       terminal: {
-        create: !!terminal,
-        output: !!terminal,
-        waitForExit: !!terminal,
-        kill: !!terminal,
-        release: !!terminal,
+        create: false,
+        output: false,
+        waitForExit: false,
+        kill: false,
+        release: false,
       },
       permissions: { request: !!this.options.permission },
       elicitation: { form: !!elicitation, url: !!elicitation },

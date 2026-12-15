@@ -1126,9 +1126,12 @@ export function normalizeAgentRuntimeConfig(input: unknown, base?: AppConfig['ag
   const agents = Object.hasOwn(record, 'acpAgents') ? normalizeAcpAgents(record.acpAgents) : (base?.acpAgents ?? [])
   // ACP 通信日志开关：显式为 true 才保留（默认关闭），局部更新时沿用当前值。
   const traceLog = Object.hasOwn(record, 'acpTraceLog') ? record.acpTraceLog === true : base?.acpTraceLog === true
+  // ACP 总开关：默认开启，显式 false 才落盘；局部更新时沿用当前值。
+  const enabled = Object.hasOwn(record, 'acpEnabled') ? record.acpEnabled !== false : base?.acpEnabled !== false
   return {
     ...(traceLog ? { acpTraceLog: true } : {}),
     acpConcurrency: normalizeAcpConcurrency(Object.hasOwn(record, 'acpConcurrency') ? record.acpConcurrency : base?.acpConcurrency),
+    ...(!enabled ? { acpEnabled: false } : {}),
     ...(agents.length ? { acpAgents: agents } : {}),
   }
 }

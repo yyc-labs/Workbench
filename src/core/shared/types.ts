@@ -2085,6 +2085,8 @@ export interface AppConfig {
     acpTraceLog?: boolean
     /** 每个 ACP 连接同时运行的会话数（1–12，默认 4）。 */
     acpConcurrency?: number
+    /** 是否启用外部 ACP Agent；false 时不启动任何 ACP 进程并释放现有连接。默认开启。 */
+    acpEnabled?: boolean
     /** 用户自定义 ACP Agent（追加在内置 Qoder CN / CodeBuddy 之后）。 */
     /** 旧版存储位置：仅在 `userData/agent_servers.json` 缺失时一次性迁移。 */
     acpAgents?: AgentRuntimeAcpAgentConfig[]

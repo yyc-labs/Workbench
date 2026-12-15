@@ -45,6 +45,9 @@ export function SettingsRuntimeAgentsPanel() {
   const [debugOpen, setDebugOpen] = useState(false)
   const config = useAppStore((s) => s.config)
   const setAcpConcurrency = useAppStore((s) => s.setAgentRuntimeAcpConcurrency)
+  const setAcpEnabled = useAppStore((s) => s.setAgentRuntimeAcpEnabled)
+  const acpEnabled = config.agentRuntime?.acpEnabled !== false
+  const [togglingAcp, setTogglingAcp] = useState(false)
   const concurrency = config.agentRuntime?.acpConcurrency ?? DEFAULT_ACP_SESSION_CONCURRENCY
   const [concurrencyDraft, setConcurrencyDraft] = useState(String(concurrency))
 
@@ -58,6 +61,18 @@ export function SettingsRuntimeAgentsPanel() {
     const next = Number.isFinite(parsed) ? Math.min(MAX_ACP_SESSION_CONCURRENCY, Math.max(MIN_ACP_SESSION_CONCURRENCY, parsed)) : concurrency
     setConcurrencyDraft(String(next))
     if (next !== concurrency) await setAcpConcurrency(next)
+  }
+
+  /** 总开关保存后主动重拉 agent 列表：触发主进程 syncAcpAdapters 释放连接，并刷新灰显态。 */
+  const toggleAcp = async (next: boolean) => {
+    if (next === acpEnabled || togglingAcp) return
+    setTogglingAcp(true)
+    try {
+      await setAcpEnabled(next)
+      await loadAgents(true)
+    } finally {
+      setTogglingAcp(false)
+    }
   }
 
   useEffect(() => {
@@ -91,6 +106,33 @@ export function SettingsRuntimeAgentsPanel() {
   return (
     <div className="flex flex-col gap-3">
       <p className="text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.agents.acp.description')}</p>
+      <div className="surface-card rounded-[14px] border px-3 py-3" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-xs font-semibold text-[color:var(--color-foreground)]">{t('settings.agents.acp.enabledTitle')}</h3>
+            <p className="mt-1 text-[10px] leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.agents.acp.enabledNote')}</p>
+          </div>
+          <div className="quiet-control inline-flex shrink-0 items-center gap-1 rounded-full p-1">
+            <button
+              type="button"
+              disabled={togglingAcp}
+              className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium disabled:opacity-50 ${acpEnabled ? 'bg-[color:var(--color-card)] shadow-sm text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'}`}
+              onClick={() => void toggleAcp(true)}
+            >
+              {t('settings.agents.acp.enabledOn')}
+            </button>
+            <button
+              type="button"
+              disabled={togglingAcp}
+              className={`inline-flex h-7 items-center rounded-full px-3 text-[11px] font-medium disabled:opacity-50 ${!acpEnabled ? 'bg-[color:var(--color-card)] shadow-sm text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)]'}`}
+              onClick={() => void toggleAcp(false)}
+            >
+              {t('settings.agents.acp.enabledOff')}
+            </button>
+          </div>
+        </div>
+        {!acpEnabled ? <p className="mt-2 text-[10px] leading-5 text-[color:var(--color-warning)]">{t('settings.agents.acp.enabledOffHint')}</p> : null}
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[11px] text-[color:var(--color-muted-foreground)]">{t('settings.agents.acp.project')}</span>
         <Select ariaLabel={t('settings.agents.acp.project')} value={projectId} onChange={setProjectId} textSize="xs" options={projects.map((project) => ({ value: project.id, label: projectDisplayName(project) }))} placeholder={t('settings.agents.acp.noProjects')} />

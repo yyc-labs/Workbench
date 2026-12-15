@@ -37,6 +37,7 @@ export type SettingsActionsSlice = Pick<
   | 'setComponentGapDistance'
   | 'setHomeRecentRailCount'
   | 'setAgentRuntimeAcpConcurrency'
+  | 'setAgentRuntimeAcpEnabled'
   | 'setAgentRuntimeAcpAgents'
   | 'setSearchQuery'
   | 'setHomeClassifierFilter'
@@ -375,6 +376,17 @@ export const createSettingsActionsSlice: StateCreator<AppState, [], [], Settings
   /** ACP 每连接并发会话数：主进程派发前实时读取，改完立即对后续轮次生效。 */
   setAgentRuntimeAcpConcurrency: async (count) => {
     const updated = await window.electronAPI.setConfig({ agentRuntime: { acpConcurrency: count } })
+    set((state) => ({
+      config: {
+        ...state.config,
+        agentRuntime: updated.agentRuntime,
+      },
+    }))
+  },
+
+  /** ACP 总开关：主进程实时读取；关闭时释放现有连接并禁止新建/发送。 */
+  setAgentRuntimeAcpEnabled: async (enabled) => {
+    const updated = await window.electronAPI.setConfig({ agentRuntime: { acpEnabled: enabled } })
     set((state) => ({
       config: {
         ...state.config,

@@ -157,6 +157,8 @@ export interface AgentRuntimeServiceOptions {
   acpTransportFactory?: (descriptor: AgentAdapterDescriptor, key: AgentConnectionKey) => AcpTransport
   /** ACP 每连接并发会话数；缺省 1，接线后由设置实时读取。 */
   acpSessionConcurrency?: () => number
+  /** 是否启用外部 ACP；返回 false 时不建 adapter、不启动进程并释放现有连接。缺省视为开启。 */
+  acpEnabled?: () => boolean
   /** ACP 通信日志落盘路径；不传即关闭（默认），整条日志链路零开销。 */
   acpLogFilePath?: string
 }
@@ -341,6 +343,11 @@ export class AgentRuntimeService {
     this.ready = this.restoreRuntime()
   }
 
+  /** 实时读取 ACP 总开关：缺省视为开启，配置未水合/旧版本也保持原行为。 */
+  private acpIsEnabled(): boolean {
+    return this.options.acpEnabled?.() !== false
+  }
+
   /** 当前描述符：数组（测试）或实时读取函数（自定义 Agent 配置改动即时生效）。 */
   private resolveAcpDescriptors(): readonly AgentAdapterDescriptor[] {
     const source = this.options.acpDescriptors
@@ -386,7 +393,9 @@ export class AgentRuntimeService {
    */
   private syncAcpAdapters(): void {
     const nextIds = new Set<string>()
-    for (const descriptor of this.resolveAcpDescriptors()) {
+    // 禁用时按「无描述符」处理：下方清理循环会 close 所有 adapter，释放 ACP 子进程。
+    const descriptors = this.acpIsEnabled() ? this.resolveAcpDescriptors() : []
+    for (const descriptor of descriptors) {
       nextIds.add(descriptor.agentId)
       const existing = this.acpAdapters.get(descriptor.agentId)
       if (existing) {
@@ -500,35 +509,53 @@ export class AgentRuntimeService {
   async listAgents(force = false): Promise<AgentRuntimeAgentInfo[]> {
     await this.ensureReady()
     this.syncAcpAdapters()
-    // 探测内部会真实拉起进程做 initialize 握手：并行执行，避免多个 Agent 串行累加。
-    const acpInfos = await Promise.all(
-      [...this.acpAdapters.values()].map(async (adapter): Promise<AgentRuntimeAgentInfo> => {
-        const probe = await adapter.probe(force)
-        const policyDraft = this.options.capabilityPolicies?.[adapter.agentId]
-        const policy = policyDraft ? normalizeCapabilities(policyDraft, conservativeCapabilities('acp')) : null
-        const base = probe.capabilities ?? conservativeCapabilities('acp')
-        const cachedSession = this.cachedSessionSchemaFor(adapter.agentId)
-        const preferredMode = this.preferences.modeFor(adapter.agentId)
-        const preferredModel = this.preferences.modelFor(adapter.agentId)
-        const defaultModeId = adapter.descriptor.defaultModeId
-        return {
-          agentId: adapter.agentId,
-          label: adapter.descriptor.label,
+    // 禁用时不探测（probe 会真实拉起 CLI）：从描述符合成灰显条目，保留标签且不产生进程。
+    const acpInfos: AgentRuntimeAgentInfo[] = []
+    if (!this.acpIsEnabled()) {
+      for (const descriptor of this.resolveAcpDescriptors()) {
+        acpInfos.push({
+          agentId: descriptor.agentId,
+          label: descriptor.label,
           protocol: 'acp',
-          available: probe.available && probe.acp,
-          acp: probe.acp,
-          version: probe.version,
-          protocolVersions: probe.protocolVersions,
-          capabilities: policy ? intersectCapabilities(base, policy) : base,
-          ...(probe.authMethods?.length ? { authMethods: probe.authMethods } : {}),
-          errorCode: probe.errorCode,
-          ...(cachedSession ? { cachedSession } : {}),
-          ...(preferredMode ? { preferredMode } : {}),
-          ...(preferredModel ? { preferredModel } : {}),
-          ...(defaultModeId ? { defaultModeId } : {}),
-        }
-      }),
-    )
+          available: false,
+          acp: true,
+          protocolVersions: [],
+          capabilities: conservativeCapabilities('acp'),
+          ...(descriptor.defaultModeId ? { defaultModeId: descriptor.defaultModeId } : {}),
+        })
+      }
+    } else {
+      // 探测内部会真实拉起进程做 initialize 握手：并行执行，避免多个 Agent 串行累加。
+      const probed = await Promise.all(
+        [...this.acpAdapters.values()].map(async (adapter): Promise<AgentRuntimeAgentInfo> => {
+          const probe = await adapter.probe(force)
+          const policyDraft = this.options.capabilityPolicies?.[adapter.agentId]
+          const policy = policyDraft ? normalizeCapabilities(policyDraft, conservativeCapabilities('acp')) : null
+          const base = probe.capabilities ?? conservativeCapabilities('acp')
+          const cachedSession = this.cachedSessionSchemaFor(adapter.agentId)
+          const preferredMode = this.preferences.modeFor(adapter.agentId)
+          const preferredModel = this.preferences.modelFor(adapter.agentId)
+          const defaultModeId = adapter.descriptor.defaultModeId
+          return {
+            agentId: adapter.agentId,
+            label: adapter.descriptor.label,
+            protocol: 'acp',
+            available: probe.available && probe.acp,
+            acp: probe.acp,
+            version: probe.version,
+            protocolVersions: probe.protocolVersions,
+            capabilities: policy ? intersectCapabilities(base, policy) : base,
+            ...(probe.authMethods?.length ? { authMethods: probe.authMethods } : {}),
+            errorCode: probe.errorCode,
+            ...(cachedSession ? { cachedSession } : {}),
+            ...(preferredMode ? { preferredMode } : {}),
+            ...(preferredModel ? { preferredModel } : {}),
+            ...(defaultModeId ? { defaultModeId } : {}),
+          }
+        }),
+      )
+      acpInfos.push(...probed)
+    }
     const infos: AgentRuntimeAgentInfo[] = [...acpInfos]
     if (this.nativeAdapter) infos.push({ agentId: this.nativeAdapter.agentId, label: 'Local Agent', protocol: 'native', available: true, acp: false, protocolVersions: [], capabilities: conservativeCapabilities('native') })
     if (this.transcriptAdapter) infos.push({ agentId: this.transcriptAdapter.agentId, label: 'CLI Transcript', protocol: 'transcript', available: true, acp: false, protocolVersions: [], capabilities: conservativeCapabilities('transcript') })
@@ -690,8 +717,12 @@ export class AgentRuntimeService {
       const backend = await this.acpBackendFor(ref)
       // 重启后会话内存记录已丢：用持久化 meta 里的会话 cwd 重建，避免把会话重新挂回项目根。
       const persistedCwd = this.persistedMetas.get(sessionRefKey(ref))?.cwd
-      const mcpServers = await this.browserMcpServersFor(sessionRefKey(ref), ref.projectId, backend.capabilities)
+      const sessionKey = sessionRefKey(ref)
+      const mcpServers = await this.browserMcpServersFor(sessionKey, ref.projectId, backend.capabilities)
       const snapshot = await this.manager.loadSession(backend, ref.sessionId, { ...options, ...(persistedCwd ? { cwd: persistedCwd } : {}), ...(mcpServers ? { mcpServers } : {}) })
+      // 旧会话经 session/load 打开：重启后 MCP token 的 holder 是新建的（ref 为 null）。
+      // 这里把实际会话 ref 补进去，否则 Agent 调 ask_user 会报「No active agent session」。
+      this.rebindBrowserMcpEntry(sessionKey, sessionRefKey(snapshot.session.ref), snapshot.session.ref)
       this.adoptLoadedRef(ref, snapshot.session)
       // Agent 在 session/load 里回报的 currentModeId 常是它自己的默认值（如 ask）：
       // 重开旧对话时再套一次全局模式，否则会退回 ask。
@@ -768,6 +799,8 @@ export class AgentRuntimeService {
     if (oldKey === newKey) return
     this.persistedMetas.delete(oldKey)
     this.remoteMetas.delete(oldKey)
+    // connectionId 漂移时 MCP token 的缓存键也要迁移，否则旧 token 的 holder 找不到会话。
+    this.rebindBrowserMcpEntry(oldKey, newKey, live.ref)
     this.persistSessionMeta(live, { immediate: true })
     this.options.emit({ kind: 'session-meta', meta: live })
   }
@@ -780,6 +813,8 @@ export class AgentRuntimeService {
       const backend = this.nativeAdapter.backendFor(input.projectId ?? '', path)
       return this.manager.createSession(backend, { title: input.title, cwd: path, ...(input.modelId ? { modelId: input.modelId } : {}) }, input.title)
     }
+    // ACP 总开关关闭时不建会话（native 已在上面放行），历史会话仍可查看。
+    if (!this.acpIsEnabled()) throw new Error('ACP_DISABLED')
     const backend = await this.acpBackendForProject(input.agentId, input.projectId)
     // 会话可以带自己的工作目录；缺省仍是项目根。additionalDirectories 原样进 session/new。
     const cwd = input.cwd ?? this.requireProjectPath(input.projectId)
@@ -818,6 +853,15 @@ export class AgentRuntimeService {
       await this.ensureReady()
       const live = await this.ensureRecord(ref)
       await this.ensureLiveBackend(live)
+      // 同一项目同种 ACP 同时只允许一个会话在跑：新建拦截挡不住「跑旧会话」，
+      // 且停掉的会话 state 仍是 active，会把新建误判为重复。只在真正运行时互斥。
+      const liveMeta = this.manager.getSessionMeta(live)
+      if (liveMeta?.capabilities.protocol === 'acp') {
+        // 仅靠不建 adapter 挡不住旧会话续发（ensureLiveBackend 会提前 return），这里显式拦。
+        if (!this.acpIsEnabled()) throw new Error('ACP_DISABLED')
+        const busy = this.manager.listSessions().find((meta) => meta.capabilities.protocol === 'acp' && meta.ref.sessionId !== live.sessionId && meta.ref.agentId === live.agentId && meta.ref.projectId === live.projectId && (meta.turn.status === 'running' || meta.turn.status === 'waiting-approval'))
+        if (busy) throw new Error('ACP_SESSION_BUSY')
+      }
       return await this.manager.sendPrompt(live, input)
     } catch (error) {
       // 发送失败（含连接已断）：本轮不可能再收到审批结论，先作废该会话的挂起审批再抛出。
@@ -881,6 +925,7 @@ export class AgentRuntimeService {
 
   /** 预热连接：打开/选中 ACP Agent 时先建立进程与 initialize，首发不用再等冷启动。 */
   async warmConnection(agentId: string, projectId: string | null): Promise<boolean> {
+    if (!this.acpIsEnabled()) return false
     await this.ensureReady()
     this.syncAcpAdapters()
     if (!this.acpAdapters.has(agentId)) return false
@@ -1346,8 +1391,25 @@ export class AgentRuntimeService {
     if (!questions.length) return { text: 'ask_user requires questions with at least 2 options each.', isError: true }
     const ask = this.options.approvals?.question
     if (!ask) return { text: 'ask_user is not available in this runtime.', isError: true }
-    const decision = await ask({ sessionRef, questions })
-    return formatAskUserDecision(questions, decision)
+    // 提问卡阻塞期间把 turn 标成 waiting-approval：列表/头部徽标从「运行中」切成「等待审批」。
+    // 只在确实有运行中的轮次时切，避免无轮次会话被误标成等待态。
+    const turn = this.manager.getSessionMeta(sessionRef)?.turn
+    const operationId = turn?.status === 'running' ? turn.operationId : null
+    const requestId = randomUUID()
+    if (operationId) {
+      await this.manager.applyEvent(sessionRef, { type: 'turn-updated', turn: { status: 'waiting-approval', requestId, operationId } })
+    }
+    try {
+      const decision = await ask({ sessionRef, questions })
+      return formatAskUserDecision(questions, decision)
+    } finally {
+      // 回答/取消后恢复运行中；真正的 completed/cancelled 仍由 sendPrompt 收尾。
+      // 会话在等待期间被取消时不恢复，避免把已终止的轮次重新点亮。
+      const current = this.manager.getSessionMeta(sessionRef)?.turn
+      if (operationId && current?.status === 'waiting-approval' && current.requestId === requestId) {
+        await this.manager.applyEvent(sessionRef, { type: 'turn-updated', turn: { status: 'running', startedAt: this.now(), operationId, delivery: 'sent' } })
+      }
+    }
   }
 
   /** Host Terminal 启动：按会话/项目环境走 WSL bash 或 Windows Git Bash，命令统一按 shell 命令行执行。 */

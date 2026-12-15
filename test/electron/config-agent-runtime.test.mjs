@@ -69,3 +69,38 @@ test('agentRuntime 保留 ACP 通信日志开关：默认关闭，局部更新�
   // 完全没带时默认关闭。
   assert.equal(configModule.normalizeAgentRuntimeConfig({ acpConcurrency: 4 }).acpTraceLog, undefined)
 })
+
+test('ACP 总开关：默认开启（不写字段），显式 false 落盘且局部更新沿用', () => {
+  const base = configModule.normalizeAgentRuntimeConfig({ acpConcurrency: 6 })
+  assert.equal(base.acpEnabled, undefined)
+
+  // 显式关闭：写入 false，并发数不受影响。
+  const off = configModule.normalizeAgentRuntimeConfig({ acpEnabled: false }, base)
+  assert.equal(off.acpEnabled, false)
+  assert.equal(off.acpConcurrency, 6)
+
+  // 局部更新没带该字段时沿用当前关闭态（保存并发数/自定义 Agent 不会把开关打开）。
+  const kept = configModule.normalizeAgentRuntimeConfig({ acpConcurrency: 3 }, off)
+  assert.equal(kept.acpEnabled, false)
+  assert.equal(kept.acpConcurrency, 3)
+
+  // 显式重新开启：不输出字段，读取侧统一用 !== false。
+  const on = configModule.normalizeAgentRuntimeConfig({ acpEnabled: true }, off)
+  assert.equal(on.acpEnabled, undefined)
+})
+
+test('updateConfig 写 acpEnabled 不重置并发数与自定义 Agent', async () => {
+  const updated = await configModule.updateConfig({
+    agentRuntime: { acpEnabled: false, acpConcurrency: 7, acpAgents: [{ id: 'z', label: 'Z', command: 'z' }] },
+  })
+  assert.equal(updated.agentRuntime.acpEnabled, false)
+  assert.equal(updated.agentRuntime.acpConcurrency, 7)
+  assert.deepEqual(
+    updated.agentRuntime.acpAgents?.map((agent) => agent.id),
+    ['z'],
+  )
+
+  const next = await configModule.updateConfig({ agentRuntime: { acpConcurrency: 8 } })
+  assert.equal(next.agentRuntime.acpEnabled, false)
+  assert.equal(next.agentRuntime.acpConcurrency, 8)
+})

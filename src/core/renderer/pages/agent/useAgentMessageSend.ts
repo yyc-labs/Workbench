@@ -133,6 +133,12 @@ export function useAgentMessageSend({ projectId, threadId, ref, turns, targetAge
     } catch (error) {
       clearEcho()
       restoreDraft()
+      // 同一项目已有同种 Agent 会话正在跑：主进程拒绝本轮，给明确提示而不是抛原始错误串。
+      // 草稿原样保留，等当前会话跑完再发即可。
+      if (errorMessage(error) === 'ACP_SESSION_BUSY') {
+        toast.error(t('agentRuntime.sessionBusy'), { durationMs: 6000 })
+        return
+      }
       // 建会话成功但首轮没送出去：归档这条空会话，别在侧栏留一个幽灵。
       if (created) void archiveSession(created, true).catch(() => undefined)
       // 启动失败只留一条 toast：草稿已还原，输入区不再顶一条内联红条。
@@ -141,34 +147,7 @@ export function useAgentMessageSend({ projectId, threadId, ref, turns, targetAge
     } finally {
       setStarting(false)
     }
-  }, [
-    projectId,
-    threadId,
-    ref,
-    targetAgentId,
-    modelId,
-    prompt,
-    attachments,
-    files,
-    contextNotes,
-    active,
-    sendWhileRunning,
-    composerDraftKey,
-    setPrompt,
-    setAttachments,
-    setFiles,
-    setContextNotes,
-    createSession,
-    sendPrompt,
-    archiveSession,
-    rememberPreview,
-    beginEcho,
-    bindThread,
-    clearEcho,
-    onStarted,
-    starting,
-    t,
-  ])
+  }, [projectId, threadId, ref, targetAgentId, modelId, prompt, attachments, files, contextNotes, active, sendWhileRunning, composerDraftKey, setPrompt, setAttachments, setFiles, setContextNotes, createSession, sendPrompt, archiveSession, rememberPreview, beginEcho, bindThread, clearEcho, onStarted, starting, t])
 
   return { starting, echoMessage, handleSend, clearEcho }
 }

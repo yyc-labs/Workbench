@@ -125,12 +125,10 @@ export function applyCapabilityPolicy(declared: AgentCapabilitySnapshot, policy?
  * 只声明 Host Services 真实实现的部分，不能多报（§8.1）。
  */
 export function buildAcpClientCapabilities(advertisement: HostCapabilityAdvertisement): Record<string, unknown> {
+  // ACP agent 一律使用自身内置的文件 / 终端工具（bash / read / write 等）；Workbench 不再
+  // 对外声明 fs / terminal，避免提供一套与 agent 内置能力重叠的 Host 工具。Host Services
+  // 的 fs / terminal 实现保留，但不进入能力广告，因此合规 agent 不会经 ACP 调用它们。
   const capabilities: Record<string, unknown> = {
-    fs: {
-      readTextFile: advertisement.filesystem.readTextFile,
-      writeTextFile: advertisement.filesystem.writeTextFile,
-    },
-    terminal: advertisement.terminal.create,
     mcp: advertisement.mcp.forward,
   }
   // 实测差异：Qoder CN 要求 elicitation 是对象（布尔会被判 Invalid params），CodeBuddy 两种都收；

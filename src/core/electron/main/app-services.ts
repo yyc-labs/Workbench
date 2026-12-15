@@ -465,6 +465,8 @@ export function createAppServices(options: AppServicesOptions) {
     },
     // ACP 每连接并发会话数：设置变更立即对后续派发生效，不需要重启进程。
     acpSessionConcurrency: () => options.loadConfig().agentRuntime?.acpConcurrency ?? DEFAULT_ACP_SESSION_CONCURRENCY,
+    // ACP 总开关：关闭时 service 不再建 adapter，并释放现有连接；实时读取配置。
+    acpEnabled: () => options.loadConfig().agentRuntime?.acpEnabled !== false,
     browserMcp: browserMcpServer,
     // 内置 Agent 固定在前，用户自定义配置只追加；描述符读文件缓存，保存/手改后即时生效。
     // 内置的默认模式来自同一个 agent_servers.json，手改文件也能直接改默认行为。

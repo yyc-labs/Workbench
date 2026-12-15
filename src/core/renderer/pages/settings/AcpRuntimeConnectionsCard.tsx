@@ -71,6 +71,7 @@ export function AcpRuntimeConnectionsCard() {
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('settings.agents.acp.connections')}</h3>
           <p className="mt-2 text-xs leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.agents.acp.connectionsHint')}</p>
+          <p className="mt-1 text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.agents.acp.oneSessionPerAgent')}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-[10px] tabular-nums text-[color:var(--color-muted-foreground)]">{t('settings.agents.acp.connectionsCount', { value: connections.length })}</span>

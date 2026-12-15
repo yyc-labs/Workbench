@@ -808,7 +808,7 @@ export interface AgentStoredEvent {
 
 ### 8.1 对 Agent 暴露的能力
 
-本次交付完整实现 Host Services：文件读写与备份、Host Terminal 全生命周期、权限审批、Elicitation 表单/URL、Modes / Config Options、认证流程。MCP Server 转发按项目级配置注入 `session/new` / `session/load` 的 `mcpServers`（2026-12-14 修正：做完整实现，进行中；落地前仍传空数组保证协议合法）。对 Agent 声明的 client 能力必须与真实实现一一对应：声明了 `writeTextFile` 就必须真的能写并备份，声明了 `terminal` 就必须能创建、输出、等待退出、kill、release。Zed v1 会声明 fs、terminal、auth、session config、elicitation、subagents、plan；v2 默认只声明 elicitation，subagents/plan 属于协议默认能力。Workbench 按自身已实现能力如实声明，Agent 侧没有对应能力时由会话快照降级显示，而不是在 Host 侧缺一块。
+Host Services 的实现保留：文件读写与备份、Host Terminal 全生命周期、权限审批、Elicitation 表单/URL、Modes / Config Options、认证流程。2026-12-15 收敛：ACP 模式下 fs / terminal 不再对 agent 声明——agent 一律使用自身内置的 bash / read / write 工具，Workbench 只承接它显示不了、必须 Client UI + 双向回传的交互（权限、`ask_user` / Elicitation）。`buildAcpClientCapabilities` 不再输出 fs / terminal，`HostServices.advertisement()` 的对应字段恒为 false；fs / terminal 实现代码仍留在 HostServices 门面，但合规 agent 不会经 ACP 调用。MCP Server 转发按项目级配置注入 `session/new` / `session/load` 的 `mcpServers`（2026-12-14 修正：做完整实现，进行中；落地前仍传空数组保证协议合法）。对 Agent 声明的 client 能力必须与真实实现一一对应：对外声明的能力（MCP / Elicitation）Workbench 必须真的实现。Zed v1 会声明 fs、terminal、auth、session config、elicitation、subagents、plan；v2 默认只声明 elicitation，subagents/plan 属于协议默认能力。Workbench 按自身已实现能力如实声明，Agent 侧没有对应能力时由会话快照降级显示，而不是在 Host 侧缺一块。
 
 | ACP Client 方法 | Workbench 实现 | 约束 |
 | --- | --- | --- |
@@ -1267,3 +1267,4 @@ export interface SessionEventEnvelope {
 | v1.21 | 2026-12-15 | Host 工具不再误启 WSL：fs / terminal / 备份恢复的允许根从「全部项目」收窄为当前会话所属项目 + 会话 cwd（会话不可识别时跳过休眠 WSL 项目），避免 `resolveContainedPath` 对 `\\wsl.localhost` 根做 realpath 冷启动发行版 |
 | v1.22 | 2026-12-15 | Host 请求作用域修复：ACP 的 fs / terminal 请求带上发起连接的 `projectId` 与会话 cwd 作为 scope，Adapter 侧透传到 HostServices / 文件 / 终端；会话不可识别时不再回落项目列表（避免多项目同名仓库把 Bash 落到别的项目），无 scope 无会话时返回空根直接拒绝 |
 | v1.23 | 2026-12-15 | ACP 提问能力实测与 MCP 兜底：实测 CodeBuddy 2.191.x 在 ACP 模式下不声明 elicitation、不发 elicitation/create（根因在上游，非 Workbench bug）；经内置 MCP 注入 ask_user 工具，走统一审批通道的 kind=question 复用 native 一题一题提问卡并阻塞等待回答。详见 `docs/reference/acp-codebuddy-question-capability.md` |
+| v1.24 | 2026-12-15 | ACP 工具分工收敛：fs / terminal 实现保留但不再对 agent 声明（`buildAcpClientCapabilities` 去掉 fs / terminal，`HostServices.advertisement()` 对应字段恒为 false）；agent 一律使用自身内置 bash / read / write，Workbench 只保留权限与 `ask_user` / Elicitation 这类 Client UI + 双向回传的交互 |

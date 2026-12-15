@@ -176,7 +176,7 @@ test('MCP: 作用域过滤、日志脱敏与稳定指纹', () => {
   assert.equal(fingerprint, mcpServersFingerprint([...servers].reverse()))
 })
 
-test('HostServices: 广告与真实实现一一对应，请求分派', async () => {
+test('HostServices: 广告不声明 fs / terminal，但实现保留且可分派', async () => {
   const files = new Map([['C:/proj/a.txt', 'hello']])
   const fsService = {
     readTextFile: async ({ path }) => ({ content: files.get(path) }),
@@ -190,7 +190,8 @@ test('HostServices: 广告与真实实现一一对应，请求分派', async () 
     projectId: () => 'p1',
   })
   const advertisement = services.advertisement()
-  assert.equal(advertisement.filesystem.readTextFile, true)
+  assert.equal(advertisement.filesystem.readTextFile, false)
+  assert.equal(advertisement.filesystem.writeTextFile, false)
   assert.equal(advertisement.terminal.create, false)
   assert.equal(advertisement.mcp.forward, true)
 

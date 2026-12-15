@@ -52,7 +52,7 @@ test('applyCapabilityPolicy: 策略只能收窄', () => {
   assert.equal(applyCapabilityPolicy(declared, null).history.load, true)
 })
 
-test('buildAcpClientCapabilities: 如实反映 Host 广告', () => {
+test('buildAcpClientCapabilities: 不声明 fs / terminal，只保留双向交互能力', () => {
   const capabilities = buildAcpClientCapabilities({
     filesystem: { readTextFile: true, writeTextFile: false },
     terminal: { create: true, output: true, waitForExit: true, kill: true, release: true },
@@ -60,8 +60,9 @@ test('buildAcpClientCapabilities: 如实反映 Host 广告', () => {
     elicitation: { form: true, url: false },
     mcp: { forward: false },
   })
-  assert.deepEqual(capabilities.fs, { readTextFile: true, writeTextFile: false })
-  assert.equal(capabilities.terminal, true)
+  // 即使广告打开 fs / terminal 也不声明：文件 / 终端工具一律用 agent 自己的。
+  assert.equal('fs' in capabilities, false)
+  assert.equal('terminal' in capabilities, false)
   // Qoder CN 要求 elicitation 是对象；统一发空对象，CodeBuddy 也接受。
   assert.deepEqual(capabilities.elicitation, {})
   assert.equal(capabilities.mcp, false)
