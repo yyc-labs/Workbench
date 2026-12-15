@@ -293,6 +293,8 @@ export interface AgentSessionMeta {
   ref: AgentSessionRef
   parent?: AgentSessionRef
   title: string
+  /** 用户手动改名后置位：Agent 自动标题（session_info_update / 列表刷新）不再覆盖。 */
+  titleLocked?: boolean
   state: AgentSessionState
   /** 连接维度投影；断线不推进会话状态 */
   connection: AgentConnectionStatus

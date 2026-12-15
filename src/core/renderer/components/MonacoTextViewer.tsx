@@ -136,6 +136,10 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
   })
   const effectiveTheme = useEffectiveTheme()
   const [theme, setTheme] = useState<MonacoThemeName>(() => (effectiveTheme === 'dark' ? 'vs-dark' : 'vs'))
+  // setup 是异步的且只跑一次：用 ref 取执行时刻的主题，避免闭包里的首帧主题
+  // 覆盖全局 TextMate registry（会把旧主题色表写到其它编辑器共用的分词器上）。
+  const themeRef = useRef<MonacoThemeName>(theme)
+  themeRef.current = theme
 
   latestPropsRef.current = {
     value,
@@ -397,7 +401,7 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
       const initialProps = latestPropsRef.current
       const effectiveLanguage = initialProps.language || 'plaintext'
       // 与代码页编辑器同源：只读面板也要走 TextMate，否则同一文件在两处高亮不一致。
-      await syncTextmateTheme(monaco, theme)
+      await syncTextmateTheme(monaco, themeRef.current)
       await ensureTextmateForLanguage(monaco, effectiveLanguage)
       if (disposed) return
 
@@ -415,12 +419,12 @@ export const MonacoTextViewer = forwardRef<MonacoTextViewerHandle, MonacoTextVie
         smoothScrolling: true,
         renderWhitespace: 'selection',
         padding: initialProps.padding,
-        theme,
+        theme: themeRef.current,
         readOnly: initialProps.readOnly,
         stickyScroll: { enabled: initialProps.stickyScroll },
         contextmenu: !disableContextMenuRef.current,
       })
-      syncMonacoOverflowWidgetsTheme(theme)
+      syncMonacoOverflowWidgetsTheme(themeRef.current)
 
       let subscription: IDisposable | null = null
       if (onChangeRef.current) {

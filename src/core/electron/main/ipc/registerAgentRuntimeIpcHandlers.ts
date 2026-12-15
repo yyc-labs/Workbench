@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron'
-import type { AgentRuntimeDebugQuery, AgentRuntimeElicitationResponse, AgentRuntimeListQuery } from '../../../shared/agentRuntime/runtimeApi'
+import type { AgentHostBackupListQuery, AgentRuntimeDebugQuery, AgentRuntimeElicitationResponse, AgentRuntimeListQuery } from '../../../shared/agentRuntime/runtimeApi'
 import type { AgentPromptInput, AgentSessionRef } from '../../../shared/agentRuntime/types'
 import type { LocalAgentCommandRule } from '../../../shared/localAgent/commandRules'
 import { IPC } from '../ipc'
@@ -50,4 +50,6 @@ export function registerAgentRuntimeIpcHandlers(deps: RegisterIpcHandlersDepende
   ipcMain.handle(IPC.AGENT_RUNTIME_AUTHENTICATE, (_event, agentId: string, projectId: string | null, methodId: string) => service.authenticate(agentId, projectId ?? null, methodId))
   ipcMain.handle(IPC.AGENT_RUNTIME_RESPOND_ELICITATION, (_event, input: AgentRuntimeElicitationResponse) => service.respondElicitation(input))
   ipcMain.handle(IPC.AGENT_RUNTIME_DEBUG, (_event, query: AgentRuntimeDebugQuery) => service.debugSnapshot(query ?? {}))
+  ipcMain.handle(IPC.AGENT_RUNTIME_HOST_BACKUPS, (_event, query: AgentHostBackupListQuery) => service.listHostBackups(query ?? {}))
+  ipcMain.handle(IPC.AGENT_RUNTIME_HOST_BACKUP_RESTORE, (_event, id: string) => service.restoreHostBackup(id))
 }

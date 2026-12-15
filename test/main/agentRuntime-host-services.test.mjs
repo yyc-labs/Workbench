@@ -86,6 +86,37 @@ test('Permission: 危险动作过滤「始终允许」，且不记住', async ()
   assert.equal(service.rememberedSessions, 0)
 })
 
+test('HostServices: visibleOptions 委托权限服务过滤，缺省原样返回', () => {
+  const dangerous = new HostServices({ permission: { handle: async () => null, visibleOptions: (request) => request.options.filter((option) => option.kind !== 'allow-always') } })
+  assert.deepEqual(
+    dangerous.visibleOptions(permissionRequest()).map((option) => option.kind),
+    ['allow-once', 'reject-once'],
+  )
+  const noPermission = new HostServices({})
+  assert.deepEqual(
+    noPermission.visibleOptions(permissionRequest()).map((option) => option.kind),
+    ['allow-once', 'allow-always', 'reject-once'],
+  )
+})
+
+test('Permission: invalidateSession 清空 remembered 与幂等缓存，同会话重新询问', async () => {
+  const calls = []
+  const service = new HostPermissionService({
+    request: async () => {
+      calls.push('ask')
+      return { outcome: 'allow-always', optionId: 'always' }
+    },
+  })
+  await service.handle(permissionRequest())
+  await service.handle(permissionRequest())
+  assert.equal(calls.length, 1)
+
+  service.invalidateSession(ref)
+  assert.equal(service.rememberedSessions, 0)
+  await service.handle(permissionRequest())
+  assert.equal(calls.length, 2)
+})
+
 test('Elicitation: 字段类型校验与可选项', () => {
   const request = {
     requestId: 'e1',

@@ -24,6 +24,11 @@ export interface TerminalLaunchInput {
   args: readonly string[]
   cwd: string
   target: TerminalShellTarget
+  /**
+   * WSL 进程组 token：提供时用 `setsid` 建立独立会话，并把 bash 的 pgid 写到
+   * 发行版内临时文件，kill 时按 pgid 整组回收（D5）。token 只允许安全字符。
+   */
+  processGroupToken?: string
 }
 
 export interface TerminalLaunch {
@@ -99,6 +104,22 @@ export function resolveGitBashPath(deps: TerminalShellDeps = {}): string | null 
   return found
 }
 
+const PROCESS_GROUP_TOKEN = /^[A-Za-z0-9_-]{1,128}$/
+
+/** 发行版内记录进程组 pgid 的临时文件；token 不合法直接拒绝，避免拼进 shell 被注入。 */
+export function wslProcessGroupPidFile(token: string): string {
+  if (!PROCESS_GROUP_TOKEN.test(token)) throw new HostServiceError('invalid', `Invalid process group token: ${token}`)
+  return `/tmp/yc-agent-term-${token}.pid`
+}
+
+/** WSL kill：按记录的 pgid 向进程组发 TERM（负 pid），随后清理临时文件。 */
+export function buildWslProcessGroupKillArgs(distro: string, token: string): string[] {
+  const pidFile = wslProcessGroupPidFile(token)
+  const quoted = quoteShellArgument(pidFile)
+  const script = `pid=$(cat ${quoted} 2>/dev/null); if [ -n "$pid" ]; then kill -TERM -"$pid" 2>/dev/null || true; fi; rm -f ${quoted}`
+  return ['-d', distro, '-e', 'bash', '-lc', script]
+}
+
 export function resolveTerminalLaunch(input: TerminalLaunchInput, deps: TerminalShellDeps = {}): TerminalLaunch {
   const platform = deps.platform ?? process.platform
   const commandLine = composeShellCommandLine(input.command, input.args)
@@ -111,9 +132,16 @@ export function resolveTerminalLaunch(input: TerminalLaunchInput, deps: Terminal
     const distro = input.target.distro?.trim()
     if (!distro) throw new HostServiceError('invalid', 'WSL terminal requires a distro')
     const wslCwd = wslBridge.toWslPath(input.cwd)
+    const cd = `cd ${quoteShellArgument(wslCwd)}`
+    if (input.processGroupToken) {
+      // setsid 让 bash 成为新会话首进程：bash pid == pgid，写盘后 kill 按负 pid 整组回收。
+      const pidFile = wslProcessGroupPidFile(input.processGroupToken)
+      const script = `${cd} && echo $$ > ${quoteShellArgument(pidFile)} && ${commandLine}`
+      return { command: 'wsl.exe', args: ['-d', distro, '-e', 'setsid', 'bash', '-lc', script], env: { WSL_UTF8: '1' } }
+    }
     return {
       command: 'wsl.exe',
-      args: ['-d', distro, '-e', 'bash', '-lc', `cd ${quoteShellArgument(wslCwd)} && ${commandLine}`],
+      args: ['-d', distro, '-e', 'bash', '-lc', `${cd} && ${commandLine}`],
       env: { WSL_UTF8: '1' },
     }
   }

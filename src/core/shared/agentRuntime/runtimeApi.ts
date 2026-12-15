@@ -4,13 +4,16 @@
  * main → IPC → preload → renderer 的载荷形状统一放这里；
  * renderer 不 import 主进程实现，主进程也不依赖 renderer 类型。
  */
-import type { AgentStoredEvent } from './eventEnvelope'
-import type { AgentAuthMethod, AgentAuthResult, AgentCapabilitySnapshot, AgentRuntimeEvent, AgentRuntimeProtocol, AgentSessionMeta, AgentSessionRef, AgentSessionState, AgentThreadSnapshot } from './types'
+
 import type { LocalAgentCommandSuggestion } from '../localAgent/commandRules'
 import type { LocalAgentErrorCode } from '../localAgent/types'
+import type { AgentStoredEvent } from './eventEnvelope'
+import type { AgentAuthMethod, AgentAuthResult, AgentCapabilitySnapshot, AgentRuntimeEvent, AgentRuntimeProtocol, AgentSessionMeta, AgentSessionRef, AgentSessionState, AgentThreadSnapshot } from './types'
 
 export interface AgentRuntimeListQuery {
   agentId?: string
+  /** 远程目录用：排除只读协议来源（如 CLI 转录），避免上千条历史占满分页。 */
+  excludeProtocols?: AgentRuntimeProtocol[]
   projectId?: string | null
   state?: AgentSessionState[]
   cursor?: string
@@ -126,4 +129,30 @@ export interface AgentRuntimeElicitationResponse {
   requestId: string
   action: 'accept' | 'decline' | 'cancel'
   answers?: Record<string, unknown>
+}
+
+/** Host 写入备份元数据（G7）：主进程落盘，桌面工具卡展开区展示与恢复。 */
+export interface AgentHostBackupRecord {
+  id: string
+  originalPath: string
+  backupPath: string
+  /** 发起写入的 ACP 会话（可解析时）。 */
+  sessionRef?: AgentSessionRef
+  /** 协议工具调用 id（Host fs 请求暂不携带，保留字段）。 */
+  toolCallId?: string
+  createdAt: number
+  size: number
+  sha256: string
+}
+
+export interface AgentHostBackupListQuery {
+  sessionRef?: AgentSessionRef
+  originalPath?: string
+  limit?: number
+}
+
+export interface AgentHostBackupRestoreResult {
+  ok: boolean
+  restoredPath?: string
+  error?: string
 }

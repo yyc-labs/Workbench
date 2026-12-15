@@ -147,7 +147,9 @@ public class WorkbenchNetworkPlugin extends Plugin {
                         socket = null;
                     }
                     if (settled.compareAndSet(false, true)) {
-                        call.reject("TLS_PINNING_FAILED: " + t.getMessage());
+                        String detail = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                        // 只有证书校验失败才是换钥/指纹不匹配；超时和拒连要留给客户端自动重试。
+                        call.reject(isCertificateFailure(t) ? "TLS_PINNING_FAILED: " + detail : "connect_failed: " + detail);
                     }
                     // 旧连接失败只负责结束自己的 connect 调用，不能通知 closed 去干扰新连接。
                     if (!current) return;
@@ -160,6 +162,15 @@ public class WorkbenchNetworkPlugin extends Plugin {
         } catch (Exception error) {
             call.reject("connect_failed: " + error.getMessage());
         }
+    }
+
+    private static boolean isCertificateFailure(Throwable error) {
+        for (Throwable cursor = error; cursor != null; cursor = cursor.getCause()) {
+            if (cursor instanceof java.security.cert.CertificateException) return true;
+            String name = cursor.getClass().getName();
+            if (name.contains("SSLPeerUnverifiedException") || name.contains("CertPathValidatorException")) return true;
+        }
+        return false;
     }
 
     @PluginMethod

@@ -56,6 +56,13 @@ export interface JsonRpcPeerOptions {
   now?: () => number
 }
 
+export interface JsonRpcRequestOptions {
+  timeoutMs?: number
+  signal?: AbortSignal
+  /** 请求帧写出前回调：调用方可记下 id，之后用 `cancel` 静默收尾 */
+  onId?: (id: number | string) => void
+}
+
 interface PendingRequest {
   method: string
   resolve: (value: unknown) => void
@@ -111,7 +118,7 @@ export class JsonRpcPeer {
     }
   }
 
-  request(method: string, params?: unknown, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<unknown> {
+  request(method: string, params?: unknown, options: JsonRpcRequestOptions = {}): Promise<unknown> {
     if (this.disposed) return Promise.reject(new JsonRpcError(JSONRPC_CANCELLED, 'JSON-RPC peer is disposed'))
     const id = this.nextId
     this.nextId += 1
@@ -141,6 +148,7 @@ export class JsonRpcPeer {
         entry.cleanup = () => options.signal?.removeEventListener('abort', onAbort)
       }
       this.pending.set(id, entry)
+      options.onId?.(id)
       const payload = params === undefined ? { jsonrpc: '2.0', id, method } : { jsonrpc: '2.0', id, method, params }
       this.log({ direction: 'outgoing', kind: 'request', method, requestId: id, payload })
       this.write(payload)
@@ -154,14 +162,17 @@ export class JsonRpcPeer {
     this.write(payload)
   }
 
-  /** 主动取消一个已发出的请求；本地立即拒绝，迟到的响应会被忽略。 */
-  cancel(id: number | string, reason?: string): void {
+  /**
+   * 主动取消一个已发出的请求；本地立即拒绝，迟到的响应会被忽略。
+   * `notify: false` 只清本地挂起态、不向 Agent 发 `$/cancel_request`（用于对端已经收尾的场景）。
+   */
+  cancel(id: number | string, reason?: string, options: { notify?: boolean } = {}): void {
     const entry = this.pending.get(id)
     if (!entry) return
     this.pending.delete(id)
     entry.cleanup?.()
     if (entry.timer) clearTimeout(entry.timer)
-    this.write({ jsonrpc: '2.0', method: JSONRPC_CANCEL_METHOD, params: { requestId: id } })
+    if (options.notify !== false) this.write({ jsonrpc: '2.0', method: JSONRPC_CANCEL_METHOD, params: { requestId: id } })
     entry.reject(new JsonRpcError(JSONRPC_CANCELLED, reason ?? `Request cancelled: ${entry.method}`))
   }
 

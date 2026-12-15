@@ -2,12 +2,15 @@ import { Info, Loader2, RefreshCw, Search, Settings, Sparkles, SquarePen, X } fr
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
+import type { AgentUiToolInfo } from '../../../../../packages/agent-ui/src'
+import { visibleConfigOptions } from '../../../shared/agentRuntime/runtimeUi'
+import { sessionRefKey } from '../../../shared/agentRuntime/sessionKeys'
+import type { AgentConfigOption, AgentSessionRef } from '../../../shared/agentRuntime/types'
 import { isValidCommandRulePattern, type LocalAgentCommandRule, suggestCommandRulePattern } from '../../../shared/localAgent/commandRules'
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
 import { localAgentPricingCurrencyForLocale } from '../../../shared/localAgent/pricing'
 import { isTerminalLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
-import type { AgentConfigOption, AgentSessionRef } from '../../../shared/agentRuntime/types'
 import { MAX_AGENT_CONTEXT_NOTES } from '../../../shared/localAgent/types'
 import type { RequirementSummary } from '../../../shared/types/requirement'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
@@ -29,6 +32,7 @@ import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useI18n } from '../../i18n'
 import { AGENT_DEMO_ENTRY_VISIBLE, AGENT_DEMO_QUEUE_KEY, DEMO_QUEUE_PROJECT_ID, DEMO_THREAD_ID, isDemoApproval } from '../../lib/agentDemo'
 import { AGENT_QUEUE_INJECT_UNCONFIRMED, isAgentQueueItemPendingDelivery, resolveAgentQueueSteerState } from '../../lib/agentSendQueueState'
+import { agentPendingKey, agentThreadKey } from '../../lib/agentThreadKeys'
 import { appendAnnotationsToContextNote, BROWSER_CONTEXT_NOTES_EVENT, browserTabIdFromContextNote, browserUrlFromContextNote, consumePendingContextNotes, readBrowserContextNotes } from '../../lib/browserAnnotationContext'
 import { AGENT_RAIL_OPEN_BROWSER_EVENT, openBrowserInAgentRail } from '../../lib/browserPanelEvents'
 import { browserPanelTabGroup } from '../../lib/browserPanelModel'
@@ -36,7 +40,7 @@ import { resolveLocalAgentCompressNotice } from '../../lib/localAgentCompressErr
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { useAppStore } from '../../stores/appStore'
-import { agentPendingKey, agentThreadKey } from '../../lib/agentThreadKeys'
+import { subscribeAgentRuntimeEvents } from '../../stores/appStore.agentRuntimeSlice'
 import type { AgentPendingMessage } from '../../stores/appStore.types'
 import { AgentsWorkspaceSidebar } from '../agents/AgentsWorkspaceSidebar'
 import { isOpenRequirementStatus } from '../requirements/requirementPage.utils'
@@ -66,16 +70,14 @@ import type { AgentWorkspaceFilesFocusRequest } from './AgentWorkspaceFilesRail'
 import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
 import { computeThreadSpend, createLocalAgentPricingResolver, formatSpendEstimate } from './agent.spend'
 import { appendEchoMessage, buildPendingEchoDetail, EMPTY_COMMAND_SUGGESTIONS, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
+import { clearStoredGlobalThread, clearStoredProjectThreadId, readStoredGlobalThread, readStoredPickedAgent, readStoredProjectThreadId, writeStoredGlobalThread, writeStoredPickedAgent, writeStoredProjectThreadId } from './agentActiveThreadStorage'
 import { runtimeQueueRailItems } from './agentQueue'
-import { runtimeMetaInSessions, runtimeTurnDetailOf, workspaceThreadOf } from './runtimeWorkspaceProjection'
+import { useAgentRightRailTab } from './agentRailTab'
 import { nativeTurnsOf } from './nativeRuntimeProjection'
+import { AgentRuntimeBackupSection } from './runtime/AgentRuntimeBackupSection'
 import { AgentRuntimeActionCards } from './runtime/AgentRuntimeSessionCards'
 import { AgentRuntimeSessionHeader } from './runtime/AgentRuntimeSessionHeader'
-import { subscribeAgentRuntimeEvents } from '../../stores/appStore.agentRuntimeSlice'
-import { sessionRefKey } from '../../../shared/agentRuntime/sessionKeys'
-import { visibleConfigOptions } from '../../../shared/agentRuntime/runtimeUi'
-import { clearStoredGlobalThread, clearStoredProjectThreadId, readStoredGlobalThread, readStoredPickedAgent, readStoredProjectThreadId, writeStoredGlobalThread, writeStoredPickedAgent, writeStoredProjectThreadId } from './agentActiveThreadStorage'
-import { useAgentRightRailTab } from './agentRailTab'
+import { runtimeMetaInSessions, runtimeTurnDetailOf, workspaceThreadOf } from './runtimeWorkspaceProjection'
 import { useAgentComposerAttachments } from './useAgentComposerAttachments'
 import { useAgentMessageSend } from './useAgentMessageSend'
 import { useAgentRequirements } from './useAgentRequirements'
@@ -268,12 +270,11 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
   // 声明右栏可作为 Ctrl+B 面板的固定落点：槽位在 AgentBrowserRail 挂载时才存在，
   // 这里提前让面板头部按钮可用，点击后由页面切到浏览器 tab 再把槽位带出来。
-  // 外部 Agent 会话不渲染右栏，也不再声明落点。
+  // 外部 Agent（ACP）会话与本机共用同一个右栏，落点同样可用。
   useEffect(() => {
-    const target = activeThread ? runtimeSessions.find((meta) => meta.ref.projectId === activeThread.projectId && meta.ref.sessionId === activeThread.threadId) : null
-    setRailDockAvailable(Boolean(chatProjectId) && (!target || target.capabilities.protocol === 'native'))
+    setRailDockAvailable(Boolean(chatProjectId))
     return () => setRailDockAvailable(false)
-  }, [activeThread, chatProjectId, runtimeSessions, setRailDockAvailable])
+  }, [chatProjectId, setRailDockAvailable])
 
   // 进入 Agent 页时浏览器原本是打开状态：直接落到右栏浏览器 tab（本页没有悬浮形态）。
   const browserPanelVisible = useAppStore((s) => s.browserPanelVisible)
@@ -336,12 +337,24 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   // 非本机来源只读渲染同一套对话；本机仍走轮次扩展（改动/日志/用量）。
   const externalSession = activeMeta !== null && activeMeta.capabilities.protocol !== 'native'
   const externalDetail = useMemo(() => (externalSession ? runtimeTurnDetailOf(activeSnapshot) : null), [externalSession, activeSnapshot])
+  // 外部 Agent 的写类工具卡展开区：列出本会话的 Host 写入备份，可直接恢复（G7）。
+  const externalBackupRef = externalSession ? (activeSnapshot?.session.ref ?? null) : null
+  const renderRuntimeToolBackups = useCallback(
+    (tool: AgentUiToolInfo) => {
+      if (!externalBackupRef) return null
+      if (tool.kind !== 'edit' && tool.kind !== 'delete') return null
+      return <AgentRuntimeBackupSection sessionRef={externalBackupRef} />
+    },
+    [externalBackupRef],
+  )
   // Agent 目标选择需要探测结果（label / 可用性 / 登录方式），进页补拉一次。
   useEffect(() => {
     if (runtimeAgents.length === 0) void loadRuntimeAgents()
   }, [runtimeAgents.length, loadRuntimeAgents])
   const threadTurns = useMemo(() => (externalSession ? [] : (nativeTurnsOf(activeSnapshot) ?? [])), [externalSession, activeSnapshot])
   const activeTurns = threadTurns
+  // 右 rail 与本机共用：外部会话没有轮次扩展，用同一份会话正文投影出单个只读轮次。
+  const railTurns = useMemo(() => (externalSession ? (externalDetail ? [externalDetail] : []) : activeTurns), [externalSession, externalDetail, activeTurns])
   const latestTurn = activeTurns[activeTurns.length - 1] ?? null
   const latestRunId = latestTurn?.summary.id ?? null
   const activeProjectIdForStorage = activeThread?.projectId ?? null
@@ -1752,7 +1765,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         ) : externalSession && activeSnapshot && externalDetail ? (
           <>
             <div style={headerExtendLeftStyle} className="relative z-50 transition-[margin-left] duration-200 ease-out">
-              <AgentRuntimeSessionHeader snapshot={activeSnapshot} />
+              <AgentRuntimeSessionHeader snapshot={activeSnapshot} onRename={handleRenameThread} />
             </div>
             <div className="flex min-h-0 flex-1 flex-col" onContextMenu={handleConversationContextMenu}>
               <AgentConversation
@@ -1765,6 +1778,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
                 followControllerRef={conversationFollowRef}
                 onOpenFile={handleOpenConversationFile}
                 onOpenAttachmentFile={handleOpenAttachmentFile}
+                renderToolBackups={renderRuntimeToolBackups}
               />
             </div>
             <div className="px-6 pb-6 pt-3">
@@ -1899,7 +1913,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         )}
       </main>
 
-      {chatProjectId && !externalSession ? (
+      {chatProjectId ? (
         <AgentWorkspaceSidebarFrame
           pane="agent-rail"
           side="right"
@@ -1912,7 +1926,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
           expandToken={railExpandToken}
           collapseToken={railCollapseToken}
           onCollapsedChange={setRailCollapsed}
-          collapsedItems={(expand) => renderAgentRightRailCollapsedItems({ tab: railTab, requirementItems: openRequirementItems, turns: activeTurns, projectId: chatProjectId, shellSlots: projectShellSlots, onExpand: expand })}
+          collapsedItems={(expand) => renderAgentRightRailCollapsedItems({ tab: railTab, requirementItems: openRequirementItems, turns: railTurns, projectId: chatProjectId, shellSlots: projectShellSlots, onExpand: expand })}
           cardTitle={t('localAgent.rail.cardTitle')}
         >
           <AgentRightRail
@@ -1920,7 +1934,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             onTabChange={setRailTab}
             projectId={chatProjectId}
             projectPath={chatProject?.path ?? ''}
-            turns={activeTurns}
+            turns={railTurns}
             selectedThreadId={activeThread?.threadId ?? null}
             modelId={modelId}
             dispatchBlockedHint={requirementsDispatchBlockedHint}

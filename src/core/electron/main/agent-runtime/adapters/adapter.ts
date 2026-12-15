@@ -24,6 +24,11 @@ export interface AgentAdapterDescriptor {
   env?: Record<string, string>
   /** 默认 false：v2 必须显式开启 */
   enableV2?: boolean
+  /**
+   * Agent 私有相位通知 → 轮次相位（缺省不启用，仍以 session/prompt 响应为准）。
+   * 仅用于「Agent 完成输出却不回 prompt 响应」时的兜底收尾。
+   */
+  turnPhaseOf?: (update: Record<string, unknown>) => { phase: 'active' | 'idle'; turnKey?: string } | null
 }
 
 /** 配置指纹：command / args / env / v2 开关任一变化即视为新连接。 */

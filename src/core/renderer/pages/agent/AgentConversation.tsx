@@ -1,6 +1,6 @@
 import { AlertCircle, ArrowDown, BotMessageSquare, ChevronDown, Loader2, RefreshCw } from 'lucide-react'
 import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { type AgentUiFileAttachment, type AgentUiImagePreview, type AgentUiMessage, AgentUiProvider, type AgentUiServices, AgentUserMessage } from '../../../../../packages/agent-ui/src'
+import { type AgentUiFileAttachment, type AgentUiImagePreview, type AgentUiMessage, AgentUiProvider, type AgentUiServices, type AgentUiToolInfo, AgentUserMessage } from '../../../../../packages/agent-ui/src'
 import { isTerminalLocalAgentStatus, parseLocalAgentRunInterruption } from '../../../shared/localAgent/runLifecycle'
 import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunDetail, LocalAgentToolInfo } from '../../../shared/localAgent/types'
 import { Collapse } from '../../components/ui/collapse'
@@ -8,9 +8,9 @@ import { Tooltip } from '../../components/ui/tooltip'
 import { useVirtualRows, VirtualRows } from '../../components/VirtualRows'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
+import { agentThreadKey } from '../../lib/agentThreadKeys'
 import { parseProjectFileRefHref } from '../../lib/markdownProjectFileLink'
 import { useAppStore } from '../../stores/appStore'
-import { agentThreadKey } from '../../lib/agentThreadKeys'
 import type { AgentRuntimeRetryState } from '../../stores/appStore.types'
 import { createMarkdownComponents } from '../code/code.markdown'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
@@ -59,6 +59,8 @@ type AgentConversationProps = {
   onOpenAttachmentFile?: (file: LocalAgentFileAttachment) => void
   /** 点用户消息里的浏览器标签引用：把对应页面切回右栏浏览器（已关的标签按地址重开）。 */
   onOpenContextNote?: (note: LocalAgentContextNote) => void
+  /** 外部 Agent 工具卡展开区的写入备份入口（G7）；不传则隐藏。 */
+  renderToolBackups?: (tool: AgentUiToolInfo) => ReactNode
 }
 
 /**
@@ -301,6 +303,7 @@ function AgentConversationBody({
   onOpenContextNote,
   railCollapsed = false,
   onEditUserMessage,
+  renderToolBackups,
 }: AgentConversationProps & { detail: LocalAgentRunDetail }) {
   const { t } = useI18n()
   const themeMode = useEffectiveTheme()
@@ -397,8 +400,9 @@ function AgentConversationBody({
       openImagePreview: (preview) => setImagePreview(preview),
       renderSubagentTrace: (path, active) => <AgentSubagentTrace path={path} active={active} />,
       onOpenShellRail: () => window.dispatchEvent(new CustomEvent('app:open-agent-shell-rail')),
+      ...(renderToolBackups ? { renderToolBackups } : {}),
     }),
-    [t],
+    [t, renderToolBackups],
   )
   // 每轮用户消息 id → 该轮 run 统计（助手元信息卡：状态/耗时/模型调用）。
   const turnMetaByAnchor = useMemo(() => {

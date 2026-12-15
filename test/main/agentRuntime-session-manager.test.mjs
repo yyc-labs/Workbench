@@ -323,6 +323,30 @@ test('rename / archive / mode / config: 元信息与事件同步', async () => {
   })
 })
 
+test('rename: 用户改名写入 titleLocked，Agent 自动标题不再覆盖', async () => {
+  await withManager(async ({ manager, backend }) => {
+    const snapshot = await manager.createSession(backend)
+    const ref = snapshot.session.ref
+    await manager.rename(ref, '用户标题', { locked: true })
+    assert.equal(manager.getSessionMeta(ref).title, '用户标题')
+    assert.equal(manager.getSessionMeta(ref).titleLocked, true)
+
+    assert.equal(await manager.applyAgentTitle(ref, 'Agent 标题'), false)
+    await manager.ingestAcpUpdate(ref, { sessionUpdate: 'session_info_update', title: 'Agent 标题' })
+    assert.equal(manager.getSessionMeta(ref).title, '用户标题')
+  })
+})
+
+test('applyAgentTitle: 未锁定时采用 Agent 标题', async () => {
+  await withManager(async ({ manager, backend }) => {
+    const snapshot = await manager.createSession(backend)
+    const ref = snapshot.session.ref
+    assert.equal(await manager.applyAgentTitle(ref, 'Agent 标题'), true)
+    assert.equal(manager.getSessionMeta(ref).title, 'Agent 标题')
+    assert.equal(manager.getSessionMeta(ref).titleLocked, undefined)
+  })
+})
+
 test('loadSession: 无 load 能力时用本地事件重建并标注 authority=local', async () => {
   await withManager(async ({ manager, store, backend }) => {
     const snapshot = await manager.createSession(backend)
@@ -334,6 +358,34 @@ test('loadSession: 无 load 能力时用本地事件重建并标注 authority=lo
     const restored = await manager.loadSession(offline, ref.sessionId, { title: '恢复' })
     assert.equal(restored.authority, 'local')
     assert.equal(restored.session.title, '恢复')
+  })
+})
+
+test('loadSession: 本地无历史时消费 Agent 回放重建，有历史时丢弃回放不重复追加', async () => {
+  await withManager(async ({ store, bus }) => {
+    const ref = { agentId: 'codebuddy', connectionId: 'conn-1', projectId: 'proj-1', sessionId: 'sess-1' }
+    const manager = new AgentSessionManager({ store, bus })
+    const loader = new FakeBackend()
+    loader.loadSession = async () => ref
+    const persistCalls = []
+    loader.consumeLoadReplay = async (targetRef, persist) => {
+      persistCalls.push(persist)
+      if (!persist) return false
+      await manager.ingestAcpUpdate(targetRef, { sessionUpdate: 'agent_message_chunk', messageId: 'hist-1', content: { type: 'text', text: '历史正文' } })
+      return true
+    }
+
+    // 本地事件库为空（首次从 Agent 侧导入）：回放落盘成事件并重建正文。
+    const first = await manager.loadSession(loader, ref.sessionId)
+    assert.deepEqual(persistCalls, [true])
+    assert.equal(first.messages.filter((message) => message.role === 'assistant').length, 1)
+    assert.equal(first.messages.find((message) => message.role === 'assistant').content, '历史正文')
+
+    // 再次打开：本地已有历史，回放必须丢弃，正文不能翻倍。
+    const again = await manager.loadSession(loader, ref.sessionId)
+    assert.deepEqual(persistCalls, [true, false])
+    assert.equal(again.messages.filter((message) => message.role === 'assistant').length, 1)
+    assert.equal(again.messages.find((message) => message.role === 'assistant').content, '历史正文')
   })
 })
 

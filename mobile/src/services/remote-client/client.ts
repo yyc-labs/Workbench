@@ -47,6 +47,10 @@ const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000, 30000]
 const PAIRING_TIMEOUT_MS = 180_000
 /** 回前台探活：系统挂起后可能收不到 closed 事件，状态还停在 ready，短超时用来判定僵尸连接。 */
 const PROBE_TIMEOUT_MS = 5_000
+/** 前台空闲保活：WebView 可能收不到 closed 事件，定时探活直到发现僵尸连接为止。 */
+const LIVENESS_INTERVAL_MS = 30_000
+/** 网关按连接限制 20 帧/秒；客户端主动压到 12 帧/秒留余量，避免分页等突发把连接打成限流。 */
+const OUTBOUND_FRAMES_PER_SECOND = 12
 
 export class RemoteClient {
   private readonly transport: NetworkTransport = createTransport()
@@ -63,6 +67,10 @@ export class RemoteClient {
   private reconnectTimer: number | null = null
   private currentToken = 0
   private probing = false
+  private livenessTimer: number | null = null
+  /** 出站节流：滚动的发送时间戳 + 串行队列，保证帧按发起顺序（seq 单调）离开。 */
+  private sendTimestamps: number[] = []
+  private sendChain: Promise<unknown> = Promise.resolve()
   /** 认证被拒或收到必须人工处理的关闭码后置位：不再自动重连，直到用户显式重连。 */
   private retrySuppressed = false
 
@@ -169,7 +177,7 @@ export class RemoteClient {
     throw lastError
   }
 
-  async connect(link: SavedHostLink): Promise<void> {
+  async connect(link: SavedHostLink, options?: { auto?: boolean }): Promise<void> {
     this.desired = true
     this.retrySuppressed = false
     this.lastLink = link
@@ -219,7 +227,18 @@ export class RemoteClient {
       // §12.4：认证被拒与主机密钥变更必须由用户重新配对，自动重连只会反复撞墙。
       if (code === 'AUTH_FAILED' || code === 'HOST_KEY_CHANGED' || isPinningFailure(callError)) this.retrySuppressed = true
       await this.transport.disconnect().catch(() => undefined)
-      this.setStatus('error', isPinningFailure(callError) ? 'HOST_KEY_CHANGED' : code, callError.message)
+      // 关闭事件可能已经安排了下一轮重连；不要再把状态覆盖回错误态。
+      if (this.reconnectTimer !== null) return
+      if (this.retrySuppressed) {
+        this.setStatus('error', isPinningFailure(callError) ? 'HOST_KEY_CHANGED' : code, callError.message)
+        throw error
+      }
+      // 自动重连期间（网关重启、网络抖动）失败是预期内的：继续按退避重试，别停在「连接失败」。
+      if (options?.auto && this.desired && this.lastLink) {
+        this.scheduleReconnect('reconnect attempt failed')
+        return
+      }
+      this.setStatus('error', code, callError.message)
       throw error
     }
   }
@@ -246,14 +265,16 @@ export class RemoteClient {
    */
   private async probe(): Promise<void> {
     if (this.probing) return
+    if (this.status !== 'ready') return
     this.probing = true
     try {
       await this.request('system.getStatus', {}, PROBE_TIMEOUT_MS)
     } catch (error) {
-      if (error instanceof RemoteCallError && error.code !== 'TIMEOUT') return
+      // 服务端明确应答过（权限/参数错误）说明链路活着；只有超时与出站失败才算僵尸连接。
+      if (!isLinkFailure(error)) return
       if (!this.desired || this.status !== 'ready' || this.retrySuppressed) return
       // 复用断线流程：拒绝挂起调用、清退避计时并安排重连。
-      this.handleClosed(REMOTE_CLOSE_CODES.abnormal, 'foreground probe failed')
+      this.handleClosed(REMOTE_CLOSE_CODES.abnormal, 'liveness probe failed')
     } finally {
       this.probing = false
     }
@@ -307,12 +328,43 @@ export class RemoteClient {
         reject(new RemoteCallError('TIMEOUT', 'The desktop did not answer in time.'))
       }, timeoutMs)
       this.pending.set(requestId, { resolve, reject, timer })
-      void this.transport.send(JSON.stringify(request)).catch((error) => {
+      void this.enqueueSend(JSON.stringify(request)).catch((error) => {
         window.clearTimeout(timer)
         this.pending.delete(requestId)
         reject(error instanceof Error ? error : new Error(String(error)))
+        // socket 已关闭时不能只让这一次调用失败：状态要立即离开 ready 并进入重连。
+        if (error instanceof RemoteCallError && error.code === 'SESSION_EXPIRED') this.markTransportLost('send failed: socket closed')
       })
     })
+  }
+
+  private enqueueSend(frame: string): Promise<void> {
+    const task = this.sendChain.then(async () => {
+      await this.waitForSendSlot()
+      await this.transport.send(frame)
+    })
+    this.sendChain = task.catch(() => undefined)
+    return task.catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      // 原生层在 socket 已关时直接拒绝；映射成断开语义，别把 socket_not_open 原样漏到界面。
+      if (message.includes('socket_not_open') || message.includes('send_failed')) {
+        throw new RemoteCallError('SESSION_EXPIRED', 'Connection closed.')
+      }
+      throw error instanceof Error ? error : new Error(message)
+    })
+  }
+
+  private async waitForSendSlot(): Promise<void> {
+    for (;;) {
+      const now = performance.now()
+      this.sendTimestamps = this.sendTimestamps.filter((at) => now - at < 1000)
+      if (this.sendTimestamps.length < OUTBOUND_FRAMES_PER_SECOND) {
+        this.sendTimestamps.push(now)
+        return
+      }
+      const wait = Math.max(1, 1000 - (now - this.sendTimestamps[0]))
+      await new Promise<void>((resolve) => window.setTimeout(resolve, wait))
+    }
   }
 
   private handleFrame(frame: string): void {
@@ -359,6 +411,11 @@ export class RemoteClient {
   }
 
   private handleClosed(code: number, reason: string): void {
+    // 出站失败/探活失败已经让同一段死链进入重连流程：后续重复的关闭事件不再叠加处理。
+    if (this.reconnectTimer !== null) {
+      this.rejectPending(new RemoteCallError('SESSION_EXPIRED', reason || 'Connection closed.'))
+      return
+    }
     this.rejectPending(new RemoteCallError('SESSION_EXPIRED', reason || 'Connection closed.'))
     this.readyReceived?.reject(new Error(reason || 'Connection closed.'))
     if (!this.desired || !this.lastLink) {
@@ -395,8 +452,15 @@ export class RemoteClient {
     this.reconnectTimer = window.setTimeout(() => {
       const link = this.lastLink
       if (!link || !this.desired) return
-      void this.connect(link).catch(() => undefined)
+      void this.connect(link, { auto: true }).catch(() => undefined)
     }, delay)
+  }
+
+  /** 出站失败说明当前 socket 已不可用：按断线处理，别让状态继续停在 ready。 */
+  private markTransportLost(reason: string): void {
+    if (this.status !== 'ready') return
+    if (!this.desired || this.retrySuppressed) return
+    this.handleClosed(REMOTE_CLOSE_CODES.abnormal, reason)
   }
 
   private createReadyPromise(timeoutMs: number): void {
@@ -454,8 +518,30 @@ export class RemoteClient {
 
   private setStatus(status: ClientStatus, errorCode?: string, message?: string): void {
     this.status = status
+    this.updateLivenessTimer(status === 'ready')
     for (const listener of this.statusListeners) listener({ status, errorCode, message, latencyMs: this.latencyMs })
   }
+
+  /** ready 期间每 30s 探活一次（仅在页面可见时），后台暂停以省电。 */
+  private updateLivenessTimer(active: boolean): void {
+    if (active) {
+      if (this.livenessTimer !== null) return
+      this.livenessTimer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+        void this.probe()
+      }, LIVENESS_INTERVAL_MS)
+      return
+    }
+    if (this.livenessTimer === null) return
+    window.clearInterval(this.livenessTimer)
+    this.livenessTimer = null
+  }
+}
+
+/** 只有超时与出站失败代表链路断开；服务端明确应答过的错误码说明连接还活着。 */
+function isLinkFailure(error: unknown): boolean {
+  if (error instanceof RemoteCallError) return error.code === 'TIMEOUT' || error.code === 'SESSION_EXPIRED'
+  return true
 }
 
 /** 必须由用户处理的关闭：重连不会成功，停在错误态并给出可执行的提示（§12.4）。 */
@@ -467,9 +553,11 @@ function describeFatalClose(code: number): { errorCode: string; message: string 
   return null
 }
 
-/** 原生层在 SPKI 校验失败时这样 reject；换钥后旧指纹不再可信，重试无意义。 */
+/** 原生层在 SPKI 校验失败时这样 reject；换钥后旧指纹不再可信，重试无意义。
+ *  Android 插件把超时/拒连也套了同一前缀，只有消息里带证书类失败才算真正的换钥。 */
 function isPinningFailure(error: Error): boolean {
-  return error.message.includes('TLS_PINNING_FAILED')
+  if (!error.message.includes('TLS_PINNING_FAILED')) return false
+  return /certificate|trust|sslhandshake|peerunverified/i.test(error.message)
 }
 
 function defaultPlatform(): 'android' | 'ios' | 'web' {

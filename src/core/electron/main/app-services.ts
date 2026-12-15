@@ -9,6 +9,7 @@ import { isCliTool } from '../../shared/aiRuntimeProfiles'
 import { normalizeLocalAgentBrowserConfig } from '../../shared/browserAgent/types'
 import { computeLocalAgentRunsSpend, createLocalAgentPricingResolver } from '../../shared/localAgent/spend'
 import { DEFAULT_LOCAL_AGENT_CONFIG, type LocalAgentLifecycleHookEvent, type LocalAgentOpenThreadRequest, normalizeLocalAgentConfig } from '../../shared/localAgent/types'
+import { resolveProjectPathExclusion } from '../../shared/projectExclusions'
 import { projectIdFromPath } from '../../shared/rules'
 import { getEffectiveRunTasks } from '../../shared/runTasks'
 import type { AiRuntimeProfile, AppConfig, BrowserScreenshotViewerPayload, Capability, TranscriptImportedEvent } from '../../shared/types'
@@ -31,6 +32,7 @@ import { AiEnvironmentController } from './ai-environment/environment-controller
 import { createAiGatewayService } from './ai-gateway/gateway-service'
 import { resolveAppResourcePath } from './app-resource-path'
 import { createApprovalService } from './approval/approval-service'
+import { approvalExpiresAt, discardSessionApprovals, hostApprovalId, permissionApprovalId } from './approval/session-approvals'
 import { createBrowserAgentService } from './browser-agent/browser-agent-service'
 import { createBrowserAiService, createDefaultBrowserAiRepository } from './browser-ai/browserAiService'
 import { createBrowserPanelService } from './browser-panel/browser-panel-service'
@@ -53,6 +55,7 @@ import { createLearningService } from './learning/learningService'
 import { createLocalAgentService } from './local-agent/agent-service'
 import { createLocalAgentAppToolExecutor } from './local-agent/app-tools'
 import { runProjectCommand } from './local-agent/command-runner'
+import { isWritablePath } from './local-agent/file-ops'
 import type { LocalAgentAppToolExecutor } from './local-agent/protocol'
 import { type MainLocale, translateMain } from './mainI18n'
 import { createProcessPortService } from './process-ports/process-port-service'
@@ -376,6 +379,32 @@ export function createAppServices(options: AppServicesOptions) {
     if (!projectId) return null
     return options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)?.path ?? null
   }
+  // Host 写入排除（D9）：复用本地 Agent 的 isWritablePath 与项目级排除规则，只作用于写。
+  const isPathWriteExcluded = (absolutePath: string): boolean => {
+    const target = absolutePath.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    if (!target) return false
+    const config = options.loadConfig()
+    let project: (typeof config.projects)[number] | null = null
+    let rootKey = ''
+    for (const item of config.projects ?? []) {
+      if (typeof item.path !== 'string' || !item.path) continue
+      const key = item.path.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+      if (!key || (target !== key && !target.startsWith(`${key}/`))) continue
+      if (!project || key.length > rootKey.length) {
+        project = item
+        rootKey = key
+      }
+    }
+    // 项目外不做排除：由审批通道兜底。
+    if (!project) return false
+    const relative = absolutePath.trim().replace(/\\/g, '/').replace(/\/+$/, '').slice(rootKey.length).replace(/^\/+/, '')
+    const configured = config.codeFileExclusions
+    if (configured) {
+      const writable = isWritablePath(relative, { directories: configured.directories, files: configured.files })
+      if (!writable.writable) return true
+    }
+    return resolveProjectPathExclusion(relative, project.codeFileExclusions).excluded
+  }
   const resolveRuntimeEnv = (projectId: string | null) => {
     const projectPath = getProjectPathById(projectId)
     const normalized = (projectPath ?? '').replace(/\\/g, '/')
@@ -389,6 +418,7 @@ export function createAppServices(options: AppServicesOptions) {
     getEnv: (projectId) => resolveRuntimeEnv(projectId),
     getProjectPath: getProjectPathById,
     listProjectPaths: () => options.loadConfig().projects.map((item) => item.path),
+    isPathWriteExcluded,
     emit: (payload) => {
       sendToAllWindows(IPC.AGENT_RUNTIME_EVENT, payload)
       // 统一会话事件同时扇出到远程网关：按会话订阅精确投递，避免广播全量正文。
@@ -443,38 +473,54 @@ export function createAppServices(options: AppServicesOptions) {
       getSessionHistory: (sessionId, before, limit) => cliTranscriptService.getSessionHistory(sessionId, before, limit),
     },
     approvals: {
+      // ACP 权限：remember 且请求仍带 allow-always 才算会话内「始终允许」；
+      // 危险请求的 allow-always 已在 HostPermissionService 侧过滤，这里自然回落 allow-once。
       permission: async (request) => {
         const cwd = getProjectPathById(request.sessionRef.projectId) ?? ''
+        const approvalId = permissionApprovalId(request.sessionRef, request.requestId)
         const decision = await approvalService.request({
+          ...(approvalId ? { id: approvalId } : {}),
           source: 'cli',
           kind: 'command',
           command: request.title,
           cwd,
           timeoutSec: 0,
+          expiresAt: approvalExpiresAt(),
           context: { ...(request.sessionRef.projectId ? { projectId: request.sessionRef.projectId } : {}), sessionRef: request.sessionRef },
         })
         if (!decision.approved) return { outcome: 'reject-once' }
+        const allowAlways = request.options.find((option) => option.kind === 'allow-always')
+        if (decision.remember && allowAlways) return { outcome: 'allow-always', optionId: allowAlways.optionId }
         const allowOnce = request.options.find((option) => option.kind === 'allow-once')
         return { outcome: 'allow-once', optionId: allowOnce?.optionId ?? request.options[0]?.optionId }
       },
       host: async (input) => {
         const sessionRef = input.sessionRef
+        // 稳定 id：取消 / 断线时按会话前缀回收；没有会话归属时退回随机 id。
+        const approvalId = hostApprovalId(sessionRef, input.operation)
         const decision = await approvalService.request({
+          ...(approvalId ? { id: approvalId } : {}),
           source: 'cli',
           kind: input.operation === 'fs-write' ? 'file-write' : 'command',
           command: input.title,
           cwd: input.cwd,
           timeoutSec: 0,
+          expiresAt: approvalExpiresAt(),
           ...(sessionRef || input.operation === 'fs-write'
             ? {
                 context: {
                   ...(sessionRef ? { sessionRef, ...(sessionRef.projectId ? { projectId: sessionRef.projectId } : {}) } : {}),
                   ...(input.operation === 'fs-write' ? { fileOperation: 'write' as const } : {}),
+                  ...(input.permanent ? { permanent: true } : {}),
                 },
               }
             : {}),
         })
         return decision.approved
+      },
+      // 取消 / 关闭 / 断线：只收起该会话的挂起审批，重连后旧卡片不可用。
+      discardSession: (sessionRef) => {
+        discardSessionApprovals(approvalService, sessionRef)
       },
     },
     openUrl: async (url) => {

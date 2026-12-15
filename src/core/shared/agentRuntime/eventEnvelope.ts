@@ -5,8 +5,9 @@
  * 去重主键是 eventId，辅助键是 (sessionRef, source, protocolEventId)；
  * seq 每会话单调连续，重放 / 重投递按去重键归并。
  */
-import type { AgentRuntimeEvent, AgentRuntimeProtocol, AgentSessionEventEnvelope, AgentSessionRef } from './types'
+
 import { normalizeSessionRef, sessionRefKey } from './sessionKeys'
+import type { AgentRuntimeEvent, AgentRuntimeProtocol, AgentSessionEventEnvelope, AgentSessionRef } from './types'
 
 export const AGENT_EVENT_SCHEMA_VERSION = 1
 
@@ -24,6 +25,10 @@ export interface AgentStoredEvent {
   /** JSON-RPC id / ACP update id（可得时） */
   protocolEventId?: string
   payload: unknown
+  /** 入库前发生过键值 / URL 脱敏（docs/reference/agent-runtime-architecture.md §8.2） */
+  redacted?: boolean
+  /** payload 超过单事件上限被截断（§8.2：单事件 4MiB） */
+  truncated?: boolean
 }
 
 export interface CreateStoredEventInput {
@@ -36,13 +41,15 @@ export interface CreateStoredEventInput {
   protocolEventId?: string
   receivedAt?: number
   schemaVersion?: number
+  redacted?: boolean
+  truncated?: boolean
 }
 
 export function createStoredEvent(input: CreateStoredEventInput): AgentStoredEvent {
   const eventId = input.eventId?.trim()
   if (!eventId) throw new Error('AgentStoredEvent requires a non-empty eventId')
   if (!Number.isInteger(input.seq) || input.seq < 0) throw new Error(`AgentStoredEvent requires a non-negative integer seq, got ${input.seq}`)
-  return {
+  const event: AgentStoredEvent = {
     eventId,
     seq: input.seq,
     schemaVersion: input.schemaVersion ?? AGENT_EVENT_SCHEMA_VERSION,
@@ -53,6 +60,10 @@ export function createStoredEvent(input: CreateStoredEventInput): AgentStoredEve
     protocolEventId: input.protocolEventId,
     payload: input.payload,
   }
+  // 只在真的发生脱敏 / 截断时写标记，正常事件信封保持原样。
+  if (input.redacted) event.redacted = true
+  if (input.truncated) event.truncated = true
+  return event
 }
 
 /** 去重键：eventId 永远生效；协议 id 可得时再用 (session, source, protocolId) 兜底跨投递重复。 */

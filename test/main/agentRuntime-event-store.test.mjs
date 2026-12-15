@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { SessionEventStore } = loadTsModule('src/core/electron/main/agent-runtime/events/event-store.ts')
+const { SessionEventStore, MAX_EVENT_BYTES } = loadTsModule('src/core/electron/main/agent-runtime/events/event-store.ts')
 const { AgentEventBus } = loadTsModule('src/core/electron/main/agent-runtime/events/event-bus.ts')
 const { sessionStoragePath } = loadTsModule('src/core/shared/agentRuntime/sessionKeys.ts')
+
+const FOUR_MIB = 4 * 1024 * 1024
 
 const ref = { agentId: 'qodercn', connectionId: 'conn-1', projectId: 'proj-1', sessionId: 'sess-1' }
 
@@ -127,5 +129,132 @@ test('stats: 统计事件数与字节数', async () => {
     assert.equal(stats.seq, 1)
     assert.ok(stats.bytes > 0)
     await store.close()
+  })
+})
+
+test('隐私: 带 authorization 的事件落盘后为 [redacted]，发布帧同样脱敏', async () => {
+  await withStore(async (root) => {
+    const bus = new AgentEventBus()
+    const published = []
+    bus.subscribeAll((envelope) => published.push(envelope))
+    const store = new SessionEventStore({ rootDir: root, bus, flushIntervalMs: 0 })
+    const event = await store.append({
+      sessionRef: ref,
+      source: 'acp',
+      eventType: 'tool-call',
+      payload: { type: 'tool-call', authorization: 'Bearer top-secret', nested: { apiKey: 'sk-live-7' }, text: 'ok' },
+    })
+    await store.close()
+
+    assert.equal(event.redacted, true)
+    assert.deepEqual(event.payload, { type: 'tool-call', authorization: '[redacted]', nested: { apiKey: '[redacted]' }, text: 'ok' })
+    assert.equal(published[0].event.authorization, '[redacted]')
+
+    const file = await readFile(eventFile(root), 'utf8')
+    assert.ok(!file.includes('top-secret'))
+    assert.ok(!file.includes('sk-live-7'))
+    assert.ok(file.includes('[redacted]'))
+  })
+})
+
+test('上限: 5MiB 文本事件被截断并标注，单条序列化不超过 4MiB', async () => {
+  assert.equal(MAX_EVENT_BYTES, FOUR_MIB)
+  await withStore(async (root) => {
+    const bus = new AgentEventBus()
+    const published = []
+    bus.subscribeAll((envelope) => published.push(envelope))
+    const store = new SessionEventStore({ rootDir: root, bus, flushIntervalMs: 0 })
+    const payload = { type: 'terminal-output', terminalId: 'term-1', data: 'x'.repeat(5 * 1024 * 1024) }
+    const event = await store.append({ sessionRef: ref, source: 'acp', eventType: 'terminal-output', payload })
+    const followUp = await store.append({ sessionRef: ref, source: 'acp', eventType: 'mode', payload: { type: 'mode', mode: 'b' } })
+    await store.close()
+
+    assert.equal(event.truncated, true)
+    assert.equal(event.payload.truncated, true)
+    assert.equal(event.payload.type, 'terminal-output')
+    assert.equal(event.payload.terminalId, 'term-1')
+    assert.match(event.payload.data, /…\[truncated \d+ bytes\]$/)
+    assert.ok(Buffer.byteLength(JSON.stringify(event)) <= FOUR_MIB)
+
+    // 正常事件不受影响，seq 连续
+    assert.equal(followUp.seq, 2)
+    assert.equal(followUp.truncated, undefined)
+    assert.deepEqual(followUp.payload, { type: 'mode', mode: 'b' })
+
+    // 广播复用同一份截断事件
+    assert.equal(published.length, 2)
+    assert.equal(published[0].event.truncated, true)
+    assert.ok(Buffer.byteLength(JSON.stringify(published[0])) <= FOUR_MIB)
+
+    // 落盘单行同样不超限，且可回放 / 归约
+    const content = await readFile(eventFile(root), 'utf8')
+    const lines = content.split('\n').filter(Boolean)
+    assert.equal(lines.length, 2)
+    for (const line of lines) assert.ok(Buffer.byteLength(line) <= FOUR_MIB)
+
+    const replayed = new SessionEventStore({ rootDir: root, flushIntervalMs: 0 })
+    const read = await replayed.read(ref)
+    assert.deepEqual(
+      read.events.map((item) => item.seq),
+      [1, 2],
+    )
+    assert.equal(read.truncatedTail, false)
+    assert.deepEqual(read.events[0].payload, event.payload)
+    assert.equal(read.events[0].truncated, true)
+    assert.match(read.events[0].payload.data, /…\[truncated \d+ bytes\]$/)
+    await replayed.close()
+  })
+})
+
+test('上限: 纯字符串 payload 截断后仍可直接读取', async () => {
+  await withStore(async (root) => {
+    const store = new SessionEventStore({ rootDir: root, flushIntervalMs: 0 })
+    const event = await store.append({ sessionRef: ref, source: 'native', eventType: 'stdout', payload: 'y'.repeat(5 * 1024 * 1024) })
+    await store.close()
+
+    assert.equal(event.truncated, true)
+    assert.equal(typeof event.payload, 'string')
+    assert.match(event.payload, /…\[truncated \d+ bytes\]$/)
+    assert.ok(Buffer.byteLength(JSON.stringify(event)) <= FOUR_MIB)
+
+    const replayed = new SessionEventStore({ rootDir: root, flushIntervalMs: 0 })
+    const read = await replayed.read(ref)
+    assert.equal(read.events.length, 1)
+    assert.equal(read.events[0].payload, event.payload)
+    await replayed.close()
+  })
+})
+
+test('健壮性: 循环引用 payload 入库不抛错，落盘可正常回放', async () => {
+  await withStore(async (root) => {
+    const store = new SessionEventStore({ rootDir: root, flushIntervalMs: 0 })
+    const payload = { type: 'tool-call' }
+    payload.self = payload
+    const event = await store.append({ sessionRef: ref, source: 'acp', eventType: 'tool-call', payload })
+    await store.close()
+
+    assert.equal(event.truncated, undefined)
+    assert.equal(event.payload.self, '[circular]')
+    const read = await store.read(ref)
+    assert.equal(read.events.length, 1)
+    assert.equal(read.events[0].payload.self, '[circular]')
+  })
+})
+
+test('正常事件: payload 原样落盘，不写脱敏 / 截断标记', async () => {
+  await withStore(async (root) => {
+    const store = new SessionEventStore({ rootDir: root, flushIntervalMs: 0 })
+    const payload = { type: 'mode', mode: 'a', meta: { nested: [1, 2, 3], label: 'hello world' } }
+    const event = await store.append({ sessionRef: ref, source: 'acp', eventType: 'mode', payload })
+    await store.close()
+
+    assert.equal(event.redacted, undefined)
+    assert.equal(event.truncated, undefined)
+    assert.deepEqual(event.payload, payload)
+
+    const raw = JSON.parse((await readFile(eventFile(root), 'utf8')).split('\n').filter(Boolean)[0])
+    assert.deepEqual(raw.payload, payload)
+    assert.equal('redacted' in raw, false)
+    assert.equal('truncated' in raw, false)
   })
 })

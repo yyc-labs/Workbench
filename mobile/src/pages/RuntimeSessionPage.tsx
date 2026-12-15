@@ -110,7 +110,8 @@ export function RuntimeSessionPage() {
   const queuedTurn = meta?.turn.status === 'queued' ? meta.turn : null
   const composerMode = runtimeComposerMode(snapshot)
   const primary = derivePrimaryAction(composerMode, input.trim().length > 0, meta?.turn.status ?? 'idle')
-  const queue = snapshot?.queue ?? []
+  // sending 是当前正在跑的这一轮，不算排队（与桌面 runtimeQueueRailItems 同一口径）。
+  const queue = (snapshot?.queue ?? []).filter((turn) => turn.state !== 'sending')
   // CodeBuddy 会把模式同时塞进 configOptions：已有 modes 清单时不再渲染重复的 Permission Mode。
   const configOptions = visibleConfigOptions(meta?.configOptions ?? [], (meta?.availableModes?.length ?? 0) > 0)
 
@@ -165,6 +166,8 @@ export function RuntimeSessionPage() {
 
   const badges = meta ? runtimeBadges(meta) : []
   const canManage = meta?.capabilities.actions.rename === true
+  // ACP / native 的标题由宿主维护；Agent 未声明 set_title 时降级为本地改名。
+  const canRename = meta ? meta.capabilities.protocol === 'acp' || meta.capabilities.actions.rename === true : false
 
   return (
     <div className="chat-screen">
@@ -315,7 +318,7 @@ export function RuntimeSessionPage() {
 
       <Sheet open={moreOpen} title="会话操作" onClose={() => setMoreOpen(false)}>
         <div className="stack">
-          {canManage ? (
+          {canRename ? (
             <button
               type="button"
               className="card sec-card"

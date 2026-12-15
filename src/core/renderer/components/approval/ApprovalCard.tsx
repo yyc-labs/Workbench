@@ -29,7 +29,8 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
   const browserCss = browserAction?.action === 'inject-css'
   const browserRisk = request.context?.browserAction?.risk ?? 0
   const fileDelete = fileWrite && request.context?.fileOperation === 'delete'
-  const permanent = fileDelete && request.context?.permanent === true
+  // G11：链接 / 超大对象无法备份，写入与删除都要提示不可撤销。
+  const permanent = fileWrite && request.context?.permanent === true
   const dangerLike = danger || permanent || browserRisk >= 3
   // 不可撤销的删除不提供「不再询问」；危险命令改为记到项目规则里（只对本项目生效，critical 永远拦）。
   const projectRememberable = danger && !fileWrite && Boolean(request.context?.projectId) && !isDemoApproval(request)
@@ -46,7 +47,7 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
         : browserCss
           ? t('localAgent.approval.browserCssTitle')
           : fileWrite
-            ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentTitle' : 'localAgent.approval.fileDeleteTitle') : 'localAgent.approval.fileWriteTitle')
+            ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentTitle' : 'localAgent.approval.fileDeleteTitle') : permanent ? 'localAgent.approval.fileWritePermanentTitle' : 'localAgent.approval.fileWriteTitle')
             : t(danger ? 'localAgent.approval.dangerTitle' : 'localAgent.approval.title')
   const description = browserDownload
     ? t('localAgent.approval.browserDownloadDescription')
@@ -57,14 +58,14 @@ function CommandCard({ request, onDecision }: ApprovalCardProps) {
         : browserCss
           ? t('localAgent.approval.browserCssDescription')
           : fileWrite
-            ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentDescription' : 'localAgent.approval.fileDeleteDescription') : 'localAgent.approval.fileWriteDescription')
+            ? t(fileDelete ? (permanent ? 'localAgent.approval.fileDeletePermanentDescription' : 'localAgent.approval.fileDeleteDescription') : permanent ? 'localAgent.approval.fileWritePermanentDescription' : 'localAgent.approval.fileWriteDescription')
             : t(danger ? 'localAgent.approval.dangerDescription' : 'localAgent.approval.description')
   const acceptLabel = browserDownload
     ? t('localAgent.approval.browserDownloadAllow')
     : browserTab
       ? t('localAgent.approval.browserAllow')
       : fileWrite
-        ? t(fileDelete ? (permanent ? 'localAgent.approval.allowDeletePermanent' : 'localAgent.approval.allowDelete') : 'localAgent.approval.allowWrite')
+        ? t(fileDelete ? (permanent ? 'localAgent.approval.allowDeletePermanent' : 'localAgent.approval.allowDelete') : permanent ? 'localAgent.approval.allowWritePermanent' : 'localAgent.approval.allowWrite')
         : t('localAgent.approval.run')
   const rememberLabel = browserTab ? t('localAgent.approval.rememberOrigin') : fileWrite ? t('localAgent.approval.rememberPath') : danger ? t('localAgent.approval.rememberProject') : t('localAgent.approval.rememberRun')
   return (

@@ -149,6 +149,13 @@ function ToolParamLine({ params }: { params: AgentUiToolParam[] }) {
 
 /** 子 Agent 轨迹正文已拆到 AgentSubagentTrace：运行中轮询刷新，卡只负责折叠与标题。 */
 
+/** 外部 Agent 工具卡展开区的写入备份入口；宿主未提供时完全不渲染。 */
+function ToolBackups({ tool }: { tool: AgentUiToolInfo }) {
+  const { renderToolBackups } = useAgentUi()
+  const content = renderToolBackups?.(tool)
+  return content ? <div className="border-t border-[color:var(--color-border)]">{content}</div> : null
+}
+
 export function AgentToolCard({ tool, startedAt, flat = false }: { tool: AgentUiToolInfo; startedAt?: number; flat?: boolean }) {
   const { t, onOpenShellRail, renderSubagentTrace } = useAgentUi()
   const [expanded, setExpanded] = useState(false)
@@ -273,6 +280,7 @@ export function AgentToolCard({ tool, startedAt, flat = false }: { tool: AgentUi
         ) : tool.detail ? (
           <pre className="agent-silent-scroll max-h-[420px] overflow-auto border-t border-[color:var(--color-border)] px-3 py-2 font-mono text-[11px] leading-5 text-[color:var(--color-foreground)] whitespace-pre-wrap">{tool.detail}</pre>
         ) : null}
+        {tool.source === 'external' ? <ToolBackups tool={tool} /> : null}
       </Collapse>
     </div>
   )

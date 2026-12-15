@@ -1102,7 +1102,10 @@ function upsertRuntimeSession(sessions: AgentSessionMeta[], meta: AgentSessionMe
   const index = sessions.findIndex((item) => sessionRefKey(item.ref) === key)
   if (index < 0) return [meta, ...sessions]
   const next = sessions.slice()
-  next[index] = meta
+  // 快照 / 实时事件里的 native 元信息不带 nativeThread（花费、模型只在目录聚合里算），
+  // 直接整条替换会把列表上的金额冲掉；缺这层摘要时沿用目录里的旧值，下次拉目录再覆盖。
+  const previous = sessions[index]
+  next[index] = !meta.nativeThread && previous.nativeThread ? { ...meta, nativeThread: previous.nativeThread } : meta
   return next
 }
 
@@ -1344,6 +1347,20 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       if (!ref?.sessionId) return
       const afterSeq = Number(data.afterSeq ?? 0)
       void get().actions.resyncRuntimeSession(ref, Number.isFinite(afterSeq) ? afterSeq : 0)
+      return
+    }
+    case 'agent.session-meta': {
+      const meta = data.meta as AgentSessionMeta | undefined
+      if (!meta?.ref?.sessionId) return
+      const key = sessionRefKey(meta.ref)
+      const stream = state.runtimeStreams[key]
+      const sessions = orderRuntimeSessions(upsertRuntimeSession(state.runtimeSessions, meta))
+      // 正在看的会话：新 meta 同时更新快照里的会话信息，运行态收尾不用等下一次正文事件。
+      if (stream?.snapshot && meta.updatedAt >= stream.snapshot.session.updatedAt) {
+        set({ runtimeSessions: sessions, runtimeStreams: { ...state.runtimeStreams, [key]: { ...stream, snapshot: { ...stream.snapshot, session: meta } } } })
+        return
+      }
+      set({ runtimeSessions: sessions })
       return
     }
     case 'hostKey.announced':

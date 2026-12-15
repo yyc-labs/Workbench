@@ -7,6 +7,7 @@ import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
 const { AgentRuntimeService } = loadTsModule('src/core/electron/main/agent-runtime/agent-runtime-service.ts')
 const { SessionQueueStore } = loadTsModule('src/core/electron/main/agent-runtime/sessions/queue-store.ts')
+const { SessionMetaStore } = loadTsModule('src/core/electron/main/agent-runtime/sessions/session-meta-store.ts')
 
 const runSummary = (overrides = {}) => ({
   id: 'run-1',
@@ -138,7 +139,7 @@ async function withService(fn) {
     getProjectPath: (projectId) => (projectId === 'proj-1' ? 'D:/proj' : null),
     listProjectPaths: () => ['D:/proj'],
     emit: (payload) => emitted.push(payload),
-    native: { source, resolveModelId: () => 'm1' },
+    native: { source, resolveModelId: () => 'm1', resolveThreadSpend: () => ({ CNY: 2.5 }) },
     transcript: createTranscriptSource(),
     acpDescriptors: [],
     eventFlushIntervalMs: 0,
@@ -170,12 +171,27 @@ test('listSessions：三源合并、按 agent/project 过滤并分页', async ()
     const nativeOnly = await service.listSessions({ agentId: 'native', limit: 10 })
     assert.equal(nativeOnly.items.length, 1)
 
+    // 远程目录排除只读来源：CLI 转录历史不能占满分页。
+    const withoutTranscript = await service.listSessions({ excludeProtocols: ['transcript'], limit: 10 })
+    assert.deepEqual(
+      withoutTranscript.items.map((item) => item.capabilities.protocol),
+      ['native'],
+    )
+
     const firstPage = await service.listSessions({ limit: 1 })
     assert.equal(firstPage.items.length, 1)
     assert.equal(firstPage.nextCursor, '1')
     const secondPage = await service.listSessions({ limit: 1, cursor: firstPage.nextCursor })
     assert.equal(secondPage.items.length, 1)
     assert.notEqual(secondPage.items[0].ref.sessionId, firstPage.items[0].ref.sessionId)
+  })
+})
+
+test('listSessions：native 会话随 nativeThread 下发估算花费（手机列表金额）', async () => {
+  await withService(async ({ service }) => {
+    const native = (await service.listSessions({ agentId: 'native', limit: 10 })).items[0]
+    // 装配层注入的 resolveThreadSpend 必须一路传到 Adapter，否则手机列表拿不到金额。
+    assert.deepEqual(native.nativeThread?.spend, { CNY: 2.5 })
   })
 })
 
@@ -361,8 +377,67 @@ test('启动恢复：遗留 queue.json 的 queued 项随服务启动进入调度
   }
 })
 
-const ACP_DESCRIPTOR = { agentId: 'qodercn', label: 'Qoder CN', protocol: 'acp', command: 'qodercn', args: ['--acp'], enableV2: false }
+test('启动恢复：meta.json 里遗留的 running 轮次按中断收尾，列表不再显示运行中', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-service-meta-'))
+  const eventsRootDir = join(root, 'sessions')
+  const ref = { agentId: 'codebuddy', connectionId: 'conn-1', projectId: 'proj-1', sessionId: 'sess-1' }
+  const metaStore = new SessionMetaStore({ rootDir: eventsRootDir, debounceMs: 0 })
+  metaStore.save(
+    {
+      ref,
+      title: '卡住的会话',
+      state: 'active',
+      connection: 'ready',
+      auth: 'unknown',
+      turn: { status: 'running', startedAt: 10, operationId: 'op-1', delivery: 'sent' },
+      capabilities: {
+        protocol: 'acp',
+        protocolVersion: 'v1',
+        actions: { send: true, steer: false, cancel: true, rename: false },
+        history: { list: true, load: true, resume: false, fork: false, close: false, subscribe: true },
+        interactions: { permission: true, question: false, elicitation: false, plan: false, modes: false, configOptions: false },
+        subagents: { visible: false, cancel: false },
+        authentication: { terminal: false, browser: false },
+      },
+      createdAt: 1,
+      updatedAt: 10,
+      children: [],
+    },
+    { immediate: true },
+  )
+  await metaStore.flush()
 
+  const service = new AgentRuntimeService({
+    eventsRootDir,
+    getEnv: () => ({ kind: 'windows' }),
+    getProjectPath: (projectId) => (projectId === 'proj-1' ? 'D:/proj' : null),
+    listProjectPaths: () => ['D:/proj'],
+    emit: () => undefined,
+    acpDescriptors: [],
+    eventFlushIntervalMs: 0,
+    now: () => 100,
+  })
+  try {
+    const page = await service.listSessions({ limit: 10 })
+    const restored = page.items.find((item) => item.ref.sessionId === 'sess-1')
+    assert.equal(restored?.turn.status, 'failed')
+    assert.equal(restored?.turn.errorCode, 'interrupted')
+    // 收尾结果同步回写 meta.json：下次重启不会再闪回运行中（写入是异步排队的，轮询等待落盘）。
+    let reread = null
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      reread = await new SessionMetaStore({ rootDir: eventsRootDir }).read(ref)
+      if (reread?.turn.status === 'failed') break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.equal(reread?.turn.status, 'failed')
+    assert.equal(reread?.turn.errorCode, 'interrupted')
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+})
+
+const ACP_DESCRIPTOR = { agentId: 'qodercn', label: 'Qoder CN', protocol: 'acp', command: 'qodercn', args: ['--acp'], enableV2: false }
 /** 脚本化 ACP 传输：只覆盖本用例需要的 initialize / session/new / session/set_mode。 */
 function scriptedAcpTransport(handler) {
   let lineListener = null

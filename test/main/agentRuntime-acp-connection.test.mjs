@@ -109,6 +109,40 @@ test('connect: 开启 v2 但版本不符时回退 v1', async () => {
   await connection.close()
 })
 
+test('setSessionTitle: 声明 title 能力后发送 session/set_title，标题以 Agent 存储结果为准', async () => {
+  const agent = scriptedTransport((frame, respond) => {
+    if (frame.method === 'initialize') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: frame.params.protocolVersion, agentCapabilities: { sessionCapabilities: { title: {} } } } })
+      return
+    }
+    if (frame.method === 'session/new') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1' } })
+      return
+    }
+    if (frame.method === 'session/set_title') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { title: 'Agent 存储的标题' } })
+    }
+  })
+  const connection = new AcpConnection({ key, command: { command: 'qodercn', args: ['--acp'] }, transport: agent.transport, hostAdvertisement })
+  await connection.connect()
+  assert.equal(connection.capabilities.actions.rename, true)
+  await connection.newSession()
+  const stored = await connection.setSessionTitle('sess-1', '用户标题')
+  assert.equal(stored, 'Agent 存储的标题')
+  const frame = agent.lines.find((item) => item.method === 'session/set_title')
+  assert.deepEqual(frame.params, { sessionId: 'sess-1', title: '用户标题' })
+  await connection.close()
+})
+
+test('setSessionTitle: 未声明 title 能力时拒绝', async () => {
+  const agent = scriptedTransport(defaultAgent())
+  const connection = new AcpConnection({ key, command: { command: 'qodercn', args: ['--acp'] }, transport: agent.transport, hostAdvertisement })
+  await connection.connect()
+  await connection.newSession()
+  await assert.rejects(connection.setSessionTitle('sess-1', 'x'), /session\/set_title/)
+  await connection.close()
+})
+
 test('connect: initialize 失败标记 failed 并抛出协商错误', async () => {
   const agent = scriptedTransport((frame, respond) => {
     if (frame.method === 'initialize') respond({ jsonrpc: '2.0', id: frame.id, error: { code: -32022, message: 'nope', data: { supported: [2] } } })
@@ -209,4 +243,110 @@ test('close: 结束连接后方法返回 exited 错误', async () => {
   await connection.connect()
   await connection.close()
   await assert.rejects(connection.newSession(), (error) => error instanceof AcpConnectionError && error.code === 'exited')
+})
+
+// ── CodeBuddy 相位兜底：输出完成、不回 session/prompt 响应 ──
+
+const phaseUpdate = (phase, turnKey) => ({
+  sessionUpdate: 'session_info_update',
+  _meta: { 'codebuddy.ai/agentPhase': { phase }, 'codebuddy.ai/messageRequestId': turnKey },
+})
+
+const codeBuddyPhaseOf = (update) => {
+  const meta = update._meta
+  const phase = meta?.['codebuddy.ai/agentPhase']?.phase
+  if (typeof phase !== 'string') return null
+  const turnKey = meta?.['codebuddy.ai/messageRequestId']
+  return { phase: phase === 'idle' ? 'idle' : 'active', ...(typeof turnKey === 'string' ? { turnKey } : {}) }
+}
+
+function phaseAgent() {
+  return scriptedTransport((frame, respond) => {
+    if (frame.method === 'initialize') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+      return
+    }
+    if (frame.method === 'session/new') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1' } })
+    }
+    // session/prompt 故意不响应（真实 CodeBuddy 的已知行为）
+  })
+}
+
+test('prompt: Agent 只发 idle 相位时兜底收尾，且不向 Agent 补发取消通知', async () => {
+  const agent = phaseAgent()
+  const connection = new AcpConnection({ key, command: { command: 'codebuddy', args: ['--acp'] }, transport: agent.transport, hostAdvertisement, turnPhaseOf: codeBuddyPhaseOf })
+  await connection.connect()
+  const ref = await connection.newSession()
+
+  let settled = false
+  const pending = connection.prompt(ref.sessionId, { text: '你好', operationId: 'op-1' }).then((value) => {
+    settled = true
+    return value
+  })
+
+  // prompt 发出瞬间可能先到「上一轮 idle」：还没看到活动相位时不能结算。
+  agent.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: phaseUpdate('idle', 'turn-1') } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(settled, false)
+
+  agent.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: phaseUpdate('preparing', 'turn-1') } })
+  agent.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: phaseUpdate('idle', 'turn-1') } })
+  assert.deepEqual(await pending, { stopReason: 'end_turn' })
+  // 本地收尾是一致性兜底，不能把取消请求真的发给 Agent。
+  assert.equal(
+    agent.lines.some((frame) => frame.method === '$/cancel_request'),
+    false,
+  )
+  await connection.close()
+})
+
+test('prompt: idle 相位属于另一轮时不结算当前轮', async () => {
+  const agent = phaseAgent()
+  const connection = new AcpConnection({ key, command: { command: 'codebuddy', args: ['--acp'] }, transport: agent.transport, hostAdvertisement, turnPhaseOf: codeBuddyPhaseOf })
+  await connection.connect()
+  const ref = await connection.newSession()
+
+  let settled = false
+  const pending = connection.prompt(ref.sessionId, { text: '你好', operationId: 'op-1' }).then((value) => {
+    settled = true
+    return value
+  })
+  agent.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: phaseUpdate('model_streaming', 'turn-1') } })
+  agent.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: phaseUpdate('idle', 'turn-other') } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(settled, false)
+
+  agent.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: phaseUpdate('idle', 'turn-1') } })
+  assert.deepEqual(await pending, { stopReason: 'end_turn' })
+  await connection.close()
+})
+
+test('loadSession: 回放通知被捕获而不直接路由，本地可按需取回', async () => {
+  const received = []
+  let agentRef = null
+  const agent = scriptedTransport((frame, respond) => {
+    if (frame.method === 'initialize') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+      return
+    }
+    if (frame.method === 'session/load') {
+      agentRef.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '历史' } } } })
+      agentRef.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '正文' } } } })
+      respond({ jsonrpc: '2.0', id: frame.id, result: {} })
+    }
+  })
+  agentRef = agent
+  const connection = new AcpConnection({ key, command: { command: 'qodercn', args: ['--acp'] }, transport: agent.transport, hostAdvertisement, onSessionNotification: (notification) => received.push(notification) })
+  await connection.connect()
+
+  const ref = await connection.loadSession('sess-1')
+  assert.equal(ref.sessionId, 'sess-1')
+  // 回放不能直接进事件流：本地已有历史时会被重复追加。
+  assert.equal(received.length, 0)
+  const replay = connection.takeReplayedNotifications('sess-1')
+  assert.equal(replay.length, 2)
+  assert.equal(replay[0].sessionRef.sessionId, 'sess-1')
+  assert.deepEqual(connection.takeReplayedNotifications('sess-1'), [])
+  await connection.close()
 })

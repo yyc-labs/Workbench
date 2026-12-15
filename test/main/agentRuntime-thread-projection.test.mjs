@@ -22,6 +22,14 @@ function envelope(event, target = ref) {
   return { sessionRef: target, event }
 }
 
+test('session-updated: 用户锁定标题后，Agent 自动标题事件不覆盖', () => {
+  let thread = createEmptyThread(session)
+  thread = reduceThread(thread, envelope({ type: 'session-updated', session: { ...session, title: '用户标题', titleLocked: true, updatedAt: 2 } }))
+  thread = reduceThread(thread, envelope({ type: 'session-updated', session: { ...session, title: 'Agent 标题', updatedAt: 3 } }))
+  assert.equal(thread.session.title, '用户标题')
+  assert.equal(thread.session.titleLocked, true)
+})
+
 test('message-block: 块增量归约，消息自动创建且不重复', () => {
   let thread = createEmptyThread(session)
   thread = reduceThread(thread, envelope({ type: 'message-block', messageId: 'm1', blockId: 'b1', op: 'append', block: { blockId: 'b1', kind: 'text', text: '你', status: 'streaming' } }))

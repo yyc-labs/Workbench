@@ -6,7 +6,7 @@ import { getMonacoOverflowWidgetsContainer, installMonacoFindWidgetHoverGuard, t
 import { monacoLineHeightForFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
 import { loadMonacoEditorModule } from '../../lib/monacoPreload'
 import type { RunAction } from '../../lib/runActions/types'
-import { ensureTextmateForLanguage, syncTextmateTheme } from '../../lib/textmate/textmate.monaco'
+import { ensureTextmateForLanguage, isTextmateLanguageInstalled, syncTextmateTheme } from '../../lib/textmate/textmate.monaco'
 import { collectRelativeImportBindings, type RelativeImportBinding, resolveRelativeImportDefinition } from './code.definitionFallback'
 import { extractRelativeImportRanges, resolveFilePathFromModelUri, resolveImportCandidatePaths, resolveImportTarget } from './code.importLink'
 import { MonacoCodeEditorFindBar } from './MonacoCodeEditorFindBar'
@@ -1092,6 +1092,10 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
     if (nextModel.getLanguageId() !== language) {
       void ensureTextmateForLanguage(monaco, language)
       monaco.editor.setModelLanguage(nextModel, language)
+    } else if (!isTextmateLanguageInstalled(language)) {
+      // 分词器安装曾失败（语法分片 / onig 瞬时故障）：后续内容变更顺便重试；
+      // 冷却与并发去重由 ensureTextmateForLanguage 内部兜住。
+      void ensureTextmateForLanguage(monaco, language)
     }
 
     if (currentModel !== nextModel) {

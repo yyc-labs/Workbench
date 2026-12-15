@@ -8,6 +8,9 @@ import { type ConnectionHooks, RemoteConnection } from './connection'
 
 type LogLevel = 'info' | 'warn' | 'error'
 
+/** 刚认证过又被服务端关闭（限流、重启）的 IP：这段时间内重连不再计入未认证升级额度。 */
+const RECENT_AUTH_RECONNECT_GRACE_MS = 2 * 60_000
+
 export interface LanServerOptions {
   hooks: ConnectionHooks
   /** 新连接建立后先交给连接管理器登记，后续帧与关闭事件才会进入同一份状态。 */
@@ -22,6 +25,7 @@ export class LanGatewayServer {
   private heartbeatTimer: NodeJS.Timeout | null = null
   private readonly connections = new Set<RemoteConnection>()
   private readonly upgradeWindowByIp = new Map<string, { start: number; count: number }>()
+  private readonly recentlyAuthenticatedAt = new Map<string, number>()
   private readonly options: LanServerOptions
   private readonly now: () => number
 
@@ -147,6 +151,7 @@ export class LanGatewayServer {
           onFrame: (conn, envelope) => this.options.hooks.onFrame(conn, envelope),
           onClose: (conn, reason, code) => {
             this.connections.delete(conn)
+            if (conn.wasAuthenticated) this.recentlyAuthenticatedAt.set(conn.ip, this.now())
             this.options.hooks.onClose(conn, reason, code)
           },
         },
@@ -160,6 +165,12 @@ export class LanGatewayServer {
 
   private allowUpgrade(ip: string): boolean {
     const now = this.now()
+    // 设备刚被我们主动关闭过（限流/网关重启）：重连是预期行为，不能拿未认证额度惩罚它。
+    const authenticatedAt = this.recentlyAuthenticatedAt.get(ip)
+    if (authenticatedAt !== undefined) {
+      if (now - authenticatedAt < RECENT_AUTH_RECONNECT_GRACE_MS) return true
+      this.recentlyAuthenticatedAt.delete(ip)
+    }
     const window = this.upgradeWindowByIp.get(ip)
     if (!window || now - window.start >= 60_000) {
       this.upgradeWindowByIp.set(ip, { start: now, count: 1 })

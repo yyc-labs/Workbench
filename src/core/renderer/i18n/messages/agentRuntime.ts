@@ -135,6 +135,14 @@ export const agentRuntimeMessages = {
         redacted: 'redacted',
         truncated: 'truncated',
       },
+      backups: {
+        title: 'Write backups in this session',
+        restore: 'Restore',
+        restoring: 'Restoring…',
+        restored: 'Restored',
+        restoreFailed: 'Restore failed',
+        sizeKb: '{count} KiB',
+      },
       errors: {
         loadAgents: 'Could not list agents.',
         loadSessions: 'Could not list sessions.',
@@ -276,6 +284,14 @@ export const agentRuntimeMessages = {
         empty: '还没有通信记录。',
         redacted: '已脱敏',
         truncated: '已截断',
+      },
+      backups: {
+        title: '本次会话写入备份',
+        restore: '恢复',
+        restoring: '恢复中…',
+        restored: '已恢复',
+        restoreFailed: '恢复失败',
+        sizeKb: '{count} KiB',
       },
       errors: {
         loadAgents: 'Agent 列表加载失败。',

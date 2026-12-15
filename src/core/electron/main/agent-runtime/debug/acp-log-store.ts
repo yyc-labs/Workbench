@@ -3,7 +3,12 @@
  *
  * 上限与 Zed 同量级：默认 2000 条，并加字节上限；写入前统一脱敏，
  * 调试面板只读，原始日志仅显式开启（本模块不提供绕过脱敏的入口）。
+ *
+ * 脱敏规则与事件存储共用 `shared/agentRuntime/redaction.ts`；本模块只额外做
+ * 「隐藏 fs 正文 + 超长字符串截断」的调试口径包装。
  */
+import { byteLength, redactAgentPayload } from '../../../../shared/agentRuntime/redaction'
+
 export type AcpLogDirection = 'incoming' | 'outgoing' | 'stderr'
 export type AcpLogKind = 'request' | 'response' | 'notification' | 'error' | 'stderr'
 
@@ -45,70 +50,31 @@ const MAX_BYTES = 8 * 1024 * 1024
 /** 单条字符串上限：超出截断，避免一次工具输出把缓冲撑爆 */
 export const MAX_LOG_STRING = 8000
 
-const SECRET_KEY = /^(authorization|proxy[-_]?authorization|api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|token|secret|client[-_]?secret|password|passwd)$/i
-const FILE_CONTENT_METHOD = /^fs\/(?:read|write)_text_file$/
-const REDACTED = '[redacted]'
-
-function redactString(value: string, key: string | undefined, method: string | undefined): { text: string; redacted: boolean } {
-  if (key && SECRET_KEY.test(key)) return { text: REDACTED, redacted: true }
-  if (key === 'content' && method && FILE_CONTENT_METHOD.test(method)) {
-    return { text: `[redacted file content: ${value.length} chars]`, redacted: true }
-  }
-  if (value.length > MAX_LOG_STRING) {
-    return { text: `${value.slice(0, MAX_LOG_STRING)}…[truncated ${value.length - MAX_LOG_STRING} chars]`, redacted: false }
-  }
-  return { text: value, redacted: false }
-}
-
-function redactValue(value: unknown, method: string | undefined, seen: WeakSet<object>, state: { redacted: boolean }): unknown {
+/** 调试视图口径：超长字符串截断（事件存储的截断由 event-store 负责）。 */
+function truncateLogStrings(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
   if (typeof value === 'string') {
-    const result = redactString(value, undefined, method)
-    if (result.redacted) state.redacted = true
-    return result.text
+    if (value.length <= MAX_LOG_STRING) return value
+    return `${value.slice(0, MAX_LOG_STRING)}…[truncated ${value.length - MAX_LOG_STRING} chars]`
   }
-  if (value === null || typeof value === 'number' || typeof value === 'boolean') return value
-  if (Array.isArray(value)) return value.map((item) => redactValue(item, method, seen, state))
-  if (typeof value === 'object') {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
     if (seen.has(value)) return '[circular]'
     seen.add(value)
-    const result: Record<string, unknown> = {}
-    for (const [key, item] of Object.entries(value)) {
-      if (SECRET_KEY.test(key)) {
-        state.redacted = true
-        result[key] = REDACTED
-        continue
-      }
-      if (key === 'content' && typeof item === 'string' && method && FILE_CONTENT_METHOD.test(method)) {
-        state.redacted = true
-        result[key] = `[redacted file content: ${item.length} chars]`
-        continue
-      }
-      result[key] = redactValue(item, method, seen, state)
-    }
-    return result
+    return value.map((item) => truncateLogStrings(item, seen))
   }
-  return String(value)
+  if (seen.has(value)) return '[circular]'
+  seen.add(value)
+  const result: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    result[key] = truncateLogStrings(item, seen)
+  }
+  return result
 }
 
-/** 递归脱敏：秘密字段与文件正文在进入缓冲前就被替换。 */
+/** 递归脱敏：秘密字段与文件正文在进入缓冲前就被替换（规则见 shared redactor）。 */
 export function redactAcpLogPayload(payload: unknown, method?: string): { value: unknown; redacted: boolean } {
-  const state = { redacted: false }
-  const value = redactValue(payload, method, new WeakSet(), state)
-  return { value, redacted: state.redacted }
-}
-
-function byteLength(text: string): number {
-  let bytes = 0
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index)
-    if (code < 0x80) bytes += 1
-    else if (code < 0x800) bytes += 2
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4
-      index += 1
-    } else bytes += 3
-  }
-  return bytes
+  const { value, redacted } = redactAgentPayload(payload, { redactFileContent: true, method })
+  return { value: truncateLogStrings(value), redacted }
 }
 
 export class AcpLogStore {

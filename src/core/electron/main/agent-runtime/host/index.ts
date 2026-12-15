@@ -5,13 +5,13 @@
  * 广告能力与真实实现一一对应，缺哪块就把对应广告置 false。
  */
 import type { AgentElicitationRequest, AgentPermissionRequest, AgentSessionRef, HostCapabilityAdvertisement } from '../../../../shared/agentRuntime/types'
-import { JsonRpcError, JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND } from '../connection/jsonrpc'
+import { JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, JsonRpcError } from '../connection/jsonrpc'
+import { type ElicitationResponse, HostElicitationService } from './elicitation'
 import { HostFilesystemService } from './filesystem'
-import { HostTerminalService } from './terminal'
-import { HostPermissionService, type HostPermissionDecision } from './permission'
-import { HostElicitationService, type ElicitationResponse } from './elicitation'
+import { type McpServerConfig, sanitizeMcpServersForLog, selectMcpServers } from './mcp'
 import { HOST_METHODS, normalizeHostMethod } from './methods'
-import { sanitizeMcpServersForLog, selectMcpServers, type McpServerConfig } from './mcp'
+import { type HostPermissionDecision, HostPermissionService } from './permission'
+import { HostTerminalService } from './terminal'
 
 export interface HostServicesOptions {
   filesystem?: HostFilesystemService
@@ -122,6 +122,11 @@ export class HostServices {
   requestPermission(request: AgentPermissionRequest): Promise<HostPermissionDecision | null> {
     if (!this.options.permission) return Promise.resolve(null)
     return this.options.permission.handle(request)
+  }
+
+  /** 审批卡展示用的选项：危险动作不暴露 allow-always（D2）；无权限服务时原样返回。 */
+  visibleOptions(request: AgentPermissionRequest): AgentPermissionRequest['options'] {
+    return this.options.permission?.visibleOptions(request) ?? request.options
   }
 
   respondElicitation(request: AgentElicitationRequest, action: 'accept' | 'decline' | 'cancel', answers?: Record<string, unknown>): Promise<ElicitationResponse> {

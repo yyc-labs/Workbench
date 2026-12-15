@@ -72,6 +72,8 @@ export const IPC = {
   AGENT_RUNTIME_AUTHENTICATE: 'agent-runtime:authenticate',
   AGENT_RUNTIME_RESPOND_ELICITATION: 'agent-runtime:respond-elicitation',
   AGENT_RUNTIME_DEBUG: 'agent-runtime:debug',
+  AGENT_RUNTIME_HOST_BACKUPS: 'agent-runtime:host-backups',
+  AGENT_RUNTIME_HOST_BACKUP_RESTORE: 'agent-runtime:host-backup-restore',
   /** 主进程 → 渲染层：快照 / 事件 / 会话元信息 / 认证结果。 */
   AGENT_RUNTIME_EVENT: 'agent-runtime:event',
   BROWSER_AGENT_GET_STATUS: 'browser-agent:get-status',

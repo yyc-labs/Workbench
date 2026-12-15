@@ -27,7 +27,7 @@
 | Session | 创建、加载、发送、插话、取消、队列、归档；resume / fork / close 按 Agent 能力提供 |
 | Thread | 消息、工具、Diff、终端、计划、用量、权限、Elicitation、压缩与提示的结构化展示 |
 | Subagent | 独立会话、父子关系、状态跟踪、进入子会话、按能力取消 |
-| Host Services | 文件系统、终端、权限、Elicitation、Modes / Config、认证（应用级 MCP 转发不做） |
+| Host Services | 文件系统、终端、权限、Elicitation、Modes / Config、认证、MCP Server 转发（项目级，进行中） |
 | Capabilities | 完整协商、声明、门控与降级 |
 | Event Store | 事件持久化、回放、去重、断线恢复 |
 | Content Model | 结构化 Block（text / image / tool / diff / terminal / reasoning / structured / unknown），块级流式 op |
@@ -44,7 +44,7 @@
 
 ### 0.2 交付原则
 
-1. **范围不打折**：不为了降低首轮工作量提前砍掉 Elicitation、Modes、Host Terminal 等能力。应用级 MCP 转发是 2026-12-14 明确排除的范围，会话 `mcpServers` 固定为空，Agent 使用自身配置。
+1. **范围不打折**：不为了降低首轮工作量提前砍掉 Elicitation、Modes、Host Terminal 等能力。MCP Server 转发同样要做，且是完整的项目级实现（不做可行版 / demo）：按 user / project 作用域配置注入 `session/new` / `session/load` 的 `mcpServers`，凭据独立存储。2026-12-14 用户澄清：此前「MCP 不做」属误记，G1 已重新打开（进行中）。
 2. **按依赖顺序实施**：内部按 `shared → Connection → Session → Thread → Adapter → Host → IPC/UI → Remote → Migration` 集成，每层完成即接测试；最终一次性交付。
 3. **能力差异由 Adapter 声明**：Workbench 自身能力完整，外部 Agent 没有的能力明确降级；不要求所有 Agent 变成同一种 Agent。
 4. **测试是交付物**：接口、页面、事件映射、迁移都算未完成，直到有对应的单测、集成测试与实机验收。
@@ -203,7 +203,7 @@ graph TD
 | Session | 会话创建/加载/取消、会话队列、父子关系、能力快照 | 不渲染 UI |
 | Thread Projection | 把协议事件归约成消息/工具/计划/审批/子会话快照 | 不直接写 UI 状态 |
 | Event Store | 追加日志（先落盘后发布）、回放、快照、幂等归约、压缩与保留 | 不解释业务 |
-| Host Services | 替 Agent 执行 fs / terminal / permission / elicitation / auth 请求 | 不替 Agent 做决策；应用级 MCP 不做 |
+| Host Services | 替 Agent 执行 fs / terminal / permission / elicitation / auth 请求 | 不替 Agent 做决策；MCP Server 转发按项目级配置注入（进行中） |
 | Adapter | 探测、连接、能力声明、事件归一化 | 不假设所有 Agent 同构 |
 | Repository | 按 Adapter 实现统一 get / list / subscribe 契约 | 不统一物理存储 |
 
@@ -375,6 +375,7 @@ export interface HostCapabilityAdvertisement {
 
 - `AgentCapabilitySnapshot` 属于会话；`HostCapabilityAdvertisement` 属于连接，一次 `initialize` 一份，用于通信面板、诊断与「本机支持但该 Agent 未使用」的说明，不参与会话动作门控。
 - Agent 能力来自 `initialize` 响应与我方策略的**逐项交集**；Adapter 不能放宽，策略只能收窄。
+- ACP 的 `actions.rename` 对应官方 `sessionCapabilities.title`（`session/set_title`，早期草案名 `rename` 兼容）；用户改名成功写 `titleLocked`，Agent 的 `session_info_update` 与 `session/list` 结果不再覆盖用户标题。
 - Host 广告必须与真实实现一一对应：声明了 `terminal.kill` 就必须能 kill 整个进程树；声明了 `writeTextFile` 就必须真的能写并备份。
 - 未验证的 Agent 一律保守值：`steer=false`、`load=false`、`subagents.visible=false`；这是该 Agent 的能力快照，不代表 Workbench 侧能力缺失。
 - Workbench 的 Host Services、会话树、事件存储、远程链路按完整能力实现；Agent 没有对应能力时只影响该会话的可用动作与降级路径。
@@ -664,7 +665,7 @@ Zed 先把 wire 通知归一成 `InboundSessionUpdate`（`crates/agent_servers/s
 | `current_mode_update` | 会话模式 | 能力 `modes` |
 | `config_option_update` | 会话配置 | 能力 `configOptions` |
 | `available_commands_update` | 斜杠命令 | 解析成输入框候选；Agent 未声明可执行时置灰并说明 |
-| `session_info_update` / `cursor` | 标题、时间、游标 | 用于会话列表与增量定位 |
+| `session_info_update` / `cursor` | 标题、时间、游标 | 未加用户锁时用标题更新会话 meta；原始通知仍透传留存 |
 | `session/request_permission`（请求，不是通知） | 权限请求 | 经 Host Services 转审批通道 |
 | `elicitation/create`（请求） | 表单/URL 提问 | 可选能力；表单字段不支持时拒绝必填项、剔除可选项 |
 
@@ -684,6 +685,7 @@ Zed 先把 wire 通知归一成 `InboundSessionUpdate`（`crates/agent_servers/s
 - 会话列表徽标由四维派生（如「运行中 · 重连中」「等待审批」「只读」），不往 `AgentSessionMeta` 塞合并状态。
 - 工具状态采用 Zed 的 `ToolCallStatus` 语义：`Pending → WaitingForConfirmation → InProgress → Paused → Completed | Failed | Rejected | Canceled`。现有 `AgentUiToolStatus` 是展示层缩写，映射时保留原始状态，避免「等待确认」被误显示成「运行中」。
 - 会话终态只由协议终态、取消确认或显式 close 推进；连接退出不结束 Turn，只更新 Connection 维度。
+- **无响应收尾兜底**：部分 Agent（CodeBuddy 2.191.1）输出完成后只发 `session_info_update`（`_meta['codebuddy.ai/agentPhase']=idle`），不回 `session/prompt` 响应。Adapter 通过 `turnPhaseOf` 声明相位映射，连接层在「本轮已看到活动相位、随后收到同一 `messageRequestId` 的 idle」时本地结算为 `end_turn`（正常响应仍优先，不向 Agent 补发取消）；`cancel` 后 5s 未确认同样本地结算，避免调度器被挂死请求永久卡住。
 - 运行中发送：`steer=true` 走插话；否则进入主进程会话队列（§6.3），等当前轮结束再发。
 
 ### 6.3 队列与操作幂等
@@ -714,6 +716,15 @@ Zed 的做法是：**本地只持久化 `ThreadMetadata`（标题、会话 id、
 | transcript | Agent 自己落盘的 JSONL | 只保留现有索引缓存，不新建权威副本 |
 
 每个会话目录包含 `meta.json`（对应 Zed 的 `ThreadMetadata`，补充 `ref/parent/title/titleOverride/createdAt/updatedAt/interactedAt/cwd/additionalDirectories/archived/mode/configOptions`）、`events.jsonl`、`queue.jsonl`、`snapshot.json`。原始 id 只写进 `meta.json`，目录段处理见 §4.1。`auth` 是连接级认证状态投影到会话快照，不能反过来用会话字段改连接认证。
+
+**实现口径（2026-12-14，ACP 会话可见性）**：
+
+- `sessions/session-meta-store.ts` 实际写 `meta.json`：流式期间按 ref 防抖 400ms，轮次结束 / 创建 / 归档等稳定态立即落盘；dispose 前统一 flush。
+- 启动时扫描全部 `meta.json` 恢复 ACP 会话目录，`listSessions` 与内存实时态、`history.list` 元信息按 `updatedAt` 合并；重启后不会出现「列表为空」。
+- 打开会话仍优先 `session/load`（Agent 可用且支持时）；连接失败 / 不支持 / 项目路径失效时回落到「meta.json + events.jsonl」本地回放，快照标 `authority: 'local'`，遗留 `running` 轮次按 `interrupted` 收尾。
+- `history.list` 拿到的会话在拉取时就写一份 `meta.json`：即使从未打开过，重启后也能在列表里看到。
+- **load 回放不重复落盘**：`session/load` 期间 Agent 回放的历史通知先由连接层捕获，不直接进事件流；Session Manager 只有在本地事件日志为空（首次从 Agent 侧导入正文）时才把它们落成事件重建，本地已有历史时直接丢弃——否则 `append` 合并会把已有消息再追加一遍（实机可复现文字翻倍）。
+- 升级前只有 `events.jsonl`、没有 `meta.json` 的 ACP 会话：启动扫描时按首条事件的 `sessionRef` 回填最小元数据，旧会话同样重新出现在列表，打开后回放出真实标题与正文。
 
 事件记录统一封成：
 
@@ -783,19 +794,29 @@ export interface AgentStoredEvent {
 
 ### 8.1 对 Agent 暴露的能力
 
-本次交付完整实现 Host Services：文件读写与备份、Host Terminal 全生命周期、权限审批、Elicitation 表单/URL、Modes / Config Options、认证流程。应用级 MCP 转发不做，`session/new` / `session/load` 的 `mcpServers` 固定为空数组。对 Agent 声明的 client 能力必须与真实实现一一对应：声明了 `writeTextFile` 就必须真的能写并备份，声明了 `terminal` 就必须能创建、输出、等待退出、kill、release。Zed v1 会声明 fs、terminal、auth、session config、elicitation、subagents、plan；v2 默认只声明 elicitation，subagents/plan 属于协议默认能力。Workbench 按自身已实现能力如实声明，Agent 侧没有对应能力时由会话快照降级显示，而不是在 Host 侧缺一块。
+本次交付完整实现 Host Services：文件读写与备份、Host Terminal 全生命周期、权限审批、Elicitation 表单/URL、Modes / Config Options、认证流程。MCP Server 转发按项目级配置注入 `session/new` / `session/load` 的 `mcpServers`（2026-12-14 修正：做完整实现，进行中；落地前仍传空数组保证协议合法）。对 Agent 声明的 client 能力必须与真实实现一一对应：声明了 `writeTextFile` 就必须真的能写并备份，声明了 `terminal` 就必须能创建、输出、等待退出、kill、release。Zed v1 会声明 fs、terminal、auth、session config、elicitation、subagents、plan；v2 默认只声明 elicitation，subagents/plan 属于协议默认能力。Workbench 按自身已实现能力如实声明，Agent 侧没有对应能力时由会话快照降级显示，而不是在 Host 侧缺一块。
 
 | ACP Client 方法 | Workbench 实现 | 约束 |
 | --- | --- | --- |
 | `fs/read_text_file` | `project-file` / `local-agent/file-access` 规则 | 项目内直读；项目外需显式附件或审批 |
-| `fs/write_text_file` | `local-agent/file-ops` + 写前备份 | 项目内走排除规则；项目外审批；保留撤销能力 |
+| `fs/write_text_file` | `local-agent/file-ops` + 写前备份（内容 + 元数据，可列表 / 恢复） | 项目内复用全局与项目级排除规则，命中直接 denied；项目外审批；链接 / 超大对象跳过备份并在审批卡提示不可撤销；撤销入口在 ACP 工具卡展开区 |
 | `terminal/create` 等 | 独立 Host Terminal 注册表；命令按一行 shell 命令执行（Windows 原生 Git Bash、WSL 项目用发行版 bash、其它平台 `sh -c`），项目环境判定与 `run_command` / shell-pool 共用 | 命令是否执行由 Agent 权限模式主导（Always Ask 由 Agent 先发 permission）；host 只硬拒 critical 命令、并对项目外 cwd 单独审批；不并入用户终端列表；手机不开放任意终端；spawn 失败以 JSON-RPC 错误回传 Agent，不能崩主进程 |
-| `session/request_permission` | `approval-service`（新增 `source: 'acp'` / `kind: 'permission'`） | 选项映射 allow once / always / reject；`always` 只在本会话记住 |
+| `session/request_permission` | `approval-service`（`source: 'cli'`，审批 id 绑定会话） | 选项映射 allow once / always / reject；`always` 只在本会话记住；危险请求不暴露 `allow-always`；审批 600s 过期、取消 / 断线后自动作废 |
 | `elicitation/create` | 表单 / URL 提问卡 | 只支持能渲染的字段；必填项不支持时返回参数错误，可选项从表单剔除 |
-| MCP Server 转发 | **本轮不做**：不读取/管理应用级 MCP 配置，`session/new` / `session/load` 固定传空数组 | ACP 会话只使用 Agent 自身配置的 MCP；Workbench 不注入、不转发、不管理凭据 |
+| MCP Server 转发 | **进行中**（2026-12-14 修正，另一 agent 先落基础版）：读取 user / project 作用域配置，注入 `session/new` / `session/load` 的 `mcpServers`；未配置时传空数组 | 只转发当前项目 / 会话允许的 Server；凭据独立存储，不进命令参数、事件日志或通信面板；配置变更的生效方式随实现定稿 |
 | `authenticate` / auth methods | 终端或浏览器登录流程 | 登录状态独立于会话；失败可重试，不在后台静默重试 |
 | `session/set_mode`、`set_config_option` | 会话元信息 + UI 控件 | 能力 `modes` / `configOptions`，切换对后续动作生效；`set_mode` 的可用性同时认 initialize 声明与 `session/new` / `session/load` 返回的模式清单（真实 Agent 常只给后者），当前模式从 `currentModeId` 读取 |
 | 会话建立前到达的通知 | 缓冲后回放 | 连接按 sessionId 缓冲 `session/update`，`session/new` / `load` 结束后回放；SessionManager 若尚无记录先登记空记录，避免 `Unknown agent session` 未捕获 rejection |
+
+**MCP Server 配置与转发（2026-12-14 定稿，本地存储）**：
+
+- **配置只存本地**：user 级为全局配置；project 级按 projectId 存 `userData`。不读取仓库内配置文件（避免恶意仓库定义 `command` 造成任意执行）；如未来要支持仓库级配置，必须先加「打开项目信任闸」，一期不做。
+- **作用域与去重**：user 全局生效；project 只注入当前项目；`enabled: false` 跳过；同名 Server 由 project 覆盖 user。
+- **凭据**：env / headers 中的密钥走 `secret-store`，配置只存引用；事件、日志、远程帧经 `sanitizeMcpServersForLog` 脱敏。
+- **注入**：`session/new` 与 `session/load` 使用同一配置来源；未配置的项目传空数组（协议要求）。配置变更**仅对新会话生效**，不改写已建立会话（一期不做重连重建）。
+- **进程归属**：ACP 模式下 MCP Server 由 Agent 按传入配置自行拉起，Workbench 不管理其子进程。
+- **host `mcp/servers`**：先按官方 schema 核对方法名与语义再决定去留；核对前不写进能力广告（G0 教训）。
+- **手机端**：不提供 MCP 配置与展示；远程事件已脱敏。
 
 ### 8.2 安全威胁模型
 
@@ -804,16 +825,17 @@ Host Services 是本架构最大的攻击面。**命令分类 + 用户审批是�
 | 风险 | 机制 |
 | --- | --- |
 | 路径越界 | 规范化 → realpath → 解析符号链接 / Windows Junction → 对 `cwd + additionalDirectories` 做 containment；Windows 大小写不敏感比较；`..`、UNC 与 `\\?\` 前缀单独处理 |
-| 检查与写入之间路径变化（TOCTOU） | best-effort：校验父目录 realpath 后打开目标，写同一句柄；Windows 额外比对打开前后的 dev/ino。不承诺完全句柄级校验（Windows 无 `GetFinalPathNameByHandle` 封装），剩余窗口在文档中明示 |
+| 检查与写入之间路径变化（TOCTOU） | best-effort：读在打开句柄后从同一句柄读取；写先校验父目录 realpath，打开目标后用 `fstat` 与打开前 `lstat` 比对 dev/ino，再写同一句柄。不承诺完全句柄级校验（Windows 无 `GetFinalPathNameByHandle` 封装），Windows 仍有极小剩余窗口 |
 | Shell 绕过文件权限 | 终端是文件系统之外的第二条执行通道：`cd ..`、`rm`、重定向都能绕开 `filesystem.ts`。终端边界 = Agent 权限模式（Always Ask 由 Agent 发 permission）+ host critical 拒绝 + 项目外 cwd 审批；文档必须明确它不等同于沙箱，真正隔离需要 OS 级方案（后续项，不在本轮承诺） |
 | 子进程遗留 | Windows 用 `taskkill /T`；POSIX / WSL 用进程组（`setsid + pgid`），随 release / cancel / 连接退出整树回收；启动时做孤儿进程清扫 |
-| MCP 凭据泄漏 | 本轮不做应用级 MCP；会话 `mcpServers` 固定空数组，Agent 自身 MCP 凭据不经过 Workbench |
+| MCP 凭据泄漏 | 项目级 MCP 转发进行中：凭据独立存储，日志 / 通信面板经 `sanitizeMcpServersForLog` 脱敏；未配置的项目仍传空数组 |
 | 权限滥用 | 审批绑定 `{ sessionRef, operationId, 资源（路径/命令）, 过期时间 }`；应答只对这条操作生效；取消/断线后过期审批自动作废；危险命令不允许「始终允许」 |
 | 恶意 / 超量工具输出 | 单块与单事件大小上限（默认单块 1MiB、单事件 4MiB），超限截断并标注；输出流做背压与合并；不直接信任外部内容，渲染层禁止执行输出里的脚本或自动打开 URL |
 
-- 写文件前备份，沿用现有撤销/检查点思路；无法备份的对象（二进制、超大、链接）单独审批。
+- 写文件前备份（文件 + 元数据，记原始路径 / 会话 / 大小 / sha256），沿用现有撤销/检查点思路；无法备份的对象（超大、链接）跳过备份并在审批卡标记不可撤销。
+- 项目内写入复用本地 Agent 的 `isWritablePath` 与项目级排除规则（只作用于写，D9）；命中直接 denied，不提供审批绕过。
 - 终端命令的执行权限以 Agent 的 session mode 为准（Always Ask 由 Agent 发 `session/request_permission`）；host 只用 `classifyAgentCommand` 直接拒绝 critical 命令，并对项目外 cwd 单独审批，避免与 Agent 重复弹审批。
-- 应用级 MCP 转发不做；会话 `mcpServers` 固定空数组，避免出现「配置了但没注入」的半套能力。
+- 项目级 MCP 配置只存本地 `userData`（user 全局 + project 按 projectId），不读仓库文件；未来若引入仓库级配置，必须先加打开项目信任闸，一期不做（见 §8.1「MCP Server 配置与转发」）。
 - Elicitation 的 URL 打开与表单提交都要显示来源与目标，不自动提交；用户取消时按协议返回 Cancelled。
 - 脱敏在**进入持久化之前**完成：事件日志、调试环形缓冲、远程帧统一走同一套 redactor；原始日志只做显式二次开启，且默认仍脱敏。
 - 路径规则、终端 critical 拒绝、项目外 cwd 审批都在主进程统一实现，UI 与手机只消费结果，不自行判断安全性。
@@ -894,7 +916,7 @@ export interface AgentProbeResult {
 | --- | --- |
 | 协议 | v1 / v2、协商回退、错误码、未知通知、未知 `sessionUpdate` |
 | 消息 | 流式文本、reasoning、多模态、工具、Diff、计划、usage、structured 内容、未知块 |
-| 宿主 | fs 读写（含越界）、terminal 全生命周期、permission、elicitation（应用级 MCP 不做） |
+| 宿主 | fs 读写（含越界）、terminal 全生命周期、permission、elicitation、MCP 转发（项目级，注入会话 `mcpServers`） |
 | 故障 | 初始化崩溃、`session/new` 成功但响应丢失、回放中插入实时事件、父会话断开时子会话仍在运行、取消与权限请求竞争、MCP 返回超大数据、JSONL 最后一行只写一半 |
 
 每个场景都要有断言（事件序列、四维状态、持久化结果）；同一套场景同时跑在 Test Agent 和真实 Agent（qodercn / codebuddy）上，差异记为能力快照而不是缺陷。即使厂商 Agent 不支持某能力，Workbench 侧实现也必须被 Test Agent 完整覆盖。
@@ -1041,6 +1063,7 @@ export interface SessionEventEnvelope {
 - [ ] `event-store`：`AgentStoredEvent` 信封、先落盘后发布、尾行修复、按 `eventId` / `protocolEventId` 去重、幂等归约、快照压缩与磁盘预算、`schemaVersion` 迁移。
 - [ ] `turn-scheduler`：四维状态（§6.2）、每会话串行、跨会话公平调度、`operationId` 幂等、队列持久化、`delivery-unknown`。
 - [ ] `session-tree`：父子关联、announce、patch、目录独立继承、释放只 detach。
+- [x] `meta.json` 持久化与启动恢复：ACP 会话重启后列表可见；打开优先 Agent load，失败用本地事件回放（`authority=local`）。
 - [ ] 测试：回放重复与重叠、keyed upsert、子会话状态独立、取消权限历史失效、断线重建、队列在 steer 不支持时的行为、事件日志尾行修复、压缩后快照恢复、`operationId` 重复提交、崩溃后 `delivery-unknown`。
 
 ### 13.4 adapters
@@ -1056,19 +1079,19 @@ export interface SessionEventEnvelope {
 
 ### 13.5 host services
 
-- [ ] `filesystem`：读/写/备份/审批，复用现有路径 containment 与排除规则；外部路径审批；写前备份。
-- [ ] `permission`：ACP 选项 → `ApprovalRequest`（allow once / always / reject / action choice），`always` 仅会话内生效；取消时按协议收尾。
+- [x] `filesystem`：读/写/备份/审批，复用现有路径 containment 与排除规则；外部路径审批；写前备份。
+- [x] `permission`：ACP 选项 → `ApprovalRequest`（allow once / always / reject / action choice），`always` 仅会话内生效；取消时按协议收尾。
 - [ ] `terminal`：完整实现 create / output / wait_for_exit / kill / release；独立注册表、critical 硬拒绝、项目外 cwd 审批、输出分片、超时、取消（命令是否执行由 Agent 的 session mode 决定）。
-- [x] `mcp`：**不做**（2026-12-14 定稿）。不管理应用级 MCP 配置，`session/new` / `session/load` 固定空数组；ACP 会话只用 Agent 自身 MCP。
+- [ ] `mcp`：**一期最小完整版**（2026-12-14 定稿，做完整项目级实现而非 demo）：配置存本地（user + 按 projectId），凭据走 `secret-store`；`session/new` / `session/load` 同源注入；project 覆盖同名 user；未配置传空数组；集成测试覆盖注入与脱敏。二期：配置变更重建连接、仓库级配置与信任闸、完整管理台；host `mcp/servers` 待官方 schema 核对后再定去留。
 - [ ] `elicitation`：表单与 URL 两类；字段能力检测；必填不可渲染拒绝、可选剔除。
 - [ ] `modes/config`：会话模式与 config options 的读取、切换、持久化，热更新到后续动作。
 - [ ] `auth`：终端/浏览器登录流程、认证状态查询、失败重试入口。
-- [ ] 路径安全：realpath + 符号链接 / Junction 解析 + 大小写不敏感 containment；TOCTOU 用 best-effort 句柄校验（父目录 realpath + 打开后 dev/ino 比对）。
-- [ ] 进程树：release / cancel / 断线整树回收；启动孤儿清扫。
-- [ ] 输出上限与背压：单块 / 单事件上限、流式合并、截断标注。
-- [ ] 审批绑定：`{ sessionRef, operationId, 资源, 过期时间 }`，取消 / 断线后作废。
-- [ ] 脱敏前置：事件日志与远程帧入持久化前完成脱敏。
-- [ ] 测试：路径越界、排除规则、写前备份、审批映射、终端超时/取消/输出上限、表单裁剪、TOCTOU、Junction 逃逸、进程树回收、入库前脱敏。
+- [x] 路径安全：realpath + 符号链接 / Junction 解析 + 大小写不敏感 containment；TOCTOU 用 best-effort 句柄校验（父目录 realpath + 打开后 dev/ino 比对）。
+- [x] 进程树：release / cancel / 断线整树回收；启动孤儿清扫。
+- [x] 输出上限与背压：单块 / 单事件上限、流式合并、截断标注。
+- [x] 审批绑定：`{ sessionRef, operationId, 资源, 过期时间 }`，取消 / 断线后作废。
+- [x] 脱敏前置：事件日志与远程帧入持久化前完成脱敏。
+- [x] 测试：路径越界、排除规则、写前备份、审批映射、终端超时/取消/输出上限、表单裁剪、TOCTOU、Junction 逃逸、进程树回收、入库前脱敏。
 
 ### 13.6 IPC / preload / renderer
 
@@ -1077,7 +1100,7 @@ export interface SessionEventEnvelope {
 - [ ] 会话列表统一入口与来源徽标；树形/平铺共用同一数据源。
 - [ ] Thread 视图接入子 Agent 行与会话树、权限卡、Elicitation 卡、Diff、终端输出、计划、用量、压缩/系统卡、只读态。
 - [ ] 输入区按能力分流：可插话 / 队列 / 只读；不支持的动作不渲染可点击入口。
-- [ ] Modes / Config Options / 斜杠命令 UI；认证状态与登录入口。MCP Server 管理入口不做。
+- [ ] Modes / Config Options / 斜杠命令 UI；认证状态与登录入口；MCP Server 最小配置表单（user / project 作用域、启停、密钥编辑走显式弹窗；一期不做完整管理台）。
 - [ ] Agent Runtime 通信面板（只读、过滤、脱敏）。
 - [ ] i18n 文案（中英）与深浅色主题检查。
 - [ ] 块级渲染与未知块占位（查看原始数据）；四维状态徽标由类型派生，不读合并状态字段。
@@ -1089,10 +1112,12 @@ export interface SessionEventEnvelope {
 - [ ] `remote-protocol` 版本升级：方法、事件、DTO、scope，覆盖会话列表/快照/历史/订阅、发送/插话/取消、队列、归档、模式/配置、子会话、审批。
 - [ ] 网关路由与订阅服务统一到 `agent.session.*`；删除 `cli.*` 与重复的 `agent.subagent.transcript` 链路。
 - [ ] 手机会话列表/详情合并，来源徽标与能力门控；树形子会话。
+- [ ] 会话元信息以 `agent.session-meta` 广播（`transcript:read`），按「轮次状态 / 标题 / 归档 / 连接 / 认证」签名去重，手机不订阅正文也能刷新列表运行态；事件与快照仍按会话订阅精确投递。
 - [ ] 非 steer Agent 的队列语义在主进程实现，手机只展示三态与撤回/重发动作。
 - [ ] 审批事件带 session 归属，手机跳转到对应会话；Elicitation 复用同一审批/提问通道。
 - [ ] 只读 transcript 会话保留实时追加，不显示输入框。
 - [ ] 手机端 Modes / Config Options 在能力支持时可用，不支持则隐藏。
+- [ ] 手机端不提供 MCP 配置与展示；远程事件中的 MCP 凭据保持脱敏。
 - [ ] `agent.session.subscribe` 携带 `afterSeq`，快照 `snapshotSeq` 对齐，`eventId` 去重，积压超阈值转快照。
 - [ ] `agent.session.ack` 上报最后应用 `seq`；`PROTOCOL_VERSION` 升级与 `[MIN_SUPPORTED, PROTOCOL_VERSION]` 握手、`upgrade-required` 关闭码。
 - [ ] 测试：协议 schema/scope、能力门控、队列、审批路由、子会话历史、只读态、帧预算与分页。
@@ -1121,6 +1146,7 @@ export interface SessionEventEnvelope {
 | Test Agent | 场景脚本自校验 | 全链路场景矩阵 | 与 qodercn / codebuddy 结果对照 |
 | Adapter | 能力快照、unsupported 错误 | 同一契约测试跑 native / fake-acp / transcript | 各 Agent 实机能力核对 |
 | Host Services | 路径越界、备份、审批映射、终端超时、表单裁剪 | 文件读写 + 审批 + 终端 | 真实 Agent 请求 fs / terminal / permission / elicitation |
+| MCP 转发 | 作用域过滤、同名去重、凭据脱敏、未配置空数组 | `app-services` 注入 → `session/new` / `session/load` → 真实 Agent | 项目级配置的会话只拿到本项目 Server；重启恢复的会话同样注入 |
 | IPC / Renderer | 归约与门控 | 会话列表/详情/队列/子会话/调试面板 | 桌面完整操作路径 |
 | Remote / Mobile | schema / scope / seq 续传 / 版本协商 | 网关方法 + 事件 + 审批路由 + 断线补发 | 手机与本机 Agent、ACP Agent、只读 transcript 三态操作 + 断网重连 |
 | Debug | 环形缓冲、脱敏 | 按连接/会话过滤 | 一次完整 request/response/notification 可追溯 |
@@ -1133,7 +1159,7 @@ export interface SessionEventEnvelope {
 3. 重启应用：可加载的 Agent 走 `session/load`；不可加载的用事件日志重建并标注来源。
 4. 本机 Agent 行为不回归：现有发送、插话、取消、审批、撤销、子 Agent 测试全过。
 5. 手机端：本机 Agent、ACP Agent、只读 transcript 使用同一套列表/详情；只读会话没有输入框；协议方法全部带 scope 且有测试。
-6. Host Services：真实 Agent 的文件读写、终端、权限、Elicitation 全部走通并留下审计记录（应用级 MCP 不做）。
+6. Host Services：真实 Agent 的文件读写、终端、权限、Elicitation、MCP 转发（项目级注入，配置只存本地、凭据不经日志/事件/远程帧）全部走通并留下审计记录。
 7. 调试面板能看到一次完整请求/响应/通知，秘密字段已脱敏。
 8. 断线续传：手机断网重连按 `afterSeq` 补齐；日志已压缩时自动换快照，不出现缺口或重复渲染。
 9. 队列与崩溃：多会话排队公平、取消精确命中；发送后崩溃重启显示 `delivery-unknown`，不自动重发。
@@ -1180,3 +1206,9 @@ export interface SessionEventEnvelope {
 | v1.4 | 2026-12-14 | Host Terminal 落地 shell 执行：命令按一行 shell 命令执行（Windows 原生 Git Bash / WSL 发行版 bash / 其它平台 `sh -c`）；spawn 失败回传 JSON-RPC 错误，不再崩主进程；外部工具卡按协议 `kind` 显示图标并直接展示 title |
 | v1.5 | 2026-12-14 | Host 方法名收口到 `host/methods.ts` 并修复 `terminal/release` 别名；Host Terminal 审批改为 Agent 权限模式主导：host 只硬拒 critical 命令、保留项目外 cwd 审批，移除与 Agent 重复的命令审批；桌面不再重复渲染权限提示卡 |
 | v1.6 | 2026-12-14 | 定稿：应用级 MCP 转发不做（`mcpServers` 固定空数组，只用 Agent 自身 MCP）；TOCTOU 收窄为 best-effort（父目录 realpath + dev/ino 比对）；进程树 Windows 用 `taskkill /T`、POSIX/WSL 用进程组；不引入 ACP SDK |
+| v1.7 | 2026-12-14 | 并行轨道 A–D 落地：`allow-always` 会话内生效、危险请求过滤、审批绑定会话 / 600s 过期 / 取消断线作废；Host 写入套用项目排除规则、备份元数据化并可列表 / 恢复、链接与超大对象审批标记不可撤销、TOCTOU 句柄级 best-effort；持久化事件入库前脱敏与单事件 4MiB 截断；POSIX / WSL 进程组回收（WSL 真机确认仅杀 `wsl.exe` 会残留，按 pgid 回收有效） |
+| v1.8 | 2026-12-14 | ACP 会话持久化补齐：实现 `meta.json`（防抖 + 稳定态立即写），启动恢复会话目录；打开优先 Agent `session/load`，失败回落本地事件回放；`history.list` 结果同步落元数据，重启后不再出现空列表 |
+| v1.9 | 2026-12-14 | 用户澄清：MCP 转发并非不做——要做完整的项目级实现（非可行版 / demo），协议侧注入 `session/new` / `session/load` 的 `mcpServers` 是必做项；`docs/todo/28` 的 G1 重新打开（另一 agent 先落基础版），能力表、安全模型与 §13.5 按「进行中」修正 |
+| v1.10 | 2026-12-14 | ACP 会话改名对齐协议：能力位改读 `sessionCapabilities.title`（兼容早期 `rename`），新增 `session/set_title` 与 Adapter rename 通道，消费 `session_info_update`；用户改名写 `titleLocked`，防止被 Agent 自动标题与列表刷新覆盖 |
+| v1.11 | 2026-12-14 | MCP 一期范围定稿（本地存储）：配置只存 `userData`（user 全局 + project 按 projectId），不读仓库文件；凭据走 `secret-store`；`session/new` / `session/load` 同源注入；project 覆盖同名 user；配置变更仅对新会话生效。二期：仓库级配置与信任闸、变更重建连接、完整管理台；host `mcp/servers` 待官方 schema 核对 |
+| v1.12 | 2026-12-14 | ACP 稳定性与工作台一致性：Turn 无响应收尾兜底（`turnPhaseOf`：活动相位后再遇 idle 即 `end_turn`；取消 5s 本地结算）；`session/load` 回放捕获、仅本地无历史时落盘（修复重开正文翻倍）；远程新增 `agent.session-meta` 状态级广播；ACP 会话页与本机 Agent 对齐（右栏文件/Shell/浏览器、正文点文件聚焦、小铅笔内联改名） |

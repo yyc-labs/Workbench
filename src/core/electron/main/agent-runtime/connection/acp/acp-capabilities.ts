@@ -14,6 +14,8 @@ interface AcpSessionCapabilitiesLike {
   fork?: unknown
   close?: unknown
   steer?: unknown
+  /** 官方能力名是 title（session/set_title）；rename 是早期草案名，保留兼容。 */
+  title?: unknown
   rename?: unknown
   modes?: unknown
   configOptions?: unknown
@@ -75,7 +77,8 @@ export function mapAcpCapabilities(protocolVersion: AgentProtocolVersion, rawCap
         cancel: true,
         // ACP 没有稳定的 steer 方法；Adapter 未完整实现前一律保守关闭
         steer: false,
-        rename: capabilityFlag(session?.rename),
+        // 官方能力位是 sessionCapabilities.title（session/set_title）；早期草案名 rename 一并兼容。
+        rename: capabilityFlag(session?.title) || capabilityFlag(session?.rename),
       },
       history: {
         list: capabilityFlag(session?.list),

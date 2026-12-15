@@ -15,6 +15,8 @@ export const REMOTE_EVENTS = [
   'agent.session-snapshot',
   /** 订阅方落后过多：客户端应从 afterSeq 之后重新拉历史。 */
   'agent.session-resync',
+  /** 会话元信息（标题/状态/能力）变化：不需要订阅正文也能刷新会话列表。 */
+  'agent.session-meta',
   'files.dirty',
   'files.changed',
 ] as const
@@ -35,6 +37,7 @@ export const EVENT_SCOPE: Record<RemoteEventName, RemoteScope | null> = {
   'agent.session-event': 'transcript:read',
   'agent.session-snapshot': 'transcript:read',
   'agent.session-resync': 'transcript:read',
+  'agent.session-meta': 'transcript:read',
   'files.dirty': 'project:files:read',
   'files.changed': 'project:files:read',
 }
@@ -54,6 +57,8 @@ export type RemoteEventBody = {
   'agent.session-snapshot': { sessionRef: Record<string, unknown> & { sessionId: string }; snapshot: unknown }
   /** 断层提示：客户端从 afterSeq 之后重新拉 agent.session.history。 */
   'agent.session-resync': { sessionRef: Record<string, unknown> & { sessionId: string }; afterSeq: number }
+  /** 会话元信息：标题 / 轮次状态 / 能力 / 归档状态；用于会话列表角标与判忙。 */
+  'agent.session-meta': { meta: Record<string, unknown> & { ref: { sessionId: string } } }
   /**
    * 目录结构脏标记（只推「哪里变了」，不推列表也不推内容）。
    *

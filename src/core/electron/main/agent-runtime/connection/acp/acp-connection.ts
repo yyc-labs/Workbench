@@ -46,6 +46,14 @@ export interface AcpSessionNotification {
   params: unknown
 }
 
+/** 运行中 prompt 的兜底收尾观察：Agent 输出完成后只发 idle 相位、不回 prompt 响应时用它结算。 */
+interface PendingPromptWatch {
+  requestId: number | string | null
+  sawActive: boolean
+  turnKey: string | null
+  settle: () => void
+}
+
 export interface AcpConnectionOptions {
   key: AgentConnectionKey
   command: AgentCommandSpec
@@ -67,6 +75,11 @@ export interface AcpConnectionOptions {
   onElicitationRequest?: (params: unknown, requestId: number | string) => Promise<unknown> | unknown
   onSessionNotification?: (notification: AcpSessionNotification) => void
   onStatusChange?: (status: AgentConnectionStatus, auth: AgentAuthState) => void
+  /**
+   * Agent 私有相位通知（session/update 里的 meta）→ 轮次相位。
+   * 仅用于「Agent 输出完成却不回 session/prompt 响应」的兜底：收到 active 之后再到 idle 即视为本轮结束。
+   */
+  turnPhaseOf?: (update: Record<string, unknown>) => { phase: 'active' | 'idle'; turnKey?: string } | null
   now?: () => number
 }
 
@@ -81,9 +94,13 @@ const SESSION_METHODS = {
   list: 'session/list',
   setMode: 'session/set_mode',
   setModel: 'session/set_model',
+  setTitle: 'session/set_title',
   setConfigOption: 'session/set_config_option',
   authenticate: 'authenticate',
 } as const
+
+/** 取消后等待 Agent 确认的宽限期：没有响应则由本地结算，避免调度器被挂死请求卡住。 */
+const CANCEL_SETTLE_GRACE_MS = 5_000
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null
@@ -154,6 +171,12 @@ export class AcpConnection {
   private readonly sessionModes = new Map<string, AgentModeInfo[]>()
   private readonly sessionModeCurrent = new Map<string, string>()
   private readonly sessionModels = new Map<string, { available: AgentModelInfo[]; current?: string }>()
+  /** 运行中 prompt 的兜底观察：会话 id → 观察项（CodeBuddy 等不回 prompt 响应的 Agent）。 */
+  private readonly pendingPrompts = new Map<string, PendingPromptWatch>()
+  /** session/load 期间捕获的历史回放：不直接进事件流，避免本地已有历史时重复落盘。 */
+  private readonly replayCaptures = new Map<string, AcpSessionNotification[]>()
+  /** 最近一次 load 捕获的回放：供上层在本地无历史时重建正文。 */
+  private readonly loadedReplay = new Map<string, AcpSessionNotification[]>()
   private readonly statusListeners = new Set<(status: AgentConnectionStatus, auth: AgentAuthState) => void>()
   private transport: AcpTransport | null = null
   private peer: JsonRpcPeer | null = null
@@ -336,12 +359,42 @@ export class AcpConnection {
       this.logStore.append({ direction: 'incoming', kind: 'notification', method, payload: params })
       return
     }
+    this.observeTurnPhase(sessionId, params)
     const ref = this.sessions.get(sessionId)
     if (!ref) {
       this.sessionBuffer.push(sessionId, method, params)
       return
     }
-    this.emitSessionNotification({ sessionRef: ref, method, params })
+    const notification: AcpSessionNotification = { sessionRef: ref, method, params }
+    // load 期间的回放只收回放缓冲，不路由给上层（本地历史完整时不重复落盘）。
+    const capture = this.replayCaptures.get(sessionId)
+    if (capture) {
+      capture.push(notification)
+      return
+    }
+    this.emitSessionNotification(notification)
+  }
+
+  /**
+   * Agent 私有相位 → 运行中 prompt 的兜底收尾。
+   * 必须先看到本轮的活动相位（preparing/model_streaming/...）再看到 idle，
+   * 避免把 prompt 发出瞬间的「上一轮 idle」误判成本轮结束；turnKey 用于关联同一轮请求。
+   */
+  private observeTurnPhase(sessionId: string, params: unknown): void {
+    const watch = this.pendingPrompts.get(sessionId)
+    if (!watch || !this.options.turnPhaseOf) return
+    const update = asRecord(asRecord(params)?.update)
+    if (!update) return
+    const signal = this.options.turnPhaseOf(update)
+    if (!signal) return
+    if (signal.phase === 'active') {
+      watch.sawActive = true
+      if (signal.turnKey) watch.turnKey = signal.turnKey
+      return
+    }
+    if (!watch.sawActive) return
+    if (watch.turnKey && signal.turnKey && watch.turnKey !== signal.turnKey) return
+    watch.settle()
   }
 
   private emitSessionNotification(notification: AcpSessionNotification): void {
@@ -360,7 +413,12 @@ export class AcpConnection {
   private replayBuffered(sessionId: string): void {
     for (const entry of this.sessionBuffer.take(sessionId)) {
       const ref = this.sessions.get(sessionId)
-      if (ref) this.emitSessionNotification({ sessionRef: ref, method: entry.method, params: entry.params })
+      if (!ref) continue
+      const notification: AcpSessionNotification = { sessionRef: ref, method: entry.method, params: entry.params }
+      // load 前到达（会话还没注册）的回放通知同样进捕获，维持「回放不直接落盘」的约定。
+      const capture = this.replayCaptures.get(sessionId)
+      if (capture) capture.push(notification)
+      else this.emitSessionNotification(notification)
     }
   }
 
@@ -455,6 +513,8 @@ export class AcpConnection {
     this.ensureReady()
     this.requireCapability(this.capabilitySnapshot.history.load, 'session/load')
     const generation = this.sessionBuffer.beginGeneration()
+    const capture: AcpSessionNotification[] = []
+    this.replayCaptures.set(sessionId, capture)
     try {
       const response = await this.peer?.request(SESSION_METHODS.load, { sessionId, cwd: this.key.cwd, mcpServers: [] })
       const modes = sessionModesOf(response)
@@ -466,11 +526,21 @@ export class AcpConnection {
       if (models) this.sessionModels.set(sessionId, models)
       const ref = this.registerSession(sessionId)
       this.replayBuffered(sessionId)
+      this.replayCaptures.delete(sessionId)
+      this.loadedReplay.set(sessionId, capture)
       return ref
     } catch (error) {
+      this.replayCaptures.delete(sessionId)
       this.sessionBuffer.discardGeneration(generation)
       throw error
     }
+  }
+
+  /** 取走最近一次 session/load 捕获的历史回放（本地没有历史时用来重建正文）。 */
+  takeReplayedNotifications(sessionId: string): AcpSessionNotification[] {
+    const replay = this.loadedReplay.get(sessionId) ?? []
+    this.loadedReplay.delete(sessionId)
+    return replay
   }
 
   async resumeSession(sessionId: string): Promise<AgentSessionRef> {
@@ -526,12 +596,40 @@ export class AcpConnection {
   async prompt(sessionId: string, input: AgentPromptInput): Promise<unknown> {
     this.ensureReady()
     this.requireSession(sessionId)
-    return this.peer?.request(SESSION_METHODS.prompt, { sessionId, prompt: promptBlocks(input) }, { timeoutMs: 0 })
+    const peer = this.peer
+    if (!peer) throw new AcpConnectionError('not-ready', 'ACP connection is not ready')
+    // 兜底收尾：部分 Agent（CodeBuddy）完成输出后只发 idle 相位、不回 session/prompt 响应。
+    // 正常响应仍优先；先看到本轮活动相位、再看到 idle 才结算，且不向 Agent 补发取消通知。
+    let settleIdle: () => void = () => undefined
+    const idle = new Promise<void>((resolve) => {
+      settleIdle = resolve
+    })
+    const watch: PendingPromptWatch = { requestId: null, sawActive: false, turnKey: null, settle: settleIdle }
+    this.pendingPrompts.set(sessionId, watch)
+    const request = peer.request(SESSION_METHODS.prompt, { sessionId, prompt: promptBlocks(input) }, { timeoutMs: 0, onId: (id) => (watch.requestId = id) })
+    try {
+      const winner = await Promise.race([request.then((result) => ({ kind: 'response' as const, result })), idle.then(() => ({ kind: 'idle' as const }))])
+      if (winner.kind === 'response') return winner.result
+      if (watch.requestId !== null) peer.cancel(watch.requestId, 'Agent finished without prompt response', { notify: false })
+      // 本地已收尾：请求被静默取消后的 rejection 不能变成未处理异常。
+      void request.catch(() => undefined)
+      return { stopReason: 'end_turn' }
+    } finally {
+      this.pendingPrompts.delete(sessionId)
+    }
   }
 
   cancel(sessionId: string): void {
     this.ensureReady()
     this.peer?.notify(SESSION_METHODS.cancel, { sessionId })
+    // 取消兜底：Agent 可能既不回 prompt 响应也不回 cancel 结果；超过宽限期由本地收尾，
+    // 保证会话调度器不会因为一个挂死的请求把后续消息永久排队。
+    const watch = this.pendingPrompts.get(sessionId)
+    if (!watch) return
+    const timer = setTimeout(() => {
+      if (this.pendingPrompts.get(sessionId) === watch) watch.settle()
+    }, CANCEL_SETTLE_GRACE_MS)
+    timer.unref?.()
   }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
@@ -547,6 +645,15 @@ export class AcpConnection {
     this.ensureReady()
     this.requireCapability(this.capabilitySnapshot.interactions.configOptions, 'session/set_config_option')
     await this.peer?.request(SESSION_METHODS.setConfigOption, { sessionId, configId: optionId, value })
+  }
+
+  /** 客户端改会话标题（session/set_title）；返回 Agent 实际存储的标题，可能与请求不同。 */
+  async setSessionTitle(sessionId: string, title: string): Promise<string | undefined> {
+    this.ensureReady()
+    this.requireCapability(this.capabilitySnapshot.actions.rename, 'session/set_title')
+    const response = await this.peer?.request(SESSION_METHODS.setTitle, { sessionId, title })
+    const stored = asRecord(response)?.title
+    return typeof stored === 'string' && stored.trim() ? stored : undefined
   }
 
   async authenticate(methodId: string): Promise<AgentAuthResult> {
@@ -570,6 +677,9 @@ export class AcpConnection {
     this.peer?.dispose(reason)
     this.sessions.clear()
     this.sessionBuffer.clear()
+    this.pendingPrompts.clear()
+    this.replayCaptures.clear()
+    this.loadedReplay.clear()
     this.setStatus('disconnected')
     await Promise.resolve(this.transport?.kill?.(reason)).catch(() => undefined)
   }

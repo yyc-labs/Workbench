@@ -24,9 +24,17 @@ function createFs(overrides = {}) {
       files.set(path, content)
       writes.push([path, content])
     },
-    backup: async (path) => {
+    lstat: async (path) => {
+      if (overrides.lstat) return overrides.lstat(path)
+      if (!files.has(path)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      return { isSymbolicLink: false, isFile: true, size: files.get(path).length, dev: 1, ino: 1 }
+    },
+    ...(overrides.open ? { open: overrides.open } : {}),
+    ...(overrides.isWriteExcluded ? { isWriteExcluded: overrides.isWriteExcluded } : {}),
+    backup: async (input) => {
       if (overrides.backupThrows) throw new Error('backup failed')
-      backups.push(path)
+      backups.push(input.path)
+      return { backupId: 'b1' }
     },
     approve: async (input) => {
       approvals.push(input)
@@ -34,6 +42,7 @@ function createFs(overrides = {}) {
     },
     maxReadBytes: overrides.maxReadBytes,
     maxWriteBytes: overrides.maxWriteBytes,
+    maxBackupBytes: overrides.maxBackupBytes,
   })
   return { service, files, writes, backups, approvals }
 }
@@ -69,6 +78,74 @@ test('Filesystem: 读写体积上限与非法路径', async () => {
   await assert.rejects(limited.service.readTextFile({ path: 'C:/proj/a.txt' }), (error) => error.code === 'too-large')
   await assert.rejects(limited.service.writeTextFile({ path: 'C:/proj/a.txt', content: 'abcd' }), (error) => error.code === 'too-large')
   await assert.rejects(limited.service.readTextFile({ path: 'relative.txt' }), (error) => error.code === 'invalid')
+})
+
+test('Filesystem: 项目排除规则只作用于写，命中直接 denied', async () => {
+  const excluded = createFs({ isWriteExcluded: (path) => path.endsWith('/.git/config') })
+  await assert.rejects(excluded.service.writeTextFile({ path: 'C:/proj/.git/config', content: 'x' }), (error) => error.code === 'denied')
+  assert.equal(excluded.writes.length, 0)
+  assert.equal(excluded.backups.length, 0)
+
+  // 读不套用排除规则（D9）。
+  const readable = createFs({ isWriteExcluded: () => true })
+  assert.equal((await readable.service.readTextFile({ path: 'C:/proj/a.txt' })).content, 'line1\nline2\nline3')
+})
+
+test('Filesystem: 新文件不备份；软链接与超大目标跳过备份并标记 permanent', async () => {
+  const created = createFs({
+    lstat: async () => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    },
+  })
+  await created.service.writeTextFile({ path: 'C:/proj/new.txt', content: 'new' })
+  assert.equal(created.backups.length, 0)
+  assert.deepEqual(created.writes, [['C:/proj/new.txt', 'new']])
+
+  const symlink = createFs({ lstat: async () => ({ isSymbolicLink: true, isFile: false, size: 10, dev: 1, ino: 2 }) })
+  await symlink.service.writeTextFile({ path: 'C:/proj/link.txt', content: 'x' })
+  assert.equal(symlink.backups.length, 0)
+
+  const huge = createFs({ maxBackupBytes: 4, lstat: async () => ({ isSymbolicLink: false, isFile: true, size: 5, dev: 1, ino: 3 }) })
+  await huge.service.writeTextFile({ path: 'C:/proj/big.txt', content: 'x' })
+  assert.equal(huge.backups.length, 0)
+})
+
+test('Filesystem: 项目外不可备份对象审批上下文带 permanent', async () => {
+  const outside = createFs({
+    approve: true,
+    lstat: async (path) => {
+      if (path.startsWith('C:/outside')) return { isSymbolicLink: true, isFile: false, size: 1, dev: 1, ino: 4 }
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    },
+  })
+  await outside.service.writeTextFile({ path: 'C:/outside/link.txt', content: 'x' })
+  assert.equal(outside.approvals.length, 1)
+  assert.equal(outside.approvals[0].permanent, true)
+})
+
+test('Filesystem: TOCTOU best-effort，打开后 dev/ino 变化中止写入', async () => {
+  const mismatched = createFs({
+    lstat: async () => ({ isSymbolicLink: false, isFile: true, size: 3, dev: 1, ino: 10 }),
+    open: async () => ({
+      stat: async () => ({ isSymbolicLink: false, isFile: true, size: 3, dev: 1, ino: 99 }),
+      readAll: async () => 'line1\nline2\nline3',
+      write: async () => {},
+      close: async () => {},
+    }),
+  })
+  await assert.rejects(mismatched.service.writeTextFile({ path: 'C:/proj/a.txt', content: 'new' }), (error) => error.code === 'io' && /changed/.test(error.message))
+
+  const ok = createFs({
+    lstat: async () => ({ isSymbolicLink: false, isFile: true, size: 3, dev: 1, ino: 10 }),
+    open: async () => ({
+      stat: async () => ({ isSymbolicLink: false, isFile: true, size: 3, dev: 1, ino: 10 }),
+      readAll: async () => 'line1\nline2\nline3',
+      write: async () => {},
+      close: async () => {},
+    }),
+  })
+  assert.equal((await ok.service.readTextFile({ path: 'C:/proj/a.txt' })).content, 'line1\nline2\nline3')
+  await ok.service.writeTextFile({ path: 'C:/proj/a.txt', content: 'new' })
 })
 
 function createTerminal(overrides = {}) {

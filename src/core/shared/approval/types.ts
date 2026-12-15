@@ -41,6 +41,8 @@ export interface ApprovalRequest {
   cwd: string
   timeoutSec: number
   createdAt: number
+  /** 挂起期限（毫秒时间戳）：到点按拒绝收尾并广播 expired，独立于 timeoutSec（命令执行超时）。 */
+  expiresAt?: number
   context?: ApprovalContext
   /** kind='question'：Agent 拿不准的取舍，一次可以问多题。 */
   questions?: ApprovalQuestion[]
@@ -57,12 +59,14 @@ export interface ApprovalRequestInput {
   command: string
   cwd: string
   timeoutSec: number
+  /** 挂起期限（毫秒时间戳，例如 Date.now() + 600_000）：到点按拒绝收尾，不复用 timeoutSec。 */
+  expiresAt?: number
   context?: ApprovalContext
   questions?: ApprovalQuestion[]
   shell?: string
 }
 
-export type ApprovalEvent = { kind: 'requested'; request: ApprovalRequest } | { kind: 'resolved'; id: string; approved: boolean; remember?: boolean; answers?: string[][]; supplement?: string }
+export type ApprovalEvent = { kind: 'requested'; request: ApprovalRequest } | { kind: 'resolved'; id: string; approved: boolean; remember?: boolean; answers?: string[][]; supplement?: string /** 到期自动收尾（按拒绝）为 true，用于审计区分用户拒绝。 */; expired?: boolean }
 
 /** 审批结果：remember 表示请求方可在当前运行内记住该命令，后续同命令不再询问。 */
 export interface ApprovalDecision {

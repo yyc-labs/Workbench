@@ -1,4 +1,5 @@
 import { createContext, type ReactNode, useContext } from 'react'
+import type { AgentUiToolInfo } from './types'
 
 export type AgentUiTranslate = (key: string, params?: Record<string, string | number>) => string
 
@@ -15,6 +16,8 @@ export type AgentUiServices = {
   renderSubagentTrace?: (transcriptPath: string, active: boolean) => ReactNode
   /** 运行内核 shell 面板的快捷入口；不提供时隐藏「查看 Shell」。 */
   onOpenShellRail?: () => void
+  /** 外部 Agent 工具卡的写入备份区（G7）；不提供时隐藏。 */
+  renderToolBackups?: (tool: AgentUiToolInfo) => ReactNode
 }
 
 const fallback: AgentUiServices = { t: (key) => key }

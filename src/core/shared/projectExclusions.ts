@@ -29,6 +29,41 @@ function isSameOrDescendantPath(candidate: string, base: string): boolean {
   return candidate === base || candidate.startsWith(`${base}/`)
 }
 
+function normalizeRelativeForMatch(value: string): string {
+  return value
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/^\/+|\/+$/g, '')
+}
+
+function longestAncestorMatch(relativePath: string, candidates: readonly string[]): string | undefined {
+  let best: string | undefined
+  for (const raw of candidates) {
+    const candidate = normalizeRelativeForMatch(raw)
+    if (!candidate) continue
+    if (relativePath !== candidate && !relativePath.startsWith(`${candidate}/`)) continue
+    if (!best || candidate.length > best.length) best = candidate
+  }
+  return best
+}
+
+/**
+ * 判定项目内相对路径是否命项目级排除规则（写操作专用）。
+ * 规则：祖先/自身命中 excludedDirectories 即排除；若更具体（或同长度）的
+ * includedDirectories 命中，则放行——项目级规则更具体时优先。
+ */
+export function resolveProjectPathExclusion(relativePath: string, config: ProjectCodeExclusionsConfig | undefined): { excluded: boolean; excludedBy?: string; includedBy?: string } {
+  if (!config) return { excluded: false }
+  const normalized = normalizeRelativeForMatch(relativePath)
+  if (!normalized) return { excluded: false }
+  const excludedBy = longestAncestorMatch(normalized, config.excludedDirectories)
+  if (!excludedBy) return { excluded: false }
+  const includedBy = longestAncestorMatch(normalized, config.includedDirectories)
+  if (includedBy && includedBy.length >= excludedBy.length) return { excluded: false, includedBy }
+  return { excluded: true, excludedBy }
+}
+
 export type ProjectExclusionChange = {
   /** exclude = 加入项目排除；include = 加入项目不排除（override）；remove-exclude / remove-include = 仅撤销对应条目。 */
   action: 'exclude' | 'include' | 'remove-exclude' | 'remove-include'

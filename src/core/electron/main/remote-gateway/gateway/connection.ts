@@ -191,13 +191,7 @@ export class RemoteConnection {
       this.terminate('binary frames are not allowed')
       return
     }
-    const text = data.toString()
-    if (!this.allowRequest()) {
-      this.sendResponse('rate-limited', false, { error: { code: 'RATE_LIMITED', message: 'Too many requests.' } })
-      this.terminate('rate limited')
-      return
-    }
-    const parsed = parseRemoteFrame(text, MAX_FRAME_BYTES)
+    const parsed = parseRemoteFrame(data.toString(), MAX_FRAME_BYTES)
     if (!parsed.ok) {
       if (parsed.code === 'UPGRADE_REQUIRED') {
         // 旧版本重连也没用：用专用关闭码让客户端提示升级，而不是反复重试。
@@ -209,6 +203,13 @@ export class RemoteConnection {
       return
     }
     const envelope = parsed.envelope
+    // 限流只拒这一帧：断开连接会让在途请求全部作废，客户端随即重连并再次触发同一波突发。
+    if (!this.allowRequest()) {
+      if (envelope.type === 'request') {
+        this.sendResponse(envelope.requestId, false, { error: { code: 'RATE_LIMITED', message: 'Too many requests; retry shortly.' } })
+      }
+      return
+    }
     if (envelope.type === 'request') {
       if (this.socket.bufferedAmount > SEND_QUEUE_BYTES_LIMIT) {
         this.terminate('slow consumer')

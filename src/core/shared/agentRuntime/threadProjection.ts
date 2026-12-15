@@ -127,8 +127,13 @@ function upsertLink(links: AgentSubagentLink[], link: AgentSubagentLink): AgentS
 
 function applyEvent(state: AgentThreadSnapshot, event: AgentRuntimeEvent): AgentThreadSnapshot {
   switch (event.type) {
-    case 'session-updated':
+    case 'session-updated': {
+      // 用户手动命名的标题是权威：回放中排在后面的 Agent 自动标题事件不能覆盖它。
+      if (state.session.titleLocked && !event.session.titleLocked) {
+        return { ...state, session: { ...event.session, title: state.session.title, titleLocked: true } }
+      }
       return { ...state, session: event.session }
+    }
     case 'turn-updated':
       return { ...state, session: { ...state.session, turn: event.turn } }
     case 'connection-updated':

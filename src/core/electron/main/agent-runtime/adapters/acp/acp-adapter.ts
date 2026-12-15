@@ -5,6 +5,7 @@
  * 接入统一 Session Manager。具体 Agent 只需提供 command / probe / 能力策略。
  */
 import { execFile } from 'node:child_process'
+import { mapAcpElicitationRequest, mapAcpPermissionRequest } from '../../../../../shared/agentRuntime/eventMapping'
 import type {
   AgentAuthMethod,
   AgentAuthResult,
@@ -26,14 +27,13 @@ import type {
   AgentSteerResult,
   HostCapabilityAdvertisement,
 } from '../../../../../shared/agentRuntime/types'
-import { mapAcpElicitationRequest, mapAcpPermissionRequest } from '../../../../../shared/agentRuntime/eventMapping'
 import { AcpConnection, type AcpTransport } from '../../connection/acp/acp-connection'
-import { AgentProcessManager, resolveWindowsLaunch } from '../../connection/process-manager'
 import { AgentConnectionStore, type ManagedConnection } from '../../connection/connection-store'
+import { JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, JsonRpcError } from '../../connection/jsonrpc'
+import { AgentProcessManager, resolveWindowsLaunch } from '../../connection/process-manager'
 import { AcpLogStore } from '../../debug/acp-log-store'
-import { JsonRpcError, JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND } from '../../connection/jsonrpc'
 import type { AgentSessionManager, SessionBackend } from '../../sessions/session-manager'
-import { AgentUnsupportedError, buildConfigFingerprint, ProbeCache, type AgentAdapterDescriptor } from '../adapter'
+import { type AgentAdapterDescriptor, AgentUnsupportedError, buildConfigFingerprint, ProbeCache } from '../adapter'
 
 export interface AcpPermissionDecision {
   outcome: AgentPermissionOutcome
@@ -43,10 +43,23 @@ export interface AcpPermissionDecision {
 /** 长轮次没有通知时的心跳间隔：远小于空闲 TTL，保证连接不被回收。 */
 const CONNECTION_KEEPALIVE_MS = 5 * 60_000
 
+/** shared 映射层在 toolCall.title 缺失时的通用回落文案（不在 Adapter 改它的语义）。 */
+const DEFAULT_PERMISSION_TITLE = 'Permission requested'
+
 export interface AcpHostBridge {
   handleRequest?(method: string, params: unknown): Promise<unknown> | unknown
   requestPermission?(request: AgentPermissionRequest): Promise<AcpPermissionDecision | null>
   requestElicitation?(request: AgentElicitationRequest): Promise<unknown>
+  /** 审批卡展示用的选项过滤：危险动作不暴露 allow-always（D2）。 */
+  filterPermissionOptions?(request: AgentPermissionRequest): AgentPermissionRequest['options']
+}
+
+/** 连接断线 / 失败的通知：Adapter 在删除 backend 之前回调，供上层作废该连接的会话审批。 */
+export interface AcpConnectionLostInfo {
+  agentId: string
+  projectId: string | null
+  connectionId: string
+  cwd: string
 }
 
 export interface AcpAgentAdapterOptions {
@@ -58,6 +71,8 @@ export interface AcpAgentAdapterOptions {
   hostAdvertisement: HostCapabilityAdvertisement
   capabilityPolicy?: AgentCapabilitySnapshot
   host?: AcpHostBridge
+  /** 连接 status 变为 disconnected / failed 时回调（删除 backend 之前）。 */
+  onConnectionLost?: (info: AcpConnectionLostInfo) => void
   probe?: (key?: AgentConnectionKey) => Promise<AgentProbeResult>
   /** 测试注入：用脚本化传输替换真实进程 */
   transportFactory?: (key: AgentConnectionKey) => AcpTransport
@@ -92,6 +107,9 @@ function parseAuthMethods(value: unknown): AgentAuthMethod[] | undefined {
 }
 
 export class AcpSessionBackend implements SessionBackend, ManagedConnection {
+  /** session/load 捕获的历史回放：按会话暂存，等 Session Manager 决定是否落盘重建。 */
+  private readonly loadReplay = new Map<string, Array<{ params: unknown }>>()
+
   constructor(
     readonly connection: AcpConnection,
     readonly key: AgentConnectionKey,
@@ -135,8 +153,31 @@ export class AcpSessionBackend implements SessionBackend, ManagedConnection {
     return this.connection.newSession(input)
   }
 
-  loadSession(sessionId: string): Promise<AgentSessionRef> {
-    return this.connection.loadSession(sessionId)
+  async loadSession(sessionId: string): Promise<AgentSessionRef> {
+    const ref = await this.connection.loadSession(sessionId)
+    this.loadReplay.set(
+      sessionId,
+      this.connection.takeReplayedNotifications(sessionId).map((notification) => ({ params: notification.params })),
+    )
+    return ref
+  }
+
+  /**
+   * 消费 session/load 捕获的回放：`persist=true`（本地没有任何历史）时按事件落盘重建，
+   * 否则丢弃——本地事件日志才是权威，不能让 Agent 回放把已有消息再追加一遍。
+   */
+  async consumeLoadReplay(ref: AgentSessionRef, persist: boolean): Promise<boolean> {
+    const replay = this.loadReplay.get(ref.sessionId) ?? []
+    this.loadReplay.delete(ref.sessionId)
+    if (!persist || replay.length === 0) return false
+    for (const notification of replay) {
+      const params = asRecord(notification.params)
+      const update = asRecord(params?.update)
+      const sessionUpdate = asString(update?.sessionUpdate)
+      if (!update || !sessionUpdate) continue
+      await this.sessionManager.ingestAcpUpdate(ref, update as unknown as { sessionUpdate: string }, { protocolEventId: asString(params?.protocolEventId) })
+    }
+    return true
   }
 
   listSessions(): Promise<AgentSessionRef[]> {
@@ -176,6 +217,10 @@ export class AcpSessionBackend implements SessionBackend, ManagedConnection {
 
   closeSession(ref: AgentSessionRef): Promise<void> {
     return this.connection.closeSession(ref.sessionId)
+  }
+
+  renameSession(ref: AgentSessionRef, title: string): Promise<string | undefined> {
+    return this.connection.setSessionTitle(ref.sessionId, title)
   }
 
   setMode(ref: AgentSessionRef, modeId: string): Promise<void> {
@@ -246,14 +291,46 @@ export class AcpSessionBackend implements SessionBackend, ManagedConnection {
     const record = asRecord(params) ?? {}
     const sessionId = asString(record.sessionId)
     if (!sessionId) throw new JsonRpcError(JSONRPC_INVALID_PARAMS, 'Permission request is missing sessionId')
-    const request = mapAcpPermissionRequest({ requestId: String(requestId), sessionRef: this.refForSession(sessionId), request: record, now: this.adapter.now() })
+    const mapped = mapAcpPermissionRequest({ requestId: String(requestId), sessionRef: this.refForSession(sessionId), request: record, now: this.adapter.now() })
+    const titled = this.withToolCallTitle(mapped)
+    // 危险动作的 allow-always 在进 pendingPermissions 之前过滤掉（D2）：审批卡与协议响应都只看过滤后的集合。
+    const visible = this.adapter.hostBridge()?.filterPermissionOptions?.(titled)
+    const request = visible ? { ...titled, options: visible } : titled
     await this.sessionManager.ingestPermissionRequest(request)
     const decision = (await this.adapter.hostBridge()?.requestPermission?.(request)) ?? null
     await this.sessionManager.resolvePermission(request.sessionRef, request.requestId, decision ? approveOutcome(decision.outcome) : false)
     if (!decision) return { outcome: { outcome: 'cancelled' } }
-    const optionId = decision.optionId ?? request.options.find((option) => option.kind === decision.outcome)?.optionId ?? request.options[0]?.optionId
+    // 回给 Agent 的 optionId 必须来自过滤后的集合；选到被过滤的选项时按同名语义回落。
+    const decidedOptionId = decision.optionId && request.options.some((option) => option.optionId === decision.optionId) ? decision.optionId : undefined
+    const optionId = decidedOptionId ?? request.options.find((option) => option.kind === decision.outcome)?.optionId ?? request.options[0]?.optionId
     if (!optionId) return { outcome: { outcome: 'cancelled' } }
     return { outcome: { outcome: 'selected', optionId } }
+  }
+
+  /** 权限卡标题兜底：协议没给 title 时按 toolCallId 从会话快照补标题（G3 第 5 条）。 */
+  private withToolCallTitle(request: AgentPermissionRequest): AgentPermissionRequest {
+    const current = request.title?.trim()
+    if (current && current !== DEFAULT_PERMISSION_TITLE) return request
+    const toolCallId = request.toolCallId
+    if (!toolCallId) return request
+    const title = this.toolCallTitle(request.sessionRef, toolCallId)
+    return title ? { ...request, title } : request
+  }
+
+  private toolCallTitle(ref: AgentSessionRef, toolCallId: string): string | undefined {
+    const snapshot = this.sessionManager.getSnapshot(ref)
+    for (const message of snapshot?.messages ?? []) {
+      for (const block of message.blocks ?? []) {
+        if (block.kind !== 'tool-call' || block.toolCallId !== toolCallId) continue
+        const title = block.title?.trim()
+        if (title) return title
+      }
+      // ACP 的 tool_call 更新落在 message.tool 投影而不是 tool-call 块，一并取用。
+      if (message.tool?.callId !== toolCallId) continue
+      const title = (message.tool.summary ?? message.tool.name)?.trim()
+      if (title) return title
+    }
+    return undefined
   }
 
   async handleElicitation(requestId: number | string, params: unknown): Promise<unknown> {
@@ -336,6 +413,7 @@ export class AcpAgentAdapter {
       logStore,
       hostAdvertisement: this.options.hostAdvertisement,
       capabilityPolicy: this.options.capabilityPolicy,
+      ...(this.descriptor.turnPhaseOf ? { turnPhaseOf: this.descriptor.turnPhaseOf } : {}),
       now: this.nowFn,
       onSessionNotification: (notification) => {
         this.store.touch(connection.connectionId)
@@ -369,6 +447,12 @@ export class AcpAgentAdapter {
     this.options.sessionManager.registerBackend(backend)
     connection.onStatusChange((status) => {
       if (status === 'disconnected' || status === 'failed') {
+        // 先通知上层作废该连接的会话审批，再删除 backend：回调里还能读到会话归属。
+        try {
+          this.options.onConnectionLost?.({ agentId: this.agentId, projectId: key.projectId, connectionId: connection.connectionId, cwd: key.cwd })
+        } catch {
+          /* 作废失败不能影响连接回收 */
+        }
         this.backends.delete(connection.connectionId)
         this.logStores.delete(connection.connectionId)
       }

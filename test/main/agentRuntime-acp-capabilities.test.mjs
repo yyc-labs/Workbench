@@ -33,6 +33,12 @@ test('mapAcpCapabilities: v2 默认 elicitation / plan / 子会话', () => {
   assert.equal(capabilities.authentication.terminal, false)
 })
 
+test('mapAcpCapabilities: title 能力映射为 rename（session/set_title），兼容早期 rename 草案名', () => {
+  assert.equal(mapAcpCapabilities('v1', { sessionCapabilities: { title: {} } }).actions.rename, true)
+  assert.equal(mapAcpCapabilities('v1', { sessionCapabilities: { rename: true } }).actions.rename, true)
+  assert.equal(mapAcpCapabilities('v1', {}).actions.rename, false)
+})
+
 test('applyCapabilityPolicy: 策略只能收窄', () => {
   const declared = mapAcpCapabilities('v1', { loadSession: true })
   const policy = mapAcpCapabilities('v1', {})

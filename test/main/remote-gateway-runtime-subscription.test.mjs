@@ -19,6 +19,9 @@ function fakeConnections(list) {
     sendTo(connection, event, data, scope) {
       this.sent.push({ connectionId: connection.id, event, data, scope })
     },
+    broadcast(event, data, scope) {
+      for (const connection of list) this.sent.push({ connectionId: connection.id, event, data, scope })
+    },
   }
 }
 
@@ -105,4 +108,23 @@ test('订阅快照只投给订阅者', () => {
   assert.equal(connections.sent.length, 1)
   assert.equal(connections.sent[0].event, 'agent.session-snapshot')
   assert.equal(connections.sent[0].connectionId, 'c1')
+})
+
+test('会话元信息按状态级变化广播给所有连接，流式重复推送被去重', () => {
+  const connections = fakeConnections([fakeConnection('c1'), fakeConnection('c2')])
+  const service = makeService(connections)
+  const metaPayload = (status, title = '会话') => ({ kind: 'session-meta', meta: { ref, title, state: 'active', connection: 'ready', auth: 'unknown', turn: { status } } })
+
+  // 未订阅正文也要能收到元信息：手机列表靠它刷新运行态。
+  service.fanout(metaPayload('running'))
+  assert.equal(connections.sent.length, 2)
+  assert.ok(connections.sent.every((entry) => entry.event === 'agent.session-meta' && entry.scope === 'transcript:read'))
+
+  // 同一状态的高频 meta（流式 chunk）不重复广播。
+  service.fanout(metaPayload('running'))
+  assert.equal(connections.sent.length, 2)
+
+  // 状态真正变化时再广播，手机据此把「运行中」收回「已完成」。
+  service.fanout(metaPayload('completed'))
+  assert.equal(connections.sent.length, 4)
 })

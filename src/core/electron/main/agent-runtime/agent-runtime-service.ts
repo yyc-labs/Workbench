@@ -6,13 +6,29 @@
  * 快照优先内存实时态，其次各 Repository，ACP 则按能力走 session/load。
  */
 import { spawn } from 'node:child_process'
-import { copyFile, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { copyFile, lstat, open, readFile, realpath, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { conservativeCapabilities, intersectCapabilities, normalizeCapabilities } from '../../../shared/agentRuntime/capabilities'
-import { MAX_SESSION_QUERY_LIMIT, normalizeSessionQuery, type AgentSessionRepository } from '../../../shared/agentRuntime/repository'
-import { safeSegment, sessionRefKey } from '../../../shared/agentRuntime/sessionKeys'
-import type { AgentNativeQueueItem, AgentNativeSignal, AgentRuntimeAgentInfo, AgentRuntimeBroadcast, AgentRuntimeDebugEntry, AgentRuntimeDebugQuery, AgentRuntimeDebugSnapshot, AgentRuntimeElicitationResponse, AgentRuntimeListQuery, AgentRuntimeSessionList } from '../../../shared/agentRuntime/runtimeApi'
+import { type AgentSessionRepository, MAX_SESSION_QUERY_LIMIT, normalizeSessionQuery } from '../../../shared/agentRuntime/repository'
+import type {
+  AgentHostBackupListQuery,
+  AgentHostBackupRecord,
+  AgentHostBackupRestoreResult,
+  AgentNativeQueueItem,
+  AgentNativeSignal,
+  AgentRuntimeAgentInfo,
+  AgentRuntimeBroadcast,
+  AgentRuntimeDebugEntry,
+  AgentRuntimeDebugQuery,
+  AgentRuntimeDebugSnapshot,
+  AgentRuntimeElicitationResponse,
+  AgentRuntimeListQuery,
+  AgentRuntimeSessionList,
+} from '../../../shared/agentRuntime/runtimeApi'
+import { sessionRefKey } from '../../../shared/agentRuntime/sessionKeys'
 import type { AgentAuthResult, AgentCapabilityDraft, AgentConnectionKey, AgentElicitationRequest, AgentPermissionRequest, AgentPromptInput, AgentRuntimeEnv, AgentRuntimeEvent, AgentSessionMeta, AgentSessionRef, AgentSessionSummary, AgentThreadSnapshot } from '../../../shared/agentRuntime/types'
+import { classifyAgentCommand } from '../../../shared/localAgent/commandPolicy'
 import type { LocalAgentCommandRule } from '../../../shared/localAgent/commandRules'
 import type {
   LocalAgentChangeDiffResult,
@@ -28,28 +44,32 @@ import type {
   LocalAgentThreadPromptStatus,
   LocalAgentUndoResult,
 } from '../../../shared/localAgent/types'
-import { resolveProjectShellTarget } from '../host-path'
 import { projectIdFromPath } from '../../../shared/rules'
+import { resolveProjectShellTarget } from '../host-path'
+import { AcpAgentAdapter } from './adapters/acp/acp-adapter'
+import { CODEBUDDY_ACP_DESCRIPTOR } from './adapters/acp-codebuddy'
+import { QODERCN_ACP_DESCRIPTOR } from './adapters/acp-qodercn'
+import type { AgentAdapterDescriptor } from './adapters/adapter'
+import { NativeAgentAdapter, type NativeAgentSource } from './adapters/native/native-adapter'
+import { TranscriptAgentAdapter, type TranscriptSource } from './adapters/transcript/transcript-adapter'
+import { HostBackupStore } from './backup/host-backup-store'
+import { restoreHostBackup } from './backup/restore-host-backup'
+import type { AcpTransport } from './connection/acp/acp-connection'
 import { AgentProcessManager } from './connection/process-manager'
 import { AgentEventBus } from './events/event-bus'
 import { SessionEventStore } from './events/event-store'
-import { HostElicitationService, type ElicitationResponse } from './host/elicitation'
-import { HostFilesystemService, type HostApprovalInput } from './host/filesystem'
+import { type ElicitationResponse, HostElicitationService } from './host/elicitation'
+import { type HostApprovalInput, type HostBackupOutcome, type HostFileHandle, type HostFileStat, HostFilesystemService } from './host/filesystem'
 import { HostServices } from './host/index'
 import type { McpServerConfig } from './host/mcp'
-import { HostPermissionService, type HostPermissionDecision } from './host/permission'
+import { type HostPermissionDecision, HostPermissionService } from './host/permission'
 import { HostTerminalService, type TerminalSpawner } from './host/terminal'
-import { resolveTerminalLaunch, type TerminalShellTarget } from './host/terminal-shell'
-import { AgentSessionManager } from './sessions/session-manager'
-import { SessionQueueStore } from './sessions/queue-store'
+import { buildWslProcessGroupKillArgs, resolveTerminalLaunch, type TerminalShellTarget } from './host/terminal-shell'
 import { AgentRuntimePreferencesStore } from './preferences'
-import type { AgentAdapterDescriptor } from './adapters/adapter'
-import { AcpAgentAdapter } from './adapters/acp/acp-adapter'
-import type { AcpTransport } from './connection/acp/acp-connection'
-import { CODEBUDDY_ACP_DESCRIPTOR } from './adapters/acp-codebuddy'
-import { QODERCN_ACP_DESCRIPTOR } from './adapters/acp-qodercn'
-import { NativeAgentAdapter, type NativeAgentSource } from './adapters/native/native-adapter'
-import { TranscriptAgentAdapter, type TranscriptSource } from './adapters/transcript/transcript-adapter'
+import { SessionQueueStore } from './sessions/queue-store'
+import { AgentSessionManager } from './sessions/session-manager'
+import { SessionMetaStore } from './sessions/session-meta-store'
+import { createEmptyThread, replayThread } from './sessions/thread-projection'
 
 /** 单个 Repository 一次列表最多扫描多少条会话：覆盖长历史，同时避免异常游标无限翻页。 */
 const MAX_REPOSITORY_SCAN = 5000
@@ -62,6 +82,8 @@ export interface AgentRuntimeHostApprovalInput {
   cwd: string
   /** 发起请求的会话（协议带 sessionId 时可解析）：审批卡据此标注归属。 */
   sessionRef?: AgentSessionRef
+  /** 目标无法备份（链接 / 超大）：审批卡提示不可撤销（G11）。 */
+  permanent?: boolean
 }
 
 export interface AgentRuntimeServiceOptions {
@@ -73,6 +95,8 @@ export interface AgentRuntimeServiceOptions {
   getEnv: (projectId: string | null) => AgentRuntimeEnv
   getProjectPath: (projectId: string) => string | null
   listProjectPaths: () => string[]
+  /** 项目内写排除规则（D9：只作用于写）；命中直接 denied，不提供审批绕过。 */
+  isPathWriteExcluded?: (absolutePath: string) => boolean
   emit: (payload: AgentRuntimeBroadcast) => void
   now?: () => number
   native?: {
@@ -86,6 +110,8 @@ export interface AgentRuntimeServiceOptions {
   approvals?: {
     permission?: (request: AgentPermissionRequest) => Promise<HostPermissionDecision | null>
     host?: (input: AgentRuntimeHostApprovalInput) => Promise<boolean>
+    /** 取消 / 关闭 / 断线：作废该会话的挂起审批（由统一审批通道实现）。 */
+    discardSession?: (sessionRef: AgentSessionRef) => void
   }
   openUrl?: (url: string) => Promise<void> | void
   mcpServers?: () => readonly McpServerConfig[]
@@ -122,6 +148,14 @@ export class AgentRuntimeService {
   private readonly queueStore: SessionQueueStore
   private readonly preferences: AgentRuntimePreferencesStore
   private readonly processManager: AgentProcessManager
+  /** ACP 会话元数据（meta.json）：重启后仍能出现在列表，正文由事件日志回放。 */
+  private readonly sessionMetaStore: SessionMetaStore
+  /** 启动时恢复的 ACP 会话元信息（只用于列表；正文在打开时按需回放）。 */
+  private readonly persistedMetas = new Map<string, AgentSessionMeta>()
+  /** Host 写入备份（G7）：内容 + 元数据；缺省目录时不记录。 */
+  private readonly backups: HostBackupStore | null
+  /** terminal pid → 启动目标：WSL / POSIX 进程组回收时按 pid 找回 distro 与 token（G8）。 */
+  private readonly terminalLaunches = new Map<number, { target: TerminalShellTarget; token?: string }>()
   private readonly acpAdapters = new Map<string, AcpAgentAdapter>()
   private readonly nativeAdapter: NativeAgentAdapter | null
   private readonly transcriptAdapter: TranscriptAgentAdapter | null
@@ -154,13 +188,19 @@ export class AgentRuntimeService {
     })
     this.queueStore = new SessionQueueStore({ rootDir: options.eventsRootDir, now: this.now, debounceMs: options.queueDebounceMs })
     this.preferences = new AgentRuntimePreferencesStore(options.preferencesPath ?? join(dirname(options.eventsRootDir), 'preferences.json'))
+    this.sessionMetaStore = new SessionMetaStore({ rootDir: options.eventsRootDir })
     this.manager = new AgentSessionManager({
       store: this.store,
       bus: this.bus,
       now: this.now,
       queueStore: this.queueStore,
       onSnapshotChange: (snapshot) => options.emit({ kind: 'snapshot', snapshot }),
-      onSessionMetaChange: (meta) => options.emit({ kind: 'session-meta', meta }),
+      onSessionMetaChange: (meta) => {
+        // 流式期间防抖；轮次结束 / 归档等稳定态立即落盘，重启后列表不缺会话。
+        const settled = meta.turn.status !== 'running' && meta.turn.status !== 'waiting-approval'
+        this.persistSessionMeta(meta, { immediate: settled })
+        options.emit({ kind: 'session-meta', meta })
+      },
     })
     this.terminal = new HostTerminalService({
       spawn: this.createTerminalSpawner(),
@@ -176,29 +216,56 @@ export class AgentRuntimeService {
           sessionRef: this.sessionRefForId(input.sessionId),
         })
       },
-      killTree: async (pid) => {
+      killTree: async (pid, child) => {
+        const launch = this.terminalLaunches.get(pid)
+        this.terminalLaunches.delete(pid)
         if (process.platform === 'win32') {
-          const child = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-          await new Promise<void>((resolve) => child.once('exit', () => resolve()))
+          // WSL：先按发行版内记录的 pgid 回收整组，再收掉 wsl.exe（D5）。
+          if (launch?.target.kind === 'wsl' && launch.target.distro && launch.token) {
+            await runProcessQuiet('wsl.exe', buildWslProcessGroupKillArgs(launch.target.distro, launch.token))
+          }
+          await runProcessQuiet('taskkill', ['/pid', String(pid), '/T', '/F'])
           return
         }
+        // POSIX：spawn 时已 detached，pid 即进程组号，按负 pid 回收整组（D5）。
         try {
-          process.kill(pid, 'SIGTERM')
+          process.kill(-pid, 'SIGTERM')
         } catch {
-          /* 进程可能已退出 */
+          try {
+            child.kill('SIGTERM')
+          } catch {
+            /* 进程可能已退出 */
+          }
         }
       },
       now: this.now,
     })
+    this.backups = options.backupsDir
+      ? new HostBackupStore({
+          rootDir: options.backupsDir,
+          now: this.now,
+          resolveSessionRef: (sessionId) => this.sessionRefForId(sessionId),
+        })
+      : null
     const filesystem = new HostFilesystemService({
       roots: () => options.listProjectPaths(),
       realpath,
       readFile: (path) => readFile(path, 'utf8'),
       writeFile: (path, content) => writeFile(path, content, 'utf8'),
-      backup: options.backupsDir ? (path) => this.backupBeforeWrite(path) : undefined,
-      approve: (input) => this.approveHost({ operation: input.operation === 'read' ? 'fs-read' : 'fs-write', title: input.path ?? '', cwd: input.path ? dirname(input.path) : '', sessionRef: this.sessionRefForId(input.sessionId) }),
+      lstat: async (path) => toHostFileStat(await lstat(path)),
+      open: (path, flags) => this.openFileHandle(path, flags),
+      ...(this.backups ? { backup: async (input): Promise<HostBackupOutcome> => this.backupBeforeWrite(input.path, input.sessionId) } : {}),
+      ...(options.isPathWriteExcluded ? { isWriteExcluded: options.isPathWriteExcluded } : {}),
+      approve: (input) =>
+        this.approveHost({
+          operation: input.operation === 'read' ? 'fs-read' : 'fs-write',
+          title: input.path ?? '',
+          cwd: input.path ? dirname(input.path) : '',
+          sessionRef: this.sessionRefForId(input.sessionId),
+          ...(input.permanent ? { permanent: true } : {}),
+        }),
     })
-    const permission = options.approvals?.permission ? new HostPermissionService({ request: options.approvals.permission, now: this.now }) : undefined
+    const permission = options.approvals?.permission ? new HostPermissionService({ request: options.approvals.permission, isDangerous: isDangerousPermission, now: this.now }) : undefined
     const elicitation = options.openUrl ? new HostElicitationService({ openUrl: async (url) => Boolean(await options.openUrl?.(url)) }) : new HostElicitationService()
     this.hostServices = new HostServices({
       filesystem,
@@ -213,6 +280,7 @@ export class AgentRuntimeService {
           source: options.native.source,
           sessionManager: this.manager,
           resolveModelId: options.native.resolveModelId,
+          ...(options.native.resolveThreadSpend ? { resolveThreadSpend: options.native.resolveThreadSpend } : {}),
           now: this.now,
         })
       : null
@@ -235,7 +303,15 @@ export class AgentRuntimeService {
         host: {
           handleRequest: (method, params) => this.hostServices.handleRequest(method, params),
           requestPermission: (request) => this.hostServices.requestPermission(request),
+          // 危险动作的 allow-always 在进审批卡之前就过滤掉（D2）。
+          filterPermissionOptions: (request) => this.hostServices.visibleOptions(request),
           requestElicitation: (request) => this.requestElicitation(request),
+        },
+        // 断线 / 失败：该连接下的会话「始终允许」与挂起审批全部作废，重连后旧审批不可用。
+        onConnectionLost: (info) => {
+          for (const meta of this.manager.listSessions()) {
+            if (meta.ref.connectionId === info.connectionId) this.releaseSessionApprovals(meta.ref)
+          }
         },
         now: this.now,
       })
@@ -253,6 +329,18 @@ export class AgentRuntimeService {
       if (entries.length) this.manager.restoreQueues(entries)
     } catch {
       /* 队列损坏不应阻塞启动：按空队列处理 */
+    }
+    try {
+      for (const meta of await this.sessionMetaStore.list()) {
+        // 重启后不可能还有承载中的轮次：落盘的 running / waiting-approval 一律按中断收尾，
+        // 否则列表（含手机）会一直显示「运行中」，用户还得点进去才被纠正。
+        const interrupted = meta.turn.status === 'running' || meta.turn.status === 'waiting-approval'
+        const settled: AgentSessionMeta = interrupted ? { ...meta, turn: { status: 'failed', finishedAt: this.now(), errorCode: 'interrupted', delivery: 'unknown' } } : meta
+        this.persistedMetas.set(sessionRefKey(settled.ref), settled)
+        if (interrupted) this.persistSessionMeta(settled, { immediate: true })
+      }
+    } catch {
+      /* 元数据损坏不应阻塞启动：列表退回内存与 Repository */
     }
   }
 
@@ -294,10 +382,18 @@ export class AgentRuntimeService {
 
   /** 三源合并列表：内存实时态优先，Repository 补历史；分页按 updatedAt 倒序。 */
   async listSessions(query: AgentRuntimeListQuery): Promise<AgentRuntimeSessionList> {
+    // 启动恢复（含 meta.json 目录）完成前列表会漏掉历史会话。
+    await this.ensureReady()
     const normalized = normalizeSessionQuery(query)
+    const excludedProtocols = new Set(query.excludeProtocols ?? [])
     const merged = new Map<string, AgentSessionMeta>()
     for (const meta of this.manager.listSessions()) merged.set(sessionRefKey(meta.ref), meta)
     for (const [key, meta] of this.remoteMetas) if (!merged.has(key)) merged.set(key, meta)
+    // 重启后恢复的 ACP 会话：没有内存记录也能进入目录；比内存旧的不覆盖实时态。
+    for (const [key, meta] of this.persistedMetas) {
+      const existing = merged.get(key)
+      if (!existing || meta.updatedAt > existing.updatedAt) merged.set(key, meta)
+    }
     for (const meta of await this.scanRepositories(normalized)) {
       const key = sessionRefKey(meta.ref)
       const existing = merged.get(key)
@@ -310,6 +406,7 @@ export class AgentRuntimeService {
     }
     const filtered = [...merged.values()]
       .filter((meta) => !normalized.agentId || meta.ref.agentId === normalized.agentId)
+      .filter((meta) => excludedProtocols.size === 0 || !excludedProtocols.has(meta.capabilities.protocol))
       .filter((meta) => normalized.projectId === undefined || meta.ref.projectId === normalized.projectId)
       .filter((meta) => !normalized.state?.length || normalized.state.includes(meta.state))
       .sort((left, right) => right.updatedAt - left.updatedAt)
@@ -349,22 +446,43 @@ export class AgentRuntimeService {
     const backend = await this.acpBackendForProject(agentId, projectId)
     const summaries: AgentSessionSummary[] = backend.listSessionSummaries ? await backend.listSessionSummaries() : backend.listSessions ? (await backend.listSessions()).map((ref) => ({ ref })) : []
     const metas = summaries.map(({ ref, title, updatedAt, cwd }) => {
-      const meta = this.manager.describeSession(ref, backend, title)
+      const described = this.manager.describeSession(ref, backend, title)
+      // 用户手动命名的会话：Agent 列表里的标题不覆盖本地锁定的标题。
+      const persisted = this.persistedMetas.get(sessionRefKey(ref))
+      const locked = described.titleLocked ? described : persisted?.titleLocked ? persisted : null
+      const meta = locked ? { ...described, title: locked.title, titleLocked: true } : described
       return { ...meta, ...(updatedAt ? { updatedAt } : {}), ...(cwd ? { cwd } : {}) }
     })
-    for (const meta of metas) this.remoteMetas.set(sessionRefKey(meta.ref), meta)
+    for (const meta of metas) {
+      this.remoteMetas.set(sessionRefKey(meta.ref), meta)
+      // history.list 得到的会话先落一份元数据：即使没打开过，重启后也能看到。
+      this.persistSessionMeta(meta, { immediate: true })
+    }
     return metas
   }
 
   // ── 快照 / 历史 ────────────────────────────────────────────
 
   async getSnapshot(ref: AgentSessionRef): Promise<AgentThreadSnapshot | null> {
+    await this.ensureReady()
     const live = this.manager.getSnapshot(ref)
     if (live) return live
     const repository = this.repositoryFor(ref)
-    if (repository) return repository.get(ref)
-    if (this.acpAdapters.has(ref.agentId)) return this.loadSession(ref)
-    return null
+    if (repository) {
+      const snapshot = await repository.get(ref)
+      if (snapshot) return snapshot
+    }
+    if (this.acpAdapters.has(ref.agentId)) {
+      try {
+        return await this.loadSession(ref)
+      } catch (error) {
+        // Agent 不可用 / 不支持 session/load：用本地 meta + 事件日志回放出历史正文。
+        const restored = await this.restorePersistedSnapshot(ref)
+        if (restored) return restored
+        throw error
+      }
+    }
+    return this.restorePersistedSnapshot(ref)
   }
 
   async getHistory(ref: AgentSessionRef, afterSeq = 0) {
@@ -417,10 +535,16 @@ export class AgentRuntimeService {
   }
 
   async sendPrompt(ref: AgentSessionRef, input: AgentPromptInput) {
-    await this.ensureReady()
-    await this.ensureRecord(ref)
-    await this.ensureLiveBackend(ref)
-    return this.manager.sendPrompt(ref, input)
+    try {
+      await this.ensureReady()
+      await this.ensureRecord(ref)
+      await this.ensureLiveBackend(ref)
+      return await this.manager.sendPrompt(ref, input)
+    } catch (error) {
+      // 发送失败（含连接已断）：本轮不可能再收到审批结论，先作废该会话的挂起审批再抛出。
+      this.releaseSessionApprovals(ref)
+      throw error
+    }
   }
 
   /** 预热连接：打开/选中 ACP Agent 时先建立进程与 initialize，首发不用再等冷启动。 */
@@ -449,7 +573,12 @@ export class AgentRuntimeService {
   async cancel(ref: AgentSessionRef): Promise<void> {
     await this.ensureReady()
     await this.ensureRecord(ref)
-    await this.manager.cancel(ref)
+    try {
+      await this.manager.cancel(ref)
+    } finally {
+      // 取消后挂起审批与「始终允许」立即作废：审批卡自动收起，重试也不再沿用旧的 remembered。
+      this.releaseSessionApprovals(ref)
+    }
   }
 
   /**
@@ -606,12 +735,21 @@ export class AgentRuntimeService {
 
   async rename(ref: AgentSessionRef, title: string): Promise<void> {
     await this.ensureRecord(ref)
+    const trimmed = title.trim()
+    if (!trimmed) return
+    // ACP：声明 title 能力时用 session/set_title 同步给 Agent，标题以 Agent 存储结果为准。
+    const backend = this.manager.getBackend(ref)
+    if (backend?.renameSession && backend.capabilities.actions.rename) {
+      const stored = await backend.renameSession(ref, trimmed)
+      await this.manager.rename(ref, stored?.trim() || trimmed, { locked: true })
+      return
+    }
     const source = this.nativeSourceFor(ref)
     if (source?.renameThread && ref.projectId) {
-      const result = await source.renameThread(ref.projectId, ref.sessionId, title)
+      const result = await source.renameThread(ref.projectId, ref.sessionId, trimmed)
       if (!result.ok) throw new Error(result.error ?? 'rename-failed')
     }
-    await this.manager.rename(ref, title)
+    await this.manager.rename(ref, trimmed, { locked: true })
   }
 
   async setMode(ref: AgentSessionRef, modeId: string): Promise<void> {
@@ -692,6 +830,8 @@ export class AgentRuntimeService {
     await this.processManager.stopAll(reason).catch(() => undefined)
     await this.manager.closeAll(reason)
     await this.queueStore.close().catch(() => undefined)
+    // 流式防抖中的元数据立即落盘：下次启动列表 / 打开才不会缺最后状态。
+    await this.sessionMetaStore.flush().catch(() => undefined)
     await this.terminal.dispose()
     await this.store.close()
     this.bus.clear()
@@ -774,18 +914,28 @@ export class AgentRuntimeService {
   /** Host Terminal 启动：按会话/项目环境走 WSL bash 或 Windows Git Bash，命令统一按 shell 命令行执行。 */
   private createTerminalSpawner(): TerminalSpawner {
     return (input) => {
+      const target = this.resolveTerminalTarget(input.cwd, input.sessionId)
+      // WSL 用独立进程组 + pgid 文件，kill 时按发行版内 pgid 整组回收（D5）。
+      const token = target.kind === 'wsl' ? randomUUID() : undefined
       const launch = resolveTerminalLaunch({
         command: input.command,
         args: input.args,
         cwd: input.cwd,
-        target: this.resolveTerminalTarget(input.cwd, input.sessionId),
+        target,
+        ...(token ? { processGroupToken: token } : {}),
       })
       const child = spawn(launch.command, launch.args, {
         ...(launch.cwd ? { cwd: launch.cwd } : {}),
         env: { ...process.env, ...input.env, ...launch.env },
         windowsHide: true,
+        // POSIX：detached 建立新进程组，kill 用 process.kill(-pid)。
+        detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
       })
+      if (child.pid) this.terminalLaunches.set(child.pid, { target, ...(token ? { token } : {}) })
+      const forget = () => {
+        if (child.pid) this.terminalLaunches.delete(child.pid)
+      }
       return {
         pid: child.pid,
         onData: (listener) => {
@@ -793,13 +943,19 @@ export class AgentRuntimeService {
           child.stderr?.on('data', (chunk: Buffer | string) => listener(String(chunk)))
         },
         onExit: (listener) => {
-          child.on('exit', (code, signal) => listener(code, signal))
+          child.on('exit', (code, signal) => {
+            forget()
+            listener(code, signal)
+          })
         },
         onSpawn: (listener) => {
           child.once('spawn', listener)
         },
         onError: (listener) => {
-          child.once('error', listener)
+          child.once('error', (error) => {
+            forget()
+            listener(error)
+          })
         },
         kill: (signal) => {
           child.kill((signal as NodeJS.Signals | undefined) ?? 'SIGTERM')
@@ -828,21 +984,116 @@ export class AgentRuntimeService {
     return this.options.approvals.host(input)
   }
 
+  /** 只持久化 ACP 会话：native / transcript 已有各自 Repository，避免两套目录互相覆盖。 */
+  private persistSessionMeta(meta: AgentSessionMeta, options: { immediate?: boolean } = {}): void {
+    if (meta.capabilities?.protocol !== 'acp') return
+    this.persistedMetas.set(sessionRefKey(meta.ref), meta)
+    this.sessionMetaStore.save(meta, options)
+  }
+
+  /**
+   * 本地回放：meta.json + events.jsonl 重建快照（authority=local）。
+   * 用于重启后打开会话或 Agent 暂时不可用；running 轮次没有进程承载，按 interrupted 收尾。
+   */
+  private async restorePersistedSnapshot(ref: AgentSessionRef): Promise<AgentThreadSnapshot | null> {
+    let key: string
+    try {
+      key = sessionRefKey(ref)
+    } catch {
+      return null
+    }
+    const meta = this.persistedMetas.get(key) ?? (await this.sessionMetaStore.read(ref))
+    const read = await this.store.read(ref)
+    if (!meta && read.events.length === 0 && !read.snapshot) return null
+
+    const base: AgentSessionMeta = meta ?? {
+      ref,
+      title: ref.sessionId,
+      state: 'active',
+      connection: 'disconnected',
+      auth: 'unknown',
+      turn: { status: 'idle' },
+      capabilities: conservativeCapabilities('acp'),
+      createdAt: read.events[0]?.receivedAt ?? this.now(),
+      updatedAt: read.events[read.events.length - 1]?.receivedAt ?? this.now(),
+      children: [],
+    }
+    let snapshot = createEmptyThread(base)
+    if (read.snapshot) {
+      const restored = read.snapshot as AgentThreadSnapshot
+      if (restored?.session?.ref) snapshot = { ...restored, session: { ...restored.session, ...base } }
+    }
+    const envelopes = read.events.map((event) => ({ sessionRef: event.sessionRef, event: event.payload as AgentRuntimeEvent }))
+    snapshot = replayThread(snapshot, envelopes)
+
+    let session: AgentSessionMeta = { ...snapshot.session, connection: 'disconnected' }
+    if (session.turn.status === 'running' || session.turn.status === 'waiting-approval') {
+      session = { ...session, turn: { status: 'failed', finishedAt: this.now(), errorCode: 'interrupted', delivery: 'unknown' } }
+    }
+    snapshot = { ...snapshot, authority: 'local', replay: 'live', session }
+    this.persistSessionMeta(session, { immediate: true })
+    return snapshot
+  }
+
+  /** 会话级审批清理：记住的「始终允许」与挂起的审批卡一起作废（取消 / 关闭 / 断线 / 发送失败）。 */
+  private releaseSessionApprovals(ref: AgentSessionRef): void {
+    try {
+      this.hostServices.invalidateSession(ref)
+      this.options.approvals?.discardSession?.(ref)
+    } catch {
+      /* 清理失败不影响主流程：下一次请求仍会重新审批 */
+    }
+  }
+
   /** Host 服务只拿到协议里的 sessionId：在本进程已收录的会话里反查完整引用。 */
   private sessionRefForId(sessionId: string | undefined): AgentSessionRef | undefined {
     if (!sessionId) return undefined
     return this.manager.listSessions().find((meta) => meta.ref.sessionId === sessionId)?.ref
   }
 
-  private async backupBeforeWrite(path: string): Promise<void> {
-    const dir = this.options.backupsDir
-    if (!dir) return
-    await mkdir(dir, { recursive: true })
-    const target = join(dir, `${this.now()}-${safeSegment(basename(path))}`)
-    await copyFile(path, target).catch((error: unknown) => {
-      // 新文件没有旧内容可备份；其它错误必须阻止写入。
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  private async backupBeforeWrite(path: string, sessionId?: string): Promise<HostBackupOutcome> {
+    if (!this.backups) return { skipped: true }
+    const result = await this.backups.create({ path, ...(sessionId ? { sessionId } : {}) })
+    if (result.record) return { backupId: result.record.id }
+    return {
+      ...(result.skipped ? { skipped: true } : {}),
+      ...(result.permanent ? { permanent: true } : {}),
+      ...(result.reason ? { reason: result.reason } : {}),
+    }
+  }
+
+  /** Host 写入备份列表（G7）：仅本进程登记的备份；工具卡按会话过滤。 */
+  async listHostBackups(query: AgentHostBackupListQuery = {}): Promise<AgentHostBackupRecord[]> {
+    return this.backups ? this.backups.list(query) : []
+  }
+
+  /** 恢复一条 Host 写入备份：与写入共用 containment / 排除规则 / 审批。 */
+  async restoreHostBackup(id: string): Promise<AgentHostBackupRestoreResult> {
+    if (!this.backups) return { ok: false, error: 'not-configured' }
+    return restoreHostBackup(this.backups, id, {
+      roots: () => this.options.listProjectPaths(),
+      realpath,
+      approve: async (input) =>
+        this.approveHost({
+          operation: 'fs-write',
+          title: input.path,
+          cwd: dirname(input.path),
+          sessionRef: this.sessionRefForId(input.sessionId),
+        }),
+      ...(this.options.isPathWriteExcluded ? { isWriteExcluded: this.options.isPathWriteExcluded } : {}),
+      copyFile: (from, to) => copyFile(from, to),
     })
+  }
+
+  /** TOCTOU best-effort：句柄读写，写前 dev/ino 比对由 HostFilesystemService 完成。 */
+  private async openFileHandle(path: string, flags: 'r' | 'w'): Promise<HostFileHandle> {
+    const handle = await open(path, flags)
+    return {
+      stat: async () => toHostFileStat(await handle.stat()),
+      readAll: () => handle.readFile({ encoding: 'utf8' }),
+      write: (content) => handle.writeFile(content, 'utf8'),
+      close: () => handle.close(),
+    }
   }
 
   /** 供测试与后续远程层使用：当前活动会话（含能力快照）。 */
@@ -877,4 +1128,39 @@ function parseCursor(cursor: string | undefined): number {
   if (!cursor) return 0
   const offset = Number.parseInt(cursor, 10)
   return Number.isFinite(offset) && offset >= 0 ? offset : 0
+}
+
+// ── 权限请求危险判定（G3 / D2） ───────────────────────────────
+// 危险动作不展示「始终允许」、也不写 remembered；判定只收窄权限，不改变 Agent 的权限模式。
+
+/** 执行类工具：title 就是命令，直接复用命令策略分级。 */
+const EXECUTING_PERMISSION_KINDS = new Set(['execute', 'exec', 'run', 'command', 'shell', 'bash', 'terminal', 'execute_command', 'execute-command', 'executecommand'])
+
+/** 非执行类只看明显破坏性标题：宁可多问一次，也不要误杀普通文件读。 */
+const DESTRUCTIVE_PERMISSION_TITLE = [/(^|\s)rm\s+-[a-z-]*r[a-z-]*f/i, /(^|\s)rm\s+-[a-z-]*f[a-z-]*r/i, /git\s+push\b[^\n]*--force/i, /\bgit\s+push\b[^\n]*\s-f(\s|$)/i, /(^|\s)format(\s|$)/i, /drop\s+(table|database|schema)\b/i, /remove-item\b[^\n]*-recurse/i]
+
+function isDangerousPermission(request: AgentPermissionRequest): boolean {
+  const toolKind = (request.toolKind ?? '').trim().toLowerCase()
+  const title = request.title?.trim() ?? ''
+  if (EXECUTING_PERMISSION_KINDS.has(toolKind)) {
+    const level = classifyAgentCommand(title).level
+    return level === 'dangerous' || level === 'critical'
+  }
+  if (toolKind === 'delete') return true
+  return DESTRUCTIVE_PERMISSION_TITLE.some((pattern) => pattern.test(title))
+}
+
+// ── 文件 / 进程适配 ─────────────────────────────────────────
+
+function toHostFileStat(info: Awaited<ReturnType<typeof lstat>>): HostFileStat {
+  return { isSymbolicLink: info.isSymbolicLink(), isFile: info.isFile(), size: Number(info.size), dev: Number(info.dev), ino: Number(info.ino) }
+}
+
+/** 进程回收命令只等待退出，不收集输出；失败由调用方忽略（进程可能已退出）。 */
+async function runProcessQuiet(command: string, args: string[]): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const child = spawn(command, args, { windowsHide: true, stdio: 'ignore' })
+    child.once('exit', () => resolve())
+    child.once('error', () => resolve())
+  })
 }

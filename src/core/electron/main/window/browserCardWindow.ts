@@ -107,6 +107,31 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     win.setAlwaysOnTop(false)
     win.setSkipTaskbar(false)
     win.setVisibleOnAllWorkspaces(false)
+    // 普通档是常规桌面窗口：矩形必须落回工作区内，不能压到任务栏。
+    clampWindowIntoWorkArea(win)
+  }
+
+  /**
+   * 普通档（不置顶）下把窗口整个收进显示器工作区：置顶时允许浮在任务栏上，
+   * 一旦成为常规窗口就得让出任务栏（缩小不了就上移/左移）。
+   */
+  function clampWindowIntoWorkArea(win: BrowserWindow): void {
+    if (win.isDestroyed() || win.isFullScreen() || win.isMinimized() || win.isMaximized()) return
+    const current = win.getBounds()
+    const area = screen.getDisplayMatching(current).workArea
+    const width = Math.min(current.width, area.width)
+    const height = Math.min(current.height, area.height)
+    const rect: Rectangle = {
+      x: Math.min(Math.max(current.x, area.x), area.x + area.width - width),
+      y: Math.min(Math.max(current.y, area.y), area.y + area.height - height),
+      width,
+      height,
+    }
+    if (rect.x === current.x && rect.y === current.y && rect.width === current.width && rect.height === current.height) return
+    win.setBounds(rect)
+    lastBounds = rect
+    // 收回来的位置立刻落盘，下次唤起不会再停在任务栏上。
+    flushBounds(win, rect)
   }
 
   function broadcastState(payload: BrowserPanelCardStateEvent): void {
@@ -201,6 +226,15 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     })
     win.on('move', () => rememberBounds(win))
     win.on('resize', () => rememberBounds(win))
+    // 普通档拖完/缩完若伸进任务栏，松手即收回工作区（拖动过程中不打断，手感接近常规窗口）。
+    const clampWhenUnpinned = () => {
+      if (resolvePinned()) return
+      clampWindowIntoWorkArea(win)
+    }
+    win.on('moved', clampWhenUnpinned)
+    win.on('resized', clampWhenUnpinned)
+    // 全屏（F11 查看）退出后恢复的是进全屏前的矩形，普通档同样要落回工作区。
+    win.on('leave-full-screen', clampWhenUnpinned)
     win.on('closed', () => {
       if (persistTimer !== null) {
         clearTimeout(persistTimer)
@@ -244,6 +278,8 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
       resizeToContent(win, options.width as number, options.height as number)
     }
     win.show()
+    // show/focus 只是请求，Windows 可能拒绝前台切换；先无条件抬到 z 序最前，至少保证看得见。
+    win.moveTop()
     win.focus()
     // 主窗口收到后让位：把应用内面板收起来，浏览器视图由卡片窗接管。
     broadcastState({ open: true, pinned: resolvePinned() })
@@ -279,8 +315,17 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
       show()
       return
     }
-    if (isOpen()) close()
-    else show()
+    if (isOpen()) {
+      // 可见但没聚焦（被别的窗口盖住、或停在另一个虚拟桌面）：快捷键先召回前台，
+      // 直接收起会让用户看不到任何反应。只有已经聚焦在卡片上时才当“再按一次收起”。
+      if (!cardWindow?.isFocused()) {
+        show()
+        return
+      }
+      close()
+      return
+    }
+    show()
   }
 
   function isPinned(): boolean {

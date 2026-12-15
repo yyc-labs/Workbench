@@ -416,6 +416,10 @@ export interface AgentRuntimeElectronApi {
   authenticateAgentRuntime: (agentId: string, projectId: string | null, methodId: string) => Promise<import('./agentRuntime/types').AgentAuthResult>
   respondAgentRuntimeElicitation: (input: import('./agentRuntime/runtimeApi').AgentRuntimeElicitationResponse) => Promise<unknown>
   getAgentRuntimeDebug: (query: import('./agentRuntime/runtimeApi').AgentRuntimeDebugQuery) => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeDebugSnapshot>
+  /** Host 写入备份：按会话/原路径列出（G7）。 */
+  listAgentRuntimeHostBackups: (query: import('./agentRuntime/runtimeApi').AgentHostBackupListQuery) => Promise<import('./agentRuntime/runtimeApi').AgentHostBackupRecord[]>
+  /** 恢复一条 Host 写入备份（恢复前主进程再审批）。 */
+  restoreAgentRuntimeHostBackup: (id: string) => Promise<import('./agentRuntime/runtimeApi').AgentHostBackupRestoreResult>
 }
 
 export interface LocalAgentElectronApi {

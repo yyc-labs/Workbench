@@ -1,5 +1,18 @@
 import { ipcRenderer } from 'electron'
-import type { AgentNativeQueueItem, AgentRuntimeAgentInfo, AgentRuntimeCreateSessionRequest, AgentRuntimeDebugQuery, AgentRuntimeDebugSnapshot, AgentRuntimeElicitationResponse, AgentRuntimeHistoryResult, AgentRuntimeListQuery, AgentRuntimeSessionList } from '../../shared/agentRuntime/runtimeApi'
+import type {
+  AgentHostBackupListQuery,
+  AgentHostBackupRecord,
+  AgentHostBackupRestoreResult,
+  AgentNativeQueueItem,
+  AgentRuntimeAgentInfo,
+  AgentRuntimeCreateSessionRequest,
+  AgentRuntimeDebugQuery,
+  AgentRuntimeDebugSnapshot,
+  AgentRuntimeElicitationResponse,
+  AgentRuntimeHistoryResult,
+  AgentRuntimeListQuery,
+  AgentRuntimeSessionList,
+} from '../../shared/agentRuntime/runtimeApi'
 import type { AgentAuthResult, AgentPromptInput, AgentPromptResult, AgentSessionRef, AgentThreadSnapshot } from '../../shared/agentRuntime/types'
 import type { LocalAgentCommandRule } from '../../shared/localAgent/commandRules'
 import type {
@@ -93,5 +106,9 @@ export function createAgentRuntimeInvokeApi() {
     respondAgentRuntimeElicitation: (input: AgentRuntimeElicitationResponse) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_RESPOND_ELICITATION, input) as Promise<unknown>,
 
     getAgentRuntimeDebug: (query: AgentRuntimeDebugQuery) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_DEBUG, query) as Promise<AgentRuntimeDebugSnapshot>,
+
+    listAgentRuntimeHostBackups: (query: AgentHostBackupListQuery) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_HOST_BACKUPS, query) as Promise<AgentHostBackupRecord[]>,
+
+    restoreAgentRuntimeHostBackup: (id: string) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_HOST_BACKUP_RESTORE, id) as Promise<AgentHostBackupRestoreResult>,
   }
 }

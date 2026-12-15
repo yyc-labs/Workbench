@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { applyProjectExclusionChange, normalizeProjectCodeExclusions } = loadTsModule('src/core/shared/projectExclusions.ts')
+const { applyProjectExclusionChange, normalizeProjectCodeExclusions, resolveProjectPathExclusion } = loadTsModule('src/core/shared/projectExclusions.ts')
 
 test('normalizeProjectCodeExclusions 归一化相对路径并拒绝越界条目', () => {
   const result = normalizeProjectCodeExclusions({
@@ -70,4 +70,27 @@ test('applyProjectExclusionChange 非法路径返回原配置不改动', () => {
   const config = { excludedDirectories: ['src'], includedDirectories: [] }
   assert.equal(applyProjectExclusionChange(config, { action: 'exclude', relativePath: '../evil' }), config)
   assert.equal(applyProjectExclusionChange(config, { action: 'include', relativePath: '/abs' }), config)
+})
+
+test('resolveProjectPathExclusion: 自身与子树命中排除，精确路径也覆盖', () => {
+  const config = { excludedDirectories: ['src/generated'], includedDirectories: [] }
+  assert.equal(resolveProjectPathExclusion('src/generated', config).excluded, true)
+  assert.equal(resolveProjectPathExclusion('src/generated/a/b.ts', config).excluded, true)
+  assert.equal(resolveProjectPathExclusion('src/generated-other/a.ts', config).excluded, false)
+  assert.equal(resolveProjectPathExclusion('src/main.ts', config).excluded, false)
+  assert.equal(resolveProjectPathExclusion('src/generated/a.ts', undefined).excluded, false)
+})
+
+test('resolveProjectPathExclusion: 更具体的 include 压过祖先 exclude', () => {
+  const config = { excludedDirectories: ['dist'], includedDirectories: ['dist/keep'] }
+  assert.equal(resolveProjectPathExclusion('dist/keep/a.ts', config).excluded, false)
+  assert.equal(resolveProjectPathExclusion('dist/drop/a.ts', config).excluded, true)
+  assert.equal(resolveProjectPathExclusion('dist/keep', config).excluded, false)
+})
+
+test('resolveProjectPathExclusion: 同长度 include 优先，且反斜杠/相对前缀归一', () => {
+  const config = { excludedDirectories: ['build'], includedDirectories: ['build'] }
+  assert.equal(resolveProjectPathExclusion('build\out.js', config).excluded, false)
+  assert.equal(resolveProjectPathExclusion('./build/out.js', config).excluded, false)
+  assert.equal(resolveProjectPathExclusion('/build/out.js', config).excluded, false)
 })

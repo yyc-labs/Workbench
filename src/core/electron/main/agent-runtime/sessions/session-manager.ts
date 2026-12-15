@@ -51,12 +51,19 @@ export interface SessionBackend {
   cancel(ref: AgentSessionRef, operationId?: string): void
   fork?(ref: AgentSessionRef): Promise<AgentSessionRef>
   closeSession?(ref: AgentSessionRef): Promise<void>
+  /** 把标题同步给 Agent（ACP session/set_title）；返回 Agent 实际存储的标题。 */
+  renameSession?(ref: AgentSessionRef, title: string): Promise<string | undefined>
   setMode?(ref: AgentSessionRef, modeId: string): Promise<void>
   setModel?(ref: AgentSessionRef, modelId: string): Promise<void>
   setConfigOption?(ref: AgentSessionRef, optionId: string, value: unknown): Promise<void>
   authenticate?(methodId: string): Promise<AgentAuthResult>
   /** 已有权威快照（native 的 threads/）：作为 load 基线，再叠加事件 */
   loadSnapshot?(ref: AgentSessionRef): Promise<AgentThreadSnapshot | null>
+  /**
+   * 消费 load 期间 Agent 回放的历史（ACP）：本地无任何历史时落盘重建，否则丢弃。
+   * 返回 true 表示确实写入了回放事件（调用方需要重新读取事件日志）。
+   */
+  consumeLoadReplay?(ref: AgentSessionRef, persist: boolean): Promise<boolean>
   /** 快照权威来源；缺省按 history.load 推断 */
   snapshotAuthority?: 'agent' | 'local'
   /** session/new / load 声明的可选模式；能力未开放时 UI 不渲染切换入口。 */
@@ -260,7 +267,18 @@ export class AgentSessionManager {
       const restored = read.snapshot as AgentThreadSnapshot
       if (restored?.session?.ref) snapshot = { ...restored, session: { ...restored.session, ...meta } }
     }
-    const envelopes = read.events.map((event) => ({ sessionRef: event.sessionRef, event: event.payload as AgentRuntimeEvent }))
+    let envelopes = read.events.map((event) => ({ sessionRef: event.sessionRef, event: event.payload as AgentRuntimeEvent }))
+    // 本地没有任何历史（首次从 Agent 侧引入正文）：Agent 的 session/load 回放是唯一来源，
+    // 先落盘成事件再按事件重放；本地已有历史时回放直接丢弃，避免 append 合并把正文追加一遍。
+    if (!seeded && !read.snapshot && envelopes.length === 0 && backend.consumeLoadReplay) {
+      const persisted = await backend.consumeLoadReplay(ref, true)
+      if (persisted) {
+        const reread = await this.options.store.read(ref)
+        envelopes = reread.events.map((event) => ({ sessionRef: event.sessionRef, event: event.payload as AgentRuntimeEvent }))
+      }
+    } else {
+      await backend.consumeLoadReplay?.(ref, false)
+    }
     snapshot = replayThread(snapshot, envelopes)
     // meta 只补后端侧最新信息（能力/模式/路径）；轮次、归档状态、标题以事件重放为准，
     // 否则重启后会把「上次运行中/已归档」覆盖回初始值。
@@ -388,6 +406,10 @@ export class AgentSessionManager {
   /** ACP session/update → 事件；messageId / blockIndex 由会话流分配。 */
   async ingestAcpUpdate(ref: AgentSessionRef, update: AcpSessionUpdateLike, options: { protocolEventId?: string } = {}): Promise<void> {
     const record = this.recordOf(ref)
+    // Agent 自动命名：标题变更先落到会话 meta，再按原样透传留存（便于排查）。
+    if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string') {
+      await this.applyAgentTitle(ref, update.title)
+    }
     const messageId = typeof update.messageId === 'string' ? update.messageId : update.sessionUpdate === 'user_message_chunk' ? record.stream.userMessageId : record.stream.assistantMessageId
     const blockIndex = typeof update.contentIndex === 'number' ? update.contentIndex : 0
     const mapping = mapAcpSessionUpdate({ sessionRef: ref, messageId, blockIndex, now: this.now() }, update)
@@ -515,7 +537,7 @@ export class AgentSessionManager {
     this.persistQueue(ref)
     try {
       await record.backend.sendPrompt(ref, prompt ?? { text: turn.messageRef, operationId: turn.operationId, messageRef: turn.messageRef })
-      record.activeOperationId = null
+      if (record.activeOperationId === turn.operationId) record.activeOperationId = null
       if (record.meta.turn.status === 'cancelled') {
         this.scheduler.finish(turn.operationId, 'cancelled')
       } else {
@@ -523,7 +545,7 @@ export class AgentSessionManager {
         await this.emit(ref, { type: 'turn-updated', turn: { status: 'completed', finishedAt: this.now() } })
       }
     } catch (error) {
-      record.activeOperationId = null
+      if (record.activeOperationId === turn.operationId) record.activeOperationId = null
       const cancelled = (error as { code?: unknown }).code === 'cancelled'
       this.scheduler.finish(turn.operationId, cancelled ? 'cancelled' : 'failed')
       if (!cancelled) {
@@ -534,7 +556,8 @@ export class AgentSessionManager {
       }
     } finally {
       this.pendingPrompts.delete(turn.operationId)
-      record.activeOperationId = null
+      // 取消后新消息可能已经派发到同一会话：旧轮收尾不能清掉新轮的 activeOperationId。
+      if (record.activeOperationId === turn.operationId) record.activeOperationId = null
       await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
       this.persistQueue(ref)
       this.drain()
@@ -594,12 +617,24 @@ export class AgentSessionManager {
     await this.emit(ref, { type: 'session-updated', session: meta })
   }
 
-  async rename(ref: AgentSessionRef, title: string): Promise<void> {
+  async rename(ref: AgentSessionRef, title: string, options: { locked?: boolean } = {}): Promise<void> {
     const record = this.recordOf(ref)
-    const meta: AgentSessionMeta = { ...record.meta, title, updatedAt: this.now() }
+    const meta: AgentSessionMeta = { ...record.meta, title, updatedAt: this.now(), ...(options.locked ? { titleLocked: true } : {}) }
     record.meta = meta
     record.snapshot = { ...record.snapshot, session: meta }
     await this.emit(ref, { type: 'session-updated', session: meta })
+  }
+
+  /**
+   * Agent 自己改标题（ACP session_info_update）：用户手动命名过的会话保持用户标题，
+   * 其余情况以 Agent 标题为准。返回是否真的更新。
+   */
+  async applyAgentTitle(ref: AgentSessionRef, title: string): Promise<boolean> {
+    const record = this.records.get(sessionRefKey(ref))
+    const next = title.trim()
+    if (!record || !next || record.meta.titleLocked || record.meta.title === next) return false
+    await this.emit(ref, { type: 'session-updated', session: { ...record.meta, title: next, updatedAt: this.now() } })
+    return true
   }
 
   async closeSession(ref: AgentSessionRef): Promise<void> {
