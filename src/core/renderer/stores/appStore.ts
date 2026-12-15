@@ -83,6 +83,8 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   skillsLoading: false,
   agentRuntimeAgents: [],
   agentRuntimeAgentsLoading: false,
+  agentRuntimeCustomAgents: [],
+  agentRuntimeCustomAgentsPath: '',
   agentRuntimeSessions: [],
   agentRuntimeSessionsLoaded: false,
   agentRuntimeSessionsLoading: false,
@@ -97,6 +99,8 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   agentRuntimeCommandSuggestions: {},
   agentRuntimeDebug: null,
   agentRuntimeDebugLoading: false,
+  agentRuntimeConnections: [],
+  agentRuntimeConnectionsLoading: false,
   agentRuntimeError: null,
 
   ...createInitActionsSlice(...args),

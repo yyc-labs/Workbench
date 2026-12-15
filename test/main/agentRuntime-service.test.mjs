@@ -558,3 +558,54 @@ test('会话建立前到达的通知先缓冲回放：不抛 Unknown session，�
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
+
+test('浏览器 MCP：声明 http MCP 时注入 session/new，session/load 复用同一配置', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-service-browser-mcp-'))
+  try {
+    const agent = scriptedAcpTransport((frame, respond) => {
+      if (frame.method === 'initialize') {
+        respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { load: true } } } })
+      }
+      if (frame.method === 'session/new') respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1' } })
+      if (frame.method === 'session/load') respond({ jsonrpc: '2.0', id: frame.id, result: {} })
+    })
+    const issued = []
+    const browserMcp = {
+      issue: async (context) => {
+        issued.push(context)
+        return { type: 'http', name: 'workbench-browser', url: 'http://127.0.0.1:9/mcp', headers: [{ name: 'Authorization', value: `Bearer token-${issued.length}` }] }
+      },
+      dispose: async () => undefined,
+    }
+    const service = new AgentRuntimeService({
+      eventsRootDir: join(root, 'sessions'),
+      getEnv: () => ({ kind: 'windows' }),
+      getProjectPath: () => 'D:/proj',
+      listProjectPaths: () => ['D:/proj'],
+      emit: () => undefined,
+      acpDescriptors: [ACP_DESCRIPTOR],
+      acpTransportFactory: () => agent.transport,
+      browserMcp,
+      eventFlushIntervalMs: 0,
+    })
+    try {
+      const snapshot = await service.createSession({ agentId: 'qodercn', projectId: 'proj-1' })
+      const newFrame = agent.lines.find((frame) => frame.method === 'session/new')
+      assert.equal(newFrame.params.mcpServers.length, 1)
+      assert.equal(newFrame.params.mcpServers[0].name, 'workbench-browser')
+      assert.equal(issued.length, 1)
+      assert.equal(issued[0].projectId, 'proj-1')
+      assert.equal(issued[0].projectPath, 'D:/proj')
+
+      await service.loadSession(snapshot.session.ref)
+      const loadFrame = agent.lines.find((frame) => frame.method === 'session/load')
+      assert.deepEqual(loadFrame.params.mcpServers, newFrame.params.mcpServers)
+      assert.equal(issued.length, 1)
+    } finally {
+      await service.dispose()
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+})

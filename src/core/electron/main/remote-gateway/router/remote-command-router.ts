@@ -7,8 +7,8 @@ import { listModels } from './controllers/agent-controller'
 import {
   ackRuntimeSession,
   archiveRuntimeSession,
-  createRuntimeSession,
   cancelRuntimeSession,
+  createRuntimeSession,
   getRuntimeSessionHistory,
   listRuntimeAgents,
   listRuntimeSessions,
@@ -19,6 +19,7 @@ import {
   sendRuntimePrompt,
   setRuntimeConfig,
   setRuntimeMode,
+  setRuntimeModel,
   subscribeRuntimeSession,
   unsubscribeRuntimeSession,
 } from './controllers/agent-session-controller'
@@ -185,6 +186,8 @@ export class RemoteCommandRouter {
         return cancelRuntimeSession(this.deps, params as ParamsOf<'agent.session.cancel'>)
       case 'agent.session.mode.set':
         return setRuntimeMode(this.deps, params as ParamsOf<'agent.session.mode.set'>)
+      case 'agent.session.model.set':
+        return setRuntimeModel(this.deps, params as ParamsOf<'agent.session.model.set'>)
       case 'agent.session.config.set':
         return setRuntimeConfig(this.deps, params as ParamsOf<'agent.session.config.set'>)
       case 'agent.session.archive':

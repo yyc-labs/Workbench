@@ -50,6 +50,25 @@ test('redactAgentPayload: URL 查询参数里的 token 类值被替换，其余�
   assert.ok(!JSON.stringify(result.value).includes('sk-9'))
 })
 
+test('redactAgentPayload: MCP headers 的 Authorization value 被替换', () => {
+  const result = redactAgentPayload({
+    mcpServers: [
+      {
+        type: 'http',
+        name: 'workbench-browser',
+        url: 'http://127.0.0.1:9/mcp',
+        headers: [
+          { name: 'Authorization', value: 'Bearer secret-token' },
+          { name: 'X-Trace', value: 'ok' },
+        ],
+      },
+    ],
+  })
+  assert.equal(result.redacted, true)
+  assert.equal(result.value.mcpServers[0].headers[0].value, '[redacted]')
+  assert.equal(result.value.mcpServers[0].headers[1].value, 'ok')
+})
+
 test('redactAgentPayload: 普通文本与问号不误伤', () => {
   const plain = redactAgentPayload({ text: 'why? because & so', list: ['a?b', 'c&d'] })
   assert.equal(plain.redacted, false)

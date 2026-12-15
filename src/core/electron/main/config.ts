@@ -1,6 +1,8 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync } from 'fs'
 import { dirname, join, resolve } from 'path'
+import { normalizeAcpAgentEntries } from '../../shared/acpAgents'
+import { DEFAULT_ACP_SESSION_CONCURRENCY, MAX_ACP_SESSION_CONCURRENCY, MIN_ACP_SESSION_CONCURRENCY } from '../../shared/agentRuntime/types'
 import { normalizeAiProviderPresets } from '../../shared/aiProviderPresets'
 import { defaultAiRuntimeProfileIdForCli, defaultAiRuntimeProfiles, isCliTool } from '../../shared/aiRuntimeProfiles'
 import { getCodexScopeCacheKey } from '../../shared/codexScope'
@@ -13,6 +15,7 @@ import { normalizeSystemToolPath, normalizeSystemToolPaths } from '../../shared/
 import type {
   AgentHookFeishuNotifyEvent,
   AgentLogsConfig,
+  AgentRuntimeAcpAgentConfig,
   AiCommitConfig,
   AiCommitProfile,
   AiRuntimeProfile,
@@ -224,6 +227,7 @@ const DEFAULT_CONFIG: AppConfig = {
   remoteGateway: defaultRemoteGatewayConfig(),
   aiProviderPresets: [],
   localAgent: DEFAULT_LOCAL_AGENT_CONFIG,
+  agentRuntime: { acpConcurrency: DEFAULT_ACP_SESSION_CONCURRENCY },
   browserAi: DEFAULT_BROWSER_AI_CONFIG,
   shortcutPreferences: DEFAULT_SHORTCUT_PREFERENCES,
   quickActions: DEFAULT_QUICK_ACTIONS,
@@ -1099,6 +1103,33 @@ function normalizeHomeRecentRailCount(value: unknown): number {
   return Math.min(MAX_HOME_RECENT_RAIL_COUNT, Math.max(MIN_HOME_RECENT_RAIL_COUNT, Math.round(parsed)))
 }
 
+/** ACP 并发会话数：设置页与配置文件共用同一区间（1–12，默认 4）。 */
+function normalizeAcpConcurrency(value: unknown): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
+  if (!Number.isFinite(parsed)) return DEFAULT_ACP_SESSION_CONCURRENCY
+  return Math.min(MAX_ACP_SESSION_CONCURRENCY, Math.max(MIN_ACP_SESSION_CONCURRENCY, Math.trunc(parsed)))
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+}
+
+/** id 稳定可复现：显式 id 优先，缺失按显示名派生；冲突追加序号，见 shared/acpAgents。 */
+export function normalizeAcpAgents(value: unknown): AgentRuntimeAcpAgentConfig[] {
+  if (!Array.isArray(value)) return []
+  return normalizeAcpAgentEntries(value.map((item) => ({ value: item })))
+}
+
+/** `base` 用于局部更新：partial 里没带的字段沿用当前配置，避免保存自定义 Agent 时把并发数重置。 */
+export function normalizeAgentRuntimeConfig(input: unknown, base?: AppConfig['agentRuntime']): NonNullable<AppConfig['agentRuntime']> {
+  const record = asRecord(input) ?? {}
+  const agents = Object.hasOwn(record, 'acpAgents') ? normalizeAcpAgents(record.acpAgents) : (base?.acpAgents ?? [])
+  return {
+    acpConcurrency: normalizeAcpConcurrency(Object.hasOwn(record, 'acpConcurrency') ? record.acpConcurrency : base?.acpConcurrency),
+    ...(agents.length ? { acpAgents: agents } : {}),
+  }
+}
+
 type FilePreviewLimits = Pick<AppConfig, 'imagePreviewLimitMb' | 'pdfPreviewLimitMb' | 'audioPreviewLimitMb' | 'videoPreviewLimitMb' | 'docxPreviewLimitMb'>
 
 /** 归一化四类预览上限；旧版单一 filePreviewLimitMb 不再继承，统一使用约定默认值。 */
@@ -1281,6 +1312,7 @@ export function loadConfig(): AppConfig {
       remoteGateway: normalizeRemoteGatewayConfig(parsed.remoteGateway),
       aiProviderPresets: normalizeAiProviderPresets(parsed.aiProviderPresets),
       localAgent: normalizeLocalAgentConfig(parsed.localAgent),
+      agentRuntime: normalizeAgentRuntimeConfig(parsed.agentRuntime),
       browserAi: normalizeBrowserAiConfig(parsed.browserAi),
       shortcutPreferences: normalizeShortcutPreferences(parsed.shortcutPreferences),
       requirementDispatch: normalizeRequirementDispatchConfig(parsed.requirementDispatch),
@@ -1404,6 +1436,7 @@ export async function updateConfig(partial: Partial<AppConfig>): Promise<AppConf
     remoteGateway: Object.hasOwn(partial, 'remoteGateway') ? normalizeRemoteGatewayConfig(partial.remoteGateway) : normalizeRemoteGatewayConfig(current.remoteGateway),
     aiProviderPresets: Object.hasOwn(partial, 'aiProviderPresets') ? normalizeAiProviderPresets(partial.aiProviderPresets) : normalizeAiProviderPresets(current.aiProviderPresets),
     localAgent: Object.hasOwn(partial, 'localAgent') ? normalizeLocalAgentConfig(partial.localAgent) : normalizeLocalAgentConfig(current.localAgent),
+    agentRuntime: Object.hasOwn(partial, 'agentRuntime') ? normalizeAgentRuntimeConfig(partial.agentRuntime, current.agentRuntime) : normalizeAgentRuntimeConfig(current.agentRuntime),
     browserAi: Object.hasOwn(partial, 'browserAi') ? normalizeBrowserAiConfig(partial.browserAi) : normalizeBrowserAiConfig(current.browserAi),
     shortcutPreferences: Object.hasOwn(partial, 'shortcutPreferences') ? normalizeShortcutPreferences(partial.shortcutPreferences) : normalizeShortcutPreferences(current.shortcutPreferences),
     requirementDispatch: Object.hasOwn(partial, 'requirementDispatch') ? normalizeRequirementDispatchConfig(partial.requirementDispatch) : normalizeRequirementDispatchConfig(current.requirementDispatch),

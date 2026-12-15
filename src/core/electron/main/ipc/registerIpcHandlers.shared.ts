@@ -7,6 +7,7 @@ import type { AgentHistoryScanService } from '../agent-history/scan-service'
 import type { AgentHistoryWatchService } from '../agent-history/watch-service'
 import type { AgentLogService } from '../agent-logs/agent-log-service'
 import type { AgentRuntimeService } from '../agent-runtime/agent-runtime-service'
+import type { CustomAcpAgentsStore } from '../agent-runtime/custom-agents-store'
 import type { AiCommitService } from '../ai-commit/ai-commit-service'
 import type { AiConnectionService } from '../ai-connection/ai-connection-service'
 import type { AiGatewayService } from '../ai-gateway/gateway-service'
@@ -81,6 +82,8 @@ export type RegisterIpcHandlersDependencies = {
   learningService: LearningService
   localAgentService: LocalAgentService
   agentRuntimeService: AgentRuntimeService
+  /** 自定义 ACP Agent 文件（agent_servers.json）读写入口。 */
+  customAcpAgentsStore: CustomAcpAgentsStore
   browserAgentService: BrowserAgentService
   browserPanelService: BrowserPanelService
   /** 打开顶层浏览器卡片窗（可按 Agent 视口 1:1 定尺寸；pinned 缺省沿用当前档位）。 */

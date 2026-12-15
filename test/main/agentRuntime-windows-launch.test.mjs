@@ -48,6 +48,7 @@ test('buildLaunchSpec：Windows 经解析后传递 verbatim 标记，WSL 不受�
       command: { command: 'C:\\npm\\agent.cmd', args: ['--acp'], env: { ACP_LOG: '1' } },
     },
     env,
+    { platform: 'win32', gitBashPath: null },
   )
   assert.equal(launch.command, 'C:\\Windows\\system32\\cmd.exe')
   assert.equal(launch.windowsVerbatimArguments, true)

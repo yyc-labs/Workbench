@@ -25,8 +25,14 @@ export interface AgentRuntimeReducerState {
 
 export function upsertSessionMeta(sessions: AgentSessionMeta[], meta: AgentSessionMeta): AgentSessionMeta[] {
   const key = sessionRefKey(meta.ref)
-  const index = sessions.findIndex((item) => sessionRefKey(item.ref) === key)
+  let index = sessions.findIndex((item) => sessionRefKey(item.ref) === key)
+  if (index < 0) {
+    // 连接重建后同一会话会换成新的 connectionId：按 thread 身份收敛，列表不留新旧两条。
+    index = sessions.findIndex((item) => item.ref.agentId === meta.ref.agentId && item.ref.projectId === meta.ref.projectId && item.ref.sessionId === meta.ref.sessionId)
+  }
   if (index < 0) return [meta, ...sessions]
+  // 纯消息/工具事件不会改 meta：同一对象引用直接返回原数组，避免每秒数十次目录投影与侧栏重排。
+  if (sessions[index] === meta) return sessions
   const next = sessions.slice()
   next[index] = meta
   return next

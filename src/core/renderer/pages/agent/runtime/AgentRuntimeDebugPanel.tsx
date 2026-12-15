@@ -2,7 +2,7 @@ import { RefreshCw, Search } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { AgentRuntimeDebugQuery, AgentRuntimeDebugSnapshot } from '../../../../shared/agentRuntime/runtimeApi'
 import { ModalShell } from '../../../components/ModalShell'
-import { formatRuntimeTime } from './agentRuntime.ui'
+import { formatRuntimeTime } from '../../../lib/formatRuntimeTime'
 
 type Translate = (key: string, params?: Record<string, string | number>) => string
 

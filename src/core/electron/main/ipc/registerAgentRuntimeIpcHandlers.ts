@@ -2,6 +2,7 @@ import { ipcMain } from 'electron'
 import type { AgentHostBackupListQuery, AgentRuntimeDebugQuery, AgentRuntimeElicitationResponse, AgentRuntimeListQuery } from '../../../shared/agentRuntime/runtimeApi'
 import type { AgentPromptInput, AgentSessionRef } from '../../../shared/agentRuntime/types'
 import type { LocalAgentCommandRule } from '../../../shared/localAgent/commandRules'
+import type { AgentRuntimeAcpAgentConfig } from '../../../shared/types'
 import { IPC } from '../ipc'
 import type { RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
@@ -21,6 +22,8 @@ export function registerAgentRuntimeIpcHandlers(deps: RegisterIpcHandlersDepende
   ipcMain.handle(IPC.AGENT_RUNTIME_CREATE_SESSION, (_event, input: Parameters<typeof service.createSession>[0]) => service.createSession(input))
   ipcMain.handle(IPC.AGENT_RUNTIME_LOAD_SESSION, (_event, ref: AgentSessionRef, options?: { title?: string }) => service.loadSession(ref, options ?? {}))
   ipcMain.handle(IPC.AGENT_RUNTIME_WARM, (_event, agentId: string, projectId: string | null) => service.warmConnection(agentId, projectId ?? null))
+  ipcMain.handle(IPC.AGENT_RUNTIME_CONNECTIONS, () => service.listConnections())
+  ipcMain.handle(IPC.AGENT_RUNTIME_STOP_CONNECTION, (_event, connectionId: string) => service.stopConnection(connectionId))
   ipcMain.handle(IPC.AGENT_RUNTIME_SEND, (_event, ref: AgentSessionRef, input: AgentPromptInput) => service.sendPrompt(ref, input))
   ipcMain.handle(IPC.AGENT_RUNTIME_CANCEL, (_event, ref: AgentSessionRef) => service.cancel(ref))
   ipcMain.handle(IPC.AGENT_RUNTIME_REMOVE_QUEUED, (_event, ref: AgentSessionRef, operationId: string) => service.removeQueued(ref, operationId))
@@ -47,9 +50,14 @@ export function registerAgentRuntimeIpcHandlers(deps: RegisterIpcHandlersDepende
   ipcMain.handle(IPC.AGENT_RUNTIME_SET_MODE, (_event, ref: AgentSessionRef, modeId: string) => service.setMode(ref, modeId))
   ipcMain.handle(IPC.AGENT_RUNTIME_SET_MODEL, (_event, ref: AgentSessionRef, modelId: string) => service.setModel(ref, modelId))
   ipcMain.handle(IPC.AGENT_RUNTIME_SET_CONFIG, (_event, ref: AgentSessionRef, optionId: string, value: unknown) => service.setConfigOption(ref, optionId, value))
+  // 新对话首连前改模式/模型：只写偏好，不建会话（发送时才真正连接）。
+  ipcMain.handle(IPC.AGENT_RUNTIME_SET_PREFERENCE, (_event, agentId: string, preference: { modeId?: string; modelId?: string }) => service.setAgentPreference(agentId, preference ?? {}))
   ipcMain.handle(IPC.AGENT_RUNTIME_AUTHENTICATE, (_event, agentId: string, projectId: string | null, methodId: string) => service.authenticate(agentId, projectId ?? null, methodId))
   ipcMain.handle(IPC.AGENT_RUNTIME_RESPOND_ELICITATION, (_event, input: AgentRuntimeElicitationResponse) => service.respondElicitation(input))
   ipcMain.handle(IPC.AGENT_RUNTIME_DEBUG, (_event, query: AgentRuntimeDebugQuery) => service.debugSnapshot(query ?? {}))
   ipcMain.handle(IPC.AGENT_RUNTIME_HOST_BACKUPS, (_event, query: AgentHostBackupListQuery) => service.listHostBackups(query ?? {}))
   ipcMain.handle(IPC.AGENT_RUNTIME_HOST_BACKUP_RESTORE, (_event, id: string) => service.restoreHostBackup(id))
+  // 自定义 ACP Agent 文件：设置页读写 agent_servers.json；手改文件由主进程监听并广播。
+  ipcMain.handle(IPC.AGENT_RUNTIME_CUSTOM_AGENTS_GET, () => deps.customAcpAgentsStore.snapshot())
+  ipcMain.handle(IPC.AGENT_RUNTIME_CUSTOM_AGENTS_SAVE, (_event, agents: AgentRuntimeAcpAgentConfig[]) => deps.customAcpAgentsStore.save(Array.isArray(agents) ? agents : []))
 }

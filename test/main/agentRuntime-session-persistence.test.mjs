@@ -218,3 +218,69 @@ test('ACP 会话重启后仍在列表，并且可从本地事件回放历史正�
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
+
+test('连接重建后的旧 ref：发送自动对齐到实际会话，不再 Unknown agent session', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-ref-drift-'))
+  try {
+    await mkdir(join(root, 'proj'), { recursive: true })
+    const makeAgent = () =>
+      scriptedTransport((frame, respond) => {
+        if (frame.method === 'initialize') respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+        if (frame.method === 'session/new') respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1' } })
+        if (frame.method === 'session/load') respond({ jsonrpc: '2.0', id: frame.id, result: {} })
+        if (frame.method === 'session/prompt') respond({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } })
+      })
+
+    const firstAgent = makeAgent()
+    const first = createService(root, { transportFactory: () => firstAgent.transport })
+    const created = await first.createSession({ agentId: 'qodercn', projectId: 'proj-1', title: '恢复会话' })
+    const liveRef = created.session.ref
+    await first.dispose()
+
+    // 模拟重启后连接 id 被重新推导：调用方手里还是旧 ref。
+    const secondAgent = makeAgent()
+    const second = createService(root, { transportFactory: () => secondAgent.transport })
+    try {
+      const staleRef = { ...liveRef, connectionId: 'qodercn-stale000000' }
+      const result = await second.sendPrompt(staleRef, { text: '继续', operationId: 'op-continue' })
+      assert.equal(result.mode, 'sent')
+      await waitUntil(() => secondAgent.lines.some((frame) => frame.method === 'session/prompt'), 'prompt delivered')
+
+      // 目录收敛到实际 ref：旧 key 不残留成第二条会话。
+      const page = await second.listSessions({ agentId: 'qodercn', projectId: 'proj-1', limit: 50 })
+      const keys = page.items.map((item) => sessionRefKey(item.ref)).filter((key) => key.includes('sess-1'))
+      assert.equal(keys.length, 1)
+      assert.equal(keys[0], sessionRefKey(liveRef))
+      // 等本轮收尾再关服务：避免 dispose 后仍有尾事件落盘。
+      await waitUntil(async () => (await second.getSnapshot(liveRef))?.session.turn.status === 'completed', 'turn completed')
+    } finally {
+      await second.dispose()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+})
+
+test('目录去重: 同一会话换了 connectionId 的旧 meta 不重复出现', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-dedupe-'))
+  try {
+    await mkdir(join(root, 'proj'), { recursive: true })
+    const store = new SessionMetaStore({ rootDir: join(root, 'sessions') })
+    const base = makeMeta('sess-dup')
+    store.save({ ...base, ref: { ...base.ref, connectionId: 'qodercn-oldconn0000' }, updatedAt: 5 }, { immediate: true })
+    store.save({ ...base, ref: { ...base.ref, connectionId: 'qodercn-newconn0000' }, updatedAt: 9 }, { immediate: true })
+    await store.flush()
+
+    const service = createService(root)
+    try {
+      const page = await service.listSessions({ agentId: 'qodercn', projectId: 'p1', limit: 50 })
+      const items = page.items.filter((item) => item.ref.sessionId === 'sess-dup')
+      assert.equal(items.length, 1)
+      assert.equal(items[0].ref.connectionId, 'qodercn-newconn0000')
+    } finally {
+      await service.dispose()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+})

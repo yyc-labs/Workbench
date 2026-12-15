@@ -350,3 +350,54 @@ test('loadSession: 回放通知被捕获而不直接路由，本地可按需取�
   assert.deepEqual(connection.takeReplayedNotifications('sess-1'), [])
   await connection.close()
 })
+
+test('newSession/loadSession: 会话 cwd 存入会话并在 load 时沿用', async () => {
+  const agent = scriptedTransport((frame, respond) => {
+    if (frame.method === 'initialize') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+      return
+    }
+    if (frame.method === 'session/new') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1' } })
+      return
+    }
+    if (frame.method === 'session/load') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: {} })
+    }
+  })
+  const connection = new AcpConnection({ key, command: { command: 'qodercn', args: ['--acp'] }, transport: agent.transport, hostAdvertisement })
+  await connection.connect()
+  await connection.newSession({ cwd: 'D:\\proj\\packages\\app', additionalDirectories: ['D:\\proj\\libs'] })
+  const newFrame = agent.lines.find((frame) => frame.method === 'session/new')
+  assert.equal(newFrame.params.cwd, 'D:\\proj\\packages\\app')
+  assert.deepEqual(newFrame.params.additionalDirectories, ['D:\\proj\\libs'])
+  assert.equal(connection.cwdForSession('sess-1'), 'D:\\proj\\packages\\app')
+
+  await connection.loadSession('sess-1')
+  const loadFrame = agent.lines.find((frame) => frame.method === 'session/load')
+  assert.equal(loadFrame.params.cwd, 'D:\\proj\\packages\\app')
+  await connection.close()
+})
+
+test('listSessionSummaries: 丢弃 cwd 不在本连接根下的跨项目会话', async () => {
+  const agent = scriptedTransport((frame, respond) => {
+    if (frame.method === 'initialize') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { list: {} } } } })
+      return
+    }
+    if (frame.method === 'session/list') {
+      respond({
+        jsonrpc: '2.0',
+        id: frame.id,
+        result: {
+          sessions: [{ sessionId: 'sess-root', cwd: 'D:\\proj' }, { sessionId: 'sess-sub', cwd: 'D:\\proj\\sub' }, { sessionId: 'sess-other', cwd: 'D:\\other' }, { sessionId: 'sess-no-cwd' }],
+        },
+      })
+    }
+  })
+  const connection = new AcpConnection({ key, command: { command: 'qodercn', args: ['--acp'] }, transport: agent.transport, hostAdvertisement })
+  await connection.connect()
+  const summaries = await connection.listSessionSummaries()
+  assert.deepEqual(summaries.map((summary) => summary.ref.sessionId).sort(), ['sess-no-cwd', 'sess-root', 'sess-sub'])
+  await connection.close()
+})

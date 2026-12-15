@@ -126,9 +126,12 @@ function redactValue(value: unknown, hideFileContent: boolean, seen: WeakSet<obj
     if (!isPlainObject(value)) return value
     if (seen.has(value)) return '[circular]'
     seen.add(value)
+    const record = value as Record<string, unknown>
+    // MCP headers 是 {name, value} 对：Authorization 一类的值不在键名上，按 name 识别。
+    const secretHeader = typeof record.name === 'string' && SECRET_KEY.test(record.name)
     const result: Record<string, unknown> = {}
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      if (SECRET_KEY.test(key)) {
+    for (const [key, item] of Object.entries(record)) {
+      if (SECRET_KEY.test(key) || (key === 'value' && secretHeader)) {
         state.redacted = true
         result[key] = REDACTED
         continue

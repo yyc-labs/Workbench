@@ -37,6 +37,7 @@ export function conservativeCapabilities(protocol: AgentRuntimeProtocol): AgentC
     interactions: { permission: false, question: false, elicitation: false, plan: false, modes: false, configOptions: false },
     subagents: { visible: false, cancel: false },
     authentication: { terminal: false, browser: false },
+    mcp: { http: false, sse: false },
   }
   if (protocol === 'native') {
     return {
@@ -86,6 +87,7 @@ export function normalizeCapabilities(input: AgentCapabilityDraft | null | undef
     interactions: mergeGroup(seed.interactions, input.interactions),
     subagents: mergeGroup(seed.subagents, input.subagents),
     authentication: mergeGroup(seed.authentication, input.authentication),
+    mcp: mergeGroup(seed.mcp, input.mcp),
   }
 }
 
@@ -107,6 +109,7 @@ export function intersectCapabilities(declared: AgentCapabilitySnapshot, policy:
     interactions: and(declared.interactions, policy.interactions),
     subagents: and(declared.subagents, policy.subagents),
     authentication: and(declared.authentication, policy.authentication),
+    mcp: and(declared.mcp, policy.mcp),
   }
 }
 

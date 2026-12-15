@@ -31,6 +31,8 @@ type AgentsWorkspaceSidebarProps = {
   selectedThreadId: string | null
   /** 项目行右侧的悬浮「新对话」：在该项目下开新会话。 */
   onNewChatInProject?: (projectId: string) => void
+  /** 展开某个项目时同步「当前项目」，让顶部「新对话」落在用户正在看的项目下。 */
+  onSelectProject?: (projectId: string) => void
   /** 右键项目行：打开该项目在首页项目卡上的右键卡片（独立工作区窗口同样可用）。 */
   onProjectContextMenu?: (project: ProjectInfo, position: { x: number; y: number }) => void
   /**
@@ -60,6 +62,7 @@ export function AgentsWorkspaceSidebar({
   currentProjectId = null,
   selectedThreadId,
   onNewChatInProject,
+  onSelectProject,
   onProjectContextMenu,
   onToggleProjectPin,
   onThreadContextMenu,
@@ -81,6 +84,9 @@ export function AgentsWorkspaceSidebar({
     const project = projectById.get(thread.projectId)
     return project ? projectDisplayName(project) : null
   }
+  // 全局模式顶部「新对话」落在当前项目：把目标项目直接写出来，避免用户展开别的项目后新会话仍归上次记忆的项目。
+  const currentProject = currentProjectId ? projectById.get(currentProjectId) : undefined
+  const newChatTargetName = isGlobal && currentProject ? projectDisplayName(currentProject) : null
   const threadsByProject = useMemo(() => {
     const map = new Map<string, LocalAgentThreadSummary[]>()
     for (const thread of threads) {
@@ -141,7 +147,8 @@ export function AgentsWorkspaceSidebar({
       <div className="flex items-center gap-1 px-2 pb-2 pt-3">
         <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] px-2.5 py-2 text-left text-xs font-medium text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/60" onClick={onNewChat}>
           <SquarePen className="h-4 w-4 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
-          {t('localAgent.newChat')}
+          <span className="min-w-0 truncate">{t('localAgent.newChat')}</span>
+          {newChatTargetName ? <span className="ml-auto max-w-[45%] truncate text-[10px] font-normal text-[color:var(--color-muted-foreground)]">{newChatTargetName}</span> : null}
         </button>
         {isGlobal && onSearch ? (
           <button
@@ -192,7 +199,16 @@ export function AgentsWorkspaceSidebar({
                           onProjectContextMenu(project, { x: event.clientX, y: event.clientY })
                         }}
                       >
-                        <button type="button" onClick={() => toggleProject(project.id)} aria-expanded={expanded} className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] py-1.5 pl-2 pr-14 text-left">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            // 展开项目即把「当前项目」切过去：顶部「新对话」跟着落在正在看的项目下。收起不改，避免整理列表时误换目标。
+                            if (!expanded) onSelectProject?.(project.id)
+                            toggleProject(project.id)
+                          }}
+                          aria-expanded={expanded}
+                          className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] py-1.5 pl-2 pr-14 text-left"
+                        >
                           <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-muted-foreground)]" strokeWidth={1.8} />
                           <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--color-foreground)]">{projectDisplayName(project)}</span>
                           {awaitingApproval ? (

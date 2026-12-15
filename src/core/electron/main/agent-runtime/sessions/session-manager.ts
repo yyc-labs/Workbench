@@ -5,6 +5,9 @@
  * 模式/配置切换、归档与标题。协议细节由 SessionBackend（Adapter）提供，
  * ACP 通知通过 ingestAcpUpdate 映射成统一事件。
  */
+
+import { type AcpSessionUpdateLike, mapAcpSessionUpdate } from '../../../../shared/agentRuntime/eventMapping'
+import { sessionRefKey, sessionRefsEqual } from '../../../../shared/agentRuntime/sessionKeys'
 import type {
   AgentAuthResult,
   AgentCapabilityDraft,
@@ -25,13 +28,12 @@ import type {
   AgentSteerResult,
   AgentThreadSnapshot,
 } from '../../../../shared/agentRuntime/types'
-import { sessionRefKey, sessionRefsEqual } from '../../../../shared/agentRuntime/sessionKeys'
-import { mapAcpSessionUpdate, type AcpSessionUpdateLike } from '../../../../shared/agentRuntime/eventMapping'
-import type { SessionEventStore } from '../events/event-store'
 import type { AgentEventBus } from '../events/event-bus'
+import type { SessionEventStore } from '../events/event-store'
+import type { PersistedQueueTurn, PersistedSessionQueue, SessionQueueStore } from './queue-store'
+import { stripReplayedHistory } from './history-replay'
 import { createEmptyThread, reduceThread, replayThread } from './thread-projection'
 import { AgentTurnScheduler, type ScheduledTurn } from './turn-scheduler'
-import type { PersistedQueueTurn, PersistedSessionQueue, SessionQueueStore } from './queue-store'
 
 export interface SessionBackend {
   readonly agentId: string
@@ -40,8 +42,12 @@ export interface SessionBackend {
   readonly protocol: AgentRuntimeProtocol
   readonly capabilities: AgentCapabilitySnapshot
   readonly cwd?: string
+  /** 该连接允许同时运行的会话数（ACP 由配置给出，native 缺省 1）。 */
+  readonly concurrencySessions?: number
+  /** 会话自己的工作目录；缺省回落到连接 cwd。 */
+  sessionCwd?(ref: AgentSessionRef): string | undefined
   createSession(input: AgentCreateSessionInput): Promise<AgentSessionRef>
-  loadSession?(sessionId: string): Promise<AgentSessionRef>
+  loadSession?(sessionId: string, options?: { cwd?: string; mcpServers?: unknown[] }): Promise<AgentSessionRef>
   listSessions?(): Promise<AgentSessionRef[]>
   /** 历史列表的元信息版（title / updatedAt / cwd），优先于 listSessions 使用。 */
   listSessionSummaries?(): Promise<AgentSessionSummary[]>
@@ -120,6 +126,7 @@ function applyCapabilityDraft(base: AgentCapabilitySnapshot, draft?: AgentCapabi
     interactions: { ...base.interactions, ...(draft.interactions ?? {}) },
     subagents: { ...base.subagents, ...(draft.subagents ?? {}) },
     authentication: { ...base.authentication, ...(draft.authentication ?? {}) },
+    mcp: { ...base.mcp, ...(draft.mcp ?? {}) },
   }
 }
 
@@ -140,6 +147,8 @@ export class AgentSessionManager {
 
   registerBackend(backend: SessionBackend): void {
     this.backends.set(backend.connectionId, backend)
+    // 并发上限跟随后端声明：超出部分由调度器按最早入队顺序排队，不会抢占运行中的轮次。
+    this.scheduler.setConnectionConcurrency(backend.connectionId, backend.concurrencySessions ?? 1)
   }
 
   unregisterBackend(connectionId: string): void {
@@ -194,7 +203,7 @@ export class AgentSessionManager {
       auth: 'unknown',
       turn: { status: 'idle' },
       capabilities: applyCapabilityDraft(backend.capabilities, backend.sessionCapabilities?.(ref)),
-      cwd: backend.cwd,
+      cwd: backend.sessionCwd?.(ref) ?? backend.cwd,
       createdAt: at,
       updatedAt: at,
       children: [],
@@ -239,20 +248,22 @@ export class AgentSessionManager {
    * 有 load 能力时由 Agent 回放正文，否则用本地事件日志重建并标注 authority=local。
    * 重建始终从「快照基线 + 全部事件」重放，避免与内存里的实时快照叠加造成重复。
    */
-  async loadSession(backend: SessionBackend, sessionId: string, options: { title?: string } = {}): Promise<AgentThreadSnapshot> {
+  async loadSession(backend: SessionBackend, sessionId: string, options: { title?: string; cwd?: string; mcpServers?: unknown[] } = {}): Promise<AgentThreadSnapshot> {
     this.registerBackend(backend)
-    const ref = backend.loadSession ? await backend.loadSession(sessionId) : { agentId: backend.agentId, connectionId: backend.connectionId, projectId: backend.projectId, sessionId }
+    const ref = backend.loadSession ? await backend.loadSession(sessionId, { ...(options.cwd ? { cwd: options.cwd } : {}), ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}) }) : { agentId: backend.agentId, connectionId: backend.connectionId, projectId: backend.projectId, sessionId }
     const record = this.ensureRecord(ref, backend, options.title)
     record.backend = backend
     const modes = backend.initialModes?.(ref)
     const mode = backend.initialMode?.(ref)
     const models = backend.initialModels?.(ref)
     const model = backend.initialModel?.(ref)
+    const sessionCwd = backend.sessionCwd?.(ref) ?? options.cwd ?? record.meta.cwd
     const meta: AgentSessionMeta = {
       ...record.meta,
       title: options.title ?? record.meta.title,
       capabilities: applyCapabilityDraft(backend.capabilities, backend.sessionCapabilities?.(ref)),
       updatedAt: this.now(),
+      ...(sessionCwd ? { cwd: sessionCwd } : {}),
       ...(modes?.length ? { availableModes: modes } : {}),
       ...(mode ? { mode } : {}),
       ...(models?.length ? { availableModels: models } : {}),
@@ -268,6 +279,8 @@ export class AgentSessionManager {
       if (restored?.session?.ref) snapshot = { ...restored, session: { ...restored.session, ...meta } }
     }
     let envelopes = read.events.map((event) => ({ sessionRef: event.sessionRef, event: event.payload as AgentRuntimeEvent }))
+    // Agent 历史回放块是本地事件的副本（重启恢复时尤其常见）：本地已有历史就整块跳过。
+    envelopes = stripReplayedHistory(envelopes)
     // 本地没有任何历史（首次从 Agent 侧引入正文）：Agent 的 session/load 回放是唯一来源，
     // 先落盘成事件再按事件重放；本地已有历史时回放直接丢弃，避免 append 合并把正文追加一遍。
     if (!seeded && !read.snapshot && envelopes.length === 0 && backend.consumeLoadReplay) {
@@ -451,6 +464,8 @@ export class AgentSessionManager {
   async sendPrompt(ref: AgentSessionRef, input: AgentPromptInput): Promise<SessionSendResult> {
     const record = this.recordOf(ref)
     const backend = this.backendFor(ref)
+    // 并发上限可能已随设置变化：每次派发前刷新，避免旧值把本可以并行的会话继续串行。
+    this.scheduler.setConnectionConcurrency(ref.connectionId, backend.concurrencySessions ?? 1)
     // 「真的在跑」以进程内 activeOperationId / 调度器为准：重开后重放出的 running 没有承载进程，
     // 若继续按 running 排队，第一条消息会永远卡在队列里，所以这里要先探测出来按空闲处理。
     const actuallyRunning = record.activeOperationId !== null || this.scheduler.hasRunning(ref)
@@ -652,7 +667,11 @@ export class AgentSessionManager {
   /** 撤回仍在 queued 的发送；sending / delivery-unknown 不走这里。 */
   async removeQueued(ref: AgentSessionRef, operationId: string): Promise<boolean> {
     this.recordOf(ref)
-    if (!this.scheduler.withdraw(operationId)) return false
+    if (!this.scheduler.withdraw(operationId)) {
+      // 条目可能已被消费（换了连接 / 崩溃恢复后重建）：仍广播一次真实队列，让界面清掉幽灵项。
+      await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+      return false
+    }
     this.pendingPrompts.delete(operationId)
     await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
     this.persistQueue(ref)
@@ -663,7 +682,11 @@ export class AgentSessionManager {
   /** 置顶仍在 queued 的发送：只改会话内顺序；空闲时立即派发。 */
   async promoteQueued(ref: AgentSessionRef, operationId: string): Promise<boolean> {
     this.recordOf(ref)
-    if (!this.scheduler.promote(operationId)) return false
+    if (!this.scheduler.promote(operationId)) {
+      // 同 removeQueued：没找到条目也广播一次真实队列，避免界面停在幽灵项上。
+      await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+      return false
+    }
     await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
     this.persistQueue(ref)
     if (!this.scheduler.hasRunning(ref)) this.drain()

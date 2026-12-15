@@ -5,9 +5,9 @@
  * 响应按单帧预算裁剪（字符串截断 + 历史/快照分页），超限时由订阅端改用 resync。
  */
 import { RemoteProtocolError } from '../../../../../../../packages/remote-protocol/src'
-import type { AgentRuntimeHistoryResult, AgentRuntimeListQuery } from '../../../../../shared/agentRuntime/runtimeApi'
-import type { AgentSessionRef, AgentThreadSnapshot } from '../../../../../shared/agentRuntime/types'
 import type { AgentStoredEvent } from '../../../../../shared/agentRuntime/eventEnvelope'
+import type { AgentRuntimeHistoryResult, AgentRuntimeListQuery } from '../../../../../shared/agentRuntime/runtimeApi'
+import type { AgentSessionMeta, AgentSessionRef, AgentThreadSnapshot } from '../../../../../shared/agentRuntime/types'
 import type { RemoteConnection } from '../../gateway/connection'
 import type { RemoteRouterDeps } from '../context'
 
@@ -15,6 +15,8 @@ import type { RemoteRouterDeps } from '../context'
 const WIRE_BUDGET = 40 * 1024
 const LONG_STRING_LIMIT = 8 * 1024
 const DEFAULT_HISTORY_LIMIT = 100
+/** 会话列表单帧预算：列表还要带 nextCursor 与信封，单独留一份略宽的额度。 */
+const LIST_WIRE_BUDGET = 48 * 1024
 
 type RuntimeSessionRefInput = { agentId: string; connectionId: string; projectId?: string | null; sessionId: string }
 
@@ -54,7 +56,32 @@ export async function createRuntimeSession(deps: RemoteRouterDeps, params: { age
     cwd: params.cwd,
     modelId: params.modelId,
   })
-  return { session: snapshot.session }
+  return { session: fitSessionMeta(snapshot.session) }
+}
+
+/**
+ * 列表投影：ACP 会把可选模型 / 模式 / 配置选项（含原始 raw）挂在 meta 上，
+ * 单个会话就可能撑爆 64KB 帧；手机列表只消费标题、状态与能力，
+ * 模型与配置在打开会话时由快照补全。
+ */
+function listWireMeta(meta: AgentSessionMeta): AgentSessionMeta {
+  const { availableModels, availableModes, configOptions, children, ...rest } = meta
+  void availableModels
+  void availableModes
+  void configOptions
+  void children
+  return { ...rest, children: [] }
+}
+
+function cursorOffset(cursor: string | undefined): number {
+  const offset = Number.parseInt(cursor ?? '0', 10)
+  return Number.isFinite(offset) && offset >= 0 ? offset : 0
+}
+
+/** 订阅 / 新建回包只带一个 meta：放得下就保留模型与配置，放不下再退回列表投影。 */
+function fitSessionMeta(meta: AgentSessionMeta): AgentSessionMeta {
+  const wire = shrinkValue(meta) as AgentSessionMeta
+  return JSON.stringify(wire).length <= LIST_WIRE_BUDGET ? wire : listWireMeta(wire)
 }
 
 export async function listRuntimeSessions(deps: RemoteRouterDeps, params: { agentId?: string; projectId?: string | null; state?: Array<'active' | 'archived' | 'closed'>; cursor?: string; limit?: number; includeRemote?: boolean }) {
@@ -74,7 +101,21 @@ export async function listRuntimeSessions(deps: RemoteRouterDeps, params: { agen
     cursor: params.cursor,
     limit,
   }
-  return deps.agentRuntime.listSessions(query)
+  const result = await deps.agentRuntime.listSessions(query)
+  const offset = cursorOffset(params.cursor)
+  const items: AgentSessionMeta[] = []
+  let bytes = 0
+  for (const meta of result.items) {
+    const wire = shrinkValue(listWireMeta(meta)) as AgentSessionMeta
+    const size = JSON.stringify(wire).length
+    // 至少放出第一条：单条投影后仍超预算时也要让手机看到会话，而不是整页空转。
+    if (items.length > 0 && bytes + size > LIST_WIRE_BUDGET) break
+    items.push(wire)
+    bytes += size
+  }
+  // 按实际返回条数前移游标：否则手机按原 nextCursor 翻页会跳过被裁掉的会话。
+  const nextCursor = items.length < result.items.length ? String(offset + items.length) : result.nextCursor
+  return { items, nextCursor }
 }
 
 export async function getRuntimeSessionHistory(deps: RemoteRouterDeps, params: { session: RuntimeSessionRefInput; afterSeq?: number; limit?: number }) {
@@ -128,7 +169,7 @@ export async function subscribeRuntimeSession(deps: RemoteRouterDeps, connection
   const latestSeq = history.events[history.events.length - 1]?.seq ?? 0
   try {
     const result = deps.runtimeSubscriptions.subscribe(connection, ref, params.afterSeq ?? 0)
-    return { session: snapshot.session, lastSeq: Math.max(result.lastSeq, latestSeq) }
+    return { session: fitSessionMeta(snapshot.session), lastSeq: Math.max(result.lastSeq, latestSeq) }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     if (message === 'SUBSCRIPTION_LIMIT') throw new RemoteProtocolError('RATE_LIMITED', 'Too many session subscriptions.')
@@ -166,6 +207,13 @@ export async function setRuntimeMode(deps: RemoteRouterDeps, params: { session: 
   const ref = toRef(params.session)
   await assertLoadableSession(deps, ref)
   await deps.agentRuntime.setMode(ref, params.modeId)
+  return { ok: true }
+}
+
+export async function setRuntimeModel(deps: RemoteRouterDeps, params: { session: RuntimeSessionRefInput; modelId: string }) {
+  const ref = toRef(params.session)
+  await assertLoadableSession(deps, ref)
+  await deps.agentRuntime.setModel(ref, params.modelId)
   return { ok: true }
 }
 

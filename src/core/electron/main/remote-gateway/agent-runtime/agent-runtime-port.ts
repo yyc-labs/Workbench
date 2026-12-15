@@ -20,6 +20,7 @@ export interface RemoteAgentRuntimePort {
   removeQueued(ref: AgentSessionRef, operationId: string): Promise<boolean>
   resolveDeliveryUnknown(ref: AgentSessionRef, operationId: string): Promise<void>
   setMode(ref: AgentSessionRef, modeId: string): Promise<void>
+  setModel(ref: AgentSessionRef, modelId: string): Promise<void>
   setConfigOption(ref: AgentSessionRef, optionId: string, value: unknown): Promise<void>
   archive(ref: AgentSessionRef, archived: boolean): Promise<void>
   rename(ref: AgentSessionRef, title: string): Promise<void>

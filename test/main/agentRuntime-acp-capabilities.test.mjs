@@ -39,6 +39,12 @@ test('mapAcpCapabilities: title 能力映射为 rename（session/set_title），
   assert.equal(mapAcpCapabilities('v1', {}).actions.rename, false)
 })
 
+test('mapAcpCapabilities: mcpCapabilities 只认显式声明', () => {
+  assert.deepEqual(mapAcpCapabilities('v1', { mcpCapabilities: { http: true, sse: true } }).mcp, { http: true, sse: true })
+  assert.deepEqual(mapAcpCapabilities('v1', { mcpCapabilities: { http: true } }).mcp, { http: true, sse: false })
+  assert.deepEqual(mapAcpCapabilities('v1', {}).mcp, { http: false, sse: false })
+})
+
 test('applyCapabilityPolicy: 策略只能收窄', () => {
   const declared = mapAcpCapabilities('v1', { loadSession: true })
   const policy = mapAcpCapabilities('v1', {})

@@ -3,7 +3,7 @@ import { createEmptyThread, reduceThread, sessionRefKey } from 'workbench-agent-
 import { type PairingPayload, parsePairingPayload, type RemoteEvent } from 'workbench-remote-protocol'
 import { create } from 'zustand'
 import { prepareNotifications, showLocalNotice } from '../lib/notifications'
-import { cacheRuntimeSnapshot, loadCachedRuntimeSnapshot } from '../lib/runtimeCache'
+import { cacheRuntimeSnapshot, clearRuntimeCache, loadCachedRuntimeSnapshot, loadCachedSessionSnapshot, loadRuntimeSessionMarks, loadRuntimeSessionsIndex, type RuntimeSessionMark, saveCachedSessionSnapshot, saveRuntimeSessionMarks, saveRuntimeSessionsIndex } from '../lib/runtimeCache'
 import { orderRuntimeSessions } from '../lib/runtimeSession'
 import { createUuid } from '../lib/uuid'
 import { createLocalStore } from '../services/local-store'
@@ -244,15 +244,17 @@ type AppState = {
     loadTasksStatus: (projectId: string) => Promise<void>
     /** 拉单个任务的日志尾部（默认 8K）。 */
     loadTaskOutput: (projectId: string, taskId: string) => Promise<void>
-    /** 新建统一会话：可选目标 Agent（本机 / ACP），本机可带模型。 */
-    createRuntimeSession: (projectId: string, options?: { title?: string; modelId?: string; agentId?: string }) => Promise<AgentSessionRef | null>
+    /** 新建统一会话：可选目标 Agent（本机 / ACP），本机可带模型；返回会话引用与电脑端声明的基础信息。 */
+    createRuntimeSession: (projectId: string, options?: { title?: string; modelId?: string; agentId?: string }) => Promise<{ ref: AgentSessionRef; session: AgentSessionMeta } | null>
     /** 拉取电脑上的可选 Agent 清单（含 ACP 可用性）。 */
     loadRuntimeAgents: () => Promise<void>
     /** 记住新建会话选择的 Agent。 */
     selectRuntimeAgent: (agentId: string) => void
-    /** 拉统一会话列表（native / ACP / transcript 三源合并）。 */
-    loadRuntimeSessions: (options?: { append?: boolean; all?: boolean; includeRemote?: boolean; agentId?: string; projectId?: string | null }) => Promise<void>
-    /** 下拉同步：重拉列表并刷新当前打开的会话。 */
+    /** 拉统一会话列表（native / ACP / transcript 三源合并）；目录已由实时 meta 事件维护，默认不重复拉。 */
+    loadRuntimeSessions: (options?: { append?: boolean; all?: boolean; includeRemote?: boolean; agentId?: string; projectId?: string | null; force?: boolean }) => Promise<void>
+    /** 确保当前电脑的会话目录已在本地：没有缓存或电脑重启过才整份拉取。 */
+    ensureRuntimeSessions: () => Promise<void>
+    /** 下拉同步：对账第一页目录并刷新当前打开的会话。 */
     refreshRuntimeSessions: () => Promise<void>
     /** 打开统一会话：订阅 + 首屏（事件回放或快照），返回是否成功。 */
     openRuntimeSession: (ref: AgentSessionRef) => Promise<boolean>
@@ -266,6 +268,7 @@ type AppState = {
     removeRuntimeQueued: (ref: AgentSessionRef, operationId: string) => Promise<boolean>
     resolveRuntimeDelivery: (ref: AgentSessionRef, operationId: string) => Promise<boolean>
     setRuntimeMode: (ref: AgentSessionRef, modeId: string) => Promise<boolean>
+    setRuntimeModel: (ref: AgentSessionRef, modelId: string) => Promise<boolean>
     setRuntimeConfigOption: (ref: AgentSessionRef, optionId: string, value: unknown) => Promise<boolean>
     archiveRuntimeSession: (ref: AgentSessionRef, archived: boolean) => Promise<boolean>
     renameRuntimeSession: (ref: AgentSessionRef, title: string) => Promise<boolean>
@@ -299,6 +302,60 @@ function cleanupCliCache(): void {
 const CLI_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 /** 本地旧缓存清理周期（6 小时）。 */
 const CLI_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000
+
+/** 会话目录对应的桌面事件流：电脑端重启后 streamId 变化，旧目录必须整份重拉一次。 */
+let runtimeSessionsStreamId = ''
+let runtimeSessionsPersistTimer: number | null = null
+let runtimeSessionMarksPersistTimer: number | null = null
+/** 会话正文水位：与本地正文快照一起写入，重启后据此只补 afterSeq 之后的事件。 */
+let runtimeSessionMarks = new Map<string, RuntimeSessionMark>()
+
+/** 目录变动是低频的（meta 事件、新建、改名、归档），合批落盘即可。 */
+function scheduleRuntimeSessionsPersist(get: () => AppState): void {
+  if (!store || runtimeSessionsPersistTimer !== null) return
+  runtimeSessionsPersistTimer = window.setTimeout(() => {
+    runtimeSessionsPersistTimer = null
+    if (!store) return
+    const state = get()
+    if (!state.runtimeSessions.length) return
+    void saveRuntimeSessionsIndex(store, {
+      streamId: runtimeSessionsStreamId || client.streamId,
+      syncedAt: Date.now(),
+      includeRemote: state.runtimeIncludeRemote,
+      nextCursor: state.runtimeSessionsCursor,
+      sessions: state.runtimeSessions,
+    }).catch(() => undefined)
+  }, 1500)
+}
+
+function scheduleRuntimeSessionMarksPersist(): void {
+  if (!store || runtimeSessionMarksPersistTimer !== null) return
+  runtimeSessionMarksPersistTimer = window.setTimeout(() => {
+    runtimeSessionMarksPersistTimer = null
+    if (!store) return
+    void saveRuntimeSessionMarks(store, runtimeSessionMarks).catch(() => undefined)
+  }, 2000)
+}
+
+/** 只在与本地快照一起推进时更新水位：实时事件不单独推进，避免重启后跳过未落盘的正文。 */
+function setRuntimeSessionMark(key: string, lastSeq: number): void {
+  if (lastSeq <= 0) return
+  const previous = runtimeSessionMarks.get(key)
+  if (previous && previous.lastSeq >= lastSeq) return
+  runtimeSessionMarks.set(key, { lastSeq, updatedAt: Date.now() })
+  scheduleRuntimeSessionMarksPersist()
+}
+
+/** 把当前会话正文连同水位写回本地：重开时只需补水位之后的事件。 */
+function persistRuntimeStream(get: () => AppState, ref: AgentSessionRef): void {
+  if (!store) return
+  const key = sessionRefKey(ref)
+  const stream = get().runtimeStreams[key]
+  if (!stream?.snapshot) return
+  setRuntimeSessionMark(key, stream.lastSeq)
+  void cacheRuntimeSnapshot(store, stream.snapshot).catch(() => undefined)
+  void saveCachedSessionSnapshot(store, key, { lastSeq: stream.lastSeq, savedAt: Date.now(), snapshot: stream.snapshot }).catch(() => undefined)
+}
 
 const shownConnectHints = new Set<string>()
 
@@ -366,6 +423,9 @@ export const useAppStore = create<AppState>()((set, get) => {
           void recoverAfterReady(set, get)
             .catch(() => undefined)
             .then(() => get().actions.refreshAll())
+            // 目录已在本地且电脑没重启过就不再整份拉；实时 meta 事件与事件重放会保持增量一致。
+            .then(() => get().actions.ensureRuntimeSessions())
+            .catch(() => undefined)
             .then(() => {
               // 重连是另一条连接：服务端按连接记账，正在看的统一会话必须重新订阅。
               void get().actions.resumeRuntimeSession()
@@ -379,8 +439,17 @@ export const useAppStore = create<AppState>()((set, get) => {
     ensureSubscriptions()
     const previous = get().link
     const switchingHost = previous !== null && (previous.hostId !== link.hostId || previous.deviceId !== link.deviceId)
-    // 换电脑时清掉旧主机的项目，避免加载期间显示上一台电脑的胶囊。
-    set({ link, notice: '', ...(switchingHost ? { projects: [], projectFolders: [], projectTags: [], projectsLoaded: false } : {}) })
+    // 换电脑时清掉旧主机的项目与会话目录，避免加载期间显示上一台电脑的胶囊与列表。
+    if (switchingHost) {
+      runtimeSessionsStreamId = ''
+      runtimeSessionMarks = new Map()
+      if (store) void clearRuntimeCache(store).catch(() => undefined)
+    }
+    set({
+      link,
+      notice: '',
+      ...(switchingHost ? { projects: [], projectFolders: [], projectTags: [], projectsLoaded: false, runtimeSessions: [], runtimeSessionsLoaded: false, runtimeSessionsCursor: null, runtimeStreams: {}, runtimeActiveKey: null } : {}),
+    })
     await client.connect(link)
     markLastLink(link)
     // 连上之后再准备通知渠道与权限（未配对时弹权限框没意义）。
@@ -461,13 +530,34 @@ export const useAppStore = create<AppState>()((set, get) => {
           // 最近查看同样是本机痕迹：连上电脑前就能先看到上次看过哪些文件。
           const cachedRecent = store ? await store.listRecentFiles().catch(() => []) : []
           if (cachedRecent.length > 0) set({ recentFiles: cachedRecent })
+          // 会话目录与正文水位同样先回放缓存：连上电脑后只对账增量，不再整份重拉。
+          runtimeSessionMarks = store ? await loadRuntimeSessionMarks(store).catch(() => new Map()) : new Map()
+          const cachedSessions = store ? await loadRuntimeSessionsIndex(store).catch(() => null) : null
+          if (cachedSessions) {
+            // 只有目录与事件游标同属一次连接流时才能跳过整份对账；缺游标就只回放展示，连上后重拉。
+            const streamState = store ? await store.getStreamState().catch(() => null) : null
+            if (streamState && streamState.streamId === cachedSessions.streamId && streamState.watermarkSeq > 0) {
+              runtimeSessionsStreamId = cachedSessions.streamId
+            }
+            set((state) => ({
+              runtimeSessions: cachedSessions.sessions.length > 0 ? orderRuntimeSessions(cachedSessions.sessions) : state.runtimeSessions,
+              runtimeSessionsLoaded: true,
+              runtimeSessionsCursor: state.runtimeSessionsCursor ?? cachedSessions.nextCursor,
+              runtimeIncludeRemote: cachedSessions.includeRemote,
+            }))
+          }
           if (saved) {
             void connectInternal(saved).catch((error) => {
               set({ status: { status: 'error', errorCode: (error as { code?: string }).code, message: error instanceof Error ? error.message : String(error) } })
             })
           }
           document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState !== 'visible') return
+            if (document.visibilityState !== 'visible') {
+              // 退到后台先把当前会话正文与水位落盘：被系统杀掉后重开只补增量。
+              const activeRef = get().runtimeStreams[get().runtimeActiveKey ?? '']?.snapshot?.session.ref
+              if (activeRef) persistRuntimeStream(get, activeRef)
+              return
+            }
             client.wake()
           })
         })()
@@ -481,11 +571,19 @@ export const useAppStore = create<AppState>()((set, get) => {
         ensureSubscriptions()
         try {
           const existingDeviceId = get().link?.deviceId
+          const previousHostId = get().link?.hostId
           const link = await client.pair(payload, existingDeviceId)
           const links = saveLink(link)
           markLastLink(link)
           set({ link, links, pairing: null, hostName: link.hostId.slice(0, 8), status: { status: 'ready' } })
+          if (previousHostId && previousHostId !== link.hostId) {
+            runtimeSessionsStreamId = ''
+            runtimeSessionMarks = new Map()
+            if (store) void clearRuntimeCache(store).catch(() => undefined)
+            set({ runtimeSessions: [], runtimeSessionsLoaded: false, runtimeSessionsCursor: null, runtimeStreams: {}, runtimeActiveKey: null })
+          }
           await get().actions.refreshAll()
+          await get().actions.ensureRuntimeSessions()
           return link
         } catch (error) {
           set({
@@ -553,8 +651,7 @@ export const useAppStore = create<AppState>()((set, get) => {
             patch.modelsLoaded = true
           }
           set(patch)
-          // 统一会话列表跟随项目/审批一起刷新。
-          void get().actions.loadRuntimeSessions()
+          // 会话目录由实时 meta 事件 + 事件重放维护，同步手势不再整份重拉它。
           if (store && projectsResult.status === 'fulfilled') {
             const now = Date.now()
             // updatedAt 递减保存原顺序：listProjects 按它倒序取回，顺序与电脑上一致。
@@ -691,11 +788,20 @@ export const useAppStore = create<AppState>()((set, get) => {
           })) as { session?: AgentSessionMeta }
           if (!result.session) return null
           set({ runtimeSessions: orderRuntimeSessions(upsertRuntimeSession(get().runtimeSessions, result.session)) })
-          return result.session.ref
+          scheduleRuntimeSessionsPersist(get)
+          return { ref: result.session.ref, session: result.session }
         } catch (error) {
           set({ notice: error instanceof RemoteCallError && error.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'send_failed' })
           return null
         }
+      },
+
+      ensureRuntimeSessions: async () => {
+        if (get().status.status !== 'ready') return
+        if (get().runtimeSessionsLoading) return
+        // 目录已属于当前事件流：实时 meta 事件与事件重放负责增量，不再整份重拉。
+        if (get().runtimeSessionsLoaded && runtimeSessionsStreamId === client.streamId) return
+        await get().actions.loadRuntimeSessions({ all: true, force: true })
       },
 
       loadRuntimeSessions: async (options) => {
@@ -706,13 +812,17 @@ export const useAppStore = create<AppState>()((set, get) => {
           set({ runtimeSessionsLoaded: true })
           return
         }
+        const remoteChanged = includeRemote !== get().runtimeIncludeRemote
+        // 不是翻页、也不是显式强制时直接复用本地目录：没有更新就不用再接收一遍。
+        if (!append && !options?.force && !remoteChanged && get().runtimeSessionsLoaded && runtimeSessionsStreamId === client.streamId) return
         const maxPages = all ? 40 : 1
         // 单帧有 64KB 上限：ACP 会话元信息可能很大，超限就缩小页大小重试，而不是整页失败。
         let pageLimit = 50
-        set({ runtimeSessionsLoading: true, ...(append ? {} : { runtimeSessionsCursor: null }) })
+        // 只有整份重拉才重置游标；第一页对账保留原来的翻页位置，避免「加载更多」被冲掉。
+        set({ runtimeSessionsLoading: true, ...(!append && all ? { runtimeSessionsCursor: null } : {}) })
         try {
           for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
-            const cursor = get().runtimeSessionsCursor
+            const cursor = append || all ? get().runtimeSessionsCursor : undefined
             let result: { items?: AgentSessionMeta[]; nextCursor?: string }
             for (;;) {
               try {
@@ -732,23 +842,27 @@ export const useAppStore = create<AppState>()((set, get) => {
                 throw error
               }
             }
-            // 重新拉目录时保留本机已经打开过的会话：ACP 远端历史不在 Repository 里，
-            // 整表替换会把“手机上正开着的会话”从列表里冲掉。
-            const base = pageIndex === 0 && !append ? get().runtimeSessions.filter((meta) => Boolean(get().runtimeStreams[sessionRefKey(meta.ref)]?.snapshot)) : get().runtimeSessions
-            const merged = new Map<string, AgentSessionMeta>(base.map((meta) => [sessionRefKey(meta.ref), meta]))
+            // 只按 key 合并，不整表替换：本地目录里更早的分页与正在看的会话都保留。
+            const current = get().runtimeSessions
+            const merged = new Map<string, AgentSessionMeta>(current.map((meta) => [sessionRefKey(meta.ref), meta]))
             for (const meta of result.items ?? []) {
               if (!meta?.ref?.agentId || !meta.ref.sessionId) continue
               merged.set(sessionRefKey(meta.ref), meta)
             }
+            const nextSessions = orderRuntimeSessions([...merged.values()])
+            // 与本地逐条一致时不改写状态：同步拉到旧数据也不该让列表重渲一遍。
+            const changed = nextSessions.length !== current.length || nextSessions.some((meta, index) => runtimeSessionFingerprint(meta) !== runtimeSessionFingerprint(current[index]))
             set({
-              runtimeSessions: orderRuntimeSessions([...merged.values()]),
-              runtimeSessionsCursor: result.nextCursor ?? null,
+              ...(changed ? { runtimeSessions: nextSessions } : {}),
+              ...(append || all || get().runtimeSessionsCursor === null ? { runtimeSessionsCursor: result.nextCursor ?? null } : {}),
               runtimeSessionsLoaded: true,
               runtimeIncludeRemote: includeRemote,
               runtimeError: '',
             })
             if (!result.nextCursor || (result.items ?? []).length === 0) break
           }
+          runtimeSessionsStreamId = client.streamId
+          scheduleRuntimeSessionsPersist(get)
           set({ runtimeSessionsLoading: false })
         } catch (error) {
           set({
@@ -761,7 +875,9 @@ export const useAppStore = create<AppState>()((set, get) => {
       },
 
       refreshRuntimeSessions: async () => {
-        await get().actions.loadRuntimeSessions({ all: true })
+        if (get().status.status !== 'ready') return
+        // 下拉只对账第一页：电脑没重启过时目录由实时事件维护，没必要把历史分页整份重拉。
+        await get().actions.loadRuntimeSessions({ all: runtimeSessionsStreamId !== client.streamId, force: true })
         await get().actions.resumeRuntimeSession()
       },
 
@@ -771,38 +887,61 @@ export const useAppStore = create<AppState>()((set, get) => {
         // 缓存态不算“已就绪”：再次进入要重试远端，拿到最新正文后覆盖缓存。
         if (get().runtimeActiveKey === key && existing?.status === 'ready' && existing.snapshot && !existing.cached) return true
         const cachedMeta = get().runtimeSessions.find((item) => sessionRefKey(item.ref) === key) ?? null
-        const restoreCached = async (): Promise<boolean> => {
-          if (!store) return false
+        // 本地正文 + 水位：重开时先立刻显示，再只补水位之后的事件，不重放整段历史。
+        const restoreCached = async (): Promise<{ snapshot: AgentThreadSnapshot; lastSeq: number } | null> => {
+          if (!store) return null
+          const cached = await loadCachedSessionSnapshot(store, key).catch(() => null)
+          const mark = runtimeSessionMarks.get(key)?.lastSeq ?? 0
+          if (cached?.snapshot) return { snapshot: cached.snapshot, lastSeq: Math.max(cached.lastSeq, mark) }
           const snapshot = await loadCachedRuntimeSnapshot(store, ref, cachedMeta).catch(() => null)
-          if (!snapshot) return false
+          return snapshot ? { snapshot, lastSeq: mark } : null
+        }
+        const showCached = (cached: { snapshot: AgentThreadSnapshot; lastSeq: number }): void => {
           set({
             runtimeActiveKey: key,
             runtimeError: '',
-            runtimeSessions: orderRuntimeSessions(upsertRuntimeSession(get().runtimeSessions, snapshot.session)),
-            runtimeStreams: { ...get().runtimeStreams, [key]: { snapshot, status: 'ready', cached: true, lastSeq: 0, buffered: [], bootstrapping: false } },
+            runtimeSessions: orderRuntimeSessions(upsertRuntimeSession(get().runtimeSessions, cached.snapshot.session)),
+            runtimeStreams: { ...get().runtimeStreams, [key]: { snapshot: cached.snapshot, status: 'ready', cached: true, lastSeq: cached.lastSeq, buffered: [], bootstrapping: false } },
           })
-          return true
         }
         if (get().status.status !== 'ready') {
-          if (await restoreCached()) return true
+          const cached = await restoreCached()
+          if (cached) {
+            showCached(cached)
+            return true
+          }
           set({ runtimeActiveKey: key, runtimeError: 'offline' })
           return false
         }
-        const base: RuntimeStream = existing ?? { status: 'loading', lastSeq: 0, buffered: [], bootstrapping: false }
+        const cached = existing?.snapshot ? null : await restoreCached()
+        const baseSnapshot = existing?.snapshot ?? cached?.snapshot
+        const baseSeq = Math.max(existing?.lastSeq ?? 0, cached?.lastSeq ?? 0)
+        // 只有带水位的快照才能当增量基底：旧版只缓存正文没有水位，从 0 重放会重复拼一份消息。
+        const resumable = Boolean(baseSnapshot) && baseSeq > 0
         set({
           runtimeActiveKey: key,
           runtimeError: '',
-          runtimeStreams: { ...get().runtimeStreams, [key]: { ...base, status: 'loading', bootstrapping: true, buffered: [] } },
+          runtimeStreams: {
+            ...get().runtimeStreams,
+            // 缓存正文先上屏，但这里是主动同步中，不能挂“电脑未响应”的提示。
+            [key]: { snapshot: baseSnapshot, status: 'loading', cached: false, lastSeq: baseSeq, buffered: [], bootstrapping: true },
+          },
         })
         try {
-          const subscribed = (await client.request('agent.session.subscribe', { session: ref, afterSeq: existing?.lastSeq ?? 0 })) as { session?: AgentSessionMeta; lastSeq?: number }
+          const subscribed = (await client.request('agent.session.subscribe', { session: ref, afterSeq: baseSeq })) as { session?: AgentSessionMeta; lastSeq?: number }
           const meta = subscribed.session ?? get().runtimeSessions.find((item) => sessionRefKey(item.ref) === key)
           if (!meta) throw new Error('Session was not found.')
           set({ runtimeSessions: orderRuntimeSessions(upsertRuntimeSession(get().runtimeSessions, meta)) })
-          // 已看过正文：只补 afterSeq 之后的事件，快照保持现状。
-          if (existing?.snapshot && existing.lastSeq > 0) {
-            await pullRuntimeHistory(set, get, ref, existing.lastSeq)
+          if (resumable && baseSnapshot) {
+            // 已有本地正文：只补水位之后的增量；事件日志被压缩/断层时才换一份新快照。
+            const outcome = await pullRuntimeHistory(set, get, ref, baseSeq)
+            if (outcome === 'needs-snapshot') {
+              const loaded = (await client.request('agent.session.load', { session: ref })) as { snapshot?: AgentThreadSnapshot }
+              if (!loaded.snapshot) throw new Error('Session snapshot is unavailable.')
+              applyRuntimeSnapshot(set, get, ref, loaded.snapshot, Math.max(baseSeq, Number(subscribed.lastSeq ?? 0)))
+            }
             finishRuntimeBootstrap(set, get, ref)
+            persistRuntimeStream(get, ref)
             return true
           }
           // 首次打开：事件日志完整就回放；ACP 远端会话与压缩过的日志以快照为准。
@@ -815,8 +954,8 @@ export const useAppStore = create<AppState>()((set, get) => {
               events.map((item) => ({ seq: item.seq, event: item.payload as AgentRuntimeEvent })),
             )
             set({ runtimeStreams: { ...get().runtimeStreams, [key]: replayed } })
-            if (store && replayed.snapshot) void cacheRuntimeSnapshot(store, replayed.snapshot).catch(() => undefined)
             finishRuntimeBootstrap(set, get, ref)
+            persistRuntimeStream(get, ref)
             return true
           }
           const loaded = (await client.request('agent.session.load', { session: ref })) as { snapshot?: AgentThreadSnapshot }
@@ -824,19 +963,16 @@ export const useAppStore = create<AppState>()((set, get) => {
           const buffered = get().runtimeStreams[key]?.buffered ?? []
           const serverSeq = Number(subscribed.lastSeq ?? 0)
           // 快照在订阅之后生成，已包含订阅水位之前的状态；缓冲里的事件只补快照之后的。
-          const baseSeq = Math.max(existing?.lastSeq ?? 0, serverSeq, ...buffered.map((item) => item.seq))
-          set({
-            runtimeSessions: orderRuntimeSessions(upsertRuntimeSession(get().runtimeSessions, loaded.snapshot.session)),
-            runtimeStreams: {
-              ...get().runtimeStreams,
-              [key]: { snapshot: loaded.snapshot, status: 'ready', cached: false, lastSeq: baseSeq, buffered: [], bootstrapping: false },
-            },
-          })
-          if (store) void cacheRuntimeSnapshot(store, loaded.snapshot).catch(() => undefined)
-          scheduleRuntimeAck(ref, baseSeq)
+          applyRuntimeSnapshot(set, get, ref, loaded.snapshot, Math.max(baseSeq, serverSeq, ...buffered.map((item) => item.seq)))
+          finishRuntimeBootstrap(set, get, ref)
+          persistRuntimeStream(get, ref)
           return true
         } catch (error) {
-          if (await restoreCached()) return true
+          const fallback = existing?.snapshot ? { snapshot: existing.snapshot, lastSeq: existing.lastSeq } : await restoreCached()
+          if (fallback) {
+            showCached(fallback)
+            return true
+          }
           const state = get()
           const stream = state.runtimeStreams[key]
           set({
@@ -849,6 +985,11 @@ export const useAppStore = create<AppState>()((set, get) => {
 
       closeRuntimeSession: async (ref) => {
         const key = ref ? sessionRefKey(ref) : get().runtimeActiveKey
+        if (key) {
+          const closingRef = get().runtimeStreams[key]?.snapshot?.session.ref ?? ref
+          // 离开会话页先把正文与水位落盘：下次重开只补增量。
+          if (closingRef) persistRuntimeStream(get, closingRef)
+        }
         if (get().runtimeActiveKey === key) set({ runtimeActiveKey: null })
         if (get().status.status !== 'ready') return
         try {
@@ -868,16 +1009,10 @@ export const useAppStore = create<AppState>()((set, get) => {
           const loaded = (await client.request('agent.session.load', { session: ref })) as { snapshot?: AgentThreadSnapshot }
           if (!loaded.snapshot) throw new Error('Session snapshot is unavailable.')
           const baseSeq = Math.max(stream?.lastSeq ?? 0, Number(subscribed.lastSeq ?? 0))
-          set({
-            runtimeSessions: orderRuntimeSessions(upsertRuntimeSession(get().runtimeSessions, loaded.snapshot.session)),
-            runtimeStreams: {
-              ...get().runtimeStreams,
-              [key]: { snapshot: loaded.snapshot, status: 'ready', cached: false, lastSeq: baseSeq, buffered: [], bootstrapping: false },
-            },
-            runtimeError: '',
-          })
-          if (store) void cacheRuntimeSnapshot(store, loaded.snapshot).catch(() => undefined)
+          applyRuntimeSnapshot(set, get, ref, loaded.snapshot, baseSeq)
+          set({ runtimeError: '' })
           scheduleRuntimeAck(ref, baseSeq)
+          persistRuntimeStream(get, ref)
         } catch (error) {
           const current = get().runtimeStreams[key]
           // 缓存兜底的页面刷新失败时保留可读内容，不退回“载入失败”空态。
@@ -937,6 +1072,15 @@ export const useAppStore = create<AppState>()((set, get) => {
         }
       },
 
+      setRuntimeModel: async (ref, modelId) => {
+        try {
+          await client.request('agent.session.model.set', { session: ref, modelId })
+          return true
+        } catch {
+          return false
+        }
+      },
+
       setRuntimeConfigOption: async (ref, optionId, value) => {
         try {
           await client.request('agent.session.config.set', { session: ref, optionId, value })
@@ -952,6 +1096,7 @@ export const useAppStore = create<AppState>()((set, get) => {
           set({
             runtimeSessions: get().runtimeSessions.map((meta) => (sessionRefKey(meta.ref) === sessionRefKey(ref) ? { ...meta, state: archived ? 'archived' : 'active' } : meta)),
           })
+          scheduleRuntimeSessionsPersist(get)
           return true
         } catch {
           return false
@@ -968,6 +1113,7 @@ export const useAppStore = create<AppState>()((set, get) => {
             runtimeSessions: get().runtimeSessions.map((meta) => (sessionRefKey(meta.ref) === key ? { ...meta, title: trimmed } : meta)),
             runtimeStreams: Object.fromEntries(Object.entries(get().runtimeStreams).map(([streamKey, stream]) => [streamKey, streamKey === key && stream.snapshot ? { ...stream, snapshot: { ...stream.snapshot, session: { ...stream.snapshot.session, title: trimmed } } } : stream])),
           })
+          scheduleRuntimeSessionsPersist(get)
           return true
         } catch {
           return false
@@ -980,7 +1126,14 @@ export const useAppStore = create<AppState>()((set, get) => {
         const stream = get().runtimeStreams[key]
         if (!stream) return
         try {
-          await pullRuntimeHistory(set, get, ref, Math.max(afterSeq, stream.lastSeq))
+          const outcome = await pullRuntimeHistory(set, get, ref, Math.max(afterSeq, stream.lastSeq))
+          if (outcome === 'needs-snapshot') {
+            const loaded = (await client.request('agent.session.load', { session: ref })) as { snapshot?: AgentThreadSnapshot }
+            if (!loaded.snapshot) throw new Error('Session snapshot is unavailable.')
+            applyRuntimeSnapshot(set, get, ref, loaded.snapshot, Math.max(afterSeq, stream.lastSeq))
+            finishRuntimeBootstrap(set, get, ref)
+          }
+          persistRuntimeStream(get, ref)
         } catch {
           // 补拉失败就等下一次打开或下拉刷新换快照。
         }
@@ -993,10 +1146,19 @@ export const useAppStore = create<AppState>()((set, get) => {
         const ref = stream?.snapshot?.session.ref ?? get().runtimeSessions.find((meta) => sessionRefKey(meta.ref) === key)?.ref
         if (!ref) return
         try {
-          await client.request('agent.session.subscribe', { session: ref, afterSeq: stream?.lastSeq ?? 0 })
-          if (stream?.snapshot && (stream.lastSeq ?? 0) > 0) await pullRuntimeHistory(set, get, ref, stream.lastSeq)
-          else await get().actions.openRuntimeSession(ref)
-          finishRuntimeBootstrap(set, get, ref)
+          const subscribed = (await client.request('agent.session.subscribe', { session: ref, afterSeq: stream?.lastSeq ?? 0 })) as { lastSeq?: number }
+          if (stream?.snapshot && (stream.lastSeq ?? 0) > 0) {
+            const outcome = await pullRuntimeHistory(set, get, ref, stream.lastSeq)
+            if (outcome === 'needs-snapshot') {
+              const loaded = (await client.request('agent.session.load', { session: ref })) as { snapshot?: AgentThreadSnapshot }
+              if (!loaded.snapshot) throw new Error('Session snapshot is unavailable.')
+              applyRuntimeSnapshot(set, get, ref, loaded.snapshot, Math.max(stream.lastSeq, Number(subscribed.lastSeq ?? 0)))
+            }
+            finishRuntimeBootstrap(set, get, ref)
+            persistRuntimeStream(get, ref)
+          } else {
+            await get().actions.openRuntimeSession(ref)
+          }
         } catch {
           // 重连失败由状态栏提示；事件恢复后用户下拉即可补齐。
         }
@@ -1023,7 +1185,22 @@ export const useAppStore = create<AppState>()((set, get) => {
       clearAllCache: async () => {
         if (!store) return
         await store.clearAll()
-        set({ projects: [], projectFolders: [], projectTags: [], projectsLoaded: false, recentFiles: [], stats: await store.stats() })
+        runtimeSessionsStreamId = ''
+        runtimeSessionMarks = new Map()
+        set({
+          projects: [],
+          projectFolders: [],
+          projectTags: [],
+          projectsLoaded: false,
+          recentFiles: [],
+          runtimeSessions: [],
+          runtimeSessionsLoaded: false,
+          runtimeSessionsCursor: null,
+          runtimeStreams: {},
+          runtimeActiveKey: null,
+          runtimeIncludeRemote: false,
+          stats: await store.stats(),
+        })
         set({ stats: await store.stats() })
       },
 
@@ -1097,6 +1274,11 @@ function sortApprovals(approvals: ApprovalView[]): ApprovalView[] {
 
 // ── 统一会话（Agent Runtime）状态工具 ─────────────────────
 
+/** 目录对账用的轻量指纹：只关心列表上会变的东西，避免整份 JSON 比较。 */
+function runtimeSessionFingerprint(meta: AgentSessionMeta): string {
+  return `${sessionRefKey(meta.ref)}\u0000${meta.updatedAt}\u0000${meta.state}\u0000${meta.title}\u0000${meta.turn.status}\u0000${meta.connection}\u0000${meta.capabilities.protocol}`
+}
+
 function upsertRuntimeSession(sessions: AgentSessionMeta[], meta: AgentSessionMeta): AgentSessionMeta[] {
   const key = sessionRefKey(meta.ref)
   const index = sessions.findIndex((item) => sessionRefKey(item.ref) === key)
@@ -1139,17 +1321,28 @@ function scheduleRuntimeAck(ref: AgentSessionRef, seq: number): void {
   runtimeAckTimers.set(key, timer)
 }
 
-/** 从 afterSeq 之后按页补拉历史并归约；每页 200 条，最多 10 页防止异常游标。 */
-async function pullRuntimeHistory(set: (partial: Partial<AppState>) => void, get: () => AppState, ref: AgentSessionRef, afterSeq: number): Promise<void> {
+type RuntimeHistoryOutcome = 'complete' | 'needs-snapshot'
+
+/**
+ * 从 afterSeq 之后按页补拉历史并归约。
+ * - 服务端水位按响应里的 lastSeq 前进：单帧预算会提前截断一页，不能用「不满 200 条」当结束。
+ * - 事件日志在本地水位之后被压缩过（snapshotSeq > afterSeq）时，中间事件已不在日志里，改走快照。
+ */
+async function pullRuntimeHistory(set: (partial: Partial<AppState>) => void, get: () => AppState, ref: AgentSessionRef, afterSeq: number): Promise<RuntimeHistoryOutcome> {
   const key = sessionRefKey(ref)
   let cursor = afterSeq
-  for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
-    const page = (await client.request('agent.session.history', { session: ref, afterSeq: cursor, limit: 200 })) as { events?: AgentStoredEvent[] }
+  for (let pageIndex = 0; pageIndex < 20; pageIndex += 1) {
+    const page = (await client.request('agent.session.history', { session: ref, afterSeq: cursor, limit: 200 })) as {
+      events?: AgentStoredEvent[]
+      snapshotSeq?: number | null
+      lastSeq?: number
+    }
+    if (pageIndex === 0 && typeof page.snapshotSeq === 'number' && page.snapshotSeq > afterSeq) return 'needs-snapshot'
     const events = (page.events ?? []).filter((item) => item && typeof item.seq === 'number')
-    if (events.length === 0) return
+    if (events.length === 0) return 'complete'
     const state = get()
     const stream = state.runtimeStreams[key]
-    if (!stream) return
+    if (!stream) return 'complete'
     const next = applyRuntimeEvents(
       stream,
       ref,
@@ -1160,9 +1353,25 @@ async function pullRuntimeHistory(set: (partial: Partial<AppState>) => void, get
       ...(next.snapshot ? { runtimeSessions: orderRuntimeSessions(upsertRuntimeSession(get().runtimeSessions, next.snapshot.session)) } : {}),
     })
     scheduleRuntimeAck(ref, next.lastSeq)
-    cursor = events[events.length - 1].seq
-    if (events.length < 200) return
+    const nextCursor = Number(page.lastSeq ?? events[events.length - 1].seq)
+    if (!Number.isFinite(nextCursor) || nextCursor <= cursor) return 'complete'
+    cursor = nextCursor
   }
+  // 积压超过单次补拉上限：直接换权威快照，避免留下看不见的空洞。
+  return 'needs-snapshot'
+}
+
+/** 用权威快照替换正文；保留首屏装载期间缓冲的实时事件，交给 finishRuntimeBootstrap 补齐。 */
+function applyRuntimeSnapshot(set: (partial: Partial<AppState>) => void, get: () => AppState, ref: AgentSessionRef, snapshot: AgentThreadSnapshot, lastSeq: number): void {
+  const key = sessionRefKey(ref)
+  const stream = get().runtimeStreams[key]
+  set({
+    runtimeSessions: orderRuntimeSessions(upsertRuntimeSession(get().runtimeSessions, snapshot.session)),
+    runtimeStreams: {
+      ...get().runtimeStreams,
+      [key]: { snapshot, status: 'ready', cached: false, lastSeq, buffered: stream?.buffered ?? [], bootstrapping: false },
+    },
+  })
 }
 
 /** 首屏装载结束：清缓冲，把装载期间到达的实时事件按 seq 补上。 */
@@ -1178,6 +1387,7 @@ function finishRuntimeBootstrap(set: (partial: Partial<AppState>) => void, get: 
     ...(flushed.snapshot ? { runtimeSessions: orderRuntimeSessions(upsertRuntimeSession(get().runtimeSessions, flushed.snapshot.session)) } : {}),
   })
   scheduleRuntimeAck(ref, flushed.lastSeq)
+  scheduleRuntimeSessionsPersist(get)
 }
 
 /** 实时事件归约：未订阅的会话只更新列表元信息，不保留正文。 */
@@ -1187,7 +1397,10 @@ function applyRuntimeSessionEvent(set: (partial: Partial<AppState>) => void, get
   const stream = state.runtimeStreams[key]
   const sessions = event.type === 'session-updated' ? orderRuntimeSessions(upsertRuntimeSession(state.runtimeSessions, event.session)) : state.runtimeSessions
   if (!stream) {
-    if (sessions !== state.runtimeSessions) set({ runtimeSessions: sessions })
+    if (sessions !== state.runtimeSessions) {
+      set({ runtimeSessions: sessions })
+      scheduleRuntimeSessionsPersist(get)
+    }
     return
   }
   if (seq <= stream.lastSeq) return
@@ -1204,6 +1417,7 @@ function applyRuntimeSessionEvent(set: (partial: Partial<AppState>) => void, get
     runtimeSessions: orderRuntimeSessions(upsertRuntimeSession(sessions, reduced.session)),
     runtimeStreams: { ...state.runtimeStreams, [key]: { ...stream, snapshot: reduced, lastSeq: seq, status: 'ready', cached: false } },
   })
+  if (event.type === 'session-updated') scheduleRuntimeSessionsPersist(get)
   scheduleRuntimeAck(ref, seq)
 }
 
@@ -1239,8 +1453,9 @@ async function replayIfNeeded(set: (partial: Partial<AppState>) => void, get: ()
   try {
     const result = await client.replayAfter(cursor)
     if (result.missed) {
-      // 统一会话以订阅/快照自行补齐；这里只提示错过了全局审批事件，刷新列表即可恢复。
+      // 事件缓冲已丢：会话元信息可能与电脑侧脱节，整份对账一次目录。
       set({ notice: 'EVENT_BUFFER_MISSED' })
+      void get().actions.loadRuntimeSessions({ all: true, force: true })
       return
     }
     for (const event of result.events) applyRemoteEvent(event, set, get)
@@ -1326,11 +1541,13 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       const sessions = orderRuntimeSessions(upsertRuntimeSession(state.runtimeSessions, incoming.session))
       if (!stream) {
         set({ runtimeSessions: sessions })
+        scheduleRuntimeSessionsPersist(get)
         return
       }
       // 旧快照不覆盖更新过的实时归约结果。
       if (stream.snapshot && stream.snapshot.session.updatedAt > incoming.session.updatedAt) {
         set({ runtimeSessions: sessions })
+        scheduleRuntimeSessionsPersist(get)
         return
       }
       set({
@@ -1340,6 +1557,7 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
           [key]: { ...stream, snapshot: incoming, status: 'ready', ...(stream.bootstrapping ? {} : { buffered: [] }) },
         },
       })
+      scheduleRuntimeSessionsPersist(get)
       return
     }
     case 'agent.session-resync': {
@@ -1358,9 +1576,11 @@ function applyRemoteEvent(event: RemoteEvent, set: (partial: Partial<AppState>) 
       // 正在看的会话：新 meta 同时更新快照里的会话信息，运行态收尾不用等下一次正文事件。
       if (stream?.snapshot && meta.updatedAt >= stream.snapshot.session.updatedAt) {
         set({ runtimeSessions: sessions, runtimeStreams: { ...state.runtimeStreams, [key]: { ...stream, snapshot: { ...stream.snapshot, session: meta } } } })
+        scheduleRuntimeSessionsPersist(get)
         return
       }
       set({ runtimeSessions: sessions })
+      scheduleRuntimeSessionsPersist(get)
       return
     }
     case 'hostKey.announced':

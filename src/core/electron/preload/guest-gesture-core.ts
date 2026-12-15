@@ -2,7 +2,7 @@
  * 访客页面的鼠标/键盘中继核心（HTML 预览 webview 与内置浏览器 WebContentsView 共用）。
  *
  * 访客有自己的事件文档，宿主的 mousemove/mouseup 会在这里断掉：
- * 把原始鼠标序列回传宿主后，右键手势、悬浮面板拖动、应用级快捷键才能跨访客继续工作。
+ * 把原始鼠标序列回传宿主后，右键手势、悬浮面板拖动、栏宽拖拽、应用级快捷键才能跨访客继续工作。
  */
 
 export interface GuestMouseRelayMessage {
@@ -80,7 +80,14 @@ export function installGuestGestureRelay(relay: GuestGestureRelay): void {
   window.addEventListener(
     'mousemove',
     (event) => {
-      if ((event.buttons & 2) === 0) return
+      const leftHeld = (event.buttons & 1) !== 0
+      const rightHeld = (event.buttons & 2) !== 0
+      // 左键拖拽（宿主栏宽拖拽拖进访客时按钮位为 1）也回传：宿主按 pointer 序列续拖。
+      if (leftHeld && !rightHeld) {
+        sendToHost(event)
+        return
+      }
+      if (!rightHeld) return
       if (!rightDragActive && Math.hypot(event.clientX - rightDragStartX, event.clientY - rightDragStartY) >= 8) rightDragActive = true
       sendToHost(event)
     },
@@ -90,7 +97,7 @@ export function installGuestGestureRelay(relay: GuestGestureRelay): void {
   window.addEventListener(
     'mouseup',
     (event) => {
-      if (event.button === 2) sendToHost(event)
+      if (event.button === 0 || event.button === 2) sendToHost(event)
     },
     true,
   )

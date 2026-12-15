@@ -27,8 +27,9 @@ import type {
   AgentSteerResult,
   HostCapabilityAdvertisement,
 } from '../../../../../shared/agentRuntime/types'
+import { MAX_ACP_SESSION_CONCURRENCY, MIN_ACP_SESSION_CONCURRENCY } from '../../../../../shared/agentRuntime/types'
 import { AcpConnection, type AcpTransport } from '../../connection/acp/acp-connection'
-import { AgentConnectionStore, type ManagedConnection } from '../../connection/connection-store'
+import { type AgentConnectionSnapshot, AgentConnectionStore, type ManagedConnection } from '../../connection/connection-store'
 import { JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, JsonRpcError } from '../../connection/jsonrpc'
 import { AgentProcessManager, resolveWindowsLaunch } from '../../connection/process-manager'
 import { AcpLogStore } from '../../debug/acp-log-store'
@@ -42,6 +43,9 @@ export interface AcpPermissionDecision {
 
 /** 长轮次没有通知时的心跳间隔：远小于空闲 TTL，保证连接不被回收。 */
 const CONNECTION_KEEPALIVE_MS = 5 * 60_000
+
+/** 历史回放兜底时限：start 之后迟迟等不到 end 视为回放结束，避免持续吞掉实时通知。 */
+const LATE_REPLAY_TIMEOUT_MS = 2 * 60_000
 
 /** shared 映射层在 toolCall.title 缺失时的通用回落文案（不在 Adapter 改它的语义）。 */
 const DEFAULT_PERMISSION_TITLE = 'Permission requested'
@@ -76,6 +80,8 @@ export interface AcpAgentAdapterOptions {
   probe?: (key?: AgentConnectionKey) => Promise<AgentProbeResult>
   /** 测试注入：用脚本化传输替换真实进程 */
   transportFactory?: (key: AgentConnectionKey) => AcpTransport
+  /** 每连接允许同时运行的会话数；缺省 1，由 Runtime 服务从设置读取。 */
+  sessionConcurrency?: () => number
   idleTtlMs?: number
   now?: () => number
 }
@@ -109,6 +115,8 @@ function parseAuthMethods(value: unknown): AgentAuthMethod[] | undefined {
 export class AcpSessionBackend implements SessionBackend, ManagedConnection {
   /** session/load 捕获的历史回放：按会话暂存，等 Session Manager 决定是否落盘重建。 */
   private readonly loadReplay = new Map<string, Array<{ params: unknown }>>()
+  /** 响应之后才流式到达的历史回放（CodeBuddy）：按会话缓存，到 end 再决定落盘还是丢弃。 */
+  private readonly lateReplay = new Map<string, { startedAt: number; items: Array<{ params: unknown }> }>()
 
   constructor(
     readonly connection: AcpConnection,
@@ -141,6 +149,14 @@ export class AcpSessionBackend implements SessionBackend, ManagedConnection {
     return this.key.cwd
   }
 
+  get concurrencySessions(): number {
+    return this.adapter.sessionConcurrency()
+  }
+
+  sessionCwd(ref: AgentSessionRef): string | undefined {
+    return this.connection.cwdForSession(ref.sessionId)
+  }
+
   get status(): AgentConnectionStatus {
     return this.connection.status
   }
@@ -153,8 +169,8 @@ export class AcpSessionBackend implements SessionBackend, ManagedConnection {
     return this.connection.newSession(input)
   }
 
-  async loadSession(sessionId: string): Promise<AgentSessionRef> {
-    const ref = await this.connection.loadSession(sessionId)
+  async loadSession(sessionId: string, options: { cwd?: string; mcpServers?: unknown[] } = {}): Promise<AgentSessionRef> {
+    const ref = await this.connection.loadSession(sessionId, options)
     this.loadReplay.set(
       sessionId,
       this.connection.takeReplayedNotifications(sessionId).map((notification) => ({ params: notification.params })),
@@ -274,6 +290,7 @@ export class AcpSessionBackend implements SessionBackend, ManagedConnection {
     const update = asRecord(params?.update)
     const sessionUpdate = asString(update?.sessionUpdate)
     if (!update || !sessionUpdate) return
+    if (await this.bufferLateReplay(notification.sessionRef, update, params)) return
     // 连接会把「会话建立请求返回前」收到的通知缓冲起来、在 newSession/loadSession 结束时回放；
     // 这时 SessionManager 里可能还没有记录（createSession 要等 backend 返回才建）。先登记空记录，
     // 否则 ingestAcpUpdate 会抛 Unknown agent session，并在 void 调用链上变成未捕获 rejection。
@@ -285,6 +302,57 @@ export class AcpSessionBackend implements SessionBackend, ManagedConnection {
       if (childId) this.connection.registerChildSession(notification.sessionRef, childId)
     }
     await this.sessionManager.ingestAcpUpdate(notification.sessionRef, update as unknown as { sessionUpdate: string }, { protocolEventId: asString(params?.protocolEventId) })
+  }
+
+  /**
+   * 历史回放（session/load 响应之后才到达的整段历史，如 CodeBuddy）：
+   * start/end 边界由描述符识别，中间的通知先缓存不落盘；结束时本地已有正文就整段丢弃，
+   * 避免重启恢复会话时把同一段历史再追加一遍；本地为空（首次从 Agent 导入）才落盘重建。
+   * 返回 true 表示该通知已被回放路径消化，不再进入常规事件流。
+   */
+  private async bufferLateReplay(ref: AgentSessionRef, update: Record<string, unknown>, params: Record<string, unknown> | null): Promise<boolean> {
+    const marker = this.adapter.historyReplayMarker(update)
+    const key = ref.sessionId
+    const buffered = this.lateReplay.get(key)
+    if (marker === 'start') {
+      // 运行中的轮次不会同时回放历史：遇到活跃轮次按普通通知处理，避免吞掉实时输出。
+      if (this.isTurnActive(ref)) return false
+      if (!buffered) this.lateReplay.set(key, { startedAt: this.adapter.now(), items: [] })
+      return true
+    }
+    if (!buffered) return false
+    if (marker === 'end') {
+      this.lateReplay.delete(key)
+      await this.commitLateReplay(ref, buffered.items)
+      return true
+    }
+    // 回放迟迟不结束（进程异常）或期间开始了新轮次：结束回放，当前通知回到常规路径。
+    if (this.isTurnActive(ref) || this.adapter.now() - buffered.startedAt > LATE_REPLAY_TIMEOUT_MS) {
+      this.lateReplay.delete(key)
+      await this.commitLateReplay(ref, buffered.items)
+      return false
+    }
+    buffered.items.push({ params })
+    return true
+  }
+
+  private isTurnActive(ref: AgentSessionRef): boolean {
+    const status = this.sessionManager.getSnapshot(ref)?.session.turn.status
+    return status === 'running' || status === 'waiting-approval'
+  }
+
+  /** 本地已有正文时丢弃回放；本地为空时按事件落盘（首次从 Agent 侧导入会话）。 */
+  private async commitLateReplay(ref: AgentSessionRef, items: Array<{ params: unknown }>): Promise<void> {
+    if (items.length === 0) return
+    if ((this.sessionManager.getSnapshot(ref)?.messages.length ?? 0) > 0) return
+    if (!this.sessionManager.getSessionMeta(ref)) this.sessionManager.registerSession(ref, this)
+    for (const item of items) {
+      const params = asRecord(item.params)
+      const update = asRecord(params?.update)
+      const sessionUpdate = asString(update?.sessionUpdate)
+      if (!update || !sessionUpdate) continue
+      await this.sessionManager.ingestAcpUpdate(ref, update as unknown as { sessionUpdate: string }, { protocolEventId: asString(params?.protocolEventId) })
+    }
   }
 
   async handlePermission(requestId: number | string, params: unknown): Promise<unknown> {
@@ -357,7 +425,8 @@ export class AcpSessionBackend implements SessionBackend, ManagedConnection {
 
 export class AcpAgentAdapter {
   readonly agentId: string
-  readonly descriptor: AgentAdapterDescriptor
+  /** 配置变更时原地更新 label / defaultModeId：连接指纹不变就不必重建进程。 */
+  descriptor: AgentAdapterDescriptor
   private readonly options: AcpAgentAdapterOptions
   private readonly probeCache: ProbeCache
   private readonly store: AgentConnectionStore
@@ -382,6 +451,17 @@ export class AcpAgentAdapter {
 
   now(): number {
     return this.nowFn()
+  }
+
+  /** 并发上限每次实时读取，设置调整后无需重建连接。 */
+  sessionConcurrency(): number {
+    const value = this.options.sessionConcurrency?.() ?? 1
+    return Math.max(MIN_ACP_SESSION_CONCURRENCY, Math.min(MAX_ACP_SESSION_CONCURRENCY, Math.floor(Number.isFinite(value) ? value : 1)))
+  }
+
+  /** 历史回放边界：描述符没声明时返回 null（按普通通知处理）。 */
+  historyReplayMarker(update: Record<string, unknown>): 'start' | 'end' | null {
+    return this.descriptor.historyReplayOf?.(update) ?? null
   }
 
   hostBridge(): AcpHostBridge | undefined {
@@ -492,6 +572,18 @@ export class AcpAgentAdapter {
 
   debugConnections(): Array<{ connectionId: string; agentId: string; status: string }> {
     return [...this.backends.values()].map((backend) => ({ connectionId: backend.connectionId, agentId: this.agentId, status: backend.status }))
+  }
+
+  /** 设置页：本 Agent 托管的所有连接（不含探测握手的临时进程）。 */
+  listConnections(): AgentConnectionSnapshot[] {
+    return this.store.listSnapshots()
+  }
+
+  /** 手动结束连接：与空闲 TTL 回收同一条路径，只结束进程，不删会话历史。 */
+  async stopConnection(connectionId: string, reason = 'stopped from settings'): Promise<boolean> {
+    if (!this.store.get(connectionId)) return false
+    await this.store.close(connectionId, reason)
+    return true
   }
 
   async close(reason = 'adapter closed'): Promise<void> {

@@ -32,6 +32,7 @@ interface AcpAgentCapabilitiesLike {
   subagents?: unknown
   elicitation?: unknown
   authMethods?: unknown
+  mcpCapabilities?: { http?: unknown; sse?: unknown }
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -103,6 +104,10 @@ export function mapAcpCapabilities(protocolVersion: AgentProtocolVersion, rawCap
       authentication: {
         terminal: /terminal|cli|command/.test(authText),
         browser: /browser|oauth|url/.test(authText),
+      },
+      mcp: {
+        http: capabilityFlag(raw.mcpCapabilities?.http),
+        sse: capabilityFlag(raw.mcpCapabilities?.sse),
       },
     },
     base,

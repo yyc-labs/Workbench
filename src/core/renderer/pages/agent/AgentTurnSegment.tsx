@@ -1,4 +1,4 @@
-import { memo, type RefObject, useCallback, useEffect, useState } from 'react'
+import { memo, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentUiMessage, AgentUiToolInfo, AgentTurnSegmentMeta as SharedTurnSegmentMeta } from '../../../../../packages/agent-ui/src'
 import { AgentTurnSegment as SharedTurnSegment } from '../../../../../packages/agent-ui/src/AgentTurnSegment'
 import type { LocalAgentMessage, LocalAgentToolInfo } from '../../../shared/localAgent/types'
@@ -12,9 +12,52 @@ type MarkdownComponents = ReturnType<typeof createMarkdownComponents>
 /** 插件数组保持同一引用，避免 settling 阶段触发 Markdown 重新解析、把尾部 span 重新挂载。 */
 const STREAM_TAIL_REHYPE_PLUGINS = [rehypeStreamTail]
 
+/** 流式正文最短提交间隔：长回答时把整段 Markdown 的重新解析压到约每秒十次，避免 O(长度²) 的逐帧解析。 */
+const STREAM_COMMIT_MIN_INTERVAL_MS = 90
+
+/** 流式期间按最小间隔提交内容；结束或非流式时立即提交最终内容，避免尾字延迟。 */
+function useThrottledStreamingContent(content: string, streaming: boolean): string {
+  const [committed, setCommitted] = useState(content)
+  const latestRef = useRef(content)
+  latestRef.current = content
+  const lastCommitRef = useRef(0)
+  const timerRef = useRef<number | null>(null)
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }
+  useEffect(() => {
+    if (!streaming) {
+      clearTimer()
+      lastCommitRef.current = performance.now()
+      setCommitted(content)
+      return
+    }
+    const now = performance.now()
+    const elapsed = now - lastCommitRef.current
+    if (elapsed >= STREAM_COMMIT_MIN_INTERVAL_MS) {
+      clearTimer()
+      lastCommitRef.current = now
+      setCommitted(content)
+      return
+    }
+    if (timerRef.current !== null) return
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null
+      lastCommitRef.current = performance.now()
+      setCommitted(latestRef.current)
+    }, STREAM_COMMIT_MIN_INTERVAL_MS - elapsed)
+  }, [content, streaming])
+  useEffect(() => clearTimer, [])
+  return committed
+}
+
 /** 桌面专用 Markdown 包装：文件引用识别、富预览与尾部渐隐仍留在宿主侧。 */
 const AssistantMarkdown = memo(function AssistantMarkdown({ content, components, projectPath, previewRootRef, streaming }: { content: string; components: MarkdownComponents; projectPath: string; previewRootRef: RefObject<HTMLDivElement | null>; streaming: boolean }) {
-  const linkedContent = useAgentBodyFileLinkMarkdown(projectPath, content)
+  const displayContent = useThrottledStreamingContent(content, streaming)
+  const linkedContent = useAgentBodyFileLinkMarkdown(projectPath, displayContent)
   const [tailPhase, setTailPhase] = useState<'active' | 'settling' | 'off'>(streaming ? 'active' : 'off')
 
   // 结束后先保留 span 让 CSS 把渐隐平滑收回实色，再卸载；重新开始流式则立即恢复。

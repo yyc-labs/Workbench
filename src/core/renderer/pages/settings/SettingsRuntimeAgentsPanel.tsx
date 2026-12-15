@@ -1,12 +1,15 @@
 import { Loader2, RefreshCw, ScrollText } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { DEFAULT_ACP_SESSION_CONCURRENCY, MAX_ACP_SESSION_CONCURRENCY, MIN_ACP_SESSION_CONCURRENCY } from '../../../shared/agentRuntime/types'
 import { Button } from '../../components/ui/button'
+import { Input } from '../../components/ui/input'
 import { Select } from '../../components/ui/select'
 import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { useAppStore } from '../../stores/appStore'
 import { AgentRuntimeDebugPanel } from '../agent/runtime/AgentRuntimeDebugPanel'
+import { SettingsAcpCustomAgents } from './SettingsAcpCustomAgents'
 
 const AUTH_PROJECT_STORAGE_KEY = 'app:agents-current-project-id'
 
@@ -40,6 +43,22 @@ export function SettingsRuntimeAgentsPanel() {
   })
   const [authingAgent, setAuthingAgent] = useState<string | null>(null)
   const [debugOpen, setDebugOpen] = useState(false)
+  const config = useAppStore((s) => s.config)
+  const setAcpConcurrency = useAppStore((s) => s.setAgentRuntimeAcpConcurrency)
+  const concurrency = config.agentRuntime?.acpConcurrency ?? DEFAULT_ACP_SESSION_CONCURRENCY
+  const [concurrencyDraft, setConcurrencyDraft] = useState(String(concurrency))
+
+  useEffect(() => {
+    setConcurrencyDraft(String(concurrency))
+  }, [concurrency])
+
+  /** 并发数只在失焦/回车提交：输入过程中不打断用户，越界值夹回 1–12。 */
+  const commitConcurrency = async () => {
+    const parsed = Math.trunc(Number(concurrencyDraft))
+    const next = Number.isFinite(parsed) ? Math.min(MAX_ACP_SESSION_CONCURRENCY, Math.max(MIN_ACP_SESSION_CONCURRENCY, parsed)) : concurrency
+    setConcurrencyDraft(String(next))
+    if (next !== concurrency) await setAcpConcurrency(next)
+  }
 
   useEffect(() => {
     void loadAgents()
@@ -98,6 +117,33 @@ export function SettingsRuntimeAgentsPanel() {
         </Button>
       </div>
       <p className="text-[11px] leading-5 text-[color:var(--color-muted-foreground)]">{t('settings.agents.acp.projectHint')}</p>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border px-3 py-2.5" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="min-w-0">
+          <div className="text-xs font-medium text-[color:var(--color-foreground)]">{t('settings.agents.acp.concurrency')}</div>
+          <div className="mt-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t('settings.agents.acp.concurrencyHint')}</div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Input
+            type="number"
+            min={MIN_ACP_SESSION_CONCURRENCY}
+            max={MAX_ACP_SESSION_CONCURRENCY}
+            value={concurrencyDraft}
+            onChange={(event) => setConcurrencyDraft(event.target.value)}
+            onBlur={() => void commitConcurrency()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') void commitConcurrency()
+            }}
+            className="h-8 w-20"
+            aria-label={t('settings.agents.acp.concurrency')}
+          />
+          <span className="text-[10px] text-[color:var(--color-muted-foreground)]">
+            {MIN_ACP_SESSION_CONCURRENCY}–{MAX_ACP_SESSION_CONCURRENCY}
+          </span>
+        </div>
+      </div>
+
+      <SettingsAcpCustomAgents />
 
       {acpAgents.length === 0 ? (
         <p className="rounded-[14px] border border-dashed px-3 py-3 text-center text-xs text-[color:var(--color-muted-foreground)]" style={{ borderColor: 'var(--color-border)' }}>

@@ -112,6 +112,9 @@ export function createSubscriptionApi() {
 
     onAgentRuntimeEvent: (cb: (data: import('../../shared/agentRuntime/runtimeApi').AgentRuntimeBroadcast) => void) => subscribeAgentRuntimeEvent(cb),
 
+    /** agent_servers.json 被外部修改：Agent 列表需要重载。 */
+    onAgentRuntimeAgentsChanged: (cb: () => void) => subscribeIpcSignal(IPC.AGENT_RUNTIME_AGENTS_CHANGED, cb),
+
     onBrowserAgentStatus: (cb: (data: LocalAgentBrowserStatus) => void) => subscribeIpcEvent(IPC.BROWSER_AGENT_STATUS, cb),
 
     onBrowserPanelState: (cb: (data: BrowserPanelViewState) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_STATE, cb),

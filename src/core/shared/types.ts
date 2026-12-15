@@ -1960,6 +1960,27 @@ export interface RequirementDispatchConfig {
   composerSource?: RequirementGenerationSource
 }
 
+/**
+ * 用户自定义 ACP Agent（对齐 Zed `agent_servers` 的自定义条目）。
+ *
+ * `id` 是会话 ref 与持久化的稳定键，创建后不要修改；`label` 只影响展示，
+ * 改名不会迁移历史会话。
+ */
+export interface AgentRuntimeAcpAgentConfig {
+  id: string
+  label: string
+  /** 可执行文件：支持 PATH 名、绝对路径与 `~/` / `~\` 开头的用户目录。 */
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+  /** 默认 v1；只有 Agent 明确支持 v2 时才开启。 */
+  enableV2?: boolean
+  /** 新建会话时优先套用的模式 id（Agent 声明的 modes 里存在才生效）。 */
+  defaultModeId?: string
+  /** 停用后不再出现在 Agent 列表，历史会话仍按本地记录展示。 */
+  disabled?: boolean
+}
+
 export interface AppConfig {
   /** Schema version used by the main-process config migration chain. */
   configVersion?: number
@@ -2058,6 +2079,14 @@ export interface AppConfig {
   aiProviderPresets?: AiProviderPreset[]
   /** Built-in ReAct agent: standalone model list, step budget and command policy. */
   localAgent?: LocalAgentConfig
+  /** External ACP agent runtime parameters. */
+  agentRuntime?: {
+    /** 每个 ACP 连接同时运行的会话数（1–12，默认 4）。 */
+    acpConcurrency?: number
+    /** 用户自定义 ACP Agent（追加在内置 Qoder CN / CodeBuddy 之后）。 */
+    /** 旧版存储位置：仅在 `userData/agent_servers.json` 缺失时一次性迁移。 */
+    acpAgents?: AgentRuntimeAcpAgentConfig[]
+  }
   /** Browser-based AI dispatch configuration. */
   browserAi?: BrowserAiConfig
   /** User-configurable global shortcut behavior */

@@ -29,7 +29,26 @@ test('模式偏好: 文件缺失按空处理，写入后可重新加载', async 
     const reloaded = new AgentRuntimePreferencesStore(file)
     await reloaded.load()
     assert.equal(reloaded.modeFor('qodercn'), 'ask')
-    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { version: 1, modes: { qodercn: 'ask' } })
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { version: 1, modes: { qodercn: 'ask' }, models: {} })
+  })
+})
+
+test('模型偏好: 与模式同文件持久化，旧文件缺 models 字段按空处理', async () => {
+  await withDir(async (root) => {
+    const file = join(root, 'preferences.json')
+    await writeFile(file, JSON.stringify({ version: 1, modes: { qodercn: 'ask' } }), 'utf8')
+    const store = new AgentRuntimePreferencesStore(file)
+    await store.load()
+    assert.equal(store.modelFor('qodercn'), undefined)
+
+    await store.setModel('qodercn', 'qfmodel')
+    assert.equal(store.modelFor('qodercn'), 'qfmodel')
+    assert.equal(store.modeFor('qodercn'), 'ask')
+
+    const reloaded = new AgentRuntimePreferencesStore(file)
+    await reloaded.load()
+    assert.equal(reloaded.modelFor('qodercn'), 'qfmodel')
+    assert.equal(reloaded.modeFor('qodercn'), 'ask')
   })
 })
 

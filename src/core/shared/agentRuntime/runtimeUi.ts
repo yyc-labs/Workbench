@@ -69,6 +69,11 @@ export function isSessionModeConfig(option: Pick<AgentConfigOption, 'id' | 'name
   return /^(?:agent[-_]?)?mode$/i.test(option.id) || /permission\s*mode|审批模式/i.test(option.name)
 }
 
+/** 模型配置项（id/name 命中 model）：输入框把它当模型下拉渲染，不再重复进配置列表。 */
+export function isModelConfigOption(option: Pick<AgentConfigOption, 'id' | 'name'>): boolean {
+  return /model|模型/i.test(`${option.id} ${option.name}`)
+}
+
 /**
  * 能单独渲染的配置项：已经有 modes 清单时，把配置里重复的「模式」项剔掉，
  * 否则输入框里会并排出现两个同值下拉（模式一个、Permission Mode 一个）。

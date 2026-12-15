@@ -55,7 +55,8 @@ export function useLocalAgentQueuedDispatch(): void {
       if (!meta) {
         if (!loadingSessionsRef.current.has(head.projectId)) {
           loadingSessionsRef.current.add(head.projectId)
-          void loadRuntimeSessions({ projectId: head.projectId, limit: 200 })
+          // 只补拉这个项目的会话并并入目录，不能替换掉 rail 里其它项目的会话。
+          void loadRuntimeSessions({ projectId: head.projectId, limit: 200, merge: true })
             .catch(() => undefined)
             .finally(() => loadingSessionsRef.current.delete(head.projectId))
         }

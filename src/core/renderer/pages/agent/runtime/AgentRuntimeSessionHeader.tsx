@@ -1,9 +1,10 @@
-import { Check, Pencil, X } from 'lucide-react'
+import { Check, Lock, Pencil, X } from 'lucide-react'
 import { useState } from 'react'
 import { deriveSessionBadges } from '../../../../shared/agentRuntime/runtimeUi'
 import type { AgentThreadSnapshot } from '../../../../shared/agentRuntime/types'
 import { useI18n } from '../../../i18n'
-import { RUNTIME_BADGE_CLASS, RUNTIME_BADGE_KEY, RUNTIME_SOURCE_KEY, formatRuntimeTime } from './agentRuntime.ui'
+import { formatRuntimeTime } from '../../../lib/formatRuntimeTime'
+import { RUNTIME_BADGE_CLASS, RUNTIME_BADGE_KEY, RUNTIME_SOURCE_KEY } from './agentRuntime.ui'
 
 /**
  * 外部会话头部：身份信息与内联改名，版式与本机 Agent 的 AgentRunHeader 保持一致。
@@ -65,7 +66,10 @@ export function AgentRuntimeSessionHeader({ snapshot, onRename }: { snapshot: Ag
             </div>
           ) : (
             <>
-              <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-[color:var(--color-foreground)]">{session.title}</h2>
+              <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-[color:var(--color-foreground)]" title={session.titleLocked ? t('localAgent.rename.lockedHint') : undefined}>
+                {session.title}
+              </h2>
+              {session.titleLocked ? <Lock className="h-3 w-3 shrink-0 text-[color:var(--color-muted-foreground)]/60" strokeWidth={1.8} aria-label={t('localAgent.rename.lockedHint')} /> : null}
               <span className="shrink-0 rounded-full bg-[color:var(--color-accent)] px-1.5 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t(RUNTIME_SOURCE_KEY[session.capabilities.protocol] ?? 'agentRuntime.sources.acp')}</span>
               {deriveSessionBadges(session).map((badge) => (
                 <span key={badge.kind} className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${RUNTIME_BADGE_CLASS[badge.kind]}`}>

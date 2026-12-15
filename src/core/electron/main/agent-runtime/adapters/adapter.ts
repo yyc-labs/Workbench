@@ -29,6 +29,13 @@ export interface AgentAdapterDescriptor {
    * 仅用于「Agent 完成输出却不回 prompt 响应」时的兜底收尾。
    */
   turnPhaseOf?: (update: Record<string, unknown>) => { phase: 'active' | 'idle'; turnKey?: string } | null
+  /**
+   * Agent 私有历史回放边界：`session/load` 响应之后才流式推送的整段历史。
+   * 命中 start/end 时，中间的通知按「回放」处理——本地已有正文就丢弃，避免恢复会话时重复追加。
+   */
+  historyReplayOf?: (update: Record<string, unknown>) => 'start' | 'end' | null
+  /** 自定义 Agent 的默认模式：没有用户偏好、且 Agent 声明了该模式时在新建会话后套用。 */
+  defaultModeId?: string
 }
 
 /** 配置指纹：command / args / env / v2 开关任一变化即视为新连接。 */

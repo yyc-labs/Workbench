@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { derivePrimaryAction, deriveQueuedTurnActions, visibleConfigOptions } from 'workbench-agent-runtime'
+import type { AgentSessionRef } from 'workbench-agent-runtime'
+import { derivePrimaryAction, deriveQueuedTurnActions, sessionRefKey } from 'workbench-agent-runtime'
 import { PlanChip, PlanSheet } from '../components/AgentPlan'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { Conversation } from '../components/Conversation'
-import { ArrowLeftIcon, ChevronRightIcon, MoreIcon, RefreshIcon, SendIcon, StopIcon } from '../components/icons'
+import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, CpuIcon, LayersIcon, LockIcon, MoreIcon, RefreshIcon, SendIcon, ShieldIcon, StopIcon } from '../components/icons'
 import { PullToRefresh } from '../components/PullToRefresh'
 import { RenameThreadSheet } from '../components/RenameThreadSheet'
+import { RuntimeOptionSheet } from '../components/RuntimeOptionSheet'
 import { Sheet } from '../components/Sheet'
 import { StopRunSheet } from '../components/StopRunSheet'
-import { formatRelative } from '../lib/format'
 import { planProgress } from '../lib/agentPlan'
-import { decodeRuntimeRef, encodeSessionRef, runtimeAgentLabel, runtimeBadges, runtimeComposerMode, runtimeMessages, runtimePlan, runtimeProtocolLabel, runtimeTurnLabel, RUNTIME_ACTIVE_RUN_ID } from '../lib/runtimeSession'
-import { sessionRefKey } from 'workbench-agent-runtime'
-import type { AgentSessionRef } from 'workbench-agent-runtime'
+import { formatRelative } from '../lib/format'
+import { type RuntimeChoice, runtimeChoiceKey, runtimeChoices, runtimeChoiceTitle, type SelectableChoice } from '../lib/runtimeOptions'
+import { decodeRuntimeRef, encodeSessionRef, RUNTIME_ACTIVE_RUN_ID, runtimeAgentLabel, runtimeBadges, runtimeComposerMode, runtimeMessages, runtimePlan, runtimeProtocolLabel, runtimeTurnLabel } from '../lib/runtimeSession'
 import { useAppStore } from '../state/appStore'
 
 /** 离底多少像素算「停在最新一条」：只给舍入留位，和对话页同一口径。 */
@@ -60,14 +61,24 @@ export function RuntimeSessionPage() {
   const [moreOpen, setMoreOpen] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
   const [planOpen, setPlanOpen] = useState(false)
+  const [choiceKey, setChoiceKey] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickRef = useRef(true)
+  // 同一份意图也进 state：开关外观与对话折叠都要读它。
+  const [followBottom, setFollowBottom] = useState(true)
   const writtenTopRef = useRef(0)
+
+  /** 改变「跟随底部」意图的唯一入口：ref（同步判定用）与渲染态一起翻转，值没变时不重渲染。 */
+  const applyFollow = useCallback((next: boolean) => {
+    if (stickRef.current === next) return
+    stickRef.current = next
+    setFollowBottom(next)
+  }, [])
 
   // 旧链接反查：会话可能在后面的分页里，直接拉全量目录再匹配。
   useEffect(() => {
     if (ref || params.ref) return
-    if (status.status === 'ready') void actions.loadRuntimeSessions({ all: true })
+    if (status.status === 'ready') void actions.loadRuntimeSessions({ all: true, force: true })
   }, [ref, params.ref, status.status, actions])
 
   // 订阅在进入页面时建立，离开时退订；桌面据此停止对该会话扇出。
@@ -86,21 +97,31 @@ export function RuntimeSessionPage() {
     writtenTopRef.current = element.scrollTop
   }, [])
 
+  /** 吸附开关：吸附中 → 解锁停住当前位置；已解锁 → 回到底部并重新吸附。 */
+  const toggleFollow = useCallback(() => {
+    if (stickRef.current) {
+      applyFollow(false)
+      return
+    }
+    applyFollow(true)
+    scrollToBottom()
+  }, [applyFollow, scrollToBottom])
+
   useEffect(() => {
     const element = scrollRef.current
     if (!element) return
     const handleScroll = () => {
       const distance = element.scrollHeight - element.scrollTop - element.clientHeight
       if (distance <= AT_BOTTOM_GAP) {
-        stickRef.current = true
+        applyFollow(true)
         writtenTopRef.current = element.scrollTop
         return
       }
-      if (element.scrollTop < writtenTopRef.current - 0.5) stickRef.current = false
+      if (element.scrollTop < writtenTopRef.current - 0.5) applyFollow(false)
     }
     element.addEventListener('scroll', handleScroll, { passive: true })
     return () => element.removeEventListener('scroll', handleScroll)
-  }, [])
+  }, [applyFollow])
 
   useEffect(() => {
     if (stickRef.current) scrollToBottom()
@@ -112,8 +133,23 @@ export function RuntimeSessionPage() {
   const primary = derivePrimaryAction(composerMode, input.trim().length > 0, meta?.turn.status ?? 'idle')
   // sending 是当前正在跑的这一轮，不算排队（与桌面 runtimeQueueRailItems 同一口径）。
   const queue = (snapshot?.queue ?? []).filter((turn) => turn.state !== 'sending')
-  // CodeBuddy 会把模式同时塞进 configOptions：已有 modes 清单时不再渲染重复的 Permission Mode。
-  const configOptions = visibleConfigOptions(meta?.configOptions ?? [], (meta?.availableModes?.length ?? 0) > 0)
+  // 模式 / 模型 / 配置与桌面同一口径：模型没有可选清单时只读展示当前值。
+  const { choices, readonlyModel } = useMemo(() => runtimeChoices(meta), [meta])
+  const activeChoice = choices.find((choice): choice is SelectableChoice => choice.kind !== 'toggle' && runtimeChoiceKey(choice) === choiceKey) ?? null
+
+  const applyChoice = async (choice: SelectableChoice, value: string) => {
+    if (!ref) return
+    if (choice.kind === 'mode') await actions.setRuntimeMode(ref, value)
+    else if (choice.kind === 'model') {
+      if (choice.configId) await actions.setRuntimeConfigOption(ref, choice.configId, value)
+      else await actions.setRuntimeModel(ref, value)
+    } else await actions.setRuntimeConfigOption(ref, choice.id, value)
+  }
+
+  const toggleChoice = async (choice: Extract<RuntimeChoice, { kind: 'toggle' }>) => {
+    if (!ref) return
+    await actions.setRuntimeConfigOption(ref, choice.id, !choice.current)
+  }
 
   const pendingApprovalIds = useMemo(() => new Set((snapshot?.pendingPermissions ?? []).map((item) => item.approvalRequestId).filter((id): id is string => Boolean(id))), [snapshot?.pendingPermissions])
   const sessionApprovals = approvals.filter((approval) => pendingApprovalIds.has(approval.id) || (approval.context?.sessionRef ? sessionRefKey({ ...approval.context.sessionRef, projectId: approval.context.sessionRef.projectId ?? null }) === key : false))
@@ -125,7 +161,7 @@ export function RuntimeSessionPage() {
       const ok = await actions.sendRuntimePrompt(ref, input)
       if (ok) {
         setInput('')
-        stickRef.current = true
+        applyFollow(true)
         scrollToBottom()
       }
     } finally {
@@ -207,7 +243,7 @@ export function RuntimeSessionPage() {
         {stream?.status === 'error' ? <div className="day">载入失败，下拉重试。</div> : null}
         {stream?.cached ? <div className="day">电脑未响应，当前显示手机缓存内容。</div> : null}
         {messages.length > 0 ? <div className="day">今天</div> : null}
-        <Conversation messages={messages} deltas={{}} activeRunId={running ? RUNTIME_ACTIVE_RUN_ID : null} onOpenFile={() => undefined} pinnedToBottom={stickRef.current} />
+        <Conversation messages={messages} deltas={{}} activeRunId={running ? RUNTIME_ACTIVE_RUN_ID : null} onOpenFile={() => undefined} pinnedToBottom={followBottom} />
         {(snapshot?.children ?? []).length > 0 ? (
           <div className="card list">
             {(snapshot?.children ?? []).map((link) => (
@@ -293,6 +329,32 @@ export function RuntimeSessionPage() {
                 </button>
               </div>
             ) : null}
+            <div className="composer-options">
+              {choices.map((choice) =>
+                choice.kind === 'toggle' ? (
+                  <button key={runtimeChoiceKey(choice)} type="button" className={`model-chip${choice.current ? ' is-on' : ''}`} aria-pressed={choice.current} onClick={() => void toggleChoice(choice)}>
+                    <LayersIcon size={13} />
+                    <span className="model-chip-label">{choice.label}</span>
+                  </button>
+                ) : (
+                  <button key={runtimeChoiceKey(choice)} type="button" className="model-chip" onClick={() => setChoiceKey(runtimeChoiceKey(choice))}>
+                    {choice.kind === 'mode' ? <ShieldIcon size={13} /> : choice.kind === 'model' ? <CpuIcon size={13} /> : <LayersIcon size={13} />}
+                    <span className="model-chip-label">{choice.label}</span>
+                    <ChevronDownIcon size={12} />
+                  </button>
+                ),
+              )}
+              {readonlyModel ? (
+                <span className="model-chip is-readonly" aria-label={`当前模型 ${readonlyModel}`}>
+                  <CpuIcon size={13} />
+                  <span className="model-chip-label">{`模型 · ${readonlyModel}`}</span>
+                </span>
+              ) : null}
+              <button type="button" className={`stick-chip${followBottom ? ' on' : ''}`} aria-pressed={followBottom} aria-label={followBottom ? '已吸附：新内容自动跟随，点按取消吸附' : '已取消吸附，点按回到底部并重新吸附'} onClick={toggleFollow}>
+                {followBottom ? <LockIcon size={12} /> : <ChevronDownIcon size={12} />}
+                <span>{followBottom ? '吸附' : '回到底部'}</span>
+              </button>
+            </div>
             <div className="field">
               <textarea
                 rows={1}
@@ -348,70 +410,6 @@ export function RuntimeSessionPage() {
               </div>
             </button>
           ) : null}
-          {meta?.capabilities.interactions.modes && (meta.availableModes?.length ?? 0) > 0 ? (
-            <div className="card">
-              <div className="host-main" style={{ textAlign: 'left' }}>
-                <b>模式</b>
-                <span>{meta.availableModes?.find((mode) => mode.id === meta.mode)?.name ?? meta.mode ?? '默认'}</span>
-              </div>
-              <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-                {(meta.availableModes ?? []).map((mode) => (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    className={`chip ${mode.id === meta.mode ? 'chip-project' : 'chip-soft'}`}
-                    onClick={() => {
-                      void actions.setRuntimeMode(ref, mode.id)
-                    }}
-                  >
-                    {mode.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          {meta?.capabilities.interactions.configOptions && configOptions.length > 0 ? (
-            <div className="card">
-              <div className="host-main" style={{ textAlign: 'left' }}>
-                <b>配置项</b>
-                <span>由 Agent 声明，修改后立即生效</span>
-              </div>
-              <div className="stack" style={{ marginTop: 8 }}>
-                {configOptions.map((option) => (
-                  <div key={option.id} className="row between" style={{ gap: 8 }}>
-                    <span>{option.name}</span>
-                    {option.type === 'boolean' ? (
-                      <button
-                        type="button"
-                        className={`chip ${option.currentValue === true ? 'chip-project' : 'chip-soft'}`}
-                        onClick={() => {
-                          void actions.setRuntimeConfigOption(ref, option.id, option.currentValue !== true)
-                        }}
-                      >
-                        {option.currentValue === true ? '开' : '关'}
-                      </button>
-                    ) : option.type === 'select' && option.options?.length ? (
-                      <select
-                        className="field-input"
-                        value={typeof option.currentValue === 'string' ? option.currentValue : ''}
-                        onChange={(event) => {
-                          void actions.setRuntimeConfigOption(ref, option.id, event.target.value)
-                        }}
-                      >
-                        {option.options.map((choice) => (
-                          <option key={choice.value} value={choice.value}>
-                            {choice.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="muted">{String(option.currentValue ?? '—')}</span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
           {snapshot?.usage ? (
             <div className="card">
               <div className="host-main" style={{ textAlign: 'left' }}>
@@ -427,6 +425,17 @@ export function RuntimeSessionPage() {
 
       <RenameThreadSheet open={renameOpen} initial={meta?.title ?? ''} onClose={() => setRenameOpen(false)} onSubmit={(title) => actions.renameRuntimeSession(ref, title)} />
       <PlanSheet open={planOpen} plan={plan} active={running} onClose={() => setPlanOpen(false)} />
+      <RuntimeOptionSheet
+        open={Boolean(activeChoice)}
+        title={activeChoice ? runtimeChoiceTitle(meta, activeChoice) : '选择'}
+        note="修改会立即写回电脑端会话，下一轮发送沿用。"
+        options={activeChoice ? activeChoice.options : []}
+        value={activeChoice ? activeChoice.current : ''}
+        onClose={() => setChoiceKey(null)}
+        onSelect={(value) => {
+          if (activeChoice) void applyChoice(activeChoice, value)
+        }}
+      />
     </div>
   )
 }

@@ -7,9 +7,9 @@
  * - Windows 原生：Git Bash（Agent 发出的 POSIX 命令才能直接跑）
  * - 其它平台：sh -c
  */
-import { existsSync } from 'node:fs'
-import { delimiter, dirname, join } from 'node:path'
+
 import { wslBridge } from '../../wsl-bridge'
+import { resolveGitBashPath } from '../git-bash'
 import { HostServiceError } from './filesystem'
 
 export const GIT_BASH_REQUIRED_MESSAGE = 'Git Bash (bash.exe) is required to run Agent terminal commands on Windows, but Git for Windows was not found. Install Git for Windows or add git.exe to PATH.'
@@ -54,54 +54,6 @@ export function composeShellCommandLine(command: string, args: readonly string[]
   const trimmed = command.trim()
   if (!args.length) return trimmed
   return [trimmed, ...args].map(quoteShellArgument).join(' ')
-}
-
-function findExecutableOnPath(name: string, env: NodeJS.ProcessEnv, exists: (path: string) => boolean): string | null {
-  const pathValue = env.PATH ?? env.Path ?? ''
-  const extensions = (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
-    .split(';')
-    .map((item) => item.trim())
-    .filter(Boolean)
-  for (const directory of pathValue.split(delimiter).filter(Boolean)) {
-    for (const extension of extensions) {
-      const candidate = join(directory, `${name}${extension}`)
-      if (exists(candidate)) return candidate
-    }
-  }
-  return null
-}
-
-/** git.exe 可能位于 <root>/cmd、<root>/bin 或 <root>/mingw64/bin：向上找 bin/bash.exe。 */
-function gitBashCandidates(gitExe: string): string[] {
-  const candidates: string[] = []
-  let directory = dirname(gitExe)
-  for (let depth = 0; depth < 4; depth += 1) {
-    candidates.push(join(directory, 'bin', 'bash.exe'), join(directory, 'usr', 'bin', 'bash.exe'))
-    const parent = dirname(directory)
-    if (parent === directory) break
-    directory = parent
-  }
-  return candidates
-}
-
-let cachedGitBashPath: string | null | undefined
-
-export function resolveGitBashPath(deps: TerminalShellDeps = {}): string | null {
-  const env = deps.env ?? process.env
-  const exists = deps.exists ?? existsSync
-  const injected = deps.exists !== undefined
-  if (!injected && cachedGitBashPath !== undefined) return cachedGitBashPath
-
-  const candidates: string[] = []
-  const gitExe = findExecutableOnPath('git', env, exists)
-  if (gitExe) candidates.push(...gitBashCandidates(gitExe))
-  for (const root of [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Programs') : undefined]) {
-    if (root) candidates.push(join(root, 'Git', 'bin', 'bash.exe'), join(root, 'Git', 'usr', 'bin', 'bash.exe'))
-  }
-
-  const found = candidates.find((candidate) => exists(candidate)) ?? null
-  if (!injected) cachedGitBashPath = found
-  return found
 }
 
 const PROCESS_GROUP_TOKEN = /^[A-Za-z0-9_-]{1,128}$/

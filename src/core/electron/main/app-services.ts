@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import path, { dirname, join } from 'node:path'
 import { app, BrowserWindow, dialog, Notification, safeStorage, shell } from 'electron'
 import { agentLaunchCli, buildAgentLaunchProfile } from '../../shared/agentHistory/agentLaunch'
+import { DEFAULT_ACP_SESSION_CONCURRENCY } from '../../shared/agentRuntime/types'
 import { isCliTool } from '../../shared/aiRuntimeProfiles'
 import { normalizeLocalAgentBrowserConfig } from '../../shared/browserAgent/types'
 import { computeLocalAgentRunsSpend, createLocalAgentPricingResolver } from '../../shared/localAgent/spend'
@@ -25,7 +26,10 @@ import { createAgentHistoryResumeService } from './agent-history/resume-service'
 import type { AgentHistoryScanService } from './agent-history/scan-service'
 import type { AgentHistoryWatchService } from './agent-history/watch-service'
 import { createAgentLogService } from './agent-logs/agent-log-service'
-import { AgentRuntimeService } from './agent-runtime/agent-runtime-service'
+import { buildCustomAcpDescriptors } from './agent-runtime/adapters/acp-custom'
+import { AgentRuntimeService, DEFAULT_ACP_DESCRIPTORS } from './agent-runtime/agent-runtime-service'
+import { createBrowserMcpServer } from './agent-runtime/browser-mcp/server'
+import { CustomAcpAgentsStore } from './agent-runtime/custom-agents-store'
 import { createAiCommitService } from './ai-commit/ai-commit-service'
 import { createAiConnectionService } from './ai-connection/ai-connection-service'
 import { AiEnvironmentController } from './ai-environment/environment-controller'
@@ -295,6 +299,11 @@ export function createAppServices(options: AppServicesOptions) {
   })
   browserAgentHealthRef = browserAgentService
   browserPanelService.onTabEvent((event) => browserAgentService.handlePanelEvent(event))
+  // ACP Agent 的浏览器工具：经 MCP 注入，执行仍走同一套浏览器服务与审批闸。
+  const browserMcpServer = createBrowserMcpServer({
+    callTool: (input) => browserAgentService.executeTool({ name: input.name, args: input.args, projectId: input.projectId, projectPath: input.projectPath, scopeId: input.scopeId }),
+    isEnabled: () => normalizeLocalAgentBrowserConfig(options.loadConfig().localAgent?.browser).enabled,
+  })
   const packagedLocalAgentWorkerPath = join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'localAgentWorker.js')
   // Agent shell pool: persistent pwsh/WSL shells in the main process. Slots are
   // mirrored into the terminal collection; the worker only proxies commands.
@@ -412,6 +421,18 @@ export function createAppServices(options: AppServicesOptions) {
     if (wsl) return { kind: 'wsl' as const, distro: wsl[1] }
     return { kind: 'windows' as const }
   }
+  // 自定义 ACP Agent 以 userData/agent_servers.json 为唯一事实来源：文件手改后热重载，
+  // 旧版 config.agentRuntime.acpAgents 只在文件缺失时迁移一次。
+  const customAcpAgentsStore = new CustomAcpAgentsStore({
+    filePath: join(options.getUserDataPath(), 'agent_servers.json'),
+    legacyAgents: () => options.loadConfig().agentRuntime?.acpAgents ?? [],
+    onChanged: (origin) => {
+      agentRuntimeServiceRef?.refreshAcpAdapters()
+      if (origin === 'external') sendToAllWindows(IPC.AGENT_RUNTIME_AGENTS_CHANGED)
+    },
+  })
+  const { migrated: legacyAcpAgentsMigrated } = customAcpAgentsStore.init()
+  if (legacyAcpAgentsMigrated) void options.updateConfig({ agentRuntime: { acpAgents: [] } }).catch(() => undefined)
   const agentRuntimeService = new AgentRuntimeService({
     eventsRootDir: join(options.getUserDataPath(), 'agent-runtime', 'sessions'),
     backupsDir: join(options.getUserDataPath(), 'agent-runtime', 'backups'),
@@ -424,6 +445,11 @@ export function createAppServices(options: AppServicesOptions) {
       // 统一会话事件同时扇出到远程网关：按会话订阅精确投递，避免广播全量正文。
       remoteGatewayServiceRef?.handleAgentRuntimeBroadcast(payload)
     },
+    // ACP 每连接并发会话数：设置变更立即对后续派发生效，不需要重启进程。
+    acpSessionConcurrency: () => options.loadConfig().agentRuntime?.acpConcurrency ?? DEFAULT_ACP_SESSION_CONCURRENCY,
+    browserMcp: browserMcpServer,
+    // 内置 Agent 固定在前，用户自定义配置只追加；描述符读文件缓存，保存/手改后即时生效。
+    acpDescriptors: () => [...DEFAULT_ACP_DESCRIPTORS, ...buildCustomAcpDescriptors(customAcpAgentsStore.snapshot().agents)],
     native: {
       source: {
         listRuns: (projectId) => localAgentService.listRuns(projectId),
@@ -921,6 +947,7 @@ export function createAppServices(options: AppServicesOptions) {
     shellPool,
     localAgentService,
     agentRuntimeService,
+    customAcpAgentsStore,
     browserAgentService,
     transcriptService,
     requirementService,

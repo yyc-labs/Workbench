@@ -379,6 +379,9 @@ export interface BrowserAgentElectronApi {
 
 export interface AgentRuntimeElectronApi {
   listAgentRuntimeAgents: (force?: boolean) => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeAgentInfo[]>
+  /** 自定义 ACP Agent 文件快照（userData/agent_servers.json）。 */
+  getAgentRuntimeCustomAgents: () => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeCustomAgentsSnapshot>
+  saveAgentRuntimeCustomAgents: (agents: import('./types').AgentRuntimeAcpAgentConfig[]) => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeCustomAgentsSnapshot>
   listAgentRuntimeSessions: (query: import('./agentRuntime/runtimeApi').AgentRuntimeListQuery) => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeSessionList>
   listAgentRuntimeRemoteSessions: (agentId: string, projectId: string | null) => Promise<import('./agentRuntime/types').AgentSessionMeta[]>
   getAgentRuntimeSnapshot: (ref: import('./agentRuntime/types').AgentSessionRef) => Promise<import('./agentRuntime/types').AgentThreadSnapshot | null>
@@ -387,6 +390,9 @@ export interface AgentRuntimeElectronApi {
   loadAgentRuntimeSession: (ref: import('./agentRuntime/types').AgentSessionRef, options?: { title?: string }) => Promise<import('./agentRuntime/types').AgentThreadSnapshot>
   /** 预热 ACP 连接：只建立/复用进程，不建会话、不加载历史。 */
   warmAgentRuntimeConnection: (agentId: string, projectId: string | null) => Promise<boolean>
+  /** 设置页：运行中的 ACP 进程列表与手动结束。 */
+  listAgentRuntimeConnections: () => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeConnectionInfo[]>
+  stopAgentRuntimeConnection: (connectionId: string) => Promise<boolean>
   sendAgentRuntimePrompt: (ref: import('./agentRuntime/types').AgentSessionRef, input: import('./agentRuntime/types').AgentPromptInput) => Promise<import('./agentRuntime/types').AgentPromptResult>
   cancelAgentRuntimeTurn: (ref: import('./agentRuntime/types').AgentSessionRef) => Promise<void>
   removeAgentRuntimeQueued: (ref: import('./agentRuntime/types').AgentSessionRef, operationId: string) => Promise<boolean>
@@ -413,6 +419,8 @@ export interface AgentRuntimeElectronApi {
   setAgentRuntimeMode: (ref: import('./agentRuntime/types').AgentSessionRef, modeId: string) => Promise<void>
   setAgentRuntimeModel: (ref: import('./agentRuntime/types').AgentSessionRef, modelId: string) => Promise<void>
   setAgentRuntimeConfigOption: (ref: import('./agentRuntime/types').AgentSessionRef, optionId: string, value: unknown) => Promise<void>
+  /** 新对话首连前改模式/模型：只写偏好，不建会话。 */
+  setAgentRuntimePreference: (agentId: string, preference: { modeId?: string; modelId?: string }) => Promise<void>
   authenticateAgentRuntime: (agentId: string, projectId: string | null, methodId: string) => Promise<import('./agentRuntime/types').AgentAuthResult>
   respondAgentRuntimeElicitation: (input: import('./agentRuntime/runtimeApi').AgentRuntimeElicitationResponse) => Promise<unknown>
   getAgentRuntimeDebug: (query: import('./agentRuntime/runtimeApi').AgentRuntimeDebugQuery) => Promise<import('./agentRuntime/runtimeApi').AgentRuntimeDebugSnapshot>
@@ -807,6 +815,8 @@ export interface SubscriptionElectronApi {
   onAgentHookEvent: ElectronApiSubscription<AgentHookEnvelope>
   /** Agent Runtime 广播：快照 / 带 seq 的事件 / 会话元信息 / native 瞬时信号 / 认证结果。 */
   onAgentRuntimeEvent: ElectronApiSubscription<import('./agentRuntime/runtimeApi').AgentRuntimeBroadcast>
+  /** agent_servers.json 被外部修改（设置页之外的手改）：重载自定义 Agent 列表。 */
+  onAgentRuntimeAgentsChanged: ElectronApiSubscription<void>
   onBrowserAgentStatus: ElectronApiSubscription<import('./browserAgent/types').LocalAgentBrowserStatus>
   onBrowserPanelState: ElectronApiSubscription<BrowserPanelViewState>
   /** Agent 在某个标签上操作：renderer 的「聚焦」模式据此把面板切到该标签。 */

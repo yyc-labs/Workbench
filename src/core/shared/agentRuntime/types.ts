@@ -93,6 +93,12 @@ export interface AgentAuthenticationCapabilities {
   browser: boolean
 }
 
+/** Agent 能消费哪些 MCP Server 传输形态（initialize 声明，stdio 属协议基线不单列）。 */
+export interface AgentMcpCapabilities {
+  http: boolean
+  sse: boolean
+}
+
 /** Agent 自身能力：initialize 响应与我方策略逐项取交集后的结果。 */
 export interface AgentCapabilitySnapshot {
   protocol: AgentRuntimeProtocol
@@ -102,6 +108,7 @@ export interface AgentCapabilitySnapshot {
   interactions: AgentInteractionCapabilities
   subagents: AgentSubagentCapabilities
   authentication: AgentAuthenticationCapabilities
+  mcp: AgentMcpCapabilities
 }
 
 export type AgentCapabilityDraft = {
@@ -442,6 +449,11 @@ export interface AgentCreateSessionInput {
   /** native：新会话首轮使用的模型；ACP 忽略（模型走会话配置）。 */
   modelId?: string
 }
+
+/** ACP 每连接同时运行的会话数：默认 4，设置里可调（1–12）。 */
+export const DEFAULT_ACP_SESSION_CONCURRENCY = 4
+export const MIN_ACP_SESSION_CONCURRENCY = 1
+export const MAX_ACP_SESSION_CONCURRENCY = 12
 
 export interface AgentAuthInput {
   methodId: string

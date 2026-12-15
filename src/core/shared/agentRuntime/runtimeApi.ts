@@ -8,7 +8,7 @@
 import type { LocalAgentCommandSuggestion } from '../localAgent/commandRules'
 import type { LocalAgentErrorCode } from '../localAgent/types'
 import type { AgentStoredEvent } from './eventEnvelope'
-import type { AgentAuthMethod, AgentAuthResult, AgentCapabilitySnapshot, AgentRuntimeEvent, AgentRuntimeProtocol, AgentSessionMeta, AgentSessionRef, AgentSessionState, AgentThreadSnapshot } from './types'
+import type { AgentAuthMethod, AgentAuthResult, AgentCapabilitySnapshot, AgentConfigOption, AgentConnectionStatus, AgentModeInfo, AgentModelInfo, AgentRuntimeEvent, AgentRuntimeProtocol, AgentSessionMeta, AgentSessionRef, AgentSessionState, AgentThreadSnapshot } from './types'
 
 export interface AgentRuntimeListQuery {
   agentId?: string
@@ -53,13 +53,37 @@ export interface AgentRuntimeAgentInfo {
   /** initialize 声明的登录方式；空/缺省时不渲染登录入口。 */
   authMethods?: AgentAuthMethod[]
   errorCode?: string
+  /** 最近一次会话缓存下来的元信息：新对话首连前先复用，不必为渲染控件提前建会话。 */
+  cachedSession?: AgentRuntimeCachedSessionSchema
+  /** 用户上次显式切换的模式 / 模型（agent-runtime/preferences.json）。 */
+  preferredMode?: string
+  preferredModel?: string
+}
+
+/** 从已落盘的会话元信息里摘出的模式/模型/配置清单，只用于输入区渲染。 */
+export interface AgentRuntimeCachedSessionSchema {
+  availableModes: AgentModeInfo[]
+  availableModels: AgentModelInfo[]
+  configOptions?: AgentConfigOption[]
+  /** 最近会话的当前模式 / 模型（没有显式偏好时作为控件初值）。 */
+  mode?: string
+  model?: string
+}
+
+/** 自定义 ACP Agent 文件快照：设置页编辑器直接读写 `agent_servers.json`。 */
+export interface AgentRuntimeCustomAgentsSnapshot {
+  path: string
+  agents: import('../types').AgentRuntimeAcpAgentConfig[]
 }
 
 export interface AgentRuntimeCreateSessionRequest {
   agentId: string
   projectId: string | null
   title?: string
+  /** 会话自己的工作目录；缺省用项目根。 */
   cwd?: string
+  /** ACP：会话附加目录，随 session/new 原样上报。 */
+  additionalDirectories?: string[]
   /** native：新会话后续轮次的默认模型。 */
   modelId?: string
 }
@@ -88,6 +112,21 @@ export interface AgentRuntimeDebugConnection {
   connectionId: string
   agentId: string
   status: string
+}
+
+/** 运行中的 ACP 进程（每个 Agent×项目一个连接）：设置页列出并手动结束没用的连接。 */
+export interface AgentRuntimeConnectionInfo {
+  connectionId: string
+  agentId: string
+  agentLabel: string
+  projectId: string | null
+  cwd: string
+  status: AgentConnectionStatus
+  /** 最近一次活动时间（ms）：发送、取消、收到通知都会续期。 */
+  lastUsedAt: number
+  /** 该连接下的会话总数与正在运行/等待审批的数量。 */
+  sessions: number
+  runningSessions: number
 }
 
 export type AgentRuntimeDebugDirection = 'incoming' | 'outgoing' | 'stderr'

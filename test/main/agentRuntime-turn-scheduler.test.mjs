@@ -55,6 +55,21 @@ test('连接并发: 默认 1，可显式提升且不超限', () => {
   assert.equal(scheduler.peekNext(), null)
 })
 
+test('连接并发: 达到上限后排队，完成一个再补位', () => {
+  const scheduler = new AgentTurnScheduler()
+  scheduler.setConnectionConcurrency(conn, 2)
+  const s3 = { ...s1, sessionId: 's3' }
+  scheduler.enqueue({ operationId: 'op1', sessionRef: s1, messageRef: 'm1', enqueuedAt: 1 })
+  scheduler.enqueue({ operationId: 'op2', sessionRef: s2, messageRef: 'm2', enqueuedAt: 2 })
+  scheduler.enqueue({ operationId: 'op3', sessionRef: s3, messageRef: 'm3', enqueuedAt: 3 })
+
+  assert.equal(scheduler.takeNext().operationId, 'op1')
+  assert.equal(scheduler.takeNext().operationId, 'op2')
+  assert.equal(scheduler.takeNext(), null)
+  scheduler.finish('op1', 'completed')
+  assert.equal(scheduler.takeNext().operationId, 'op3')
+})
+
 test('operationId 幂等: 重复提交返回已有 Turn，完成后返回上次结果', () => {
   const scheduler = new AgentTurnScheduler()
   const first = scheduler.enqueue({ operationId: 'op1', sessionRef: s1, messageRef: 'm1', enqueuedAt: 1 })

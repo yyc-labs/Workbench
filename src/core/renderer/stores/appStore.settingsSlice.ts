@@ -36,6 +36,8 @@ export type SettingsActionsSlice = Pick<
   | 'setGestureHistoryStepDistance'
   | 'setComponentGapDistance'
   | 'setHomeRecentRailCount'
+  | 'setAgentRuntimeAcpConcurrency'
+  | 'setAgentRuntimeAcpAgents'
   | 'setSearchQuery'
   | 'setHomeClassifierFilter'
   | 'resetHomeToStartupDefault'
@@ -368,6 +370,26 @@ export const createSettingsActionsSlice: StateCreator<AppState, [], [], Settings
         homeRecentRailCount: updated.homeRecentRailCount,
       },
     }))
+  },
+
+  /** ACP 每连接并发会话数：主进程派发前实时读取，改完立即对后续轮次生效。 */
+  setAgentRuntimeAcpConcurrency: async (count) => {
+    const updated = await window.electronAPI.setConfig({ agentRuntime: { acpConcurrency: count } })
+    set((state) => ({
+      config: {
+        ...state.config,
+        agentRuntime: updated.agentRuntime,
+      },
+    }))
+  },
+
+  /** 自定义 ACP Agent：写入 agent_servers.json，保存后重新探测，列表/对话页无需重启即可看到新 Agent。 */
+  setAgentRuntimeAcpAgents: async (agents) => {
+    const snapshot = await window.electronAPI.saveAgentRuntimeCustomAgents(agents)
+    set({ agentRuntimeCustomAgents: snapshot.agents, agentRuntimeCustomAgentsPath: snapshot.path })
+    await get()
+      .loadAgentRuntimeAgents(true)
+      .catch(() => undefined)
   },
 
   setSearchQuery: (query) => {

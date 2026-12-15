@@ -3841,6 +3841,42 @@ body {
   background: var(--sunken);
 }
 
+/* 模式/模型/配置行：和发送按钮同一张卡，放不下横向滚动，不换行撑高输入区。 */
+.composer-options {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.composer-options::-webkit-scrollbar {
+  display: none;
+}
+
+.composer-card .composer-options {
+  padding: 8px 12px 0;
+}
+
+.composer-options .model-chip {
+  flex: none;
+}
+
+/* 布尔配置的开关态：只给激活项上淡主色，未激活保持普通 chip。 */
+.model-chip.is-on {
+  border-color: transparent;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+/* Agent 只声明当前模型、没有可选清单时只做展示：虚线边表示不可点。 */
+.model-chip.is-readonly {
+  border-style: dashed;
+  color: var(--ink-3);
+}
+
 /* 输入卡里的模型入口只是「当前模型 + 可展开」的提示，不是表单控件：
    去掉描边和底色，只留图标、名字和箭头，左边线跟下方输入文字对齐（2 + 12 = 14px）；
    点按反馈交给浅水位，不再用一圈边框在输入区里抢眼。 */
@@ -3855,12 +3891,13 @@ body {
   background: var(--sunken);
 }
 
-/* 模型入口右侧的吸附开关：吸附中亮主色（跟随新内容），解锁后变成「回到底部」。
-   margin-left: auto 靠右，不跟模型名字抢宽度；高度对齐模型入口。 */
+/* 输入卡选项行最右侧的吸附开关：吸附中亮主色（跟随新内容），解锁后变成「回到底部」。
+   margin-left: auto 靠右，不跟模型名字抢宽度；高度对齐模型入口，ACP 与本机会话共用。 */
 .stick-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: none;
   margin-left: auto;
   height: 26px;
   padding: 0 10px;

@@ -111,3 +111,11 @@ function key() {
 function event(seq, payload) {
   return { kind: 'event', sessionRef: ref, event: payload, seq, eventId: `e-${seq}`, receivedAt: 10 }
 }
+
+test('upsertSessionMeta: 同一会话换了 connectionId 时按 thread 收敛，不留两条', () => {
+  const stale = meta({ ref: { ...ref, connectionId: 'conn-old' } })
+  const live = meta({ ref: { ...ref, connectionId: 'conn-new' }, updatedAt: 2 })
+  const next = upsertSessionMeta([stale], live)
+  assert.equal(next.length, 1)
+  assert.equal(next[0].ref.connectionId, 'conn-new')
+})

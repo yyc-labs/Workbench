@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
 const { AcpAgentAdapter } = loadTsModule('src/core/electron/main/agent-runtime/adapters/acp/acp-adapter.ts')
@@ -72,12 +72,13 @@ async function withAdapter(options, fn) {
   const store = new SessionEventStore({ rootDir: root, bus, flushIntervalMs: 0 })
   const manager = new AgentSessionManager({ store, bus })
   try {
+    const { descriptor: descriptorOverride, ...rest } = options
     const adapter = new AcpAgentAdapter({
-      descriptor,
+      descriptor: descriptorOverride ?? descriptor,
       sessionManager: manager,
       hostAdvertisement,
       probe: async () => ({ available: true, binary: 'qodercn', version: '1.0.0', acp: true, protocolVersions: ['v1'] }),
-      ...options,
+      ...rest,
     })
     await fn({ adapter, manager, store })
     await adapter.close('test done')
@@ -234,4 +235,82 @@ test('probe: 使用注入探测结果并缓存', async () => {
       assert.equal(calls, 1)
     },
   )
+})
+
+test('并发与会话 cwd：后端携带并发数，会话 meta 使用会话自己的 cwd', async () => {
+  const agent = scriptedTransport((frame, respond) => {
+    if (frame.method === 'initialize') respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1 } })
+    if (frame.method === 'session/new') respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-cwd' } })
+  })
+  await withAdapter({ transportFactory: () => agent.transport, sessionConcurrency: () => 2 }, async ({ adapter, manager }) => {
+    const backend = await adapter.backendFor({ projectId: 'proj-1', env: { kind: 'windows' }, cwd: 'D:/proj' })
+    assert.equal(backend.concurrencySessions, 2)
+    const snapshot = await manager.createSession(backend, { cwd: 'D:/proj/packages/app' })
+    assert.equal(snapshot.session.cwd, 'D:/proj/packages/app')
+  })
+})
+
+const { CODEBUDDY_ACP_DESCRIPTOR } = loadTsModule('src/core/electron/main/agent-runtime/adapters/acp-codebuddy.ts')
+
+/** CodeBuddy 的历史回放：session/load 先回响应，再按 start/end 标记流式推送整段历史。 */
+function replayTransport(onReplay) {
+  let agentRef = null
+  let replayFinished = false
+  const agent = scriptedTransport((frame, respond) => {
+    if (frame.method === 'initialize') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+      return
+    }
+    if (frame.method === 'session/new') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1' } })
+      return
+    }
+    if (frame.method === 'session/load') {
+      respond({ jsonrpc: '2.0', id: frame.id, result: {} })
+      setTimeout(() => {
+        agentRef.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'session_info_update', _meta: { 'codebuddy.ai/historyReplay': 'start', 'codebuddy.ai/historyReplayTotalItems': 1 } } } })
+        onReplay(agentRef)
+        agentRef.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'session_info_update', _meta: { 'codebuddy.ai/historyReplay': 'end' } } } })
+        replayFinished = true
+      }, 0)
+    }
+  })
+  agentRef = agent
+  return { agent, finished: () => replayFinished }
+}
+
+test('历史回放: 本地已有正文时，响应之后的回放块整段丢弃', async () => {
+  const { agent, finished } = replayTransport((ref) => {
+    ref.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '历史正文' } } } })
+  })
+  await withAdapter({ descriptor: CODEBUDDY_ACP_DESCRIPTOR, transportFactory: () => agent.transport }, async ({ adapter, manager }) => {
+    const backend = await adapter.backendFor({ projectId: 'proj-1', env: { kind: 'windows' }, cwd: 'D:/proj' })
+    const snapshot = await manager.createSession(backend)
+    const ref = snapshot.session.ref
+    agent.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已有回复' } } } })
+    await waitFor(() => manager.getSnapshot(ref).messages.some((message) => message.content === '已有回复'), 'local message')
+
+    await manager.loadSession(backend, 'sess-1')
+    await waitFor(() => finished(), 'replay finished')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const contents = manager.getSnapshot(ref).messages.map((message) => message.content ?? '')
+    assert.ok(
+      contents.some((content) => content.includes('已有回复')),
+      '本地正文保留',
+    )
+    assert.ok(!contents.some((content) => content.includes('历史正文')), '回放块不应再落盘')
+  })
+})
+
+test('历史回放: 本地没有正文时按事件落盘，用于首次从 Agent 导入', async () => {
+  const { agent, finished } = replayTransport((ref) => {
+    ref.emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '导入正文' } } } })
+  })
+  await withAdapter({ descriptor: CODEBUDDY_ACP_DESCRIPTOR, transportFactory: () => agent.transport }, async ({ adapter, manager }) => {
+    const backend = await adapter.backendFor({ projectId: 'proj-1', env: { kind: 'windows' }, cwd: 'D:/proj' })
+    await manager.loadSession(backend, 'sess-1')
+    await waitFor(() => finished(), 'replay finished')
+    const ref = { agentId: 'codebuddy', connectionId: backend.connectionId, projectId: 'proj-1', sessionId: 'sess-1' }
+    await waitFor(() => (manager.getSnapshot(ref)?.messages ?? []).some((message) => (message.content ?? '').includes('导入正文')), 'replay persisted')
+  })
 })

@@ -781,11 +781,16 @@ function AgentConversationBody({
   // 系统提示后紧跟的是什么，决定它是不是轮末：后面还有这一轮的产出（正文/工具）→ 一轮中间，
   // 耗时留给后面的段落；后面是下一个用户消息或已到末尾 → 这一轮在这里结束。
   const systemEndsTurn = new Map<string, boolean>()
-  visibleMessages.forEach((message, index) => {
-    if (message.role !== 'system') return
-    const next = visibleMessages.slice(index + 1).find((item) => item.role !== 'system')
-    systemEndsTurn.set(message.id, !next || next.role === 'user')
-  })
+  // 倒序一遍即可：从右侧记录最近一条非系统消息的角色，系统提示直接读它，避免每条都回扫 O(n²)。
+  let nextNonSystemRole: LocalAgentMessage['role'] | null = null
+  for (let index = visibleMessages.length - 1; index >= 0; index -= 1) {
+    const message = visibleMessages[index]
+    if (message.role === 'system') {
+      systemEndsTurn.set(message.id, nextNonSystemRole === null || nextNonSystemRole === 'user')
+      continue
+    }
+    nextNonSystemRole = message.role
+  }
   // 一轮只出一张失败卡：轮末与循环收尾都会尝试渲染，用 Set 去重。
   const renderedFailureAnchors = new Set<string>()
   // 改动卡片同理：系统提示切断的多段会在同一轮重复收尾，同一轮只挂一次。

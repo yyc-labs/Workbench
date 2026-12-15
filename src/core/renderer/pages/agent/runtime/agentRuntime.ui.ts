@@ -29,14 +29,6 @@ export const RUNTIME_SOURCE_KEY: Record<string, string> = {
   transcript: 'agentRuntime.sources.transcript',
 }
 
-export function formatRuntimeTime(at: number, locale: string): string {
-  try {
-    return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(at))
-  } catch {
-    return new Date(at).toLocaleString()
-  }
-}
-
 export function formatRuntimeBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`

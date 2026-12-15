@@ -5,7 +5,9 @@ import type {
   AgentHostBackupRestoreResult,
   AgentNativeQueueItem,
   AgentRuntimeAgentInfo,
+  AgentRuntimeConnectionInfo,
   AgentRuntimeCreateSessionRequest,
+  AgentRuntimeCustomAgentsSnapshot,
   AgentRuntimeDebugQuery,
   AgentRuntimeDebugSnapshot,
   AgentRuntimeElicitationResponse,
@@ -35,6 +37,10 @@ export function createAgentRuntimeInvokeApi() {
   return {
     listAgentRuntimeAgents: (force?: boolean) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_LIST_AGENTS, force) as Promise<AgentRuntimeAgentInfo[]>,
 
+    getAgentRuntimeCustomAgents: () => ipcRenderer.invoke(IPC.AGENT_RUNTIME_CUSTOM_AGENTS_GET) as Promise<AgentRuntimeCustomAgentsSnapshot>,
+
+    saveAgentRuntimeCustomAgents: (agents: import('../../shared/types').AgentRuntimeAcpAgentConfig[]) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_CUSTOM_AGENTS_SAVE, agents) as Promise<AgentRuntimeCustomAgentsSnapshot>,
+
     listAgentRuntimeSessions: (query: AgentRuntimeListQuery) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_LIST_SESSIONS, query) as Promise<AgentRuntimeSessionList>,
 
     listAgentRuntimeRemoteSessions: (agentId: string, projectId: string | null) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_LIST_REMOTE_SESSIONS, agentId, projectId) as Promise<import('../../shared/agentRuntime/types').AgentSessionMeta[]>,
@@ -48,6 +54,10 @@ export function createAgentRuntimeInvokeApi() {
     loadAgentRuntimeSession: (ref: AgentSessionRef, options?: { title?: string }) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_LOAD_SESSION, ref, options) as Promise<AgentThreadSnapshot>,
 
     warmAgentRuntimeConnection: (agentId: string, projectId: string | null) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_WARM, agentId, projectId) as Promise<boolean>,
+
+    listAgentRuntimeConnections: () => ipcRenderer.invoke(IPC.AGENT_RUNTIME_CONNECTIONS) as Promise<AgentRuntimeConnectionInfo[]>,
+
+    stopAgentRuntimeConnection: (connectionId: string) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_STOP_CONNECTION, connectionId) as Promise<boolean>,
 
     sendAgentRuntimePrompt: (ref: AgentSessionRef, input: AgentPromptInput) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_SEND, ref, input) as Promise<AgentPromptResult>,
 
@@ -100,6 +110,9 @@ export function createAgentRuntimeInvokeApi() {
     setAgentRuntimeModel: (ref: AgentSessionRef, modelId: string) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_SET_MODEL, ref, modelId) as Promise<void>,
 
     setAgentRuntimeConfigOption: (ref: AgentSessionRef, optionId: string, value: unknown) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_SET_CONFIG, ref, optionId, value) as Promise<void>,
+
+    /** 新对话首连前的模式/模型选择：只落偏好，发送建会话时套用。 */
+    setAgentRuntimePreference: (agentId: string, preference: { modeId?: string; modelId?: string }) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_SET_PREFERENCE, agentId, preference) as Promise<void>,
 
     authenticateAgentRuntime: (agentId: string, projectId: string | null, methodId: string) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_AUTHENTICATE, agentId, projectId, methodId) as Promise<AgentAuthResult>,
 

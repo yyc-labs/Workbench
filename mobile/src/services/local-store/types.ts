@@ -210,6 +210,10 @@ export type StoreStats = {
 export interface LocalStore {
   readonly backend: 'sqlite' | 'localStorage'
   init(): Promise<void>
+  /** 通用键值缓存：会话目录、正文快照等可丢弃数据走这里，不为每种形状建表。 */
+  getMeta(key: string): Promise<string | null>
+  setMeta(key: string, value: string): Promise<void>
+  deleteMeta(key: string): Promise<void>
   replaceProjects(projects: CachedProject[]): Promise<void>
   listProjects(): Promise<CachedProject[]>
   getProjectCatalogs(): Promise<ProjectCatalogs>

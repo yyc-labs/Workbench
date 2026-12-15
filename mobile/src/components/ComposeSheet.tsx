@@ -1,12 +1,14 @@
-import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { type AgentSessionMeta, type AgentSessionRef, sessionRefKey } from 'workbench-agent-runtime'
 import { pushBackOverlay } from '../lib/backOverlays'
+import { type RuntimeChoice, runtimeChoiceKey, runtimeChoices, runtimeChoiceTitle, type SelectableChoice } from '../lib/runtimeOptions'
 import { orderProjectsByLastRuntimeSession } from '../lib/runtimeSession'
-import type { AgentSessionRef } from 'workbench-agent-runtime'
 import { type RemoteProject, useAppStore } from '../state/appStore'
 import { AgentSheet, runtimeAgentLabelOf, selectableRuntimeAgents } from './AgentSheet'
-import { CheckIcon, ChevronDownIcon, CpuIcon } from './icons'
+import { CheckIcon, ChevronDownIcon, CpuIcon, LayersIcon, ShieldIcon } from './icons'
 import { ModelSheet, resolveModelLabel } from './ModelSheet'
+import { RuntimeOptionSheet } from './RuntimeOptionSheet'
 import { Sheet } from './Sheet'
 
 const SKELETON_CHIPS = 8
@@ -21,6 +23,12 @@ type ComposeSheetProps = {
   fixedProjectId?: string | null
   onClose: () => void
   onCreated: (ref: AgentSessionRef) => void
+}
+
+function choiceIcon(choice: RuntimeChoice) {
+  if (choice.kind === 'mode') return <ShieldIcon size={13} />
+  if (choice.kind === 'model') return <CpuIcon size={13} />
+  return <LayersIcon size={13} />
 }
 
 /** 新建会话表单：会话页与项目弹窗共用，保证两处行为一致（含项目长按看完整路径）。 */
@@ -42,6 +50,17 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
   const [sending, setSending] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
   const [agentOpen, setAgentOpen] = useState(false)
+  const [choiceKey, setChoiceKey] = useState<string | null>(null)
+  /** ACP 选型即备会话：默认值取电脑端会话声明（模式/模型/配置），发送时直接沿用。 */
+  const [prepared, setPrepared] = useState<{ ref: AgentSessionRef; session: AgentSessionMeta } | null>(null)
+  const [preparing, setPreparing] = useState(false)
+  const [prepareFailed, setPrepareFailed] = useState(false)
+  const preparedRef = useRef<AgentSessionRef | null>(null)
+  const preparedKeyRef = useRef<string | null>(null)
+  const preparingKeyRef = useRef<string | null>(null)
+  const handedOffRef = useRef(false)
+  const prepareSeqRef = useRef(0)
+  const mountedRef = useRef(false)
   const pickRef = useRef<HTMLDivElement | null>(null)
   const [pickFade, setPickFade] = useState({ top: false, bottom: false })
   const [pathHint, setPathHint] = useState<PathHint | null>(null)
@@ -71,6 +90,90 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
   // 记住的选择失效时回落：优先本机（保持旧行为），没有可用本机模型再落到第一个可用 ACP Agent。
   const composeAgentId = usableAgents.some((agent) => agent.agentId === selectedRuntimeAgentId) ? selectedRuntimeAgentId : usableAgents.some((agent) => agent.agentId === 'native') ? 'native' : (usableAgents[0]?.agentId ?? 'native')
   const agentReady = composeAgentId === 'native' ? !modelsLoaded || models.some((model) => model.enabled !== false) : usableAgents.some((agent) => agent.agentId === composeAgentId)
+
+  // 预建会话的最新元信息：优先订阅流，其次会话目录，最后建会话时的返回值。
+  const preparedSessionKey = prepared ? sessionRefKey(prepared.ref) : ''
+  const streamMeta = useAppStore((state) => (preparedSessionKey ? state.runtimeStreams[preparedSessionKey]?.snapshot?.session : undefined))
+  const storedMeta = useAppStore((state) => (preparedSessionKey ? state.runtimeSessions.find((item) => sessionRefKey(item.ref) === preparedSessionKey) : undefined))
+  const preparedMeta = streamMeta ?? storedMeta ?? prepared?.session ?? null
+  const { choices, readonlyModel } = useMemo(() => runtimeChoices(preparedMeta), [preparedMeta])
+  const activeChoice = choices.find((choice): choice is SelectableChoice => choice.kind !== 'toggle' && runtimeChoiceKey(choice) === choiceKey) ?? null
+
+  const discardPrepared = useCallback(() => {
+    const ref = preparedRef.current
+    const handedOff = handedOffRef.current
+    preparedRef.current = null
+    preparedKeyRef.current = null
+    handedOffRef.current = false
+    setPrepared(null)
+    setChoiceKey(null)
+    if (!ref || handedOff) return
+    void actions.closeRuntimeSession(ref)
+    void actions.archiveRuntimeSession(ref, true)
+  }, [actions])
+
+  // ACP 选型即备会话：与桌面同一套交互，模式/模型/配置在发送前就能改。
+  useEffect(() => {
+    if (!open) {
+      discardPrepared()
+      setPreparing(false)
+      setPrepareFailed(false)
+      return
+    }
+    if (!ready || !selectedProject || composeAgentId === 'native') {
+      discardPrepared()
+      setPreparing(false)
+      setPrepareFailed(false)
+      return
+    }
+    const key = `${selectedProject}:${composeAgentId}`
+    if (preparedKeyRef.current === key) return
+    // StrictMode 双挂载 / 依赖抖动时只留一路建会话请求。
+    if (preparingKeyRef.current === key) return
+    discardPrepared()
+    const seq = prepareSeqRef.current + 1
+    prepareSeqRef.current = seq
+    preparingKeyRef.current = key
+    setPreparing(true)
+    setPrepareFailed(false)
+
+    void actions
+      .createRuntimeSession(selectedProject, { agentId: composeAgentId })
+      .then((created) => {
+        if (!created) {
+          if (seq === prepareSeqRef.current && mountedRef.current) setPrepareFailed(true)
+          return
+        }
+        if (seq !== prepareSeqRef.current || !mountedRef.current) {
+          void actions.closeRuntimeSession(created.ref)
+          void actions.archiveRuntimeSession(created.ref, true)
+          return
+        }
+        preparedRef.current = created.ref
+        preparedKeyRef.current = key
+        setPrepared(created)
+        handedOffRef.current = false
+        void actions.openRuntimeSession(created.ref)
+      })
+      .finally(() => {
+        if (preparingKeyRef.current === key) preparingKeyRef.current = null
+        if (seq === prepareSeqRef.current && mountedRef.current) setPreparing(false)
+      })
+  }, [open, ready, selectedProject, composeAgentId, actions, discardPrepared])
+
+  // 卸载时清掉只为选型建出来的空会话；已交给会话页的不能归档。
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      const ref = preparedRef.current
+      preparedRef.current = null
+      preparedKeyRef.current = null
+      if (!ref || handedOffRef.current) return
+      void actions.closeRuntimeSession(ref)
+      void actions.archiveRuntimeSession(ref, true)
+    }
+  }, [actions])
 
   // 项目超出可视高度时给上下渐隐，提示还能继续滑动。
   useEffect(() => {
@@ -138,21 +241,43 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
     setComposeProject(project.id)
   }
 
+  const applyChoice = async (choice: SelectableChoice, value: string) => {
+    const ref = preparedRef.current
+    if (!ref) return
+    if (choice.kind === 'mode') await actions.setRuntimeMode(ref, value)
+    else if (choice.kind === 'model') {
+      if (choice.configId) await actions.setRuntimeConfigOption(ref, choice.configId, value)
+      else await actions.setRuntimeModel(ref, value)
+    } else await actions.setRuntimeConfigOption(ref, choice.id, value)
+  }
+
+  const toggleChoice = async (choice: Extract<RuntimeChoice, { kind: 'toggle' }>) => {
+    const ref = preparedRef.current
+    if (!ref) return
+    await actions.setRuntimeConfigOption(ref, choice.id, !choice.current)
+  }
+
   const submit = async () => {
     const projectId = selectedProject
     const prompt = composeText.trim()
-    if (!projectId || !prompt || !agentReady) return
+    if (!projectId || !prompt || !agentReady || preparing) return
     setSending(true)
     try {
-      // 统一会话：先建会话（目标 Agent 可带本机模型），再发送首条消息；两步都成功才关闭表单。
       actions.selectRuntimeAgent(composeAgentId)
-      const ref = await actions.createRuntimeSession(projectId, {
-        agentId: composeAgentId,
-        ...(composeAgentId === 'native' && selectedModelId ? { modelId: selectedModelId } : {}),
-      })
-      if (!ref) return
+      const preparedMatches = preparedRef.current && preparedKeyRef.current === `${projectId}:${composeAgentId}`
+      let ref = preparedMatches ? preparedRef.current : null
+      if (!ref) {
+        // 统一会话：先建会话（目标 Agent 可带本机模型），再发送首条消息；两步都成功才关闭表单。
+        const created = await actions.createRuntimeSession(projectId, {
+          agentId: composeAgentId,
+          ...(composeAgentId === 'native' && selectedModelId ? { modelId: selectedModelId } : {}),
+        })
+        if (!created) return
+        ref = created.ref
+      }
       const sent = await actions.sendRuntimePrompt(ref, prompt)
       if (sent) {
+        handedOffRef.current = true
         setComposeText('')
         onCreated(ref)
       }
@@ -234,7 +359,38 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
               <ChevronDownIcon size={12} />
             </button>
           ) : null}
-          <button type="button" className="btn btn-primary btn-block" disabled={sending || loadingProjects || !composeText.trim() || !selectedProject || !agentReady} onClick={() => void submit()}>
+          {composeAgentId !== 'native' && preparing ? (
+            <span className="sync-hint">
+              <span className="spin spin-sm" />
+              正在准备会话配置…
+            </span>
+          ) : null}
+          {composeAgentId !== 'native' && prepareFailed ? <span className="sync-hint">读取会话配置失败，发送时会再建一次会话。</span> : null}
+          {choices.length > 0 || readonlyModel ? (
+            <div className="composer-options">
+              {choices.map((choice) =>
+                choice.kind === 'toggle' ? (
+                  <button key={runtimeChoiceKey(choice)} type="button" className={`model-chip${choice.current ? ' is-on' : ''}`} aria-pressed={choice.current} onClick={() => void toggleChoice(choice)}>
+                    {choiceIcon(choice)}
+                    <span className="model-chip-label">{choice.label}</span>
+                  </button>
+                ) : (
+                  <button key={runtimeChoiceKey(choice)} type="button" className="model-chip" onClick={() => setChoiceKey(runtimeChoiceKey(choice))}>
+                    {choiceIcon(choice)}
+                    <span className="model-chip-label">{choice.label}</span>
+                    <ChevronDownIcon size={12} />
+                  </button>
+                ),
+              )}
+              {readonlyModel ? (
+                <span className="model-chip is-readonly" aria-label={`当前模型 ${readonlyModel}`}>
+                  <CpuIcon size={13} />
+                  <span className="model-chip-label">{`模型 · ${readonlyModel}`}</span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+          <button type="button" className="btn btn-primary btn-block" disabled={sending || preparing || loadingProjects || !composeText.trim() || !selectedProject || !agentReady} onClick={() => void submit()}>
             {sending ? (
               <>
                 <span className="spin spin-light" />
@@ -249,6 +405,17 @@ export function ComposeSheet({ open, fixedProjectId, onClose, onCreated }: Compo
 
       <AgentSheet open={agentOpen} selectedAgentId={composeAgentId} onClose={() => setAgentOpen(false)} onSelect={(agentId) => actions.selectRuntimeAgent(agentId)} />
       <ModelSheet open={modelOpen} onClose={() => setModelOpen(false)} />
+      <RuntimeOptionSheet
+        open={Boolean(activeChoice)}
+        title={activeChoice ? runtimeChoiceTitle(preparedMeta, activeChoice) : '选择'}
+        note="修改会立即写回电脑端会话，发送时沿用同一份配置。"
+        options={activeChoice ? activeChoice.options : []}
+        value={activeChoice ? activeChoice.current : ''}
+        onClose={() => setChoiceKey(null)}
+        onSelect={(value) => {
+          if (activeChoice) void applyChoice(activeChoice, value)
+        }}
+      />
 
       {pathHint
         ? createPortal(

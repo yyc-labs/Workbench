@@ -47,8 +47,19 @@ export function dispatchPreviewMouseGesture(message: Partial<PreviewMouseGesture
     altKey: Boolean(message.altKey),
   }
 
-  // A plain left click inside a guest becomes a host `pointerdown` so that
-  // outside-close listeners (context menu cards, popovers) react to it; the
-  // right-button sequence keeps its original types for the gesture navigator.
-  document.dispatchEvent(message.eventType === 'mousedown' && message.button === 0 ? new PointerEvent('pointerdown', eventInit) : new MouseEvent(message.eventType, eventInit))
+  // 左键序列（宿主按下后拖进访客的栏宽拖拽）还原成 pointer 事件：
+  // 宿主拖拽 hook 监听的是 window 的 pointermove/pointerup，只有 pointerdown
+  // 无法跨访客续拖。右键按住的序列始终保留 mouse 类型，交给手势识别器。
+  const rightHeld = (message.buttons & 2) !== 0
+  let pointerType: 'pointerdown' | 'pointermove' | 'pointerup' | null = null
+  if (message.eventType === 'mousedown' && message.button === 0) pointerType = 'pointerdown'
+  else if (message.eventType === 'mousemove' && !rightHeld && (message.buttons & 1) !== 0) pointerType = 'pointermove'
+  else if (message.eventType === 'mouseup' && !rightHeld && message.button === 0) pointerType = 'pointerup'
+
+  if (pointerType) {
+    document.dispatchEvent(new PointerEvent(pointerType, eventInit))
+    return
+  }
+
+  document.dispatchEvent(new MouseEvent(message.eventType, eventInit))
 }

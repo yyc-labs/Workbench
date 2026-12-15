@@ -51,7 +51,7 @@ function externalThreadOf(meta: AgentSessionMeta): LocalAgentThreadSummary {
     model: '',
     error: runtimeErrorOf(meta),
     contextTokens: null,
-    titleLocked: false,
+    titleLocked: meta.titleLocked === true,
     archivedAt: meta.state === 'archived' ? meta.updatedAt : null,
   }
 }
@@ -88,7 +88,18 @@ function toolDetailOf(message: AgentRuntimeMessage): string | undefined {
   return text || undefined
 }
 
+/** 归约只替换真正变化的那条消息对象：按对象身份缓存投影结果，未变化的正文段保持引用稳定，下游 memo 才生效。 */
+const localMessageCache = new WeakMap<AgentRuntimeMessage, LocalAgentMessage>()
+
 function toLocalMessage(message: AgentRuntimeMessage): LocalAgentMessage {
+  const cached = localMessageCache.get(message)
+  if (cached) return cached
+  const projected = buildLocalMessage(message)
+  localMessageCache.set(message, projected)
+  return projected
+}
+
+function buildLocalMessage(message: AgentRuntimeMessage): LocalAgentMessage {
   const base: LocalAgentMessage = {
     id: message.id,
     role: message.role,

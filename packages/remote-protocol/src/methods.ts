@@ -33,6 +33,7 @@ export const REMOTE_METHODS = [
   'agent.session.send',
   'agent.session.cancel',
   'agent.session.mode.set',
+  'agent.session.model.set',
   'agent.session.config.set',
   'agent.session.archive',
   'agent.session.rename',
@@ -216,6 +217,11 @@ export const agentSessionModeParamsSchema = z.strictObject({
   modeId: z.string().min(1).max(128),
 })
 
+export const agentSessionModelParamsSchema = z.strictObject({
+  session: runtimeSessionRefSchema,
+  modelId: z.string().min(1).max(256),
+})
+
 export const agentSessionConfigParamsSchema = z.strictObject({
   session: runtimeSessionRefSchema,
   optionId: z.string().min(1).max(128),
@@ -277,6 +283,7 @@ export const METHOD_PARAMS_SCHEMAS = {
   'agent.session.send': agentSessionSendParamsSchema,
   'agent.session.cancel': agentSessionParamsSchema,
   'agent.session.mode.set': agentSessionModeParamsSchema,
+  'agent.session.model.set': agentSessionModelParamsSchema,
   'agent.session.config.set': agentSessionConfigParamsSchema,
   'agent.session.archive': agentSessionArchiveParamsSchema,
   'agent.session.rename': agentSessionRenameParamsSchema,
@@ -323,6 +330,7 @@ export const METHOD_SCOPE: Record<RemoteMethod, RemoteScope | null> = {
   'agent.session.send': 'agent:send',
   'agent.session.cancel': 'agent:cancel',
   'agent.session.mode.set': 'agent:send',
+  'agent.session.model.set': 'agent:send',
   'agent.session.config.set': 'agent:send',
   'agent.session.archive': 'agent:send',
   'agent.session.rename': 'agent:send',
@@ -331,4 +339,16 @@ export const METHOD_SCOPE: Record<RemoteMethod, RemoteScope | null> = {
 }
 
 /** 变更类方法需要持久化幂等记录（§7.3）。订阅/退订/ack 是连接级状态，不改变电脑侧数据，幂等性由 replace 语义保证。 */
-export const MUTATING_METHODS: RemoteMethod[] = ['approval.respond', 'agent.session.create', 'agent.session.send', 'agent.session.cancel', 'agent.session.mode.set', 'agent.session.config.set', 'agent.session.archive', 'agent.session.rename', 'agent.session.queue.remove', 'agent.session.delivery.resolve']
+export const MUTATING_METHODS: RemoteMethod[] = [
+  'approval.respond',
+  'agent.session.create',
+  'agent.session.send',
+  'agent.session.cancel',
+  'agent.session.mode.set',
+  'agent.session.model.set',
+  'agent.session.config.set',
+  'agent.session.archive',
+  'agent.session.rename',
+  'agent.session.queue.remove',
+  'agent.session.delivery.resolve',
+]

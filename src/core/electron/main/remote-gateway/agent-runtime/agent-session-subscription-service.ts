@@ -134,10 +134,12 @@ export class AgentSessionSubscriptionService {
     }
     if (payload.kind === 'snapshot') {
       const key = sessionRefKey(payload.snapshot.session.ref)
+      // 先确认有订阅者再序列化整份快照：没有手机在看这个会话时不该为它付出 stringify 成本。
+      const targets = [...this.subscriptions].flatMap(([connectionId, entries]) => (entries.has(key) ? [connectionId] : []))
+      if (!targets.length) return
       const data = { sessionRef: payload.snapshot.session.ref, snapshot: payload.snapshot }
       if (JSON.stringify(data).length > EVENT_BUDGET) return
-      for (const [connectionId, entries] of this.subscriptions) {
-        if (!entries.has(key)) continue
+      for (const connectionId of targets) {
         const connection = manager.find(connectionId)
         if (connection) manager.sendTo(connection, 'agent.session-snapshot', data, 'transcript:read')
       }

@@ -7,12 +7,13 @@
  * - 登记文件保存整条进程链（包装层 + 后代）：Windows `.cmd` shim 在父进程被强杀时会先死，
  *   只登记直接子进程会让真正的 agent 进程在下次启动清扫时永远匹配不上。
  */
-import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
+import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { basename, delimiter, extname, join } from 'node:path'
+import { basename, delimiter, dirname, extname, join } from 'node:path'
 import { toWslPath } from '../../../../infrastructure/environment/wsl'
 import type { AgentRuntimeEnv } from '../../../../shared/agentRuntime/types'
+import { resolveGitBashPath } from '../git-bash'
 
 export interface AgentCommandSpec {
   command: string
@@ -78,7 +79,31 @@ export function resolveWindowsLaunch(command: string, args: string[], env: NodeJ
   return { command: resolved, args }
 }
 
-export function buildLaunchSpec(spec: AgentProcessSpec, baseEnv: NodeJS.ProcessEnv = process.env): LaunchSpec {
+export interface LaunchSpecDeps {
+  platform?: NodeJS.Platform
+  /** Git Bash 路径；显式传 null 关闭注入，缺省按本机探测（结果进程内缓存）。 */
+  gitBashPath?: string | null
+}
+
+/**
+ * 把 Git Bash 目录前置到 PATH：Agent 内部裸 `bash` 必须命中 Git Bash，
+ * 而不是 `C:\Windows\System32\bash.exe`（WSL 启动器，会冷启动整台虚拟机）。
+ */
+function prependGitBashToPath(env: Record<string, string>, gitBashPath: string | null): void {
+  if (!gitBashPath) return
+  const binDir = dirname(gitBashPath)
+  const existing = env.PATH ?? env.Path ?? ''
+  delete env.Path
+  const entries = existing.split(delimiter).filter(Boolean)
+  const present = entries.some((entry) => entry.trim().toLowerCase() === binDir.toLowerCase())
+  env.PATH = (present ? entries : [binDir, ...entries]).join(delimiter)
+  // Claude Code 系 CLI 认这个变量；CodeBuddy 等其他 CLI 至少能通过 SHELL 看到可用的 bash。
+  if (!env.CLAUDE_CODE_GIT_BASH_PATH) env.CLAUDE_CODE_GIT_BASH_PATH = gitBashPath
+  if (!env.SHELL) env.SHELL = gitBashPath
+}
+
+export function buildLaunchSpec(spec: AgentProcessSpec, baseEnv: NodeJS.ProcessEnv = process.env, deps: LaunchSpecDeps = {}): LaunchSpec {
+  const platform = deps.platform ?? process.platform
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(baseEnv)) {
     if (typeof value === 'string') env[key] = value
@@ -91,7 +116,8 @@ export function buildLaunchSpec(spec: AgentProcessSpec, baseEnv: NodeJS.ProcessE
       env,
     }
   }
-  const launch = resolveWindowsLaunch(spec.command.command, spec.command.args, env)
+  if (platform === 'win32') prependGitBashToPath(env, deps.gitBashPath !== undefined ? deps.gitBashPath : resolveGitBashPath())
+  const launch = resolveWindowsLaunch(spec.command.command, spec.command.args, env, platform)
   return { command: launch.command, args: launch.args, cwd: spec.cwd, env, ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) }
 }
 

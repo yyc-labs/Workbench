@@ -4,8 +4,8 @@
  * 按 AgentConnectionKey（含 configFingerprint）复用进程；并发 getOrConnect 去重；
  * 空闲 TTL 回收；连接裁剪不删除会话历史，只结束进程。
  */
-import type { AgentConnectionKey, AgentConnectionStatus } from '../../../../shared/agentRuntime/types'
 import { deriveConnectionId, normalizeConnectionKey } from '../../../../shared/agentRuntime/sessionKeys'
+import type { AgentConnectionKey, AgentConnectionStatus } from '../../../../shared/agentRuntime/types'
 
 export interface ManagedConnection {
   readonly connectionId: string
@@ -22,6 +22,13 @@ export interface AgentConnectionStoreOptions {
   schedule?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   cancelSchedule?: (handle: ReturnType<typeof setTimeout>) => void
   onConnectionStatus?: (connection: ManagedConnection, status: AgentConnectionStatus) => void
+}
+
+export interface AgentConnectionSnapshot {
+  connectionId: string
+  key: AgentConnectionKey
+  status: AgentConnectionStatus
+  lastUsedAt: number
 }
 
 interface StoreEntry {
@@ -64,6 +71,16 @@ export class AgentConnectionStore {
 
   list(): ManagedConnection[] {
     return [...this.entries.values()].map((entry) => entry.connection)
+  }
+
+  /** 设置页连接列表：只读快照，关闭仍走 close()。 */
+  listSnapshots(): AgentConnectionSnapshot[] {
+    return [...this.entries.entries()].map(([connectionId, entry]) => ({
+      connectionId,
+      key: entry.key,
+      status: entry.connection.status,
+      lastUsedAt: entry.lastUsedAt,
+    }))
   }
 
   /** 连接活动时调用，重置空闲计时；会话运行期间必须持续 touch。 */

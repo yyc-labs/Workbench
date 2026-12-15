@@ -359,6 +359,11 @@ export interface AgentCapabilitySnapshot {
     terminal: boolean
     browser: boolean
   }
+  // 来自 initialize 的 agentCapabilities.mcpCapabilities：能否消费 HTTP / SSE MCP Server
+  mcp: {
+    http: boolean
+    sse: boolean
+  }
 }
 
 /** Workbench 能向 Agent 提供什么 —— 按真实实现对 Agent 如实声明 */
@@ -563,6 +568,7 @@ export interface AgentSessionRepository {
 
 - 按 `AgentConnectionKey` 启动子进程，`stdio` 承载 JSON-RPC；`stderr` 单独保留尾部，用于诊断启动失败。
 - 运行环境显式使用项目环境：Windows 项目直接 spawn；WSL 项目经 `wsl.exe -d <distro>` 启动，`cwd` 做路径互译。禁止默认后端猜测。
+- Windows 子进程的 `PATH` 会把 Git for Windows 的 `bin` 目录前置（并补 `CLAUDE_CODE_GIT_BASH_PATH` / `SHELL`）：系统 PATH 里 `C:\Windows\System32\bash.exe` 是 WSL 启动器，Agent 内部裸 `bash` 一旦命中它会冷启动整台虚拟机和整机卡顿。探测逻辑与 Host Terminal 共用 `agent-runtime/git-bash.ts`。
 - 进程启动参数来自 Adapter 声明，例如：
 
 ```json
@@ -599,8 +605,8 @@ export interface AgentConnection {
 }
 ```
 
-- 同一 `AgentConnectionKey`（含 `configFingerprint`）复用连接；会话并发由调度器与连接共同约束（§6.3），默认每连接 1 个执行中会话。
-- 空闲 TTL 回收（默认 30 分钟，可配置）：打开/选中 Agent 时先预热连接；发送、取消与收到 Agent 通知都会 `touch` 续期，长轮次按心跳续期，避免正在跑的 Turn 被误杀。退出/崩溃只把连接标为 `disconnected / failed`，不推进会话生命周期，活动 Turn 保留运行快照（§6.2）。
+- 同一 `AgentConnectionKey`（含 `configFingerprint`）复用连接；会话并发由调度器与连接共同约束（§6.3）：ACP 每连接并发会话数取设置值（默认 4），native 仍按 1 串行交给本地 Agent 自己的 run 队列。
+- 空闲 TTL 回收（默认 30 分钟，可配置）：打开已有会话、发送、取消与收到 Agent 通知都会 `touch` 续期；新对话只选 Agent 不建立连接，首条消息才拉起进程（元信息复用见 §6.3）。长轮次按心跳续期，避免正在跑的 Turn 被误杀。退出/崩溃只把连接标为 `disconnected / failed`，不推进会话生命周期，活动 Turn 保留运行快照（§6.2）。
 - 热路径不做二次探测：`backendFor` 直接连接，连接失败后才探测并区分「不支持 ACP」；避免为了探测再起一个进程做 initialize 握手。
 - 空闲回收后再次发送会重新拿 backend 并 `session/load` 恢复会话，不会向已关闭的连接发 prompt。
 - 连接崩溃重启后，支持 `history.load` 的 Agent 走 `session/load`；否则用事件日志重建，并在 UI 标注「历史来自本地记录」。
@@ -690,7 +696,7 @@ Zed 先把 wire 通知归一成 `InboundSessionUpdate`（`crates/agent_servers/s
 
 ### 6.3 队列与操作幂等
 
-- **并发**：每个会话同时最多一个执行中 Turn（严格串行）；每个连接同时运行的会话数由 Adapter 声明（`concurrency.sessions`，默认 1），未声明按 1 处理。
+- **并发**：每个会话同时最多一个执行中 Turn（严格串行）；每个连接同时运行的会话数由 Adapter 声明（`concurrency.sessions`），ACP 由设置项「并发会话数」给出（1–12，默认 4，派发前实时读取），未声明按 1 处理。超出上限的会话按最早入队公平排队，不抢占运行中的 Turn。
 - **调度**：会话内 FIFO；跨会话按「最早入队 Turn」公平调度，运行中的 Turn 不被抢占。
 - **持久化**：排队项独立写 `queue.jsonl`（含 `operationId / messageRef / attachments / enqueuedAt / state`），不进事件日志；重启后 `queued` 项继续排队，`sending`（已交给 Agent 但未收到确认）项一律标成 `delivery-unknown`，由用户选择重发或丢弃，**禁止重启后自动重复发送**。
 - **operationId**：发送、插话、取消、审批应答、队列撤回都携带 `operationId`；同一 id 重复提交返回上次结果，不重复派发；取消用 `operationId` 精确定位 Turn，过期操作返回 `no-op`，不误伤新 Turn。
@@ -698,7 +704,7 @@ Zed 先把 wire 通知归一成 `InboundSessionUpdate`（`crates/agent_servers/s
 - **撤回**：只能撤回 `queued` 项；`running` 项只能走 `cancel`，且 `cancel` 与「新的权限请求」竞争时以协议返回顺序为准（场景见 §9.4）。
 - **用户消息**：ACP 实时 prompt 不会回显 `user_message_chunk`（该通知主要出现在回放），宿主在派发 Turn 时把用户输入写成 `user` 消息事件（含附件/文件/上下文备注）；运行中收到的 `user_message_chunk` 只是同一 prompt 的回显，直接丢弃避免重复。刷新、重开与远程都以宿主记录为准。
 - **排队展示**：`sending` 是正在执行的当前 Turn，不计入「排队」数量；队列只列 `queued` 与 `delivery-unknown`，并带排队正文预览（`text`），不在 UI 里暴露内部 `operationId`。桌面输入框上方的排队面板与 native 项目队列共用同一组件，不在对话流里单独画排队卡。
-- **模式偏好**：`setMode` 成功后按 `agentId` 写入 `preferences.json`；新建 ACP 会话时若偏好模式仍在 `availableModes` 里就自动套用。桌面与手机共享同一份偏好，新建会话默认沿用上次选择。
+- **模式偏好**：`setMode` 成功后按 `agentId` 写入 `preferences.json`；新建 ACP 会话时若偏好模式仍在 `availableModes` 里就自动套用。桌面与手机共享同一份偏好，新建会话默认沿用上次选择。桌面新对话在输入区改模式/模型时直接写这份偏好（`agent-runtime:set-preference`），不建会话、不连进程。
 - **空闲首发**：发送前先探测进程内是否真有执行中的 Turn（`activeOperationId` / 调度器）；空闲（含重开后重放出的过期 `running`）直接派发，不先广播 `queued` 再改成 `sending`，避免首发消息闪一下「排队中」。
 
 ### 6.4 事件存储与持久化协议
@@ -722,9 +728,16 @@ Zed 的做法是：**本地只持久化 `ThreadMetadata`（标题、会话 id、
 - `sessions/session-meta-store.ts` 实际写 `meta.json`：流式期间按 ref 防抖 400ms，轮次结束 / 创建 / 归档等稳定态立即落盘；dispose 前统一 flush。
 - 启动时扫描全部 `meta.json` 恢复 ACP 会话目录，`listSessions` 与内存实时态、`history.list` 元信息按 `updatedAt` 合并；重启后不会出现「列表为空」。
 - 打开会话仍优先 `session/load`（Agent 可用且支持时）；连接失败 / 不支持 / 项目路径失效时回落到「meta.json + events.jsonl」本地回放，快照标 `authority: 'local'`，遗留 `running` 轮次按 `interrupted` 收尾。
-- `history.list` 拿到的会话在拉取时就写一份 `meta.json`：即使从未打开过，重启后也能在列表里看到。
+- `history.list` 只并入内存目录，供显式请求方（手机 `includeRemote`）当次查看；不再为外部发现的历史写 `meta.json`，桌面列表只展示本机已存元信息的会话。
 - **load 回放不重复落盘**：`session/load` 期间 Agent 回放的历史通知先由连接层捕获，不直接进事件流；Session Manager 只有在本地事件日志为空（首次从 Agent 侧导入正文）时才把它们落成事件重建，本地已有历史时直接丢弃——否则 `append` 合并会把已有消息再追加一遍（实机可复现文字翻倍）。
+- **晚到的历史回放（2026-12-15）**：CodeBuddy 会先回 `session/load` 响应、再按 `codebuddy.ai/historyReplay = start/end` 流式回放整段历史，连接层捕获不到。Adapter 按这对边界缓存回放通知：本地已有正文时整段丢弃，本地为空时才落盘导入；事件日志重放时同样跳过「本地已有历史」之后的回放块（修复旧日志里已经写入的重复片段）。start 之后迟迟没有 end（进程异常）或回放期间开始了新轮次时，按兜底时限结束回放，后续通知回到常规路径。
+- **会话身份收敛（2026-12-15）**：重启 / 连接重建后，同一会话可能被重新推导出新的 `connectionId`，调用方（持久化 meta、手机）手里的旧 ref 会让内存查记录落空并抛 `Unknown agent session`。`sendPrompt` / `cancel` / 排队撤回与丢弃 / 归档改名等动作先精确匹配 ref，再按 `agentId + projectId + sessionId` 认领内存会话；`session/load` 成功后把持久化目录的旧 key 迁到实际 ref，`listSessions` 按 thread 身份去重，渲染层 `upsertSessionMeta` 同样收敛，列表不会出现新旧两条。
 - 升级前只有 `events.jsonl`、没有 `meta.json` 的 ACP 会话：启动扫描时按首条事件的 `sessionRef` 回填最小元数据，旧会话同样重新出现在列表，打开后回放出真实标题与正文。
+- **桌面不自动拉取 Agent 侧会话（2026-12-15）**：打开已有 ACP 会话不拉 `session/list`，会话列表完全来自本机已持久化的 `meta.json`，进页即可渲染，不依赖 ACP 可用性。手机端仍可用 `includeRemote` 显式拉取当次查看，打开的会话会正常落元数据。
+- **新对话不预连 Agent（2026-12-15）**：选中 ACP Agent 不再 `warm` 连接、也不再提前 `session/new`。输入区的模式/模型清单取最近一次会话落下的 `availableModes/availableModels/configOptions`（Agent 列表的 `cachedSession`），当前值取该 Agent 的持久化偏好；在草稿里切换只写 `preferences.json`（`agent-runtime:set-preference`），不碰进程。首条消息发送时才 `session/new`，并在服务端统一套用偏好。没有历史会话或清单为空时不渲染这些控件，等首轮建会话后再出现。
+- **`session/list` 归属过滤**：Agent 报告的会话若带 `cwd`，只有落在本连接根下（Windows 路径与 WSL 路径各用一份根比较）才收录，其余按跨项目条目丢弃；未带 `cwd` 的条目保留（老 Agent 只回 id/title）。
+- **会话级 cwd**：`session/new` 可使用调用方给出的 `cwd` 与 `additionalDirectories`；`session/load`、`resume`、`fork` 沿用会话自己的 cwd（load 响应回传 cwd 时以其为准），重启后从 `meta.json` 的 `cwd` 恢复，缺省仍是项目根。
+- **标题锁 UI**：`titleLocked` 投影到会话列表与头部（锁图标 + 「已由你手动命名」提示）；改名入口始终可用——Agent 未声明 `title` 能力时走纯本地改名，同样写锁。
 
 事件记录统一封成：
 
@@ -751,6 +764,7 @@ export interface AgentStoredEvent {
 5. **子会话**：独立目录，`meta.json` 写 `parent: AgentSessionRef`；父会话事件日志另存 `subagent-updated` 关联。
 6. **压缩与清理**：事件超过阈值（默认 20k 条或 50MB）时生成 `snapshot.json`（`snapshotSeq` + 归约快照），删除 `snapshotSeq` 之前的日志段，只保留「最新快照 + 尾部」。全局磁盘预算（默认 512MB）按「已归档、最久未用」顺序回收；活动会话与未完成 Turn 永不回收。手机缓存回收不影响桌面权威数据。
 7. **schemaVersion 迁移**：旧事件「能读就迁移、不能读保留原文并标注」，不静默丢弃。
+8. **快照广播合并**：`event` 帧照常逐条实时发布；IPC / 远程的 `snapshot` 与 `session-meta` 按会话合并到一个窗口（默认 120ms）只发最新一份。流式期间每个 chunk 都推整份快照会把主进程的结构化克隆和渲染层重渲染拖垮，实时性由事件帧保证，快照只做补齐与兜底。
 
 ### 6.5 回放与去重
 
@@ -805,7 +819,7 @@ export interface AgentStoredEvent {
 | `elicitation/create` | 表单 / URL 提问卡 | 只支持能渲染的字段；必填项不支持时返回参数错误，可选项从表单剔除 |
 | MCP Server 转发 | **进行中**（2026-12-14 修正，另一 agent 先落基础版）：读取 user / project 作用域配置，注入 `session/new` / `session/load` 的 `mcpServers`；未配置时传空数组 | 只转发当前项目 / 会话允许的 Server；凭据独立存储，不进命令参数、事件日志或通信面板；配置变更的生效方式随实现定稿 |
 | `authenticate` / auth methods | 终端或浏览器登录流程 | 登录状态独立于会话；失败可重试，不在后台静默重试 |
-| `session/set_mode`、`set_config_option` | 会话元信息 + UI 控件 | 能力 `modes` / `configOptions`，切换对后续动作生效；`set_mode` 的可用性同时认 initialize 声明与 `session/new` / `session/load` 返回的模式清单（真实 Agent 常只给后者），当前模式从 `currentModeId` 读取 |
+| `session/set_mode`、`set_config_option` | 会话元信息 + UI 控件 | 能力 `modes` / `configOptions`，切换对后续动作生效；`set_mode` 的可用性同时认 initialize 声明与 `session/new` / `session/load` 返回的模式清单（真实 Agent 常只给后者），`set_config_option` 只认 initialize 声明的 `configOptions`；`config_option_update` 仅表示 Agent 会广播当前档位（如 Qoder CN），未声明能力时不渲染可切换控件，当前模式从 `currentModeId` 读取 |
 | 会话建立前到达的通知 | 缓冲后回放 | 连接按 sessionId 缓冲 `session/update`，`session/new` / `load` 结束后回放；SessionManager 若尚无记录先登记空记录，避免 `Unknown agent session` 未捕获 rejection |
 
 **MCP Server 配置与转发（2026-12-14 定稿，本地存储）**：
@@ -817,6 +831,7 @@ export interface AgentStoredEvent {
 - **进程归属**：ACP 模式下 MCP Server 由 Agent 按传入配置自行拉起，Workbench 不管理其子进程。
 - **host `mcp/servers`**：先按官方 schema 核对方法名与语义再决定去留；核对前不写进能力广告（G0 教训）。
 - **手机端**：不提供 MCP 配置与展示；远程事件已脱敏。
+- **内置浏览器 MCP（应用自有 Server）**：Agent 声明 `mcpCapabilities.http` 且内置浏览器已开启时，`session/new` / `session/load` 额外注入 `workbench-browser`（HTTP 形态，loopback + 每会话 Bearer token）。工具即本机 Agent 的 `browser_*` 工具，执行仍走浏览器服务与统一审批；token 绑定 `{ projectId, projectPath, tab scope }`，跨会话互不串 tab。Agent 未声明 http 或浏览器关闭时不注入，保持原空数组语义。
 
 ### 8.2 安全威胁模型
 
@@ -878,10 +893,37 @@ export interface AgentSessionHandle {
 | `native` | 自有 worker | 固定能力：send / steer / cancel / load / subagents / permission | 包装现有 `LocalAgentService`，映射 run/thread 到统一会话；不改存储与 ReAct 循环 |
 | `acp-qodercn` | 默认 v1；v2 协商路径同时实现，是否启用由实测结果决定 | `initialize` 响应 + 我方策略 | 完整实现 ACP 调用路径；`qodercn --acp` 的版本与子 Agent 支持按实测结果写入能力快照 |
 | `acp-codebuddy` | 默认 v1；v2 协商路径同时实现，是否启用由实测结果决定 | `initialize` 响应 + 我方策略 | 同上；不具备的能力由能力快照门控，不影响 Adapter 交付 |
+| `acp-custom` | v1（v2 由配置显式开启） | `initialize` 响应 + 我方策略 | 设置页追加任意 ACP CLI（对齐 Zed `agent_servers`）；id 稳定、command/args/env 可改；内置 Agent 不能被覆盖 |
 | `transcript` | 文件 JSONL | list / history / subscribe，其余 false | 现有 `cli-transcript` 包装；明确声明只读，不伪装可交互 |
 | `acp-claude` / `acp-codex` | 视官方适配器 | `initialize` 响应 + 我方策略 | 有 ACP 走 ACP；没有则继续走 transcript，同一会话模型下只是能力不同 |
 
 外部 Agent 的能力差异是 Adapter 的职责，不是交付范围的变量：本次交付要求所有 Adapter 的调用路径、错误语义、能力快照与降级行为都完整实现，只有「该 Agent 实际支持什么」由实测决定。
+
+### 9.2.1 用户自定义 ACP Agent
+
+设置 → Agent → ACP 支持追加任意 ACP CLI。数据存在 `userData/agent_servers.json`（Zed `agent_servers` 同形），设置页只是这个文件的编辑器：
+
+```json
+{
+  "agent_servers": {
+    "Qoder CLI CN": {
+      "id": "qoder-cli-cn",
+      "type": "custom",
+      "command": "~\\AppData\\Local\\nvm\\v25.8.2\\qodercli.cmd",
+      "args": ["--acp"],
+      "default_config_options": { "mode": "auto" }
+    }
+  }
+}
+```
+
+- 文件是唯一事实来源：设置页保存走 `AGENT_RUNTIME_CUSTOM_AGENTS_SAVE` 整文件重写；用户直接手改后，主进程监听目录并热重载（invalid JSON / 半截保存时保留上一份可用配置），再广播 `AGENT_RUNTIME_AGENTS_CHANGED` 让各窗口刷新列表。
+- 重写时保留手写的未知顶层键与条目字段（`cli_default_open_behavior`、`favorite_config_option_values`、`default_config_options.model` 等），只覆盖 `id` / `type` / `command` / `args` / `env` / `default_config_options.mode` / `enableV2` / `disabled`。
+- `id` 是会话 ref / 连接键的稳定标识：文件里缺省时按名称派生，写入后固定；`native` / `transcript` / `qodercn` / `codebuddy` 为保留 id，配置不能覆盖；`label`（map key）改名只影响展示，不迁移历史会话。
+- `command` 支持 PATH 名（按 `PATHEXT` 解析 `codebuddy` → `codebuddy.cmd`）、绝对路径与 `~/` / `~\` 用户目录；探测与真实启动共用同一套 Windows `.cmd` / WSL 启动逻辑，命令必须在对应项目环境里存在。
+- `defaultModeId` 只在 Agent 声明了该模式、且用户没有自己的模式偏好时套用。
+- 描述符读取文件缓存：新增 / 停用 / 删除无需重启；`command` / `args` / `env` / `enableV2` 变化会关闭旧连接（连接指纹变化），只改 `label` / 默认模式则原地更新。
+- 导入支持 Zed `agent_servers`、`{ "acpAgents": [...] }` 与裸数组三种格式；旧版 `config.agentRuntime.acpAgents` 只在文件首次创建时迁移一次。
 
 | Agent 实际情况 | Workbench 行为 |
 | --- | --- |
@@ -960,7 +1002,7 @@ export interface AgentProbeResult {
 | `agent.threads.rename` / `archive` | 统一到 session 方法 |
 | 新增 `agent.session.load` | 手机打开旧会话时按能力触发 load；不支持则读本地事件记录 |
 | 新增 `agent.agents.list` | 手机新建会话前选择目标 Agent（native / ACP 可用性） |
-| 新增 `agent.session.mode.set` / `agent.session.config.set` | 能力支持时下发；不支持时手机隐藏入口 |
+| 新增 `agent.session.mode.set` / `agent.session.model.set` / `agent.session.config.set` | 能力支持时下发；不支持时手机隐藏入口。默认值取同一份 `preferences.json`；手机新建会话仍先建会话再拿清单，桌面新对话改为复用缓存清单（见 §6.3） |
 | 新增 `agent.session.ack` | 手机上报最后应用的 `seq`，作为断线补发起点（§11.4） |
 
 ### 11.2 事件合并
@@ -1212,3 +1254,10 @@ export interface SessionEventEnvelope {
 | v1.10 | 2026-12-14 | ACP 会话改名对齐协议：能力位改读 `sessionCapabilities.title`（兼容早期 `rename`），新增 `session/set_title` 与 Adapter rename 通道，消费 `session_info_update`；用户改名写 `titleLocked`，防止被 Agent 自动标题与列表刷新覆盖 |
 | v1.11 | 2026-12-14 | MCP 一期范围定稿（本地存储）：配置只存 `userData`（user 全局 + project 按 projectId），不读仓库文件；凭据走 `secret-store`；`session/new` / `session/load` 同源注入；project 覆盖同名 user；配置变更仅对新会话生效。二期：仓库级配置与信任闸、变更重建连接、完整管理台；host `mcp/servers` 待官方 schema 核对 |
 | v1.12 | 2026-12-14 | ACP 稳定性与工作台一致性：Turn 无响应收尾兜底（`turnPhaseOf`：活动相位后再遇 idle 即 `end_turn`；取消 5s 本地结算）；`session/load` 回放捕获、仅本地无历史时落盘（修复重开正文翻倍）；远程新增 `agent.session-meta` 状态级广播；ACP 会话页与本机 Agent 对齐（右栏文件/Shell/浏览器、正文点文件聚焦、小铅笔内联改名） |
+| v1.13 | 2026-12-15 | ACP 多对话能力补齐：每连接并发会话数接通设置（1–12，默认 4，派发前实时生效）；桌面打开/切换 Agent 自动拉 `session/list` 并落 `meta.json`；列表按 `cwd` 过滤跨项目条目；会话级 `cwd` 与 `additionalDirectories` 接通（load/resume/fork 沿用，重启从 meta 恢复）；`titleLocked` 投影到会话头部与列表 |
+| v1.14 | 2026-12-15 | 会话恢复修复：识别 CodeBuddy `codebuddy.ai/historyReplay` start/end 的晚到历史回放并按边界缓存/丢弃/导入，事件日志重放时跳过已写入的重复回放块；重启或连接重建导致 `connectionId` 漂移时，发送/取消/排队等动作按 thread 身份认领会话，持久化目录与列表（含渲染层）收敛到实际 ref，不再抛 `Unknown agent session` |
+| v1.16 | 2026-12-15 | ACP Agent 可配置：设置页追加任意 ACP CLI（对齐 Zed `agent_servers`，支持 default mode 与 JSON 导入）；配置存 `config.agentRuntime.acpAgents`，描述符实时读取、按连接指纹热更新；内置 Agent 固定不可覆盖，删除 Agent 保留本地历史 |
+| v1.15 | 2026-12-15 | 配置项与会话目录口径修正：`session/set_config_option` 只认 initialize 声明的 `configOptions`，`config_option_update` 仅作只读广播（Qoder CN 不支持切换，UI 不再渲染可切换控件，避免 `Agent does not support session/set_config_option`）；桌面不再自动拉 `session/list`、外部发现的会话不再落 `meta.json`，列表只展示本机已存元信息的会话，进页即可渲染 |
+| v1.17 | 2026-12-15 | ACP 输入与工具补齐：`session/prompt` 补附件文件/目录路径提示（之前 `files` 被整体丢弃）；解析 `promptCapabilities.image`，显式不支持时不再盲发 image block；新增内置浏览器 MCP（HTTP + 每会话 token），在 Agent 声明 `mcpCapabilities.http` 时注入 `session/new` / `session/load`，拖入的浏览器 tab 可直接由 `browser_*` 工具操作 |
+| v1.18 | 2026-12-15 | 自定义 ACP Agent 改为文件存储：`userData/agent_servers.json`（Zed `agent_servers` 同形，支持 `~`/`~\`、裸命令与 `.cmd`）成为唯一事实来源，主进程监听手改并热重载、广播 `AGENT_RUNTIME_AGENTS_CHANGED`；设置页读写该文件并保留未知字段，旧 `config.agentRuntime.acpAgents` 只迁移一次 |
+| v1.19 | 2026-12-15 | 新对话不再预连 Agent：选中 ACP Agent 不预热连接、不提前 `session/new`；输入区模式/模型清单复用最近会话落下的 `cachedSession`，初值取 `preferences.json`，草稿内切换只写偏好（`agent-runtime:set-preference`），首条消息发送时才建会话并套用偏好 |

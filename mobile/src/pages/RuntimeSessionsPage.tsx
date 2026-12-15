@@ -97,8 +97,8 @@ export function RuntimeSessionsPage() {
   const ready = status.status === 'ready'
 
   useEffect(() => {
-    // 进会话页就把所有分页拉完：只取第一页时，超过 50 条的旧会话会一直看不到。
-    if (ready) void actions.loadRuntimeSessions({ all: true })
+    // 本地已有当前电脑的目录就直接用；没有（或电脑重启过）才整份拉一次。
+    if (ready) void actions.ensureRuntimeSessions()
   }, [ready, actions])
 
   const ordered = useMemo(() => orderRuntimeSessions(sessions.filter((session) => session.state !== 'archived' && runtimeSessionActionable(session))), [sessions])

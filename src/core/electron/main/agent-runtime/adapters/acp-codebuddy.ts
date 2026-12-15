@@ -24,6 +24,15 @@ function codeBuddyTurnPhaseOf(update: Record<string, unknown>): { phase: 'active
   return { phase: phase === 'idle' ? 'idle' : 'active', ...(turnKey ? { turnKey } : {}) }
 }
 
+/**
+ * CodeBuddy 的 session/load 会先回响应、再按 `codebuddy.ai/historyReplay` 的 start/end
+ * 流式回放整段历史；这些通知晚于响应到达，连接层捕获不到，需要在 Adapter 里按回放处理。
+ */
+function codeBuddyHistoryReplayOf(update: Record<string, unknown>): 'start' | 'end' | null {
+  const marker = asRecord(update._meta)?.['codebuddy.ai/historyReplay']
+  return marker === 'start' || marker === 'end' ? marker : null
+}
+
 export const CODEBUDDY_ACP_DESCRIPTOR: AgentAdapterDescriptor = {
   agentId: 'codebuddy',
   label: 'CodeBuddy',
@@ -32,6 +41,7 @@ export const CODEBUDDY_ACP_DESCRIPTOR: AgentAdapterDescriptor = {
   args: ['--acp'],
   enableV2: false,
   turnPhaseOf: codeBuddyTurnPhaseOf,
+  historyReplayOf: codeBuddyHistoryReplayOf,
 }
 
 export function createCodeBuddyAdapter(options: Omit<AcpAgentAdapterOptions, 'descriptor'>): AcpAgentAdapter {

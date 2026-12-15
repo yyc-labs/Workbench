@@ -90,6 +90,20 @@ export class SqliteStore implements LocalStore {
     await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${declaration}`)
   }
 
+  async getMeta(key: string): Promise<string | null> {
+    const result = await this.conn().query('SELECT value FROM meta WHERE key = ?', [key])
+    const raw = (result.values?.[0] as { value?: unknown } | undefined)?.value
+    return typeof raw === 'string' ? raw : null
+  }
+
+  async setMeta(key: string, value: string): Promise<void> {
+    await this.conn().run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', [key, value])
+  }
+
+  async deleteMeta(key: string): Promise<void> {
+    await this.conn().run('DELETE FROM meta WHERE key = ?', [key])
+  }
+
   async replaceProjects(projects: CachedProject[]): Promise<void> {
     const db = this.conn()
     await db.execute('BEGIN;')

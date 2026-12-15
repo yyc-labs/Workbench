@@ -19,6 +19,8 @@ import type {
   AgentNativeSignal,
   AgentRuntimeAgentInfo,
   AgentRuntimeBroadcast,
+  AgentRuntimeCachedSessionSchema,
+  AgentRuntimeConnectionInfo,
   AgentRuntimeDebugEntry,
   AgentRuntimeDebugQuery,
   AgentRuntimeDebugSnapshot,
@@ -26,8 +28,8 @@ import type {
   AgentRuntimeListQuery,
   AgentRuntimeSessionList,
 } from '../../../shared/agentRuntime/runtimeApi'
-import { sessionRefKey } from '../../../shared/agentRuntime/sessionKeys'
-import type { AgentAuthResult, AgentCapabilityDraft, AgentConnectionKey, AgentElicitationRequest, AgentPermissionRequest, AgentPromptInput, AgentRuntimeEnv, AgentRuntimeEvent, AgentSessionMeta, AgentSessionRef, AgentSessionSummary, AgentThreadSnapshot } from '../../../shared/agentRuntime/types'
+import { sessionRefKey, sessionRefsEqual, sha256Hex } from '../../../shared/agentRuntime/sessionKeys'
+import type { AgentAuthResult, AgentCapabilityDraft, AgentCapabilitySnapshot, AgentConnectionKey, AgentElicitationRequest, AgentPermissionRequest, AgentPromptInput, AgentRuntimeEnv, AgentRuntimeEvent, AgentSessionMeta, AgentSessionRef, AgentSessionSummary, AgentThreadSnapshot } from '../../../shared/agentRuntime/types'
 import { classifyAgentCommand } from '../../../shared/localAgent/commandPolicy'
 import type { LocalAgentCommandRule } from '../../../shared/localAgent/commandRules'
 import type {
@@ -49,10 +51,11 @@ import { resolveProjectShellTarget } from '../host-path'
 import { AcpAgentAdapter } from './adapters/acp/acp-adapter'
 import { CODEBUDDY_ACP_DESCRIPTOR } from './adapters/acp-codebuddy'
 import { QODERCN_ACP_DESCRIPTOR } from './adapters/acp-qodercn'
-import type { AgentAdapterDescriptor } from './adapters/adapter'
+import { type AgentAdapterDescriptor, buildConfigFingerprint } from './adapters/adapter'
 import { NativeAgentAdapter, type NativeAgentSource } from './adapters/native/native-adapter'
 import { TranscriptAgentAdapter, type TranscriptSource } from './adapters/transcript/transcript-adapter'
 import { HostBackupStore } from './backup/host-backup-store'
+import type { BrowserMcpHttpServerEntry, BrowserMcpServer } from './browser-mcp/server'
 import { restoreHostBackup } from './backup/restore-host-backup'
 import type { AcpTransport } from './connection/acp/acp-connection'
 import { AgentProcessManager } from './connection/process-manager'
@@ -66,15 +69,24 @@ import { type HostPermissionDecision, HostPermissionService } from './host/permi
 import { HostTerminalService, type TerminalSpawner } from './host/terminal'
 import { buildWslProcessGroupKillArgs, resolveTerminalLaunch, type TerminalShellTarget } from './host/terminal-shell'
 import { AgentRuntimePreferencesStore } from './preferences'
+import { stripReplayedHistory } from './sessions/history-replay'
 import { SessionQueueStore } from './sessions/queue-store'
 import { AgentSessionManager } from './sessions/session-manager'
 import { SessionMetaStore } from './sessions/session-meta-store'
 import { createEmptyThread, replayThread } from './sessions/thread-projection'
 
+/** 内置 ACP Agent：固定存在，用户自定义配置只能追加，不能覆盖或移除。 */
+export const DEFAULT_ACP_DESCRIPTORS: readonly AgentAdapterDescriptor[] = [QODERCN_ACP_DESCRIPTOR, CODEBUDDY_ACP_DESCRIPTOR]
+
 /** 单个 Repository 一次列表最多扫描多少条会话：覆盖长历史，同时避免异常游标无限翻页。 */
 const MAX_REPOSITORY_SCAN = 5000
+
+/** 浏览器 MCP 会话条目缓存上限：超出后淘汰最早签发的 token。 */
+const MAX_BROWSER_MCP_ENTRIES = 500
 /** Repository 目录缓存时长：覆盖手机端一轮自动翻页，避免每页都全量扫盘。 */
 const REPOSITORY_SCAN_CACHE_MS = 15_000
+/** 快照/元信息广播合并窗口：保持流式跟手，同时把整份快照的克隆频率压到个位数/秒。 */
+const DEFAULT_BROADCAST_COALESCE_MS = 120
 
 export interface AgentRuntimeHostApprovalInput {
   operation: 'fs-read' | 'fs-write' | 'terminal'
@@ -115,20 +127,26 @@ export interface AgentRuntimeServiceOptions {
   }
   openUrl?: (url: string) => Promise<void> | void
   mcpServers?: () => readonly McpServerConfig[]
-  /** ACP 描述符，默认 Qoder CN + CodeBuddy */
-  acpDescriptors?: AgentAdapterDescriptor[]
+  /** 内置浏览器 MCP：ACP Agent 声明 http MCP 时，为会话注入 browser_* 工具。 */
+  browserMcp?: BrowserMcpServer
+  /** ACP 描述符，默认 Qoder CN + CodeBuddy；传函数时每次操作实时读取（自定义配置改动无需重启） */
+  acpDescriptors?: AgentAdapterDescriptor[] | (() => AgentAdapterDescriptor[])
   capabilityPolicies?: Record<string, AgentCapabilityDraft>
   processManagerOptions?: ConstructorParameters<typeof AgentProcessManager>[0]
   /** ACP 子进程登记目录（孤儿清扫用）；缺省 `<eventsRootDir>/../processes` */
   pidDir?: string
   /** 事件落盘批间隔（测试可设 0 立即发布），默认 50ms。 */
   eventFlushIntervalMs?: number
+  /** 快照 / 元信息广播的合并窗口，默认 120ms；0 表示逐事件立即广播（测试用）。 */
+  broadcastCoalesceMs?: number
   /** 队列落盘防抖间隔，默认 150ms。 */
   queueDebounceMs?: number
   /** Agent 偏好文件（当前记每个 Agent 上次选择的模式）；缺省 `<eventsRootDir>/../preferences.json`。 */
   preferencesPath?: string
   /** 测试注入：用脚本化传输替换真实 ACP 进程。 */
   acpTransportFactory?: (descriptor: AgentAdapterDescriptor, key: AgentConnectionKey) => AcpTransport
+  /** ACP 每连接并发会话数；缺省 1，接线后由设置实时读取。 */
+  acpSessionConcurrency?: () => number
 }
 
 interface PendingElicitation {
@@ -166,10 +184,17 @@ export class AgentRuntimeService {
   private readonly repositoryScanCache = new Map<string, { at: number; items: AgentSessionMeta[] }>()
   /** 启动恢复（队列 + 孤儿进程）完成前不允许发送或拉起进程。 */
   private readonly ready: Promise<void>
+  /** 快照/元信息广播的合并窗口：流式期间每个 chunk 推整份快照会拖住主进程与渲染层。 */
+  private readonly broadcastCoalesceMs: number
+  /** 每个会话最多保留一份待发快照 + 一份待发元信息，窗口到期统一发。 */
+  private readonly pendingBroadcasts = new Map<string, { timer: ReturnType<typeof setTimeout> | null; meta?: AgentSessionMeta; snapshot?: AgentThreadSnapshot }>()
+  /** 浏览器 MCP 注入配置：按会话缓存，session/load 与断线重连复用同一个 token。 */
+  private readonly browserMcpEntries = new Map<string, BrowserMcpHttpServerEntry>()
 
   constructor(options: AgentRuntimeServiceOptions) {
     this.options = options
     this.now = options.now ?? (() => Date.now())
+    this.broadcastCoalesceMs = Math.max(0, Math.floor(options.broadcastCoalesceMs ?? DEFAULT_BROADCAST_COALESCE_MS))
     this.store = new SessionEventStore({
       rootDir: options.eventsRootDir,
       bus: this.bus,
@@ -194,12 +219,12 @@ export class AgentRuntimeService {
       bus: this.bus,
       now: this.now,
       queueStore: this.queueStore,
-      onSnapshotChange: (snapshot) => options.emit({ kind: 'snapshot', snapshot }),
+      onSnapshotChange: (snapshot) => this.queueSessionBroadcast(snapshot.session.ref, { snapshot }),
       onSessionMetaChange: (meta) => {
         // 流式期间防抖；轮次结束 / 归档等稳定态立即落盘，重启后列表不缺会话。
         const settled = meta.turn.status !== 'running' && meta.turn.status !== 'waiting-approval'
         this.persistSessionMeta(meta, { immediate: settled })
-        options.emit({ kind: 'session-meta', meta })
+        this.queueSessionBroadcast(meta.ref, { meta })
       },
     })
     this.terminal = new HostTerminalService({
@@ -291,33 +316,81 @@ export class AgentRuntimeService {
       pidDir: options.pidDir ?? join(options.eventsRootDir, '..', 'processes'),
     })
     this.processManager = processManager
-    for (const descriptor of options.acpDescriptors ?? [QODERCN_ACP_DESCRIPTOR, CODEBUDDY_ACP_DESCRIPTOR]) {
-      const policy = options.capabilityPolicies?.[descriptor.agentId]
-      const adapter = new AcpAgentAdapter({
-        descriptor,
-        processManager,
-        sessionManager: this.manager,
-        hostAdvertisement: this.hostServices.advertisement(),
-        capabilityPolicy: policy ? normalizeCapabilities(policy, conservativeCapabilities('acp')) : undefined,
-        ...(options.acpTransportFactory ? { transportFactory: (key: AgentConnectionKey) => options.acpTransportFactory!(descriptor, key) } : {}),
-        host: {
-          handleRequest: (method, params) => this.hostServices.handleRequest(method, params),
-          requestPermission: (request) => this.hostServices.requestPermission(request),
-          // 危险动作的 allow-always 在进审批卡之前就过滤掉（D2）。
-          filterPermissionOptions: (request) => this.hostServices.visibleOptions(request),
-          requestElicitation: (request) => this.requestElicitation(request),
-        },
-        // 断线 / 失败：该连接下的会话「始终允许」与挂起审批全部作废，重连后旧审批不可用。
-        onConnectionLost: (info) => {
-          for (const meta of this.manager.listSessions()) {
-            if (meta.ref.connectionId === info.connectionId) this.releaseSessionApprovals(meta.ref)
-          }
-        },
-        now: this.now,
-      })
-      this.acpAdapters.set(descriptor.agentId, adapter)
-    }
+    this.syncAcpAdapters()
     this.ready = this.restoreRuntime()
+  }
+
+  /** 当前描述符：数组（测试）或实时读取函数（自定义 Agent 配置改动即时生效）。 */
+  private resolveAcpDescriptors(): readonly AgentAdapterDescriptor[] {
+    const source = this.options.acpDescriptors
+    if (typeof source === 'function') return source()
+    return source ?? DEFAULT_ACP_DESCRIPTORS
+  }
+
+  private createAcpAdapter(descriptor: AgentAdapterDescriptor): AcpAgentAdapter {
+    const options = this.options
+    const policy = options.capabilityPolicies?.[descriptor.agentId]
+    return new AcpAgentAdapter({
+      descriptor,
+      processManager: this.processManager,
+      sessionManager: this.manager,
+      hostAdvertisement: this.hostServices.advertisement(),
+      capabilityPolicy: policy ? normalizeCapabilities(policy, conservativeCapabilities('acp')) : undefined,
+      ...(options.acpSessionConcurrency ? { sessionConcurrency: options.acpSessionConcurrency } : {}),
+      ...(options.acpTransportFactory ? { transportFactory: (key: AgentConnectionKey) => options.acpTransportFactory!(descriptor, key) } : {}),
+      host: {
+        handleRequest: (method, params) => this.hostServices.handleRequest(method, params),
+        requestPermission: (request) => this.hostServices.requestPermission(request),
+        // 危险动作的 allow-always 在进审批卡之前就过滤掉（D2）。
+        filterPermissionOptions: (request) => this.hostServices.visibleOptions(request),
+        requestElicitation: (request) => this.requestElicitation(request),
+      },
+      // 断线 / 失败：该连接下的会话「始终允许」与挂起审批全部作废，重连后旧审批不可用。
+      onConnectionLost: (info) => {
+        for (const meta of this.manager.listSessions()) {
+          if (meta.ref.connectionId === info.connectionId) this.releaseSessionApprovals(meta.ref)
+        }
+      },
+      now: this.now,
+    })
+  }
+
+  /**
+   * 对齐描述符与运行中的 Adapter：
+   * - 新增：建 Adapter；
+   * - command / args / env / v2 变化：关掉旧连接后重建（连接指纹变了，旧会话下次发送会自动重连）；
+   * - 只改 label / 默认模式：原地更新描述符，不动进程；
+   * - 配置里删掉或被禁用：关闭连接，历史会话仍按本地记录展示。
+   */
+  private syncAcpAdapters(): void {
+    const nextIds = new Set<string>()
+    for (const descriptor of this.resolveAcpDescriptors()) {
+      nextIds.add(descriptor.agentId)
+      const existing = this.acpAdapters.get(descriptor.agentId)
+      if (existing) {
+        if (buildConfigFingerprint(existing.descriptor) === buildConfigFingerprint(descriptor)) {
+          existing.descriptor = descriptor
+          continue
+        }
+        this.acpAdapters.delete(descriptor.agentId)
+        void existing.close('agent descriptor changed').catch(() => undefined)
+        this.releaseAgentApprovals(descriptor.agentId)
+      }
+      this.acpAdapters.set(descriptor.agentId, this.createAcpAdapter(descriptor))
+    }
+    for (const [agentId, adapter] of this.acpAdapters) {
+      if (nextIds.has(agentId)) continue
+      this.acpAdapters.delete(agentId)
+      void adapter.close('agent removed from config').catch(() => undefined)
+      this.releaseAgentApprovals(agentId)
+    }
+  }
+
+  /** Agent 被移除或配置变更：该 Agent 下所有会话的「始终允许」与挂起审批失效。 */
+  private releaseAgentApprovals(agentId: string): void {
+    for (const meta of this.manager.listSessions()) {
+      if (meta.ref.agentId === agentId) this.releaseSessionApprovals(meta.ref)
+    }
   }
 
   /** 启动恢复：先清扫上次遗留的 ACP 进程树，再恢复偏好与各会话队列（queued 继续排队）。 */
@@ -349,10 +422,62 @@ export class AgentRuntimeService {
     return this.ready
   }
 
+  /**
+   * 会话级广播合并：快照 / 元信息在窗口内只保留最新一份，窗口到期统一发出。
+   * 事件帧本身已实时广播，渲染层靠事件保持流式；这里只压掉「每个 chunk 一整份快照」
+   * 的重复结构化克隆，避免长会话下主进程与渲染层被整份快照拖慢。
+   */
+  private queueSessionBroadcast(ref: AgentSessionRef, update: { meta?: AgentSessionMeta; snapshot?: AgentThreadSnapshot }): void {
+    // 轮次运行/等待审批期间，正文与队列都靠实时事件帧同步；此时每 120ms 再整份克隆一遍长会话
+    // 只会拖慢主进程与渲染层，故只发轻量元信息，完整快照留到轮次收尾（状态落定）再补发一次。
+    const turnStatus = update.snapshot?.session.turn.status ?? update.meta?.turn.status
+    const live = turnStatus === 'running' || turnStatus === 'waiting-approval'
+    const snapshot = live ? undefined : update.snapshot
+    if (this.broadcastCoalesceMs === 0) {
+      if (update.meta) this.options.emit({ kind: 'session-meta', meta: update.meta })
+      if (snapshot) this.options.emit({ kind: 'snapshot', snapshot })
+      return
+    }
+    const key = sessionRefKey(ref)
+    const entry = this.pendingBroadcasts.get(key) ?? { timer: null }
+    if (update.meta) entry.meta = update.meta
+    // 运行/等待期不缓存整份快照：既省克隆，也避免一份旧的待发快照把实时事件归约结果盖回旧状态。
+    if (live) entry.snapshot = undefined
+    else if (update.snapshot) entry.snapshot = update.snapshot
+    if (!entry.meta && !entry.snapshot) {
+      this.pendingBroadcasts.delete(key)
+      return
+    }
+    this.pendingBroadcasts.set(key, entry)
+    if (entry.timer) return
+    entry.timer = setTimeout(() => {
+      entry.timer = null
+      this.pendingBroadcasts.delete(key)
+      if (entry.meta) this.options.emit({ kind: 'session-meta', meta: entry.meta })
+      if (entry.snapshot) this.options.emit({ kind: 'snapshot', snapshot: entry.snapshot })
+    }, this.broadcastCoalesceMs)
+    entry.timer.unref?.()
+  }
+
+  private flushPendingBroadcasts(): void {
+    for (const [key, entry] of this.pendingBroadcasts) {
+      if (entry.timer) clearTimeout(entry.timer)
+      this.pendingBroadcasts.delete(key)
+      if (entry.meta) this.options.emit({ kind: 'session-meta', meta: entry.meta })
+      if (entry.snapshot) this.options.emit({ kind: 'snapshot', snapshot: entry.snapshot })
+    }
+  }
+
   // ── 探测与列表 ──────────────────────────────────────────────
+
+  /** 自定义 Agent 文件被手改：立即按新描述符增删/重建 Adapter，列表探测由调用方强制刷新。 */
+  refreshAcpAdapters(): void {
+    this.syncAcpAdapters()
+  }
 
   async listAgents(force = false): Promise<AgentRuntimeAgentInfo[]> {
     await this.ensureReady()
+    this.syncAcpAdapters()
     // 探测内部会真实拉起进程做 initialize 握手：并行执行，避免多个 Agent 串行累加。
     const acpInfos = await Promise.all(
       [...this.acpAdapters.values()].map(async (adapter): Promise<AgentRuntimeAgentInfo> => {
@@ -360,6 +485,9 @@ export class AgentRuntimeService {
         const policyDraft = this.options.capabilityPolicies?.[adapter.agentId]
         const policy = policyDraft ? normalizeCapabilities(policyDraft, conservativeCapabilities('acp')) : null
         const base = probe.capabilities ?? conservativeCapabilities('acp')
+        const cachedSession = this.cachedSessionSchemaFor(adapter.agentId)
+        const preferredMode = this.preferences.modeFor(adapter.agentId)
+        const preferredModel = this.preferences.modelFor(adapter.agentId)
         return {
           agentId: adapter.agentId,
           label: adapter.descriptor.label,
@@ -371,6 +499,9 @@ export class AgentRuntimeService {
           capabilities: policy ? intersectCapabilities(base, policy) : base,
           ...(probe.authMethods?.length ? { authMethods: probe.authMethods } : {}),
           errorCode: probe.errorCode,
+          ...(cachedSession ? { cachedSession } : {}),
+          ...(preferredMode ? { preferredMode } : {}),
+          ...(preferredModel ? { preferredModel } : {}),
         }
       }),
     )
@@ -378,6 +509,30 @@ export class AgentRuntimeService {
     if (this.nativeAdapter) infos.push({ agentId: this.nativeAdapter.agentId, label: 'Local Agent', protocol: 'native', available: true, acp: false, protocolVersions: [], capabilities: conservativeCapabilities('native') })
     if (this.transcriptAdapter) infos.push({ agentId: this.transcriptAdapter.agentId, label: 'CLI Transcript', protocol: 'transcript', available: true, acp: false, protocolVersions: [], capabilities: conservativeCapabilities('transcript') })
     return infos
+  }
+
+  /**
+   * 最新一条会话缓存下来的模式/模型/配置清单：新对话先复用，避免为了渲染控件提前建会话。
+   * 只看内存实时态、重启恢复与远程目录；都没有就返回 null（控件等首次发送后再出现）。
+   */
+  private cachedSessionSchemaFor(agentId: string): AgentRuntimeCachedSessionSchema | null {
+    let latest: AgentSessionMeta | undefined
+    const consider = (meta: AgentSessionMeta) => {
+      if (meta.ref.agentId !== agentId) return
+      if (!latest || meta.updatedAt > latest.updatedAt) latest = meta
+    }
+    for (const meta of this.manager.listSessions()) consider(meta)
+    for (const meta of this.persistedMetas.values()) consider(meta)
+    for (const meta of this.remoteMetas.values()) consider(meta)
+    if (!latest) return null
+    const cached: AgentRuntimeCachedSessionSchema = {
+      availableModes: latest.availableModes ?? [],
+      availableModels: latest.availableModels ?? [],
+      ...(latest.configOptions?.length ? { configOptions: latest.configOptions } : {}),
+      ...(latest.mode ? { mode: latest.mode } : {}),
+      ...(latest.model ? { model: latest.model } : {}),
+    }
+    return cached.availableModes.length || cached.availableModels.length || cached.configOptions?.length ? cached : null
   }
 
   /** 三源合并列表：内存实时态优先，Repository 补历史；分页按 updatedAt 倒序。 */
@@ -409,11 +564,18 @@ export class AgentRuntimeService {
       .filter((meta) => excludedProtocols.size === 0 || !excludedProtocols.has(meta.capabilities.protocol))
       .filter((meta) => normalized.projectId === undefined || meta.ref.projectId === normalized.projectId)
       .filter((meta) => !normalized.state?.length || normalized.state.includes(meta.state))
-      .sort((left, right) => right.updatedAt - left.updatedAt)
+    // 同一会话只保留一条：连接重建后 connectionId 会变，磁盘上的旧 meta 可能带着旧 ref 再次被扫入。
+    const byThread = new Map<string, AgentSessionMeta>()
+    for (const meta of filtered) {
+      const identity = `${meta.ref.agentId}\u0000${meta.ref.projectId ?? ''}\u0000${meta.ref.sessionId}`
+      const existing = byThread.get(identity)
+      if (!existing || meta.updatedAt > existing.updatedAt) byThread.set(identity, meta)
+    }
+    const deduped = [...byThread.values()].sort((left, right) => right.updatedAt - left.updatedAt)
     const offset = parseCursor(normalized.cursor)
-    const items = filtered.slice(offset, offset + normalized.limit)
+    const items = deduped.slice(offset, offset + normalized.limit)
     const next = offset + items.length
-    return { items, nextCursor: next < filtered.length ? String(next) : undefined }
+    return { items, nextCursor: next < deduped.length ? String(next) : undefined }
   }
 
   /** 翻完各 Repository 的所有页（带短期缓存），保证超过单页上限的历史会话也能进入目录。 */
@@ -444,6 +606,8 @@ export class AgentRuntimeService {
   /** ACP Agent 侧会话列表（history.list）：需要项目上下文才能建立连接。 */
   async listRemoteSessions(agentId: string, projectId: string | null): Promise<AgentSessionMeta[]> {
     const backend = await this.acpBackendForProject(agentId, projectId)
+    // 未声明 session/list 的 Agent（CodeBuddy）直接视为没有外部会话，不把 unsupported 抛给 UI。
+    if (!backend.capabilities.history.list) return []
     const summaries: AgentSessionSummary[] = backend.listSessionSummaries ? await backend.listSessionSummaries() : backend.listSessions ? (await backend.listSessions()).map((ref) => ({ ref })) : []
     const metas = summaries.map(({ ref, title, updatedAt, cwd }) => {
       const described = this.manager.describeSession(ref, backend, title)
@@ -454,9 +618,9 @@ export class AgentRuntimeService {
       return { ...meta, ...(updatedAt ? { updatedAt } : {}), ...(cwd ? { cwd } : {}) }
     })
     for (const meta of metas) {
+      // 只并入内存目录供显式拉取方（如手机 includeRemote）使用；不落 meta.json：
+      // 桌面列表只展示本机已存元信息的会话，外部发现的历史不进本机目录。
       this.remoteMetas.set(sessionRefKey(meta.ref), meta)
-      // history.list 得到的会话先落一份元数据：即使没打开过，重启后也能看到。
-      this.persistSessionMeta(meta, { immediate: true })
     }
     return metas
   }
@@ -465,6 +629,7 @@ export class AgentRuntimeService {
 
   async getSnapshot(ref: AgentSessionRef): Promise<AgentThreadSnapshot | null> {
     await this.ensureReady()
+    this.syncAcpAdapters()
     const live = this.manager.getSnapshot(ref)
     if (live) return live
     const repository = this.repositoryFor(ref)
@@ -496,9 +661,15 @@ export class AgentRuntimeService {
 
   async loadSession(ref: AgentSessionRef, options: { title?: string } = {}): Promise<AgentThreadSnapshot> {
     await this.ensureReady()
+    this.syncAcpAdapters()
     if (this.acpAdapters.has(ref.agentId)) {
       const backend = await this.acpBackendFor(ref)
-      return this.manager.loadSession(backend, ref.sessionId, options)
+      // 重启后会话内存记录已丢：用持久化 meta 里的会话 cwd 重建，避免把会话重新挂回项目根。
+      const persistedCwd = this.persistedMetas.get(sessionRefKey(ref))?.cwd
+      const mcpServers = await this.browserMcpServersFor(sessionRefKey(ref), ref.projectId, backend.capabilities)
+      const snapshot = await this.manager.loadSession(backend, ref.sessionId, { ...options, ...(persistedCwd ? { cwd: persistedCwd } : {}), ...(mcpServers ? { mcpServers } : {}) })
+      this.adoptLoadedRef(ref, snapshot.session)
+      return snapshot
     }
     if (this.nativeAdapter && ref.agentId === this.nativeAdapter.agentId) {
       const backend = this.nativeBackendFor(ref)
@@ -510,36 +681,109 @@ export class AgentRuntimeService {
     return snapshot
   }
 
+  /**
+   * ACP 会话的浏览器 MCP 注入：仅当 Agent 声明 mcpCapabilities.http、会话属于某个项目、
+   * 且内置浏览器已开启时发放配置。同一会话复用缓存条目，session/load 与断线重连不会换 token，
+   * 浏览器 tab 的归属 scope 也因此保持稳定。
+   */
+  private async browserMcpServersFor(key: string, projectId: string | null, capabilities: AgentCapabilitySnapshot): Promise<unknown[] | null> {
+    const bridge = this.options.browserMcp
+    if (!bridge || capabilities.protocol !== 'acp' || capabilities.mcp?.http !== true || !projectId) return null
+    const cached = this.browserMcpEntries.get(key)
+    if (cached) return [cached]
+    const projectPath = this.options.getProjectPath(projectId)
+    if (!projectPath) return null
+    // 会话 key 含 NUL 分隔符，不能直接进 tab scope（会被下载目录等路径拼接用到）。
+    const entry = await bridge.issue({ projectId, projectPath, scopeId: `acp-${sha256Hex(key).slice(0, 24)}` })
+    if (!entry) return null
+    this.cacheBrowserMcpEntry(key, entry)
+    return [entry]
+  }
+
+  private cacheBrowserMcpEntry(key: string, entry: BrowserMcpHttpServerEntry): void {
+    while (this.browserMcpEntries.size >= MAX_BROWSER_MCP_ENTRIES) {
+      const oldest = this.browserMcpEntries.keys().next().value
+      if (oldest === undefined) break
+      this.browserMcpEntries.delete(oldest)
+    }
+    this.browserMcpEntries.set(key, entry)
+  }
+
+  private rebindBrowserMcpEntry(from: string, to: string): void {
+    const entry = this.browserMcpEntries.get(from)
+    if (!entry) return
+    this.browserMcpEntries.delete(from)
+    this.cacheBrowserMcpEntry(to, entry)
+  }
+
+  /**
+   * 连接重建后同一个会话可能被重新推导出新的 connectionId：把持久化 / 远端目录里的旧 key
+   * 迁到实际 ref 上，列表不会同时留着新旧两条，重启后再按旧 key 发消息也不会 Unknown。
+   */
+  private adoptLoadedRef(requested: AgentSessionRef, live: AgentSessionMeta): void {
+    if (live.capabilities?.protocol !== 'acp') return
+    let oldKey: string
+    let newKey: string
+    try {
+      oldKey = sessionRefKey(requested)
+      newKey = sessionRefKey(live.ref)
+    } catch {
+      return
+    }
+    if (oldKey === newKey) return
+    this.persistedMetas.delete(oldKey)
+    this.remoteMetas.delete(oldKey)
+    this.persistSessionMeta(live, { immediate: true })
+    this.options.emit({ kind: 'session-meta', meta: live })
+  }
+
   // ── 会话动作 ──────────────────────────────────────────────
 
-  async createSession(input: { agentId: string; projectId: string | null; title?: string; cwd?: string; modelId?: string }): Promise<AgentThreadSnapshot> {
+  async createSession(input: { agentId: string; projectId: string | null; title?: string; cwd?: string; additionalDirectories?: string[]; modelId?: string }): Promise<AgentThreadSnapshot> {
     if (this.nativeAdapter && input.agentId === this.nativeAdapter.agentId) {
       const path = input.cwd ?? this.requireProjectPath(input.projectId)
       const backend = this.nativeAdapter.backendFor(input.projectId ?? '', path)
       return this.manager.createSession(backend, { title: input.title, cwd: path, ...(input.modelId ? { modelId: input.modelId } : {}) }, input.title)
     }
     const backend = await this.acpBackendForProject(input.agentId, input.projectId)
-    const snapshot = await this.manager.createSession(backend, { title: input.title, cwd: this.requireProjectPath(input.projectId), ...(input.modelId ? { modelId: input.modelId } : {}) }, input.title)
-    // 新会话沿用该 Agent 上次选择的模式；模式不在当前清单里就保持 Agent 默认。
+    // 会话可以带自己的工作目录；缺省仍是项目根。additionalDirectories 原样进 session/new。
+    const cwd = input.cwd ?? this.requireProjectPath(input.projectId)
+    // 新会话还没有 sessionId：先用临时 key 发放 MCP 配置，建会话后迁移到正式 key。
+    const pendingKey = `pending:${randomUUID()}`
+    const mcpServers = await this.browserMcpServersFor(pendingKey, input.projectId, backend.capabilities)
+    const snapshot = await this.manager.createSession(backend, { title: input.title, cwd, ...(input.additionalDirectories?.length ? { additionalDirectories: input.additionalDirectories } : {}), ...(input.modelId ? { modelId: input.modelId } : {}), ...(mcpServers ? { mcpServers } : {}) }, input.title)
+    this.rebindBrowserMcpEntry(pendingKey, sessionRefKey(snapshot.session.ref))
+    // 新会话沿用该 Agent 上次选择的模式/模型；不在当前清单里就保持 Agent 默认。
     await this.applyPreferredMode(snapshot.session.ref, snapshot.session)
+    await this.applyPreferredModel(snapshot.session.ref, this.manager.getSnapshot(snapshot.session.ref)?.session ?? snapshot.session)
     return this.manager.getSnapshot(snapshot.session.ref) ?? snapshot
   }
 
   /** 新建 ACP 会话后套用偏好模式：失败只回落到 Agent 默认，不阻塞会话创建。 */
   private async applyPreferredMode(ref: AgentSessionRef, session: AgentSessionMeta): Promise<void> {
-    const preferred = this.preferences.modeFor(ref.agentId)
+    // 用户偏好优先；自定义 Agent 没被用过时套用配置里的默认模式。
+    const preferred = this.preferences.modeFor(ref.agentId) ?? this.acpAdapters.get(ref.agentId)?.descriptor.defaultModeId
     if (!preferred || preferred === session.mode) return
     if (!session.availableModes?.some((mode) => mode.id === preferred)) return
     if (!this.manager.getBackend(ref)?.setMode) return
     await this.manager.setMode(ref, preferred).catch(() => undefined)
   }
 
+  /** 新建 ACP 会话后套用偏好模型：Agent 没声明模型清单或偏好已失效时保持默认。 */
+  private async applyPreferredModel(ref: AgentSessionRef, session: AgentSessionMeta): Promise<void> {
+    const preferred = this.preferences.modelFor(ref.agentId)
+    if (!preferred || preferred === session.model) return
+    if (!session.availableModels?.some((model) => model.id === preferred)) return
+    if (!this.manager.getBackend(ref)?.setModel) return
+    await this.manager.setModel(ref, preferred).catch(() => undefined)
+  }
+
   async sendPrompt(ref: AgentSessionRef, input: AgentPromptInput) {
     try {
       await this.ensureReady()
-      await this.ensureRecord(ref)
-      await this.ensureLiveBackend(ref)
-      return await this.manager.sendPrompt(ref, input)
+      const live = await this.ensureRecord(ref)
+      await this.ensureLiveBackend(live)
+      return await this.manager.sendPrompt(live, input)
     } catch (error) {
       // 发送失败（含连接已断）：本轮不可能再收到审批结论，先作废该会话的挂起审批再抛出。
       this.releaseSessionApprovals(ref)
@@ -547,9 +791,63 @@ export class AgentRuntimeService {
     }
   }
 
+  /** 设置页：列出运行中的 ACP 进程，附上该连接的会话统计。 */
+  async listConnections(): Promise<AgentRuntimeConnectionInfo[]> {
+    await this.ensureReady()
+    this.syncAcpAdapters()
+    // 会话统计要覆盖重启后恢复的元数据：只数内存实时态会让空闲连接显示 0 个会话。
+    const counts = new Map<string, { sessions: number; runningSessions: number }>()
+    const seen = new Set<string>()
+    const collect = (metas: Iterable<AgentSessionMeta>) => {
+      for (const meta of metas) {
+        const key = sessionRefKey(meta.ref)
+        if (seen.has(key)) continue
+        seen.add(key)
+        const connectionId = meta.ref.connectionId
+        const entry = counts.get(connectionId) ?? { sessions: 0, runningSessions: 0 }
+        entry.sessions += 1
+        if (meta.turn.status === 'running' || meta.turn.status === 'waiting-approval') entry.runningSessions += 1
+        counts.set(connectionId, entry)
+      }
+    }
+    collect(this.manager.listSessions())
+    collect(this.persistedMetas.values())
+    collect(this.remoteMetas.values())
+    const infos: AgentRuntimeConnectionInfo[] = []
+    for (const adapter of this.acpAdapters.values()) {
+      for (const connection of adapter.listConnections()) {
+        const entry = counts.get(connection.connectionId)
+        infos.push({
+          connectionId: connection.connectionId,
+          agentId: adapter.agentId,
+          agentLabel: adapter.descriptor.label,
+          projectId: connection.key.projectId,
+          cwd: connection.key.cwd,
+          status: connection.status,
+          lastUsedAt: connection.lastUsedAt,
+          sessions: entry?.sessions ?? 0,
+          runningSessions: entry?.runningSessions ?? 0,
+        })
+      }
+    }
+    infos.sort((left, right) => right.lastUsedAt - left.lastUsedAt)
+    return infos
+  }
+
+  /** 手动结束连接：等同空闲回收，只结束进程；下次发送会重连并 load 会话。 */
+  async stopConnection(connectionId: string): Promise<boolean> {
+    await this.ensureReady()
+    this.syncAcpAdapters()
+    for (const adapter of this.acpAdapters.values()) {
+      if (await adapter.stopConnection(connectionId)) return true
+    }
+    return false
+  }
+
   /** 预热连接：打开/选中 ACP Agent 时先建立进程与 initialize，首发不用再等冷启动。 */
   async warmConnection(agentId: string, projectId: string | null): Promise<boolean> {
     await this.ensureReady()
+    this.syncAcpAdapters()
     if (!this.acpAdapters.has(agentId)) return false
     try {
       await this.acpBackendForProject(agentId, projectId)
@@ -565,19 +863,23 @@ export class AgentRuntimeService {
    * backend 变了就重新 load 会话，避免向已关闭的连接发 prompt。
    */
   private async ensureLiveBackend(ref: AgentSessionRef): Promise<void> {
+    this.syncAcpAdapters()
     if (!this.acpAdapters.has(ref.agentId)) return
     const backend = await this.acpBackendFor(ref)
-    if (this.manager.getBackend(ref) !== backend) await this.manager.loadSession(backend, ref.sessionId)
+    if (this.manager.getBackend(ref) !== backend) {
+      const mcpServers = await this.browserMcpServersFor(sessionRefKey(ref), ref.projectId, backend.capabilities)
+      await this.manager.loadSession(backend, ref.sessionId, mcpServers ? { mcpServers } : {})
+    }
   }
 
   async cancel(ref: AgentSessionRef): Promise<void> {
     await this.ensureReady()
-    await this.ensureRecord(ref)
+    const live = await this.ensureRecord(ref)
     try {
-      await this.manager.cancel(ref)
+      await this.manager.cancel(live)
     } finally {
       // 取消后挂起审批与「始终允许」立即作废：审批卡自动收起，重试也不再沿用旧的 remembered。
-      this.releaseSessionApprovals(ref)
+      this.releaseSessionApprovals(live)
     }
   }
 
@@ -615,19 +917,19 @@ export class AgentRuntimeService {
 
   async removeQueued(ref: AgentSessionRef, operationId: string): Promise<boolean> {
     await this.ensureReady()
-    await this.ensureRecord(ref)
-    if (await this.manager.removeQueued(ref, operationId)) return true
-    const source = this.nativeSourceFor(ref)
-    if (source?.removeQueued && ref.projectId) return (await source.removeQueued(ref.projectId, operationId)).ok
+    const live = await this.ensureRecord(ref)
+    if (await this.manager.removeQueued(live, operationId)) return true
+    const source = this.nativeSourceFor(live)
+    if (source?.removeQueued && live.projectId) return (await source.removeQueued(live.projectId, operationId)).ok
     return false
   }
 
   async promoteQueued(ref: AgentSessionRef, operationId: string): Promise<boolean> {
     await this.ensureReady()
-    await this.ensureRecord(ref)
-    if (await this.manager.promoteQueued(ref, operationId)) return true
-    const source = this.nativeSourceFor(ref)
-    if (source?.promoteQueued && ref.projectId) return (await source.promoteQueued(ref.projectId, operationId)).ok
+    const live = await this.ensureRecord(ref)
+    if (await this.manager.promoteQueued(live, operationId)) return true
+    const source = this.nativeSourceFor(live)
+    if (source?.promoteQueued && live.projectId) return (await source.promoteQueued(live.projectId, operationId)).ok
     return false
   }
 
@@ -718,59 +1020,70 @@ export class AgentRuntimeService {
 
   async resolveDeliveryUnknown(ref: AgentSessionRef, operationId: string): Promise<void> {
     await this.ensureReady()
-    await this.ensureRecord(ref)
-    await this.manager.resolveDeliveryUnknown(ref, operationId)
+    const live = await this.ensureRecord(ref)
+    await this.manager.resolveDeliveryUnknown(live, operationId)
   }
 
   async archive(ref: AgentSessionRef, archived: boolean): Promise<void> {
-    await this.ensureRecord(ref)
+    const live = await this.ensureRecord(ref)
     // native 的归档索引在 LocalAgentService：只在统一层改状态会在重启后丢失。
-    const source = this.nativeSourceFor(ref)
-    if (source?.setThreadArchived && ref.projectId) {
-      const result = await source.setThreadArchived(ref.projectId, ref.sessionId, archived)
+    const source = this.nativeSourceFor(live)
+    if (source?.setThreadArchived && live.projectId) {
+      const result = await source.setThreadArchived(live.projectId, live.sessionId, archived)
       if (!result.ok) throw new Error(result.error ?? 'archive-failed')
     }
-    await this.manager.archive(ref, archived)
+    await this.manager.archive(live, archived)
   }
 
   async rename(ref: AgentSessionRef, title: string): Promise<void> {
-    await this.ensureRecord(ref)
+    const live = await this.ensureRecord(ref)
     const trimmed = title.trim()
     if (!trimmed) return
     // ACP：声明 title 能力时用 session/set_title 同步给 Agent，标题以 Agent 存储结果为准。
-    const backend = this.manager.getBackend(ref)
+    const backend = this.manager.getBackend(live)
     if (backend?.renameSession && backend.capabilities.actions.rename) {
-      const stored = await backend.renameSession(ref, trimmed)
-      await this.manager.rename(ref, stored?.trim() || trimmed, { locked: true })
+      const stored = await backend.renameSession(live, trimmed)
+      await this.manager.rename(live, stored?.trim() || trimmed, { locked: true })
       return
     }
-    const source = this.nativeSourceFor(ref)
-    if (source?.renameThread && ref.projectId) {
-      const result = await source.renameThread(ref.projectId, ref.sessionId, trimmed)
+    const source = this.nativeSourceFor(live)
+    if (source?.renameThread && live.projectId) {
+      const result = await source.renameThread(live.projectId, live.sessionId, trimmed)
       if (!result.ok) throw new Error(result.error ?? 'rename-failed')
     }
-    await this.manager.rename(ref, trimmed, { locked: true })
+    await this.manager.rename(live, trimmed, { locked: true })
+  }
+
+  /** 新对话首连前的模式/模型选择：只落偏好，不建会话、不拉进程；首条消息建会话时统一套用。 */
+  async setAgentPreference(agentId: string, input: { modeId?: string; modelId?: string }): Promise<void> {
+    await this.ensureReady()
+    if (!this.acpAdapters.has(agentId)) return
+    if (input.modeId) await this.preferences.setMode(agentId, input.modeId)
+    if (input.modelId) await this.preferences.setModel(agentId, input.modelId)
   }
 
   async setMode(ref: AgentSessionRef, modeId: string): Promise<void> {
     await this.ensureReady()
-    await this.ensureRecord(ref)
-    await this.manager.setMode(ref, modeId)
+    const live = await this.ensureRecord(ref)
+    await this.manager.setMode(live, modeId)
     // 记住这次选择：下个新会话（桌面或手机）建出来直接套用。
-    await this.preferences.setMode(ref.agentId, modeId)
+    await this.preferences.setMode(live.agentId, modeId)
   }
 
   async setModel(ref: AgentSessionRef, modelId: string): Promise<void> {
-    await this.ensureRecord(ref)
-    await this.manager.setModel(ref, modelId)
+    const live = await this.ensureRecord(ref)
+    await this.manager.setModel(live, modelId)
+    // 与模式同口径：记住这次选择，下个新会话建出来直接套用。
+    await this.preferences.setModel(live.agentId, modelId)
   }
 
   async setConfigOption(ref: AgentSessionRef, optionId: string, value: unknown): Promise<void> {
-    await this.ensureRecord(ref)
-    await this.manager.setConfigOption(ref, optionId, value)
+    const live = await this.ensureRecord(ref)
+    await this.manager.setConfigOption(live, optionId, value)
   }
 
   async authenticate(agentId: string, projectId: string | null, methodId: string): Promise<AgentAuthResult> {
+    this.syncAcpAdapters()
     const adapter = this.acpAdapters.get(agentId)
     if (!adapter) throw new Error(`Agent ${agentId} does not support authentication`)
     const cwd = this.requireProjectPath(projectId)
@@ -794,6 +1107,7 @@ export class AgentRuntimeService {
   // ── 调试 / 诊断 ───────────────────────────────────────────
 
   debugSnapshot(query: AgentRuntimeDebugQuery): AgentRuntimeDebugSnapshot {
+    this.syncAcpAdapters()
     const entries: AgentRuntimeDebugEntry[] = []
     const connections: AgentRuntimeDebugSnapshot['connections'] = []
     for (const adapter of this.acpAdapters.values()) {
@@ -824,6 +1138,8 @@ export class AgentRuntimeService {
 
   async dispose(reason = 'agent runtime shutdown'): Promise<void> {
     await this.ready.catch(() => undefined)
+    // 合并窗口里还压着最后一次快照/元信息：关机前补发，渲染层与远程拿到最终状态。
+    this.flushPendingBroadcasts()
     for (const pending of this.pendingElicitations.values()) pending.reject(new Error('Agent runtime disposed'))
     this.pendingElicitations.clear()
     await Promise.allSettled([...this.acpAdapters.values()].map((adapter) => adapter.close(reason)))
@@ -833,6 +1149,7 @@ export class AgentRuntimeService {
     // 流式防抖中的元数据立即落盘：下次启动列表 / 打开才不会缺最后状态。
     await this.sessionMetaStore.flush().catch(() => undefined)
     await this.terminal.dispose()
+    await this.options.browserMcp?.dispose().catch(() => undefined)
     await this.store.close()
     this.bus.clear()
   }
@@ -886,6 +1203,7 @@ export class AgentRuntimeService {
 
   private async acpBackendForProject(agentId: string, projectId: string | null) {
     await this.ensureReady()
+    this.syncAcpAdapters()
     const adapter = this.acpAdapters.get(agentId)
     if (!adapter) throw new Error(`Agent ${agentId} is not registered`)
     return adapter.backendFor({ projectId, env: this.options.getEnv(projectId), cwd: this.requireProjectPath(projectId) })
@@ -900,9 +1218,30 @@ export class AgentRuntimeService {
     return this.nativeAdapter.backendFor(ref.projectId ?? '', this.requireProjectPath(ref.projectId))
   }
 
-  private async ensureRecord(ref: AgentSessionRef): Promise<void> {
-    if (this.manager.getSessionMeta(ref)) return
+  private async ensureRecord(ref: AgentSessionRef): Promise<AgentSessionRef> {
+    if (this.manager.getSessionMeta(ref)) return ref
     await this.loadSession(ref)
+    return this.adoptLiveRef(ref)
+  }
+
+  /**
+   * 对齐到内存里的真实会话：重启 / 连接重建后，调用方手里的 connectionId 可能已被重新推导
+   * （项目路径、环境或配置指纹变化），按原 ref 查内存记录会得到 Unknown agent session。
+   * 先按精确 ref 找，找不到再按 agent + session（+ 项目）认领会话。
+   */
+  private adoptLiveRef(ref: AgentSessionRef): AgentSessionRef {
+    let exact: AgentSessionRef | null = null
+    let loose: AgentSessionRef | null = null
+    for (const meta of this.manager.listSessions()) {
+      if (sessionRefsEqual(meta.ref, ref)) {
+        exact = meta.ref
+        break
+      }
+      if (!loose && meta.ref.agentId === ref.agentId && meta.ref.sessionId === ref.sessionId && (ref.projectId === null || meta.ref.projectId === ref.projectId)) {
+        loose = meta.ref
+      }
+    }
+    return exact ?? loose ?? ref
   }
 
   private async requestElicitation(request: AgentElicitationRequest): Promise<ElicitationResponse> {
@@ -1023,14 +1362,15 @@ export class AgentRuntimeService {
       const restored = read.snapshot as AgentThreadSnapshot
       if (restored?.session?.ref) snapshot = { ...restored, session: { ...restored.session, ...base } }
     }
-    const envelopes = read.events.map((event) => ({ sessionRef: event.sessionRef, event: event.payload as AgentRuntimeEvent }))
+    const envelopes = stripReplayedHistory(read.events.map((event) => ({ sessionRef: event.sessionRef, event: event.payload as AgentRuntimeEvent })))
     snapshot = replayThread(snapshot, envelopes)
 
     let session: AgentSessionMeta = { ...snapshot.session, connection: 'disconnected' }
     if (session.turn.status === 'running' || session.turn.status === 'waiting-approval') {
       session = { ...session, turn: { status: 'failed', finishedAt: this.now(), errorCode: 'interrupted', delivery: 'unknown' } }
     }
-    snapshot = { ...snapshot, authority: 'local', replay: 'live', session }
+    // 队列以调度器（queue.json 恢复）为准：事件日志里的旧队列事件可能停在消费前，不能拿来画排队项。
+    snapshot = { ...snapshot, authority: 'local', replay: 'live', session, queue: this.manager.queuedTurns(ref) }
     this.persistSessionMeta(session, { immediate: true })
     return snapshot
   }

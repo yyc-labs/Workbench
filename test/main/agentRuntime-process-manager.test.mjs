@@ -47,12 +47,24 @@ const windowsSpec = {
 }
 
 test('buildLaunchSpec: Windows 直接 spawn，env 注入覆盖', () => {
-  const launch = buildLaunchSpec(windowsSpec, { PATH: '/bin' })
+  const launch = buildLaunchSpec(windowsSpec, { PATH: '/bin' }, { platform: 'win32', gitBashPath: null })
   assert.equal(launch.command, 'agent-binary')
   assert.deepEqual(launch.args, ['--acp'])
   assert.equal(launch.cwd, 'D:\\proj')
   assert.equal(launch.env.PATH, '/bin')
   assert.equal(launch.env.ACP_LOG, '1')
+})
+
+test('buildLaunchSpec: Windows 把 Git Bash 前置到 PATH，避免裸 bash 命中 System32 的 WSL 启动器', () => {
+  const bash = 'C:\\Program Files\\Git\\bin\\bash.exe'
+  const launch = buildLaunchSpec(windowsSpec, { PATH: 'C:\\Windows\\system32;C:\\tools', Path: 'C:\\Windows\\system32;C:\\tools' }, { platform: 'win32', gitBashPath: bash })
+  assert.equal(launch.env.PATH, `C:\\Program Files\\Git\\bin;C:\\Windows\\system32;C:\\tools`)
+  assert.equal(launch.env.Path, undefined)
+  assert.equal(launch.env.SHELL, bash)
+  assert.equal(launch.env.CLAUDE_CODE_GIT_BASH_PATH, bash)
+
+  const already = buildLaunchSpec(windowsSpec, { PATH: 'c:\\program files\\git\\bin;C:\\Windows' }, { platform: 'win32', gitBashPath: bash })
+  assert.equal(already.env.PATH, 'c:\\program files\\git\\bin;C:\\Windows')
 })
 
 test('buildLaunchSpec: WSL 经 wsl.exe，cwd 翻译为 Linux 路径', () => {

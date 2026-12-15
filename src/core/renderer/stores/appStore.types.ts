@@ -1,7 +1,7 @@
+import type { AgentNativeQueueItem, AgentRuntimeAgentInfo, AgentRuntimeBroadcast, AgentRuntimeConnectionInfo, AgentRuntimeCreateSessionRequest, AgentRuntimeDebugQuery, AgentRuntimeDebugSnapshot, AgentRuntimeElicitationResponse, AgentRuntimeListQuery } from '../../shared/agentRuntime/runtimeApi'
+import type { AgentAuthResult, AgentPromptInput, AgentPromptResult, AgentSessionMeta, AgentSessionRef, AgentThreadSnapshot } from '../../shared/agentRuntime/types'
 import type { AiProviderPreset } from '../../shared/aiProviderPresets'
 import type { ApprovalEvent, ApprovalRequest } from '../../shared/approval/types'
-import type { AgentNativeQueueItem, AgentRuntimeAgentInfo, AgentRuntimeBroadcast, AgentRuntimeCreateSessionRequest, AgentRuntimeDebugQuery, AgentRuntimeDebugSnapshot, AgentRuntimeElicitationResponse, AgentRuntimeListQuery } from '../../shared/agentRuntime/runtimeApi'
-import type { AgentAuthResult, AgentPromptInput, AgentPromptResult, AgentSessionMeta, AgentSessionRef, AgentThreadSnapshot } from '../../shared/agentRuntime/types'
 import type { BrowserPanelViewState } from '../../shared/browserPanel/types'
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
@@ -16,6 +16,7 @@ import type {
   AgentLogDetail,
   AgentLogSource,
   AgentLogSummary,
+  AgentRuntimeAcpAgentConfig,
   AiCommitTaskSnapshot,
   AiCommitUndoCloseReason,
   AiCommitUndoResult,
@@ -82,7 +83,6 @@ import type {
   ProjectCodeExclusionsConfig,
   ProjectCodeFileDrawerState,
   ProjectCodeSession,
-  ProjectQuickFolder,
   ProjectDocLink,
   ProjectDocTagOption,
   ProjectFileAutoLoadDecision,
@@ -98,6 +98,7 @@ import type {
   ProjectFileWriteResult,
   ProjectFolder,
   ProjectInfo,
+  ProjectQuickFolder,
   ProjectTag,
   QuickAction,
   QuickActionCreateInput,
@@ -345,6 +346,9 @@ export interface AppState {
   // ── Agent Runtime（统一会话模型） ──────────────────────────
   agentRuntimeAgents: AgentRuntimeAgentInfo[]
   agentRuntimeAgentsLoading: boolean
+  /** 自定义 ACP Agent（agent_servers.json 内容与路径），设置页直接编辑该文件。 */
+  agentRuntimeCustomAgents: AgentRuntimeAcpAgentConfig[]
+  agentRuntimeCustomAgentsPath: string
   agentRuntimeSessions: AgentSessionMeta[]
   agentRuntimeSessionsLoaded: boolean
   agentRuntimeSessionsLoading: boolean
@@ -365,6 +369,9 @@ export interface AppState {
   agentRuntimeCommandSuggestions: Record<string, LocalAgentCommandSuggestion[]>
   agentRuntimeDebug: AgentRuntimeDebugSnapshot | null
   agentRuntimeDebugLoading: boolean
+  /** 设置 → ACP 的运行中进程列表（按最近活动倒序）。 */
+  agentRuntimeConnections: AgentRuntimeConnectionInfo[]
+  agentRuntimeConnectionsLoading: boolean
   agentRuntimeError: string | null
   /** 未看过的完成运行：key = `${projectId}:${threadId}`，value = runId 列表（按会话收纳）。 */
   agentUnreadRunsByThread: Record<string, string[]>
@@ -571,7 +578,10 @@ export interface AppState {
   saveLocalAgentConfig: (config: LocalAgentConfig) => Promise<LocalAgentConfig>
   importLocalAgentModels: (source: LocalAgentImportSource) => Promise<LocalAgentImportResult>
   loadAgentRuntimeAgents: (force?: boolean) => Promise<AgentRuntimeAgentInfo[]>
-  loadAgentRuntimeSessions: (query?: Partial<AgentRuntimeListQuery> & { append?: boolean }) => Promise<void>
+  /** 读取 agent_servers.json 快照（文件被手改时由主进程事件触发重载）。 */
+  loadAgentRuntimeCustomAgents: () => Promise<void>
+  /** merge：只把结果并入现有目录，不替换、不动分页游标（后台补拉远端会话/单项目会话时用）。 */
+  loadAgentRuntimeSessions: (query?: Partial<AgentRuntimeListQuery> & { append?: boolean; merge?: boolean }) => Promise<void>
   loadAgentRuntimeRemoteSessions: (agentId: string, projectId: string | null) => Promise<void>
   openAgentRuntimeSession: (ref: AgentSessionRef) => Promise<void>
   refreshAgentRuntimeSession: (ref: AgentSessionRef) => Promise<void>
@@ -579,6 +589,8 @@ export interface AppState {
   createAgentRuntimeSession: (input: AgentRuntimeCreateSessionRequest) => Promise<AgentThreadSnapshot>
   /** 预热 ACP 连接：只建立/复用进程，不建会话、不加载历史。 */
   warmAgentRuntimeConnection: (agentId: string, projectId: string | null) => Promise<boolean>
+  loadAgentRuntimeConnections: () => Promise<AgentRuntimeConnectionInfo[]>
+  stopAgentRuntimeConnection: (connectionId: string) => Promise<boolean>
   /** operationId 缺省时由 store 生成。 */
   sendAgentRuntimePrompt: (ref: AgentSessionRef, input: Omit<AgentPromptInput, 'operationId'> & { operationId?: string }) => Promise<AgentPromptResult>
   cancelAgentRuntimeTurn: (ref: AgentSessionRef) => Promise<void>
@@ -595,6 +607,8 @@ export interface AppState {
   setAgentRuntimeMode: (ref: AgentSessionRef, modeId: string) => Promise<void>
   setAgentRuntimeModel: (ref: AgentSessionRef, modelId: string) => Promise<void>
   setAgentRuntimeConfigOption: (ref: AgentSessionRef, optionId: string, value: unknown) => Promise<void>
+  /** 新对话首连前改模式/模型：只落偏好，不建会话。 */
+  setAgentRuntimePreference: (agentId: string, preference: { modeId?: string; modelId?: string }) => Promise<void>
   authenticateAgentRuntime: (agentId: string, projectId: string | null, methodId: string) => Promise<AgentAuthResult>
   respondAgentRuntimeElicitation: (input: AgentRuntimeElicitationResponse) => Promise<void>
   loadAgentRuntimeDebug: (query?: AgentRuntimeDebugQuery) => Promise<void>
@@ -687,6 +701,10 @@ export interface AppState {
   setComponentGapDistance: (distance: number) => Promise<void>
   /** 首页最近项目轨道展示条数（1–20，默认 10）。 */
   setHomeRecentRailCount: (count: number) => Promise<void>
+  /** ACP 每连接并发会话数（1–12，默认 4）。 */
+  setAgentRuntimeAcpConcurrency: (count: number) => Promise<void>
+  /** 用户自定义 ACP Agent 列表（内置固定，配置只追加）；保存后重新探测并刷新列表。 */
+  setAgentRuntimeAcpAgents: (agents: AgentRuntimeAcpAgentConfig[]) => Promise<void>
   createFolder: (name: string, color?: string) => Promise<void>
   renameFolder: (folderId: string, name: string) => Promise<void>
   setFolderColor: (folderId: string, color?: string) => Promise<void>

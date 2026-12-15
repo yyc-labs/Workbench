@@ -27,6 +27,7 @@ import { Slider } from '../../components/ui/slider'
 import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
+import { AcpRuntimeConnectionsCard } from './AcpRuntimeConnectionsCard'
 import { LocalAgentArchivedThreads } from './LocalAgentArchivedThreads'
 import { LocalAgentBrowserSettings } from './LocalAgentBrowserSettings'
 import { LocalAgentPricingFields } from './LocalAgentPricingFields'
@@ -474,6 +475,8 @@ export function SettingsLocalAgentPanel() {
         </div>
         {!config.enabled ? <p className="mt-3 text-[10px] leading-5 text-[color:var(--color-warning)]">{t('localAgent.settings.enabledOffHint')}</p> : null}
       </section>
+
+      <AcpRuntimeConnectionsCard />
 
       <section className="rounded-[24px] border px-6 py-6 surface-card" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex flex-wrap items-center justify-between gap-2">

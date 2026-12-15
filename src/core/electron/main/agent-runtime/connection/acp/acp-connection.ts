@@ -5,14 +5,17 @@
  * 不生产展示消息：session/update 只带 AgentSessionRef 转给上层做映射。
  * 测试可以注入 AcpTransport 替换真实进程。
  */
-import type { AgentAuthResult, AgentAuthState, AgentCapabilitySnapshot, AgentConnectionKey, AgentConnectionStatus, AgentCreateSessionInput, AgentModeInfo, AgentModelInfo, AgentPromptInput, AgentSessionRef, AgentSessionSummary, HostCapabilityAdvertisement } from '../../../../../shared/agentRuntime/types'
+
+import { toWslPath } from '../../../../../infrastructure/environment/wsl'
 import { deriveConnectionId } from '../../../../../shared/agentRuntime/sessionKeys'
+import type { AgentAuthResult, AgentAuthState, AgentCapabilitySnapshot, AgentConnectionKey, AgentConnectionStatus, AgentCreateSessionInput, AgentModeInfo, AgentModelInfo, AgentPromptInput, AgentSessionRef, AgentSessionSummary, HostCapabilityAdvertisement } from '../../../../../shared/agentRuntime/types'
 import { AcpLogStore } from '../../debug/acp-log-store'
-import { JsonRpcError, JsonRpcPeer, JSONRPC_METHOD_NOT_FOUND } from '../jsonrpc'
-import type { AgentProcessHandle, AgentProcessManager, AgentCommandSpec } from '../process-manager'
+import { JSONRPC_METHOD_NOT_FOUND, JsonRpcError, JsonRpcPeer } from '../jsonrpc'
+import type { AgentCommandSpec, AgentProcessHandle, AgentProcessManager } from '../process-manager'
+import { completeInitializeExchange, failInitializeExchange, type InitializeExchangeRecord, negotiateInitialize, ProtocolNegotiationError, type ProtocolVersionLabel, startInitializeExchange } from '../protocol-negotiation'
 import { SessionNotificationBuffer } from '../session-updates'
 import { applyCapabilityPolicy, buildAcpClientCapabilities, mapAcpCapabilities } from './acp-capabilities'
-import { completeInitializeExchange, failInitializeExchange, negotiateInitialize, ProtocolNegotiationError, startInitializeExchange, type InitializeExchangeRecord, type ProtocolVersionLabel } from '../protocol-negotiation'
+import { buildAcpPromptBlocks } from './prompt-blocks'
 
 export type AcpConnectionErrorCode = 'unsupported' | 'not-ready' | 'session-unknown' | 'invalid-response' | 'exited'
 
@@ -148,16 +151,17 @@ function sessionModelsOf(value: unknown): { available: AgentModelInfo[]; current
   return { available: modelList, ...(current ? { current } : {}) }
 }
 
-function promptBlocks(input: AgentPromptInput): unknown[] {
-  const blocks: unknown[] = []
-  if (input.text) blocks.push({ type: 'text', text: input.text })
-  for (const attachment of input.attachments ?? []) {
-    const match = /^data:([^;]+);base64,(.*)$/s.exec(attachment.dataUrl ?? '')
-    if (!match) continue
-    blocks.push({ type: 'image', mimeType: match[1], data: match[2] })
-  }
-  for (const note of input.contextNotes ?? []) blocks.push({ type: 'text', text: `[${note.title}]\n${note.text}` })
-  return blocks
+/** 路径比较口径：分隔符统一、大小写归一（Windows / WSL 两侧都比较）。 */
+function normalizeCwdForMatch(value: string): string {
+  return value.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/** 会话声明在自己的根或子目录下才算本连接的会话；越界条目按跨项目处理。 */
+function isCwdWithin(cwd: string, root: string): boolean {
+  const target = normalizeCwdForMatch(cwd)
+  const base = normalizeCwdForMatch(root)
+  if (!target || !base) return true
+  return target === base || target.startsWith(`${base}/`)
 }
 
 export class AcpConnection {
@@ -168,6 +172,8 @@ export class AcpConnection {
   private readonly logStore: AcpLogStore
   private readonly sessionBuffer = new SessionNotificationBuffer()
   private readonly sessions = new Map<string, AgentSessionRef>()
+  /** 会话自己的工作目录：缺省等于连接 cwd；load/resume/fork 以它为准。 */
+  private readonly sessionCwd = new Map<string, string>()
   private readonly sessionModes = new Map<string, AgentModeInfo[]>()
   private readonly sessionModeCurrent = new Map<string, string>()
   private readonly sessionModels = new Map<string, { available: AgentModelInfo[]; current?: string }>()
@@ -217,6 +223,17 @@ export class AcpConnection {
 
   get initialized(): unknown {
     return this.initializeResult
+  }
+
+  /**
+   * image content block 是否可用：只在 Agent 明确声明 promptCapabilities.image === false
+   * 时关闭；未声明保持原有盲发行为，避免把能用图的 Agent 一起降级。
+   */
+  imagePromptSupported(): boolean {
+    const capabilities = asRecord(asRecord(this.initializeResult)?.agentCapabilities)
+    const prompt = asRecord(capabilities?.promptCapabilities)
+    if (!prompt) return true
+    return prompt.image !== false
   }
 
   get logs(): AcpLogStore {
@@ -484,9 +501,10 @@ export class AcpConnection {
   async newSession(input: AgentCreateSessionInput = {}): Promise<AgentSessionRef> {
     this.ensureReady()
     const generation = this.sessionBuffer.beginGeneration()
+    const cwd = input.cwd ?? this.key.cwd
     try {
       const response = await this.peer?.request(SESSION_METHODS.new, {
-        cwd: input.cwd ?? this.key.cwd,
+        cwd,
         // ACP schema 要求 mcpServers 数组；省略会被真实 Agent 判为 Invalid params。
         mcpServers: input.mcpServers ?? [],
         ...(input.additionalDirectories ? { additionalDirectories: input.additionalDirectories } : {}),
@@ -500,6 +518,7 @@ export class AcpConnection {
       }
       const models = sessionModelsOf(response)
       if (models) this.sessionModels.set(sessionId, models)
+      this.sessionCwd.set(sessionId, cwd)
       const ref = this.registerSession(sessionId)
       this.replayBuffered(sessionId)
       return ref
@@ -509,14 +528,15 @@ export class AcpConnection {
     }
   }
 
-  async loadSession(sessionId: string): Promise<AgentSessionRef> {
+  async loadSession(sessionId: string, options: { cwd?: string; mcpServers?: unknown[] } = {}): Promise<AgentSessionRef> {
     this.ensureReady()
     this.requireCapability(this.capabilitySnapshot.history.load, 'session/load')
     const generation = this.sessionBuffer.beginGeneration()
     const capture: AcpSessionNotification[] = []
     this.replayCaptures.set(sessionId, capture)
+    const cwd = options.cwd ?? this.sessionCwd.get(sessionId) ?? this.key.cwd
     try {
-      const response = await this.peer?.request(SESSION_METHODS.load, { sessionId, cwd: this.key.cwd, mcpServers: [] })
+      const response = await this.peer?.request(SESSION_METHODS.load, { sessionId, cwd, mcpServers: options.mcpServers ?? [] })
       const modes = sessionModesOf(response)
       if (modes) {
         this.sessionModes.set(sessionId, modes.available)
@@ -524,6 +544,9 @@ export class AcpConnection {
       }
       const models = sessionModelsOf(response)
       if (models) this.sessionModels.set(sessionId, models)
+      // Agent 若在响应里回传实际工作目录，以它为准；否则用请求值。
+      const responseCwd = asRecord(response)?.cwd
+      this.sessionCwd.set(sessionId, typeof responseCwd === 'string' && responseCwd.trim() ? responseCwd : cwd)
       const ref = this.registerSession(sessionId)
       this.replayBuffered(sessionId)
       this.replayCaptures.delete(sessionId)
@@ -543,19 +566,23 @@ export class AcpConnection {
     return replay
   }
 
-  async resumeSession(sessionId: string): Promise<AgentSessionRef> {
+  async resumeSession(sessionId: string, options: { cwd?: string } = {}): Promise<AgentSessionRef> {
     this.ensureReady()
     this.requireCapability(this.capabilitySnapshot.history.resume, 'session/resume')
-    await this.peer?.request(SESSION_METHODS.resume, { sessionId, cwd: this.key.cwd })
+    const cwd = options.cwd ?? this.sessionCwd.get(sessionId) ?? this.key.cwd
+    await this.peer?.request(SESSION_METHODS.resume, { sessionId, cwd })
+    this.sessionCwd.set(sessionId, cwd)
     return this.registerSession(sessionId)
   }
 
   async forkSession(sessionId: string): Promise<AgentSessionRef> {
     this.ensureReady()
     this.requireCapability(this.capabilitySnapshot.history.fork, 'session/fork')
-    const response = await this.peer?.request(SESSION_METHODS.fork, { sessionId, cwd: this.key.cwd })
+    const cwd = this.sessionCwd.get(sessionId) ?? this.key.cwd
+    const response = await this.peer?.request(SESSION_METHODS.fork, { sessionId, cwd })
     const childId = sessionIdOf(response)
     if (!childId) throw new AcpConnectionError('invalid-response', 'session/fork response is missing sessionId')
+    this.sessionCwd.set(childId, cwd)
     return this.registerSession(childId)
   }
 
@@ -567,6 +594,19 @@ export class AcpConnection {
     this.sessionModes.delete(sessionId)
     this.sessionModeCurrent.delete(sessionId)
     this.sessionModels.delete(sessionId)
+    this.sessionCwd.delete(sessionId)
+  }
+
+  /** 会话自己的工作目录；未建立或未记录时回落到连接 cwd。 */
+  cwdForSession(sessionId: string): string {
+    return this.sessionCwd.get(sessionId) ?? this.key.cwd
+  }
+
+  /** 会话 cwd 是否属于本连接（Windows 与 WSL 各用一份根路径比较）。 */
+  private sessionCwdBelongs(cwd: string): boolean {
+    if (isCwdWithin(cwd, this.key.cwd)) return true
+    if (this.key.env.kind === 'wsl') return isCwdWithin(cwd, toWslPath(this.key.cwd))
+    return false
   }
 
   async listSessionSummaries(): Promise<AgentSessionSummary[]> {
@@ -583,9 +623,15 @@ export class AcpConnection {
       const updatedAtRaw = typeof entry?.updatedAt === 'string' ? Date.parse(entry.updatedAt) : NaN
       const updatedAt = Number.isFinite(updatedAtRaw) ? updatedAtRaw : undefined
       const cwd = typeof entry?.cwd === 'string' && entry.cwd ? entry.cwd : undefined
+      // 同一进程可能报告其它项目/目录的会话：声明了 cwd 且不在本连接根下的条目按跨项目丢弃。
+      // 未声明 cwd 的条目没有判据，保留（老 Agent 只回 id/title）。
+      if (cwd && !this.sessionCwdBelongs(cwd)) return []
       return [{ ref: this.refFor(sessionId), ...(title ? { title } : {}), ...(updatedAt ? { updatedAt } : {}), ...(cwd ? { cwd } : {}) }]
     })
-    for (const summary of summaries) this.sessions.set(summary.ref.sessionId, summary.ref)
+    for (const summary of summaries) {
+      this.sessions.set(summary.ref.sessionId, summary.ref)
+      if (summary.cwd) this.sessionCwd.set(summary.ref.sessionId, summary.cwd)
+    }
     return summaries
   }
 
@@ -606,7 +652,7 @@ export class AcpConnection {
     })
     const watch: PendingPromptWatch = { requestId: null, sawActive: false, turnKey: null, settle: settleIdle }
     this.pendingPrompts.set(sessionId, watch)
-    const request = peer.request(SESSION_METHODS.prompt, { sessionId, prompt: promptBlocks(input) }, { timeoutMs: 0, onId: (id) => (watch.requestId = id) })
+    const request = peer.request(SESSION_METHODS.prompt, { sessionId, prompt: buildAcpPromptBlocks(input, { images: this.imagePromptSupported() }) }, { timeoutMs: 0, onId: (id) => (watch.requestId = id) })
     try {
       const winner = await Promise.race([request.then((result) => ({ kind: 'response' as const, result })), idle.then(() => ({ kind: 'idle' as const }))])
       if (winner.kind === 'response') return winner.result
@@ -676,6 +722,7 @@ export class AcpConnection {
     this.disposeTransportExit?.()
     this.peer?.dispose(reason)
     this.sessions.clear()
+    this.sessionCwd.clear()
     this.sessionBuffer.clear()
     this.pendingPrompts.clear()
     this.replayCaptures.clear()

@@ -34,7 +34,10 @@ type UseAgentPendingEchoInput = {
 export function useAgentPendingEcho({ projectId, threadId, turns, starting }: UseAgentPendingEchoInput) {
   const [pending, setPending] = useState<PendingEcho | null>(null)
 
-  const visible = pending && pending.projectId === projectId && (!pending.threadId || pending.threadId === threadId) ? pending : null
+  // 新会话回显会先 bindThread 挂到真实 threadId，而页面切到该会话（activeThread）稍晚一步：
+  // 这段窗口里 threadId 仍是 null，不能据此把回显藏掉，否则会瞬间闪回「新建态」空页。
+  // 离开当前会话会经 resetComposerState 清掉回显，所以「当前 threadId 为 null」时放心展示。
+  const visible = pending && pending.projectId === projectId && (!threadId || !pending.threadId || pending.threadId === threadId) ? pending : null
   const visibleMessage = visible?.message ?? null
   const answered = Boolean(visibleMessage && turns.some((turn) => turn.messages.some((message) => isEchoMessage(message, visibleMessage))))
   const echoMessage = answered ? null : visibleMessage

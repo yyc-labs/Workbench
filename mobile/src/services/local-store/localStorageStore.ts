@@ -12,6 +12,7 @@ const SYNC_KEY = `${PREFIX}sync`
 const STREAM_KEY = `${PREFIX}stream`
 const FILES_PREFIX = `${PREFIX}files.`
 const RECENT_FILES_KEY = `${PREFIX}recent-files`
+const META_PREFIX = `${PREFIX}meta.`
 
 type Snapshot = {
   threads: Record<string, CachedThread>
@@ -44,6 +45,18 @@ export class LocalStorageStore implements LocalStore {
     if (!localStorage.getItem(MESSAGES_KEY)) write(MESSAGES_KEY, {})
     if (!localStorage.getItem(CLI_MESSAGES_KEY)) write(CLI_MESSAGES_KEY, {})
     if (!localStorage.getItem(SYNC_KEY)) write(SYNC_KEY, {})
+  }
+
+  async getMeta(key: string): Promise<string | null> {
+    return localStorage.getItem(`${META_PREFIX}${key}`)
+  }
+
+  async setMeta(key: string, value: string): Promise<void> {
+    localStorage.setItem(`${META_PREFIX}${key}`, value)
+  }
+
+  async deleteMeta(key: string): Promise<void> {
+    localStorage.removeItem(`${META_PREFIX}${key}`)
   }
 
   async replaceProjects(projects: CachedProject[]): Promise<void> {
@@ -183,6 +196,7 @@ export class LocalStorageStore implements LocalStore {
   }
 
   async clearAll(): Promise<void> {
+    this.clearMeta()
     localStorage.removeItem(PROJECTS_KEY)
     localStorage.removeItem(PROJECT_CATALOGS_KEY)
     localStorage.removeItem(THREADS_KEY)
@@ -195,10 +209,23 @@ export class LocalStorageStore implements LocalStore {
     await this.init()
   }
 
+  private clearMeta(): void {
+    const keys: string[] = []
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index)
+      if (key?.startsWith(META_PREFIX)) keys.push(key)
+    }
+    for (const key of keys) localStorage.removeItem(key)
+  }
+
   async stats(): Promise<StoreStats> {
     let bytes = 0
     for (const key of [PROJECTS_KEY, PROJECT_CATALOGS_KEY, THREADS_KEY, RUNS_KEY, MESSAGES_KEY, SYNC_KEY, STREAM_KEY]) {
       bytes += (localStorage.getItem(key) ?? '').length * 2
+    }
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index)
+      if (key?.startsWith(META_PREFIX)) bytes += (localStorage.getItem(key) ?? '').length * 2
     }
     return {
       pageCount: 0,

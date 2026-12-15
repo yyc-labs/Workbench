@@ -141,11 +141,18 @@ export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSid
   useSidebarGestureToggle({ id: pane, side, enabled: gestureToggle, toggle: () => setCollapsedState(!collapsedRef.current) })
 
   const resizeRef = useRef<{ rafId: number | null; latestX: number; side: 'left' | 'right'; startWidth: number; startX: number; available: number; target: ProjectSidebarResizeTarget } | null>(null)
+  const endResizeRef = useRef<() => void>(() => {})
 
   const handleMove = useCallback(
     (event: PointerEvent) => {
       const state = resizeRef.current
       if (!state) return
+      // 拖拽已经结束（比如在预览访客里松手、mouseup 没回来）后按钮位归零：
+      // 此时把残留的拖拽收尾，避免后续悬停继续改宽度。
+      if (event.buttons === 0) {
+        endResizeRef.current()
+        return
+      }
       state.latestX = event.clientX
       if (state.rafId === null) {
         state.rafId = window.requestAnimationFrame(() => {
@@ -179,6 +186,10 @@ export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSid
       writeItem(widthKey, String(finalWidth))
     }
   }, [clampWidthFor, handleMove, widthKey])
+
+  useEffect(() => {
+    endResizeRef.current = endResize
+  }, [endResize])
 
   const startResize = useCallback(
     (event: React.PointerEvent<HTMLElement>, target: ProjectSidebarResizeTarget) => {

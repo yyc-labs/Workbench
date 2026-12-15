@@ -787,6 +787,8 @@ function AppInit() {
  */
 function AgentRuntimeBroadcastListener() {
   const applyBroadcast = useAppStore((s) => s.applyAgentRuntimeBroadcast)
+  const loadCustomAgents = useAppStore((s) => s.loadAgentRuntimeCustomAgents)
+  const loadAgents = useAppStore((s) => s.loadAgentRuntimeAgents)
 
   useEffect(
     () =>
@@ -794,6 +796,16 @@ function AgentRuntimeBroadcastListener() {
         if (payload.kind === 'session-meta' || payload.kind === 'native-signal') applyBroadcast(payload)
       }),
     [applyBroadcast],
+  )
+
+  // agent_servers.json 被手改：主进程热重载描述符后通知各窗口刷新 Agent 列表。
+  useEffect(
+    () =>
+      window.electronAPI.onAgentRuntimeAgentsChanged(() => {
+        void loadCustomAgents()
+        void loadAgents(true)
+      }),
+    [loadAgents, loadCustomAgents],
   )
 
   return null
