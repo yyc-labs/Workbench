@@ -704,7 +704,7 @@ Zed 先把 wire 通知归一成 `InboundSessionUpdate`（`crates/agent_servers/s
 - **撤回**：只能撤回 `queued` 项；`running` 项只能走 `cancel`，且 `cancel` 与「新的权限请求」竞争时以协议返回顺序为准（场景见 §9.4）。
 - **用户消息**：ACP 实时 prompt 不会回显 `user_message_chunk`（该通知主要出现在回放），宿主在派发 Turn 时把用户输入写成 `user` 消息事件（含附件/文件/上下文备注）；运行中收到的 `user_message_chunk` 只是同一 prompt 的回显，直接丢弃避免重复。刷新、重开与远程都以宿主记录为准。
 - **排队展示**：`sending` 是正在执行的当前 Turn，不计入「排队」数量；队列只列 `queued` 与 `delivery-unknown`，并带排队正文预览（`text`），不在 UI 里暴露内部 `operationId`。桌面输入框上方的排队面板与 native 项目队列共用同一组件，不在对话流里单独画排队卡。
-- **模式偏好**：`setMode` 成功后按 `agentId` 写入 `preferences.json`；新建 ACP 会话时若偏好模式仍在 `availableModes` 里就自动套用。桌面与手机共享同一份偏好，新建会话默认沿用上次选择。桌面新对话在输入区改模式/模型时直接写这份偏好（`agent-runtime:set-preference`），不建会话、不连进程。
+- **模式偏好**：`setMode` 成功后按 `agentId` 写入 `preferences.json`，并回写 `agent_servers.json` 的 `default_config_options.mode`（内置 Agent 同样在文件里）；新建 ACP 会话、`session/load` 重开旧对话、断线重连后加载都会重新套用，偏好模式不在 `availableModes` 里时退回文件默认（内置缺省 `auto`）。桌面与手机共享同一份偏好，不会因为 Agent 在 `session/load` 回报 `ask` 而退回。桌面新对话在输入区改模式/模型时直接写这份偏好（`agent-runtime:set-preference`），不建会话、不连进程。
 - **空闲首发**：发送前先探测进程内是否真有执行中的 Turn（`activeOperationId` / 调度器）；空闲（含重开后重放出的过期 `running`）直接派发，不先广播 `queued` 再改成 `sending`，避免首发消息闪一下「排队中」。
 
 ### 6.4 事件存储与持久化协议
@@ -839,7 +839,7 @@ Host Services 是本架构最大的攻击面。**命令分类 + 用户审批是�
 
 | 风险 | 机制 |
 | --- | --- |
-| 路径越界 | 规范化 → realpath → 解析符号链接 / Windows Junction → 对 `cwd + additionalDirectories` 做 containment；Windows 大小写不敏感比较；`..`、UNC 与 `\\?\` 前缀单独处理 |
+| 路径越界 | 规范化 → realpath → 解析符号链接 / Windows Junction → 对 `cwd + additionalDirectories` 做 containment；Windows 大小写不敏感比较；`..`、UNC 与 `\\?\` 前缀单独处理。Host fs / terminal / 备份恢复的允许根按协议 `sessionId` 限定到会话所属项目与会话 cwd；会话不可识别时改用发起请求的 ACP 连接作用域（连接 `projectId` 与会话 cwd），仍无结果返回空根并拒绝，绝不回落任意项目列表：`resolveContainedPath` 会对每个根做 realpath，不能把全部项目根（含 `\\wsl.localhost`）都传进去，否则每次工具请求都会冷启动 WSL |
 | 检查与写入之间路径变化（TOCTOU） | best-effort：读在打开句柄后从同一句柄读取；写先校验父目录 realpath，打开目标后用 `fstat` 与打开前 `lstat` 比对 dev/ino，再写同一句柄。不承诺完全句柄级校验（Windows 无 `GetFinalPathNameByHandle` 封装），Windows 仍有极小剩余窗口 |
 | Shell 绕过文件权限 | 终端是文件系统之外的第二条执行通道：`cd ..`、`rm`、重定向都能绕开 `filesystem.ts`。终端边界 = Agent 权限模式（Always Ask 由 Agent 发 permission）+ host critical 拒绝 + 项目外 cwd 审批；文档必须明确它不等同于沙箱，真正隔离需要 OS 级方案（后续项，不在本轮承诺） |
 | 子进程遗留 | Windows 用 `taskkill /T`；POSIX / WSL 用进程组（`setsid + pgid`），随 release / cancel / 连接退出整树回收；启动时做孤儿进程清扫 |
@@ -918,10 +918,12 @@ export interface AgentSessionHandle {
 ```
 
 - 文件是唯一事实来源：设置页保存走 `AGENT_RUNTIME_CUSTOM_AGENTS_SAVE` 整文件重写；用户直接手改后，主进程监听目录并热重载（invalid JSON / 半截保存时保留上一份可用配置），再广播 `AGENT_RUNTIME_AGENTS_CHANGED` 让各窗口刷新列表。
+- 内置 Agent（`qodercn` / `codebuddy`）同样写在这个文件里（`type: "builtin"`，排在自定义之前）：`command` / `args` 以代码定义为准，手改无效；`default_config_options.mode` 是全应用共享的默认模式。文件缺失该条目时启动补写，当前默认 `auto`（Agent 未声明该模式时自动跳过，不阻塞会话）。
+- 用户切换模式时同时写 `preferences.json` 与该文件的 `default_config_options.mode`（内置与自定义同口径）；`session/load`、空闲回收后的断线重连会重新套用这份全局模式，旧对话不会因为 Agent 回报 `ask` 而退回。
 - 重写时保留手写的未知顶层键与条目字段（`cli_default_open_behavior`、`favorite_config_option_values`、`default_config_options.model` 等），只覆盖 `id` / `type` / `command` / `args` / `env` / `default_config_options.mode` / `enableV2` / `disabled`。
 - `id` 是会话 ref / 连接键的稳定标识：文件里缺省时按名称派生，写入后固定；`native` / `transcript` / `qodercn` / `codebuddy` 为保留 id，配置不能覆盖；`label`（map key）改名只影响展示，不迁移历史会话。
 - `command` 支持 PATH 名（按 `PATHEXT` 解析 `codebuddy` → `codebuddy.cmd`）、绝对路径与 `~/` / `~\` 用户目录；探测与真实启动共用同一套 Windows `.cmd` / WSL 启动逻辑，命令必须在对应项目环境里存在。
-- `defaultModeId` 只在 Agent 声明了该模式、且用户没有自己的模式偏好时套用。
+- `defaultModeId` 只在 Agent 声明了该模式、且用户没有自己的模式偏好时套用；内置条目的 `default_config_options.mode` 就是它的来源，缺省 `auto`。
 - 描述符读取文件缓存：新增 / 停用 / 删除无需重启；`command` / `args` / `env` / `enableV2` 变化会关闭旧连接（连接指纹变化），只改 `label` / 默认模式则原地更新。
 - 导入支持 Zed `agent_servers`、`{ "acpAgents": [...] }` 与裸数组三种格式；旧版 `config.agentRuntime.acpAgents` 只在文件首次创建时迁移一次。
 
@@ -1261,3 +1263,6 @@ export interface SessionEventEnvelope {
 | v1.17 | 2026-12-15 | ACP 输入与工具补齐：`session/prompt` 补附件文件/目录路径提示（之前 `files` 被整体丢弃）；解析 `promptCapabilities.image`，显式不支持时不再盲发 image block；新增内置浏览器 MCP（HTTP + 每会话 token），在 Agent 声明 `mcpCapabilities.http` 时注入 `session/new` / `session/load`，拖入的浏览器 tab 可直接由 `browser_*` 工具操作 |
 | v1.18 | 2026-12-15 | 自定义 ACP Agent 改为文件存储：`userData/agent_servers.json`（Zed `agent_servers` 同形，支持 `~`/`~\`、裸命令与 `.cmd`）成为唯一事实来源，主进程监听手改并热重载、广播 `AGENT_RUNTIME_AGENTS_CHANGED`；设置页读写该文件并保留未知字段，旧 `config.agentRuntime.acpAgents` 只迁移一次 |
 | v1.19 | 2026-12-15 | 新对话不再预连 Agent：选中 ACP Agent 不预热连接、不提前 `session/new`；输入区模式/模型清单复用最近会话落下的 `cachedSession`，初值取 `preferences.json`，草稿内切换只写偏好（`agent-runtime:set-preference`），首条消息发送时才建会话并套用偏好 |
+| v1.20 | 2026-12-15 | 模式全局一致：内置 ACP Agent 也写入 `userData/agent_servers.json`（`type: "builtin"`，`default_config_options.mode` 缺省 `auto`，command/args 以代码为准）；切换模式同时回写该文件与 `preferences.json`；`session/load` 重开旧对话、空闲回收后的断线重连都会重新套用全局模式，不再被 Agent 回报的 `ask` 覆盖 |
+| v1.21 | 2026-12-15 | Host 工具不再误启 WSL：fs / terminal / 备份恢复的允许根从「全部项目」收窄为当前会话所属项目 + 会话 cwd（会话不可识别时跳过休眠 WSL 项目），避免 `resolveContainedPath` 对 `\\wsl.localhost` 根做 realpath 冷启动发行版 |
+| v1.22 | 2026-12-15 | Host 请求作用域修复：ACP 的 fs / terminal 请求带上发起连接的 `projectId` 与会话 cwd 作为 scope，Adapter 侧透传到 HostServices / 文件 / 终端；会话不可识别时不再回落项目列表（避免多项目同名仓库把 Bash 落到别的项目），无 scope 无会话时返回空根直接拒绝 |

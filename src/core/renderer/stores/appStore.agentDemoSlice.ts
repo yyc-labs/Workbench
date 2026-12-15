@@ -40,9 +40,9 @@ export const createAgentDemoSlice: StateCreator<AppState, [], [], AgentDemoSlice
       for (const request of state.approvalRequests.filter(isDemoApproval)) {
         void state.respondApproval(request.id, false)
       }
-      const pending = { ...state.agentPendingMessages }
+      const pending = { ...state.agentDemoQueue }
       delete pending[AGENT_DEMO_QUEUE_KEY]
-      set({ agentDemoDetail: null, agentPendingMessages: pending })
+      set({ agentDemoDetail: null, agentDemoQueue: pending })
     },
   }
 }

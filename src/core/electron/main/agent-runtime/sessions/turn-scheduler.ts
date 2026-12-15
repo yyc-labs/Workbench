@@ -16,6 +16,11 @@ export interface ScheduledTurn {
   messageRef: string
   enqueuedAt: number
   state: 'queued' | 'sending' | 'delivery-unknown'
+  /**
+   * 派发前被拒的原因（缺密钥、正文超长等）：条目留在队列里但不再参与调度，
+   * 由用户点「重试」清除，或撤回。没有它的话一条坏消息会被 drain 反复撞同一次失败。
+   */
+  error?: string
 }
 
 export type SchedulerOutcome = 'completed' | 'failed' | 'cancelled'
@@ -86,14 +91,66 @@ export class AgentTurnScheduler {
 
   /** 置顶会话内的排队 Turn：只改会话队列顺序，跨会话仍按 enqueuedAt 公平比较。 */
   promote(operationId: string): boolean {
+    return this.reorderInto(operationId, 0)
+  }
+
+  /**
+   * 把排队 Turn 挪到同会话另一条所在的位置：只动会话内顺序，
+   * 非 queued 的条目与别的会话不参与（跨会话仍按 enqueuedAt 公平调度）。
+   */
+  reorder(operationId: string, targetOperationId: string): boolean {
+    const turn = this.byOperation.get(operationId)
+    const target = this.byOperation.get(targetOperationId)
+    if (!turn || !target || turn.state !== 'queued' || target.state !== 'queued') return false
+    if (!sessionRefsEqual(turn.sessionRef, target.sessionRef)) return false
+    const queue = this.queues.get(sessionRefKey(turn.sessionRef))
+    if (!queue) return false
+    // 先摘出再按目标当前位置插入：向上拖动时直接拿目标下标会差一格。
+    const from = queue.indexOf(turn)
+    if (from < 0) return false
+    queue.splice(from, 1)
+    const to = queue.indexOf(target)
+    queue.splice(to < 0 ? queue.length : to, 0, turn)
+    return true
+  }
+
+  private reorderInto(operationId: string, index: number): boolean {
     const turn = this.byOperation.get(operationId)
     if (!turn || turn.state !== 'queued') return false
     const queue = this.queues.get(sessionRefKey(turn.sessionRef))
     if (!queue) return false
-    const index = queue.indexOf(turn)
-    if (index <= 0) return index === 0
-    queue.splice(index, 1)
-    queue.unshift(turn)
+    const current = queue.indexOf(turn)
+    if (current < 0) return false
+    if (current === index) return true
+    queue.splice(current, 1)
+    queue.splice(index, 0, turn)
+    return true
+  }
+
+  /**
+   * 派发前被拒（缺密钥、正文超长等）：条目退回队列并记下原因，用户重试或撤回前不再调度。
+   * 没有这一步的话 drain 会反复撞同一次失败，且消息直接消失等于丢用户的输入。
+   */
+  markDispatchError(operationId: string, error: string): boolean {
+    const turn = this.byOperation.get(operationId)
+    if (!turn) return false
+    if (turn.state === 'sending') this.releaseRunning(turn)
+    turn.state = 'queued'
+    turn.error = error
+    const key = sessionRefKey(turn.sessionRef)
+    const queue = this.queues.get(key) ?? []
+    if (!queue.includes(turn)) {
+      queue.push(turn)
+      this.queues.set(key, queue)
+    }
+    return true
+  }
+
+  /** 用户确认重试：清掉失败原因，条目重新参与调度。 */
+  clearDispatchError(operationId: string): boolean {
+    const turn = this.byOperation.get(operationId)
+    if (!turn || !turn.error) return false
+    delete turn.error
     return true
   }
 
@@ -109,7 +166,7 @@ export class AgentTurnScheduler {
     let best: ScheduledTurn | null = null
     for (const queue of this.queues.values()) {
       const head = queue[0]
-      if (!head || head.state !== 'queued' || !this.eligible(head)) continue
+      if (!head || head.state !== 'queued' || head.error || !this.eligible(head)) continue
       if (!best || head.enqueuedAt < best.enqueuedAt) best = head
     }
     return best
@@ -188,7 +245,7 @@ export class AgentTurnScheduler {
     const sending = [...this.byOperation.values()].find((turn) => turn.state === 'sending' && sessionRefsEqual(turn.sessionRef, sessionRef))
     const unknown = [...this.byOperation.values()].filter((turn) => turn.state === 'delivery-unknown' && sessionRefsEqual(turn.sessionRef, sessionRef))
     const turns = [...(sending ? [sending] : []), ...queue, ...unknown]
-    return turns.map((turn) => ({ operationId: turn.operationId, messageRef: turn.messageRef, enqueuedAt: turn.enqueuedAt, state: turn.state }))
+    return turns.map((turn) => ({ operationId: turn.operationId, messageRef: turn.messageRef, enqueuedAt: turn.enqueuedAt, state: turn.state, ...(turn.error ? { error: turn.error } : {}) }))
   }
 
   /** 重启恢复：queued 继续排队，sending 降级为 delivery-unknown。 */
@@ -206,6 +263,7 @@ export class AgentTurnScheduler {
         messageRef: item.turn.messageRef,
         enqueuedAt: item.turn.enqueuedAt,
         state,
+        ...(item.turn.error ? { error: item.turn.error } : {}),
       }
       if (state === 'queued') {
         const key = sessionRefKey(sessionRef)

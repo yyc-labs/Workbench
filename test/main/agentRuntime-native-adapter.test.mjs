@@ -179,6 +179,50 @@ test('steer / cancel: 走现有 LocalAgentService 通道', async () => {
   })
 })
 
+test('status running 事件后仍保留 activeRuns：插话与终止按真实 runId 路由', async () => {
+  await withAdapter(async ({ adapter, manager, source }) => {
+    const backend = adapter.backendFor('proj-1', 'D:/proj')
+    const snapshot = await manager.loadSession(backend, 'thread-1')
+    const ref = snapshot.session.ref
+
+    await manager.sendPrompt(ref, { text: '第一轮', operationId: 'op-1' })
+    await waitFor(() => backend.activeRuns.size > 0, 'active run')
+    // worker 启动后必发 running 状态事件：过程态不能清掉活跃 run 映射。
+    await adapter.ingestNativeEvent({ kind: 'status', projectId: 'proj-1', runId: 'run-3', threadId: 'thread-1', status: 'running', startedAt: 40 })
+    assert.equal(manager.getSnapshot(ref).session.turn.status, 'running')
+
+    const steer = await manager.sendPrompt(ref, { text: '立即发送', operationId: 'op-2' })
+    assert.equal(steer.mode, 'steer')
+    assert.equal(source.steers.at(-1)[1], 'run-3')
+
+    await manager.cancel(ref)
+    assert.deepEqual(source.cancels.at(-1), ['proj-1', 'run-3'])
+  })
+})
+
+test('sendPrompt: startRun 返回前到达的终态直接结算，不等一个永远不会再来的事件', async () => {
+  await withAdapter(async ({ adapter, manager, source }) => {
+    const backend = adapter.backendFor('proj-1', 'D:/proj')
+    const snapshot = await manager.loadSession(backend, 'thread-1')
+    const ref = snapshot.session.ref
+
+    let releaseStart = null
+    source.startRun = (request) => {
+      source.calls.push(request)
+      runs.push(runSummary({ id: 'run-4', threadId: request.threadId, status: 'queued', endedAt: null }))
+      return new Promise((resolve) => {
+        releaseStart = () => resolve({ ok: true, runId: 'run-4', threadId: request.threadId })
+      })
+    }
+    await manager.sendPrompt(ref, { text: '刚发出就取消', operationId: 'op-4' })
+    await waitFor(() => Boolean(releaseStart), 'startRun entered')
+    // 停止与启动并发：worker 的终态事件可能赶在 startRun 返回之前到主进程。
+    await adapter.ingestNativeEvent({ kind: 'status', projectId: 'proj-1', runId: 'run-4', threadId: 'thread-1', status: 'cancelled' })
+    releaseStart()
+    await waitFor(() => manager.getSnapshot(ref).session.turn.status === 'cancelled', 'settled cancelled')
+  })
+})
+
 test('cancel: 外部发起的轮次按当前轮 runId 取消', async () => {
   await withAdapter(async ({ adapter, manager, source }) => {
     const backend = adapter.backendFor('proj-1', 'D:/proj')

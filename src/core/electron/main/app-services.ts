@@ -423,9 +423,18 @@ export function createAppServices(options: AppServicesOptions) {
   }
   // 自定义 ACP Agent 以 userData/agent_servers.json 为唯一事实来源：文件手改后热重载，
   // 旧版 config.agentRuntime.acpAgents 只在文件缺失时迁移一次。
+  // 内置 Agent 也落这个文件：默认模式写 default_config_options.mode，全应用一份，旧对话同样套用。
+  const builtinAcpAgentDefaults = DEFAULT_ACP_DESCRIPTORS.map((descriptor) => ({
+    agentId: descriptor.agentId,
+    label: descriptor.label,
+    command: descriptor.command,
+    ...(descriptor.args ? { args: descriptor.args } : {}),
+    defaultModeId: descriptor.defaultModeId ?? 'auto',
+  }))
   const customAcpAgentsStore = new CustomAcpAgentsStore({
     filePath: join(options.getUserDataPath(), 'agent_servers.json'),
     legacyAgents: () => options.loadConfig().agentRuntime?.acpAgents ?? [],
+    builtinAgents: () => builtinAcpAgentDefaults,
     onChanged: (origin) => {
       agentRuntimeServiceRef?.refreshAcpAdapters()
       if (origin === 'external') sendToAllWindows(IPC.AGENT_RUNTIME_AGENTS_CHANGED)
@@ -449,7 +458,16 @@ export function createAppServices(options: AppServicesOptions) {
     acpSessionConcurrency: () => options.loadConfig().agentRuntime?.acpConcurrency ?? DEFAULT_ACP_SESSION_CONCURRENCY,
     browserMcp: browserMcpServer,
     // 内置 Agent 固定在前，用户自定义配置只追加；描述符读文件缓存，保存/手改后即时生效。
-    acpDescriptors: () => [...DEFAULT_ACP_DESCRIPTORS, ...buildCustomAcpDescriptors(customAcpAgentsStore.snapshot().agents)],
+    // 内置的默认模式来自同一个 agent_servers.json，手改文件也能直接改默认行为。
+    acpDescriptors: () => [
+      ...DEFAULT_ACP_DESCRIPTORS.map((descriptor) => {
+        const defaultModeId = customAcpAgentsStore.builtinDefaultMode(descriptor.agentId) ?? descriptor.defaultModeId
+        return defaultModeId ? { ...descriptor, defaultModeId } : descriptor
+      }),
+      ...buildCustomAcpDescriptors(customAcpAgentsStore.snapshot().agents),
+    ],
+    // 切换模式即写回文件的 default_config_options.mode：内置与自定义共用同一份全局默认。
+    onAcpModeChanged: (agentId, modeId) => customAcpAgentsStore.setDefaultMode(agentId, modeId),
     native: {
       source: {
         listRuns: (projectId) => localAgentService.listRuns(projectId),
@@ -461,8 +479,11 @@ export function createAppServices(options: AppServicesOptions) {
         renameThread: (projectId, threadId, title) => localAgentService.renameThread(projectId, threadId, title),
         setThreadArchived: (projectId, threadId, archived) => localAgentService.setThreadArchived(projectId, threadId, archived),
         listQueued: async (projectId) => localAgentService.listQueued(projectId),
+        listQueuedDetails: (projectId) => localAgentService.listQueuedDetails(projectId),
         removeQueued: (projectId, runId) => localAgentService.removeQueued(projectId, runId),
         promoteQueued: (projectId, runId) => localAgentService.promoteQueued(projectId, runId),
+        reorderQueued: (projectId, runId, targetRunId) => localAgentService.reorderQueued(projectId, runId, targetRunId),
+        retryQueued: (projectId, runId) => localAgentService.retryQueued(projectId, runId),
         undoRun: (projectId, runId) => localAgentService.undoRun(projectId, runId),
         compressContext: (projectId, threadId) => localAgentService.compressContext({ projectId, threadId }),
         getThreadPromptStatus: (projectId, threadId) => localAgentService.getThreadPromptStatus(projectId, threadId),

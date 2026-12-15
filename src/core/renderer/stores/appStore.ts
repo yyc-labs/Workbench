@@ -93,6 +93,7 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   agentRuntimeSnapshots: {},
   agentRuntimeSnapshotStatus: {},
   agentRuntimeNativeQueue: {},
+  agentQueuePreviews: {},
   agentRuntimeLastSeq: {},
   agentRuntimeCompressProgress: null,
   agentRuntimeRetryByThread: {},

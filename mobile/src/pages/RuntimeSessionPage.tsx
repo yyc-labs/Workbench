@@ -329,27 +329,29 @@ export function RuntimeSessionPage() {
                 </button>
               </div>
             ) : null}
-            <div className="composer-options">
-              {choices.map((choice) =>
-                choice.kind === 'toggle' ? (
-                  <button key={runtimeChoiceKey(choice)} type="button" className={`model-chip${choice.current ? ' is-on' : ''}`} aria-pressed={choice.current} onClick={() => void toggleChoice(choice)}>
-                    <LayersIcon size={13} />
-                    <span className="model-chip-label">{choice.label}</span>
-                  </button>
-                ) : (
-                  <button key={runtimeChoiceKey(choice)} type="button" className="model-chip" onClick={() => setChoiceKey(runtimeChoiceKey(choice))}>
-                    {choice.kind === 'mode' ? <ShieldIcon size={13} /> : choice.kind === 'model' ? <CpuIcon size={13} /> : <LayersIcon size={13} />}
-                    <span className="model-chip-label">{choice.label}</span>
-                    <ChevronDownIcon size={12} />
-                  </button>
-                ),
-              )}
-              {readonlyModel ? (
-                <span className="model-chip is-readonly" aria-label={`当前模型 ${readonlyModel}`}>
-                  <CpuIcon size={13} />
-                  <span className="model-chip-label">{`模型 · ${readonlyModel}`}</span>
-                </span>
-              ) : null}
+            <div className="composer-options-row">
+              <div className="composer-options">
+                {choices.map((choice) =>
+                  choice.kind === 'toggle' ? (
+                    <button key={runtimeChoiceKey(choice)} type="button" className={`model-chip${choice.current ? ' is-on' : ''}`} aria-pressed={choice.current} onClick={() => void toggleChoice(choice)}>
+                      <LayersIcon size={13} />
+                      <span className="model-chip-label">{choice.label}</span>
+                    </button>
+                  ) : (
+                    <button key={runtimeChoiceKey(choice)} type="button" className="model-chip" onClick={() => setChoiceKey(runtimeChoiceKey(choice))}>
+                      {choice.kind === 'mode' ? <ShieldIcon size={13} /> : choice.kind === 'model' ? <CpuIcon size={13} /> : <LayersIcon size={13} />}
+                      <span className="model-chip-label">{choice.label}</span>
+                      <ChevronDownIcon size={12} />
+                    </button>
+                  ),
+                )}
+                {readonlyModel ? (
+                  <span className="model-chip is-readonly" aria-label={`当前模型 ${readonlyModel}`}>
+                    <CpuIcon size={13} />
+                    <span className="model-chip-label">{`模型 · ${readonlyModel}`}</span>
+                  </span>
+                ) : null}
+              </div>
               <button type="button" className={`stick-chip${followBottom ? ' on' : ''}`} aria-pressed={followBottom} aria-label={followBottom ? '已吸附：新内容自动跟随，点按取消吸附' : '已取消吸附，点按回到底部并重新吸附'} onClick={toggleFollow}>
                 {followBottom ? <LockIcon size={12} /> : <ChevronDownIcon size={12} />}
                 <span>{followBottom ? '吸附' : '回到底部'}</span>

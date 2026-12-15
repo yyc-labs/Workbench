@@ -439,7 +439,7 @@ export function AgentComposer({
   const [imagePreview, setImagePreview] = useState<AgentImagePreviewState | null>(null)
   const hasTargetOptions = (targetOptions?.length ?? 0) > 0
   const canSend = Boolean(value.trim() || attachments.length || fileAttachments.length || contextNotes.length) && !busy && !disabled && (demoMode || (hasTargetOptions ? targetReady : Boolean(modelId) && modelOptions.length > 0))
-  const queueActionLabel = active && sendWhileRunning === 'interject' && attachments.length === 0 && fileAttachments.length === 0 && contextNotes.length === 0 ? t('localAgent.sendQueue.sendNow') : t('localAgent.sendQueue.send')
+  const queueActionLabel = active && sendWhileRunning === 'interject' && attachments.length === 0 && fileAttachments.length === 0 && contextNotes.length === 0 ? t('localAgent.sendQueue.interject') : t('localAgent.sendQueue.send')
 
   const handleFileDrop = (event: DragEvent<HTMLDivElement>) => {
     const data = event.dataTransfer

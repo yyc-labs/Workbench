@@ -9,6 +9,7 @@
 import { classifyAgentCommand } from '../../../../shared/localAgent/commandPolicy'
 import { resolveContainedPath } from './path-security'
 import { HostServiceError, type HostApprovalInput } from './filesystem'
+import type { HostRequestScope } from './scope'
 
 export interface TerminalSpawnInput {
   command: string
@@ -34,7 +35,8 @@ export type TerminalSpawner = (input: TerminalSpawnInput) => TerminalChild
 
 export interface HostTerminalDeps {
   spawn: TerminalSpawner
-  roots: () => readonly string[]
+  /** 允许直接访问的根；按协议会话作用域返回，找不到会话时用连接 scope 兜底。 */
+  roots: (sessionId?: string, scope?: HostRequestScope) => readonly string[]
   realpath: (path: string) => Promise<string>
   approve: (input: HostApprovalInput) => Promise<boolean>
   /** 回收整个进程树（Windows taskkill / POSIX 进程组） */
@@ -50,6 +52,7 @@ export interface HostTerminalCreateParams {
   cwd?: string
   env?: Record<string, string>
   sessionId?: string
+  scope?: HostRequestScope
 }
 
 export interface HostTerminalOutput {
@@ -88,7 +91,7 @@ export class HostTerminalService {
     const command = params.command?.trim()
     if (!command) throw new HostServiceError('invalid', 'Terminal command is empty')
     const args = params.args ?? []
-    const roots = this.deps.roots()
+    const roots = this.deps.roots(params.sessionId, params.scope)
     const cwd = params.cwd ?? roots[0]
     if (!cwd) throw new HostServiceError('invalid', 'Terminal cwd is not configured')
 

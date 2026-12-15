@@ -169,7 +169,7 @@ export function collectHubProviders({ gateway, claudeProfiles, codexSnapshot, lo
 }
 
 function protocolForLocalAgent(protocol: HubProtocol): LocalAgentModelConfig['protocol'] {
-  return protocol === 'anthropic_messages' ? 'anthropic_messages' : 'openai_chat'
+  return protocol
 }
 
 function protocolForGateway(protocol: HubProtocol): AiGatewayUpstreamProtocol {
@@ -243,6 +243,8 @@ export function upsertLocalAgentModel(localAgent: LocalAgentConfig, draft: HubDr
     temperature: existing?.temperature,
     maxTokens: existing?.maxTokens,
     extendedThinking: existing?.extendedThinking,
+    supportsVision: existing?.supportsVision,
+    upstreamTools: existing?.upstreamTools,
     contextWindow: existing?.contextWindow,
     // 计费参数只在「本地 Agent」的模型编辑里维护，模型中心改写连接信息时不能把它清掉。
     pricing: existing?.pricing,

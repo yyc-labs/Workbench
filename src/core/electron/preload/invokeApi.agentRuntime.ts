@@ -24,6 +24,7 @@ import type {
   LocalAgentCompressResult,
   LocalAgentDeleteRunResult,
   LocalAgentDeleteThreadResult,
+  LocalAgentRunChange,
   LocalAgentRunContextView,
   LocalAgentRunSummary,
   LocalAgentStoragePaths,
@@ -66,6 +67,12 @@ export function createAgentRuntimeInvokeApi() {
     removeAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_REMOVE_QUEUED, ref, operationId) as Promise<boolean>,
 
     promoteAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_PROMOTE_QUEUED, ref, operationId) as Promise<boolean>,
+
+    reorderAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string, targetOperationId: string | null) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_REORDER_QUEUED, ref, operationId, targetOperationId) as Promise<boolean>,
+
+    retryAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_RETRY_QUEUED, ref, operationId) as Promise<boolean>,
+
+    injectAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_INJECT_QUEUED, ref, operationId) as Promise<AgentPromptResult>,
 
     listAgentRuntimeNativeQueue: (projectId: string) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_NATIVE_QUEUE, projectId) as Promise<AgentNativeQueueItem[]>,
 
@@ -123,5 +130,9 @@ export function createAgentRuntimeInvokeApi() {
     listAgentRuntimeHostBackups: (query: AgentHostBackupListQuery) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_HOST_BACKUPS, query) as Promise<AgentHostBackupRecord[]>,
 
     restoreAgentRuntimeHostBackup: (id: string) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_HOST_BACKUP_RESTORE, id) as Promise<AgentHostBackupRestoreResult>,
+
+    listAgentRuntimeExternalChanges: (ref: AgentSessionRef) => ipcRenderer.invoke(IPC.AGENT_RUNTIME_EXTERNAL_CHANGES, ref) as Promise<LocalAgentRunChange[]>,
+
+    getAgentRuntimeExternalChangeDiff: (ref: AgentSessionRef, filePath: string, kind: 'create' | 'overwrite' | 'delete') => ipcRenderer.invoke(IPC.AGENT_RUNTIME_EXTERNAL_CHANGE_DIFF, ref, filePath, kind) as Promise<LocalAgentChangeDiffResult>,
   }
 }

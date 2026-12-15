@@ -1,5 +1,6 @@
 import { ArrowLeft, FilePenLine, FilePlus2, FileSearch, Folder, FolderTree, Trash2 } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import type { AgentSessionRef } from '../../../shared/agentRuntime/types'
 import type { LocalAgentChangeDiffResult, LocalAgentRunDetail } from '../../../shared/localAgent/types'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
@@ -86,6 +87,8 @@ type AgentReviewDetailProps = {
   /** 已在「产出」展示的文件不重复出现在目录卡片里，由概览传入去重后的改动。 */
   changes: AggregatedSessionChange[]
   selected: AggregatedSessionChange
+  /** ACP 等外部会话引用：非空时 diff 走 Host 写入备份，不查本机 run。 */
+  externalSessionRef?: AgentSessionRef | null
   onSelect: (change: AggregatedSessionChange) => void
   onOpenOriginal: (change: AggregatedSessionChange) => void
   onBack: () => void
@@ -94,7 +97,7 @@ type AgentReviewDetailProps = {
 type DiffState = 'loading' | 'ready' | 'error'
 
 /** 审阅详情（整栏钻取）：首次写入前 vs 当前磁盘的 diff。 */
-export function AgentReviewDetail({ projectId, projectPath, changes, selected, onSelect, onOpenOriginal, onBack }: AgentReviewDetailProps) {
+export function AgentReviewDetail({ projectId, projectPath, changes, selected, externalSessionRef = null, onSelect, onOpenOriginal, onBack }: AgentReviewDetailProps) {
   const [diff, setDiff] = useState<LocalAgentChangeDiffResult | null>(null)
   const [diffState, setDiffState] = useState<DiffState>('loading')
 
@@ -103,8 +106,8 @@ export function AgentReviewDetail({ projectId, projectPath, changes, selected, o
     setDiffState('loading')
     const startedAt = Date.now()
     console.log(`[agent-rail-changes] diff start ${selected.path} first=${selected.firstRunId}#${selected.firstSeq} last=${selected.lastRunId}#${selected.lastSeq}`)
-    void window.electronAPI
-      .getAgentRuntimeNativeChangeDiff(projectId, selected.firstRunId, selected.firstSeq, selected.lastRunId, selected.lastSeq)
+    const request = externalSessionRef ? window.electronAPI.getAgentRuntimeExternalChangeDiff(externalSessionRef, selected.path, selected.kind) : window.electronAPI.getAgentRuntimeNativeChangeDiff(projectId, selected.firstRunId, selected.firstSeq, selected.lastRunId, selected.lastSeq)
+    void request
       .then((result) => {
         if (cancelled) return
         console.log(`[agent-rail-changes] diff end ${selected.path} +${Date.now() - startedAt}ms ok=${result.ok}`)
@@ -119,7 +122,7 @@ export function AgentReviewDetail({ projectId, projectPath, changes, selected, o
     return () => {
       cancelled = true
     }
-  }, [projectId, selected])
+  }, [projectId, selected, externalSessionRef?.agentId, externalSessionRef?.connectionId, externalSessionRef?.projectId, externalSessionRef?.sessionId])
 
   return <ChangeDiffView projectId={projectId} projectPath={projectPath} selected={selected} diff={diff} diffState={diffState} changes={changes} onSelect={onSelect} onOpenOriginal={onOpenOriginal} onBack={onBack} />
 }

@@ -22,6 +22,8 @@ import {
   type LocalAgentInterjectionInput,
   type LocalAgentLocale,
   type LocalAgentModelConfig,
+  type LocalAgentQueuedRunDetail,
+  type LocalAgentRunChange,
   type LocalAgentRunContextView,
   type LocalAgentRunDetail,
   type LocalAgentRunEvent,
@@ -232,10 +234,14 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   let cleanupInFlight: Promise<LocalAgentStorageCleanupResult> | null = null
   /** 队列内存索引（projectId → runId 顺序）：磁盘 queued-request.json 才是事实来源，这里只是快速索引。 */
   const queueIndex = new Map<string, string[]>()
+  /** 派发失败、留在队列里的排队项：runId → 失败原因。pump 跳过它们，直到用户点重试。 */
+  const blockedQueuedRuns = new Map<string, string>()
   /** 排队 run 的会话归属：pump 同步判断线程是否已有活动 run，保证同会话串行。 */
   const queuedThreads = new Map<string, string>()
   /** 已派发（含派发中占槽）的 run：runId → { projectId, threadId }，覆盖「worker 尚未回报终态」的窗口。 */
   const activeRuns = new Map<string, { projectId: string; threadId: string }>()
+  /** pump 正在派发（已占槽、还没交给 worker）时到达的取消：派发前转成 cancelled。 */
+  const pendingCancelRuns = new Set<string>()
   const pumpingProjects = new Set<string>()
 
   function hasActiveThreadRun(projectId: string, threadId: string): boolean {
@@ -268,6 +274,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     },
     onRunTerminal: (projectId, runId) => {
       activeRuns.delete(runId)
+      pendingCancelRuns.delete(runId)
       schedulePumpAfterTerminal(projectId)
     },
     // auto 模式的降级结果要落盘：否则每次重启、每个新 run 都要先吃一次 400。
@@ -324,6 +331,8 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       list.push(run.id)
       queueIndex.set(run.projectId, list)
       queuedThreads.set(run.id, run.threadId ?? run.id)
+      // 上次退出前派发失败又没被重试的条目：恢复成「等待用户处理」而不是继续撞同一个错误。
+      if (run.queueError) blockedQueuedRuns.set(run.id, run.queueError)
     }
     for (const projectId of new Set([...interruptedProjects, ...queueIndex.keys()])) {
       void pump(projectId)
@@ -434,11 +443,69 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   async function terminalizeQueued(summary: LocalAgentRunSummary, status: LocalAgentRunStatus, error: string): Promise<void> {
     queuedThreads.delete(summary.id)
+    pendingCancelRuns.delete(summary.id)
+    blockedQueuedRuns.delete(summary.id)
     const next: LocalAgentRunSummary = { ...summary, status, error, endedAt: Date.now() }
     await repository.saveRunRecord(next, []).catch(() => undefined)
     await repository.deleteQueuedRequest(summary.projectId, summary.id).catch(() => undefined)
     await repository.appendJournal(summary.projectId, summary.id, 'run.queued-terminal', { status, error }).catch(() => undefined)
     dependencies.emitEvent({ kind: 'status', projectId: summary.projectId, runId: summary.id, threadId: summary.threadId ?? summary.id, status, startedAt: summary.startedAt, error, step: 0, changeCount: 0 })
+  }
+
+  /**
+   * 派发失败但消息是用户写的：把条目停回队列原位置并记下原因，等队列卡提示「重试 / 撤回」。
+   * 走 terminalizeQueued 的话会话里会凭空多一个失败轮次，正文还只留在磁盘快照里看不见。
+   */
+  async function parkQueued(record: { summary: LocalAgentRunSummary; changes: LocalAgentRunChange[] }, position: number, error: string): Promise<void> {
+    const summary = record.summary
+    const projectId = summary.projectId
+    const runId = summary.id
+    blockedQueuedRuns.set(runId, error)
+    const queue = queueIndex.get(projectId) ?? []
+    if (!queue.includes(runId)) {
+      queue.splice(Math.max(0, Math.min(position, queue.length)), 0, runId)
+      queueIndex.set(projectId, queue)
+      queuedThreads.set(runId, summary.threadId ?? runId)
+    }
+    const at = queue.indexOf(runId)
+    await repository.saveRunRecord({ ...summary, queueError: error, queuePosition: at }, record.changes).catch(() => undefined)
+    const snapshot = await repository.readQueuedRequest(projectId, runId).catch(() => null)
+    if (snapshot) await repository.saveQueuedRequest(projectId, runId, { ...snapshot, position: at }).catch(() => undefined)
+    await repository.appendJournal(projectId, runId, 'run.queued-parked', { position: at, error }).catch(() => undefined)
+    dependencies.emitEvent({ kind: 'status', projectId, runId, threadId: summary.threadId ?? runId, status: 'queued', startedAt: summary.startedAt, step: 0, changeCount: 0 })
+  }
+
+  /** 用户点重试：清掉失败原因，重新参与调度。 */
+  async function retryQueued(projectId: string, runId: string): Promise<{ ok: boolean; reason?: string }> {
+    await ensureReady()
+    if (!blockedQueuedRuns.has(runId)) return { ok: false, reason: 'not-parked' }
+    const record = await repository.readRunRecord(projectId, runId)
+    if (!record || record.summary.status !== 'queued') return { ok: false, reason: 'not-queued' }
+    blockedQueuedRuns.delete(runId)
+    await repository.saveRunRecord({ ...record.summary, queueError: null }, record.changes).catch(() => undefined)
+    await repository.appendJournal(projectId, runId, 'run.queued-retry', {}).catch(() => undefined)
+    void pump(projectId).catch(() => undefined)
+    return { ok: true }
+  }
+
+  /** 排队项的正文与附件：队列卡要显示原文与图片，而不是截断标题。 */
+  async function listQueuedDetails(projectId: string): Promise<LocalAgentQueuedRunDetail[]> {
+    await ensureReady()
+    const ids = queueIndex.get(projectId) ?? []
+    const details: LocalAgentQueuedRunDetail[] = []
+    for (const runId of ids) {
+      const snapshot = await repository.readQueuedRequest(projectId, runId).catch(() => null)
+      const request = snapshot?.request
+      if (!request) continue
+      details.push({
+        runId,
+        prompt: request.prompt ?? '',
+        attachments: request.attachments ?? [],
+        files: request.files ?? [],
+        contextNotes: request.contextNotes ?? [],
+      })
+    }
+    return details
   }
 
   function formatRestorePaths(locale: LocalAgentLocale, paths: readonly string[]): string {
@@ -596,7 +663,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
         for (const run of activeRuns.values()) {
           if (run.projectId === projectId && run.threadId) activeThreadIds.add(run.threadId)
         }
-        const pickedIndex = findRunnableQueueIndex(queue, activeThreadIds, (runId) => queuedThreads.get(runId))
+        const pickedIndex = findRunnableQueueIndex(queue, activeThreadIds, (runId) => queuedThreads.get(runId), (runId) => blockedQueuedRuns.has(runId))
         if (pickedIndex < 0) return
         const runId = queue[pickedIndex]
         const remaining = [...queue.slice(0, pickedIndex), ...queue.slice(pickedIndex + 1)]
@@ -610,7 +677,14 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
         const [snapshot, record] = await Promise.all([repository.readQueuedRequest(projectId, runId), repository.readRunRecord(projectId, runId)])
         if (!record || record.summary.status !== 'queued') {
           activeRuns.delete(runId)
+          pendingCancelRuns.delete(runId)
           await repository.deleteQueuedRequest(projectId, runId).catch(() => undefined)
+          continue
+        }
+        if (pendingCancelRuns.delete(runId)) {
+          activeRuns.delete(runId)
+          await repository.deleteQueuedRequest(projectId, runId).catch(() => undefined)
+          await terminalizeQueued(record.summary, 'cancelled', 'Cancelled by user.')
           continue
         }
         if (!snapshot) {
@@ -666,10 +740,24 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
           runtimeSettings: resolveRuntimeSettings(getConfig()),
           ...(await resolveDispatchContext(projectId, projectPath, record.summary.threadId, dependencies.getLocale(), runId)),
         }
+        if (pendingCancelRuns.delete(runId)) {
+          activeRuns.delete(runId)
+          await repository.deleteQueuedRequest(projectId, runId).catch(() => undefined)
+          await terminalizeQueued(record.summary, 'cancelled', 'Cancelled by user.')
+          continue
+        }
         const result = await supervisor.start(projectId, projectPath, request)
+        if (pendingCancelRuns.delete(runId)) {
+          // 取消与启动并发：worker 已接单，立刻补发取消（终态事件驱动 activeRuns 释放）。
+          supervisor.cancel(projectId, runId)
+          continue
+        }
         if (!result.ok) {
           activeRuns.delete(runId)
-          await terminalizeQueued(record.summary, 'failed', result.error)
+          pendingCancelRuns.delete(runId)
+          // 派发没成功（模型被删、worker 起不来）：这条消息是用户写的，不能静默终态化成失败轮次，
+          // 放回原队列位并记下原因，由队列卡提示「重试 / 撤回」。
+          await parkQueued(record, pickedIndex, result.error)
           continue
         }
         await repository.deleteQueuedRequest(projectId, runId).catch(() => undefined)
@@ -719,10 +807,6 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       for (const provider of gateway?.providers ?? []) {
         if (!provider.enabled) {
           skipped.push(`${provider.name || provider.id}: provider disabled`)
-          continue
-        }
-        if (provider.protocol === 'openai_responses') {
-          skipped.push(`${provider.name || provider.id}: openai_responses is not supported`)
           continue
         }
         const model = localAgentModelFromGatewayProvider(provider)
@@ -1100,7 +1184,23 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
   }
 
   function cancelRun(projectId: string, runId: string): boolean {
-    return supervisor.cancel(projectId, runId)
+    if (supervisor.cancel(projectId, runId)) return true
+    // 还在项目队列里没交给 worker：同步摘出队列并落 cancelled 终态。
+    const queue = queueIndex.get(projectId)
+    if (queue?.includes(runId)) {
+      const next = queue.filter((item) => item !== runId)
+      if (next.length > 0) queueIndex.set(projectId, next)
+      else queueIndex.delete(projectId)
+      queuedThreads.delete(runId)
+      void removeQueued(projectId, runId).catch(() => undefined)
+      return true
+    }
+    // pump 已占槽、还没 supervisor.start：记下取消，派发前转成 cancelled。
+    if (activeRuns.has(runId)) {
+      pendingCancelRuns.add(runId)
+      return true
+    }
+    return false
   }
 
   /** D1 steering：把补充指示（文本 + 图片/文件附件）转发给 worker，等它的准入回执。 */
@@ -1401,6 +1501,7 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
       if (next.length === 0) queueIndex.delete(projectId)
       else queueIndex.set(projectId, next)
     }
+    blockedQueuedRuns.delete(runId)
     await repository.deleteQueuedRequest(projectId, runId).catch(() => undefined)
     await terminalizeQueued(record.summary, 'cancelled', 'Removed from queue by user.')
     return { ok: true }
@@ -1408,22 +1509,41 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
 
   /** 置顶排队项：移到队首并把 position 落盘（重启恢复按持久化的顺序）。 */
   async function promoteQueued(projectId: string, runId: string): Promise<{ ok: boolean; reason?: string }> {
+    return await moveQueued(projectId, runId, null)
+  }
+
+  /**
+   * 拖拽排序：把 runId 挪到 targetRunId 所在的位置。目标不在队列里时按置顶处理，
+   * 让「拖到最前」和「点置顶」是同一件事，不需要两条会互相打架的路径。
+   */
+  async function reorderQueued(projectId: string, runId: string, targetRunId: string | null): Promise<{ ok: boolean; reason?: string }> {
+    return await moveQueued(projectId, runId, targetRunId)
+  }
+
+  async function moveQueued(projectId: string, runId: string, targetRunId: string | null): Promise<{ ok: boolean; reason?: string }> {
     await ensureReady()
     const queue = queueIndex.get(projectId)
     if (!queue?.includes(runId)) return { ok: false, reason: 'not-queued' }
-    const next = [runId, ...queue.filter((item) => item !== runId)]
+    const rest = queue.filter((item) => item !== runId)
+    const targetIndex = targetRunId ? rest.indexOf(targetRunId) : -1
+    const next = targetIndex >= 0 ? [...rest.slice(0, targetIndex), runId, ...rest.slice(targetIndex)] : [runId, ...rest]
     queueIndex.set(projectId, next)
+    const positions: Array<{ runId: string; threadId: string; startedAt: number }> = []
     for (let position = 0; position < next.length; position += 1) {
       const item = next[position]
       const snapshot = await repository.readQueuedRequest(projectId, item)
-      if (!snapshot) continue
-      await repository.saveQueuedRequest(projectId, item, { ...snapshot, position }).catch(() => undefined)
-      if (item === runId) {
-        const record = await repository.readRunRecord(projectId, item)
-        if (record?.summary.status === 'queued') await repository.saveRunRecord({ ...record.summary, queuePosition: position }, record.changes).catch(() => undefined)
-      }
+      if (snapshot) await repository.saveQueuedRequest(projectId, item, { ...snapshot, position }).catch(() => undefined)
+      const record = await repository.readRunRecord(projectId, item).catch(() => null)
+      if (!record || record.summary.status !== 'queued') continue
+      positions.push({ runId: item, threadId: record.summary.threadId ?? item, startedAt: record.summary.startedAt })
+      // 只有被拖的那条需要改摘要序号；其余条目的 queuePosition 以快照为准，少一次写盘。
+      if (item === runId) await repository.saveRunRecord({ ...record.summary, queuePosition: position }, record.changes).catch(() => undefined)
     }
-    await repository.appendJournal(projectId, runId, 'run.queued-promote', { position: 0 }).catch(() => undefined)
+    await repository.appendJournal(projectId, runId, targetRunId ? 'run.queued-reorder' : 'run.queued-promote', { position: next.indexOf(runId) }).catch(() => undefined)
+    // 顺序变了但队列长度没变，会话元信息不会重播：主动推一次排队状态，界面才不会停在旧序号上。
+    for (const item of positions) {
+      dependencies.emitEvent({ kind: 'status', projectId, runId: item.runId, threadId: item.threadId, status: 'queued', startedAt: item.startedAt, step: 0, changeCount: 0 })
+    }
     return { ok: true }
   }
 
@@ -1496,16 +1616,21 @@ export function createLocalAgentService(dependencies: LocalAgentServiceDependenc
     restoreCheckpoint,
     hasActiveRun: projectActive,
     listQueued: (projectId: string) => [...(queueIndex.get(projectId) ?? [])],
+    listQueuedDetails,
     removeQueued,
     promoteQueued,
+    reorderQueued,
+    retryQueued,
     readQueuedPrompt,
     listCommandRules,
     addCommandRules,
     removeCommandRule,
     dispose: () => {
       queueIndex.clear()
+      blockedQueuedRuns.clear()
       queuedThreads.clear()
       activeRuns.clear()
+      pendingCancelRuns.clear()
       supervisor.disposeAll()
     },
   }

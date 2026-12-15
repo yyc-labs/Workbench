@@ -10,6 +10,16 @@ export const RESERVED_ACP_AGENT_IDS: ReadonlySet<string> = new Set(['native', 't
 export const MAX_CUSTOM_ACP_AGENTS = 32
 export const MAX_ACP_AGENT_ID_LENGTH = 64
 
+/** 内置 ACP Agent 条目定义：文件里只承载展示字段与默认模式，command/args 仍以代码定义为准。 */
+export interface AcpBuiltinAgentDefinition {
+  agentId: string
+  label: string
+  command: string
+  args?: string[]
+  /** 文件缺失该条目 / 条目没有 mode 时写入的默认模式。 */
+  defaultModeId?: string
+}
+
 type UnknownRecord = Record<string, unknown>
 
 function asRecord(value: unknown): UnknownRecord | null {
@@ -103,6 +113,26 @@ export function normalizeAcpAgentEntries(entries: Iterable<{ value: unknown; fal
   return agents
 }
 
+/**
+ * 从 `agent_servers` 文件值里取内置 Agent 的默认模式（按保留 id 识别，command/args 不读回）。
+ * 内置条目与自定义条目同文件：mode 是全局默认，旧对话重开与新建会话都按它兜底。
+ */
+export function parseAcpBuiltinDefaults(value: unknown): Map<string, string> {
+  const result = new Map<string, string>()
+  const root = asRecord(value)
+  const servers = asRecord(root?.agent_servers)
+  const entries: unknown[] = servers ? Object.values(servers) : Array.isArray(value) ? value : Array.isArray(root?.acpAgents) ? root.acpAgents : []
+  for (const entry of entries) {
+    const record = asRecord(entry)
+    const id = stringValue(record?.id)?.toLowerCase()
+    if (!id || !RESERVED_ACP_AGENT_IDS.has(id)) continue
+    const options = asRecord(record?.default_config_options)
+    const mode = stringValue(record?.defaultModeId) ?? stringValue(options?.mode)
+    if (mode) result.set(id, mode)
+  }
+  return result
+}
+
 export type AcpAgentsImportResult = { ok: true; agents: AgentRuntimeAcpAgentConfig[] } | { ok: false; code: 'invalid-json' | 'no-agents' }
 
 /** 解析任意已解析的 JSON 值：Zed `agent_servers`、`{ acpAgents: [...] }` 或裸数组。 */
@@ -151,8 +181,9 @@ function uniqueServerKey(label: string, used: Set<string>): string {
 /**
  * 生成 `agent_servers.json` 文本：保留用户手写的未知顶层键与条目字段
  * （`cli_default_open_behavior`、`favorite_config_option_values` 等），只覆盖我们认识的字段。
+ * 内置 Agent 排在自定义之前一起写出：`default_config_options.mode` 是全应用共享的默认模式。
  */
-export function serializeAcpAgentsFile(agents: readonly AgentRuntimeAcpAgentConfig[], previousText?: string | null): string {
+export function serializeAcpAgentsFile(agents: readonly AgentRuntimeAcpAgentConfig[], previousText?: string | null, builtinAgents: readonly AcpBuiltinAgentDefinition[] = []): string {
   let previousRoot: UnknownRecord = {}
   if (previousText) {
     try {
@@ -174,6 +205,24 @@ export function serializeAcpAgentsFile(agents: readonly AgentRuntimeAcpAgentConf
   }
   const usedKeys = new Set<string>()
   const servers: Record<string, UnknownRecord> = {}
+  // 内置条目只允许改默认模式：command/args/type 始终以代码定义为准，避免手改文件后启动对不上。
+  for (const builtin of builtinAgents) {
+    const previous = previousByAgentId.get(builtin.agentId.toLowerCase()) ?? asRecord(previousServers[builtin.label])
+    const entry: UnknownRecord = previous ? { ...previous } : {}
+    delete entry.label
+    delete entry.defaultModeId
+    entry.id = builtin.agentId
+    entry.type = 'builtin'
+    entry.command = builtin.command
+    if (builtin.args?.length) entry.args = [...builtin.args]
+    else delete entry.args
+    const options: UnknownRecord = { ...(asRecord(previous?.default_config_options) ?? {}) }
+    if (builtin.defaultModeId) options.mode = builtin.defaultModeId
+    else delete options.mode
+    if (Object.keys(options).length) entry.default_config_options = options
+    else delete entry.default_config_options
+    servers[uniqueServerKey(builtin.label, usedKeys)] = entry
+  }
   for (const agent of agents) {
     const previous = previousByAgentId.get(agent.id.toLowerCase()) ?? asRecord(previousServers[agent.label])
     const entry: UnknownRecord = previous ? { ...previous } : {}

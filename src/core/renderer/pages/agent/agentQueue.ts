@@ -1,73 +1,159 @@
+import { sessionRefKey } from '../../../shared/agentRuntime/sessionKeys'
 import type { AgentNativeQueueItem } from '../../../shared/agentRuntime/runtimeApi'
-import type { AgentSessionMeta, AgentSessionRef, AgentThreadSnapshot } from '../../../shared/agentRuntime/types'
+import type { AgentQueuedTurn, AgentSessionMeta, AgentSessionRef, AgentThreadSnapshot } from '../../../shared/agentRuntime/types'
+import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment } from '../../../shared/localAgent/types'
 import { agentThreadKey } from '../../lib/agentThreadKeys'
+import type { AgentQueuePreview } from '../../stores/appStore.types'
 
 /**
- * 排队面板的统一展示项：native 项目队列（LocalAgentService 的 run）和 ACP 会话队列
- * （统一调度器的 Turn）都收敛成这一种结构，面板只认这一份，不再各画一套。
+ * 输入框上方唯一队列卡的行模型。
+ *
+ * 排队真相有两处、语义不同，但都收敛成同一行：
+ * - `turn`：统一调度器里还没派发的排队轮次（queue.json，本会话之后还要发的消息）；
+ * - `run`：native 已建 run、正在等项目并发槽位（queued 快照，可能属于别的会话）；
+ * - `demo`：演示会话的排演条目，不会启动真实 run。
  */
-export interface AgentQueueRailItem {
-  /** runId（native）或 operationId（ACP）。 */
+export interface AgentQueueRow {
+  /** operationId（turn）/ runId（run）/ 本地 id（demo）。 */
   id: string
-  ref: AgentSessionRef
+  source: 'turn' | 'run' | 'demo'
   threadId: string
-  /** 0 基：界面显示 #position + 1。 */
-  position: number
-  title: string
-  /** 次要说明：native 用模型名；ACP 只在送达未知时展示状态。 */
-  detail?: string
-  state: 'queued' | 'delivery-unknown'
+  /** 撤回/排序/插话用的会话引用；demo 没有。 */
+  ref: AgentSessionRef | null
+  text: string
+  /** 图片本体：本窗口提交过的带 dataUrl，native 排队 run 带落盘路径；都没有时只剩计数徽标。 */
+  images: LocalAgentImageAttachment[]
+  files: LocalAgentFileAttachment[]
+  notes: LocalAgentContextNote[]
+  imageCount: number
+  fileCount: number
+  noteCount: number
+  state: 'queued' | 'sending' | 'delivery-unknown'
+  /** 派发失败原因：非空时不再自动重试，行内给「重试 / 撤回」。 */
+  error?: string
+  /** 可以插话进当前轮：仅未派发且本会话确实有 running run。 */
+  canInterject: boolean
+  /** 插话不可用时的原因，供 Tooltip 说明而不是静默置灰。 */
+  interjectBlockedReason?: AgentQueueInterjectBlock
+  /** 属于别的会话：卡片收进折叠行，不占当前对话的注意力。 */
+  otherThread: boolean
+}
+
+export type AgentQueueInterjectBlock = 'no-running-turn' | 'already-dispatched' | 'dispatch-failed' | 'demo'
+
+/** 演示条目不需要主进程语义，只要正文与附件就能演出来。 */
+export type AgentQueueDemoItem = {
+  id: string
+  threadId: string
+  text: string
+  images?: LocalAgentImageAttachment[]
+  files?: LocalAgentFileAttachment[]
+}
+
+type MergeInput = {
+  /** 当前会话统一快照里的排队轮次（sending 由本函数剔除）。 */
+  turns: readonly AgentQueuedTurn[]
+  /** turns 所属会话引用：撤回/排序/插话都要用它。 */
+  turnRef: AgentSessionRef | null
+  /** 项目级 native 排队 run（含其它会话的）。 */
+  runs: readonly AgentNativeQueueItem[]
+  threadId: string | null
+  /** 本会话是否真有 running run：决定排队项能不能当场插话。 */
+  runningTurn: boolean
+  previews?: Record<string, AgentQueuePreview>
+  demoItems?: readonly AgentQueueDemoItem[]
 }
 
 /**
- * 项目级排队项按会话拆开：本会话的直接列出来，其他会话收进「其他会话 N 条」折叠行。
- * 排队项来自统一命名空间的 native 队列（实体是 LocalAgentService 的 run）。
+ * 合并成一条按「入队时间」排序的队列：两类条目在主进程各自 FIFO，但用户看到的是同一段时间线——
+ * 谁先写的就排在前面，不需要理解两种排队机制的区别。
+ *
+ * 拖拽只在同类条目之间有意义（turn 排 turn、run 排 run）：已派发的 run 与还没派发的 turn
+ * 的先后由主进程决定，跨类拖动会被卡片拒绝。
  */
-export function splitQueueByThread<T extends { threadId: string }>(entries: readonly T[], threadId: string | null): { mine: T[]; others: T[] } {
-  if (!threadId) return { mine: [], others: [...entries] }
-  const mine: T[] = []
-  const others: T[] = []
-  for (const entry of entries) {
-    if (entry.threadId === threadId) mine.push(entry)
-    else others.push(entry)
-  }
-  return { mine, others }
-}
-
-/** native 项目队列 → 面板展示项。 */
-export function nativeQueueRailItems(entries: readonly AgentNativeQueueItem[]): AgentQueueRailItem[] {
-  return entries.map((entry) => ({
-    id: entry.runId,
-    ref: entry.ref,
-    threadId: entry.threadId,
-    position: entry.position,
-    title: entry.title,
-    ...(entry.modelName || entry.model ? { detail: entry.modelName || entry.model } : {}),
-    state: 'queued',
-  }))
-}
-
-/**
- * ACP 会话队列 → 面板展示项。
- * sending 是当前正在跑的这一轮，不算排队；title 用排队正文，缺正文时才退回 messageRef。
- */
-export function runtimeQueueRailItems(snapshot: AgentThreadSnapshot | null | undefined): AgentQueueRailItem[] {
-  if (!snapshot || snapshot.session.capabilities.protocol === 'native') return []
-  const ref = snapshot.session.ref
-  const items: AgentQueueRailItem[] = []
-  let position = 0
-  for (const turn of snapshot.queue) {
+export function mergeAgentQueueRows({ turns, turnRef, runs, threadId, runningTurn, previews = {}, demoItems = [] }: MergeInput): AgentQueueRow[] {
+  const rows: Array<AgentQueueRow & { order: number }> = []
+  for (const turn of turns) {
+    // sending 是正在跑的这一轮，不算排队；否则每次发送都会先挂一枚「排队」行。
     if (turn.state === 'sending') continue
-    items.push({
-      id: turn.operationId,
-      ref,
-      threadId: ref.sessionId,
-      position: position++,
-      title: turn.text?.trim() || turn.messageRef,
-      state: turn.state,
+    rows.push({ ...turnQueueRow(turn, turnRef, threadId, runningTurn, previews[turn.operationId]), order: turn.enqueuedAt })
+  }
+  for (const item of runs) {
+    rows.push({ ...nativeQueueRow(item, threadId, runningTurn), order: item.startedAt })
+  }
+  for (const item of demoItems) {
+    const images = item.images ?? []
+    const files = item.files ?? []
+    rows.push({
+      id: item.id,
+      source: 'demo',
+      threadId: item.threadId || (threadId ?? ''),
+      ref: null,
+      text: item.text,
+      images,
+      files,
+      notes: [],
+      imageCount: images.length,
+      fileCount: files.length,
+      noteCount: 0,
+      state: 'queued',
+      otherThread: false,
+      canInterject: false,
+      interjectBlockedReason: 'demo',
+      // 演示条目只是排演，不参与真实队列的先后。
+      order: Number.MAX_SAFE_INTEGER,
     })
   }
-  return items
+  rows.sort((a, b) => a.order - b.order)
+  return rows.map(({ order: _order, ...row }) => row)
+}
+
+function turnQueueRow(turn: AgentQueuedTurn, ref: AgentSessionRef | null, threadId: string | null, runningTurn: boolean, preview?: AgentQueuePreview): AgentQueueRow {
+  const images = preview?.attachments ?? []
+  const files = preview?.files ?? []
+  const notes = preview?.contextNotes ?? []
+  const canInterject = runningTurn && turn.state === 'queued' && !turn.error
+  return {
+    id: turn.operationId,
+    source: 'turn',
+    // 统一快照按会话下发，排队轮次天然属于这个会话。
+    threadId: ref?.sessionId ?? threadId ?? '',
+    ref,
+    text: turn.text?.trim() || turn.messageRef,
+    images,
+    files,
+    notes,
+    imageCount: turn.imageCount ?? images.length,
+    fileCount: turn.fileCount ?? files.length,
+    noteCount: turn.noteCount ?? notes.length,
+    state: turn.state,
+    ...(turn.error ? { error: turn.error } : {}),
+    canInterject,
+    ...(canInterject ? {} : { interjectBlockedReason: turn.error ? ('dispatch-failed' as const) : ('no-running-turn' as const) }),
+    otherThread: false,
+  }
+}
+
+function nativeQueueRow(item: AgentNativeQueueItem, threadId: string | null, runningTurn: boolean): AgentQueueRow {
+  return {
+    id: item.runId,
+    source: 'run',
+    threadId: item.threadId,
+    ref: item.ref,
+    text: item.prompt.trim() || item.title,
+    images: item.attachments,
+    files: item.files,
+    notes: item.contextNotes,
+    imageCount: item.attachments.length,
+    fileCount: item.files.length,
+    noteCount: item.contextNotes.length,
+    state: 'queued',
+    ...(item.error ? { error: item.error } : {}),
+    // 已经派发成独立 run：再插话等于同一条内容送两遍，只能等它自己起跑。
+    canInterject: false,
+    interjectBlockedReason: item.error ? 'dispatch-failed' : runningTurn ? ('already-dispatched' as const) : ('no-running-turn' as const),
+    otherThread: Boolean(threadId && item.threadId !== threadId),
+  }
 }
 
 /**
@@ -89,6 +175,24 @@ export function countQueuedSessionsByThread(sessions: readonly AgentSessionMeta[
     if (meta.capabilities.protocol !== 'native' || meta.turn.status !== 'queued' || !meta.ref.projectId) continue
     const key = agentThreadKey(meta.ref.projectId, meta.ref.sessionId)
     counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return counts
+}
+
+/**
+ * 每个会话在统一调度器 queue.json 里排了几条（本窗口/其它窗口运行中再发、还没派发的轮次）。
+ * 数据来自已加载的会话快照；`sending` 是当前正在跑的那轮、不算排队，与项目级 native run 队列也不重叠。
+ * 侧栏徽标用它替代废弃的 localStorage 待发送队列，保证「排了就能看到图标」。
+ */
+export function countQueuedTurnsByThread(snapshots: Readonly<Record<string, AgentThreadSnapshot>>): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const snapshot of Object.values(snapshots)) {
+    const { ref } = snapshot.session
+    if (!ref.projectId) continue
+    const queued = snapshot.queue.reduce((total, turn) => total + (turn.state === 'sending' ? 0 : 1), 0)
+    if (queued === 0) continue
+    const key = agentThreadKey(ref.projectId, ref.sessionId)
+    counts.set(key, (counts.get(key) ?? 0) + queued)
   }
   return counts
 }

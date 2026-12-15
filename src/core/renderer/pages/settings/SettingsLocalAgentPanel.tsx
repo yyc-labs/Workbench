@@ -48,6 +48,7 @@ type ModelDraft = {
   extendedThinking: boolean
   reasoningReplay: LocalAgentModelConfig['reasoningReplay']
   supportsVision: boolean
+  upstreamTools: boolean
   contextWindow: string
   /** 计费单价 + 峰谷时段；忙时三档全空表示该模型不计费。 */
   pricing: PricingDraft
@@ -70,6 +71,7 @@ function draftFromModel(model: LocalAgentModelConfig | null, currency: LocalAgen
     extendedThinking: model?.extendedThinking === 'enabled',
     reasoningReplay: model?.reasoningReplay,
     supportsVision: model?.supportsVision === true,
+    upstreamTools: model?.upstreamTools === true,
     contextWindow: model?.contextWindow !== undefined ? String(model.contextWindow) : '',
     pricing: createPricingDraft(model?.pricing, currency),
     enabled: model?.enabled !== false,
@@ -223,6 +225,7 @@ export function SettingsLocalAgentPanel() {
       extendedThinking: draft.protocol === 'anthropic_messages' && draft.extendedThinking ? 'enabled' : undefined,
       reasoningReplay: draft.protocol === 'openai_chat' ? draft.reasoningReplay : undefined,
       supportsVision: draft.supportsVision,
+      upstreamTools: (draft.protocol === 'anthropic_messages' || draft.protocol === 'openai_responses') && draft.upstreamTools ? true : undefined,
       contextWindow: draft.contextWindow.trim() && Number.isFinite(contextWindow) ? Math.min(MAX_LOCAL_AGENT_CONTEXT_WINDOW, Math.max(MIN_LOCAL_AGENT_CONTEXT_WINDOW, Math.trunc(contextWindow))) : undefined,
       pricing: pricingFromDraft(draft.pricing),
       enabled: draft.enabled,
@@ -1005,9 +1008,10 @@ export function SettingsLocalAgentPanel() {
                   value={draft.protocol}
                   options={[
                     { value: 'openai_chat', label: 'openai_chat' },
+                    { value: 'openai_responses', label: 'openai_responses' },
                     { value: 'anthropic_messages', label: 'anthropic_messages' },
                   ]}
-                  onChange={(value) => setDraft({ ...draft, protocol: value === 'anthropic_messages' ? 'anthropic_messages' : 'openai_chat' })}
+                  onChange={(value) => setDraft({ ...draft, protocol: value === 'anthropic_messages' || value === 'openai_responses' ? value : 'openai_chat' })}
                 />
                 <span className="mt-1 block text-[10px] text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.protocolHint')}</span>
               </label>
@@ -1029,7 +1033,7 @@ export function SettingsLocalAgentPanel() {
                   <span className="mt-1 block text-[10px] leading-4 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.reasoningReplayHint')}</span>
                 </label>
               ) : null}
-              {draft.protocol === 'anthropic_messages' ? (
+              {draft.protocol !== 'openai_chat' ? (
                 <label className="block">
                   <span className="mb-1 block text-xs font-medium text-[color:var(--color-foreground)]">{t('localAgent.settings.maxTokens')}</span>
                   <Input type="number" min={1} max={1_000_000} step={1} value={draft.maxTokens} onChange={(event) => setDraft({ ...draft, maxTokens: event.target.value })} placeholder="8192" />
@@ -1041,6 +1045,13 @@ export function SettingsLocalAgentPanel() {
                   <Checkbox className="h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={draft.extendedThinking} onChange={() => setDraft({ ...draft, extendedThinking: !draft.extendedThinking })} />
                   {t('localAgent.settings.extendedThinking')}
                   <span className="text-[10px] font-normal text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.extendedThinkingHint')}</span>
+                </label>
+              ) : null}
+              {draft.protocol === 'anthropic_messages' || draft.protocol === 'openai_responses' ? (
+                <label className="inline-flex items-start gap-2 text-xs font-medium text-[color:var(--color-foreground)]">
+                  <Checkbox className="mt-0.5 h-3.5 w-3.5 accent-[color:var(--color-primary)]" checked={draft.upstreamTools} onChange={() => setDraft({ ...draft, upstreamTools: !draft.upstreamTools })} />
+                  {t('localAgent.settings.upstreamTools')}
+                  <span className="text-[10px] font-normal leading-5 text-[color:var(--color-muted-foreground)]">{t('localAgent.settings.upstreamToolsHint')}</span>
                 </label>
               ) : null}
               <label className="inline-flex items-start gap-2 text-xs font-medium text-[color:var(--color-foreground)]">

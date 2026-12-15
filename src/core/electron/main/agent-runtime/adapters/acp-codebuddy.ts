@@ -42,6 +42,8 @@ export const CODEBUDDY_ACP_DESCRIPTOR: AgentAdapterDescriptor = {
   enableV2: false,
   turnPhaseOf: codeBuddyTurnPhaseOf,
   historyReplayOf: codeBuddyHistoryReplayOf,
+  // 实机 cancel barrier 为 500ms：留 200ms 余量，避免取消后排队消息被短路成 Interrupted by user。
+  cancelCooldownMs: 700,
 }
 
 export function createCodeBuddyAdapter(options: Omit<AcpAgentAdapterOptions, 'descriptor'>): AcpAgentAdapter {

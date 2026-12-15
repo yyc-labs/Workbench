@@ -6,8 +6,8 @@ import { type LocalAgentModelPricing, normalizeLocalAgentModelPricing } from './
 
 export type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from './commandRules'
 
-/** 本地 Agent 模型协议：Phase 1 只接通 OpenAI Chat（DeepSeek 等兼容端点）。 */
-export type LocalAgentModelProtocol = 'openai_chat' | 'anthropic_messages'
+/** 本地 Agent 模型协议：OpenAI Chat 兼容、OpenAI Responses 兼容与 Anthropic Messages。 */
+export type LocalAgentModelProtocol = 'openai_chat' | 'openai_responses' | 'anthropic_messages'
 
 export type LocalAgentModelSource = 'manual' | 'import-gateway' | 'import-ai-commit'
 
@@ -43,6 +43,11 @@ export interface LocalAgentModelConfig {
   contextWindow?: number
   /** 是否支持视觉输入（可读图片）；默认 false，按具体模型手动勾选，不按协议推断。 */
   supportsVision?: boolean
+  /**
+   * 是否启用上游服务端工具（联网搜索 / 网页抓取等）；仅 anthropic_messages 与 openai_responses 生效。
+   * anthropic_messages 附带 web_search / web_fetch；openai_responses 附带 web_search / web_extractor / code_interpreter。
+   */
+  upstreamTools?: boolean
   /**
    * 计费单价与峰谷时段：只用于界面上的花费估算，不影响请求。
    * 不填 = 这个模型不计费（界面上不显示金额，它的 token 也不进总账）。
@@ -548,6 +553,8 @@ export interface LocalAgentRunSummary {
   pendingApproval?: ApprovalRequest
   /** 排队序号（仅 queued 期间有意义）；重启恢复队列按它排序。 */
   queuePosition?: number
+  /** 派发失败但保留队列位的原因：非空时 pump 跳过它，等用户点「重试」或撤回。 */
+  queueError?: string | null
   /** 命令侧副作用的 git 快照 ref（refs/local-agent/checkpoints/<runId>）；非 git 项目为空。 */
   checkpointRef?: string
   /** run 启动时的 HEAD sha。 */
@@ -560,6 +567,19 @@ export interface LocalAgentRunSummary {
   checkpointError?: string
   /** 用户手动命名过会话标题：自动标题逻辑不得再覆盖。 */
   titleLocked?: boolean
+}
+
+/**
+ * 排队 run 的正文与附件摘要：队列卡要显示用户写的原文和附件本体，
+ * 而 run.json 摘要里只有截断标题，正文只在 queued 快照里存在（派发后即删除）。
+ */
+export interface LocalAgentQueuedRunDetail {
+  runId: string
+  prompt: string
+  /** 已落盘的图片附件（路径引用，渲染层按需读回 dataUrl）。 */
+  attachments: LocalAgentImageAttachment[]
+  files: LocalAgentFileAttachment[]
+  contextNotes: LocalAgentContextNote[]
 }
 
 /** checkpoint 恢复预览：只列工作区将发生变化的文件。 */
@@ -1058,7 +1078,7 @@ export function normalizeLocalAgentModel(value: unknown): LocalAgentModelConfig 
   const record = value as Record<string, unknown>
   const id = normalizeOptionalString(record.id)
   if (!id) return null
-  const protocol: LocalAgentModelProtocol = record.protocol === 'anthropic_messages' ? 'anthropic_messages' : 'openai_chat'
+  const protocol: LocalAgentModelProtocol = record.protocol === 'anthropic_messages' ? 'anthropic_messages' : record.protocol === 'openai_responses' ? 'openai_responses' : 'openai_chat'
   const source: LocalAgentModelSource = record.source === 'import-gateway' || record.source === 'import-ai-commit' ? record.source : 'manual'
   const temperature = Number(record.temperature)
   return {
@@ -1076,6 +1096,7 @@ export function normalizeLocalAgentModel(value: unknown): LocalAgentModelConfig 
     contextWindow: normalizeOptionalNumber(record.contextWindow, MIN_LOCAL_AGENT_CONTEXT_WINDOW, MAX_LOCAL_AGENT_CONTEXT_WINDOW),
     // 老配置没有该字段：按 false 迁移，不因为协议是 openai_chat 就假定支持视觉。
     supportsVision: record.supportsVision === true,
+    upstreamTools: record.upstreamTools === true,
     pricing: normalizeLocalAgentModelPricing(record.pricing),
     source,
     importedFrom: normalizeOptionalString(record.importedFrom),
@@ -1144,20 +1165,20 @@ function normalizePatternList(value: unknown): string[] {
     .slice(0, 50)
 }
 
-/** 从 AI 网关 Provider 复制成独立模型配置；openai_chat / anthropic_messages 可直接用于 Agent 工具调用。 */
+/** 从 AI 网关 Provider 复制成独立模型配置；三种协议都可直接用于 Agent 工具调用。 */
 export function localAgentModelFromGatewayProvider(provider: AiGatewayProviderConfig): LocalAgentModelConfig | null {
   if (!provider.id || !provider.baseUrl) return null
   const sourceModel = provider.modelMap ? Object.keys(provider.modelMap)[0] : undefined
   return {
     id: `gateway-${provider.id}`,
     name: provider.name || provider.id,
-    protocol: provider.protocol === 'anthropic_messages' ? 'anthropic_messages' : 'openai_chat',
+    protocol: provider.protocol === 'anthropic_messages' ? 'anthropic_messages' : provider.protocol === 'openai_responses' ? 'openai_responses' : 'openai_chat',
     baseUrl: provider.baseUrl,
     apiKey: provider.apiKey,
     apiKeyEnv: provider.apiKeyEnv,
     model: sourceModel ?? '',
     source: 'import-gateway',
     importedFrom: `ai-gateway:${provider.id}`,
-    enabled: provider.protocol !== 'openai_responses',
+    enabled: true,
   }
 }

@@ -581,6 +581,7 @@ export async function runLocalAgentLoop(options: ReactLoopOptions): Promise<'suc
       await maybeCompressContext()
       // steering 注入点：tool 结果总在此前全部回填，user 消息插在两次 assistant 之间协议安全。
       for (const interjection of options.drainInterjections?.() ?? []) {
+        if (options.signal.aborted) return 'cancelled'
         const attachments: LocalAgentImageAttachment[] = []
         for (const image of interjection.attachments) {
           if (!options.saveImageAttachment) break

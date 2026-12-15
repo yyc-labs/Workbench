@@ -39,6 +39,7 @@ import type {
   LocalAgentCompressResult,
   LocalAgentDeleteRunResult,
   LocalAgentDeleteThreadResult,
+  LocalAgentRunChange,
   LocalAgentRunContextView,
   LocalAgentRunSummary,
   LocalAgentStoragePaths,
@@ -55,6 +56,7 @@ import { type AgentAdapterDescriptor, buildConfigFingerprint } from './adapters/
 import { NativeAgentAdapter, type NativeAgentSource } from './adapters/native/native-adapter'
 import { TranscriptAgentAdapter, type TranscriptSource } from './adapters/transcript/transcript-adapter'
 import { HostBackupStore } from './backup/host-backup-store'
+import { collectExternalSessionChanges, computeExternalChangeDiff } from './external-changes'
 import type { BrowserMcpHttpServerEntry, BrowserMcpServer } from './browser-mcp/server'
 import { restoreHostBackup } from './backup/restore-host-backup'
 import type { AcpTransport } from './connection/acp/acp-connection'
@@ -66,6 +68,7 @@ import { type HostApprovalInput, type HostBackupOutcome, type HostFileHandle, ty
 import { HostServices } from './host/index'
 import type { McpServerConfig } from './host/mcp'
 import { type HostPermissionDecision, HostPermissionService } from './host/permission'
+import type { HostRequestScope } from './host/scope'
 import { HostTerminalService, type TerminalSpawner } from './host/terminal'
 import { buildWslProcessGroupKillArgs, resolveTerminalLaunch, type TerminalShellTarget } from './host/terminal-shell'
 import { AgentRuntimePreferencesStore } from './preferences'
@@ -143,6 +146,8 @@ export interface AgentRuntimeServiceOptions {
   queueDebounceMs?: number
   /** Agent 偏好文件（当前记每个 Agent 上次选择的模式）；缺省 `<eventsRootDir>/../preferences.json`。 */
   preferencesPath?: string
+  /** 用户切换模式后同步到 `agent_servers.json` 的默认模式（内置与自定义共用）。 */
+  onAcpModeChanged?: (agentId: string, modeId: string) => void
   /** 测试注入：用脚本化传输替换真实 ACP 进程。 */
   acpTransportFactory?: (descriptor: AgentAdapterDescriptor, key: AgentConnectionKey) => AcpTransport
   /** ACP 每连接并发会话数；缺省 1，接线后由设置实时读取。 */
@@ -229,7 +234,7 @@ export class AgentRuntimeService {
     })
     this.terminal = new HostTerminalService({
       spawn: this.createTerminalSpawner(),
-      roots: () => options.listProjectPaths(),
+      roots: (sessionId, scope) => this.sessionRoots(sessionId, scope),
       realpath,
       approve: (input: HostApprovalInput) => {
         const terminal = input.operation === 'terminal'
@@ -273,7 +278,7 @@ export class AgentRuntimeService {
         })
       : null
     const filesystem = new HostFilesystemService({
-      roots: () => options.listProjectPaths(),
+      roots: (sessionId, scope) => this.sessionRoots(sessionId, scope),
       realpath,
       readFile: (path) => readFile(path, 'utf8'),
       writeFile: (path, content) => writeFile(path, content, 'utf8'),
@@ -339,7 +344,7 @@ export class AgentRuntimeService {
       ...(options.acpSessionConcurrency ? { sessionConcurrency: options.acpSessionConcurrency } : {}),
       ...(options.acpTransportFactory ? { transportFactory: (key: AgentConnectionKey) => options.acpTransportFactory!(descriptor, key) } : {}),
       host: {
-        handleRequest: (method, params) => this.hostServices.handleRequest(method, params),
+        handleRequest: (method, params, scope) => this.hostServices.handleRequest(method, params, scope),
         requestPermission: (request) => this.hostServices.requestPermission(request),
         // 危险动作的 allow-always 在进审批卡之前就过滤掉（D2）。
         filterPermissionOptions: (request) => this.hostServices.visibleOptions(request),
@@ -488,6 +493,7 @@ export class AgentRuntimeService {
         const cachedSession = this.cachedSessionSchemaFor(adapter.agentId)
         const preferredMode = this.preferences.modeFor(adapter.agentId)
         const preferredModel = this.preferences.modelFor(adapter.agentId)
+        const defaultModeId = adapter.descriptor.defaultModeId
         return {
           agentId: adapter.agentId,
           label: adapter.descriptor.label,
@@ -502,6 +508,7 @@ export class AgentRuntimeService {
           ...(cachedSession ? { cachedSession } : {}),
           ...(preferredMode ? { preferredMode } : {}),
           ...(preferredModel ? { preferredModel } : {}),
+          ...(defaultModeId ? { defaultModeId } : {}),
         }
       }),
     )
@@ -669,7 +676,10 @@ export class AgentRuntimeService {
       const mcpServers = await this.browserMcpServersFor(sessionRefKey(ref), ref.projectId, backend.capabilities)
       const snapshot = await this.manager.loadSession(backend, ref.sessionId, { ...options, ...(persistedCwd ? { cwd: persistedCwd } : {}), ...(mcpServers ? { mcpServers } : {}) })
       this.adoptLoadedRef(ref, snapshot.session)
-      return snapshot
+      // Agent 在 session/load 里回报的 currentModeId 常是它自己的默认值（如 ask）：
+      // 重开旧对话时再套一次全局模式，否则会退回 ask。
+      await this.applyPreferredMode(snapshot.session.ref, this.manager.getSnapshot(snapshot.session.ref)?.session ?? snapshot.session)
+      return this.manager.getSnapshot(snapshot.session.ref) ?? snapshot
     }
     if (this.nativeAdapter && ref.agentId === this.nativeAdapter.agentId) {
       const backend = this.nativeBackendFor(ref)
@@ -869,6 +879,9 @@ export class AgentRuntimeService {
     if (this.manager.getBackend(ref) !== backend) {
       const mcpServers = await this.browserMcpServersFor(sessionRefKey(ref), ref.projectId, backend.capabilities)
       await this.manager.loadSession(backend, ref.sessionId, mcpServers ? { mcpServers } : {})
+      // 空闲回收 / 断线重连后 load 会把模式改回 Agent 默认（常为 ask）：发送前补回全局模式。
+      const live = this.manager.getSessionMeta(ref)
+      if (live) await this.applyPreferredMode(ref, live)
     }
   }
 
@@ -893,13 +906,15 @@ export class AgentRuntimeService {
     if (!adapter || !source?.listQueued) return []
     const ids = await source.listQueued(projectId)
     if (ids.length === 0) return []
-    const runs = await source.listRuns(projectId)
+    const [runs, details] = await Promise.all([source.listRuns(projectId), source.listQueuedDetails?.(projectId) ?? Promise.resolve([])])
     const byId = new Map(runs.map((run) => [run.id, run]))
+    const detailById = new Map(details.map((detail) => [detail.runId, detail]))
     const items: AgentNativeQueueItem[] = []
     ids.forEach((runId, position) => {
       const run = byId.get(runId)
       if (!run) return
       const threadId = run.threadId ?? runId
+      const detail = detailById.get(runId)
       items.push({
         runId,
         threadId,
@@ -910,6 +925,11 @@ export class AgentRuntimeService {
         modelName: run.modelName,
         model: run.model,
         startedAt: run.startedAt,
+        prompt: detail?.prompt ?? run.title,
+        attachments: detail?.attachments ?? [],
+        files: detail?.files ?? [],
+        contextNotes: detail?.contextNotes ?? [],
+        ...(run.queueError ? { error: run.queueError } : {}),
       })
     })
     return items
@@ -931,6 +951,34 @@ export class AgentRuntimeService {
     const source = this.nativeSourceFor(live)
     if (source?.promoteQueued && live.projectId) return (await source.promoteQueued(live.projectId, operationId)).ok
     return false
+  }
+
+  /** 拖拽排序：统一调度器的 Turn 与 native 的排队 run 共用一个入口，targetOperationId 为空即置顶。 */
+  async reorderQueued(ref: AgentSessionRef, operationId: string, targetOperationId: string | null): Promise<boolean> {
+    await this.ensureReady()
+    const live = await this.ensureRecord(ref)
+    if (await this.manager.reorderQueued(live, operationId, targetOperationId)) return true
+    const source = this.nativeSourceFor(live)
+    if (source?.reorderQueued && live.projectId) return (await source.reorderQueued(live.projectId, operationId, targetOperationId)).ok
+    return false
+  }
+
+  /** 重试停在队列里的条目（派发前被拒 / 送达未知）。 */
+  async retryQueued(ref: AgentSessionRef, operationId: string): Promise<boolean> {
+    await this.ensureReady()
+    const live = await this.ensureRecord(ref)
+    if (await this.manager.retryQueued(live, operationId)) return true
+    const source = this.nativeSourceFor(live)
+    if (source?.retryQueued && live.projectId) return (await source.retryQueued(live.projectId, operationId)).ok
+    return false
+  }
+
+  /** 队列卡里的「插话」：把还在排队的这条直接注入当前轮。 */
+  async injectQueued(ref: AgentSessionRef, operationId: string) {
+    await this.ensureReady()
+    const live = await this.ensureRecord(ref)
+    await this.ensureLiveBackend(live)
+    return await this.manager.injectQueued(live, operationId)
   }
 
   // ── native 专属能力（统一命名空间门面） ──────────────────────
@@ -1058,7 +1106,10 @@ export class AgentRuntimeService {
   async setAgentPreference(agentId: string, input: { modeId?: string; modelId?: string }): Promise<void> {
     await this.ensureReady()
     if (!this.acpAdapters.has(agentId)) return
-    if (input.modeId) await this.preferences.setMode(agentId, input.modeId)
+    if (input.modeId) {
+      await this.preferences.setMode(agentId, input.modeId)
+      this.writeAgentModeToFile(agentId, input.modeId)
+    }
     if (input.modelId) await this.preferences.setModel(agentId, input.modelId)
   }
 
@@ -1068,6 +1119,16 @@ export class AgentRuntimeService {
     await this.manager.setMode(live, modeId)
     // 记住这次选择：下个新会话（桌面或手机）建出来直接套用。
     await this.preferences.setMode(live.agentId, modeId)
+    this.writeAgentModeToFile(live.agentId, modeId)
+  }
+
+  /** 模式选择回写 agent_servers.json；写文件失败不影响模式已经生效。 */
+  private writeAgentModeToFile(agentId: string, modeId: string): void {
+    try {
+      this.options.onAcpModeChanged?.(agentId, modeId)
+    } catch {
+      /* 文件不可写：偏好已落盘，模式仍按内存生效 */
+    }
   }
 
   async setModel(ref: AgentSessionRef, modelId: string): Promise<void> {
@@ -1391,6 +1452,21 @@ export class AgentRuntimeService {
     return this.manager.listSessions().find((meta) => meta.ref.sessionId === sessionId)?.ref
   }
 
+  /**
+   * Host 文件/终端允许直接访问的根：限定到当前会话项目与会话 cwd。
+   * 不能直接返回全部项目路径——resolveContainedPath 会对每个根 realpath，
+   * 触到其它项目的休眠 WSL UNC 路径会冷启动发行版。
+   */
+  private sessionRoots(sessionId?: string, scope?: HostRequestScope): readonly string[] {
+    const ref = sessionId ? this.sessionRefForId(sessionId) : undefined
+    return collectSessionHostRoots({
+      sessionRef: ref ?? null,
+      sessionCwd: ref ? this.manager.getSessionMeta(ref)?.cwd : undefined,
+      requestScope: scope,
+      resolveProjectPath: (projectId) => this.options.getProjectPath(projectId),
+    })
+  }
+
   private async backupBeforeWrite(path: string, sessionId?: string): Promise<HostBackupOutcome> {
     if (!this.backups) return { skipped: true }
     const result = await this.backups.create({ path, ...(sessionId ? { sessionId } : {}) })
@@ -1407,11 +1483,26 @@ export class AgentRuntimeService {
     return this.backups ? this.backups.list(query) : []
   }
 
+  /** 外部（ACP）会话的产出/审阅改动：从写类工具调用 + Host 写入备份推导。 */
+  async externalSessionChanges(ref: AgentSessionRef): Promise<LocalAgentRunChange[]> {
+    const snapshot = await this.getSnapshot(ref)
+    if (!snapshot) return []
+    const backups = this.backups ? await this.backups.list({ sessionRef: ref }) : []
+    return collectExternalSessionChanges(snapshot, backups)
+  }
+
+  /** 外部会话单文件审阅 diff：首次写入前（最早备份，新建为空串） vs 当前磁盘。 */
+  async externalChangeDiff(ref: AgentSessionRef, filePath: string, kind: LocalAgentRunChange['kind']): Promise<LocalAgentChangeDiffResult> {
+    const cwd = this.manager.getSessionMeta(ref)?.cwd ?? this.manager.getSnapshot(ref)?.session.cwd ?? ''
+    const backups = this.backups ? await this.backups.list({ sessionRef: ref }) : []
+    return computeExternalChangeDiff({ cwd, filePath, kind, backups })
+  }
+
   /** 恢复一条 Host 写入备份：与写入共用 containment / 排除规则 / 审批。 */
   async restoreHostBackup(id: string): Promise<AgentHostBackupRestoreResult> {
     if (!this.backups) return { ok: false, error: 'not-configured' }
     return restoreHostBackup(this.backups, id, {
-      roots: () => this.options.listProjectPaths(),
+      roots: (sessionId) => this.sessionRoots(sessionId),
       realpath,
       approve: async (input) =>
         this.approveHost({
@@ -1448,6 +1539,35 @@ export class AgentRuntimeService {
 
 function normalizePathForMatch(pathValue: string): string {
   return pathValue.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+export interface SessionHostRootsInput {
+  sessionRef: AgentSessionRef | null
+  sessionCwd?: string | null
+  /** 发起 Host 请求的 ACP 连接作用域：会话未登记时只认它，不回落任意项目。 */
+  requestScope?: HostRequestScope
+  resolveProjectPath: (projectId: string) => string | null
+}
+
+/**
+ * Host 文件/终端允许直接访问的根：会话所属项目 + 会话 cwd。
+ * 会话未登记（或 Agent 传的 sessionId 查不到）时用发起请求的 ACP 连接项目 / cwd 兜底；
+ * 两者都没有就返回空根（由调用方拒绝），绝不从项目列表里挑第一个当工作目录——
+ * 多项目同名仓库时会直接把命令落到别的项目。
+ */
+export function collectSessionHostRoots(input: SessionHostRootsInput): readonly string[] {
+  const roots: string[] = []
+  for (const projectId of [input.sessionRef?.projectId, input.requestScope?.projectId]) {
+    if (!projectId) continue
+    const projectPath = input.resolveProjectPath(projectId)
+    if (projectPath) {
+      roots.push(projectPath)
+      break
+    }
+  }
+  const cwd = input.sessionCwd?.trim() || input.requestScope?.cwd?.trim() || ''
+  if (cwd && !roots.some((root) => normalizePathForMatch(root) === normalizePathForMatch(cwd))) roots.push(cwd)
+  return roots
 }
 
 /** 终端 cwd 可能落在项目子目录里：取最长的包含根来确定项目环境。 */

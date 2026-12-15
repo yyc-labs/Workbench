@@ -1,5 +1,6 @@
 import { Bot, FilePenLine, FilePlus2, FolderTree, Globe, Layers, SquareTerminal, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
+import type { AgentSessionRef } from '../../../shared/agentRuntime/types'
 import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
 import type { ShellPoolSlotSnapshot } from '../../../shared/shellPool'
 import type { RequirementSummary } from '../../../shared/types/requirement'
@@ -20,6 +21,8 @@ type AgentRightRailProps = {
   projectPath: string
   /** 当前会话的全部轮次（页面按 threadKey 匹配后的 activeTurns）；无会话传空数组。 */
   turns: LocalAgentRunDetail[]
+  /** ACP 等外部会话引用：审阅详情据此走主进程外部备份 diff，而不是本机 run 改动日志。 */
+  externalSessionRef?: AgentSessionRef | null
   selectedThreadId: string | null
   modelId: string
   dispatchBlockedHint: string | null
@@ -31,7 +34,7 @@ type AgentRightRailProps = {
 }
 
 /** Agent 右栏功能区：概览（需求/产出/审阅三分区）、工作区文件与实时 Shell 池。 */
-export function AgentRightRail({ tab, onTabChange, projectId, projectPath, turns, selectedThreadId, modelId, dispatchBlockedHint, onOpenThread, onOpenPage, filesFocusRequest = null, onFilesFocusConsumed }: AgentRightRailProps) {
+export function AgentRightRail({ tab, onTabChange, projectId, projectPath, turns, externalSessionRef = null, selectedThreadId, modelId, dispatchBlockedHint, onOpenThread, onOpenPage, filesFocusRequest = null, onFilesFocusConsumed }: AgentRightRailProps) {
   const { t } = useI18n()
 
   const tabs: Array<{ value: AgentRailTab; label: string; icon: ReactNode }> = [
@@ -65,7 +68,20 @@ export function AgentRightRail({ tab, onTabChange, projectId, projectPath, turns
       </div>
 
       <div className="min-h-0 flex-1">
-        {tab === 'overview' ? <AgentOverviewRail key={`${projectId}:${selectedThreadId ?? 'none'}`} projectId={projectId} projectPath={projectPath} turns={turns} selectedThreadId={selectedThreadId} modelId={modelId} dispatchBlockedHint={dispatchBlockedHint} onOpenThread={onOpenThread} onOpenPage={onOpenPage} /> : null}
+        {tab === 'overview' ? (
+          <AgentOverviewRail
+            key={`${projectId}:${selectedThreadId ?? 'none'}`}
+            projectId={projectId}
+            projectPath={projectPath}
+            turns={turns}
+            externalSessionRef={externalSessionRef}
+            selectedThreadId={selectedThreadId}
+            modelId={modelId}
+            dispatchBlockedHint={dispatchBlockedHint}
+            onOpenThread={onOpenThread}
+            onOpenPage={onOpenPage}
+          />
+        ) : null}
         {tab === 'files' ? <AgentWorkspaceFilesRail key={projectId} projectId={projectId} projectPath={projectPath} focusRequest={filesFocusRequest} onFocusConsumed={onFilesFocusConsumed} /> : null}
         {tab === 'shell' ? <AgentShellRail projectId={projectId} /> : null}
         {tab === 'browser' ? <AgentBrowserRail projectId={projectId} threadId={selectedThreadId} /> : null}

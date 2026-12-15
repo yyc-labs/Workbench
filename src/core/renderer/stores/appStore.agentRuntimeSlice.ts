@@ -29,6 +29,11 @@ export type AgentRuntimeActionsSlice = Pick<
   | 'cancelAgentRuntimeTurn'
   | 'removeAgentRuntimeQueued'
   | 'promoteAgentRuntimeQueued'
+  | 'reorderAgentRuntimeQueued'
+  | 'retryAgentRuntimeQueued'
+  | 'injectAgentRuntimeQueued'
+  | 'rememberAgentQueuePreview'
+  | 'forgetAgentQueuePreview'
   | 'loadAgentRuntimeNativeQueue'
   | 'resolveAgentRuntimeUnknown'
   | 'archiveAgentRuntimeSession'
@@ -301,6 +306,55 @@ export const createAgentRuntimeSlice: StateCreator<AppState, [], [], AgentRuntim
         set({ agentRuntimeError: errorMessage(error) })
         return false
       }
+    },
+
+    /** 拖拽排序：targetOperationId 为空即置顶；成功后重拉项目队列让序号对齐主进程。 */
+    reorderAgentRuntimeQueued: async (ref, operationId, targetOperationId) => {
+      try {
+        const moved = await window.electronAPI.reorderAgentRuntimeQueued(ref, operationId, targetOperationId)
+        if (moved && ref.projectId) await get().loadAgentRuntimeNativeQueue(ref.projectId)
+        return moved
+      } catch (error) {
+        set({ agentRuntimeError: errorMessage(error) })
+        return false
+      }
+    },
+
+    retryAgentRuntimeQueued: async (ref, operationId) => {
+      try {
+        const retried = await window.electronAPI.retryAgentRuntimeQueued(ref, operationId)
+        if (retried && ref.projectId) await get().loadAgentRuntimeNativeQueue(ref.projectId)
+        await get().refreshAgentRuntimeSession(ref)
+        return retried
+      } catch (error) {
+        set({ agentRuntimeError: errorMessage(error) })
+        return false
+      }
+    },
+
+    /** 插话：把排队中的这条注入当前轮；成功后条目自然从队列广播里消失。 */
+    injectAgentRuntimeQueued: async (ref, operationId) => {
+      try {
+        const result = await window.electronAPI.injectAgentRuntimeQueued(ref, operationId)
+        if (ref.projectId) void get().loadAgentRuntimeNativeQueue(ref.projectId)
+        return result
+      } catch (error) {
+        set({ agentRuntimeError: errorMessage(error) })
+        throw error
+      }
+    },
+
+    rememberAgentQueuePreview: (operationId, preview) => {
+      set((state) => ({ agentQueuePreviews: { ...state.agentQueuePreviews, [operationId]: preview } }))
+    },
+
+    forgetAgentQueuePreview: (operationId) => {
+      set((state) => {
+        if (!(operationId in state.agentQueuePreviews)) return {}
+        const next = { ...state.agentQueuePreviews }
+        delete next[operationId]
+        return { agentQueuePreviews: next }
+      })
     },
 
     loadAgentRuntimeNativeQueue: async (projectId) => {

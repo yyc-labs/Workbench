@@ -192,6 +192,20 @@ test('prompt / cancel: 文本块与取消通知按 ACP 方法发送', async () =
   await connection.close()
 })
 
+test('prompt: 取消后的冷却窗口内下一条 prompt 延后发送', async () => {
+  const agent = scriptedTransport(defaultAgent())
+  const connection = new AcpConnection({ key, command: { command: 'qodercn', args: ['--acp'] }, transport: agent.transport, hostAdvertisement, cancelCooldownMs: 80 })
+  await connection.connect()
+  const ref = await connection.newSession()
+
+  connection.cancel(ref.sessionId)
+  const startedAt = Date.now()
+  const result = await connection.prompt(ref.sessionId, { text: '继续', operationId: 'op-2' })
+  assert.equal(result.stopReason, 'end_turn')
+  assert.ok(Date.now() - startedAt >= 60, 'prompt should wait for cancel cooldown')
+  await connection.close()
+})
+
 test('未知能力: 未声明 load 时 loadSession 返回 unsupported', async () => {
   const agent = scriptedTransport(defaultAgent({ sessionCapabilities: { list: true } }))
   const connection = new AcpConnection({ key, command: { command: 'qodercn', args: ['--acp'] }, transport: agent.transport, hostAdvertisement })

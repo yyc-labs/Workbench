@@ -218,6 +218,42 @@ test('Elicitation: 必填不可渲染字段直接拒绝，不进入审批通道'
   })
 })
 
+test('Host 请求: Adapter 把连接项目与会话 cwd 作为 scope 传给 Host 桥', async () => {
+  const agent = scriptedTransport((frame, respond) => {
+    if (frame.method === 'initialize') respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1 } })
+    if (frame.method === 'session/new') respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1' } })
+  })
+  const hostCalls = []
+  await withAdapter(
+    {
+      transportFactory: () => agent.transport,
+      host: {
+        handleRequest: async (method, params, scope) => {
+          hostCalls.push({ method, params, scope })
+          return { terminalId: `host-term-${hostCalls.length}` }
+        },
+      },
+    },
+    async ({ adapter, manager }) => {
+      const backend = await adapter.backendFor({ projectId: 'proj-1', env: { kind: 'windows' }, cwd: 'D:/repos/zzh/proj' })
+      await manager.createSession(backend, { cwd: 'D:/repos/zzh/proj/packages/app' })
+
+      agent.emitLine({ jsonrpc: '2.0', id: 55, method: 'terminal/create', params: { command: 'pwd', sessionId: 'sess-1' } })
+      await waitFor(() => agent.lines.some((frame) => frame.id === 55 && frame.result), 'terminal create response')
+      assert.deepEqual(agent.lines.find((frame) => frame.id === 55).result, { terminalId: 'host-term-1' })
+
+      // 会话 id 在本机查不到时，scope 仍回落到连接 cwd，而不是其它项目。
+      agent.emitLine({ jsonrpc: '2.0', id: 56, method: 'terminal/create', params: { command: 'pwd', sessionId: 'missing-session' } })
+      await waitFor(() => agent.lines.some((frame) => frame.id === 56 && frame.result), 'fallback terminal create response')
+
+      assert.equal(hostCalls.length, 2)
+      assert.equal(hostCalls[0].method, 'terminal/create')
+      assert.deepEqual(hostCalls[0].scope, { projectId: 'proj-1', cwd: 'D:/repos/zzh/proj/packages/app' })
+      assert.deepEqual(hostCalls[1].scope, { projectId: 'proj-1', cwd: 'D:/repos/zzh/proj' })
+    },
+  )
+})
+
 test('probe: 使用注入探测结果并缓存', async () => {
   let calls = 0
   await withAdapter(

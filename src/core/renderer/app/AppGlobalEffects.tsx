@@ -10,7 +10,6 @@ import { RecentProjectsDrawer, RecentProjectsMetaDialogHost } from '../component
 import { DockerLaunchPromptDialog } from '../components/run-tasks/DockerLaunchPromptDialog'
 import { ToastViewport, toast } from '../components/ui/toast'
 import { readEffectiveTheme } from '../hooks/useEffectiveTheme'
-import { useLocalAgentQueuedDispatch } from '../hooks/useLocalAgentQueuedDispatch'
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
 import { isDemoApproval } from '../lib/agentDemo'
@@ -935,7 +934,7 @@ export function TerminalWindowEffects() {
 }
 
 export function AppGlobalEffects() {
-  useLocalAgentQueuedDispatch()
+
   return (
     <>
       <AppInit />

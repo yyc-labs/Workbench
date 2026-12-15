@@ -6,7 +6,7 @@
  */
 import { existsSync, type FSWatcher, mkdirSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
-import { normalizeAcpAgentEntries, parseAcpAgentsValue, serializeAcpAgentsFile } from '../../../shared/acpAgents'
+import { type AcpBuiltinAgentDefinition, normalizeAcpAgentEntries, parseAcpAgentsValue, parseAcpBuiltinDefaults, serializeAcpAgentsFile } from '../../../shared/acpAgents'
 import type { AgentRuntimeCustomAgentsSnapshot } from '../../../shared/agentRuntime/runtimeApi'
 import type { AgentRuntimeAcpAgentConfig } from '../../../shared/types'
 
@@ -16,6 +16,8 @@ export type CustomAcpAgentsStoreOptions = {
   filePath: string
   /** 文件缺失时的一次性迁移来源（旧版 config.agentRuntime.acpAgents）。 */
   legacyAgents?: () => readonly AgentRuntimeAcpAgentConfig[]
+  /** 内置 ACP Agent：与自定义条目同文件写出，默认模式（default_config_options.mode）全局生效。 */
+  builtinAgents?: () => readonly AcpBuiltinAgentDefinition[]
   onChanged?: (origin: CustomAcpAgentsChangeOrigin) => void
   /** 单测关闭监听；默认开启。 */
   watch?: boolean
@@ -33,6 +35,9 @@ function cloneAgents(agents: readonly AgentRuntimeAcpAgentConfig[]): AgentRuntim
 
 export class CustomAcpAgentsStore {
   private agents: AgentRuntimeAcpAgentConfig[] = []
+  /** 内置 Agent 的当前默认模式（id → mode），读写自同一个 agent_servers.json。 */
+  private builtinDefaults = new Map<string, string>()
+  private builtinDefs: readonly AcpBuiltinAgentDefinition[] = []
   private watcher: FSWatcher | null = null
   private reloadTimer: NodeJS.Timeout | null = null
   private readonly options: CustomAcpAgentsStoreOptions
@@ -45,21 +50,59 @@ export class CustomAcpAgentsStore {
   init(): { migrated: boolean } {
     const { filePath } = this.options
     mkdirSync(dirname(filePath), { recursive: true })
+    this.builtinDefs = this.options.builtinAgents?.() ?? []
+    const existed = existsSync(filePath)
     let migrated = false
-    if (!existsSync(filePath)) {
+    let readOk = !existed
+    if (!existed) {
       const legacy = normalizeAcpAgentEntries((this.options.legacyAgents?.() ?? []).map((value) => ({ value })))
-      this.writeFile(legacy)
       this.agents = legacy
       migrated = legacy.length > 0
     } else {
-      this.agents = this.readFile() ?? this.agents
+      const parsed = this.readFile()
+      if (parsed) {
+        this.agents = parsed.agents
+        this.builtinDefaults = parsed.builtins
+        readOk = true
+      }
     }
+    const seeded = this.seedBuiltinDefaults()
+    // 首次创建，或旧文件里还没有内置条目：把内置写进去，全局默认模式随后从这里读取。
+    // 文件正在手改（解析失败）时绝不回写，避免覆盖用户还没保存完的内容。
+    if (readOk && (!existed || seeded)) this.writeFile(this.agents)
     if (this.options.watch !== false) this.startWatch()
     return { migrated }
   }
 
   snapshot(): AgentRuntimeCustomAgentsSnapshot {
     return { path: this.options.filePath, agents: cloneAgents(this.agents) }
+  }
+
+  /** 内置 Agent 当前声明的默认模式（agent_servers.json 的 default_config_options.mode）。 */
+  builtinDefaultMode(agentId: string): string | undefined {
+    return this.builtinDefaults.get(agentId.toLowerCase())
+  }
+
+  /**
+   * 用户切换模式后把全局默认写回文件：内置与自定义 Agent 共用同一个 mode 字段，
+   * 这样旧对话重开、新建会话与手机端都读到同一份默认值。
+   */
+  setDefaultMode(agentId: string, modeId: string): void {
+    if (!agentId || !modeId) return
+    const key = agentId.toLowerCase()
+    if (this.builtinDefs.some((def) => def.agentId.toLowerCase() === key)) {
+      if (this.builtinDefaults.get(key) === modeId) return
+      this.builtinDefaults.set(key, modeId)
+      this.writeFile(this.agents)
+      this.options.onChanged?.('save')
+      return
+    }
+    const index = this.agents.findIndex((agent) => agent.id.toLowerCase() === key)
+    if (index < 0 || this.agents[index].defaultModeId === modeId) return
+    const next = this.agents.map((agent, itemIndex) => (itemIndex === index ? { ...agent, defaultModeId: modeId } : agent))
+    this.agents = next
+    this.writeFile(next)
+    this.options.onChanged?.('save')
   }
 
   /** 设置页保存：重新归一化后整文件重写，保留用户手写的未知字段。 */
@@ -76,8 +119,12 @@ export class CustomAcpAgentsStore {
   reloadFromDisk(): boolean {
     const next = this.readFile()
     if (!next) return false
-    if (JSON.stringify(next) === JSON.stringify(this.agents)) return false
-    this.agents = next
+    const before = this.signature()
+    this.builtinDefs = this.options.builtinAgents?.() ?? this.builtinDefs
+    this.agents = next.agents
+    this.builtinDefaults = next.builtins
+    this.seedBuiltinDefaults()
+    if (this.signature() === before) return false
     this.options.onChanged?.('external')
     return true
   }
@@ -90,18 +137,39 @@ export class CustomAcpAgentsStore {
   }
 
   /** 文件不存在或 JSON 半截（用户正在编辑）时返回 null，保留上一份可用配置。 */
-  private readFile(): AgentRuntimeAcpAgentConfig[] | null {
+  private readFile(): { agents: AgentRuntimeAcpAgentConfig[]; builtins: Map<string, string> } | null {
     let text: string
     try {
       text = readFileSync(this.options.filePath, 'utf8')
     } catch {
-      return existsSync(this.options.filePath) ? null : []
+      return existsSync(this.options.filePath) ? null : { agents: [], builtins: new Map() }
     }
+    let parsed: unknown
     try {
-      return parseAcpAgentsValue(JSON.parse(text.replace(/^\uFEFF/, '')))
+      parsed = JSON.parse(text.replace(/^\uFEFF/, ''))
     } catch {
       return null
     }
+    return { agents: parseAcpAgentsValue(parsed), builtins: parseAcpBuiltinDefaults(parsed) }
+  }
+
+  /** 缺少默认模式的内置条目补上定义里的默认值；返回是否有变化。 */
+  private seedBuiltinDefaults(): boolean {
+    let changed = false
+    for (const def of this.builtinDefs) {
+      const key = def.agentId.toLowerCase()
+      if (this.builtinDefaults.has(key) || !def.defaultModeId) continue
+      this.builtinDefaults.set(key, def.defaultModeId)
+      changed = true
+    }
+    return changed
+  }
+
+  private signature(): string {
+    return JSON.stringify({
+      agents: this.agents,
+      builtins: [...this.builtinDefaults.entries()].sort(([a], [b]) => a.localeCompare(b)),
+    })
   }
 
   private writeFile(agents: readonly AgentRuntimeAcpAgentConfig[]): void {
@@ -114,7 +182,11 @@ export class CustomAcpAgentsStore {
     }
     mkdirSync(dirname(filePath), { recursive: true })
     const temporary = `${filePath}.tmp`
-    writeFileSync(temporary, serializeAcpAgentsFile(agents, previousText), 'utf8')
+    const builtins = this.builtinDefs.map((def) => ({
+      ...def,
+      defaultModeId: this.builtinDefaults.get(def.agentId.toLowerCase()) ?? def.defaultModeId,
+    }))
+    writeFileSync(temporary, serializeAcpAgentsFile(agents, previousText, builtins), 'utf8')
     renameSync(temporary, filePath)
   }
 

@@ -518,6 +518,59 @@ test('ACP 新建会话沿用偏好模式，切换后写回偏好', async () => {
   }
 })
 
+test('ACP 重开旧对话沿用全局模式：session/load 回报 ask 时补回偏好', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-service-load-mode-'))
+  try {
+    const preferencesPath = join(root, 'preferences.json')
+    await writeFile(preferencesPath, JSON.stringify({ version: 1, modes: { qodercn: 'auto' } }), 'utf8')
+    const modes = {
+      availableModes: [
+        { id: 'agent', name: 'Agent' },
+        { id: 'ask', name: 'Ask' },
+        { id: 'auto', name: 'Auto' },
+      ],
+      // 模拟 Agent 在 load 里把模式报成自己的默认 ask。
+      currentModeId: 'ask',
+    }
+    const agent = scriptedAcpTransport((frame, respond) => {
+      if (frame.method === 'initialize') {
+        respond({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { load: true } } } })
+      }
+      if (frame.method === 'session/new') respond({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'sess-1', modes } })
+      if (frame.method === 'session/load') respond({ jsonrpc: '2.0', id: frame.id, result: { modes } })
+      if (frame.method === 'session/set_mode') respond({ jsonrpc: '2.0', id: frame.id, result: {} })
+    })
+    const service = new AgentRuntimeService({
+      eventsRootDir: join(root, 'sessions'),
+      preferencesPath,
+      getEnv: () => ({ kind: 'windows' }),
+      getProjectPath: () => 'D:/proj',
+      listProjectPaths: () => ['D:/proj'],
+      emit: () => undefined,
+      acpDescriptors: [ACP_DESCRIPTOR],
+      acpTransportFactory: () => agent.transport,
+      eventFlushIntervalMs: 0,
+    })
+    try {
+      const created = await service.createSession({ agentId: 'qodercn', projectId: 'proj-1' })
+      const loaded = await service.loadSession(created.session.ref)
+      assert.equal(loaded.session.mode, 'auto')
+      const loadIndex = agent.lines.findIndex((frame) => frame.method === 'session/load')
+      assert.ok(loadIndex >= 0)
+      const modeAfterLoad = agent.lines
+        .slice(loadIndex)
+        .filter((frame) => frame.method === 'session/set_mode')
+        .map((frame) => frame.params.modeId)
+      assert.deepEqual(modeAfterLoad, ['auto'])
+    } finally {
+      await service.dispose()
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+})
+
 test('会话建立前到达的通知先缓冲回放：不抛 Unknown session，事件仍落入快照', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-runtime-service-early-'))
   try {
@@ -608,4 +661,42 @@ test('浏览器 MCP：声明 http MCP 时注入 session/new，session/load 复�
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
+})
+
+const { collectSessionHostRoots } = loadTsModule('src/core/electron/main/agent-runtime/agent-runtime-service.ts')
+
+test('collectSessionHostRoots: 已识别会话只返回所属项目与会话 cwd，不 realpath 其它项目根', () => {
+  const roots = collectSessionHostRoots({
+    sessionRef: { agentId: 'qodercn', connectionId: 'c1', projectId: 'proj-1', sessionId: 'sess-1' },
+    sessionCwd: 'D:/proj',
+    requestScope: { projectId: 'proj-other', cwd: 'D:/other/zzh' },
+    resolveProjectPath: (projectId) => (projectId === 'proj-1' ? 'D:/proj' : null),
+  })
+  assert.deepEqual(roots, ['D:/proj'])
+
+  const withCustomCwd = collectSessionHostRoots({
+    sessionRef: { agentId: 'qodercn', connectionId: 'c1', projectId: 'proj-1', sessionId: 'sess-1' },
+    sessionCwd: 'D:/proj/sub',
+    resolveProjectPath: () => 'D:/proj',
+  })
+  assert.deepEqual(withCustomCwd, ['D:/proj', 'D:/proj/sub'])
+})
+
+test('collectSessionHostRoots: 会话不可识别时用连接 scope 兜底，不回落任意项目', () => {
+  const roots = collectSessionHostRoots({
+    sessionRef: null,
+    requestScope: { projectId: 'proj-1', cwd: 'D:/proj/packages/app' },
+    resolveProjectPath: (projectId) => (projectId === 'proj-1' ? 'D:/proj' : null),
+  })
+  assert.deepEqual(roots, ['D:/proj', 'D:/proj/packages/app'])
+
+  const scopeOnlyCwd = collectSessionHostRoots({
+    sessionRef: null,
+    requestScope: { projectId: 'stale-project', cwd: 'C:/repos/zzh/proj' },
+    resolveProjectPath: () => null,
+  })
+  assert.deepEqual(scopeOnlyCwd, ['C:/repos/zzh/proj'])
+
+  const unresolved = collectSessionHostRoots({ sessionRef: null, resolveProjectPath: () => null })
+  assert.deepEqual(unresolved, [])
 })

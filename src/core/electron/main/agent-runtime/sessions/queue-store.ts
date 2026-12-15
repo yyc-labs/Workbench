@@ -51,7 +51,8 @@ function parseQueue(raw: unknown): PersistedSessionQueue | null {
       const state = item.state === 'queued' || item.state === 'sending' || item.state === 'delivery-unknown' ? item.state : 'queued'
       if (!operationId) continue
       const prompt = isRecord(item.prompt) && typeof item.prompt.text === 'string' ? (item.prompt as unknown as AgentPromptInput) : undefined
-      turns.push({ operationId, messageRef, enqueuedAt, state, ...(prompt ? { prompt } : {}) })
+      const error = typeof item.error === 'string' && item.error ? item.error : undefined
+      turns.push({ operationId, messageRef, enqueuedAt, state, ...(error ? { error } : {}), ...(prompt ? { prompt } : {}) })
     }
     const updatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : 0
     return { version: 1, sessionRef, updatedAt, turns }

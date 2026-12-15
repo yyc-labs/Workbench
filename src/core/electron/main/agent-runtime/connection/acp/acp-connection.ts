@@ -83,6 +83,8 @@ export interface AcpConnectionOptions {
    * 仅用于「Agent 输出完成却不回 session/prompt 响应」的兜底：收到 active 之后再到 idle 即视为本轮结束。
    */
   turnPhaseOf?: (update: Record<string, unknown>) => { phase: 'active' | 'idle'; turnKey?: string } | null
+  /** 取消后同一会话下一条 prompt 的最小等待时间（ms），缺省 0；见 AgentAdapterDescriptor.cancelCooldownMs。 */
+  cancelCooldownMs?: number
   now?: () => number
 }
 
@@ -104,6 +106,7 @@ const SESSION_METHODS = {
 
 /** 取消后等待 Agent 确认的宽限期：没有响应则由本地结算，避免调度器被挂死请求卡住。 */
 const CANCEL_SETTLE_GRACE_MS = 5_000
+const CANCEL_PROMPT_COOLDOWN_DEFAULT_MS = 0
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null
@@ -179,6 +182,8 @@ export class AcpConnection {
   private readonly sessionModels = new Map<string, { available: AgentModelInfo[]; current?: string }>()
   /** 运行中 prompt 的兜底观察：会话 id → 观察项（CodeBuddy 等不回 prompt 响应的 Agent）。 */
   private readonly pendingPrompts = new Map<string, PendingPromptWatch>()
+  /** 各会话最近一次取消时间：用于避开 Agent 侧的 cancel barrier。 */
+  private readonly lastCancelAt = new Map<string, number>()
   /** session/load 期间捕获的历史回放：不直接进事件流，避免本地已有历史时重复落盘。 */
   private readonly replayCaptures = new Map<string, AcpSessionNotification[]>()
   /** 最近一次 load 捕获的回放：供上层在本地无历史时重建正文。 */
@@ -595,6 +600,7 @@ export class AcpConnection {
     this.sessionModeCurrent.delete(sessionId)
     this.sessionModels.delete(sessionId)
     this.sessionCwd.delete(sessionId)
+    this.lastCancelAt.delete(sessionId)
   }
 
   /** 会话自己的工作目录；未建立或未记录时回落到连接 cwd。 */
@@ -640,6 +646,15 @@ export class AcpConnection {
   }
 
   async prompt(sessionId: string, input: AgentPromptInput): Promise<unknown> {
+    // 取消通知是异步的：等过 Agent 的 cancel barrier，否则新 prompt 可能被上一轮取消短路。
+    const cooldownMs = Math.max(0, this.options.cancelCooldownMs ?? CANCEL_PROMPT_COOLDOWN_DEFAULT_MS)
+    if (cooldownMs > 0) {
+      const cancelledAt = this.lastCancelAt.get(sessionId)
+      if (cancelledAt !== undefined) {
+        const remaining = cooldownMs - ((this.options.now?.() ?? Date.now()) - cancelledAt)
+        if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining))
+      }
+    }
     this.ensureReady()
     this.requireSession(sessionId)
     const peer = this.peer
@@ -667,6 +682,7 @@ export class AcpConnection {
 
   cancel(sessionId: string): void {
     this.ensureReady()
+    this.lastCancelAt.set(sessionId, this.options.now?.() ?? Date.now())
     this.peer?.notify(SESSION_METHODS.cancel, { sessionId })
     // 取消兜底：Agent 可能既不回 prompt 响应也不回 cancel 结果；超过宽限期由本地收尾，
     // 保证会话调度器不会因为一个挂死的请求把后续消息永久排队。
@@ -725,6 +741,7 @@ export class AcpConnection {
     this.sessionCwd.clear()
     this.sessionBuffer.clear()
     this.pendingPrompts.clear()
+    this.lastCancelAt.clear()
     this.replayCaptures.clear()
     this.loadedReplay.clear()
     this.setStatus('disconnected')

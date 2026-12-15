@@ -10,6 +10,13 @@ import { type ChatCompletionInput, type ChatStreamToolCall, createSseDataReader,
 const ANTHROPIC_VERSION = '2023-06-01'
 const DEFAULT_MAX_TOKENS = 8_192
 const THINKING_BUDGET_TOKENS = 4_096
+/** 上游服务端工具（阿里云百炼等 Anthropic 兼容端点按工具类别识别，日期后缀不参与校验）。 */
+const UPSTREAM_WEB_TOOLS: ContentBlock[] = [
+  { type: 'web_search_20250305', name: 'web_search', max_uses: 5 },
+  { type: 'web_fetch_20250910', name: 'web_fetch', max_uses: 5 },
+]
+/** 直接走 HTTP 调用时上游要求带客户端标识，否则网页抓取不生效。 */
+const UPSTREAM_CLIENT_HEADER = 'x-anthropic-billing-header: cc_entrypoint=cli;'
 
 type ContentBlock = Record<string, unknown>
 
@@ -21,29 +28,50 @@ function toMessagesUrl(baseUrl: string): string {
   return `${trimmed}/v1/messages`
 }
 
-/** chat 形消息 → anthropic：system 提到顶层；tool 结果合并进同一条 user turn；相邻同角色合并。 */
+/** chat 形消息 → anthropic：开头 system 提到顶层，中途 system 降级为同位置 user 文本；tool 结果合并进同一条 user turn；相邻同角色合并。 */
 export function buildAnthropicRequest(input: ChatCompletionInput): { system: string; messages: Array<{ role: 'user' | 'assistant'; content: ContentBlock[] }> } {
   const systemParts: string[] = []
   const messages: Array<{ role: 'user' | 'assistant'; content: ContentBlock[] }> = []
+  let seenConversation = false
+  const appendUserBlocks = (blocks: ContentBlock[]): void => {
+    const last = messages[messages.length - 1]
+    if (last && last.role === 'user') last.content.push(...blocks)
+    else messages.push({ role: 'user', content: blocks })
+  }
   for (const message of input.messages) {
     if (message.role === 'system') {
-      if (message.content.trim()) systemParts.push(message.content)
+      // Anthropic 只有顶层 system；对话中途的提醒/摘要（步数、回退、重复提醒等）
+      // 不能抬到顶层，否则会篡改时间位置并打断 system 前缀缓存，这里按原来的位置转成 user 文本。
+      if (!seenConversation) {
+        if (message.content.trim()) systemParts.push(message.content)
+      } else {
+        appendUserBlocks([{ type: 'text', text: message.content || ' ' }])
+      }
       continue
     }
+    seenConversation = true
     if (message.role === 'tool' && message.tool_call_id) {
-      const last = messages[messages.length - 1]
       const block: ContentBlock = { type: 'tool_result', tool_use_id: message.tool_call_id, content: message.content }
-      if (last && last.role === 'user' && last.content.some((item) => item.type === 'tool_result')) last.content.push(block)
-      else messages.push({ role: 'user', content: [block] })
+      const last = messages[messages.length - 1]
+      if (last && last.role === 'user') {
+        // tool_result 必须排在文本/图片之前。
+        if (last.content.some((item) => item.type === 'tool_result')) last.content.push(block)
+        else last.content.unshift(block)
+      } else messages.push({ role: 'user', content: [block] })
       continue
     }
     if (message.role === 'assistant') {
       const content: ContentBlock[] = []
-      // 带 signature 的 thinking 块必须原样回传，否则后续请求被上游拒绝；无 signature 只作为文本提示。
+      // 带 signature 的 thinking 块必须原样回传且排在 assistant 内容最前面，否则后续请求被上游拒绝。
+      let signedThinking = false
       for (const thinking of message.thinkingBlocks ?? []) {
-        if (thinking.signature) content.push({ type: 'thinking', thinking: thinking.thinking, signature: thinking.signature })
+        if (thinking.signature) {
+          content.push({ type: 'thinking', thinking: thinking.thinking, signature: thinking.signature })
+          signedThinking = true
+        }
       }
-      const text = message.content.trim() || (message.reasoning?.trim() && !(message.thinkingBlocks?.length && message.thinkingBlocks.every((block) => block.signature)) ? message.reasoning.trim() : '')
+      // 已有签名思考块时不再把纯文本思考重复塞进正文；无签名历史才用 reasoning 作为文本兜底。
+      const text = message.content.trim() || (message.reasoning?.trim() && !signedThinking ? message.reasoning.trim() : '')
       if (text) content.push({ type: 'text', text })
       for (const call of message.tool_calls ?? []) {
         let parsed: unknown = {}
@@ -58,8 +86,8 @@ export function buildAnthropicRequest(input: ChatCompletionInput): { system: str
       messages.push({ role: 'assistant', content })
       continue
     }
-    // user（含 steering 注入与中间 system 提醒的降级）——与上一条 user 合并，anthropic 不接受相邻同角色；
-    // tool_result 之后可以继续追加 text 块，同属一条 user turn。图片按 base64 原样转 image 块。
+    // user（含 steering 注入与压缩续接提示）：与上一条 user 合并，anthropic 不接受相邻同角色；
+    // tool_result 之后可以继续追加 text 块，同属一条 user turn。图片按 base64 原样转 image 块并排在文本前。
     const content: ContentBlock[] = []
     for (const image of message.imageData ?? []) {
       const match = /^data:([^;]+);base64,(.+)$/.exec(image.dataUrl)
@@ -70,13 +98,9 @@ export function buildAnthropicRequest(input: ChatCompletionInput): { system: str
     } else {
       content.push({ type: 'text', text: message.content || ' ' })
     }
-    const last = messages[messages.length - 1]
-    if (last && last.role === 'user') last.content.push(...content)
-    else messages.push({ role: 'user', content })
+    appendUserBlocks(content)
   }
-  // anthropic 要求首条是 user、末条不是悬挂的 assistant——保守兜底：开头补占位 user 不必要，缺 user 直接裁剪。
-  const sanitized = messages.filter((message, index) => index === 0 || message.role !== 'user' || messages[index - 1].role !== 'user')
-  return { system: systemParts.join('\n\n'), messages: sanitized }
+  return { system: systemParts.join('\n\n'), messages }
 }
 
 function mapStopReason(reason: string | null | undefined): string | null {
@@ -206,18 +230,22 @@ function parseAnthropicBody(body: unknown, status: number): ParsedChatResult {
 }
 
 function buildBody(input: ChatCompletionInput, model: LocalAgentModelConfig): Record<string, unknown> {
-  const { system, messages } = buildAnthropicRequest(input)
+  const { system: baseSystem, messages } = buildAnthropicRequest(input)
   const thinkingEnabled = model.extendedThinking === 'enabled'
-  const tools = (input.tools as Array<{ function?: { name: string; description?: string; parameters?: Record<string, unknown> } }>)
+  const clientTools = (input.tools as Array<{ function?: { name: string; description?: string; parameters?: Record<string, unknown> } }>)
     .map((tool) => tool.function)
     .filter((fn): fn is NonNullable<typeof fn> => Boolean(fn?.name))
     .map((fn) => ({ name: fn.name, ...(fn.description ? { description: fn.description } : {}), input_schema: fn.parameters ?? { type: 'object', properties: {} } }))
+  // 摘要、收尾等不带本地工具的请求不加服务端工具，避免辅助调用意外触发联网。
+  const upstreamToolsEnabled = model.upstreamTools === true && input.tools.length > 0
+  const tools = [...clientTools, ...(upstreamToolsEnabled ? UPSTREAM_WEB_TOOLS : [])]
+  const system = upstreamToolsEnabled ? [UPSTREAM_CLIENT_HEADER, baseSystem].filter(Boolean).join('\n\n') : baseSystem
   return {
     model: model.model,
     max_tokens: model.maxTokens && model.maxTokens > 0 ? model.maxTokens : DEFAULT_MAX_TOKENS,
     ...(system ? { system } : {}),
     messages,
-    ...(tools.length > 0 ? { tools, tool_choice: { type: 'auto' } } : {}),
+    ...(tools.length > 0 ? { tools, ...(clientTools.length > 0 ? { tool_choice: { type: 'auto' } } : {}) } : {}),
     // extended thinking 要求 temperature=1；未开启时不发送 thinking 字段。
     ...(thinkingEnabled ? { thinking: { type: 'enabled', budget_tokens: THINKING_BUDGET_TOKENS }, temperature: 1 } : model.temperature !== undefined ? { temperature: model.temperature } : {}),
     stream: true,

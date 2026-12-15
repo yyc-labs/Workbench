@@ -76,6 +76,17 @@ test('tool-updated: 按 callId 合并，原始状态与展示状态互不覆盖'
   assert.equal(message.pending, false)
 })
 
+test('tool-updated: 后续更新缺省名称时不覆盖初始真实名称', () => {
+  let thread = createEmptyThread(session)
+  thread = reduceThread(thread, envelope({ type: 'tool-updated', tool: { callId: 'c1', name: 'Write', source: 'external', status: 'running', summary: 'Write', kind: 'edit', rawInput: {} } }))
+  thread = reduceThread(thread, envelope({ type: 'tool-updated', tool: { callId: 'c1', name: 'tool', source: 'external', status: 'running', rawInput: { file_path: 'a.ts' } } }))
+  thread = reduceThread(thread, envelope({ type: 'tool-updated', tool: { callId: 'c1', name: 'tool', source: 'external', status: 'success', protocolStatus: 'completed', rawOutput: 'ok' } }))
+  const message = thread.messages.find((item) => item.id === 'tool:c1')
+  assert.equal(message.tool.name, 'Write')
+  assert.equal(message.tool.kind, 'edit')
+  assert.deepEqual(message.tool.rawInput, { file_path: 'a.ts' })
+})
+
 test('permission / elicitation: 请求 upsert，解决后移除', () => {
   let thread = createEmptyThread(session)
   const permission = { requestId: 'r1', sessionRef: ref, title: '执行', options: [], raw: {}, createdAt: 1 }

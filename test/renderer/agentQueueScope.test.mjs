@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { countQueuedSessionsByThread, queuedSessionSignature, splitQueueByThread } = loadTsModule('src/core/renderer/pages/agent/agentQueue.ts')
+const { countQueuedSessionsByThread, countQueuedTurnsByThread, queuedSessionSignature, mergeAgentQueueRows } = loadTsModule('src/core/renderer/pages/agent/agentQueue.ts')
 
 function item(runId, threadId, position = 0) {
   return {
@@ -12,6 +12,10 @@ function item(runId, threadId, position = 0) {
     ref: { agentId: 'native', connectionId: 'c1', projectId: 'p1', sessionId: threadId },
     position,
     title: `run-${runId}`,
+    prompt: `run-${runId}`,
+    attachments: [],
+    files: [],
+    contextNotes: [],
     modelId: 'm1',
     modelName: 'Model',
     model: 'm1',
@@ -23,21 +27,22 @@ function meta(projectId, sessionId, turn, protocol = 'native') {
   return { ref: { agentId: 'native', connectionId: 'c1', projectId, sessionId }, title: `t-${sessionId}`, capabilities: { protocol }, turn }
 }
 
-test('按会话拆队列：本会话的直接列出，别的会话留给折叠行；threadId 为空时全部算其他', () => {
+test('合并队列：本会话的直接列出，别的会话标记 otherThread 留给折叠行；threadId 为空时不折叠任何项', () => {
   const entries = [item('r1', 't1'), item('r2', 't2', 1), item('r3', 't1', 2)]
-  const { mine, others } = splitQueueByThread(entries, 't1')
+  const merge = (threadId) => mergeAgentQueueRows({ turns: [], turnRef: null, runs: entries, threadId, runningTurn: false })
+  const rows = merge('t1')
   assert.deepEqual(
-    mine.map((entry) => entry.runId),
+    rows.filter((row) => !row.otherThread).map((row) => row.id),
     ['r1', 'r3'],
   )
   assert.deepEqual(
-    others.map((entry) => entry.runId),
+    rows.filter((row) => row.otherThread).map((row) => row.id),
     ['r2'],
   )
-  const empty = splitQueueByThread(entries, null)
-  assert.equal(empty.mine.length, 0)
+  const empty = merge(null)
+  assert.equal(empty.filter((row) => row.otherThread).length, 0)
   assert.deepEqual(
-    empty.others.map((entry) => entry.runId),
+    empty.filter((row) => !row.otherThread).map((row) => row.id),
     ['r1', 'r2', 'r3'],
   )
 })
@@ -48,6 +53,23 @@ test('排队条数按会话算：只统计 native 的 queued 轮次', () => {
   assert.equal(counts.get('p1:t1'), 1)
   assert.equal(counts.get('p1:t2'), undefined)
   assert.equal(counts.get('p2:t9'), 1)
+})
+
+test('统一队列条数按会话算：快照里只数非 sending 轮次，跨会话按 projectId:threadId 聚合', () => {
+  const snapshot = (projectId, sessionId, states) => ({
+    session: { ref: { agentId: 'native', connectionId: 'c1', projectId, sessionId } },
+    queue: states.map((state, index) => ({ operationId: `op-${sessionId}-${index}`, state })),
+  })
+  const snapshots = {
+    'k1': snapshot('p1', 't1', ['queued', 'sending', 'delivery-unknown']),
+    'k2': snapshot('p1', 't2', ['sending']),
+    'k3': snapshot('p2', 't9', ['queued', 'queued']),
+  }
+  const counts = countQueuedTurnsByThread(snapshots)
+  // sending 是当前正在跑的那轮，不算排队。
+  assert.equal(counts.get('p1:t1'), 2)
+  assert.equal(counts.get('p1:t2'), undefined)
+  assert.equal(counts.get('p2:t9'), 2)
 })
 
 test('排队失效信号：只含本项目 native 的 queued 轮次，随 run/位置变化', () => {

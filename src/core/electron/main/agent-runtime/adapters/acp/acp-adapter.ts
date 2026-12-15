@@ -33,6 +33,7 @@ import { type AgentConnectionSnapshot, AgentConnectionStore, type ManagedConnect
 import { JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, JsonRpcError } from '../../connection/jsonrpc'
 import { AgentProcessManager, resolveWindowsLaunch } from '../../connection/process-manager'
 import { AcpLogStore } from '../../debug/acp-log-store'
+import type { HostRequestScope } from '../../host/scope'
 import type { AgentSessionManager, SessionBackend } from '../../sessions/session-manager'
 import { type AgentAdapterDescriptor, AgentUnsupportedError, buildConfigFingerprint, ProbeCache } from '../adapter'
 
@@ -51,7 +52,7 @@ const LATE_REPLAY_TIMEOUT_MS = 2 * 60_000
 const DEFAULT_PERMISSION_TITLE = 'Permission requested'
 
 export interface AcpHostBridge {
-  handleRequest?(method: string, params: unknown): Promise<unknown> | unknown
+  handleRequest?(method: string, params: unknown, scope?: HostRequestScope): Promise<unknown> | unknown
   requestPermission?(request: AgentPermissionRequest): Promise<AcpPermissionDecision | null>
   requestElicitation?(request: AgentElicitationRequest): Promise<unknown>
   /** 审批卡展示用的选项过滤：危险动作不暴露 allow-always（D2）。 */
@@ -419,7 +420,13 @@ export class AcpSessionBackend implements SessionBackend, ManagedConnection {
   async handleAgentRequest(method: string, params: unknown): Promise<unknown> {
     const bridge = this.adapter.hostBridge()
     if (!bridge?.handleRequest) throw new JsonRpcError(JSONRPC_METHOD_NOT_FOUND, `Host method not available: ${method}`)
-    return bridge.handleRequest(method, params)
+    const record = asRecord(params)
+    const sessionId = asString(record?.sessionId)
+    const scope: HostRequestScope = {
+      projectId: this.key.projectId,
+      cwd: sessionId ? this.connection.cwdForSession(sessionId) : this.key.cwd,
+    }
+    return bridge.handleRequest(method, params, scope)
   }
 }
 
@@ -494,6 +501,7 @@ export class AcpAgentAdapter {
       hostAdvertisement: this.options.hostAdvertisement,
       capabilityPolicy: this.options.capabilityPolicy,
       ...(this.descriptor.turnPhaseOf ? { turnPhaseOf: this.descriptor.turnPhaseOf } : {}),
+      ...(this.descriptor.cancelCooldownMs ? { cancelCooldownMs: this.descriptor.cancelCooldownMs } : {}),
       now: this.nowFn,
       onSessionNotification: (notification) => {
         this.store.touch(connection.connectionId)

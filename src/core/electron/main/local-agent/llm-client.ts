@@ -1,6 +1,7 @@
 import type { LocalAgentTokenUsage } from '../../../shared/localAgent/types'
 import { resolveLocalAgentReasoningReplay } from '../../../shared/localAgent/types'
 import { requestAnthropicCompletion } from './providers/anthropicMessages'
+import { requestOpenAiResponses } from './providers/openaiResponses'
 import {
   asRecord,
   type ChatCompletionInput,
@@ -209,6 +210,7 @@ export function buildWireMessages(messages: LlmChatMessage[], replay: 'field' | 
 
 export async function requestChatCompletion(input: ChatCompletionInput): Promise<LlmChatResult> {
   if (input.model.protocol === 'anthropic_messages') return await requestAnthropicCompletion(input)
+  if (input.model.protocol === 'openai_responses') return await requestOpenAiResponses(input)
   return await requestOpenAiChat(input)
 }
 

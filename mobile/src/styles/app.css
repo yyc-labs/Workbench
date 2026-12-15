@@ -3841,9 +3841,19 @@ body {
   background: var(--sunken);
 }
 
-/* 模式/模型/配置行：和发送按钮同一张卡，放不下横向滚动，不换行撑高输入区。 */
+/* 模式/模型/配置行：左侧 chip 区横向滚动，右侧吸附开关固定，不换行撑高输入区。 */
+.composer-options-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 0;
+  min-width: 0;
+}
+
 .composer-options {
   display: flex;
+  flex: 1;
+  min-width: 0;
   flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
@@ -3854,10 +3864,6 @@ body {
 
 .composer-options::-webkit-scrollbar {
   display: none;
-}
-
-.composer-card .composer-options {
-  padding: 8px 12px 0;
 }
 
 .composer-options .model-chip {
@@ -3891,14 +3897,13 @@ body {
   background: var(--sunken);
 }
 
-/* 输入卡选项行最右侧的吸附开关：吸附中亮主色（跟随新内容），解锁后变成「回到底部」。
-   margin-left: auto 靠右，不跟模型名字抢宽度；高度对齐模型入口，ACP 与本机会话共用。 */
+/* 选项行最右侧的吸附开关：固定不参与横向滚动；吸附中亮主色（跟随新内容），
+   解锁后变成「回到底部」。高度对齐模型入口，ACP 与本机会话共用。 */
 .stick-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex: none;
-  margin-left: auto;
   height: 26px;
   padding: 0 10px;
   border-radius: 999px;

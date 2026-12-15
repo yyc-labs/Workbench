@@ -6,7 +6,7 @@
  */
 
 import type { LocalAgentCommandSuggestion } from '../localAgent/commandRules'
-import type { LocalAgentErrorCode } from '../localAgent/types'
+import type { LocalAgentContextNote, LocalAgentErrorCode, LocalAgentFileAttachment, LocalAgentImageAttachment } from '../localAgent/types'
 import type { AgentStoredEvent } from './eventEnvelope'
 import type { AgentAuthMethod, AgentAuthResult, AgentCapabilitySnapshot, AgentConfigOption, AgentConnectionStatus, AgentModeInfo, AgentModelInfo, AgentRuntimeEvent, AgentRuntimeProtocol, AgentSessionMeta, AgentSessionRef, AgentSessionState, AgentThreadSnapshot } from './types'
 
@@ -29,7 +29,7 @@ export interface AgentRuntimeSessionList {
 export interface AgentNativeQueueItem {
   runId: string
   threadId: string
-  /** 撤回/置顶用的会话引用。 */
+  /** 撤回/置顶/排序用的会话引用。 */
   ref: AgentSessionRef
   /** 0 基：界面显示 #position + 1。 */
   position: number
@@ -38,6 +38,14 @@ export interface AgentNativeQueueItem {
   modelName: string
   model: string
   startedAt: number
+  /** 排队正文：从 queued 快照读出，队列卡展示用户写的原文而不是截断标题。 */
+  prompt: string
+  /** 已落盘的图片附件（只有路径引用，渲染层按既有链路读回缩略图）。 */
+  attachments: LocalAgentImageAttachment[]
+  files: LocalAgentFileAttachment[]
+  contextNotes: LocalAgentContextNote[]
+  /** 派发失败后留在队列里的原因；非空时不再自动重试，等用户点重试或撤回。 */
+  error?: string
 }
 
 /** 探测结果 + 能力策略：renderer 只按这里声明渲染入口。 */
@@ -58,6 +66,8 @@ export interface AgentRuntimeAgentInfo {
   /** 用户上次显式切换的模式 / 模型（agent-runtime/preferences.json）。 */
   preferredMode?: string
   preferredModel?: string
+  /** 描述符 / agent_servers.json 声明的默认模式：没有偏好时新对话控件与新建会话都取它。 */
+  defaultModeId?: string
 }
 
 /** 从已落盘的会话元信息里摘出的模式/模型/配置清单，只用于输入区渲染。 */

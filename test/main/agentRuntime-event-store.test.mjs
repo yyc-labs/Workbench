@@ -75,6 +75,27 @@ test('并发 append: seq 不重复且顺序稳定', async () => {
   })
 })
 
+test('flush 在途时追加: 新事件不会被当成重复事件丢弃', async () => {
+  await withStore(async (root) => {
+    const store = new SessionEventStore({ rootDir: root, flushIntervalMs: 200 })
+    const firstPromise = store.append({ sessionRef: ref, source: 'acp', eventType: 'message', payload: { index: 1 } })
+    // flushSession 同步启动落盘并在 open 处让出事件循环；此时 pending 仍处于在途状态。
+    const flushPromise = store.flushSession(ref)
+    const secondPromise = store.append({ sessionRef: ref, source: 'acp', eventType: 'message', payload: { index: 2 } })
+    const [first, second] = await Promise.all([firstPromise, secondPromise, flushPromise])
+    assert.equal(first.seq, 1)
+    assert.equal(second.seq, 2)
+    assert.notEqual(second.eventId, first.eventId)
+    const read = await store.read(ref)
+    assert.deepEqual(
+      read.events.map((event) => event.seq),
+      [1, 2],
+    )
+    assert.equal(read.events[1].payload.index, 2)
+    await store.close()
+  })
+})
+
 test('崩溃恢复: 丢弃半行尾记录并截断，后续 seq 继续', async () => {
   await withStore(async (root) => {
     const store = new SessionEventStore({ rootDir: root, flushIntervalMs: 0 })

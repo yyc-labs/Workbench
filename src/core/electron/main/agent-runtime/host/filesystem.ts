@@ -9,6 +9,7 @@
  * Windows 仍存在极小剩余窗口（见架构文档）。
  */
 import { resolveContainedPath } from './path-security'
+import type { HostRequestScope } from './scope'
 
 export type HostServiceErrorCode = 'outside' | 'denied' | 'too-large' | 'invalid' | 'io'
 
@@ -64,8 +65,8 @@ export interface HostBackupOutcome {
 }
 
 export interface HostFilesystemDeps {
-  /** 允许直接访问的根（项目 cwd + additionalDirectories） */
-  roots: () => readonly string[]
+  /** 允许直接访问的根（当前会话项目 cwd + additionalDirectories）；找不到会话时用连接 scope 兜底。 */
+  roots: (sessionId?: string, scope?: HostRequestScope) => readonly string[]
   realpath: (path: string) => Promise<string>
   /** 兼容路径读取；注入 open 时优先走句柄。 */
   readFile?: (path: string) => Promise<string>
@@ -93,6 +94,7 @@ export interface ReadTextFileParams {
   line?: number
   limit?: number
   sessionId?: string
+  scope?: HostRequestScope
 }
 
 export interface ReadTextFileResult {
@@ -103,6 +105,7 @@ export interface WriteTextFileParams {
   path: string
   content: string
   sessionId?: string
+  scope?: HostRequestScope
 }
 
 const DEFAULT_MAX_BYTES = 1024 * 1024
@@ -119,10 +122,11 @@ export class HostFilesystemService {
     this.deps = deps
   }
 
-  private async resolve(path: string, operation: 'read' | 'write', allowMissing: boolean, sessionId?: string, permanent?: boolean): Promise<string> {
+  private async resolve(path: string, operation: 'read' | 'write', allowMissing: boolean, options: { sessionId?: string; permanent?: boolean; scope?: HostRequestScope } = {}): Promise<string> {
+    const { sessionId, permanent, scope } = options
     const resolution = await resolveContainedPath({
       candidate: path,
-      roots: this.deps.roots(),
+      roots: this.deps.roots(sessionId, scope),
       realpath: this.deps.realpath,
       allowMissing,
     })
@@ -151,7 +155,7 @@ export class HostFilesystemService {
   }
 
   async readTextFile(params: ReadTextFileParams): Promise<ReadTextFileResult> {
-    const path = await this.resolve(params.path, 'read', false, params.sessionId)
+    const path = await this.resolve(params.path, 'read', false, { sessionId: params.sessionId, scope: params.scope })
     const content = await this.readContent(path, params.path)
     const maxBytes = this.deps.maxReadBytes ?? DEFAULT_MAX_BYTES
     if (byteLength(content) > maxBytes) throw new HostServiceError('too-large', `File exceeds read limit: ${params.path}`)
@@ -188,7 +192,7 @@ export class HostFilesystemService {
     const maxBackupBytes = this.deps.maxBackupBytes ?? DEFAULT_MAX_BACKUP_BYTES
     const permanent = target ? target.isSymbolicLink || target.size > maxBackupBytes : false
 
-    const path = await this.resolve(params.path, 'write', true, params.sessionId, permanent)
+    const path = await this.resolve(params.path, 'write', true, { sessionId: params.sessionId, permanent, scope: params.scope })
     if (this.deps.isWriteExcluded?.(path)) throw new HostServiceError('denied', `Path is excluded from writes: ${params.path}`)
 
     if (target && !permanent) {

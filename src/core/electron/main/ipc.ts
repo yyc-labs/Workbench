@@ -49,6 +49,9 @@ export const IPC = {
   AGENT_RUNTIME_CANCEL: 'agent-runtime:cancel',
   AGENT_RUNTIME_REMOVE_QUEUED: 'agent-runtime:remove-queued',
   AGENT_RUNTIME_PROMOTE_QUEUED: 'agent-runtime:promote-queued',
+  AGENT_RUNTIME_REORDER_QUEUED: 'agent-runtime:reorder-queued',
+  AGENT_RUNTIME_RETRY_QUEUED: 'agent-runtime:retry-queued',
+  AGENT_RUNTIME_INJECT_QUEUED: 'agent-runtime:inject-queued',
   AGENT_RUNTIME_NATIVE_QUEUE: 'agent-runtime:native-queue',
   AGENT_RUNTIME_NATIVE_RUNS: 'agent-runtime:native-runs',
   AGENT_RUNTIME_NATIVE_UNDO_RUN: 'agent-runtime:native-undo-run',
@@ -77,6 +80,8 @@ export const IPC = {
   AGENT_RUNTIME_DEBUG: 'agent-runtime:debug',
   AGENT_RUNTIME_HOST_BACKUPS: 'agent-runtime:host-backups',
   AGENT_RUNTIME_HOST_BACKUP_RESTORE: 'agent-runtime:host-backup-restore',
+  AGENT_RUNTIME_EXTERNAL_CHANGES: 'agent-runtime:external-changes',
+  AGENT_RUNTIME_EXTERNAL_CHANGE_DIFF: 'agent-runtime:external-change-diff',
   AGENT_RUNTIME_CUSTOM_AGENTS_GET: 'agent-runtime:custom-agents:get',
   AGENT_RUNTIME_CUSTOM_AGENTS_SAVE: 'agent-runtime:custom-agents:save',
   /** 主进程 → 渲染层：快照 / 事件 / 会话元信息 / 认证结果。 */

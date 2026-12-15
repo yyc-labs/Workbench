@@ -5,7 +5,6 @@ import { toast } from '../../components/ui/toast'
 import { clearAgentComposerAttachmentsDraft, clearAgentComposerDraft } from '../../hooks/useAgentDraft'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../stores/appStore'
-import type { AgentPendingMessage } from '../../stores/appStore.types'
 import { useAgentPendingEcho } from './useAgentPendingEcho'
 
 type UseAgentMessageSendInput = {
@@ -27,10 +26,8 @@ type UseAgentMessageSendInput = {
   /** 浏览器标签 / 网页标注等上下文备注：只进模型提示。 */
   contextNotes?: LocalAgentContextNote[]
   setContextNotes?: (value: LocalAgentContextNote[]) => void
-  /** 当前会话是否在运行（决定等待/注入/排队）。 */
+  /** 当前会话是否在运行（决定注入还是排队）。 */
   active: boolean
-  latestTurn: LocalAgentRunDetail | null
-  queuedMessages: AgentPendingMessage[]
   composerDraftKey: string
   /** start 成功后由页面决定选中哪个会话（项目页/独立页的选择状态不同）。 */
   onStarted: (result: { projectId: string; threadId: string }) => void
@@ -40,17 +37,22 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** 与统一层同格式的排队 operationId：自己生成才能按它挂附件快照。 */
+function newOperationId(): string {
+  return `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
 /**
  * 两个 Agent 入口共用的发送编排：运行中注入/排队、空闲发送、乐观回显与草稿清理。
  * 写路径统一走 Agent Runtime IPC（`agent.session.*` 的桌面等价），不再直连 LocalAgent IPC。
  * 目标 Agent 由输入框选择：当前会话同源就直接续发，否则新建对应 Agent 的会话再发送。
  */
-export function useAgentMessageSend({ projectId, threadId, ref, turns, targetAgentId, modelId, prompt, setPrompt, attachments, setAttachments, files = [], setFiles, contextNotes = [], setContextNotes, active, latestTurn, queuedMessages, composerDraftKey, onStarted }: UseAgentMessageSendInput) {
+export function useAgentMessageSend({ projectId, threadId, ref, turns, targetAgentId, modelId, prompt, setPrompt, attachments, setAttachments, files = [], setFiles, contextNotes = [], setContextNotes, active, composerDraftKey, onStarted }: UseAgentMessageSendInput) {
   const { t } = useI18n()
   const createSession = useAppStore((s) => s.createAgentRuntimeSession)
   const sendPrompt = useAppStore((s) => s.sendAgentRuntimePrompt)
   const archiveSession = useAppStore((s) => s.archiveAgentRuntimeSession)
-  const enqueueMessage = useAppStore((s) => s.enqueueAgentPendingMessage)
+  const rememberPreview = useAppStore((s) => s.rememberAgentQueuePreview)
   const sendWhileRunning = useAppStore((s) => s.localAgentConfig.sendWhileRunning)
   const [starting, setStarting] = useState(false)
   const { echoMessage, beginEcho, bindThread, clearEcho } = useAgentPendingEcho({ projectId, threadId, turns, starting })
@@ -87,40 +89,25 @@ export function useAgentMessageSend({ projectId, threadId, ref, turns, targetAge
       setFiles?.(sentFiles)
       setContextNotes?.(sentContextNotes)
     }
-    // 本机会话运行中或已有待发送消息：统一走输入框队列（默认等本轮结束，可单条立即发送）。
-    if (nativeTarget && reuseSession && (active || queuedMessages.length > 0)) {
-      if (!threadId) return
-      // 只有真正在跑本轮时才插话；审批等待/收尾阶段交给队列，避免被统一队列静默收下。
-      if (active && ref && latestTurn?.summary.status === 'running' && sendWhileRunning === 'interject') {
-        try {
-          const result = await sendPrompt(ref, promptInput)
-          clearDraft()
-          toast.info(t(result.mode === 'steer' ? 'localAgent.sendQueue.injected' : 'localAgent.sendQueue.queuedAfterTurn'))
-          return
-        } catch (error) {
-          // 超时只是没等到回执：插话可能已经被 worker 收下，并在下一步落到对话里。
-          // 这时不能再落回队列（会被自动派发成新 run，同一条消息发两次），把草稿还给用户自己定。
-          if (errorMessage(error) === 'timeout') {
-            restoreDraft()
-            toast.warning(t('localAgent.sendQueue.injectUnconfirmed'))
-            return
-          }
-          // 其它失败按「未注入」处理：退回本窗口待发送队列，由派发器接续。
-        }
+    /**
+     * 会话已在运行：消息一律交给主进程，由它按意图决定插话还是排队。
+     * 「排队等待」是用户设置，必须随消息一起送进去——队列只有一份真相，渲染层拦住等于别的窗口插不进来。
+     */
+    if (reuseSession && ref && active) {
+      const operationId = newOperationId()
+      try {
+        const result = await sendPrompt(ref, { ...promptInput, operationId, intent: sendWhileRunning === 'interject' ? 'auto' : 'queue' })
+        // 排上队的那条要把附件留在本窗口：队列广播只有正文与计数，卡片缩略图靠这份快照补齐。
+        if (result.mode === 'queued') rememberPreview(operationId, { attachments: sentAttachments, files: sentFiles, contextNotes: sentContextNotes })
+        clearDraft()
+        if (result.mode === 'steer') toast.info(t('localAgent.sendQueue.injected'))
+        else if (result.mode === 'queued') toast.info(t('localAgent.sendQueue.queuedAfterTurn'))
+        return
+      } catch (error) {
+        // 主进程直接拒了（会话已归档、连接断开等）：草稿原样留在输入框，让用户自己决定。
+        toast.error(t('localAgent.runStartedError', { error: errorMessage(error) }), { durationMs: 6000 })
+        return
       }
-      enqueueMessage({
-        id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        projectId,
-        threadId,
-        modelId,
-        prompt: text,
-        ...(sentAttachments.length ? { attachments: sentAttachments } : {}),
-        ...(sentFiles.length ? { files: sentFiles } : {}),
-        ...(sentContextNotes.length ? { contextNotes: sentContextNotes } : {}),
-        createdAt: Date.now(),
-      })
-      clearDraft()
-      return
     }
     // 先清空输入并回显用户消息，再等统一发送受理：失败时把草稿与附件原样还回去。
     const echoId = beginEcho({ id: `echo-${Date.now().toString(36)}`, role: 'user', content: text, at: Date.now(), ...(sentAttachments.length ? { attachments: sentAttachments } : {}), ...(sentFiles.length ? { files: sentFiles } : {}), ...(sentContextNotes.length ? { contextNotes: sentContextNotes } : {}) })
@@ -136,10 +123,11 @@ export function useAgentMessageSend({ projectId, threadId, ref, turns, targetAge
         created = target
         bindThread(echoId, target.sessionId)
       }
-      // ACP 的插话/排队由统一调度器决定：空闲直接发送，运行中按能力插话或排队。
-      const result = await sendPrompt(target, promptInput)
+      // 空闲发送按本轮处理；页面以为空闲、主进程仍判为运行中时，统一层会插话或排队。
+      const operationId = newOperationId()
+      const result = await sendPrompt(target, { ...promptInput, operationId, intent: 'auto' })
+      if (result.mode === 'queued') rememberPreview(operationId, { attachments: sentAttachments, files: sentFiles, contextNotes: sentContextNotes })
       if (created || target.sessionId !== threadId) onStarted({ projectId, threadId: target.sessionId })
-      // 页面以为空闲、主进程仍判为运行中时，统一层会插话/排队：给用户一个交代。
       if (result.mode === 'steer') toast.info(t('localAgent.sendQueue.injected'))
       else if (result.mode === 'queued') toast.info(t('localAgent.sendQueue.queuedAfterTurn'))
     } catch (error) {
@@ -164,8 +152,6 @@ export function useAgentMessageSend({ projectId, threadId, ref, turns, targetAge
     files,
     contextNotes,
     active,
-    queuedMessages.length,
-    latestTurn,
     sendWhileRunning,
     composerDraftKey,
     setPrompt,
@@ -175,7 +161,7 @@ export function useAgentMessageSend({ projectId, threadId, ref, turns, targetAge
     createSession,
     sendPrompt,
     archiveSession,
-    enqueueMessage,
+    rememberPreview,
     beginEcho,
     bindThread,
     clearEcho,

@@ -74,6 +74,8 @@ function AppViewWindowBootstrap({ viewPath }: { viewPath: '/learning' | '/previe
 }
 
 function AgentsWindowEventsBridge() {
+  // 排队真相在主进程：独立窗口只管读写同一份队列，不需要本窗口派发器，终止后排队项照常自动发出。
+
   const applyRuntimeBroadcast = useAppStore((state) => state.applyAgentRuntimeBroadcast)
   const applyApprovalEvent = useAppStore((state) => state.applyApprovalEvent)
   const loadApprovals = useAppStore((state) => state.loadApprovals)

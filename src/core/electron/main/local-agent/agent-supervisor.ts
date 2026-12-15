@@ -13,6 +13,8 @@ const IDLE_TTL_MS = 10 * 60 * 1000
 type PendingStart = {
   resolve: (result: LocalAgentStartRunResult) => void
   timer: NodeJS.Timeout
+  /** 正在启动的 runId：取消要精确匹配，避免误伤同项目另一条启动中的 run。 */
+  runId: string
 }
 
 type WorkerHandle = {
@@ -422,7 +424,7 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
       const timer = setTimeout(() => {
         resolveDropPendingStart(handle, { ok: false, error: 'Agent worker did not respond in time.' })
       }, START_TIMEOUT_MS)
-      handle.pendingStart = { resolve, timer }
+      handle.pendingStart = { resolve, timer, runId: request.runId ?? '' }
       handle.child.postMessage({ type: 'start', request } satisfies LocalAgentMainToWorker)
       dependencies.warmShell?.(projectId, projectPath, request.wslDistro, request.preferredShell)
     })
@@ -485,7 +487,8 @@ export function createLocalAgentSupervisor(dependencies: LocalAgentSupervisorDep
   function cancel(projectId: string, runId: string): boolean {
     const handle = workers.get(projectId)
     if (!handle) return false
-    if (!handle.runs.has(runId) && !handle.pendingStart) return false
+    const pendingMatches = Boolean(handle.pendingStart && (!handle.pendingStart.runId || handle.pendingStart.runId === runId))
+    if (!handle.runs.has(runId) && !pendingMatches) return false
     // 只中止这条 run 发起的命令，其他并发 run 的命令继续执行。
     for (const entry of handle.commands.values()) {
       if (entry.runId === runId) entry.controller.abort()

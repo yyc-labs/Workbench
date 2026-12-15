@@ -66,6 +66,7 @@ interface SessionState {
   pendingByKey: Map<string, Promise<AgentStoredEvent>>
   waiters: Array<{ resolve: (event: AgentStoredEvent) => void; reject: (error: Error) => void; event: AgentStoredEvent }>
   timer: ReturnType<typeof setTimeout> | null
+  flushTask: Promise<void> | null
   bytes: number
   truncatedTail: boolean
 }
@@ -330,6 +331,7 @@ export class SessionEventStore {
       pendingByKey: new Map(),
       waiters: [],
       timer: null,
+      flushTask: null,
       bytes: 0,
       truncatedTail: false,
     }
@@ -467,45 +469,60 @@ export class SessionEventStore {
     }
   }
 
-  private async flush(state: SessionState): Promise<void> {
-    if (!state.pending.length) return
-    const batch = state.pending.splice(0, state.pending.length)
-    const content = `${batch.map((event) => JSON.stringify(event)).join('\n')}\n`
-    try {
-      const handle = await open(this.eventsPath(state), 'a')
+  private flush(state: SessionState): Promise<void> {
+    if (state.flushTask) return state.flushTask
+    if (!state.pending.length) return Promise.resolve()
+    const task = this.flushPending(state).finally(() => {
+      if (state.flushTask === task) state.flushTask = null
+    })
+    state.flushTask = task
+    return task
+  }
+
+  private async flushPending(state: SessionState): Promise<void> {
+    // 写入期间新事件继续追加到 pending：批次必须留在 pending 直到落盘成功，
+    // 否则并发 append 会用 state.seq + pending.length + 1 撞上在途批次的 seq/eventId，被去重逻辑静默丢弃。
+    while (state.pending.length) {
+      const batch = state.pending.slice()
+      const content = `${batch.map((event) => JSON.stringify(event)).join('\n')}\n`
       try {
-        await handle.write(content, null, 'utf8')
-        await handle.sync()
-      } finally {
-        await handle.close()
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const failedIds = new Set(batch.map((event) => event.eventId))
-      state.events = state.events.filter((event) => !failedIds.has(event.eventId))
-      for (const event of batch) {
-        for (const key of storedEventDedupeKeys(event)) {
-          state.seen.delete(key)
-          state.pendingByKey.delete(key)
+        const handle = await open(this.eventsPath(state), 'a')
+        try {
+          await handle.write(content, null, 'utf8')
+          await handle.sync()
+        } finally {
+          await handle.close()
         }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        const failedIds = new Set(batch.map((event) => event.eventId))
+        state.events = state.events.filter((event) => !failedIds.has(event.eventId))
+        state.pending.splice(0, batch.length)
+        for (const event of batch) {
+          for (const key of storedEventDedupeKeys(event)) {
+            state.seen.delete(key)
+            state.pendingByKey.delete(key)
+          }
+        }
+        const failedWaiters = state.waiters.filter((waiter) => failedIds.has(waiter.event.eventId))
+        state.waiters = state.waiters.filter((waiter) => !failedIds.has(waiter.event.eventId))
+        for (const waiter of failedWaiters) waiter.reject(new Error(`Failed to persist session event: ${message}`))
+        continue
       }
-      const failedWaiters = state.waiters.filter((waiter) => failedIds.has(waiter.event.eventId))
-      state.waiters = state.waiters.filter((waiter) => !failedIds.has(waiter.event.eventId))
-      for (const waiter of failedWaiters) waiter.reject(new Error(`Failed to persist session event: ${message}`))
-      return
-    }
-    state.bytes += Buffer.byteLength(content)
-    const batchIds = new Set(batch.map((event) => event.eventId))
-    state.seq = Math.max(state.seq, batch[batch.length - 1].seq)
-    for (const event of batch) {
-      if (this.options.bus) this.options.bus.publish(toSessionEventEnvelope(event))
-      this.options.onPublished?.(event)
-    }
-    const persisted = state.waiters.filter((waiter) => batchIds.has(waiter.event.eventId))
-    state.waiters = state.waiters.filter((waiter) => !batchIds.has(waiter.event.eventId))
-    for (const waiter of persisted) waiter.resolve(waiter.event)
-    for (const event of batch) {
-      for (const key of storedEventDedupeKeys(event)) state.pendingByKey.delete(key)
+      state.bytes += Buffer.byteLength(content)
+      const batchIds = new Set(batch.map((event) => event.eventId))
+      state.seq = Math.max(state.seq, batch[batch.length - 1].seq)
+      state.pending.splice(0, batch.length)
+      for (const event of batch) {
+        if (this.options.bus) this.options.bus.publish(toSessionEventEnvelope(event))
+        this.options.onPublished?.(event)
+      }
+      const persisted = state.waiters.filter((waiter) => batchIds.has(waiter.event.eventId))
+      state.waiters = state.waiters.filter((waiter) => !batchIds.has(waiter.event.eventId))
+      for (const waiter of persisted) waiter.resolve(waiter.event)
+      for (const event of batch) {
+        for (const key of storedEventDedupeKeys(event)) state.pendingByKey.delete(key)
+      }
     }
   }
 

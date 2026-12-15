@@ -34,6 +34,7 @@ import type {
   LocalAgentDeleteRunResult,
   LocalAgentDeleteThreadResult,
   LocalAgentMessage,
+  LocalAgentQueuedRunDetail,
   LocalAgentRunContextView,
   LocalAgentRunDetail,
   LocalAgentRunEvent,
@@ -64,8 +65,14 @@ export interface NativeAgentSource {
   setThreadArchived?(projectId: string, threadId: string, archived: boolean): Promise<{ ok: boolean; error?: string }>
   /** LocalAgentService 的项目级队列（runId 有序，队首在前）。 */
   listQueued?(projectId: string): Promise<string[]>
+  /** 排队 run 的正文与附件：队列卡要显示原文与图片，而不是截断标题。 */
+  listQueuedDetails?(projectId: string): Promise<LocalAgentQueuedRunDetail[]>
   removeQueued?(projectId: string, runId: string): Promise<{ ok: boolean; reason?: string }>
   promoteQueued?(projectId: string, runId: string): Promise<{ ok: boolean; reason?: string }>
+  /** 拖拽排序：把 runId 挪到 targetRunId 的位置；targetRunId 为空即置顶。 */
+  reorderQueued?(projectId: string, runId: string, targetRunId: string | null): Promise<{ ok: boolean; reason?: string }>
+  /** 清掉「派发失败但保留队列位」的原因并重新调度。 */
+  retryQueued?(projectId: string, runId: string): Promise<{ ok: boolean; reason?: string }>
   // native 专属会话能力：统一层只做命名空间门面，存储与语义仍由 LocalAgentService 决定。
   undoRun?(projectId: string, runId: string): Promise<LocalAgentUndoResult>
   compressContext?(projectId: string, threadId: string): Promise<LocalAgentCompressResult>
@@ -236,7 +243,14 @@ export class NativeSessionBackend implements SessionBackend {
   readonly activeRuns = new Map<string, string>()
   /** 新建会话时选定的模型：后续 sendPrompt 不再回退到全局活动模型。 */
   private readonly modelBySession = new Map<string, string>()
+  /** 统一 operationId → native runId：取消按真实 runId 路由。 */
+  private readonly operationRuns = new Map<string, string>()
+  /** startRun 还没返回：此时收到取消先记下来，拿到 runId 立刻转成真正取消。 */
+  private readonly startingOperations = new Set<string>()
+  private readonly cancelledOperations = new Set<string>()
   private readonly pendingRuns = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
+  /** startRun 返回前就收到的终态（极快取消/失败）：先记下，挂待决时立即结算。 */
+  private readonly earlyStatuses = new Map<string, { status: LocalAgentRunStatus; errorCode?: string }>()
   readonly snapshotAuthority = 'local' as const
 
   constructor(
@@ -284,17 +298,49 @@ export class NativeSessionBackend implements SessionBackend {
     // 输入区允许逐轮换模型：本轮带上来的选择优先，其次新建会话时的选择，最后项目默认。
     const modelId = input.modelId?.trim()
     if (modelId) this.modelBySession.set(ref.sessionId, modelId)
-    const result = await this.adapter.source.startRun({
-      projectId: this.projectId,
-      threadId: ref.sessionId,
-      modelId: this.modelBySession.get(ref.sessionId) ?? this.adapter.resolveModelId(this.projectId),
-      prompt: input.text,
-      attachments: (input.attachments ?? []).filter((item) => item.dataUrl).map((item) => ({ ...item, dataUrl: item.dataUrl as string })),
-      files: input.files,
-      contextNotes: (input.contextNotes ?? []) as LocalAgentStartRunRequest['contextNotes'],
-    })
-    // detail 让统一层把「缺模型/缺密钥」这类可读原因带给渲染层，而不是只留一个 send-failed。
-    if (!result.ok) throw Object.assign(new Error(result.error), { code: 'send-failed', detail: result.error })
+    const operationId = input.operationId?.trim()
+    if (operationId) this.startingOperations.add(operationId)
+    let result: LocalAgentStartRunResult
+    try {
+      result = await this.adapter.source.startRun({
+        projectId: this.projectId,
+        threadId: ref.sessionId,
+        modelId: this.modelBySession.get(ref.sessionId) ?? this.adapter.resolveModelId(this.projectId),
+        prompt: input.text,
+        attachments: (input.attachments ?? []).filter((item) => item.dataUrl).map((item) => ({ ...item, dataUrl: item.dataUrl as string })),
+        files: input.files,
+        contextNotes: (input.contextNotes ?? []) as LocalAgentStartRunRequest['contextNotes'],
+      })
+    } catch (error) {
+      if (operationId) {
+        this.startingOperations.delete(operationId)
+        this.cancelledOperations.delete(operationId)
+      }
+      throw error
+    }
+    if (operationId) this.startingOperations.delete(operationId)
+    // detail 让统一层把「缺模型/缺密钥」这类可读原因带给渲染层；
+    // code 用 pre-dispatch-rejected 表明「run 根本没建出来」，统一层据此把消息留在队列里而不是记成失败轮次。
+    if (!result.ok) {
+      if (operationId) this.cancelledOperations.delete(operationId)
+      throw Object.assign(new Error(result.error), { code: 'pre-dispatch-rejected', detail: result.error })
+    }
+    if (operationId) this.operationRuns.set(operationId, result.runId)
+    // 启动期间用户已点停止：run 刚拿到 id 就立刻取消，不再进入等待。
+    if (operationId && this.cancelledOperations.delete(operationId)) {
+      this.operationRuns.delete(operationId)
+      this.adapter.source.cancelRun(this.projectId, result.runId)
+      throw Object.assign(new Error('cancelled'), { code: 'cancelled' })
+    }
+    // 终态事件可能在 startRun 返回前就被收进来了：不再挂待决，直接按已落定的结果结算。
+    const early = this.earlyStatuses.get(result.runId)
+    if (early) {
+      this.earlyStatuses.delete(result.runId)
+      if (operationId) this.operationRuns.delete(operationId)
+      if (early.status === 'success') return { runId: result.runId, status: early.status }
+      if (early.status === 'cancelled' || early.status === 'undone') throw Object.assign(new Error('cancelled'), { code: 'cancelled' })
+      throw Object.assign(new Error(early.errorCode ?? early.status), { code: early.errorCode ?? early.status })
+    }
     this.activeRuns.set(sessionRefKey(ref), result.runId)
     this.activeRuns.set(`run:${result.runId}`, result.runId)
     // native 的 startRun 只表示已入队/已派发；Turn 终态由 status 事件驱动。
@@ -305,12 +351,22 @@ export class NativeSessionBackend implements SessionBackend {
 
   /** 由 status 事件驱动 Pending Prompt 的完成与失败。 */
   handleRunStatus(runId: string, status: LocalAgentRunStatus, errorCode?: string): void {
+    // queued / running / waiting-approval 只是过程态：运行中 worker 启动后会立刻广播 running，
+    // 若在这里清 activeRuns，插话（立即发送）与终止都会找不到真实 runId。
+    const terminal = status === 'success' || status === 'cancelled' || status === 'undone' || status === 'failed' || status === 'stalled'
+    if (!terminal) return
     const pending = this.pendingRuns.get(runId)
     this.activeRuns.delete(`run:${runId}`)
     for (const [key, value] of this.activeRuns) {
       if (value === runId) this.activeRuns.delete(key)
     }
-    if (!pending) return
+    for (const [operationId, mapped] of this.operationRuns) {
+      if (mapped === runId) this.operationRuns.delete(operationId)
+    }
+    if (!pending) {
+      this.rememberEarlyStatus(runId, status, errorCode)
+      return
+    }
     if (status === 'success') {
       this.pendingRuns.delete(runId)
       pending.resolve({ runId, status })
@@ -324,6 +380,16 @@ export class NativeSessionBackend implements SessionBackend {
     if (status === 'failed' || status === 'stalled') {
       this.pendingRuns.delete(runId)
       pending.reject(Object.assign(new Error(errorCode ?? status), { code: errorCode ?? status }))
+    }
+  }
+
+  private rememberEarlyStatus(runId: string, status: LocalAgentRunStatus, errorCode?: string): void {
+    this.earlyStatuses.delete(runId)
+    this.earlyStatuses.set(runId, { status, ...(errorCode ? { errorCode } : {}) })
+    // 只兜底极短窗口，外部发起的 run 不消费这些条目：限制容量避免长期驻留。
+    if (this.earlyStatuses.size > 64) {
+      const oldest = this.earlyStatuses.keys().next().value
+      if (oldest !== undefined) this.earlyStatuses.delete(oldest)
     }
   }
 
@@ -341,11 +407,17 @@ export class NativeSessionBackend implements SessionBackend {
   }
 
   cancel(ref: AgentSessionRef, operationId?: string): void {
-    // 由本进程统一层发起的轮次优先用 activeRun；需求派发/旧 IPC/远程发起的轮次只能靠当前轮 runId。
-    const runId = this.activeRuns.get(sessionRefKey(ref)) ?? operationId
-    if (!runId) return
+    // 由本进程统一层发起的轮次优先用 activeRun / operationId 映射；
+    // 需求派发/旧 IPC/远程发起的轮次只能靠当前轮 runId。
+    const opId = operationId?.trim() || undefined
+    const mapped = opId ? (this.operationRuns.get(opId) ?? (this.startingOperations.has(opId) ? undefined : opId)) : undefined
+    const runId = this.activeRuns.get(sessionRefKey(ref)) ?? mapped
+    if (!runId) {
+      if (opId && this.startingOperations.has(opId)) this.cancelledOperations.add(opId)
+      return
+    }
     this.adapter.source.cancelRun(this.projectId, runId)
-    this.activeRuns.delete(sessionRefKey(ref))
+    if (this.activeRuns.get(sessionRefKey(ref)) === runId) this.activeRuns.delete(sessionRefKey(ref))
   }
 
   async close(): Promise<void> {

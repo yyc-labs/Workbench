@@ -9,6 +9,7 @@ import type {
   LocalAgentContextBreakdown,
   LocalAgentErrorCode,
   LocalAgentInterjectionInput,
+  LocalAgentImageAttachment,
   LocalAgentMessage,
   LocalAgentModelConfig,
   LocalAgentRetryConfig,
@@ -144,6 +145,8 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
   const { projectId, projectPath } = options
   /** 同一项目可并行多个 run：按 runId 管理句柄，线程内串行由主进程调度保证。 */
   const runs = new Map<string, RunHandle>()
+  /** start 还在落盘/登记期间到达的取消：登记完成后立刻生效，避免启动瞬间的停止丢失。 */
+  const pendingCancels = new Set<string>()
 
   function emit(event: LocalAgentRunEvent): void {
     options.emitEvent(event)
@@ -230,6 +233,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
       locale: request.locale ?? null,
     })
     runs.set(runId, run)
+    if (pendingCancels.delete(runId)) run.abort.abort()
     emit({ kind: 'status', projectId, runId, threadId: run.summary.threadId ?? runId, status: 'running', startedAt: run.summary.startedAt, step: 0, changeCount: 0 })
 
     const userMessage: LocalAgentMessage = {
@@ -249,6 +253,46 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
 
     void execute(run, request, prompt)
     return { ok: true, runId, threadId }
+  }
+
+  /**
+   * run 结束前把还没被模型消费的插话落进对话。
+   *
+   * 插话由 ReAct 循环在每次模型请求前取走；用户点终止、或注入赶在收尾之后时，它只留在内存队列里，
+   * 不清掉就等于把用户写的内容丢了。落成 user 消息后，下一轮续聊能从历史里看到它，界面也能回放。
+   */
+  async function flushLeftoverInterjections(run: RunHandle, runId: string): Promise<void> {
+    const leftovers = run.interjections.splice(0, run.interjections.length)
+    if (leftovers.length === 0) return
+    const threadId = run.summary.threadId ?? runId
+    for (const item of leftovers) {
+      const attachments: LocalAgentImageAttachment[] = []
+      for (const image of item.attachments) {
+        const dataUrl = image.dataUrl ?? ''
+        if (!dataUrl) continue
+        try {
+          const filePath = await repository.saveThreadImageAttachment(projectId, threadId, { id: image.id, mimeType: image.mimeType, dataUrl })
+          attachments.push({ id: image.id, name: image.name, mimeType: image.mimeType, width: image.width, height: image.height, path: filePath })
+        } catch {
+          // 图片落盘失败不拦住正文：至少用户说的话还在。
+          attachments.push({ id: image.id, name: image.name, mimeType: image.mimeType, width: image.width, height: image.height })
+        }
+      }
+      const message: LocalAgentMessage = {
+        id: item.messageId,
+        role: 'user',
+        content: item.text,
+        at: Date.now(),
+        interjection: true,
+        ...(attachments.length ? { attachments } : {}),
+        ...(item.files?.length ? { files: item.files } : {}),
+        ...(item.contextNotes?.length ? { contextNotes: item.contextNotes } : {}),
+      }
+      run.messages.push(message)
+      emit({ kind: 'message', projectId, runId, message })
+    }
+    await repository.saveMessages(projectId, runId, run.messages).catch(() => undefined)
+    await repository.appendJournal(projectId, runId, 'run.steer-unconsumed', { count: leftovers.length }).catch(() => undefined)
   }
 
   async function execute(run: RunHandle, request: LocalAgentWorkerStartRequest, prompt: string): Promise<void> {
@@ -311,6 +355,7 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
         if (!run.summary.endedAt) run.summary.endedAt = Date.now()
         run.summary.pendingApproval = undefined
         run.terminalApplied = true
+        await flushLeftoverInterjections(run, runId)
       }
       // 终态落库在事件发出之前：主进程收到终态即可调度下一个排队任务。
       await repository.saveRunRecord(run.summary, run.changes)
@@ -1010,7 +1055,11 @@ export function createProjectRuntime(options: ProjectRuntimeOptions) {
 
   function cancel(runId: string | undefined): boolean {
     const target = runId ? runs.get(runId) : undefined
-    if (!target) return false
+    if (!target) {
+      // start 还没把 run 登记进来：记下取消，登记后立刻 abort。
+      if (runId) pendingCancels.add(runId)
+      return false
+    }
     target.abort.abort()
     for (const [approvalId, pending] of target.approvals) {
       target.approvals.delete(approvalId)

@@ -11,6 +11,7 @@ import { HostFilesystemService } from './filesystem'
 import { type McpServerConfig, sanitizeMcpServersForLog, selectMcpServers } from './mcp'
 import { HOST_METHODS, normalizeHostMethod } from './methods'
 import { type HostPermissionDecision, HostPermissionService } from './permission'
+import type { HostRequestScope } from './scope'
 import { HostTerminalService } from './terminal'
 
 export interface HostServicesOptions {
@@ -61,9 +62,13 @@ export class HostServices {
     }
   }
 
-  async handleRequest(method: string, params: unknown): Promise<unknown> {
+  async handleRequest(method: string, params: unknown, scope?: HostRequestScope): Promise<unknown> {
     const record = asRecord(params ?? {})
     const sessionId = typeof record.sessionId === 'string' ? record.sessionId : undefined
+    const scopeFields = {
+      ...(sessionId ? { sessionId } : {}),
+      ...(scope ? { scope } : {}),
+    }
     switch (normalizeHostMethod(method)) {
       case HOST_METHODS.fsReadTextFile: {
         if (!this.options.filesystem) throw new JsonRpcError(JSONRPC_METHOD_NOT_FOUND, 'Filesystem is not available')
@@ -71,14 +76,14 @@ export class HostServices {
           path: requiredString(record, 'path'),
           line: typeof record.line === 'number' ? record.line : undefined,
           limit: typeof record.limit === 'number' ? record.limit : undefined,
-          ...(sessionId ? { sessionId } : {}),
+          ...scopeFields,
         })
       }
       case HOST_METHODS.fsWriteTextFile: {
         if (!this.options.filesystem) throw new JsonRpcError(JSONRPC_METHOD_NOT_FOUND, 'Filesystem is not available')
         const content = record.content
         if (typeof content !== 'string') throw new JsonRpcError(JSONRPC_INVALID_PARAMS, 'Missing content')
-        await this.options.filesystem.writeTextFile({ path: requiredString(record, 'path'), content, ...(sessionId ? { sessionId } : {}) })
+        await this.options.filesystem.writeTextFile({ path: requiredString(record, 'path'), content, ...scopeFields })
         return null
       }
       case HOST_METHODS.terminalCreate: {
@@ -88,7 +93,7 @@ export class HostServices {
           args: Array.isArray(record.args) ? record.args.filter((item): item is string => typeof item === 'string') : undefined,
           cwd: typeof record.cwd === 'string' ? record.cwd : undefined,
           env: typeof record.env === 'object' && record.env !== null ? (record.env as Record<string, string>) : undefined,
-          ...(sessionId ? { sessionId } : {}),
+          ...scopeFields,
         })
       }
       case HOST_METHODS.terminalOutput: {

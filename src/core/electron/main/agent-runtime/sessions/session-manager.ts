@@ -115,6 +115,19 @@ function nowDefault(): number {
   return Date.now()
 }
 
+/** Agent 把宿主未取消的 prompt 直接返回 cancelled 后，退避多久重发一次。 */
+const CANCELLED_PROMPT_RETRY_DELAY_MS = 600
+
+function isCancelledPromptResult(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const stopReason = (value as { stopReason?: unknown }).stopReason
+  return stopReason === 'cancelled' || stopReason === 'interrupted'
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 /** 会话级能力补丁：只允许把响应/通知里已确认的项置 true，不覆盖连接级声明。 */
 function applyCapabilityDraft(base: AgentCapabilitySnapshot, draft?: AgentCapabilityDraft): AgentCapabilitySnapshot {
   if (!draft) return base
@@ -456,9 +469,39 @@ export class AgentSessionManager {
   /** 队列快照 + 正文预览：UI 队列卡展示用户输入，而不是内部 operationId。 */
   private queueSnapshot(ref: AgentSessionRef): AgentQueuedTurn[] {
     return this.scheduler.snapshot(ref).map((turn) => {
-      const text = this.pendingPrompts.get(turn.operationId)?.text.trim()
-      return text ? { ...turn, text } : turn
+      const prompt = this.pendingPrompts.get(turn.operationId)
+      const text = prompt?.text.trim()
+      const imageCount = prompt?.attachments?.length
+      const fileCount = prompt?.files?.length
+      const noteCount = prompt?.contextNotes?.length
+      return {
+        ...turn,
+        ...(text ? { text } : {}),
+        ...(imageCount ? { imageCount } : {}),
+        ...(fileCount ? { fileCount } : {}),
+        ...(noteCount ? { noteCount } : {}),
+      }
     })
+  }
+
+  /**
+   * 插话：把一条输入注入正在跑的轮次。调用前必须已经从调度器里 withdraw，
+   * 否则同一条消息既在队列里等着派发、又被注入进本轮，等于发两次。
+   */
+  private async steerPrompt(ref: AgentSessionRef, input: AgentPromptInput, backend: SessionBackend): Promise<SessionSendResult> {
+    this.scheduler.withdraw(input.operationId)
+    this.pendingPrompts.delete(input.operationId)
+    const result = await backend.steer?.(ref, {
+      text: input.text,
+      operationId: input.operationId,
+      ...(input.messageRef ? { messageRef: input.messageRef } : {}),
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      ...(input.files?.length ? { files: input.files } : {}),
+      ...(input.contextNotes?.length ? { contextNotes: input.contextNotes } : {}),
+    })
+    this.persistQueue(ref)
+    await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+    return { mode: result?.mode ?? 'steer', operationId: input.operationId }
   }
 
   async sendPrompt(ref: AgentSessionRef, input: AgentPromptInput): Promise<SessionSendResult> {
@@ -477,20 +520,10 @@ export class AgentSessionManager {
       return { mode: turn.state === 'sending' ? 'sent' : 'queued', operationId: input.operationId, duplicate: true }
     }
 
-    // 插话：仅在能力声明与真实运行中同时成立
-    if (actuallyRunning && record.meta.turn.status === 'running' && record.meta.capabilities.actions.steer && backend.steer) {
-      this.scheduler.withdraw(input.operationId)
-      this.pendingPrompts.delete(input.operationId)
-      const result = await backend.steer(ref, {
-        text: input.text,
-        operationId: input.operationId,
-        ...(input.messageRef ? { messageRef: input.messageRef } : {}),
-        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-        ...(input.files?.length ? { files: input.files } : {}),
-        ...(input.contextNotes?.length ? { contextNotes: input.contextNotes } : {}),
-      })
-      this.persistQueue(ref)
-      return { mode: result.mode, operationId: input.operationId }
+    // 插话：仅在能力声明与真实运行中同时成立，且调用方没有显式要求排队。
+    // 「排队等待」是用户设置，必须随消息一起送进来：队列真相在主进程，渲染层拦不住第二个窗口。
+    if (input.intent !== 'queue' && actuallyRunning && record.meta.turn.status === 'running' && record.meta.capabilities.actions.steer && backend.steer) {
+      return await this.steerPrompt(ref, input, backend)
     }
 
     if (!actuallyRunning) {
@@ -527,6 +560,7 @@ export class AgentSessionManager {
       return
     }
     const startedAt = this.now()
+    let parked = false
     record.activeOperationId = turn.operationId
     this.nextTurnStream(ref)
     const prompt = this.pendingPrompts.get(turn.operationId)
@@ -550,11 +584,22 @@ export class AgentSessionManager {
     await this.emit(ref, { type: 'queue', queue })
     // 发送中状态必须尽快落盘：崩溃恢复据此判为 delivery-unknown，而不是重新排队造成重复发送。
     this.persistQueue(ref)
+    const promptInput = prompt ?? { text: turn.messageRef, operationId: turn.operationId, messageRef: turn.messageRef }
     try {
-      await record.backend.sendPrompt(ref, prompt ?? { text: turn.messageRef, operationId: turn.operationId, messageRef: turn.messageRef })
+      let result = await record.backend.sendPrompt(ref, promptInput)
+      // ACP Agent 仍处于上一轮取消收尾时（如 CodeBuddy 的 cancel barrier），会把刚发出的 prompt
+      // 直接返回 stopReason=cancelled；宿主并未取消这一轮，退避后重发一次，避免排队消息变成空白 completed 轮次。
+      const hostCancelled = (): boolean => record.meta.turn.status === 'cancelled'
+      if (record.backend.protocol === 'acp' && !hostCancelled() && isCancelledPromptResult(result)) {
+        await delay(CANCELLED_PROMPT_RETRY_DELAY_MS)
+        if (!hostCancelled()) result = await record.backend.sendPrompt(ref, promptInput)
+      }
       if (record.activeOperationId === turn.operationId) record.activeOperationId = null
-      if (record.meta.turn.status === 'cancelled') {
+      if (hostCancelled()) {
         this.scheduler.finish(turn.operationId, 'cancelled')
+      } else if (record.backend.protocol === 'acp' && isCancelledPromptResult(result)) {
+        this.scheduler.finish(turn.operationId, 'cancelled')
+        await this.emit(ref, { type: 'turn-updated', turn: { status: 'cancelled', finishedAt: this.now() } })
       } else {
         this.scheduler.finish(turn.operationId, 'completed')
         await this.emit(ref, { type: 'turn-updated', turn: { status: 'completed', finishedAt: this.now() } })
@@ -562,15 +607,23 @@ export class AgentSessionManager {
     } catch (error) {
       if (record.activeOperationId === turn.operationId) record.activeOperationId = null
       const cancelled = (error as { code?: unknown }).code === 'cancelled'
-      this.scheduler.finish(turn.operationId, cancelled ? 'cancelled' : 'failed')
-      if (!cancelled) {
-        const detail = (error as { detail?: unknown }).detail
-        const errorCode = typeof detail === 'string' && detail ? detail : typeof (error as { code?: unknown }).code === 'number' ? String((error as { code: number }).code) : 'send-failed'
-        await this.emit(ref, { type: 'turn-updated', turn: { status: 'failed', finishedAt: this.now(), errorCode, delivery: 'sent' } })
-        await this.emit(ref, { type: 'error', errorCode, operationId: turn.operationId })
+      // 派发前就被拒（缺密钥、正文超长）：Agent 那边根本没收到这条消息，把它留在队列里标上原因，
+      // 由队列卡提示重试或撤回——直接记成失败轮次等于丢用户写的内容。
+      if ((error as { code?: unknown }).code === 'pre-dispatch-rejected') {
+        parked = true
+        this.scheduler.markDispatchError(turn.operationId, (error as Error).message || 'send-failed')
+      } else {
+        this.scheduler.finish(turn.operationId, cancelled ? 'cancelled' : 'failed')
+        if (!cancelled) {
+          const detail = (error as { detail?: unknown }).detail
+          const errorCode = typeof detail === 'string' && detail ? detail : typeof (error as { code?: unknown }).code === 'number' ? String((error as { code: number }).code) : 'send-failed'
+          await this.emit(ref, { type: 'turn-updated', turn: { status: 'failed', finishedAt: this.now(), errorCode, delivery: 'sent' } })
+          await this.emit(ref, { type: 'error', errorCode, operationId: turn.operationId })
+        }
       }
     } finally {
-      this.pendingPrompts.delete(turn.operationId)
+      // 停在队列里等重试的条目还要靠这份正文显示与重发，删了就等于把用户写的东西丢了。
+      if (!parked) this.pendingPrompts.delete(turn.operationId)
       // 取消后新消息可能已经派发到同一会话：旧轮收尾不能清掉新轮的 activeOperationId。
       if (record.activeOperationId === turn.operationId) record.activeOperationId = null
       await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
@@ -690,6 +743,47 @@ export class AgentSessionManager {
     await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
     this.persistQueue(ref)
     if (!this.scheduler.hasRunning(ref)) this.drain()
+    return true
+  }
+
+  /** 拖拽排序：把这条排队项挪到同会话另一条的位置上。 */
+  async reorderQueued(ref: AgentSessionRef, operationId: string, targetOperationId: string | null): Promise<boolean> {
+    this.recordOf(ref)
+    const moved = targetOperationId ? this.scheduler.reorder(operationId, targetOperationId) : this.scheduler.promote(operationId)
+    await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+    this.persistQueue(ref)
+    return moved
+  }
+
+  /**
+   * 队列卡里的「插话」：把还在排队的这条从队列里摘出来、直接注入当前轮。
+   * 与 sendPrompt 的插话分支共用一份实现，差别只在正文来自 pendingPrompts。
+   */
+  async injectQueued(ref: AgentSessionRef, operationId: string): Promise<SessionSendResult> {
+    const record = this.recordOf(ref)
+    const backend = this.backendFor(ref)
+    const input = this.pendingPrompts.get(operationId)
+    if (!input) throw new Error('queued-prompt-missing')
+    // 已派发（sending）的条目不能注入：那轮已经在 Agent 那边跑着，再注入一次就是发两遍。
+    const turn = this.scheduler.snapshot(ref).find((item) => item.operationId === operationId)
+    if (!turn || turn.state !== 'queued') throw new Error('not-queued')
+    if (!record.activeOperationId && !this.scheduler.hasRunning(ref)) throw new Error('no-active-run')
+    if (!backend.steer) throw new Error('steer-unsupported')
+    // 会话状态不是 running（审批等待/收尾）时注入点不存在：留在队列里等本轮结束更诚实。
+    if (record.meta.turn.status !== 'running') {
+      await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+      return { mode: 'queued', operationId }
+    }
+    return await this.steerPrompt(ref, input, backend)
+  }
+
+  /** 重试停在队列里的条目：清掉失败原因并重新调度。 */
+  async retryQueued(ref: AgentSessionRef, operationId: string): Promise<boolean> {
+    this.recordOf(ref)
+    if (!this.scheduler.clearDispatchError(operationId)) return false
+    await this.emit(ref, { type: 'queue', queue: this.queueSnapshot(ref) })
+    this.persistQueue(ref)
+    this.drain()
     return true
   }
 

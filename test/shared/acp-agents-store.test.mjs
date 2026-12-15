@@ -75,6 +75,44 @@ test('reads Zed agent_servers and preserves hand-written fields when saving', ()
   store.dispose()
 })
 
+test('writes builtin agents into agent_servers.json and keeps their mode global', () => {
+  const filePath = tempFile()
+  const store = new CustomAcpAgentsStore({
+    filePath,
+    builtinAgents: () => [{ agentId: 'qodercn', label: 'Qoder CN', command: 'qodercn', args: ['--acp'], defaultModeId: 'auto' }],
+    watch: false,
+  })
+  store.init()
+  const raw = JSON.parse(readFileSync(filePath, 'utf8'))
+  assert.equal(raw.agent_servers['Qoder CN'].id, 'qodercn')
+  assert.equal(raw.agent_servers['Qoder CN'].type, 'builtin')
+  assert.equal(raw.agent_servers['Qoder CN'].command, 'qodercn')
+  assert.equal(raw.agent_servers['Qoder CN'].default_config_options.mode, 'auto')
+  // 内置条目不进自定义列表（设置页只编辑自定义），但默认模式能全局读到。
+  assert.deepEqual(store.snapshot().agents, [])
+  assert.equal(store.builtinDefaultMode('qodercn'), 'auto')
+
+  // 用户切换模式：写回文件，command 仍以代码定义为准。
+  store.setDefaultMode('qodercn', 'ask')
+  const next = JSON.parse(readFileSync(filePath, 'utf8'))
+  assert.equal(next.agent_servers['Qoder CN'].default_config_options.mode, 'ask')
+  assert.equal(next.agent_servers['Qoder CN'].command, 'qodercn')
+  assert.equal(store.builtinDefaultMode('qodercn'), 'ask')
+  store.dispose()
+})
+
+test('custom agent mode changes write default_config_options.mode back to the file', () => {
+  const filePath = tempFile()
+  writeFileSync(filePath, JSON.stringify({ agent_servers: { Mine: { id: 'mine', command: 'mine' } } }))
+  const store = new CustomAcpAgentsStore({ filePath, watch: false })
+  store.init()
+  store.setDefaultMode('mine', 'auto')
+  const raw = JSON.parse(readFileSync(filePath, 'utf8'))
+  assert.equal(raw.agent_servers.Mine.default_config_options.mode, 'auto')
+  assert.equal(store.snapshot().agents[0].defaultModeId, 'auto')
+  store.dispose()
+})
+
 test('reloads external edits and keeps the last good config on broken JSON', () => {
   const filePath = tempFile()
   writeFileSync(filePath, JSON.stringify({ agent_servers: { Mine: { command: 'mine' } } }))

@@ -84,7 +84,10 @@ function applyMessageBlock(state: AgentThreadSnapshot, messageId: string, op: 'a
 
 function mergeTool(existing: AgentRuntimeToolInfo | undefined, incoming: AgentRuntimeToolInfo): AgentRuntimeToolInfo {
   if (!existing) return incoming
-  return { ...existing, ...withoutUndefined(incoming) } as AgentRuntimeToolInfo
+  const merged = { ...existing, ...withoutUndefined(incoming) }
+  // ACP tool_call_update 常省略 title/kind，映射层会用 'tool' 兜底；不能让它盖掉初始 tool_call 的真实名称。
+  if (incoming.name === 'tool' && existing.name && existing.name !== 'tool') merged.name = existing.name
+  return merged as AgentRuntimeToolInfo
 }
 
 function upsertTool(messages: AgentRuntimeMessage[], tool: AgentRuntimeToolInfo, at: number): AgentRuntimeMessage[] {

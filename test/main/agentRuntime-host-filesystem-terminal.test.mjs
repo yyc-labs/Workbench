@@ -276,3 +276,108 @@ test('Terminal: kill 回收进程树，waitForExit 超时', async () => {
   await assert.rejects(service.waitForExit(other.terminalId, 5), (error) => error.code === 'io')
   assert.equal(created.length, 2)
 })
+
+test('Filesystem: roots 按会话作用域解析，只 realpath 会话根，不触碰其它项目根', async () => {
+  const realpathCalls = []
+  const rootsCalls = []
+  const service = new HostFilesystemService({
+    roots: (sessionId) => {
+      rootsCalls.push(sessionId)
+      return sessionId === 'sess-1' ? ['C:/proj'] : ['\\wsl.localhost\Ubuntu\home\me\other']
+    },
+    realpath: async (path) => {
+      realpathCalls.push(path)
+      if (path.startsWith('\\wsl.localhost')) throw new Error('must not touch sleeping WSL root')
+      return path
+    },
+    readFile: async () => 'ok',
+  })
+  const result = await service.readTextFile({ path: 'C:/proj/a.txt', sessionId: 'sess-1' })
+  assert.equal(result.content, 'ok')
+  assert.deepEqual(rootsCalls, ['sess-1'])
+  assert.deepEqual(realpathCalls, ['C:/proj', 'C:/proj/a.txt'])
+})
+
+test('Terminal: roots 按会话作用域解析，不 realpath 其它项目根', async () => {
+  const realpathCalls = []
+  const rootsCalls = []
+  const created = []
+  const service = new HostTerminalService({
+    spawn: (input) => {
+      created.push(input)
+      return { onData: () => {}, onExit: () => {}, kill: () => {} }
+    },
+    roots: (sessionId) => {
+      rootsCalls.push(sessionId)
+      return sessionId === 'sess-1' ? ['C:/proj'] : ['\\wsl.localhost\Ubuntu\home\me\other']
+    },
+    realpath: async (path) => {
+      realpathCalls.push(path)
+      if (path.startsWith('\\wsl.localhost')) throw new Error('must not touch sleeping WSL root')
+      return path
+    },
+    approve: async () => false,
+  })
+  const { terminalId } = await service.create({ command: 'echo hi', cwd: 'C:/proj', sessionId: 'sess-1' })
+  assert.equal(terminalId, 'host-term-1')
+  assert.deepEqual(rootsCalls, ['sess-1'])
+  assert.ok(realpathCalls.every((path) => path === 'C:/proj'))
+  assert.equal(created[0].sessionId, 'sess-1')
+})
+
+test('Terminal: 会话未识别时使用连接 scope 作为根，不回落其它项目', async () => {
+  const rootsCalls = []
+  const created = []
+  const scope = { projectId: 'pusvhe0', cwd: 'C:/repos/zzh/ai4s-frontend' }
+  const service = new HostTerminalService({
+    spawn: (input) => {
+      created.push(input)
+      return { onData: () => {}, onExit: () => {}, kill: () => {} }
+    },
+    roots: (sessionId, requestScope) => {
+      rootsCalls.push({ sessionId, scope: requestScope })
+      return requestScope?.cwd ? [requestScope.cwd] : []
+    },
+    realpath: async (path) => path,
+    approve: async () => false,
+  })
+  await service.create({ command: 'pwd', sessionId: 'unknown-session', scope })
+  assert.deepEqual(rootsCalls, [{ sessionId: 'unknown-session', scope }])
+  assert.equal(created[0].cwd, scope.cwd)
+})
+
+test('Terminal: 无会话且无连接 scope 时直接拒绝，不使用任意项目 cwd', async () => {
+  const created = []
+  const service = new HostTerminalService({
+    spawn: (input) => {
+      created.push(input)
+      return { onData: () => {}, onExit: () => {}, kill: () => {} }
+    },
+    roots: () => [],
+    realpath: async (path) => path,
+    approve: async () => false,
+  })
+  await assert.rejects(service.create({ command: 'pwd' }), (error) => error.code === 'invalid')
+  assert.equal(created.length, 0)
+})
+
+test('Filesystem: 连接 scope 透传到 roots，避免按无会话请求回落到任意项目', async () => {
+  const rootsCalls = []
+  const scope = { projectId: 'pusvhe0', cwd: 'C:/repos/zzh/ai4s-frontend' }
+  const service = new HostFilesystemService({
+    roots: (sessionId, requestScope) => {
+      rootsCalls.push({ sessionId, scope: requestScope })
+      return requestScope?.cwd ? [requestScope.cwd] : []
+    },
+    realpath: async (path) => path,
+    readFile: async () => 'ok',
+    writeFile: async () => undefined,
+    lstat: async () => ({ isSymbolicLink: false, isFile: true, size: 2, dev: 1, ino: 1 }),
+  })
+  assert.equal((await service.readTextFile({ path: 'C:/repos/zzh/ai4s-frontend/a.txt', sessionId: 'unknown-session', scope })).content, 'ok')
+  await service.writeTextFile({ path: 'C:/repos/zzh/ai4s-frontend/a.txt', content: 'x', sessionId: 'unknown-session', scope })
+  assert.deepEqual(rootsCalls, [
+    { sessionId: 'unknown-session', scope },
+    { sessionId: 'unknown-session', scope },
+  ])
+})

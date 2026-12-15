@@ -294,6 +294,12 @@ export interface AgentQueuedTurn {
   state: 'queued' | 'sending' | 'delivery-unknown'
   /** 排队正文预览：队列卡直接展示用户写的内容，而不是内部 operationId。 */
   text?: string
+  /** 派发前被拒的原因（缺密钥、正文超长等）：非空时不再自动派发，等用户重试或撤回。 */
+  error?: string
+  /** 附件数量摘要：正文与图片跨窗口广播时只带计数，图片本体留在 pendingPrompts 里。 */
+  imageCount?: number
+  fileCount?: number
+  noteCount?: number
 }
 
 export interface AgentSessionMeta {
@@ -413,7 +419,14 @@ export interface AgentPromptInput {
   contextNotes?: AgentPromptContextNote[]
   /** native：本轮使用的模型；缺省沿用新建会话时的选择或项目默认模型。 */
   modelId?: string
+  /**
+   * 运行中的处理意图：'auto' 由主进程按能力决定（native 一律插话），'queue' 强制排在本轮之后。
+   * 队列真相在主进程，所以「排队等待」这个用户选择必须随消息一起送进来，不能靠渲染层拦。
+   */
+  intent?: AgentPromptIntent
 }
+
+export type AgentPromptIntent = 'auto' | 'queue'
 
 export interface AgentSteerInput {
   text: string

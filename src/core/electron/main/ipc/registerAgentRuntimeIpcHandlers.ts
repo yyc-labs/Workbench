@@ -28,6 +28,9 @@ export function registerAgentRuntimeIpcHandlers(deps: RegisterIpcHandlersDepende
   ipcMain.handle(IPC.AGENT_RUNTIME_CANCEL, (_event, ref: AgentSessionRef) => service.cancel(ref))
   ipcMain.handle(IPC.AGENT_RUNTIME_REMOVE_QUEUED, (_event, ref: AgentSessionRef, operationId: string) => service.removeQueued(ref, operationId))
   ipcMain.handle(IPC.AGENT_RUNTIME_PROMOTE_QUEUED, (_event, ref: AgentSessionRef, operationId: string) => service.promoteQueued(ref, operationId))
+  ipcMain.handle(IPC.AGENT_RUNTIME_REORDER_QUEUED, (_event, ref: AgentSessionRef, operationId: string, targetOperationId: string | null) => service.reorderQueued(ref, operationId, targetOperationId))
+  ipcMain.handle(IPC.AGENT_RUNTIME_RETRY_QUEUED, (_event, ref: AgentSessionRef, operationId: string) => service.retryQueued(ref, operationId))
+  ipcMain.handle(IPC.AGENT_RUNTIME_INJECT_QUEUED, (_event, ref: AgentSessionRef, operationId: string) => service.injectQueued(ref, operationId))
   ipcMain.handle(IPC.AGENT_RUNTIME_NATIVE_QUEUE, (_event, projectId: string) => service.listNativeQueue(projectId))
   ipcMain.handle(IPC.AGENT_RUNTIME_NATIVE_RUNS, (_event, projectId?: string) => service.nativeListRuns(projectId))
   ipcMain.handle(IPC.AGENT_RUNTIME_NATIVE_UNDO_RUN, (_event, projectId: string, threadId: string, runId: string) => service.nativeUndoRun(projectId, threadId, runId))
@@ -57,6 +60,8 @@ export function registerAgentRuntimeIpcHandlers(deps: RegisterIpcHandlersDepende
   ipcMain.handle(IPC.AGENT_RUNTIME_DEBUG, (_event, query: AgentRuntimeDebugQuery) => service.debugSnapshot(query ?? {}))
   ipcMain.handle(IPC.AGENT_RUNTIME_HOST_BACKUPS, (_event, query: AgentHostBackupListQuery) => service.listHostBackups(query ?? {}))
   ipcMain.handle(IPC.AGENT_RUNTIME_HOST_BACKUP_RESTORE, (_event, id: string) => service.restoreHostBackup(id))
+  ipcMain.handle(IPC.AGENT_RUNTIME_EXTERNAL_CHANGES, (_event, ref: AgentSessionRef) => service.externalSessionChanges(ref))
+  ipcMain.handle(IPC.AGENT_RUNTIME_EXTERNAL_CHANGE_DIFF, (_event, ref: AgentSessionRef, filePath: string, kind: 'create' | 'overwrite' | 'delete') => service.externalChangeDiff(ref, filePath, kind === 'create' || kind === 'delete' ? kind : 'overwrite'))
   // 自定义 ACP Agent 文件：设置页读写 agent_servers.json；手改文件由主进程监听并广播。
   ipcMain.handle(IPC.AGENT_RUNTIME_CUSTOM_AGENTS_GET, () => deps.customAcpAgentsStore.snapshot())
   ipcMain.handle(IPC.AGENT_RUNTIME_CUSTOM_AGENTS_SAVE, (_event, agents: AgentRuntimeAcpAgentConfig[]) => deps.customAcpAgentsStore.save(Array.isArray(agents) ? agents : []))

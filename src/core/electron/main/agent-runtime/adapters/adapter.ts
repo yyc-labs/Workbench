@@ -36,6 +36,12 @@ export interface AgentAdapterDescriptor {
   historyReplayOf?: (update: Record<string, unknown>) => 'start' | 'end' | null
   /** 自定义 Agent 的默认模式：没有用户偏好、且 Agent 声明了该模式时在新建会话后套用。 */
   defaultModeId?: string
+  /**
+   * 取消后的发送冷却（ms）：ACP `session/cancel` 是异步通知，部分 Agent（如 CodeBuddy 有 500ms
+   * cancel barrier）在取消刚结束时会把紧接着到达的新 prompt 直接短路为 `cancelled`。
+   * 声明后同一会话的下一条 prompt 会等到冷却结束再发出。
+   */
+  cancelCooldownMs?: number
 }
 
 /** 配置指纹：command / args / env / v2 开关任一变化即视为新连接。 */

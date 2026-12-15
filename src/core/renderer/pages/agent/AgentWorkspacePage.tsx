@@ -10,7 +10,7 @@ import { isValidCommandRulePattern, type LocalAgentCommandRule, suggestCommandRu
 import { resolveLocalAgentContextBudget } from '../../../shared/localAgent/contextBudget'
 import { localAgentPricingCurrencyForLocale } from '../../../shared/localAgent/pricing'
 import { isTerminalLocalAgentStatus } from '../../../shared/localAgent/runLifecycle'
-import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentMessage, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
+import type { LocalAgentContextNote, LocalAgentFileAttachment, LocalAgentImageAttachment, LocalAgentMessage, LocalAgentRunChange, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
 import { MAX_AGENT_CONTEXT_NOTES } from '../../../shared/localAgent/types'
 import type { RequirementSummary } from '../../../shared/types/requirement'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
@@ -31,8 +31,7 @@ import { agentComposerDraftKey, useAgentComposerDraft } from '../../hooks/useAge
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useI18n } from '../../i18n'
 import { AGENT_DEMO_ENTRY_VISIBLE, AGENT_DEMO_QUEUE_KEY, DEMO_QUEUE_PROJECT_ID, DEMO_THREAD_ID, isDemoApproval } from '../../lib/agentDemo'
-import { AGENT_QUEUE_INJECT_UNCONFIRMED, isAgentQueueItemPendingDelivery, resolveAgentQueueSteerState } from '../../lib/agentSendQueueState'
-import { agentPendingKey, agentThreadKey } from '../../lib/agentThreadKeys'
+import { agentThreadKey } from '../../lib/agentThreadKeys'
 import { appendAnnotationsToContextNote, BROWSER_CONTEXT_NOTES_EVENT, browserTabIdFromContextNote, browserUrlFromContextNote, consumePendingContextNotes, readBrowserContextNotes } from '../../lib/browserAnnotationContext'
 import { AGENT_RAIL_OPEN_BROWSER_EVENT, openBrowserInAgentRail } from '../../lib/browserPanelEvents'
 import { browserPanelTabGroup } from '../../lib/browserPanelModel'
@@ -41,7 +40,7 @@ import { projectDisplayName } from '../../lib/projectDisplay'
 import { preloadProjectPane } from '../../lib/projectPagePreload'
 import { useAppStore } from '../../stores/appStore'
 import { subscribeAgentRuntimeEvents } from '../../stores/appStore.agentRuntimeSlice'
-import type { AgentPendingMessage } from '../../stores/appStore.types'
+import type { AgentDemoQueueItem } from '../../stores/appStore.types'
 import { AgentsWorkspaceSidebar } from '../agents/AgentsWorkspaceSidebar'
 import { isOpenRequirementStatus } from '../requirements/requirementPage.utils'
 import { SessionProjectContextMenu, type SessionProjectContextTarget } from '../sessions/SessionProjectContextMenu'
@@ -58,11 +57,10 @@ import { AgentEmptyHero } from './AgentEmptyHero'
 import { AgentJournalDialog } from './AgentJournalDialog'
 import { AgentPendingSessionHeader } from './AgentPendingSessionHeader'
 import { AgentQuestionPanel } from './AgentQuestionPanel'
-import { AgentQueueRail } from './AgentQueueRail'
+import { AgentQueueCard } from './AgentQueueCard'
 import { AgentRightRail, renderAgentRightRailCollapsedItems } from './AgentRightRail'
 import { AgentRunHeader } from './AgentRunHeader'
 import { AgentRunStatsDialog } from './AgentRunStatsDialog'
-import { AgentSendQueue } from './AgentSendQueue'
 import { AgentSettingsPane } from './AgentSettingsPane'
 import { AgentStatusPill } from './AgentStatusPill'
 import { AgentThreadContextMenu } from './AgentThreadContextMenu'
@@ -72,7 +70,7 @@ import { AgentWorkspaceSidebarFrame } from './AgentWorkspaceSidebarFrame'
 import { computeThreadSpend, createLocalAgentPricingResolver, formatSpendEstimate } from './agent.spend'
 import { appendEchoMessage, buildPendingEchoDetail, EMPTY_COMMAND_SUGGESTIONS, isLocalAgentRunActive, latestLocalAgentPlan } from './agent.ui'
 import { clearStoredGlobalThread, clearStoredProjectThreadId, readStoredGlobalThread, readStoredPickedAgent, readStoredProjectThreadId, writeStoredGlobalThread, writeStoredPickedAgent, writeStoredProjectThreadId } from './agentActiveThreadStorage'
-import { runtimeQueueRailItems } from './agentQueue'
+import { type AgentQueueRow, mergeAgentQueueRows, queuedSessionSignature } from './agentQueue'
 import { useAgentRightRailTab } from './agentRailTab'
 import { nativeTurnsOf } from './nativeRuntimeProjection'
 import { AgentRuntimeBackupSection } from './runtime/AgentRuntimeBackupSection'
@@ -96,7 +94,7 @@ type ActiveThread = { projectId: string; threadId: string }
 
 const AGENTS_PROJECT_STORAGE_KEY = 'app:agents-current-project-id'
 const EMPTY_REQUIREMENT_SUMMARIES: RequirementSummary[] = []
-const EMPTY_QUEUED_MESSAGES: AgentPendingMessage[] = []
+const EMPTY_QUEUED_MESSAGES: AgentDemoQueueItem[] = []
 
 /** 记住上次在 Agents 工作区选中的项目，重开页面/独立窗口时恢复，而不是永远落到第一个。 */
 function readStoredProjectId(): string | null {
@@ -164,12 +162,19 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const cancelRuntimeTurn = useAppStore((s) => s.cancelAgentRuntimeTurn)
   const sendRuntimePrompt = useAppStore((s) => s.sendAgentRuntimePrompt)
   const respondRuntimeElicitation = useAppStore((s) => s.respondAgentRuntimeElicitation)
-  const pendingMessages = useAppStore((s) => s.agentPendingMessages)
+  const demoQueue = useAppStore((s) => s.agentDemoQueue)
   const nativeQueueByProject = useAppStore((s) => s.agentRuntimeNativeQueue)
-  const enqueueMessage = useAppStore((s) => s.enqueueAgentPendingMessage)
-  const removeQueuedMessage = useAppStore((s) => s.removeAgentPendingMessage)
-  const updateQueuedMessage = useAppStore((s) => s.updateAgentPendingMessage)
-  const moveQueuedMessage = useAppStore((s) => s.moveAgentPendingMessage)
+  const queuePreviews = useAppStore((s) => s.agentQueuePreviews)
+  const enqueueDemoMessage = useAppStore((s) => s.enqueueAgentDemoMessage)
+  const removeDemoMessage = useAppStore((s) => s.removeAgentDemoMessage)
+  const moveDemoMessage = useAppStore((s) => s.moveAgentDemoMessage)
+  const removeRuntimeQueued = useAppStore((s) => s.removeAgentRuntimeQueued)
+  const reorderRuntimeQueued = useAppStore((s) => s.reorderAgentRuntimeQueued)
+  const retryRuntimeQueued = useAppStore((s) => s.retryAgentRuntimeQueued)
+  const injectRuntimeQueued = useAppStore((s) => s.injectAgentRuntimeQueued)
+  const forgetQueuePreview = useAppStore((s) => s.forgetAgentQueuePreview)
+  const resolveRuntimeUnknown = useAppStore((s) => s.resolveAgentRuntimeUnknown)
+  const loadNativeQueue = useAppStore((s) => s.loadAgentRuntimeNativeQueue)
   const respondApproval = useAppStore((s) => s.respondApproval)
   const addCommandRules = useAppStore((s) => s.addLocalAgentCommandRules)
   const commandRuleSuggestions = useAppStore((s) => s.agentRuntimeCommandSuggestions, shallow)
@@ -348,6 +353,32 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   // 非本机来源只读渲染同一套对话；本机仍走轮次扩展（改动/日志/用量）。
   const externalSession = activeMeta !== null && activeMeta.capabilities.protocol !== 'native'
   const externalDetail = useMemo(() => (externalSession ? runtimeTurnDetailOf(activeSnapshot) : null), [externalSession, activeSnapshot])
+  // ACP 没有本机 run 改动日志：按成功工具数 / 轮次状态变化拉取主进程推导的产出与审阅文件列表。
+  const externalChangeSignature = useMemo(() => {
+    if (!externalSession || !activeSnapshot) return ''
+    const toolCount = activeSnapshot.messages.reduce((count, message) => count + (message.role === 'tool' && message.tool && message.tool.status === 'success' ? 1 : 0), 0)
+    const ref = activeSnapshot.session.ref
+    return `${ref.agentId}:${ref.connectionId}:${ref.projectId ?? ''}:${ref.sessionId}:${activeSnapshot.session.turn.status}:${toolCount}`
+  }, [externalSession, activeSnapshot])
+  const [externalChangesState, setExternalChangesState] = useState<{ key: string; items: LocalAgentRunChange[] }>({ key: '', items: [] })
+  useEffect(() => {
+    if (!externalSession || !activeSnapshot) return
+    let cancelled = false
+    const key = externalChangeSignature
+    void window.electronAPI
+      .listAgentRuntimeExternalChanges(activeSnapshot.session.ref)
+      .then((items) => {
+        if (!cancelled) setExternalChangesState({ key, items })
+      })
+      .catch(() => {
+        if (!cancelled) setExternalChangesState({ key, items: [] })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [externalSession, externalChangeSignature])
+  const externalChanges = useMemo(() => (externalSession && externalChangesState.key === externalChangeSignature ? externalChangesState.items : []), [externalSession, externalChangesState, externalChangeSignature])
+  const externalRailDetail = useMemo(() => (externalDetail ? { ...externalDetail, changes: externalChanges, summary: { ...externalDetail.summary, changeCount: externalChanges.length } } : null), [externalDetail, externalChanges])
   // 外部 Agent 的写类工具卡展开区：列出本会话的 Host 写入备份，可直接恢复（G7）。
   const externalBackupRef = externalSession ? (activeSnapshot?.session.ref ?? null) : null
   const renderRuntimeToolBackups = useCallback(
@@ -365,7 +396,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const threadTurns = useMemo(() => (externalSession ? [] : (nativeTurnsOf(activeSnapshot) ?? [])), [externalSession, activeSnapshot])
   const activeTurns = threadTurns
   // 右 rail 与本机共用：外部会话没有轮次扩展，用同一份会话正文投影出单个只读轮次。
-  const railTurns = useMemo(() => (externalSession ? (externalDetail ? [externalDetail] : []) : activeTurns), [externalSession, externalDetail, activeTurns])
+  const railTurns = useMemo(() => (externalSession ? (externalRailDetail ? [externalRailDetail] : []) : activeTurns), [externalSession, externalRailDetail, activeTurns])
   const latestTurn = activeTurns[activeTurns.length - 1] ?? null
   const latestRunId = latestTurn?.summary.id ?? null
   const activeProjectIdForStorage = activeThread?.projectId ?? null
@@ -388,18 +419,31 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       cancelled = true
     }
   }, [activeProjectIdForStorage, activeThreadIdForStorage, latestRunId])
-  const pendingKey = activeThread ? agentPendingKey(activeThread.projectId, activeThread.threadId) : null
-  const queuedMessages = pendingKey ? (pendingMessages[pendingKey] ?? EMPTY_QUEUED_MESSAGES) : EMPTY_QUEUED_MESSAGES
   /**
-   * 输入卡（运行中的那张大卡片）上的排队条数：本会话在主进程队列里的条数
-   * + 本窗口待发送的条数（两者都属于这个会话，别的会话的不算进来）。
+
+   * 输入框上方那张卡的数据：主进程统一调度器里还没派发的排队轮次 + native 已派发等槽位的 run，
+   * 合并成一条按入队时间排序的队列。真相都在主进程，所以本窗口刷新、换窗口、手机端看到的一样。
    */
-  const queuedCountInThread = useMemo(() => {
-    const pendingInThread = queuedMessages.length
-    if (!activeThread) return pendingInThread
-    const nativeInThread = (nativeQueueByProject[activeThread.projectId] ?? []).filter((item) => item.threadId === activeThread.threadId).length
-    return pendingInThread + nativeInThread
-  }, [activeThread, nativeQueueByProject, queuedMessages.length])
+  const queueRows = useMemo<AgentQueueRow[]>(() => {
+    const protocol = activeSnapshot?.session.capabilities.protocol ?? activeMeta?.capabilities.protocol
+    return mergeAgentQueueRows({
+      turns: activeSnapshot?.queue ?? [],
+      turnRef: activeSnapshot?.session.ref ?? activeMeta?.ref ?? null,
+      // native 的排队 run 是「本机 Agent 的项目并发槽位」，外部 Agent 会话不该看到它排在自己输入框上。
+      runs: protocol === 'native' && activeThread ? (nativeQueueByProject[activeThread.projectId] ?? []) : [],
+      threadId: activeThread?.threadId ?? null,
+      runningTurn: latestTurn?.summary.status === 'running' || activeSnapshot?.session.turn.status === 'running',
+      previews: queuePreviews,
+    })
+  }, [activeSnapshot, activeMeta, nativeQueueByProject, activeThread, latestTurn, queuePreviews])
+  /** 本会话的排队条数：运行中大卡片上的徽标，别的会话的不算进来。 */
+  const queuedCountInThread = useMemo(() => queueRows.filter((row) => !row.otherThread).length, [queueRows])
+  // native 项目队列以主进程为准：会话元信息里的排队签名变了才重拉，避免每帧广播都读盘。
+  const nativeQueueSignature = useMemo(() => (activeThread ? queuedSessionSignature(runtimeSessions, activeThread.projectId) : ''), [activeThread, runtimeSessions])
+  useEffect(() => {
+    if (!activeThread) return
+    void loadNativeQueue(activeThread.projectId)
+  }, [activeThread, nativeQueueSignature, loadNativeQueue])
 
   // 压缩进行中在对话流末尾插入一条待定分隔行：摘要增量流式展示，完成后由落盘消息接管。
   const compressPendingMessage = useMemo<LocalAgentMessage | null>(() => {
@@ -543,8 +587,6 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     contextNotes,
     setContextNotes,
     active,
-    latestTurn: externalSession ? null : latestTurn,
-    queuedMessages,
     composerDraftKey,
     onStarted: onRunStarted,
   })
@@ -983,53 +1025,82 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     await cancelRuntimeTurn(activeMeta.ref)
   }, [activeMeta, cancelRuntimeTurn])
 
-  /** 队列项「立即发送」：注入当前 run 的下一步；受理后留在队列里等落地确认。 */
-  const handleQueuedSendNow = useCallback(
-    async (id: string) => {
-      if (!pendingKey || !latestTurn || !activeMeta) return
-      const item = queuedMessages.find((message) => message.id === id)
-      if (!item || item.sending) return
-      // 统一 send 只在轮次进行中才会插话；其余活跃态（审批/收尾）直接排进统一队列，旧队列看不到它。
-      if (latestTurn.summary.status !== 'running') {
-        updateQueuedMessage(pendingKey, id, { error: t('localAgent.sendQueue.injectFailed') })
-        return
-      }
-      updateQueuedMessage(pendingKey, id, { sending: true, sendingAt: Date.now(), error: undefined })
+  /**
+   * 队列卡的动作全部落在主进程：撤回、排序、重试、插话改的是同一份排队真相，
+   * 本窗口不再留副本，也就不需要「已受理未落地」那套对账。
+   */
+  const handleQueueInterject = useCallback(
+    async (row: AgentQueueRow) => {
+      if (!row.ref) return
       try {
-        const result = await sendRuntimePrompt(activeMeta.ref, {
-          text: item.prompt,
-          ...(item.attachments?.length ? { attachments: item.attachments } : {}),
-          ...(item.files?.length ? { files: item.files } : {}),
-          ...(item.contextNotes?.length ? { contextNotes: item.contextNotes } : {}),
-          ...(item.modelId ? { modelId: item.modelId } : {}),
-        })
-        // 已受理：留在队列里，由下面的内容对销确认真正落地；steerMessageId 仅旧链路提供，这里不再伪造。
-        if (result.mode === 'queued') updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, error: t('localAgent.sendQueue.injectFailed') })
-      } catch (error) {
-        // 超时只是没等到回执：worker 可能稍后真的把这条写进了对话，先维持「等待落地」，
-        // 由下面的确认逻辑按内容对销；不能当场放回队列，否则同一条消息会再发一次。
-        if (error instanceof Error && error.message === 'timeout') return
-        updateQueuedMessage(pendingKey, id, { sending: false, sendingAt: undefined, steerMessageId: undefined, error: t('localAgent.sendQueue.injectFailed') })
+        const result = await injectRuntimeQueued(row.ref, row.id)
+        // 主进程说本轮已结束才回排队：通常是页面状态比主进程旧一拍，不算失败。
+        if (result.mode === 'queued') toast.info(t('localAgent.sendQueue.queuedAfterTurn'))
+        else {
+          toast.info(t('localAgent.sendQueue.injected'))
+          forgetQueuePreview(row.id)
+        }
+      } catch {
+        // 注入没成：条目仍在队列里，卡片原样留着，用户可改用「收回」或等它排队发出。
+        toast.error(t('localAgent.sendQueue.injectFailed'))
       }
     },
-    [pendingKey, latestTurn, activeMeta, queuedMessages, sendRuntimePrompt, updateQueuedMessage, t],
+    [injectRuntimeQueued, forgetQueuePreview, t],
   )
 
-  // 「立即发送」的落地确认：等 worker 真的把这条写进本轮对话后再移出队列。
-  // accepted 只代表 worker 收下了，消费要等下一个安全边界（长工具调用期间可能隔十几秒），
-  // 所以本轮结束时若仍未见到这条消息，不能静默放回自动派发（那等于再发一次），
-  // 而是标成「未确认」：不入派发，由用户决定重试还是移出；万一消息稍后才冒出来，仍会在这里被对销。
-  useEffect(() => {
-    if (!pendingKey) return
-    const watching = queuedMessages.filter(isAgentQueueItemPendingDelivery)
-    if (watching.length === 0) return
-    const messages = activeTurns.flatMap((turn) => turn.messages)
-    for (const item of watching) {
-      const resolution = resolveAgentQueueSteerState({ item, runActive: active, messages })
-      if (resolution === 'remove') removeQueuedMessage(pendingKey, item.id)
-      else if (resolution === 'flag-unconfirmed') updateQueuedMessage(pendingKey, item.id, { sending: false, error: AGENT_QUEUE_INJECT_UNCONFIRMED })
-    }
-  }, [activeTurns, queuedMessages, active, pendingKey, removeQueuedMessage, updateQueuedMessage])
+  const handleQueueRemove = useCallback(
+    (row: AgentQueueRow) => {
+      forgetQueuePreview(row.id)
+      if (!row.ref) return
+      // 送达未知不能走撤回（那条消息可能已经发出去了），只能丢弃标记。
+      if (row.state === 'delivery-unknown') void resolveRuntimeUnknown(row.ref, row.id)
+      else void removeRuntimeQueued(row.ref, row.id)
+    },
+    [forgetQueuePreview, removeRuntimeQueued, resolveRuntimeUnknown],
+  )
+
+  const handleQueueRetry = useCallback(
+    (row: AgentQueueRow) => {
+      if (!row.ref) return
+      void retryRuntimeQueued(row.ref, row.id)
+    },
+    [retryRuntimeQueued],
+  )
+
+  /** 同来源内拖拽排序：跨来源的先后由主进程决定，卡片已先拦掉，这里只做透传。 */
+  const handleQueueMove = useCallback(
+    (from: AgentQueueRow, to: AgentQueueRow) => {
+      if (!from.ref || from.source !== to.source) return
+      void reorderRuntimeQueued(from.ref, from.id, to.id)
+    },
+    [reorderRuntimeQueued],
+  )
+
+  /**
+   * 「收回输入框」：native 排队 run 的图片只剩落盘路径，回收前读回 dataUrl，
+   * 否则回填的草稿发不出去（发送链路要求图片本体）。
+   */
+  const recallRowToComposer = useCallback(
+    async (row: AgentQueueRow) => {
+      const images: LocalAgentImageAttachment[] = []
+      for (const attachment of row.images) {
+        if (attachment.dataUrl) {
+          images.push(attachment)
+          continue
+        }
+        if (!attachment.path) continue
+        const dataUrl = await window.electronAPI.readLocalImageAsDataUrl(attachment.path).catch(() => '')
+        images.push({ ...attachment, dataUrl: dataUrl || undefined })
+      }
+      setPrompt(row.text)
+      setAttachments(images)
+      setFileAttachments(row.files)
+      if (row.notes.length) setContextNotes(row.notes)
+      handleQueueRemove(row)
+      setComposerFocusToken((previous) => previous + 1)
+    },
+    [setPrompt, setAttachments, setFileAttachments, setContextNotes, handleQueueRemove],
+  )
 
   const handleApprovalDecision = useCallback(
     async (approved: boolean, remember?: boolean, answers?: string[][], supplement?: string) => {
@@ -1226,7 +1297,37 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
 
   // 演示（仅全局工作区）：走内存级通道，状态在 store。
   const demoApproval = isGlobal && demoDetail ? (approvalRequests.find((request) => isDemoApproval(request) && request.context?.runId === demoDetail.summary.id) ?? null) : null
-  const demoQueuedMessages = pendingMessages[AGENT_DEMO_QUEUE_KEY] ?? EMPTY_QUEUED_MESSAGES
+  const demoQueuedMessages = demoQueue[AGENT_DEMO_QUEUE_KEY] ?? EMPTY_QUEUED_MESSAGES
+  /** 演示条目映射成队列卡的行：演示不跑真实 run，插话/排序到主进程都没有意义。 */
+  const demoRows: AgentQueueRow[] = demoQueuedMessages.map((item) => ({
+    id: item.id,
+    source: 'demo',
+    threadId: item.threadId,
+    ref: null,
+    text: item.prompt,
+    images: item.attachments ?? [],
+    files: item.files ?? [],
+    notes: item.contextNotes ?? [],
+    imageCount: (item.attachments ?? []).length,
+    fileCount: (item.files ?? []).length,
+    noteCount: (item.contextNotes ?? []).length,
+    state: 'queued',
+    otherThread: false,
+    canInterject: false,
+    interjectBlockedReason: 'demo',
+  }))
+  const recallDemoToComposer = useCallback(
+    (row: AgentQueueRow) => {
+      setPrompt(row.text)
+      setAttachments(row.images)
+      setFileAttachments(row.files)
+      if (row.notes.length) setContextNotes(row.notes)
+      removeDemoMessage(AGENT_DEMO_QUEUE_KEY, row.id)
+      setComposerFocusToken((previous) => previous + 1)
+    },
+    [setPrompt, setAttachments, setFileAttachments, setContextNotes, removeDemoMessage],
+  )
+
   const startDemo = useCallback(() => {
     if (demoDetail && isLocalAgentRunActive(demoDetail.summary.status)) return
     setSettingsOpen(false)
@@ -1267,7 +1368,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const handleDemoSend = useCallback(() => {
     const text = prompt.trim()
     if (!text && attachments.length === 0) return
-    enqueueMessage({
+    enqueueDemoMessage({
       id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       projectId: DEMO_QUEUE_PROJECT_ID,
       threadId: DEMO_THREAD_ID,
@@ -1275,13 +1376,12 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       prompt: text,
       ...(attachments.length ? { attachments } : {}),
       createdAt: Date.now(),
-      demo: true,
     })
     setPrompt('')
     setAttachments([])
     setFileAttachments([])
     setContextNotes([])
-  }, [prompt, attachments, enqueueMessage, setPrompt, setAttachments, setFileAttachments, setContextNotes])
+  }, [prompt, attachments, enqueueDemoMessage, setPrompt, setAttachments, setFileAttachments, setContextNotes])
   const handleDemoApprovalDecision = useCallback(
     async (approved: boolean, remember?: boolean, answers?: string[][]) => {
       if (!demoApproval) return
@@ -1341,47 +1441,28 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
     openBrowserInAgentRail()
   }, [])
 
-  // 待发送队列已从输入框里挪到面板区右栏：和左侧计划/浏览器排在同一行。
-  // 输入框空得只剩壳时（可发送内容一样都没有），单条队列的「编辑」直接把这草稿收回输入框。
+  // 排队卡已从输入框里挪到面板区右栏：和左侧计划/浏览器排在同一行。
+  // 输入框空得只剩壳时（可发送内容一样都没有），单条排队的「收回」等价于直接编辑。
   const composerEmpty = !prompt.trim() && attachments.length === 0 && fileAttachments.length === 0 && contextNotes.length === 0
-  const recallQueuedToComposer = useCallback(
-    (key: string, item: AgentPendingMessage) => {
-      setPrompt(item.prompt)
-      setAttachments(item.attachments ?? [])
-      setFileAttachments(item.files ?? [])
-      if (item.contextNotes?.length) setContextNotes(item.contextNotes)
-      removeQueuedMessage(key, item.id)
-      setComposerFocusToken((previous) => previous + 1)
-    },
-    [setPrompt, setAttachments, setFileAttachments, removeQueuedMessage],
-  )
+  /** 演示队列仍在本地：演示不跑真实 run，没有主进程排队可读。 */
+  const demoQueueNode =
+    demoQueuedMessages.length > 0 ? (
+      <div className="mx-auto w-full max-w-[720px] pb-2">
+        <AgentQueueCard rows={demoRows} active={false} composerEmpty={!prompt.trim() && attachments.length === 0} onRemove={(row) => removeDemoMessage(AGENT_DEMO_QUEUE_KEY, row.id)} onRecall={(row) => recallDemoToComposer(row)} onMove={(from, to) => moveDemoMessage(AGENT_DEMO_QUEUE_KEY, from.id, to.id)} />
+      </div>
+    ) : null
   const pendingQueueNode =
-    queuedMessages.length > 0 ? (
-      <AgentSendQueue
-        items={queuedMessages}
-        projectPath={chatProject?.path ?? null}
+    queueRows.length > 0 ? (
+      <AgentQueueCard
+        rows={queueRows}
         active={active}
         composerEmpty={composerEmpty}
-        onSendNow={(id) => {
-          void handleQueuedSendNow(id)
-        }}
-        onRemove={(id) => {
-          if (pendingKey) removeQueuedMessage(pendingKey, id)
-        }}
-        onRetry={(id) => {
-          // 重试等于用户确认要再发一次：连注入回执一起清掉，别让上一条次的等待状态拦住派发。
-          if (pendingKey) updateQueuedMessage(pendingKey, id, { error: undefined, sending: false, sendingAt: undefined, steerMessageId: undefined })
-        }}
-        onEdit={(id, patch) => {
-          if (pendingKey) updateQueuedMessage(pendingKey, id, patch)
-        }}
-        onEditToComposer={(id) => {
-          const item = queuedMessages.find((message) => message.id === id)
-          if (pendingKey && item) recallQueuedToComposer(pendingKey, item)
-        }}
-        onMove={(fromId, toId) => {
-          if (pendingKey) moveQueuedMessage(pendingKey, fromId, toId)
-        }}
+        onInterject={(row) => handleQueueInterject(row)}
+        onRemove={handleQueueRemove}
+        onRetry={handleQueueRetry}
+        onRecall={(row) => void recallRowToComposer(row)}
+        onMove={handleQueueMove}
+        onSelectThread={(threadId) => void openThreadById(threadId)}
       />
     ) : null
 
@@ -1389,10 +1470,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   // 输入卡在两种来源下共用：本机保留模型/审批/上下文等本机专属控件，ACP 只暴露目标与发送。
   const nativeComposer = targetAgentId === 'native'
   // sending 是正在跑的这一轮，不算排队；否则每次 ACP 发送都会先挂一枚“排队”徽标。
-  const composerQueuedCount = externalSession && targetAgentId === sessionAgentId ? (activeSnapshot?.queue.filter((turn) => turn.state !== 'sending').length ?? 0) : queuedCountInThread
+  const composerQueuedCount = queuedCountInThread
   const composerSendWhileRunning = externalSession && targetAgentId === sessionAgentId ? (activeMeta?.capabilities.actions.steer ? 'interject' : 'queue') : config.sendWhileRunning
-  // ACP 排队项走和 native 同一块排队面板：输入框上方展示正文与撤回/置顶，不在对话流里单独画卡。
-  const runtimeQueueItems = useMemo(() => (externalSession ? runtimeQueueRailItems(activeSnapshot) : []), [externalSession, activeSnapshot])
   const composerAuthHint = externalSession && targetAgentId === sessionAgentId && activeMeta && (activeMeta.auth === 'required' || activeMeta.auth === 'failed') ? t('agentRuntime.workspace.authHint') : undefined
   // 外部会话的模式/模型/配置与输入框同排：只有目标仍是当前会话的 Agent 时才生效。
   // 用快照里的会话（比列表元信息更新）驱动模式/配置/模型控件。
@@ -1410,7 +1489,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   const draftAgent = activeExternalMeta ? undefined : runtimeAgents.find((agent) => agent.agentId === targetAgentId && agent.protocol === 'acp')
   const draftModes = draftAgent?.cachedSession?.availableModes ?? []
   const draftModels = draftAgent?.cachedSession?.availableModels ?? []
-  const draftModeValue = pickCachedOptionId(draftModes, draftAgent?.preferredMode, draftAgent?.cachedSession?.mode)
+  const draftModeValue = pickCachedOptionId(draftModes, draftAgent?.preferredMode, draftAgent?.defaultModeId, draftAgent?.cachedSession?.mode)
   const draftModelValue = pickCachedOptionId(draftModels, draftAgent?.preferredModel, draftAgent?.cachedSession?.model)
   const runtimeSessionControls =
     activeExternalMeta && (acpModes.length > 0 || acpOtherConfigs.length > 0) ? (
@@ -1679,23 +1758,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               </div>
             ) : null}
             <div className="px-6 pb-3">
-              {demoQueuedMessages.length > 0 ? (
-                <div className="mx-auto w-full max-w-[720px] pb-2">
-                  <AgentSendQueue
-                    items={demoQueuedMessages}
-                    projectPath={chatProject?.path ?? null}
-                    active={false}
-                    composerEmpty={!prompt.trim() && attachments.length === 0}
-                    onRemove={(id) => removeQueuedMessage(AGENT_DEMO_QUEUE_KEY, id)}
-                    onEdit={(id, patch) => updateQueuedMessage(AGENT_DEMO_QUEUE_KEY, id, patch)}
-                    onEditToComposer={() => {
-                      const item = demoQueuedMessages[0]
-                      if (item) recallQueuedToComposer(AGENT_DEMO_QUEUE_KEY, item)
-                    }}
-                    onMove={(fromId, toId) => moveQueuedMessage(AGENT_DEMO_QUEUE_KEY, fromId, toId)}
-                  />
-                </div>
-              ) : null}
+              {demoQueueNode}
               <AgentComposer
                 demoMode
                 projectName={t('localAgent.demo.title')}
@@ -1761,11 +1824,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               <div className="mx-auto w-full max-w-[720px] pb-2">
                 <AgentRuntimeActionCards snapshot={activeSnapshot} t={t} onRespondElicitation={(input) => void respondRuntimeElicitation(input)} />
               </div>
-              {runtimeQueueItems.length > 0 ? (
-                <div className="mx-auto w-full max-w-[840px] pb-2">
-                  <AgentQueueRail threadId={activeThread?.threadId ?? null} entries={runtimeQueueItems} onSelectThread={(threadId) => void openThreadById(threadId)} />
-                </div>
-              ) : null}
+              {/* 外部 Agent 的排队项与本机共用同一张队列卡：正文、撤回、排序都在主进程那份真相里。 */}
+              {pendingQueueNode ? <div className="mx-auto w-full max-w-[840px] pb-2">{pendingQueueNode}</div> : null}
               {renderComposer(conversationPinnedToBottom ?? undefined)}
             </div>
           </>
@@ -1822,13 +1882,11 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               {approval?.kind === 'question' ? <AgentQuestionPanel key={approval.id} request={approval} onDecision={handleApprovalDecision} /> : null}
               {/* 提问卡出现时只隐藏输入框，把纵向空间留给问题与对话；计划/浏览器/排队仍可见。 */}
               <AgentComposerDock
-                projectId={chatProjectId}
                 threadId={activeThread.threadId}
                 plan={planSource?.plan ?? null}
                 planActive={planSource ? isLocalAgentRunActive(planSource.status) : false}
                 browserStatus={browserStatus}
                 sendQueue={pendingQueueNode}
-                onSelectThread={(threadId) => void openThreadById(threadId)}
                 composer={approval?.kind === 'question' ? null : renderComposer(conversationPinnedToBottom ?? undefined)}
               />
             </div>
@@ -1895,6 +1953,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             projectId={chatProjectId}
             projectPath={chatProject?.path ?? ''}
             turns={railTurns}
+            externalSessionRef={externalSession ? (activeSnapshot?.session.ref ?? activeMeta?.ref ?? null) : null}
             selectedThreadId={activeThread?.threadId ?? null}
             modelId={modelId}
             dispatchBlockedHint={requirementsDispatchBlockedHint}

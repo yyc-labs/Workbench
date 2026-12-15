@@ -7,7 +7,7 @@ import { resolveContainedPath } from '../host/path-security'
 import type { HostBackupStore } from './host-backup-store'
 
 export interface HostBackupRestoreDeps {
-  roots: () => readonly string[]
+  roots: (sessionId?: string) => readonly string[]
   realpath: (path: string) => Promise<string>
   /** 项目外恢复审批：与 Host 写入同一通道。 */
   approve?: (input: { operation: 'write'; path: string; sessionId?: string }) => Promise<boolean>
@@ -19,7 +19,8 @@ export async function restoreHostBackup(store: HostBackupStore, id: string, deps
   const found = await store.get(id)
   if (!found) return { ok: false, error: 'not-found' }
   const originalPath = found.record.originalPath
-  const resolution = await resolveContainedPath({ candidate: originalPath, roots: deps.roots(), realpath: deps.realpath })
+  const sessionId = found.record.sessionRef?.sessionId
+  const resolution = await resolveContainedPath({ candidate: originalPath, roots: deps.roots(sessionId), realpath: deps.realpath })
   if (resolution.reason === 'invalid') return { ok: false, error: 'invalid-path' }
 
   let target: string

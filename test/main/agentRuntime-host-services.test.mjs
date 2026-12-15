@@ -221,3 +221,39 @@ test('HostServices: terminal/release 与旧别名都能释放终端', async () =
   assert.equal(await services.handleRequest('terminal/release_terminal', { terminalId: 't2' }), null)
   assert.deepEqual(released, ['t1', 't2'])
 })
+
+test('HostServices: 连接 scope 透传到 fs / terminal 请求', async () => {
+  const seen = []
+  const services = new HostServices({
+    filesystem: {
+      readTextFile: async (params) => {
+        seen.push(['read', params])
+        return { content: '' }
+      },
+      writeTextFile: async (params) => {
+        seen.push(['write', params])
+      },
+    },
+    terminal: {
+      create: async (params) => {
+        seen.push(['terminal', params])
+        return { terminalId: 't1' }
+      },
+      output: () => ({ output: '', truncated: false }),
+      waitForExit: async () => ({ exitCode: 0, signal: null }),
+      kill: async () => {},
+      release: async () => {},
+    },
+  })
+  const scope = { projectId: 'pusvhe0', cwd: 'C:/repos/zzh/ai4s-frontend' }
+  await services.handleRequest('fs/read_text_file', { path: 'C:/repos/zzh/ai4s-frontend/a.txt', sessionId: 'unknown' }, scope)
+  await services.handleRequest('fs/write_text_file', { path: 'C:/repos/zzh/ai4s-frontend/a.txt', content: 'x', sessionId: 'unknown' }, scope)
+  await services.handleRequest('terminal/create', { command: 'pwd', sessionId: 'unknown' }, scope)
+  assert.equal(seen.length, 3)
+  assert.equal(seen[0][1].scope, scope)
+  assert.equal(seen[0][1].sessionId, 'unknown')
+  assert.equal(seen[1][1].scope, scope)
+  assert.equal(seen[1][1].sessionId, 'unknown')
+  assert.equal(seen[2][1].scope, scope)
+  assert.equal(seen[2][1].sessionId, 'unknown')
+})

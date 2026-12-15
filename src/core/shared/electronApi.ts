@@ -397,6 +397,11 @@ export interface AgentRuntimeElectronApi {
   cancelAgentRuntimeTurn: (ref: import('./agentRuntime/types').AgentSessionRef) => Promise<void>
   removeAgentRuntimeQueued: (ref: import('./agentRuntime/types').AgentSessionRef, operationId: string) => Promise<boolean>
   promoteAgentRuntimeQueued: (ref: import('./agentRuntime/types').AgentSessionRef, operationId: string) => Promise<boolean>
+  /** 拖拽排序：targetOperationId 为空即置顶；native 排队项传 runId。 */
+  reorderAgentRuntimeQueued: (ref: import('./agentRuntime/types').AgentSessionRef, operationId: string, targetOperationId: string | null) => Promise<boolean>
+  retryAgentRuntimeQueued: (ref: import('./agentRuntime/types').AgentSessionRef, operationId: string) => Promise<boolean>
+  /** 队列卡里的「插话」：把排队中的这条直接注入当前轮。 */
+  injectAgentRuntimeQueued: (ref: import('./agentRuntime/types').AgentSessionRef, operationId: string) => Promise<import('./agentRuntime/types').AgentPromptResult>
   listAgentRuntimeNativeQueue: (projectId: string) => Promise<import('./agentRuntime/runtimeApi').AgentNativeQueueItem[]>
   listAgentRuntimeNativeRuns: (projectId?: string) => Promise<import('./localAgent/types').LocalAgentRunSummary[]>
   undoAgentRuntimeNativeRun: (projectId: string, threadId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentUndoResult>
@@ -404,6 +409,8 @@ export interface AgentRuntimeElectronApi {
   getAgentRuntimeNativePromptStatus: (projectId: string, threadId: string) => Promise<import('./localAgent/types').LocalAgentThreadPromptStatus>
   getAgentRuntimeNativeRunContext: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentRunContextView>
   getAgentRuntimeNativeChangeDiff: (projectId: string, firstRunId: string, firstSeq: number, lastRunId: string, lastSeq: number) => Promise<import('./localAgent/types').LocalAgentChangeDiffResult>
+  listAgentRuntimeExternalChanges: (ref: import('./agentRuntime/types').AgentSessionRef) => Promise<import('./localAgent/types').LocalAgentRunChange[]>
+  getAgentRuntimeExternalChangeDiff: (ref: import('./agentRuntime/types').AgentSessionRef, filePath: string, kind: 'create' | 'overwrite' | 'delete') => Promise<import('./localAgent/types').LocalAgentChangeDiffResult>
   previewAgentRuntimeNativeCheckpoint: (projectId: string, runId: string) => Promise<import('./localAgent/types').LocalAgentCheckpointPreview>
   restoreAgentRuntimeNativeCheckpoint: (projectId: string, runId: string, paths: string[], removeUntracked: string[]) => Promise<import('./localAgent/types').LocalAgentCheckpointRestoreResult>
   listAgentRuntimeNativeCommandRules: (projectId: string) => Promise<{ rules: import('./localAgent/commandRules').LocalAgentCommandRule[]; file: string }>

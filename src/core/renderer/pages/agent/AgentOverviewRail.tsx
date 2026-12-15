@@ -1,5 +1,6 @@
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronRight, ExternalLink, FilePenLine, FilePlus2, ListChecks, RefreshCw } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { AgentSessionRef } from '../../../shared/agentRuntime/types'
 import type { LocalAgentRunDetail } from '../../../shared/localAgent/types'
 import type { RequirementSummary } from '../../../shared/types/requirement'
 import { Tooltip } from '../../components/ui/tooltip'
@@ -72,6 +73,8 @@ type AgentOverviewRailProps = {
   projectPath: string
   /** 当前会话的全部轮次；无会话传空数组。 */
   turns: LocalAgentRunDetail[]
+  /** ACP 等外部会话引用：审阅 diff 走 Host 备份推导。 */
+  externalSessionRef?: AgentSessionRef | null
   selectedThreadId: string | null
   modelId: string
   dispatchBlockedHint: string | null
@@ -83,7 +86,7 @@ type AgentOverviewRailProps = {
  * 右栏「概览」：需求 / 产出 / 审阅三段堆叠。
  * 每段独立折叠（记忆）、内容限高约栏高 1/3 并内部滚动；点条目仍整栏钻取详情。
  */
-export function AgentOverviewRail({ projectId, projectPath, turns, selectedThreadId, modelId, dispatchBlockedHint, onOpenThread, onOpenPage }: AgentOverviewRailProps) {
+export function AgentOverviewRail({ projectId, projectPath, turns, externalSessionRef = null, selectedThreadId, modelId, dispatchBlockedHint, onOpenThread, onOpenPage }: AgentOverviewRailProps) {
   const { t } = useI18n()
   const summaries = useAppStore((state) => state.requirementSummariesByProjectId[projectId] ?? EMPTY_SUMMARIES)
   const requirementListStatus = useAppStore((state) => state.requirementListStatusByProjectId[projectId] ?? 'idle')
@@ -196,7 +199,7 @@ export function AgentOverviewRail({ projectId, projectPath, turns, selectedThrea
 
   if (detail) {
     return detail.kind === 'review' ? (
-      <AgentReviewDetail projectId={projectId} projectPath={projectPath} changes={reviewChanges} selected={detail.change} onSelect={(change) => setDetail({ kind: 'review', change })} onOpenOriginal={openOriginal} onBack={() => setDetail(null)} />
+      <AgentReviewDetail projectId={projectId} projectPath={projectPath} changes={reviewChanges} selected={detail.change} externalSessionRef={externalSessionRef} onSelect={(change) => setDetail({ kind: 'review', change })} onOpenOriginal={openOriginal} onBack={() => setDetail(null)} />
     ) : (
       <AgentOutputDetail projectId={projectId} projectPath={projectPath} selected={detail.change} onBack={() => setDetail(null)} />
     )

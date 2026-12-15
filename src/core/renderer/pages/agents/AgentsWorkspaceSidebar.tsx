@@ -11,7 +11,7 @@ import { projectDisplayName } from '../../lib/projectDisplay'
 import { useAppStore } from '../../stores/appStore'
 import { agentThreadKey } from '../../lib/agentThreadKeys'
 import { AgentHistoryList } from '../agent/AgentHistoryList'
-import { countQueuedSessionsByThread } from '../agent/agentQueue'
+import { countQueuedSessionsByThread, countQueuedTurnsByThread } from '../agent/agentQueue'
 import { AgentStatusIndicator } from '../agent/AgentStatusIndicator'
 import { localAgentStatusLabelKey } from '../agent/agent.ui'
 import { AgentsSidebarSectionResizer } from './AgentsSidebarSectionResizer'
@@ -122,17 +122,20 @@ export function AgentsWorkspaceSidebar({
   // 排队条数：项目级 native 队列已加载时按 run 计（同一会话可排多条），否则按会话元信息兜底。
   const nativeQueueByProject = useAppStore((s) => s.agentRuntimeNativeQueue)
   const runtimeSessions = useAppStore((s) => s.agentRuntimeSessions)
-  const pendingMessages = useAppStore((s) => s.agentPendingMessages)
+  const snapshots = useAppStore((s) => s.agentRuntimeSnapshots)
   const queuedSessions = useMemo(() => countQueuedSessionsByThread(runtimeSessions), [runtimeSessions])
+  // 本窗口/其它窗口运行中再发、还停在统一调度器 queue.json 里的轮次——从已加载的会话快照读。
+  const queuedTurns = useMemo(() => countQueuedTurnsByThread(snapshots), [snapshots])
   /**
-   * 本会话的排队条数 = 主进程队列（需求派发 / 另一个窗口发起的排队 run）+ 本窗口待发送队列。
-   * 桌面在运行中再发消息走的是后者（输入卡上方那张队列卡），只算主进程队列就会「明明排了却看不到图标」。
+   * 本会话的排队条数 = 主进程 native 队列（需求派发 / 并发槽挡住的排队 run）
+   *   + 统一调度器里还没派发的排队轮次（输入卡上方那张队列卡的来源）。
+   * 两类互不重叠：前者已派发成 run 等槽位，后者还没派发。只算前者会「明明排了却看不到图标」。
    */
   const queuedCountOf = (thread: LocalAgentThreadSummary) => {
     const key = agentThreadKey(thread.projectId, thread.id)
     const loaded = nativeQueueByProject[thread.projectId]
     const native = loaded ? loaded.filter((item) => item.threadId === thread.id).length : (queuedSessions.get(key) ?? 0)
-    return native + (pendingMessages[key]?.length ?? 0)
+    return native + (queuedTurns.get(key) ?? 0)
   }
   const recentThreads = useMemo(() => [...threads].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40), [threads])
   // 「最近对话」区块高度可拖、可持久化；展开态与折叠轨浮层卡片共用同一条偏好记录，

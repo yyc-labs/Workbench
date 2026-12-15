@@ -145,6 +145,25 @@ test('sendPrompt: 空闲立即发送，完成后 turn completed', async () => {
   })
 })
 
+test('ACP prompt 返回 cancelled 但宿主未取消时重发一次，不产生空白 completed 轮次', async () => {
+  await withManager(async ({ manager, backend }) => {
+    const snapshot = await manager.createSession(backend)
+    const ref = snapshot.session.ref
+    await manager.sendPrompt(ref, { text: '继续', operationId: 'op-1' })
+
+    const first = await backend.nextPrompt()
+    first.resolve({ stopReason: 'cancelled' })
+    const second = await backend.nextPrompt()
+    assert.equal(backend.prompts.length, 2)
+    assert.equal(second.input.text, '继续')
+    second.resolve({ stopReason: 'end_turn' })
+
+    await waitFor(() => manager.getSnapshot(ref).session.turn.status === 'completed', 'completed turn')
+    const messages = manager.getSnapshot(ref).messages
+    assert.equal(messages.filter((message) => message.role === 'user').length, 1)
+  })
+})
+
 test('sendPrompt: 空闲首发直接派发，不先广播成 queued', async () => {
   await withManager(async ({ manager, backend, bus }) => {
     const snapshot = await manager.createSession(backend)

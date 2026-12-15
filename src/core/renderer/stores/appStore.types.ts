@@ -171,8 +171,13 @@ declare global {
   }
 }
 
-/** 输入框里等待发送的消息（运行中默认排队；可单条点「立即发送」注入当前 run）。 */
-export interface AgentPendingMessage {
+/**
+ * 演示会话的排队条目（只演不跑）。
+ *
+ * 真实消息的排队已经落在主进程：统一调度器的 Turn（queue.json）与 native 的排队 run
+ * （queued 快照），两个入口跨窗口、跨手机都看到同一份，所以这里不再有待发送消息模型。
+ */
+export interface AgentDemoQueueItem {
   id: string
   projectId: string
   threadId: string
@@ -183,16 +188,13 @@ export interface AgentPendingMessage {
   /** 浏览器标签 / 网页标注等上下文备注：只进模型提示。 */
   contextNotes?: import('../../shared/localAgent/types').LocalAgentContextNote[]
   createdAt: number
-  /** 自动派发失败的原因；非空时暂停自动重试，等用户处理。 */
-  error?: string
-  /** 演示会话的队列：只展示排队，不触发真实 run。 */
-  demo?: boolean
-  /** 「立即发送」已受理、等待消息真正进入对话流；期间保留在队列里显示加载中。 */
-  sending?: boolean
-  /** 发起注入的时间：只匹配此后的对话消息，避免同文重复消息误判。 */
-  sendingAt?: number
-  /** 「插话」受理后返回的消息 id；只用于运行期送达确认。 */
-  steerMessageId?: string
+}
+
+/** 本窗口提交排队项时留下的附件快照：主进程队列广播只带计数，卡片缩略图靠它补齐。 */
+export interface AgentQueuePreview {
+  attachments?: LocalAgentImageAttachment[]
+  files?: LocalAgentFileAttachment[]
+  contextNotes?: import('../../shared/localAgent/types').LocalAgentContextNote[]
 }
 
 /** 项目元信息一次性合并更新载荷（避免逐字段各发一次全量配置持久化）。 */
@@ -341,8 +343,13 @@ export interface AppState {
   localAgentCommandRules: LocalAgentCommandRule[]
   localAgentCommandRulesFile: string
   localAgentCommandRulesProjectId: string | null
-  /** 输入框待发送队列：key = `${projectId}:${threadId}`，每项是一条完整的新消息。 */
-  agentPendingMessages: Record<string, AgentPendingMessage[]>
+  /** 演示会话的排队条目（只演不跑）：key = `${projectId}:${threadId}`。 */
+  agentDemoQueue: Record<string, AgentDemoQueueItem[]>
+  /**
+   * 本窗口提交排队项时的附件快照：key = operationId。
+   * 主进程队列广播只带正文与附件计数（图片本体留在主进程待派发），缩略图靠这份补齐；条目离开队列即清。
+   */
+  agentQueuePreviews: Record<string, AgentQueuePreview>
   // ── Agent Runtime（统一会话模型） ──────────────────────────
   agentRuntimeAgents: AgentRuntimeAgentInfo[]
   agentRuntimeAgentsLoading: boolean
@@ -596,6 +603,12 @@ export interface AppState {
   cancelAgentRuntimeTurn: (ref: AgentSessionRef) => Promise<void>
   removeAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string) => Promise<boolean>
   promoteAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string) => Promise<boolean>
+  /** 拖拽排序：targetOperationId 为空即置顶。 */
+  reorderAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string, targetOperationId: string | null) => Promise<boolean>
+  /** 重试停在队列里的条目（派发前被拒 / 送达未知）。 */
+  retryAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string) => Promise<boolean>
+  /** 队列卡里的「插话」：把排队中的这条直接注入当前轮。 */
+  injectAgentRuntimeQueued: (ref: AgentSessionRef, operationId: string) => Promise<AgentPromptResult>
   loadAgentRuntimeNativeQueue: (projectId: string) => Promise<AgentNativeQueueItem[]>
   resolveAgentRuntimeUnknown: (ref: AgentSessionRef, operationId: string) => Promise<void>
   archiveAgentRuntimeSession: (ref: AgentSessionRef, archived: boolean) => Promise<{ ok: boolean; error?: string }>
@@ -613,15 +626,13 @@ export interface AppState {
   respondAgentRuntimeElicitation: (input: AgentRuntimeElicitationResponse) => Promise<void>
   loadAgentRuntimeDebug: (query?: AgentRuntimeDebugQuery) => Promise<void>
   applyAgentRuntimeBroadcast: (payload: AgentRuntimeBroadcast) => void
-  enqueueAgentPendingMessage: (message: AgentPendingMessage) => void
-  /** 放回队首（自动派发失败时恢复原顺序）。 */
-  prependAgentPendingMessage: (message: AgentPendingMessage) => void
-  /** 拖动排序：把 fromId 移到 toId 所在位置。 */
-  moveAgentPendingMessage: (key: string, fromId: string, toId: string) => void
-  removeAgentPendingMessage: (key: string, id: string) => void
-  /** 原子地取走队首：自动派发与手动操作共用，避免重复发送。 */
-  takeAgentPendingMessage: (key: string) => AgentPendingMessage | null
-  updateAgentPendingMessage: (key: string, id: string, patch: Partial<AgentPendingMessage>) => void
+  enqueueAgentDemoMessage: (message: AgentDemoQueueItem) => void
+  /** 拖动排序：把 fromId 移到 toId 所在位置（仅演示队列）。 */
+  moveAgentDemoMessage: (key: string, fromId: string, toId: string) => void
+  removeAgentDemoMessage: (key: string, id: string) => void
+  /** 记下本窗口排队项的附件，供队列卡显示缩略图；条目离开队列时清掉。 */
+  rememberAgentQueuePreview: (operationId: string, preview: AgentQueuePreview) => void
+  forgetAgentQueuePreview: (operationId: string) => void
   loadLocalAgentCommandRules: (projectId: string) => Promise<LocalAgentCommandRule[]>
   addLocalAgentCommandRules: (projectId: string, rules: LocalAgentCommandRule[]) => Promise<LocalAgentCommandRule[]>
   removeLocalAgentCommandRule: (projectId: string, pattern: string) => Promise<LocalAgentCommandRule[]>
