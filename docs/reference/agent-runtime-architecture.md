@@ -1266,3 +1266,4 @@ export interface SessionEventEnvelope {
 | v1.20 | 2026-12-15 | 模式全局一致：内置 ACP Agent 也写入 `userData/agent_servers.json`（`type: "builtin"`，`default_config_options.mode` 缺省 `auto`，command/args 以代码为准）；切换模式同时回写该文件与 `preferences.json`；`session/load` 重开旧对话、空闲回收后的断线重连都会重新套用全局模式，不再被 Agent 回报的 `ask` 覆盖 |
 | v1.21 | 2026-12-15 | Host 工具不再误启 WSL：fs / terminal / 备份恢复的允许根从「全部项目」收窄为当前会话所属项目 + 会话 cwd（会话不可识别时跳过休眠 WSL 项目），避免 `resolveContainedPath` 对 `\\wsl.localhost` 根做 realpath 冷启动发行版 |
 | v1.22 | 2026-12-15 | Host 请求作用域修复：ACP 的 fs / terminal 请求带上发起连接的 `projectId` 与会话 cwd 作为 scope，Adapter 侧透传到 HostServices / 文件 / 终端；会话不可识别时不再回落项目列表（避免多项目同名仓库把 Bash 落到别的项目），无 scope 无会话时返回空根直接拒绝 |
+| v1.23 | 2026-12-15 | ACP 提问能力实测与 MCP 兜底：实测 CodeBuddy 2.191.x 在 ACP 模式下不声明 elicitation、不发 elicitation/create（根因在上游，非 Workbench bug）；经内置 MCP 注入 ask_user 工具，走统一审批通道的 kind=question 复用 native 一题一题提问卡并阻塞等待回答。详见 `docs/reference/acp-codebuddy-question-capability.md` |

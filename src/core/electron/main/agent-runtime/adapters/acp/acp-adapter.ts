@@ -33,6 +33,7 @@ import { type AgentConnectionSnapshot, AgentConnectionStore, type ManagedConnect
 import { JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, JsonRpcError } from '../../connection/jsonrpc'
 import { AgentProcessManager, resolveWindowsLaunch } from '../../connection/process-manager'
 import { AcpLogStore } from '../../debug/acp-log-store'
+import type { AcpLogFileWriter } from '../../debug/acp-log-file'
 import type { HostRequestScope } from '../../host/scope'
 import type { AgentSessionManager, SessionBackend } from '../../sessions/session-manager'
 import { type AgentAdapterDescriptor, AgentUnsupportedError, buildConfigFingerprint, ProbeCache } from '../adapter'
@@ -85,6 +86,8 @@ export interface AcpAgentAdapterOptions {
   sessionConcurrency?: () => number
   idleTtlMs?: number
   now?: () => number
+  /** 可选 ACP 通信日志落盘（开关开启时由 Runtime 服务注入）；未注入则整条日志链路关闭。 */
+  acpLogWriter?: AcpLogFileWriter
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -490,7 +493,12 @@ export class AcpAgentAdapter {
   }
 
   private async open(key: AgentConnectionKey): Promise<AcpSessionBackend> {
-    const logStore = new AcpLogStore({ now: this.nowFn })
+    const logWriter = this.options.acpLogWriter
+    const logStore = new AcpLogStore({
+      now: this.nowFn,
+      // 开关关闭时 disabled 让 append 零开销；开启时只写文件、不进内存缓冲。
+      ...(logWriter ? { sink: (entry) => logWriter.append(entry, this.agentId) } : { disabled: true }),
+    })
     const connection = new AcpConnection({
       key,
       command: { command: this.descriptor.command, args: this.descriptor.args ?? [], env: this.descriptor.env },

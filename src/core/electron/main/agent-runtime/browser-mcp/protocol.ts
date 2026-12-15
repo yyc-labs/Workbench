@@ -4,7 +4,7 @@
  * 只暴露本机 Agent 已有的 browser_* 工具；工具执行由调用方注入，
  * 因此这里不 import electron / 浏览器服务，测试可以直接驱动。
  */
-import { LOCAL_AGENT_TOOL_SPECS } from '../../local-agent/tools/specs'
+import { LOCAL_AGENT_TOOL_SPEC_BY_NAME, LOCAL_AGENT_TOOL_SPECS } from '../../local-agent/tools/specs'
 
 export const BROWSER_MCP_SERVER_NAME = 'workbench-browser'
 export const BROWSER_MCP_SERVER_VERSION = '1.0.0'
@@ -31,8 +31,11 @@ export interface BrowserMcpToolOutcome {
 export type BrowserMcpToolCaller = (name: string, args: Record<string, unknown>) => Promise<BrowserMcpToolOutcome>
 
 export const BROWSER_MCP_TOOL_SPECS = LOCAL_AGENT_TOOL_SPECS.filter((spec) => spec.source === 'app' && spec.name.startsWith('browser_'))
+/** ask_user：让 ACP Agent 经 MCP 向用户提问，绕开部分 Agent 不发 elicitation/create 的限制。 */
+export const ASK_USER_TOOL_SPEC = LOCAL_AGENT_TOOL_SPEC_BY_NAME.get('ask_user')
 
-const BROWSER_MCP_TOOLS = BROWSER_MCP_TOOL_SPECS.map((spec) => ({ name: spec.name, description: spec.description, inputSchema: spec.parameters }))
+const MCP_TOOL_SPECS = ASK_USER_TOOL_SPEC ? [...BROWSER_MCP_TOOL_SPECS, ASK_USER_TOOL_SPEC] : BROWSER_MCP_TOOL_SPECS
+const MCP_TOOLS = MCP_TOOL_SPECS.map((spec) => ({ name: spec.name, description: spec.description, inputSchema: spec.parameters }))
 
 export interface McpDispatchResult {
   status: number
@@ -80,7 +83,7 @@ function toolResult(outcome: BrowserMcpToolOutcome): unknown {
 async function callToolResult(callTool: BrowserMcpToolCaller, params: Record<string, unknown> | null): Promise<unknown> {
   const name = typeof params?.name === 'string' ? params.name : ''
   const args = asRecord(params?.arguments) ?? {}
-  if (!BROWSER_MCP_TOOLS.some((tool) => tool.name === name)) {
+  if (!MCP_TOOL_SPECS.some((spec) => spec.name === name)) {
     return { content: [{ type: 'text', text: `Unknown tool: ${name || '(empty)'}` }], isError: true }
   }
   try {
@@ -91,7 +94,8 @@ async function callToolResult(callTool: BrowserMcpToolCaller, params: Record<str
   }
 }
 
-export function createMcpDispatcher(callTool: BrowserMcpToolCaller) {
+export function createMcpDispatcher(callTool: BrowserMcpToolCaller, browserEnabled: () => boolean = () => true) {
+  const listTools = () => MCP_TOOL_SPECS.filter((spec) => spec.name === 'ask_user' || browserEnabled()).map((spec) => ({ name: spec.name, description: spec.description, inputSchema: spec.parameters }))
   return {
     async dispatch(message: unknown): Promise<McpDispatchResult> {
       const record = asRecord(message)
@@ -106,7 +110,7 @@ export function createMcpDispatcher(callTool: BrowserMcpToolCaller) {
         case 'ping':
           return jsonRpcResult(id, {})
         case 'tools/list':
-          return jsonRpcResult(id, { tools: BROWSER_MCP_TOOLS })
+          return jsonRpcResult(id, { tools: listTools() })
         case 'tools/call':
           return jsonRpcResult(id, await callToolResult(callTool, params))
         default:

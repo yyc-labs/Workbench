@@ -7,6 +7,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AgentSessionRef } from '../../../../shared/agentRuntime/types'
 import { BROWSER_MCP_SERVER_NAME, type BrowserMcpToolCaller, type BrowserMcpToolOutcome, createMcpDispatcher } from './protocol'
 
 export interface BrowserMcpSessionContext {
@@ -14,6 +15,8 @@ export interface BrowserMcpSessionContext {
   projectPath: string
   /** 浏览器 tab 归属 scope：ACP 会话之间互不串 tab。 */
   scopeId: string
+  /** ask_user 用：发起调用的 ACP 会话；建会话前为 null，rebind 后解析为正式 ref。 */
+  sessionRef?: () => AgentSessionRef | null
 }
 
 /** ACP session/new / session/load 的 mcpServers 条目（http 形态）。 */
@@ -26,6 +29,7 @@ export interface BrowserMcpHttpServerEntry {
 
 export interface BrowserMcpServerDeps {
   callTool: (input: BrowserMcpSessionContext & { name: string; args: Record<string, unknown> }) => Promise<BrowserMcpToolOutcome>
+  /** browser_* 工具是否可用；ask_user 不受此开关约束，始终可用。 */
   isEnabled: () => boolean
 }
 
@@ -85,7 +89,7 @@ export function createBrowserMcpServer(deps: BrowserMcpServerDeps): BrowserMcpSe
   /** 每个请求按 token 绑定上下文，闭包里注入项目路径；并发请求之间不共享状态。 */
   const dispatcherFor = (context: BrowserMcpSessionContext): ReturnType<typeof createMcpDispatcher> => {
     const callTool: BrowserMcpToolCaller = (name, args) => deps.callTool({ ...context, name, args })
-    return createMcpDispatcher(callTool)
+    return createMcpDispatcher(callTool, deps.isEnabled)
   }
 
   let startPromise: Promise<string> | null = null
@@ -166,7 +170,6 @@ export function createBrowserMcpServer(deps: BrowserMcpServerDeps): BrowserMcpSe
 
   return {
     async issue(context) {
-      if (!deps.isEnabled()) return null
       const url = await ensureStarted()
       const token = randomUUID()
       // 会话数有界：超出后淘汰最早签发的 token（Agent 侧已断开的会话不会再调用）。

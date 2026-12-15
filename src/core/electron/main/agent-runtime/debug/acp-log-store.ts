@@ -43,6 +43,10 @@ export interface AcpLogStoreOptions {
   maxEntries?: number
   maxBytes?: number
   now?: () => number
+  /** 可选落盘 sink：提供时 append 只写 sink，不再进内存缓冲（生产形态）。 */
+  sink?: (entry: AcpLogEntry) => void
+  /** 关闭态：append 立即返回，不脱敏、不缓冲、不落盘（默认生产零开销）。 */
+  disabled?: boolean
 }
 
 const MAX_ENTRIES = 2000
@@ -81,6 +85,8 @@ export class AcpLogStore {
   private readonly maxEntries: number
   private readonly maxBytes: number
   private readonly now: () => number
+  private readonly sink: ((entry: AcpLogEntry) => void) | null
+  private readonly disabled: boolean
   private readonly entries: AcpLogEntry[] = []
   private totalBytes = 0
   private nextSeq = 1
@@ -89,9 +95,15 @@ export class AcpLogStore {
     this.maxEntries = Math.max(1, Math.floor(options.maxEntries ?? MAX_ENTRIES))
     this.maxBytes = Math.max(1024, Math.floor(options.maxBytes ?? MAX_BYTES))
     this.now = options.now ?? (() => Date.now())
+    this.sink = options.sink ?? null
+    this.disabled = options.disabled === true
   }
 
   append(input: AcpLogInput): AcpLogEntry {
+    if (this.disabled) {
+      // 生产默认态：连脱敏都不做，只维持序号单调，开销降到最低。
+      return { ...input, seq: this.nextSeq++, at: this.now(), payloadText: '', payloadBytes: 0, redacted: false }
+    }
     const { value, redacted } = redactAcpLogPayload(input.payload, input.method)
     const payloadText =
       typeof value === 'string'
@@ -112,6 +124,15 @@ export class AcpLogStore {
       redacted,
     }
     this.nextSeq += 1
+    if (this.sink) {
+      try {
+        this.sink(entry)
+      } catch {
+        /* sink 失败不影响通信 */
+      }
+      // 落盘形态不进内存缓冲：省内存，也避免重复保留同一份数据。
+      return entry
+    }
     this.entries.push(entry)
     this.totalBytes += entry.payloadBytes
     this.evict()

@@ -2081,6 +2081,8 @@ export interface AppConfig {
   localAgent?: LocalAgentConfig
   /** External ACP agent runtime parameters. */
   agentRuntime?: {
+    /** ACP 通信日志（JSONL，便于解析）：默认关闭，开启后写 <userData>/agent-runtime/acp-trace.jsonl。 */
+    acpTraceLog?: boolean
     /** 每个 ACP 连接同时运行的会话数（1–12，默认 4）。 */
     acpConcurrency?: number
     /** 用户自定义 ACP Agent（追加在内置 Qoder CN / CodeBuddy 之后）。 */

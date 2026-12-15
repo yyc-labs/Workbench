@@ -175,7 +175,8 @@ function applyEvent(state: AgentThreadSnapshot, event: AgentRuntimeEvent): Agent
     case 'error': {
       const messageId = `system:error:${event.errorCode}:${event.operationId ?? ''}`
       if (state.messages.some((message) => message.id === messageId)) return state
-      return { ...state, messages: [...state.messages, { id: messageId, role: 'system', content: event.errorCode, at: Date.now() }] }
+      // 有完整原文就展示原文（如 ACP 返回的 429 限流说明），否则退回 errorCode。
+      return { ...state, messages: [...state.messages, { id: messageId, role: 'system', content: event.text || event.errorCode, at: Date.now() }] }
     }
     default:
       return state

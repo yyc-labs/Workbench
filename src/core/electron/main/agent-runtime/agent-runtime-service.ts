@@ -57,6 +57,9 @@ import { NativeAgentAdapter, type NativeAgentSource } from './adapters/native/na
 import { TranscriptAgentAdapter, type TranscriptSource } from './adapters/transcript/transcript-adapter'
 import { HostBackupStore } from './backup/host-backup-store'
 import { collectExternalSessionChanges, computeExternalChangeDiff } from './external-changes'
+import { formatAskUserDecision, parseAskUserQuestions } from './browser-mcp/ask-user'
+import { AcpLogFileWriter } from './debug/acp-log-file'
+import type { ApprovalDecision, ApprovalQuestion } from '../../../shared/approval/types'
 import type { BrowserMcpHttpServerEntry, BrowserMcpServer } from './browser-mcp/server'
 import { restoreHostBackup } from './backup/restore-host-backup'
 import type { AcpTransport } from './connection/acp/acp-connection'
@@ -125,6 +128,8 @@ export interface AgentRuntimeServiceOptions {
   approvals?: {
     permission?: (request: AgentPermissionRequest) => Promise<HostPermissionDecision | null>
     host?: (input: AgentRuntimeHostApprovalInput) => Promise<boolean>
+    /** ask_user：经统一审批通道弹出一题一题的提问卡（与 native agent 同款 UI）。 */
+    question?: (input: { sessionRef: AgentSessionRef; questions: ApprovalQuestion[] }) => Promise<ApprovalDecision | null>
     /** 取消 / 关闭 / 断线：作废该会话的挂起审批（由统一审批通道实现）。 */
     discardSession?: (sessionRef: AgentSessionRef) => void
   }
@@ -152,6 +157,8 @@ export interface AgentRuntimeServiceOptions {
   acpTransportFactory?: (descriptor: AgentAdapterDescriptor, key: AgentConnectionKey) => AcpTransport
   /** ACP 每连接并发会话数；缺省 1，接线后由设置实时读取。 */
   acpSessionConcurrency?: () => number
+  /** ACP 通信日志落盘路径；不传即关闭（默认），整条日志链路零开销。 */
+  acpLogFilePath?: string
 }
 
 interface PendingElicitation {
@@ -180,6 +187,8 @@ export class AgentRuntimeService {
   /** terminal pid → 启动目标：WSL / POSIX 进程组回收时按 pid 找回 distro 与 token（G8）。 */
   private readonly terminalLaunches = new Map<number, { target: TerminalShellTarget; token?: string }>()
   private readonly acpAdapters = new Map<string, AcpAgentAdapter>()
+  /** 可选 ACP 通信日志落盘器；未开启为 null，adapter 侧日志链路整体禁用。 */
+  private readonly acpLogWriter: AcpLogFileWriter | null
   private readonly nativeAdapter: NativeAgentAdapter | null
   private readonly transcriptAdapter: TranscriptAgentAdapter | null
   private readonly pendingElicitations = new Map<string, PendingElicitation>()
@@ -195,6 +204,8 @@ export class AgentRuntimeService {
   private readonly pendingBroadcasts = new Map<string, { timer: ReturnType<typeof setTimeout> | null; meta?: AgentSessionMeta; snapshot?: AgentThreadSnapshot }>()
   /** 浏览器 MCP 注入配置：按会话缓存，session/load 与断线重连复用同一个 token。 */
   private readonly browserMcpEntries = new Map<string, BrowserMcpHttpServerEntry>()
+  /** ask_user：每个 MCP token 对应的会话 ref holder；建会话前 ref 为 null，rebind 时填充。 */
+  private readonly askUserSessions = new Map<string, { ref: AgentSessionRef | null }>()
 
   constructor(options: AgentRuntimeServiceOptions) {
     this.options = options
@@ -321,6 +332,11 @@ export class AgentRuntimeService {
       pidDir: options.pidDir ?? join(options.eventsRootDir, '..', 'processes'),
     })
     this.processManager = processManager
+    this.acpLogWriter = options.acpLogFilePath ? new AcpLogFileWriter(options.acpLogFilePath) : null
+    if (this.acpLogWriter) {
+      // 开启即落一条启动记录：文件立刻可见，用户能确认开关真的生效，不必等首次通信。
+      this.acpLogWriter.append({ seq: 0, at: this.now(), direction: 'incoming', kind: 'notification', method: 'trace:started', payload: 'ACP trace logging enabled', payloadText: 'ACP trace logging enabled', payloadBytes: 0, redacted: false }, 'system')
+    }
     this.syncAcpAdapters()
     this.ready = this.restoreRuntime()
   }
@@ -343,6 +359,7 @@ export class AgentRuntimeService {
       capabilityPolicy: policy ? normalizeCapabilities(policy, conservativeCapabilities('acp')) : undefined,
       ...(options.acpSessionConcurrency ? { sessionConcurrency: options.acpSessionConcurrency } : {}),
       ...(options.acpTransportFactory ? { transportFactory: (key: AgentConnectionKey) => options.acpTransportFactory!(descriptor, key) } : {}),
+      ...(this.acpLogWriter ? { acpLogWriter: this.acpLogWriter } : {}),
       host: {
         handleRequest: (method, params, scope) => this.hostServices.handleRequest(method, params, scope),
         requestPermission: (request) => this.hostServices.requestPermission(request),
@@ -704,9 +721,11 @@ export class AgentRuntimeService {
     const projectPath = this.options.getProjectPath(projectId)
     if (!projectPath) return null
     // 会话 key 含 NUL 分隔符，不能直接进 tab scope（会被下载目录等路径拼接用到）。
-    const entry = await bridge.issue({ projectId, projectPath, scopeId: `acp-${sha256Hex(key).slice(0, 24)}` })
+    const holder: { ref: AgentSessionRef | null } = { ref: null }
+    const entry = await bridge.issue({ projectId, projectPath, scopeId: `acp-${sha256Hex(key).slice(0, 24)}`, sessionRef: () => holder.ref })
     if (!entry) return null
     this.cacheBrowserMcpEntry(key, entry)
+    this.askUserSessions.set(key, holder)
     return [entry]
   }
 
@@ -719,11 +738,17 @@ export class AgentRuntimeService {
     this.browserMcpEntries.set(key, entry)
   }
 
-  private rebindBrowserMcpEntry(from: string, to: string): void {
+  private rebindBrowserMcpEntry(from: string, to: string, sessionRef?: AgentSessionRef): void {
     const entry = this.browserMcpEntries.get(from)
     if (!entry) return
     this.browserMcpEntries.delete(from)
     this.cacheBrowserMcpEntry(to, entry)
+    const holder = this.askUserSessions.get(from)
+    if (holder) {
+      this.askUserSessions.delete(from)
+      holder.ref = sessionRef ?? null
+      this.askUserSessions.set(to, holder)
+    }
   }
 
   /**
@@ -762,7 +787,7 @@ export class AgentRuntimeService {
     const pendingKey = `pending:${randomUUID()}`
     const mcpServers = await this.browserMcpServersFor(pendingKey, input.projectId, backend.capabilities)
     const snapshot = await this.manager.createSession(backend, { title: input.title, cwd, ...(input.additionalDirectories?.length ? { additionalDirectories: input.additionalDirectories } : {}), ...(input.modelId ? { modelId: input.modelId } : {}), ...(mcpServers ? { mcpServers } : {}) }, input.title)
-    this.rebindBrowserMcpEntry(pendingKey, sessionRefKey(snapshot.session.ref))
+    this.rebindBrowserMcpEntry(pendingKey, sessionRefKey(snapshot.session.ref), snapshot.session.ref)
     // 新会话沿用该 Agent 上次选择的模式/模型；不在当前清单里就保持 Agent 默认。
     await this.applyPreferredMode(snapshot.session.ref, snapshot.session)
     await this.applyPreferredModel(snapshot.session.ref, this.manager.getSnapshot(snapshot.session.ref)?.session ?? snapshot.session)
@@ -1309,6 +1334,20 @@ export class AgentRuntimeService {
     return new Promise<ElicitationResponse>((resolve, reject) => {
       this.pendingElicitations.set(request.requestId, { request, resolve, reject })
     })
+  }
+
+  /**
+   * ACP Agent 经 MCP 调用 ask_user：转成 elicitation 表单投递到会话 UI，阻塞等用户回答。
+   * 返回 MCP 工具结果（文本 + isError），调用方据此回传 Agent。
+   */
+  async askUserViaMcp(sessionRef: AgentSessionRef | null, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+    if (!sessionRef) return { text: 'No active agent session to ask the user in.', isError: true }
+    const questions = parseAskUserQuestions(args)
+    if (!questions.length) return { text: 'ask_user requires questions with at least 2 options each.', isError: true }
+    const ask = this.options.approvals?.question
+    if (!ask) return { text: 'ask_user is not available in this runtime.', isError: true }
+    const decision = await ask({ sessionRef, questions })
+    return formatAskUserDecision(questions, decision)
   }
 
   /** Host Terminal 启动：按会话/项目环境走 WSL bash 或 Windows Git Bash，命令统一按 shell 命令行执行。 */

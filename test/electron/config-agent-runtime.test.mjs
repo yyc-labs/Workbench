@@ -56,3 +56,16 @@ test('updateConfig merges agentRuntime partials instead of resetting concurrency
     ['y'],
   )
 })
+
+test('agentRuntime 保留 ACP 通信日志开关：默认关闭，局部更新沿用，显式 false 关闭', () => {
+  const on = configModule.normalizeAgentRuntimeConfig({ acpTraceLog: true, acpConcurrency: 4 })
+  assert.equal(on.acpTraceLog, true)
+  // 局部更新没带该字段时沿用当前值（保存自定义 Agent 不会把开关关掉）。
+  const kept = configModule.normalizeAgentRuntimeConfig({ acpConcurrency: 6 }, on)
+  assert.equal(kept.acpTraceLog, true)
+  // 显式 false 关闭：不输出该字段，等价于默认关闭。
+  const off = configModule.normalizeAgentRuntimeConfig({ acpTraceLog: false }, on)
+  assert.equal(off.acpTraceLog, undefined)
+  // 完全没带时默认关闭。
+  assert.equal(configModule.normalizeAgentRuntimeConfig({ acpConcurrency: 4 }).acpTraceLog, undefined)
+})

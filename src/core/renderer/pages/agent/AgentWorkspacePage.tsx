@@ -1826,7 +1826,8 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
               </div>
               {/* 外部 Agent 的排队项与本机共用同一张队列卡：正文、撤回、排序都在主进程那份真相里。 */}
               {pendingQueueNode ? <div className="mx-auto w-full max-w-[840px] pb-2">{pendingQueueNode}</div> : null}
-              {renderComposer(conversationPinnedToBottom ?? undefined)}
+              {/* 提问卡（含 ACP MCP ask_user）出现时只隐藏输入框，把纵向空间留给问题与对话；审批/浏览器/排队仍可见。 */}
+              {externalApproval?.kind === 'question' ? null : renderComposer(conversationPinnedToBottom ?? undefined)}
             </div>
           </>
         ) : activeThread && mergedDetail && latestTurn ? (

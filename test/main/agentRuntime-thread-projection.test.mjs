@@ -135,10 +135,14 @@ test('会话不匹配的事件被忽略；error 事件只追加一次', () => {
   const other = reduceThread(thread, envelope({ type: 'mode', mode: 'plan' }, { ...ref, sessionId: 'other' }))
   assert.equal(other, thread)
 
-  const error = envelope({ type: 'error', errorCode: 'crash', operationId: 'op-1' })
+  const error = envelope({ type: 'error', errorCode: '429', operationId: 'op-1', text: '429 您的使用量已超出频率限制，将在 10:10:59 重置' })
   const once = reduceThread(thread, error)
   const twice = reduceThread(once, error)
   assert.equal(twice.messages.length, 1)
+  // 带完整原文时展示原文（如 ACP Agent 的 429 限流说明），不再是光秃秃的 errorCode。
+  assert.equal(twice.messages[0].content, '429 您的使用量已超出频率限制，将在 10:10:59 重置')
+  const codeOnly = reduceThread(thread, envelope({ type: 'error', errorCode: 'crash', operationId: 'op-2' }))
+  assert.equal(codeOnly.messages[0].content, 'crash')
 })
 
 test('replayThread: 批量重建与逐个归约结果一致', () => {

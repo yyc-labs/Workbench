@@ -29,7 +29,9 @@ function statusOf(meta: AgentSessionMeta): LocalAgentRunStatus {
 }
 
 function runtimeErrorOf(meta: AgentSessionMeta): string | null {
-  return meta.turn.status === 'failed' ? meta.turn.errorCode : null
+  if (meta.turn.status !== 'failed') return null
+  // 完整原文优先：errorCode 只够分类，原文才能讲清 ACP Agent 为什么没发出消息。
+  return meta.turn.errorText || meta.turn.errorCode
 }
 
 /** 非本机来源的线程摘要：字段口径与本机摘要一致，模型/计数留空。 */

@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ACP 通信日志查看器</title>
+<style>
+  :root {
+    --bg: #0b0e14; --panel: #151a23; --panel2: #1b2230; --border: #263041;
+    --fg: #c9d1d9; --muted: #7d8590; --blue: #58a6ff; --green: #3fb950;
+    --yellow: #d29922; --red: #f85149; --accent: #1f6feb;
+    --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .app { max-width: 1500px; margin: 0 auto; padding: 18px 20px 40px; }
+  header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: .3px; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .spacer { flex: 1; }
+  button, .btn { background: var(--panel2); color: var(--fg); border: 1px solid var(--border); border-radius: 7px; padding: 7px 12px; font-size: 12px; cursor: pointer; transition: .15s; }
+  button:hover, .btn:hover { border-color: var(--accent); color: #fff; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn input { display: none; }
+  .drop { border: 1px dashed var(--border); border-radius: 10px; padding: 26px; text-align: center; color: var(--muted); margin-bottom: 14px; transition: .15s; }
+  .drop.over { border-color: var(--accent); background: rgba(31,111,235,.08); color: var(--fg); }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px,1fr)); gap: 10px; margin-bottom: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 9px; padding: 11px 13px; }
+  .card .k { color: var(--muted); font-size: 11px; }
+  .card .v { font-size: 20px; font-weight: 600; margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .card.err .v { color: var(--red); }
+  .card.ok .v { color: var(--green); }
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; padding: 10px; margin-bottom: 12px; }
+  .filters input[type=text], .filters select { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-size: 12px; }
+  .filters input[type=text] { min-width: 220px; }
+  .filters label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); cursor: pointer; }
+  .tabs { display: flex; gap: 4px; }
+  .tabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  main { display: grid; grid-template-columns: minmax(0,1fr) 400px; gap: 12px; }
+  .list { background: var(--panel); border: 1px solid var(--border); border-radius: 9px; overflow: auto; max-height: calc(100vh - 300px); min-height: 300px; }
+  .row { padding: 9px 12px; border-bottom: 1px solid rgba(38,48,65,.6); border-left: 3px solid transparent; cursor: pointer; }
+  .row:hover { background: var(--panel2); }
+  .row.sel { background: rgba(31,111,235,.14); border-left-color: var(--accent); }
+  .row.outgoing { border-left-color: rgba(88,166,255,.45); }
+  .row.incoming { border-left-color: rgba(63,185,80,.45); }
+  .row.stderr { border-left-color: rgba(210,153,34,.5); }
+  .row.err, .row.error { border-left-color: var(--red); background: rgba(248,81,73,.07); }
+  .row-top { display: flex; align-items: center; gap: 8px; }
+  .row-top .t { color: var(--muted); font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .dir { font-size: 10px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--border); color: var(--muted); }
+  .dir.outgoing { color: var(--blue); border-color: rgba(88,166,255,.4); }
+  .dir.incoming { color: var(--green); border-color: rgba(63,185,80,.4); }
+  .dir.stderr { color: var(--yellow); border-color: rgba(210,153,34,.4); }
+  .m { font-family: var(--mono); font-size: 12px; color: #fff; }
+  .agent { margin-left: auto; color: var(--muted); font-size: 11px; }
+  .s { color: var(--muted); font-family: var(--mono); font-size: 11px; margin-top: 4px; word-break: break-all; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .detail { background: var(--panel); border: 1px solid var(--border); border-radius: 9px; padding: 14px; overflow: auto; max-height: calc(100vh - 300px); min-height: 300px; }
+  .detail h3 { margin: 0 0 10px; font-size: 14px; word-break: break-all; }
+  .meta { display: grid; grid-template-columns: 90px 1fr; gap: 4px 8px; font-size: 12px; margin-bottom: 12px; }
+  .meta .k { color: var(--muted); }
+  .meta .v { word-break: break-all; font-family: var(--mono); }
+  pre { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 11px; font-family: var(--mono); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; color: #b7c5d6; margin: 0; }
+  .hint { color: var(--muted); text-align: center; padding: 40px 10px; }
+  .more { text-align: center; color: var(--muted); padding: 10px; font-size: 12px; }
+  .chain { background: var(--panel2); border: 1px solid var(--border); border-radius: 9px; padding: 12px 14px; margin-bottom: 10px; }
+  .chain-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .chain-head .tag { background: rgba(88,166,255,.15); color: var(--blue); font-size: 11px; padding: 2px 8px; border-radius: 10px; }
+  .chain-head .dur { color: var(--muted); font-size: 11px; margin-left: auto; }
+  .steps { border-left: 2px solid var(--border); margin-left: 6px; padding-left: 14px; }
+  .step { position: relative; padding: 4px 0; font-size: 12px; }
+  .step::before { content: ""; position: absolute; left: -20px; top: 11px; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .step.outgoing::before { background: var(--blue); }
+  .step.incoming::before { background: var(--green); }
+  .step.err::before { background: var(--red); }
+  .step .st { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+  .step .sm { font-family: var(--mono); }
+  .step.err .sm { color: var(--red); }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: flex; align-items: center; justify-content: center; z-index: 10; }
+  .modal[hidden] { display: none; }
+  .modal-box { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px; width: min(700px, 92vw); }
+  .modal-box h2 { margin: 0 0 10px; font-size: 15px; }
+  .modal-box textarea { width: 100%; height: 260px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 7px; padding: 10px; font-family: var(--mono); font-size: 11px; resize: vertical; }
+  .modal-box .bar { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } .list, .detail { max-height: 50vh; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>ACP 通信日志查看器</h1>
+    <span class="sub">JSONL · 本地解析 · 不上传</span>
+    <span class="spacer"></span>
+    <label class="btn">选择日志<input type="file" id="file" accept=".jsonl,.log,.txt"></label>
+    <button id="pasteBtn">粘贴文本</button>
+    <button id="demoBtn">示例数据</button>
+  </header>
+
+  <div class="drop" id="drop">把 acp-trace.jsonl 拖到这里，或点上方「选择日志」</div>
+
+  <section class="stats" id="stats" hidden></section>
+
+  <section class="filters" id="filters" hidden>
+    <input type="text" id="q" placeholder="搜索 method / payload / agentId…">
+    <select id="agent"><option value="">全部 Agent</option></select>
+    <select id="direction"><option value="">全部方向</option><option>outgoing</option><option>incoming</option><option>stderr</option></select>
+    <select id="kind"><option value="">全部类型</option><option>request</option><option>response</option><option>notification</option><option>error</option><option>stderr</option></select>
+    <label><input type="checkbox" id="onlyError"> 只看错误</label>
+    <span class="spacer"></span>
+    <div class="tabs">
+      <button id="tabTimeline" class="active">时间线</button>
+      <button id="tabChains">链路</button>
+    </div>
+    <button id="exportBtn">导出筛选结果</button>
+  </section>
+
+  <main id="main" hidden>
+    <div class="list" id="list"></div>
+    <aside class="detail" id="detail"><div class="hint">选择一条日志查看详情</div></aside>
+  </main>
+</div>
+
+<div class="modal" id="pasteModal" hidden>
+  <div class="modal-box">
+    <h2>粘贴 JSONL 日志文本</h2>
+    <textarea id="pasteText" placeholder="每行一条 JSON…"></textarea>
+    <div class="bar">
+      <button id="pasteCancel">取消</button>
+      <button class="primary" id="pasteOk">解析</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  let all = [], shown = [], view = 'timeline', selected = -1;
+  const LIMIT = 500;
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function fmt(ts) {
+    if (!ts) return '-';
+    const d = new Date(ts);
+    return d.toLocaleTimeString('zh-CN', { hour12: false }) + '.' + String(Math.floor(ts % 1000)).padStart(3, '0');
+  }
+  function isError(e) {
+    return e.kind === 'error' || /429|quota|限流|频率限制|超出.*限制/i.test(e.payload || '');
+  }
+  function summary(payload) {
+    let s = payload || '';
+    try { s = JSON.stringify(JSON.parse(s)); } catch (_) {}
+    return s.length > 180 ? s.slice(0, 180) + '…' : s;
+  }
+  function parse(text) {
+    const out = [];
+    for (const line of String(text).split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t) continue;
+      try {
+        const obj = JSON.parse(t);
+        if (obj && typeof obj === 'object') out.push(obj);
+      } catch (_) { /* 跳过坏行 */ }
+    }
+    return out;
+  }
+
+  function load(text) {
+    all = parse(text);
+    if (!all.length) { alert('没解析到有效日志（需要每行一个 JSON 对象）'); return; }
+    all.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    $('#drop').hidden = true;
+    $('#stats').hidden = false;
+    $('#filters').hidden = false;
+    $('#main').hidden = false;
+    fillAgents();
+    renderStats();
+    apply();
+  }
+
+  function fillAgents() {
+    const set = new Set(all.map((e) => e.agentId).filter(Boolean));
+    const sel = $('#agent');
+    sel.innerHTML = '<option value="">全部 Agent</option>' + [...set].map((a) => `<option>${esc(a)}</option>`).join('');
+  }
+
+  function renderStats() {
+    const errors = all.filter(isError).length;
+    const dirs = all.reduce((m, e) => { m[e.direction || '-'] = (m[e.direction || '-'] || 0) + 1; return m; }, {});
+    const first = all[0].ts, last = all[all.length - 1].ts;
+    const span = first && last ? Math.round((last - first) / 1000) + 's' : '-';
+    const cards = [
+      ['总条数', all.length, ''],
+      ['发出 outgoing', dirs.outgoing || 0, 'ok'],
+      ['接收 incoming', dirs.incoming || 0, ''],
+      ['stderr', dirs.stderr || 0, ''],
+      ['错误 / 限流', errors, 'err'],
+      ['时间跨度', span, ''],
+      ['Agent 数', new Set(all.map((e) => e.agentId).filter(Boolean)).size, ''],
+    ];
+    $('#stats').innerHTML = cards.map(([k, v, c]) => `<div class="card ${c}"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('');
+  }
+
+  function apply() {
+    const q = $('#q').value.trim().toLowerCase();
+    const agent = $('#agent').value, dir = $('#direction').value, kind = $('#kind').value;
+    const onlyErr = $('#onlyError').checked;
+    shown = all.filter((e) => {
+      if (agent && e.agentId !== agent) return false;
+      if (dir && e.direction !== dir) return false;
+      if (kind && e.kind !== kind) return false;
+      if (onlyErr && !isError(e)) return false;
+      if (q && !(String(e.method || '') + ' ' + String(e.payload || '') + ' ' + String(e.agentId || '')).toLowerCase().includes(q)) return false;
+      return true;
+    });
+    selected = -1;
+    render();
+  }
+
+  function render() {
+    if (view === 'timeline') renderTimeline(); else renderChains();
+  }
+
+  function renderTimeline() {
+    const list = $('#list');
+    const items = shown.slice(0, LIMIT);
+    if (!items.length) { list.innerHTML = '<div class="hint">没有匹配的日志</div>'; return; }
+    list.innerHTML = items.map((e, i) => {
+      const cls = isError(e) ? 'err' : (e.direction || '');
+      return `<div class="row ${cls}" data-i="${i}">
+        <div class="row-top">
+          <span class="t">${fmt(e.ts)}</span>
+          <span class="dir ${esc(e.direction || '')}">${esc(e.direction || '-')}</span>
+          <span class="m">${esc(e.method || e.kind || '')}</span>
+          <span class="agent">${esc(e.agentId || '')}</span>
+        </div>
+        <div class="s">${esc(summary(e.payload))}</div>
+      </div>`;
+    }).join('') + (shown.length > LIMIT ? `<div class="more">仅显示前 ${LIMIT} 条（共 ${shown.length} 条），请用筛选缩小范围</div>` : '');
+    list.querySelectorAll('.row').forEach((el) => {
+      el.addEventListener('click', () => {
+        list.querySelectorAll('.row').forEach((r) => r.classList.remove('sel'));
+        el.classList.add('sel');
+        selected = shown.indexOf(items[+el.dataset.i]);
+        showDetail(items[+el.dataset.i]);
+      });
+    });
+  }
+
+  function renderChains() {
+    const list = $('#list');
+    const prompts = shown.filter((e) => e.method === 'session/prompt' && e.direction === 'outgoing').slice(0, LIMIT);
+    if (!prompts.length) { list.innerHTML = '<div class="hint">没有 session/prompt 请求（可切回时间线看全部）</div>'; return; }
+    list.innerHTML = prompts.map((p, i) => {
+      const t0 = p.ts || 0;
+      const events = shown.filter((e) => e !== p && (e.ts || 0) >= t0 && (e.ts || 0) <= t0 + 60000).slice(0, 40);
+      const end = events.length ? events[events.length - 1].ts : t0;
+      const dur = end && t0 ? ((end - t0) / 1000).toFixed(1) + 's' : '-';
+      const steps = events.map((e) => {
+        const cls = isError(e) ? 'err' : (e.direction || '');
+        return `<div class="step ${cls}"><span class="st">${fmt(e.ts)}</span> <span class="sm">${esc(e.method || e.kind || '')}</span> — ${esc(summary(e.payload).slice(0, 90))}</div>`;
+      }).join('');
+      return `<div class="chain" data-i="${i}">
+        <div class="chain-head"><span class="tag">session/prompt</span><span class="m">${esc(p.agentId || '')}</span><span class="dur">${fmt(p.ts)} · ${dur}</span></div>
+        <div class="steps"><div class="step outgoing"><span class="st">${fmt(p.ts)}</span> <span class="sm">发起提问</span></div>${steps || '<div class="step">60s 内无后续事件</div>'}</div>
+      </div>`;
+    }).join('');
+    list.querySelectorAll('.chain').forEach((el) => {
+      el.addEventListener('click', () => {
+        const p = prompts[+el.dataset.i];
+        selected = shown.indexOf(p);
+        showDetail(p);
+      });
+    });
+  }
+
+  function showDetail(e) {
+    let pretty = e.payload == null ? '' : String(e.payload);
+    try { pretty = JSON.stringify(JSON.parse(pretty), null, 2); } catch (_) {}
+    const meta = [
+      ['时间', (e.iso || (e.ts ? new Date(e.ts).toISOString() : '-'))],
+      ['Agent', e.agentId || '-'],
+      ['方向 / 类型', (e.direction || '-') + ' / ' + (e.kind || '-')],
+      ['method', e.method || '-'],
+      ['requestId', e.requestId == null ? '-' : e.requestId],
+      ['errorCode', e.errorCode == null ? '-' : e.errorCode],
+      ['durationMs', e.durationMs == null ? '-' : e.durationMs],
+      ['seq', e.seq == null ? '-' : e.seq],
+      ['脱敏', e.redacted ? '是' : '否'],
+    ];
+    $('#detail').innerHTML = '<h3>' + esc(e.method || e.kind || '日志详情') + '</h3>' +
+      '<div class="meta">' + meta.map(([k, v]) => `<span class="k">${esc(k)}</span><span class="v">${esc(v)}</span>`).join('') + '</div>' +
+      '<pre>' + esc(pretty) + '</pre>';
+  }
+
+  function readFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => load(reader.result);
+    reader.onerror = () => alert('读取文件失败');
+    reader.readAsText(file, 'utf-8');
+  }
+
+  $('#file').addEventListener('change', (e) => readFile(e.target.files[0]));
+  const drop = $('#drop');
+  document.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  document.addEventListener('dragleave', () => drop.classList.remove('over'));
+  document.addEventListener('drop', (e) => {
+    e.preventDefault(); drop.classList.remove('over');
+    if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]);
+  });
+
+  $('#q').addEventListener('input', apply);
+  ['agent', 'direction', 'kind'].forEach((id) => $('#' + id).addEventListener('change', apply));
+  $('#onlyError').addEventListener('change', apply);
+  $('#tabTimeline').addEventListener('click', () => { view = 'timeline'; $('#tabTimeline').classList.add('active'); $('#tabChains').classList.remove('active'); render(); });
+  $('#tabChains').addEventListener('click', () => { view = 'chains'; $('#tabChains').classList.add('active'); $('#tabTimeline').classList.remove('active'); render(); });
+
+  $('#exportBtn').addEventListener('click', () => {
+    if (!shown.length) return;
+    const blob = new Blob(shown.map((e) => JSON.stringify(e)).join('\n') + '\n', { type: 'application/x-ndjson' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'acp-trace-filtered.jsonl';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  $('#pasteBtn').addEventListener('click', () => { $('#pasteModal').hidden = false; $('#pasteText').focus(); });
+  $('#pasteCancel').addEventListener('click', () => { $('#pasteModal').hidden = true; });
+  $('#pasteOk').addEventListener('click', () => { const text = $('#pasteText').value; $('#pasteModal').hidden = true; if (text.trim()) load(text); });
+
+  $('#demoBtn').addEventListener('click', () => {
+    const base = Date.now();
+    const detail = '429 您的使用量已超出频率限制，将在 2026-12-16 10:10:59 UTC+8 重置。 (trace/demo)';
+    const demo = [
+      { ts: base, iso: new Date(base).toISOString(), seq: 1, agentId: 'codebuddy', direction: 'outgoing', kind: 'request', method: 'session/prompt', requestId: 7, payload: '{"sessionId":"sess-1","prompt":[{"type":"text","text":"帮我写个函数"}]}', redacted: false },
+      { ts: base + 120, iso: new Date(base + 120).toISOString(), seq: 2, agentId: 'codebuddy', direction: 'incoming', kind: 'notification', method: 'session/update', payload: '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"好的"}}', redacted: false },
+      { ts: base + 300, iso: new Date(base + 300).toISOString(), seq: 3, agentId: 'codebuddy', direction: 'incoming', kind: 'response', method: 'session/prompt', requestId: 7, payload: '{"stopReason":"end_turn"}', redacted: false },
+      { ts: base + 5000, iso: new Date(base + 5000).toISOString(), seq: 4, agentId: 'codebuddy', direction: 'outgoing', kind: 'request', method: 'session/prompt', requestId: 8, payload: '{"sessionId":"sess-1","prompt":[{"type":"text","text":"再来一个"}]}', redacted: false },
+      { ts: base + 5230, iso: new Date(base + 5230).toISOString(), seq: 5, agentId: 'codebuddy', direction: 'incoming', kind: 'error', method: 'session/update:quota', payload: JSON.stringify({ sessionId: 'sess-1', text: 'Quota exceeded: ' + detail }), redacted: false },
+      { ts: base + 5240, iso: new Date(base + 5240).toISOString(), seq: 6, agentId: 'codebuddy', direction: 'stderr', kind: 'stderr', payload: 'Quota exceeded: ' + detail, redacted: false },
+    ];
+    load(demo.map((e) => JSON.stringify(e)).join('\n'));
+  });
+})();
+</script>
+</body>
+</html>

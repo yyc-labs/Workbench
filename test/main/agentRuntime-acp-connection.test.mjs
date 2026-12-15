@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { AcpConnection, AcpConnectionError } = loadTsModule('src/core/electron/main/agent-runtime/connection/acp/acp-connection.ts')
+const { AcpConnection, AcpConnectionError, acpErrorMessageOf, agentOutputErrorText } = loadTsModule('src/core/electron/main/agent-runtime/connection/acp/acp-connection.ts')
 
 const key = {
   agentId: 'qodercn',
@@ -413,5 +413,42 @@ test('listSessionSummaries: 丢弃 cwd 不在本连接根下的跨项目会话',
   await connection.connect()
   const summaries = await connection.listSessionSummaries()
   assert.deepEqual(summaries.map((summary) => summary.ref.sessionId).sort(), ['sess-no-cwd', 'sess-root', 'sess-sub'])
+  await connection.close()
+})
+
+// ── 配额/限流错误：CodeBuddy 不发 prompt 响应也不发 idle，必须接住并让 Turn 失败 ──
+
+test('acpErrorMessageOf: 识别带 userMessageId 的配额错误并保留完整原文', () => {
+  const detail = '429 您的使用量已超出频率限制，将在 2026-12-16 10:10:59 UTC+8 重置，您也可以切换其他模型继续使用。'
+  const params = {
+    sessionId: 'sess-1',
+    update: {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `Quota exceeded: ${detail}` },
+      _meta: { 'codebuddy.ai/userMessageId': 'msg-1' },
+    },
+  }
+  assert.equal(acpErrorMessageOf(params), `Quota exceeded: ${detail}`)
+  // 普通消息即使带 userMessageId 也不能误判成失败。
+  assert.equal(acpErrorMessageOf({ ...params, update: { ...params.update, content: { type: 'text', text: '你好' } } }), null)
+  // stderr 里的限流文字同样只认 429 + 限流语义的组合。
+  assert.equal(agentOutputErrorText(`Quota exceeded: ${detail}`), `Quota exceeded: ${detail}`)
+  assert.equal(agentOutputErrorText('normal progress output'), null)
+})
+
+test('prompt: CodeBuddy 配额错误通知让挂起的 prompt 带原文失败', async () => {
+  const agent = phaseAgent()
+  const connection = new AcpConnection({ key, command: { command: 'codebuddy', args: ['--acp'] }, transport: agent.transport, hostAdvertisement })
+  await connection.connect()
+  await connection.newSession()
+
+  const detail = '429 您的使用量已超出频率限制，将在 2026-12-16 10:10:59 UTC+8 重置'
+  const pending = connection.prompt('sess-1', { text: '你好', operationId: 'op-1' })
+  agent.emitLine({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Quota exceeded: ${detail}` }, _meta: { 'codebuddy.ai/userMessageId': 'msg-1' } } },
+  })
+  await assert.rejects(pending, (error) => error instanceof Error && error.message.includes(detail))
   await connection.close()
 })

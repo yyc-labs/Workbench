@@ -617,8 +617,12 @@ export class AgentSessionManager {
         if (!cancelled) {
           const detail = (error as { detail?: unknown }).detail
           const errorCode = typeof detail === 'string' && detail ? detail : typeof (error as { code?: unknown }).code === 'number' ? String((error as { code: number }).code) : 'send-failed'
-          await this.emit(ref, { type: 'turn-updated', turn: { status: 'failed', finishedAt: this.now(), errorCode, delivery: 'sent' } })
-          await this.emit(ref, { type: 'error', errorCode, operationId: turn.operationId })
+          // 完整错误原文（如 ACP Agent 返回的 429 限流说明）单独下发：errorCode 只用于分类标题，
+          // 正文要靠 errorText 才能把「为什么没发出去」讲清楚，否则 UI 只剩一个光秃秃的 code。
+          const message = error instanceof Error ? error.message : undefined
+          const errorText = typeof message === 'string' && message ? message : typeof detail === 'string' && detail ? detail : undefined
+          await this.emit(ref, { type: 'turn-updated', turn: { status: 'failed', finishedAt: this.now(), errorCode, delivery: 'sent', ...(errorText ? { errorText } : {}) } })
+          await this.emit(ref, { type: 'error', errorCode, operationId: turn.operationId, ...(errorText ? { text: errorText } : {}) })
         }
       }
     } finally {

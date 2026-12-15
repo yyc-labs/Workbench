@@ -29,6 +29,54 @@ export class AcpConnectionError extends Error {
   }
 }
 
+/**
+ * 从 Agent 的非协议输出（stderr / 非 JSON stdout 行）里识别明确的错误说明。
+ * CodeBuddy 遇到账号级 429 时限流文字只写到终端、不进 ACP 协议；若不接住，
+ * prompt 既不返回也不发 idle，Turn 会永远停在 running。
+ * 只认「429 + 限流语义」的组合，避免把普通日志或进度输出误判成失败。
+ */
+export function agentOutputErrorText(line: string): string | null {
+  const text = line.trim()
+  if (!text || !/429/.test(text)) return null
+  if (!/频率限制|使用量|超出.*限制|限流|rate.?limit|too many requests|quota/i.test(text)) return null
+  return text
+}
+
+/**
+ * CodeBuddy 把配额/限流错误当作带 `codebuddy.ai/userMessageId` 的 session/update 发来
+ * （Zed 等编辑器会把它显示成一条消息）。它不回 prompt 响应也不发 idle 相位，
+ * 若不接住，Workbench 的 Turn 会永远转圈。这里识别并取出完整错误原文。
+ */
+export function acpErrorMessageOf(params: unknown): string | null {
+  const update = asRecord(asRecord(params)?.update)
+  if (!update) return null
+  const meta = asRecord(update._meta)
+  if (typeof meta?.['codebuddy.ai/userMessageId'] !== 'string') return null
+  const parts: string[] = []
+  const collect = (value: unknown): void => {
+    if (typeof value === 'string') {
+      if (value.trim()) parts.push(value.trim())
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) collect(item)
+      return
+    }
+    const record = asRecord(value)
+    if (!record) return
+    if (typeof record.text === 'string') collect(record.text)
+    if (typeof record.details === 'string') collect(record.details)
+  }
+  collect(update.content)
+  collect(update.text)
+  collect(update.details)
+  const text = parts.join('\n')
+  if (!text) return null
+  // 只认明确的配额/限流错误，避免把带 userMessageId 的普通消息误判成失败。
+  if (!/429|quota|频率限制|超出.*限制/i.test(text)) return null
+  return text
+}
+
 export interface AcpTransportExit {
   code: number | null
   signal: string | null
@@ -55,6 +103,8 @@ interface PendingPromptWatch {
   sawActive: boolean
   turnKey: string | null
   settle: () => void
+  /** Agent 在非协议输出里报告了明确错误（如 429）：让本轮 prompt 带原文失败。 */
+  fail: (error: Error) => void
 }
 
 export interface AcpConnectionOptions {
@@ -278,7 +328,11 @@ export class AcpConnection {
   private attachTransport(transport: AcpTransport): void {
     this.transport = transport
     if (transport.onStderr) {
-      transport.onStderr((line) => this.logStore.appendStderr(line))
+      transport.onStderr((line) => {
+        this.logStore.appendStderr(line)
+        const errorText = agentOutputErrorText(line)
+        if (errorText) this.failRunningPrompts(errorText)
+      })
     }
     this.disposeTransportLine = transport.onLine((line) => this.peer?.handleLine(line))
     this.disposeTransportExit = transport.onExit?.((info) => this.handleExit(info)) ?? null
@@ -295,7 +349,13 @@ export class AcpConnection {
       onLog: (entry) => this.logStore.append(entry),
       onNotification: (method, params) => this.handleNotification(method, params),
       onRequest: (method, params, requestId) => this.handleAgentRequest(method, params, requestId),
-      onProtocolError: (error, raw) => this.logStore.append({ direction: 'incoming', kind: 'error', payload: { protocolError: error.message, raw } }),
+      onProtocolError: (error, raw) => {
+        this.logStore.append({ direction: 'incoming', kind: 'error', payload: { protocolError: error.message, raw } })
+        // CodeBuddy 的 429 说明常作为非 JSON stdout 行进协议层；同样接住，避免 Turn 永远转圈。
+        const rawText = typeof raw === 'string' ? raw : ''
+        const errorText = agentOutputErrorText(rawText) ?? agentOutputErrorText(error.message)
+        if (errorText) this.failRunningPrompts(errorText)
+      },
       now: this.options.now,
     })
     try {
@@ -381,6 +441,14 @@ export class AcpConnection {
       this.logStore.append({ direction: 'incoming', kind: 'notification', method, payload: params })
       return
     }
+    // CodeBuddy 的配额/限流错误不回 prompt 也不发 idle：这里接住并结算挂起的 Turn，
+    // 让 prompt 带原文失败，上层按失败链路展示并结束转圈。
+    const errorText = method === 'session/update' ? acpErrorMessageOf(params) : null
+    if (errorText) {
+      this.logStore.append({ direction: 'incoming', kind: 'error', method: 'session/update:quota', payload: { sessionId, text: errorText } })
+      this.failRunningPrompts(errorText)
+      return
+    }
     this.observeTurnPhase(sessionId, params)
     const ref = this.sessions.get(sessionId)
     if (!ref) {
@@ -417,6 +485,17 @@ export class AcpConnection {
     if (!watch.sawActive) return
     if (watch.turnKey && signal.turnKey && watch.turnKey !== signal.turnKey) return
     watch.settle()
+  }
+
+  /**
+   * Agent 在非协议输出（stderr / 非 JSON stdout）里报告了明确错误（如 429 限流）：
+   * 让挂起的 prompt 带原文失败，避免 Turn 永远停在 running。错误是账号/连接级的，
+   * 同一连接上的挂起轮次一起结算；原文由上层作为失败原因展示。
+   */
+  private failRunningPrompts(text: string): void {
+    if (this.pendingPrompts.size === 0) return
+    const error = new Error(text)
+    for (const watch of this.pendingPrompts.values()) watch.fail(error)
   }
 
   private emitSessionNotification(notification: AcpSessionNotification): void {
@@ -665,15 +744,19 @@ export class AcpConnection {
     const idle = new Promise<void>((resolve) => {
       settleIdle = resolve
     })
-    const watch: PendingPromptWatch = { requestId: null, sawActive: false, turnKey: null, settle: settleIdle }
+    let failPrompt: (error: Error) => void = () => undefined
+    const failed = new Promise<never>((_, reject) => {
+      failPrompt = reject
+    })
+    const watch: PendingPromptWatch = { requestId: null, sawActive: false, turnKey: null, settle: settleIdle, fail: failPrompt }
     this.pendingPrompts.set(sessionId, watch)
     const request = peer.request(SESSION_METHODS.prompt, { sessionId, prompt: buildAcpPromptBlocks(input, { images: this.imagePromptSupported() }) }, { timeoutMs: 0, onId: (id) => (watch.requestId = id) })
+    // 任何一路先收尾后，迟到的 request rejection 都不能变成未处理异常。
+    void request.catch(() => undefined)
     try {
-      const winner = await Promise.race([request.then((result) => ({ kind: 'response' as const, result })), idle.then(() => ({ kind: 'idle' as const }))])
+      const winner = await Promise.race([request.then((result) => ({ kind: 'response' as const, result })), idle.then(() => ({ kind: 'idle' as const })), failed])
       if (winner.kind === 'response') return winner.result
       if (watch.requestId !== null) peer.cancel(watch.requestId, 'Agent finished without prompt response', { notify: false })
-      // 本地已收尾：请求被静默取消后的 rejection 不能变成未处理异常。
-      void request.catch(() => undefined)
       return { stopReason: 'end_turn' }
     } finally {
       this.pendingPrompts.delete(sessionId)

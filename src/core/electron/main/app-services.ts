@@ -301,7 +301,14 @@ export function createAppServices(options: AppServicesOptions) {
   browserPanelService.onTabEvent((event) => browserAgentService.handlePanelEvent(event))
   // ACP Agent 的浏览器工具：经 MCP 注入，执行仍走同一套浏览器服务与审批闸。
   const browserMcpServer = createBrowserMcpServer({
-    callTool: (input) => browserAgentService.executeTool({ name: input.name, args: input.args, projectId: input.projectId, projectPath: input.projectPath, scopeId: input.scopeId }),
+    callTool: (input) => {
+      if (input.name === 'ask_user') {
+        const service = agentRuntimeServiceRef
+        if (!service) return Promise.resolve({ ok: false, summary: 'Agent runtime is not ready.' })
+        return service.askUserViaMcp(input.sessionRef?.() ?? null, input.args).then((result) => ({ ok: !result.isError, summary: result.text }))
+      }
+      return browserAgentService.executeTool({ name: input.name, args: input.args, projectId: input.projectId, projectPath: input.projectPath, scopeId: input.scopeId })
+    },
     isEnabled: () => normalizeLocalAgentBrowserConfig(options.loadConfig().localAgent?.browser).enabled,
   })
   const packagedLocalAgentWorkerPath = join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'localAgentWorker.js')
@@ -444,6 +451,8 @@ export function createAppServices(options: AppServicesOptions) {
   if (legacyAcpAgentsMigrated) void options.updateConfig({ agentRuntime: { acpAgents: [] } }).catch(() => undefined)
   const agentRuntimeService = new AgentRuntimeService({
     eventsRootDir: join(options.getUserDataPath(), 'agent-runtime', 'sessions'),
+    // ACP 通信日志默认关闭；只有显式开启时才创建落盘器，生产零内存/CPU 开销。
+    ...(options.loadConfig().agentRuntime?.acpTraceLog === true ? { acpLogFilePath: join(options.getUserDataPath(), 'agent-runtime', 'acp-trace.jsonl') } : {}),
     backupsDir: join(options.getUserDataPath(), 'agent-runtime', 'backups'),
     getEnv: (projectId) => resolveRuntimeEnv(projectId),
     getProjectPath: getProjectPathById,
@@ -564,6 +573,21 @@ export function createAppServices(options: AppServicesOptions) {
             : {}),
         })
         return decision.approved
+      },
+      // ask_user：经统一审批通道弹出一题一题的提问卡（与 native agent 同款 UI）。
+      question: async ({ sessionRef, questions }) => {
+        const decision = await approvalService.request({
+          source: 'cli',
+          kind: 'question',
+          command: questions.map((item) => item.question).join(' / '),
+          cwd: '',
+          timeoutSec: 0,
+          expiresAt: approvalExpiresAt(),
+          context: { sessionRef },
+          questions,
+        })
+        if (!decision.approved) return null
+        return { approved: true, remember: decision.remember, answers: decision.answers, supplement: decision.supplement }
       },
       // 取消 / 关闭 / 断线：只收起该会话的挂起审批，重连后旧卡片不可用。
       discardSession: (sessionRef) => {

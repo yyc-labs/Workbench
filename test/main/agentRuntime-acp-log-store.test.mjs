@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
+import { readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
 const { AcpLogStore, redactAcpLogPayload, MAX_LOG_STRING } = loadTsModule('src/core/electron/main/agent-runtime/debug/acp-log-store.ts')
+const { AcpLogFileWriter } = loadTsModule('src/core/electron/main/agent-runtime/debug/acp-log-file.ts')
 
 test('redactAcpLogPayload: 秘密字段与文件正文脱敏', () => {
   const result = redactAcpLogPayload(
@@ -68,4 +72,36 @@ test('AcpLogStore: 写入时即脱敏，原文不进缓冲', () => {
   assert.equal(entry.redacted, true)
   assert.ok(!entry.payloadText.includes('secret body'))
   assert.match(entry.payloadText, /redacted file content/)
+})
+
+test('AcpLogStore: 关闭态零开销，落盘态不进内存', () => {
+  const off = new AcpLogStore({ disabled: true })
+  off.append({ direction: 'incoming', kind: 'notification', payload: { secret: 'x' } })
+  assert.equal(off.snapshot().length, 0)
+  assert.equal(off.usage.entries, 0)
+
+  const written = []
+  const on = new AcpLogStore({ sink: (entry) => written.push(entry) })
+  on.append({ direction: 'outgoing', kind: 'request', method: 'session/prompt', payload: { a: 1 } })
+  assert.equal(written.length, 1)
+  assert.equal(written[0].method, 'session/prompt')
+  assert.equal(on.usage.entries, 0)
+})
+
+test('AcpLogFileWriter: 写 JSONL（可解析、带 agentId）并按大小轮转', () => {
+  const dir = join(tmpdir(), `acp-log-test-${process.pid}`)
+  const filePath = join(dir, 'acp-trace.jsonl')
+  const writer = new AcpLogFileWriter(filePath, { maxBytes: 200, keep: 2 })
+  for (let index = 0; index < 8; index += 1) {
+    writer.append({ seq: index, at: 1700000000000, direction: 'outgoing', kind: 'request', method: 'session/prompt', payloadText: `payload-${index}-${'x'.repeat(40)}`, payloadBytes: 60, redacted: false }, 'codebuddy')
+  }
+  const first = readFileSync(filePath, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  assert.equal(first[0].agentId, 'codebuddy')
+  assert.equal(first[0].method, 'session/prompt')
+  assert.equal(first[0].iso, new Date(1700000000000).toISOString())
+  assert.ok(readFileSync(`${filePath}.1`, 'utf8').length > 0)
+  rmSync(dir, { recursive: true, force: true })
 })

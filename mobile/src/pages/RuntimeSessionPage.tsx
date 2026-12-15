@@ -317,7 +317,8 @@ export function RuntimeSessionPage() {
           </div>
         ) : null}
 
-        {composerMode !== 'readonly' && composerMode !== 'hidden' ? (
+        {/* 提问卡（含 ACP MCP ask_user）出现时只隐藏输入框，保留计划/排队与审批卡；补充回答在卡片内完成。 */}
+        {composerMode !== 'readonly' && composerMode !== 'hidden' && !sessionApprovals.some((approval) => approval.kind === 'question') ? (
           <div className="composer-card">
             {running || queuedTurn ? (
               <div className="run-strip">

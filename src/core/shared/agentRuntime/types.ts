@@ -53,7 +53,7 @@ export type AgentTurnState =
   | { status: 'running'; startedAt: number; operationId: string; delivery: AgentDeliveryState }
   | { status: 'waiting-approval'; requestId: string; operationId: string }
   | { status: 'completed'; finishedAt: number }
-  | { status: 'failed'; finishedAt: number; errorCode: string; delivery: AgentDeliveryState }
+  | { status: 'failed'; finishedAt: number; errorCode: string; delivery: AgentDeliveryState; errorText?: string }
   | { status: 'cancelled'; finishedAt: number }
 
 // ── 能力：Agent 能做什么 × Workbench 提供什么（§4.2） ─────────
@@ -399,7 +399,7 @@ export type AgentRuntimeEvent =
   | { type: 'config'; options: AgentConfigOption[] }
   | { type: 'usage'; usage: AgentUsageSummary }
   | { type: 'extras-updated'; extras: AgentRuntimeSessionExtras }
-  | { type: 'error'; errorCode: string; operationId?: string }
+  | { type: 'error'; errorCode: string; operationId?: string; text?: string }
 
 // ── 动作输入 / 结果 ────────────────────────────────────────
 
