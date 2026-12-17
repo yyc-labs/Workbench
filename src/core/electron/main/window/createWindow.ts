@@ -171,6 +171,10 @@ export function createWindow(options: CreateWindowOptions): BrowserWindow {
   bridgeWindowFullscreen(mainWindow)
   mainWindow.on('ready-to-show', () => {
     if (!showOnReady) return
+    // ready-to-show 在冷启动无交互时可能延迟到页面真正合成才触发，甚至二次触发。
+    // 窗口已经可见时再 show() 会把焦点从别的窗口（如独立浏览器卡片窗）抢回来，
+    // 导致卡片窗刚加载完就被主窗口盖住。只在首次（尚未显示）时 show。
+    if (mainWindow.isVisible()) return
     mainWindow.show()
   })
   mainWindow.on('closed', onClosed)

@@ -88,6 +88,8 @@ export type RegisterIpcHandlersDependencies = {
   browserPanelService: BrowserPanelService
   /** 打开顶层浏览器卡片窗（可按 Agent 视口 1:1 定尺寸；pinned 缺省沿用当前档位）。 */
   openBrowserCard: (options?: { pinned?: boolean; width?: number; height?: number }) => void
+  /** 网页视图在卡片窗真正可见后揭开窗口，避免露出空窗口再填页面。 */
+  revealBrowserCard: () => void
   /** 收起顶层浏览器卡片窗（restoreVisible：顺手在主窗口展开应用内面板）。 */
   closeBrowserCard: (options?: { restoreVisible?: boolean }) => void
   isBrowserCardOpen: () => boolean

@@ -1139,6 +1139,7 @@ app.whenReady().then(async () => {
               browserAgentService,
               browserPanelService,
               openBrowserCard: (options) => browserCardWindowController.show(options),
+              revealBrowserCard: () => browserCardWindowController.reveal(),
               closeBrowserCard: (options) => browserCardWindowController.close(options),
               isBrowserCardOpen: () => browserCardWindowController.isOpen(),
               isBrowserCardPinned: () => browserCardWindowController.isPinned(),

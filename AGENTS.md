@@ -48,6 +48,7 @@
 
 - **主进程内存诊断**：无 UI 面板，入口为 preload API `window.electronAPI.getMemoryDiagnostics({ forceGc?: boolean })`（IPC `diagnostics:memory-get`，主进程 `src/core/electron/main/diagnostics/memory-diagnostics.ts`）。返回 `process.memoryUsage()`、`v8.getHeapStatistics()` / `v8.getHeapSpaceStatistics()`（`main.*`）与 `app.getAppMetrics()` 的结构化副本（`appMetrics`）；传 `{ forceGc: true }` 时先触发两次 GC，`main.memoryUsage.heapUsed` 接近 live heap，`main.heapStatistics` 的 `used_heap_size` / `total_heap_size` / `heap_size_limit` 用于区分真实数据与 V8 高水位，`appMetrics` 看各进程 `privateBytes` / `workingSetSize`。查看方式：在 Workbench 窗口 DevTools 控制台或 CDP 选中 `http://localhost:24681/` 页面 target 执行该调用；主进程/preload 改动需重启 dev 实例后才可见。
 - **Chrome DevTools MCP**：全局已配置 `chrome-devtools`（`npx -y chrome-devtools-mcp@latest --no-usage-statistics`），用于直接检查/调试真实 Chrome 页面、抓性能 trace、看网络与 console。官方仅支持 Google Chrome / Chrome for Testing（stable 或更新），其他 Chromium 浏览器不保证。MCP 客户端能读取/修改浏览器内任何数据，涉及敏感页面时谨慎。连接后需调用浏览器工具才会启动浏览器；排查 Electron 页面时可让 MCP 连现有实例（`--browserUrl` / 调试端口），而不是新开实例。
+- **临时日志法（时序 / 竞态 / 跨进程问题的首选）**：遇到「偶发、只在特定时序出现、录屏抓不到、人眼可见」这类问题（窗口层级抢占、视图闪烁、焦点被抢、显示延迟等），**优先埋点实测，不要连续猜**。做法：在跨进程链路（renderer → preload IPC → main handler → service/host）的关键节点加带时间戳的日志，`Date.now()` + 自增序号 + 事件名 + 结构化数据；写到系统临时目录的固定文件（`path.join(os.tmpdir(), '<feature>-diag.log')`，append 模式），便于 agent 直接读文件分析、不依赖用户肉眼读终端。必须先清空旧日志再复现；请用户按**精确复现路径**操作（冷启动 / 是否点击 / 快捷键顺序都要写清楚），复现后读日志按时间差定位，必要时包裹关键方法（如 `win.focus` / `win.show`）打印 `new Error().stack` 抓调用方，一次锁定真因。**这些日志是临时的**：定位并修复后必须删除诊断模块文件与所有调用点，`grep` 确认无残留，再交付（见 §6）。主进程改动需重启 dev 实例日志才生效，埋点后同步告知用户重启。
 
 ## 2. 改动落点规则
 
@@ -133,4 +134,5 @@
 - 是否处理了 i18n、深浅色主题、错误态和空态？
 - 新特性是否有能力检测门控 + 老运行时降级路径（见 §4.1），且高级机器没有被兼容写法降级？
 - 行为或架构规则变化时，是否补充了必要文档？
+- 排查用的临时日志/探针是否已全部删除（`grep` 确认无残留），没有把诊断代码带进交付（见 §1.5 临时日志法）？
 - 如未运行验证，是否明确说明原因。

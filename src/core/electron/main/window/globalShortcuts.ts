@@ -22,8 +22,41 @@ export const GLOBAL_BROWSER_CARD_RESET_SHORTCUT_ACCELERATOR = 'Control+Alt+Super
  */
 export const GLOBAL_BROWSER_CARD_PIN_SHORTCUT_ACCELERATOR = 'Control+Alt+Super+P'
 
+/**
+ * Windows 的 RegisterHotKey（globalShortcut 底层）默认会跟随键盘自动重复，
+ * 按住快捷键时以重复频率不断回调；Electron 没有暴露 MOD_NOREPEAT，故在 JS 侧防抖：
+ * 一次按下只执行一次 action，按住期间自动重复全部忽略，松开（一段时间无触发）后重新武装。
+ * 注意：Windows 默认“重复延迟”约 500ms，本值低于它时，按住快捷键触发第一次自动重复
+ * 会被当成新按下（浏览器窗可能反复开关）。按 300ms 配置，换取连按更跟手。
+ */
+const HOTKEY_REPEAT_GUARD_MS = 300
+
+function createRepeatGuard(action: () => void): () => void {
+  let armed = true
+  let rearmTimer: ReturnType<typeof setTimeout> | undefined
+
+  const scheduleRearm = () => {
+    if (rearmTimer) clearTimeout(rearmTimer)
+    rearmTimer = setTimeout(() => {
+      armed = true
+      rearmTimer = undefined
+    }, HOTKEY_REPEAT_GUARD_MS)
+  }
+
+  return () => {
+    if (!armed) {
+      // 自动重复：保持未武装，并顺延重新武装的计时，直到按键松开
+      scheduleRearm()
+      return
+    }
+    armed = false
+    action()
+    scheduleRearm()
+  }
+}
+
 function registerGlobalShortcut(accelerator: string, action: () => void): void {
-  const registered = globalShortcut.register(accelerator, action)
+  const registered = globalShortcut.register(accelerator, createRepeatGuard(action))
   if (!registered) {
     console.warn(`[globalShortcut] failed to register ${accelerator}`)
   }

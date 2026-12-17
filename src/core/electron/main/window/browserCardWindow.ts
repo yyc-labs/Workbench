@@ -67,6 +67,8 @@ export interface BrowserCardWindowShowOptions {
 export interface BrowserCardWindowController {
   isOpen: () => boolean
   show: (options?: BrowserCardWindowShowOptions) => void
+  /** 网页视图真正可见后再揭开窗口，避免先露出空窗口再填页面（打开瞬间“闪一下”）。 */
+  reveal: () => void
   close: (options?: { restoreVisible?: boolean }) => void
   toggle: () => void
   /** 当前是否置顶档（false = 普通窗口：可被别的窗口盖住、进任务栏）。 */
@@ -90,6 +92,11 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
   let livePinned: boolean | null = null
   let storedPinned: boolean | null = null
   let persistTimer: ReturnType<typeof setTimeout> | null = null
+  // 打开时先透明显示、等网页视图就位再揭开；revealTimer 是视图迟迟不来时的兜底。
+  let revealTimer: ReturnType<typeof setTimeout> | null = null
+  // setOpacity(0) 在 Windows 上可能让窗口失去置顶/前台状态；揭开那一次要重新抬前。
+  // IPC 每 700ms 的 bounds 自愈也会调 reveal，用这个标志保证“抬前”只做一次，避免反复抢焦点。
+  let revealed = false
 
   function resolvePinned(): boolean {
     return livePinned ?? storedPinned ?? true
@@ -277,15 +284,49 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     if (Number.isFinite(options.width) && Number.isFinite(options.height) && (options.width ?? 0) > 0 && (options.height ?? 0) > 0 && !win.isMaximized()) {
       resizeToContent(win, options.width as number, options.height as number)
     }
+    // 先透明显示：给 renderer 一帧测量布局，但先不露出空窗口。网页视图真正可见后由
+    // reveal() 揭开；这里留一个兜底，避免视图迟迟不来时窗口永远透明。
+    if (revealTimer !== null) clearTimeout(revealTimer)
+    revealed = false
+    win.setOpacity(0)
     win.show()
-    // show/focus 只是请求，Windows 可能拒绝前台切换；先无条件抬到 z 序最前，至少保证看得见。
-    win.moveTop()
-    win.focus()
+    // 不在透明阶段抢焦点：此时抢了也会被主窗口盖回，还会在揭开前造成一次层级抖动。
+    // 统一等 reveal() 揭开窗口的那一刻再 applyWindowMode + moveTop + focus。
     // 主窗口收到后让位：把应用内面板收起来，浏览器视图由卡片窗接管。
     broadcastState({ open: true, pinned: resolvePinned() })
+    revealTimer = setTimeout(() => {
+      revealTimer = null
+      reveal()
+    }, 600)
+  }
+
+  function reveal(): void {
+    if (revealTimer !== null) {
+      clearTimeout(revealTimer)
+      revealTimer = null
+    }
+    const win = cardWindow
+    if (!win || win.isDestroyed() || !win.isVisible()) return
+    try {
+      win.setOpacity(1)
+    } catch {
+      // 窗口正被销毁。
+    }
+    if (revealed) return
+    revealed = true
+    // 透明显示期间 Windows 可能把窗口降到主窗口之后、也可能丢掉置顶标记：
+    // 揭开这一刻重新应用档位并抬到最前，之后 IPC 周期自愈再调 reveal 就不会抢焦点了。
+    applyWindowMode(win)
+    win.moveTop()
+    win.focus()
   }
 
   function hide(options: { restoreVisible?: boolean } = {}): void {
+    if (revealTimer !== null) {
+      clearTimeout(revealTimer)
+      revealTimer = null
+    }
+    revealed = false
     const win = cardWindow
     if (!win || win.isDestroyed() || !win.isVisible()) return
     // 收起前先退出系统全屏：下次唤起应回到用户调好的卡片大小，而不是又铺满整屏。
@@ -309,17 +350,40 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     hide(options)
   }
 
+  /**
+   * 窗口已打开、只是被别的窗口盖住 / 最小化 / 停在另一个桌面：直接抬回前台。
+   * 视图本来就在屏幕上，不重走 show() 的「透明 → 等 renderer 出版 bounds → reveal」，
+   * 否则等于把已经显示的页面又加载一遍（慢且会闪）。
+   */
+  function bringToFront(win: BrowserWindow): void {
+    if (win.isMinimized()) win.restore()
+    if (revealTimer !== null) {
+      clearTimeout(revealTimer)
+      revealTimer = null
+    }
+    revealed = true
+    try {
+      win.setOpacity(1)
+    } catch {
+      // 窗口正被销毁。
+    }
+    applyWindowMode(win)
+    win.moveTop()
+    win.focus()
+  }
+
   function toggle(): void {
-    // 最小化后 isVisible() 可能仍是 true：快捷键要先还原窗口，不能当成「再点一次收起」。
-    if (cardWindow && !cardWindow.isDestroyed() && cardWindow.isMinimized()) {
-      show()
+    const win = cardWindow
+    // 最小化后 isVisible() 可能仍是 true：快捷键要先还原并抬前，不能当成「再点一次收起」。
+    if (win && !win.isDestroyed() && win.isMinimized()) {
+      bringToFront(win)
       return
     }
-    if (isOpen()) {
-      // 可见但没聚焦（被别的窗口盖住、或停在另一个虚拟桌面）：快捷键先召回前台，
-      // 直接收起会让用户看不到任何反应。只有已经聚焦在卡片上时才当“再按一次收起”。
-      if (!cardWindow?.isFocused()) {
-        show()
+    if (isOpen() && win && !win.isDestroyed()) {
+      // 可见但没聚焦（被主窗口盖住、或停在另一个虚拟桌面）：直接抬回前台即可，视图还在屏幕上。
+      // 只有已经聚焦在卡片上时才当“再按一次收起”。
+      if (!win.isFocused()) {
+        bringToFront(win)
         return
       }
       close()
@@ -373,9 +437,13 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
   }
 
   function destroy(): void {
+    if (revealTimer !== null) {
+      clearTimeout(revealTimer)
+      revealTimer = null
+    }
     const win = cardWindow
     if (win && !win.isDestroyed()) win.destroy()
   }
 
-  return { isOpen, show, close, toggle, isPinned, setPinned, togglePinned, resetPosition, destroy, setStoredBounds, setStoredPinned }
+  return { isOpen, show, reveal, close, toggle, isPinned, setPinned, togglePinned, resetPosition, destroy, setStoredBounds, setStoredPinned }
 }

@@ -57,6 +57,8 @@ function broadcast(channel: string, payload: unknown): void {
 export function registerBrowserPanelIpcHandlers(deps: {
   browserPanelService: BrowserPanelService
   openBrowserCard: (options?: { pinned?: boolean; width?: number; height?: number }) => void
+  /** 网页视图在卡片窗真正可见：此时揭开窗口，避免露出空窗口再填页面。 */
+  revealBrowserCard: () => void
   closeBrowserCard: (options?: { restoreVisible?: boolean }) => void
   isBrowserCardOpen: () => boolean
   isBrowserCardPinned: () => boolean
@@ -136,7 +138,11 @@ export function registerBrowserPanelIpcHandlers(deps: {
     const tabId = readString(record.tabId)
     const rect = readPanelRect(record.rect)
     if (!tabId || !rect) return false
-    service.setBounds(tabId, rect, record.visible === true, readHost(record.host), win)
+    const host = readHost(record.host)
+    const visible = record.visible === true
+    service.setBounds(tabId, rect, visible, host, win)
+    // 网页视图在卡片窗真正可见后揭开窗口：让视图先合成一帧，避免露出空窗口再填页面。
+    if (host === 'card' && visible) setTimeout(() => deps.revealBrowserCard(), 0)
     return true
   })
 
