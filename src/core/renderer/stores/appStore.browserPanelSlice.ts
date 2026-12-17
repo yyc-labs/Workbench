@@ -592,6 +592,8 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     const tabs = [...browserPanelTabs, tab]
     persistTabs(tabs, get().browserPanelActiveTabId)
     set({ browserPanelTabs: tabs })
+    // 用户标签里点出的新标签（target=_blank 等）直接切过去，与浏览器行为一致。
+    if (tab.owner === 'user') get().setActiveBrowserPanelTab(tab.id)
   },
 
   removeBrowserPanelTabRecord: (tabId) => {
