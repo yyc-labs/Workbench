@@ -12,6 +12,7 @@ import { IPC } from '../ipc'
 import { createBrowserAnnotationController } from './annotation-controller'
 import { buildBrowserPageContextMenuDismissScript, buildBrowserPageContextMenuShowScript } from './context-menu-script'
 import { clampRectToContent, isUsableRect, toViewBounds } from './geometry'
+import { GUEST_APP_REGION_NEUTRALIZE_CSS } from './guest-app-region'
 
 /**
  * 内置浏览器视图服务：全应用唯一的主人。
@@ -597,6 +598,9 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
         .executeJavaScript('typeof globalThis.__wbBrowserTabId')
         .then((markerType) => console.debug('[browser-panel] guest marker', { tabId: id, markerType }))
         .catch(() => undefined)
+      // 中和访客页自带的 app-region:drag（如 ChatGPT 登录态的 PWA 标题栏），
+      // 否则那段会变成宿主窗口拖拽区：点击被吞、双击最大化。user-origin 不受页面 CSP 限制。
+      void wc.insertCSS(GUEST_APP_REGION_NEUTRALIZE_CSS, { cssOrigin: 'user' }).catch(() => undefined)
     })
 
     wc.setWindowOpenHandler(({ url }) => {

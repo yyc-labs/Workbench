@@ -10,6 +10,7 @@ import {
   type BrowserPanelRect,
   type BrowserPanelTab,
   browserPanelTabGroup,
+  pickActiveAfterTabClose,
   clampBrowserPanelDockWidth,
   clampBrowserPanelFloatRect,
   createBrowserPanelTab,
@@ -434,7 +435,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
       group = 'user'
       writeBrowserPanelGroup('user')
     }
-    const nextActiveId = group !== get().browserPanelGroup || browserPanelActiveTabId === tabId ? pickActiveInGroup(tabs, group, null) : browserPanelActiveTabId
+    const nextActiveId = group !== get().browserPanelGroup || browserPanelActiveTabId === tabId ? pickActiveAfterTabClose(browserPanelTabs, group, tabId) : browserPanelActiveTabId
     persistTabs(tabs, nextActiveId)
     set({ browserPanelTabs: tabs, browserPanelActiveTabId: nextActiveId, browserPanelViewStates: viewStates, browserPanelGroup: group, browserPanelAnnotations: annotations, browserPanelAnnotatingTabId: annotatingTabId })
   },

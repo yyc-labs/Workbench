@@ -15,6 +15,7 @@ const {
   normalizeBrowserPanelGeometry,
   normalizeBrowserPanelTabs,
   normalizeBrowserUrlInput,
+  pickActiveAfterTabClose,
   resolveBrowserPanelFocusTabId,
   shouldCloseBrowserAnnotation,
   shouldFollowBrowserPanelActivity,
@@ -448,4 +449,21 @@ test('shouldCloseBrowserAnnotation：只由亲手打开的宿主收尾', () => {
   // 关键回归：标注是另一份宿主开的（本份不可见），本份一律不动它。
   assert.equal(shouldCloseBrowserAnnotation({ ...base, owned: false, visible: false }), false)
   assert.equal(shouldCloseBrowserAnnotation({ ...base, owned: false, visible: true, activeTabId: 't2' }), false)
+})
+
+const mkTab = (id, projectId) => ({ id, url: '', title: '', owner: projectId ? 'agent' : 'user', ...(projectId ? { projectId } : {}) })
+
+test('pickActiveAfterTabClose：关闭标签后显示相邻的上一个，而不是分组第一个', () => {
+  const tabs = [mkTab('a'), mkTab('b'), mkTab('c'), mkTab('d')]
+  assert.equal(pickActiveAfterTabClose(tabs, 'user', 'c'), 'b')
+  assert.equal(pickActiveAfterTabClose(tabs, 'user', 'd'), 'c')
+  assert.equal(pickActiveAfterTabClose(tabs, 'user', 'a'), 'b')
+  assert.equal(pickActiveAfterTabClose([mkTab('a')], 'user', 'a'), null)
+})
+
+test('pickActiveAfterTabClose：只在目标分组内取标签', () => {
+  const tabs = [mkTab('p1', 'proj'), mkTab('u1'), mkTab('p2', 'proj'), mkTab('u2')]
+  assert.equal(pickActiveAfterTabClose(tabs, 'proj', 'p2'), 'p1')
+  assert.equal(pickActiveAfterTabClose(tabs, 'proj', 'p1'), 'p2')
+  assert.equal(pickActiveAfterTabClose(tabs, 'user', 'p2'), 'u1')
 })

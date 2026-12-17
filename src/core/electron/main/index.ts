@@ -113,6 +113,11 @@ registerWebContentsSecurityPolicy()
 const browserCdpEnabled = loadConfig().localAgent?.browser?.enabled !== false
 if (browserCdpEnabled) {
   app.commandLine.appendSwitch('remote-debugging-port', '0')
+  // 开启 CDP 调试端口会让内嵌页的 navigator.webdriver 变成 true，Cloudflare / Turnstile 据此
+  // 判定为自动化浏览器并陷入全屏人机验证循环（典型如访问 ChatGPT）。这里保留 Electron 原生
+  // UA（Orca 的 Native 模式：Cloudflare 安全检查、Google 登录都接受它），只在 Blink 层关掉
+  // AutomationControlled 信号。已验证不影响 CDP 接管与 Playwright 的 evaluate / click。
+  app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled')
 }
 
 let resolvedDevToolsPort: number | null = null

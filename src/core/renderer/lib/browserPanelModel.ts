@@ -52,6 +52,20 @@ export function groupBrowserPanelTabs(tabs: readonly BrowserPanelTab[]): Array<{
   return [...groups.entries()].map(([group, list]) => ({ group, tabs: list }))
 }
 
+/**
+ * 关闭当前激活标签后，下一个该显示谁：取同组内被关标签左侧相邻的标签，
+ * 没有左侧（关的是组内第一个）时取右侧的新首个。这样连续关标签时视觉停留在相邻位置，
+ * 而不是每次都跳回分组第一个。
+ */
+export function pickActiveAfterTabClose(tabsBeforeClose: readonly BrowserPanelTab[], group: BrowserPanelGroup, closedTabId: string): string | null {
+  const groupTabs = tabsBeforeClose.filter((tab) => browserPanelTabGroup(tab) === group)
+  const closedIndex = groupTabs.findIndex((tab) => tab.id === closedTabId)
+  if (closedIndex === -1) return groupTabs[0]?.id ?? null
+  const previous = groupTabs[closedIndex - 1]
+  if (previous) return previous.id
+  return groupTabs[closedIndex + 1]?.id ?? null
+}
+
 export interface BrowserPanelRect {
   x: number
   y: number
