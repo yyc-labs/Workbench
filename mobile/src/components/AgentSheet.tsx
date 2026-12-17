@@ -3,7 +3,7 @@ import { type RemoteModel, useAppStore } from '../state/appStore'
 import { CheckIcon, CpuIcon, MonitorIcon } from './icons'
 import { Sheet } from './Sheet'
 
-/** 新建会话时可选的 Agent：本机 + 可用的 ACP Agent；trash/transcript 只读来源不参与。 */
+/** 新建会话时可选的 Agent：本机 + 可用的 ACP Agent；只读来源不参与。 */
 export function selectableRuntimeAgents(agents: AgentRuntimeAgentInfo[], models: RemoteModel[], modelsLoaded: boolean): AgentRuntimeAgentInfo[] {
   const nativeReady = !modelsLoaded || models.some((model) => model.enabled !== false)
   return agents.filter((agent) => {

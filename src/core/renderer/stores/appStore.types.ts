@@ -592,7 +592,7 @@ export interface AppState {
   loadAgentRuntimeRemoteSessions: (agentId: string, projectId: string | null) => Promise<void>
   openAgentRuntimeSession: (ref: AgentSessionRef) => Promise<void>
   refreshAgentRuntimeSession: (ref: AgentSessionRef) => Promise<void>
-  closeAgentRuntimeSession: () => void
+  closeAgentRuntimeSession: (key?: string) => void
   createAgentRuntimeSession: (input: AgentRuntimeCreateSessionRequest) => Promise<AgentThreadSnapshot>
   /** 预热 ACP 连接：只建立/复用进程，不建会话、不加载历史。 */
   warmAgentRuntimeConnection: (agentId: string, projectId: string | null) => Promise<boolean>

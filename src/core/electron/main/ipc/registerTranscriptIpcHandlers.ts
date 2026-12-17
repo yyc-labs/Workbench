@@ -4,6 +4,8 @@ import type { TranscriptExternalImportPayload, TranscriptGatewayImportPayload, T
 import { requestTranscriptImportViaGateway, type RegisterIpcHandlersDependencies } from './registerIpcHandlers.shared'
 
 export function registerTranscriptIpcHandlers(deps: RegisterIpcHandlersDependencies): void {
+  // 首次打开转录页/主动重扫时才建 watcher 并续跑上次遗留的快照回填，启动期不扫全部项目。
+  let backfillResumed = false
   ipcMain.handle(IPC.TRANSCRIPT_IMPORT, async (_event, payload: TranscriptImportPayload) => {
     return deps.transcriptService.importTranscript(payload)
   })
@@ -26,6 +28,10 @@ export function registerTranscriptIpcHandlers(deps: RegisterIpcHandlersDependenc
     const summaries = projectId ? await deps.transcriptService.rescanProjectTranscriptFilesById(projectId) : await deps.transcriptService.rescanAllProjectTranscriptFiles()
     for (const summary of summaries) {
       deps.transcriptFilesWatcher.ensureWatch(summary.projectPath)
+    }
+    if (!backfillResumed) {
+      backfillResumed = true
+      void deps.codeSnapshotService.resumeBackfill().catch(() => undefined)
     }
     return summaries
   })

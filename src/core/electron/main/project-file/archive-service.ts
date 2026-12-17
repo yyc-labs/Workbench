@@ -120,8 +120,8 @@ const CLIPBOARD_WORKER_OK_LINE = '__OK__'
 const CLIPBOARD_WORKER_ERROR_PREFIX = '__ERR__'
 const CLIPBOARD_WORKER_EXIT_LINE = '__EXIT__'
 
-/** READY worker 池目标容量：分配即补位，吸收连续快速复制。 */
-const CLIPBOARD_READY_POOL_SIZE = 2
+/** READY worker 池目标容量：稳定保留 1 个预热实例，首次复制不为冷启动买单。 */
+const CLIPBOARD_READY_POOL_SIZE = 1
 
 /**
  * PowerShell 回退 worker 脚本（编译版 ClipboardWorker.exe 缺失/启动失败时使用）：

@@ -30,7 +30,6 @@ export const agentRuntimeMessages = {
       sources: {
         acp: 'ACP',
         native: 'Local',
-        transcript: 'Transcript',
       },
       detail: {
         selectSession: 'Select a session to view it.',
@@ -181,7 +180,6 @@ export const agentRuntimeMessages = {
       sources: {
         acp: 'ACP',
         native: '本机',
-        transcript: '转录',
       },
       detail: {
         selectSession: '选择一个会话查看详情。',

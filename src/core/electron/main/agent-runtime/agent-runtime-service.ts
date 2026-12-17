@@ -2,7 +2,7 @@
  * Agent Runtime 主进程门面（docs/reference/agent-runtime-architecture.md §3.3 / §13.6）。
  *
  * 把 Connection / Session / Adapter / Host 组装成唯一入口：IPC、远程与手机只调用这里，
- * 不直接接触 Adapter 或事件存储。列表按 native / acp / transcript 三源合并，
+ * 不直接接触 Adapter 或事件存储。列表按 native / acp 两源合并，
  * 快照优先内存实时态，其次各 Repository，ACP 则按能力走 session/load。
  */
 import { spawn } from 'node:child_process'
@@ -55,7 +55,6 @@ import { CODEBUDDY_ACP_DESCRIPTOR } from './adapters/acp-codebuddy'
 import { QODERCN_ACP_DESCRIPTOR } from './adapters/acp-qodercn'
 import { type AgentAdapterDescriptor, buildConfigFingerprint } from './adapters/adapter'
 import { NativeAgentAdapter, type NativeAgentSource } from './adapters/native/native-adapter'
-import { TranscriptAgentAdapter, type TranscriptSource } from './adapters/transcript/transcript-adapter'
 import { HostBackupStore } from './backup/host-backup-store'
 import { restoreHostBackup } from './backup/restore-host-backup'
 import { formatAskUserDecision, parseAskUserQuestions } from './browser-mcp/ask-user'
@@ -127,7 +126,6 @@ export interface AgentRuntimeServiceOptions {
     /** 会话估算花费：按线程聚合 run 计算，目录随 nativeThread 下发。 */
     resolveThreadSpend?: (runs: LocalAgentRunSummary[]) => { CNY?: number; USD?: number } | undefined
   }
-  transcript?: TranscriptSource
   /** 审批桥：permission 走统一审批通道；host 覆盖文件与终端 */
   approvals?: {
     permission?: (request: AgentPermissionRequest) => Promise<HostPermissionDecision | null>
@@ -200,7 +198,6 @@ export class AgentRuntimeService {
   /** 可选 ACP 通信日志落盘器；未开启为 null，adapter 侧日志链路整体禁用。 */
   private readonly acpLogWriter: AcpLogFileWriter | null
   private readonly nativeAdapter: NativeAgentAdapter | null
-  private readonly transcriptAdapter: TranscriptAgentAdapter | null
   private readonly pendingElicitations = new Map<string, PendingElicitation>()
   /** ACP history.list 得到的仅元信息会话：不建记录，打开时再按能力 load。 */
   private readonly remoteMetas = new Map<string, AgentSessionMeta>()
@@ -342,7 +339,6 @@ export class AgentRuntimeService {
           now: this.now,
         })
       : null
-    this.transcriptAdapter = options.transcript ? new TranscriptAgentAdapter({ source: options.transcript, bindMessageSink: false, now: this.now }) : null
 
     const processManager = new AgentProcessManager({
       ...options.processManagerOptions,
@@ -606,7 +602,6 @@ export class AgentRuntimeService {
     }
     const infos: AgentRuntimeAgentInfo[] = [...acpInfos]
     if (this.nativeAdapter) infos.push({ agentId: this.nativeAdapter.agentId, label: 'Local Agent', protocol: 'native', available: true, acp: false, protocolVersions: [], capabilities: conservativeCapabilities('native') })
-    if (this.transcriptAdapter) infos.push({ agentId: this.transcriptAdapter.agentId, label: 'CLI Transcript', protocol: 'transcript', available: true, acp: false, protocolVersions: [], capabilities: conservativeCapabilities('transcript') })
     return infos
   }
 
@@ -634,12 +629,11 @@ export class AgentRuntimeService {
     return cached.availableModes.length || cached.availableModels.length || cached.configOptions?.length ? cached : null
   }
 
-  /** 三源合并列表：内存实时态优先，Repository 补历史；分页按 updatedAt 倒序。 */
+  /** 两源合并列表：内存实时态优先，Repository 补历史；分页按 updatedAt 倒序。 */
   async listSessions(query: AgentRuntimeListQuery): Promise<AgentRuntimeSessionList> {
     // 启动恢复（含 meta.json 目录）完成前列表会漏掉历史会话。
     await this.ensureReady()
     const normalized = normalizeSessionQuery(query)
-    const excludedProtocols = new Set(query.excludeProtocols ?? [])
     const merged = new Map<string, AgentSessionMeta>()
     for (const meta of this.manager.listSessions()) merged.set(sessionRefKey(meta.ref), meta)
     for (const [key, meta] of this.remoteMetas) if (!merged.has(key)) merged.set(key, meta)
@@ -660,7 +654,6 @@ export class AgentRuntimeService {
     }
     const filtered = [...merged.values()]
       .filter((meta) => !normalized.agentId || meta.ref.agentId === normalized.agentId)
-      .filter((meta) => excludedProtocols.size === 0 || !excludedProtocols.has(meta.capabilities.protocol))
       .filter((meta) => normalized.projectId === undefined || meta.ref.projectId === normalized.projectId)
       .filter((meta) => !normalized.state?.length || normalized.state.includes(meta.state))
     // 同一会话只保留一条：连接重建后 connectionId 会变，磁盘上的旧 meta 可能带着旧 ref 再次被扫入。
@@ -684,7 +677,6 @@ export class AgentRuntimeService {
     if (cached && this.now() - cached.at < REPOSITORY_SCAN_CACHE_MS) return cached.items
     const repositories: AgentSessionRepository[] = []
     if (this.nativeAdapter) repositories.push(this.nativeAdapter.repository)
-    if (this.transcriptAdapter) repositories.push(this.transcriptAdapter.repository)
     const items: AgentSessionMeta[] = []
     for (const repository of repositories) {
       let cursor: string | undefined
@@ -1311,10 +1303,6 @@ export class AgentRuntimeService {
     await this.nativeAdapter?.ingestNativeEvent(event)
   }
 
-  ingestTranscriptMessages(sessionId: string, messages: Parameters<TranscriptAgentAdapter['repository']['ingest']>[1]): void {
-    this.transcriptAdapter?.repository.ingest(sessionId, messages)
-  }
-
   async dispose(reason = 'agent runtime shutdown'): Promise<void> {
     this.disposed = true
     if (this.idleSweepTimer) {
@@ -1375,7 +1363,6 @@ export class AgentRuntimeService {
 
   private repositoryFor(ref: AgentSessionRef): AgentSessionRepository | null {
     if (this.nativeAdapter && ref.agentId === this.nativeAdapter.agentId) return this.nativeAdapter.repository
-    if (this.transcriptAdapter && !this.acpAdapters.has(ref.agentId) && ref.agentId !== this.nativeAdapter?.agentId) return this.transcriptAdapter.repository
     return null
   }
 
@@ -1538,7 +1525,7 @@ export class AgentRuntimeService {
     return this.options.approvals.host(input)
   }
 
-  /** 只持久化 ACP 会话：native / transcript 已有各自 Repository，避免两套目录互相覆盖。 */
+  /** 只持久化 ACP 会话：native 已有自己的 Repository，避免两套目录互相覆盖。 */
   private persistSessionMeta(meta: AgentSessionMeta, options: { immediate?: boolean } = {}): void {
     if (meta.capabilities?.protocol !== 'acp') return
     this.persistedMetas.set(sessionRefKey(meta.ref), meta)

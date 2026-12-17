@@ -44,7 +44,6 @@ import { createBrowserRuntimeHost } from './browser-runtime/host'
 import { createBrowserRuntimeShutdown } from './browser-runtime/shutdown'
 import { createCalendarService, readBuiltinYearCalendar } from './calendar/calendar-service'
 import { createCalendarUpdater } from './calendar/calendar-updater'
-import { CliTranscriptService } from './cli-transcript/cliTranscriptService'
 import { createCodeSnapshotService } from './code-snapshot/codeSnapshotService'
 import { createGitBaselineReader } from './code-snapshot/git-baseline'
 import { createGitService } from './git/git-service'
@@ -379,17 +378,7 @@ export function createAppServices(options: AppServicesOptions) {
       }
     },
   })
-  // CLI Agent transcript 服务：只读增量监听 + Hook 归属，供手机端可视化。
-  // 需在 RemoteGatewayService 之前创建，远程层要注入它的只读查询口径。
-  const cliConfig = options.loadConfig().cliTranscript
-  const cliTranscriptService = new CliTranscriptService({
-    cursorPath: join(options.getUserDataPath(), 'cli-transcript-cursors.json'),
-    useHookAttribution: cliConfig?.useHookAttribution ?? true,
-    pollIntervalMs: cliConfig?.pollIntervalMs,
-  })
-  if (cliConfig?.enabled !== false) cliTranscriptService.start()
-
-  // Agent Runtime 门面：统一列表/快照/发送/审批/调试；native 与 transcript 作为 Adapter 接入，
+  // Agent Runtime 门面：统一列表/快照/发送/审批/调试；native 与 ACP 作为 Adapter 接入，
   // ACP Agent（Qoder CN / CodeBuddy）在本机安装并通过 probe 后可用。
   const getProjectPathById = (projectId: string | null): string | null => {
     if (!projectId) return null
@@ -524,10 +513,6 @@ export function createAppServices(options: AppServicesOptions) {
         return spend.CNY === undefined && spend.USD === undefined ? undefined : spend
       },
     },
-    transcript: {
-      listSessions: (projectId) => cliTranscriptService.listSessions(projectId),
-      getSessionHistory: (sessionId, before, limit) => cliTranscriptService.getSessionHistory(sessionId, before, limit),
-    },
     approvals: {
       // ACP 权限：remember 且请求仍带 allow-always 才算会话内「始终允许」；
       // 危险请求的 allow-always 已在 HostPermissionService 侧过滤，这里自然回落 allow-once。
@@ -626,10 +611,6 @@ export function createAppServices(options: AppServicesOptions) {
     },
   })
   const remoteGatewayService = remoteGatewayServiceRef
-  // CLI transcript 增量统一喂 Agent Runtime：手机与桌面都从统一事件流取正文。
-  cliTranscriptService.setMessageSink((sessionId, messages) => {
-    agentRuntimeServiceRef?.ingestTranscriptMessages(sessionId, messages)
-  })
   // 代码引用快照：转录引用定格用的对象库 + 后台回填队列（数据落在 userData，不进用户仓库）。
   const codeSnapshotService = createCodeSnapshotService({
     getProjectPathById,
@@ -871,7 +852,6 @@ export function createAppServices(options: AppServicesOptions) {
     onLogsChanged: () => sendToAllWindows(IPC.AGENT_LOGS_CHANGED),
     onEvent: (event) => {
       options.getMainWindow()?.webContents.send(IPC.AGENT_HOOK_EVENT, event)
-      cliTranscriptService.handleHookEvent(event)
       void feishuNotifier.notifyIfNeeded(event).catch(() => undefined)
       desktopNotifier.notifyIfNeeded(event)
     },
@@ -1007,7 +987,6 @@ export function createAppServices(options: AppServicesOptions) {
     previewPageCaptureService,
     aiGatewayService,
     agentHookGateway,
-    cliTranscriptService,
     agentLogService,
     quickActionService,
     quickActionScheduler,

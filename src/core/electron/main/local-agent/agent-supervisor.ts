@@ -8,7 +8,7 @@ import type { LocalAgentAppToolExecutor, LocalAgentAppToolResult, LocalAgentImag
 
 const READY_TIMEOUT_MS = 15_000
 const START_TIMEOUT_MS = 20_000
-const IDLE_TTL_MS = 10 * 60 * 1000
+const IDLE_TTL_MS = 5 * 60 * 1000
 
 type PendingStart = {
   resolve: (result: LocalAgentStartRunResult) => void

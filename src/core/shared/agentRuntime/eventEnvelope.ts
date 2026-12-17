@@ -84,7 +84,7 @@ export function isAgentStoredEvent(value: unknown): value is AgentStoredEvent {
     typeof record.seq === 'number' &&
     Number.isInteger(record.seq) &&
     typeof record.schemaVersion === 'number' &&
-    (record.source === 'native' || record.source === 'acp' || record.source === 'transcript') &&
+    (record.source === 'native' || record.source === 'acp') &&
     typeof record.eventType === 'string' &&
     typeof record.receivedAt === 'number' &&
     typeof ref === 'object' &&

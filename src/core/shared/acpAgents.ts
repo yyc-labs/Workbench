@@ -5,7 +5,7 @@
 import type { AgentRuntimeAcpAgentConfig } from './types'
 
 /** 内置 Agent 与协议名保留：内置固定，自定义只追加，不能覆盖。 */
-export const RESERVED_ACP_AGENT_IDS: ReadonlySet<string> = new Set(['native', 'transcript', 'qodercn', 'codebuddy'])
+export const RESERVED_ACP_AGENT_IDS: ReadonlySet<string> = new Set(['native', 'qodercn', 'codebuddy'])
 /** 自定义 ACP Agent 上限：避免文件里堆出无意义的探测风暴。 */
 export const MAX_CUSTOM_ACP_AGENTS = 32
 export const MAX_ACP_AGENT_ID_LENGTH = 64

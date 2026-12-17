@@ -1,7 +1,7 @@
 /**
  * 统一数据访问契约（docs/reference/agent-runtime-architecture.md §4.6）。
  *
- * native / acp / transcript 各实现一份，物理存储互不迁移：
+ * native / acp 各实现一份，物理存储互不迁移：
  * Session Manager、IPC、Remote Gateway、手机只消费这组契约与统一数据模型。
  */
 import type { AgentSessionEventEnvelope, AgentSessionMeta, AgentSessionRef, AgentSessionState, AgentThreadSnapshot } from './types'

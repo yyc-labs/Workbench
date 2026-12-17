@@ -84,7 +84,7 @@ const MAX_SNAPSHOT_PROJECTS = 2
 /** sessionKey → 文件路径索引只存字符串：按 LRU 限制保留的项目数量。 */
 const MAX_PATH_INDEX_PROJECTS = 8
 /** 解析缓存同样按 LRU 限条数，避免扫描过的历史会话长期常驻主进程。 */
-const PARSE_CACHE_MAX_ENTRIES = 512
+const PARSE_CACHE_MAX_ENTRIES = 128
 
 export function createAgentHistoryScanService(deps: { loadConfig: AgentHistoryLoadConfig; registry: AgentHistoryProviderRegistry; dataSourceRegistry: AgentHistoryDataSourceRegistry; cache?: AgentHistoryCache | null }): AgentHistoryScanService {
   const { loadConfig, registry, dataSourceRegistry, cache } = deps

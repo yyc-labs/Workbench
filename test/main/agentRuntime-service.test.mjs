@@ -100,26 +100,6 @@ function createNativeSource() {
   return source
 }
 
-const transcriptSessions = [
-  {
-    sessionId: 'cli-1',
-    agentKind: 'claude-code',
-    projectId: 'proj-1',
-    cwd: 'D:/proj',
-    title: 'CLI 会话',
-    firstAt: 1,
-    lastActivityAt: 9,
-    messageCount: 1,
-  },
-]
-
-function createTranscriptSource() {
-  return {
-    listSessions: () => transcriptSessions,
-    getSessionHistory: () => [{ id: 'c1', role: 'user', content: 'hi', at: 1 }],
-  }
-}
-
 async function waitFor(predicate, label) {
   const deadline = Date.now() + 2000
   while (Date.now() < deadline) {
@@ -140,7 +120,6 @@ async function withService(fn) {
     listProjectPaths: () => ['D:/proj'],
     emit: (payload) => emitted.push(payload),
     native: { source, resolveModelId: () => 'm1', resolveThreadSpend: () => ({ CNY: 2.5 }) },
-    transcript: createTranscriptSource(),
     acpDescriptors: [],
     eventFlushIntervalMs: 0,
     now: () => 100,
@@ -154,36 +133,31 @@ async function withService(fn) {
   }
 }
 
-test('listAgents：native 与 transcript 均可用，未注册 ACP 不出现', async () => {
+test('listAgents：native 可用，未注册 ACP 不出现', async () => {
   await withService(async ({ service }) => {
     const agents = await service.listAgents()
-    assert.deepEqual(agents.map((agent) => agent.agentId).sort(), ['native', 'transcript'])
+    assert.deepEqual(
+      agents.map((agent) => agent.agentId),
+      ['native'],
+    )
     assert.ok(agents.every((agent) => agent.available))
   })
 })
 
-test('listSessions：三源合并、按 agent/project 过滤并分页', async () => {
+test('listSessions：合并、按 agent/project 过滤', async () => {
   await withService(async ({ service }) => {
     const page = await service.listSessions({ limit: 10 })
-    assert.equal(page.items.length, 2)
-    assert.deepEqual(page.items.map((item) => item.capabilities.protocol).sort(), ['native', 'transcript'])
+    assert.equal(page.items.length, 1)
+    assert.deepEqual(
+      page.items.map((item) => item.capabilities.protocol),
+      ['native'],
+    )
 
     const nativeOnly = await service.listSessions({ agentId: 'native', limit: 10 })
     assert.equal(nativeOnly.items.length, 1)
 
-    // 远程目录排除只读来源：CLI 转录历史不能占满分页。
-    const withoutTranscript = await service.listSessions({ excludeProtocols: ['transcript'], limit: 10 })
-    assert.deepEqual(
-      withoutTranscript.items.map((item) => item.capabilities.protocol),
-      ['native'],
-    )
-
-    const firstPage = await service.listSessions({ limit: 1 })
-    assert.equal(firstPage.items.length, 1)
-    assert.equal(firstPage.nextCursor, '1')
-    const secondPage = await service.listSessions({ limit: 1, cursor: firstPage.nextCursor })
-    assert.equal(secondPage.items.length, 1)
-    assert.notEqual(secondPage.items[0].ref.sessionId, firstPage.items[0].ref.sessionId)
+    const otherProject = await service.listSessions({ projectId: 'other', limit: 10 })
+    assert.equal(otherProject.items.length, 0)
   })
 })
 
@@ -266,18 +240,13 @@ test('native 专属能力：删除会话后统一内存记录一并移除', asyn
   })
 })
 
-test('getSnapshot：native 与 transcript 走各自 Repository，消息结构统一', async () => {
+test('getSnapshot：native 走各自 Repository，消息结构统一', async () => {
   await withService(async ({ service }) => {
     const list = await service.listSessions({ limit: 10 })
     const nativeMeta = list.items.find((item) => item.capabilities.protocol === 'native')
-    const transcriptMeta = list.items.find((item) => item.capabilities.protocol === 'transcript')
     const nativeSnapshot = await service.getSnapshot(nativeMeta.ref)
     assert.equal(nativeSnapshot.messages.length, 2)
     assert.equal(nativeSnapshot.authority, 'local')
-
-    const transcriptSnapshot = await service.getSnapshot(transcriptMeta.ref)
-    assert.equal(transcriptSnapshot.messages[0].content, 'hi')
-    assert.equal(transcriptSnapshot.session.capabilities.actions.send, false)
   })
 })
 
@@ -315,17 +284,6 @@ test('archive：会话状态切换并广播 session-updated', async () => {
     const snapshot = await service.getSnapshot(created.session.ref)
     assert.equal(snapshot.session.state, 'archived')
     await waitFor(() => emitted.some((payload) => payload.kind === 'event' && payload.event.type === 'session-updated'), 'session-updated event')
-  })
-})
-
-test('只读 transcript 会话拒绝发送，但仍可读快照', async () => {
-  await withService(async ({ service }) => {
-    const list = await service.listSessions({ agentId: 'claude-code', limit: 10 })
-    assert.equal(list.items.length, 1)
-    const ref = list.items[0].ref
-    const snapshot = await service.getSnapshot(ref)
-    assert.equal(snapshot.messages.length, 1)
-    await assert.rejects(() => service.sendPrompt(ref, { text: 'hi', operationId: 'op-2' }))
   })
 })
 
@@ -775,7 +733,6 @@ test('ask_user 提问期间 turn 切成 waiting-approval，回答后恢复 runni
       listProjectPaths: () => ['D:/proj'],
       emit: () => undefined,
       native: { source: createNativeSource(), resolveModelId: () => 'm1', resolveThreadSpend: () => ({ CNY: 2.5 }) },
-      transcript: createTranscriptSource(),
       acpDescriptors: [],
       approvals: {
         question: async () => {

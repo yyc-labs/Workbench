@@ -202,7 +202,6 @@ const {
   aiGatewayService,
   remoteGatewayService,
   agentHookGateway,
-  cliTranscriptService,
   agentLogService,
   quickActionService,
   quickActionScheduler,
@@ -966,7 +965,6 @@ const handleBeforeQuit = async (e: { preventDefault: () => void }) => {
     { name: 'browser-runtime', run: async () => browserRuntimeShutdown.shutdown() },
     { name: 'shell-pool', run: () => shellPool.disposeAll() },
     { name: 'process-manager', run: () => processManager?.stopAllImmediate() },
-    { name: 'cli-transcript', run: () => cliTranscriptService.dispose() },
     { name: 'agent-hooks', run: () => agentHookGateway.stop() },
     { name: 'ai-gateway', run: () => aiGatewayService.shutdown() },
     { name: 'remote-gateway', run: () => remoteGatewayService.shutdown() },
@@ -1264,18 +1262,4 @@ app.whenReady().then(async () => {
   void calendarUpdater.evaluateOnStartup().catch((error) => {
     console.warn('[calendar-updater] Startup evaluation failed:', error)
   })
-  // 转录文件化摄取：启动先全量扫描 .yworkbench/transcripts，再对项目目录挂 watcher；失败静默（打开转录页时会重扫）。
-  void transcriptService
-    .rescanAllProjectTranscriptFiles()
-    .then((summaries) => {
-      for (const summary of summaries) {
-        transcriptFilesWatcher.ensureWatch(summary.projectPath)
-        if (summary.changed) emitTranscriptFilesChanged({ projectId: summary.projectId, projectPath: summary.projectPath })
-      }
-      // 扫描已把未抓引用登记成 pending，这里续跑上次没抓完的（低并发后台队列，不阻塞启动）。
-      void codeSnapshotService.resumeBackfill().catch(() => undefined)
-    })
-    .catch((error) => {
-      console.warn('[transcript-files] Startup scan failed:', error)
-    })
 })

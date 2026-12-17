@@ -5,7 +5,7 @@ import { ShellSlot, type ShellSlotRunResult } from './shell-slot'
 
 const MAX_SLOTS_PER_PROJECT = 3
 const MAX_SLOTS_TOTAL = 8
-const IDLE_TTL_MS = 5 * 60_000
+const IDLE_TTL_MS = 10 * 60_000
 const MAX_COMMANDS_PER_SLOT = 50
 const OUTPUT_FLUSH_MS = 60
 const OUTPUT_FLUSH_CHARS = 4_096
@@ -244,9 +244,17 @@ export function createShellPoolManager(options: ShellPoolManagerOptions) {
     pool.idleTimer = setTimeout(() => {
       pool.idleTimer = null
       if (pool.waiters.length > 0) return
-      // Keep one warm slot per project; recycle the rest.
-      const idle = pool.slots.filter((slot) => slot.getStatus() === 'idle').sort((a, b) => b.getLastUsedAt() - a.getLastUsedAt())
-      for (const slot of idle.slice(1)) disposeSlot(pool, slot)
+      // 空闲超时后回收全部空闲 shell（包括最后一个），不给每个用过的项目永久留常驻 shell。
+      const idle = pool.slots.filter((slot) => slot.getStatus() === 'idle')
+      for (const slot of idle) disposeSlot(pool, slot)
+      // disposeSlot 会再排一次定时器；池已空就直接移除，避免空池常驻定时器。
+      if (pool.slots.length === 0 && pool.waiters.length === 0) {
+        if (pool.idleTimer) {
+          clearTimeout(pool.idleTimer)
+          pool.idleTimer = null
+        }
+        pools.delete(pool.projectId)
+      }
     }, idleTtlMs)
   }
 

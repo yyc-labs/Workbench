@@ -26,7 +26,6 @@ export const RUNTIME_BADGE_KEY: Record<AgentRuntimeBadgeKind, string> = {
 export const RUNTIME_SOURCE_KEY: Record<string, string> = {
   acp: 'agentRuntime.sources.acp',
   native: 'agentRuntime.sources.native',
-  transcript: 'agentRuntime.sources.transcript',
 }
 
 export function formatRuntimeBytes(bytes: number): string {

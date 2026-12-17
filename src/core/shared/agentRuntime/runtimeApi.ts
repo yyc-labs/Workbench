@@ -12,8 +12,6 @@ import type { AgentAuthMethod, AgentAuthResult, AgentCapabilitySnapshot, AgentCo
 
 export interface AgentRuntimeListQuery {
   agentId?: string
-  /** 远程目录用：排除只读协议来源（如 CLI 转录），避免上千条历史占满分页。 */
-  excludeProtocols?: AgentRuntimeProtocol[]
   projectId?: string | null
   state?: AgentSessionState[]
   cursor?: string

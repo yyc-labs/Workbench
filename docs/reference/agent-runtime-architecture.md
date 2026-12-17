@@ -1,8 +1,9 @@
 # Workbench 多 Agent 运行时架构（参考 Zed ACP）
 
 > 状态：设计稿 v1.3 · 2026-12-14（完整交付范围，不设 MVP 裁减；v1.3 为架构加固轮：能力双向拆分、统一会话身份、结构化内容块、事件持久化协议、四维状态与队列语义、Host 威胁模型、远程续传与协议协商、ACP Test Agent、统一数据访问契约）
+> 2026-12-17 更新：只读 CLI transcript 链路（`cli-transcript/` 与 `transcript` Adapter）已移除，本文涉及 transcript 协议的段落视为历史设计说明。
 > 参考实现：本地克隆 `references/zed` @ `c83be5b12dd520ce67c7ce22b5e53ebb2ee7ab0b`（`agent-client-protocol = 5.8.0`，启用 `unstable_protocol_v2`）
-> 目标：把「本机 Agent」「ACP 外部 Agent」「只读 transcript」统一成 **Connection + Session + Thread** 三层，桌面与手机共用同一份会话模型；Workbench 侧能力完整实现，外部 Agent 未声明的能力由 Adapter 明确降级。
+> 目标：把「本机 Agent」「ACP 外部 Agent」统一成 **Connection + Session + Thread** 三层，桌面与手机共用同一份会话模型；Workbench 侧能力完整实现，外部 Agent 未声明的能力由 Adapter 明确降级。
 
 ---
 
@@ -11,7 +12,7 @@
 1. **Connection ≠ Session**：进程连接和对话会话分开。一个连接管理多个会话，会话有自己的 id、消息流和状态。
 2. **Session ≠ Thread UI**：协议事件先归一化成 Thread 数据模型，再进 UI；UI 不读 JSON-RPC。
 3. **Subagent ≠ Message**：子 Agent 是独立 Session，父子关系只存关联元信息，运行状态存在子会话自己的 Thread 上。
-4. **不强迫所有 Agent 走 ACP**：本机 Agent 继续走现有 worker；只读 transcript 作为一种 Adapter 接入，不是另一套会话系统。
+4. **不强迫所有 Agent 走 ACP**：本机 Agent 继续走现有 worker，与 ACP 外部 Agent 共用同一套会话模型。
 5. **能力由 Adapter 声明**：`steer`、`cancel`、`permission`、`subagent`、`load`、`terminal`、`mcp`、`elicitation` 等逐项声明；未知能力一律按保守值处理，UI 与手机端不得假设。
 6. **Workbench 能力完整 ≠ 外部 Agent 必须全支持**：本次交付把 Host Services、会话树、能力协商、事件存储、远程链路全部建完；某个 Agent 不支持 `steer`，由统一队列处理；不支持 `session/load`，由本地事件记录恢复；不声明子会话，就明确显示不可用。这是 Adapter 的差异处理，不是功能缩水。
 7. **能力双向拆分**：`AgentCapabilitySnapshot`（Agent 能做什么）与 `HostCapabilityAdvertisement`（Workbench 提供什么）分开建模，不塞进同一个对象。
@@ -58,7 +59,6 @@
 | 链路 | 位置 | 当前职责 | 问题 |
 | --- | --- | --- | --- |
 | 本机 Agent | `src/core/electron/main/local-agent/` | worker + supervisor + run/thread 存储；完整消息、工具、审批、子 Agent、撤销 | 只有自有协议；子 Agent 是工具卡里的嵌套轨迹，不是会话树 |
-| CLI transcript | `src/core/electron/main/cli-transcript/` | 监听 Claude / CodeBuddy / Codex 落盘 JSONL，descriptor 解析，只读索引；首次查询才扫描建索引，正文按需从源文件分页读取不常驻内存 | 只有「看」，没有连接、没有发送/取消/审批；会话 id 来自文件 |
 | 会话历史 | `src/core/electron/main/agent-history/` | 扫描各家 JSONL、搜索、转交、拉起/续聊 | 拉起是终端语义，拿不到实时协议事件 |
 | 远程网关 | `src/core/electron/main/remote-gateway/` | `agent.*` 操作本机 Agent；`cli.*` 只读外部会话 | 两套方法、两套 DTO、手机两套页面，能力与交互不一致 |
 
@@ -75,7 +75,6 @@
 | 资产 | 结论 |
 | --- | --- |
 | `local-agent` worker / supervisor / run-repository | **保留**，作为 `native` Adapter 的底层；不改存储与 ReAct 循环 |
-| `cli-transcript` parser / store / watcher | **保留**，降级为 `transcript` Adapter 的只读实现 |
 | `agent-history` | 保留为历史检索与「在终端里续聊」的入口，不再承担会话实时模型 |
 | `approval-service` | **复用**为统一审批通道，新增 ACP 权限请求来源 |
 | `packages/agent-ui` | **扩展**为统一 Thread 展示层，桌面与手机共用 |
@@ -179,10 +178,9 @@ graph TD
     IPC[IPC + preload<br/>agentRuntime.*]
     Gateway[Remote Gateway<br/>agent.session.*]
     Runtime[Agent Runtime Service<br/>Session Manager · Event Bus]
-    Adapters[Adapter Registry<br/>native · acp · transcript]
+    Adapters[Adapter Registry<br/>native · acp]
     Native[local-agent worker<br/>现有 ReAct 运行时]
     ACP[ACP Connection<br/>process · JSON-RPC · negotiation]
-    Transcript[cli-transcript<br/>只读文件索引]
     Host[Host Services<br/>fs · terminal · permission]
     Agent[外部 Agent<br/>CodeBuddy / Qoder CN / ...]
 
@@ -191,7 +189,6 @@ graph TD
     Runtime --> Adapters
     Adapters --> Native
     Adapters --> ACP --> Agent
-    Adapters --> Transcript
     ACP <--> Host
 ```
 
@@ -248,14 +245,13 @@ src/core/electron/main/agent-runtime/
 │   ├── adapter.ts
 │   ├── native/            # 包装 LocalAgentService
 │   ├── acp-qodercn/
-│   ├── acp-codebuddy/
-│   └── transcript/        # 包装 CliTranscriptService
+│   └── acp-codebuddy/
 ├── sessions/
 │   ├── session-manager.ts
 │   ├── session-router.ts
 │   ├── session-tree.ts
 │   ├── thread-projection.ts
-│   └── repository.ts       # AgentSessionRepository 的 native / acp / transcript 实现入口
+│   └── repository.ts       # AgentSessionRepository 的 native / acp 实现入口
 ├── events/
 │   ├── event-store.ts
 │   ├── snapshot.ts         # 快照生成、压缩与磁盘预算
@@ -287,13 +283,13 @@ IPC / preload / renderer 按现有约定接入：
 三层身份分开定义，任何一层都不能用另一层的裸 id 代替：
 
 ```ts
-export type AgentRuntimeProtocol = 'acp' | 'native' | 'transcript'
+export type AgentRuntimeProtocol = 'acp' | 'native'
 export type AgentRuntimeEnv = { kind: 'windows' } | { kind: 'wsl'; distro: string }
 
 /** 进程连接身份：决定「能不能复用同一个子进程」 */
 export interface AgentConnectionKey {
   agentId: string
-  /** 未知项目（transcript 按 cwd 反查失败）为 null */
+  /** 未知项目为 null */
   projectId: string | null
   env: AgentRuntimeEnv
   cwd: string
@@ -467,7 +463,7 @@ export interface AgentQueuedTurn {
 - `blocks: AgentContentBlock[]`：结构化正文（§4.4）。
 - `permission?: AgentPermissionRequest`：权限请求卡。
 - `subagentRef?: AgentSessionRef`：工具卡对应的子会话入口，替代只有 `transcriptPath` 的现状。
-- `source?: 'native' | 'acp' | 'transcript'`：手机端标记消息来源与可交互性。
+- `source?: 'native' | 'acp'`：手机端标记消息来源与可交互性。
 
 消息归属不放在消息上（同一条消息必然属于一个会话），统一由事件信封的 `sessionRef` 表达。
 
@@ -556,7 +552,7 @@ export interface AgentSessionRepository {
 }
 ```
 
-- `native`、`acp`、`transcript` 各有一个 Repository 实现：native 桥接 `local-agent` 的 `threads/`，acp 用 §6.4 事件存储，transcript 用现有索引缓存；**不为了统一而迁移现有数据**。
+- `native`、`acp` 各有一个 Repository 实现：native 桥接 `local-agent` 的 `threads/`，acp 用 §6.4 事件存储；**不为了统一而迁移现有数据**。
 - Session Manager、IPC、Remote Gateway、手机只消费这个契约与统一数据模型；将来更换 Native Agent 的存储方式，不需要改桌面与手机。
 - 列表必须分页（`cursor + limit`），首屏只回元信息，正文在打开会话时 `get`；超限显式报错，不静默截断。
 
@@ -719,7 +715,6 @@ Zed 的做法是：**本地只持久化 `ThreadMetadata`（标题、会话 id、
 | --- | --- | --- |
 | native | `local-agent` 现有 `threads/` | 不复制；Adapter 只读映射 |
 | acp | 优先 Agent 重放；本地事件日志兜底 | `<home>/.yworkbench/agent-runtime/<safe(agentId)>/<safe(projectId)>/<sha256(connectionId + '\0' + sessionId)[0..32]>/` |
-| transcript | Agent 自己落盘的 JSONL | 只保留现有索引缓存，不新建权威副本 |
 
 每个会话目录包含 `meta.json`（对应 Zed 的 `ThreadMetadata`，补充 `ref/parent/title/titleOverride/createdAt/updatedAt/interactedAt/cwd/additionalDirectories/archived/mode/configOptions`）、`events.jsonl`、`queue.jsonl`、`snapshot.json`。原始 id 只写进 `meta.json`，目录段处理见 §4.1。`auth` 是连接级认证状态投影到会话快照，不能反过来用会话字段改连接认证。
 
@@ -747,7 +742,7 @@ export interface AgentStoredEvent {
   seq: number                // 每会话单调、连续、无空洞
   schemaVersion: number      // 事件 schema 版本，破坏性变更必须递增
   sessionRef: AgentSessionRef
-  source: 'native' | 'acp' | 'transcript'
+  source: 'native' | 'acp'
   eventType: string
   receivedAt: number
   protocolEventId?: string   // JSON-RPC id / ACP update id（可得时）
@@ -894,8 +889,7 @@ export interface AgentSessionHandle {
 | `acp-qodercn` | 默认 v1；v2 协商路径同时实现，是否启用由实测结果决定 | `initialize` 响应 + 我方策略 | 完整实现 ACP 调用路径；`qodercn --acp` 的版本与子 Agent 支持按实测结果写入能力快照 |
 | `acp-codebuddy` | 默认 v1；v2 协商路径同时实现，是否启用由实测结果决定 | `initialize` 响应 + 我方策略 | 同上；不具备的能力由能力快照门控，不影响 Adapter 交付 |
 | `acp-custom` | v1（v2 由配置显式开启） | `initialize` 响应 + 我方策略 | 设置页追加任意 ACP CLI（对齐 Zed `agent_servers`）；id 稳定、command/args/env 可改；内置 Agent 不能被覆盖 |
-| `transcript` | 文件 JSONL | list / history / subscribe，其余 false | 现有 `cli-transcript` 包装；明确声明只读，不伪装可交互 |
-| `acp-claude` / `acp-codex` | 视官方适配器 | `initialize` 响应 + 我方策略 | 有 ACP 走 ACP；没有则继续走 transcript，同一会话模型下只是能力不同 |
+| `acp-claude` / `acp-codex` | 视官方适配器 | `initialize` 响应 + 我方策略 | 有 ACP 才有对应能力，不声明即按能力快照降级 |
 
 外部 Agent 的能力差异是 Adapter 的职责，不是交付范围的变量：本次交付要求所有 Adapter 的调用路径、错误语义、能力快照与降级行为都完整实现，只有「该 Agent 实际支持什么」由实测决定。
 
@@ -921,7 +915,7 @@ export interface AgentSessionHandle {
 - 内置 Agent（`qodercn` / `codebuddy`）同样写在这个文件里（`type: "builtin"`，排在自定义之前）：`command` / `args` 以代码定义为准，手改无效；`default_config_options.mode` 是全应用共享的默认模式。文件缺失该条目时启动补写，当前默认 `auto`（Agent 未声明该模式时自动跳过，不阻塞会话）。
 - 用户切换模式时同时写 `preferences.json` 与该文件的 `default_config_options.mode`（内置与自定义同口径）；`session/load`、空闲回收后的断线重连会重新套用这份全局模式，旧对话不会因为 Agent 回报 `ask` 而退回。
 - 重写时保留手写的未知顶层键与条目字段（`cli_default_open_behavior`、`favorite_config_option_values`、`default_config_options.model` 等），只覆盖 `id` / `type` / `command` / `args` / `env` / `default_config_options.mode` / `enableV2` / `disabled`。
-- `id` 是会话 ref / 连接键的稳定标识：文件里缺省时按名称派生，写入后固定；`native` / `transcript` / `qodercn` / `codebuddy` 为保留 id，配置不能覆盖；`label`（map key）改名只影响展示，不迁移历史会话。
+- `id` 是会话 ref / 连接键的稳定标识：文件里缺省时按名称派生，写入后固定；`native` / `qodercn` / `codebuddy` 为保留 id，配置不能覆盖；`label`（map key）改名只影响展示，不迁移历史会话。
 - `command` 支持 PATH 名（按 `PATHEXT` 解析 `codebuddy` → `codebuddy.cmd`）、绝对路径与 `~/` / `~\` 用户目录；探测与真实启动共用同一套 Windows `.cmd` / WSL 启动逻辑，命令必须在对应项目环境里存在。
 - `defaultModeId` 只在 Agent 声明了该模式、且用户没有自己的模式偏好时套用；内置条目的 `default_config_options.mode` 就是它的来源，缺省 `auto`。
 - 描述符读取文件缓存：新增 / 停用 / 删除无需重启；`command` / `args` / `env` / `enableV2` 变化会关闭旧连接（连接指纹变化），只改 `label` / 默认模式则原地更新。
@@ -950,7 +944,7 @@ export interface AgentProbeResult {
 }
 ```
 
-探测结果缓存，但每次连接前重新校验版本；未知结果不影响只读 transcript 回退。
+探测结果缓存，但每次连接前重新校验版本。
 
 ### 9.4 ACP Test Agent（协议模拟器）
 
@@ -969,7 +963,7 @@ export interface AgentProbeResult {
 
 ## 10. 桌面 UI
 
-- 会话列表统一为一个入口：本机 Agent、ACP Agent、只读 transcript 同一列表，行上带来源徽标与能力提示。
+- 会话列表统一为一个入口：本机 Agent、ACP Agent 同一列表，行上带来源徽标与能力提示。
 - 详情页复用现有 `AgentConversation` / `AgentToolRunGroup` / `packages/agent-ui`，完整接入：
   - 消息、思考、工具状态机、Diff、终端输出、计划、用量、压缩与系统卡；
   - 子 Agent 行与会话树入口；
@@ -1025,7 +1019,6 @@ export interface AgentProbeResult {
 
 - 列表与快照必须带 `capabilities`；手机端据此隐藏插话、取消、子会话取消、模式/配置切换等入口。
 - 非 `steer` Agent 的发送进入主进程会话队列，手机只显示排队项三态、撤回/重发动作；不要求手机自己维护队列。
-- 只读 transcript 会话：手机保留只读详情与实时追加，不显示输入框。
 - 认证状态随快照下发；登录动作默认在桌面完成，手机只展示状态与失败原因。
 - `fork` / `close` 属于桌面操作：fork 产生新会话、close 终止运行，窄屏确认语义不足；手机端不下发入口，但会话快照仍携带完整能力。
 - 新增方法仍遵守 `remote-mobile-boundary.md`：只读、只新增、只推进已有流程；不删除、不回滚、不开放任意 Shell。
@@ -1116,10 +1109,9 @@ export interface SessionEventEnvelope {
 - [ ] `native`：包装 `LocalAgentService`，映射 run/thread/子 Agent 到统一会话与 Thread。
 - [ ] `acp-qodercn`：完整实现 ACP 调用路径；fake agent 集成测试 + 实机 probe/会话测试，实测 `--acp` 与 v1/v2。
 - [ ] `acp-codebuddy`：完整实现 ACP 调用路径；fake agent 集成测试 + 实机 probe/会话测试。
-- [ ] `transcript`：包装 `CliTranscriptService`，声明只读能力，实时增量订阅。
-- [ ] `acp-claude` / `acp-codex`：按官方适配器实现；没有 ACP 时由 transcript Adapter 承接，能力快照不同但会话模型一致。
-- [ ] 测试：同一组 Adapter 契约测试分别跑 native / fake-acp / transcript，断言能力字段、动作错误语义与降级路径。
-- [ ] ACP Test Agent（§9.4）：场景矩阵接入 CI；同一套契约测试跑 Test Agent、fake-acp、native、transcript，并留出与真实 Agent 的对照结果。
+- [ ] `acp-claude` / `acp-codex`：按官方适配器实现，能力快照不同但会话模型一致。
+- [ ] 测试：同一组 Adapter 契约测试分别跑 native / fake-acp，断言能力字段、动作错误语义与降级路径。
+- [ ] ACP Test Agent（§9.4）：场景矩阵接入 CI；同一套契约测试跑 Test Agent、fake-acp、native，并留出与真实 Agent 的对照结果。
 
 ### 13.5 host services
 
@@ -1159,7 +1151,6 @@ export interface SessionEventEnvelope {
 - [ ] 会话元信息以 `agent.session-meta` 广播（`transcript:read`），按「轮次状态 / 标题 / 归档 / 连接 / 认证」签名去重，手机不订阅正文也能刷新列表运行态；事件与快照仍按会话订阅精确投递。
 - [ ] 非 steer Agent 的队列语义在主进程实现，手机只展示三态与撤回/重发动作。
 - [ ] 审批事件带 session 归属，手机跳转到对应会话；Elicitation 复用同一审批/提问通道。
-- [ ] 只读 transcript 会话保留实时追加，不显示输入框。
 - [ ] 手机端 Modes / Config Options 在能力支持时可用，不支持则隐藏。
 - [ ] 手机端不提供 MCP 配置与展示；远程事件中的 MCP 凭据保持脱敏。
 - [ ] `agent.session.subscribe` 携带 `afterSeq`，快照 `snapshotSeq` 对齐，`eventId` 去重，积压超阈值转快照。
@@ -1169,7 +1160,6 @@ export interface SessionEventEnvelope {
 ### 13.8 migration
 
 - [ ] 本机 Agent：`LocalAgentService` 的 run/thread 完整映射到统一 Session/Thread；现有消息、工具、审批、撤销、子 Agent 数据无需迁移。
-- [ ] CLI transcript：`CliTranscriptService` 作为 `transcript` Adapter 接入统一列表；会话 id / cwd / 项目归属保持可反查。
 - [ ] `agent-history`：保留历史检索与终端续聊；转交/派发不再承担实时会话模型。
 - [ ] 远程协议与手机：删除 `cli.*`、`agent.threads.*`、`agent.subagent.transcript` 等旧链路与对应页面，统一到 `agent.session.*`。
 - [ ] 配置迁移：旧 Agent 配置、会话元信息、归档索引、草稿与队列在升级后可读；无法映射的记录保留只读并标注。
@@ -1188,11 +1178,11 @@ export interface SessionEventEnvelope {
 | Event Store | 信封、去重、尾行修复、压缩 | 崩溃恢复、快照恢复、队列持久化 | 长会话、进程强杀、磁盘预算 |
 | Security | 路径编码、审批绑定、输出上限 | TOCTOU / Junction / 进程树 | 真实 Agent 越界写；终端策略与审批生效（明确不受 fs 约束） |
 | Test Agent | 场景脚本自校验 | 全链路场景矩阵 | 与 qodercn / codebuddy 结果对照 |
-| Adapter | 能力快照、unsupported 错误 | 同一契约测试跑 native / fake-acp / transcript | 各 Agent 实机能力核对 |
+| Adapter | 能力快照、unsupported 错误 | 同一契约测试跑 native / fake-acp | 各 Agent 实机能力核对 |
 | Host Services | 路径越界、备份、审批映射、终端超时、表单裁剪 | 文件读写 + 审批 + 终端 | 真实 Agent 请求 fs / terminal / permission / elicitation |
 | MCP 转发 | 作用域过滤、同名去重、凭据脱敏、未配置空数组 | `app-services` 注入 → `session/new` / `session/load` → 真实 Agent | 项目级配置的会话只拿到本项目 Server；重启恢复的会话同样注入 |
 | IPC / Renderer | 归约与门控 | 会话列表/详情/队列/子会话/调试面板 | 桌面完整操作路径 |
-| Remote / Mobile | schema / scope / seq 续传 / 版本协商 | 网关方法 + 事件 + 审批路由 + 断线补发 | 手机与本机 Agent、ACP Agent、只读 transcript 三态操作 + 断网重连 |
+| Remote / Mobile | schema / scope / seq 续传 / 版本协商 | 网关方法 + 事件 + 审批路由 + 断线补发 | 手机与本机 Agent、ACP Agent 两态操作 + 断网重连 |
 | Debug | 环形缓冲、脱敏 | 按连接/会话过滤 | 一次完整 request/response/notification 可追溯 |
 | Migration | 旧数据映射 | 升级后读旧配置/会话 | 升级、打开、归档、回滚 |
 
@@ -1202,7 +1192,7 @@ export interface SessionEventEnvelope {
 2. 子 Agent：父会话可见、可进入子会话、按 `canCancel` 取消；子会话状态独立；不支持子会话的 Agent 显示不可用而不是空白。
 3. 重启应用：可加载的 Agent 走 `session/load`；不可加载的用事件日志重建并标注来源。
 4. 本机 Agent 行为不回归：现有发送、插话、取消、审批、撤销、子 Agent 测试全过。
-5. 手机端：本机 Agent、ACP Agent、只读 transcript 使用同一套列表/详情；只读会话没有输入框；协议方法全部带 scope 且有测试。
+5. 手机端：本机 Agent、ACP Agent 使用同一套列表/详情；协议方法全部带 scope 且有测试。
 6. Host Services：真实 Agent 的文件读写、终端、权限、Elicitation、MCP 转发（项目级注入，配置只存本地、凭据不经日志/事件/远程帧）全部走通并留下审计记录。
 7. 调试面板能看到一次完整请求/响应/通知，秘密字段已脱敏。
 8. 断线续传：手机断网重连按 `afterSeq` 补齐；日志已压缩时自动换快照，不出现缺口或重复渲染。

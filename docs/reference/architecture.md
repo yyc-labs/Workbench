@@ -72,7 +72,7 @@ Transcript 模块负责导入、解析、持久化和浏览 AI 会话记录。�
 
 ### Agent 运行时（统一会话模型）
 
-本机 Agent 的 `runs/threads` 仍是本地 Agent 的权威存储，但展示与远程不再直接消费它：`main/agent-runtime/` 把本机 Agent、ACP Agent（Qoder CN / CodeBuddy）与 CLI transcript 包装成同一套 Connection → Session → Thread 契约，统一由 `AgentRuntimeService` 门面暴露给 IPC、远程网关与手机。会话列表按 `native / acp / transcript` 三源合并，事件先落 `userData/agent-runtime/sessions/<hash>/events.jsonl` 再发布，快照由 shared 的幂等归约（`shared/agentRuntime/threadProjection.ts`）重建；能力快照决定 UI 与手机是否渲染插话、取消、模式/配置等入口。ACP 协议、Host Services、子会话与断线续传的完整约束见 [多 Agent 运行时架构](./agent-runtime-architecture.md)。
+本机 Agent 的 `runs/threads` 仍是本地 Agent 的权威存储，但展示与远程不再直接消费它：`main/agent-runtime/` 把本机 Agent、ACP Agent（Qoder CN / CodeBuddy）包装成同一套 Connection → Session → Thread 契约，统一由 `AgentRuntimeService` 门面暴露给 IPC、远程网关与手机。会话列表按 `native / acp` 两源合并，事件先落 `userData/agent-runtime/sessions/<hash>/events.jsonl` 再发布，快照由 shared 的幂等归约（`shared/agentRuntime/threadProjection.ts`）重建；能力快照决定 UI 与手机是否渲染插话、取消、模式/配置等入口。ACP 协议、Host Services、子会话与断线续传的完整约束见 [多 Agent 运行时架构](./agent-runtime-architecture.md)。
 
 ### 内置 Agent 的记忆
 

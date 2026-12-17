@@ -323,7 +323,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   }
 
   // 线程列表来自统一会话目录：本机与 ACP 同列表，来源在历史行里区分。
-  // 只读会话（transcript）没有可操作内容，不进对话工作台，回看走转录页。
+  // 只读会话没有可操作内容，不进对话工作台。
   const threads = useMemo(
     () =>
       runtimeSessions
@@ -744,7 +744,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   useEffect(() => {
     return () => {
       if (focusSearchFrameRef.current !== null) cancelAnimationFrame(focusSearchFrameRef.current)
-      if (activeKey) clearRuntimeSnapshot()
+      if (activeKey) clearRuntimeSnapshot(activeKey)
     }
   }, [clearRuntimeSnapshot, activeKey])
 
@@ -918,7 +918,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       }
       setActiveThread({ projectId: thread.projectId, threadId: thread.id })
       resetComposerState()
-      // ACP / transcript 会话：点开就拉快照，模式 / 模型 / 配置等基础信息不用等下一轮渲染。
+      // ACP 会话：点开就拉快照，模式 / 模型 / 配置等基础信息不用等下一轮渲染。
       const meta = runtimeMetaInSessions(runtimeSessions, thread.projectId, thread.id)
       if (meta && meta.capabilities.protocol !== 'native') void openRuntimeSession(meta.ref)
       const enabled = config.models.filter((model) => model.enabled !== false)

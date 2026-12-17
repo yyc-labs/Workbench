@@ -8,7 +8,7 @@
 import type { AgentUiFileAttachment, AgentUiImageAttachment, AgentUiMessage, AgentUiToolInfo, AgentUiUsageSummary } from '../../../../packages/agent-ui/src/types'
 import type { LocalAgentJournalEntry, LocalAgentRunChange, LocalAgentRunSummary, LocalAgentThreadSummary } from '../localAgent/types'
 
-export type AgentRuntimeProtocol = 'acp' | 'native' | 'transcript'
+export type AgentRuntimeProtocol = 'acp' | 'native'
 
 export type AgentProtocolVersion = 'v1' | 'v2'
 
@@ -18,7 +18,7 @@ export type AgentRuntimeEnv = { kind: 'windows' } | { kind: 'wsl'; distro: strin
 /** 进程连接身份：完全一致才复用同一个子进程。 */
 export interface AgentConnectionKey {
   agentId: string
-  /** 未知项目（transcript 按 cwd 反查失败）为 null */
+  /** 未知项目为 null */
   projectId: string | null
   env: AgentRuntimeEnv
   cwd: string
@@ -336,7 +336,7 @@ export interface AgentRuntimeMessage extends AgentUiMessage {
   permission?: AgentPermissionRequest
   subagentRef?: AgentSessionRef
   source?: AgentRuntimeProtocol
-  /** 归属轮次：本机 Agent 的 run id；ACP/transcript 可能缺省。 */
+  /** 归属轮次：本机 Agent 的 run id；ACP 可能缺省。 */
   runId?: string
   /** native：运行中插话注入的用户消息（桌面队列按它做落地对账）。 */
   interjection?: boolean

@@ -215,7 +215,23 @@ export const createAgentRuntimeSlice: StateCreator<AppState, [], [], AgentRuntim
       }
     },
 
-    closeAgentRuntimeSession: () => set({ agentRuntimeActiveKey: null }),
+    closeAgentRuntimeSession: (targetKey) =>
+      set((state) => {
+        const key = targetKey ?? state.agentRuntimeActiveKey
+        if (!key) return {}
+        const agentRuntimeSnapshots = { ...state.agentRuntimeSnapshots }
+        delete agentRuntimeSnapshots[key]
+        const agentRuntimeLastSeq = { ...state.agentRuntimeLastSeq }
+        delete agentRuntimeLastSeq[key]
+        const agentRuntimeSnapshotStatus = { ...state.agentRuntimeSnapshotStatus }
+        delete agentRuntimeSnapshotStatus[key]
+        return {
+          agentRuntimeActiveKey: state.agentRuntimeActiveKey === key ? null : state.agentRuntimeActiveKey,
+          agentRuntimeSnapshots,
+          agentRuntimeLastSeq,
+          agentRuntimeSnapshotStatus,
+        }
+      }),
 
     createAgentRuntimeSession: async (input) => {
       const snapshot = await window.electronAPI.createAgentRuntimeSession(input)

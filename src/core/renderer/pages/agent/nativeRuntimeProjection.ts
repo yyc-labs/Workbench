@@ -124,7 +124,7 @@ function buildLiveSummary(meta: AgentSessionMeta, runId: string, messages: Agent
  *
  * - extras 里的轮次是权威摘要（改动 / 日志 / 用量）；
  * - extras 覆盖不到的消息（运行中的当前轮、打开会话后新到的消息）按 runId 补投影；
- * - 没有任何可展示内容（ACP / transcript，或尚未产生消息）返回 null。
+ * - 没有任何可展示内容（ACP，或尚未产生消息）返回 null。
  */
 export function nativeTurnsOf(snapshot: AgentThreadSnapshot | null | undefined): LocalAgentRunDetail[] | null {
   if (!snapshot) return null

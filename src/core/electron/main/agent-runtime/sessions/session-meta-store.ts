@@ -212,7 +212,7 @@ export class SessionMetaStore {
 
   /**
    * 升级前只有 events.jsonl、没有 meta.json 的 ACP 会话：从首条事件反推 ref 与时间，
-   * 生成最小元数据并回填 meta.json。原生 / transcript 有各自 Repository，不在这里造条目。
+   * 生成最小元数据并回填 meta.json。原生有各自 Repository，不在这里造条目。
    */
   private async synthesizeFromEvents(dir: string): Promise<AgentSessionMeta | null> {
     const eventsPath = join(dir, 'events.jsonl')

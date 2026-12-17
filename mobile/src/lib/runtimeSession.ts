@@ -16,8 +16,6 @@ const AGENT_LABELS: Record<string, string> = {
   native: '本机 Agent',
   qodercn: 'Qoder CN',
   codebuddy: 'CodeBuddy',
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
 }
 
 export function runtimeAgentLabel(meta: AgentSessionMeta): string {
@@ -30,8 +28,6 @@ export function runtimeProtocolLabel(meta: AgentSessionMeta): string {
       return '本机'
     case 'acp':
       return 'ACP'
-    case 'transcript':
-      return 'CLI'
     default:
       return ''
   }
@@ -66,7 +62,7 @@ export function runtimeSessionActive(meta: AgentSessionMeta | undefined): boolea
   return Boolean(meta && meta.state !== 'archived' && (runtimeTurnActive(meta.turn) || meta.turn.status === 'queued'))
 }
 
-/** 只读来源（CLI transcript）没有可操作内容，不进入会话列表。 */
+/** 只读来源没有可操作内容，不进入会话列表。 */
 export function runtimeSessionActionable(meta: AgentSessionMeta): boolean {
   return meta.capabilities.actions.send === true
 }

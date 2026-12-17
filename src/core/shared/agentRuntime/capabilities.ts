@@ -26,7 +26,6 @@ export const FULL_HOST_ADVERTISEMENT: HostCapabilityAdvertisement = emptyHostAdv
 /**
  * 未验证 Agent 的保守快照。
  * - native：现有 worker 的能力已知，按真实实现声明；
- * - transcript：只读，list / history / subscribe；
  * - acp：只声明 ACP 必有的 prompt / cancel，steer、load、子会话一律等实测。
  */
 export function conservativeCapabilities(protocol: AgentRuntimeProtocol): AgentCapabilitySnapshot {
@@ -46,12 +45,6 @@ export function conservativeCapabilities(protocol: AgentRuntimeProtocol): AgentC
       history: { list: true, load: true, resume: false, fork: false, close: true, subscribe: true },
       interactions: { permission: true, question: true, elicitation: false, plan: true, modes: false, configOptions: false },
       subagents: { visible: true, cancel: true },
-    }
-  }
-  if (protocol === 'transcript') {
-    return {
-      ...base,
-      history: { list: true, load: true, resume: false, fork: false, close: false, subscribe: true },
     }
   }
   return {

@@ -214,7 +214,6 @@ const DEFAULT_CONFIG: AppConfig = {
   activeClaudeRuntimeProfileId: DEFAULT_CLAUDE_RUNTIME_PROFILE_ID,
   runtimeLauncherScript: undefined,
   runtimeKeepAliveOnQuit: false,
-  cliTranscript: { enabled: true, useHookAttribution: true, pollIntervalMs: 30_000 },
   windowsPwshPath: undefined,
   systemToolPaths: {},
   aiCommit: defaultAiCommitConfig(),

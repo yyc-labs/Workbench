@@ -94,8 +94,6 @@ export async function listRuntimeSessions(deps: RemoteRouterDeps, params: { agen
   }
   const query: AgentRuntimeListQuery = {
     agentId: params.agentId,
-    // 手机端只同步内置工作台会话：CLI 转录动辄上千条，会把分页请求压成突发帧，且本来也不可操作。
-    ...(params.agentId ? {} : { excludeProtocols: ['transcript'] }),
     projectId: params.projectId,
     state: params.state,
     cursor: params.cursor,

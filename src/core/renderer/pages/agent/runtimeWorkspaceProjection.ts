@@ -3,7 +3,7 @@
  *
  * Agent 页历史列表与会话正文统一从 Agent Runtime 会话目录取数：
  * - 本机 Agent 沿用 `nativeThread` / `extras` 的既有投影；
- * - ACP / transcript 没有本机轮次扩展，按快照归并成一个只读轮次，交给同一套对话渲染。
+ * - ACP 没有本机轮次扩展，按快照归并成一个只读轮次，交给同一套对话渲染。
  */
 import type { AgentRuntimeMessage, AgentRuntimeProtocol, AgentSessionMeta, AgentThreadSnapshot } from '../../../shared/agentRuntime/types'
 import type { LocalAgentMessage, LocalAgentRunDetail, LocalAgentRunStatus, LocalAgentThreadSummary } from '../../../shared/localAgent/types'
