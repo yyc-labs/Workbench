@@ -30,8 +30,8 @@ import type {
 } from '../../../../shared/agentRuntime/types'
 import type { AgentEventBus } from '../events/event-bus'
 import type { SessionEventStore } from '../events/event-store'
-import type { PersistedQueueTurn, PersistedSessionQueue, SessionQueueStore } from './queue-store'
 import { stripReplayedHistory } from './history-replay'
+import type { PersistedQueueTurn, PersistedSessionQueue, SessionQueueStore } from './queue-store'
 import { createEmptyThread, reduceThread, replayThread } from './thread-projection'
 import { AgentTurnScheduler, type ScheduledTurn } from './turn-scheduler'
 
@@ -109,6 +109,14 @@ interface SessionRecord {
   snapshot: AgentThreadSnapshot
   stream: { turnSeq: number; assistantMessageId: string; userMessageId: string }
   activeOperationId: string | null
+  /** 最近一次读写/推进时间：空闲回收据此判断是否可以卸载内存记录。 */
+  lastActivityAt: number
+}
+
+/** 卸载后的轻量占位：只留元信息与协议，下次访问再从事件存储恢复正文。 */
+interface DormantSession {
+  meta: AgentSessionMeta
+  protocol: AgentRuntimeProtocol
 }
 
 function nowDefault(): number {
@@ -147,6 +155,7 @@ export class AgentSessionManager {
   private readonly options: AgentSessionManagerOptions
   private readonly now: () => number
   private readonly records = new Map<string, SessionRecord>()
+  private readonly dormant = new Map<string, DormantSession>()
   private readonly scheduler = new AgentTurnScheduler()
   private readonly backends = new Map<string, SessionBackend>()
   private readonly pendingPrompts = new Map<string, AgentPromptInput>()
@@ -169,16 +178,27 @@ export class AgentSessionManager {
   }
 
   getSnapshot(ref: AgentSessionRef): AgentThreadSnapshot | null {
-    return this.records.get(sessionRefKey(ref))?.snapshot ?? null
+    const record = this.records.get(sessionRefKey(ref))
+    if (!record) return null
+    record.lastActivityAt = this.now()
+    return record.snapshot
   }
 
   /** 会话在存储侧被删除后丢掉内存记录，避免快照继续返回已不存在的会话。 */
   forgetSession(ref: AgentSessionRef): void {
-    this.records.delete(sessionRefKey(ref))
+    const key = sessionRefKey(ref)
+    this.records.delete(key)
+    this.dormant.delete(key)
   }
 
   getSessionMeta(ref: AgentSessionRef): AgentSessionMeta | null {
-    return this.records.get(sessionRefKey(ref))?.meta ?? null
+    const key = sessionRefKey(ref)
+    return this.records.get(key)?.meta ?? this.dormant.get(key)?.meta ?? null
+  }
+
+  /** 内存里是否有可用的完整记录（区别于仅剩元信息的已卸载会话）。 */
+  hasLiveRecord(ref: AgentSessionRef): boolean {
+    return this.records.has(sessionRefKey(ref))
   }
 
   /** 记录当前绑定的 backend：连接被空闲回收后，调用方据此判断是否需要重新 load。 */
@@ -187,7 +207,11 @@ export class AgentSessionManager {
   }
 
   listSessions(): AgentSessionMeta[] {
-    return [...this.records.values()].map((record) => record.meta).sort((left, right) => right.updatedAt - left.updatedAt)
+    const metas = [...this.records.values()].map((record) => record.meta)
+    for (const [key, dormant] of this.dormant) {
+      if (!this.records.has(key)) metas.push(dormant.meta)
+    }
+    return metas.sort((left, right) => right.updatedAt - left.updatedAt)
   }
 
   private recordOf(ref: AgentSessionRef): SessionRecord {
@@ -231,22 +255,119 @@ export class AgentSessionManager {
     const key = sessionRefKey(ref)
     const existing = this.records.get(key)
     if (existing) return existing
-    const meta = this.createMeta(ref, backend, title)
+    const dormant = this.dormant.get(key)
+    if (dormant) this.dormant.delete(key)
+    const meta = dormant
+      ? {
+          ...dormant.meta,
+          ...(title ? { title } : {}),
+        }
+      : this.createMeta(ref, backend, title)
     const record: SessionRecord = {
       meta,
       backend,
       snapshot: createEmptyThread(meta),
       stream: { turnSeq: 0, assistantMessageId: `${ref.sessionId}:assistant:0`, userMessageId: `${ref.sessionId}:user:0` },
       activeOperationId: null,
+      lastActivityAt: this.now(),
     }
     this.records.set(key, record)
     return record
+  }
+
+  /**
+   * 把已卸载的休眠会话恢复成完整记录：从事件存储读回快照 + 事件重放。
+   * 只发生在迟到的 Agent 通知或重新打开会话时，因此放开成异步即可。
+   */
+  private async hydrateDormantRecord(ref: AgentSessionRef): Promise<SessionRecord> {
+    const key = sessionRefKey(ref)
+    const existing = this.records.get(key)
+    if (existing) return existing
+    const dormant = this.dormant.get(key)
+    if (!dormant) throw new Error(`Unknown agent session: ${ref.sessionId}`)
+    this.dormant.delete(key)
+    const backend = this.backends.get(ref.connectionId)
+    const meta = dormant.meta
+    const record: SessionRecord = {
+      meta,
+      // 连接已回收时保留协议即可：这里只用于事件落盘/归约，后续重新加载会换回真实 backend。
+      backend: backend ?? ({ protocol: dormant.protocol } as SessionBackend),
+      snapshot: createEmptyThread(meta),
+      stream: { turnSeq: 0, assistantMessageId: `${ref.sessionId}:assistant:0`, userMessageId: `${ref.sessionId}:user:0` },
+      activeOperationId: null,
+      lastActivityAt: this.now(),
+    }
+    const read = await this.options.store.read(ref)
+    let snapshot = createEmptyThread(meta)
+    if (read.snapshot) {
+      const restored = read.snapshot as AgentThreadSnapshot
+      if (restored?.session?.ref) snapshot = { ...restored, session: { ...restored.session, ...meta } }
+    } else {
+      snapshot = { ...snapshot, session: meta }
+    }
+    const envelopes = stripReplayedHistory(read.events.map((event) => ({ sessionRef: event.sessionRef, event: event.payload as AgentRuntimeEvent })))
+    snapshot = replayThread(snapshot, envelopes)
+    snapshot = { ...snapshot, session: { ...snapshot.session, ...meta }, queue: this.queueSnapshot(ref) }
+    record.snapshot = snapshot
+    record.meta = snapshot.session
+    this.syncTurnSeq(record, ref)
+    this.records.set(key, record)
+    return record
+  }
+
+  /** 供适配器在通知到达前确认休眠会话已恢复正文（避免把空记录当历史）。 */
+  async restoreDormantSession(ref: AgentSessionRef): Promise<void> {
+    if (this.records.has(sessionRefKey(ref))) return
+    if (!this.dormant.has(sessionRefKey(ref))) return
+    await this.hydrateDormantRecord(ref)
+  }
+
+  private async ensureRecordForEvent(ref: AgentSessionRef): Promise<SessionRecord> {
+    const key = sessionRefKey(ref)
+    const existing = this.records.get(key)
+    if (existing) return existing
+    if (this.dormant.has(key)) return this.hydrateDormantRecord(ref)
+    throw new Error(`Unknown agent session: ${ref.sessionId}`)
+  }
+
+  /**
+   * 空闲会话卸载条件：无运行中/待审批轮次、无排队/挂起交互，且距上次活动超过空闲时长。
+   */
+  private isIdleUnloadable(record: SessionRecord, idleMs: number, now: number): boolean {
+    if (now - record.lastActivityAt < idleMs) return false
+    const { status } = record.meta.turn
+    if (status === 'running' || status === 'waiting-approval') return false
+    if (record.activeOperationId !== null) return false
+    if (this.scheduler.hasRunning(record.meta.ref)) return false
+    if (this.scheduler.snapshot(record.meta.ref).length > 0) return false
+    if (record.snapshot.pendingPermissions.length > 0) return false
+    if ((record.snapshot.pendingElicitations?.length ?? 0) > 0) return false
+    return true
+  }
+
+  listIdleSessions(idleMs: number, now = this.now()): AgentSessionRef[] {
+    const refs: AgentSessionRef[] = []
+    for (const record of this.records.values()) {
+      if (this.isIdleUnloadable(record, idleMs, now)) refs.push(record.meta.ref)
+    }
+    return refs
+  }
+
+  /** 卸载空闲会话的完整快照，只保留休眠元信息；再次访问时按需从事件存储恢复。 */
+  unloadIdleSession(ref: AgentSessionRef, idleMs: number, now = this.now()): boolean {
+    const key = sessionRefKey(ref)
+    const record = this.records.get(key)
+    if (!record || !this.isIdleUnloadable(record, idleMs, now)) return false
+    this.records.delete(key)
+    this.dormant.set(key, { meta: record.meta, protocol: record.backend.protocol })
+    return true
   }
 
   async createSession(backend: SessionBackend, input: AgentCreateSessionInput = {}, title?: string): Promise<AgentThreadSnapshot> {
     this.registerBackend(backend)
     const ref = await backend.createSession(input)
     const record = this.ensureRecord(ref, backend, title)
+    record.lastActivityAt = this.now()
     // 会话建立期间的回放通知可能已经先登记了记录（标题为默认值）：这里补上调用方标题。
     if (title && record.meta.title !== title) {
       const meta = { ...record.meta, title, updatedAt: this.now() }
@@ -327,6 +448,7 @@ export class AgentSessionManager {
     snapshot = this.applyLiveQueue(ref, snapshot)
     record.snapshot = snapshot
     record.meta = snapshot.session
+    record.lastActivityAt = this.now()
     // 重启/重开后继续发送：轮次序号接着历史走，别让 user:1 / assistant:1 覆盖旧消息。
     this.syncTurnSeq(record, ref)
     this.notifySnapshot(record)
@@ -403,13 +525,14 @@ export class AgentSessionManager {
 
   private async emit(ref: AgentSessionRef, event: AgentRuntimeEvent, protocolEventId?: string): Promise<void> {
     if (this.disposed) return
-    const record = this.recordOf(ref)
+    const record = await this.ensureRecordForEvent(ref)
     await this.options.store.append({ sessionRef: ref, source: record.backend.protocol, eventType: event.type, payload: event, protocolEventId })
     const reduced = reduceThread(record.snapshot, { sessionRef: ref, event })
     const updatedAt = this.now()
     const session = { ...reduced.session, updatedAt }
     record.snapshot = { ...reduced, session }
     record.meta = session
+    record.lastActivityAt = updatedAt
     this.notifySnapshot(record)
   }
 
@@ -426,12 +549,13 @@ export class AgentSessionManager {
 
   /** 只生成会话元信息用于列表展示，不建记录、不触发加载（ACP history.list 场景）。 */
   describeSession(ref: AgentSessionRef, backend: SessionBackend, title?: string): AgentSessionMeta {
-    return this.records.get(sessionRefKey(ref))?.meta ?? this.createMeta(ref, backend, title)
+    const key = sessionRefKey(ref)
+    return this.records.get(key)?.meta ?? this.dormant.get(key)?.meta ?? this.createMeta(ref, backend, title)
   }
 
   /** ACP session/update → 事件；messageId / blockIndex 由会话流分配。 */
   async ingestAcpUpdate(ref: AgentSessionRef, update: AcpSessionUpdateLike, options: { protocolEventId?: string } = {}): Promise<void> {
-    const record = this.recordOf(ref)
+    const record = await this.ensureRecordForEvent(ref)
     // Agent 自动命名：标题变更先落到会话 meta，再按原样透传留存（便于排查）。
     if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string') {
       await this.applyAgentTitle(ref, update.title)
@@ -803,7 +927,9 @@ export class AgentSessionManager {
   findSessionByRef(ref: AgentSessionRef): AgentSessionMeta | null {
     const records = [...this.records.values()]
     const found = records.find((record) => sessionRefsEqual(record.meta.ref, ref))
-    return found?.meta ?? null
+    if (found) return found.meta
+    const dormant = [...this.dormant.values()].find((entry) => sessionRefsEqual(entry.meta.ref, ref))
+    return dormant?.meta ?? null
   }
 
   async closeAll(reason = 'session manager shutdown'): Promise<void> {
@@ -811,5 +937,6 @@ export class AgentSessionManager {
     await Promise.allSettled([...this.backends.values()].map((backend) => backend.close(reason)))
     this.backends.clear()
     this.records.clear()
+    this.dormant.clear()
   }
 }

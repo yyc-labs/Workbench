@@ -44,6 +44,11 @@
 - `test/`：Node test 测试。新增复杂纯逻辑优先补测试。
 - `logs/`、`build/`、`out/`、`release/`、临时目录：通常不作为手工功能改动入口。
 
+### 1.5 本地排查工具（资源 / 浏览器）
+
+- **主进程内存诊断**：无 UI 面板，入口为 preload API `window.electronAPI.getMemoryDiagnostics({ forceGc?: boolean })`（IPC `diagnostics:memory-get`，主进程 `src/core/electron/main/diagnostics/memory-diagnostics.ts`）。返回 `process.memoryUsage()`、`v8.getHeapStatistics()` / `v8.getHeapSpaceStatistics()`（`main.*`）与 `app.getAppMetrics()` 的结构化副本（`appMetrics`）；传 `{ forceGc: true }` 时先触发两次 GC，`main.memoryUsage.heapUsed` 接近 live heap，`main.heapStatistics` 的 `used_heap_size` / `total_heap_size` / `heap_size_limit` 用于区分真实数据与 V8 高水位，`appMetrics` 看各进程 `privateBytes` / `workingSetSize`。查看方式：在 Workbench 窗口 DevTools 控制台或 CDP 选中 `http://localhost:24681/` 页面 target 执行该调用；主进程/preload 改动需重启 dev 实例后才可见。
+- **Chrome DevTools MCP**：全局已配置 `chrome-devtools`（`npx -y chrome-devtools-mcp@latest --no-usage-statistics`），用于直接检查/调试真实 Chrome 页面、抓性能 trace、看网络与 console。官方仅支持 Google Chrome / Chrome for Testing（stable 或更新），其他 Chromium 浏览器不保证。MCP 客户端能读取/修改浏览器内任何数据，涉及敏感页面时谨慎。连接后需调用浏览器工具才会启动浏览器；排查 Electron 页面时可让 MCP 连现有实例（`--browserUrl` / 调试端口），而不是新开实例。
+
 ## 2. 改动落点规则
 
 ### 2.1 UI 与页面改动
@@ -108,11 +113,10 @@
 
 ## 5. 命令与环境红线
 
-- `node.exe`、`node`、`npm`、`npx`、`electron-rebuild`、`node-gyp` 相关命令需要提权使用。
 - 每次修改代码文件后，必须使用仓库已安装的 Biome 格式化本次实际修改的代码文件：`.\node_modules\.bin\biome.cmd format --write <modified-files>`；只传入本次修改的文件，不要默认格式化全仓库。执行后检查 `git diff`，确认没有覆盖或改变无关改动；若差异主要来自 Biome 对该文件的格式化，即使 diff 较大也无需手动还原。
 - 同一轮需求中的代码编辑应先集中完成，再统一执行一次 Biome 格式化；只有格式化后继续修改代码文件时，才再次格式化该文件。文档改动不需要运行 Biome。
 - 不得在 WSL 的 `/mnt/d/...` 路径下执行依赖安装或重建，包括 `npm install`、`pnpm install`、`yarn install`、`electron-rebuild`、`node-gyp`。
-- 未经确认，不新增第三方依赖、不升级大版本基础库。
+- 新增第三方依赖或升级大版本基础库时，先向用户列出可用的候选依赖（用途、成熟度、体积、维护状态、与现有技术栈的匹配度等差异），由用户决定选用哪个；用户确认前不落地。
 - 未经明确要求，不得执行破坏性命令，例如 `git reset --hard`、批量删除、强制覆盖。
 - 不得覆盖、回滚或清理他人已存在改动；工作区已脏时以当前内容为基准。
 - Git 提交、暂存、改 refs 等操作按用户要求执行；不要主动 amend。
@@ -129,4 +133,4 @@
 - 是否处理了 i18n、深浅色主题、错误态和空态？
 - 新特性是否有能力检测门控 + 老运行时降级路径（见 §4.1），且高级机器没有被兼容写法降级？
 - 行为或架构规则变化时，是否补充了必要文档？
-- 如未运行验证，是否明确说明原因；如需运行 Node/npm 命令，是否已按规则提权。
+- 如未运行验证，是否明确说明原因。

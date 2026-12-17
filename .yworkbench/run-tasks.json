@@ -3,6 +3,18 @@
   "updatedAt": 1797131083479,
   "tasks": [
     {
+      "id": "resource-monitor",
+      "name": "Workbench 资源监控面板 (CPU/内存/句柄/线程)",
+      "command": "node script/monitor-resources.cjs",
+      "readiness": {
+        "strategy": "url",
+        "urlPattern": "http://127\\.0\\.0\\.1:18991",
+        "primaryUrlPattern": "http://127\\.0\\.0\\.1:18991"
+      },
+      "primaryUrl": true,
+      "enabled": false
+    },
+    {
       "id": "desktop-dev",
       "name": "桌面端开发 (Electron + Vite)",
       "command": "npm run dev",

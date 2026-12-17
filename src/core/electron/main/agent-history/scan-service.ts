@@ -79,13 +79,55 @@ interface DiscoveredCandidate extends SessionCandidate {
   providerIndex: number
 }
 
+/** 分页快照体积较大（含整份会话列表 + 预览消息）：只保留最近几个项目，过期即清。 */
+const MAX_SNAPSHOT_PROJECTS = 2
+/** sessionKey → 文件路径索引只存字符串：按 LRU 限制保留的项目数量。 */
+const MAX_PATH_INDEX_PROJECTS = 8
+/** 解析缓存同样按 LRU 限条数，避免扫描过的历史会话长期常驻主进程。 */
+const PARSE_CACHE_MAX_ENTRIES = 512
+
 export function createAgentHistoryScanService(deps: { loadConfig: AgentHistoryLoadConfig; registry: AgentHistoryProviderRegistry; dataSourceRegistry: AgentHistoryDataSourceRegistry; cache?: AgentHistoryCache | null }): AgentHistoryScanService {
   const { loadConfig, registry, dataSourceRegistry, cache } = deps
-  const parseCache = createParseCache<AgentHistorySession>()
+  const parseCache = createParseCache<AgentHistorySession>({ maxEntries: PARSE_CACHE_MAX_ENTRIES })
   const snapshots = new Map<string, ScanSnapshot>()
   const pathIndex = new Map<string, Map<string, string>>()
   const inFlight = new Map<string, Promise<ScanSnapshot>>()
   const controllers = new Map<string, AbortController>()
+
+  function pruneExpiredSnapshots(now = Date.now()): void {
+    for (const [projectId, snapshot] of snapshots) {
+      if (now - snapshot.createdAt > AGENT_HISTORY_LIMITS.snapshotTtlMs) snapshots.delete(projectId)
+    }
+  }
+
+  function setSnapshot(projectId: string, snapshot: ScanSnapshot): void {
+    snapshots.delete(projectId)
+    snapshots.set(projectId, snapshot)
+    while (snapshots.size > MAX_SNAPSHOT_PROJECTS) {
+      const oldest = snapshots.keys().next()
+      if (oldest.done) break
+      snapshots.delete(oldest.value)
+    }
+  }
+
+  function setPathIndex(projectId: string, index: Map<string, string>): void {
+    pathIndex.delete(projectId)
+    pathIndex.set(projectId, index)
+    while (pathIndex.size > MAX_PATH_INDEX_PROJECTS) {
+      const oldest = pathIndex.keys().next()
+      if (oldest.done) break
+      pathIndex.delete(oldest.value)
+    }
+  }
+
+  function getPathIndex(projectId: string): Map<string, string> | undefined {
+    const index = pathIndex.get(projectId)
+    if (!index) return undefined
+    // LRU touch：移到末尾。
+    pathIndex.delete(projectId)
+    pathIndex.set(projectId, index)
+    return index
+  }
 
   function buildContext(projectId: string): { context: AgentHistoryProjectContext; project: SavedProject } {
     const project = loadConfig().projects.find((candidate) => projectIdFromPath(candidate.path) === projectId)
@@ -219,8 +261,9 @@ export function createAgentHistoryScanService(deps: { loadConfig: AgentHistoryLo
     }
     const index = new Map<string, string>()
     for (const session of sessions) index.set(session.sessionKey, session.source.filePath)
-    pathIndex.set(context.projectId, index)
-    snapshots.set(context.projectId, snapshot)
+    pruneExpiredSnapshots()
+    setPathIndex(context.projectId, index)
+    setSnapshot(context.projectId, snapshot)
     return snapshot
   }
 
@@ -273,7 +316,10 @@ export function createAgentHistoryScanService(deps: { loadConfig: AgentHistoryLo
   function readFreshSnapshot(projectId: string): ScanSnapshot | null {
     const snapshot = snapshots.get(projectId)
     if (!snapshot) return null
-    if (Date.now() - snapshot.createdAt > AGENT_HISTORY_LIMITS.snapshotTtlMs) return null
+    if (Date.now() - snapshot.createdAt > AGENT_HISTORY_LIMITS.snapshotTtlMs) {
+      snapshots.delete(projectId)
+      return null
+    }
     return snapshot
   }
 
@@ -324,14 +370,14 @@ export function createAgentHistoryScanService(deps: { loadConfig: AgentHistoryLo
       if (!loadConfig().projects.some((project) => projectIdFromPath(project.path) === projectId)) {
         return { ok: false, reason: 'PROJECT_MISMATCH' }
       }
-      const filePath = pathIndex.get(projectId)?.get(sessionKey)
+      const filePath = getPathIndex(projectId)?.get(sessionKey)
       if (!filePath) return { ok: false, reason: 'SESSION_NOT_FOUND' }
       return { ok: true, filePath }
     },
 
     async readMessages(args: AgentHistoryMessagesArgs): Promise<AgentHistoryMessagesResult> {
       const { context } = buildContext(args.projectId)
-      const filePath = pathIndex.get(args.projectId)?.get(args.sessionKey) ?? cache?.get(args.projectId, args.agent, args.sessionKey)?.filePath
+      const filePath = getPathIndex(args.projectId)?.get(args.sessionKey) ?? cache?.get(args.projectId, args.agent, args.sessionKey)?.filePath
       if (!filePath) throw new Error('Session not found in current project scan.')
       const provider = registry.get(args.agent)
       if (!provider?.readMessages) throw new Error('Full transcript reading is unsupported for this provider.')

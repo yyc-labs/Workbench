@@ -30,6 +30,7 @@ import type {
 } from '../../../shared/agentRuntime/runtimeApi'
 import { sessionRefKey, sessionRefsEqual, sha256Hex } from '../../../shared/agentRuntime/sessionKeys'
 import type { AgentAuthResult, AgentCapabilityDraft, AgentCapabilitySnapshot, AgentConnectionKey, AgentElicitationRequest, AgentPermissionRequest, AgentPromptInput, AgentRuntimeEnv, AgentRuntimeEvent, AgentSessionMeta, AgentSessionRef, AgentSessionSummary, AgentThreadSnapshot } from '../../../shared/agentRuntime/types'
+import type { ApprovalDecision, ApprovalQuestion } from '../../../shared/approval/types'
 import { classifyAgentCommand } from '../../../shared/localAgent/commandPolicy'
 import type { LocalAgentCommandRule } from '../../../shared/localAgent/commandRules'
 import type {
@@ -56,16 +57,15 @@ import { type AgentAdapterDescriptor, buildConfigFingerprint } from './adapters/
 import { NativeAgentAdapter, type NativeAgentSource } from './adapters/native/native-adapter'
 import { TranscriptAgentAdapter, type TranscriptSource } from './adapters/transcript/transcript-adapter'
 import { HostBackupStore } from './backup/host-backup-store'
-import { collectExternalSessionChanges, computeExternalChangeDiff } from './external-changes'
-import { formatAskUserDecision, parseAskUserQuestions } from './browser-mcp/ask-user'
-import { AcpLogFileWriter } from './debug/acp-log-file'
-import type { ApprovalDecision, ApprovalQuestion } from '../../../shared/approval/types'
-import type { BrowserMcpHttpServerEntry, BrowserMcpServer } from './browser-mcp/server'
 import { restoreHostBackup } from './backup/restore-host-backup'
+import { formatAskUserDecision, parseAskUserQuestions } from './browser-mcp/ask-user'
+import type { BrowserMcpHttpServerEntry, BrowserMcpServer } from './browser-mcp/server'
 import type { AcpTransport } from './connection/acp/acp-connection'
 import { AgentProcessManager } from './connection/process-manager'
+import { AcpLogFileWriter } from './debug/acp-log-file'
 import { AgentEventBus } from './events/event-bus'
 import { SessionEventStore } from './events/event-store'
+import { collectExternalSessionChanges, computeExternalChangeDiff } from './external-changes'
 import { type ElicitationResponse, HostElicitationService } from './host/elicitation'
 import { type HostApprovalInput, type HostBackupOutcome, type HostFileHandle, type HostFileStat, HostFilesystemService } from './host/filesystem'
 import { HostServices } from './host/index'
@@ -93,6 +93,10 @@ const MAX_BROWSER_MCP_ENTRIES = 500
 const REPOSITORY_SCAN_CACHE_MS = 15_000
 /** 快照/元信息广播合并窗口：保持流式跟手，同时把整份快照的克隆频率压到个位数/秒。 */
 const DEFAULT_BROADCAST_COALESCE_MS = 120
+/** 空闲会话内存回收：轮次结束且无交互超过该时长后压缩事件并卸载快照，默认 10 分钟。 */
+const DEFAULT_SESSION_IDLE_TTL_MS = 10 * 60_000
+/** 空闲回收巡检间隔，默认 60 秒。 */
+const DEFAULT_SESSION_IDLE_SWEEP_MS = 60_000
 
 export interface AgentRuntimeHostApprovalInput {
   operation: 'fs-read' | 'fs-write' | 'terminal'
@@ -147,6 +151,10 @@ export interface AgentRuntimeServiceOptions {
   eventFlushIntervalMs?: number
   /** 快照 / 元信息广播的合并窗口，默认 120ms；0 表示逐事件立即广播（测试用）。 */
   broadcastCoalesceMs?: number
+  /** 空闲会话内存回收阈值（毫秒），默认 10 分钟；设 0 关闭。 */
+  sessionIdleTtlMs?: number
+  /** 空闲会话回收巡检间隔（毫秒），默认 60 秒；设 0 关闭巡检。 */
+  sessionIdleSweepMs?: number
   /** 队列落盘防抖间隔，默认 150ms。 */
   queueDebounceMs?: number
   /** Agent 偏好文件（当前记每个 Agent 上次选择的模式）；缺省 `<eventsRootDir>/../preferences.json`。 */
@@ -208,11 +216,18 @@ export class AgentRuntimeService {
   private readonly browserMcpEntries = new Map<string, BrowserMcpHttpServerEntry>()
   /** ask_user：每个 MCP token 对应的会话 ref holder；建会话前 ref 为 null，rebind 时填充。 */
   private readonly askUserSessions = new Map<string, { ref: AgentSessionRef | null }>()
+  private readonly sessionIdleTtlMs: number
+  private readonly sessionIdleSweepMs: number
+  private idleSweepTimer: ReturnType<typeof setInterval> | null = null
+  private idleSweeping = false
+  private disposed = false
 
   constructor(options: AgentRuntimeServiceOptions) {
     this.options = options
     this.now = options.now ?? (() => Date.now())
     this.broadcastCoalesceMs = Math.max(0, Math.floor(options.broadcastCoalesceMs ?? DEFAULT_BROADCAST_COALESCE_MS))
+    this.sessionIdleTtlMs = Math.max(0, Math.floor(options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS))
+    this.sessionIdleSweepMs = Math.max(0, Math.floor(options.sessionIdleSweepMs ?? DEFAULT_SESSION_IDLE_SWEEP_MS))
     this.store = new SessionEventStore({
       rootDir: options.eventsRootDir,
       bus: this.bus,
@@ -445,6 +460,39 @@ export class AgentRuntimeService {
       }
     } catch {
       /* 元数据损坏不应阻塞启动：列表退回内存与 Repository */
+    }
+    if (!this.disposed) this.startIdleSweep()
+  }
+
+  private startIdleSweep(): void {
+    if (this.sessionIdleTtlMs <= 0 || this.sessionIdleSweepMs <= 0 || this.idleSweepTimer) return
+    this.idleSweepTimer = setInterval(() => {
+      void this.sweepIdleSessions()
+    }, this.sessionIdleSweepMs)
+    // 后台巡检不应阻止进程退出。
+    this.idleSweepTimer.unref?.()
+  }
+
+  /**
+   * 空闲会话内存回收：超过阈值无交互的会话先把内存事件压缩落盘，再卸载主进程里的完整快照，
+   * 只留轻量休眠元信息；再次打开/收到迟到通知时按需从事件存储恢复。
+   */
+  private async sweepIdleSessions(): Promise<void> {
+    if (this.disposed || this.idleSweeping || this.sessionIdleTtlMs <= 0) return
+    this.idleSweeping = true
+    try {
+      for (const ref of this.manager.listIdleSessions(this.sessionIdleTtlMs, this.now())) {
+        if (this.disposed) return
+        try {
+          const released = await this.store.releaseIdle(ref, this.sessionIdleTtlMs)
+          if (!released) continue
+          this.manager.unloadIdleSession(ref, this.sessionIdleTtlMs, this.now())
+        } catch {
+          /* 单会话回收失败不影响其他会话，下个周期再试 */
+        }
+      }
+    } finally {
+      this.idleSweeping = false
     }
   }
 
@@ -1268,6 +1316,11 @@ export class AgentRuntimeService {
   }
 
   async dispose(reason = 'agent runtime shutdown'): Promise<void> {
+    this.disposed = true
+    if (this.idleSweepTimer) {
+      clearInterval(this.idleSweepTimer)
+      this.idleSweepTimer = null
+    }
     await this.ready.catch(() => undefined)
     // 合并窗口里还压着最后一次快照/元信息：关机前补发，渲染层与远程拿到最终状态。
     this.flushPendingBroadcasts()
@@ -1350,7 +1403,7 @@ export class AgentRuntimeService {
   }
 
   private async ensureRecord(ref: AgentSessionRef): Promise<AgentSessionRef> {
-    if (this.manager.getSessionMeta(ref)) return ref
+    if (this.manager.hasLiveRecord(ref)) return ref
     await this.loadSession(ref)
     return this.adoptLiveRef(ref)
   }

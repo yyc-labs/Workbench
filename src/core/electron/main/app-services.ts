@@ -460,8 +460,6 @@ export function createAppServices(options: AppServicesOptions) {
     isPathWriteExcluded,
     emit: (payload) => {
       sendToAllWindows(IPC.AGENT_RUNTIME_EVENT, payload)
-      // 统一会话事件同时扇出到远程网关：按会话订阅精确投递，避免广播全量正文。
-      remoteGatewayServiceRef?.handleAgentRuntimeBroadcast(payload)
     },
     // ACP 每连接并发会话数：设置变更立即对后续派发生效，不需要重启进程。
     acpSessionConcurrency: () => options.loadConfig().agentRuntime?.acpConcurrency ?? DEFAULT_ACP_SESSION_CONCURRENCY,

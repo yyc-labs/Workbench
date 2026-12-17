@@ -58,7 +58,7 @@
 | 链路 | 位置 | 当前职责 | 问题 |
 | --- | --- | --- | --- |
 | 本机 Agent | `src/core/electron/main/local-agent/` | worker + supervisor + run/thread 存储；完整消息、工具、审批、子 Agent、撤销 | 只有自有协议；子 Agent 是工具卡里的嵌套轨迹，不是会话树 |
-| CLI transcript | `src/core/electron/main/cli-transcript/` | 监听 Claude / CodeBuddy / Codex 落盘 JSONL，descriptor 解析，只读索引 | 只有「看」，没有连接、没有发送/取消/审批；会话 id 来自文件 |
+| CLI transcript | `src/core/electron/main/cli-transcript/` | 监听 Claude / CodeBuddy / Codex 落盘 JSONL，descriptor 解析，只读索引；首次查询才扫描建索引，正文按需从源文件分页读取不常驻内存 | 只有「看」，没有连接、没有发送/取消/审批；会话 id 来自文件 |
 | 会话历史 | `src/core/electron/main/agent-history/` | 扫描各家 JSONL、搜索、转交、拉起/续聊 | 拉起是终端语义，拿不到实时协议事件 |
 | 远程网关 | `src/core/electron/main/remote-gateway/` | `agent.*` 操作本机 Agent；`cli.*` 只读外部会话 | 两套方法、两套 DTO、手机两套页面，能力与交互不一致 |
 
@@ -762,7 +762,7 @@ export interface AgentStoredEvent {
 3. **幂等**：重放/重投递按 `eventId` 与 `(sessionRef, source, protocolEventId)` 去重；`seq` 相同视为同一条。承诺是**至少一次接收 + 幂等归约**，不承诺端到端 exactly-once。
 4. **权威性**：Agent 支持且 `load` 成功时，正文以 Agent 重放为准；不支持或回放失败时本地日志为准，快照标 `authority: 'local'`。本地字段（`titleOverride / archived / 草稿 / 队列`）永远以本地为准，冲突时不混写。
 5. **子会话**：独立目录，`meta.json` 写 `parent: AgentSessionRef`；父会话事件日志另存 `subagent-updated` 关联。
-6. **压缩与清理**：事件超过阈值（默认 20k 条或 50MB）时生成 `snapshot.json`（`snapshotSeq` + 归约快照），删除 `snapshotSeq` 之前的日志段，只保留「最新快照 + 尾部」。全局磁盘预算（默认 512MB）按「已归档、最久未用」顺序回收；活动会话与未完成 Turn 永不回收。手机缓存回收不影响桌面权威数据。
+6. **压缩与清理**：事件超过内存阈值（默认 2000 条或 8MB）时生成 `snapshot.json`（`snapshotSeq` + 归约快照）并清空内存事件；单会话在轮次结束、无排队/挂起交互且空闲超过 10 分钟后，主进程会把内存事件压缩落盘并卸载完整会话快照，只留轻量休眠元信息，再次打开或收到迟到通知时按需从事件存储恢复（`seq` 从 `snapshotSeq` 续接）。全局磁盘预算（默认 512MB）按「已归档、最久未用」顺序回收；活动会话与未完成 Turn 永不回收。手机缓存回收不影响桌面权威数据。
 7. **schemaVersion 迁移**：旧事件「能读就迁移、不能读保留原文并标注」，不静默丢弃。
 8. **快照广播合并**：`event` 帧照常逐条实时发布；IPC / 远程的 `snapshot` 与 `session-meta` 按会话合并到一个窗口（默认 120ms）只发最新一份。流式期间每个 chunk 都推整份快照会把主进程的结构化克隆和渲染层重渲染拖垮，实时性由事件帧保证，快照只做补齐与兜底。
 

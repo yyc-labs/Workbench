@@ -24,6 +24,8 @@ export class CliTranscriptService {
   private readonly now: () => number
   private useHookAttribution = true
   private messageSink: CliMessageSink | null = null
+  private enabled = false
+  private watcherStarted = false
 
   constructor(options: {
     cursorPath: string
@@ -33,15 +35,22 @@ export class CliTranscriptService {
     now?: () => number
     onMessages?: CliMessageSink
   }) {
-    this.store = new CliTranscriptStore(options.cursorPath)
     this.now = options.now ?? Date.now
+    this.store = new CliTranscriptStore(options.cursorPath)
     this.useHookAttribution = options.useHookAttribution ?? true
     this.messageSink = options.onMessages ?? null
     this.watcher = new CliTranscriptWatcher(this.store, options.roots ?? DEFAULT_CLI_TRANSCRIPT_ROOTS, options.pollIntervalMs, (sessionId, messages) => this.messageSink?.(sessionId, messages))
     this.backfillProjectIds()
   }
 
+  /** 只标记启用；真正的扫描/监听推迟到首次查询（进入会话/转录页）时才启动。 */
   start(): void {
+    this.enabled = true
+  }
+
+  private ensureWatcherStarted(): void {
+    if (!this.enabled || this.watcherStarted) return
+    this.watcherStarted = true
     this.watcher.start()
   }
 
@@ -55,11 +64,13 @@ export class CliTranscriptService {
 
   /** 远程订阅先按会话 id 确认文件存在，再把该会话的增量绑定到正确的文件游标。 */
   findFileBySessionId(sessionId: string): string | null {
+    this.ensureWatcherStarted()
     this.backfillProjectIds()
     return this.store.findFileBySessionId(sessionId)
   }
 
   getSessionMessageCount(sessionId: string): number {
+    this.ensureWatcherStarted()
     return this.store.getSessionMessageCount(sessionId)
   }
 
@@ -95,11 +106,13 @@ export class CliTranscriptService {
 
   /** 查询接口：手机当前项目上下文用 projectId 过滤。 */
   listSessions(projectId?: string): CliTranscriptSession[] {
+    this.ensureWatcherStarted()
     this.backfillProjectIds()
     return this.store.listSessions(projectId)
   }
 
   getSessionHistory(sessionId: string, before?: number, limit = 100): CliTranscriptMessage[] {
+    this.ensureWatcherStarted()
     // 服务端先按 7 天截断：手机只回看最近一周，避免把更早的消息也塞进分页。
     const now = this.now()
     const cutoff = now - CLI_HISTORY_RETENTION_MS

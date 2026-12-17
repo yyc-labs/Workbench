@@ -50,7 +50,6 @@ export function sliceCompleteLines(buffer: string, pending: string): { lines: st
 
 export class CliTranscriptStore {
   private readonly cursors = new Map<string, FileCursor>()
-  private readonly messages = new Map<string, CliTranscriptMessage[]>()
   private readonly sessions = new Map<string, CliTranscriptSession>()
   /** Hook 归属：projectId → 当前 sessionId 集合。 */
   private readonly currentByProject = new Map<string, Set<string>>()
@@ -70,7 +69,7 @@ export class CliTranscriptStore {
         // 存量游标里的子代理文件直接丢弃：留着它们会在 scanAll 时重建出假会话。
         // 下次 saveCursors 会把这些键从磁盘上一并清掉。
         if (isSubagentTranscriptPath(filePath)) continue
-        // 冷启动全量重扫：sessions/messages 只存在于内存，进程重启后为空。
+        // 冷启动全量重扫：sessions 只存在于内存，进程重启后为空。
         // 若沿用磁盘上的末尾偏移，consumeFile 会因 size === offset 直接跳过旧文件，
         // 历史会话永远建不出来。这里归零偏移，让首次 scanAll 重建索引。
         this.cursors.set(filePath, {
@@ -119,12 +118,12 @@ export class CliTranscriptStore {
       pending: '',
       mtimeMs: 0,
     })
-    if (!this.messages.has(sessionId)) this.messages.set(sessionId, [])
     return true
   }
 
   /**
-   * 增量读取一个文件：只读 offset 之后的新字节，半行保护，解析并入索引。
+   * 增量读取一个文件：只读 offset 之后的新字节，半行保护，解析并更新会话索引。
+   * 正文不常驻内存，按需由 getSessionHistory 从磁盘分页读取。
    * onMessages 回吐本次真正新增的消息，供远程网关按会话扇出；轮转重读属历史重建，不回吐。
    */
   consumeFile(filePath: string, onMessages?: (sessionId: string, messages: CliTranscriptMessage[]) => void): number {
@@ -134,7 +133,7 @@ export class CliTranscriptStore {
     try {
       stat = fs.statSync(filePath)
     } catch {
-      // 文件消失（如 30 天清理）→ 移除游标，保留已读消息索引。
+      // 文件消失（如 30 天清理）→ 移除游标，保留已读会话索引。
       this.cursors.delete(filePath)
       return 0
     }
@@ -147,7 +146,6 @@ export class CliTranscriptStore {
       cursor.pending = ''
       cursor.sessionCwd = undefined
       // 文件被重写，旧索引作废，避免新旧消息混杂。
-      this.messages.set(cursor.sessionId, [])
       const session = this.sessions.get(cursor.sessionId)
       if (session) {
         session.firstAt = 0
@@ -179,10 +177,12 @@ export class CliTranscriptStore {
     cursor.offset = stat.size
     cursor.mtimeMs = stat.mtimeMs
 
+    const collectAdded = Boolean(onMessages) && !rewound
     const added: CliTranscriptMessage[] = []
     for (let i = 0; i < lines.length; i++) {
-      const listBefore = this.messages.get(cursor.sessionId) ?? []
-      const parsed = parseCliTranscriptLine(cursor.agentKind, lines[i], listBefore.length, cursor.sessionCwd)
+      // 解析时的序号沿用会话已解析消息总数，避免 fallback id 重复。
+      const parsedIndex = this.sessions.get(cursor.sessionId)?.messageCount ?? 0
+      const parsed = parseCliTranscriptLine(cursor.agentKind, lines[i], parsedIndex, cursor.sessionCwd)
       if (!parsed) continue
       if (parsed.kind === 'title') {
         // 文件内容里的真实 sessionId 优先于文件名推断值（计划要求）。
@@ -201,16 +201,13 @@ export class CliTranscriptStore {
       }
       const msg = parsed.message
       if (msg.sessionId) this.rekeySession(cursor, msg.sessionId)
-      const list = this.messages.get(cursor.sessionId) ?? []
-      list.push(msg)
-      this.messages.set(cursor.sessionId, list)
-      added.push(msg)
-      this.ensureSession(cursor, msg.cwd ?? cursor.sessionCwd)
+      this.recordMessage(cursor, msg)
+      if (collectAdded) added.push(msg)
     }
-    const finalList = this.messages.get(cursor.sessionId) ?? []
-    this.updateSession(cursor, finalList)
+    const session = this.sessions.get(cursor.sessionId)
+    if (session) session.isCurrent = this.isCurrent(cursor.sessionId)
     // 只推本次新落盘的增量；rekey 后一律用最终 sessionId，避免订阅方按旧 id 找不到会话。
-    if (onMessages && !rewound && added.length > 0) onMessages(cursor.sessionId, added)
+    if (onMessages && added.length > 0) onMessages(cursor.sessionId, added)
     return lines.length
   }
 
@@ -218,18 +215,25 @@ export class CliTranscriptStore {
   private rekeySession(cursor: FileCursor, newId: string): void {
     const oldId = cursor.sessionId
     if (oldId === newId) return
-    const msgs = this.messages.get(oldId)
-    if (msgs) {
-      this.messages.delete(oldId)
-      this.messages.set(newId, msgs)
-    }
     const session = this.sessions.get(oldId)
     if (session) {
       this.sessions.delete(oldId)
       session.sessionId = newId
       this.sessions.set(newId, session)
+      const currentProject = this.currentProjectFor(newId)
+      if (currentProject) {
+        session.projectId = currentProject
+        session.isCurrent = true
+      }
     }
     cursor.sessionId = newId
+  }
+
+  private currentProjectFor(sessionId: string): string | undefined {
+    for (const [projectId, set] of this.currentByProject) {
+      if (set.has(sessionId)) return projectId
+    }
+    return undefined
   }
 
   private ensureSession(cursor: FileCursor, cwd?: string): void {
@@ -245,23 +249,30 @@ export class CliTranscriptStore {
         lastActivityAt: 0,
         messageCount: 0,
       }
+      const currentProject = this.currentProjectFor(cursor.sessionId)
+      if (currentProject) {
+        session.projectId = currentProject
+        session.isCurrent = true
+      }
       this.sessions.set(cursor.sessionId, session)
     }
     if (cwd && !session.cwd) session.cwd = cwd
   }
 
-  private updateSession(cursor: FileCursor, list: CliTranscriptMessage[]): void {
-    const session = this.sessions.get(cursor.sessionId)
-    if (!session) return
-    session.messageCount = list.length
-    for (const msg of list) {
-      if (session.firstAt === 0 || msg.at < session.firstAt) session.firstAt = msg.at
-      if (msg.at > session.lastActivityAt) session.lastActivityAt = msg.at
-      if (!session.title && (msg.role === 'user' || msg.role === 'assistant') && msg.content) {
-        session.title = msg.content.replace(/\s+/g, ' ').slice(0, 80)
-      }
+  private updateSessionMeta(session: CliTranscriptSession, msg: CliTranscriptMessage): void {
+    session.messageCount += 1
+    if (session.firstAt === 0 || msg.at < session.firstAt) session.firstAt = msg.at
+    if (msg.at > session.lastActivityAt) session.lastActivityAt = msg.at
+    if (!session.title && (msg.role === 'user' || msg.role === 'assistant') && msg.content) {
+      session.title = msg.content.replace(/\s+/g, ' ').slice(0, 80)
     }
-    session.isCurrent = this.isCurrent(cursor.sessionId)
+  }
+
+  /** 只更新会话级统计；正文按需从磁盘读取，不在内存保留。 */
+  private recordMessage(cursor: FileCursor, msg: CliTranscriptMessage): void {
+    this.ensureSession(cursor, msg.cwd ?? cursor.sessionCwd)
+    const session = this.sessions.get(cursor.sessionId)
+    if (session) this.updateSessionMeta(session, msg)
   }
 
   // ── Hook 归属 ─────────────────────────────────────────────
@@ -304,9 +315,39 @@ export class CliTranscriptStore {
     return list.sort((a, b) => b.lastActivityAt - a.lastActivityAt)
   }
 
+  /**
+   * 按需分页：进入会话/翻页时才从源文件解析出正文，内存不常驻历史。
+   * before 为上一页最早一条的时间戳，limit 上限 500。
+   */
   getSessionHistory(sessionId: string, before?: number, limit = 100): CliTranscriptMessage[] {
-    const list = this.messages.get(sessionId) ?? []
-    const filtered = before !== undefined ? list.filter((m) => m.at < before) : list
+    const cursor = this.findCursorBySessionId(sessionId)
+    if (!cursor) return []
+    let content: string
+    try {
+      content = fs.readFileSync(cursor.path, 'utf8')
+    } catch {
+      return []
+    }
+    const { lines } = sliceCompleteLines(content, '')
+    const all: CliTranscriptMessage[] = []
+    let localSessionId = cursor.sessionId
+    let sessionCwd = cursor.sessionCwd
+    let messageIndex = 0
+    for (let i = 0; i < lines.length; i++) {
+      const parsed = parseCliTranscriptLine(cursor.agentKind, lines[i], messageIndex, sessionCwd)
+      if (!parsed) continue
+      if (parsed.kind === 'title') {
+        if (parsed.sessionId) localSessionId = parsed.sessionId
+        if (parsed.titleIsCwd) sessionCwd = parsed.title
+        continue
+      }
+      const msg = parsed.message
+      if (msg.sessionId) localSessionId = msg.sessionId
+      messageIndex += 1
+      if (localSessionId !== sessionId) continue
+      all.push(msg)
+    }
+    const filtered = before !== undefined ? all.filter((m) => m.at < before) : all
     return filtered.slice(-Math.min(limit, 500))
   }
 
@@ -314,16 +355,20 @@ export class CliTranscriptStore {
     return this.sessions.get(sessionId)
   }
 
-  /** 按会话 id 反查源文件：远程订阅靠它确认会话存在并把增量绑定到正确的文件游标。 */
-  findFileBySessionId(sessionId: string): string | null {
+  private findCursorBySessionId(sessionId: string): FileCursor | null {
     for (const cursor of this.cursors.values()) {
-      if (cursor.sessionId === sessionId) return cursor.path
+      if (cursor.sessionId === sessionId) return cursor
     }
     return null
   }
 
+  /** 按会话 id 反查源文件：远程订阅靠它确认会话存在并把增量绑定到正确的文件游标。 */
+  findFileBySessionId(sessionId: string): string | null {
+    return this.findCursorBySessionId(sessionId)?.path ?? null
+  }
+
   /** 订阅回执用的当前消息数；手机据此判断首屏拉取是否落后于实时事件。 */
   getSessionMessageCount(sessionId: string): number {
-    return (this.messages.get(sessionId) ?? []).length
+    return this.sessions.get(sessionId)?.messageCount ?? 0
   }
 }

@@ -244,6 +244,7 @@ export const IPC = {
   CONFIG_GET: 'config:get',
   CONFIG_SET: 'config:set',
   APP_RESTART: 'app:restart',
+  DIAGNOSTICS_MEMORY_GET: 'diagnostics:memory-get',
   CACHE_LOCATION_GET: 'cache-location:get',
   LEGACY_USER_DATA_MIGRATION_GET: 'legacy-user-data-migration:get',
   LEGACY_USER_DATA_MIGRATION_RUN: 'legacy-user-data-migration:run',

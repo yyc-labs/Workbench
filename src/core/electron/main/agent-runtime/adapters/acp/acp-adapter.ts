@@ -32,8 +32,8 @@ import { AcpConnection, type AcpTransport } from '../../connection/acp/acp-conne
 import { type AgentConnectionSnapshot, AgentConnectionStore, type ManagedConnection } from '../../connection/connection-store'
 import { JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, JsonRpcError } from '../../connection/jsonrpc'
 import { AgentProcessManager, resolveWindowsLaunch } from '../../connection/process-manager'
-import { AcpLogStore } from '../../debug/acp-log-store'
 import type { AcpLogFileWriter } from '../../debug/acp-log-file'
+import { AcpLogStore } from '../../debug/acp-log-store'
 import type { HostRequestScope } from '../../host/scope'
 import type { AgentSessionManager, SessionBackend } from '../../sessions/session-manager'
 import { type AgentAdapterDescriptor, AgentUnsupportedError, buildConfigFingerprint, ProbeCache } from '../adapter'
@@ -348,6 +348,8 @@ export class AcpSessionBackend implements SessionBackend, ManagedConnection {
   /** 本地已有正文时丢弃回放；本地为空时按事件落盘（首次从 Agent 侧导入会话）。 */
   private async commitLateReplay(ref: AgentSessionRef, items: Array<{ params: unknown }>): Promise<void> {
     if (items.length === 0) return
+    // 休眠会话先恢复正文再判断是否已有历史，避免把回放重复追加到已有消息上。
+    await this.sessionManager.restoreDormantSession(ref)
     if ((this.sessionManager.getSnapshot(ref)?.messages.length ?? 0) > 0) return
     if (!this.sessionManager.getSessionMeta(ref)) this.sessionManager.registerSession(ref, this)
     for (const item of items) {

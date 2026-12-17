@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
 const { AgentSessionManager } = loadTsModule('src/core/electron/main/agent-runtime/sessions/session-manager.ts')
@@ -450,4 +450,46 @@ test('cancel: 调用 Backend.cancel 并落盘取消状态', async () => {
       ['cancel', ref.sessionId],
     )
   })
+})
+
+test('空闲回收: 卸载完整快照，迟到通知按需从事件存储恢复', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-runtime-idle-'))
+  try {
+    const bus = new AgentEventBus()
+    let now = 2000
+    const store = new SessionEventStore({ rootDir: root, bus, flushIntervalMs: 0, now: () => now })
+    const backend = new FakeBackend()
+    const manager = new AgentSessionManager({ store, bus, now: () => now })
+    try {
+      const snapshot = await manager.createSession(backend, { cwd: 'D:/proj' }, '原标题')
+      const ref = snapshot.session.ref
+      await manager.applyEvent(ref, { type: 'message', message: { id: `${ref.sessionId}:user:0`, role: 'user', content: '你好', at: now } })
+      await new Promise((resolve) => setTimeout(resolve, 5))
+
+      // 活跃期内不满足空闲条件。
+      assert.equal(manager.listIdleSessions(1000, now).length, 0)
+      assert.equal(manager.unloadIdleSession(ref, 1000, now), false)
+
+      now += 5000
+      assert.equal(manager.listIdleSessions(1000, now).length, 1)
+      assert.equal(await store.releaseIdle(ref, 1000), true)
+      assert.equal(manager.unloadIdleSession(ref, 1000, now), true)
+      assert.equal(manager.hasLiveRecord(ref), false)
+      assert.equal(manager.getSnapshot(ref), null)
+      assert.equal(manager.getSessionMeta(ref)?.title, '原标题')
+      assert.equal(manager.listSessions().length, 1)
+
+      // 迟到的 Agent 标题通知会先恢复历史，再应用新标题。
+      await manager.ingestAcpUpdate(ref, { sessionUpdate: 'session_info_update', title: '新标题' })
+      assert.equal(manager.hasLiveRecord(ref), true)
+      const restored = manager.getSnapshot(ref)
+      assert.equal(restored.session.title, '新标题')
+      assert.equal(restored.messages.length, 1)
+      assert.equal(restored.messages[0].content, '你好')
+    } finally {
+      await store.close()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
 })

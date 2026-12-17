@@ -283,3 +283,61 @@ test('consumeFile 回吐使用内容里的真实 sessionId（rekey 之后）', (
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// ── 按需分页：正文不常驻内存 ────────────────────────────────
+test('会话统计正确，正文按需从磁盘分页读取', () => {
+  const dir = tmpDir()
+  const file = path.join(dir, 'sess-1.jsonl')
+  try {
+    const store = new CliTranscriptStore(path.join(dir, 'cursor.json'))
+    store.registerFile('claude-code', file)
+    const line = (text, id, at) =>
+      JSON.stringify({
+        type: 'user',
+        uuid: id,
+        timestamp: at,
+        sessionId: 'sess-1',
+        cwd: 'D:/proj',
+        message: { role: 'user', content: text },
+      })
+    fs.writeFileSync(file, `${line('一', 'u1', 1_000)}\n${line('二', 'u2', 2_000)}\n${line('三', 'u3', 3_000)}\n`)
+    store.consumeFile(file)
+
+    assert.equal(store.getSessionMessageCount('sess-1'), 3)
+    const session = store.getSession('sess-1')
+    assert.equal(session.title, '一')
+    assert.equal(session.firstAt, 1_000)
+    assert.equal(session.lastActivityAt, 3_000)
+
+    assert.deepEqual(
+      store.getSessionHistory('sess-1', undefined, 2).map((m) => m.content),
+      ['二', '三'],
+    )
+    assert.deepEqual(
+      store.getSessionHistory('sess-1', 3_000, 2).map((m) => m.content),
+      ['一', '二'],
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('getSessionHistory 直接读盘：未 consume 的文件也能取到正文，文件缺失返回空', () => {
+  const dir = tmpDir()
+  const file = path.join(dir, 'sess-1.jsonl')
+  try {
+    const store = new CliTranscriptStore(path.join(dir, 'cursor.json'))
+    store.registerFile('claude-code', file)
+    fs.writeFileSync(file, `${claudeLine('落盘了', 'u1')}\n`)
+    // 不调用 consumeFile，验证查询是按需从磁盘解析，而不是依赖内存里的消息数组。
+    assert.deepEqual(
+      store.getSessionHistory('sess-1').map((m) => m.content),
+      ['落盘了'],
+    )
+
+    fs.rmSync(file)
+    assert.deepEqual(store.getSessionHistory('sess-1'), [])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

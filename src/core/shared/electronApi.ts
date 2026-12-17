@@ -15,6 +15,7 @@ import type {
 } from './browserPanel/types'
 import type { CalendarCheckResult, CalendarDay, DayInfo } from './calendar'
 import type { BackfillCodeSnapshotResult, CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotExportResult, CodeSnapshotGcResult, CodeSnapshotReadFallback, CodeSnapshotSummary, ProjectSnapshotStats } from './codeSnapshot/types'
+import type { MemoryDiagnosticsOptions, MemoryDiagnosticsSnapshot } from './diagnostics'
 import type { RemoteGatewayConfig, RemoteGatewayEvent, RemoteGatewayHostKeyRotationReason, RemoteGatewayLogEntry, RemoteGatewayPairingApproveInput, RemoteGatewayPairingPayloadView, RemoteGatewaySaveResult, RemoteGatewayStatus, RemoteTrustedDevice } from './remoteGateway/types'
 import type { RunTask, RunTaskCandidate, RunTaskConfigFile, RunTaskConfigReadResult, RunTaskProgressEvent } from './runTasks'
 import type { SceneValidateFileRequest, SceneValidateFileResult } from './sceneValidation/types'
@@ -262,6 +263,7 @@ export interface CoreElectronApi {
   getConfig: () => Promise<AppConfig>
   setConfig: (config: Record<string, unknown>) => Promise<AppConfig>
   restartApp: () => Promise<boolean>
+  getMemoryDiagnostics: (options?: MemoryDiagnosticsOptions) => Promise<MemoryDiagnosticsSnapshot>
   getCacheLocationInfo: () => Promise<AppCacheLocationInfo>
   getLegacyUserDataMigrationInfo: () => Promise<LegacyUserDataMigrationInfo>
   migrateLegacyUserData: () => Promise<LegacyUserDataMigrationResult>

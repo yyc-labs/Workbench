@@ -51,3 +51,16 @@ test('parse cache remove/clear/size', () => {
   cache.clear()
   assert.equal(cache.size(), 0)
 })
+
+test('parse cache enforces LRU maxEntries and refreshes recent hits', () => {
+  const cache = mod.createParseCache({ maxEntries: 2 })
+  cache.set('a', stat, 1, { v: 'a' })
+  cache.set('b', stat, 1, { v: 'b' })
+  // a 命中后成为最近使用，b 变成最旧。
+  assert.deepEqual(cache.get('a', stat, 1), { v: 'a' })
+  cache.set('c', stat, 1, { v: 'c' })
+  assert.equal(cache.size(), 2)
+  assert.equal(cache.get('b', stat, 1), null)
+  assert.deepEqual(cache.get('a', stat, 1), { v: 'a' })
+  assert.deepEqual(cache.get('c', stat, 1), { v: 'c' })
+})

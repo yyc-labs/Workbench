@@ -74,6 +74,8 @@ interface SessionState {
   truncatedTail: boolean
   /** 压缩进行中：新事件必须等压缩结束再入队，否则会被 compact 的「清空日志」抹掉。 */
   compacting: Promise<void> | null
+  /** 最近一次读写时间：空闲回收据此判断该会话状态是否可以释放。 */
+  lastTouchedAt: number
 }
 
 const DEFAULT_FLUSH_INTERVAL = 50
@@ -353,6 +355,7 @@ export class SessionEventStore {
       bytes: 0,
       truncatedTail: false,
       compacting: null,
+      lastTouchedAt: this.now(),
     }
     this.states.set(key, state)
     return state
@@ -367,49 +370,59 @@ export class SessionEventStore {
     if (state.loading) return state.loading
     state.loading = (async () => {
       await mkdir(state.dir, { recursive: true })
-      let content: Buffer
+      let content: Buffer | null = null
       try {
         content = await readFile(this.eventsPath(state))
       } catch {
-        state.loaded = true
-        return
+        /* 事件日志可能尚未创建：seq 仍要从已有快照恢复 */
       }
-      let offset = 0
-      let validOffset = 0
-      let truncatedTail = false
-      while (offset < content.length) {
-        const newline = content.indexOf(0x0a, offset)
-        if (newline < 0) {
-          truncatedTail = true
-          break
-        }
-        const line = content.subarray(offset, newline).toString('utf8')
-        offset = newline + 1
-        if (!line.trim()) {
+      if (content) {
+        let offset = 0
+        let validOffset = 0
+        let truncatedTail = false
+        while (offset < content.length) {
+          const newline = content.indexOf(0x0a, offset)
+          if (newline < 0) {
+            truncatedTail = true
+            break
+          }
+          const line = content.subarray(offset, newline).toString('utf8')
+          offset = newline + 1
+          if (!line.trim()) {
+            validOffset = offset
+            continue
+          }
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(line)
+          } catch {
+            truncatedTail = true
+            break
+          }
+          if (!isAgentStoredEvent(parsed)) {
+            truncatedTail = true
+            break
+          }
+          const event = parsed as AgentStoredEvent
+          this.indexEvent(state, event)
           validOffset = offset
-          continue
         }
-        let parsed: unknown
-        try {
-          parsed = JSON.parse(line)
-        } catch {
-          truncatedTail = true
-          break
+        if (truncatedTail) {
+          state.truncatedTail = true
+          await truncate(this.eventsPath(state), validOffset).catch(() => undefined)
+          this.options.onTruncatedTail?.(state.ref, { droppedBytes: content.length - validOffset, lastSeq: state.seq })
         }
-        if (!isAgentStoredEvent(parsed)) {
-          truncatedTail = true
-          break
-        }
-        const event = parsed as AgentStoredEvent
-        this.indexEvent(state, event)
-        validOffset = offset
+        state.bytes = validOffset
       }
-      if (truncatedTail) {
-        state.truncatedTail = true
-        await truncate(this.eventsPath(state), validOffset).catch(() => undefined)
-        this.options.onTruncatedTail?.(state.ref, { droppedBytes: content.length - validOffset, lastSeq: state.seq })
+      // 压缩后事件日志为空，seq 只存在快照头里：不恢复会导致后续事件从 1 重新编号。
+      try {
+        const raw = JSON.parse(await readFile(join(state.dir, 'snapshot.json'), 'utf8'))
+        if (isRecord(raw) && typeof raw.snapshotSeq === 'number' && Number.isFinite(raw.snapshotSeq)) {
+          state.seq = Math.max(state.seq, raw.snapshotSeq)
+        }
+      } catch {
+        /* 还没有快照 */
       }
-      state.bytes = validOffset
       state.loaded = true
     })()
     try {
@@ -428,9 +441,14 @@ export class SessionEventStore {
   /** 先落盘、后发布；同一 eventId 重复提交返回首次落盘的事件。 */
   async append(input: AppendSessionEventInput): Promise<AgentStoredEvent> {
     const state = this.stateFor(input.sessionRef)
+    state.lastTouchedAt = this.now()
     await this.ensureLoaded(state)
+    // 空闲回收可能已把状态从 map 里移除：换到新状态重新走一遍，避免写入脱离 map 的旧对象。
+    const key = sessionRefKey(state.ref)
+    if (this.states.get(key) !== state) return this.append(input)
     // 压缩会清空事件日志与内存索引：进行中时的新事件先等一等，避免被"清空"抹掉。
     if (state.compacting) await state.compacting
+    if (this.states.get(key) !== state) return this.append(input)
     const eventId = input.eventId?.trim() || `${input.source}:${state.seq + state.pending.length + 1}`
     const seq = state.seq + state.pending.length + 1
     const receivedAt = input.receivedAt ?? this.now()
@@ -582,7 +600,10 @@ export class SessionEventStore {
 
   async read(sessionRef: AgentSessionRef): Promise<SessionEventReadResult> {
     const state = this.stateFor(sessionRef)
+    state.lastTouchedAt = this.now()
     await this.ensureLoaded(state)
+    const key = sessionRefKey(state.ref)
+    if (this.states.get(key) !== state) return this.read(sessionRef)
     let snapshot: unknown | null = null
     let snapshotSeq: number | null = null
     try {
@@ -673,6 +694,26 @@ export class SessionEventStore {
     state.pendingByKey.clear()
     state.events = []
     state.bytes = 0
+  }
+
+  /**
+   * 空闲会话内存回收：把内存事件压缩进快照后删除 states 条目，下次访问从磁盘惰性加载。
+   * 有在途写入/压缩/等待者或近期被读写过时跳过，保证不打断流式与并发 append。
+   */
+  async releaseIdle(sessionRef: AgentSessionRef, idleMs: number): Promise<boolean> {
+    const normalized = normalizeSessionRef(sessionRef)
+    const key = sessionRefKey(normalized)
+    const state = this.states.get(key)
+    if (!state) return true
+    if (this.now() - state.lastTouchedAt < idleMs) return false
+    if (state.loading || state.compacting || state.flushTask || state.timer || state.pending.length > 0 || state.waiters.length > 0) return false
+    if (state.events.length > 0) await this.compact(normalized)
+    const current = this.states.get(key)
+    if (current !== state) return false
+    if (this.now() - state.lastTouchedAt < idleMs) return false
+    if (state.loading || state.compacting || state.flushTask || state.timer || state.pending.length > 0 || state.waiters.length > 0) return false
+    this.states.delete(key)
+    return true
   }
 
   async stats(sessionRef: AgentSessionRef): Promise<SessionEventStoreStats> {

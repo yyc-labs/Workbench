@@ -341,3 +341,26 @@ test('正常事件: payload 原样落盘，不写脱敏 / 截断标记', async (
     assert.equal('truncated' in raw, false)
   })
 })
+
+test('releaseIdle: 空闲会话压缩落盘并释放内存状态，再次读取从磁盘恢复', async () => {
+  await withStore(async (root) => {
+    let now = 1000
+    const store = new SessionEventStore({ rootDir: root, flushIntervalMs: 0, now: () => now })
+    await store.append({ sessionRef: ref, source: 'acp', eventType: 'mode', payload: { type: 'mode', mode: 'a' } })
+    await store.append({ sessionRef: ref, source: 'acp', eventType: 'mode', payload: { type: 'mode', mode: 'b' } })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+
+    assert.equal(await store.releaseIdle(ref, 500), false)
+    now += 600
+    assert.equal(await store.releaseIdle(ref, 500), true)
+
+    const read = await store.read(ref)
+    assert.deepEqual(read.events, [])
+    assert.notEqual(read.snapshot, null)
+    assert.equal(read.snapshotSeq, 2)
+
+    const next = await store.append({ sessionRef: ref, source: 'acp', eventType: 'mode', payload: { type: 'mode', mode: 'c' } })
+    assert.equal(next.seq, 3)
+    await store.close()
+  })
+})

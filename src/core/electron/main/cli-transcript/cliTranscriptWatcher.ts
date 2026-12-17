@@ -16,6 +16,7 @@ export class CliTranscriptWatcher {
   private readonly timers = new Map<string, NodeJS.Timeout>()
   private pollTimer: NodeJS.Timeout | undefined
   private disposed = false
+  private started = false
 
   constructor(
     private readonly store: CliTranscriptStore,
@@ -26,9 +27,12 @@ export class CliTranscriptWatcher {
   ) {}
 
   start(): void {
+    if (this.started || this.disposed) return
+    this.started = true
     for (const root of this.roots) this.attachRoot(root)
     this.pollTimer = setInterval(() => this.scanAll(), this.pollIntervalMs)
-    this.scanAll()
+    // 首次全量扫描只建会话索引，不把历史消息当增量回吐给订阅者。
+    this.scanAll(false)
   }
 
   private expandHome(p: string): string {
@@ -104,19 +108,19 @@ export class CliTranscriptWatcher {
 
   /**
    * 递归扫（Codex 的 sessions/YYYY/MM/DD/ 是多层；fs.watch recursive 在部分平台不可靠）。
-   * 这里对每层的子目录也做登记。
+   * 这里对每层的子目录也做登记。emit=false 用于首次全量建索引：只更新会话索引/游标，不回吐历史消息。
    */
-  private scanAll(): void {
+  private scanAll(emit = true): void {
     if (this.disposed) return
     for (const root of this.roots) {
       const dir = this.expandHome(root.path)
-      this.walk(dir, root, 0)
+      this.walk(dir, root, 0, emit)
       this.attachRoot(root)
     }
     this.store.saveCursors()
   }
 
-  private walk(dir: string, root: CliTranscriptRoot, depth: number): void {
+  private walk(dir: string, root: CliTranscriptRoot, depth: number, emit: boolean): void {
     if (depth > 4) return
     let entries: fs.Dirent[]
     try {
@@ -130,11 +134,11 @@ export class CliTranscriptWatcher {
       if (entry.isDirectory()) {
         // 整个子代理目录树都不是独立会话，直接在目录层剪枝。
         if (entry.name.toLowerCase() === 'subagents') continue
-        this.walk(full, root, depth + 1)
+        this.walk(full, root, depth + 1, emit)
       } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
         if (isSubagentTranscriptPath(full)) continue
         this.store.registerFile(root.kind, full)
-        this.store.consumeFile(full, this.onMessages)
+        this.store.consumeFile(full, emit ? this.onMessages : undefined)
       }
     }
   }
@@ -152,6 +156,6 @@ export class CliTranscriptWatcher {
       }
     }
     this.watchers.clear()
-    this.store.saveCursors()
+    if (this.started) this.store.saveCursors()
   }
 }

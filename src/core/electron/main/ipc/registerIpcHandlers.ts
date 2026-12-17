@@ -12,6 +12,7 @@ import { registerBrowserScreenshotIpcHandlers } from './registerBrowserScreensho
 import { registerCalendarIpcHandlers } from './registerCalendarIpcHandlers'
 import { registerCodeSnapshotIpcHandlers } from './registerCodeSnapshotIpcHandlers'
 import { registerCoreIpcHandlers } from './registerCoreIpcHandlers'
+import { registerDiagnosticsIpcHandlers } from './registerDiagnosticsIpcHandlers'
 import { registerDocLinkLibraryIpcHandlers } from './registerDocLinkLibraryIpcHandlers'
 import { registerFilePreviewIpcHandlers } from './registerFilePreviewIpcHandlers'
 import { registerGitIpcHandlers } from './registerGitIpcHandlers'
@@ -42,6 +43,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDependencies): void
   ipcHandlersRegistered = true
 
   registerCoreIpcHandlers(deps)
+  registerDiagnosticsIpcHandlers()
   registerAgentLogsIpcHandlers(deps)
   registerGitIpcHandlers(deps)
   registerProjectFileIpcHandlers(deps.projectTreeWatcher)

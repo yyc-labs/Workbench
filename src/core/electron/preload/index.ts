@@ -14,6 +14,7 @@ import { createBrowserScreenshotInvokeApi } from './invokeApi.browserScreenshot'
 import { createCalendarInvokeApi } from './invokeApi.calendar'
 import { createCodeSnapshotInvokeApi } from './invokeApi.codeSnapshot'
 import { createCoreInvokeApi } from './invokeApi.core'
+import { createDiagnosticsInvokeApi } from './invokeApi.diagnostics'
 import { createDocLinkLibraryInvokeApi } from './invokeApi.docLinkLibrary'
 import { createFilePreviewInvokeApi } from './invokeApi.filePreview'
 import { createGitInvokeApi } from './invokeApi.git'
@@ -34,6 +35,7 @@ import { createSubscriptionApi } from './subscriptions'
 
 const api = {
   ...createCoreInvokeApi(),
+  ...createDiagnosticsInvokeApi(),
   ...createAgentLogsInvokeApi(),
   ...createAiGatewayInvokeApi(),
   ...createRemoteGatewayInvokeApi(),
