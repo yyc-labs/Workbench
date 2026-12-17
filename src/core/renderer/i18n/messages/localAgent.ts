@@ -15,6 +15,7 @@ export const localAgentMessages = {
       resizeRecentHint: 'Drag to resize recent chats, double-click to reset',
       noChats: 'No chats yet',
       showAllChats: 'Show {count} more',
+      loadMore: 'Load more chats',
       hideAllChats: 'Show fewer',
       archive: {
         action: 'Archive chat',
@@ -1062,6 +1063,7 @@ The first two passes are read-only. Every write is checked against the sha256 ca
       resizeRecentHint: '拖动调整「最近对话」高度，双击恢复默认',
       noChats: '暂无聊天',
       showAllChats: '展开其余 {count} 个',
+      loadMore: '加载更多会话',
       hideAllChats: '收起',
       archive: {
         action: '归档对话',

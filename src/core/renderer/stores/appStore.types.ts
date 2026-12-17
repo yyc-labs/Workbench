@@ -359,7 +359,8 @@ export interface AppState {
   agentRuntimeSessions: AgentSessionMeta[]
   agentRuntimeSessionsLoaded: boolean
   agentRuntimeSessionsLoading: boolean
-  agentRuntimeSessionsCursor: string | null
+  /** 会话目录分页游标，按 scope（global / project:<id>）隔离，避免全局与各项目翻页互相覆盖。 */
+  agentRuntimeSessionsCursors: Record<string, string | null>
   /** 当前打开的会话（sessionRefKey）；页面据此选择快照。 */
   agentRuntimeActiveKey: string | null
   agentRuntimeSnapshots: Record<string, AgentThreadSnapshot>
@@ -588,7 +589,8 @@ export interface AppState {
   /** 读取 agent_servers.json 快照（文件被手改时由主进程事件触发重载）。 */
   loadAgentRuntimeCustomAgents: () => Promise<void>
   /** merge：只把结果并入现有目录，不替换、不动分页游标（后台补拉远端会话/单项目会话时用）。 */
-  loadAgentRuntimeSessions: (query?: Partial<AgentRuntimeListQuery> & { append?: boolean; merge?: boolean }) => Promise<void>
+  /** scopeKey：分页游标归属的作用域（global / project:<id>）；显式 cursor 用于深链逐页查找，不写回 scope 游标。 */
+  loadAgentRuntimeSessions: (query?: Partial<AgentRuntimeListQuery> & { append?: boolean; merge?: boolean; scopeKey?: string }) => Promise<string | null>
   loadAgentRuntimeRemoteSessions: (agentId: string, projectId: string | null) => Promise<void>
   openAgentRuntimeSession: (ref: AgentSessionRef) => Promise<void>
   refreshAgentRuntimeSession: (ref: AgentSessionRef) => Promise<void>

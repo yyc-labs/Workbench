@@ -122,7 +122,7 @@ export const AGENT_HISTORY_LIMITS = {
   maxCandidateFiles: 2000,
   /** Max bytes read per file; larger files are skipped and reported as FILE_TOO_LARGE (plan 20 D13: 12MB → 64MB, 13.5MB session parses in ~122ms). */
   maxFileReadBytes: 64 * 1024 * 1024,
-  defaultPageSize: 200,
+  defaultPageSize: 20,
   maxPageSize: 500,
   /** Max sessions kept per scan result (measured: ~600 sessions for the largest project). */
   totalSessionLimit: 2000,

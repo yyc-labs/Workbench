@@ -8,7 +8,7 @@ import type { StateCreator } from 'zustand'
 import type { AgentRuntimeBroadcast, AgentRuntimeListQuery } from '../../shared/agentRuntime/runtimeApi'
 import { sessionRefKey } from '../../shared/agentRuntime/sessionKeys'
 import type { AgentSessionRef, AgentThreadSnapshot } from '../../shared/agentRuntime/types'
-import { agentThreadKey } from '../lib/agentThreadKeys'
+import { agentThreadKey, GLOBAL_SESSION_SCOPE } from '../lib/agentThreadKeys'
 import { type AgentRuntimeReducerState, reduceAgentRuntimeBroadcast, upsertSessionMeta } from './agentRuntimeReducer'
 import type { AppState } from './appStore.types'
 
@@ -145,11 +145,14 @@ export const createAgentRuntimeSlice: StateCreator<AppState, [], [], AgentRuntim
       const append = query?.append === true
       const merge = query?.merge === true
       const limit = query?.limit ?? 100
+      const scopeKey = query?.scopeKey ?? GLOBAL_SESSION_SCOPE
+      const explicitCursor = query?.cursor
       const request: AgentRuntimeListQuery = {
         agentId: query?.agentId,
         projectId: query?.projectId,
         state: query?.state,
-        cursor: append && !merge ? (get().agentRuntimeSessionsCursor ?? undefined) : undefined,
+        // 显式 cursor 用于深链逐页查找：不读也不写 scope 游标，免得把侧栏的加载位置推到深处。
+        cursor: explicitCursor !== undefined ? explicitCursor : append && !merge ? (get().agentRuntimeSessionsCursors[scopeKey] ?? undefined) : undefined,
         limit,
       }
       if (!merge) set({ agentRuntimeSessionsLoading: true })
@@ -161,9 +164,18 @@ export const createAgentRuntimeSlice: StateCreator<AppState, [], [], AgentRuntim
         const sessions = [...merged.values()].sort((left, right) => right.updatedAt - left.updatedAt)
         // merge 是后台补拉：只并入结果，不动加载状态、目录游标与错误，避免把整栏会话替换成子集。
         if (merge) set({ agentRuntimeSessions: sessions })
-        else set({ agentRuntimeSessions: sessions, agentRuntimeSessionsLoaded: true, agentRuntimeSessionsCursor: page.nextCursor ?? null, agentRuntimeSessionsLoading: false, agentRuntimeError: null })
+        else
+          set({
+            agentRuntimeSessions: sessions,
+            agentRuntimeSessionsLoaded: true,
+            ...(explicitCursor !== undefined ? {} : { agentRuntimeSessionsCursors: { ...get().agentRuntimeSessionsCursors, [scopeKey]: page.nextCursor ?? null } }),
+            agentRuntimeSessionsLoading: false,
+            agentRuntimeError: null,
+          })
+        return page.nextCursor ?? null
       } catch (error) {
         if (!merge) set({ agentRuntimeSessionsLoaded: true, agentRuntimeSessionsLoading: false, agentRuntimeError: errorMessage(error) })
+        return null
       }
     },
 

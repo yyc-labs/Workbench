@@ -88,7 +88,7 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
   agentRuntimeSessions: [],
   agentRuntimeSessionsLoaded: false,
   agentRuntimeSessionsLoading: false,
-  agentRuntimeSessionsCursor: null,
+  agentRuntimeSessionsCursors: {},
   agentRuntimeActiveKey: null,
   agentRuntimeSnapshots: {},
   agentRuntimeSnapshotStatus: {},

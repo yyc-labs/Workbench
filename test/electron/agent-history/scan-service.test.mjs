@@ -104,6 +104,23 @@ test('pagination: pages never overlap or skip; last page has no cursor', async (
   assert.equal(page3.nextCursor, null)
 })
 
+test('default page size: omitted limit returns only 20 metadata rows', async () => {
+  const projectPath = makeTempProject()
+  const sessions = new Map()
+  const candidates = []
+  const base = Date.parse('2026-10-20T10:00:00.000Z')
+  for (let i = 0; i < 25; i += 1) {
+    const filePath = join(projectPath, `d-${i}.jsonl`)
+    candidates.push({ filePath, mtimeMs: 1000 + i, sizeBytes: 100 })
+    sessions.set(filePath, makeSession('claude', filePath, new Date(base + i * 1000).toISOString(), i))
+  }
+  const service = makeService(projectPath, [fakeProvider('claude', { candidates, sessions })])
+  const page = await service.listSessions({ projectId: projectIdOf(projectPath) })
+  assert.equal(page.sessions.length, 20)
+  assert.equal(page.hasMore, true)
+  assert.ok(page.nextCursor)
+})
+
 test('sorting: updatedAt desc with sessionKey asc tiebreak', async () => {
   const projectPath = makeTempProject()
   const sessions = new Map()

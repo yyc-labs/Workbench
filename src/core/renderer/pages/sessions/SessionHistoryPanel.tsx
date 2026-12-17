@@ -25,7 +25,7 @@ import { SessionRow } from './SessionRow'
 import { sessionAgentIcon } from './sessionAgentMeta'
 import { ToolbarPopover } from './ToolbarPopover'
 
-const PAGE_SIZE = 200
+const PAGE_SIZE = 20
 /** 会话列表列默认宽度（px）；窄于此断点时列表/详情退化为单列覆盖。 */
 const SESSIONS_LIST_DEFAULT_WIDTH = 400
 const SESSIONS_SPLIT_QUERY = '(max-width: 1023px)'

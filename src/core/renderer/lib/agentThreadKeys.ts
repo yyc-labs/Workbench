@@ -10,3 +10,12 @@ export function agentThreadKey(projectId: string, threadId: string): string {
 
 /** 输入框待发送队列与线程共用同一个 key，页面层不用再拼一次。 */
 export const agentPendingKey = agentThreadKey
+
+/**
+ * 会话目录分页的 scope key：全局「最近对话」与各项目行分别翻页，游标必须隔离。
+ * 存进 store 的 agentRuntimeSessionsCursors，按 scope 读写，互不覆盖。
+ */
+export const GLOBAL_SESSION_SCOPE = 'global'
+export function projectSessionScope(projectId: string): string {
+  return `project:${projectId}`
+}

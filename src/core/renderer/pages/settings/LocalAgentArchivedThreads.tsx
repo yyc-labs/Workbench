@@ -31,15 +31,10 @@ export function LocalAgentArchivedThreads() {
   const projects = useAppStore((s) => s.projects)
   const [restoringKey, setRestoringKey] = useState<string | null>(null)
 
+  const archivedCursor = useAppStore((s) => s.agentRuntimeSessionsCursors['archived'] ?? null)
   useEffect(() => {
-    // 其他入口可能只加载了单个项目：这里重新拉全量目录，避免归档项被漏掉。
-    void (async () => {
-      await loadSessions({ limit: 200 })
-      // 归档可能落在后面的页里：翻到没有游标为止（与工作台的目录加载同一上限）。
-      for (let page = 0; page < 20 && useAppStore.getState().agentRuntimeSessionsCursor; page += 1) {
-        await loadSessions({ limit: 200, append: true })
-      }
-    })().catch(() => undefined)
+    // 设置页也只拉首屏：归档项由「加载更多」按需翻页，进页不再灌几千条元信息。
+    void loadSessions({ limit: 20, state: ['archived'], scopeKey: 'archived' }).catch(() => undefined)
   }, [loadSessions])
 
   const archivedSessions = useMemo(() => sessions.filter((meta) => meta.capabilities.protocol === 'native' && meta.state === 'archived').sort((left, right) => right.updatedAt - left.updatedAt), [sessions])
@@ -99,6 +94,11 @@ export function LocalAgentArchivedThreads() {
           })}
         </div>
       )}
+      {archivedCursor ? (
+        <button type="button" className="quiet-control mt-2 rounded-full px-3 py-1 text-[11px] text-[color:var(--color-muted-foreground)] transition-colors hover:text-[color:var(--color-foreground)]" onClick={() => void loadSessions({ limit: 20, state: ['archived'], append: true, scopeKey: 'archived' })}>
+          {t('localAgent.loadMore')}
+        </button>
+      ) : null}
     </section>
   )
 }

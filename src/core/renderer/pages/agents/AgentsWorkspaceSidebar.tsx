@@ -7,13 +7,13 @@ import type { ProjectInfo } from '../../../shared/types'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { AGENT_DEMO_ENTRY_VISIBLE } from '../../lib/agentDemo'
+import { agentThreadKey } from '../../lib/agentThreadKeys'
 import { projectDisplayName } from '../../lib/projectDisplay'
 import { useAppStore } from '../../stores/appStore'
-import { agentThreadKey } from '../../lib/agentThreadKeys'
 import { AgentHistoryList } from '../agent/AgentHistoryList'
-import { countQueuedSessionsByThread, countQueuedTurnsByThread } from '../agent/agentQueue'
 import { AgentStatusIndicator } from '../agent/AgentStatusIndicator'
 import { localAgentStatusLabelKey } from '../agent/agent.ui'
+import { countQueuedSessionsByThread, countQueuedTurnsByThread } from '../agent/agentQueue'
 import { AgentsSidebarSectionResizer } from './AgentsSidebarSectionResizer'
 import { readAgentsSidebarExpandedProjects, readAgentsSidebarFullThreadProjects, saveAgentsSidebarExpandedProjects, saveAgentsSidebarFullThreadProjects } from './agentsSidebarProjectFold'
 import { AGENTS_SIDEBAR_RECENT_HEIGHT_COMPACT_DEFAULT, AGENTS_SIDEBAR_RECENT_HEIGHT_DEFAULT } from './agentsSidebarRecentHeight'
@@ -53,6 +53,8 @@ type AgentsWorkspaceSidebarProps = {
   sourceOf?: (thread: LocalAgentThreadSummary) => AgentRuntimeProtocol | null
   /** 窄容器（折叠轨浮层卡片）：没拖过时「最近对话」用更矮的默认高度，把空间让给项目列表；拖拽逻辑与展开态一致。 */
   compactRecent?: boolean
+  /** 目录分页：点按钮按 scope 续拉一页会话元信息（全局 / 单项目）。未传则不渲染按钮（独立窗口等复用场景）。 */
+  onLoadMoreSessions?: (scope: 'global' | 'project', projectId?: string) => void
 }
 
 export function AgentsWorkspaceSidebar({
@@ -75,6 +77,7 @@ export function AgentsWorkspaceSidebar({
   onSearch,
   sourceOf,
   compactRecent = false,
+  onLoadMoreSessions,
 }: AgentsWorkspaceSidebarProps) {
   const { t } = useI18n()
   const isGlobal = mode === 'global'
@@ -137,7 +140,8 @@ export function AgentsWorkspaceSidebar({
     const native = loaded ? loaded.filter((item) => item.threadId === thread.id).length : (queuedSessions.get(key) ?? 0)
     return native + (queuedTurns.get(key) ?? 0)
   }
-  const recentThreads = useMemo(() => [...threads].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40), [threads])
+  // 网络分页已把常驻数量限制在已加载页内，这里不再二次截断，否则「加载更多」拉到的会话会被 40 条上限吃掉。
+  const recentThreads = useMemo(() => [...threads].sort((a, b) => b.updatedAt - a.updatedAt), [threads])
   // 「最近对话」区块高度可拖、可持久化；展开态与折叠轨浮层卡片共用同一条偏好记录，
   // 只是没拖过时两者默认高度不同（卡片更矮，优先把空间让给项目列表）。
   const recentResize = useAgentsSidebarRecentHeight({
@@ -171,7 +175,14 @@ export function AgentsWorkspaceSidebar({
           {/* 高度由用户拖拽决定（默认：折叠卡 132 / 展开 272），超出容器时由 hook 按容器高度钳制。 */}
           <div className="flex min-h-0 shrink-0 flex-col" style={{ height: recentResize.height }}>
             <div className="shrink-0 px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('localAgent.recent')}</div>
-            <div className="min-h-0 flex-1 overflow-y-auto">{recentList}</div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {recentList}
+              {onLoadMoreSessions ? (
+                <button type="button" className="mt-0.5 flex w-full items-center rounded-[10px] px-2 py-1 text-left text-[10px] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/50 hover:text-[color:var(--color-foreground)]" onClick={() => onLoadMoreSessions('global')}>
+                  {t('localAgent.loadMore')}
+                </button>
+              ) : null}
+            </div>
           </div>
 
           <div className="mt-1.5 shrink-0">
@@ -269,6 +280,15 @@ export function AgentsWorkspaceSidebar({
                                   onClick={() => toggleFullThreads(project.id)}
                                 >
                                   {showAllThreads ? t('localAgent.hideAllChats') : t('localAgent.showAllChats', { count: projectThreads.length - PROJECT_THREAD_PREVIEW_LIMIT })}
+                                </button>
+                              ) : null}
+                              {onLoadMoreSessions ? (
+                                <button
+                                  type="button"
+                                  className="mt-0.5 flex w-full items-center rounded-[10px] px-2 py-1 text-left text-[10px] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)]/50 hover:text-[color:var(--color-foreground)]"
+                                  onClick={() => onLoadMoreSessions('project', project.id)}
+                                >
+                                  {t('localAgent.loadMore')}
                                 </button>
                               ) : null}
                             </>

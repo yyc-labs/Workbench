@@ -31,7 +31,7 @@ import { agentComposerDraftKey, useAgentComposerDraft } from '../../hooks/useAge
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useI18n } from '../../i18n'
 import { AGENT_DEMO_ENTRY_VISIBLE, AGENT_DEMO_QUEUE_KEY, DEMO_QUEUE_PROJECT_ID, DEMO_THREAD_ID, isDemoApproval } from '../../lib/agentDemo'
-import { agentThreadKey } from '../../lib/agentThreadKeys'
+import { agentThreadKey, GLOBAL_SESSION_SCOPE, projectSessionScope } from '../../lib/agentThreadKeys'
 import { appendAnnotationsToContextNote, BROWSER_CONTEXT_NOTES_EVENT, browserTabIdFromContextNote, browserUrlFromContextNote, consumePendingContextNotes, readBrowserContextNotes } from '../../lib/browserAnnotationContext'
 import { AGENT_RAIL_OPEN_BROWSER_EVENT, openBrowserInAgentRail } from '../../lib/browserPanelEvents'
 import { browserPanelTabGroup } from '../../lib/browserPanelModel'
@@ -512,12 +512,45 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
   )
   const loadRuns = useCallback(
     async (projectId?: string) => {
-      await loadRuntimeSessions({ projectId, limit: 200 })
-      // 统一会话目录按页返回：翻到没有游标为止，长列表下侧栏不丢会话。
-      for (let page = 0; page < 20 && useAppStore.getState().agentRuntimeSessionsCursor; page += 1) {
-        await loadRuntimeSessions({ projectId, limit: 200, append: true })
-      }
+      // 首屏只取 20 条元信息；其余由侧栏「加载更多」按 scope 逐页补，进页不再把整个目录灌进 store。
+      const scopeKey = projectId ? projectSessionScope(projectId) : GLOBAL_SESSION_SCOPE
+      await loadRuntimeSessions({ projectId, limit: 20, scopeKey })
       return useAppStore.getState().agentRuntimeSessions
+    },
+    [loadRuntimeSessions],
+  )
+
+  /**
+   * 侧栏「加载更多」：按 scope 续拉一页。全局区块与项目行各有独立游标，互不覆盖；
+   * 结果按 updatedAt 合并进同一份目录，不改变当前选中会话。
+   */
+  const handleLoadMoreSessions = useCallback(
+    (scope: 'global' | 'project', projectId?: string) => {
+      const scopeKey = scope === 'global' ? GLOBAL_SESSION_SCOPE : projectSessionScope(projectId ?? '')
+      void loadRuntimeSessions({
+        ...(scope === 'project' && projectId ? { projectId } : {}),
+        limit: 20,
+        append: true,
+        scopeKey,
+      })
+    },
+    [loadRuntimeSessions],
+  )
+
+  /**
+   * 深链 / 搜索 / 审批跳转常指向不在首屏的会话：用独立 scope + 显式 cursor 逐页找，
+   * 既不污染侧栏加载位置，也不在进页时拉全量目录（只有真正跳转才多翻几页）。
+   */
+  const findThreadInCatalog = useCallback(
+    async (threadId: string, projectId: string | null): Promise<boolean> => {
+      let cursor: string | undefined
+      for (let page = 0; page < 20; page += 1) {
+        if (useAppStore.getState().agentRuntimeSessions.some((meta) => (!projectId || meta.ref.projectId === projectId) && meta.ref.sessionId === threadId)) return true
+        const next = await loadRuntimeSessions({ ...(projectId ? { projectId } : {}), limit: 20, cursor, scopeKey: 'deeplink', append: cursor !== undefined })
+        if (!next) return false
+        cursor = next
+      }
+      return false
     },
     [loadRuntimeSessions],
   )
@@ -950,8 +983,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       if (isGlobal) {
         const target = targetProjectId || chatProjectId
         if (!target) return
-        const latestRuns = await loadRuns()
-        if (!latestRuns.some((meta) => meta.ref.projectId === target && meta.ref.sessionId === threadId)) {
+        if (!(await findThreadInCatalog(threadId, target))) {
           toast.warning(t('localAgent.requirements.sessionMissing'))
           return
         }
@@ -967,8 +999,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
         return
       }
       if (!fixedProjectId) return
-      const latestRuns = await loadRuns(fixedProjectId)
-      if (!latestRuns.some((meta) => meta.ref.sessionId === threadId)) {
+      if (!(await findThreadInCatalog(threadId, fixedProjectId))) {
         toast.warning(t('localAgent.requirements.sessionMissing'))
         return
       }
@@ -976,7 +1007,7 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
       setActiveThread({ projectId: fixedProjectId, threadId })
       resetComposerState()
     },
-    [isGlobal, chatProjectId, loadRuns, exitAgentDemo, resetComposerState, fixedProjectId, navigate, t],
+    [isGlobal, chatProjectId, findThreadInCatalog, exitAgentDemo, resetComposerState, fixedProjectId, navigate, t],
   )
 
   // 需求详情 / 派发结果带 threadId 跳转（项目页路由 state）：只消费一次。
@@ -1725,9 +1756,20 @@ export function AgentWorkspacePage({ mode, projectId }: AgentWorkspacePageProps)
             onOpenSettings={openAgentSettings}
             onSearch={focusSearch}
             sourceOf={sourceOfThread}
+            onLoadMoreSessions={handleLoadMoreSessions}
           />
         ) : (
-          <AgentsWorkspaceSidebar mode="project" threads={visibleThreads} selectedThreadId={activeThread?.threadId ?? null} onNewChat={handleNewChat} onOpenThread={handleSelectThread} onOpenSettings={openAgentSettings} onThreadContextMenu={handleSidebarThreadContextMenu} sourceOf={sourceOfThread} />
+          <AgentsWorkspaceSidebar
+            mode="project"
+            threads={visibleThreads}
+            selectedThreadId={activeThread?.threadId ?? null}
+            onNewChat={handleNewChat}
+            onOpenThread={handleSelectThread}
+            onOpenSettings={openAgentSettings}
+            onThreadContextMenu={handleSidebarThreadContextMenu}
+            sourceOf={sourceOfThread}
+            onLoadMoreSessions={handleLoadMoreSessions}
+          />
         )}
       </AgentWorkspaceSidebarFrame>
 
