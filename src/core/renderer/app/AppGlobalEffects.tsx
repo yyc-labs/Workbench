@@ -13,12 +13,12 @@ import { readEffectiveTheme } from '../hooks/useEffectiveTheme'
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
 import { useI18n } from '../i18n'
 import { isDemoApproval } from '../lib/agentDemo'
+import { isAgentThreadBusy } from '../lib/agentRuntimeState'
 import { APP_HOST_SHORTCUT_EVENT, dispatchHostShortcut } from '../lib/appHostShortcut'
 import { openBrowserInAgentRail } from '../lib/browserPanelEvents'
 import { consumeBrowserPanelGesture, getBrowserPanelGuestRect } from '../lib/browserPanelGuestBridge'
 import { matchesBrowserPanelAccelerator } from '../lib/browserPanelModel'
 import { readBrowserCardBounds, readBrowserCardPinned, subscribeBrowserPanelStorage, writeBrowserCardBounds, writeBrowserCardPinned } from '../lib/browserPanelStorage'
-import { isAgentThreadBusy } from '../lib/agentRuntimeState'
 import { dispatchPreviewMouseGesture, type PreviewMouseGestureMessage } from '../lib/previewMouseGesture'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
@@ -687,6 +687,12 @@ function BrowserPanelGlobalListener() {
       }
     })
     const disposeRemoved = window.electronAPI.onBrowserPanelTabRemoved(({ tabId }) => useAppStore.getState().removeBrowserPanelTabRecord(tabId))
+    // 浏览器下载：进行中按主进程节流推送进度，结束后更新终态。
+    const disposeDownload = window.electronAPI.onBrowserPanelDownload((download) => useAppStore.getState().applyBrowserPanelDownload(download))
+    void window.electronAPI
+      .listBrowserPanelDownloads()
+      .then((downloads) => useAppStore.getState().syncBrowserPanelDownloads(downloads))
+      .catch(() => undefined)
     const disposeGesture = window.electronAPI.onBrowserPanelGuestGesture(({ tabId, message }) => {
       if (consumeBrowserPanelGesture(tabId, message)) return
       dispatchPreviewMouseGesture({ ...message, type: 'preview:mouse-gesture' } as PreviewMouseGestureMessage, getBrowserPanelGuestRect(tabId))
@@ -722,6 +728,7 @@ function BrowserPanelGlobalListener() {
       disposeAdded()
       disposeAnnotation()
       disposeRemoved()
+      disposeDownload()
       disposeGesture()
       disposeShortcut()
       disposeCard()
@@ -934,7 +941,6 @@ export function TerminalWindowEffects() {
 }
 
 export function AppGlobalEffects() {
-
   return (
     <>
       <AppInit />

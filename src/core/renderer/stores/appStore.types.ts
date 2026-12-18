@@ -282,6 +282,11 @@ export interface AppState {
   browserPanelAnnotations: Record<string, import('../../shared/browserPanel/annotation').BrowserPanelAnnotation[]>
   /** 正在标注模式的标签：null 表示没在标注。 */
   browserPanelAnnotatingTabId: string | null
+  /** 浏览器下载记录（会话级，主进程事件回填；进行中含实时进度）。 */
+  browserPanelDownloads: import('../../shared/browserPanel/types').BrowserPanelDownloadEvent[]
+  applyBrowserPanelDownload: (download: import('../../shared/browserPanel/types').BrowserPanelDownloadEvent) => void
+  syncBrowserPanelDownloads: (downloads: import('../../shared/browserPanel/types').BrowserPanelDownloadEvent[]) => void
+  clearFinishedBrowserPanelDownloads: () => void
   /** 页面里采集到一条标注（主进程事件回填）或列表操作。 */
   addBrowserPanelAnnotation: (annotation: import('../../shared/browserPanel/annotation').BrowserPanelAnnotation) => void
   removeBrowserPanelAnnotation: (tabId: string, annotationId: string) => void

@@ -2,7 +2,7 @@ import { ipcRenderer } from 'electron'
 import type { BrowserPanelAnnotationLabels } from '../../shared/browserPanel/annotation'
 import type { BrowserPanelViewport } from '../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../shared/browserPanel/guestDrag'
-import type { BrowserPanelCardStateEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord } from '../../shared/browserPanel/types'
+import type { BrowserPanelCardStateEvent, BrowserPanelDownloadEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord } from '../../shared/browserPanel/types'
 import { IPC } from '../main/ipc'
 
 export function createBrowserPanelInvokeApi() {
@@ -34,6 +34,11 @@ export function createBrowserPanelInvokeApi() {
     /** 顶层卡片窗回到鼠标所在显示器的默认居中位置（保留窗口大小）。 */
     resetBrowserCardPosition: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_RESET_POSITION) as Promise<boolean>,
     listBrowserPanelTabs: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_LIST_TABS) as Promise<BrowserPanelTabRecord[]>,
+    listBrowserPanelDownloads: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_DOWNLOADS_LIST) as Promise<BrowserPanelDownloadEvent[]>,
+    revealBrowserPanelDownload: (id: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_DOWNLOAD_REVEAL, { id }) as Promise<boolean>,
+    pauseBrowserPanelDownload: (id: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_DOWNLOAD_PAUSE, { id }) as Promise<boolean>,
+    resumeBrowserPanelDownload: (id: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_DOWNLOAD_RESUME, { id }) as Promise<boolean>,
+    cancelBrowserPanelDownload: (id: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_DOWNLOAD_CANCEL, { id }) as Promise<boolean>,
     /** 进入网页标注模式：labels 由渲染层按当前语言提供，主进程注入页内浮层用。 */
     startBrowserAnnotation: (tabId: string, labels: BrowserPanelAnnotationLabels) => ipcRenderer.invoke(IPC.BROWSER_PANEL_ANNOTATION_START, { tabId, labels }) as Promise<boolean>,
     stopBrowserAnnotation: (tabId: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_ANNOTATION_STOP, { tabId }) as Promise<boolean>,

@@ -29,6 +29,8 @@ export interface BrowserCardWindowDeps {
   /** 收起时把挂在该窗口上的视图收回（渲染窗口可能错过隐藏消息，主进程兜底）。 */
   onWindowHidden: (win: BrowserWindow) => void
   onWindowClosed: (win: BrowserWindow) => void
+  /** 窗口回到前台后把键盘焦点交回网页视图，避免输入框看似聚焦却要先点一下窗口才能打字。 */
+  onContentFocus: (win: BrowserWindow) => void
 }
 
 function clampBoundsToDisplays(bounds: Rectangle): Rectangle {
@@ -319,6 +321,7 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     applyWindowMode(win)
     win.moveTop()
     win.focus()
+    deps.onContentFocus(win)
   }
 
   function hide(options: { restoreVisible?: boolean } = {}): void {
@@ -370,6 +373,7 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     applyWindowMode(win)
     win.moveTop()
     win.focus()
+    deps.onContentFocus(win)
   }
 
   function toggle(): void {

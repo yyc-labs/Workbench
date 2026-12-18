@@ -67,6 +67,11 @@ function BrowserCardEvents({ open, onCardState }: { open: boolean; onCardState: 
     const disposeState = window.electronAPI.onBrowserPanelState((state) => store().applyBrowserPanelViewState(state))
     const disposeAdded = window.electronAPI.onBrowserPanelTabAdded(({ tab }) => store().upsertBrowserPanelTabRecord(tab))
     const disposeRemoved = window.electronAPI.onBrowserPanelTabRemoved(({ tabId }) => store().removeBrowserPanelTabRecord(tabId))
+    const disposeDownload = window.electronAPI.onBrowserPanelDownload((download) => store().applyBrowserPanelDownload(download))
+    void window.electronAPI
+      .listBrowserPanelDownloads()
+      .then((downloads) => store().syncBrowserPanelDownloads(downloads))
+      .catch(() => undefined)
     // 网页标注：卡片窗也是同一批浏览器的宿主，标注事件与标注模式状态必须同步落进本窗口 store。
     const disposeAnnotation = window.electronAPI.onBrowserPanelAnnotation((event) => {
       if (event.type === 'created') store().addBrowserPanelAnnotation(event.annotation)
@@ -91,6 +96,7 @@ function BrowserCardEvents({ open, onCardState }: { open: boolean; onCardState: 
       disposeState()
       disposeAdded()
       disposeRemoved()
+      disposeDownload()
       disposeAnnotation()
       disposeCard()
       disposeShortcut()

@@ -4,7 +4,7 @@ import { app, type BrowserWindow, nativeTheme, session, WebContentsView } from '
 import { BROWSER_DOWNLOAD_MAX_BYTES, BROWSER_DOWNLOAD_MAX_CONCURRENT, BROWSER_DOWNLOAD_RUN_BUDGET_BYTES, BROWSER_DOWNLOAD_THREAD_BUDGET_BYTES, type BrowserRuntimeViewport, DEFAULT_BROWSER_RUNTIME_VIEWPORT, normalizeBrowserRuntimeViewport } from '../../../shared/browserAgent/types'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import { type BrowserPanelGuestDragState, stepBrowserPanelGuestDrag } from '../../../shared/browserPanel/guestDrag'
-import type { BrowserPanelAgentActivityEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewState } from '../../../shared/browserPanel/types'
+import type { BrowserPanelAgentActivityEvent, BrowserPanelDownloadEvent, BrowserPanelDownloadReason, BrowserPanelDownloadState, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewState } from '../../../shared/browserPanel/types'
 import { APP_BROWSER_PARTITION } from '../../../shared/types'
 import type { BrowserRuntimeHost } from '../browser-runtime/host'
 import { presentationFitScale } from '../browser-runtime/viewport'
@@ -79,8 +79,11 @@ interface ManagedTab {
 
 const VIEW_BORDER_RADIUS = 12
 const MAX_AGENT_TABS_PER_SCOPE = 20
+const DOWNLOAD_HISTORY_LIMIT = 30
+const DOWNLOAD_PROGRESS_INTERVAL_MS = 100
 
 let agentTabSeq = 0
+let downloadSeq = 0
 
 /** 面板地址栏只放行 http(s)/内置预览协议；Agent 额外允许项目内 file 页面。 */
 export function isNavigablePanelUrl(url: string, owner: 'user' | 'agent' = 'user'): boolean {
@@ -205,6 +208,9 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   const tabDownloadBytes = new Map<string, number>()
   const threadDownloadBytes = new Map<string, number>()
   const threadActiveBytes = new Map<string, number>()
+  const downloadHistory: BrowserPanelDownloadEvent[] = []
+  /** 进行中的 DownloadItem 句柄：暂停/继续/取消由主进程直接操作。 */
+  const downloadItems = new Map<string, { item: Electron.DownloadItem; approved: boolean; paused: boolean }>()
   let disposed = false
   let sessionConfigured = false
 
@@ -1177,8 +1183,17 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     return record.owner === 'agent' ? `${record.projectId ?? ''}::${record.threadId ?? ''}` : ''
   }
 
-  function emitDownload(record: BrowserPanelTabRecord, download: { filename: string; path?: string; state: 'completed' | 'cancelled' | 'interrupted' | 'denied'; reason?: 'too_large' | 'user_denied' | 'failed'; bytes: number }): void {
+  function emitDownload(record: BrowserPanelTabRecord, download: { filename: string; path?: string; state: Exclude<BrowserPanelDownloadState, 'progressing' | 'paused'>; reason?: BrowserPanelDownloadReason; bytes: number }): void {
     emitTabEvent({ type: 'download', download: { tabId: record.id, owner: record.owner, ...download } })
+  }
+
+  /** 下载进度/终态：更新主进程侧历史（窗口后挂载可补齐）并广播给所有渲染窗口。 */
+  function pushDownloadEvent(event: BrowserPanelDownloadEvent): void {
+    const index = downloadHistory.findIndex((entry) => entry.id === event.id)
+    if (index === -1) downloadHistory.unshift(event)
+    else downloadHistory[index] = event
+    if (downloadHistory.length > DOWNLOAD_HISTORY_LIMIT) downloadHistory.length = DOWNLOAD_HISTORY_LIMIT
+    emit(IPC.BROWSER_PANEL_DOWNLOAD, event)
   }
 
   function handleWillDownload(event: Electron.Event, item: Electron.DownloadItem, webContents: Electron.WebContents): void {
@@ -1234,10 +1249,12 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       return
     }
 
-    // 必须显式 setSavePath，否则 Electron 会弹保存框；先暂停，审批通过再 resume。
+    // 必须显式 setSavePath，否则 Electron 会弹保存框；只有需要审批时才先暂停，
+    // 否则立刻让下载跑起来（多余的一次 pause→resume 会拖慢开始时间）。
+    const needsApproval = Boolean(options.isDownloadApprovalRequired?.() && options.approveDownload)
     try {
       item.setSavePath(targetPath)
-      item.pause()
+      if (needsApproval) item.pause()
     } catch {
       event.preventDefault()
       emitDownload(record, { filename, state: 'denied', reason: 'failed', bytes: 0 })
@@ -1246,49 +1263,80 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     activeDownloadsByTab.set(record.id, active + 1)
     threadActiveBytes.set(threadKey, threadActive + (totalBytes || 0))
     let deniedReason: 'too_large' | 'user_denied' | 'failed' | null = null
+    const downloadId = `dl-${Date.now().toString(36)}-${((downloadSeq += 1)).toString(36)}`
+    const emitProgress = (event: Omit<BrowserPanelDownloadEvent, 'id'>) => pushDownloadEvent({ ...event, id: downloadId })
+    // 一开始就推一条 0% 进度：下载按钮立刻进入「下载中」，不等到首个进度更新。
+    emitProgress({ tabId: record.id, owner: record.owner, filename, path: targetPath, state: 'progressing', receivedBytes: 0, totalBytes })
+    const itemEntry = { item, approved: !needsApproval, paused: false }
+    downloadItems.set(downloadId, itemEntry)
+    let lastProgressAt = 0
 
     item.on('updated', (_event, state) => {
       if (state !== 'progressing' || deniedReason) return
+      if (itemEntry.paused || item.isPaused()) return
       const received = item.getReceivedBytes()
+      const currentTotal = item.getTotalBytes() || totalBytes
       const overBudget = received > BROWSER_DOWNLOAD_MAX_BYTES || (record.owner === 'agent' && received > remainingBytes)
-      if (!overBudget) return
-      deniedReason = 'too_large'
-      try {
-        item.cancel()
-      } catch {
-        // ignore
+      if (overBudget) {
+        deniedReason = 'too_large'
+        try {
+          item.cancel()
+        } catch {
+          // ignore
+        }
+        return
       }
+      const now = Date.now()
+      if (now - lastProgressAt < DOWNLOAD_PROGRESS_INTERVAL_MS && received < currentTotal) return
+      lastProgressAt = now
+      emitProgress({ tabId: record.id, owner: record.owner, filename, path: targetPath, state: 'progressing', receivedBytes: received, totalBytes: currentTotal })
     })
 
     item.on('done', (_event, state) => {
+      downloadItems.delete(downloadId)
       const currentActive = activeDownloadsByTab.get(record.id) ?? 1
       if (currentActive <= 1) activeDownloadsByTab.delete(record.id)
       else activeDownloadsByTab.set(record.id, currentActive - 1)
       const currentActiveBytes = threadActiveBytes.get(threadKey) ?? 0
       threadActiveBytes.set(threadKey, Math.max(0, currentActiveBytes - (totalBytes || 0)))
       const bytes = item.getReceivedBytes()
+      const finalTotal = item.getTotalBytes() || totalBytes
       if (deniedReason) {
         void fs.unlink(targetPath).catch(() => undefined)
+        emitProgress({ tabId: record.id, owner: record.owner, filename, path: targetPath, state: 'denied', reason: deniedReason, receivedBytes: bytes, totalBytes: finalTotal })
         emitDownload(record, { filename, path: targetPath, state: 'denied', reason: deniedReason, bytes })
         return
       }
       if (state === 'completed') {
         threadDownloadBytes.set(threadKey, (threadDownloadBytes.get(threadKey) ?? 0) + bytes)
         tabDownloadBytes.set(record.id, (tabDownloadBytes.get(record.id) ?? 0) + bytes)
+        emitProgress({ tabId: record.id, owner: record.owner, filename, path: targetPath, state: 'completed', receivedBytes: bytes, totalBytes: finalTotal })
         emitDownload(record, { filename, path: targetPath, state: 'completed', bytes })
         return
       }
       void fs.unlink(targetPath).catch(() => undefined)
+      const finalState = state === 'interrupted' ? 'interrupted' : 'cancelled'
+      const finalReason = state === 'interrupted' ? ('failed' as const) : undefined
+      emitProgress({
+        tabId: record.id,
+        owner: record.owner,
+        filename,
+        path: targetPath,
+        state: finalState,
+        ...(finalReason ? { reason: finalReason } : {}),
+        receivedBytes: bytes,
+        totalBytes: finalTotal,
+      })
       emitDownload(record, {
         filename,
         path: targetPath,
-        state: state === 'interrupted' ? 'interrupted' : 'cancelled',
-        ...(state === 'interrupted' ? { reason: 'failed' as const } : {}),
+        state: finalState,
+        ...(finalReason ? { reason: finalReason } : {}),
         bytes,
       })
     })
 
-    if (options.isDownloadApprovalRequired?.() && options.approveDownload) {
+    if (needsApproval && options.approveDownload) {
       const origin = (() => {
         try {
           return new URL(item.getURL()).origin
@@ -1299,8 +1347,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       void options
         .approveDownload({ record, filename, url: item.getURL(), origin, ...(totalBytes > 0 ? { bytes: totalBytes } : {}), targetPath, remainingBytes })
         .then((approved) => {
-          if (approved && !deniedReason) item.resume()
-          else {
+          if (approved && !deniedReason) {
+            itemEntry.approved = true
+            item.resume()
+          } else {
             deniedReason ??= 'user_denied'
             try {
               item.cancel()
@@ -1319,7 +1369,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
         })
       return
     }
-    item.resume()
+    // 不需要审批：从未 pause，will-download 返回后 Chromium 会自动开始下载。
   }
 
   function listTabs(filter: { owner?: 'user' | 'agent'; scopeId?: string; projectId?: string } = {}): BrowserPanelTabRecord[] {
@@ -1328,6 +1378,83 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       .filter((record) => (filter.owner ? record.owner === filter.owner : true))
       .filter((record) => (filter.scopeId ? record.scopeId === filter.scopeId : true))
       .filter((record) => (filter.projectId ? record.projectId === filter.projectId : true))
+  }
+
+  function listDownloads(): BrowserPanelDownloadEvent[] {
+    return downloadHistory.map((entry) => ({ ...entry }))
+  }
+
+  /** 只认服务自己记录过的下载路径，避免渲染层传任意路径来打开；文件尚未落盘时返回所在目录。 */
+  function getDownloadRevealTarget(downloadId: string): { path: string; exists: boolean } | null {
+    const entry = downloadHistory.find((item) => item.id === downloadId)
+    if (!entry?.path) return null
+    return { path: entry.path, exists: existsSync(entry.path) }
+  }
+
+  function publishDownloadSnapshot(downloadId: string, state: BrowserPanelDownloadEvent['state'], item: Electron.DownloadItem): void {
+    const current = downloadHistory.find((entry) => entry.id === downloadId)
+    if (!current) return
+    pushDownloadEvent({
+      ...current,
+      state,
+      receivedBytes: item.getReceivedBytes(),
+      totalBytes: item.getTotalBytes() || current.totalBytes,
+    })
+  }
+
+  function pauseDownload(downloadId: string): boolean {
+    const entry = downloadItems.get(downloadId)
+    if (!entry || !entry.approved || entry.paused) return false
+    if (entry.item.getState() !== 'progressing') return false
+    try {
+      entry.item.pause()
+    } catch {
+      return false
+    }
+    entry.paused = true
+    publishDownloadSnapshot(downloadId, 'paused', entry.item)
+    return true
+  }
+
+  function resumeDownload(downloadId: string): boolean {
+    const entry = downloadItems.get(downloadId)
+    if (!entry || !entry.approved || !entry.paused) return false
+    if (entry.item.getState() !== 'progressing') return false
+    try {
+      entry.item.resume()
+    } catch {
+      return false
+    }
+    entry.paused = false
+    publishDownloadSnapshot(downloadId, 'progressing', entry.item)
+    return true
+  }
+
+  function cancelDownload(downloadId: string): boolean {
+    const entry = downloadItems.get(downloadId)
+    if (!entry || !entry.approved) return false
+    try {
+      entry.item.cancel()
+    } catch {
+      return false
+    }
+    return true
+  }
+
+  /** 卡片窗/宿主窗口被抬到前台：把该窗口上正在展示的网页视图重新聚焦，否则输入要先点一下窗口。 */
+  function focusVisibleView(win: BrowserWindow): void {
+    if (win.isDestroyed()) return
+    for (const tab of tabs.values()) {
+      if (!tab.visible || tab.hostWindow !== win) continue
+      const wc = tab.view?.webContents
+      if (!wc || wc.isDestroyed()) continue
+      try {
+        wc.focus()
+      } catch {
+        // 视图正在销毁：忽略。
+      }
+      return
+    }
   }
 
   function getRecord(tabId: string): BrowserPanelTabRecord | null {
@@ -1408,7 +1535,13 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     hideForWindow,
     handleWindowClosing,
     handleWindowDestroyed,
+    focusVisibleView,
     listTabs,
+    listDownloads,
+    getDownloadRevealTarget,
+    pauseDownload,
+    resumeDownload,
+    cancelDownload,
     getRecord,
     getWebContents,
     isTabVisible,

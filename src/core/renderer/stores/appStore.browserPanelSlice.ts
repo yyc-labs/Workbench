@@ -1,6 +1,6 @@
 import type { StateCreator } from 'zustand'
 import { BROWSER_PANEL_ANNOTATIONS_PER_TAB_MAX, type BrowserPanelAnnotation } from '../../shared/browserPanel/annotation'
-import type { BrowserPanelViewState } from '../../shared/browserPanel/types'
+import type { BrowserPanelDownloadEvent, BrowserPanelViewState } from '../../shared/browserPanel/types'
 import { isAgentThreadBusy } from '../lib/agentRuntimeState'
 import {
   BROWSER_PANEL_MAX_TABS,
@@ -10,11 +10,11 @@ import {
   type BrowserPanelRect,
   type BrowserPanelTab,
   browserPanelTabGroup,
-  pickActiveAfterTabClose,
   clampBrowserPanelDockWidth,
   clampBrowserPanelFloatRect,
   createBrowserPanelTab,
   normalizeBrowserUrlInput,
+  pickActiveAfterTabClose,
   shouldFollowBrowserPanelActivity,
 } from '../lib/browserPanelModel'
 import {
@@ -61,6 +61,10 @@ export type BrowserPanelActionsSlice = Pick<
   | 'browserPanelCardAgentThreadId'
   | 'browserPanelAnnotations'
   | 'browserPanelAnnotatingTabId'
+  | 'browserPanelDownloads'
+  | 'applyBrowserPanelDownload'
+  | 'syncBrowserPanelDownloads'
+  | 'clearFinishedBrowserPanelDownloads'
   | 'addBrowserPanelAnnotation'
   | 'removeBrowserPanelAnnotation'
   | 'updateBrowserPanelAnnotation'
@@ -129,6 +133,8 @@ function initialBrowserPanelActiveTabId(tabs: readonly BrowserPanelTab[], group:
   return pickActiveInGroup(tabs, group, null)
 }
 
+const BROWSER_PANEL_DOWNLOADS_MAX = 30
+
 const initialTabs = initialBrowserPanelTabs()
 const initialGroup = initialBrowserPanelGroup(initialTabs)
 
@@ -183,6 +189,24 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
   browserPanelCardAgentThreadId: null,
   browserPanelAnnotations: {},
   browserPanelAnnotatingTabId: null,
+  browserPanelDownloads: [],
+
+  applyBrowserPanelDownload: (download: BrowserPanelDownloadEvent) => {
+    const current = get().browserPanelDownloads
+    const exists = current.some((item) => item.id === download.id)
+    const next = exists ? current.map((item) => (item.id === download.id ? download : item)) : [download, ...current]
+    set({ browserPanelDownloads: next.slice(0, BROWSER_PANEL_DOWNLOADS_MAX) })
+  },
+
+  syncBrowserPanelDownloads: (downloads) => {
+    set({ browserPanelDownloads: downloads.slice(0, BROWSER_PANEL_DOWNLOADS_MAX) })
+  },
+
+  clearFinishedBrowserPanelDownloads: () => {
+    const next = get().browserPanelDownloads.filter((item) => item.state === 'progressing')
+    if (next.length === get().browserPanelDownloads.length) return
+    set({ browserPanelDownloads: next })
+  },
 
   setBrowserPanelAnnotatingTabId: (tabId) => {
     if (get().browserPanelAnnotatingTabId === tabId) return

@@ -1,7 +1,18 @@
 import { type IpcRendererEvent, ipcRenderer } from 'electron'
 import type { ApprovalEvent } from '../../shared/approval/types'
 import type { LocalAgentBrowserStatus } from '../../shared/browserAgent/types'
-import type { BrowserPanelAgentActivityEvent, BrowserPanelAnnotationEvent, BrowserPanelCardStateEvent, BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelTabAddedEvent, BrowserPanelTabRemovedEvent, BrowserPanelViewState } from '../../shared/browserPanel/types'
+import type {
+  BrowserPanelAgentActivityEvent,
+  BrowserPanelAnnotationEvent,
+  BrowserPanelCardStateEvent,
+  BrowserPanelDownloadEvent,
+  BrowserPanelGuestGestureMessage,
+  BrowserPanelGuestRect,
+  BrowserPanelGuestShortcutMessage,
+  BrowserPanelTabAddedEvent,
+  BrowserPanelTabRemovedEvent,
+  BrowserPanelViewState,
+} from '../../shared/browserPanel/types'
 import type { WindowFullscreenStateEvent, WindowStateEvent } from '../../shared/electronApi'
 import type { LocalAgentOpenThreadRequest } from '../../shared/localAgent/types'
 import type { RemoteGatewayEvent } from '../../shared/remoteGateway/types'
@@ -124,6 +135,8 @@ export function createSubscriptionApi() {
     onBrowserPanelTabAdded: (cb: (data: BrowserPanelTabAddedEvent) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_TAB_ADDED, cb),
 
     onBrowserPanelTabRemoved: (cb: (data: BrowserPanelTabRemovedEvent) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_TAB_REMOVED, cb),
+
+    onBrowserPanelDownload: (cb: (data: BrowserPanelDownloadEvent) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_DOWNLOAD, cb),
 
     onBrowserPanelAnnotation: (cb: (data: BrowserPanelAnnotationEvent) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_ANNOTATION, cb),
 

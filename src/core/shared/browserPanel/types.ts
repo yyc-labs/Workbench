@@ -95,6 +95,23 @@ export interface BrowserPanelTabRemovedEvent {
   tabId: string
 }
 
+export type BrowserPanelDownloadState = 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted' | 'denied'
+
+export type BrowserPanelDownloadReason = 'too_large' | 'user_denied' | 'failed'
+
+/** 浏览器下载状态（主进程权威）：进行中按节流推送，终态再推一次。 */
+export interface BrowserPanelDownloadEvent {
+  id: string
+  tabId: string
+  owner: BrowserPanelTabOwner
+  filename: string
+  path?: string
+  state: BrowserPanelDownloadState
+  reason?: BrowserPanelDownloadReason
+  receivedBytes: number
+  totalBytes: number
+}
+
 export interface BrowserPanelTabMetaInput {
   owner?: BrowserPanelTabOwner
   projectId?: string
@@ -113,7 +130,7 @@ export type BrowserPanelTabEvent =
     }
   | {
       type: 'download'
-      download: { tabId: string; owner: BrowserPanelTabOwner; filename: string; path?: string; state: 'completed' | 'cancelled' | 'interrupted' | 'denied'; reason?: 'too_large' | 'user_denied' | 'failed'; bytes: number }
+      download: { tabId: string; owner: BrowserPanelTabOwner; filename: string; path?: string; state: Exclude<BrowserPanelDownloadState, 'progressing' | 'paused'>; reason?: BrowserPanelDownloadReason; bytes: number }
     }
 
 /**

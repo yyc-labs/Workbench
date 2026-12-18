@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { dirname } from 'node:path'
+import { BrowserWindow, ipcMain, shell } from 'electron'
 import type { BrowserPanelAnnotationLabels } from '../../../shared/browserPanel/annotation'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../../shared/browserPanel/guestDrag'
@@ -157,6 +158,44 @@ export function registerBrowserPanelIpcHandlers(deps: {
   ipcMain.handle(IPC.BROWSER_PANEL_LIST_TABS, (event) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return []
     return service.listTabs()
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_DOWNLOADS_LIST, (event) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return []
+    return service.listDownloads()
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_DOWNLOAD_REVEAL, async (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const id = readString((payload as Record<string, unknown> | null)?.id)
+    if (!id) return false
+    const target = service.getDownloadRevealTarget(id)
+    if (!target) return false
+    // 文件已落盘：在文件管理器中定位；进行中/已取消（文件不存在）：直接打开所在目录。
+    if (target.exists) {
+      shell.showItemInFolder(target.path)
+      return true
+    }
+    const error = await shell.openPath(dirname(target.path))
+    return !error
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_DOWNLOAD_PAUSE, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const id = readString((payload as Record<string, unknown> | null)?.id)
+    return id ? service.pauseDownload(id) : false
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_DOWNLOAD_RESUME, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const id = readString((payload as Record<string, unknown> | null)?.id)
+    return id ? service.resumeDownload(id) : false
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_DOWNLOAD_CANCEL, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const id = readString((payload as Record<string, unknown> | null)?.id)
+    return id ? service.cancelDownload(id) : false
   })
 
   // ── 网页标注：渲染层发起进入/退出/定位，页面脚本来回传采集结果 ──

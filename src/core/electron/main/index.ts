@@ -243,6 +243,7 @@ const browserCardWindowController = createBrowserCardWindowController({
   isQuitting: () => isQuitting,
   onWindowHidden: (win) => browserPanelService.hideForWindow(win),
   onWindowClosed: (win) => browserPanelService.handleWindowDestroyed(win),
+  onContentFocus: (win) => browserPanelService.focusVisibleView(win),
 })
 
 // .yworkbench/transcripts/*.md 落盘即重扫（项目文件是转录的权威来源），变化后推事件让列表刷新。

@@ -3,6 +3,7 @@ import type {
   BrowserPanelAgentActivityEvent,
   BrowserPanelAnnotationEvent,
   BrowserPanelCardStateEvent,
+  BrowserPanelDownloadEvent,
   BrowserPanelGuestGestureMessage,
   BrowserPanelGuestRect,
   BrowserPanelGuestShortcutMessage,
@@ -364,6 +365,13 @@ export interface BrowserPanelElectronApi {
   /** 卡片窗复位到鼠标所在显示器的默认居中位置（保留窗口大小）。 */
   resetBrowserCardPosition: () => Promise<boolean>
   listBrowserPanelTabs: () => Promise<BrowserPanelTabRecord[]>
+  /** 主进程侧最近下载记录（窗口后挂载 / 渲染层重载后对齐进度）。 */
+  listBrowserPanelDownloads: () => Promise<BrowserPanelDownloadEvent[]>
+  /** 在系统文件管理器中定位已完成的下载文件（按下载 id 校验，不接受任意路径）。 */
+  revealBrowserPanelDownload: (id: string) => Promise<boolean>
+  pauseBrowserPanelDownload: (id: string) => Promise<boolean>
+  resumeBrowserPanelDownload: (id: string) => Promise<boolean>
+  cancelBrowserPanelDownload: (id: string) => Promise<boolean>
   /** 进入网页标注模式：主进程把标注浮层注入到该标签的页面里。 */
   startBrowserAnnotation: (tabId: string, labels: import('./browserPanel/annotation').BrowserPanelAnnotationLabels) => Promise<boolean>
   /** 退出标注模式（页内浮层与标记一并移除）。 */
@@ -832,6 +840,8 @@ export interface SubscriptionElectronApi {
   onBrowserPanelAgentActivity: ElectronApiSubscription<BrowserPanelAgentActivityEvent>
   onBrowserPanelTabAdded: ElectronApiSubscription<BrowserPanelTabAddedEvent>
   onBrowserPanelTabRemoved: ElectronApiSubscription<BrowserPanelTabRemovedEvent>
+  /** 浏览器下载进度/终态（进行中节流推送）。 */
+  onBrowserPanelDownload: ElectronApiSubscription<BrowserPanelDownloadEvent>
   /** 页面内采集到一条网页标注 / 标注模式结束。 */
   onBrowserPanelAnnotation: ElectronApiSubscription<BrowserPanelAnnotationEvent>
   onBrowserPanelGuestGesture: ElectronApiSubscription<{ tabId: string; message: BrowserPanelGuestGestureMessage }>

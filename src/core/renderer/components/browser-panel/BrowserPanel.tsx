@@ -6,8 +6,8 @@ import { resolveProjectAccentKey } from '../../../shared/types/project'
 import { useWindowDrag } from '../../app/useWindowDrag'
 import { useAgentBrowserStatus } from '../../hooks/useAgentBrowserStatus'
 import { useI18n } from '../../i18n'
-import { APP_HOST_SHORTCUT_EVENT } from '../../lib/appHostShortcut'
 import { isAgentThreadBusy } from '../../lib/agentRuntimeState'
+import { APP_HOST_SHORTCUT_EVENT } from '../../lib/appHostShortcut'
 import { annotationToContextNote, requestAgentContextNotes } from '../../lib/browserAnnotationContext'
 import { registerBrowserPanelGestureHandler, setBrowserPanelGuestRect } from '../../lib/browserPanelGuestBridge'
 import {
@@ -38,6 +38,7 @@ import { ContextCascader } from '../ui/ContextCascader'
 import { toast } from '../ui/toast'
 import { BrowserPanelAnnotationTray } from './BrowserPanelAnnotationTray'
 import { BrowserPanelBusyState } from './BrowserPanelBusyState'
+import { BrowserPanelDownloads } from './BrowserPanelDownloads'
 import { BrowserPanelGuest } from './BrowserPanelGuest'
 
 /**
@@ -1464,6 +1465,7 @@ export function BrowserPanel({
                 }}
               />
             </div>
+            <BrowserPanelDownloads active={visible && !activeImmersive} />
           </div>
         </>
       )}
