@@ -9,15 +9,72 @@ export const PROJECT_PATH_DRAG_MIME = 'application/x-yworkbench-project-paths'
 const PROJECT_PATH_DRAG_ATTRIBUTE = 'data-project-path-drag'
 let dragEndCleanupBound = false
 
+/** 外部文件拖拽（系统文件拖进应用）：dataTransfer 含 Files 类型或文件项。 */
+function isExternalFileDrag(event: DragEvent): boolean {
+  const dataTransfer = event.dataTransfer
+  if (!dataTransfer) return false
+  const items = dataTransfer.items
+  if (items && items.length > 0) {
+    for (const item of items) {
+      if (item.kind === 'file') return true
+    }
+  }
+  const types = dataTransfer.types
+  if (!types) return false
+  if (typeof (types as unknown as string[]).includes === 'function') {
+    return (types as unknown as string[]).includes('Files')
+  }
+  return (types as unknown as { contains?: (value: string) => boolean }).contains?.('Files') ?? false
+}
+
+/** 项目路径拖拽或外部文件拖拽：落到 Monaco 都要拦，避免把路径当文本插入正在编辑的文件。 */
+function isDropGuardActive(event: DragEvent): boolean {
+  return isProjectPathDragActive() || isExternalFileDrag(event)
+}
+
+/**
+ * 捕获阶段拦掉落到 Monaco 的拖拽：Monaco 的 drop/dragover 绑在 domNode 上（冒泡阶段），
+ * 这里在 window 捕获阶段先拦，路径就不会被当文本插入正在编辑的文件。
+ * 注意：stopPropagation 不阻断 window 捕获阶段后续监听器——useCodeWorkspaceHtml5Drop 同样
+ * 在捕获阶段处理（且在守卫之后注册），所以落下落点仍能在工作区面板里打开路径。
+ */
+function handleProjectPathDragOverCapture(event: DragEvent): void {
+  if (!isDropGuardActive(event)) return
+  const target = event.target
+  if (target instanceof Element && target.closest('.monaco-editor')) {
+    // 不调 preventDefault：让浏览器保持「禁止放置」光标；同时拦住 Monaco 自己的 dragover。
+    event.stopPropagation()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
+  }
+}
+
+/** 捕获阶段的 drop 守卫：拦截落到 Monaco 的路径，避免当文本插入；落点逻辑随后在面板里处理打开。 */
+function handleProjectPathDropCapture(event: DragEvent): void {
+  if (isDropGuardActive(event)) {
+    const target = event.target
+    if (target instanceof Element && target.closest('.monaco-editor')) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  }
+  // 拖拽在任何落点结束/取消都会清标记，避免残留影响后续普通文本拖拽。
+  endProjectPathDrag()
+}
+
+/** 守卫监听在模块加载时无条件绑定：外部文件拖拽不会走 beginProjectPathDrag，不能等它来绑。 */
+function bindDropGuardListeners(): void {
+  if (dragEndCleanupBound || typeof window === 'undefined') return
+  dragEndCleanupBound = true
+  window.addEventListener('dragend', endProjectPathDrag, true)
+  window.addEventListener('dragover', handleProjectPathDragOverCapture, true)
+  window.addEventListener('drop', handleProjectPathDropCapture, true)
+}
+bindDropGuardListeners()
+
 export function beginProjectPathDrag(): void {
   if (typeof document === 'undefined') return
   document.documentElement.setAttribute(PROJECT_PATH_DRAG_ATTRIBUTE, '')
-  if (!dragEndCleanupBound && typeof window !== 'undefined') {
-    dragEndCleanupBound = true
-    // 拖拽在任何落点结束/取消都会清标记，避免残留影响后续普通文本拖拽。
-    window.addEventListener('dragend', endProjectPathDrag, true)
-    window.addEventListener('drop', endProjectPathDrag, true)
-  }
+  bindDropGuardListeners()
 }
 
 export function endProjectPathDrag(): void {

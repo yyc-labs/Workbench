@@ -1,17 +1,20 @@
 import { FolderOpen, ListEnd, ListStart, Zap } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ProjectQuickFolder, ProjectQuickFolderTarget } from '../../../shared/types'
 import { normalizeQuickFolderPath } from '../../../shared/projectQuickFolders'
+import type { ProjectFileNode, ProjectQuickFolder, ProjectQuickFolderTarget } from '../../../shared/types'
 import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
 import { toProjectRelativeDirectory } from '../../lib/projectPaths'
-import { ManagedListDialog, type ManagedListDescriptor } from './ManagedListDialog'
+import { type ManagedListDescriptor, ManagedListDialog } from './ManagedListDialog'
 
 type ProjectQuickFoldersDialogProps = {
   open: boolean
   projectId: string
   projectPath: string
   folders: ProjectQuickFolder[]
+  /** 完整项目树快照（未受工作集裁剪），作为管理弹窗左侧拖拽源。 */
+  treeNodes: readonly ProjectFileNode[]
+  extraPaths?: readonly string[] | ReadonlySet<string>
   onSave: (projectId: string, folders: ProjectQuickFolder[]) => Promise<void>
   onClose: () => void
 }
@@ -52,7 +55,7 @@ function describeTarget(t: ReturnType<typeof useI18n>['t'], draft: Draft): strin
   return t('codeWorkspace.quickFolderLocateFile', { path })
 }
 
-export function ProjectQuickFoldersDialog({ open, projectId, projectPath, folders, onSave, onClose }: ProjectQuickFoldersDialogProps) {
+export function ProjectQuickFoldersDialog({ open, projectId, projectPath, folders, treeNodes, extraPaths, onSave, onClose }: ProjectQuickFoldersDialogProps) {
   const { t } = useI18n()
   const [drafts, setDrafts] = useState<Draft[]>(() => folders.map((folder) => ({ ...folder })))
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -129,6 +132,25 @@ export function ProjectQuickFoldersDialog({ open, projectId, projectPath, folder
     setEditingId((prev) => (prev === id ? null : prev))
   }, [])
 
+  // 左侧树拖来的路径设为该行目标：快捷目录每行只有单个路径，故语义为「并入目标行」。
+  const handleDropPathsOnItem = useCallback(
+    (draft: Draft, paths: string[]) => {
+      const path = normalizeQuickFolderPath(paths[0] ?? '')
+      if (!path) {
+        toast.error(t('codeWorkspace.quickFolderPathInvalid'))
+        return
+      }
+      if (drafts.some((item) => item.id !== draft.id && normalizeQuickFolderPath(item.relativePath) === path)) {
+        toast.error(t('codeWorkspace.quickFolderPathDuplicate'))
+        return
+      }
+      const name = draft.name.trim() || path.split('/').pop() || path
+      setDrafts((prev) => prev.map((item) => (item.id === draft.id ? { ...item, relativePath: path, name } : item)))
+      toast.success(t('codeWorkspace.quickFolderPathSet', { path }))
+    },
+    [drafts, t],
+  )
+
   const handleSave = useCallback(async () => {
     if (busy) return
     if (issues.size > 0) {
@@ -170,6 +192,16 @@ export function ProjectQuickFoldersDialog({ open, projectId, projectPath, folder
     addLabel: t('codeWorkspace.quickFolderAdd'),
     summary: t('codeWorkspace.quickFolderSummary', { count: drafts.length }),
     summaryAtBottom: true,
+    treePane: {
+      title: t('codeWorkspace.managedTreePaneTitle'),
+      searchPlaceholder: t('codeWorkspace.managedTreeSearchPlaceholder'),
+      hint: t('codeWorkspace.managedTreePaneHint'),
+      nodes: treeNodes,
+      extraPaths,
+      projectPath,
+    },
+    onDropPathsOnItem: handleDropPathsOnItem,
+    widthClassName: 'max-w-[960px]',
     renderIcon: (draft) => targetIcon(draft.target),
     renderSubtitle: (draft) => describeTarget(t, draft),
     renderBadge: (draft) => <span className="shrink-0 rounded-full border border-[color:var(--color-border)] px-2 py-0.5 text-[10px] text-[color:var(--color-muted-foreground)]">{t(targetLabelKey(draft.target))}</span>,

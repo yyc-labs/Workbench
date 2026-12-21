@@ -90,6 +90,27 @@ export function upsertWorkingSet(state: WorkingSetsState, set: WorkingSet): Work
   return { ...state, sets: next }
 }
 
+export type WorkingSetAppendResult = { state: WorkingSetsState; added: number; skipped: number }
+
+/**
+ * 把一组路径追加到已有工作集：按 normalizeDroppedPaths 口径去重（目录带尾斜杠），
+ * 受单集路径上限约束。找不到 id 返回 null；重复/超容量的路径计入 skipped 供 UI 提示。
+ */
+export function appendWorkingSetPaths(state: WorkingSetsState, id: string, paths: readonly string[]): WorkingSetAppendResult | null {
+  const set = state.sets.find((item) => item.id === id)
+  if (!set) return null
+  const incoming = normalizeDroppedPaths(paths)
+  const existing = new Set(set.paths)
+  const fresh = incoming.filter((path) => !existing.has(path))
+  const available = Math.max(0, CODE_WORKING_SET_MAX_PATHS_PER_SET - set.paths.length)
+  const accepted = fresh.slice(0, available)
+  const skipped = incoming.length - accepted.length
+  if (accepted.length === 0) return { state, added: 0, skipped }
+  const updated = upsertWorkingSet(state, { ...set, paths: [...set.paths, ...accepted] })
+  if (updated === state) return { state, added: 0, skipped: incoming.length }
+  return { state: updated, added: accepted.length, skipped }
+}
+
 export function deleteWorkingSet(state: WorkingSetsState, id: string): WorkingSetsState {
   if (!state.sets.some((set) => set.id === id)) return state
   return {

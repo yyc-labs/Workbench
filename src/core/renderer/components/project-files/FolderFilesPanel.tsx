@@ -128,8 +128,8 @@ export function FolderFilesPanel({
   const [missingEntryPaths, setMissingEntryPaths] = useState<string[] | null>(null)
 
   const normalizedEntries = useMemo(() => relativePaths.map(normalizeWorkspaceEntryPath).filter(Boolean), [relativePaths])
-  const singleFolderPath = normalizedEntries.length === 1 && normalizedEntries[0].endsWith('/') ? normalizedEntries[0].slice(0, -1) : null
-  const isScopedSelection = normalizedEntries.length > 0 && singleFolderPath === null
+  // 单目录 / 多选 / 混合一律按所选项裁剪：面板只渲染拖进来的路径本身，不再展示整棵项目树。
+  const isScopedSelection = normalizedEntries.length > 0
   const entriesKey = normalizedEntries.join('\n')
 
   const flatMode = query.trim().length > 0

@@ -3,11 +3,14 @@ import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } 
 import { CSS } from '@dnd-kit/utilities'
 import { GripVertical, Pencil, Plus, Trash2, X } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useCallback, useMemo, useRef } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import type { ProjectFileNode } from '../../../shared/types'
 import { ModalShell } from '../../components/ModalShell'
 import { SORTABLE_REORDER_TRANSITION, useFlipReorder } from '../../hooks/useFlipReorder'
 import { useI18n } from '../../i18n'
 import { createListBoundsModifier, pointerFirstCollision } from '../../lib/dndSorting'
+import { endProjectPathDrag, isProjectPathDragActive, readProjectPathsFromDataTransfer } from './code.treeDrag'
+import { ManagedTreePane } from './ManagedTreePane'
 
 /** 列表管理弹窗的最小实体约束：有稳定 id 与显示名即可接入。 */
 type ManagedItem = { id: string; name: string }
@@ -35,9 +38,24 @@ export type ManagedListDescriptor<T extends ManagedItem> = {
   summaryAtBottom?: boolean
   renderIcon: (item: T) => ReactNode
   renderSubtitle: (item: T) => ReactNode
+  /** 行内附加元信息（如工作集包含的路径摘要）；省略时不渲染该行。 */
+  renderMeta?: (item: T) => ReactNode
   renderBadge?: (item: T) => ReactNode
   /** 编辑态内容；cancelButton 由引擎统一生成，调用方决定放置位置。 */
   renderEditor: (item: T, cancelButton: ReactNode) => ReactNode
+  /** 两栏模式：左侧完整文件树快照作为拖拽源；不传则保持单列列表。 */
+  treePane?: {
+    title: string
+    searchPlaceholder: string
+    hint: string
+    nodes: readonly ProjectFileNode[]
+    extraPaths?: readonly string[] | ReadonlySet<string>
+    projectPath: string
+  }
+  /** 把左侧拖来的路径并入某一行（业务语义由调用方决定：追加 / 设路径）。 */
+  onDropPathsOnItem?: (item: T, paths: string[]) => void
+  /** 两栏模式下的弹窗宽度。 */
+  widthClassName?: string
 }
 
 type ManagedListDialogProps<T extends ManagedItem> = {
@@ -65,15 +83,19 @@ type ManagedRowProps<T extends ManagedItem> = {
   onStartEdit: () => void
   onCancelEdit: () => void
   onRemove: () => void
+  onDropPaths?: (paths: string[]) => void
+  /** 两栏模式下均分父容器高度；单列模式保持内容高度。 */
+  fillHeight?: boolean
 }
 
 /** 单行：整行内容区即拖拽把手（编辑态禁用），编辑/删除按钮独立于把手之外。 */
-function ManagedRow<T extends ManagedItem>({ item, descriptor, issue, editing, onStartEdit, onCancelEdit, onRemove }: ManagedRowProps<T>) {
+function ManagedRow<T extends ManagedItem>({ item, descriptor, issue, editing, onStartEdit, onCancelEdit, onRemove, onDropPaths, fillHeight }: ManagedRowProps<T>) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
     id: item.id,
     disabled: editing,
     transition: SORTABLE_REORDER_TRANSITION,
   })
+  const [dropHover, setDropHover] = useState(false)
   const style = { transform: CSS.Translate.toString(transform), transition }
   const cancelButton = (
     <button type="button" className="inline-flex h-8 w-8 items-center justify-center rounded-[10px] text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)]" onClick={onCancelEdit} title={descriptor.cancelLabel}>
@@ -86,17 +108,54 @@ function ManagedRow<T extends ManagedItem>({ item, descriptor, issue, editing, o
       ref={setNodeRef}
       data-flip-id={item.id}
       style={style}
-      className={`min-w-0 rounded-[14px] border px-3 py-2 transition-colors ${issue ? 'border-[color:var(--color-destructive)]/50 bg-[color:var(--color-destructive-background)]/40' : editing ? 'border-[color:var(--color-primary)]/40 bg-[color:var(--color-primary)]/8' : 'border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/40'} ${isDragging ? 'opacity-50 will-change-transform' : ''}`}
+      onDragOver={
+        onDropPaths
+          ? (event) => {
+              if (!isProjectPathDragActive()) return
+              event.preventDefault()
+              if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+              if (!dropHover) setDropHover(true)
+            }
+          : undefined
+      }
+      onDragLeave={
+        onDropPaths
+          ? (event) => {
+              if (event.currentTarget.contains(event.relatedTarget as Node)) return
+              setDropHover(false)
+            }
+          : undefined
+      }
+      onDrop={
+        onDropPaths
+          ? (event) => {
+              // 不能在这里用 isProjectPathDragActive() 判定：window 捕获阶段的
+              // handleProjectPathDropCapture 已清掉标记，冒泡到这里必定为 false。
+              // 与其他落点一致，直接读 dataTransfer 载荷判断。
+              const paths = readProjectPathsFromDataTransfer(event.dataTransfer)
+              if (paths.length === 0) {
+                setDropHover(false)
+                return
+              }
+              event.preventDefault()
+              setDropHover(false)
+              endProjectPathDrag()
+              onDropPaths(paths)
+            }
+          : undefined
+      }
+      className={`min-w-0 rounded-[14px] border px-3 py-2 transition-colors ${fillHeight ? 'flex min-h-[220px] flex-1 flex-col' : ''} ${dropHover ? 'border-[color:var(--color-primary)] bg-[color:var(--color-primary)]/[0.12]' : issue ? 'border-[color:var(--color-destructive)]/50 bg-[color:var(--color-destructive-background)]/40' : editing ? 'border-[color:var(--color-primary)]/40 bg-[color:var(--color-primary)]/8' : 'border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/40'} ${isDragging ? 'opacity-50 will-change-transform' : ''}`}
     >
       {editing ? (
         descriptor.renderEditor(item, cancelButton)
       ) : (
-        <div className="flex min-w-0 items-center gap-2">
-          <div ref={setActivatorNodeRef} className="flex min-w-0 flex-1 cursor-grab items-center gap-2 touch-none active:cursor-grabbing" title={descriptor.dragLabel} {...attributes} {...listeners}>
+        <div className={`flex min-w-0 items-start gap-2 ${fillHeight ? 'min-h-0 flex-1' : ''}`}>
+          <div ref={setActivatorNodeRef} className={`flex min-w-0 flex-1 cursor-grab items-start gap-2 touch-none active:cursor-grabbing ${fillHeight ? 'self-stretch' : ''}`} title={descriptor.dragLabel} {...attributes} {...listeners}>
             <span className="shrink-0 text-[color:var(--color-muted-foreground)]">{descriptor.renderIcon(item)}</span>
-            <button type="button" className="min-w-0 flex-1 text-left" onClick={onStartEdit}>
+            <button type="button" className={`min-w-0 flex-1 text-left ${fillHeight ? 'flex min-h-0 flex-col' : ''}`} onClick={onStartEdit}>
               <span className="block truncate text-[12px] text-[color:var(--color-foreground)]">{item.name || descriptor.placeholder}</span>
               <span className="block truncate text-[10.5px] text-[color:var(--color-muted-foreground)]">{descriptor.renderSubtitle(item)}</span>
+              {descriptor.renderMeta ? descriptor.renderMeta(item) : null}
               {issue ? <span className="mt-0.5 block text-[10.5px] text-[color:var(--color-destructive)]">{issue}</span> : null}
             </button>
             {descriptor.renderBadge ? descriptor.renderBadge(item) : null}
@@ -157,9 +216,36 @@ export function ManagedListDialog<T extends ManagedItem>({ open, items, baseline
 
   const summaryNode = <span className="text-[10.5px] text-[color:var(--color-muted-foreground)]">{descriptor.summary}</span>
 
+  const listBlock = (
+    <DndContext sensors={dragSensors} collisionDetection={pointerFirstCollision} modifiers={[listBounds]} onDragStart={cancelFlip} onDragEnd={handleDragEnd}>
+      <SortableContext items={items.map((item) => item.id)} strategy={verticalListSortingStrategy}>
+        <div ref={listRef} className={`flex min-w-0 flex-col gap-1.5 overflow-x-hidden overflow-y-auto px-0.5 ${descriptor.treePane ? 'h-full' : 'max-h-[360px]'}`} style={{ overscrollBehavior: 'contain' }}>
+          {items.length === 0 ? (
+            <p className="rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 px-3 py-4 text-center text-[11px] text-[color:var(--color-muted-foreground)]">{descriptor.emptyText}</p>
+          ) : (
+            items.map((item) => (
+              <ManagedRow
+                key={item.id}
+                item={item}
+                descriptor={descriptor}
+                issue={issues.get(item.id)}
+                editing={editingId === item.id}
+                onStartEdit={() => onEditingIdChange(item.id)}
+                onCancelEdit={() => onEditingIdChange(null)}
+                onRemove={() => onRemove(item.id)}
+                onDropPaths={descriptor.onDropPathsOnItem ? (paths) => descriptor.onDropPathsOnItem?.(item, paths) : undefined}
+                fillHeight={Boolean(descriptor.treePane)}
+              />
+            ))
+          )}
+        </div>
+      </SortableContext>
+    </DndContext>
+  )
+
   return (
-    <ModalShell open={open} onClose={onClose} widthClassName="max-w-[560px]" ariaLabel={descriptor.title}>
-      <div className="mb-3 flex items-start justify-between gap-3">
+    <ModalShell open={open} onClose={onClose} widthClassName={descriptor.widthClassName ?? 'max-w-[560px]'} panelClassName={`flex flex-col ${descriptor.treePane ? 'h-[720px] max-h-[calc(100vh-2rem)]' : 'max-h-[calc(100vh-2rem)]'}`} ariaLabel={descriptor.title}>
+      <div className="mb-3 flex shrink-0 items-start justify-between gap-3">
         <div>
           <p className="section-label mb-1">{t('codeWorkspace.sectionWorkspace')}</p>
           <p className="text-sm font-semibold text-[color:var(--color-foreground)]">{descriptor.title}</p>
@@ -170,19 +256,16 @@ export function ManagedListDialog<T extends ManagedItem>({ open, items, baseline
         </button>
       </div>
 
-      <DndContext sensors={dragSensors} collisionDetection={pointerFirstCollision} modifiers={[listBounds]} onDragStart={cancelFlip} onDragEnd={handleDragEnd}>
-        <SortableContext items={items.map((item) => item.id)} strategy={verticalListSortingStrategy}>
-          <div ref={listRef} className="grid max-h-[360px] min-w-0 grid-cols-1 gap-1.5 overflow-x-hidden overflow-y-auto px-0.5" style={{ overscrollBehavior: 'contain' }}>
-            {items.length === 0 ? (
-              <p className="rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60 px-3 py-4 text-center text-[11px] text-[color:var(--color-muted-foreground)]">{descriptor.emptyText}</p>
-            ) : (
-              items.map((item) => <ManagedRow key={item.id} item={item} descriptor={descriptor} issue={issues.get(item.id)} editing={editingId === item.id} onStartEdit={() => onEditingIdChange(item.id)} onCancelEdit={() => onEditingIdChange(null)} onRemove={() => onRemove(item.id)} />)
-            )}
-          </div>
-        </SortableContext>
-      </DndContext>
+      {descriptor.treePane ? (
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] gap-3">
+          <ManagedTreePane title={descriptor.treePane.title} searchPlaceholder={descriptor.treePane.searchPlaceholder} hint={descriptor.treePane.hint} nodes={descriptor.treePane.nodes} extraPaths={descriptor.treePane.extraPaths} projectPath={descriptor.treePane.projectPath} />
+          <div className="flex min-h-0 min-w-0 flex-col">{listBlock}</div>
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1">{listBlock}</div>
+      )}
 
-      <div className="mt-3 flex items-center justify-between gap-2">
+      <div className="mt-3 flex shrink-0 items-center justify-between gap-2">
         {descriptor.addLabel && onAdd ? (
           <button type="button" className="quiet-control inline-flex h-9 items-center gap-1.5 rounded-full border border-[color:var(--color-border)] px-3 text-xs text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]" onClick={onAdd}>
             <Plus className="h-3.5 w-3.5" />

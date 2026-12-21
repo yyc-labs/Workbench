@@ -33,17 +33,16 @@ import { buildTranscriptTitleByPath } from './code.transcriptProjectFiles'
 import { buildKnownFilePathSet } from './code.tree'
 import type { CodeTreeContextMenuSnapshot } from './code.treeSelection'
 import type { FileSearchLineTarget } from './code.types'
-import { useCodeWorkspaceHtml5Drop, type WorkspaceExternalDropTarget } from './code.workspaceRailDrag'
-import { CODE_WORKSPACE_DEFAULT_WIDTH, CODE_WORKSPACE_MIN_PANEL_SIZE, canCreateWorkspaceInEmpty } from './code.workspaceRailModel'
 import { collectPanelPaths, collectSelectionPaths } from './code.workingSets.model'
+import { useCodeWorkspaceHtml5Drop, type WorkingSetDropSubZone, type WorkspaceExternalDropTarget } from './code.workspaceRailDrag'
+import { CODE_WORKSPACE_DEFAULT_WIDTH, CODE_WORKSPACE_MIN_PANEL_SIZE, canCreateWorkspaceInEmpty } from './code.workspaceRailModel'
 import { FolderFileSearchPopover } from './FolderFileSearchPopover'
 import type { MonacoCodeEditorHandle } from './MonacoCodeEditor'
 import { ProjectQuickFoldersDialog } from './ProjectQuickFoldersDialog'
 import { TranscriptContentDrawer, type TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
 import { useCodeFileState } from './useCodeFileState'
-import { useCodeWorkingSets } from './useCodeWorkingSets'
-import { WorkingSetsDialog } from './WorkingSetsDialog'
 import { useCodeTreePathActions } from './useCodeTreePathActions'
+import { useCodeWorkingSets } from './useCodeWorkingSets'
 import { type ContentSearchScopePreset, parseFileSearchLineTarget, useCodeWorkspaceExplorerState } from './useCodeWorkspaceExplorerState'
 import { useCodeWorkspaceRail } from './useCodeWorkspaceRail'
 import { useCodeWorkspaceRestoreState } from './useCodeWorkspaceRestoreState'
@@ -54,6 +53,7 @@ import { useMarkdownPreviewSearch } from './useMarkdownPreviewSearch'
 import { appendProjectCodeTab, CODE_FILE_DRAWER_SECTION_LIMIT, MAX_PROJECT_CODE_SESSION_CURSOR_POSITIONS, normalizeProjectCodeSession } from './useProjectCodeSession'
 import { useProjectCodeSessionState } from './useProjectCodeSessionState'
 import { useTranscriptFileReferences } from './useTranscriptFileReferences'
+import { WorkingSetsDialog } from './WorkingSetsDialog'
 
 const NARROW_VIEWPORT_QUERY = '(max-width: 960px)'
 const TRANSCRIPT_SUMMARY_LOAD_DELAY_MS = 160
@@ -256,6 +256,7 @@ export function CodeWorkspacePanel({
     panelRevealLines: workspacePanelRevealLines,
     addDroppedPaths: addWorkspaceDroppedPaths,
     appendDroppedPathsAtRoot: appendWorkspacePathsAtRoot,
+    mergeWorkspacePanelPaths,
     openFileInWorkspace: openWorkspaceFile,
     movePanel: moveWorkspacePanel,
     removePanel: removeWorkspacePanel,
@@ -263,7 +264,7 @@ export function CodeWorkspacePanel({
     setSplitRatio: setWorkspaceSplitRatio,
     setWorkspaceCollapsed: setWorkspaceCollapsed,
   } = useCodeWorkspaceRail({ projectId, panelAreaRef: workspacePanelAreaRef })
-  const { state: workingSetsState, activeWorkingSet, createWorkingSet, setActiveWorkingSet, saveWorkingSets } = useCodeWorkingSets({ projectId })
+  const { state: workingSetsState, activeWorkingSet, createWorkingSet, appendWorkingSetPaths, setActiveWorkingSet, saveWorkingSets } = useCodeWorkingSets({ projectId })
   const [workingSetsDialogOpen, setWorkingSetsDialogOpen] = useState(false)
   const workspaceRailDockVisible = !isNarrowViewport && hasWorkspacePanels && !workspaceRailState.collapsed
   const workspaceRailCollapsed = !isNarrowViewport && hasWorkspacePanels && workspaceRailState.collapsed
@@ -323,6 +324,10 @@ export function CodeWorkspacePanel({
   }, [browserPanelDocked, browserPanelDockWidth, componentGapDistance, hasWorkspacePanels, isFlushLayout, isNarrowViewport, workspaceDrawerOpen, workspaceRailState.collapsed, workspaceRailState.workspaceWidth])
   const handleRailExternalDrop = useCallback(
     (paths: string[], target: WorkspaceExternalDropTarget, line: number | null) => {
+      if (target.kind === 'mergePanel') {
+        mergeWorkspacePanelPaths(target.panelId, paths)
+        return
+      }
       if (target.kind === 'panel') {
         addWorkspaceDroppedPaths(paths, target, line)
         return
@@ -350,8 +355,28 @@ export function CodeWorkspacePanel({
       }
       if (isNarrowViewport) setWorkspaceDrawerOpen(true)
     },
-    [addWorkspaceDroppedPaths, appendWorkspacePathsAtRoot, getRailDropZone, isNarrowViewport, setWorkspaceDrawerOpen, setWorkspaceRailWidth, t, workspaceRailState.workspaceWidth],
+    [addWorkspaceDroppedPaths, appendWorkspacePathsAtRoot, getRailDropZone, isNarrowViewport, mergeWorkspacePanelPaths, setWorkspaceDrawerOpen, setWorkspaceRailWidth, t, workspaceRailState.workspaceWidth],
   )
+  // 追加路径到当前激活工作集：无激活集时明确提示，不静默新建。
+  const handleAppendToWorkingSet = useCallback(
+    (paths: string[]) => {
+      if (paths.length === 0) return
+      const activeId = workingSetsState.activeId
+      if (!activeId) {
+        toast.error(t('codeWorkspace.workingSetAppendNoActive'))
+        return
+      }
+      const result = appendWorkingSetPaths(activeId, paths)
+      if (!result) {
+        toast.error(t('codeWorkspace.workingSetAppendNoActive'))
+        return
+      }
+      if (result.added > 0) toast.success(t('codeWorkspace.workingSetAppended', { count: result.added }))
+      if (result.skipped > 0) toast.info(t('codeWorkspace.workingSetPathsSkipped', { count: result.skipped }))
+    },
+    [appendWorkingSetPaths, t, workingSetsState.activeId],
+  )
+
   // 文件树拖拽（支持多选）落到左侧文件树面板：用拖拽路径直接创建并激活工作集。
   const handleTreeFilesDropOntoWorkingSet = useCallback(
     (paths: string[]) => {
@@ -372,7 +397,11 @@ export function CodeWorkspacePanel({
     hasPanels: hasWorkspacePanels,
     getRailDropZone,
     onDrop: handleRailExternalDrop,
-    onWorkingSetDrop: handleTreeFilesDropOntoWorkingSet,
+    hasActiveWorkingSet: Boolean(workingSetsState.activeId),
+    onWorkingSetDrop: (paths, target) => {
+      if (target.kind === 'workingSetAppend') handleAppendToWorkingSet(paths)
+      else handleTreeFilesDropOntoWorkingSet(paths)
+    },
   })
   const handleOpenMarkdownLinkInWorkspace = useCallback(
     (relativePath: string, rootRelativeFallback: string | null, line?: number) => {
@@ -1163,21 +1192,28 @@ export function CodeWorkspacePanel({
     [createWorkingSet, t],
   )
 
-  // 工作区面板拖到左侧文件树面板：用当前工作区路径直接创建并激活工作集。
-  const handleWorkspaceDropOntoWorkingSet = useCallback(() => {
-    const paths = collectPanelPaths(workspaceRailState.panels)
-    if (paths.length === 0) {
-      toast.error(t('codeWorkspace.workingSetEmptyWorkspace'))
-      return
-    }
-    const name = t('codeWorkspace.workingSetDefaultName', { count: paths.length })
-    const id = createWorkingSet(name, paths)
-    if (!id) {
-      toast.error(t('codeWorkspace.workingSetCreateFailed'))
-      return
-    }
-    toast.success(t('codeWorkspace.workingSetCreated', { name, count: paths.length }))
-  }, [createWorkingSet, t, workspaceRailState.panels])
+  // 工作区面板拖到左侧文件树面板：上方新建工作集，下方追加到当前激活工作集。
+  const handleWorkspaceDropOntoWorkingSet = useCallback(
+    (_clientX: number, _clientY: number, subZone: WorkingSetDropSubZone) => {
+      const paths = collectPanelPaths(workspaceRailState.panels)
+      if (paths.length === 0) {
+        toast.error(t('codeWorkspace.workingSetEmptyWorkspace'))
+        return
+      }
+      if (subZone === 'append') {
+        handleAppendToWorkingSet(paths)
+        return
+      }
+      const name = t('codeWorkspace.workingSetDefaultName', { count: paths.length })
+      const id = createWorkingSet(name, paths)
+      if (!id) {
+        toast.error(t('codeWorkspace.workingSetCreateFailed'))
+        return
+      }
+      toast.success(t('codeWorkspace.workingSetCreated', { name, count: paths.length }))
+    },
+    [createWorkingSet, handleAppendToWorkingSet, t, workspaceRailState.panels],
+  )
 
   // 点击已激活的 chip 再次取消激活，恢复文件树显示全部。
   const handleToggleWorkingSet = useCallback(
@@ -1787,8 +1823,8 @@ export function CodeWorkspacePanel({
         busy={isScriptConfirmBusy}
         widthClassName="max-w-[420px]"
       />
-      {quickFoldersDialogOpen && <ProjectQuickFoldersDialog open projectId={projectId} projectPath={projectPath} folders={quickFolders} onSave={setProjectQuickFolders} onClose={() => setQuickFoldersDialogOpen(false)} />}
-      {workingSetsDialogOpen && <WorkingSetsDialog open sets={workingSetsState.sets} onSave={saveWorkingSets} onClose={() => setWorkingSetsDialogOpen(false)} />}
+      {quickFoldersDialogOpen && <ProjectQuickFoldersDialog open projectId={projectId} projectPath={projectPath} folders={quickFolders} treeNodes={tree.nodes} extraPaths={tree.knownFilePaths} onSave={setProjectQuickFolders} onClose={() => setQuickFoldersDialogOpen(false)} />}
+      {workingSetsDialogOpen && <WorkingSetsDialog open sets={workingSetsState.sets} treeNodes={tree.nodes} extraPaths={tree.knownFilePaths} projectPath={projectPath} onSave={saveWorkingSets} onClose={() => setWorkingSetsDialogOpen(false)} />}
     </div>
   )
 }

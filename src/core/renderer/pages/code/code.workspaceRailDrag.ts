@@ -5,8 +5,10 @@ import { canSplitPanelRect, type DropRectLike, resolveWorkspaceDropZone, type Wo
 export const WORKSPACE_DRAG_ACTIVATION_THRESHOLD = 5
 export const WORKSPACE_DRAG_HINT_DELAY_MS = 500
 
+export type WorkingSetDropSubZone = 'create' | 'append'
+
 export type WorkspaceDropOverlayState = {
-  mode: 'panel' | 'empty' | 'workingSet'
+  mode: 'panel' | 'panelMerge' | 'empty' | 'workingSet'
   rect: DropRectLike
   zone: WorkspaceDropZone | null
   /** 当前目标是否允许放置（容量守卫；空态还要求指针在落点区内）。 */
@@ -14,6 +16,12 @@ export type WorkspaceDropOverlayState = {
   /** 指针是否正落在有效落点区域（空态 placeholder / 面板命中）。 */
   active: boolean
   hintVisible: boolean
+  /** workingSet 双区：下方「追加到当前工作集」的矩形；无则退回单卡。 */
+  appendRect?: DropRectLike | null
+  /** workingSet 双区当前命中的子区。 */
+  subZone?: WorkingSetDropSubZone
+  /** 是否存在激活工作集（决定追加区是否可用）。 */
+  appendAllowed?: boolean
 }
 
 export type WorkspacePanelDropTarget = {
@@ -29,18 +37,36 @@ export type RailDropZone = {
   placement: 'root' | 'append'
 }
 
-export type WorkspaceExternalDropTarget = { kind: 'panel'; panelId: string; zone: WorkspaceDropZone } | { kind: 'root' } | { kind: 'append' } | { kind: 'workingSet' }
+export type WorkspaceExternalDropTarget = { kind: 'panel'; panelId: string; zone: WorkspaceDropZone } | { kind: 'mergePanel'; panelId: string } | { kind: 'root' } | { kind: 'append' } | { kind: 'workingSet' } | { kind: 'workingSetAppend' }
 
 export function rectFromDomRect(rect: DOMRect | { left: number; top: number; width: number; height: number }): DropRectLike {
   return { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
 }
 
-/** 左侧文件树面板整体作为「保存为工作集」落点，拖拽经过时显示占位卡片。 */
-export function getWorkingSetDropZoneRect(): DropRectLike | null {
+export type WorkingSetDropZones = {
+  /** 整块落点（文件树面板）；上半区 = 新建工作集。 */
+  whole: DropRectLike
+  /** 下方「追加到当前工作集」子区（占整块高度的 1/4，仅拖拽时由 overlay 绘制）。 */
+  append: DropRectLike | null
+}
+
+/**
+ * 左侧文件树面板作为工作集落点：上方 3/4 = 新建工作集，下方 1/4 = 追加到当前工作集。
+ * 追加区不常驻 DOM，仅在拖拽时由 overlay 按几何切分绘制高亮占位；无需 scoped 查询跨 aside 的元素。
+ */
+export function getWorkingSetDropZones(): WorkingSetDropZones | null {
   if (typeof document === 'undefined') return null
   const zone = document.querySelector<HTMLElement>('[data-working-set-drop-zone]')
   if (!zone || zone.closest('[data-workspace-hidden="true"]')) return null
-  return rectFromDomRect(zone.getBoundingClientRect())
+  const whole = rectFromDomRect(zone.getBoundingClientRect())
+  const appendHeight = whole.height * 0.25
+  const append: DropRectLike = {
+    left: whole.left,
+    top: whole.top + whole.height - appendHeight,
+    width: whole.width,
+    height: appendHeight,
+  }
+  return { whole, append }
 }
 
 export function pointInRect(clientX: number, clientY: number, rect: DropRectLike): boolean {
@@ -68,12 +94,19 @@ export function computeWorkspaceDropTarget(clientX: number, clientY: number, exc
   return null
 }
 
-export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, targetPanelId: string, zone: WorkspaceDropZone) => void, onExternalDrop?: (clientX: number, clientY: number) => void) {
+export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, targetPanelId: string, zone: WorkspaceDropZone) => void, onExternalDrop?: (clientX: number, clientY: number, subZone: WorkingSetDropSubZone) => void) {
   const onMoveRef = useRef(onMove)
   onMoveRef.current = onMove
   const onExternalDropRef = useRef(onExternalDrop)
   onExternalDropRef.current = onExternalDrop
-  const [drag, setDrag] = useState<{ sourcePanelId: string; target: WorkspacePanelDropTarget | null; workingSetRect: DropRectLike | null; hintVisible: boolean } | null>(null)
+  const [drag, setDrag] = useState<{
+    sourcePanelId: string
+    target: WorkspacePanelDropTarget | null
+    workingSetRect: DropRectLike | null
+    workingSetSubZone: WorkingSetDropSubZone
+    workingSetAppendRect: DropRectLike | null
+    hintVisible: boolean
+  } | null>(null)
   const cleanupRef = useRef<(() => void) | null>(null)
 
   useEffect(
@@ -94,6 +127,8 @@ export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, tar
     let active = false
     let target: WorkspacePanelDropTarget | null = null
     let workingSetActive = false
+    let workingSetSubZone: WorkingSetDropSubZone = 'create'
+    let workingSetAppendRect: DropRectLike | null = null
     let hintTimer = 0
     let lastX = startX
     let lastY = startY
@@ -111,7 +146,7 @@ export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, tar
       setDrag(null)
       if (cancelled || !active) return
       if (workingSetActive && onExternalDropRef.current) {
-        onExternalDropRef.current(dropX, dropY)
+        onExternalDropRef.current(dropX, dropY, workingSetSubZone)
         return
       }
       if (target?.zone && target.allowed) {
@@ -125,19 +160,21 @@ export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, tar
         active = true
         document.body.style.cursor = 'grabbing'
         document.body.style.userSelect = 'none'
-        setDrag({ sourcePanelId, target: null, workingSetRect: null, hintVisible: false })
+        setDrag({ sourcePanelId, target: null, workingSetRect: null, workingSetSubZone: 'create', workingSetAppendRect: null, hintVisible: false })
         hintTimer = window.setTimeout(() => {
           setDrag((previous) => (previous && previous.sourcePanelId === sourcePanelId ? { ...previous, hintVisible: true } : previous))
         }, WORKSPACE_DRAG_HINT_DELAY_MS)
       }
       lastX = moveEvent.clientX
       lastY = moveEvent.clientY
-      const workingSetRect = getWorkingSetDropZoneRect()
-      const nextWorkingSetActive = Boolean(workingSetRect && pointInRect(moveEvent.clientX, moveEvent.clientY, workingSetRect))
+      const zones = getWorkingSetDropZones()
+      const nextWorkingSetActive = Boolean(zones && pointInRect(moveEvent.clientX, moveEvent.clientY, zones.whole))
       workingSetActive = nextWorkingSetActive
+      workingSetSubZone = zones?.append && pointInRect(moveEvent.clientX, moveEvent.clientY, zones.append) ? 'append' : 'create'
+      workingSetAppendRect = nextWorkingSetActive ? (zones?.append ?? null) : null
       const nextTarget = nextWorkingSetActive ? null : computeWorkspaceDropTarget(moveEvent.clientX, moveEvent.clientY, sourcePanelId)
       target = nextTarget
-      setDrag((previous) => (previous ? { ...previous, target: nextTarget, workingSetRect: nextWorkingSetActive ? workingSetRect : null } : previous))
+      setDrag((previous) => (previous ? { ...previous, target: nextTarget, workingSetRect: nextWorkingSetActive ? (zones?.whole ?? null) : null, workingSetSubZone, workingSetAppendRect } : previous))
     }
     const handleUp = (upEvent: PointerEvent) => finish(false, upEvent.clientX, upEvent.clientY)
     const handleCancel = () => finish(true)
@@ -165,6 +202,8 @@ export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, tar
         allowed: true,
         active: true,
         hintVisible: drag.hintVisible,
+        subZone: drag.workingSetSubZone,
+        appendRect: drag.workingSetAppendRect,
       }
     }
     if (!drag.target) return null
@@ -195,12 +234,14 @@ type UseCodeWorkspaceHtml5DropOptions = {
   /** 无面板（宽视口占位区）或窄视口右缘落点/已隐藏抽屉时的回退落点区。 */
   getRailDropZone: () => RailDropZone | null
   onDrop: (paths: string[], target: WorkspaceExternalDropTarget, line: number | null) => void
-  onWorkingSetDrop?: (paths: string[]) => void
+  onWorkingSetDrop?: (paths: string[], target: WorkspaceExternalDropTarget) => void
+  /** 是否存在激活工作集：决定工作集落点下方「追加区」是否可用。 */
+  hasActiveWorkingSet?: boolean
 }
 
-export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRailDropZone, onDrop, onWorkingSetDrop }: UseCodeWorkspaceHtml5DropOptions) {
-  const optionsRef = useRef({ gridRef, hasPanels, getRailDropZone, onDrop, onWorkingSetDrop })
-  optionsRef.current = { gridRef, hasPanels, getRailDropZone, onDrop, onWorkingSetDrop }
+export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRailDropZone, onDrop, onWorkingSetDrop, hasActiveWorkingSet }: UseCodeWorkspaceHtml5DropOptions) {
+  const optionsRef = useRef({ gridRef, hasPanels, getRailDropZone, onDrop, onWorkingSetDrop, hasActiveWorkingSet })
+  optionsRef.current = { gridRef, hasPanels, getRailDropZone, onDrop, onWorkingSetDrop, hasActiveWorkingSet }
   const [overlayState, setOverlayState] = useState<WorkspaceDropOverlayState | null>(null)
   const overlayRef = useRef<WorkspaceDropOverlayState | null>(null)
 
@@ -231,6 +272,12 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
         previous.allowed !== withHint.allowed ||
         previous.active !== withHint.active ||
         previous.hintVisible !== withHint.hintVisible ||
+        previous.subZone !== withHint.subZone ||
+        previous.appendAllowed !== withHint.appendAllowed ||
+        previous.appendRect?.left !== withHint.appendRect?.left ||
+        previous.appendRect?.top !== withHint.appendRect?.top ||
+        previous.appendRect?.width !== withHint.appendRect?.width ||
+        previous.appendRect?.height !== withHint.appendRect?.height ||
         previous.rect.left !== withHint.rect.left ||
         previous.rect.top !== withHint.rect.top ||
         previous.rect.width !== withHint.rect.width ||
@@ -260,12 +307,25 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
     }
 
     const resolveDrag = (event: DragEvent): ResolvedHtml5Drag | null => {
-      const { gridRef: currentGridRef, hasPanels: currentHasPanels, getRailDropZone: currentGetRailDropZone } = optionsRef.current
-      const workingSetRect = getWorkingSetDropZoneRect()
-      if (workingSetRect && pointInRect(event.clientX, event.clientY, workingSetRect)) {
+      // 弹窗（管理列表 / 折叠树卡片等 portal 浮层）内的落点由弹窗自己处理，
+      // 不能让全局工作区落点再消费一次同一份拖拽载荷。
+      if (event.target instanceof Element && event.target.closest('[role="dialog"]')) return null
+      const { gridRef: currentGridRef, hasPanels: currentHasPanels, getRailDropZone: currentGetRailDropZone, hasActiveWorkingSet } = optionsRef.current
+      const workingSetZones = getWorkingSetDropZones()
+      if (workingSetZones && pointInRect(event.clientX, event.clientY, workingSetZones.whole)) {
+        const subZone: WorkingSetDropSubZone = workingSetZones.append && pointInRect(event.clientX, event.clientY, workingSetZones.append) ? 'append' : 'create'
         return {
-          overlay: { mode: 'workingSet', rect: workingSetRect, zone: null, allowed: true, active: true },
-          target: { kind: 'workingSet' },
+          overlay: {
+            mode: 'workingSet',
+            rect: workingSetZones.whole,
+            zone: null,
+            allowed: subZone === 'create' || Boolean(hasActiveWorkingSet),
+            active: true,
+            subZone,
+            appendRect: workingSetZones.append,
+            appendAllowed: Boolean(hasActiveWorkingSet),
+          },
+          target: { kind: subZone === 'append' ? 'workingSetAppend' : 'workingSet' },
           preventDefault: true,
         }
       }
@@ -277,15 +337,36 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
       if (currentHasPanels) {
         const panelTarget = computeWorkspaceDropTarget(event.clientX, event.clientY)
         if (panelTarget) {
+          // 四边落点优先：命中可拆分区才拆分新面板；中间区域（zone=null）改为并入该面板。
+          if (panelTarget.zone && panelTarget.allowed) {
+            return {
+              overlay: {
+                mode: 'panel',
+                rect: panelTarget.rect,
+                zone: panelTarget.zone,
+                allowed: true,
+                active: true,
+              },
+              target: { kind: 'panel', panelId: panelTarget.panelId, zone: panelTarget.zone },
+              preventDefault: true,
+            }
+          }
+          if (!panelTarget.zone) {
+            return {
+              overlay: { mode: 'panelMerge', rect: panelTarget.rect, zone: null, allowed: true, active: true },
+              target: { kind: 'mergePanel', panelId: panelTarget.panelId },
+              preventDefault: true,
+            }
+          }
           return {
             overlay: {
               mode: 'panel',
               rect: panelTarget.rect,
               zone: panelTarget.zone,
-              allowed: panelTarget.allowed,
-              active: panelTarget.zone !== null,
+              allowed: false,
+              active: true,
             },
-            target: panelTarget.zone && panelTarget.allowed ? { kind: 'panel', panelId: panelTarget.panelId, zone: panelTarget.zone } : null,
+            target: null,
             preventDefault: true,
           }
         }
@@ -319,7 +400,10 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
       }
       if (resolved.preventDefault) {
         event.preventDefault()
-        if (event.dataTransfer) event.dataTransfer.dropEffect = resolved.target ? 'copy' : 'none'
+        // 落点在 Monaco 面板内：本 handler 在捕获阶段先于 Monaco 的 domNode drop/dragover 执行，
+        // stopPropagation 让 Monaco 收不到事件，既不在文本里插入路径，又把路径丢给面板打开。
+        event.stopPropagation()
+        if (event.dataTransfer) event.dataTransfer.dropEffect = resolved.target && resolved.overlay.allowed ? 'copy' : 'none'
       }
       publish(resolved.overlay)
     }
@@ -340,12 +424,14 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
         endProjectPathDrag()
         return
       }
+      // 捕获阶段拦掉事件：面板内 Monaco 不会把路径当文本插入，仅由落点逻辑在面板里打开。
       event.preventDefault()
+      event.stopPropagation()
       const target = resolved.target
       publish(null)
       endProjectPathDrag()
-      if (target.kind === 'workingSet') {
-        optionsRef.current.onWorkingSetDrop?.(paths)
+      if (target.kind === 'workingSet' || target.kind === 'workingSetAppend') {
+        optionsRef.current.onWorkingSetDrop?.(paths, target)
         return
       }
       const line = readProjectPathDragLine(event.dataTransfer)
@@ -360,14 +446,16 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
       if (event.key === 'Escape') publish(null)
     }
 
-    window.addEventListener('dragover', handleDragOver)
-    window.addEventListener('drop', handleDrop)
+    // 捕获阶段监听：必须早于 Monaco 绑在 domNode 上的 drop/dragover（冒泡阶段）执行，
+    // 命中落点时 stopPropagation 才能阻止 Monaco 把路径当文本插入。
+    window.addEventListener('dragover', handleDragOver, true)
+    window.addEventListener('drop', handleDrop, true)
     window.addEventListener('dragend', handleDragEnd)
     window.addEventListener('dragleave', handleDragLeave)
     window.addEventListener('keydown', handleKeyDown)
     return () => {
-      window.removeEventListener('dragover', handleDragOver)
-      window.removeEventListener('drop', handleDrop)
+      window.removeEventListener('dragover', handleDragOver, true)
+      window.removeEventListener('drop', handleDrop, true)
       window.removeEventListener('dragend', handleDragEnd)
       window.removeEventListener('dragleave', handleDragLeave)
       window.removeEventListener('keydown', handleKeyDown)

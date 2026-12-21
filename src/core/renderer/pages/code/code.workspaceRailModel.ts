@@ -88,6 +88,21 @@ export function normalizeDroppedPaths(paths: readonly string[]): string[] {
   return result
 }
 
+/**
+ * 把一批路径并入已有面板（拖到面板中间区域时使用）：复用原 panel id，布局树无需改动。
+ * 文件面板并入第二条路径后会自动升级为 folder 面板。无新增/未知面板返回原 state 或 null。
+ */
+export function mergePathsIntoPanel(state: CodeWorkspaceRailState, panelId: string, paths: readonly string[]): CodeWorkspaceRailState | null {
+  const panel = state.panels.find((item) => item.id === panelId)
+  if (!panel) return null
+  const existing = panel.kind === 'file' ? [panel.relativePath] : panel.relativePaths
+  const merged = normalizeDroppedPaths([...existing, ...paths])
+  if (merged.length === existing.length && merged.every((path, index) => path === existing[index])) return state
+  const nextPanel = buildPanelFromPaths(merged, panel.id)
+  if (!nextPanel) return null
+  return { ...state, panels: state.panels.map((item) => (item.id === panelId ? nextPanel : item)) }
+}
+
 /** 路径归类：单文件 → file 面板；单目录 / 多选混合 → folder 面板（整批合并）。 */
 export function buildPanelFromPaths(paths: readonly string[], id: string): CodeWorkspacePanel | null {
   const normalized = normalizeDroppedPaths(paths)

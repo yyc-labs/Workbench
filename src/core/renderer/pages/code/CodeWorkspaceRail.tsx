@@ -2,7 +2,7 @@ import { type ReactNode, type PointerEvent as ReactPointerEvent, type RefObject,
 import { useI18n } from '../../i18n'
 import { CodeWorkspaceDropOverlay } from './CodeWorkspaceDropOverlay'
 import { CodeWorkspacePanelItem } from './CodeWorkspacePanelItem'
-import { useWorkspacePanelPointerDrag } from './code.workspaceRailDrag'
+import { useWorkspacePanelPointerDrag, type WorkingSetDropSubZone } from './code.workspaceRailDrag'
 import { CODE_WORKSPACE_MIN_PANEL_SIZE, type CodeWorkspaceRailState, clampSplitRatioForContainer, getLayoutMinHeight, getLayoutMinWidth, type WorkspaceDropZone, type WorkspaceLayoutNode } from './code.workspaceRailModel'
 import type { TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
 
@@ -17,8 +17,8 @@ type CodeWorkspaceRailProps = {
   panelAreaRef: RefObject<HTMLDivElement>
   panelRevealLines?: Record<string, { line: number; token: number }>
   onMovePanel: (panelId: string, targetPanelId: string, zone: WorkspaceDropZone) => void
-  /** 面板拖到工作集 chip 条（外部落点）时触发，用于从工作区路径创建工作集。 */
-  onExternalDrop?: (clientX: number, clientY: number) => void
+  /** 面板拖到左侧文件树工作集落点时触发：create=新建工作集，append=追加到当前激活工作集。 */
+  onExternalDrop?: (clientX: number, clientY: number, subZone: WorkingSetDropSubZone) => void
   onRemovePanel: (panelId: string) => void
   onSetSplitRatio: (splitId: string, ratio: number) => void
   onSetWorkspaceWidth: (width: number) => void

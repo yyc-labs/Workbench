@@ -7,6 +7,7 @@ const model = loadTsModule('src/core/renderer/pages/code/code.workingSets.model.
 const {
   CODE_WORKING_SET_MAX_SETS,
   CODE_WORKING_SET_MAX_PATHS_PER_SET,
+  appendWorkingSetPaths,
   buildWorkingSetScope,
   collectPanelPaths,
   collectSelectionPaths,
@@ -43,7 +44,10 @@ test('normalizeWorkingSetsState dedupes ids, caps size and fixes activeId', () =
     sets: [set('s1', 'One', ['a.ts']), set('s1', 'Dup', ['b.ts']), set('s2', 'Two', ['c.ts'])],
     activeId: 's1',
   })
-  assert.deepEqual(active.sets.map((item) => item.id), ['s1', 's2'])
+  assert.deepEqual(
+    active.sets.map((item) => item.id),
+    ['s1', 's2'],
+  )
   assert.equal(active.activeId, 's1')
 
   const orphan = normalizeWorkingSetsState({ sets: [set('s1', 'One', ['a.ts'])], activeId: 'missing' })
@@ -100,7 +104,44 @@ test('collectPanelPaths and collectSelectionPaths flatten and dedupe', () => {
   ]
   assert.deepEqual(collectPanelPaths(panels), ['src/a.ts', 'src/dir/', 'README.md', 'src/b.ts'])
   assert.deepEqual(collectSelectionPaths([{ relativePath: 'a.ts' }, { relativePath: 'a.ts' }, { relativePath: 'dir/' }]), ['a.ts', 'dir/'])
-  assert.deepEqual(collectSelectionPaths([{ relativePath: 'src/dir', kind: 'directory' }, { relativePath: 'src/a.ts', kind: 'file' }]), ['src/dir/', 'src/a.ts'])
+  assert.deepEqual(
+    collectSelectionPaths([
+      { relativePath: 'src/dir', kind: 'directory' },
+      { relativePath: 'src/a.ts', kind: 'file' },
+    ]),
+    ['src/dir/', 'src/a.ts'],
+  )
+})
+
+test('appendWorkingSetPaths appends, dedupes, caps and reports skipped', () => {
+  const base = upsertWorkingSet(createEmptyWorkingSetsState(), set('s1', 'One', ['src/a.ts', 'src/dir/']))
+  const appended = appendWorkingSetPaths(base, 's1', ['src/b.ts', 'src\\a.ts', 'src/dir/', 'docs/', '../escape'])
+  assert.equal(appended.added, 2)
+  assert.equal(appended.skipped, 2)
+  assert.deepEqual(appended.state.sets[0].paths, ['src/a.ts', 'src/dir/', 'src/b.ts', 'docs/'])
+  assert.equal(base.sets[0].paths.length, 2, '原 state 不被修改')
+
+  assert.equal(appendWorkingSetPaths(base, 'missing', ['x.ts']), null)
+  const noop = appendWorkingSetPaths(base, 's1', ['src/a.ts', 'src\\dir\\'])
+  assert.equal(noop.added, 0)
+  assert.equal(noop.skipped, 2)
+  assert.equal(noop.state, base)
+
+  const long = appendWorkingSetPaths(
+    upsertWorkingSet(
+      createEmptyWorkingSetsState(),
+      set(
+        's1',
+        'One',
+        Array.from({ length: CODE_WORKING_SET_MAX_PATHS_PER_SET - 1 }, (_, i) => `f${i}.ts`),
+      ),
+    ),
+    's1',
+    ['x.ts', 'y.ts'],
+  )
+  assert.equal(long.added, 1)
+  assert.equal(long.skipped, 1)
+  assert.equal(long.state.sets[0].paths.length, CODE_WORKING_SET_MAX_PATHS_PER_SET)
 })
 
 test('working-set scope: empty = no filter; files/dirs/ancestors visibility', () => {

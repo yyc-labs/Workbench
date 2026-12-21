@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { type WorkingSet, type WorkingSetsState, createWorkingSetId, deleteWorkingSet as deleteWorkingSetModel, getActiveWorkingSet, renameWorkingSet as renameWorkingSetModel, replaceWorkingSets, setActiveWorkingSet as setActiveWorkingSetModel, upsertWorkingSet } from './code.workingSets.model'
+import {
+  appendWorkingSetPaths as appendWorkingSetPathsModel,
+  createWorkingSetId,
+  deleteWorkingSet as deleteWorkingSetModel,
+  getActiveWorkingSet,
+  renameWorkingSet as renameWorkingSetModel,
+  replaceWorkingSets,
+  setActiveWorkingSet as setActiveWorkingSetModel,
+  upsertWorkingSet,
+  type WorkingSet,
+  type WorkingSetsState,
+} from './code.workingSets.model'
 import { CODE_WORKING_SETS_PERSIST_DEBOUNCE_MS, readWorkingSets, writeWorkingSets } from './code.workingSets.storage'
 
 type UseCodeWorkingSetsOptions = {
@@ -60,6 +71,16 @@ export function useCodeWorkingSets({ projectId }: UseCodeWorkingSetsOptions) {
     [commit],
   )
 
+  const appendWorkingSetPaths = useCallback(
+    (id: string, paths: readonly string[]) => {
+      const result = appendWorkingSetPathsModel(stateRef.current, id, paths)
+      if (!result) return null
+      if (result.state !== stateRef.current) commit(result.state)
+      return { added: result.added, skipped: result.skipped }
+    },
+    [commit],
+  )
+
   const renameWorkingSet = useCallback(
     (id: string, name: string) => {
       const next = renameWorkingSetModel(stateRef.current, id, name)
@@ -96,6 +117,7 @@ export function useCodeWorkingSets({ projectId }: UseCodeWorkingSetsOptions) {
     state,
     activeWorkingSet: getActiveWorkingSet(state),
     createWorkingSet,
+    appendWorkingSetPaths,
     renameWorkingSet,
     deleteWorkingSet,
     setActiveWorkingSet,

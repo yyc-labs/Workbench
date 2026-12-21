@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { CODE_WORKSPACE_RAIL_PERSIST_DEBOUNCE_MS, readCodeWorkspaceRailState, writeCodeWorkspaceRailState } from './code.workspaceRail.storage'
-import { appendPanelAtRoot, buildPanelFromPaths, type CodeWorkspaceRailState, createRootPanelState, insertPanelIntoLayout, movePanelInLayout, removePanelFromLayout, setLayoutSplitRatio, type WorkspaceDropZone } from './code.workspaceRailModel'
+import { appendPanelAtRoot, buildPanelFromPaths, type CodeWorkspaceRailState, createRootPanelState, insertPanelIntoLayout, mergePathsIntoPanel, movePanelInLayout, removePanelFromLayout, setLayoutSplitRatio, type WorkspaceDropZone } from './code.workspaceRailModel'
 
 type UseCodeWorkspaceRailOptions = {
   projectId: string
@@ -115,6 +115,16 @@ export function useCodeWorkspaceRail({ projectId, panelAreaRef }: UseCodeWorkspa
     [commitExpanded, markPanelRevealLine, nextPanelId],
   )
 
+  /** 把拖入面板中间区域的一批路径并入该面板（复用 id，布局不变）。 */
+  const mergeWorkspacePanelPaths = useCallback(
+    (panelId: string, paths: readonly string[]) => {
+      const prev = stateRef.current
+      const next = mergePathsIntoPanel(prev, panelId, paths)
+      if (next && next !== prev) commit(next)
+    },
+    [commit],
+  )
+
   const openFileInWorkspace = useCallback(
     (relativePath: string, line?: number): boolean => {
       const id = nextPanelId()
@@ -191,6 +201,7 @@ export function useCodeWorkspaceRail({ projectId, panelAreaRef }: UseCodeWorkspa
     panelRevealLines,
     addDroppedPaths,
     appendDroppedPathsAtRoot,
+    mergeWorkspacePanelPaths,
     openFileInWorkspace,
     movePanel,
     removePanel,

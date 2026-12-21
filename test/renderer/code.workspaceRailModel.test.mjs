@@ -14,6 +14,7 @@ const {
   getLayoutMinHeight,
   getLayoutMinWidth,
   insertPanelIntoLayout,
+  mergePathsIntoPanel,
   movePanelInLayout,
   normalizeWorkspaceRailState,
   removePanelFromLayout,
@@ -229,6 +230,22 @@ test('normalizeWorkspaceEntryPath 统一斜杠并保留目录尾斜杠', () => {
   assert.equal(normalizeWorkspaceEntryPath('D:\\proj\\src\\a.ts'), 'D:/proj/src/a.ts')
   assert.equal(normalizeWorkspaceEntryPath('   '), '')
   assert.equal(normalizeWorkspaceEntryPath('/'), '')
+})
+
+test('mergePathsIntoPanel 并入路径、复用 id 且不破坏布局', () => {
+  const base = createRootPanelState(createEmptyWorkspaceRailState(), { id: 'a', kind: 'file', relativePath: 'src/a.ts' })
+  const merged = mergePathsIntoPanel(base, 'a', ['src/b.ts', 'src\\a.ts', 'src/dir/', '../escape'])
+  assert.ok(merged)
+  assert.deepEqual(merged.panels[0], { id: 'a', kind: 'folder', relativePaths: ['src/a.ts', 'src/b.ts', 'src/dir/'] })
+  assert.deepEqual(merged.layout, base.layout, '布局树保持原引用')
+
+  const noop = mergePathsIntoPanel(base, 'a', ['src/a.ts', 'src\\a.ts'])
+  assert.equal(noop, base)
+  assert.equal(mergePathsIntoPanel(base, 'missing', ['x.ts']), null)
+
+  const folder = createRootPanelState(createEmptyWorkspaceRailState(), { id: 'f', kind: 'folder', relativePaths: ['src/dir/'] })
+  const grown = mergePathsIntoPanel(folder, 'f', ['src/dir/', 'docs/'])
+  assert.deepEqual(grown.panels[0].relativePaths, ['src/dir/', 'docs/'])
 })
 
 test('buildSelectionScopedTreeNodes 裁剪祖先链并保留选中文件叶子', () => {
