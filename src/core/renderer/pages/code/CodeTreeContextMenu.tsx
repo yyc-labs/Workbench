@@ -14,6 +14,8 @@ export interface CodeTreeContextMenuPayload {
   nodeKind: ProjectFileNodeKind
   /** 仅搜索结果 match 行附加；文件树与 file 行不附加。 */
   lineNumber?: number
+  /** 仅搜索结果 match 行附加：命中列，用于菜单存续期间高亮被右键的那一条命中。 */
+  column?: number
   /** 排除来源（文件树右键时由节点数据带出）：决定「取消项目排除」入口是否可见。 */
   excludedBy?: 'global' | 'project'
   /** 目录因自身的项目级「不排除」override 而可见（全局按名字排除它）：决定「恢复全局排除」入口。 */

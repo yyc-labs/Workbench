@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n'
-import { normalizeStructuredPreviewTableWidth, readStructuredPreviewTableWidth, saveStructuredPreviewTableWidth, STRUCTURED_PREVIEW_TABLE_WIDTH_MAX, STRUCTURED_PREVIEW_TABLE_WIDTH_MIN, STRUCTURED_PREVIEW_TABLE_WIDTH_STEP } from '../lib/structuredPreviewTableWidth'
+import { normalizeStructuredPreviewTableWidth, readStructuredPreviewTableWidth, STRUCTURED_PREVIEW_TABLE_WIDTH_MAX, STRUCTURED_PREVIEW_TABLE_WIDTH_MIN, STRUCTURED_PREVIEW_TABLE_WIDTH_STEP, saveStructuredPreviewTableWidth } from '../lib/structuredPreviewTableWidth'
+import { Tooltip } from './ui/tooltip'
 
 /**
  * 表格弹窗宽度偏好：0 表示不限制（自动）。
@@ -51,28 +52,30 @@ export function StructuredPreviewTableWidthControl({ value, onChange }: Structur
   }, [onChange])
 
   return (
-    <label className="quiet-control inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border-0 px-2.5 text-xs text-[color:var(--color-muted-foreground)]" title={t('codeWorkspace.tablePreviewWidthHint')}>
-      <span className="whitespace-nowrap">{t('codeWorkspace.tablePreviewWidthLabel')}</span>
-      <input
-        ref={inputRef}
-        type="number"
-        min={0}
-        max={STRUCTURED_PREVIEW_TABLE_WIDTH_MAX}
-        step={STRUCTURED_PREVIEW_TABLE_WIDTH_STEP}
-        value={value > 0 ? value : ''}
-        placeholder={t('codeWorkspace.tablePreviewWidthAuto')}
-        spellCheck={false}
-        onChange={(event) => {
-          const parsed = Number.parseInt(event.target.value, 10)
-          onChange(Number.isFinite(parsed) ? parsed : 0)
-        }}
-        onBlur={(event) => {
-          const parsed = Number.parseInt(event.target.value, 10)
-          onChange(Number.isFinite(parsed) ? parsed : 0)
-        }}
-        className="w-14 bg-transparent text-right text-xs tabular-nums text-[color:var(--color-foreground)] outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-      />
-      <span className="whitespace-nowrap">px</span>
-    </label>
+    <Tooltip content={t('codeWorkspace.tablePreviewWidthHint')}>
+      <label className="preview-lightbox-chip preview-lightbox-width-control text-xs">
+        <span className="whitespace-nowrap text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.tablePreviewWidthLabel')}</span>
+        <input
+          ref={inputRef}
+          type="number"
+          min={0}
+          max={STRUCTURED_PREVIEW_TABLE_WIDTH_MAX}
+          step={STRUCTURED_PREVIEW_TABLE_WIDTH_STEP}
+          value={value > 0 ? value : ''}
+          placeholder={t('codeWorkspace.tablePreviewWidthAuto')}
+          spellCheck={false}
+          onChange={(event) => {
+            const parsed = Number.parseInt(event.target.value, 10)
+            onChange(Number.isFinite(parsed) ? parsed : 0)
+          }}
+          onBlur={(event) => {
+            const parsed = Number.parseInt(event.target.value, 10)
+            onChange(Number.isFinite(parsed) ? parsed : 0)
+          }}
+          className="w-14 cursor-text bg-transparent text-right text-xs tabular-nums text-[color:var(--color-foreground)] outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        />
+        <span className="whitespace-nowrap text-[color:var(--color-muted-foreground)]">px</span>
+      </label>
+    </Tooltip>
   )
 }

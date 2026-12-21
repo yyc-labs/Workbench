@@ -111,6 +111,8 @@ export interface TooltipProps {
   placementMode?: TooltipPlacementMode
   pointerOffset?: TooltipPointerOffset
   interactive?: boolean
+  /** 钉住时不响应鼠标移出收起（如从浮层内打开右键菜单期间），解除后按是否悬停补一次收起判断。 */
+  pinned?: boolean
   delayMs?: number
   hideDelayMs?: number
   maxWidth?: number
@@ -120,10 +122,14 @@ export interface TooltipProps {
   anchorRef?: React.RefObject<HTMLElement | null>
 }
 
-export function Tooltip({ content, children, disabled = false, side = 'top', align = 'center', offset = 8, placementMode = 'anchor', pointerOffset = DEFAULT_POINTER_OFFSET, interactive = true, delayMs = 180, hideDelayMs = 90, maxWidth = 460, className, contentClassName, anchorRef }: TooltipProps) {
+export function Tooltip({ content, children, disabled = false, side = 'top', align = 'center', offset = 8, placementMode = 'anchor', pointerOffset = DEFAULT_POINTER_OFFSET, interactive = true, pinned = false, delayMs = 180, hideDelayMs = 90, maxWidth = 460, className, contentClassName, anchorRef }: TooltipProps) {
   const triggerRef = React.useRef<HTMLSpanElement | null>(null)
   const tooltipRef = React.useRef<HTMLDivElement | null>(null)
   const pointerRef = React.useRef<{ x: number; y: number } | null>(null)
+  const pinnedRef = React.useRef(pinned)
+  pinnedRef.current = pinned
+  const triggerHoveredRef = React.useRef(false)
+  const tooltipHoveredRef = React.useRef(false)
   const showTimerRef = React.useRef<number | null>(null)
   const hideTimerRef = React.useRef<number | null>(null)
   const [open, setOpen] = React.useState(false)
@@ -180,12 +186,24 @@ export function Tooltip({ content, children, disabled = false, side = 'top', ali
   const requestClose = React.useCallback(() => {
     clearShowTimer()
     clearHideTimer()
+    if (pinnedRef.current) return
     hideTimerRef.current = window.setTimeout(() => {
       setOpen(false)
       setPosition(null)
       hideTimerRef.current = null
     }, hideDelayMs)
   }, [clearHideTimer, clearShowTimer, hideDelayMs])
+
+  // 钉住期间清掉挂起的收起计时；解除钉住时若指针已不在触发器/浮层内，补收一次。
+  React.useEffect(() => {
+    if (pinned) {
+      clearHideTimer()
+      return
+    }
+    if (!open) return
+    if (triggerHoveredRef.current || tooltipHoveredRef.current) return
+    requestClose()
+  }, [clearHideTimer, open, pinned, requestClose])
 
   React.useEffect(() => {
     if (enabled) return
@@ -267,8 +285,22 @@ export function Tooltip({ content, children, disabled = false, side = 'top', ali
         maxWidth: `${maxWidth}px`,
         pointerEvents: interactive ? 'auto' : 'none',
       }}
-      onMouseEnter={interactive ? requestOpen : undefined}
-      onMouseLeave={interactive ? requestClose : undefined}
+      onMouseEnter={
+        interactive
+          ? () => {
+              tooltipHoveredRef.current = true
+              requestOpen()
+            }
+          : undefined
+      }
+      onMouseLeave={
+        interactive
+          ? () => {
+              tooltipHoveredRef.current = false
+              requestClose()
+            }
+          : undefined
+      }
     >
       {content}
     </div>
@@ -276,6 +308,7 @@ export function Tooltip({ content, children, disabled = false, side = 'top', ali
 
   const handlePointerEnter = React.useCallback(
     (event: React.PointerEvent<HTMLSpanElement>) => {
+      triggerHoveredRef.current = true
       pointerRef.current = { x: event.clientX, y: event.clientY }
       requestOpen()
     },
@@ -298,8 +331,14 @@ export function Tooltip({ content, children, disabled = false, side = 'top', ali
       className={cn('app-tooltip-trigger', className)}
       data-native-title-tooltip="true"
       aria-describedby={open ? tooltipId : undefined}
-      onMouseEnter={requestOpen}
-      onMouseLeave={requestClose}
+      onMouseEnter={() => {
+        triggerHoveredRef.current = true
+        requestOpen()
+      }}
+      onMouseLeave={() => {
+        triggerHoveredRef.current = false
+        requestClose()
+      }}
       onPointerEnter={handlePointerEnter}
       onPointerMove={(event) => {
         handlePointerMove(event)

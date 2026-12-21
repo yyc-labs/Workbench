@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { toast } from '../components/ui/toast'
+import { useI18n } from '../i18n'
 import { captureScrollableContentToClipboard, STRUCTURED_CAPTURE_BODY_CLASS } from '../lib/scrollableContentCapture'
 
 type CaptureStatus = 'idle' | 'running' | 'success' | 'error'
@@ -26,6 +28,7 @@ async function waitForDeferredMarkdownRender(scope: HTMLElement | null): Promise
 }
 
 export function useScrollableContentCapture() {
+  const { t } = useI18n()
   const targetRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLElement | null>(null)
   const [status, setStatus] = useState<CaptureStatus>('idle')
@@ -65,6 +68,7 @@ export function useScrollableContentCapture() {
         contentElement: contentRef.current,
       })
       setStatus('success')
+      toast.success(t('transcript.copyStructuredPreviewImageCopied'))
       resetTimerRef.current = window.setTimeout(() => {
         setStatus('idle')
         resetTimerRef.current = null
@@ -72,13 +76,14 @@ export function useScrollableContentCapture() {
       return true
     } catch {
       setStatus('error')
+      toast.error(t('transcript.copyStructuredPreviewImageFailed'))
       resetTimerRef.current = window.setTimeout(() => {
         setStatus('idle')
         resetTimerRef.current = null
       }, 2200)
       return false
     }
-  }, [status])
+  }, [status, t])
 
   return {
     capture,

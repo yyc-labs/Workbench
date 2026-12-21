@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, FileX2, Folder, FolderOpen, FolderX } from 'lucide-react'
-import { memo, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { NodeApi, NodeRendererProps, TreeApi } from 'react-arborist'
 import { Tree } from 'react-arborist'
 import type { ProjectFileContentMatch, ProjectFileNode, ProjectFileNodeKind } from '../../../shared/types'
@@ -37,6 +37,19 @@ interface ContentSearchNodeExtras {
   matches: readonly ProjectFileContentMatch[]
 }
 
+/**
+ * 命中行右键菜单的目标（文件 + 行列）。
+ * 菜单打开期间用它钉住对应文件的悬浮卡片，并高亮卡片内被右键的那条命中。
+ * 必须走 context 而非树渲染器 props：arborist 把 renderNode 当组件类型，换引用会整树重挂并丢掉卡片展开态。
+ */
+interface HoverCardContextMenuTarget {
+  relativePath: string
+  lineNumber: number
+  column?: number
+}
+
+const HoverCardContextMenuTargetContext = createContext<HoverCardContextMenuTarget | null>(null)
+
 interface CodeFileTreeProps {
   nodes: ProjectFileNode[]
   activeRelativePath: string | null
@@ -67,7 +80,7 @@ interface CodeFileTreeProps {
   onResolveNodeRunnableScript?: (relativePath: string, nodeKind: ProjectFileNodeKind) => unknown
   onFindNodeFilesByName?: (payload: CodeTreeContextMenuPayload) => void
   /** 命中文件悬浮卡片（全局搜索）：传入后文件行整行挂交互式悬浮卡片，替代 label 的路径 tooltip；第二个参数为文件树统一的右键菜单入口，命中行右键由此走同款菜单。 */
-  fileHoverCard?: (node: ProjectFileNode & ContentSearchNodeExtras, openMatchContextMenu: (payload: CodeTreeContextMenuPayload) => void) => ReactNode
+  fileHoverCard?: (node: ProjectFileNode & ContentSearchNodeExtras, openMatchContextMenu: (payload: CodeTreeContextMenuPayload) => void, contextMenuTarget: { lineNumber: number; column?: number } | null) => ReactNode
   flatFileListMode?: boolean
   /** 扁平搜索模式下查询携带的行区间目标（`path:N` / `path:N-M`），点击结果时透传给 onSelectFile。 */
   flatListLineTarget?: FileSearchLineTarget | null
@@ -304,6 +317,7 @@ function ensureTreeNodeVisibleInViewport(tree: TreeApi<ProjectFileNode>, relativ
 }
 
 function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, activeFileDirty, unsavedHint, flatFileListMode, onRowClick, onOpenFileContextMenu, fileHoverCard, locatedFolderPath, draggableNodes, nodeLookup }: FileTreeNodeRendererProps) {
+  const hoverCardContextMenuTarget = useContext(HoverCardContextMenuTargetContext)
   const data = node.data
   if (isPlaceholderNode(data)) {
     // 占位行不是真实节点：吞掉点击，防止漏到 arborist 行层 handleClick 把占位节点选上。
@@ -418,9 +432,19 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, act
   )
 
   if (fileHoverCard && useHoverCard) {
+    const isHoverCardContextTarget = hoverCardContextMenuTarget?.relativePath === data.relativePath
     return (
       <div ref={dragHandle} style={style} onClick={handleRowAreaClick} onContextMenu={handleRowAreaContextMenu}>
-        <Tooltip content={fileHoverCard(data as ProjectFileNode & ContentSearchNodeExtras, onOpenFileContextMenu)} interactive side="right" align="start" maxWidth={520} className="w-full">
+        <Tooltip
+          content={fileHoverCard(data as ProjectFileNode & ContentSearchNodeExtras, onOpenFileContextMenu, isHoverCardContextTarget ? { lineNumber: hoverCardContextMenuTarget.lineNumber, column: hoverCardContextMenuTarget.column } : null)}
+          interactive
+          pinned={isHoverCardContextTarget}
+          side="right"
+          align="start"
+          maxWidth={520}
+          className="w-full"
+          contentClassName="code-content-search-hover-tooltip"
+        >
           {rowButton}
         </Tooltip>
       </div>
@@ -1169,6 +1193,8 @@ export const CodeFileTree = memo(function CodeFileTree({
     [],
   )
 
+  // 命中行右键菜单打开期间：钉住对应文件的悬浮卡片并高亮被右键的命中行。
+  const hoverCardContextMenuTarget = useMemo<HoverCardContextMenuTarget | null>(() => (contextMenu?.lineNumber != null ? { relativePath: contextMenu.relativePath, lineNumber: contextMenu.lineNumber, column: contextMenu.column } : null), [contextMenu])
   // 行渲染器引用必须稳定（见 getNodeId 上的注释）：直接用内联箭头会每帧重挂所有行。
   // deps 只用稳定值：t() 结果先落入字符串，props 里的回调由调用方保证稳定。
   const unsavedHintText = t('codeWorkspace.unsavedChanges')
@@ -1211,29 +1237,31 @@ export const CodeFileTree = memo(function CodeFileTree({
       {isMeasuring ? (
         <CodeFileTreeSkeleton label={t('codeFileTree.preparingFileTree')} />
       ) : (
-        <Tree<ProjectFileNode>
-          key={flatFileListMode ? 'code-file-tree-flat' : 'code-file-tree-nested'}
-          ref={treeRef}
-          data={nodes}
-          idAccessor={getNodeId}
-          childrenAccessor={treeChildrenAccessor}
-          width={size.width}
-          height={size.height}
-          rowHeight={28}
-          indent={14}
-          overscanCount={10}
-          className="code-tree-virtual-list"
-          dndManager={getSharedDndManager()}
-          initialOpenState={initialOpenState}
-          openByDefault={expandedDirectories === undefined}
-          disableDrag
-          disableDrop
-          disableEdit
-          disableMultiSelection
-          onSelect={handleTreeSelect}
-        >
-          {renderTreeNode}
-        </Tree>
+        <HoverCardContextMenuTargetContext.Provider value={hoverCardContextMenuTarget}>
+          <Tree<ProjectFileNode>
+            key={flatFileListMode ? 'code-file-tree-flat' : 'code-file-tree-nested'}
+            ref={treeRef}
+            data={nodes}
+            idAccessor={getNodeId}
+            childrenAccessor={treeChildrenAccessor}
+            width={size.width}
+            height={size.height}
+            rowHeight={28}
+            indent={14}
+            overscanCount={10}
+            className="code-tree-virtual-list"
+            dndManager={getSharedDndManager()}
+            initialOpenState={initialOpenState}
+            openByDefault={expandedDirectories === undefined}
+            disableDrag
+            disableDrop
+            disableEdit
+            disableMultiSelection
+            onSelect={handleTreeSelect}
+          >
+            {renderTreeNode}
+          </Tree>
+        </HoverCardContextMenuTargetContext.Provider>
       )}
       {contextMenu && contextMenuSnapshot && (
         <CodeTreeContextMenu

@@ -112,6 +112,14 @@ function isFileUrl(url: string): boolean {
   return /^file:\/\//i.test(url.trim())
 }
 
+/** 下载来源放行：http(s) 直链，或由 http(s) 页面创建的 blob: 链接（页面 fetch 后生成 blob 再触发下载，如 ChatGPT 图片导出）。 */
+export function isAllowedDownloadUrl(url: string): boolean {
+  const value = url.trim()
+  if (/^https?:\/\//i.test(value)) return true
+  if (/^blob:/i.test(value)) return /^https?:\/\//i.test(value.slice('blob:'.length))
+  return false
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
@@ -1205,9 +1213,9 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       return
     }
     const record = tab.record
-    // 只放行 http(s) 来源页面；file: 页面与重定向链里出现非 http(s) 的一律拒绝。
+    // 只放行 http(s) 来源页面（含它们创建的 blob: 下载）；file: 页面与重定向链里出现其它协议的一律拒绝。
     const chain = typeof item.getURLChain === 'function' ? item.getURLChain() : [item.getURL()]
-    if (chain.some((url) => !/^https?:\/\//i.test(url))) {
+    if (chain.some((url) => !isAllowedDownloadUrl(url))) {
       event.preventDefault()
       emitDownload(record, { filename: sanitizeDownloadName(item.getFilename()), state: 'denied', reason: 'failed', bytes: 0 })
       return

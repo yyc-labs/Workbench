@@ -59,6 +59,40 @@
   }
 }
 
+/* 结构化预览灯箱：与图片预览同款全屏无卡片外框、顶部悬浮工具栏。 */
+.structured-preview-lightbox {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-background);
+}
+
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  .structured-preview-lightbox {
+    background: color-mix(in srgb, var(--color-background) 94%, transparent);
+    backdrop-filter: blur(20px);
+  }
+}
+
+.structured-preview-lightbox .transcript-preview-zoom-viewport {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* 倍率移到顶部工具栏，内部右下角角标不再显示。 */
+.structured-preview-lightbox .transcript-preview-zoom-badge {
+  display: none;
+}
+
+/* 顶部留出悬浮工具栏的高度，避免长内容顶边被工具栏压住。 */
+.structured-preview-lightbox .transcript-preview-zoom-capture {
+  padding: 64px 24px 24px;
+}
+
 .image-preview-lightbox .transcript-preview-zoom-viewport {
   border: 0;
   border-radius: 0;
@@ -87,20 +121,22 @@
   cursor: grabbing;
 }
 
-.image-preview-lightbox-toolbar {
+.preview-lightbox-toolbar {
   position: absolute;
   top: 16px;
   left: 50%;
   z-index: 4;
   display: flex;
   max-width: calc(100% - 32px);
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   cursor: default;
   transform: translateX(-50%);
 }
 
-.image-preview-lightbox-chip {
+.preview-lightbox-chip {
   display: flex;
   height: 40px;
   align-items: center;
@@ -113,7 +149,7 @@
   color: var(--color-foreground);
 }
 
-.image-preview-lightbox-title {
+.preview-lightbox-title {
   max-width: 300px;
   overflow: hidden;
   font-size: 13px;
@@ -123,7 +159,14 @@
   white-space: nowrap;
 }
 
-.image-preview-lightbox-zoom-value {
+.preview-lightbox-chip-meta {
+  color: var(--color-muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.preview-lightbox-zoom-value {
   min-width: 44px;
   color: var(--color-foreground);
   font-size: 13px;
@@ -132,7 +175,7 @@
   text-align: center;
 }
 
-.image-preview-lightbox-icon-button {
+.preview-lightbox-icon-button {
   display: inline-flex;
   width: 28px;
   height: 28px;
@@ -147,12 +190,12 @@
     background-color 140ms var(--spring);
 }
 
-.image-preview-lightbox-icon-button:hover {
+.preview-lightbox-icon-button:hover {
   background: var(--color-accent);
   color: var(--color-foreground);
 }
 
-.image-preview-lightbox-button {
+.preview-lightbox-button {
   display: inline-flex;
   width: 40px;
   height: 40px;
@@ -166,13 +209,21 @@
   transition: color 140ms var(--spring);
 }
 
-.image-preview-lightbox-button:hover {
+.preview-lightbox-button:hover {
   color: var(--color-foreground);
 }
 
-.image-preview-lightbox-button:disabled {
+.preview-lightbox-button:disabled {
   cursor: not-allowed;
   opacity: 0.6;
+}
+
+.preview-lightbox-button.is-success {
+  color: var(--color-success);
+}
+
+.preview-lightbox-button.is-error {
+  color: var(--color-destructive);
 }
 
 .code-markdown-image-preview-canvas {
@@ -520,8 +571,6 @@ body.structured-capture-active .code-markdown-mermaid-zoom-badge {
 }
 
 .transcript-structured-preview-modal {
-  width: min(1280px, calc(100vw - 40px));
-  height: min(88vh, 980px);
   contain: layout paint style;
   box-shadow: none !important;
 }

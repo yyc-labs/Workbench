@@ -630,25 +630,22 @@ export function CodeWorkspacePanel({
   const contentSearchHistoryIndexRef = useRef(-1)
   const contentSearchHistoryDraftRef = useRef('')
   const contentSearchQueryRef = useRef('')
-  // 程序化回填标记：syncValue effect 会把回填值经 emitQuery 再次上抛，需跳过历史记录，否则翻阅历史会重排历史顺序。
-  const expectedExternalContentSearchQueryRef = useRef<string | null>(null)
   const handleFileSearchQueryChange = useCallback((nextValue: string) => {
     setFileSearchQuery(nextValue)
   }, [])
   const handleContentSearchQueryChange = useCallback((nextValue: string) => {
     contentSearchQueryRef.current = nextValue
-    if (expectedExternalContentSearchQueryRef.current !== null) {
-      if (nextValue === expectedExternalContentSearchQueryRef.current) {
-        expectedExternalContentSearchQueryRef.current = null // 程序化回填，不记录
-      }
-    } else {
-      contentSearchHistoryIndexRef.current = -1
-      contentSearchHistoryDraftRef.current = ''
-      if (nextValue.trim()) {
-        contentSearchHistoryRef.current = recordContentSearchHistory(nextValue)
-      }
-    }
+    contentSearchHistoryIndexRef.current = -1
+    contentSearchHistoryDraftRef.current = ''
     setContentSearchQuery(nextValue)
+  }, [])
+  // 历史只在提交时记录（回车 / 失焦 / 点结果前失焦），输入过程中的中间态不落历史。
+  const commitContentSearchQuery = useCallback((value: string) => {
+    const normalized = value.trim()
+    if (!normalized) return
+    contentSearchHistoryIndexRef.current = -1
+    contentSearchHistoryDraftRef.current = ''
+    contentSearchHistoryRef.current = recordContentSearchHistory(normalized)
   }, [])
   const cycleContentSearchHistory = useCallback((direction: 'older' | 'newer') => {
     if (contentSearchHistoryRef.current.length === 0) {
@@ -664,7 +661,6 @@ export function CodeWorkspacePanel({
     const nextIndex = direction === 'older' ? (currentIndex === -1 ? 0 : Math.min(history.length - 1, currentIndex + 1)) : currentIndex === -1 ? -1 : currentIndex - 1
     contentSearchHistoryIndexRef.current = nextIndex
     const nextQuery = nextIndex === -1 ? contentSearchHistoryDraftRef.current : history[nextIndex]
-    expectedExternalContentSearchQueryRef.current = nextQuery
     setContentSearchQuery(nextQuery) // 经 syncValue={contentSearchQuery} 回填输入框 draft
   }, [])
   const applyContentSearchScopePreset = useCallback((preset: ContentSearchScopePreset) => {
@@ -1224,6 +1220,7 @@ export function CodeWorkspacePanel({
                 onRemoveNodeProjectInclusion={handleRemoveTreeNodeProjectInclusion}
                 onApplyContentSearchScopePreset={applyContentSearchScopePreset}
                 onChangeContentSearchQuery={handleContentSearchQueryChange}
+                onCommitContentSearchQuery={commitContentSearchQuery}
                 onContentSearchHistoryNavigate={cycleContentSearchHistory}
                 onChangeFileSearchQuery={handleFileSearchQueryChange}
                 onCopyTreeNodeName={handleCopyTreeNodeName}

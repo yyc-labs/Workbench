@@ -3,7 +3,15 @@ export const CODE_CONTENT_SEARCH_HISTORY_LIMIT = 20
 
 function sanitizeHistory(value: unknown): string[] {
   if (!Array.isArray(value)) return []
-  return Array.from(new Set(value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map((item) => item.trim()))).slice(0, CODE_CONTENT_SEARCH_HISTORY_LIMIT)
+  const items = value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map((item) => item.trim())
+  // 新记录在前：连续出现且是上一条保留项前缀的旧条目视为输入中间态（z / zo / zoomOut），丢弃。
+  const collapsed: string[] = []
+  for (const item of Array.from(new Set(items))) {
+    const newer = collapsed[collapsed.length - 1]
+    if (newer !== undefined && newer.startsWith(item)) continue
+    collapsed.push(item)
+  }
+  return collapsed.slice(0, CODE_CONTENT_SEARCH_HISTORY_LIMIT)
 }
 
 export function readContentSearchHistory(): string[] {

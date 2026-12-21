@@ -1,7 +1,6 @@
 import { Check, ChevronDown, ChevronUp, Code2, Columns2, Copy, Eye, FileText, RefreshCw, X } from 'lucide-react'
 import { type CSSProperties, createElement, memo, type Ref, type RefObject, useEffect, useRef, useState } from 'react'
 import type { Components } from 'react-markdown'
-import ReactMarkdown from 'react-markdown'
 import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import type { ProjectFileNodeKind, ProjectFilePreviewKind, ProjectFileUnsupportedReason, TranscriptFileReference } from '../../../shared/types'
@@ -9,9 +8,8 @@ import { ContentCaptureButton, getContentCaptureLabel } from '../../components/C
 import { MarkdownPreviewFontSizeControl, useMarkdownPreviewFontSize } from '../../components/MarkdownPreviewFontSizeControl'
 import { MarkdownPreviewSideGapControl, useMarkdownPreviewSideGap } from '../../components/MarkdownPreviewSideGapControl'
 import { ModalShell } from '../../components/ModalShell'
-import { StructuredPreviewTableWidthControl, useStructuredPreviewTableWidth } from '../../components/StructuredPreviewTableWidth'
+import { StructuredPreviewLightbox } from '../../components/StructuredPreviewLightbox'
 import { ToolbarOverflowActions } from '../../components/ToolbarOverflowActions'
-import { ZoomPanViewport } from '../../components/ZoomPanViewport'
 import { useScrollableContentCapture } from '../../hooks/useScrollableContentCapture'
 import { useI18n } from '../../i18n'
 import { markdownPreviewZoom } from '../../lib/markdownPreviewFontSize'
@@ -21,9 +19,6 @@ import { copyTextToClipboard } from './code.clipboard'
 import type { ParsedMarkdownDocument } from './code.frontmatterParser'
 import { buildYycWorkbenchPreviewUrl } from './code.helpers'
 import { formatCodeLanguageLabel } from './code.markdown'
-import { MARKDOWN_BASE_REMARK_PLUGINS } from './code.markdownInlineSvg'
-import { transformMarkdownUrl } from './code.markdownUrls'
-import { MarkdownPreviewVisibilityProvider } from './code.markdownVisibility'
 import type { MarkdownPreviewMode } from './code.workspace.types'
 import { EditorRunToolbar } from './EditorRunToolbar'
 import { MarkdownPreviewSurface } from './MarkdownPreviewSurface'
@@ -52,21 +47,6 @@ type MarkdownCodePreviewState = {
   codeText: string
   language: string
 }
-
-// Blocks render lazily against the zoom viewport (root=viewport); 「复制为图片」
-// force-materializes every block before capturing (useScrollableContentCapture
-// + the structured-capture-active gate in code.markdownVisibility).
-const StructuredPreviewMarkdown = memo(function StructuredPreviewMarkdown({ contentRef, markdown, components, viewportRootRef }: { contentRef?: Ref<HTMLElement>; markdown: string; components: Components; viewportRootRef: RefObject<HTMLDivElement | null> }) {
-  return (
-    <MarkdownPreviewVisibilityProvider rootRef={viewportRootRef}>
-      <article ref={contentRef} className="code-markdown-content code-markdown-content--modal transcript-markdown-content px-5 py-8">
-        <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={components} urlTransform={transformMarkdownUrl}>
-          {markdown}
-        </ReactMarkdown>
-      </article>
-    </MarkdownPreviewVisibilityProvider>
-  )
-})
 
 function formatStructuredBlockKind(kind: MarkdownStructuredPreviewState['kind']): string {
   switch (kind) {
@@ -227,9 +207,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   const { t } = useI18n()
   const structuredPreviewCapture = useScrollableContentCapture()
   const codePreviewCapture = useScrollableContentCapture()
-  const structuredPreviewViewportRef = useRef<HTMLDivElement | null>(null)
   const markdownToolbarRef = useRef<HTMLDivElement | null>(null)
-  const [structuredPreviewTableWidth, setStructuredPreviewTableWidth] = useStructuredPreviewTableWidth()
   const [markdownPreviewFontSize, setMarkdownPreviewFontSize] = useMarkdownPreviewFontSize()
   const [markdownPreviewSideGap, setMarkdownPreviewSideGap] = useMarkdownPreviewSideGap()
   const [markdownCopyStatus, setMarkdownCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle')
@@ -526,47 +504,19 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
         )}
       </div>
 
-      <ModalShell
+      <StructuredPreviewLightbox
         open={Boolean(structuredPreview)}
         onClose={closeStructuredPreview}
-        widthClassName="max-w-[min(1280px,calc(100vw-40px))]"
         baseZIndex={1180}
+        title={structuredPreview ? formatStructuredBlockKind(structuredPreview.kind) : t('codeWorkspace.structuredPreviewTitle')}
+        lineRangeLabel={structuredPreview ? t('transcript.lineRange', { start: structuredPreview.startLine, end: structuredPreview.endLine }) : null}
+        hint={t('transcript.structuredPreviewHint')}
         ariaLabel={t('codeWorkspace.structuredPreviewAria')}
-        overlayClassName="backdrop-blur-0 bg-black/18"
-        panelClassName="transcript-structured-preview-modal p-4 sm:p-5"
-      >
-        <div className={`relative flex h-full min-h-0 flex-col${structuredPreviewTableWidth > 0 ? ' has-structured-preview-table-limit' : ''}`} style={{ '--structured-preview-table-max-width': structuredPreviewTableWidth > 0 ? `${structuredPreviewTableWidth}px` : 'none' } as CSSProperties}>
-          <div className="mb-4 flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <p className="section-label mb-1">{t('codeWorkspace.markdown')}</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="text-sm font-semibold text-[color:var(--color-foreground)]">{structuredPreview ? formatStructuredBlockKind(structuredPreview.kind) : t('codeWorkspace.structuredPreviewTitle')}</p>
-                {structuredPreview && <span className="rounded-full border border-[color:var(--color-border)] px-2.5 py-0.5 text-[11px] text-[color:var(--color-muted-foreground)]">{t('transcript.lineRange', { start: structuredPreview.startLine, end: structuredPreview.endLine })}</span>}
-              </div>
-              <p className="mt-1 text-[11px] text-[color:var(--color-muted-foreground)]">{t('transcript.structuredPreviewHint')}</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <StructuredPreviewTableWidthControl value={structuredPreviewTableWidth} onChange={setStructuredPreviewTableWidth} />
-              <ContentCaptureButton
-                label={structuredPreviewCaptureLabel}
-                status={structuredPreviewCapture.status}
-                onCapture={() => {
-                  void structuredPreviewCapture.capture()
-                }}
-              />
-              <button type="button" className="flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={closeStructuredPreview} title={t('common.close')}>
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          <ZoomPanViewport captureTargetRef={structuredPreviewCapture.targetRef} viewportElementRef={structuredPreviewViewportRef} resetKey={structuredPreview?.markdown ?? ''}>
-            <div data-capture-surface="structured-preview" className="transcript-preview-zoom-capture">
-              <StructuredPreviewMarkdown contentRef={structuredPreviewCapture.contentRef} markdown={structuredPreview?.markdown ?? ''} components={structuredPreviewComponents} viewportRootRef={structuredPreviewViewportRef} />
-            </div>
-          </ZoomPanViewport>
-        </div>
-      </ModalShell>
+        markdown={structuredPreview?.markdown ?? ''}
+        components={structuredPreviewComponents}
+        capture={structuredPreviewCapture}
+        captureLabel={structuredPreviewCaptureLabel}
+      />
 
       <ModalShell open={Boolean(codePreview)} onClose={closeCodePreview} widthClassName="max-w-[min(1280px,calc(100vw-40px))]" baseZIndex={1180} ariaLabel={t('codeMarkdown.previewAria')} overlayClassName="backdrop-blur-0 bg-black/18" panelClassName="code-markdown-code-preview-modal p-4 sm:p-5">
         <div className="relative flex max-h-[min(88vh,980px)] min-h-0 flex-col">

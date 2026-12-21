@@ -348,7 +348,7 @@ function RouteHistoryRecorder() {
     // StrictMode 会把 effect 跑两遍，一次 location 变更也只能折叠一次，否则 push 会凭空多出一格。
     if (lastKeyRef.current === location.key) return
     lastKeyRef.current = location.key
-    recordRoute(location.pathname, navigationType === 'POP' ? 'pop' : navigationType === 'REPLACE' ? 'replace' : 'push')
+    recordRoute(location.pathname, navigationType === 'POP' ? 'pop' : navigationType === 'REPLACE' ? 'replace' : 'push', location.key)
   }, [location.key, location.pathname, navigationType, recordRoute])
 
   return null

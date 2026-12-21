@@ -58,6 +58,8 @@ type CodeWorkspaceSidebarProps = {
   onRemoveNodeProjectInclusion?: (relativePath: string, nodeName: string) => void | Promise<void>
   onApplyContentSearchScopePreset: (preset: ContentSearchScopePreset) => void
   onChangeContentSearchQuery: (nextValue: string) => void
+  /** 提交搜索（回车 / 失焦）时记录历史，避免输入中间态进入历史。 */
+  onCommitContentSearchQuery?: (value: string) => void
   onContentSearchHistoryNavigate?: (direction: 'older' | 'newer') => void
   onChangeFileSearchQuery: (nextValue: string) => void
   onCopyTreeNodeName: (nodeName: string, nodeKind: ProjectFileNodeKind) => void | Promise<void>
@@ -151,6 +153,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
   onRemoveNodeProjectInclusion,
   onApplyContentSearchScopePreset,
   onChangeContentSearchQuery,
+  onCommitContentSearchQuery,
   onContentSearchHistoryNavigate,
   onChangeFileSearchQuery,
   onCopyTreeNodeName,
@@ -376,6 +379,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
             inputClassName="code-search-input code-search-input--hero"
             debounceMs={FILE_SEARCH_DEBOUNCE_MS}
             onQueryChange={onChangeContentSearchQuery}
+            onCommit={onCommitContentSearchQuery}
             onHistoryNavigate={onContentSearchHistoryNavigate}
             syncValue={contentSearchQuery}
           />
@@ -484,7 +488,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
           onCopySelectedNames={onCopySelectedNames}
           onCopySelectedFiles={onCopySelectedFiles}
           onCopySelectedZipToClipboard={onCopySelectedZipToClipboard}
-          fileHoverCard={(node, openMatchContextMenu) => <ContentSearchHoverCard node={node} activeLocation={activeContentSearchLocation} onOpenMatch={onOpenContentSearchResult} onMatchContextMenu={openMatchContextMenu} />}
+          fileHoverCard={(node, openMatchContextMenu, contextMenuTarget) => <ContentSearchHoverCard node={node} activeLocation={activeContentSearchLocation} contextMenuTarget={contextMenuTarget} onOpenMatch={onOpenContentSearchResult} onMatchContextMenu={openMatchContextMenu} />}
         />
       )}
     </aside>

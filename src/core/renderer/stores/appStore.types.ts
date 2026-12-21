@@ -743,5 +743,5 @@ export interface AppState {
   /** 路由历史栈（组合手势多步跳转预览的唯一权威，见 lib/routeHistoryStack）。 */
   routeHistory: RouteHistoryStack
   /** 按路由器的 push / replace / POP 折叠一次 location 变更到历史栈。 */
-  recordRoute: (pathname: string, kind: RouteNavigationKind) => void
+  recordRoute: (pathname: string, kind: RouteNavigationKind, key: string) => void
 }

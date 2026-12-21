@@ -263,7 +263,8 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
   }
 
   function isOpen(): boolean {
-    return Boolean(cardWindow && !cardWindow.isDestroyed() && cardWindow.isVisible())
+    // Windows 上最小化窗口 isVisible() 为 false：仍算开着（视图还在卡片窗名下）。
+    return Boolean(cardWindow && !cardWindow.isDestroyed() && (cardWindow.isVisible() || cardWindow.isMinimized()))
   }
 
   /** 按内容尺寸把窗口摆到当前显示器：保持大致居中，并保证整窗在屏幕内。 */
@@ -331,7 +332,9 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     }
     revealed = false
     const win = cardWindow
-    if (!win || win.isDestroyed() || !win.isVisible()) return
+    // Windows 上最小化窗口的 isVisible() 为 false：它仍是开着的（任务栏里还在），
+    // 从任务栏缩略图点叉关闭最小化的卡片必须照常收起，不能误判成已隐藏直接跳过。
+    if (!win || win.isDestroyed() || (!win.isVisible() && !win.isMinimized())) return
     // 收起前先退出系统全屏：下次唤起应回到用户调好的卡片大小，而不是又铺满整屏。
     // 退出全屏会把 bounds 恢复成进入前的矩形，所以要在 setFullScreen 之后再读。
     if (win.isFullScreen()) win.setFullScreen(false)
@@ -378,7 +381,8 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
 
   function toggle(): void {
     const win = cardWindow
-    // 最小化后 isVisible() 可能仍是 true：快捷键要先还原并抬前，不能当成「再点一次收起」。
+    // 最小化后 isVisible() 不可靠（Windows 上为 false），先按 isMinimized 判断：
+    // 快捷键要先还原并抬前，不能当成「再点一次收起」。
     if (win && !win.isDestroyed() && win.isMinimized()) {
       bringToFront(win)
       return

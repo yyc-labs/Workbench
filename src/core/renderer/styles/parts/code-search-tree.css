@@ -509,6 +509,11 @@
 }
 
 /* 悬浮命中卡片：挂在 Tooltip portal 上，覆盖 .app-tooltip-content 的内边距、空白处理与透明度。 */
+.app-tooltip-content.code-content-search-hover-tooltip {
+  /* 让位给右键菜单：ContextCascader 的 overlay 9999 / 面板 10000 需压在命中卡片之上。 */
+  z-index: 9998;
+}
+
 .code-content-search-hover-card {
   padding: 0;
   white-space: normal;
@@ -589,6 +594,12 @@
 
 .code-content-search-hover-match.is-active {
   background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+}
+
+/* 右键菜单存续期间标出被右键的命中行：指针已移到菜单上，靠底色+细描边保持指向。 */
+.code-content-search-hover-match.is-context-target {
+  background: color-mix(in srgb, var(--color-primary) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 38%, transparent);
 }
 
 .code-content-search-hover-position {

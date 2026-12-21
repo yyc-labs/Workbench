@@ -3,6 +3,22 @@ body.structured-capture-active .transcript-structured-preview-modal * {
   scroll-behavior: auto !important;
 }
 
+/* 截图期间隐藏真实鼠标指针，并阻断内容命中测试，避免悬停态/提示混进截图。 */
+body.structured-capture-active,
+body.structured-capture-active * {
+  cursor: none !important;
+}
+
+body.structured-capture-active .transcript-preview-zoom-viewport,
+body.structured-capture-active .transcript-preview-zoom-viewport * {
+  pointer-events: none !important;
+}
+
+body.structured-capture-active .app-tooltip-content,
+body.structured-capture-active .toast-viewport {
+  display: none !important;
+}
+
 body.structured-capture-active .transcript-structured-preview-modal {
   background: var(--color-popover-solid) !important;
 }
@@ -13,12 +29,18 @@ body.structured-capture-active .transcript-structured-preview-modal [data-captur
   box-shadow: none !important;
 }
 
+body.structured-capture-active .transcript-structured-preview-modal .preview-lightbox-toolbar {
+  display: none !important;
+}
+
 /* Capture the source DOM at 1:1. Capturing the GPU-scaled preview would
  * rasterize an already enlarged layer and produces a soft PNG. */
 body.structured-capture-active .transcript-structured-preview-modal .transcript-preview-zoom-viewport {
   /* Keep this as the scrolling viewport while stitching. `overflow: visible`
    * makes scrollTop/scrollLeft stop moving the rendered content, so every
    * capture tile repeats the first viewport instead of covering the SVG. */
+  display: flex;
+  flex-direction: column;
   overflow: auto !important;
   scrollbar-width: none;
   cursor: default !important;
@@ -28,6 +50,8 @@ body.structured-capture-active .transcript-structured-preview-modal .transcript-
   display: none;
 }
 
+/* 截图态保持内容在视口内居中（auto margin 有剩余空间时居中、溢出时归零
+ * 仍可正常滚动），避免全屏化后重置 transform 让内容突然贴到左上角。 */
 body.structured-capture-active .transcript-structured-preview-modal .transcript-preview-zoom-canvas {
   contain: none !important;
   transform: none !important;
@@ -36,6 +60,12 @@ body.structured-capture-active .transcript-structured-preview-modal .transcript-
   zoom: 1 !important;
   will-change: auto !important;
   align-items: start !important;
+  flex: none;
+  margin: auto;
+}
+
+body.structured-capture-active .transcript-structured-preview-modal .transcript-preview-zoom-capture {
+  padding: 24px !important;
 }
 
 body.structured-capture-active .transcript-structured-preview-modal .transcript-markdown-content.code-markdown-content--modal {

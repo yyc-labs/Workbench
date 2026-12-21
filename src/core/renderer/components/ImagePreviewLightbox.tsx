@@ -6,6 +6,7 @@ import { isSvgImageSrc, pinSvgImageIntrinsicSize } from '../lib/svgImageIntrinsi
 import { decodeSvgSourceTextFromDataUrl, rasterizeSvgToPngBase64 } from '../lib/svgRaster'
 import { getContentCaptureLabel } from './ContentCaptureButton'
 import { ModalShell } from './ModalShell'
+import { toast } from './ui/toast'
 import { Tooltip } from './ui/tooltip'
 import { ZoomPanViewport, type ZoomPanViewportController } from './ZoomPanViewport'
 
@@ -51,6 +52,11 @@ export function ImagePreviewLightbox({ open, onClose, src, title, baseZIndex = 1
       const pngBase64 = await rasterizeSvgToPngBase64(src, decodeSvgSourceTextFromDataUrl(src))
       const copied = await window.electronAPI.writeClipboardImagePngBase64(pngBase64)
       setSvgCopyStatus(copied ? 'success' : 'error')
+      if (copied) {
+        toast.success(t('transcript.copyStructuredPreviewImageCopied'))
+      } else {
+        toast.error(t('transcript.copyStructuredPreviewImageFailed'))
+      }
     } catch {
       // 跨源 svg 栅格化会污染 canvas，退回截屏拷贝路径。
       const captured = await capture.capture()
@@ -96,31 +102,31 @@ export function ImagePreviewLightbox({ open, onClose, src, title, baseZIndex = 1
           gestureRef.current = null
         }}
       >
-        <div className="image-preview-lightbox-toolbar" data-image-lightbox-ui>
-          <div className="image-preview-lightbox-chip">
+        <div className="preview-lightbox-toolbar" data-image-lightbox-ui>
+          <div className="preview-lightbox-chip">
             <ImageIcon className="h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden />
-            <span className="image-preview-lightbox-title">{title}</span>
+            <span className="preview-lightbox-title">{title}</span>
           </div>
-          <div className="image-preview-lightbox-chip">
+          <div className="preview-lightbox-chip">
             <Tooltip content={t('codeMarkdown.zoomOut')}>
-              <button type="button" className="image-preview-lightbox-icon-button" onClick={() => controllerRef.current?.zoomBy(1 / ZOOM_STEP)} aria-label={t('codeMarkdown.zoomOut')}>
+              <button type="button" className="preview-lightbox-icon-button" onClick={() => controllerRef.current?.zoomBy(1 / ZOOM_STEP)} aria-label={t('codeMarkdown.zoomOut')}>
                 <Minus className="h-4 w-4" />
               </button>
             </Tooltip>
-            <span className="image-preview-lightbox-zoom-value">{zoomPercent ?? 100}%</span>
+            <span className="preview-lightbox-zoom-value">{zoomPercent ?? 100}%</span>
             <Tooltip content={t('codeMarkdown.zoomIn')}>
-              <button type="button" className="image-preview-lightbox-icon-button" onClick={() => controllerRef.current?.zoomBy(ZOOM_STEP)} aria-label={t('codeMarkdown.zoomIn')}>
+              <button type="button" className="preview-lightbox-icon-button" onClick={() => controllerRef.current?.zoomBy(ZOOM_STEP)} aria-label={t('codeMarkdown.zoomIn')}>
                 <Plus className="h-4 w-4" />
               </button>
             </Tooltip>
           </div>
           <Tooltip content={copyLabel}>
-            <button type="button" className="image-preview-lightbox-button" onClick={handleCopy} disabled={copyStatus === 'running'} aria-label={copyLabel}>
+            <button type="button" className="preview-lightbox-button" onClick={handleCopy} disabled={copyStatus === 'running'} aria-label={copyLabel}>
               {copyStatus === 'running' ? <RefreshCw className="h-4 w-4 animate-spin" /> : copyStatus === 'success' ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
             </button>
           </Tooltip>
           <Tooltip content={t('common.close')}>
-            <button type="button" className="image-preview-lightbox-button" onClick={onClose} aria-label={t('common.close')}>
+            <button type="button" className="preview-lightbox-button" onClick={onClose} aria-label={t('common.close')}>
               <X className="h-4 w-4" />
             </button>
           </Tooltip>

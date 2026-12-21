@@ -9,17 +9,17 @@ import type { AppState } from './appStore.types'
  */
 export type NavigationSlice = {
   routeHistory: RouteHistoryStack
-  /** 折叠一次 location 变更；kind 必须来自 useNavigationType()，否则位移会与路由器错位。 */
-  recordRoute: (pathname: string, kind: RouteNavigationKind) => void
+  /** 折叠一次 location 变更；kind 与 key 必须来自同一份 location，否则位移会与路由器错位。 */
+  recordRoute: (pathname: string, kind: RouteNavigationKind, key: string) => void
 }
 
-export const EMPTY_ROUTE_HISTORY: RouteHistoryStack = { entries: [], index: 0 }
+export const EMPTY_ROUTE_HISTORY: RouteHistoryStack = { entries: [], keys: [], index: 0 }
 
 export const createNavigationSlice: StateCreator<AppState, [], [], NavigationSlice> = (set) => ({
   routeHistory: EMPTY_ROUTE_HISTORY,
-  recordRoute: (pathname, kind) =>
+  recordRoute: (pathname, kind, key) =>
     set((state) => {
-      const next = reduceRouteHistory(state.routeHistory, pathname, kind)
+      const next = reduceRouteHistory(state.routeHistory, pathname, kind, key)
       return next === state.routeHistory ? state : { routeHistory: next }
     }),
 })
