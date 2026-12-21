@@ -1,4 +1,4 @@
-import { Archive, ClipboardCopy, Copy, FileSearch, FileText, FolderCheck, FolderMinus, FolderOpen, FolderSearch, Play, Search, SquareTerminal, TerminalSquare, Undo2 } from 'lucide-react'
+import { Archive, ClipboardCopy, Copy, FileSearch, FileText, FolderCheck, FolderMinus, FolderOpen, FolderSearch, Layers, Play, Search, SquareTerminal, TerminalSquare, Undo2 } from 'lucide-react'
 import { type ComponentType, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { ProjectFileNodeKind } from '../../../shared/types'
 import { ContextCascader, type ContextCascaderSection } from '../../components/ui/ContextCascader'
@@ -85,6 +85,10 @@ interface CodeTreeContextMenuProps {
   onCopySelectedFiles?: ContextMenuAction
   /** 17：批量复制所选项 zip 到剪贴板（混合打包；仅 Windows 宿主渲染；zipName 来自二级命名面板，留空走主进程默认名）。 */
   onCopySelectedZipToClipboard?: (zipName?: string) => void | Promise<void>
+  /** 工作集：把当前右键选区另存为命名工作集；提供时批量与单选菜单均渲染「存为工作集」入口。 */
+  onSaveAsWorkingSet?: (name: string, selectedItems: readonly SelectedTreeItem[]) => void
+  /** 工作集：批量命名面板的预填默认名。 */
+  workingSetDefaultName?: string
   /** 17：批量 zip 默认文件名（{项目名}-selected.zip），二级命名面板的预填值。 */
   zipDefaultName?: string
   /** 转录目录（.yworkbench/transcripts）显示模式切换：仅该目录右键传入时渲染。 */
@@ -139,6 +143,49 @@ function ZipNamePanel({ defaultName, onConfirm, onClose }: { defaultName: string
   )
 }
 
+/**
+ * 「存为工作集」的二级命名面板：与 ZipNamePanel 同构。挂载即聚焦并全选预填名；
+ * 回车确认（空名不确认），Escape / 外部点击由 ContextCascader 负责取消。
+ */
+function WorkingSetNamePanel({ defaultName, onConfirm, onClose }: { defaultName: string; onConfirm: (name: string) => void; onClose: () => void }) {
+  const { t } = useI18n()
+  const [draft, setDraft] = useState(defaultName)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const input = inputRef.current
+    if (!input) return
+    input.focus()
+    input.select()
+  }, [])
+
+  return (
+    <div className="flex w-full flex-col gap-2 p-2">
+      <span className="px-1 text-[11px] font-medium text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.workingSetNamePrompt')}</span>
+      <Input
+        ref={inputRef}
+        type="text"
+        value={draft}
+        textSize="xs"
+        spellCheck={false}
+        autoComplete="off"
+        aria-label={t('codeWorkspace.workingSetNamePrompt')}
+        className="h-8 rounded-[10px] px-2.5"
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          const name = draft.trim()
+          if (!name) return
+          onConfirm(name)
+          onClose()
+        }}
+      />
+      <span className="px-1 text-[10px] text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.workingSetNameHint')}</span>
+    </div>
+  )
+}
+
 // 菜单渲染依赖 ContextCascader 的关闭语义（Escape / 外部 pointerdown / 滚动捕获），组件本身不再手写关闭 effect。
 export function CodeTreeContextMenu({
   x,
@@ -176,6 +223,8 @@ export function CodeTreeContextMenu({
   onCopySelectedNames,
   onCopySelectedFiles,
   onCopySelectedZipToClipboard,
+  onSaveAsWorkingSet,
+  workingSetDefaultName = '',
   zipDefaultName = '',
   transcriptDisplayToggle,
   onClose,
@@ -203,6 +252,14 @@ export function CodeTreeContextMenu({
         label: t('codeFileTree.copySelectedZipToClipboard'),
         icon: actionIcon(ClipboardCopy, 'muted'),
         panel: <ZipNamePanel defaultName={zipDefaultName} onConfirm={(name) => void onCopySelectedZipToClipboard(name)} onClose={onClose} />,
+      })
+    }
+    if (onSaveAsWorkingSet) {
+      batchCopyItems.push({
+        id: 'save-as-working-set',
+        label: t('codeWorkspace.workingSetSaveAs'),
+        icon: actionIcon(Layers, 'muted'),
+        panel: <WorkingSetNamePanel defaultName={workingSetDefaultName || t('codeWorkspace.workingSetDefaultName', { count })} onConfirm={(name) => onSaveAsWorkingSet(name, selectedItems)} onClose={onClose} />,
       })
     }
     const batchSections: ContextCascaderSection[] = [{ id: 'copy-selected', label: t('codeFileTree.sectionCopy'), items: batchCopyItems }]
@@ -330,6 +387,22 @@ export function CodeTreeContextMenu({
       items: [
         { id: 'run-in-system-terminal', label: t('codeFileTree.runInSystemTerminal'), icon: actionIcon(Play, 'muted'), onSelect: onRunScriptInSystemTerminal },
         { id: 'run-in-embedded-terminal', label: t('codeFileTree.runInEmbeddedTerminal'), icon: actionIcon(TerminalSquare, 'muted'), onSelect: onRunScriptInEmbeddedTerminal },
+      ],
+    })
+  }
+
+  if (onSaveAsWorkingSet) {
+    const singleItem: SelectedTreeItem = { id: relativePath, relativePath, name: nodeName, kind: nodeKind === 'file' ? 'file' : 'directory' }
+    sections.push({
+      id: 'working-set',
+      label: t('codeWorkspace.workingSetsTitle'),
+      items: [
+        {
+          id: 'save-as-working-set',
+          label: t('codeWorkspace.workingSetSaveAs'),
+          icon: actionIcon(Layers, 'muted'),
+          panel: <WorkingSetNamePanel defaultName={nodeName || t('codeWorkspace.workingSetDefaultName', { count: 1 })} onConfirm={(name) => onSaveAsWorkingSet(name, [singleItem])} onClose={onClose} />,
+        },
       ],
     })
   }

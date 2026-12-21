@@ -1,6 +1,7 @@
 import { Maximize2, RefreshCw, X } from 'lucide-react'
 import { memo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Layers } from 'lucide-react'
 import type { ProjectFileNodeKind } from '../../../shared/types'
 import { useI18n } from '../../i18n'
 import { CodeFileTree } from './CodeFileTree'
@@ -8,6 +9,8 @@ import { CodeFileTreeSkeleton } from './CodeFileTreeSkeleton'
 import type { CodeTreeContextMenuPayload } from './CodeTreeContextMenu'
 import type { CodeTreeContextMenuSnapshot } from './code.treeSelection'
 import type { FileSearchLineTarget, FileTreeState } from './code.types'
+import type { WorkingSet } from './code.workingSets.model'
+import { WorkingSetQuickCard } from './WorkingSetQuickCard'
 
 const CARD_WIDTH = 320
 const CARD_MAX_HEIGHT = 520
@@ -24,6 +27,12 @@ type CodeFileTreeCardProps = {
   /** 当前活动文件存在未保存修改（行尾圆点提示）。 */
   activeFileDirty?: boolean
   expandedDirectories: Set<string>
+  /** 工作集显示范围（空 = 显示全部）；与侧栏文件树共享同一棵树、同一套展开状态。 */
+  scopeEntries?: readonly string[]
+  workingSets: WorkingSet[]
+  activeWorkingSetId: string | null
+  onToggleWorkingSet: (id: string) => void
+  onManageWorkingSets: () => void
   projectPath: string
   selectionScopeKey: string
   tree: FileTreeState
@@ -103,6 +112,11 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
   activeRelativePath,
   activeFileDirty = false,
   expandedDirectories,
+  scopeEntries,
+  workingSets,
+  activeWorkingSetId,
+  onToggleWorkingSet,
+  onManageWorkingSets,
   projectPath,
   selectionScopeKey,
   tree,
@@ -173,6 +187,8 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
       // 触发按钮自己负责 toggle 关闭，不能被外部点击先关一次。
       if (anchorElement.contains(target)) return
       if (target instanceof Element && target.closest('[data-context-cascader-overlay]')) return
+      // 工作集快捷卡与右键菜单都是 portal 到 body 的浮层：点它们不应关闭整个文件树卡片。
+      if (target instanceof Element && target.closest('[data-app-route-card-extension]')) return
       onClose()
     }
     // 延迟挂载：打开卡片的那次 pointerdown 尚未结束，避免「打开即关」。
@@ -201,6 +217,11 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
       <div className="flex min-h-8 items-center justify-between gap-2 pb-1 pl-3 pr-1.5">
         <span className="min-w-0 truncate text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.fileTreeCardTitle')}</span>
         <div className="flex shrink-0 items-center gap-0.5">
+          <WorkingSetQuickCard sets={workingSets} activeId={activeWorkingSetId} onActivate={onToggleWorkingSet} onManage={onManageWorkingSets}>
+            <CardActionButton label={t('codeWorkspace.workingSetsTitle')} onClick={() => undefined}>
+              <Layers className={`h-3.5 w-3.5${activeWorkingSetId ? ' text-primary' : ''}`} />
+            </CardActionButton>
+          </WorkingSetQuickCard>
           <CardActionButton label={t('codeWorkspace.reloadFileTree')} onClick={onReloadTree} disabled={isRefreshing}>
             <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
           </CardActionButton>
@@ -233,6 +254,7 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
         ) : (
           <CodeFileTree
             nodes={tree.nodes}
+            scopeEntries={scopeEntries}
             draggableNodes
             activeRelativePath={activeRelativePath}
             activeFileDirty={activeFileDirty}

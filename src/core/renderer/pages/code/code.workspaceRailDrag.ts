@@ -6,7 +6,7 @@ export const WORKSPACE_DRAG_ACTIVATION_THRESHOLD = 5
 export const WORKSPACE_DRAG_HINT_DELAY_MS = 500
 
 export type WorkspaceDropOverlayState = {
-  mode: 'panel' | 'empty'
+  mode: 'panel' | 'empty' | 'workingSet'
   rect: DropRectLike
   zone: WorkspaceDropZone | null
   /** 当前目标是否允许放置（容量守卫；空态还要求指针在落点区内）。 */
@@ -29,10 +29,18 @@ export type RailDropZone = {
   placement: 'root' | 'append'
 }
 
-export type WorkspaceExternalDropTarget = { kind: 'panel'; panelId: string; zone: WorkspaceDropZone } | { kind: 'root' } | { kind: 'append' }
+export type WorkspaceExternalDropTarget = { kind: 'panel'; panelId: string; zone: WorkspaceDropZone } | { kind: 'root' } | { kind: 'append' } | { kind: 'workingSet' }
 
 export function rectFromDomRect(rect: DOMRect | { left: number; top: number; width: number; height: number }): DropRectLike {
   return { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+}
+
+/** 左侧文件树面板整体作为「保存为工作集」落点，拖拽经过时显示占位卡片。 */
+export function getWorkingSetDropZoneRect(): DropRectLike | null {
+  if (typeof document === 'undefined') return null
+  const zone = document.querySelector<HTMLElement>('[data-working-set-drop-zone]')
+  if (!zone || zone.closest('[data-workspace-hidden="true"]')) return null
+  return rectFromDomRect(zone.getBoundingClientRect())
 }
 
 export function pointInRect(clientX: number, clientY: number, rect: DropRectLike): boolean {
@@ -60,10 +68,12 @@ export function computeWorkspaceDropTarget(clientX: number, clientY: number, exc
   return null
 }
 
-export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, targetPanelId: string, zone: WorkspaceDropZone) => void) {
+export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, targetPanelId: string, zone: WorkspaceDropZone) => void, onExternalDrop?: (clientX: number, clientY: number) => void) {
   const onMoveRef = useRef(onMove)
   onMoveRef.current = onMove
-  const [drag, setDrag] = useState<{ sourcePanelId: string; target: WorkspacePanelDropTarget | null; hintVisible: boolean } | null>(null)
+  const onExternalDropRef = useRef(onExternalDrop)
+  onExternalDropRef.current = onExternalDrop
+  const [drag, setDrag] = useState<{ sourcePanelId: string; target: WorkspacePanelDropTarget | null; workingSetRect: DropRectLike | null; hintVisible: boolean } | null>(null)
   const cleanupRef = useRef<(() => void) | null>(null)
 
   useEffect(
@@ -83,9 +93,12 @@ export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, tar
     const previousUserSelect = document.body.style.userSelect
     let active = false
     let target: WorkspacePanelDropTarget | null = null
+    let workingSetActive = false
     let hintTimer = 0
+    let lastX = startX
+    let lastY = startY
 
-    const finish = (cancelled: boolean) => {
+    const finish = (cancelled: boolean, dropX = lastX, dropY = lastY) => {
       window.removeEventListener('pointermove', handleMove)
       window.removeEventListener('pointerup', handleUp)
       window.removeEventListener('pointercancel', handleCancel)
@@ -96,7 +109,12 @@ export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, tar
       document.body.style.userSelect = previousUserSelect
       cleanupRef.current = null
       setDrag(null)
-      if (!cancelled && active && target && target.zone && target.allowed) {
+      if (cancelled || !active) return
+      if (workingSetActive && onExternalDropRef.current) {
+        onExternalDropRef.current(dropX, dropY)
+        return
+      }
+      if (target?.zone && target.allowed) {
         onMoveRef.current(sourcePanelId, target.panelId, target.zone)
       }
     }
@@ -107,16 +125,21 @@ export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, tar
         active = true
         document.body.style.cursor = 'grabbing'
         document.body.style.userSelect = 'none'
-        setDrag({ sourcePanelId, target: null, hintVisible: false })
+        setDrag({ sourcePanelId, target: null, workingSetRect: null, hintVisible: false })
         hintTimer = window.setTimeout(() => {
           setDrag((previous) => (previous && previous.sourcePanelId === sourcePanelId ? { ...previous, hintVisible: true } : previous))
         }, WORKSPACE_DRAG_HINT_DELAY_MS)
       }
-      const nextTarget = computeWorkspaceDropTarget(moveEvent.clientX, moveEvent.clientY, sourcePanelId)
+      lastX = moveEvent.clientX
+      lastY = moveEvent.clientY
+      const workingSetRect = getWorkingSetDropZoneRect()
+      const nextWorkingSetActive = Boolean(workingSetRect && pointInRect(moveEvent.clientX, moveEvent.clientY, workingSetRect))
+      workingSetActive = nextWorkingSetActive
+      const nextTarget = nextWorkingSetActive ? null : computeWorkspaceDropTarget(moveEvent.clientX, moveEvent.clientY, sourcePanelId)
       target = nextTarget
-      setDrag((previous) => (previous ? { ...previous, target: nextTarget } : previous))
+      setDrag((previous) => (previous ? { ...previous, target: nextTarget, workingSetRect: nextWorkingSetActive ? workingSetRect : null } : previous))
     }
-    const handleUp = () => finish(false)
+    const handleUp = (upEvent: PointerEvent) => finish(false, upEvent.clientX, upEvent.clientY)
     const handleCancel = () => finish(true)
     const handleKey = (keyEvent: KeyboardEvent) => {
       if (keyEvent.key !== 'Escape') return
@@ -133,7 +156,18 @@ export function useWorkspacePanelPointerDrag(onMove: (sourcePanelId: string, tar
   }, [])
 
   const overlayState = useMemo<WorkspaceDropOverlayState | null>(() => {
-    if (!drag?.target) return null
+    if (!drag) return null
+    if (drag.workingSetRect) {
+      return {
+        mode: 'workingSet',
+        rect: drag.workingSetRect,
+        zone: null,
+        allowed: true,
+        active: true,
+        hintVisible: drag.hintVisible,
+      }
+    }
+    if (!drag.target) return null
     const { target } = drag
     return {
       mode: 'panel',
@@ -161,11 +195,12 @@ type UseCodeWorkspaceHtml5DropOptions = {
   /** 无面板（宽视口占位区）或窄视口右缘落点/已隐藏抽屉时的回退落点区。 */
   getRailDropZone: () => RailDropZone | null
   onDrop: (paths: string[], target: WorkspaceExternalDropTarget, line: number | null) => void
+  onWorkingSetDrop?: (paths: string[]) => void
 }
 
-export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRailDropZone, onDrop }: UseCodeWorkspaceHtml5DropOptions) {
-  const optionsRef = useRef({ gridRef, hasPanels, getRailDropZone, onDrop })
-  optionsRef.current = { gridRef, hasPanels, getRailDropZone, onDrop }
+export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRailDropZone, onDrop, onWorkingSetDrop }: UseCodeWorkspaceHtml5DropOptions) {
+  const optionsRef = useRef({ gridRef, hasPanels, getRailDropZone, onDrop, onWorkingSetDrop })
+  optionsRef.current = { gridRef, hasPanels, getRailDropZone, onDrop, onWorkingSetDrop }
   const [overlayState, setOverlayState] = useState<WorkspaceDropOverlayState | null>(null)
   const overlayRef = useRef<WorkspaceDropOverlayState | null>(null)
 
@@ -226,6 +261,14 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
 
     const resolveDrag = (event: DragEvent): ResolvedHtml5Drag | null => {
       const { gridRef: currentGridRef, hasPanels: currentHasPanels, getRailDropZone: currentGetRailDropZone } = optionsRef.current
+      const workingSetRect = getWorkingSetDropZoneRect()
+      if (workingSetRect && pointInRect(event.clientX, event.clientY, workingSetRect)) {
+        return {
+          overlay: { mode: 'workingSet', rect: workingSetRect, zone: null, allowed: true, active: true },
+          target: { kind: 'workingSet' },
+          preventDefault: true,
+        }
+      }
       const grid = currentGridRef.current
       if (!grid) return null
       const gridRect = rectFromDomRect(grid.getBoundingClientRect())
@@ -299,9 +342,13 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
       }
       event.preventDefault()
       const target = resolved.target
-      const line = readProjectPathDragLine(event.dataTransfer)
       publish(null)
       endProjectPathDrag()
+      if (target.kind === 'workingSet') {
+        optionsRef.current.onWorkingSetDrop?.(paths)
+        return
+      }
+      const line = readProjectPathDragLine(event.dataTransfer)
       optionsRef.current.onDrop(paths, target, line)
     }
 

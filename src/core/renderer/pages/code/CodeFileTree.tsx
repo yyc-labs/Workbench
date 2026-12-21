@@ -13,8 +13,9 @@ import { readCodeFileTreeScrollTop, writeCodeFileTreeScrollTop } from './code.fi
 import { defaultSelectedZipName } from './code.pathActions'
 import { isProjectTranscriptsDirectory } from './code.transcriptProjectFiles'
 import { endProjectPathDrag, writeProjectPathsToDataTransfer } from './code.treeDrag'
-import { buildContextMenuSnapshot, buildNodeLookup, buildValidIdSet, type CodeTreeContextMenuSnapshot, collectFlatResultIds, collectNodeIdsInTreeOrder, getVisibleRangeIds, planActiveSync, toggleSelectionId } from './code.treeSelection'
+import { buildContextMenuSnapshot, buildNodeLookup, buildValidIdSet, type CodeTreeContextMenuSnapshot, collectFlatResultIds, collectNodeIdsInTreeOrder, getVisibleRangeIds, planActiveSync, type SelectedTreeItem, toggleSelectionId } from './code.treeSelection'
 import type { FileSearchLineTarget } from './code.types'
+import { buildWorkingSetScope, isNodeInWorkingSetScope } from './code.workingSets.model'
 import { treeDiag } from './treeDiag'
 
 const DIRECTORY_PLACEHOLDER_SUFFIX = '/__codex_placeholder__'
@@ -56,6 +57,8 @@ const HoverCardContextMenuTargetContext = createContext<HoverCardContextMenuTarg
 
 interface CodeFileTreeProps {
   nodes: ProjectFileNode[]
+  /** 工作集显示范围：仅过滤可见节点，复用同一棵树与展开状态；空 = 显示全部。 */
+  scopeEntries?: readonly string[]
   activeRelativePath: string | null
   /** 当前活动文件存在未保存修改：行尾显示轻量圆点，弥补保存入口藏在悬浮头部的问题。 */
   activeFileDirty?: boolean
@@ -141,6 +144,8 @@ interface CodeFileTreeProps {
   onCopySelectedFiles?: (snapshot: CodeTreeContextMenuSnapshot) => void | Promise<void>
   /** 17：批量复制所选项 zip 到剪贴板（混合打包；仅 Windows 宿主渲染；zipName 来自二级命名面板，留空走主进程默认名）。 */
   onCopySelectedZipToClipboard?: (snapshot: CodeTreeContextMenuSnapshot, zipName?: string) => void | Promise<void>
+  /** 工作集：右键「存为工作集」，接收已复核的选区快照（单选/多选共用）。 */
+  onSaveAsWorkingSet?: (name: string, snapshot: CodeTreeContextMenuSnapshot) => void | Promise<void>
   /** 行显示名覆盖（项目相对路径 → 显示名）：如转录文件默认显示转录标题；必须提供稳定引用。 */
   displayLabelByPath?: ReadonlyMap<string, string>
   /** 转录目录（.yworkbench/transcripts）右键切换显示样式的文案；与回调同时提供才渲染菜单项。 */
@@ -498,6 +503,7 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, act
 
 export const CodeFileTree = memo(function CodeFileTree({
   nodes,
+  scopeEntries,
   activeRelativePath,
   activeFileDirty = false,
   expandedDirectories,
@@ -544,12 +550,17 @@ export const CodeFileTree = memo(function CodeFileTree({
   onCopySelectedNames,
   onCopySelectedFiles,
   onCopySelectedZipToClipboard,
+  onSaveAsWorkingSet,
   displayLabelByPath,
   transcriptDirDisplayActionLabel,
   onTranscriptDirDisplayToggle,
 }: CodeFileTreeProps) {
   const { t } = useI18n()
-  const hasNodes = useMemo(() => nodes.length > 0, [nodes])
+  // 工作集显示范围：只过滤可见节点，节点对象保持原样、展开状态与整棵树共享。
+  // 顶层节点也在范围内才显示（祖先目录保留，因为它们是通向所选文件的分支）。
+  const workingSetScope = useMemo(() => buildWorkingSetScope(scopeEntries), [scopeEntries])
+  const displayNodes = useMemo(() => (workingSetScope ? nodes.filter((node) => isNodeInWorkingSetScope(workingSetScope, node)) : nodes), [nodes, workingSetScope])
+  const hasNodes = useMemo(() => displayNodes.length > 0, [displayNodes])
   // 诊断用：随时读取最新 nodes/expandedDirectories（不进依赖，避免 effect 重跑）
   const diagNodesRef = useRef(nodes)
   diagNodesRef.current = nodes
@@ -935,6 +946,19 @@ export const CodeFileTree = memo(function CodeFileTree({
       }
     },
     [contextMenuSnapshot, onCopySelectedAbsolutePaths, onCopySelectedFiles, onCopySelectedNames, onCopySelectedRelativePaths, onCopySelectedZipToClipboard, validIdSet],
+  )
+  // 工作集：与批量复制同构地复核快照，再交给外部 handler。
+  const handleSaveAsWorkingSet = useCallback(
+    (name: string, selectedItems: readonly SelectedTreeItem[]) => {
+      const snapshot = contextMenuSnapshot
+      if (!snapshot) return
+      const reviewed: CodeTreeContextMenuSnapshot = {
+        ...snapshot,
+        selectedItems: selectedItems.filter((item) => validIdSet.has(item.id)),
+      }
+      void onSaveAsWorkingSet?.(name, reviewed)
+    },
+    [contextMenuSnapshot, onSaveAsWorkingSet, validIdSet],
   )
   const initialOpenState = useMemo(() => {
     if (flatFileListMode || !expandedDirectories) return {}
@@ -1345,7 +1369,17 @@ export const CodeFileTree = memo(function CodeFileTree({
     },
     [onSelectedCountChange],
   )
-  const treeChildrenAccessor = flatFileListMode ? getNoChildren : getTreeChildren
+  // 工作集范围只过滤子节点可见性；节点对象与展开状态仍来自同一棵树。
+  // 占位节点（懒加载入口）始终保留，否则无法展开未加载目录。
+  const treeChildrenAccessor = useMemo(() => {
+    const base = flatFileListMode ? getNoChildren : getTreeChildren
+    if (!workingSetScope) return base
+    return (item: ProjectFileNode) => {
+      const children = base(item)
+      if (!children) return children
+      return children.filter((child) => isPlaceholderNode(child) || isNodeInWorkingSetScope(workingSetScope, child))
+    }
+  }, [flatFileListMode, workingSetScope])
 
   if (!hasNodes) {
     if (suppressEmptyState) return null
@@ -1363,7 +1397,7 @@ export const CodeFileTree = memo(function CodeFileTree({
           <Tree<ProjectFileNode>
             key={flatFileListMode ? 'code-file-tree-flat' : 'code-file-tree-nested'}
             ref={treeRef}
-            data={nodes}
+            data={displayNodes}
             idAccessor={getNodeId}
             childrenAccessor={treeChildrenAccessor}
             width={size.width}
@@ -1422,6 +1456,7 @@ export const CodeFileTree = memo(function CodeFileTree({
           onCopySelectedNames={() => handleBatchCopy('name')}
           onCopySelectedFiles={onCopySelectedFiles ? () => handleBatchCopy('files') : undefined}
           onCopySelectedZipToClipboard={onCopySelectedZipToClipboard ? (zipName) => handleBatchCopy('zip', zipName) : undefined}
+          onSaveAsWorkingSet={onSaveAsWorkingSet ? handleSaveAsWorkingSet : undefined}
           zipDefaultName={zipDefaultName}
           transcriptDisplayToggle={onTranscriptDirDisplayToggle && transcriptDirDisplayActionLabel && contextMenu.nodeKind === 'directory' && isProjectTranscriptsDirectory(contextMenu.relativePath) ? { label: transcriptDirDisplayActionLabel, onSelect: onTranscriptDirDisplayToggle } : undefined}
           onClose={closeContextMenu}

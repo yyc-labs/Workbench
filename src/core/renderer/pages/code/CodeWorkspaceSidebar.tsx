@@ -1,5 +1,5 @@
 import * as ScrollAreaPrimitive from '@radix-ui/react-scroll-area'
-import { ChevronDown, ChevronUp, FileSearch, Files, FolderSearch, LocateFixed, RefreshCw, Search, TextSearch } from 'lucide-react'
+import { ChevronDown, ChevronUp, FileSearch, Files, FolderSearch, Layers, LocateFixed, RefreshCw, Search, TextSearch } from 'lucide-react'
 import type { Dispatch, Ref, SetStateAction } from 'react'
 import { memo, useCallback, useMemo, useState } from 'react'
 import type { ProjectFileContentSearchResponse, ProjectFileNodeKind } from '../../../shared/types'
@@ -12,8 +12,10 @@ import { contentSearchScopeKey } from './code.contentSearchScope'
 import { buildContentSearchTreeData } from './code.contentSearchTree'
 import type { CodeTreeContextMenuSnapshot } from './code.treeSelection'
 import type { FileSearchLineTarget, FileTreeState } from './code.types'
+import type { WorkingSet } from './code.workingSets.model'
 import { DebouncedSearchInput } from './DebouncedSearchInput'
 import type { ContentSearchScopePreset } from './useCodeWorkspaceExplorerState'
+import { WorkingSetQuickCard } from './WorkingSetQuickCard'
 
 type CodeWorkspaceSidebarProps = {
   activeContentSearchLocation: {
@@ -103,6 +105,15 @@ type CodeWorkspaceSidebarProps = {
   onCopySelectedFiles: (snapshot: CodeTreeContextMenuSnapshot) => void | Promise<void>
   /** 17：批量复制所选项 zip 到剪贴板（混合打包；仅 Windows 宿主渲染；zipName 来自二级命名面板，留空走主进程默认名）。 */
   onCopySelectedZipToClipboard: (snapshot: CodeTreeContextMenuSnapshot, zipName?: string) => void | Promise<void>
+  /** 工作集：右键「存为工作集」透传。 */
+  onSaveAsWorkingSet?: (name: string, snapshot: CodeTreeContextMenuSnapshot) => void | Promise<void>
+  /** 工作集：当前激活的范围路径（空 = 显示全部）；只作为 CodeFileTree 显示范围过滤，不克隆树。 */
+  scopeEntries?: readonly string[]
+  /** 工作集：当前项目的工作集列表与激活 id。 */
+  workingSets: WorkingSet[]
+  activeWorkingSetId: string | null
+  onToggleWorkingSet: (id: string) => void
+  onManageWorkingSets: () => void
   /** 行显示名覆盖（转录标题等）；稳定引用。 */
   displayLabelByPath?: ReadonlyMap<string, string>
   transcriptDirDisplayActionLabel?: string
@@ -196,6 +207,12 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
   onCopySelectedNames,
   onCopySelectedFiles,
   onCopySelectedZipToClipboard,
+  onSaveAsWorkingSet,
+  scopeEntries,
+  workingSets,
+  activeWorkingSetId,
+  onToggleWorkingSet,
+  onManageWorkingSets,
   displayLabelByPath,
   transcriptDirDisplayActionLabel,
   onTranscriptDirDisplayToggle,
@@ -222,7 +239,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
 
   if (viewMode === 'files') {
     return (
-      <aside className="code-tree-panel surface-card">
+      <aside className="code-tree-panel surface-card" data-working-set-drop-zone="">
         <div className="code-panel-header">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <DebouncedSearchInput
@@ -266,6 +283,17 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isFileTreeRefreshing ? 'animate-spin' : ''}`} />
           </button>
+          <WorkingSetQuickCard sets={workingSets} activeId={activeWorkingSetId} onActivate={onToggleWorkingSet} onManage={onManageWorkingSets}>
+            <button
+              type="button"
+              className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[color:var(--color-accent)] ${activeWorkingSetId ? 'text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
+              title={t('codeWorkspace.workingSetsTitle')}
+              aria-label={t('codeWorkspace.workingSetsTitle')}
+              aria-pressed={activeWorkingSetId !== null}
+            >
+              <Layers className="h-3.5 w-3.5" />
+            </button>
+          </WorkingSetQuickCard>
         </div>
 
         {tree.autoLoadBlocked ? (
@@ -298,6 +326,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
         ) : (
           <CodeFileTree
             nodes={treeNodesForView}
+            scopeEntries={scopeEntries}
             draggableNodes
             activeRelativePath={activeRelativePath}
             activeFileDirty={activeFileDirty}
@@ -339,6 +368,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
             onCopySelectedNames={onCopySelectedNames}
             onCopySelectedFiles={onCopySelectedFiles}
             onCopySelectedZipToClipboard={onCopySelectedZipToClipboard}
+            onSaveAsWorkingSet={onSaveAsWorkingSet}
             displayLabelByPath={displayLabelByPath}
             transcriptDirDisplayActionLabel={transcriptDirDisplayActionLabel}
             onTranscriptDirDisplayToggle={onTranscriptDirDisplayToggle}
@@ -349,7 +379,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
   }
 
   return (
-    <aside className="code-tree-panel surface-card">
+    <aside className="code-tree-panel surface-card" data-working-set-drop-zone="">
       <div className="code-panel-header code-search-main-header">
         <div className="code-search-title-row">
           <div className="code-search-title-lockup">
@@ -500,6 +530,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
           onCopySelectedNames={onCopySelectedNames}
           onCopySelectedFiles={onCopySelectedFiles}
           onCopySelectedZipToClipboard={onCopySelectedZipToClipboard}
+          onSaveAsWorkingSet={onSaveAsWorkingSet}
           displayLabelByPath={displayLabelByPath}
           transcriptDirDisplayActionLabel={transcriptDirDisplayActionLabel}
           onTranscriptDirDisplayToggle={onTranscriptDirDisplayToggle}

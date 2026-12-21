@@ -17,6 +17,8 @@ type CodeWorkspaceRailProps = {
   panelAreaRef: RefObject<HTMLDivElement>
   panelRevealLines?: Record<string, { line: number; token: number }>
   onMovePanel: (panelId: string, targetPanelId: string, zone: WorkspaceDropZone) => void
+  /** 面板拖到工作集 chip 条（外部落点）时触发，用于从工作区路径创建工作集。 */
+  onExternalDrop?: (clientX: number, clientY: number) => void
   onRemovePanel: (panelId: string) => void
   onSetSplitRatio: (splitId: string, ratio: number) => void
   onSetWorkspaceWidth: (width: number) => void
@@ -106,6 +108,7 @@ export function CodeWorkspaceRail({
   panelAreaRef,
   panelRevealLines,
   onMovePanel,
+  onExternalDrop,
   onRemovePanel,
   onSetSplitRatio,
   onSetWorkspaceWidth,
@@ -119,7 +122,7 @@ export function CodeWorkspaceRail({
   const { t } = useI18n()
   const [isResizingWidth, setIsResizingWidth] = useState(false)
   const widthResizeCleanupRef = useRef<(() => void) | null>(null)
-  const pointerDrag = useWorkspacePanelPointerDrag(onMovePanel)
+  const pointerDrag = useWorkspacePanelPointerDrag(onMovePanel, onExternalDrop)
   const panelById = useMemo(() => new Map(state.panels.map((panel) => [panel.id, panel])), [state.panels])
   const layoutMinWidth = Math.max(CODE_WORKSPACE_MIN_PANEL_SIZE, getLayoutMinWidth(state.layout))
 

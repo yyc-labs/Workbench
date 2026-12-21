@@ -271,6 +271,7 @@ export function useCodeWorkspaceExplorerState({ activePane, activeRelativePath, 
   const hasContentSearchScope = contentSearchScopeGlobs.length > 0
   const showContentSearchSummary = hasContentSearchQuery && !isSearchingContent && !contentSearchError
   const hasSearchQuery = fileSearchQuery.trim().length > 0
+  // 原始树节点（不克隆、不裁剪）：工作集只作为 CodeFileTree 的显示范围过滤，展开/折叠/加载全部复用同一棵树。
   const treeNodesForView = hasSearchQuery ? searchResultNodes : tree.nodes
   const fileSearchLineTarget = useMemo(() => parseFileSearchLineTarget(fileSearchQuery).lineTarget, [fileSearchQuery])
 

@@ -19,6 +19,8 @@ type CollapsedSidebarRailProps = {
   visible?: boolean
   /** 悬浮到内容区上：占位列不参与布局时由外层定位；轨道本身可点，空白处放行底层滚动/点击。 */
   overlay?: boolean
+  /** 作为文件树拖拽的「保存为工作集」落点（仅代码页文件树折叠轨使用）。 */
+  dropZone?: boolean
 }
 
 type RailChipPosition = 'single' | 'top' | 'middle' | 'bottom'
@@ -55,7 +57,7 @@ function withRailPosition(child: ReactNode, edgePosition: RailChipPosition): Rea
  * 展开按钮恒在轨道垂直中线，条目均分上下、超高各自滚动。
  * 轨道本体无卡片、无边框、无阴影；仍 portal 到 body 按占位列矩形 fixed 渲染，保持 overlay 与可见性语义。
  */
-export function CollapsedSidebarRail({ expandLabel, onExpand, side = 'left', className, placeholderStyle, children, visible = true, overlay = false }: CollapsedSidebarRailProps) {
+export function CollapsedSidebarRail({ expandLabel, onExpand, side = 'left', className, placeholderStyle, children, visible = true, overlay = false, dropZone = false }: CollapsedSidebarRailProps) {
   const ExpandIcon = side === 'left' ? ChevronRight : ChevronLeft
   const items = Children.toArray(children).filter(Boolean)
   const splitIndex = Math.floor(items.length / 2)
@@ -75,7 +77,7 @@ export function CollapsedSidebarRail({ expandLabel, onExpand, side = 'left', cla
       <div ref={ref} style={placeholderStyle} className={`h-full min-h-0 ${className ?? ''}`} aria-hidden="true" />
       {visible && rect
         ? createPortal(
-            <div className={`fixed ${overlay ? 'pointer-events-none' : ''}`} style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, zIndex: 40 }}>
+            <div data-working-set-drop-zone={dropZone ? '' : undefined} className={`fixed ${overlay ? 'pointer-events-none' : ''}`} style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, zIndex: 40 }}>
               <div className={`grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)] ${overlay ? 'pointer-events-none' : ''}`}>
                 <div className={`flex min-h-0 w-full items-end ${alignRow}`}>{topItems.length > 0 ? <div className={groupClass}>{topItems}</div> : null}</div>
                 <div role="group" aria-label={expandLabel} className={`flex ${alignRow} ${pointerClass}`}>
