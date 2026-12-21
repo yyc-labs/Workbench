@@ -1,7 +1,7 @@
 import type { Element as HastElement } from 'hast'
 import { Check, Copy, ExternalLink, Folder, Globe, Maximize2 } from 'lucide-react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import { Children, createElement, isValidElement, useCallback, useEffect, useMemo, useState } from 'react'
+import { Children, createElement, isValidElement, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { Components, ExtraProps } from 'react-markdown'
 import ReactMarkdown from 'react-markdown'
 import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism'
@@ -17,11 +17,13 @@ import { fileNameFromRelativePath, joinProjectPath } from '../../lib/projectPath
 import { isSvgImageSrc, pinSvgImageIntrinsicSize } from '../../lib/svgImageIntrinsicSize'
 import { copyTextToClipboard } from './code.clipboard'
 import { buildYycWorkbenchPreviewUrl } from './code.helpers'
+import { MarkdownLinkMenuContext } from './code.markdownLinkMenu'
 import { MermaidBlock } from './code.markdownMermaid'
 import { extractHastText, MARKDOWN_PREVIEW_SCROLL_ROOT_SELECTOR, scrollMarkdownPreviewToAnchor, slugifyMarkdownHeading } from './code.markdownShared'
 import { createSourceTrackedBlockComponent, createStructuredBlockComponent, getSourceLineDataProps, type MarkdownStructuredBlockClickPayload, type MarkdownStructuredBlockKind, type SourceLineDataProps } from './code.markdownStructuredBlocks'
 import { decodeMarkdownUrlPathSafely, isWindowsAbsolutePath, normalizeAbsoluteMarkdownFileUrl, toFileUrlFromAbsolutePath } from './code.markdownUrls'
 import { useMarkdownNearViewport } from './code.markdownVisibility'
+import { endProjectPathDrag, writeProjectPathDragLine, writeProjectPathsToDataTransfer } from './code.treeDrag'
 
 export type {
   MarkdownStructuredBlockClickPayload,
@@ -869,6 +871,7 @@ export function createMarkdownComponents({
       return <AsyncMarkdownImage resolvedSrc={resolvedSrc} projectPath={projectPath} alt={alt || ''} props={props} />
     },
     a({ href, children, className, node: anchorNode, ...props }) {
+      const linkMenu = useContext(MarkdownLinkMenuContext)
       let link = typeof href === 'string' ? href.trim() : ''
       // 存量嵌套链接（如 `[label]([p:1](transcript-ref://id))`）救援：提取内层 transcript-ref href，
       // 变体规则统一在 shared/markdownFileLinkRef。
@@ -887,6 +890,8 @@ export function createMarkdownComponents({
       }
       const anchorText = extractHastText(anchorNode as HastElement | undefined) || extractPlainTextFromReactNode(children)
       const linkRef = projectLink?.primary ? parseMarkdownLinkRefLine(anchorText, link) : null
+      // 项目链接可拖进右侧工作区：复用文件树的拖拽载荷与落点（目录补尾斜杠）。
+      const projectLinkKind = useProjectLinkTargetKind(projectPath, projectLink?.primary ?? null)
       const external = Boolean(link) && shouldOpenInSystemBrowser(link)
       const internalLabelText = internal ? anchorText : ''
       const internalDisplay = internal ? buildInternalTranscriptRefDisplay(link, internalLabelText) : null
@@ -939,6 +944,40 @@ export function createMarkdownComponents({
           rel={external ? 'noopener noreferrer' : props.rel}
           title={chipTitle ?? props.title}
           aria-label={internalDisplay?.title}
+          draggable={Boolean(projectLink?.primary)}
+          onDragStart={(event) => {
+            props.onDragStart?.(event)
+            if (event.defaultPrevented) return
+            const primary = projectLink?.primary
+            if (!primary) return
+            // 子目录文档里写项目根相对路径时，primary 会拼到当前目录而失效；
+            // 与左键点击一致，已解析到缺失时回退到钳制在项目根的路径。
+            const dragTarget = projectLinkKind === 'missing' && projectLink?.rootRelativeFallback ? projectLink.rootRelativeFallback : primary
+            const dragPath = projectLinkKind === 'directory' ? `${dragTarget}/` : dragTarget
+            if (writeProjectPathsToDataTransfer(event.dataTransfer, [dragPath]) === 0) {
+              event.preventDefault()
+              return
+            }
+            if (linkRef?.line) writeProjectPathDragLine(event.dataTransfer, linkRef.line)
+          }}
+          onDragEnd={(event) => {
+            props.onDragEnd?.(event)
+            endProjectPathDrag()
+          }}
+          onContextMenu={(event) => {
+            props.onContextMenu?.(event)
+            if (event.defaultPrevented) return
+            if (!projectLink?.primary || !linkMenu) return
+            event.preventDefault()
+            event.stopPropagation()
+            linkMenu.open({
+              x: event.clientX,
+              y: event.clientY,
+              relativePath: projectLink.primary,
+              rootRelativeFallback: projectLink.rootRelativeFallback,
+              line: linkRef?.line ?? undefined,
+            })
+          }}
           onClick={(event) => {
             props.onClick?.(event)
             if (event.defaultPrevented) return

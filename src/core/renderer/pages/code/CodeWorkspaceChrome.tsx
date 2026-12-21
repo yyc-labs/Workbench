@@ -1,13 +1,13 @@
-import { Code2, Globe, PanelLeftOpen, Save, SquareTerminal, Star, X, Zap } from 'lucide-react'
+import { Code2, Globe, PanelLeftOpen, PanelRight, Save, SquareTerminal, Star, Zap } from 'lucide-react'
+import type { ProjectQuickFolder } from '../../../shared/types'
 import { AppHeaderPortal } from '../../app/AppHeaderSlots'
-import { ModalShell } from '../../components/ModalShell'
 import type { ProjectPanePreload } from '../../components/ProjectPaneTabs'
 import { TerminalsQuickCard } from '../../components/terminal-collection/TerminalsQuickCard'
 import type { UrlPopoverItem } from '../../components/UrlPopover'
 import { useI18n } from '../../i18n'
-import type { ProjectQuickFolder } from '../../../shared/types'
 import { CodeFileQuickCard } from './CodeFileQuickCard'
 import { ProjectQuickFoldersCard } from './ProjectQuickFoldersCard'
+import { UnsavedChangesDialog } from './UnsavedChangesDialog'
 import type { DiscardUnsavedConfirmState } from './useCodeFileState'
 
 type CodeWorkspaceChromeProps = {
@@ -40,6 +40,10 @@ type CodeWorkspaceChromeProps = {
   onToggleBrowserPanel?: () => void
   /** 浏览器面板可见（按钮激活态）。 */
   browserPanelActive?: boolean
+  /** 窄视口工作区抽屉入口。 */
+  workspaceDrawerAvailable?: boolean
+  workspaceDrawerOpen?: boolean
+  onToggleWorkspaceDrawer?: () => void
   onResolveDiscardUnsavedConfirm: (proceed: boolean) => void
   onSetExplorerOpen: React.Dispatch<React.SetStateAction<boolean>>
   onSwitchPane?: (pane: 'code' | 'aicommit') => void
@@ -92,6 +96,9 @@ export function CodeWorkspaceChrome({
   terminalRunningCount = 0,
   onToggleBrowserPanel,
   browserPanelActive = false,
+  workspaceDrawerAvailable = false,
+  workspaceDrawerOpen = false,
+  onToggleWorkspaceDrawer,
   onResolveDiscardUnsavedConfirm,
   onSetExplorerOpen,
   onSwitchPane,
@@ -202,6 +209,17 @@ export function CodeWorkspaceChrome({
               <Globe className="h-3.5 w-3.5" />
             </button>
           )}
+          {workspaceDrawerAvailable && onToggleWorkspaceDrawer && (
+            <button
+              type="button"
+              className={`quiet-control inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[color:var(--color-border)] transition-colors hover:bg-[color:var(--color-accent)] ${workspaceDrawerOpen ? 'text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
+              onClick={onToggleWorkspaceDrawer}
+              title={t('codeWorkspace.workspaceTitle')}
+              aria-label={t('codeWorkspace.workspaceTitle')}
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all ${saveStatus === 'saving' ? 'border text-[color:var(--color-warning)] bg-[color:var(--color-warning-background)]' : 'bg-primary text-white shadow-sm hover:bg-primary-hover disabled:opacity-50'}`}
@@ -215,29 +233,12 @@ export function CodeWorkspaceChrome({
         </AppHeaderPortal>
       )}
 
-      <ModalShell open={Boolean(discardUnsavedConfirm)} onClose={() => onResolveDiscardUnsavedConfirm(false)} widthClassName="max-w-[440px]" baseZIndex={1100} ariaLabel={t('codeWorkspace.unsavedAria')}>
-        <div className="mb-3 flex items-start justify-between gap-3">
-          <div>
-            <p className="section-label mb-1">{t('codeWorkspace.unsavedTitle')}</p>
-            <p className="text-sm font-semibold text-[color:var(--color-foreground)]">{t('codeWorkspace.unsavedCurrentFile')}</p>
-          </div>
-          <button type="button" className="flex h-8 w-8 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] transition-colors hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]" onClick={() => onResolveDiscardUnsavedConfirm(false)} title={t('common.close')}>
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <p className="rounded-[14px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/70 px-3 py-2 text-[12px] text-[color:var(--color-foreground)]">
-          {discardUnsavedConfirm?.forceReload ? t('codeWorkspace.unsavedForceReload') : t('codeWorkspace.unsavedSwitchFile', { path: discardUnsavedConfirm?.nextRelativePath ?? t('codeWorkspace.chooseFileToStart') })}
-        </p>
-        <p className="mt-2 text-[10.5px] text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.unsavedHint')}</p>
-        <div className="mt-4 flex items-center justify-end gap-2">
-          <button type="button" className="quiet-control inline-flex h-9 items-center justify-center rounded-full border-0 px-4 text-xs text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]" onClick={() => onResolveDiscardUnsavedConfirm(false)}>
-            {t('common.cancel')}
-          </button>
-          <button type="button" className="inline-flex h-9 items-center justify-center rounded-full bg-primary px-4 text-xs font-medium text-white transition-colors hover:bg-primary-hover" onClick={() => onResolveDiscardUnsavedConfirm(true)}>
-            {t('codeWorkspace.discardAndContinue')}
-          </button>
-        </div>
-      </ModalShell>
+      <UnsavedChangesDialog
+        open={Boolean(discardUnsavedConfirm)}
+        description={discardUnsavedConfirm?.forceReload ? t('codeWorkspace.unsavedForceReload') : t('codeWorkspace.unsavedSwitchFile', { path: discardUnsavedConfirm?.nextRelativePath ?? t('codeWorkspace.chooseFileToStart') })}
+        onConfirm={() => onResolveDiscardUnsavedConfirm(true)}
+        onCancel={() => onResolveDiscardUnsavedConfirm(false)}
+      />
     </>
   )
 }

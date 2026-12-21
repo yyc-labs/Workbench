@@ -1,0 +1,234 @@
+import { type ReactNode, type PointerEvent as ReactPointerEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useI18n } from '../../i18n'
+import { CodeWorkspaceDropOverlay } from './CodeWorkspaceDropOverlay'
+import { CodeWorkspacePanelItem } from './CodeWorkspacePanelItem'
+import { useWorkspacePanelPointerDrag } from './code.workspaceRailDrag'
+import { CODE_WORKSPACE_MIN_PANEL_SIZE, type CodeWorkspaceRailState, clampSplitRatioForContainer, getLayoutMinHeight, getLayoutMinWidth, type WorkspaceDropZone, type WorkspaceLayoutNode } from './code.workspaceRailModel'
+import type { TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
+
+type CodeWorkspaceRailProps = {
+  state: CodeWorkspaceRailState
+  variant?: 'dock' | 'drawer'
+  projectId: string
+  projectPath: string
+  displayLabelByPath?: ReadonlyMap<string, string>
+  transcriptDirDisplayMode?: 'title' | 'default'
+  onToggleTranscriptDirDisplayMode?: () => void
+  panelAreaRef: RefObject<HTMLDivElement>
+  panelRevealLines?: Record<string, { line: number; token: number }>
+  onMovePanel: (panelId: string, targetPanelId: string, zone: WorkspaceDropZone) => void
+  onRemovePanel: (panelId: string) => void
+  onSetSplitRatio: (splitId: string, ratio: number) => void
+  onSetWorkspaceWidth: (width: number) => void
+  /** 双击拖拽区折叠/展开工作区（折叠态下 rail 不渲染，由页面按钮恢复）。 */
+  onToggleCollapse?: () => void
+  getMaxWorkspaceWidth: (minWidth: number) => number
+  onRevealFolder: (relativePath: string) => void
+  onOpenInCodePage: (relativePath: string) => void
+  onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
+  onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
+}
+
+type WorkspaceSplitDividerProps = {
+  splitId: string
+  direction: 'horizontal' | 'vertical'
+  firstNode: WorkspaceLayoutNode
+  secondNode: WorkspaceLayoutNode
+  onSetRatio: (splitId: string, ratio: number) => void
+}
+
+function WorkspaceSplitDivider({ splitId, direction, firstNode, secondNode, onSetRatio }: WorkspaceSplitDividerProps) {
+  const cleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(
+    () => () => {
+      cleanupRef.current?.()
+    },
+    [],
+  )
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || cleanupRef.current) return
+    event.preventDefault()
+    event.stopPropagation()
+    const divider = event.currentTarget
+    const splitElement = divider.parentElement
+    if (!splitElement) return
+    const splitRect = splitElement.getBoundingClientRect()
+    const dividerRect = divider.getBoundingClientRect()
+    const dividerSize = direction === 'horizontal' ? dividerRect.width : dividerRect.height
+    const containerSize = Math.max(0, (direction === 'horizontal' ? splitRect.width : splitRect.height) - dividerSize)
+    const firstMin = direction === 'horizontal' ? getLayoutMinWidth(firstNode) : getLayoutMinHeight(firstNode)
+    const secondMin = direction === 'horizontal' ? getLayoutMinWidth(secondNode) : getLayoutMinHeight(secondNode)
+    const previousCursor = document.body.style.cursor
+    const previousUserSelect = document.body.style.userSelect
+    document.body.style.cursor = direction === 'horizontal' ? 'col-resize' : 'row-resize'
+    document.body.style.userSelect = 'none'
+
+    const handleMove = (moveEvent: PointerEvent) => {
+      if (containerSize <= 0) return
+      const position = direction === 'horizontal' ? moveEvent.clientX - splitRect.left - dividerSize / 2 : moveEvent.clientY - splitRect.top - dividerSize / 2
+      const rawRatio = position / containerSize
+      onSetRatio(splitId, clampSplitRatioForContainer(rawRatio, firstMin, secondMin, containerSize))
+    }
+    const finish = () => {
+      window.removeEventListener('pointermove', handleMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      window.removeEventListener('blur', finish)
+      window.removeEventListener('keydown', handleKey)
+      document.body.style.cursor = previousCursor
+      document.body.style.userSelect = previousUserSelect
+      cleanupRef.current = null
+    }
+    const handleKey = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === 'Escape') finish()
+    }
+    cleanupRef.current = finish
+    window.addEventListener('pointermove', handleMove)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+    window.addEventListener('blur', finish)
+    window.addEventListener('keydown', handleKey)
+  }
+
+  return <div className={`code-workspace-split-divider is-${direction}`} aria-hidden="true" onPointerDown={handlePointerDown} />
+}
+
+export function CodeWorkspaceRail({
+  state,
+  variant = 'dock',
+  projectId,
+  projectPath,
+  displayLabelByPath,
+  transcriptDirDisplayMode,
+  onToggleTranscriptDirDisplayMode,
+  panelAreaRef,
+  panelRevealLines,
+  onMovePanel,
+  onRemovePanel,
+  onSetSplitRatio,
+  onSetWorkspaceWidth,
+  onToggleCollapse,
+  getMaxWorkspaceWidth,
+  onRevealFolder,
+  onOpenInCodePage,
+  onOpenFileInWorkspace,
+  onOpenTranscriptReference,
+}: CodeWorkspaceRailProps) {
+  const { t } = useI18n()
+  const [isResizingWidth, setIsResizingWidth] = useState(false)
+  const widthResizeCleanupRef = useRef<(() => void) | null>(null)
+  const pointerDrag = useWorkspacePanelPointerDrag(onMovePanel)
+  const panelById = useMemo(() => new Map(state.panels.map((panel) => [panel.id, panel])), [state.panels])
+  const layoutMinWidth = Math.max(CODE_WORKSPACE_MIN_PANEL_SIZE, getLayoutMinWidth(state.layout))
+
+  useEffect(
+    () => () => {
+      widthResizeCleanupRef.current?.()
+    },
+    [],
+  )
+
+  const handleStartWidthResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      // 双击的第二次 pointerdown 交给 onDoubleClick 折叠，不启动拖宽。
+      if (event.button !== 0 || event.detail > 1 || widthResizeCleanupRef.current) return
+      event.preventDefault()
+      event.stopPropagation()
+      const startX = event.clientX
+      const startWidth = state.workspaceWidth
+      const minWidth = layoutMinWidth
+      const maxWidth = Math.max(minWidth, getMaxWorkspaceWidth(minWidth))
+      const previousCursor = document.body.style.cursor
+      const previousUserSelect = document.body.style.userSelect
+      document.body.style.cursor = 'col-resize'
+      document.body.style.userSelect = 'none'
+      setIsResizingWidth(true)
+
+      const handleMove = (moveEvent: PointerEvent) => {
+        const nextWidth = Math.min(maxWidth, Math.max(minWidth, Math.round(startWidth + (startX - moveEvent.clientX))))
+        onSetWorkspaceWidth(nextWidth)
+      }
+      const finish = () => {
+        window.removeEventListener('pointermove', handleMove)
+        window.removeEventListener('pointerup', finish)
+        window.removeEventListener('pointercancel', finish)
+        window.removeEventListener('blur', finish)
+        window.removeEventListener('keydown', handleKey)
+        document.body.style.cursor = previousCursor
+        document.body.style.userSelect = previousUserSelect
+        widthResizeCleanupRef.current = null
+        setIsResizingWidth(false)
+      }
+      const handleKey = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key === 'Escape') finish()
+      }
+      widthResizeCleanupRef.current = finish
+      window.addEventListener('pointermove', handleMove)
+      window.addEventListener('pointerup', finish)
+      window.addEventListener('pointercancel', finish)
+      window.addEventListener('blur', finish)
+      window.addEventListener('keydown', handleKey)
+    },
+    [getMaxWorkspaceWidth, layoutMinWidth, onSetWorkspaceWidth, state.workspaceWidth],
+  )
+
+  const renderLayoutNode = (node: WorkspaceLayoutNode): ReactNode => {
+    if (node.type === 'panel') {
+      const panel = panelById.get(node.id)
+      if (!panel) return null
+      return (
+        <div key={panel.id} className="code-workspace-leaf">
+          <CodeWorkspacePanelItem
+            panel={panel}
+            projectId={projectId}
+            projectPath={projectPath}
+            displayLabelByPath={displayLabelByPath}
+            transcriptDirDisplayMode={transcriptDirDisplayMode}
+            onToggleTranscriptDirDisplayMode={onToggleTranscriptDirDisplayMode}
+            isDragging={pointerDrag.draggingPanelId === panel.id}
+            onStartDrag={pointerDrag.startPanelDrag}
+            onClose={onRemovePanel}
+            onRevealFolder={onRevealFolder}
+            onOpenInCodePage={onOpenInCodePage}
+            onOpenFileInWorkspace={onOpenFileInWorkspace}
+            onOpenTranscriptReference={onOpenTranscriptReference}
+            revealLine={panelRevealLines?.[panel.id] ?? null}
+          />
+        </div>
+      )
+    }
+    const firstMinWidth = getLayoutMinWidth(node.first)
+    const firstMinHeight = getLayoutMinHeight(node.first)
+    const secondMinWidth = getLayoutMinWidth(node.second)
+    const secondMinHeight = getLayoutMinHeight(node.second)
+    return (
+      <div key={node.id} className={`code-workspace-split is-${node.direction}`}>
+        <div className="code-workspace-split-child" style={{ flex: `${node.ratio} 1 0%`, minWidth: firstMinWidth, minHeight: firstMinHeight }}>
+          {renderLayoutNode(node.first)}
+        </div>
+        <WorkspaceSplitDivider splitId={node.id} direction={node.direction} firstNode={node.first} secondNode={node.second} onSetRatio={onSetSplitRatio} />
+        <div className="code-workspace-split-child" style={{ flex: `${1 - node.ratio} 1 0%`, minWidth: secondMinWidth, minHeight: secondMinHeight }}>
+          {renderLayoutNode(node.second)}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <section className={`code-workspace-rail code-workspace-rail--${variant}${isResizingWidth ? ' is-resizing' : ''}`}>
+      {variant === 'dock' ? <div className="code-workspace-rail-resize" aria-hidden="true" onPointerDown={handleStartWidthResize} onDoubleClick={onToggleCollapse} /> : null}
+      <div ref={panelAreaRef} className="code-workspace-rail-body">
+        {state.layout ? (
+          renderLayoutNode(state.layout)
+        ) : (
+          <div className="code-workspace-rail-empty">
+            <p className="text-xs leading-relaxed text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.workspaceEmptyHint')}</p>
+          </div>
+        )}
+      </div>
+      <CodeWorkspaceDropOverlay state={pointerDrag.overlayState} />
+    </section>
+  )
+}

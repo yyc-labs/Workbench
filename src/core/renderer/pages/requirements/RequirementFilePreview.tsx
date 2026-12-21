@@ -1,5 +1,5 @@
 import { Check, Code2, Copy, Eye, FileCode2, FolderOpen } from 'lucide-react'
-import { type CSSProperties, createElement, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectFileNodeKind, ProjectFileReadResult } from '../../../shared/types'
 import { MonacoTextViewer, type MonacoTextViewerHandle } from '../../components/MonacoTextViewer'
 import { ToolbarOverflowActions } from '../../components/ToolbarOverflowActions'
@@ -10,10 +10,13 @@ import { copyTextToClipboard } from '../code/code.clipboard'
 import { parseMarkdownDocument } from '../code/code.frontmatterParser'
 import { buildYycWorkbenchPreviewUrl } from '../code/code.helpers'
 import { createMarkdownComponents } from '../code/code.markdown'
+import { MarkdownLinkMenuProvider } from '../code/code.markdownLinkMenu'
 import { resolveMarkdownLinkTargetWithRootFallback } from '../code/code.markdownLinkTarget'
 import { revealMarkdownPreviewSourceLine } from '../code/code.markdownShared'
 import { EditorRunToolbar } from '../code/EditorRunToolbar'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
+import type { TranscriptContentDrawerTarget } from '../code/TranscriptContentDrawer'
+import { useCodeTranscriptMarkdown } from '../code/useCodeTranscriptMarkdown'
 import { useEditorRunActions } from '../code/useEditorRunActions'
 import { FileDocxViewer } from '../code/viewers/docx/FileDocxViewer'
 import { FileCsvViewer } from '../code/viewers/FileCsvViewer'
@@ -40,8 +43,12 @@ type RequirementFilePreviewProps = {
   /** 树里点开目录/无预览能力的文件时给出的兜底动作。 */
   onRevealFolder: (relativePath: string) => void
   onOpenInCodePage: (relativePath: string) => void
-  /** 预览内导航（Markdown 链接 / .yscene 交互跳转）；缺省回落到 onOpenInCodePage。 */
-  onOpenFile?: (relativePath: string) => void
+  /** 预览内导航（Markdown 链接 / .yscene 交互跳转）；line 为链接自带的行号，缺省回落到 onOpenInCodePage。 */
+  onOpenFile?: (relativePath: string, line?: number) => void
+  /** md 链接右键「在工作区打开」（仅代码页工作区面板注入；不传则不改右键行为）。 */
+  onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
+  /** 转录 md 代码引用点击：命中转录文件且提供回调时改走转录同源链路。 */
+  onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
   /** Agent 右栏专属：给字时启用页面级字号覆盖，并给内容区打上右键字号作用域标记（需求页不传）。 */
   previewFont?: { markdownSize: number; sourceSize: number } | null
   t: (key: string, values?: InterpolationValues) => string
@@ -51,7 +58,7 @@ type RequirementFilePreviewProps = {
  * 项目文件只读预览：与代码页共用同一套查看器（文本 Monaco、Markdown 预览/源码、图片、CSV、PDF、
  * DOCX、HTML、音视频、排除条目、场景），每种类型自带自己的工具栏按钮。
  */
-export function RequirementFilePreview({ projectId, projectPath, relativePath, excludedNodeKind = null, revealLine = null, onRevealFolder, onOpenInCodePage, onOpenFile, previewFont = null, t }: RequirementFilePreviewProps) {
+export function RequirementFilePreview({ projectId, projectPath, relativePath, excludedNodeKind = null, revealLine = null, onRevealFolder, onOpenInCodePage, onOpenFile, onOpenFileInWorkspace, onOpenTranscriptReference, previewFont = null, t }: RequirementFilePreviewProps) {
   const effectiveTheme = useEffectiveTheme()
   const monacoTheme = effectiveTheme === 'dark' ? 'vs-dark' : 'vs'
   const [state, setState] = useState<PreviewState>('loading')
@@ -68,6 +75,15 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
   const textViewerRef = useRef<MonacoTextViewerHandle | null>(null)
   /** 已定位过的 revealLine 令牌：避免无关重渲染/手动切视图时重复跳转。 */
   const revealAppliedTokenRef = useRef<number | null>(null)
+
+  const transcriptMarkdown = useCodeTranscriptMarkdown({
+    projectId,
+    projectPath,
+    relativePath,
+    markdownSource: result?.kind === 'markdown' ? result.content : '',
+    stripFrontmatter: true,
+    onOpenTranscriptReference,
+  })
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件时重置视图状态（路径变化即触发）
   useEffect(() => {
@@ -128,6 +144,7 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
 
   // 引用里的 `path:行号`：内容就绪后定位。Markdown 先在预览里滚到对应块，
   // 块没渲染时（如表内/折叠区）回落到源码视图定位；其余文本走 Monaco 只读视图定位 + 行高亮。
+  // 与转录引用定位同款：定位瞬间补一次扫光，是否触发一眼可见。
   useEffect(() => {
     if (!revealLine || state !== 'ready' || !result) return
     // 同一个令牌只定位一次：用户手动切预览/源码不会把自己拉回之前那行。
@@ -144,6 +161,7 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
     }
     textViewerRef.current?.revealPosition(line)
     textViewerRef.current?.highlightLine(line)
+    textViewerRef.current?.flashLine(line)
     revealAppliedTokenRef.current = revealLine.token
   }, [revealLine, markdownMode, result, state])
 
@@ -157,25 +175,43 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
     editorValue: file?.content ?? '',
   })
 
-  const openLinkedFile = onOpenFile ?? onOpenInCodePage
+  const openLinkedFile = onOpenFile ? (relativePath: string, line?: number) => onOpenFile(relativePath, line) : (relativePath: string, _line?: number) => onOpenInCodePage(relativePath)
   // 右栏字号落到内联 style：正文按偏好覆盖 roomy 的固定 13.5px，代码块用变量随正文缩放（需求页走 CSS 兜底值）。
   const fontScopeProps = (scope: 'markdown' | 'source') => (previewFont ? { 'data-preview-font-scope': scope } : {})
   const markdownArticleStyle = previewFont ? ({ fontSize: `${previewFont.markdownSize}px`, '--code-markdown-pre-font-size': `${Math.max(9, previewFont.markdownSize - 2)}px` } as CSSProperties) : undefined
+  const handleOpenWorkspaceLink = useCallback(
+    (linkPath: string, rootRelativeFallback: string | null, line?: number) => {
+      if (!onOpenFileInWorkspace) return
+      void resolveMarkdownLinkTargetWithRootFallback(projectPath, linkPath, rootRelativeFallback).then((target) => {
+        if (target.kind !== 'file') return
+        onOpenFileInWorkspace(target.relativePath, line)
+      })
+    },
+    [onOpenFileInWorkspace, projectPath],
+  )
+  const transcriptActive = transcriptMarkdown.active
+  const transcriptMarkdownContent = transcriptMarkdown.markdown
+  const transcriptInternalLinkClick = transcriptMarkdown.onInternalLinkClick
+  const transcriptProjectLinkClick = transcriptMarkdown.onProjectFileLinkClick
+  const transcriptSyntaxHighlight = transcriptMarkdown.enableMarkdownSyntaxHighlight
   const markdownComponents = useMemo(
     () =>
       createMarkdownComponents({
         projectPath,
-        activeRelativePath: relativePath,
+        activeRelativePath: transcriptActive ? null : relativePath,
         themeMode: effectiveTheme,
-        enableMarkdownSyntaxHighlight: true,
-        onProjectFileLinkClick: (linkPath, rootRelativeFallback) => {
-          void resolveMarkdownLinkTargetWithRootFallback(projectPath, linkPath, rootRelativeFallback).then((target) => {
-            if (target.kind !== 'file') return
-            openLinkedFile(target.relativePath)
-          })
-        },
+        enableMarkdownSyntaxHighlight: transcriptActive ? transcriptSyntaxHighlight : true,
+        onInternalLinkClick: transcriptActive ? transcriptInternalLinkClick : undefined,
+        onProjectFileLinkClick: transcriptActive
+          ? transcriptProjectLinkClick
+          : (linkPath, rootRelativeFallback, line) => {
+              void resolveMarkdownLinkTargetWithRootFallback(projectPath, linkPath, rootRelativeFallback).then((target) => {
+                if (target.kind !== 'file') return
+                openLinkedFile(target.relativePath, line)
+              })
+            },
       }),
-    [openLinkedFile, projectPath, relativePath, effectiveTheme],
+    [openLinkedFile, projectPath, relativePath, effectiveTheme, transcriptActive, transcriptInternalLinkClick, transcriptProjectLinkClick, transcriptSyntaxHighlight],
   )
 
   if (excludedNodeKind) {
@@ -276,9 +312,11 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
         ) : (
           <div className="min-h-0 flex-1" {...fontScopeProps('markdown')}>
             <div ref={previewScrollRef} className="requirements-markdown-body requirements-markdown-body--roomy h-full min-h-0 overflow-y-auto">
-              <article className="code-markdown-content" style={markdownArticleStyle}>
-                <MarkdownPreviewSurface content={file.content} components={markdownComponents} forceRenderAllBlocks previewRootRef={previewScrollRef} />
-              </article>
+              <MarkdownLinkMenuProvider onOpenInWorkspace={onOpenFileInWorkspace ? handleOpenWorkspaceLink : undefined}>
+                <article className="code-markdown-content" style={markdownArticleStyle}>
+                  <MarkdownPreviewSurface content={transcriptActive ? transcriptMarkdownContent : file.content} components={markdownComponents} forceRenderAllBlocks previewRootRef={previewScrollRef} />
+                </article>
+              </MarkdownLinkMenuProvider>
             </div>
           </div>
         )}

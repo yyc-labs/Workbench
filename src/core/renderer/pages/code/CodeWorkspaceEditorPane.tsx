@@ -19,6 +19,7 @@ import { copyTextToClipboard } from './code.clipboard'
 import type { ParsedMarkdownDocument } from './code.frontmatterParser'
 import { buildYycWorkbenchPreviewUrl } from './code.helpers'
 import { formatCodeLanguageLabel } from './code.markdown'
+import { MarkdownLinkMenuProvider } from './code.markdownLinkMenu'
 import type { MarkdownPreviewMode } from './code.workspace.types'
 import { EditorRunToolbar } from './EditorRunToolbar'
 import { MarkdownPreviewSurface } from './MarkdownPreviewSurface'
@@ -93,6 +94,8 @@ type CodeWorkspaceEditorPaneProps = {
   isMarkdownFile: boolean
   isNarrowViewport: boolean
   isReading: boolean
+  /** 工作区复用面板传入的实例隔离标识，透传给 MonacoCodeEditor。 */
+  modelNamespace?: string
   markdownComponents: Components
   markdownPreviewContent: string
   isMarkdownPreviewStale: boolean
@@ -116,6 +119,8 @@ type CodeWorkspaceEditorPaneProps = {
   onOpenSmartEmptyFile: (relativePath: string) => void
   onOpenTranscriptContentReference: (item: TranscriptFileReference) => void
   onOpenFile?: (relativePath: string) => void
+  /** md 预览链接右键「在工作区打开」（由 Code 页注入）。 */
+  onOpenFileInWorkspace?: (relativePath: string, rootRelativeFallback: string | null, line?: number) => void
   /** Ctrl/Cmd+点击导入变量：打开目标文件并定位到符号行。 */
   onOpenFileAtLine?: (relativePath: string, lineNumber: number, column: number) => void
   onRequestProjectContextMenu?: (x: number, y: number) => void
@@ -162,6 +167,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   isMarkdownFile,
   isNarrowViewport,
   isReading,
+  modelNamespace,
   markdownComponents,
   markdownPreviewContent,
   isMarkdownPreviewStale,
@@ -184,6 +190,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   onOpenSmartEmptyFile,
   onOpenTranscriptContentReference,
   onOpenFile,
+  onOpenFileInWorkspace,
   onOpenFileAtLine,
   onRequestProjectContextMenu,
   parsedMarkdownDoc,
@@ -376,6 +383,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
               ref={editorRef}
               filePath={activeRelativePath}
               projectPath={projectPath}
+              modelNamespace={modelNamespace}
               value={editorValue}
               language={activeLanguage || 'plaintext'}
               theme={monacoTheme}
@@ -456,49 +464,51 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
             )}
             <div ref={previewScrollRef} className="code-editor-pane code-editor-pane--preview code-markdown-preview-scroll-root" style={{ '--markdown-preview-side-gap': `${markdownPreviewSideGap}px` } as CSSProperties} onScroll={onPreviewScroll}>
               {/* 字号偏好按比例整体缩放预览内容（代码块、表格、图表一起放大）。 */}
-              <article className="code-markdown-content code-markdown-content--viewport-scroll code-markdown-content--performance" style={{ zoom: markdownPreviewZoom(markdownPreviewFontSize) }}>
-                {isMdcFile && parsedMarkdownDoc?.ruleMetadata && (
-                  <section className="code-mdc-meta-card">
-                    <h3 className="code-mdc-meta-title">{t('codeWorkspace.agentRuleMetadata')}</h3>
-                    <div className="code-mdc-meta-grid">
-                      <div className="code-mdc-meta-row">
-                        <span className="code-mdc-meta-key">{t('codeWorkspace.metadataType')}</span>
-                        <span className="code-mdc-meta-value">
-                          <span className="code-mdc-meta-badge">{parsedMarkdownDoc.ruleMetadata.ruleType}</span>
-                        </span>
-                      </div>
-                      <div className="code-mdc-meta-row">
-                        <span className="code-mdc-meta-key">{t('codeWorkspace.metadataAlwaysApply')}</span>
-                        <span className="code-mdc-meta-value">
-                          <span className="code-mdc-meta-badge code-mdc-meta-badge--boolean">{parsedMarkdownDoc.ruleMetadata.alwaysApply ? 'true' : 'false'}</span>
-                        </span>
-                      </div>
-                      <div className="code-mdc-meta-row">
-                        <span className="code-mdc-meta-key">{t('codeWorkspace.metadataDescription')}</span>
-                        <span className="code-mdc-meta-value">{parsedMarkdownDoc.ruleMetadata.description?.trim() || t('codeWorkspace.metadataNotAvailable')}</span>
-                      </div>
-                      <div className="code-mdc-meta-row">
-                        <span className="code-mdc-meta-key">{t('codeWorkspace.metadataGlobs')}</span>
-                        <span className="code-mdc-meta-value code-mdc-meta-value--mono">{parsedMarkdownDoc.ruleMetadata.globs.length > 0 ? parsedMarkdownDoc.ruleMetadata.globs.join(', ') : t('codeWorkspace.metadataNotAvailable')}</span>
-                      </div>
-                    </div>
-                  </section>
-                )}
-                {frontmatterMetaEntries.length > 0 && (
-                  <section className="code-mdc-meta-card">
-                    <h3 className="code-mdc-meta-title">{t('codeWorkspace.documentMetadata')}</h3>
-                    <div className="code-mdc-meta-grid">
-                      {frontmatterMetaEntries.map((item) => (
-                        <div className="code-mdc-meta-row" key={item.key}>
-                          <span className="code-mdc-meta-key">{item.key}</span>
-                          <span className="code-mdc-meta-value code-mdc-meta-value--mono">{item.value || t('codeWorkspace.metadataNotAvailable')}</span>
+              <MarkdownLinkMenuProvider onOpenInWorkspace={onOpenFileInWorkspace}>
+                <article className="code-markdown-content code-markdown-content--viewport-scroll code-markdown-content--performance" style={{ zoom: markdownPreviewZoom(markdownPreviewFontSize) }}>
+                  {isMdcFile && parsedMarkdownDoc?.ruleMetadata && (
+                    <section className="code-mdc-meta-card">
+                      <h3 className="code-mdc-meta-title">{t('codeWorkspace.agentRuleMetadata')}</h3>
+                      <div className="code-mdc-meta-grid">
+                        <div className="code-mdc-meta-row">
+                          <span className="code-mdc-meta-key">{t('codeWorkspace.metadataType')}</span>
+                          <span className="code-mdc-meta-value">
+                            <span className="code-mdc-meta-badge">{parsedMarkdownDoc.ruleMetadata.ruleType}</span>
+                          </span>
                         </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
-                <MarkdownPreviewSurface components={markdownComponents} content={markdownPreviewContent} previewRootRef={previewRootRef} />
-              </article>
+                        <div className="code-mdc-meta-row">
+                          <span className="code-mdc-meta-key">{t('codeWorkspace.metadataAlwaysApply')}</span>
+                          <span className="code-mdc-meta-value">
+                            <span className="code-mdc-meta-badge code-mdc-meta-badge--boolean">{parsedMarkdownDoc.ruleMetadata.alwaysApply ? 'true' : 'false'}</span>
+                          </span>
+                        </div>
+                        <div className="code-mdc-meta-row">
+                          <span className="code-mdc-meta-key">{t('codeWorkspace.metadataDescription')}</span>
+                          <span className="code-mdc-meta-value">{parsedMarkdownDoc.ruleMetadata.description?.trim() || t('codeWorkspace.metadataNotAvailable')}</span>
+                        </div>
+                        <div className="code-mdc-meta-row">
+                          <span className="code-mdc-meta-key">{t('codeWorkspace.metadataGlobs')}</span>
+                          <span className="code-mdc-meta-value code-mdc-meta-value--mono">{parsedMarkdownDoc.ruleMetadata.globs.length > 0 ? parsedMarkdownDoc.ruleMetadata.globs.join(', ') : t('codeWorkspace.metadataNotAvailable')}</span>
+                        </div>
+                      </div>
+                    </section>
+                  )}
+                  {frontmatterMetaEntries.length > 0 && (
+                    <section className="code-mdc-meta-card">
+                      <h3 className="code-mdc-meta-title">{t('codeWorkspace.documentMetadata')}</h3>
+                      <div className="code-mdc-meta-grid">
+                        {frontmatterMetaEntries.map((item) => (
+                          <div className="code-mdc-meta-row" key={item.key}>
+                            <span className="code-mdc-meta-key">{item.key}</span>
+                            <span className="code-mdc-meta-value code-mdc-meta-value--mono">{item.value || t('codeWorkspace.metadataNotAvailable')}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  <MarkdownPreviewSurface components={markdownComponents} content={markdownPreviewContent} previewRootRef={previewRootRef} />
+                </article>
+              </MarkdownLinkMenuProvider>
             </div>
           </div>
         )}

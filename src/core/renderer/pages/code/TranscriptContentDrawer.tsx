@@ -6,11 +6,14 @@ import type { TranscriptSession } from '../../../shared/types'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
 import { useI18n } from '../../i18n'
 import { readMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
+import { projectDisplayName } from '../../lib/projectDisplay'
 import { useAppStore } from '../../stores/appStore'
+import { TranscriptReferencePanel } from '../transcript/TranscriptReferencePanel'
 import { createMarkdownComponents, shouldDisableMarkdownSyntaxHighlight } from './code.markdown'
 import { MARKDOWN_BASE_REMARK_PLUGINS } from './code.markdownInlineSvg'
 import { transformMarkdownUrl } from './code.markdownUrls'
 import { MarkdownPreviewVisibilityProvider } from './code.markdownVisibility'
+import { resolveTranscriptDrawerReference } from './code.transcriptProjectFiles'
 
 const DRAWER_TRANSITION_MS = 220
 const DRAWER_CONTENT_REVEAL_MS = 80
@@ -20,6 +23,8 @@ export type TranscriptContentDrawerTarget = {
   transcriptId: string
   referenceId: string
   transcriptTitle: string
+  /** transcript（默认）：查看转录正文并高亮引用；reference：直接展示引用的代码快照/实时回退。 */
+  view?: 'transcript' | 'reference'
 }
 
 type TranscriptContentDrawerProps = {
@@ -29,6 +34,8 @@ type TranscriptContentDrawerProps = {
   projectPath: string
   onClose: () => void
   onOpenInTranscriptPage: (target: TranscriptContentDrawerTarget) => void
+  /** 引用视图里「在代码工作区打开」：由 Code 页注入打开主编辑器/定位；缺省关闭抽屉。 */
+  onOpenInCodeWorkspace?: (payload: { relativePath: string; lineNumber: number; column: number }) => Promise<void> | void
 }
 
 type DrawerStatus = 'idle' | 'loading' | 'ready' | 'not-found' | 'error'
@@ -47,10 +54,14 @@ function findReferenceAnchor(root: HTMLElement | null, referenceId: string): Ele
   return null
 }
 
-export function TranscriptContentDrawer({ open, target, projectId, projectPath, onClose, onOpenInTranscriptPage }: TranscriptContentDrawerProps) {
+export function TranscriptContentDrawer({ open, target, projectId, projectPath, onClose, onOpenInTranscriptPage, onOpenInCodeWorkspace }: TranscriptContentDrawerProps) {
   const { t } = useI18n()
   const effectiveTheme = useEffectiveTheme()
   const loadTranscriptSession = useAppStore((s) => s.loadTranscriptSession)
+  const projectName = useAppStore((s) => {
+    const found = s.projects.find((project) => project.id === projectId)
+    return found ? projectDisplayName(found) : projectId
+  })
 
   const [shouldRender, setShouldRender] = useState(open)
   const [visible, setVisible] = useState(open)
@@ -137,6 +148,7 @@ export function TranscriptContentDrawer({ open, target, projectId, projectPath, 
   // 滚动定位：rAF 重试兜底 mermaid/图片异步布局导致的位移；高亮由 activeInternalHref 的 is-active 样式完成。
   useEffect(() => {
     if (!open || status !== 'ready' || !activeReferenceId) return
+    if (target?.view === 'reference') return
 
     let rafId = 0
     const startedAt = Date.now()
@@ -154,7 +166,12 @@ export function TranscriptContentDrawer({ open, target, projectId, projectPath, 
     return () => {
       window.cancelAnimationFrame(rafId)
     }
-  }, [activeReferenceId, open, status])
+  }, [activeReferenceId, open, status, target?.view])
+
+  const resolvedReference = useMemo(() => {
+    if (!session || !target || target.view !== 'reference') return null
+    return resolveTranscriptDrawerReference(session, target.referenceId)
+  }, [session, target])
 
   const markdownComponents = useMemo(() => {
     if (!session) return {}
@@ -229,7 +246,30 @@ export function TranscriptContentDrawer({ open, target, projectId, projectPath, 
               </div>
             )}
 
-            {status === 'ready' && session && (
+            {status === 'ready' && session && target.view === 'reference' ? (
+              resolvedReference ? (
+                <div className="h-full min-h-0">
+                  <TranscriptReferencePanel
+                    projectId={projectId}
+                    projectPath={projectPath}
+                    projectName={projectName}
+                    reference={resolvedReference}
+                    onClose={onClose}
+                    onOpenInCodeWorkspace={(payload) => {
+                      onClose()
+                      return onOpenInCodeWorkspace?.(payload)
+                    }}
+                  />
+                </div>
+              ) : (
+                <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+                  <TriangleAlert className="h-10 w-10 text-[color:var(--color-warning)]" />
+                  <p className="text-sm font-medium text-[color:var(--color-foreground)]">{t('codeWorkspace.transcriptRefDrawerNotFound')}</p>
+                </div>
+              )
+            ) : null}
+
+            {status === 'ready' && session && target.view !== 'reference' && (
               <MarkdownPreviewVisibilityProvider forceRenderAllBlocks>
                 <article ref={scrollContentRef} className="code-markdown-content transcript-markdown-content px-5 py-8" style={{ fontSize: baseFontSize }}>
                   <ReactMarkdown remarkPlugins={MARKDOWN_BASE_REMARK_PLUGINS} components={markdownComponents} urlTransform={transformMarkdownUrl}>

@@ -54,6 +54,8 @@ interface MonacoCodeEditorProps {
   theme: MonacoThemeName
   filePath: string | null
   projectPath?: string | null
+  /** 工作区复用面板传入的实例隔离标识：同一文件在多实例各自持有独立 model（撤销栈/视图状态不串台）。 */
+  modelNamespace?: string
   isReadOnly?: boolean
   onChange: (value: string) => void
   onOpenFile?: (relativePath: string) => void
@@ -262,7 +264,7 @@ interface EditorContextMenuSnapshot {
 }
 
 export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProps>(function MonacoCodeEditor(
-  { value, language, theme, filePath, projectPath, isReadOnly = false, onChange, onOpenFile, onOpenFileAtLine, onPasteImage, onSave, onFocusSearch, onQuickMatchJump, onScrollStateChange, onCursorPositionChange, onRequestProjectContextMenu, transcriptReferences, onOpenTranscriptReference, runCodeLens },
+  { value, language, theme, filePath, projectPath, modelNamespace, isReadOnly = false, onChange, onOpenFile, onOpenFileAtLine, onPasteImage, onSave, onFocusSearch, onQuickMatchJump, onScrollStateChange, onCursorPositionChange, onRequestProjectContextMenu, transcriptReferences, onOpenTranscriptReference, runCodeLens },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -278,7 +280,7 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
   // 编辑器当前实际绑定的文件（与 activeModelKeyRef 同步更新）：reveal 前置校验用，
   // 避免 reveal 作用到尚未切换掉的旧 model 上、随后被 setModel 冲掉。
   const activeFilePathRef = useRef<string | null>(filePath)
-  const activeModelKeyRef = useRef(toMonacoModelCacheKey(projectPath, filePath))
+  const activeModelKeyRef = useRef(toMonacoModelCacheKey(projectPath, filePath, modelNamespace))
   const pendingRevealRef = useRef<PendingRevealPosition | null>(null)
   const pendingHighlightLineRef = useRef<PendingHighlightLine | null>(null)
   const revealHighlightDecorationsRef = useRef<string[]>([])
@@ -541,7 +543,7 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
         pendingRevealRef.current = {
           lineNumber,
           column,
-          modelKey: toMonacoModelCacheKey(projectPathRef.current, filePathRef.current),
+          modelKey: toMonacoModelCacheKey(projectPathRef.current, filePathRef.current, modelNamespace),
         }
         flushPendingReveal()
       },
@@ -549,7 +551,7 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
         pendingHighlightLineRef.current = {
           lineNumber,
           endLine,
-          modelKey: toMonacoModelCacheKey(projectPathRef.current, filePathRef.current),
+          modelKey: toMonacoModelCacheKey(projectPathRef.current, filePathRef.current, modelNamespace),
         }
         flushPendingReveal()
       },
@@ -578,8 +580,8 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
       await ensureTextmateForLanguage(monaco, language)
       if (disposed) return
 
-      const initialKey = toMonacoModelCacheKey(projectPath, filePath)
-      const createdLease = getOrCreateMonacoModel(monaco, projectPath, filePath, value, language)
+      const initialKey = toMonacoModelCacheKey(projectPath, filePath, modelNamespace)
+      const createdLease = getOrCreateMonacoModel(monaco, projectPath, filePath, value, language, modelNamespace)
       const model = createdLease.model
       modelRef.current = model
       if (createdLease.cached) {
@@ -1034,11 +1036,11 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
     setEditorContextMenu(null)
 
     const currentModel = modelRef.current
-    const nextKey = toMonacoModelCacheKey(projectPath, filePath)
+    const nextKey = toMonacoModelCacheKey(projectPath, filePath, modelNamespace)
     const previousKey = activeModelKeyRef.current
 
     const hasFilePath = Boolean(filePath && filePath.trim())
-    const nextModel = hasFilePath ? getOrCreateMonacoModel(monaco, projectPath, filePath, value, language).model : currentModel
+    const nextModel = hasFilePath ? getOrCreateMonacoModel(monaco, projectPath, filePath, value, language, modelNamespace).model : currentModel
     if (!nextModel) return
 
     if (previousKey !== nextKey) {
@@ -1110,7 +1112,7 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
     activeModelKeyRef.current = nextKey
     activeFilePathRef.current = filePath
     flushPendingReveal()
-  }, [filePath, language, value, projectPath])
+  }, [filePath, language, value, projectPath, modelNamespace])
 
   return (
     <div className="relative h-full w-full">

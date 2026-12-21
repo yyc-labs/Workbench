@@ -33,14 +33,17 @@ export function normalizeMonacoCachePath(value: string | null | undefined): stri
   return (value ?? '').trim().replace(/\\/g, '/')
 }
 
-export function toMonacoModelCacheKey(projectPath: string | null | undefined, filePath: string | null | undefined): string {
+export function toMonacoModelCacheKey(projectPath: string | null | undefined, filePath: string | null | undefined, namespace?: string): string {
   const normalizedFile = normalizeMonacoCachePath(filePath)
   if (!normalizedFile) return MODULE_CACHE_INMEMORY_KEY
   const normalizedProject = normalizeMonacoCachePath(projectPath)
-  return normalizedProject ? `${normalizedProject}::${normalizedFile}` : normalizedFile
+  // namespace 用于工作区复用面板的实例隔离：同一文件在主区与多个面板各自持有
+  // 独立 model（撤销栈/视图状态不串台）。缺省不传时 key 与历史完全一致。
+  const nsPrefix = namespace ? `ns:${namespace}::` : ''
+  return normalizedProject ? `${normalizedProject}::${nsPrefix}${normalizedFile}` : `${nsPrefix}${normalizedFile}`
 }
 
-export function createMonacoModelUri(projectPath: string | null | undefined, filePath: string | null | undefined): string {
+export function createMonacoModelUri(projectPath: string | null | undefined, filePath: string | null | undefined, namespace?: string): string {
   const normalizedFile = normalizeMonacoCachePath(filePath).replace(/^\/+/, '')
   if (!normalizedFile) {
     return `inmemory://model/${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
@@ -49,7 +52,9 @@ export function createMonacoModelUri(projectPath: string | null | undefined, fil
   // 否则拼出的 file:// URI path 以 // 开头，触发 Monaco UriError。
   const normalizedProject = normalizeMonacoCachePath(projectPath).replace(/^\/+/, '').replace(/\/+$/, '')
   // URI 带上项目命名空间，保证跨项目同名文件也拥有唯一 Model URI。
-  return normalizedProject ? `file:///${normalizedProject}/${normalizedFile}` : `file:///${normalizedFile}`
+  const baseUri = normalizedProject ? `file:///${normalizedProject}/${normalizedFile}` : `file:///${normalizedFile}`
+  // 仅在 query 上追加实例 namespace：uri.path 保持不变，code.importLink 依赖 path 还原相对路径。
+  return namespace ? `${baseUri}?ns=${encodeURIComponent(namespace)}` : baseUri
 }
 
 export interface MonacoModelLease {
@@ -58,10 +63,10 @@ export interface MonacoModelLease {
   cached: boolean
 }
 
-export function getOrCreateMonacoModel(monaco: MonacoApi, projectPath: string | null | undefined, filePath: string | null | undefined, value: string, language: string): MonacoModelLease {
-  const key = toMonacoModelCacheKey(projectPath, filePath)
+export function getOrCreateMonacoModel(monaco: MonacoApi, projectPath: string | null | undefined, filePath: string | null | undefined, value: string, language: string, namespace?: string): MonacoModelLease {
+  const key = toMonacoModelCacheKey(projectPath, filePath, namespace)
   if (key === MODULE_CACHE_INMEMORY_KEY) {
-    const uri = monaco.Uri.parse(createMonacoModelUri(projectPath, filePath))
+    const uri = monaco.Uri.parse(createMonacoModelUri(projectPath, filePath, namespace))
     return { model: monaco.editor.createModel(value, language, uri), cached: false }
   }
 
@@ -76,7 +81,7 @@ export function getOrCreateMonacoModel(monaco: MonacoApi, projectPath: string | 
     moduleModelCache.delete(key)
   }
 
-  const uri = monaco.Uri.parse(createMonacoModelUri(projectPath, filePath))
+  const uri = monaco.Uri.parse(createMonacoModelUri(projectPath, filePath, namespace))
   const existingModel = monaco.editor.getModel(uri)
   const model = existingModel ?? monaco.editor.createModel(value, language, uri)
   moduleModelCache.set(key, model)

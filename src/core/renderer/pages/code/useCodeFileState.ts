@@ -22,18 +22,14 @@ type ProjectFileNavigationHistory = {
 
 const fileNavigationHistoryByProjectId = new Map<string, ProjectFileNavigationHistory>()
 
-function recordFileNavigation(projectId: string, relativePath: string): void {
+/** 追加一条导航记录：返回 null 表示无需变更（空路径或与当前项相同）。 */
+function appendNavigationHistory(current: ProjectFileNavigationHistory | undefined, relativePath: string): ProjectFileNavigationHistory | null {
   const normalizedPath = relativePath.trim()
-  if (!normalizedPath) return
-  const current = fileNavigationHistoryByProjectId.get(projectId)
-  if (!current) {
-    fileNavigationHistoryByProjectId.set(projectId, { entries: [normalizedPath], index: 0 })
-    return
-  }
-  if (current.entries[current.index] === normalizedPath) return
-
+  if (!normalizedPath) return null
+  if (!current) return { entries: [normalizedPath], index: 0 }
+  if (current.entries[current.index] === normalizedPath) return null
   const entries = [...current.entries.slice(0, current.index + 1), normalizedPath].slice(-MAX_FILE_NAVIGATION_HISTORY)
-  fileNavigationHistoryByProjectId.set(projectId, { entries, index: entries.length - 1 })
+  return { entries, index: entries.length - 1 }
 }
 
 export type DiscardUnsavedConfirmState = {
@@ -45,6 +41,12 @@ type UseCodeFileStateOptions = {
   projectId: string
   projectPath: string
   persistedLastCodeFile?: string
+  /**
+   * 是否参与全局单文件追踪（默认 true，主编辑区）。
+   * 工作区复用面板的每个实例传 false：不写 lastCodeFile、不抢主进程 watcher 聚焦、
+   * 不订阅外部变更，并使用实例内导航历史，避免多面板互相串台。
+   */
+  trackGlobal?: boolean
   onBeforeOpenFile?: () => void
   onDidOpenFile?: (file: ProjectFileReadResult) => void
 }
@@ -78,7 +80,7 @@ function hashTextContent(value: string): number {
   return hash >>> 0
 }
 
-export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile, onBeforeOpenFile, onDidOpenFile }: UseCodeFileStateOptions) {
+export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile, trackGlobal = true, onBeforeOpenFile, onDidOpenFile }: UseCodeFileStateOptions) {
   const setProjectLastCodeFile = useAppStore((s) => s.setProjectLastCodeFile)
   const [activeFile, setActiveFile] = useState<ActiveCodeFile | null>(null)
   const [editorValue, setEditorValueState] = useState('')
@@ -105,6 +107,19 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
   // 用于识别「已确认丢弃、但磁盘读取仍在飞」这段窗口里用户又继续输入的情况——
   // 那段新输入没经过任何确认，不能被读取结果静默覆盖。
   const latestBufferRef = useRef<{ path: string | null; value: string }>({ path: null, value: '' })
+
+  // 面板实例（trackGlobal=false）用实例内导航历史，避免多面板与主区 Alt+←/→ 串台。
+  const localNavHistoryRef = useRef<ProjectFileNavigationHistory>({ entries: [], index: -1 })
+  const getNavHistory = useCallback(() => (trackGlobal ? fileNavigationHistoryByProjectId.get(projectId) : localNavHistoryRef.current), [projectId, trackGlobal])
+  const recordFileNavigation = useCallback(
+    (relativePath: string) => {
+      const next = appendNavigationHistory(getNavHistory(), relativePath)
+      if (!next) return
+      if (trackGlobal) fileNavigationHistoryByProjectId.set(projectId, next)
+      else localNavHistoryRef.current = next
+    },
+    [getNavHistory, projectId, trackGlobal],
+  )
 
   const isDirty = hasUnsavedChanges
 
@@ -229,11 +244,11 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
         setHasUnsavedChanges(false)
         setHasExternalChange(false)
         onDidOpenFile?.(result)
-        void setProjectLastCodeFile(projectId, result.relativePath)
+        if (trackGlobal) void setProjectLastCodeFile(projectId, result.relativePath)
         if (navigationHistoryIndex === undefined) {
-          recordFileNavigation(projectId, result.relativePath)
+          recordFileNavigation(result.relativePath)
         } else {
-          const history = fileNavigationHistoryByProjectId.get(projectId)
+          const history = getNavHistory()
           if (history?.entries[navigationHistoryIndex] === result.relativePath) {
             history.index = navigationHistoryIndex
           }
@@ -242,7 +257,7 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
       } catch (error) {
         if (!mountedRef.current || openRequestSeqRef.current !== requestSeq) return false
         setReadError(error instanceof Error ? error.message : String(error))
-        if (forceReload || persistedLastCodeFile === relativePath) {
+        if (trackGlobal && (forceReload || persistedLastCodeFile === relativePath)) {
           void setProjectLastCodeFile(projectId, undefined)
         }
         return false
@@ -253,7 +268,7 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
         }
       }
     },
-    [activeRelativePath, isDirty, onBeforeOpenFile, onDidOpenFile, persistedLastCodeFile, projectId, projectPath, requestDiscardUnsavedConfirm, setProjectLastCodeFile],
+    [activeRelativePath, getNavHistory, isDirty, onBeforeOpenFile, onDidOpenFile, persistedLastCodeFile, projectId, projectPath, recordFileNavigation, requestDiscardUnsavedConfirm, setProjectLastCodeFile, trackGlobal],
   )
 
   const openExcludedEntry = useCallback(
@@ -357,14 +372,14 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
 
   const navigateFileHistory = useCallback(
     async (direction: -1 | 1): Promise<boolean> => {
-      const history = fileNavigationHistoryByProjectId.get(projectId)
+      const history = getNavHistory()
       if (!history) return false
       const nextIndex = history.index + direction
       const nextPath = history.entries[nextIndex]
       if (!nextPath) return false
       return openFile(nextPath, false, nextIndex)
     },
-    [openFile, projectId],
+    [getNavHistory, openFile],
   )
 
   const handleSave = useCallback(async () => {
@@ -524,6 +539,7 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
   // 把当前打开的文件注册为主进程 watcher 的聚焦目标，并订阅其外部变更推送。
   // 依赖只到「文件切换」粒度：切文件才重挂，编辑过程中不重建。
   useEffect(() => {
+    if (!trackGlobal) return
     if (!projectPath) return
     const relativePath = activeFile?.kind === 'excluded' ? null : activeRelativePath
     void window.electronAPI.focusProjectFile(projectPath, relativePath)
@@ -533,16 +549,18 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
       void latestCheckExternalChangeRef.current()
     })
     return unsubscribe
-  }, [activeFile?.kind, activeRelativePath, projectPath])
+  }, [activeFile?.kind, activeRelativePath, projectPath, trackGlobal])
 
   // 打开/切换文件后先核对一次，覆盖「读取完成到聚焦生效之间已发生变更」的窗口。
   useEffect(() => {
+    if (!trackGlobal) return
     if (!activeRelativePath) return
     void latestCheckExternalChangeRef.current()
-  }, [activeRelativePath])
+  }, [activeRelativePath, trackGlobal])
 
   // 低频兜底：事件主链路失效（watcher 挂不上、宽限期断档）时仍能发现外部变更。
   useEffect(() => {
+    if (!trackGlobal) return
     if (!activeRelativePath || !activeFile || activeFile.kind === 'excluded') return
     const timer = window.setInterval(() => {
       void latestCheckExternalChangeRef.current()
@@ -550,7 +568,7 @@ export function useCodeFileState({ projectId, projectPath, persistedLastCodeFile
     return () => {
       window.clearInterval(timer)
     }
-  }, [activeFile, activeRelativePath])
+  }, [activeFile, activeRelativePath, trackGlobal])
 
   const saveText = saveStatus === 'saving' ? translateCurrent('common.saving') : saveStatus === 'saved' ? translateCurrent('codeWorkspace.saved') : translateCurrent('codeWorkspace.save')
   const saveIndicatorText = !activeRelativePath

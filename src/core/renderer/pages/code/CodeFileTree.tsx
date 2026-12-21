@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, FileX2, Folder, FolderOpen, FolderX } from 'lucide-react'
-import { memo, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { NodeApi, NodeRendererProps, TreeApi } from 'react-arborist'
 import { Tree } from 'react-arborist'
 import type { ProjectFileContentMatch, ProjectFileNode, ProjectFileNodeKind } from '../../../shared/types'
@@ -11,12 +11,16 @@ import { CodeTreeContextMenu, type CodeTreeContextMenuPayload } from './CodeTree
 import { getSharedDndManager } from './code.dndManager'
 import { readCodeFileTreeScrollTop, writeCodeFileTreeScrollTop } from './code.fileTreeScrollMemory'
 import { defaultSelectedZipName } from './code.pathActions'
+import { isProjectTranscriptsDirectory } from './code.transcriptProjectFiles'
 import { endProjectPathDrag, writeProjectPathsToDataTransfer } from './code.treeDrag'
 import { buildContextMenuSnapshot, buildNodeLookup, buildValidIdSet, type CodeTreeContextMenuSnapshot, collectFlatResultIds, collectNodeIdsInTreeOrder, getVisibleRangeIds, planActiveSync, toggleSelectionId } from './code.treeSelection'
 import type { FileSearchLineTarget } from './code.types'
+import { treeDiag } from './treeDiag'
 
 const DIRECTORY_PLACEHOLDER_SUFFIX = '/__codex_placeholder__'
 const MAX_LOCATE_SCROLL_ATTEMPTS = 6
+/** 显式「加载完再定位」：父目录经 IPC 逐层展开，目标行可能较晚渲染，给更长的等待窗口（约 1.2s @60fps）。 */
+const MAX_REVEAL_ACTIVE_ATTEMPTS = 72
 /** 17 定位所在文件夹：闪烁高亮时长（与 code-tree-row-locate-flash 动画同源）。 */
 const LOCATE_HIGHLIGHT_DURATION_MS = 1800
 const MAX_FOLLOW_SCROLL_ATTEMPTS = 6
@@ -113,6 +117,11 @@ interface CodeFileTreeProps {
    * 扁平搜索列表不记忆（两棵树共用同一个 DOM 尺寸但语义不同）。
    */
   rememberScrollPosition?: boolean
+  /**
+   * 显式「定位到激活文件」请求：token 变化时强定位到 activeRelativePath。
+   * 供调用方在异步展开/加载父目录完成后递增，避开「树挂载时目标行还未渲染」的时序竞态。
+   */
+  revealActiveToken?: number
   /** 只读选择数量通知（onSelect 驱动，不回写树；§4.2）。 */
   onSelectedCountChange?: (count: number) => void
   /** 行可拖出（文件与目录）：多选时拖走整个选中集合，否则拖走当前行；载荷是项目相对路径，目录带尾斜杠（见 code.treeDrag）。 */
@@ -132,6 +141,11 @@ interface CodeFileTreeProps {
   onCopySelectedFiles?: (snapshot: CodeTreeContextMenuSnapshot) => void | Promise<void>
   /** 17：批量复制所选项 zip 到剪贴板（混合打包；仅 Windows 宿主渲染；zipName 来自二级命名面板，留空走主进程默认名）。 */
   onCopySelectedZipToClipboard?: (snapshot: CodeTreeContextMenuSnapshot, zipName?: string) => void | Promise<void>
+  /** 行显示名覆盖（项目相对路径 → 显示名）：如转录文件默认显示转录标题；必须提供稳定引用。 */
+  displayLabelByPath?: ReadonlyMap<string, string>
+  /** 转录目录（.yworkbench/transcripts）右键切换显示样式的文案；与回调同时提供才渲染菜单项。 */
+  transcriptDirDisplayActionLabel?: string
+  onTranscriptDirDisplayToggle?: () => void
 }
 
 interface FileTreeNodeRendererProps extends NodeRendererProps<ProjectFileNode> {
@@ -151,6 +165,8 @@ interface FileTreeNodeRendererProps extends NodeRendererProps<ProjectFileNode> {
   draggableNodes: boolean
   /** id → 节点，用于给拖拽载荷里的目录补尾斜杠。 */
   nodeLookup: Map<string, ProjectFileNode>
+  /** 行显示名覆盖（转录标题等）。 */
+  displayLabelByPath?: ReadonlyMap<string, string>
 }
 
 interface TreeSize {
@@ -263,13 +279,17 @@ function getNoChildren(): ProjectFileNode[] | null {
   return null
 }
 
-function centerTreeNodeInViewport(tree: TreeApi<ProjectFileNode>, relativePath: string): boolean {
+function centerTreeNodeInViewport(tree: TreeApi<ProjectFileNode>, relativePath: string, diagTag?: string): boolean {
   const index = tree.indexOf(relativePath)
   const scrollElement = tree.listEl.current
+  if (diagTag) treeDiag('DIAG center:invoke', { tag: diagTag, path: relativePath, index, hasListEl: Boolean(scrollElement) })
   if (index == null || !scrollElement) return false
 
   const viewportHeight = scrollElement.clientHeight
-  if (viewportHeight <= 0) return false
+  if (viewportHeight <= 0) {
+    if (diagTag) treeDiag('DIAG center:zero-viewport', { tag: diagTag, viewportHeight })
+    return false
+  }
 
   const rowHeight = tree.rowHeight
   const rowTop = index * rowHeight
@@ -278,6 +298,7 @@ function centerTreeNodeInViewport(tree: TreeApi<ProjectFileNode>, relativePath: 
   const isVisible = rowBottom > currentScrollTop && rowTop < currentScrollTop + viewportHeight
   const centeredScrollTop = rowTop - (viewportHeight - rowHeight) / 2
   const maxScrollTop = Math.max(0, scrollElement.scrollHeight - viewportHeight)
+  if (diagTag) treeDiag('DIAG center:geometry', { tag: diagTag, index, rowTop, currentScrollTop, viewportHeight, scrollHeight: scrollElement.scrollHeight, maxScrollTop, centeredScrollTop })
 
   let nextScrollTop = centeredScrollTop
   if (centeredScrollTop < 0) {
@@ -316,7 +337,7 @@ function ensureTreeNodeVisibleInViewport(tree: TreeApi<ProjectFileNode>, relativ
   return true
 }
 
-function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, activeFileDirty, unsavedHint, flatFileListMode, onRowClick, onOpenFileContextMenu, fileHoverCard, locatedFolderPath, draggableNodes, nodeLookup }: FileTreeNodeRendererProps) {
+function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, activeFileDirty, unsavedHint, flatFileListMode, onRowClick, onOpenFileContextMenu, fileHoverCard, locatedFolderPath, draggableNodes, nodeLookup, displayLabelByPath }: FileTreeNodeRendererProps) {
   const hoverCardContextMenuTarget = useContext(HoverCardContextMenuTargetContext)
   const data = node.data
   if (isPlaceholderNode(data)) {
@@ -338,7 +359,8 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, act
   const isDirtyRow = isActive && activeFileDirty
   const isSelected = node.isSelected
   const hasChildren = isDirectory && Boolean(data.hasChildren || (data.children?.length ?? 0) > 0)
-  const rowLabel = flatFileListMode && isActive ? data.relativePath : data.name
+  const displayLabelOverride = !flatFileListMode && data.kind === 'file' ? displayLabelByPath?.get(data.relativePath) : undefined
+  const rowLabel = flatFileListMode && isActive ? data.relativePath : (displayLabelOverride ?? data.name)
   // 命中文件行整行挂交互式悬浮卡片（全局搜索）：此时不再挂 label 的路径 tooltip，避免嵌套悬浮层互相抢触发。
   const useHoverCard = !isExcluded && data.kind === 'file' && Boolean(fileHoverCard)
 
@@ -419,7 +441,23 @@ function FileTreeNodeRenderer({ node, style, dragHandle, activeRelativePath, act
       {useHoverCard ? (
         <span className="block min-w-0 truncate">{rowLabel}</span>
       ) : (
-        <Tooltip content={data.relativePath} align="start" placementMode="pointer" interactive={false} className="w-0 min-w-0 flex-1" contentClassName="font-mono text-[12px] leading-[1.4]">
+        <Tooltip
+          content={
+            displayLabelOverride ? (
+              <span className="block max-w-[420px]">
+                <span className="block whitespace-normal break-words">{displayLabelOverride}</span>
+                <span className="mt-0.5 block font-mono text-[11px] opacity-80">{data.relativePath}</span>
+              </span>
+            ) : (
+              data.relativePath
+            )
+          }
+          align="start"
+          placementMode="pointer"
+          interactive={false}
+          className="w-0 min-w-0 flex-1"
+          contentClassName={displayLabelOverride ? 'text-[12px] leading-[1.4]' : 'font-mono text-[12px] leading-[1.4]'}
+        >
           <span className="block min-w-0 truncate">{rowLabel}</span>
         </Tooltip>
       )}
@@ -496,6 +534,7 @@ export const CodeFileTree = memo(function CodeFileTree({
   selectionScopeKey = '',
   projectPath = '',
   rememberScrollPosition = false,
+  revealActiveToken = 0,
   onSelectedCountChange,
   draggableNodes = false,
   selectedRelativePaths = null,
@@ -505,11 +544,20 @@ export const CodeFileTree = memo(function CodeFileTree({
   onCopySelectedNames,
   onCopySelectedFiles,
   onCopySelectedZipToClipboard,
+  displayLabelByPath,
+  transcriptDirDisplayActionLabel,
+  onTranscriptDirDisplayToggle,
 }: CodeFileTreeProps) {
   const { t } = useI18n()
   const hasNodes = useMemo(() => nodes.length > 0, [nodes])
+  // 诊断用：随时读取最新 nodes/expandedDirectories（不进依赖，避免 effect 重跑）
+  const diagNodesRef = useRef(nodes)
+  diagNodesRef.current = nodes
+  const diagExpandedRef = useRef(expandedDirectories)
+  diagExpandedRef.current = expandedDirectories
   const treeRef = useRef<TreeApi<ProjectFileNode> | null>(null)
   const handledLocateRequestTokenRef = useRef(0)
+  const handledRevealActiveTokenRef = useRef(0)
   // scope 变化清理优先于 active 同步（C1）：记录已处理的 selectionScopeKey。
   const lastScopeKeyRef = useRef(selectionScopeKey)
   // 本 effect 实例是否已完成一次 selection 同步（帧重试期间不重复写树，避免覆盖用户多选）。
@@ -521,6 +569,9 @@ export const CodeFileTree = memo(function CodeFileTree({
   // 若快照照抄 expandedDirectories，节点到达时 diff 会误判“已展开”而不调用 tree.open()。
   const previousExpandedDirectoriesRef = useRef<Set<string>>(new Set<string>())
   const previousActivePathRef = useRef(activeRelativePath)
+  // 已强制居中过的激活文件：首次渲染 / 切换文件时刻意把高亮行滚到视口中央，
+  // 避免卡片 / picker 打开后停在旧位置要用户自己滑；同一文件的 nodes 刷新只保证可见。
+  const lastCenteredActiveRef = useRef<string | null>(null)
   const suppressFollowScrollRef = useRef(false)
   const suppressFollowScrollTimerRef = useRef<number | null>(null)
   // 滚动位记忆：滚动过程只写 ref，停止滚动 / 卸载时落一次 localStorage。
@@ -532,7 +583,7 @@ export const CodeFileTree = memo(function CodeFileTree({
   const restoreScrollDeadlineRef = useRef(0)
   const restoreScrollDeadlineTimerRef = useRef<number | null>(null)
   // 暂停「跟随激活文件」自动滚动的粘性开关：恢复滚动位成功、或用户手动接管视口时置位，
-  // 直到用户真正切换激活文件（null → 文件 的首屏会话恢复不算切换）才解除。
+  // 直到用户切换激活文件才解除——含 null → 文件：有激活文件就定位到该行，不沿用已恢复的视口。
   const suppressAutoFollowRef = useRef(false)
   const { containerRef, size } = useContainerSize(hasNodes)
   const isMeasuring = size.width <= 0 || size.height <= 0
@@ -930,6 +981,66 @@ export const CodeFileTree = memo(function CodeFileTree({
     return revealTreeNodePath(activeRelativePath)
   }, [cancelPendingTreeScrollRestore, locateRequestToken, activeRelativePath, revealTreeNodePath])
 
+  // 「加载完再定位」：调用方完成父目录异步展开后递增 revealActiveToken。
+  // 与 revealTreeNodePath 的区别是等待窗口更长——目标行要等 IPC 逐层加载+arborist 布局后才出现，
+  // 短窗口会在行渲染前放弃（折叠卡片 / 预览文件树 picker 打开后停在旧位置的根因）。
+  useEffect(() => {
+    treeDiag('DIAG reveal-effect:enter', {
+      token: revealActiveToken,
+      handled: handledRevealActiveTokenRef.current,
+      active: activeRelativePath,
+      hasTree: Boolean(treeRef.current),
+      nodeCount: diagNodesRef.current.length,
+      nodeHasActive: activeRelativePath ? diagNodesRef.current.some((n) => n.relativePath === activeRelativePath) : null,
+      expandedSize: diagExpandedRef.current?.size ?? null,
+      expandedHasParents: activeRelativePath
+        ? activeRelativePath
+            .split('/')
+            .slice(0, -1)
+            .map((_, i, parts) => {
+              const p = parts.slice(0, i + 1).join('/')
+              return [p, diagExpandedRef.current?.has(p) ?? null]
+            })
+        : null,
+    })
+    if (!revealActiveToken) return
+    // 关键：handled 只在「定位成功」时置位，不在入口置位。
+    // StrictMode 下 mount effect 双调用：第一次启动的 rAF 会被 cleanup 取消，
+    // 若入口就置 handled，第二次调用会因守卫直接 return，导致定位循环只跑一帧就永久停摆。
+    if (revealActiveToken === handledRevealActiveTokenRef.current) return
+    if (!activeRelativePath) return
+    cancelPendingTreeScrollRestore()
+    let cancelled = false
+    let frameId = 0
+    let attempts = 0
+    const reveal = () => {
+      if (cancelled) return
+      const tree = treeRef.current
+      const logThis = attempts < 6 || attempts % 10 === 0
+      if (logThis) treeDiag('DIAG reveal-frame', { attempts, hasTree: Boolean(tree), active: activeRelativePath })
+      if (tree && centerTreeNodeInViewport(tree, activeRelativePath, logThis ? 'revealActive' : undefined)) {
+        treeDiag('DIAG reveal-frame:SUCCESS', { attempts })
+        handledRevealActiveTokenRef.current = revealActiveToken
+        lastCenteredActiveRef.current = activeRelativePath
+        return
+      }
+      // 目标行尚未渲染（父目录懒加载中）或树仍在测量：用 scrollTo 触发 arborist 展开并滚动，继续等下一帧。
+      if (tree) void tree.scrollTo(activeRelativePath, 'center')
+      attempts += 1
+      if (attempts >= MAX_REVEAL_ACTIVE_ATTEMPTS) {
+        treeDiag('DIAG reveal-frame:GIVEUP', { attempts, active: activeRelativePath })
+        handledRevealActiveTokenRef.current = revealActiveToken
+        return
+      }
+      frameId = window.requestAnimationFrame(reveal)
+    }
+    reveal()
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(frameId)
+    }
+  }, [activeRelativePath, cancelPendingTreeScrollRestore, revealActiveToken])
+
   // 快捷目录 first-child/last-child：目录子项可能刚由 reveal 展开、尚未进入 nodeLookup/arborist，
   // 需在若干帧内反复解析首/末子项再定位（复用 revealTreeNodePath 的重试思路）。子项暂未加载时
   // 回退到目录本身，避免定位落空。
@@ -1021,12 +1132,11 @@ export const CodeFileTree = memo(function CodeFileTree({
 
     // 文件切换时重新定位，清除用户主动展开/折叠目录时的滚动抑制。
     if (activeRelativePath !== previousActivePathRef.current) {
-      // 首屏会话恢复是 null → 文件：这段 transition 属于「还原」而非用户切换，
-      // 不能解除恢复滚动位后的粘性跟随抑制，否则树会被自动拉回当前文件。
-      const isInitialActivePathAssignment = previousActivePathRef.current == null
+      // 任何激活文件变化（含 null → 文件）都解除滚动位恢复后的粘性抑制：
+      // 用户要求「有激活文件就直接跳到该行」，还原视口只在无激活文件时保留。
       previousActivePathRef.current = activeRelativePath
       suppressFollowScrollRef.current = false
-      if (!isInitialActivePathAssignment) suppressAutoFollowRef.current = false
+      suppressAutoFollowRef.current = false
     }
 
     // 跟随当前文件：按 planActiveSync 决策同步选中集合并确保高亮行可见
@@ -1068,9 +1178,12 @@ export const CodeFileTree = memo(function CodeFileTree({
 
       syncSelectionForActiveFile(currentTree)
 
-      // 恢复上次滚动位优先于「跟随激活文件」：首屏不把视口强拉回当前文件。
-      // 懒加载目录分批撑高滚动区，逐帧逼近目标；超时或用户接管后放弃。
-      if (pendingRestoreScrollTopRef.current != null) {
+      // 有激活文件时「定位到激活行」优先于恢复滚动位：卡片 / 侧栏打开后直接把当前文件
+      // 带进视口，用户无需再自己滑动查找。放弃尚未完成的滚动位恢复，避免它抢占视口。
+      // 仅在无激活文件时才恢复上次滚动位（懒加载分批撑高滚动区，逐帧逼近；超时或用户接管后放弃）。
+      if (activeRelativePath) {
+        if (pendingRestoreScrollTopRef.current != null) cancelPendingTreeScrollRestore()
+      } else if (pendingRestoreScrollTopRef.current != null) {
         if (Date.now() > restoreScrollDeadlineRef.current) {
           finalizePendingTreeScrollRestore(currentTree)
           return
@@ -1083,7 +1196,6 @@ export const CodeFileTree = memo(function CodeFileTree({
         }
         return
       }
-
       if (!activeRelativePath) return
       // react-arborist 的行组件在 isFocused 时会抢占 DOM 焦点；搜索结果返回等
       // nodes 变化会触发本逻辑，若无条件 focus 会把搜索输入框的焦点抢走。
@@ -1105,7 +1217,16 @@ export const CodeFileTree = memo(function CodeFileTree({
         return
       }
 
-      if (ensureTreeNodeVisibleInViewport(currentTree, activeRelativePath)) return
+      // 首次打开 / 切换文件时强制把激活行滚到视口中央（用户无需自己滑动找高亮行）。
+      // 仅在行尚未渲染（父目录懒加载中）时失败，下一帧重试；成功后同一文件后续刷新只确保可见。
+      if (lastCenteredActiveRef.current !== activeRelativePath) {
+        if (centerTreeNodeInViewport(currentTree, activeRelativePath)) {
+          lastCenteredActiveRef.current = activeRelativePath
+          return
+        }
+      } else if (ensureTreeNodeVisibleInViewport(currentTree, activeRelativePath)) {
+        return
+      }
 
       attempts += 1
       if (attempts >= MAX_FOLLOW_SCROLL_ATTEMPTS) return
@@ -1117,7 +1238,7 @@ export const CodeFileTree = memo(function CodeFileTree({
       cancelled = true
       window.cancelAnimationFrame(frameId)
     }
-  }, [activeRelativePath, applyPendingTreeScrollRestore, expandedDirectories, finalizePendingTreeScrollRestore, flatFileListMode, nodes, selectionScopeKey, validIdSet, renewSuppressFollowScroll])
+  }, [activeRelativePath, applyPendingTreeScrollRestore, cancelPendingTreeScrollRestore, expandedDirectories, finalizePendingTreeScrollRestore, flatFileListMode, nodes, selectionScopeKey, validIdSet, renewSuppressFollowScroll])
 
   useEffect(() => {
     if (flatFileListMode) {
@@ -1212,9 +1333,10 @@ export const CodeFileTree = memo(function CodeFileTree({
         locatedFolderPath={locatedFolderPath}
         draggableNodes={draggableNodes}
         nodeLookup={nodeLookup}
+        displayLabelByPath={displayLabelByPath}
       />
     ),
-    [activeFileDirty, activeRelativePath, draggableNodes, fileHoverCard, flatFileListMode, handleOpenFileContextMenu, handleRowClick, locatedFolderPath, nodeLookup, unsavedHintText],
+    [activeFileDirty, activeRelativePath, displayLabelByPath, draggableNodes, fileHoverCard, flatFileListMode, handleOpenFileContextMenu, handleRowClick, locatedFolderPath, nodeLookup, unsavedHintText],
   )
   // 只读数量通知（§4.2）：只消费 length，不回写树、不存 NodeApi。
   const handleTreeSelect = useCallback(
@@ -1301,6 +1423,7 @@ export const CodeFileTree = memo(function CodeFileTree({
           onCopySelectedFiles={onCopySelectedFiles ? () => handleBatchCopy('files') : undefined}
           onCopySelectedZipToClipboard={onCopySelectedZipToClipboard ? (zipName) => handleBatchCopy('zip', zipName) : undefined}
           zipDefaultName={zipDefaultName}
+          transcriptDisplayToggle={onTranscriptDirDisplayToggle && transcriptDirDisplayActionLabel && contextMenu.nodeKind === 'directory' && isProjectTranscriptsDirectory(contextMenu.relativePath) ? { label: transcriptDirDisplayActionLabel, onSelect: onTranscriptDirDisplayToggle } : undefined}
           onClose={closeContextMenu}
         />
       )}

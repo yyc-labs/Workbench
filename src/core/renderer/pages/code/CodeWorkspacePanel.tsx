@@ -1,4 +1,4 @@
-import { File as FileIcon, Folder, Globe } from 'lucide-react'
+import { File as FileIcon, Folder, Globe, PanelRight, X } from 'lucide-react'
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
@@ -11,6 +11,7 @@ import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdge
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { openUrlPopoverItem, type UrlPopoverItem } from '../../components/UrlPopover'
+import { toast } from '../../components/ui/toast'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useSidebarGestureToggle } from '../../hooks/useSidebarGestureToggle'
 import { useI18n } from '../../i18n'
@@ -18,7 +19,9 @@ import { useAppStore } from '../../stores/appStore'
 import { CodeFileTreeCard } from './CodeFileTreeCard'
 import { CodeTreeContextMenu } from './CodeTreeContextMenu'
 import { CodeWorkspaceChrome } from './CodeWorkspaceChrome'
+import { CodeWorkspaceDropOverlay } from './CodeWorkspaceDropOverlay'
 import { CodeWorkspaceEditorPane } from './CodeWorkspaceEditorPane'
+import { CodeWorkspaceRail } from './CodeWorkspaceRail'
 import { CodeWorkspaceSidebar } from './CodeWorkspaceSidebar'
 import { readContentSearchHistory, recordContentSearchHistory } from './code.contentSearchHistory'
 import { inferLanguageFromRelativePath, parentDirectory, pushRecentCodeFilePath, removeCodeFilePathFromDrawerState, toggleFavoriteCodeFilePath } from './code.helpers'
@@ -26,15 +29,19 @@ import { resolveMarkdownLinkTargetWithRootFallback } from './code.markdownLinkTa
 import { revealMarkdownPreviewSourceLine } from './code.markdownShared'
 import type { CodeWorkspaceNavigationState } from './code.navigation'
 import { resolveTreeNodeSearchScope } from './code.pathActions'
+import { buildTranscriptTitleByPath } from './code.transcriptProjectFiles'
 import { buildKnownFilePathSet } from './code.tree'
 import type { FileSearchLineTarget } from './code.types'
+import { useCodeWorkspaceHtml5Drop, type WorkspaceExternalDropTarget } from './code.workspaceRailDrag'
+import { CODE_WORKSPACE_DEFAULT_WIDTH, CODE_WORKSPACE_MIN_PANEL_SIZE, canCreateWorkspaceInEmpty } from './code.workspaceRailModel'
 import { FolderFileSearchPopover } from './FolderFileSearchPopover'
-import { ProjectQuickFoldersDialog } from './ProjectQuickFoldersDialog'
 import type { MonacoCodeEditorHandle } from './MonacoCodeEditor'
+import { ProjectQuickFoldersDialog } from './ProjectQuickFoldersDialog'
 import { TranscriptContentDrawer, type TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
 import { useCodeFileState } from './useCodeFileState'
 import { useCodeTreePathActions } from './useCodeTreePathActions'
 import { type ContentSearchScopePreset, parseFileSearchLineTarget, useCodeWorkspaceExplorerState } from './useCodeWorkspaceExplorerState'
+import { useCodeWorkspaceRail } from './useCodeWorkspaceRail'
 import { useCodeWorkspaceRestoreState } from './useCodeWorkspaceRestoreState'
 import { useCodeWorkspaceScrollSync } from './useCodeWorkspaceScrollSync'
 import { useEditorRunActions } from './useEditorRunActions'
@@ -54,6 +61,7 @@ const CODE_TREE_DEFAULT_WIDTH = 280
 
 const SMART_EMPTY_FILE_CANDIDATES = ['README.md', 'readme.md', 'AGENTS.md', 'AGENT.md', 'package.json', 'src/main.tsx', 'src/main.ts', 'src/index.tsx', 'src/index.ts', 'src/App.tsx', 'src/App.ts', 'app/page.tsx', 'pages/index.tsx', 'main.py']
 const EMPTY_QUICK_FOLDERS: ProjectQuickFolder[] = []
+const EMPTY_TRANSCRIPT_LABEL_MAP: ReadonlyMap<string, string> = new Map()
 type CodeWorkspacePanelProps = {
   projectId: string
   projectPath: string
@@ -197,7 +205,6 @@ export function CodeWorkspacePanel({
   const { docked: browserPanelDocked, dockWidth: browserPanelDockWidth, slotRef: browserPanelDockSlotRef } = useBrowserPanelDockSlot({ enabled: activePane === 'code' && !isNarrowViewport, flush: true, gestureToggle: true })
   // 第三列的 grid track（停靠且非窄视口时参与布局）。放在这里是因为下面文件树拖拽的
   // apply 也要写同一列，否则拖拽期间面板会被挤到第二行。
-  const browserPanelTrack = browserPanelDocked ? ` ${browserPanelDockWidth}px` : ''
   const {
     collapsed: isLeftSidebarCollapsed,
     setCollapsed: setIsLeftSidebarCollapsed,
@@ -225,6 +232,174 @@ export function CodeWorkspacePanel({
   const fileSearchInputRef = useRef<HTMLInputElement | null>(null)
   const contentSearchInputRef = useRef<HTMLInputElement | null>(null)
   const layoutGridRef = useRef<HTMLDivElement | null>(null)
+  const workspacePanelAreaRef = useRef<HTMLDivElement>(null)
+  const [transcriptContentDrawer, setTranscriptContentDrawer] = useState<TranscriptContentDrawerTarget | null>(null)
+  const handleOpenTranscriptReferenceTarget = useCallback((target: TranscriptContentDrawerTarget) => {
+    setTranscriptContentDrawer(target)
+  }, [])
+  const [transcriptDefaultNameStyle, setTranscriptDefaultNameStyle] = useState(false)
+  const handleToggleTranscriptDefaultNameStyle = useCallback(() => {
+    setTranscriptDefaultNameStyle((previous) => !previous)
+  }, [])
+  const transcriptTitleByPath = useMemo(() => buildTranscriptTitleByPath(transcriptSummaries), [transcriptSummaries])
+  const transcriptDisplayLabelByPath = transcriptDefaultNameStyle ? EMPTY_TRANSCRIPT_LABEL_MAP : transcriptTitleByPath
+  const {
+    state: workspaceRailState,
+    hasPanels: hasWorkspacePanels,
+    drawerOpen: workspaceDrawerOpen,
+    setDrawerOpen: setWorkspaceDrawerOpen,
+    panelRevealLines: workspacePanelRevealLines,
+    addDroppedPaths: addWorkspaceDroppedPaths,
+    appendDroppedPathsAtRoot: appendWorkspacePathsAtRoot,
+    openFileInWorkspace: openWorkspaceFile,
+    movePanel: moveWorkspacePanel,
+    removePanel: removeWorkspacePanel,
+    setWorkspaceWidth: setWorkspaceRailWidth,
+    setSplitRatio: setWorkspaceSplitRatio,
+    setWorkspaceCollapsed: setWorkspaceCollapsed,
+  } = useCodeWorkspaceRail({ projectId, panelAreaRef: workspacePanelAreaRef })
+  const workspaceRailDockVisible = !isNarrowViewport && hasWorkspacePanels && !workspaceRailState.collapsed
+  const workspaceRailCollapsed = !isNarrowViewport && hasWorkspacePanels && workspaceRailState.collapsed
+  const railTrackWidth = workspaceRailDockVisible ? workspaceRailState.workspaceWidth + (browserPanelDocked ? componentGapDistance + browserPanelDockWidth : 0) : browserPanelDocked ? browserPanelDockWidth : 0
+  const rightRailTrack = railTrackWidth > 0 ? ` ${railTrackWidth}px` : ''
+  const getMaxWorkspaceWidth = useCallback(
+    (minWidth: number) => {
+      const grid = layoutGridRef.current
+      if (!grid) return Math.max(minWidth, CODE_WORKSPACE_DEFAULT_WIDTH)
+      const gridRect = grid.getBoundingClientRect()
+      const editorRect = grid.querySelector('.code-editor-panel')?.getBoundingClientRect()
+      const gap = isFlushLayout ? 0 : componentGapDistance
+      const treeWidth = editorRect ? Math.max(0, editorRect.left - gridRect.left - gap) : 0
+      const maxWidth = gridRect.width - treeWidth - CODE_TREE_MIN_EDITOR_WIDTH - (browserPanelDocked ? browserPanelDockWidth : 0) - gap * (browserPanelDocked ? 3 : 2)
+      return Math.max(minWidth, Math.floor(maxWidth))
+    },
+    [browserPanelDocked, browserPanelDockWidth, componentGapDistance, isFlushLayout],
+  )
+  const getRailDropZone = useCallback(() => {
+    const grid = layoutGridRef.current
+    if (!grid) return null
+    const gridRect = grid.getBoundingClientRect()
+    const gap = isFlushLayout ? 0 : componentGapDistance
+    const rightOffset = browserPanelDocked ? browserPanelDockWidth + gap : 0
+    const preferredWidth = Math.max(CODE_WORKSPACE_MIN_PANEL_SIZE, workspaceRailState.workspaceWidth)
+    if (isNarrowViewport) {
+      if (hasWorkspacePanels && workspaceDrawerOpen) return null
+      const width = Math.min(240, Math.max(120, gridRect.width * 0.34))
+      const allowed = canCreateWorkspaceInEmpty(width, gridRect.height)
+      return {
+        rect: { left: gridRect.right - width, top: gridRect.top, width, height: gridRect.height },
+        allowed,
+        placement: hasWorkspacePanels ? ('append' as const) : ('root' as const),
+      }
+    }
+    const editorRect = grid.querySelector('.code-editor-panel')?.getBoundingClientRect()
+    const treeWidth = editorRect ? Math.max(0, editorRect.left - gridRect.left - gap) : 0
+    const available = gridRect.width - treeWidth - CODE_TREE_MIN_EDITOR_WIDTH - (browserPanelDocked ? browserPanelDockWidth : 0) - gap * (browserPanelDocked ? 3 : 2)
+    // 折叠态：面板还在但 rail 不占宽度，拖入直接追加下一列并展开，不走空工作区的容量守卫。
+    if (hasWorkspacePanels && workspaceRailState.collapsed) {
+      const width = Math.min(preferredWidth, Math.max(CODE_WORKSPACE_MIN_PANEL_SIZE, Math.floor(available)))
+      return {
+        rect: { left: gridRect.right - rightOffset - width, top: gridRect.top, width, height: gridRect.height },
+        allowed: true,
+        placement: 'append' as const,
+      }
+    }
+    if (hasWorkspacePanels) return null
+    const allowed = canCreateWorkspaceInEmpty(available, gridRect.height)
+    // 空工作区也沿用按项目保存的宽度，避免清空面板后再拖入被重置成默认值。
+    const width = allowed ? Math.min(preferredWidth, Math.max(CODE_WORKSPACE_MIN_PANEL_SIZE, Math.floor(available))) : Math.max(80, Math.min(preferredWidth, Math.floor(Math.max(available, 80))))
+    return {
+      rect: { left: gridRect.right - rightOffset - width, top: gridRect.top, width, height: gridRect.height },
+      allowed,
+      placement: 'root' as const,
+    }
+  }, [browserPanelDocked, browserPanelDockWidth, componentGapDistance, hasWorkspacePanels, isFlushLayout, isNarrowViewport, workspaceDrawerOpen, workspaceRailState.collapsed, workspaceRailState.workspaceWidth])
+  const handleRailExternalDrop = useCallback(
+    (paths: string[], target: WorkspaceExternalDropTarget, line: number | null) => {
+      if (target.kind === 'panel') {
+        addWorkspaceDroppedPaths(paths, target, line)
+        return
+      }
+      if (target.kind === 'root') {
+        const created = addWorkspaceDroppedPaths(paths, { kind: 'root' }, line)
+        if (created) {
+          if (!isNarrowViewport) {
+            const zone = getRailDropZone()
+            if (zone?.allowed && zone.rect.width < workspaceRailState.workspaceWidth) {
+              setWorkspaceRailWidth(Math.max(CODE_WORKSPACE_MIN_PANEL_SIZE, Math.floor(zone.rect.width)))
+            }
+          }
+          if (isNarrowViewport) setWorkspaceDrawerOpen(true)
+        }
+        return
+      }
+      const gridRect = layoutGridRef.current?.getBoundingClientRect()
+      const estimatedWidth = isNarrowViewport ? Math.min(520, window.innerWidth * 0.92) : Math.max(workspaceRailState.workspaceWidth, CODE_WORKSPACE_DEFAULT_WIDTH)
+      const estimatedHeight = gridRect?.height ?? window.innerHeight
+      const created = appendWorkspacePathsAtRoot(paths, estimatedWidth, estimatedHeight, line)
+      if (!created) {
+        toast.error(t('codeWorkspace.workspaceNotEnoughSpace'))
+        return
+      }
+      if (isNarrowViewport) setWorkspaceDrawerOpen(true)
+    },
+    [addWorkspaceDroppedPaths, appendWorkspacePathsAtRoot, getRailDropZone, isNarrowViewport, setWorkspaceDrawerOpen, setWorkspaceRailWidth, t, workspaceRailState.workspaceWidth],
+  )
+  const { overlayState: workspaceHtml5Overlay } = useCodeWorkspaceHtml5Drop({
+    enabled: activePane === 'code',
+    gridRef: layoutGridRef,
+    hasPanels: hasWorkspacePanels,
+    getRailDropZone,
+    onDrop: handleRailExternalDrop,
+  })
+  const handleOpenMarkdownLinkInWorkspace = useCallback(
+    (relativePath: string, rootRelativeFallback: string | null, line?: number) => {
+      const open = (targetPath: string) => {
+        if (!hasWorkspacePanels) {
+          const zone = getRailDropZone()
+          if (zone && !zone.allowed) {
+            toast.error(t('codeWorkspace.workspaceNotEnoughSpace'))
+            return
+          }
+        }
+        const opened = openWorkspaceFile(targetPath, line)
+        if (!opened) {
+          toast.error(t('codeWorkspace.workspaceNotEnoughSpace'))
+          return
+        }
+        if (!hasWorkspacePanels && !isNarrowViewport) {
+          const zone = getRailDropZone()
+          if (zone?.allowed && zone.rect.width < workspaceRailState.workspaceWidth) {
+            setWorkspaceRailWidth(Math.max(CODE_WORKSPACE_MIN_PANEL_SIZE, Math.floor(zone.rect.width)))
+          }
+        }
+        if (isNarrowViewport) setWorkspaceDrawerOpen(true)
+      }
+      if (!projectPath) {
+        open(relativePath)
+        return
+      }
+      void resolveMarkdownLinkTargetWithRootFallback(projectPath, relativePath, rootRelativeFallback).then((target) => {
+        if (target.kind === 'file') open(target.relativePath)
+      })
+    },
+    [getRailDropZone, hasWorkspacePanels, isNarrowViewport, openWorkspaceFile, projectPath, setWorkspaceDrawerOpen, setWorkspaceRailWidth, t, workspaceRailState.workspaceWidth],
+  )
+  const handleOpenWorkspacePanelLink = useCallback(
+    (relativePath: string, line?: number) => {
+      handleOpenMarkdownLinkInWorkspace(relativePath, null, line)
+    },
+    [handleOpenMarkdownLinkInWorkspace],
+  )
+  const handleRevealWorkspaceFile = useCallback(
+    (relativePath: string) => {
+      void window.electronAPI.revealProjectFileInFileManager(projectPath, relativePath)
+    },
+    [projectPath],
+  )
+  const handleToggleWorkspaceDrawer = useCallback(() => {
+    setWorkspaceDrawerOpen((previous) => !previous)
+  }, [setWorkspaceDrawerOpen])
   const captureCurrentModeScrollRef = useRef<() => void>(() => {})
   const markOpenedFileInExplorerRef = useRef<(relativePath: string) => void>(() => {})
   const handleOpenedCodeFileRef = useRef<(relativePath: string) => void>(() => {})
@@ -377,8 +552,10 @@ export function CodeWorkspacePanel({
     activeRelativePath,
     editorValue,
     isNarrowViewport,
+    projectId,
     projectPath,
     onProjectFileLinkClick: handleMarkdownProjectFileLinkClick,
+    onOpenTranscriptReference: handleOpenTranscriptReferenceTarget,
     themeMode,
   })
   const activeLanguage = activeFile?.language ?? inferLanguageFromRelativePath(activeRelativePath ?? '')
@@ -516,6 +693,19 @@ export function CodeWorkspacePanel({
     },
     treeStatus: tree.status === 'ready' || tree.autoLoadBlocked || (!isNarrowViewport && isLeftSidebarCollapsed) ? 'ready' : tree.status,
   })
+  const handleOpenWorkspaceFileInCodePage = useCallback(
+    (relativePath: string) => {
+      void openFileWithTreeLocate(relativePath)
+      if (isNarrowViewport) setWorkspaceDrawerOpen(false)
+    },
+    [isNarrowViewport, openFileWithTreeLocate, setWorkspaceDrawerOpen],
+  )
+  const handleOpenReferenceInCodeWorkspace = useCallback(
+    (payload: { relativePath: string; lineNumber: number; column: number }) => {
+      void openContentSearchMatch(payload.relativePath, payload.lineNumber, payload.column)
+    },
+    [openContentSearchMatch],
+  )
   const hasRestorableCodeSession = useMemo(() => {
     const persistedTabs = persistedProjectCodeSession?.tabs ?? []
     return Boolean(persistedLastCodeFile?.trim() || persistedProjectCodeSession?.activePath?.trim() || persistedTabs.some((path) => path.trim().length > 0))
@@ -618,11 +808,11 @@ export function CodeWorkspacePanel({
         },
         apply: (width) => {
           // 第三列存在时必须一起写：否则拖拽期间 grid 只剩两列，浏览器面板会被挤到第二行。
-          grid.style.gridTemplateColumns = `${width}px minmax(0, 1fr)${browserPanelTrack}`
+          grid.style.gridTemplateColumns = `${width}px minmax(0, 1fr)${rightRailTrack}`
         },
       })
     },
-    [browserPanelTrack, startResize],
+    [rightRailTrack, startResize],
   )
   const isActiveFileFavorite = Boolean(activeRelativePath && codeFileDrawerState.favorites.includes(activeRelativePath))
   // #11-2：全局搜索历史（localStorage，上限 20），交互模型复刻 useMonacoSearchWidget 的内存态历史。
@@ -861,11 +1051,11 @@ export function CodeWorkspacePanel({
   const layoutGridStyle = isNarrowViewport
     ? { gridTemplateColumns: 'minmax(0, 1fr)' }
     : isLeftSidebarCollapsed
-      ? { gridTemplateColumns: `${railWidth}px minmax(0, 1fr)${browserPanelTrack}` }
+      ? { gridTemplateColumns: `${railWidth}px minmax(0, 1fr)${rightRailTrack}` }
       : leftSidebarWidth
-        ? { gridTemplateColumns: `${leftSidebarWidth}px minmax(0, 1fr)${browserPanelTrack}` }
-        : browserPanelDocked
-          ? { gridTemplateColumns: `minmax(240px, 320px) minmax(0, 1fr) ${browserPanelDockWidth}px` }
+        ? { gridTemplateColumns: `${leftSidebarWidth}px minmax(0, 1fr)${rightRailTrack}` }
+        : rightRailTrack
+          ? { gridTemplateColumns: `minmax(240px, 320px) minmax(0, 1fr)${rightRailTrack}` }
           : undefined
   const handleToggleTreeDirectory = useCallback(
     (relativePath: string) => {
@@ -915,6 +1105,8 @@ export function CodeWorkspacePanel({
     openFileFromQuickDrawer,
     pendingScriptConfirm,
     resolveTreeNodeRunnableScript,
+    transcriptDirDisplayActionLabel,
+    handleToggleTranscriptDirDisplayMode,
   } = useCodeTreePathActions({
     isNarrowViewport,
     openContentSearchMatch,
@@ -927,6 +1119,8 @@ export function CodeWorkspacePanel({
     selectionScopeKey,
     setActiveContentSearchLocation,
     setIsExplorerOpen,
+    transcriptDirDisplayMode: transcriptDefaultNameStyle ? 'default' : 'title',
+    onToggleTranscriptDirDisplayMode: handleToggleTranscriptDefaultNameStyle,
   })
 
   // 折叠态文件树卡片：轨道按钮 toggle（锚点就是按钮本身），打开文件后自动收起卡片。
@@ -971,8 +1165,6 @@ export function CodeWorkspacePanel({
 
     navigate(location.pathname, { replace: true, state: null })
   }, [location.pathname, location.state, navigate, openContentSearchMatch])
-
-  const [transcriptContentDrawer, setTranscriptContentDrawer] = useState<TranscriptContentDrawerTarget | null>(null)
 
   const handleOpenTranscriptContentReference = useCallback((item: TranscriptFileReference) => {
     setTranscriptContentDrawer({
@@ -1070,6 +1262,9 @@ export function CodeWorkspacePanel({
         activePane={activePane}
         browserPanelActive={browserPanelVisible}
         onToggleBrowserPanel={() => toggleBrowserPanel()}
+        workspaceDrawerAvailable={isNarrowViewport}
+        workspaceDrawerOpen={workspaceDrawerOpen}
+        onToggleWorkspaceDrawer={handleToggleWorkspaceDrawer}
         discardUnsavedConfirm={discardUnsavedConfirm}
         isActiveFileFavorite={isActiveFileFavorite}
         isDirty={isDirty}
@@ -1182,6 +1377,9 @@ export function CodeWorkspacePanel({
               onCopySelectedNames={handleCopySelectedNames}
               onCopySelectedFiles={handleCopySelectedFiles}
               onCopySelectedZipToClipboard={handleCopySelectedZipToClipboard}
+              displayLabelByPath={transcriptDisplayLabelByPath}
+              transcriptDirDisplayActionLabel={transcriptDirDisplayActionLabel}
+              onTranscriptDirDisplayToggle={handleToggleTranscriptDirDisplayMode}
             />
           ) : null}
           {showExplorerPanelForMode && (
@@ -1255,6 +1453,9 @@ export function CodeWorkspacePanel({
                 onCopySelectedNames={handleCopySelectedNames}
                 onCopySelectedFiles={handleCopySelectedFiles}
                 onCopySelectedZipToClipboard={handleCopySelectedZipToClipboard}
+                displayLabelByPath={transcriptDisplayLabelByPath}
+                transcriptDirDisplayActionLabel={transcriptDirDisplayActionLabel}
+                onTranscriptDirDisplayToggle={handleToggleTranscriptDirDisplayMode}
                 tree={tree}
                 treeNodesForView={treeNodesForView}
                 viewMode={viewMode}
@@ -1328,6 +1529,7 @@ export function CodeWorkspacePanel({
                 onSetPreviewSearchQuery={setPreviewSearchQuery}
                 onOpenSmartEmptyFile={handleOpenSmartEmptyFile}
                 onOpenTranscriptContentReference={handleOpenTranscriptContentReference}
+                onOpenFileInWorkspace={handleOpenMarkdownLinkInWorkspace}
                 onOpenFile={openFileWithTreeLocate}
                 onOpenFileAtLine={openContentSearchMatch}
                 onRequestProjectContextMenu={onRequestProjectContextMenu}
@@ -1350,22 +1552,109 @@ export function CodeWorkspacePanel({
             </section>
           )}
 
-          {browserPanelDocked && <div ref={browserPanelDockSlotRef} className="browser-panel-dock-slot" aria-hidden="true" />}
-          {!isNarrowViewport && !browserPanelVisible && (
-            <Tooltip content={`${t('codeWorkspace.browserPanelTitle')} (Ctrl+B)`} side="left" className="absolute right-0 top-1/2 z-20 -translate-y-1/2">
-              <button
-                type="button"
-                onClick={() => toggleBrowserPanel()}
-                aria-label={t('codeWorkspace.browserPanelTitle')}
-                className="inline-flex h-12 w-5 items-center justify-center rounded-l-[10px] bg-[color:var(--color-card)] text-[color:var(--color-muted-foreground)] shadow-[0_3px_12px_rgba(15,23,42,0.10)] backdrop-blur-md transition-colors hover:text-[color:var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/40"
-              >
-                <Globe className="h-[13px] w-[13px]" strokeWidth={1.8} />
-              </button>
-            </Tooltip>
-          )}
+          {!isNarrowViewport && (workspaceRailDockVisible || browserPanelDocked) ? (
+            <div className={`code-right-rail${workspaceRailDockVisible ? ' has-workspace' : ''}${browserPanelDocked ? ' has-browser' : ''}`} style={{ gap: workspaceRailDockVisible && browserPanelDocked ? componentGapDistance : undefined }}>
+              {workspaceRailDockVisible ? (
+                <CodeWorkspaceRail
+                  state={workspaceRailState}
+                  variant="dock"
+                  projectId={projectId}
+                  projectPath={projectPath}
+                  displayLabelByPath={transcriptDisplayLabelByPath}
+                  transcriptDirDisplayMode={transcriptDefaultNameStyle ? 'default' : 'title'}
+                  onToggleTranscriptDirDisplayMode={handleToggleTranscriptDefaultNameStyle}
+                  panelAreaRef={workspacePanelAreaRef}
+                  panelRevealLines={workspacePanelRevealLines}
+                  onMovePanel={moveWorkspacePanel}
+                  onRemovePanel={removeWorkspacePanel}
+                  onSetSplitRatio={setWorkspaceSplitRatio}
+                  onSetWorkspaceWidth={setWorkspaceRailWidth}
+                  onToggleCollapse={() => setWorkspaceCollapsed(true)}
+                  getMaxWorkspaceWidth={getMaxWorkspaceWidth}
+                  onRevealFolder={handleRevealWorkspaceFile}
+                  onOpenInCodePage={handleOpenWorkspaceFileInCodePage}
+                  onOpenFileInWorkspace={handleOpenWorkspacePanelLink}
+                  onOpenTranscriptReference={handleOpenTranscriptReferenceTarget}
+                />
+              ) : null}
+              {browserPanelDocked ? <div ref={browserPanelDockSlotRef} className="browser-panel-dock-slot is-flex-track" style={{ width: browserPanelDockWidth }} aria-hidden="true" /> : null}
+            </div>
+          ) : null}
+          {isNarrowViewport ? (
+            <div className={`code-workspace-drawer-layer${workspaceDrawerOpen ? ' is-open' : ''}`} aria-hidden={!workspaceDrawerOpen} data-workspace-hidden={workspaceDrawerOpen ? undefined : 'true'}>
+              <button type="button" className="code-workspace-drawer-backdrop" aria-label={t('codeWorkspace.workspaceTitle')} tabIndex={workspaceDrawerOpen ? 0 : -1} onClick={() => setWorkspaceDrawerOpen(false)} />
+              <aside className="code-workspace-drawer" aria-label={t('codeWorkspace.workspaceTitle')} aria-hidden={!workspaceDrawerOpen}>
+                <header className="code-workspace-drawer-header">
+                  <span className="code-workspace-drawer-title">{t('codeWorkspace.workspaceTitle')}</span>
+                  <button type="button" className="code-workspace-panel-icon-btn" aria-label={t('common.close')} onClick={() => setWorkspaceDrawerOpen(false)}>
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </header>
+                <div className="min-h-0 flex-1">
+                  <CodeWorkspaceRail
+                    state={workspaceRailState}
+                    variant="drawer"
+                    projectId={projectId}
+                    projectPath={projectPath}
+                    displayLabelByPath={transcriptDisplayLabelByPath}
+                    transcriptDirDisplayMode={transcriptDefaultNameStyle ? 'default' : 'title'}
+                    onToggleTranscriptDirDisplayMode={handleToggleTranscriptDefaultNameStyle}
+                    panelAreaRef={workspacePanelAreaRef}
+                    panelRevealLines={workspacePanelRevealLines}
+                    onMovePanel={moveWorkspacePanel}
+                    onRemovePanel={removeWorkspacePanel}
+                    onSetSplitRatio={setWorkspaceSplitRatio}
+                    onSetWorkspaceWidth={setWorkspaceRailWidth}
+                    getMaxWorkspaceWidth={getMaxWorkspaceWidth}
+                    onRevealFolder={handleRevealWorkspaceFile}
+                    onOpenInCodePage={handleOpenWorkspaceFileInCodePage}
+                    onOpenFileInWorkspace={handleOpenWorkspacePanelLink}
+                    onOpenTranscriptReference={handleOpenTranscriptReferenceTarget}
+                  />
+                </div>
+              </aside>
+            </div>
+          ) : null}
+          {!isNarrowViewport && (workspaceRailCollapsed || !browserPanelVisible) ? (
+            <div className="absolute top-1/2 z-20 flex -translate-y-1/2 flex-col gap-2" style={{ right: browserPanelDocked ? browserPanelDockWidth : 0 }}>
+              {workspaceRailCollapsed ? (
+                <Tooltip content={t('codeWorkspace.workspaceTitle')} side="left">
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceCollapsed(false)}
+                    aria-label={t('codeWorkspace.workspaceTitle')}
+                    className="inline-flex h-12 w-5 items-center justify-center rounded-l-[10px] bg-[color:var(--color-card)] text-[color:var(--color-muted-foreground)] shadow-[0_3px_12px_rgba(15,23,42,0.10)] backdrop-blur-md transition-colors hover:text-[color:var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/40"
+                  >
+                    <PanelRight className="h-[13px] w-[13px]" strokeWidth={1.8} />
+                  </button>
+                </Tooltip>
+              ) : null}
+              {!browserPanelVisible ? (
+                <Tooltip content={`${t('codeWorkspace.browserPanelTitle')} (Ctrl+B)`} side="left">
+                  <button
+                    type="button"
+                    onClick={() => toggleBrowserPanel()}
+                    aria-label={t('codeWorkspace.browserPanelTitle')}
+                    className="inline-flex h-12 w-5 items-center justify-center rounded-l-[10px] bg-[color:var(--color-card)] text-[color:var(--color-muted-foreground)] shadow-[0_3px_12px_rgba(15,23,42,0.10)] backdrop-blur-md transition-colors hover:text-[color:var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/40"
+                  >
+                    <Globe className="h-[13px] w-[13px]" strokeWidth={1.8} />
+                  </button>
+                </Tooltip>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </div>
-      <TranscriptContentDrawer open={Boolean(transcriptContentDrawer)} target={transcriptContentDrawer} projectId={projectId} projectPath={projectPath} onClose={() => setTranscriptContentDrawer(null)} onOpenInTranscriptPage={handleOpenTranscriptPageReference} />
+      <CodeWorkspaceDropOverlay state={workspaceHtml5Overlay} />
+      <TranscriptContentDrawer
+        open={Boolean(transcriptContentDrawer)}
+        target={transcriptContentDrawer}
+        projectId={projectId}
+        projectPath={projectPath}
+        onClose={() => setTranscriptContentDrawer(null)}
+        onOpenInTranscriptPage={handleOpenTranscriptPageReference}
+        onOpenInCodeWorkspace={handleOpenReferenceInCodeWorkspace}
+      />
       {folderSearchTarget && (
         <FolderFileSearchPopover
           x={folderSearchTarget.payload.x}

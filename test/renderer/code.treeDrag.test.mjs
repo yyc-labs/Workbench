@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTsModule } from '../helpers/load-ts-module.mjs'
 
-const { PROJECT_PATH_DRAG_MIME, readProjectPathsFromDataTransfer, writeProjectPathsToDataTransfer } = loadTsModule('src/core/renderer/pages/code/code.treeDrag.ts')
+const { PROJECT_PATH_DRAG_LINE_MIME, PROJECT_PATH_DRAG_MIME, readProjectPathDragLine, readProjectPathsFromDataTransfer, writeProjectPathDragLine, writeProjectPathsToDataTransfer } = loadTsModule('src/core/renderer/pages/code/code.treeDrag.ts')
 
 function createDataTransfer() {
   const store = new Map()
@@ -56,4 +56,23 @@ test('readProjectPathsFromDataTransfer prefers the app mime and falls back to pl
 
   assert.deepEqual(readProjectPathsFromDataTransfer(null), [])
   assert.deepEqual(readProjectPathsFromDataTransfer({ getData: () => '' }), [])
+})
+
+test('writeProjectPathDragLine / readProjectPathDragLine round-trip a positive line', () => {
+  const transfer = createDataTransfer()
+  writeProjectPathDragLine(transfer, 42.8)
+  assert.equal(transfer.getData(PROJECT_PATH_DRAG_LINE_MIME), '42')
+  assert.equal(readProjectPathDragLine(transfer), 42)
+})
+
+test('readProjectPathDragLine ignores missing, invalid and non-positive lines', () => {
+  assert.equal(readProjectPathDragLine(null), null)
+  assert.equal(readProjectPathDragLine({ getData: () => '' }), null)
+  assert.equal(readProjectPathDragLine({ getData: () => 'not-a-number' }), null)
+
+  const transfer = createDataTransfer()
+  writeProjectPathDragLine(transfer, 0)
+  assert.equal(readProjectPathDragLine(transfer), null)
+  writeProjectPathDragLine(transfer, -5)
+  assert.equal(readProjectPathDragLine(transfer), null)
 })

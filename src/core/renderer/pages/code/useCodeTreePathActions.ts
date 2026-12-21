@@ -29,6 +29,10 @@ type UseCodeTreePathActionsArgs = {
   selectionScopeKey: string
   setActiveContentSearchLocation: (value: { relativePath: string; lineNumber: number; column: number }) => void
   setIsExplorerOpen: Dispatch<SetStateAction<boolean>>
+  /** 转录目录（.yworkbench/transcripts）显示模式：title（默认）或 default（临时文件名）。 */
+  transcriptDirDisplayMode?: 'title' | 'default'
+  /** 切换转录目录显示模式；省略时不产生右键菜单项。 */
+  onToggleTranscriptDirDisplayMode?: () => void
 }
 
 type PendingScriptExecution = {
@@ -37,7 +41,21 @@ type PendingScriptExecution = {
   nodeKind: ProjectFileNodeKind
 }
 
-export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatch, openFile, openExcludedEntry, openFileWithTreeLocate, projectId, projectPath, reloadTree, selectionScopeKey, setActiveContentSearchLocation, setIsExplorerOpen }: UseCodeTreePathActionsArgs) {
+export function useCodeTreePathActions({
+  isNarrowViewport,
+  openContentSearchMatch,
+  openFile,
+  openExcludedEntry,
+  openFileWithTreeLocate,
+  projectId,
+  projectPath,
+  reloadTree,
+  selectionScopeKey,
+  setActiveContentSearchLocation,
+  setIsExplorerOpen,
+  transcriptDirDisplayMode = 'title',
+  onToggleTranscriptDirDisplayMode,
+}: UseCodeTreePathActionsArgs) {
   const { t } = useI18n()
   const setProjectCodeExclusions = useAppStore((s) => s.setProjectCodeExclusions)
   const collapseExplorerIfNeeded = useCallback(() => {
@@ -511,6 +529,11 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
     [collapseExplorerIfNeeded, openContentSearchMatch, setActiveContentSearchLocation],
   )
 
+  const handleToggleTranscriptDirDisplayMode = useCallback(() => {
+    onToggleTranscriptDirDisplayMode?.()
+  }, [onToggleTranscriptDirDisplayMode])
+  const transcriptDirDisplayActionLabel = onToggleTranscriptDirDisplayMode ? (transcriptDirDisplayMode === 'default' ? t('codeFileTree.showTranscriptTitles') : t('codeFileTree.showDefaultFileNames')) : undefined
+
   const handleOpenSmartEmptyFile = useCallback(
     (relativePath: string) => {
       void openFileWithTreeLocate(relativePath)
@@ -559,5 +582,7 @@ export function useCodeTreePathActions({ isNarrowViewport, openContentSearchMatc
     openFileFromQuickDrawer,
     pendingScriptConfirm,
     resolveTreeNodeRunnableScript,
+    transcriptDirDisplayActionLabel,
+    handleToggleTranscriptDirDisplayMode,
   }
 }

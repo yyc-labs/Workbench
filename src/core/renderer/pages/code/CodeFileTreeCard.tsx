@@ -61,6 +61,9 @@ type CodeFileTreeCardProps = {
   onCopySelectedNames?: (snapshot: CodeTreeContextMenuSnapshot) => void | Promise<void>
   onCopySelectedFiles?: (snapshot: CodeTreeContextMenuSnapshot) => void | Promise<void>
   onCopySelectedZipToClipboard?: (snapshot: CodeTreeContextMenuSnapshot, zipName?: string) => void | Promise<void>
+  displayLabelByPath?: ReadonlyMap<string, string>
+  transcriptDirDisplayActionLabel?: string
+  onTranscriptDirDisplayToggle?: () => void
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -135,6 +138,9 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
   onCopySelectedNames,
   onCopySelectedFiles,
   onCopySelectedZipToClipboard,
+  displayLabelByPath,
+  transcriptDirDisplayActionLabel,
+  onTranscriptDirDisplayToggle,
 }: CodeFileTreeCardProps) {
   const { t } = useI18n()
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -227,6 +233,7 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
         ) : (
           <CodeFileTree
             nodes={tree.nodes}
+            draggableNodes
             activeRelativePath={activeRelativePath}
             activeFileDirty={activeFileDirty}
             expandedDirectories={expandedDirectories}
@@ -262,6 +269,9 @@ export const CodeFileTreeCard = memo(function CodeFileTreeCard({
             onCopySelectedNames={onCopySelectedNames}
             onCopySelectedFiles={onCopySelectedFiles}
             onCopySelectedZipToClipboard={onCopySelectedZipToClipboard}
+            displayLabelByPath={displayLabelByPath}
+            transcriptDirDisplayActionLabel={transcriptDirDisplayActionLabel}
+            onTranscriptDirDisplayToggle={onTranscriptDirDisplayToggle}
           />
         )}
       </div>

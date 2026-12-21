@@ -103,6 +103,10 @@ type CodeWorkspaceSidebarProps = {
   onCopySelectedFiles: (snapshot: CodeTreeContextMenuSnapshot) => void | Promise<void>
   /** 17：批量复制所选项 zip 到剪贴板（混合打包；仅 Windows 宿主渲染；zipName 来自二级命名面板，留空走主进程默认名）。 */
   onCopySelectedZipToClipboard: (snapshot: CodeTreeContextMenuSnapshot, zipName?: string) => void | Promise<void>
+  /** 行显示名覆盖（转录标题等）；稳定引用。 */
+  displayLabelByPath?: ReadonlyMap<string, string>
+  transcriptDirDisplayActionLabel?: string
+  onTranscriptDirDisplayToggle?: () => void
 }
 
 const FILE_SEARCH_DEBOUNCE_MS = 180
@@ -192,6 +196,9 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
   onCopySelectedNames,
   onCopySelectedFiles,
   onCopySelectedZipToClipboard,
+  displayLabelByPath,
+  transcriptDirDisplayActionLabel,
+  onTranscriptDirDisplayToggle,
 }: CodeWorkspaceSidebarProps) {
   const { t } = useI18n()
   const isFileTreeRefreshing = tree.status === 'loading' || tree.isRefreshingRoot
@@ -291,6 +298,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
         ) : (
           <CodeFileTree
             nodes={treeNodesForView}
+            draggableNodes
             activeRelativePath={activeRelativePath}
             activeFileDirty={activeFileDirty}
             expandedDirectories={expandedDirectories}
@@ -331,6 +339,9 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
             onCopySelectedNames={onCopySelectedNames}
             onCopySelectedFiles={onCopySelectedFiles}
             onCopySelectedZipToClipboard={onCopySelectedZipToClipboard}
+            displayLabelByPath={displayLabelByPath}
+            transcriptDirDisplayActionLabel={transcriptDirDisplayActionLabel}
+            onTranscriptDirDisplayToggle={onTranscriptDirDisplayToggle}
           />
         )}
       </aside>
@@ -457,6 +468,7 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
       ) : (
         <CodeFileTree
           nodes={contentSearchTreeNodes}
+          draggableNodes
           activeRelativePath={activeRelativePath}
           activeFileDirty={activeFileDirty}
           onSelectFile={handleSelectContentSearchFile}
@@ -488,6 +500,9 @@ export const CodeWorkspaceSidebar = memo(function CodeWorkspaceSidebar({
           onCopySelectedNames={onCopySelectedNames}
           onCopySelectedFiles={onCopySelectedFiles}
           onCopySelectedZipToClipboard={onCopySelectedZipToClipboard}
+          displayLabelByPath={displayLabelByPath}
+          transcriptDirDisplayActionLabel={transcriptDirDisplayActionLabel}
+          onTranscriptDirDisplayToggle={onTranscriptDirDisplayToggle}
           fileHoverCard={(node, openMatchContextMenu, contextMenuTarget) => <ContentSearchHoverCard node={node} activeLocation={activeContentSearchLocation} contextMenuTarget={contextMenuTarget} onOpenMatch={onOpenContentSearchResult} onMatchContextMenu={openMatchContextMenu} />}
         />
       )}

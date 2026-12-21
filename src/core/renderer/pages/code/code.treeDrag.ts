@@ -39,6 +39,24 @@ type DataTransferLike = {
   getData: (format: string) => string
 }
 
+/**
+ * 可选行号载荷：md 链接形如 `path:42` 时随拖拽一起带过去，
+ * 落点在面板里打开后定位到该行。无行号的文件树拖拽不写这个字段。
+ */
+export const PROJECT_PATH_DRAG_LINE_MIME = 'application/x-yworkbench-project-path-line'
+
+export function writeProjectPathDragLine(dataTransfer: DataTransferLike, line: number): void {
+  if (!Number.isFinite(line) || line <= 0) return
+  dataTransfer.setData(PROJECT_PATH_DRAG_LINE_MIME, String(Math.floor(line)))
+}
+
+export function readProjectPathDragLine(dataTransfer: DataTransferLike | null | undefined): number | null {
+  const raw = dataTransfer?.getData(PROJECT_PATH_DRAG_LINE_MIME)
+  if (!raw) return null
+  const line = Number.parseInt(raw, 10)
+  return Number.isFinite(line) && line > 0 ? line : null
+}
+
 function normalizePathList(paths: readonly string[]): string[] {
   const seen = new Set<string>()
   const result: string[] = []

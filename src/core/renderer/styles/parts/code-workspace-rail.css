@@ -1,0 +1,311 @@
+/* Code 页右侧工作区 Rail：编辑器与浏览器之间的 2D 面板区域 + 窄视口抽屉。 */
+
+.code-right-rail {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  align-self: stretch;
+}
+
+.code-workspace-rail {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* 工作区与编辑器（code 内容区）之间的细边框，给右侧栏一个明确的视觉边界。 */
+.code-workspace-rail--dock {
+  border-left: 1px solid var(--color-border);
+  border-right: 1px solid var(--color-border);
+}
+
+.code-workspace-rail-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--color-card-solid);
+}
+
+.code-workspace-rail-empty {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+}
+
+/* 编辑器与工作区之间的整体宽度分隔条（悬停提亮，按住拖宽）。 */
+.code-workspace-rail-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  z-index: 30;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.code-workspace-rail-resize::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: transparent;
+  transition:
+    background-color 0.15s ease,
+    width 0.15s ease;
+}
+
+.code-workspace-rail-resize:hover::after,
+.code-workspace-rail.is-resizing .code-workspace-rail-resize::after {
+  width: 3px;
+  background: color-mix(in srgb, var(--color-primary) 50%, transparent);
+}
+
+.code-workspace-rail.is-resizing {
+  user-select: none;
+}
+
+.code-workspace-leaf {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 100px;
+  min-height: 100px;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.code-workspace-panel-item {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 100px;
+  min-height: 100px;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--color-card-solid);
+  transition: opacity 0.15s ease;
+}
+
+.code-workspace-panel-item.is-dragging {
+  opacity: 0.55;
+}
+
+.code-workspace-panel-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 2px 4px 2px 8px;
+  border-bottom: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-background-sunken) 55%, var(--color-card-solid));
+}
+
+.code-workspace-panel-title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 2px;
+  border-radius: 7px;
+  color: var(--color-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.code-workspace-panel-title:active {
+  cursor: grabbing;
+}
+
+.code-workspace-panel-icon-btn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: var(--color-muted-foreground);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.code-workspace-panel-icon-btn:hover {
+  background: var(--color-accent);
+  color: var(--color-foreground);
+}
+
+.code-workspace-panel-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.code-workspace-split {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.code-workspace-split.is-horizontal {
+  flex-direction: row;
+}
+
+.code-workspace-split.is-vertical {
+  flex-direction: column;
+}
+
+.code-workspace-split-child {
+  display: flex;
+  flex-basis: 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.code-workspace-split-divider {
+  position: relative;
+  flex: 0 0 auto;
+  background: transparent;
+  touch-action: none;
+}
+
+.code-workspace-split-divider.is-horizontal {
+  width: 5px;
+  cursor: col-resize;
+}
+
+.code-workspace-split-divider.is-vertical {
+  height: 5px;
+  cursor: row-resize;
+}
+
+.code-workspace-split-divider::after {
+  content: "";
+  position: absolute;
+  background: var(--color-border);
+  transition: background-color 0.15s ease;
+}
+
+.code-workspace-split-divider.is-horizontal::after {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+}
+
+.code-workspace-split-divider.is-vertical::after {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  transform: translateY(-50%);
+}
+
+.code-workspace-split-divider:hover::after {
+  background: color-mix(in srgb, var(--color-primary) 55%, transparent);
+}
+
+/* 窄视口右侧抽屉：关闭只移出视口并禁止交互，不销毁面板状态。 */
+.code-workspace-drawer-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+}
+
+.code-workspace-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--color-background-sunken) 54%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.code-workspace-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 92%);
+  background: var(--color-card-solid);
+  border-left: 1px solid var(--color-border);
+  box-shadow: var(--shadow-popover);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(102%);
+  transition:
+    transform 0.22s ease,
+    opacity 0.22s ease;
+}
+
+.code-workspace-drawer-layer.is-open .code-workspace-drawer {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0);
+}
+
+.code-workspace-drawer-layer.is-open .code-workspace-drawer-backdrop {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.code-workspace-drawer-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 6px 4px 12px;
+  border-bottom: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-background-sunken) 55%, var(--color-card-solid));
+}
+
+.code-workspace-drawer-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-workspace-rail--drawer {
+  height: 100%;
+}

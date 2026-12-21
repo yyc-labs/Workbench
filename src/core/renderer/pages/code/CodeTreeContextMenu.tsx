@@ -1,4 +1,4 @@
-import { Archive, ClipboardCopy, Copy, FileSearch, FolderCheck, FolderMinus, FolderOpen, FolderSearch, Play, Search, SquareTerminal, TerminalSquare, Undo2 } from 'lucide-react'
+import { Archive, ClipboardCopy, Copy, FileSearch, FileText, FolderCheck, FolderMinus, FolderOpen, FolderSearch, Play, Search, SquareTerminal, TerminalSquare, Undo2 } from 'lucide-react'
 import { type ComponentType, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { ProjectFileNodeKind } from '../../../shared/types'
 import { ContextCascader, type ContextCascaderSection } from '../../components/ui/ContextCascader'
@@ -87,6 +87,8 @@ interface CodeTreeContextMenuProps {
   onCopySelectedZipToClipboard?: (zipName?: string) => void | Promise<void>
   /** 17：批量 zip 默认文件名（{项目名}-selected.zip），二级命名面板的预填值。 */
   zipDefaultName?: string
+  /** 转录目录（.yworkbench/transcripts）显示模式切换：仅该目录右键传入时渲染。 */
+  transcriptDisplayToggle?: { label: string; onSelect: ContextMenuAction }
   onClose: () => void
 }
 
@@ -175,6 +177,7 @@ export function CodeTreeContextMenu({
   onCopySelectedFiles,
   onCopySelectedZipToClipboard,
   zipDefaultName = '',
+  transcriptDisplayToggle,
   onClose,
 }: CodeTreeContextMenuProps) {
   const { t } = useI18n()
@@ -238,6 +241,14 @@ export function CodeTreeContextMenu({
       label: nodeKind === 'file' ? t('codeFileTree.locateNodeFolder') : t('codeFileTree.locateParentFolder'),
       icon: actionIcon(FolderSearch, 'muted'),
       onSelect: onLocateNodeFolder,
+    })
+  }
+  if (transcriptDisplayToggle) {
+    openItems.push({
+      id: 'toggle-transcript-display',
+      label: transcriptDisplayToggle.label,
+      icon: actionIcon(FileText, 'muted'),
+      onSelect: transcriptDisplayToggle.onSelect,
     })
   }
   sections.push({ id: 'open', label: t('codeFileTree.sectionOpen'), items: openItems })
