@@ -1,4 +1,5 @@
 import { TERMINAL_FONT_STACK } from './fonts'
+import { normalizeTerminalFontSize, readTerminalFontSize, TERMINAL_FONT_SIZE_DEFAULT } from './terminalPreferences'
 
 /**
  * 终端视口尺寸预测：在没有任何 Terminal 视图挂载时（面板隐藏、项目卡启动 dev server 等），
@@ -23,7 +24,7 @@ import { TERMINAL_FONT_STACK } from './fonts'
  */
 export const TERMINAL_FONT_METRICS = {
   fontFamily: TERMINAL_FONT_STACK,
-  fontSize: 13,
+  fontSize: TERMINAL_FONT_SIZE_DEFAULT,
   // 行高压到 1（xterm 下限）：>1 会把每个字符单元格纵向撑高，行块之间出现空隙，
   // 用 █/─ 画的 ASCII art 会被拉散、框线不再连贯。Orca 默认同样是 1。
   // xterm 的 lineHeight 是倍率而非固定值，1 表示行高等于字体高度、行与行紧贴。
@@ -70,25 +71,36 @@ export interface TerminalPanelViewportInput {
   windowHeight: number
   /** 右侧列表实际宽度（用户可拖拽调整）；缺省按 TERMINAL_LIST_WIDTH。 */
   listWidth?: number
+  /** 终端列表是否折叠（折叠后列表不占宽度）。 */
+  listCollapsed?: boolean
+  /** 终端字号（Ctrl+滚轮缩放后的持久化值）；缺省读取 localStorage。 */
+  fontSize?: number
   /** 测试注入；缺省时走 measureTerminalCellSize()。 */
   cellSize?: TerminalCellSize
 }
 
-let cachedCellSize: TerminalCellSize | null = null
+const cachedCellSizes = new Map<number, TerminalCellSize>()
+
+function fallbackCellSize(fontSize: number): TerminalCellSize {
+  const scale = fontSize / TERMINAL_FONT_SIZE_DEFAULT
+  return { width: TERMINAL_CELL_SIZE_FALLBACK.width * scale, height: TERMINAL_CELL_SIZE_FALLBACK.height * scale }
+}
 
 /**
  * 测量终端单元格 CSS 尺寸，复刻 xterm 的度量链路：
  * CharSizeService 测 'W' 步进与 fontBoundingBox 高度，DomRenderer 再按
- * dpr → device → css 换算（初始 cols=80/rows=24）。结果缓存（字体配置不变时恒定）。
+ * dpr → device → css 换算（初始 cols=80/rows=24）。结果按字号缓存（字体配置不变时恒定）。
  */
-export function measureTerminalCellSize(): TerminalCellSize {
-  if (cachedCellSize) return cachedCellSize
+export function measureTerminalCellSize(fontSize: number = readTerminalFontSize()): TerminalCellSize {
+  const normalizedFontSize = normalizeTerminalFontSize(fontSize)
+  const cached = cachedCellSizes.get(normalizedFontSize)
+  if (cached) return cached
 
   let measured: TerminalCellSize | null = null
   try {
     const ctx = document.createElement('canvas').getContext('2d')
     if (ctx) {
-      ctx.font = `${TERMINAL_FONT_METRICS.fontSize}px ${TERMINAL_FONT_METRICS.fontFamily}`
+      ctx.font = `${normalizedFontSize}px ${TERMINAL_FONT_METRICS.fontFamily}`
       const metrics = ctx.measureText('W')
       if (typeof metrics.fontBoundingBoxAscent === 'number' && typeof metrics.fontBoundingBoxDescent === 'number') {
         const charWidth = metrics.width
@@ -105,10 +117,10 @@ export function measureTerminalCellSize(): TerminalCellSize {
   }
 
   if (!measured || !(measured.width > 0) || !(measured.height > 0)) {
-    measured = TERMINAL_CELL_SIZE_FALLBACK
+    measured = fallbackCellSize(normalizedFontSize)
   }
-  cachedCellSize = measured
-  return cachedCellSize
+  cachedCellSizes.set(normalizedFontSize, measured)
+  return measured
 }
 
 /**
@@ -125,11 +137,12 @@ export function computeTerminalPanelViewport(input: TerminalPanelViewportInput):
   const panelWidth = horizontal ? input.windowWidth : input.sizeRatio * input.windowWidth
   const panelHeight = horizontal ? input.sizeRatio * input.windowHeight : input.windowHeight
 
-  const listWidth = resolveTerminalListWidth(input.listWidth, Math.trunc(panelWidth))
+  const listWidth = input.listCollapsed ? 0 : resolveTerminalListWidth(input.listWidth, Math.trunc(panelWidth))
   const areaWidth = Math.trunc(panelWidth) - TERMINAL_PANEL_BORDER * 2 - listWidth
   const areaHeight = Math.trunc(panelHeight) - TERMINAL_PANEL_BORDER * 2 - TERMINAL_PANEL_HEADER_HEIGHT
 
-  const cell = input.cellSize ?? measureTerminalCellSize()
+  const fontSize = input.fontSize ?? readTerminalFontSize()
+  const cell = input.cellSize ?? measureTerminalCellSize(fontSize)
   // 与 FitAddon.proposeDimensions 同构：滚动条宽度从可用宽度中扣除，再向下取整
   const cols = Math.max(2, Math.floor((areaWidth - TERMINAL_SCROLLBAR_WIDTH) / cell.width))
   const rows = Math.max(1, Math.floor(areaHeight / cell.height))
@@ -141,6 +154,7 @@ export interface TerminalPanelGeometry {
   dock: 'bottom' | 'top' | 'left' | 'right'
   sizeRatio: number
   listWidth?: number
+  listCollapsed?: boolean
 }
 
 /**
@@ -152,6 +166,7 @@ export function predictCurrentPanelViewport(panel: TerminalPanelGeometry): { col
     dock: panel.dock,
     sizeRatio: panel.sizeRatio,
     listWidth: panel.listWidth,
+    listCollapsed: panel.listCollapsed,
     windowWidth: window.innerWidth,
     windowHeight: window.innerHeight,
   })

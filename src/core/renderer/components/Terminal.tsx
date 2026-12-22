@@ -1,41 +1,85 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { type ILink, type ITheme, Terminal as XTerm } from '@xterm/xterm'
-import { memo, useEffect, useRef } from 'react'
+import { memo, type DragEvent as ReactDragEvent, useEffect, useRef, useState } from 'react'
+import { useEffectiveTheme } from '../hooks/useEffectiveTheme'
+import { useTerminalThemePreference } from '../hooks/useTerminalThemePreference'
+import { useI18n } from '../i18n'
 import { installTerminalCapabilityReplies } from '../lib/terminalCapabilityReplies'
 import { extractTerminalLinks } from '../lib/terminalLinks'
+import { formatTerminalPathInput } from '../lib/terminalPathInput'
+import { normalizeTerminalFontSize, readTerminalFontSize, readTerminalThemePreference, resolveTerminalThemeMode, saveTerminalFontSize, TERMINAL_FONT_SIZE_STEP, type TerminalThemePreference } from '../lib/terminalPreferences'
 import { TERMINAL_FONT_METRICS } from '../lib/terminalViewportSize'
 import '@xterm/xterm/css/xterm.css'
-import { useEffectiveTheme } from '../hooks/useEffectiveTheme'
+import { isProjectPathDragActive, PROJECT_PATH_DRAG_MIME, readProjectPathsFromDataTransfer } from '../pages/code/code.treeDrag'
 import { useAppStore } from '../stores/appStore'
 
 interface TerminalProps {
   projectId: string
   variant?: 'default' | 'soft'
+  /** 项目根路径：文件树拖入时用于拼绝对路径；缺省禁用文件拖入。 */
+  projectRoot?: string
 }
 
 const LIGHT_THEME: ITheme = {
-  background: '#f5f5f7',
-  foreground: '#1d1d1f',
-  cursor: '#0a84ff',
-  cursorAccent: '#f5f5f7',
-  selectionBackground: 'rgba(10,132,255,0.16)',
-  black: '#6b7280',
-  red: '#dc2626',
-  green: '#16a34a',
-  yellow: '#ca8a04',
-  blue: '#0a84ff',
-  magenta: '#9333ea',
-  cyan: '#0891b2',
-  white: '#111827',
-  brightBlack: '#94a3b8',
-  brightRed: '#ef4444',
-  brightGreen: '#22c55e',
-  brightYellow: '#eab308',
-  brightBlue: '#409cff',
-  brightMagenta: '#a855f7',
-  brightCyan: '#06b6d4',
-  brightWhite: '#0f172a',
+  // 基础颜色：柔和的灰白色
+  background: '#f1f2f4',
+  foreground: '#383b42',
+
+  // 光标与选区
+  cursor: '#527da8',
+  cursorAccent: '#f1f2f4',
+  selectionBackground: 'rgba(82,125,168,0.16)',
+
+  // ANSI 标准色：降低饱和度
+  black: '#626873',
+  red: '#c56868',
+  green: '#56896b',
+  yellow: '#a98245',
+  blue: '#547da8',
+  magenta: '#9272a5',
+  cyan: '#568c96',
+  white: '#343840',
+
+  // ANSI 高亮色：保持层次，但不刺眼
+  brightBlack: '#9297a0',
+  brightRed: '#d17d7d',
+  brightGreen: '#6c9d7d',
+  brightYellow: '#bd995d',
+  brightBlue: '#7095bb',
+  brightMagenta: '#a88cba',
+  brightCyan: '#72a0a8',
+  brightWhite: '#454951',
+  
+  // 基础颜色：温和的中性灰白
+  background: '#f4f5f3',
+  foreground: '#343a40',
+
+  // 光标与选区：低饱和蓝灰
+  cursor: '#6686a6',
+  cursorAccent: '#f4f5f3',
+  selectionBackground: 'rgba(102,134,166,0.18)',
+
+  // ANSI 标准色
+  black: '#626b73',
+  red: '#bd6868',
+  green: '#54836b',
+  yellow: '#a27c42',
+  blue: '#547ba3',
+  magenta: '#92729b',
+  cyan: '#52868c',
+  white: '#343a40',
+
+  // ANSI 高亮色
+  brightBlack: '#92999e',
+  brightRed: '#cc7c7c',
+  brightGreen: '#6d987e',
+  brightYellow: '#b8955c',
+  brightBlue: '#7295b7',
+  brightMagenta: '#a487ad',
+  brightCyan: '#70a0a3',
+  brightWhite: '#4a5158',
+
 }
 
 const DARK_THEME: ITheme = {
@@ -88,24 +132,49 @@ function resolveTerminalTheme(theme: 'light' | 'dark', variant: 'default' | 'sof
   return variant === 'soft' ? DARK_SOFT_THEME : DARK_THEME
 }
 
-export const Terminal = memo(function Terminal({ projectId, variant = 'default' }: TerminalProps) {
+function resolveTerminalVisual(appTheme: 'light' | 'dark', variant: 'default' | 'soft', preference: TerminalThemePreference) {
+  const mode = resolveTerminalThemeMode(preference, appTheme)
+  return {
+    mode,
+    theme: resolveTerminalTheme(mode, variant),
+    minimumContrastRatio: mode === 'light' ? 4.5 : 1,
+  }
+}
+
+function hasProjectPathDragPayload(dataTransfer: DataTransfer | null): boolean {
+  if (isProjectPathDragActive()) return true
+  if (!dataTransfer) return false
+  try {
+    return Array.from(dataTransfer.types ?? []).includes(PROJECT_PATH_DRAG_MIME) || Boolean(dataTransfer.getData(PROJECT_PATH_DRAG_MIME))
+  } catch {
+    return false
+  }
+}
+
+export const Terminal = memo(function Terminal({ projectId, variant = 'default', projectRoot }: TerminalProps) {
+  const { t } = useI18n()
   const containerRef = useRef<HTMLDivElement>(null)
   const xtermRef = useRef<XTerm | null>(null)
   const projectIdRef = useRef(projectId)
   projectIdRef.current = projectId
+  const projectRootRef = useRef(projectRoot)
+  projectRootRef.current = projectRoot
   const sendInput = useAppStore((s) => s.sendInput)
   const effectiveTheme = useEffectiveTheme()
+  const [themePreference] = useTerminalThemePreference()
+  const [dropActive, setDropActive] = useState(false)
 
   useEffect(() => {
-    if (!containerRef.current) return
+    const container = containerRef.current
+    if (!container) return
 
-    const initialTheme = resolveTerminalTheme(effectiveTheme, variant)
+    const initialVisual = resolveTerminalVisual(effectiveTheme, variant, readTerminalThemePreference())
     const term = new XTerm({
       // rendererType: 'canvas',
       cursorBlink: true,
       // 字体规格与 lib/terminalViewportSize.ts 单一事实源：
       // 该文件按同规格预测面板视口尺寸，供 pty 启动时使用，两侧漂移会引入尺寸差。
-      fontSize: TERMINAL_FONT_METRICS.fontSize,
+      fontSize: readTerminalFontSize(),
       lineHeight: TERMINAL_FONT_METRICS.lineHeight,
       letterSpacing: TERMINAL_FONT_METRICS.letterSpacing,
       fontWeight: 450,
@@ -119,8 +188,8 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
       scrollback: XTERM_SCROLLBACK_LINES,
       // 浅色终端下 CLI 常输出假设深色底的前景色（truecolor / 256 色近白），
       // 按 xterm 的最小对比度算法自动压暗到可读，不改主题本身。
-      minimumContrastRatio: effectiveTheme === 'light' ? 4.5 : 1,
-      theme: initialTheme,
+      minimumContrastRatio: initialVisual.minimumContrastRatio,
+      theme: initialVisual.theme,
     })
 
     const fitAddon = new FitAddon()
@@ -138,8 +207,8 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
       console.warn('[terminal] unicode11 addon 不可用，沿用默认 Unicode 版本', err)
     }
 
-    term.open(containerRef.current)
-    containerRef.current.style.backgroundColor = initialTheme.background ?? ''
+    term.open(container)
+    container.style.backgroundColor = initialVisual.theme.background ?? ''
     // 先按容器实际宽度同步 fit 再写输出：open 后默认 80 列，长路径 prompt 会先换行，
     // 等 fit 生效才回流成一行（可见的分行闪烁）。
     fitAddon.fit()
@@ -245,7 +314,7 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
           // 剪贴板不可读（权限/非安全上下文）时静默降级，右键不报错。
         })
     }
-    containerRef.current.addEventListener('contextmenu', handleContextMenu)
+    container.addEventListener('contextmenu', handleContextMenu)
 
     // ── pty 尺寸对齐 ──────────────────────────────────────────────
     // 首帧 fit 早于 onResize 注册，pty 尺寸只能依赖启动预测；预测与实际不一致时
@@ -291,17 +360,36 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
 
     scheduleFit()
 
+    // Ctrl+滚轮缩放终端字号（独立于页面缩放），持久化到 localStorage；
+    // 捕获阶段拦截，避免 xterm 在 Ctrl 按下时先吃掉滚轮去滚回滚缓冲。
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.deltaY === 0) return
+      const current = normalizeTerminalFontSize(term.options.fontSize ?? TERMINAL_FONT_METRICS.fontSize)
+      const delta = event.deltaY < 0 ? TERMINAL_FONT_SIZE_STEP : -TERMINAL_FONT_SIZE_STEP
+      const next = normalizeTerminalFontSize(current + delta)
+      if (next === current) return
+      term.options.fontSize = next
+      saveTerminalFontSize(next)
+      fitAddon.fit()
+      scheduleFit()
+    }
+    container.addEventListener('wheel', handleWheel, { passive: false, capture: true })
+
     const observer = new ResizeObserver(() => {
       scheduleFit()
     })
-    observer.observe(containerRef.current)
+    observer.observe(container)
 
     return () => {
       ptySyncDisposed = true
       window.clearTimeout(ptySyncTimer)
       if (fitFrame) cancelAnimationFrame(fitFrame)
       observer.disconnect()
-      containerRef.current?.removeEventListener('contextmenu', handleContextMenu)
+      container.removeEventListener('wheel', handleWheel, true)
+      container.removeEventListener('contextmenu', handleContextMenu)
       capabilityReplies.dispose()
       term.dispose()
       xtermRef.current = null
@@ -309,15 +397,15 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
   }, [projectId, sendInput])
 
   useEffect(() => {
-    const theme = resolveTerminalTheme(effectiveTheme, variant)
+    const { theme, minimumContrastRatio } = resolveTerminalVisual(effectiveTheme, variant, themePreference)
     if (xtermRef.current) {
       xtermRef.current.options.theme = { ...theme }
-      xtermRef.current.options.minimumContrastRatio = effectiveTheme === 'light' ? 4.5 : 1
+      xtermRef.current.options.minimumContrastRatio = minimumContrastRatio
     }
     if (containerRef.current) {
       containerRef.current.style.backgroundColor = theme.background ?? ''
     }
-  }, [effectiveTheme, variant])
+  }, [effectiveTheme, variant, themePreference])
 
   // ── Output: buffer at rAF rate ────────────────────────────
   useEffect(() => {
@@ -352,5 +440,40 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default' 
     return cleanup
   }, [projectId])
 
-  return <div ref={containerRef} className="h-full w-full xterm-container" onClick={() => xtermRef.current?.focus()} />
+  const handleDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!projectRootRef.current || !hasProjectPathDragPayload(event.dataTransfer)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+    setDropActive(true)
+  }
+
+  const handleDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
+    const related = event.relatedTarget
+    if (related instanceof Node && event.currentTarget.contains(related)) return
+    setDropActive(false)
+  }
+
+  const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    const projectRootPath = projectRootRef.current
+    if (!projectRootPath || !hasProjectPathDragPayload(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    setDropActive(false)
+    const relativePaths = readProjectPathsFromDataTransfer(event.dataTransfer)
+    const term = xtermRef.current
+    if (relativePaths.length === 0 || !term) return
+    term.paste(formatTerminalPathInput(projectRootPath, relativePaths))
+    term.focus()
+  }
+
+  return (
+    <div className="relative h-full w-full" onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+      <div ref={containerRef} className="h-full w-full xterm-container" onClick={() => xtermRef.current?.focus()} />
+      {dropActive ? (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[color:var(--color-primary)]/5 ring-2 ring-inset ring-[color:var(--color-primary)]/55">
+          <span className="rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-popover)] px-3 py-1 text-[11px] font-medium text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)]">{t('terminalCollection.dropPathHint')}</span>
+        </div>
+      ) : null}
+    </div>
+  )
 })

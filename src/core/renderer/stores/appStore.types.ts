@@ -541,6 +541,8 @@ export interface AppState {
   setFloatingPanelSizeRatio: (sizeRatio: number) => void
   /** 右侧终端列表宽度（px，clamp [160, 360]），拖动分隔线时调用。 */
   setFloatingPanelListWidth: (listWidth: number) => void
+  /** 右侧终端列表折叠态（双击拖拽分隔线/点击折叠轨切换）；立即持久化。 */
+  setFloatingPanelListCollapsed: (listCollapsed: boolean) => void
   requestProjectTerminalFocus: (projectId: string, processKey: string) => void
   consumePendingTerminalFocus: () => { projectId: string; processKey: string } | null
   runTaskConfigs: Record<string, RunTaskConfigFile | null>

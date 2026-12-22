@@ -1,4 +1,4 @@
-import { Bot, CircleStop, Eye, EyeOff, GripVertical, ListTree, PanelBottom, PanelLeft, PanelRight, PanelTop, Plus, Server, SquareTerminal, TerminalSquare, X } from 'lucide-react'
+import { Bot, CircleStop, Eye, EyeOff, GripVertical, ListTree, PanelBottom, PanelLeft, PanelRight, PanelRightOpen, PanelTop, Plus, Server, SquareTerminal, TerminalSquare, X } from 'lucide-react'
 import { type CSSProperties, memo, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TerminalProcessKind } from '../../../shared/terminals'
 import type { FloatingTerminalDock } from '../../../shared/types'
@@ -11,13 +11,19 @@ import { Terminal } from '../Terminal'
 import { TerminalTabRenameInput } from '../TerminalTabRenameInput'
 import { ContextCascader } from '../ui/ContextCascader'
 import { toast } from '../ui/toast'
+import { Tooltip } from '../ui/tooltip'
 import { AgentShellMirror } from './AgentShellMirror'
 import { TerminalCollectionProjectPicker } from './TerminalCollectionProjectPicker'
 import { TerminalDockDragOverlay } from './TerminalDockDragOverlay'
+import { TerminalThemePicker } from './TerminalThemePicker'
 import { useTerminalDockDrag } from './useTerminalDockDrag'
 import { useTerminalReorderDrag } from './useTerminalReorderDrag'
 
 const DOCK_RESIZE_STRIP = 12
+/** 列表宽度拖拽：位移超过该距离视为拖宽，这一下不参与双击折叠判定。 */
+const LIST_DRAG_THRESHOLD_PX = 8
+/** 拖宽结束后的屏蔽窗口：连续两次拖宽各自的 click 也会凑成 dblclick。 */
+const LIST_DRAG_GUARD_MS = 600
 
 /** 停靠几何直出（纯函数）。 */
 function panelGeometryStyle(dock: FloatingTerminalDock, sizeRatio: number): CSSProperties {
@@ -127,6 +133,7 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
   const setFloatingPanelDock = useAppStore((s) => s.setFloatingPanelDock)
   const setFloatingPanelSizeRatio = useAppStore((s) => s.setFloatingPanelSizeRatio)
   const setFloatingPanelListWidth = useAppStore((s) => s.setFloatingPanelListWidth)
+  const setFloatingPanelListCollapsed = useAppStore((s) => s.setFloatingPanelListCollapsed)
   const toggleTerminalCollection = useAppStore((s) => s.toggleTerminalCollection)
 
   const model = useMemo(
@@ -154,6 +161,8 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
 
   const activeGroup = model.groups.find((group) => group.projectId === activeProjectId) ?? model.groups.find((group) => group.projectId === model.activeProjectId) ?? model.groups[0] ?? null
   const activeTerminal: CollectionTerminalItem | null = activeGroup?.terminals.find((terminal) => terminal.processKey === activeKey) ?? activeGroup?.terminals[0] ?? null
+  const activeProjectPath = activeGroup ? projects.find((project) => project.id === activeGroup.projectId)?.path : undefined
+  const listCollapsed = floatingPanel.listCollapsed === true
   // 右键菜单命中的项目分组（tab 右键时非空）。
   const menuGroup = menuPosition?.projectId ? (model.groups.find((group) => group.projectId === menuPosition.projectId) ?? null) : null
 
@@ -162,6 +171,7 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
   /** 面板实际像素宽度（停靠/缩放手柄会改变它），用于收敛列表宽度上限。 */
   const [panelWidth, setPanelWidth] = useState(() => window.innerWidth)
   const terminalListRef = useRef<HTMLDivElement | null>(null)
+  const listDragGuardUntilRef = useRef(0)
   const activeProjectKey = activeGroup?.projectId ?? null
 
   // 切换项目时丢弃未提交的预览顺序。
@@ -288,7 +298,8 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
   // ── 列表宽度：拖分隔线，左拖变宽/右拖变窄，按帧提交（store 内 clamp 160–360） ──
   const handleListResizeStart = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0) return
+      // 双击的第二次 pointerdown 留给 onDoubleClick 折叠，不启动拖宽。
+      if (event.button !== 0 || event.detail > 1) return
       event.preventDefault()
       event.stopPropagation()
       ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
@@ -301,6 +312,9 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
       listResizeStateRef.current = state
 
       const onMove = (moveEvent: PointerEvent) => {
+        if (Math.abs(moveEvent.clientX - state.startPointerX) >= LIST_DRAG_THRESHOLD_PX) {
+          listDragGuardUntilRef.current = Date.now() + LIST_DRAG_GUARD_MS
+        }
         if (state.frameId) return
         state.frameId = window.requestAnimationFrame(() => {
           state.frameId = 0
@@ -320,6 +334,11 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
     },
     [listWidth, setFloatingPanelListWidth],
   )
+
+  const handleListDividerDoubleClick = useCallback(() => {
+    if (Date.now() < listDragGuardUntilRef.current) return
+    setFloatingPanelListCollapsed(true)
+  }, [setFloatingPanelListCollapsed])
 
   const handleAddTerminal = useCallback(() => {
     if (!activeGroup) return
@@ -425,6 +444,7 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
+          <TerminalThemePicker />
           <button
             type="button"
             className={`quiet-control inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors ${showToolbox ? 'text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'}`}
@@ -459,14 +479,14 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
 
       {pickerAnchor && <TerminalCollectionProjectPicker anchor={pickerAnchor} triggerRef={addButtonRef} onClose={() => setPickerAnchor(null)} />}
 
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
         {/* 左侧：激活终端视图 / 空态 */}
         <div className="relative min-h-0 flex-1 bg-[color:var(--color-background-sunken)]">
           {activeTerminal ? (
             activeTerminal.kind === 'agent' ? (
               <AgentShellMirror key={activeTerminal.processKey} slotKey={activeTerminal.processKey} fallbackStatus={activeTerminal.status} />
             ) : (
-              <Terminal key={activeTerminal.processKey} projectId={activeTerminal.processKey} variant="soft" />
+              <Terminal key={activeTerminal.processKey} projectId={activeTerminal.processKey} projectRoot={activeProjectPath} variant="soft" />
             )
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
@@ -480,81 +500,94 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
           )}
         </div>
 
-        {/* 右侧：当前项目的终端列表 */}
-        <div className="relative flex shrink-0 flex-col border-l border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]" style={{ width: listWidth }}>
-          <div className="group/list-resize absolute -left-1 top-0 bottom-0 z-20 w-3 cursor-col-resize" title={t('terminalCollection.resizeList')} onPointerDown={handleListResizeStart}>
-            <div className="absolute top-0 bottom-0 left-1/2 w-[2px] -translate-x-1/2 rounded-full bg-transparent transition-colors group-hover/list-resize:bg-[color:var(--color-primary)]/55" />
-          </div>
-          <div ref={terminalListRef} className="min-h-0 flex-1 overflow-y-auto py-1">
-            {displayedTerminals.map((terminal) => {
-              const active = terminal.processKey === activeTerminal?.processKey
-              const dragging = reorderDrag.draggingKey === terminal.processKey
-              return (
-                <div
-                  key={terminal.processKey}
-                  data-terminal-key={terminal.processKey}
-                  className={`group/item flex items-center gap-1.5 px-2 py-1.5 text-[11px] transition-colors ${reorderDrag.draggingKey ? 'cursor-grabbing' : 'cursor-grab'} ${active ? 'bg-[color:var(--color-accent)] text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]/45'} ${dragging ? 'opacity-50' : ''}`}
-                  style={reorderDrag.draggingKey ? { cursor: 'grabbing' } : undefined}
-                  onPointerDown={(event) => reorderDrag.startDrag(event, terminal.processKey)}
-                  onClick={() => {
-                    if (reorderDrag.consumeClickSuppression()) return
-                    setActiveKey(terminal.processKey)
-                  }}
-                  onDoubleClick={() => startRename(terminal.processKey, terminal.title)}
-                  title={`${terminal.title} · ${t(`terminalCollection.kindLabel.${terminal.kind}`)}`}
-                >
-                  <GripVertical className="h-2.5 w-2.5 shrink-0 text-[color:var(--color-muted-foreground)] opacity-0 transition-opacity group-hover/item:opacity-60" />
-                  {kindIcon(terminal.kind)}
-                  {renamingKey === terminal.processKey && activeGroup ? (
-                    <TerminalTabRenameInput
-                      value={draftTitle}
-                      onChange={(event) => setDraftTitle(event.target.value)}
-                      onClick={(event) => event.stopPropagation()}
-                      onDoubleClick={(event) => event.stopPropagation()}
-                      onKeyDown={(event) => {
-                        event.stopPropagation()
-                        if (event.key === 'Enter') commitRename(activeGroup.projectId, terminal.processKey)
-                        if (event.key === 'Escape') cancelRename()
-                      }}
-                      onBlur={() => commitRename(activeGroup.projectId, terminal.processKey)}
-                    />
-                  ) : (
-                    <span className="min-w-0 flex-1 truncate font-medium">{terminal.title}</span>
-                  )}
-                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(terminal.status)}`} />
-                  {terminal.kind !== 'toolbox' && (
-                    <button
-                      type="button"
-                      className="-mr-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] opacity-0 transition-opacity hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] group-hover/item:opacity-100"
-                      title={t('terminalCollection.closeTerminal')}
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        if (activeGroup) stopCollectionTerminal(activeGroup.projectId, terminal.processKey)
-                      }}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-          {reorderDrag.draggingKey ? (
-            <div
-              className={`pointer-events-none absolute bottom-10 left-1.5 right-1.5 z-10 rounded-lg border border-[color:var(--color-border)] bg-[color:var(--color-popover)] px-2 py-1.5 text-[10px] leading-4 shadow-[var(--shadow-popover)] ${
-                reorderDrag.forbiddenProjectId ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-muted-foreground)]'
-              }`}
-            >
-              {reorderDrag.forbiddenProjectId ? t('terminalCollection.reorderForbidden') : reorderDrag.cancelIntent ? t('terminalCollection.reorderCancelHint') : t('terminalCollection.reorderHint')}
+        {/* 右侧：当前项目的终端列表（双击拖拽分隔线折叠；折叠后仅留右缘展开把手） */}
+        {!listCollapsed ? (
+          <div className="relative flex shrink-0 flex-col border-l border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]" style={{ width: listWidth }}>
+            <div className="group/list-resize absolute -left-1 top-0 bottom-0 z-20 w-3 cursor-col-resize" title={t('terminalCollection.resizeList')} onPointerDown={handleListResizeStart} onDoubleClick={handleListDividerDoubleClick}>
+              <div className="absolute top-0 bottom-0 left-1/2 w-[2px] -translate-x-1/2 rounded-full bg-transparent transition-colors group-hover/list-resize:bg-[color:var(--color-primary)]/55" />
             </div>
-          ) : null}
-          <div className="shrink-0 border-t border-[color:var(--color-border)] p-1.5">
-            <button type="button" className="quiet-control inline-flex h-7 w-full items-center justify-center gap-1 rounded-full text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-50" onClick={handleAddTerminal} disabled={!activeGroup}>
-              <Plus className="h-3.5 w-3.5" />
-              {t('terminalCollection.newTerminal')}
-            </button>
+            <div ref={terminalListRef} className="min-h-0 flex-1 overflow-y-auto py-1">
+              {displayedTerminals.map((terminal) => {
+                const active = terminal.processKey === activeTerminal?.processKey
+                const dragging = reorderDrag.draggingKey === terminal.processKey
+                return (
+                  <div
+                    key={terminal.processKey}
+                    data-terminal-key={terminal.processKey}
+                    className={`group/item flex items-center gap-1.5 px-2 py-1.5 text-[11px] transition-colors ${reorderDrag.draggingKey ? 'cursor-grabbing' : 'cursor-grab'} ${active ? 'bg-[color:var(--color-accent)] text-[color:var(--color-foreground)]' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)]/45'} ${dragging ? 'opacity-50' : ''}`}
+                    style={reorderDrag.draggingKey ? { cursor: 'grabbing' } : undefined}
+                    onPointerDown={(event) => reorderDrag.startDrag(event, terminal.processKey)}
+                    onClick={() => {
+                      if (reorderDrag.consumeClickSuppression()) return
+                      setActiveKey(terminal.processKey)
+                    }}
+                    onDoubleClick={() => startRename(terminal.processKey, terminal.title)}
+                    title={`${terminal.title} · ${t(`terminalCollection.kindLabel.${terminal.kind}`)}`}
+                  >
+                    <GripVertical className="h-2.5 w-2.5 shrink-0 text-[color:var(--color-muted-foreground)] opacity-0 transition-opacity group-hover/item:opacity-60" />
+                    {kindIcon(terminal.kind)}
+                    {renamingKey === terminal.processKey && activeGroup ? (
+                      <TerminalTabRenameInput
+                        value={draftTitle}
+                        onChange={(event) => setDraftTitle(event.target.value)}
+                        onClick={(event) => event.stopPropagation()}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => {
+                          event.stopPropagation()
+                          if (event.key === 'Enter') commitRename(activeGroup.projectId, terminal.processKey)
+                          if (event.key === 'Escape') cancelRename()
+                        }}
+                        onBlur={() => commitRename(activeGroup.projectId, terminal.processKey)}
+                      />
+                    ) : (
+                      <span className="min-w-0 flex-1 truncate font-medium">{terminal.title}</span>
+                    )}
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(terminal.status)}`} />
+                    {terminal.kind !== 'toolbox' && (
+                      <button
+                        type="button"
+                        className="-mr-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[color:var(--color-muted-foreground)] opacity-0 transition-opacity hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)] group-hover/item:opacity-100"
+                        title={t('terminalCollection.closeTerminal')}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          if (activeGroup) stopCollectionTerminal(activeGroup.projectId, terminal.processKey)
+                        }}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+            {reorderDrag.draggingKey ? (
+              <div
+                className={`pointer-events-none absolute bottom-10 left-1.5 right-1.5 z-10 rounded-lg border border-[color:var(--color-border)] bg-[color:var(--color-popover)] px-2 py-1.5 text-[10px] leading-4 shadow-[var(--shadow-popover)] ${
+                  reorderDrag.forbiddenProjectId ? 'text-[color:var(--color-destructive)]' : 'text-[color:var(--color-muted-foreground)]'
+                }`}
+              >
+                {reorderDrag.forbiddenProjectId ? t('terminalCollection.reorderForbidden') : reorderDrag.cancelIntent ? t('terminalCollection.reorderCancelHint') : t('terminalCollection.reorderHint')}
+              </div>
+            ) : null}
+            <div className="shrink-0 border-t border-[color:var(--color-border)] p-1.5">
+              <button type="button" className="quiet-control inline-flex h-7 w-full items-center justify-center gap-1 rounded-full text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)] disabled:opacity-50" onClick={handleAddTerminal} disabled={!activeGroup}>
+                <Plus className="h-3.5 w-3.5" />
+                {t('terminalCollection.newTerminal')}
+              </button>
+            </div>
           </div>
-        </div>
+        ) : (
+          <Tooltip content={t('terminalCollection.expandList')} side="left" interactive={false} className="absolute right-0 top-1/2 z-30 -translate-y-1/2">
+            <button
+              type="button"
+              className="inline-flex h-12 w-5 items-center justify-center rounded-l-[10px] bg-[color:var(--color-card)] text-[color:var(--color-muted-foreground)] shadow-[0_3px_12px_rgba(15,23,42,0.10)] backdrop-blur-md transition-colors hover:text-[color:var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/40"
+              aria-label={t('terminalCollection.expandList')}
+              onClick={() => setFloatingPanelListCollapsed(false)}
+            >
+              <PanelRightOpen className="h-[13px] w-[13px]" strokeWidth={1.8} />
+            </button>
+          </Tooltip>
+        )}
       </div>
 
       {!standalone ? <TerminalDockDragOverlay visible={dockDrag.dragging} zone={dockDrag.zone} hintVisible={dockDrag.hintVisible} sizeRatio={floatingPanel.sizeRatio} /> : null}

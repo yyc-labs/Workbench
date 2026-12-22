@@ -27,6 +27,7 @@
     "gen:textmate": "node script/gen-textmate-manifest.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "verify": "npm run typecheck && npm run check:style && npm test",
+    "ui:test": "node script/ui-test.mjs",
     "postinstall": "electron-rebuild -f -w node-pty",
     "rebuild:pty": "electron-rebuild -f -w node-pty",
     "pretest": "npm run build:cli",

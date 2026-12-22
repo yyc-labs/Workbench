@@ -69,6 +69,38 @@ test('列表宽度收敛：clamp [160, 360]，窄面板至少给终端区留 240
   assert.equal(resolveTerminalListWidth(260, 500), 260)
 })
 
+test('列表折叠时终端区占满宽度；字号变化按比例影响单元格尺寸', () => {
+  const expanded = computeTerminalPanelViewport({
+    dock: 'bottom',
+    sizeRatio: 0.35,
+    windowWidth: 1477,
+    windowHeight: 873,
+    cellSize: CELL,
+  })
+  const collapsed = computeTerminalPanelViewport({
+    dock: 'bottom',
+    sizeRatio: 0.35,
+    windowWidth: 1477,
+    windowHeight: 873,
+    listCollapsed: true,
+    cellSize: CELL,
+  })
+  // 折叠：areaWidth = 1477 - 2 = 1475 → floor((1475-14)/7.15) = 204
+  assert.deepEqual(collapsed, { cols: 204, rows: 17 })
+  assert.ok(collapsed.cols > expanded.cols)
+
+  // 字号 26 = 13 的两倍：兜底单元格尺寸也翻倍
+  const bigger = computeTerminalPanelViewport({
+    dock: 'bottom',
+    sizeRatio: 0.35,
+    windowWidth: 1477,
+    windowHeight: 873,
+    fontSize: 26,
+  })
+  assert.equal(bigger.cols, Math.floor((1267 - 14) / (7.15 * 2)))
+  assert.equal(bigger.rows, Math.floor(267 / (15 * 2)))
+})
+
 test('侧停靠窄面板的视口按收敛后的列表宽度计算', () => {
   const { cols } = computeTerminalPanelViewport({
     dock: 'left',

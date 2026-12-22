@@ -1173,7 +1173,7 @@ function normalizeRequirementDispatchConfig(value: AppConfig['requirementDispatc
 function normalizeFloatingPanel(value: unknown): FloatingTerminalPanelState | undefined {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const raw = value as { dock?: unknown; sizeRatio?: unknown; listWidth?: unknown; hidden?: unknown }
+  const raw = value as { dock?: unknown; sizeRatio?: unknown; listWidth?: unknown; listCollapsed?: unknown; hidden?: unknown }
   const clampNumber = (input: unknown, fallback: number, min: number, max: number): number => {
     const parsed = typeof input === 'number' ? input : Number(input)
     if (!Number.isFinite(parsed)) return fallback
@@ -1185,6 +1185,7 @@ function normalizeFloatingPanel(value: unknown): FloatingTerminalPanelState | un
     dock,
     sizeRatio: clampNumber(raw.sizeRatio, FLOATING_PANEL_DEFAULT_SIZE_RATIO, FLOATING_PANEL_MIN_SIZE_RATIO, FLOATING_PANEL_MAX_SIZE_RATIO),
     listWidth: clampNumber(raw.listWidth, FLOATING_PANEL_DEFAULT_LIST_WIDTH, FLOATING_PANEL_MIN_LIST_WIDTH, FLOATING_PANEL_MAX_LIST_WIDTH),
+    listCollapsed: raw.listCollapsed === true,
     hidden: raw.hidden === true,
   }
 }

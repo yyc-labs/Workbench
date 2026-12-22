@@ -658,6 +658,8 @@ export interface FloatingTerminalPanelState {
   sizeRatio: number
   /** 右侧终端列表宽度（px），clamp [160, 360]；缺省按默认 208。 */
   listWidth?: number
+  /** 右侧终端列表是否折叠（双击拖拽分隔线切换）；折叠后列表不占宽度。 */
+  listCollapsed?: boolean
   /** 面板隐藏时不渲染，但会话在主进程继续保活，可在 设置 → 日志 查看。 */
   hidden: boolean
 }

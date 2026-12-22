@@ -48,7 +48,7 @@ function clampListWidth(width: number): number {
 }
 
 /** 面板几何默认值。重启/renderer 刷新后 hidden 恒为 true（收起不打扰工作区）。 */
-const DEFAULT_FLOATING_PANEL: FloatingTerminalPanelState = { dock: 'bottom', sizeRatio: 0.35, listWidth: 208, hidden: true }
+const DEFAULT_FLOATING_PANEL: FloatingTerminalPanelState = { dock: 'bottom', sizeRatio: 0.35, listWidth: 208, listCollapsed: false, hidden: true }
 
 /**
  * 从 config.floatingPanel 水合面板几何：dock/sizeRatio 恢复持久化值，hidden 强制 true。
@@ -60,10 +60,12 @@ export function hydrateFloatingPanel(saved: FloatingTerminalPanelState | undefin
   const dock = saved?.dock
   const sizeRatio = saved?.sizeRatio
   const listWidth = saved?.listWidth
+  const listCollapsed = saved?.listCollapsed
   return {
     dock: dock === 'top' || dock === 'bottom' || dock === 'left' || dock === 'right' ? dock : DEFAULT_FLOATING_PANEL.dock,
     sizeRatio: typeof sizeRatio === 'number' && Number.isFinite(sizeRatio) ? clampSizeRatio(sizeRatio) : DEFAULT_FLOATING_PANEL.sizeRatio,
     listWidth: typeof listWidth === 'number' && Number.isFinite(listWidth) ? clampListWidth(listWidth) : DEFAULT_FLOATING_PANEL.listWidth,
+    listCollapsed: listCollapsed === true,
     hidden: true,
   }
 }
@@ -118,6 +120,7 @@ export type TerminalCollectionActionsSlice = Pick<
   | 'setFloatingPanelDock'
   | 'setFloatingPanelSizeRatio'
   | 'setFloatingPanelListWidth'
+  | 'setFloatingPanelListCollapsed'
   | 'requestProjectTerminalFocus'
   | 'consumePendingTerminalFocus'
 >
@@ -417,6 +420,12 @@ export const createTerminalCollectionSlice: StateCreator<AppState, [], [], Termi
     const next = { ...get().floatingPanel, listWidth: clampListWidth(listWidth) }
     set({ floatingPanel: next })
     persistFloatingPanel(next)
+  },
+
+  setFloatingPanelListCollapsed: (listCollapsed) => {
+    const next = { ...get().floatingPanel, listCollapsed }
+    set({ floatingPanel: next })
+    persistFloatingPanelNow(next)
   },
 
   requestProjectTerminalFocus: (projectId, processKey) => {
