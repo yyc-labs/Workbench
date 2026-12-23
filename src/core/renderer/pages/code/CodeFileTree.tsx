@@ -284,15 +284,19 @@ function getNoChildren(): ProjectFileNode[] | null {
   return null
 }
 
-function centerTreeNodeInViewport(tree: TreeApi<ProjectFileNode>, relativePath: string, diagTag?: string): boolean {
+/**
+ * 只要目标行已在视口内就不更新滚动位置；仅当行不可见或尚未渲染时返回 false（由调用方按帧重试）。
+ * 所有自动跟随 / 定位链路共用此策略，避免点击或刷新时把已可见的激活行无谓滚到中央。
+ */
+function ensureTreeNodeVisibleInViewport(tree: TreeApi<ProjectFileNode>, relativePath: string, diagTag?: string): boolean {
   const index = tree.indexOf(relativePath)
   const scrollElement = tree.listEl.current
-  if (diagTag) treeDiag('DIAG center:invoke', { tag: diagTag, path: relativePath, index, hasListEl: Boolean(scrollElement) })
+  if (diagTag) treeDiag('DIAG ensure:invoke', { tag: diagTag, path: relativePath, index, hasListEl: Boolean(scrollElement) })
   if (index == null || !scrollElement) return false
 
   const viewportHeight = scrollElement.clientHeight
   if (viewportHeight <= 0) {
-    if (diagTag) treeDiag('DIAG center:zero-viewport', { tag: diagTag, viewportHeight })
+    if (diagTag) treeDiag('DIAG ensure:zero-viewport', { tag: diagTag, viewportHeight })
     return false
   }
 
@@ -300,45 +304,18 @@ function centerTreeNodeInViewport(tree: TreeApi<ProjectFileNode>, relativePath: 
   const rowTop = index * rowHeight
   const rowBottom = rowTop + rowHeight
   const currentScrollTop = scrollElement.scrollTop
-  const isVisible = rowBottom > currentScrollTop && rowTop < currentScrollTop + viewportHeight
-  const centeredScrollTop = rowTop - (viewportHeight - rowHeight) / 2
-  const maxScrollTop = Math.max(0, scrollElement.scrollHeight - viewportHeight)
-  if (diagTag) treeDiag('DIAG center:geometry', { tag: diagTag, index, rowTop, currentScrollTop, viewportHeight, scrollHeight: scrollElement.scrollHeight, maxScrollTop, centeredScrollTop })
-
-  let nextScrollTop = centeredScrollTop
-  if (centeredScrollTop < 0) {
-    nextScrollTop = isVisible ? currentScrollTop : 0
-  } else if (centeredScrollTop > maxScrollTop) {
-    nextScrollTop = maxScrollTop
+  if (rowTop >= currentScrollTop && rowBottom <= currentScrollTop + viewportHeight) {
+    if (diagTag) treeDiag('DIAG ensure:already-visible', { tag: diagTag, index, rowTop, currentScrollTop, viewportHeight })
+    return true
   }
 
-  const roundedScrollTop = Math.round(Math.max(0, nextScrollTop))
-  if (Math.abs(currentScrollTop - roundedScrollTop) > 1) {
-    scrollElement.scrollTop = roundedScrollTop
-  }
-  return true
-}
-
-function ensureTreeNodeVisibleInViewport(tree: TreeApi<ProjectFileNode>, relativePath: string): boolean {
-  const index = tree.indexOf(relativePath)
-  const scrollElement = tree.listEl.current
-  if (index == null || !scrollElement) return false
-
-  const viewportHeight = scrollElement.clientHeight
-  if (viewportHeight <= 0) return false
-
-  const rowHeight = tree.rowHeight
-  const rowTop = index * rowHeight
-  const rowBottom = rowTop + rowHeight
-  const currentScrollTop = scrollElement.scrollTop
-
-  // 已在视口内则不做任何滚动，避免点击树节点时被无谓移动。
-  if (rowTop >= currentScrollTop && rowBottom <= currentScrollTop + viewportHeight) return true
-
-  // 不可见时滚动到居中位置，越界则钳制到滚动范围。
   const centeredScrollTop = Math.round(rowTop - (viewportHeight - rowHeight) / 2)
   const maxScrollTop = Math.max(0, scrollElement.scrollHeight - viewportHeight)
-  scrollElement.scrollTop = Math.min(maxScrollTop, Math.max(0, centeredScrollTop))
+  const nextScrollTop = Math.min(maxScrollTop, Math.max(0, centeredScrollTop))
+  if (diagTag) treeDiag('DIAG ensure:scroll', { tag: diagTag, index, rowTop, currentScrollTop, viewportHeight, scrollHeight: scrollElement.scrollHeight, maxScrollTop, nextScrollTop })
+  if (Math.abs(currentScrollTop - nextScrollTop) > 1) {
+    scrollElement.scrollTop = nextScrollTop
+  }
   return true
 }
 
@@ -580,9 +557,6 @@ export const CodeFileTree = memo(function CodeFileTree({
   // 若快照照抄 expandedDirectories，节点到达时 diff 会误判“已展开”而不调用 tree.open()。
   const previousExpandedDirectoriesRef = useRef<Set<string>>(new Set<string>())
   const previousActivePathRef = useRef(activeRelativePath)
-  // 已强制居中过的激活文件：首次渲染 / 切换文件时刻意把高亮行滚到视口中央，
-  // 避免卡片 / picker 打开后停在旧位置要用户自己滑；同一文件的 nodes 刷新只保证可见。
-  const lastCenteredActiveRef = useRef<string | null>(null)
   const suppressFollowScrollRef = useRef(false)
   const suppressFollowScrollTimerRef = useRef<number | null>(null)
   // 滚动位记忆：滚动过程只写 ref，停止滚动 / 卸载时落一次 localStorage。
@@ -980,7 +954,7 @@ export const CodeFileTree = memo(function CodeFileTree({
       if (cancelled) return
       const tree = treeRef.current
       if (!tree) return
-      if (centerTreeNodeInViewport(tree, relativePath)) return
+      if (ensureTreeNodeVisibleInViewport(tree, relativePath)) return
 
       attempts += 1
       void tree.scrollTo(relativePath, 'center')
@@ -1042,10 +1016,9 @@ export const CodeFileTree = memo(function CodeFileTree({
       const tree = treeRef.current
       const logThis = attempts < 6 || attempts % 10 === 0
       if (logThis) treeDiag('DIAG reveal-frame', { attempts, hasTree: Boolean(tree), active: activeRelativePath })
-      if (tree && centerTreeNodeInViewport(tree, activeRelativePath, logThis ? 'revealActive' : undefined)) {
+      if (tree && ensureTreeNodeVisibleInViewport(tree, activeRelativePath, logThis ? 'revealActive' : undefined)) {
         treeDiag('DIAG reveal-frame:SUCCESS', { attempts })
         handledRevealActiveTokenRef.current = revealActiveToken
-        lastCenteredActiveRef.current = activeRelativePath
         return
       }
       // 目标行尚未渲染（父目录懒加载中）或树仍在测量：用 scrollTo 触发 arborist 展开并滚动，继续等下一帧。
@@ -1083,7 +1056,7 @@ export const CodeFileTree = memo(function CodeFileTree({
       const usedFallback = !child
       const targetPath = child?.relativePath ?? folderPath
       // 子项尚未加载时（usedFallback）即使目录行已居中也不能停，需继续按帧重试等子项进入树。
-      if (!usedFallback && centerTreeNodeInViewport(tree, targetPath)) return
+      if (!usedFallback && ensureTreeNodeVisibleInViewport(tree, targetPath)) return
       void tree.scrollTo(targetPath, 'center')
       attempts += 1
       if (attempts >= MAX_LOCATE_SCROLL_ATTEMPTS) return
@@ -1241,16 +1214,8 @@ export const CodeFileTree = memo(function CodeFileTree({
         return
       }
 
-      // 首次打开 / 切换文件时强制把激活行滚到视口中央（用户无需自己滑动找高亮行）。
-      // 仅在行尚未渲染（父目录懒加载中）时失败，下一帧重试；成功后同一文件后续刷新只确保可见。
-      if (lastCenteredActiveRef.current !== activeRelativePath) {
-        if (centerTreeNodeInViewport(currentTree, activeRelativePath)) {
-          lastCenteredActiveRef.current = activeRelativePath
-          return
-        }
-      } else if (ensureTreeNodeVisibleInViewport(currentTree, activeRelativePath)) {
-        return
-      }
+      // 激活行已在视口内时不更新滚动位置；仅不可见或尚未渲染（父目录懒加载中）时才滚动到可见并下一帧重试。
+      if (ensureTreeNodeVisibleInViewport(currentTree, activeRelativePath)) return
 
       attempts += 1
       if (attempts >= MAX_FOLLOW_SCROLL_ATTEMPTS) return

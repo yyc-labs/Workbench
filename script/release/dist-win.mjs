@@ -1,5 +1,6 @@
+import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,6 +19,7 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const PROJECT_DIR = resolve(SCRIPT_DIR, '../..')
 const PACKAGE_JSON_PATH = resolve(PROJECT_DIR, 'package.json')
 const VERSION_CONFIG_PATH = resolve(PROJECT_DIR, 'build/win-version.json')
+const RELEASE_DIR = resolve(PROJECT_DIR, 'release')
 
 async function readJsonFile(filePath) {
   const content = await readFile(filePath, 'utf8')
@@ -72,6 +74,51 @@ function loadElectronBuilder() {
   return require('electron-builder')
 }
 
+async function resolveInstallerPath(artifacts, version) {
+  const builtInstallers = (Array.isArray(artifacts) ? artifacts : []).filter((file) => /-setup\.exe$/i.test(file) && existsSync(file)).map((file) => resolve(file))
+
+  if (builtInstallers.length > 0) {
+    return builtInstallers.find((file) => file.includes(version)) ?? builtInstallers.at(-1)
+  }
+
+  if (!existsSync(RELEASE_DIR)) return null
+
+  const entries = await readdir(RELEASE_DIR)
+  const candidates = await Promise.all(
+    entries
+      .filter((name) => /-setup\.exe$/i.test(name))
+      .map(async (name) => {
+        const file = resolve(RELEASE_DIR, name)
+        return { file, mtimeMs: (await stat(file)).mtimeMs }
+      }),
+  )
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  return candidates[0]?.file ?? null
+}
+
+function revealInstaller(installerPath) {
+  if (!installerPath) {
+    console.warn('[dist:win] installer not found, skip revealing in Explorer')
+    return
+  }
+
+  if (process.platform !== 'win32') {
+    console.log(`[dist:win] installer: ${installerPath}`)
+    return
+  }
+
+  const child = spawn('explorer.exe', [`/select,${installerPath}`], {
+    detached: true,
+    stdio: 'ignore',
+  })
+  child.unref()
+  child.on('error', (error) => {
+    console.warn(`[dist:win] failed to reveal installer: ${error.message}`)
+  })
+  console.log(`[dist:win] revealed installer in Explorer: ${installerPath}`)
+}
+
 async function runDistWin() {
   const { build, Platform, Arch } = loadElectronBuilder()
   const { rawConfig, fallbackState } = await loadWinVersionConfig()
@@ -88,7 +135,7 @@ async function runDistWin() {
 
   await runNpm(['run', 'build'], { cwd: PROJECT_DIR })
 
-  await build({
+  const artifacts = await build({
     projectDir: PROJECT_DIR,
     targets: new Map([[Platform.WINDOWS, new Map([[Arch.x64, ['nsis']]])]]),
     config: {
@@ -102,6 +149,8 @@ async function runDistWin() {
 
   await writeJsonFile(VERSION_CONFIG_PATH, nextConfig)
   console.log(`[dist:win] version state saved to build/win-version.json (${version})`)
+
+  revealInstaller(await resolveInstallerPath(artifacts, version))
 }
 
 const isDirectRun = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
