@@ -226,6 +226,9 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     }
     win.on('maximize', () => sendMaximized(true))
     win.on('unmaximize', () => sendMaximized(false))
+    // 被别的窗口盖住后，用户直接点卡片窗（或任务栏/Alt+Tab）抬回前台时也要把焦点交回网页视图；
+    // 快捷键路径的 reveal()/bringToFront() 之外，窗口自身获得焦点是另一条入口。
+    win.on('focus', () => deps.onContentFocus(win))
 
     win.on('close', (event) => {
       // 收起 ≠ 关闭：销毁窗口会连同一批 WebContentsView 一起回收；退出流程放行。
