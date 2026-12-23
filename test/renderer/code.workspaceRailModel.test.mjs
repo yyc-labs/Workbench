@@ -9,6 +9,7 @@ const {
   canCreateWorkspaceInEmpty,
   canSplitPanelRect,
   clampSplitRatioForContainer,
+  collectLayoutPanelIds,
   createEmptyWorkspaceRailState,
   createRootPanelState,
   getLayoutMinHeight,
@@ -216,6 +217,62 @@ test('normalizeWorkspaceRailState restores collapsed flag and defaults old data 
   assert.equal(collapsed.collapsed, true)
   assert.equal(createEmptyWorkspaceRailState().collapsed, false)
   assert.equal(normalizeWorkspaceRailState({ collapsed: 'yes', panels: [], layout: null }).collapsed, false)
+})
+
+test('terminal panels persist processKey, reject blank keys and dedupe duplicate bindings', () => {
+  const normalized = normalizeWorkspaceRailState({
+    version: 1,
+    workspaceWidth: 360,
+    panels: [
+      { id: 't1', kind: 'terminal', processKey: ' p::float::1 ' },
+      { id: 't2', kind: 'terminal', processKey: '' },
+      { id: 't3', kind: 'terminal', processKey: 'p::float::1' },
+      { id: 't4', kind: 'terminal', processKey: 42 },
+    ],
+    layout: {
+      type: 'split',
+      id: 's1',
+      direction: 'horizontal',
+      ratio: 0.5,
+      first: { type: 'panel', id: 't1' },
+      second: {
+        type: 'split',
+        id: 's2',
+        direction: 'vertical',
+        ratio: 0.5,
+        first: { type: 'panel', id: 't2' },
+        second: {
+          type: 'split',
+          id: 's3',
+          direction: 'horizontal',
+          ratio: 0.5,
+          first: { type: 'panel', id: 't3' },
+          second: { type: 'panel', id: 't4' },
+        },
+      },
+    },
+  })
+  assert.deepEqual(
+    normalized.panels.map((item) => [item.id, item.kind, item.processKey]),
+    [
+      ['t1', 'terminal', 'p::float::1'],
+      ['t2', 'terminal', null],
+      ['t3', 'terminal', null],
+      ['t4', 'terminal', null],
+    ],
+  )
+  assert.deepEqual(collectLayoutPanelIds(normalized.layout), ['t1', 't2', 't3', 't4'])
+})
+
+test('terminal panels join 2D layout and refuse path merge', () => {
+  const terminal = { id: 'term', kind: 'terminal', processKey: 'p::float::1' }
+  const base = createRootPanelState(createEmptyWorkspaceRailState(), panel('a'))
+  const split = insertPanelIntoLayout(base, terminal, { panelId: 'a', zone: 'right' })
+  assert.ok(split)
+  assert.equal(split.layout.second.id, 'term')
+  assert.equal(mergePathsIntoPanel(split, 'term', ['src/a.ts']), null)
+  const appended = appendPanelAtRoot(base, terminal, 500, 300)
+  assert.equal(appended.layout.second.id, 'term')
 })
 
 function selectedTree() {

@@ -499,6 +499,9 @@ export interface AppState {
   collectionShowToolbox: boolean
   /** 跨页面聚焦请求：集合面板消费后清空（不持久化）。 */
   pendingTerminalFocus: { projectId: string; processKey: string } | null
+  /** Ctrl+J 浮层当前实际显示的终端 key（浮层隐藏/卸载时为 null）：代码页页内终端据此让出 pty 尺寸驱动。 */
+  collectionDisplayedProcessKey: string | null
+  setCollectionDisplayedProcessKey: (processKey: string | null) => void
   /** Agent shell pool slots (main-process persistent shells), keyed by slot key. */
   shellPoolSlots: Record<string, ShellPoolSlotSnapshot>
   /** Read-only mirror transcript per slot (bounded, not persisted). */
@@ -525,8 +528,13 @@ export interface AppState {
   setCollectionActiveProject: (projectId: string) => void
   setCollectionActiveKey: (processKey: string) => void
   setCollectionShowToolbox: (visible: boolean) => void
-  /** 给指定项目新建交互 shell 终端（processKey = `${projectId}::float::<n>`）并聚焦。 */
-  addCollectionTerminal: (projectId: string, cwd: string) => Promise<boolean>
+  /**
+   * 给指定项目新建交互 shell 终端（processKey = `${projectId}::float::<n>`）。
+   * 默认唤起并聚焦 Ctrl+J 集合面板；传 `{ reveal: false }` 时不改变集合面板显隐（代码页页内终端用），
+   * `onProcessKeyAllocated` 在 key 分配后、pty 启动前回调，便于调用方立刻展示占位。
+   * 返回创建的 processKey；启动失败返回 null。
+   */
+  addCollectionTerminal: (projectId: string, cwd: string, options?: { reveal?: boolean; onProcessKeyAllocated?: (processKey: string) => void }) => Promise<string | null>
   /** 重命名终端；空标题删除覆盖条目并回落默认 title。 */
   renameTerminal: (projectId: string, processKey: string, title: string) => void
   /** 提交项目内终端展示顺序（拖拽排序）；立即持久化。 */

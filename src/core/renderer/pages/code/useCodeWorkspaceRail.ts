@@ -147,6 +147,45 @@ export function useCodeWorkspaceRail({ projectId, panelAreaRef }: UseCodeWorkspa
     [commitExpanded, markPanelRevealLine, nextPanelId, panelAreaRef],
   )
 
+  /** 新增一个终端面板（绑定 processKey；null 为空终端面板），按根布局追加规则放入 rail。 */
+  const addTerminalPanel = useCallback(
+    (processKey: string | null): string | null => {
+      const id = nextPanelId()
+      const panel = { id, kind: 'terminal' as const, processKey }
+      const prev = stateRef.current
+      if (!prev.layout) {
+        commitExpanded(createRootPanelState(prev, panel))
+        return id
+      }
+      const rect = panelAreaRef.current?.getBoundingClientRect()
+      const width = rect && rect.width > 0 ? rect.width : prev.workspaceWidth
+      const height = rect && rect.height > 0 ? rect.height : window.innerHeight
+      const next = appendPanelAtRoot(prev, panel, width, height)
+      if (!next) return null
+      commitExpanded(next)
+      return id
+    },
+    [commitExpanded, nextPanelId, panelAreaRef],
+  )
+
+  /** 修改终端面板绑定的终端；同一 processKey 只允许绑定一个面板（其他占用该 key 的面板回落为空）。 */
+  const setTerminalPanelProcessKey = useCallback(
+    (panelId: string, processKey: string | null) => {
+      const prev = stateRef.current
+      const target = prev.panels.find((panel) => panel.id === panelId)
+      if (!target || target.kind !== 'terminal' || target.processKey === processKey) return
+      commit({
+        ...prev,
+        panels: prev.panels.map((panel) => {
+          if (panel.id === panelId) return { ...panel, processKey }
+          if (processKey && panel.kind === 'terminal' && panel.processKey === processKey) return { ...panel, processKey: null }
+          return panel
+        }),
+      })
+    },
+    [commit],
+  )
+
   const movePanel = useCallback(
     (panelId: string, targetPanelId: string, zone: WorkspaceDropZone) => {
       const prev = stateRef.current
@@ -203,6 +242,8 @@ export function useCodeWorkspaceRail({ projectId, panelAreaRef }: UseCodeWorkspa
     appendDroppedPathsAtRoot,
     mergeWorkspacePanelPaths,
     openFileInWorkspace,
+    addTerminalPanel,
+    setTerminalPanelProcessKey,
     movePanel,
     removePanel,
     setWorkspaceWidth,

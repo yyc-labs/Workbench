@@ -24,7 +24,11 @@ export type WorkspaceLayoutNode =
       ratio: number
     }
 
-export type CodeWorkspacePanel = { id: string; kind: 'file'; relativePath: string } | { id: string; kind: 'folder'; relativePaths: string[] }
+export type CodeWorkspacePanel =
+  | { id: string; kind: 'file'; relativePath: string }
+  | { id: string; kind: 'folder'; relativePaths: string[] }
+  /** 终端面板：绑定一个托管终端进程（processKey）；null = 未绑定/进程已结束，面板显示选择或新建入口。 */
+  | { id: string; kind: 'terminal'; processKey: string | null }
 
 export type CodeWorkspaceRailState = {
   version: typeof CODE_WORKSPACE_RAIL_VERSION
@@ -94,7 +98,7 @@ export function normalizeDroppedPaths(paths: readonly string[]): string[] {
  */
 export function mergePathsIntoPanel(state: CodeWorkspaceRailState, panelId: string, paths: readonly string[]): CodeWorkspaceRailState | null {
   const panel = state.panels.find((item) => item.id === panelId)
-  if (!panel) return null
+  if (!panel || panel.kind === 'terminal') return null
   const existing = panel.kind === 'file' ? [panel.relativePath] : panel.relativePaths
   const merged = normalizeDroppedPaths([...existing, ...paths])
   if (merged.length === existing.length && merged.every((path, index) => path === existing[index])) return state
@@ -360,6 +364,10 @@ function normalizePanelEntry(raw: unknown): CodeWorkspacePanel | null {
     if (relativePaths.length === 0) return null
     return { id, kind: 'folder', relativePaths }
   }
+  if (record.kind === 'terminal') {
+    const processKey = typeof record.processKey === 'string' ? record.processKey.trim() : ''
+    return { id, kind: 'terminal', processKey: processKey || null }
+  }
   return null
 }
 
@@ -404,11 +412,15 @@ export function normalizeWorkspaceRailState(raw: unknown): CodeWorkspaceRailStat
   const rawPanels = Array.isArray(record.panels) ? record.panels : []
   const panels: CodeWorkspacePanel[] = []
   const panelsById = new Map<string, CodeWorkspacePanel>()
+  const boundTerminalKeys = new Set<string>()
   for (const entry of rawPanels) {
     const panel = normalizePanelEntry(entry)
     if (!panel || panelsById.has(panel.id)) continue
-    panels.push(panel)
-    panelsById.set(panel.id, panel)
+    // 同一托管终端只允许绑定一个终端面板（避免同一进程双开挂载）：恢复时重复绑定回落为空面板。
+    const normalizedPanel: CodeWorkspacePanel = panel.kind === 'terminal' && panel.processKey && boundTerminalKeys.has(panel.processKey) ? { ...panel, processKey: null } : panel
+    if (normalizedPanel.kind === 'terminal' && normalizedPanel.processKey) boundTerminalKeys.add(normalizedPanel.processKey)
+    panels.push(normalizedPanel)
+    panelsById.set(normalizedPanel.id, normalizedPanel)
   }
 
   const usedPanelIds = new Set<string>()

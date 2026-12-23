@@ -100,6 +100,7 @@ test('collectPanelPaths and collectSelectionPaths flatten and dedupe', () => {
   const panels = [
     { id: 'p1', kind: 'file', relativePath: 'src/a.ts' },
     { id: 'p2', kind: 'folder', relativePaths: ['src/dir/', 'src/a.ts', 'README.md'] },
+    { id: 't1', kind: 'terminal', processKey: 'proj::float::1' },
     { id: 'p3', kind: 'file', relativePath: 'src\\b.ts' },
   ]
   assert.deepEqual(collectPanelPaths(panels), ['src/a.ts', 'src/dir/', 'README.md', 'src/b.ts'])

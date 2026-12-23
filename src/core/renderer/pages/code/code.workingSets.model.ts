@@ -143,12 +143,12 @@ export function replaceWorkingSets(state: WorkingSetsState, sets: readonly Worki
   return normalizeWorkingSetsState({ version: CODE_WORKING_SETS_VERSION, sets, activeId: state.activeId })
 }
 
-/** 从右侧工作区面板聚合出一组去重路径（file→relativePath，folder→relativePaths）。 */
+/** 从右侧工作区面板聚合出一组去重路径（file→relativePath，folder→relativePaths；终端面板不产路径）。 */
 export function collectPanelPaths(panels: readonly CodeWorkspacePanel[]): string[] {
   const paths: string[] = []
   for (const panel of panels) {
     if (panel.kind === 'file') paths.push(panel.relativePath)
-    else paths.push(...panel.relativePaths)
+    else if (panel.kind === 'folder') paths.push(...panel.relativePaths)
   }
   return normalizeDroppedPaths(paths)
 }

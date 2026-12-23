@@ -33,6 +33,16 @@ type UseCodeTreePathActionsArgs = {
   transcriptDirDisplayMode?: 'title' | 'default'
   /** 切换转录目录显示模式；省略时不产生右键菜单项。 */
   onToggleTranscriptDirDisplayMode?: () => void
+  /** 代码页页内终端接管：提供时右键「在内置终端中打开」/脚本内置运行落到页内终端面板，不再弹全局终端集合浮层。 */
+  openEmbeddedTerminal?: EmbeddedTerminalTarget
+}
+
+/** 代码页页内终端接管接口：省略时沿用全局终端集合浮层。 */
+export type EmbeddedTerminalTarget = {
+  /** 在 cwd 启动一个新的托管终端并显示在页内终端面板；返回是否启动成功。 */
+  openAt: (cwd: string) => Promise<boolean>
+  /** 把已启动的脚本终端显示在页内终端面板（不唤起全局浮层）。 */
+  reveal: (processKey: string) => void
 }
 
 type PendingScriptExecution = {
@@ -55,6 +65,7 @@ export function useCodeTreePathActions({
   setIsExplorerOpen,
   transcriptDirDisplayMode = 'title',
   onToggleTranscriptDirDisplayMode,
+  openEmbeddedTerminal,
 }: UseCodeTreePathActionsArgs) {
   const { t } = useI18n()
   const setProjectCodeExclusions = useAppStore((s) => s.setProjectCodeExclusions)
@@ -156,10 +167,10 @@ export function useCodeTreePathActions({
   const handleOpenTreeNodeEmbeddedTerminal = useCallback(
     async (relativePath: string, nodeKind: ProjectFileNodeKind) => {
       const folderPath = resolveTreeNodeFolderPath(projectPath, relativePath, nodeKind)
-      const opened = await useAppStore.getState().addCollectionTerminal(projectId, folderPath)
+      const opened = openEmbeddedTerminal ? await openEmbeddedTerminal.openAt(folderPath) : Boolean(await useAppStore.getState().addCollectionTerminal(projectId, folderPath))
       if (!opened) toast.error(t('codeFileTree.terminalLaunchFailed'))
     },
-    [projectId, projectPath, t],
+    [openEmbeddedTerminal, projectId, projectPath, t],
   )
 
   const copyWithToast = useCallback(
@@ -426,7 +437,13 @@ export function useCodeTreePathActions({
       // 内置通道：启动交互 shell，再把命令作为键盘输入发送——脚本结束后 shell 回到提示符，
       // 终端保持打开供查看输出（直接 spawn 一次性命令会在退出时带着终端一起消失）。
       const useWsl = resolveProcessUseWsl(cwd) ?? false
-      const ok = await runCommandInEmbeddedShell(deps, {
+      const embeddedDeps = openEmbeddedTerminal
+        ? {
+            ...deps,
+            revealTerminal: (_projectId: string, processKey: string) => openEmbeddedTerminal.reveal(processKey),
+          }
+        : deps
+      const ok = await runCommandInEmbeddedShell(embeddedDeps, {
         projectId,
         cwd,
         command,
@@ -436,7 +453,7 @@ export function useCodeTreePathActions({
       })
       if (!ok) toast.error(t('codeFileTree.terminalLaunchFailed'))
     },
-    [projectId, projectPath, t],
+    [openEmbeddedTerminal, projectId, projectPath, t],
   )
 
   const [pendingScriptConfirm, setPendingScriptConfirm] = useState<PendingScriptExecution | null>(null)

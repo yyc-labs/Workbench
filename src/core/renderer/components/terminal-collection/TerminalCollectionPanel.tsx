@@ -1,6 +1,5 @@
-import { Bot, CircleStop, Eye, EyeOff, GripVertical, ListTree, PanelBottom, PanelLeft, PanelRight, PanelRightOpen, PanelTop, Plus, Server, SquareTerminal, TerminalSquare, X } from 'lucide-react'
+import { CircleStop, Eye, EyeOff, GripVertical, PanelBottom, PanelLeft, PanelRight, PanelRightOpen, PanelTop, Plus, X } from 'lucide-react'
 import { type CSSProperties, memo, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { TerminalProcessKind } from '../../../shared/terminals'
 import type { FloatingTerminalDock } from '../../../shared/types'
 import { useI18n } from '../../i18n'
 import { buildTerminalCollectionModel, type CollectionTerminalItem } from '../../lib/terminalCollectionModel'
@@ -16,6 +15,7 @@ import { AgentShellMirror } from './AgentShellMirror'
 import { TerminalCollectionProjectPicker } from './TerminalCollectionProjectPicker'
 import { TerminalDockDragOverlay } from './TerminalDockDragOverlay'
 import { TerminalThemePicker } from './TerminalThemePicker'
+import { TerminalKindIcon, terminalStatusDotClass } from './terminalKindPresentation'
 import { useTerminalDockDrag } from './useTerminalDockDrag'
 import { useTerminalReorderDrag } from './useTerminalReorderDrag'
 
@@ -54,30 +54,6 @@ interface ListResizeState {
   startPointerX: number
   startWidth: number
   frameId: number
-}
-
-function kindIcon(kind: TerminalProcessKind) {
-  switch (kind) {
-    case 'primary':
-      return <Server className="h-3 w-3 shrink-0" />
-    case 'run':
-      return <ListTree className="h-3 w-3 shrink-0" />
-    case 'agent':
-      return <Bot className="h-3 w-3 shrink-0" />
-    case 'script':
-      return <SquareTerminal className="h-3 w-3 shrink-0" />
-    case 'float':
-      return <TerminalSquare className="h-3 w-3 shrink-0" />
-    case 'toolbox':
-      return <Eye className="h-3 w-3 shrink-0" />
-  }
-}
-
-function statusDotClass(status: string): string {
-  if (status === 'running' || status === 'ready') return 'bg-[color:var(--color-success)]'
-  if (status === 'stopping' || status === 'starting') return 'bg-[color:var(--color-warning)]'
-  if (status === 'failed' || status === 'error') return 'bg-[color:var(--color-destructive)]'
-  return 'bg-[color:var(--color-muted-foreground)]'
 }
 
 interface TerminalCollectionPanelInnerProps {
@@ -121,6 +97,7 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
   const activeProjectId = useAppStore((s) => s.collectionActiveProjectId)
   const activeKey = useAppStore((s) => s.collectionActiveKey)
   const pendingTerminals = useAppStore((s) => s.collectionPendingTerminals)
+  const setCollectionDisplayedProcessKey = useAppStore((s) => s.setCollectionDisplayedProcessKey)
   const setActiveProject = useAppStore((s) => s.setCollectionActiveProject)
   const setActiveKey = useAppStore((s) => s.setCollectionActiveKey)
   const setShowToolbox = useAppStore((s) => s.setCollectionShowToolbox)
@@ -161,6 +138,12 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
 
   const activeGroup = model.groups.find((group) => group.projectId === activeProjectId) ?? model.groups.find((group) => group.projectId === model.activeProjectId) ?? model.groups[0] ?? null
   const activeTerminal: CollectionTerminalItem | null = activeGroup?.terminals.find((terminal) => terminal.processKey === activeKey) ?? activeGroup?.terminals[0] ?? null
+  const displayedProcessKey = activeTerminal && activeTerminal.kind !== 'agent' ? activeTerminal.processKey : null
+  // 发布当前浮层实际显示的终端：代码页页内终端面板据此让出 pty 尺寸驱动，同一进程两处视图互通但不互抢 cols/rows。
+  useEffect(() => {
+    setCollectionDisplayedProcessKey(displayedProcessKey)
+  }, [displayedProcessKey, setCollectionDisplayedProcessKey])
+  useEffect(() => () => setCollectionDisplayedProcessKey(null), [setCollectionDisplayedProcessKey])
   const activeProjectPath = activeGroup ? projects.find((project) => project.id === activeGroup.projectId)?.path : undefined
   const listCollapsed = floatingPanel.listCollapsed === true
   // 右键菜单命中的项目分组（tab 右键时非空）。
@@ -525,7 +508,7 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
                     title={`${terminal.title} · ${t(`terminalCollection.kindLabel.${terminal.kind}`)}`}
                   >
                     <GripVertical className="h-2.5 w-2.5 shrink-0 text-[color:var(--color-muted-foreground)] opacity-0 transition-opacity group-hover/item:opacity-60" />
-                    {kindIcon(terminal.kind)}
+                    <TerminalKindIcon kind={terminal.kind} />
                     {renamingKey === terminal.processKey && activeGroup ? (
                       <TerminalTabRenameInput
                         value={draftTitle}
@@ -542,7 +525,7 @@ function TerminalCollectionPanelInner({ contextProjectId, standalone }: Terminal
                     ) : (
                       <span className="min-w-0 flex-1 truncate font-medium">{terminal.title}</span>
                     )}
-                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(terminal.status)}`} />
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${terminalStatusDotClass(terminal.status)}`} />
                     {terminal.kind !== 'toolbox' && (
                       <button
                         type="button"

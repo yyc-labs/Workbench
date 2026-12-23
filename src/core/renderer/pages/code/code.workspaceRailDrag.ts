@@ -29,6 +29,8 @@ export type WorkspacePanelDropTarget = {
   zone: WorkspaceDropZone | null
   rect: DropRectLike
   allowed: boolean
+  /** 终端面板中心区域不参与「并入面板」：让事件穿透给内嵌终端的路径粘贴落点。 */
+  terminal?: boolean
 }
 
 export type RailDropZone = {
@@ -89,6 +91,7 @@ export function computeWorkspaceDropTarget(clientX: number, clientY: number, exc
       zone,
       rect,
       allowed: zone ? canSplitPanelRect(rect, zone) : false,
+      terminal: element.dataset.workspacePanelKind === 'terminal',
     }
   }
   return null
@@ -249,6 +252,30 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
     if (!enabled) return
     let hintTimer = 0
     let hintVisible = false
+    // 文件树拖出 Workbench 的工作集落点门控（拖拽会话级）：
+    // 起点在文件树面板内时不显示「松手保存为工作集」也不接管落点，必须先离开文件树面板再回来才生效，
+    // 避免树内起拖（误触/想拖去别处）就弹出整树工作集落点。
+    let dragSessionActive = false
+    let workingSetSuppressed = false
+
+    const resetDragSession = () => {
+      dragSessionActive = false
+      workingSetSuppressed = false
+    }
+
+    const insideWorkingSetWhole = (event: DragEvent) => {
+      const zones = getWorkingSetDropZones()
+      return Boolean(zones && pointInRect(event.clientX, event.clientY, zones.whole))
+    }
+
+    const updateWorkingSetGate = (event: DragEvent) => {
+      if (!dragSessionActive) {
+        dragSessionActive = true
+        workingSetSuppressed = insideWorkingSetWhole(event)
+        return
+      }
+      if (workingSetSuppressed && !insideWorkingSetWhole(event)) workingSetSuppressed = false
+    }
 
     const publish = (next: Omit<WorkspaceDropOverlayState, 'hintVisible'> | null) => {
       if (!next) {
@@ -352,6 +379,8 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
             }
           }
           if (!panelTarget.zone) {
+            // 终端面板中心落点：不并入、不拦截，交给内嵌 Terminal 自己的路径粘贴 drop 处理。
+            if (panelTarget.terminal) return null
             return {
               overlay: { mode: 'panelMerge', rect: panelTarget.rect, zone: null, allowed: true, active: true },
               target: { kind: 'mergePanel', panelId: panelTarget.panelId },
@@ -390,6 +419,12 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
 
     const handleDragOver = (event: DragEvent) => {
       if (!isPathDrag(event)) {
+        resetDragSession()
+        publish(null)
+        return
+      }
+      updateWorkingSetGate(event)
+      if (workingSetSuppressed && insideWorkingSetWhole(event)) {
         publish(null)
         return
       }
@@ -410,10 +445,18 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
 
     const handleDrop = (event: DragEvent) => {
       if (!isPathDrag(event)) {
+        resetDragSession()
+        publish(null)
+        return
+      }
+      updateWorkingSetGate(event)
+      if (workingSetSuppressed && insideWorkingSetWhole(event)) {
+        resetDragSession()
         publish(null)
         return
       }
       const resolved = resolveDrag(event)
+      resetDragSession()
       if (!resolved?.target) {
         publish(null)
         return
@@ -438,25 +481,40 @@ export function useCodeWorkspaceHtml5Drop({ enabled, gridRef, hasPanels, getRail
       optionsRef.current.onDrop(paths, target, line)
     }
 
-    const handleDragEnd = () => publish(null)
+    const handleDragStart = () => resetDragSession()
+    const handleDragEnd = () => {
+      resetDragSession()
+      publish(null)
+    }
     const handleDragLeave = (event: DragEvent) => {
-      if (event.relatedTarget === null) publish(null)
+      if (event.relatedTarget === null) {
+        // 指针拖出窗口（坐标贴边/出界）也算离开文件树范围：再回来时允许工作集落点。
+        const outsideWindow = event.clientX <= 0 || event.clientY <= 0 || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight
+        if (outsideWindow && workingSetSuppressed) workingSetSuppressed = false
+        publish(null)
+      }
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') publish(null)
+      if (event.key !== 'Escape') return
+      resetDragSession()
+      publish(null)
     }
 
     // 捕获阶段监听：必须早于 Monaco 绑在 domNode 上的 drop/dragover（冒泡阶段）执行，
     // 命中落点时 stopPropagation 才能阻止 Monaco 把路径当文本插入。
+    // dragstart 捕获重置：某次拖拽落到 Monaco 被 stopPropagation、拖出窗口或 Escape 取消时，
+    // drop/dragend 可能不到达，残留的 workingSetSuppressed=false 会让下一次树内起拖直接显示工作集落点。
+    window.addEventListener('dragstart', handleDragStart, true)
     window.addEventListener('dragover', handleDragOver, true)
     window.addEventListener('drop', handleDrop, true)
-    window.addEventListener('dragend', handleDragEnd)
+    window.addEventListener('dragend', handleDragEnd, true)
     window.addEventListener('dragleave', handleDragLeave)
     window.addEventListener('keydown', handleKeyDown)
     return () => {
+      window.removeEventListener('dragstart', handleDragStart, true)
       window.removeEventListener('dragover', handleDragOver, true)
       window.removeEventListener('drop', handleDrop, true)
-      window.removeEventListener('dragend', handleDragEnd)
+      window.removeEventListener('dragend', handleDragEnd, true)
       window.removeEventListener('dragleave', handleDragLeave)
       window.removeEventListener('keydown', handleKeyDown)
       if (hintTimer) window.clearTimeout(hintTimer)

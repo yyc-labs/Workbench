@@ -12,13 +12,13 @@ import { buildSelectionScopedTreeNodes, normalizeWorkspaceEntryPath } from '../.
 import { DebouncedSearchInput } from '../../pages/code/DebouncedSearchInput'
 import { ProjectTreeActionOverlays } from '../../pages/code/ProjectTreeActionOverlays'
 import type { TranscriptContentDrawerTarget } from '../../pages/code/TranscriptContentDrawer'
-import { useCodeTreePathActions } from '../../pages/code/useCodeTreePathActions'
+import { treeDiag } from '../../pages/code/treeDiag'
+import { type EmbeddedTerminalTarget, useCodeTreePathActions } from '../../pages/code/useCodeTreePathActions'
 import { WorkspaceFileEditor, type WorkspaceFileEditorHandle, type WorkspaceFileSaveState } from '../../pages/code/WorkspaceFileEditor'
 import { WorkspaceFileSaveIndicator } from '../../pages/code/WorkspaceFileSaveIndicator'
 import { RequirementFilePreview } from '../../pages/requirements/RequirementFilePreview'
 import { useRequirementFileTree } from '../../pages/requirements/useRequirementFileTree'
 import { ToolbarPopover } from '../../pages/sessions/ToolbarPopover'
-import { treeDiag } from '../../pages/code/treeDiag'
 
 export type FolderFilesFocusRequest = {
   relativePath: string
@@ -62,6 +62,8 @@ type FolderFilesPanelProps = {
   onOpenInCodePage: (relativePath: string) => void
   onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
   onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
+  /** 代码页工作区面板传入：右键「在内置终端中打开」/脚本运行落到页内终端面板（不传沿用全局浮层）。 */
+  openEmbeddedTerminal?: EmbeddedTerminalTarget
 }
 
 const NOOP_SET_ACTIVE_CONTENT_SEARCH_LOCATION = () => undefined
@@ -93,6 +95,7 @@ export function FolderFilesPanel({
   onOpenInCodePage,
   onOpenFileInWorkspace,
   onOpenTranscriptReference,
+  openEmbeddedTerminal,
 }: FolderFilesPanelProps) {
   const { t } = useI18n()
   const tree = useRequirementFileTree({ projectPath })
@@ -200,6 +203,7 @@ export function FolderFilesPanel({
     setIsExplorerOpen: NOOP_SET_IS_EXPLORER_OPEN,
     transcriptDirDisplayMode,
     onToggleTranscriptDirDisplayMode,
+    openEmbeddedTerminal,
   })
 
   useEffect(() => {

@@ -2,9 +2,11 @@ import { type ReactNode, type PointerEvent as ReactPointerEvent, type RefObject,
 import { useI18n } from '../../i18n'
 import { CodeWorkspaceDropOverlay } from './CodeWorkspaceDropOverlay'
 import { CodeWorkspacePanelItem } from './CodeWorkspacePanelItem'
+import { CodeWorkspaceTerminalPanelItem } from './CodeWorkspaceTerminalPanelItem'
 import { useWorkspacePanelPointerDrag, type WorkingSetDropSubZone } from './code.workspaceRailDrag'
 import { CODE_WORKSPACE_MIN_PANEL_SIZE, type CodeWorkspaceRailState, clampSplitRatioForContainer, getLayoutMinHeight, getLayoutMinWidth, type WorkspaceDropZone, type WorkspaceLayoutNode } from './code.workspaceRailModel'
 import type { TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
+import type { EmbeddedTerminalTarget } from './useCodeTreePathActions'
 
 type CodeWorkspaceRailProps = {
   state: CodeWorkspaceRailState
@@ -20,6 +22,9 @@ type CodeWorkspaceRailProps = {
   /** 面板拖到左侧文件树工作集落点时触发：create=新建工作集，append=追加到当前激活工作集。 */
   onExternalDrop?: (clientX: number, clientY: number, subZone: WorkingSetDropSubZone) => void
   onRemovePanel: (panelId: string) => void
+  onSetTerminalProcessKey?: (panelId: string, processKey: string | null) => void
+  /** 工作区面板内右键「在内置终端中打开」/脚本运行接管到页内终端面板。 */
+  openEmbeddedTerminal?: EmbeddedTerminalTarget
   onSetSplitRatio: (splitId: string, ratio: number) => void
   onSetWorkspaceWidth: (width: number) => void
   /** 双击拖拽区折叠/展开工作区（折叠态下 rail 不渲染，由页面按钮恢复）。 */
@@ -110,6 +115,8 @@ export function CodeWorkspaceRail({
   onMovePanel,
   onExternalDrop,
   onRemovePanel,
+  onSetTerminalProcessKey,
+  openEmbeddedTerminal,
   onSetSplitRatio,
   onSetWorkspaceWidth,
   onToggleCollapse,
@@ -124,6 +131,8 @@ export function CodeWorkspaceRail({
   const widthResizeCleanupRef = useRef<(() => void) | null>(null)
   const pointerDrag = useWorkspacePanelPointerDrag(onMovePanel, onExternalDrop)
   const panelById = useMemo(() => new Map(state.panels.map((panel) => [panel.id, panel])), [state.panels])
+  const occupiedTerminalKeys = useMemo(() => new Set(state.panels.flatMap((panel) => (panel.kind === 'terminal' && panel.processKey ? [panel.processKey] : []))), [state.panels])
+  const handleSetTerminalProcessKey = useCallback((panelId: string, processKey: string | null) => onSetTerminalProcessKey?.(panelId, processKey), [onSetTerminalProcessKey])
   const layoutMinWidth = Math.max(CODE_WORKSPACE_MIN_PANEL_SIZE, getLayoutMinWidth(state.layout))
 
   useEffect(
@@ -181,6 +190,13 @@ export function CodeWorkspaceRail({
     if (node.type === 'panel') {
       const panel = panelById.get(node.id)
       if (!panel) return null
+      if (panel.kind === 'terminal') {
+        return (
+          <div key={panel.id} className="code-workspace-leaf">
+            <CodeWorkspaceTerminalPanelItem panel={panel} projectId={projectId} projectPath={projectPath} isDragging={pointerDrag.draggingPanelId === panel.id} onStartDrag={pointerDrag.startPanelDrag} onClose={onRemovePanel} onSetProcessKey={handleSetTerminalProcessKey} occupiedKeys={occupiedTerminalKeys} />
+          </div>
+        )
+      }
       return (
         <div key={panel.id} className="code-workspace-leaf">
           <CodeWorkspacePanelItem
@@ -197,6 +213,7 @@ export function CodeWorkspaceRail({
             onOpenInCodePage={onOpenInCodePage}
             onOpenFileInWorkspace={onOpenFileInWorkspace}
             onOpenTranscriptReference={onOpenTranscriptReference}
+            openEmbeddedTerminal={openEmbeddedTerminal}
             revealLine={panelRevealLines?.[panel.id] ?? null}
           />
         </div>

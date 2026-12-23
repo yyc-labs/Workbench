@@ -19,38 +19,14 @@ interface TerminalProps {
   variant?: 'default' | 'soft'
   /** 项目根路径：文件树拖入时用于拼绝对路径；缺省禁用文件拖入。 */
   projectRoot?: string
+  /**
+   * 是否驱动 pty 尺寸（默认 true）。同一进程被两处视图同时挂载时（代码页页内终端 + Ctrl+J 浮层），
+   * 只让当前可见的浮层视图驱动尺寸，另一处视图保持输出/输入镜像，避免两边 cols/rows 互相抢写。
+   */
+  resizeEnabled?: boolean
 }
 
 const LIGHT_THEME: ITheme = {
-  // 基础颜色：柔和的灰白色
-  background: '#f1f2f4',
-  foreground: '#383b42',
-
-  // 光标与选区
-  cursor: '#527da8',
-  cursorAccent: '#f1f2f4',
-  selectionBackground: 'rgba(82,125,168,0.16)',
-
-  // ANSI 标准色：降低饱和度
-  black: '#626873',
-  red: '#c56868',
-  green: '#56896b',
-  yellow: '#a98245',
-  blue: '#547da8',
-  magenta: '#9272a5',
-  cyan: '#568c96',
-  white: '#343840',
-
-  // ANSI 高亮色：保持层次，但不刺眼
-  brightBlack: '#9297a0',
-  brightRed: '#d17d7d',
-  brightGreen: '#6c9d7d',
-  brightYellow: '#bd995d',
-  brightBlue: '#7095bb',
-  brightMagenta: '#a88cba',
-  brightCyan: '#72a0a8',
-  brightWhite: '#454951',
-  
   // 基础颜色：温和的中性灰白
   background: '#f4f5f3',
   foreground: '#343a40',
@@ -79,7 +55,6 @@ const LIGHT_THEME: ITheme = {
   brightMagenta: '#a487ad',
   brightCyan: '#70a0a3',
   brightWhite: '#4a5158',
-
 }
 
 const DARK_THEME: ITheme = {
@@ -151,7 +126,7 @@ function hasProjectPathDragPayload(dataTransfer: DataTransfer | null): boolean {
   }
 }
 
-export const Terminal = memo(function Terminal({ projectId, variant = 'default', projectRoot }: TerminalProps) {
+export const Terminal = memo(function Terminal({ projectId, variant = 'default', projectRoot, resizeEnabled = true }: TerminalProps) {
   const { t } = useI18n()
   const containerRef = useRef<HTMLDivElement>(null)
   const xtermRef = useRef<XTerm | null>(null)
@@ -159,6 +134,8 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default',
   projectIdRef.current = projectId
   const projectRootRef = useRef(projectRoot)
   projectRootRef.current = projectRoot
+  const resizeEnabledRef = useRef(resizeEnabled)
+  resizeEnabledRef.current = resizeEnabled
   const sendInput = useAppStore((s) => s.sendInput)
   const effectiveTheme = useEffectiveTheme()
   const [themePreference] = useTerminalThemePreference()
@@ -326,6 +303,8 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default',
     const syncPtySize = () => {
       if (ptySyncDisposed) return
       window.clearTimeout(ptySyncTimer)
+      // 另一处视图正在驱动该 pty 的尺寸：本视图只做画面/输入镜像，恢复驱动时再对齐。
+      if (!resizeEnabledRef.current) return
       const scheduleRetry = () => {
         if (ptySyncDisposed || ptySyncAttempts >= 8) return
         ptySyncAttempts += 1
@@ -395,6 +374,40 @@ export const Terminal = memo(function Terminal({ projectId, variant = 'default',
       xtermRef.current = null
     }
   }, [projectId, sendInput])
+
+  // 从「仅镜像」切回「驱动尺寸」时主动对齐 pty（期间容器可能缩放/字号变化，xterm 已按本地尺寸 fit）。
+  useEffect(() => {
+    if (!resizeEnabled) return
+    const term = xtermRef.current
+    if (!term) return
+    let disposed = false
+    let attempts = 0
+    let timer: number | undefined
+    const sync = () => {
+      if (disposed || !resizeEnabledRef.current) return
+      const retry = () => {
+        if (disposed || attempts >= 8) return
+        attempts += 1
+        timer = window.setTimeout(sync, 250)
+      }
+      void window.electronAPI
+        .resizeTerminal(projectIdRef.current, term.cols, term.rows)
+        .then((applied) => {
+          if (disposed) return
+          if (applied) {
+            attempts = 0
+            return
+          }
+          retry()
+        })
+        .catch(retry)
+    }
+    sync()
+    return () => {
+      disposed = true
+      window.clearTimeout(timer)
+    }
+  }, [resizeEnabled])
 
   useEffect(() => {
     const { theme, minimumContrastRatio } = resolveTerminalVisual(effectiveTheme, variant, themePreference)

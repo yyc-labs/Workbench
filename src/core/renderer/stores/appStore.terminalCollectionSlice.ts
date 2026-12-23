@@ -102,6 +102,8 @@ export type TerminalCollectionActionsSlice = Pick<
   | 'collectionPendingTerminals'
   | 'collectionShowToolbox'
   | 'pendingTerminalFocus'
+  | 'collectionDisplayedProcessKey'
+  | 'setCollectionDisplayedProcessKey'
   | 'applyTerminalInventorySnapshot'
   | 'applyTerminalInventoryEvent'
   | 'requestTerminalClose'
@@ -135,6 +137,11 @@ export const createTerminalCollectionSlice: StateCreator<AppState, [], [], Termi
   collectionPendingTerminals: [],
   collectionShowToolbox: false,
   pendingTerminalFocus: null,
+  collectionDisplayedProcessKey: null,
+
+  setCollectionDisplayedProcessKey: (processKey) => {
+    set((state) => (state.collectionDisplayedProcessKey === processKey ? state : { collectionDisplayedProcessKey: processKey }))
+  },
 
   applyTerminalInventorySnapshot: (snapshot) => {
     // 版本守卫：旧快照不得覆盖较新的增量事件状态（快照晚到场景）。
@@ -256,17 +263,18 @@ export const createTerminalCollectionSlice: StateCreator<AppState, [], [], Termi
     set({ collectionShowToolbox: visible })
   },
 
-  /** 给指定项目新建交互 shell 终端（`::float::<n>`），成功后聚焦。 */
-  addCollectionTerminal: async (projectId, cwd) => {
+  /** 给指定项目新建交互 shell 终端（`::float::<n>`）；默认唤起并聚焦集合面板，reveal:false 时仅供页内终端展示。 */
+  addCollectionTerminal: async (projectId, cwd, options) => {
     const project = get().projects.find((item) => item.id === projectId)
-    if (!project) return false
+    if (!project) return null
     const useWsl = resolveProcessUseWsl(cwd) ?? false
+    const reveal = options?.reveal !== false
 
     let shellCommand: string
     try {
       shellCommand = await resolveInteractiveShellCommand(useWsl)
     } catch {
-      return false
+      return null
     }
 
     // 分配 key 前查主进程清单：顶过高水位，避免与保活会话撞 key。
@@ -282,24 +290,25 @@ export const createTerminalCollectionSlice: StateCreator<AppState, [], [], Termi
     // 先出 UI：项目 tab 与「启动中」占位立即可见，pty 启动随后异步进行，避免用户以为卡住。
     const next = { ...get().floatingPanel, hidden: false }
     set((state) => ({
-      floatingPanel: next,
+      ...(reveal ? { floatingPanel: next } : {}),
       collectionActiveProjectId: projectId,
       collectionActiveKey: processKey,
       collectionPendingTerminals: [...state.collectionPendingTerminals, { processKey, projectId, title: projectDisplayName(project) }],
     }))
-    persistFloatingPanelNow(next)
+    if (reveal) persistFloatingPanelNow(next)
+    options?.onProcessKeyAllocated?.(processKey)
 
     // 显式传 'silent' 启动模式：集合终端永远走托管 pty，不跟随项目 runStartupMode。
     const started = await get().startProject(projectId, shellCommand, processKey, useWsl, cwd, 'silent')
     if (!started) {
       // 启动失败：移除占位，激活 key 回落（组件取该项目第一个或空态），面板保持可见。
       set((state) => ({
-        collectionActiveKey: null,
+        collectionActiveKey: state.collectionActiveKey === processKey ? null : state.collectionActiveKey,
         collectionPendingTerminals: state.collectionPendingTerminals.filter((pending) => pending.processKey !== processKey),
       }))
-      return false
+      return null
     }
-    return true
+    return processKey
   },
 
   /** 重命名终端；空标题删除覆盖条目并回落默认 title。 */

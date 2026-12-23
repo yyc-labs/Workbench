@@ -6,11 +6,14 @@ import { useI18n } from '../../i18n'
 import { fileNameFromRelativePath } from '../../lib/projectPaths'
 import type { CodeWorkspacePanel } from './code.workspaceRailModel'
 import type { TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
+import type { EmbeddedTerminalTarget } from './useCodeTreePathActions'
 import { WorkspaceFileEditor, type WorkspaceFileEditorHandle, type WorkspaceFileSaveState } from './WorkspaceFileEditor'
 import { WorkspaceFileSaveIndicator } from './WorkspaceFileSaveIndicator'
 
+type WorkspaceFileOrFolderPanel = Extract<CodeWorkspacePanel, { kind: 'file' | 'folder' }>
+
 type CodeWorkspacePanelItemProps = {
-  panel: CodeWorkspacePanel
+  panel: WorkspaceFileOrFolderPanel
   projectId: string
   projectPath: string
   displayLabelByPath?: ReadonlyMap<string, string>
@@ -23,6 +26,7 @@ type CodeWorkspacePanelItemProps = {
   onOpenInCodePage: (relativePath: string) => void
   onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
   onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
+  openEmbeddedTerminal?: EmbeddedTerminalTarget
   revealLine?: { line: number; token: number } | null
 }
 
@@ -44,6 +48,7 @@ export function CodeWorkspacePanelItem({
   onOpenInCodePage,
   onOpenFileInWorkspace,
   onOpenTranscriptReference,
+  openEmbeddedTerminal,
   revealLine = null,
 }: CodeWorkspacePanelItemProps) {
   const { t } = useI18n()
@@ -92,7 +97,7 @@ export function CodeWorkspacePanelItem({
   const titleTooltip = panel.kind === 'file' ? currentPath : panel.relativePaths.join('\n')
 
   return (
-    <div className={`code-workspace-panel-item${isDragging ? ' is-dragging' : ''}`} data-workspace-panel-id={panel.id}>
+    <div className={`code-workspace-panel-item${isDragging ? ' is-dragging' : ''}`} data-workspace-panel-id={panel.id} data-workspace-panel-kind={panel.kind}>
       <header className="code-workspace-panel-header">
         {panel.kind === 'file' && history.length > 0 ? (
           <Tooltip content={t('localAgent.rail.back')} delayMs={80}>
@@ -154,6 +159,7 @@ export function CodeWorkspacePanelItem({
             onOpenInCodePage={onOpenInCodePage}
             onOpenFileInWorkspace={onOpenFileInWorkspace}
             onOpenTranscriptReference={onOpenTranscriptReference}
+            openEmbeddedTerminal={openEmbeddedTerminal}
           />
         )}
       </div>

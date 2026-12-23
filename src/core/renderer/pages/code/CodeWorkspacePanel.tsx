@@ -1,4 +1,4 @@
-import { File as FileIcon, Folder, Globe, PanelRight, X } from 'lucide-react'
+import { File as FileIcon, Folder, Globe, PanelRight, SquareTerminal, X } from 'lucide-react'
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { shallow } from 'zustand/shallow'
@@ -10,6 +10,7 @@ import { CollapsedSidebarRail, SidebarRailItem } from '../../components/project-
 import { SidebarEdgeDivider } from '../../components/project-sidebar/SidebarEdgeDivider'
 import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailButton'
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
+import { useProjectTerminals } from '../../components/terminal-collection/useProjectTerminals'
 import { openUrlPopoverItem, type UrlPopoverItem } from '../../components/UrlPopover'
 import { toast } from '../../components/ui/toast'
 import { Tooltip } from '../../components/ui/tooltip'
@@ -41,7 +42,7 @@ import type { MonacoCodeEditorHandle } from './MonacoCodeEditor'
 import { ProjectQuickFoldersDialog } from './ProjectQuickFoldersDialog'
 import { TranscriptContentDrawer, type TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
 import { useCodeFileState } from './useCodeFileState'
-import { useCodeTreePathActions } from './useCodeTreePathActions'
+import { type EmbeddedTerminalTarget, useCodeTreePathActions } from './useCodeTreePathActions'
 import { useCodeWorkingSets } from './useCodeWorkingSets'
 import { type ContentSearchScopePreset, parseFileSearchLineTarget, useCodeWorkspaceExplorerState } from './useCodeWorkspaceExplorerState'
 import { useCodeWorkspaceRail } from './useCodeWorkspaceRail'
@@ -258,6 +259,8 @@ export function CodeWorkspacePanel({
     appendDroppedPathsAtRoot: appendWorkspacePathsAtRoot,
     mergeWorkspacePanelPaths,
     openFileInWorkspace: openWorkspaceFile,
+    addTerminalPanel,
+    setTerminalPanelProcessKey,
     movePanel: moveWorkspacePanel,
     removePanel: removeWorkspacePanel,
     setWorkspaceWidth: setWorkspaceRailWidth,
@@ -357,6 +360,90 @@ export function CodeWorkspacePanel({
     },
     [addWorkspaceDroppedPaths, appendWorkspacePathsAtRoot, getRailDropZone, isNarrowViewport, mergeWorkspacePanelPaths, setWorkspaceDrawerOpen, setWorkspaceRailWidth, t, workspaceRailState.workspaceWidth],
   )
+  const projectTerminals = useProjectTerminals(projectId)
+  const revealWorkspaceRailForTerminal = useCallback(() => {
+    if (isNarrowViewport) setWorkspaceDrawerOpen(true)
+    else setWorkspaceCollapsed(false)
+  }, [isNarrowViewport, setWorkspaceCollapsed, setWorkspaceDrawerOpen])
+  const fitWorkspaceRailWidthIfEmpty = useCallback(() => {
+    if (isNarrowViewport || hasWorkspacePanels) return
+    const zone = getRailDropZone()
+    if (zone?.allowed && zone.rect.width < workspaceRailState.workspaceWidth) {
+      setWorkspaceRailWidth(Math.max(CODE_WORKSPACE_MIN_PANEL_SIZE, Math.floor(zone.rect.width)))
+    }
+  }, [getRailDropZone, hasWorkspacePanels, isNarrowViewport, setWorkspaceRailWidth, workspaceRailState.workspaceWidth])
+  const openTerminalPanelWithKey = useCallback(
+    (processKey: string): string | null => {
+      fitWorkspaceRailWidthIfEmpty()
+      const panelId = addTerminalPanel(processKey)
+      if (!panelId) {
+        // rail 空间不足：回落全局终端集合浮层，避免终端无处可看。
+        revealTerminal(projectId, processKey)
+        return null
+      }
+      revealWorkspaceRailForTerminal()
+      return panelId
+    },
+    [addTerminalPanel, fitWorkspaceRailWidthIfEmpty, projectId, revealTerminal, revealWorkspaceRailForTerminal],
+  )
+  const createTerminalInPage = useCallback(
+    async (cwd: string, bindPanelId?: string): Promise<boolean> => {
+      let createdPanelId: string | null = null
+      const key = await useAppStore.getState().addCollectionTerminal(projectId, cwd, {
+        reveal: false,
+        onProcessKeyAllocated: (processKey) => {
+          if (bindPanelId) {
+            setTerminalPanelProcessKey(bindPanelId, processKey)
+            revealWorkspaceRailForTerminal()
+            return
+          }
+          createdPanelId = openTerminalPanelWithKey(processKey)
+        },
+      })
+      if (!key) {
+        if (bindPanelId) setTerminalPanelProcessKey(bindPanelId, null)
+        else if (createdPanelId) removeWorkspacePanel(createdPanelId)
+        return false
+      }
+      return true
+    },
+    [openTerminalPanelWithKey, projectId, removeWorkspacePanel, revealWorkspaceRailForTerminal, setTerminalPanelProcessKey],
+  )
+  const pageEmbeddedTerminalTarget = useMemo<EmbeddedTerminalTarget>(
+    () => ({
+      openAt: (cwd) => createTerminalInPage(cwd),
+      reveal: (processKey) => {
+        openTerminalPanelWithKey(processKey)
+      },
+    }),
+    [createTerminalInPage, openTerminalPanelWithKey],
+  )
+  // 右侧终端入口：已有绑定有效的终端面板 → 展开定位；否则复用空终端面板/新增面板绑定项目已有终端；项目无终端则新建。
+  const handleOpenTerminalPanelEntry = useCallback(() => {
+    void (async () => {
+      const knownKeys = new Set(projectTerminals.map((terminal) => terminal.processKey))
+      const existingBound = workspaceRailState.panels.some((panel) => panel.kind === 'terminal' && panel.processKey !== null && knownKeys.has(panel.processKey))
+      if (existingBound) {
+        revealWorkspaceRailForTerminal()
+        return
+      }
+      const emptyPanel = workspaceRailState.panels.find((panel) => panel.kind === 'terminal' && (panel.processKey === null || !knownKeys.has(panel.processKey)))
+      const activeKey = useAppStore.getState().collectionActiveKey
+      const preferred = projectTerminals.find((terminal) => terminal.processKey === activeKey) ?? [...projectTerminals].reverse().find((terminal) => terminal.kind === 'float') ?? projectTerminals[0]
+      if (preferred) {
+        if (emptyPanel) {
+          setTerminalPanelProcessKey(emptyPanel.id, preferred.processKey)
+          revealWorkspaceRailForTerminal()
+        } else {
+          openTerminalPanelWithKey(preferred.processKey)
+        }
+        return
+      }
+      const ok = await createTerminalInPage(projectPath, emptyPanel?.id)
+      if (!ok) toast.error(t('codeFileTree.terminalLaunchFailed'))
+    })()
+  }, [createTerminalInPage, openTerminalPanelWithKey, projectPath, projectTerminals, revealWorkspaceRailForTerminal, setTerminalPanelProcessKey, t, workspaceRailState.panels])
+  const hasTerminalWorkspacePanel = workspaceRailState.panels.some((panel) => panel.kind === 'terminal')
   // 追加路径到当前激活工作集：无激活集时明确提示，不静默新建。
   const handleAppendToWorkingSet = useCallback(
     (paths: string[]) => {
@@ -1172,6 +1259,7 @@ export function CodeWorkspacePanel({
     setIsExplorerOpen,
     transcriptDirDisplayMode: transcriptDefaultNameStyle ? 'default' : 'title',
     onToggleTranscriptDirDisplayMode: handleToggleTranscriptDefaultNameStyle,
+    openEmbeddedTerminal: pageEmbeddedTerminalTarget,
   })
 
   // 文件树右键「存为工作集」：把选区快照的路径汇总为命名工作集并激活。
@@ -1679,6 +1767,8 @@ export function CodeWorkspacePanel({
                   onMovePanel={moveWorkspacePanel}
                   onExternalDrop={handleWorkspaceDropOntoWorkingSet}
                   onRemovePanel={removeWorkspacePanel}
+                  onSetTerminalProcessKey={setTerminalPanelProcessKey}
+                  openEmbeddedTerminal={pageEmbeddedTerminalTarget}
                   onSetSplitRatio={setWorkspaceSplitRatio}
                   onSetWorkspaceWidth={setWorkspaceRailWidth}
                   onToggleCollapse={() => setWorkspaceCollapsed(true)}
@@ -1716,6 +1806,8 @@ export function CodeWorkspacePanel({
                     onMovePanel={moveWorkspacePanel}
                     onExternalDrop={handleWorkspaceDropOntoWorkingSet}
                     onRemovePanel={removeWorkspacePanel}
+                    onSetTerminalProcessKey={setTerminalPanelProcessKey}
+                    openEmbeddedTerminal={pageEmbeddedTerminalTarget}
                     onSetSplitRatio={setWorkspaceSplitRatio}
                     onSetWorkspaceWidth={setWorkspaceRailWidth}
                     getMaxWorkspaceWidth={getMaxWorkspaceWidth}
@@ -1728,8 +1820,20 @@ export function CodeWorkspacePanel({
               </aside>
             </div>
           ) : null}
-          {!isNarrowViewport && (workspaceRailCollapsed || !browserPanelVisible) ? (
+          {!isNarrowViewport ? (
             <div className="absolute top-1/2 z-20 flex -translate-y-1/2 flex-col gap-2" style={{ right: browserPanelDocked ? browserPanelDockWidth : 0 }}>
+              <Tooltip content={t('codeWorkspace.terminalPanelEntry')} side="left">
+                <button
+                  type="button"
+                  onClick={handleOpenTerminalPanelEntry}
+                  aria-label={t('codeWorkspace.terminalPanelEntry')}
+                  className={`inline-flex h-12 w-5 items-center justify-center rounded-l-[10px] bg-[color:var(--color-card)] shadow-[0_3px_12px_rgba(15,23,42,0.10)] backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-primary)]/40 ${
+                    hasTerminalWorkspacePanel ? 'text-primary' : 'text-[color:var(--color-muted-foreground)] hover:text-[color:var(--color-foreground)]'
+                  }`}
+                >
+                  <SquareTerminal className="h-[13px] w-[13px]" strokeWidth={1.8} />
+                </button>
+              </Tooltip>
               {workspaceRailCollapsed ? (
                 <Tooltip content={t('codeWorkspace.workspaceTitle')} side="left">
                   <button
