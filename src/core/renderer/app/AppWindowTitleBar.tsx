@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/appStore'
-import { AppHeaderSlotTarget } from './AppHeaderSlots'
+import { AppHeaderSlotTarget, useHeaderUnsaved } from './AppHeaderSlots'
 import { resolveWindowTitle } from './windowTitle'
 
 function useWindowTitleText(): string {
@@ -28,6 +28,7 @@ export function WindowTitleSync() {
 
 export function AppWindowTitleBar() {
   const [isMaximized, setIsMaximized] = useState(false)
+  const headerUnsaved = useHeaderUnsaved()
   const { t } = useI18n()
 
   useEffect(() => {
@@ -54,7 +55,7 @@ export function AppWindowTitleBar() {
   }, [])
 
   return (
-    <div className="window-titlebar window-titlebar--route">
+    <div className={`window-titlebar window-titlebar--route${headerUnsaved ? ' window-titlebar--unsaved' : ''}`}>
       <AppHeaderSlotTarget slot="identity" className="window-titlebar__slot window-titlebar__slot--identity" />
       <div className="window-titlebar__controls nodrag">
         <button

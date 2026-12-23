@@ -561,12 +561,10 @@ export const RecentProjectsDrawer = memo(function RecentProjectsDrawer({ open, c
             </div>
           )}
 
-          <div className={`recent-project-drawer-split ${activeProject ? '' : 'is-empty'}`}>
-            {activeProject && (
-              <div ref={infoPaneRef} className="recent-project-drawer-info">
-                <RecentProjectsLeftArt />
-              </div>
-            )}
+          <div className="recent-project-drawer-split">
+            <div ref={infoPaneRef} className="recent-project-drawer-info">
+              <RecentProjectsLeftArt />
+            </div>
             <div className="recent-project-drawer-rail">
               <div className="recent-project-drawer-search">
                 <Search className="recent-project-drawer-search-icon" />

@@ -1,6 +1,6 @@
 import { Code2, Globe, PanelLeftOpen, PanelRight, Save, SquareTerminal, Star, Zap } from 'lucide-react'
 import type { ProjectQuickFolder } from '../../../shared/types'
-import { AppHeaderPortal } from '../../app/AppHeaderSlots'
+import { AppHeaderPortal, useSetHeaderUnsaved } from '../../app/AppHeaderSlots'
 import type { ProjectPanePreload } from '../../components/ProjectPaneTabs'
 import { TerminalsQuickCard } from '../../components/terminal-collection/TerminalsQuickCard'
 import type { UrlPopoverItem } from '../../components/UrlPopover'
@@ -126,6 +126,7 @@ export function CodeWorkspaceChrome({
   viewMode,
 }: CodeWorkspaceChromeProps) {
   const { t } = useI18n()
+  useSetHeaderUnsaved(activePane === 'code' && isDirty)
   return (
     <>
       {activePane === 'code' && activeRelativePath && (

@@ -999,6 +999,17 @@ body.gesture-active .modal-overlay-backdrop {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
+/* 当前文件有未保存修改时整条应用头部转为警示底色。 */
+.window-titlebar--unsaved {
+  background: var(--color-warning-background);
+}
+
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  .window-titlebar--unsaved {
+    background: color-mix(in srgb, var(--color-warning) 26%, var(--color-card));
+  }
+}
+
 .window-titlebar__slot {
   height: 100%;
   min-width: 0;

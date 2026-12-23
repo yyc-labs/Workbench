@@ -290,6 +290,10 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
   // value effect 利用此 ref 判断"父级回传的值是否只是自身编辑的往返"，
   // 避免在 React 批处理延迟窗口内误触 setValue 清撤销栈。
   const lastSelfEmittedValueRef = useRef<string>(value)
+  // setup 是异步的：期间父级 value/filePath 可能已更新，用最新值初始化缓存 Model 并在 setup 后触发一次对账。
+  const latestValueRef = useRef(value)
+  latestValueRef.current = value
+  const [monacoReady, setMonacoReady] = useState(false)
   const onSaveRef = useRef(onSave)
   const onPasteImageRef = useRef(onPasteImage)
   const onRequestProjectContextMenuRef = useRef(onRequestProjectContextMenu)
@@ -581,8 +585,17 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
       if (disposed) return
 
       const initialKey = toMonacoModelCacheKey(projectPath, filePath, modelNamespace)
-      const createdLease = getOrCreateMonacoModel(monaco, projectPath, filePath, value, language, modelNamespace)
+      const setupValue = latestValueRef.current
+      const createdLease = getOrCreateMonacoModel(monaco, projectPath, filePath, setupValue, language, modelNamespace)
       const model = createdLease.model
+      // 缓存 Model 可能停留在外部上次修改后的旧内容：以 setup 完成时的权威 value 对齐，
+      // 并把基线设为 Model 真实内容，使 setup 后的同步 effect 能正确识别差异。
+      if (model.getValue() !== setupValue) {
+        syncGuardRef.current = true
+        model.setValue(setupValue)
+        syncGuardRef.current = false
+      }
+      lastSelfEmittedValueRef.current = model.getValue()
       modelRef.current = model
       if (createdLease.cached) {
         acquireModelCacheKey(initialKey)
@@ -787,6 +800,9 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
           })
       }
       container.addEventListener('paste', handleCapturePaste, true)
+
+      // setup 异步完成后触发同步 effect 再跑一次：覆盖 setup 期间父级 value/filePath 已变化的情况。
+      if (!disposed) setMonacoReady(true)
 
       editor.onDidChangeModelContent(() => {
         if (syncGuardRef.current) return
@@ -1112,7 +1128,7 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
     activeModelKeyRef.current = nextKey
     activeFilePathRef.current = filePath
     flushPendingReveal()
-  }, [filePath, language, value, projectPath, modelNamespace])
+  }, [filePath, language, value, projectPath, modelNamespace, monacoReady])
 
   return (
     <div className="relative h-full w-full">

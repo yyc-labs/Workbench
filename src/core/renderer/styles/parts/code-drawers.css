@@ -313,10 +313,6 @@
   grid-template-columns: 264px minmax(0, 1fr) 316px;
 }
 
-.recent-project-drawer-split.is-empty {
-  grid-template-columns: minmax(0, 1fr) 316px;
-}
-
 .recent-project-drawer-info {
   min-height: 0;
   overflow: hidden;
