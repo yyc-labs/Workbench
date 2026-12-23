@@ -28,7 +28,9 @@ test('injectHtmlPreviewBootstrap defines fallback variables and skips existing i
   // Tabler webfont loads asynchronously.
   assert.match(injected, /@tabler\/icons-webfont@3/)
   assert.match(injected, /rel="preload"/)
-  assert.match(injected, /preview:mouse-gesture/)
+  // 鼠标拖拽 / 快捷键中继由 guestRelay.js preload 统一注入
+  // （src/core/shared/guestGestureRelay.ts），不再在 HTML 引导脚本里重复实现。
+  assert.doesNotMatch(injected, /preview:mouse-gesture/)
 
   assert.equal(injectHtmlPreviewBootstrap(Buffer.from(injected, 'utf8')).toString('utf8'), injected)
 })

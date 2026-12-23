@@ -2,6 +2,7 @@ import type { PageViewport, PDFDocumentLoadingTask, PDFDocumentProxy, PDFPagePro
 import * as pdfjsLib from 'pdfjs-dist'
 import { TextLayer } from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import { installGuestGestureRelay } from '../shared/guestGestureRelay'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
@@ -30,72 +31,15 @@ function postToParent(message: unknown): void {
   window.parent.postMessage(message, '*')
 }
 
-let rightDragActive = false
-let rightDragStartX = 0
-let rightDragStartY = 0
-
-function forwardMouseGesture(event: MouseEvent): void {
-  postToParent({
-    type: 'preview:mouse-gesture',
-    eventType: event.type,
-    clientX: event.clientX,
-    clientY: event.clientY,
-    button: event.button,
-    buttons: event.buttons,
-    ctrlKey: event.ctrlKey,
-    metaKey: event.metaKey,
-    shiftKey: event.shiftKey,
-    altKey: event.altKey,
-  })
-}
-
-window.addEventListener(
-  'mousedown',
-  (event) => {
-    // Left clicks are forwarded so the host can run its outside-close logic
-    // (context menu cards, popovers) while a preview is focused.
-    if (event.button === 2) {
-      rightDragActive = false
-      rightDragStartX = event.clientX
-      rightDragStartY = event.clientY
-    } else if (event.button !== 0) {
-      return
-    }
-    forwardMouseGesture(event)
+// 与 HTML 预览 / 内置浏览器访客共用同一套鼠标拖拽与快捷键中继：
+// 经 postMessage 回传宿主后由 usePreviewIframeMouseGestureBridge 派发。
+// Escape 由下方 pdf:escape 单独处理（退出全屏），不重复上报应用级快捷键。
+installGuestGestureRelay({
+  sendMouse: (message) => postToParent({ type: 'preview:mouse-gesture', ...message }),
+  sendShortcut: (message) => {
+    if (message.key !== 'escape') postToParent({ type: 'preview:host-shortcut', ...message })
   },
-  true,
-)
-
-window.addEventListener(
-  'mousemove',
-  (event) => {
-    if ((event.buttons & 2) === 0) return
-    if (!rightDragActive && Math.hypot(event.clientX - rightDragStartX, event.clientY - rightDragStartY) >= 8) {
-      rightDragActive = true
-    }
-    forwardMouseGesture(event)
-  },
-  true,
-)
-
-window.addEventListener(
-  'mouseup',
-  (event) => {
-    if (event.button !== 2) return
-    forwardMouseGesture(event)
-  },
-  true,
-)
-
-window.addEventListener(
-  'contextmenu',
-  (event) => {
-    if (rightDragActive) event.preventDefault()
-    forwardMouseGesture(event)
-    rightDragActive = false
-  },
-  true,
-)
+})
 
 function computeFitWidthScale(page: PDFPageProxy): number {
   const baseViewport = page.getViewport({ scale: 1 })
@@ -296,20 +240,6 @@ window.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return
   event.preventDefault()
   postToParent({ type: 'pdf:escape' })
-})
-
-// iframe 有键盘焦点时宿主收不到 keydown：把应用级快捷键（与 html-preview 预加载同构：
-// Ctrl/Cmd+B 开合浏览器面板，Ctrl/Cmd+J / Ctrl/Cmd+` 开合终端集合面板）回传给宿主，
-// Shift/Alt 原样透传，由壳层按用户配置的加速键决定是否命中。
-// 监听放冒泡阶段并检查 defaultPrevented：本页已经处理过的按键不再上报。
-window.addEventListener('keydown', (event) => {
-  if (event.defaultPrevented) return
-  if (!(event.ctrlKey || event.metaKey)) return
-  // 反引号的 key 随键盘布局变化，统一用物理键位兵底。
-  const isBackquote = event.code === 'Backquote'
-  const key = isBackquote ? '`' : event.key.toLowerCase()
-  if (!isBackquote && key !== 'b' && key !== 'j') return
-  postToParent({ type: 'preview:host-shortcut', key, code: event.code, shiftKey: event.shiftKey, altKey: event.altKey })
 })
 
 window.addEventListener('keyup', (event) => {

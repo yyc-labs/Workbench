@@ -1,8 +1,14 @@
 /**
- * 访客页面的鼠标/键盘中继核心（HTML 预览 webview 与内置浏览器 WebContentsView 共用）。
+ * 访客页面的鼠标/键盘中继核心（HTML 预览 webview、内置浏览器 WebContentsView、
+ * PDF/DOCX 预览 iframe 共用）。
  *
  * 访客有自己的事件文档，宿主的 mousemove/mouseup 会在这里断掉：
  * 把原始鼠标序列回传宿主后，右键手势、悬浮面板拖动、栏宽拖拽、应用级快捷键才能跨访客继续工作。
+ *
+ * 新增任何嵌入式预览页面时，只需调用本函数并提供对应通道的 relay：
+ * - webview：`ipcRenderer.sendToHost`；
+ * - WebContentsView：`ipcRenderer.send('browser-panel:guest-*')`；
+ * - iframe：`window.parent.postMessage`。
  */
 
 export interface GuestMouseRelayMessage {

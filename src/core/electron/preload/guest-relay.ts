@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { installGuestGestureRelay } from './guest-gesture-core'
+import { installGuestGestureRelay } from '../../shared/guestGestureRelay'
 
 /**
  * 访客页统一预加载：HTML 预览 webview 与内置浏览器 WebContentsView 共用。

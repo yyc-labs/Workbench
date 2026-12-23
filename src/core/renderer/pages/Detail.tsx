@@ -32,7 +32,7 @@ function shouldSkipProjectPageContextMenu(target: EventTarget | null): boolean {
 function DetailPaneFallback() {
   const { t } = useI18n()
 
-  return <div className="flex h-full min-h-0 items-center justify-center rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)]/50 text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>
+  return <div className="flex h-full min-h-0 items-center justify-center text-xs text-[color:var(--color-muted-foreground)]">{t('common.loading')}</div>
 }
 
 export function DetailPage() {
