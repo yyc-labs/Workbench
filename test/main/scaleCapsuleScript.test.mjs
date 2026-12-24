@@ -19,4 +19,9 @@ test('buildBrowserScaleCapsuleScript 产出可执行的安装脚本并带上文�
   assert.match(script, /"缩放 125%"/)
   assert.match(script, /label\.textContent = text/)
   assert.match(script, /attachShadow/)
+  // all: initial 必须位于定位声明之前，否则 position/z-index 会被重置。
+  assert.ok(script.indexOf('all:initial') < script.indexOf('position:fixed'))
+  assert.match(script, /inset: 18px 0 auto 0;\s*margin: 0 auto/)
+  assert.match(script, /z-index:2147483647/)
+  assert.match(script, /showPopover/)
 })

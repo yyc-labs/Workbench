@@ -26,13 +26,20 @@ function installBrowserScaleCapsule(config: { palette: BrowserScaleCapsulePalett
   if (!handle?.isConnected()) {
     const host = doc.createElement('div')
     host.setAttribute('data-wb-scale-capsule', 'true')
-    host.style.cssText = 'position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none;all:initial;'
+    // all: initial 必须写在最前，否则会把后面的定位与层级声明一并重置。
+    host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;'
     const shadow = host.attachShadow({ mode: 'open' })
     const { background, foreground, border, primary, shadow: shadowColor } = config.palette
     shadow.innerHTML = `<style>
       :host { all: initial; }
       .capsule {
         box-sizing: border-box;
+        position: fixed;
+        inset: 18px 0 auto 0;
+        margin: 0 auto;
+        width: fit-content;
+        max-width: calc(100vw - 32px);
+        z-index: 2147483647;
         display: inline-flex;
         align-items: center;
         gap: 10px;
@@ -48,6 +55,7 @@ function installBrowserScaleCapsule(config: { palette: BrowserScaleCapsulePalett
         font: 600 15px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
+        overflow: visible;
         pointer-events: none;
         opacity: 0;
         transform: translateY(-10px) scale(0.94);
@@ -57,8 +65,17 @@ function installBrowserScaleCapsule(config: { palette: BrowserScaleCapsulePalett
       .capsule svg { width: 18px; height: 18px; flex: none; color: ${primary}; }
     </style><div class="capsule" role="status" aria-live="polite"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg><span class="label"></span></div>`
 
-    const capsule = shadow.querySelector('.capsule') as HTMLElement
+    const capsule = shadow.querySelector('.capsule') as HTMLElement & { showPopover?: () => void }
     const label = shadow.querySelector('.label') as HTMLElement
+    // 支持 popover 时提升到 top layer，保证压过页面内所有普通层；不支持则靠最大 z-index 兜底。
+    if (typeof capsule.showPopover === 'function') {
+      try {
+        capsule.setAttribute('popover', 'manual')
+        capsule.showPopover()
+      } catch {
+        capsule.removeAttribute('popover')
+      }
+    }
     let timer: ReturnType<typeof setTimeout> | null = null
     handle = {
       show(text: string) {
