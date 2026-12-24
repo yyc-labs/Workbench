@@ -145,7 +145,9 @@ function DetailAiCommitPanel({
   const [structureActiveIndex, setStructureActiveIndex] = useState<number | null>(null)
   const diffContentRef = useRef<DetailGitDiffContentHandle | null>(null)
   const commitTreeColRef = useRef<HTMLDivElement | null>(null)
+  const rightSideColRef = useRef<HTMLDivElement | null>(null)
   const { collapsed: isCommitTreeCollapsed, setCollapsed: setIsCommitTreeCollapsed, width: commitTreeWidth, isResizing: isCommitTreeResizing, railWidth, startResize } = useProjectSidebar({ pane: 'aicommit', defaultWidth: 300, minWidth: 240, maxWidth: 520, minRestWidth: 700 })
+  const { width: rightSideWidth, isResizing: isRightSideResizing, startResize: startRightSideResizeRaw } = useProjectSidebar({ pane: 'aicommit-right', side: 'right', defaultWidth: 340, minWidth: 240, maxWidth: 520, minRestWidth: 520, gestureToggle: false })
   const isFlushLayout = useComponentGapFlush()
   // 折叠轨卡片锚点：变更文件树收起后由轨道按钮唤出（内容与展开态同源）。
   const [commitTreeCardAnchor, setCommitTreeCardAnchor] = useState<HTMLElement | null>(null)
@@ -157,6 +159,16 @@ function DetailAiCommitPanel({
     const el = commitTreeColRef.current
     if (!el) return
     startResize(event, {
+      measure: () => el.getBoundingClientRect().width,
+      apply: (width) => {
+        el.style.width = `${width}px`
+      },
+    })
+  }
+  const startRightSideResize = (event: React.PointerEvent<HTMLElement>) => {
+    const el = rightSideColRef.current
+    if (!el) return
+    startRightSideResizeRaw(event, {
       measure: () => el.getBoundingClientRect().width,
       apply: (width) => {
         el.style.width = `${width}px`
@@ -1126,7 +1138,10 @@ function DetailAiCommitPanel({
                   setExpandedCommitHashes={setExpandedCommitHashes}
                   showCommitHistoryLoading={showCommitHistoryLoading}
                 />
-                <div className={`project-flush-side project-flush-divide flex h-full min-h-0 w-[min(340px,27%)] min-w-[280px] shrink-0 flex-col gap-3 overflow-y-auto pb-1${isFlushLayout ? ' is-flush-gap' : ''}`}>
+                <div ref={rightSideColRef} className={`project-flush-side project-flush-divide relative flex h-full min-h-0 w-[min(340px,27%)] min-w-[280px] shrink-0 flex-col gap-3 overflow-y-auto pb-1${isFlushLayout ? ' is-flush-gap' : ''}`} style={rightSideWidth ? { width: rightSideWidth } : undefined}>
+                  <div className="absolute inset-y-0 left-0 z-20 flex">
+                    <SidebarEdgeDivider isResizing={isRightSideResizing} onStartResize={startRightSideResize} />
+                  </div>
                   {projectConfigCard}
                   {branchCommitCard}
                   {stashCard}

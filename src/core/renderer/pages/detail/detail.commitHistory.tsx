@@ -1,8 +1,8 @@
-import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from 'react'
 import { Copy } from 'lucide-react'
-import { formatCommitDate } from './detail.aiFlow'
-import { translateCurrent } from '../../i18n'
+import { type Dispatch, type MouseEvent as ReactMouseEvent, type SetStateAction, useEffect, useRef, useState } from 'react'
 import { Tooltip } from '../../components/ui/tooltip'
+import { translateCurrent } from '../../i18n'
+import { formatCommitDate } from './detail.aiFlow'
 import type { DetailGitSnapshot } from './detail.types'
 
 type GitHistoryCommit = DetailGitSnapshot['recentCommits'][number]
@@ -116,7 +116,19 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   return copied
 }
 
-export function CommitHistoryItem({ commit, expandedCommitHashes, setExpandedCommitHashes, isLast = false }: { commit: CommitHistoryDisplayItem; expandedCommitHashes: ReadonlySet<string>; setExpandedCommitHashes: Dispatch<SetStateAction<Set<string>>>; isLast?: boolean }) {
+export function CommitHistoryItem({
+  commit,
+  expandedCommitHashes,
+  setExpandedCommitHashes,
+  onOpenCommitFiles,
+  isLast = false,
+}: {
+  commit: CommitHistoryDisplayItem
+  expandedCommitHashes: ReadonlySet<string>
+  setExpandedCommitHashes: Dispatch<SetStateAction<Set<string>>>
+  onOpenCommitFiles: (event: ReactMouseEvent<HTMLDivElement>, commit: CommitHistoryDisplayItem) => void
+  isLast?: boolean
+}) {
   const active = expandedCommitHashes.has(commit.hash)
   const [copyStatus, setCopyStatus] = useState<CopyStatus>('idle')
   const hashLabel = copyStatus === 'success' ? translateCurrent('detail.commitHistoryCopied') : copyStatus === 'error' ? translateCurrent('detail.commitHistoryCopyFailed') : commit.shortHash
@@ -167,6 +179,11 @@ export function CommitHistoryItem({ commit, expandedCommitHashes, setExpandedCom
         tabIndex={0}
         className={`flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-2 transition-colors ${active ? 'bg-[color:var(--color-primary)]/10' : 'hover:bg-[color:var(--color-accent)]/50'}`}
         onClick={toggleCommit}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          onOpenCommitFiles(event, commit)
+        }}
         onKeyDown={(event) => {
           if (event.key !== 'Enter' && event.key !== ' ') return
           event.preventDefault()

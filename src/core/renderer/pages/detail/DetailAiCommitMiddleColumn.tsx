@@ -2,9 +2,10 @@ import { Check, ClipboardCopy, GitCommitHorizontal, History, Loader2, X } from '
 import { type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
 import { copyTextToClipboard } from '../code/code.clipboard'
-import { AI_COMMIT_STATUS_TEXT_CLASS, AiStepStatusIcon, DetailAiCommitLogFeed } from './DetailAiCommitLogFeed'
-import type { AiCommitLogEntry, AiCommitPreflightItem } from './detail.aiCommitPanel.types'
 import { DetailAiCommitErrorCopyPopover } from './DetailAiCommitErrorCopyPopover'
+import { AI_COMMIT_STATUS_TEXT_CLASS, AiStepStatusIcon, DetailAiCommitLogFeed } from './DetailAiCommitLogFeed'
+import { DetailCommitFilesCard } from './DetailCommitFilesCard'
+import type { AiCommitLogEntry, AiCommitPreflightItem } from './detail.aiCommitPanel.types'
 import { type CommitHistoryDisplayItem, CommitHistoryItem } from './detail.commitHistory'
 import { buildErrorReportItems, buildErrorReportText, type ErrorReportItem } from './detail.errorReport'
 import type { AiCommitStatus } from './detail.types'
@@ -38,6 +39,35 @@ const PREFLIGHT_TEXT_CLASS_BY_TONE: Record<AiCommitPreflightItem['tone'], string
 }
 
 const HISTORY_SKELETON_WIDTHS = ['w-[58%]', 'w-[42%]', 'w-[66%]', 'w-[50%]', 'w-[61%]', 'w-[47%]', 'w-[55%]', 'w-[64%]']
+
+/** 提交历史与日志的高度比例（全局共享，不按项目分）。 */
+const MIDDLE_SPLIT_STORAGE_KEY = 'app:aicommit-middle-column-split'
+const MIDDLE_SPLIT_DEFAULT = 50
+const MIDDLE_SPLIT_MIN = 20
+const MIDDLE_SPLIT_MAX = 80
+
+function clampMiddleSplit(value: number): number {
+  return Math.min(MIDDLE_SPLIT_MAX, Math.max(MIDDLE_SPLIT_MIN, value))
+}
+
+function readMiddleSplit(): number {
+  try {
+    const raw = window.localStorage.getItem(MIDDLE_SPLIT_STORAGE_KEY)
+    if (!raw) return MIDDLE_SPLIT_DEFAULT
+    const value = Number(raw)
+    return Number.isFinite(value) ? clampMiddleSplit(value) : MIDDLE_SPLIT_DEFAULT
+  } catch {
+    return MIDDLE_SPLIT_DEFAULT
+  }
+}
+
+function writeMiddleSplit(value: number): void {
+  try {
+    window.localStorage.setItem(MIDDLE_SPLIT_STORAGE_KEY, String(value))
+  } catch {
+    // 隐私模式等场景下 localStorage 不可写，忽略即可
+  }
+}
 
 function PaneHeader({ icon: Icon, title, description, trailing }: { icon: typeof History; title: string; description: string; trailing?: ReactNode }) {
   return (
@@ -144,21 +174,37 @@ function HistoryPane({
   showCommitHistoryLoading,
 }: Pick<DetailAiCommitMiddleColumnProps, 'commitHistoryItems' | 'expandedCommitHashes' | 'hasMoreCommits' | 'loadingMoreCommits' | 'onLoadMoreCommits' | 'setExpandedCommitHashes' | 'showCommitHistoryLoading'>) {
   const { t } = useI18n()
+  const [commitFilesCard, setCommitFilesCard] = useState<{ x: number; y: number; commit: CommitHistoryDisplayItem } | null>(null)
+
+  useEffect(() => {
+    if (commitFilesCard && !commitHistoryItems.some((commit) => commit.hash === commitFilesCard.commit.hash)) {
+      setCommitFilesCard(null)
+    }
+  }, [commitFilesCard, commitHistoryItems])
+
   return (
-    <section className="project-flush-main flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3.5" style={{ contain: 'layout paint', isolation: 'isolate' }}>
+    <section className="project-flush-main flex min-h-0 flex-1 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3.5" style={{ contain: 'layout paint', isolation: 'isolate' }}>
       <PaneHeader icon={History} title={t('detail.middlePanelHistoryTitle')} description={t('detail.middlePanelHistoryDescription')} />
       {showCommitHistoryLoading ? (
         <HistoryLoadingState />
       ) : commitHistoryItems.length > 0 ? (
         <div className="min-h-0 flex-1 overflow-auto pr-1">
           {commitHistoryItems.map((commit, index) => (
-            <CommitHistoryItem key={commit.hash} commit={commit} expandedCommitHashes={expandedCommitHashes} setExpandedCommitHashes={setExpandedCommitHashes} isLast={index === commitHistoryItems.length - 1 && !hasMoreCommits} />
+            <CommitHistoryItem
+              key={commit.hash}
+              commit={commit}
+              expandedCommitHashes={expandedCommitHashes}
+              setExpandedCommitHashes={setExpandedCommitHashes}
+              onOpenCommitFiles={(event, target) => setCommitFilesCard({ x: event.clientX, y: event.clientY, commit: target })}
+              isLast={index === commitHistoryItems.length - 1 && !hasMoreCommits}
+            />
           ))}
           <HistoryAutoLoad enabled={hasMoreCommits} loading={loadingMoreCommits} onLoadMore={onLoadMoreCommits} />
         </div>
       ) : (
         <EmptyPane text={t('detail.middlePanelNoHistory')} />
       )}
+      {commitFilesCard && <DetailCommitFilesCard x={commitFilesCard.x} y={commitFilesCard.y} commit={commitFilesCard.commit} onClose={() => setCommitFilesCard(null)} />}
     </section>
   )
 }
@@ -203,7 +249,7 @@ function LogPane({
   }
 
   return (
-    <section className="project-flush-main flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3.5" style={{ contain: 'layout paint', isolation: 'isolate' }}>
+    <section className="project-flush-main flex min-h-0 flex-1 flex-col overflow-hidden rounded-[20px] border border-[color:var(--color-border)] bg-[color:var(--color-card)] p-3.5" style={{ contain: 'layout paint', isolation: 'isolate' }}>
       <PaneHeader icon={GitCommitHorizontal} title={t('detail.middlePanelLogTitle')} description={t('detail.middlePanelLogDescription')} trailing={statusTrailing} />
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[16px] border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)]/60">
         {gitErrors.length > 0 && (
@@ -266,30 +312,114 @@ function LogPane({
 }
 
 export function DetailAiCommitMiddleColumn(props: DetailAiCommitMiddleColumnProps) {
+  const { t } = useI18n()
+  const [historyRatio, setHistoryRatio] = useState(readMiddleSplit)
+  const [isResizing, setIsResizing] = useState(false)
+  const [isDividerHover, setIsDividerHover] = useState(false)
+  const ratioRef = useRef(historyRatio)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const cleanupDragRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => () => cleanupDragRef.current?.(), [])
+
+  const updateRatio = useCallback((next: number) => {
+    const clamped = clampMiddleSplit(next)
+    ratioRef.current = clamped
+    setHistoryRatio(clamped)
+    return clamped
+  }, [])
+
+  const startResize = (event: React.PointerEvent<HTMLHRElement>) => {
+    if (event.button !== 0) return
+    const height = containerRef.current?.getBoundingClientRect().height ?? 0
+    if (height <= 0) return
+    event.preventDefault()
+    cleanupDragRef.current?.()
+    const startY = event.clientY
+    const startRatio = ratioRef.current
+    document.body.style.cursor = 'row-resize'
+    document.body.style.userSelect = 'none'
+    setIsResizing(true)
+
+    const onMove = (moveEvent: PointerEvent) => {
+      updateRatio(startRatio + ((moveEvent.clientY - startY) / height) * 100)
+    }
+    const onEnd = () => {
+      cleanupDragRef.current?.()
+      writeMiddleSplit(ratioRef.current)
+      setIsResizing(false)
+    }
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onEnd)
+      window.removeEventListener('pointercancel', onEnd)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      cleanupDragRef.current = null
+    }
+    cleanupDragRef.current = cleanup
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onEnd)
+    window.addEventListener('pointercancel', onEnd)
+  }
+
+  const resetSplit = () => {
+    updateRatio(MIDDLE_SPLIT_DEFAULT)
+    writeMiddleSplit(MIDDLE_SPLIT_DEFAULT)
+  }
+
   return (
-    <div className="project-flush-stack grid min-h-0 min-w-0 flex-1 grid-rows-2 gap-3">
-      <HistoryPane
-        commitHistoryItems={props.commitHistoryItems}
-        expandedCommitHashes={props.expandedCommitHashes}
-        hasMoreCommits={props.hasMoreCommits}
-        loadingMoreCommits={props.loadingMoreCommits}
-        onLoadMoreCommits={props.onLoadMoreCommits}
-        setExpandedCommitHashes={props.setExpandedCommitHashes}
-        showCommitHistoryLoading={props.showCommitHistoryLoading}
-      />
-      <LogPane
-        aiCommitBlockedReason={props.aiCommitBlockedReason}
-        aiCommitStatus={props.aiCommitStatus}
-        aiCommitStatusText={props.aiCommitStatusText}
-        aiCommitUndoError={props.aiCommitUndoError}
-        aiCommitUndoGraceActive={props.aiCommitUndoGraceActive}
-        aiCommitUndoGraceRemainingSeconds={props.aiCommitUndoGraceRemainingSeconds}
-        gitErrors={props.gitErrors}
-        logEntries={props.logEntries}
-        onUseCommitMessage={props.onUseCommitMessage}
-        onCopyCommitPrompt={props.onCopyCommitPrompt}
-        preflightItems={props.preflightItems}
-      />
+    <div ref={containerRef} className="project-flush-stack flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-col" style={{ flex: `${historyRatio} 1 0%` }}>
+        <HistoryPane
+          commitHistoryItems={props.commitHistoryItems}
+          expandedCommitHashes={props.expandedCommitHashes}
+          hasMoreCommits={props.hasMoreCommits}
+          loadingMoreCommits={props.loadingMoreCommits}
+          onLoadMoreCommits={props.onLoadMoreCommits}
+          setExpandedCommitHashes={props.setExpandedCommitHashes}
+          showCommitHistoryLoading={props.showCommitHistoryLoading}
+        />
+      </div>
+      <div
+        className="relative flex min-h-0 flex-col border-t border-[color:var(--color-border)] transition-colors"
+        style={{
+          flex: `${100 - historyRatio} 1 0%`,
+          ...(isDividerHover || isResizing ? { borderTopColor: 'color-mix(in srgb, var(--color-primary) 55%, transparent)' } : {}),
+        }}
+      >
+        <hr
+          aria-orientation="horizontal"
+          aria-valuenow={Math.round(historyRatio)}
+          aria-valuemin={MIDDLE_SPLIT_MIN}
+          aria-valuemax={MIDDLE_SPLIT_MAX}
+          tabIndex={0}
+          title={t('detail.middlePanelResizeDivider')}
+          className="absolute inset-x-0 -top-1.5 z-20 m-0 h-3 cursor-row-resize touch-none border-0"
+          onPointerEnter={() => setIsDividerHover(true)}
+          onPointerLeave={() => setIsDividerHover(false)}
+          onPointerDown={startResize}
+          onDoubleClick={resetSplit}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+            event.preventDefault()
+            writeMiddleSplit(updateRatio(ratioRef.current + (event.key === 'ArrowDown' ? 2 : -2)))
+          }}
+        />
+        <LogPane
+          aiCommitBlockedReason={props.aiCommitBlockedReason}
+          aiCommitStatus={props.aiCommitStatus}
+          aiCommitStatusText={props.aiCommitStatusText}
+          aiCommitUndoError={props.aiCommitUndoError}
+          aiCommitUndoGraceActive={props.aiCommitUndoGraceActive}
+          aiCommitUndoGraceRemainingSeconds={props.aiCommitUndoGraceRemainingSeconds}
+          gitErrors={props.gitErrors}
+          logEntries={props.logEntries}
+          onUseCommitMessage={props.onUseCommitMessage}
+          onCopyCommitPrompt={props.onCopyCommitPrompt}
+          preflightItems={props.preflightItems}
+        />
+      </div>
     </div>
   )
 }

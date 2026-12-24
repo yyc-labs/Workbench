@@ -7,7 +7,7 @@ export const PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS = 48
 /** 折叠后侧栏保留的窄轨宽度（40px 贴边图标块铺满轨道）。 */
 export const PROJECT_SIDEBAR_RAIL_WIDTH = 40
 
-export type ProjectSidebarPane = 'agent' | 'agent-rail' | 'aicommit' | 'agents' | 'code' | 'file-preview' | 'handoff-package' | 'requirements' | 'requirements-list' | 'sessions' | 'transcript' | 'transcript-reference' | 'yscene-inspector'
+export type ProjectSidebarPane = 'agent' | 'agent-rail' | 'aicommit' | 'aicommit-right' | 'agents' | 'code' | 'file-preview' | 'handoff-package' | 'requirements' | 'requirements-list' | 'sessions' | 'transcript' | 'transcript-reference' | 'yscene-inspector'
 
 /** code 页历史键，接入公共层后继续沿用，避免丢用户已有偏好。 */
 const LEGACY_KEYS: Partial<Record<ProjectSidebarPane, { collapsed: string; width: string }>> = {

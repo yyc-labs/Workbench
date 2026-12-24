@@ -1,9 +1,29 @@
-import { useEffect, useState } from 'react'
 import { Check, Copy, GitCommitHorizontal, History, X } from 'lucide-react'
-import { ModalShell } from '../../components/ModalShell'
+import { useEffect, useState } from 'react'
 import { normalizeCommitMessageInput } from '../../../shared/aiCommit/agentCommit'
+import { ModalShell } from '../../components/ModalShell'
 import { Textarea } from '../../components/ui/textarea'
 import { useI18n } from '../../i18n'
+
+type CommitInputMode = 'text' | 'json'
+
+const COMMIT_INPUT_MODE_KEY = 'app:aicommit-commit-input-mode'
+
+function readCommitInputMode(): CommitInputMode {
+  try {
+    return window.localStorage.getItem(COMMIT_INPUT_MODE_KEY) === 'text' ? 'text' : 'json'
+  } catch {
+    return 'json'
+  }
+}
+
+function writeCommitInputMode(mode: CommitInputMode): void {
+  try {
+    window.localStorage.setItem(COMMIT_INPUT_MODE_KEY, mode)
+  } catch {
+    // 隐私模式等场景下 localStorage 不可写，忽略即可
+  }
+}
 
 type DetailAiCommitMessageModalProps = {
   blockedReason: string | null
@@ -24,17 +44,18 @@ export function DetailAiCommitMessageModal({ blockedReason, commitError, commitM
   const { t } = useI18n()
   const commitDisabled = committing || Boolean(blockedReason) || !commitMessage.trim()
   const [promptCopyState, setPromptCopyState] = useState<'idle' | 'busy' | 'done' | 'failed'>('idle')
-  const [inputMode, setInputMode] = useState<'text' | 'json'>('text')
+  const [inputMode, setInputMode] = useState<CommitInputMode>(readCommitInputMode)
   const [jsonDraft, setJsonDraft] = useState('')
 
   useEffect(() => {
     if (!open) setPromptCopyState('idle')
   }, [open])
 
-  // 打开时按当前内容选模式：已有文本走文字输入（如 AI 生成结果回填），撤回后带可复用标题也走文字输入，空框默认粘贴 JSON。
+  // 打开时已有文本（如 AI 生成结果回填）或可复用标题仍走文字输入；空框沿用用户上次选的模式。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 仅在弹窗打开瞬间判定初始模式，避免输入过程中被切回残留模式
   useEffect(() => {
     if (!open) return
-    setInputMode(commitMessage.trim() || reuseTitle ? 'text' : 'json')
+    setInputMode(commitMessage.trim() || reuseTitle ? 'text' : readCommitInputMode())
     setJsonDraft('')
   }, [open])
 
@@ -117,7 +138,10 @@ export function DetailAiCommitMessageModal({ blockedReason, commitError, commitM
                   key={mode}
                   type="button"
                   disabled={committing}
-                  onClick={() => setInputMode(mode)}
+                  onClick={() => {
+                    setInputMode(mode)
+                    writeCommitInputMode(mode)
+                  }}
                   className={`h-[26px] rounded-full px-3 text-[11px] transition-colors ${inputMode === mode ? 'bg-[color:var(--color-primary)]/10 font-medium text-[color:var(--color-primary)]' : 'text-[color:var(--color-muted-foreground)] hover:bg-[color:var(--color-accent)] hover:text-[color:var(--color-foreground)]'}`}
                 >
                   {mode === 'text' ? t('detail.commitStagedInputText') : t('detail.commitStagedInputJson')}

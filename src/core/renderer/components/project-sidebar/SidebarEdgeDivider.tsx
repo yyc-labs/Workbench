@@ -2,7 +2,8 @@ import { type PointerEvent as ReactPointerEvent, useRef } from 'react'
 
 type SidebarEdgeDividerProps = {
   isResizing?: boolean
-  onToggleCollapsed: () => void
+  /** 传入后支持双击折叠；省略时仅保留拖宽。 */
+  onToggleCollapsed?: () => void
   onStartResize: (event: ReactPointerEvent<HTMLElement>) => void
 }
 
@@ -45,7 +46,7 @@ export function SidebarEdgeDivider({ isResizing = false, onToggleCollapsed, onSt
   }
 
   const handleStripDoubleClick = () => {
-    if (Date.now() < dragGuardUntilRef.current) return
+    if (!onToggleCollapsed || Date.now() < dragGuardUntilRef.current) return
     onToggleCollapsed()
   }
 
