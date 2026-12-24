@@ -1,5 +1,6 @@
 import type { BrowserPanelGuestRect } from '../../shared/browserPanel/types'
-import { type BrowserPanelGeometry, type BrowserPanelTab, type BrowserPanelViewport, normalizeBrowserPanelGeometry, normalizeBrowserPanelTabs } from './browserPanelModel'
+import { type BrowserPanelGeometry, type BrowserPanelTab, type BrowserPanelViewport, normalizeBrowserPanelGeometry, normalizeBrowserPanelTabs, normalizeBrowserUrlInput } from './browserPanelModel'
+import { type BrowserSearchEngine, DEFAULT_BROWSER_SEARCH_ENGINE, normalizeBrowserSearchEngine } from './browserPanelSearch'
 
 /**
  * 内置浏览器面板的 renderer 侧持久化（localStorage）。
@@ -12,10 +13,37 @@ const TABS_STORAGE_KEY = 'yyc-workbench.browser-panel.tabs'
 const ACTIVE_TAB_STORAGE_KEY = 'yyc-workbench.browser-panel.active-tab'
 const GEOMETRY_STORAGE_KEY = 'yyc-workbench.browser-panel.geometry'
 const HISTORY_STORAGE_KEY = 'yyc-workbench.browser-panel.history'
+const FAVORITES_STORAGE_KEY = 'yyc-workbench.browser-panel.favorites'
+const FAVICON_CACHE_STORAGE_KEY = 'yyc-workbench.browser-panel.favicon-cache'
 const GROUP_STORAGE_KEY = 'yyc-workbench.browser-panel.group'
 const EXPANDED_GROUPS_STORAGE_KEY = 'yyc-workbench.browser-panel.expanded-groups'
+const SEARCH_ENGINE_STORAGE_KEY = 'yyc-workbench.browser-panel.search-engine'
 
 export const BROWSER_PANEL_HISTORY_LIMIT = 12
+export const BROWSER_PANEL_FAVORITES_LIMIT = 8
+export const BROWSER_PANEL_FAVICON_CACHE_LIMIT = 80
+const FAVICON_CACHE_MAX_BYTES = 2 * 1024 * 1024
+const FAVICON_DATA_URL = /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i
+
+function isHttpOrigin(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === value
+  } catch {
+    return false
+  }
+}
+
+/** 常用站点只接受 http(s)，复用地址栏归一化让「zhipin.com」也能直接添加。 */
+export function normalizeBrowserFavoriteUrl(raw: string): string | null {
+  const normalized = normalizeBrowserUrlInput(raw)
+  if (!/^https?:\/\//i.test(normalized)) return null
+  try {
+    return new URL(normalized).hostname ? normalized : null
+  } catch {
+    return null
+  }
+}
 
 function readJson(key: string): unknown {
   try {
@@ -124,6 +152,67 @@ export function recordBrowserPanelHistory(url: string): string[] {
   return next
 }
 
+export function readBrowserPanelFavorites(): string[] {
+  const raw = readJson(FAVORITES_STORAGE_KEY)
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const links: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue
+    const url = normalizeBrowserFavoriteUrl(entry)
+    if (!url || seen.has(url)) continue
+    seen.add(url)
+    links.push(url)
+    if (links.length >= BROWSER_PANEL_FAVORITES_LIMIT) break
+  }
+  return links
+}
+
+/** 返回是否添加成功（重复、超限或非法地址返回 false）。 */
+export function addBrowserPanelFavorite(raw: string): { links: string[]; added: boolean } {
+  const url = normalizeBrowserFavoriteUrl(raw)
+  const current = readBrowserPanelFavorites()
+  if (!url || current.includes(url) || current.length >= BROWSER_PANEL_FAVORITES_LIMIT) return { links: current, added: false }
+  const links = [...current, url]
+  writeJson(FAVORITES_STORAGE_KEY, links)
+  return { links, added: true }
+}
+
+export function removeBrowserPanelFavorite(url: string): string[] {
+  const next = readBrowserPanelFavorites().filter((entry) => entry !== url)
+  writeJson(FAVORITES_STORAGE_KEY, next)
+  return next
+}
+
+/** 站点图标按 origin 持久化：新建标签首帧直接用缓存图，不先闪默认徽章。 */
+export function readBrowserPanelFaviconCache(): Record<string, string> {
+  const raw = readJson(FAVICON_CACHE_STORAGE_KEY)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const cache: Record<string, string> = {}
+  for (const [origin, dataUrl] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isHttpOrigin(origin) || typeof dataUrl !== 'string' || !FAVICON_DATA_URL.test(dataUrl)) continue
+    cache[origin] = dataUrl
+  }
+  return cache
+}
+
+export function saveBrowserPanelFavicon(origin: string, dataUrl: string): Record<string, string> {
+  if (!isHttpOrigin(origin) || !FAVICON_DATA_URL.test(dataUrl) || dataUrl.length > 128 * 1024) return readBrowserPanelFaviconCache()
+  const cache = readBrowserPanelFaviconCache()
+  if (cache[origin] === dataUrl) return cache
+  delete cache[origin]
+  cache[origin] = dataUrl
+  // 超出条目或总字节上限时按写入顺序淘汰最早的站点（localStorage 通常 5MB 配额）。
+  let bytes = Object.values(cache).reduce((sum, value) => sum + value.length, 0)
+  for (const key of Object.keys(cache)) {
+    if (Object.keys(cache).length <= BROWSER_PANEL_FAVICON_CACHE_LIMIT && bytes <= FAVICON_CACHE_MAX_BYTES) break
+    bytes -= cache[key].length
+    delete cache[key]
+  }
+  writeJson(FAVICON_CACHE_STORAGE_KEY, cache)
+  return cache
+}
+
 type GeometryRecord = Record<string, unknown>
 
 /**
@@ -140,7 +229,23 @@ export function writeBrowserPanelGeometry(geometry: BrowserPanelGeometry): void 
   writeJson(GEOMETRY_STORAGE_KEY, geometry)
 }
 
-const SYNC_STORAGE_KEYS = new Set([TABS_STORAGE_KEY, ACTIVE_TAB_STORAGE_KEY, GROUP_STORAGE_KEY, HISTORY_STORAGE_KEY])
+export function readBrowserPanelSearchEngine(): BrowserSearchEngine {
+  try {
+    return normalizeBrowserSearchEngine(localStorage.getItem(SEARCH_ENGINE_STORAGE_KEY))
+  } catch {
+    return DEFAULT_BROWSER_SEARCH_ENGINE
+  }
+}
+
+export function writeBrowserPanelSearchEngine(engine: BrowserSearchEngine): void {
+  try {
+    localStorage.setItem(SEARCH_ENGINE_STORAGE_KEY, engine)
+  } catch {
+    // best-effort。
+  }
+}
+
+const SYNC_STORAGE_KEYS = new Set([TABS_STORAGE_KEY, ACTIVE_TAB_STORAGE_KEY, GROUP_STORAGE_KEY, HISTORY_STORAGE_KEY, FAVORITES_STORAGE_KEY, FAVICON_CACHE_STORAGE_KEY, SEARCH_ENGINE_STORAGE_KEY])
 
 const CARD_BOUNDS_STORAGE_KEY = 'yyc-workbench.browser-card.bounds'
 

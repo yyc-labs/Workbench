@@ -100,6 +100,7 @@ export const IPC = {
   BROWSER_PANEL_SET_BOUNDS: 'browser-panel:set-bounds',
   BROWSER_PANEL_CLOSE: 'browser-panel:close',
   BROWSER_PANEL_LIST_TABS: 'browser-panel:list-tabs',
+  BROWSER_PANEL_FAVICON: 'browser-panel:get-favicon',
   BROWSER_PANEL_STATE: 'browser-panel:state',
   BROWSER_PANEL_AGENT_ACTIVITY: 'browser-panel:agent-activity',
   BROWSER_PANEL_TAB_ADDED: 'browser-panel:tab-added',

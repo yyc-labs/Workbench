@@ -457,3 +457,16 @@ export function shouldCloseBrowserAnnotation(input: BrowserPanelAnnotationCloseI
   if (!input.owned) return false
   return !(input.visible && input.annotatingTabId === input.activeTabId)
 }
+
+export type BrowserTabDropSide = 'before' | 'after'
+
+/** 标签条内拖拽排序：把 draggedId 插到 targetId 前/后，返回新顺序；无效输入原样返回。 */
+export function reorderBrowserPanelTabs<T extends { id: string }>(tabs: readonly T[], draggedId: string, targetId: string, side: BrowserTabDropSide): T[] {
+  if (draggedId === targetId) return [...tabs]
+  const from = tabs.findIndex((tab) => tab.id === draggedId)
+  if (from === -1 || !tabs.some((tab) => tab.id === targetId)) return [...tabs]
+  const next = tabs.filter((tab) => tab.id !== draggedId)
+  const targetIndex = next.findIndex((tab) => tab.id === targetId)
+  next.splice(targetIndex + (side === 'after' ? 1 : 0), 0, tabs[from])
+  return next
+}

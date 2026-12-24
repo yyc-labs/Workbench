@@ -15,6 +15,34 @@ import { installGuestGestureRelay } from '../../shared/guestGestureRelay'
 const tabArgument = (Array.isArray(process.argv) ? process.argv : []).find((argument) => argument.startsWith('--wb-browser-tab-id='))
 const browserTabId = tabArgument ? tabArgument.slice('--wb-browser-tab-id='.length) : ''
 
+// 对齐 Orca：在主 frame 的 document_start 阶段拦住站点脚本的 window.close()。
+// WebContentsView 的原生 close() 会销毁 webContents（CDP target 消失、标签永久白屏且刷新失效）；
+// 必须在页面脚本执行前安装，dom-ready 才注入已经太晚。
+if (process.isMainFrame) {
+  try {
+    contextBridge.executeInMainWorld({
+      func: () => {
+        const close = (): void => undefined
+        try {
+          Object.defineProperty(window, 'close', {
+            configurable: false,
+            enumerable: false,
+            writable: true,
+            value: close,
+          })
+        } catch {
+          try {
+            window.close = close
+          } catch {
+            // 页面已冻结全局对象时忽略。
+          }
+        }
+      },
+    })
+  } catch {
+    // 旧运行时不支持 executeInMainWorld：保留原生行为，由主进程的死视图重建兜底。
+  }
+}
 if (browserTabId) {
   installGuestGestureRelay({
     sendMouse: (message) => ipcRenderer.send('browser-panel:guest-gesture', { type: 'browser-panel:mouse-gesture', ...message }),

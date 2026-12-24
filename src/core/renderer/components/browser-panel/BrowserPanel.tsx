@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Copy, Fullscreen, Globe, GripVertical, Highlighter, Loader2, LocateFixed, Maximize2, Minimize2, Minus, PanelRight, PictureInPicture2, Pin, PinOff, Plus, RotateCw, Square, X } from 'lucide-react'
-import { type CSSProperties, Fragment, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, Fragment, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { BrowserPanelAnnotation } from '../../../shared/browserPanel/annotation'
 import { BROWSER_PANEL_HEADER_HEIGHT } from '../../../shared/browserPanel/geometry'
 import { resolveProjectAccentKey } from '../../../shared/types/project'
@@ -17,21 +17,22 @@ import {
   type BrowserPanelRect,
   type BrowserPanelResizeEdge,
   type BrowserPanelTab,
+  type BrowserTabDropSide,
   browserPanelTabGroup,
   browserTabLabel,
   clampBrowserPanelDockWidth,
   clampBrowserPanelFloatRect,
   matchesBrowserFullscreenShortcut,
   matchesBrowserImmersiveShortcut,
-  normalizeBrowserUrlInput,
   resizeBrowserPanelFloatRect,
   resolveBrowserPanelFullscreenLevel,
   shouldCloseBrowserAnnotation,
   stepBrowserPanelGuestDrag,
 } from '../../lib/browserPanelModel'
+import { BROWSER_SEARCH_ENGINES, type BrowserSearchEngine, buildBrowserSearchUrl, resolveBrowserAddressInput } from '../../lib/browserPanelSearch'
 import { readBrowserPanelExpandedGroups, writeBrowserPanelExpandedGroups } from '../../lib/browserPanelStorage'
 import { readBrowserPanelViewport } from '../../lib/browserPanelViewport'
-import { beginBrowserTabDrag, endBrowserTabDrag, writeBrowserTabDrag } from '../../lib/browserTabDrag'
+import { beginBrowserTabDrag, endBrowserTabDrag, isBrowserTabDragActive, readBrowserTabDrag, writeBrowserTabDrag } from '../../lib/browserTabDrag'
 import type { PreviewMouseGestureMessage } from '../../lib/previewMouseGesture'
 import { useAppStore } from '../../stores/appStore'
 import { ContextCascader } from '../ui/ContextCascader'
@@ -40,6 +41,8 @@ import { BrowserPanelAnnotationTray } from './BrowserPanelAnnotationTray'
 import { BrowserPanelBusyState } from './BrowserPanelBusyState'
 import { BrowserPanelDownloads } from './BrowserPanelDownloads'
 import { BrowserPanelGuest } from './BrowserPanelGuest'
+import { BrowserPanelNewTabCards } from './BrowserPanelNewTabCards'
+import { browserFaviconOrigin, useBrowserPanelFavicons } from './useBrowserPanelFavicons'
 
 /**
  * 内置浏览器面板。
@@ -91,6 +94,10 @@ export interface BrowserPanelProps {
 }
 
 const RESIZE_STRIP = 8
+/** 标签总数上限；空间不足时标签等比压缩，不因宽度禁止新建。 */
+const MAX_BROWSER_TABS = 15
+/** 关闭标签后宽度收回的过渡时长，与 browser-panel.css 保持一致。 */
+const RELAX_TABS_MS = 220
 const ZERO_RECT = { x: 0, y: 0, width: 0, height: 0 }
 const EMPTY_ANNOTATIONS: BrowserPanelAnnotation[] = []
 /** 压在内置浏览器之上的应用浮层（DOM 浮层永远盖不过原生视图，相交时视图让位）。 */
@@ -103,27 +110,6 @@ const BROWSER_PANEL_OVERLAY_SELECTOR = '.app-route-card, [data-app-route-card-ex
 const BROWSER_PANEL_FULLSCREEN_OVERLAY_SELECTOR = '[role="menu"], [role="listbox"], [role="dialog"]'
 
 type DragState = { pointerX: number; pointerY: number; startRect: BrowserPanelRect; frameId: number }
-
-/** 空态里的「最近访问」：点击打开，悬停显示删除按钮（单条移除，不动已打开的标签）。 */
-function BrowserPanelHistoryList({ entries, onOpen, onRemove }: { entries: string[]; onOpen: (url: string) => void; onRemove: (url: string) => void }) {
-  const { t } = useI18n()
-  if (entries.length === 0) return null
-  return (
-    <div className="browser-panel-history">
-      <p className="browser-panel-history-title">{t('codeWorkspace.browserPanelRecent')}</p>
-      {entries.slice(0, 6).map((entry) => (
-        <div key={entry} className="browser-panel-history-row">
-          <button type="button" className="browser-panel-history-item" onClick={() => onOpen(entry)} title={entry}>
-            {entry}
-          </button>
-          <button type="button" className="browser-panel-history-remove" onClick={() => onRemove(entry)} title={t('codeWorkspace.browserPanelRemoveHistory')} aria-label={t('codeWorkspace.browserPanelRemoveHistory')}>
-            <X className="h-3 w-3" />
-          </button>
-        </div>
-      ))}
-    </div>
-  )
-}
 
 const FLOAT_RESIZE_EDGES: BrowserPanelResizeEdge[] = ['left', 'right', 'top', 'bottom']
 
@@ -228,8 +214,15 @@ export function BrowserPanel({
   // 时常按下去拖不动。标签、按钮等 data-no-drag 目标照常可点。
   const cardWindowDrag = useWindowDrag({ enabled: detached && !activeFullscreen, ignoreSelector: '[data-no-drag="true"]', doubleClickMaximize: false })
   const tabs = useAppStore((s) => s.browserPanelTabs)
+  const tabIconUrls = useMemo(() => tabs.map((tab) => tab.url), [tabs])
+  const tabIcons = useBrowserPanelFavicons(tabIconUrls)
   const activeTabId = useAppStore((s) => s.browserPanelActiveTabId)
   const history = useAppStore((s) => s.browserPanelHistory)
+  const favorites = useAppStore((s) => s.browserPanelFavorites)
+  const addFavorite = useAppStore((s) => s.addBrowserPanelFavorite)
+  const removeFavoriteLink = useAppStore((s) => s.removeBrowserPanelFavorite)
+  const searchEngine = useAppStore((s) => s.browserPanelSearchEngine)
+  const setSearchEngine = useAppStore((s) => s.setBrowserPanelSearchEngine)
   const group = useAppStore((s) => s.browserPanelGroup)
   const projects = useAppStore((s) => s.projects)
   const viewStates = useAppStore((s) => s.browserPanelViewStates)
@@ -239,6 +232,7 @@ export function BrowserPanel({
   const openAgentTabInBrowserCard = useAppStore((s) => s.openAgentTabInBrowserCard)
   const stopFocus = useAppStore((s) => s.stopBrowserPanelFocus)
   const closeTab = useAppStore((s) => s.closeBrowserPanelTab)
+  const reorderTab = useAppStore((s) => s.reorderBrowserPanelTab)
   const closeGroupTabs = useAppStore((s) => s.closeBrowserPanelGroupTabs)
   const openTab = useAppStore((s) => s.openBrowserPanelTab)
   const openUrl = useAppStore((s) => s.openBrowserUrlInPanel)
@@ -277,6 +271,8 @@ export function BrowserPanel({
   )
   const [addressDraft, setAddressDraft] = useState('')
   const [addressFocused, setAddressFocused] = useState(false)
+  /** 手动输入的网址加载失败时，自动回退到所选引擎搜索该输入。 */
+  const pendingSearchFallbackRef = useRef<{ url: string; query: string; engine: BrowserSearchEngine } | null>(null)
   // 内嵌右栏时标签条按「用户 / 各项目」分组：点击分组药丸就地展开/收起该组标签。
   // 展开记忆落 localStorage；标签条够宽、能一次放下全部标签时直接全展开。
   const [expandedGroups, setExpandedGroups] = useState<string[]>(() => readBrowserPanelExpandedGroups())
@@ -287,6 +283,14 @@ export function BrowserPanel({
   // 标签条两端渐隐：滚轮纵向量在这里被转成横向滚动（lib/wheelAxisScroll），
   // 用渐隐告诉用户「两侧还有标签」，否则标签条看起来就是被截断了。
   const [stripEdges, setStripEdges] = useState({ start: false, end: false })
+  // 关标签后短暂锁定标签宽度：关末尾时均分拉长、关其它时保持原宽，关闭按钮都停在原坐标；
+  // 鼠标离开 header 后平滑收回统一宽度。
+  const [stretchTabWidth, setStretchTabWidth] = useState<number | null>(null)
+  const [relaxingTabs, setRelaxingTabs] = useState(false)
+  const relaxTimerRef = useRef<number | null>(null)
+  // 标签条内拖拽排序：拖到哪张标签的前/后，插入线就地提示。
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<{ tabId: string; side: BrowserTabDropSide } | null>(null)
   // 右键胶囊的关闭全部标签卡片：第一下只改文案，第二下才真正关闭。
   const [groupMenu, setGroupMenu] = useState<{ group: BrowserPanelGroup; label: string; x: number; y: number } | null>(null)
   const [groupMenuArmed, setGroupMenuArmed] = useState(false)
@@ -778,23 +782,42 @@ export function BrowserPanel({
   }, [setFullscreen])
 
   const submitAddress = useCallback(() => {
-    // 地址栏也接受本地文件：file://、Windows 盘符路径与 UNC 路径都直接打开。
-    const normalized = normalizeBrowserUrlInput(addressDraft, { allowFile: true })
-    if (!normalized) return
+    // 地址栏也接受本地文件：file://、Windows 盘符路径与 UNC 路径都直接打开；
+    // 搜索词（含中文/空格/单段词）走 header 上选中的搜索引擎。
+    const resolved = resolveBrowserAddressInput(addressDraft, searchEngine, { allowFile: true })
+    if (!resolved) return
     // 用户在地址栏手动导航 = 接管浏览器，退出聚焦跟随。
     stopFocus()
+    pendingSearchFallbackRef.current = resolved.isSearch ? null : { url: resolved.url, query: resolved.query, engine: searchEngine }
     if (!activeTab) {
-      openUrl(normalized, { allowFile: true })
+      if (canAddTab) openUrl(resolved.url, { allowFile: true })
       return
     }
     // 同一个地址再次回车 = 刷新；地址变化交给 ensure effect 导航，避免同一地址加载两次。
-    if (activeTab.url === normalized) {
+    if (activeTab.url === resolved.url) {
+      pendingSearchFallbackRef.current = null
+      if (activeState?.status === 'error' && !resolved.isSearch) {
+        updateTab(activeTab.id, { url: buildBrowserSearchUrl(resolved.query, searchEngine) })
+        return
+      }
       void window.electronAPI.reloadBrowserPanel(activeTab.id).catch(() => undefined)
       republishAfterRetry()
       return
     }
-    updateTab(activeTab.id, { url: normalized })
-  }, [activeTab, addressDraft, openUrl, republishAfterRetry, stopFocus, updateTab])
+    updateTab(activeTab.id, { url: resolved.url })
+  }, [activeState?.status, activeTab, addressDraft, openUrl, republishAfterRetry, searchEngine, stopFocus, updateTab])
+
+  // 网址找不到（主进程 did-fail-load 回填 status='error'）时，回退成所选引擎的搜索结果。
+  useEffect(() => {
+    const pending = pendingSearchFallbackRef.current
+    if (!pending) return
+    for (const [tabId, state] of Object.entries(viewStates)) {
+      if (state.status !== 'error' || state.url !== pending.url) continue
+      pendingSearchFallbackRef.current = null
+      updateTab(tabId, { url: buildBrowserSearchUrl(pending.query, pending.engine) })
+      return
+    }
+  }, [updateTab, viewStates])
 
   const handleRetry = useCallback(
     (tabId: string) => {
@@ -866,8 +889,12 @@ export function BrowserPanel({
   const remeasureStrip = useCallback(() => {
     const strip = stripRef.current
     const measure = measureRef.current
-    if (!strip || !measure) return
-    const fits = measure.scrollWidth <= strip.clientWidth
+    const slot = strip?.parentElement
+    if (!strip || !measure || !slot) return
+    // 加号固定在滚动区外：用槽位总宽作可用宽度，并计入加号占位。
+    const newTab = slot.querySelector<HTMLElement>('.browser-panel-new-tab')
+    const newTabWidth = newTab ? newTab.offsetWidth + 10 : 38
+    const fits = measure.scrollWidth + newTabWidth <= slot.clientWidth
     setStripFitsAll((current) => (current === fits ? current : fits))
   }, [])
 
@@ -909,7 +936,7 @@ export function BrowserPanel({
     }
     remeasureStrip()
     const observer = new ResizeObserver(remeasureStrip)
-    if (stripRef.current) observer.observe(stripRef.current)
+    if (stripRef.current?.parentElement) observer.observe(stripRef.current.parentElement)
     if (measureRef.current) observer.observe(measureRef.current)
     window.addEventListener('resize', remeasureStrip)
     return () => {
@@ -917,6 +944,8 @@ export function BrowserPanel({
       window.removeEventListener('resize', remeasureStrip)
     }
   }, [activeImmersive, groupSections, groupedTabs, remeasureStrip, visible])
+
+  const canAddTab = tabs.length < MAX_BROWSER_TABS
 
   const handleGroupCapsuleClick = (id: BrowserPanelGroup, expanded: boolean) => {
     // 用户手动切分组/展开标签 = 接管浏览器：退出「聚焦」跟随。
@@ -937,6 +966,7 @@ export function BrowserPanel({
    * 这样 Agent（同一会话）能直接看到并操作它，用户也能照常浏览，实现双向互通。
    */
   const openTabInCurrentGroup = useCallback(() => {
+    if (!canAddTab) return
     // 用户自己新开标签：接管浏览器，退出聚焦跟随。
     stopFocus()
     if (group === 'user') {
@@ -961,7 +991,7 @@ export function BrowserPanel({
       setExpandedGroups(next)
       writeBrowserPanelExpandedGroups(next)
     }
-  }, [activeTabId, agentThreadId, embedded, expandedGroupSet, expandedGroups, group, openTab, projectId, stripFitsAll, stopFocus, tabs])
+  }, [activeTabId, agentThreadId, canAddTab, embedded, expandedGroupSet, expandedGroups, group, openTab, projectId, stripFitsAll, stopFocus, tabs])
 
   /**
    * 网页标注：进入/退出页内标注浮层。
@@ -1077,21 +1107,125 @@ export function BrowserPanel({
     return () => window.cancelAnimationFrame(frame)
   }, [activeGroupId, activeImmersive, activeTabId, groupedTabs, stripFitsAll, tabsKey, visible])
 
+  const resolveStripDropPlacement = (event: ReactDragEvent<HTMLDivElement>): { tabId: string; side: BrowserTabDropSide } | null => {
+    const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-browser-tab-id]')
+    const tabId = target?.dataset.browserTabId
+    if (!target || !tabId) return null
+    const rect = target.getBoundingClientRect()
+    return { tabId, side: event.clientX < rect.left + rect.width / 2 ? 'before' : 'after' }
+  }
+
+  const handleStripDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!isBrowserTabDragActive()) return
+    const placement = resolveStripDropPlacement(event)
+    if (!placement) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    setDropTarget((current) => (current?.tabId === placement.tabId && current.side === placement.side ? current : placement))
+  }
+
+  const handleStripDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    const payload = readBrowserTabDrag(event.dataTransfer)
+    // 不依赖 dragover 的 state：同一 tick 内 state 可能还没提交。
+    const placement = resolveStripDropPlacement(event)
+    if (!payload || !placement) return
+    event.preventDefault()
+    event.stopPropagation()
+    reorderTab(payload.tabId, placement.tabId, placement.side)
+    setDropTarget(null)
+    setDraggingTabId(null)
+  }
+
+  const handleStripDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+    setDropTarget(null)
+  }
+
+  const renderNewTabCards = () => (
+    <BrowserPanelNewTabCards
+      entries={history}
+      favorites={favorites}
+      openTabs={tabs}
+      onOpen={(entry) => {
+        if (!canAddTab) return
+        stopFocus()
+        openUrl(entry, { allowFile: true })
+      }}
+      onRemove={removeHistoryEntry}
+      onAddFavorite={addFavorite}
+      onRemoveFavorite={removeFavoriteLink}
+    />
+  )
+
+  const finishRelax = useCallback(() => {
+    if (relaxTimerRef.current !== null) {
+      window.clearTimeout(relaxTimerRef.current)
+      relaxTimerRef.current = null
+    }
+    setStretchTabWidth(null)
+    setRelaxingTabs(false)
+    syncStripEdges()
+  }, [syncStripEdges])
+
+  const relaxTabStretch = useCallback(() => {
+    if (stretchTabWidth === null && !relaxingTabs) return
+    setStretchTabWidth(null)
+    setRelaxingTabs(true)
+    if (relaxTimerRef.current !== null) window.clearTimeout(relaxTimerRef.current)
+    // 与 CSS 220ms 过渡同步，无额外收尾延迟。
+    relaxTimerRef.current = window.setTimeout(finishRelax, RELAX_TABS_MS)
+  }, [finishRelax, relaxingTabs, stretchTabWidth])
+
+  useEffect(
+    () => () => {
+      if (relaxTimerRef.current !== null) window.clearTimeout(relaxTimerRef.current)
+    },
+    [],
+  )
+
+  const handleCloseTabClick = (tab: BrowserPanelTab) => {
+    stopFocus()
+    // 分组模式有药丸占位，只对平铺标签条做宽度衔接。
+    if (!groupedTabs && groupTabs.length > 1) {
+      if (relaxTimerRef.current !== null) {
+        window.clearTimeout(relaxTimerRef.current)
+        relaxTimerRef.current = null
+      }
+      const currentWidth = stripRef.current?.querySelector<HTMLElement>('[data-browser-tab-id]')?.getBoundingClientRect().width ?? 180
+      const isLast = groupTabs[groupTabs.length - 1].id === tab.id
+      // 关最后一个：被关的那份宽度均分给前面标签，新的最后一个关闭按钮停在原坐标；
+      // 关其它位置：标签宽度保持不变，后面的标签整体左移一份宽度，关闭按钮同样停在原坐标。
+      // 两种情况都在用户停留 header 期间锁定宽度，离开后再平滑收回统一宽度。
+      setStretchTabWidth(isLast ? (currentWidth * groupTabs.length) / (groupTabs.length - 1) : currentWidth)
+      setRelaxingTabs(false)
+    }
+    closeTab(tab.id)
+  }
+
   const renderTabItem = (tab: BrowserPanelTab) => {
     const isActive = tab.id === activeTab?.id
+    const icon = tab.url ? tabIcons[browserFaviconOrigin(tab.url) ?? ''] : null
     return (
       <div
         key={tab.id}
-        className={`browser-panel-tab group/tab${isActive ? ' is-active' : ''}`}
+        className={`browser-panel-tab group/tab${isActive ? ' is-active' : ''}${draggingTabId === tab.id ? ' is-dragging' : ''}${dropTarget?.tabId === tab.id && draggingTabId !== tab.id ? ` is-drop-${dropTarget.side}` : ''}`}
         data-browser-tab-id={tab.id}
         data-no-drag="true"
+        onTransitionEnd={(event) => {
+          if (event.propertyName === 'flex-basis' && relaxingTabs) finishRelax()
+        }}
         draggable
         onDragStart={(event) => {
-          // 拖到输入框 = 把这张标签作为上下文交给 Agent（载荷只有 id/地址/标题）。
+          // 同一套载荷：拖到标签条内 = 排序，拖到 Agent 输入框 = 作为上下文交给 Agent。
           beginBrowserTabDrag()
+          setDraggingTabId(tab.id)
           if (!writeBrowserTabDrag(event.dataTransfer, { id: tab.id, url: tab.url, title: browserTabLabel(tab) || tab.title })) event.preventDefault()
         }}
-        onDragEnd={endBrowserTabDrag}
+        onDragEnd={() => {
+          endBrowserTabDrag()
+          setDraggingTabId(null)
+          setDropTarget(null)
+        }}
       >
         <button
           type="button"
@@ -1103,7 +1237,7 @@ export function BrowserPanel({
           }}
           title={tab.url || t('codeWorkspace.browserPanelNewTab')}
         >
-          <Globe className={`h-3 w-3 shrink-0 ${tab.owner === 'agent' ? 'text-[color:var(--color-primary)]' : 'opacity-70'}`} />
+          {icon ? <img src={icon} alt="" className="browser-panel-tab-favicon" draggable={false} /> : <Globe className={`h-3 w-3 shrink-0 ${tab.owner === 'agent' ? 'text-[color:var(--color-primary)]' : 'opacity-70'}`} />}
           <span className="min-w-0 flex-1 truncate text-[11px]">{browserTabLabel(tab) || t('codeWorkspace.browserPanelUntitledTab')}</span>
         </button>
         <button
@@ -1111,8 +1245,7 @@ export function BrowserPanel({
           className="browser-panel-tab-close"
           onClick={(event) => {
             event.stopPropagation()
-            stopFocus()
-            closeTab(tab.id)
+            handleCloseTabClick(tab)
           }}
           title={t('codeWorkspace.browserPanelCloseTab')}
           aria-label={t('codeWorkspace.browserPanelCloseTab')}
@@ -1264,8 +1397,8 @@ export function BrowserPanel({
             }
 
   const newTabButton = (
-    <button type="button" className="browser-panel-icon-btn browser-panel-new-tab shrink-0" onClick={openTabInCurrentGroup} title={t('codeWorkspace.browserPanelNewTab')} aria-label={t('codeWorkspace.browserPanelNewTab')}>
-      <Plus className="h-3.5 w-3.5" />
+    <button type="button" className="browser-panel-new-tab shrink-0" onClick={openTabInCurrentGroup} disabled={!canAddTab} title={t('codeWorkspace.browserPanelNewTab')} aria-label={t('codeWorkspace.browserPanelNewTab')}>
+      <Plus className="h-4 w-4" strokeWidth={1.8} />
     </button>
   )
 
@@ -1286,7 +1419,7 @@ export function BrowserPanel({
     >
       {activeImmersive ? null : (
         <>
-          <div className="browser-panel-header app-chrome" onPointerDown={detached ? cardWindowDrag.onPointerDown : embedded ? undefined : handleHeaderPointerDown} title={embedded || detached ? undefined : t('codeWorkspace.browserPanelDragHint')}>
+          <div className="browser-panel-header app-chrome" onPointerDown={detached ? cardWindowDrag.onPointerDown : embedded ? undefined : handleHeaderPointerDown} onPointerLeave={relaxTabStretch} title={embedded || detached ? undefined : t('codeWorkspace.browserPanelDragHint')}>
             {detached ? (
               // 卡片窗：拖动抓手（真移动 OS 窗口，由 header 的渲染层拖动接管），不是移动面板 DOM。
               <div className="browser-panel-drag-handle browser-panel-card-drag" title={t('codeWorkspace.browserPanelDragHandle')} aria-hidden="true">
@@ -1297,35 +1430,44 @@ export function BrowserPanel({
                 <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             ) : null}
-            <div ref={stripRef} className={`browser-panel-tab-strip${stripEdges.start ? ' is-scroll-start' : ''}${stripEdges.end ? ' is-scroll-end' : ''}`}>
-              {groupedTabs
-                ? groupSections.map((section) => {
-                    const expanded = stripFitsAll || expandedGroupSet.has(section.id)
-                    return (
-                      <Fragment key={section.id}>
-                        <BrowserPanelGroupCapsule
-                          groupId={section.id}
-                          label={section.label}
-                          count={section.tabs.length}
-                          accent={section.accent}
-                          active={section.id === group}
-                          expanded={!stripFitsAll && expandedGroupSet.has(section.id)}
-                          onClick={() => handleGroupCapsuleClick(section.id, expanded)}
-                          onContextMenu={(event) => {
-                            event.preventDefault()
-                            event.stopPropagation()
-                            const rect = event.currentTarget.getBoundingClientRect()
-                            setGroupMenu({ group: section.id, label: section.label, x: rect.left, y: rect.top })
-                            setGroupMenuArmed(false)
-                          }}
-                        />
-                        {expanded ? section.tabs.length === 0 ? stripFitsAll ? null : <span className="browser-panel-group-empty">{t('codeWorkspace.browserPanelGroupEmpty')}</span> : section.tabs.map((tab) => renderTabItem(tab)) : null}
-                      </Fragment>
-                    )
-                  })
-                : groupTabs.map((tab) => renderTabItem(tab))}
+            <div className="browser-panel-tabs-slot">
+              <div
+                ref={stripRef}
+                className={`browser-panel-tab-strip${stretchTabWidth !== null ? ' is-close-stretch' : relaxingTabs ? ' is-relaxing' : ''}${stripEdges.start ? ' is-scroll-start' : ''}${stripEdges.end ? ' is-scroll-end' : ''}`}
+                style={stretchTabWidth !== null ? ({ '--browser-panel-tab-stretch': `${stretchTabWidth}px` } as CSSProperties) : undefined}
+                onDragOver={handleStripDragOver}
+                onDrop={handleStripDrop}
+                onDragLeave={handleStripDragLeave}
+              >
+                {groupedTabs
+                  ? groupSections.map((section) => {
+                      const expanded = stripFitsAll || expandedGroupSet.has(section.id)
+                      return (
+                        <Fragment key={section.id}>
+                          <BrowserPanelGroupCapsule
+                            groupId={section.id}
+                            label={section.label}
+                            count={section.tabs.length}
+                            accent={section.accent}
+                            active={section.id === group}
+                            expanded={!stripFitsAll && expandedGroupSet.has(section.id)}
+                            onClick={() => handleGroupCapsuleClick(section.id, expanded)}
+                            onContextMenu={(event) => {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              const rect = event.currentTarget.getBoundingClientRect()
+                              setGroupMenu({ group: section.id, label: section.label, x: rect.left, y: rect.top })
+                              setGroupMenuArmed(false)
+                            }}
+                          />
+                          {expanded ? section.tabs.length === 0 ? stripFitsAll ? null : <span className="browser-panel-group-empty">{t('codeWorkspace.browserPanelGroupEmpty')}</span> : section.tabs.map((tab) => renderTabItem(tab)) : null}
+                        </Fragment>
+                      )
+                    })
+                  : groupTabs.map((tab) => renderTabItem(tab))}
+              </div>
+              {newTabButton}
             </div>
-            {newTabButton}
             {groupedTabs ? (
               <div ref={measureRef} className="browser-panel-group-measure" aria-hidden="true">
                 {groupSections.map((section) => (
@@ -1337,6 +1479,17 @@ export function BrowserPanel({
               </div>
             ) : null}
             <div className="browser-panel-header-actions">
+              {/* 地址栏兜底搜索引擎：输入非网址或网址找不到时自动切到所选引擎搜索。 */}
+              <div className="browser-panel-search-switch" data-no-drag="true" aria-label={t('codeWorkspace.browserPanelSearchEngine')}>
+                {BROWSER_SEARCH_ENGINES.map((engine) => {
+                  const label = t(engine === 'baidu' ? 'codeWorkspace.browserPanelSearchBaidu' : 'codeWorkspace.browserPanelSearchGoogle')
+                  return (
+                    <button key={engine} type="button" className={`browser-panel-search-switch-btn${searchEngine === engine ? ' is-active' : ''}`} onClick={() => setSearchEngine(engine)} title={label} aria-pressed={searchEngine === engine}>
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
               {/* 网页标注：所有宿主（含 Agent 右栏内嵌）都有，内嵌时不提供面板级控件。 */}
               <button
                 type="button"
@@ -1444,7 +1597,7 @@ export function BrowserPanel({
                 className="browser-panel-address-input"
                 value={addressDraft}
                 spellCheck={false}
-                placeholder={t('codeWorkspace.htmlPreviewUrlHint')}
+                placeholder={t('codeWorkspace.browserPanelAddressHint', { engine: t(searchEngine === 'baidu' ? 'codeWorkspace.browserPanelSearchBaidu' : 'codeWorkspace.browserPanelSearchGoogle') })}
                 onChange={(event) => setAddressDraft(event.target.value)}
                 onFocus={(event) => {
                   setAddressFocused(true)
@@ -1474,30 +1627,7 @@ export function BrowserPanel({
 
       <div className="browser-panel-body">
         {tabs.length === 0 ? (
-          <div className="browser-panel-empty">
-            <Globe className="h-5 w-5" aria-hidden="true" />
-            <p className="browser-panel-empty-title">{t('codeWorkspace.browserPanelEmptyTitle')}</p>
-            <p className="browser-panel-empty-hint">{t('codeWorkspace.browserPanelEmptyHint')}</p>
-            <button
-              type="button"
-              className="quiet-control inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[11px] text-[color:var(--color-foreground)] transition-colors hover:bg-[color:var(--color-accent)]"
-              onClick={() => {
-                stopFocus()
-                openTab()
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t('codeWorkspace.browserPanelNewTab')}
-            </button>
-            <BrowserPanelHistoryList
-              entries={history}
-              onOpen={(entry) => {
-                stopFocus()
-                openUrl(entry, { allowFile: true })
-              }}
-              onRemove={removeHistoryEntry}
-            />
-          </div>
+          <div className="browser-panel-empty browser-panel-empty-cards">{renderNewTabCards()}</div>
         ) : groupTabs.length === 0 ? (
           <div className="browser-panel-empty">
             <Globe className="h-5 w-5" aria-hidden="true" />
@@ -1523,19 +1653,7 @@ export function BrowserPanel({
               )
             ) : (
               <div key={tab.id} className={`browser-panel-guest${tab.id === activeTab?.id ? ' is-active' : ' is-inactive'}`}>
-                <div className="browser-panel-empty">
-                  <Globe className="h-5 w-5" aria-hidden="true" />
-                  <p className="browser-panel-empty-title">{t('codeWorkspace.browserPanelEmptyTitle')}</p>
-                  <p className="browser-panel-empty-hint">{t('codeWorkspace.browserPanelEmptyHint')}</p>
-                  <BrowserPanelHistoryList
-                    entries={history}
-                    onOpen={(entry) => {
-                      stopFocus()
-                      openUrl(entry, { allowFile: true })
-                    }}
-                    onRemove={removeHistoryEntry}
-                  />
-                </div>
+                <div className="browser-panel-empty browser-panel-empty-cards">{renderNewTabCards()}</div>
               </div>
             ),
           )

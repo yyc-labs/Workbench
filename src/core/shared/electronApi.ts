@@ -367,6 +367,8 @@ export interface BrowserPanelElectronApi {
   /** 卡片窗复位到鼠标所在显示器的默认居中位置（保留窗口大小）。 */
   resetBrowserCardPosition: () => Promise<boolean>
   listBrowserPanelTabs: () => Promise<BrowserPanelTabRecord[]>
+  /** 按站点 URL 获取 favicon data URL（主进程缓存；拿不到返回 null）。 */
+  getBrowserPanelFavicon: (url: string) => Promise<string | null>
   /** 主进程侧最近下载记录（窗口后挂载 / 渲染层重载后对齐进度）。 */
   listBrowserPanelDownloads: () => Promise<BrowserPanelDownloadEvent[]>
   /** 在系统文件管理器中定位已完成的下载文件（按下载 id 校验，不接受任意路径）。 */

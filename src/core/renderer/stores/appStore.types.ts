@@ -152,7 +152,8 @@ import type {
   RequirementUpdatePayload,
 } from '../../shared/types/requirement'
 import type { StartAgentDemoInput } from '../lib/agentDemo'
-import type { BrowserPanelGeometry, BrowserPanelGroup, BrowserPanelMode, BrowserPanelRect, BrowserPanelTab } from '../lib/browserPanelModel'
+import type { BrowserPanelGeometry, BrowserPanelGroup, BrowserPanelMode, BrowserPanelRect, BrowserPanelTab, BrowserTabDropSide } from '../lib/browserPanelModel'
+import type { BrowserSearchEngine } from '../lib/browserPanelSearch'
 import type { RouteHistoryStack, RouteNavigationKind } from '../lib/routeHistoryStack'
 import type { MarkdownDocumentCompatibility, MarkdownDocumentComplexity } from '../pages/file-preview/markdownDocumentTypes'
 import type { FilePreviewActive, FilePreviewDisplayMode } from './appStore.filePreviewSlice'
@@ -257,6 +258,10 @@ export interface AppState {
   browserPanelTabs: BrowserPanelTab[]
   browserPanelActiveTabId: string | null
   browserPanelHistory: string[]
+  /** 新建标签页里用户固定的常用站点（可从当前标签选或手写）。 */
+  browserPanelFavorites: string[]
+  /** 地址栏搜索兜底引擎（百度 / 谷歌），header 上可切换，落 localStorage。 */
+  browserPanelSearchEngine: BrowserSearchEngine
   /** 当前几何（全局一份，落 localStorage：形态 / 停靠宽度 / 悬浮宽高与位置）。 */
   browserPanelGeometry: BrowserPanelGeometry
   /** Code 页第三列槽位的视口矩形；不在 Code 页时为 null，面板退回悬浮。 */
@@ -336,6 +341,14 @@ export interface AppState {
   updateBrowserPanelTab: (tabId: string, patch: { url?: string; title?: string }, options?: { recordHistory?: boolean }) => void
   /** 删除单条最近访问记录。 */
   removeBrowserPanelHistoryEntry: (url: string) => void
+  /** 添加常用站点，返回是否添加成功。 */
+  addBrowserPanelFavorite: (url: string) => boolean
+  /** 移除常用站点。 */
+  removeBrowserPanelFavorite: (url: string) => void
+  /** 标签条内拖拽排序。 */
+  reorderBrowserPanelTab: (tabId: string, targetId: string, side: BrowserTabDropSide) => void
+  /** 切换地址栏兜底搜索引擎（header 切换 + 跨窗口同步）。 */
+  setBrowserPanelSearchEngine: (engine: BrowserSearchEngine) => void
   setBrowserPanelMode: (mode: BrowserPanelMode) => void
   setBrowserPanelDockWidth: (width: number) => void
   setBrowserPanelFloatRect: (rect: BrowserPanelRect) => void

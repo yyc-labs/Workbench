@@ -36,6 +36,7 @@ export function createBrowserPanelInvokeApi() {
     /** 顶层卡片窗回到鼠标所在显示器的默认居中位置（保留窗口大小）。 */
     resetBrowserCardPosition: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_RESET_POSITION) as Promise<boolean>,
     listBrowserPanelTabs: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_LIST_TABS) as Promise<BrowserPanelTabRecord[]>,
+    getBrowserPanelFavicon: (url: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_FAVICON, url) as Promise<string | null>,
     listBrowserPanelDownloads: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_DOWNLOADS_LIST) as Promise<BrowserPanelDownloadEvent[]>,
     revealBrowserPanelDownload: (id: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_DOWNLOAD_REVEAL, { id }) as Promise<boolean>,
     pauseBrowserPanelDownload: (id: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_DOWNLOAD_PAUSE, { id }) as Promise<boolean>,

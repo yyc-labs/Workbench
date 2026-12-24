@@ -5,6 +5,7 @@ import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry
 import type { BrowserPanelGuestDragState } from '../../../shared/browserPanel/guestDrag'
 import type { BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelGuestZoomMessage, BrowserPanelHost, BrowserZoomDirection } from '../../../shared/browserPanel/types'
 import { BROWSER_ZOOM_DEFAULT } from '../../../shared/browserPanel/zoom'
+import { fetchBrowserFaviconDataUrl } from '../browser-panel/browser-favicon-service'
 import type { BrowserPanelService } from '../browser-panel/browser-panel-service'
 import { readPanelRect } from '../browser-panel/browser-panel-service'
 import { IPC } from '../ipc'
@@ -159,6 +160,11 @@ export function registerBrowserPanelIpcHandlers(deps: {
   ipcMain.handle(IPC.BROWSER_PANEL_LIST_TABS, (event) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return []
     return service.listTabs()
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_FAVICON, async (event, url: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return null
+    return fetchBrowserFaviconDataUrl(readString(url))
   })
 
   ipcMain.handle(IPC.BROWSER_PANEL_DOWNLOADS_LIST, (event) => {

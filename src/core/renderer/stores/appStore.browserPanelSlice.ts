@@ -15,19 +15,26 @@ import {
   createBrowserPanelTab,
   normalizeBrowserUrlInput,
   pickActiveAfterTabClose,
+  reorderBrowserPanelTabs,
   shouldFollowBrowserPanelActivity,
 } from '../lib/browserPanelModel'
+import type { BrowserSearchEngine } from '../lib/browserPanelSearch'
 import {
+  addBrowserPanelFavorite as addFavorite,
   readBrowserPanelActiveTabId,
+  readBrowserPanelFavorites,
   readBrowserPanelGeometry,
   readBrowserPanelGroup,
   readBrowserPanelHistory,
+  readBrowserPanelSearchEngine,
   readBrowserPanelTabs,
   recordBrowserPanelHistory,
+  removeBrowserPanelFavorite as removeFavorite,
   removeBrowserPanelHistoryEntry as removeHistoryEntry,
   writeBrowserPanelActiveTabId,
   writeBrowserPanelGeometry,
   writeBrowserPanelGroup,
+  writeBrowserPanelSearchEngine,
   writeBrowserPanelTabs,
 } from '../lib/browserPanelStorage'
 import { readBrowserPanelViewport } from '../lib/browserPanelViewport'
@@ -52,6 +59,12 @@ export type BrowserPanelActionsSlice = Pick<
   | 'browserPanelTabs'
   | 'browserPanelActiveTabId'
   | 'browserPanelHistory'
+  | 'browserPanelFavorites'
+  | 'addBrowserPanelFavorite'
+  | 'removeBrowserPanelFavorite'
+  | 'reorderBrowserPanelTab'
+  | 'browserPanelSearchEngine'
+  | 'setBrowserPanelSearchEngine'
   | 'browserPanelGeometry'
   | 'browserPanelDockRect'
   | 'browserPanelCanDock'
@@ -178,6 +191,8 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
   browserPanelTabs: initialTabs,
   browserPanelActiveTabId: initialBrowserPanelActiveTabId(initialTabs, initialGroup),
   browserPanelHistory: readBrowserPanelHistory(),
+  browserPanelFavorites: readBrowserPanelFavorites(),
+  browserPanelSearchEngine: readBrowserPanelSearchEngine(),
   browserPanelGeometry: readBrowserPanelGeometry(readBrowserPanelViewport()),
   browserPanelDockRect: null,
   browserPanelCanDock: false,
@@ -376,7 +391,16 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
       if (viewStates[tab.id]) nextViewStates[tab.id] = viewStates[tab.id]
     }
     // 另一个窗口（顶层卡片窗）改了标签/分组：属于用户接管浏览器，退出「聚焦」跟随。
-    set({ browserPanelTabs: tabs, browserPanelActiveTabId: activeTabId, browserPanelGroup: group, browserPanelHistory: readBrowserPanelHistory(), browserPanelViewStates: nextViewStates, browserPanelFocusThreadId: null })
+    set({
+      browserPanelTabs: tabs,
+      browserPanelActiveTabId: activeTabId,
+      browserPanelGroup: group,
+      browserPanelHistory: readBrowserPanelHistory(),
+      browserPanelFavorites: readBrowserPanelFavorites(),
+      browserPanelSearchEngine: readBrowserPanelSearchEngine(),
+      browserPanelViewStates: nextViewStates,
+      browserPanelFocusThreadId: null,
+    })
   },
 
   openBrowserUrlInPanel: (url, options) => {
@@ -509,6 +533,30 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
 
   removeBrowserPanelHistoryEntry: (url) => {
     set({ browserPanelHistory: removeHistoryEntry(url) })
+  },
+
+  addBrowserPanelFavorite: (url) => {
+    const { links, added } = addFavorite(url)
+    if (added) set({ browserPanelFavorites: links })
+    return added
+  },
+
+  removeBrowserPanelFavorite: (url) => {
+    set({ browserPanelFavorites: removeFavorite(url) })
+  },
+
+  reorderBrowserPanelTab: (tabId, targetId, side) => {
+    const { browserPanelTabs, browserPanelActiveTabId } = get()
+    const next = reorderBrowserPanelTabs(browserPanelTabs, tabId, targetId, side)
+    if (next.every((tab, index) => tab.id === browserPanelTabs[index]?.id)) return
+    persistTabs(next, browserPanelActiveTabId)
+    set({ browserPanelTabs: next })
+  },
+
+  setBrowserPanelSearchEngine: (engine: BrowserSearchEngine) => {
+    if (get().browserPanelSearchEngine === engine) return
+    writeBrowserPanelSearchEngine(engine)
+    set({ browserPanelSearchEngine: engine })
   },
 
   setBrowserPanelMode: (mode: BrowserPanelMode) => {

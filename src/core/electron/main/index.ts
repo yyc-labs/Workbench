@@ -14,6 +14,7 @@ import { buildYworkbenchHelpDoc } from '../../shared/yworkbenchHelp'
 import { flushAiCommitRegistry } from './ai-commit-registry'
 import { registerAppLifecycle, runAppCleanupSteps, runAppStartupSteps } from './app-lifecycle'
 import { createAppServices } from './app-services'
+import { initializeBrowserProcessUserAgent } from './browser-panel/browser-user-agent'
 import { applyAppCacheLocation } from './cache-location'
 import { capabilityManager } from './capability-manager'
 import { flushConfigPersistenceWithOutcome, loadConfig, updateConfig } from './config'
@@ -113,12 +114,15 @@ registerWebContentsSecurityPolicy()
 const browserCdpEnabled = loadConfig().localAgent?.browser?.enabled !== false
 if (browserCdpEnabled) {
   app.commandLine.appendSwitch('remote-debugging-port', '0')
-  // 开启 CDP 调试端口会让内嵌页的 navigator.webdriver 变成 true，Cloudflare / Turnstile 据此
-  // 判定为自动化浏览器并陷入全屏人机验证循环（典型如访问 ChatGPT）。这里保留 Electron 原生
-  // UA（Orca 的 Native 模式：Cloudflare 安全检查、Google 登录都接受它），只在 Blink 层关掉
-  // AutomationControlled 信号。已验证不影响 CDP 接管与 Playwright 的 evaluate / click。
+  // 开启 CDP 端口会让 navigator.webdriver 变成 true，Cloudflare / Turnstile 据此判定为
+  // 自动化浏览器并陷入全屏验证循环（典型如访问 ChatGPT）。只在 Blink 层关掉
+  // AutomationControlled 信号，不影响 CDP 接管与 Playwright 的 evaluate / click。
   app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled')
 }
+// 对齐 Orca 的 Native 默认身份：在 app ready 前只剥掉 App token、保留 Electron token。
+// 伪装成纯 Chrome 会让带 CDP 的内嵌浏览器被 BOSS 直聘判为自动化并踢回城市首页；
+// Cloudflare / Google 登录也都接受 Electron 原生身份。
+initializeBrowserProcessUserAgent()
 
 let resolvedDevToolsPort: number | null = null
 async function resolveRemoteDebuggingPort(): Promise<number | null> {

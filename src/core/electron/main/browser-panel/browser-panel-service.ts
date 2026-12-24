@@ -23,6 +23,7 @@ import type { BrowserRuntimeHost } from '../browser-runtime/host'
 import { presentationFitScale } from '../browser-runtime/viewport'
 import { IPC } from '../ipc'
 import { createBrowserAnnotationController } from './annotation-controller'
+import { installBrowserUserAgentPolicy } from './browser-user-agent'
 import { buildBrowserPageContextMenuDismissScript, buildBrowserPageContextMenuShowScript } from './context-menu-script'
 import { clampRectToContent, isUsableRect, toViewBounds } from './geometry'
 import { GUEST_APP_REGION_NEUTRALIZE_CSS } from './guest-app-region'
@@ -91,6 +92,10 @@ interface ManagedTab {
   pendingEmulationKey?: string
   /** 设备模拟不可用（调试会话被占用等）：退回「页面跟随面板尺寸」的旧行为。 */
   emulationUnavailable?: boolean
+  /** 站点脚本销毁 webContents 后已自动重建过一次，避免无限循环。 */
+  selfReloadRecovered?: boolean
+  /** 页面自身短时间内反复导航同一 URL 的记录，用于熔断刷新循环。 */
+  recentNavigations?: { url: string; at: number }[]
 }
 
 const VIEW_BORDER_RADIUS = 12
@@ -99,9 +104,17 @@ const DOWNLOAD_HISTORY_LIMIT = 30
 const DOWNLOAD_PROGRESS_INTERVAL_MS = 100
 const BROWSER_ZOOM_STORE_FILE = 'browser-zoom.json'
 const BROWSER_ZOOM_PERSIST_DELAY_MS = 200
+/** 站点自我导航循环熔断窗口与单 URL 允许次数（用户主动导航/刷新不计入）。 */
+const NAV_LOOP_WINDOW_MS = 6000
+const NAV_LOOP_MAX_BEFORE_BLOCK = 2
 
 let agentTabSeq = 0
 let downloadSeq = 0
+
+/** WebContentsView 的 webContents 在宿主销毁后可能变成 undefined，不能只判 view 非空。 */
+function isLiveView(view: WebContentsView | null | undefined): view is WebContentsView {
+  return Boolean(view?.webContents && !view.webContents.isDestroyed())
+}
 
 /** 面板地址栏只放行 http(s)/内置预览协议；Agent 额外允许项目内 file 页面。 */
 export function isNavigablePanelUrl(url: string, owner: 'user' | 'agent' = 'user'): boolean {
@@ -264,7 +277,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
    */
   function applyPresentationEmulation(tab: ManagedTab, scale: number): void {
     const view = tab.view
-    if (!view || view.webContents.isDestroyed() || tab.emulationUnavailable) return
+    if (!isLiveView(view) || tab.emulationUnavailable) return
     const viewport = tabViewport(tab)
     const key = `${viewport.width}x${viewport.height}@${scale.toFixed(4)}`
     if (tab.emulationKey === key || tab.pendingEmulationKey === key) return
@@ -305,7 +318,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     tab.pendingEmulationKey = undefined
     if (!hadEmulation) return
     const view = tab.view
-    if (!view || view.webContents.isDestroyed()) return
+    if (!isLiveView(view)) return
     try {
       const debuggerSession = view.webContents.debugger
       if (debuggerSession.isAttached()) void debuggerSession.sendCommand('Emulation.clearDeviceMetricsOverride').catch(() => undefined)
@@ -322,6 +335,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       const target = session.fromPartition(APP_BROWSER_PARTITION)
       // 面板 / Agent 浏览的都是不可信站点：敏感权限一律拒绝。
       target.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+      installBrowserUserAgentPolicy(target)
       target.on('will-download', (event, item, webContents) => handleWillDownload(event, item, webContents))
     } catch {
       // 极端环境下 partition 不可用：不阻断面板自身浏览。
@@ -351,7 +365,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   const annotation = createBrowserAnnotationController({
     getWebContents: (tabId) => {
       const view = tabs.get(tabId)?.view
-      if (!view || view.webContents.isDestroyed()) return null
+      if (!isLiveView(view)) return null
       return view.webContents
     },
     getTabInfo: (tabId) => {
@@ -532,7 +546,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   /** 用户 Ctrl/Cmd+滚轮或 Ctrl+0：只改当前标签所属站点，并同步该站点上已打开的所有标签。 */
   function applyZoomStep(tabId: string, direction: BrowserZoomDirection): void {
     const tab = tabs.get(tabId)
-    if (!tab?.view || tab.view.webContents.isDestroyed()) return
+    if (!tab || !isLiveView(tab.view)) return
     const wc = tab.view.webContents
     const url = wc.getURL() || tab.record.url
     if (!browserZoomKey(url)) return
@@ -545,7 +559,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     if (record.url) base.url = record.url
     if (record.title) base.title = record.title
     const view = tab.view
-    if (view && !view.webContents.isDestroyed()) {
+    if (isLiveView(view)) {
       Object.assign(base, navState(view.webContents))
       base.zoomFactor = readWebContentsZoom(view.webContents)
     }
@@ -555,7 +569,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   function setTabVisible(tab: ManagedTab, visible: boolean): void {
     tab.visible = visible
     const view = tab.view
-    if (!view || view.webContents.isDestroyed()) return
+    if (!isLiveView(view)) return
     view.setVisible(visible)
     if (!visible) {
       dismissPageContextMenu(tab.record.id)
@@ -567,7 +581,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     for (const other of tabs.values()) {
       if (other === tab || !other.visible || other.hostWindow !== win) continue
       other.visible = false
-      if (other.view && !other.view.webContents.isDestroyed()) other.view.setVisible(false)
+      if (isLiveView(other.view)) other.view.setVisible(false)
     }
   }
 
@@ -577,7 +591,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       return
     }
     const view = tab.view
-    if (!view || view.webContents.isDestroyed()) return
+    if (!isLiveView(view)) return
     tab.visible = false
     tab.activeHost = null
     view.setVisible(false)
@@ -594,7 +608,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       return
     }
     // 无宿主（降级）：只隐藏，不把视口改成 0。
-    if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.setVisible(false)
+    if (isLiveView(tab.view)) tab.view.setVisible(false)
     tab.visible = false
     clearPresentationEmulation(tab)
     tab.presentation = undefined
@@ -620,7 +634,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       // 窗口已销毁时 contentView 不可用。
     }
     try {
-      if (!view.webContents.isDestroyed()) view.webContents.close()
+      if (isLiveView(view)) view.webContents.close()
     } catch {
       // 已关闭。
     }
@@ -722,7 +736,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   function ensureViewOnHostWindow(tab: ManagedTab, win: BrowserWindow): WebContentsView | null {
-    if (!tab.view || tab.view.webContents.isDestroyed()) return createView(tab)
+    if (!isLiveView(tab.view)) return createView(tab)
     if (tab.record.owner === 'agent') return tab.view
     if (tab.hostWindow === win) return tab.view
     // 宿主换窗口只搬家，不重建 webContents：页面状态、登录态与 Playwright Page 都要保住。
@@ -749,7 +763,6 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
 
   function hookWebContents(tab: ManagedTab, wc: Electron.WebContents): void {
     const id = tab.record.id
-
     wc.on('preload-error', (_event, preloadPath, error) => {
       console.warn('[browser-panel] guest preload failed', { tabId: id, preloadPath, error: error instanceof Error ? error.message : String(error) })
     })
@@ -882,7 +895,19 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
         if (!isAgentNavigationAllowed(url, tab.record)) event.preventDefault()
         return
       }
-      if (isNavigablePanelUrl(url, tab.record.owner)) return
+      if (isNavigablePanelUrl(url, tab.record.owner)) {
+        // 带反自动化检测的站点会在两套入口间反复自我导航导致无限刷新；
+        // 只拦窗口内重复的同 URL 导航，保留已渲染页面，用户主动导航/刷新会清空计数。
+        const now = Date.now()
+        const recent = (tab.recentNavigations ?? []).filter((entry) => now - entry.at < NAV_LOOP_WINDOW_MS)
+        if (recent.filter((entry) => entry.url === url).length >= NAV_LOOP_MAX_BEFORE_BLOCK) {
+          event.preventDefault()
+          return
+        }
+        recent.push({ url, at: now })
+        tab.recentNavigations = recent
+        return
+      }
       // 用户从最近访问打开的本地文件页：允许 file → file 的站内跳转。
       if (isFileUrl(url) && isFileUrl(wc.getURL())) return
       event.preventDefault()
@@ -933,8 +958,11 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     tab.record.url = url
     tab.status = 'loading'
     tab.error = undefined
+    tab.selfReloadRecovered = false
+    tab.recentNavigations = []
     tab.lastActiveAt = Date.now()
-    const view = tab.view && !tab.view.webContents.isDestroyed() ? tab.view : createView(tab)
+    if (tab.view && !isLiveView(tab.view)) detachView(tab)
+    const view = isLiveView(tab.view) ? tab.view : createView(tab)
     if (!view) return
     if (tab.record.owner === 'user' && (tab.visible || tab.host)) view.setVisible(tab.visible)
     void view.webContents.loadURL(url).catch(() => undefined)
@@ -953,7 +981,11 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
         if (meta.threadId) existing.record.threadId = meta.threadId
       }
       if (url && isHostNavigablePanelUrl(url) && url !== existing.record.url) navigateTab(existing, url)
-      else if (!existing.view && existing.record.url) createView(existing)
+      else if (existing.view && !isLiveView(existing.view) && existing.record.url && !existing.selfReloadRecovered) {
+        // 站点反自动化脚本调 window.close() 销毁了 webContents：一次性重建并按原地址加载。
+        navigateTab(existing, existing.record.url)
+        existing.selfReloadRecovered = true
+      } else if (!existing.view && existing.record.url) createView(existing)
       return existing.record
     }
     const meta = normalizePanelTabMeta(input.meta)
@@ -1051,18 +1083,14 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     if (!tab) return
     tab.status = 'loading'
     tab.error = undefined
-    // 崩溃后的 webContents 不能 reload：重建视图再按原地址加载。
-    if (!tab.view || tab.view.webContents.isDestroyed()) {
-      if (tab.view) detachView(tab)
-      const fresh = createView(tab)
-      if (!fresh) return
-      if (tab.record.url) void fresh.webContents.loadURL(tab.record.url).catch(() => undefined)
-      emitState(tab)
-      return
-    }
-    const view = tab.view
+    tab.recentNavigations = []
+    // 死掉的 webContents 重建视图；活视图也走宿主 loadURL，
+    // 因为部分站点自身的 reload / 反自动化跳转会让 webContents.reload() 被 ERR_ABORTED。
+    if (tab.view && !isLiveView(tab.view)) detachView(tab)
+    const view = isLiveView(tab.view) ? tab.view : createView(tab)
+    if (!view) return
     if (tab.record.owner === 'user' && (tab.visible || tab.host)) view.setVisible(tab.visible)
-    view.webContents.reload()
+    if (tab.record.url) void view.webContents.loadURL(tab.record.url).catch(() => undefined)
   }
 
   function goBack(tabId: string): void {
@@ -1113,7 +1141,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       if (tab.host === 'card' && host !== 'card') return
       if (!targetWindow || targetWindow.isDestroyed()) return
       tab.host = host
-      const view = tab.view && !tab.view.webContents.isDestroyed() ? tab.view : createView(tab)
+      const view = isLiveView(tab.view) ? tab.view : createView(tab)
       if (!view) return
       const zoom = (() => {
         try {
@@ -1339,7 +1367,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   function onThemeUpdated(): void {
     for (const tab of tabs.values()) {
       const view = tab.view
-      if (!view || view.webContents.isDestroyed()) continue
+      if (!isLiveView(view)) continue
       try {
         view.setBackgroundColor(background())
       } catch {
@@ -1634,7 +1662,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
 
   function getWebContents(tabId: string): Electron.WebContents | null {
     const view = tabs.get(tabId)?.view
-    if (!view || view.webContents.isDestroyed()) return null
+    if (!isLiveView(view)) return null
     return view.webContents
   }
 
@@ -1651,7 +1679,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   function findTabIdByWebContents(webContentsId: number): string | null {
     for (const tab of tabs.values()) {
       const view = tab.view
-      if (view && !view.webContents.isDestroyed() && view.webContents.id === webContentsId) return tab.record.id
+      if (isLiveView(view) && view.webContents.id === webContentsId) return tab.record.id
     }
     return null
   }

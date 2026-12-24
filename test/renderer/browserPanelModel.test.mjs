@@ -16,6 +16,7 @@ const {
   normalizeBrowserPanelTabs,
   normalizeBrowserUrlInput,
   pickActiveAfterTabClose,
+  reorderBrowserPanelTabs,
   resolveBrowserPanelFocusTabId,
   shouldCloseBrowserAnnotation,
   shouldFollowBrowserPanelActivity,
@@ -466,4 +467,14 @@ test('pickActiveAfterTabClose：只在目标分组内取标签', () => {
   assert.equal(pickActiveAfterTabClose(tabs, 'proj', 'p2'), 'p1')
   assert.equal(pickActiveAfterTabClose(tabs, 'proj', 'p1'), 'p2')
   assert.equal(pickActiveAfterTabClose(tabs, 'user', 'p2'), 'u1')
+})
+
+test('reorderBrowserPanelTabs：拖到目标标签前/后并保留其它标签', () => {
+  const tabs = ['a', 'b', 'c', 'd'].map((id) => mkTab(id))
+  const ids = (list) => list.map((tab) => tab.id)
+  assert.deepEqual(ids(reorderBrowserPanelTabs(tabs, 'd', 'b', 'before')), ['a', 'd', 'b', 'c'])
+  assert.deepEqual(ids(reorderBrowserPanelTabs(tabs, 'a', 'c', 'after')), ['b', 'c', 'a', 'd'])
+  assert.deepEqual(ids(reorderBrowserPanelTabs(tabs, 'b', 'd', 'after')), ['a', 'c', 'd', 'b'])
+  assert.deepEqual(ids(reorderBrowserPanelTabs(tabs, 'a', 'a', 'after')), ['a', 'b', 'c', 'd'])
+  assert.deepEqual(ids(reorderBrowserPanelTabs(tabs, 'missing', 'b', 'before')), ['a', 'b', 'c', 'd'])
 })

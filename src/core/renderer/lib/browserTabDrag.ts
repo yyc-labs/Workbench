@@ -47,7 +47,8 @@ export function writeBrowserTabDrag(dataTransfer: DataTransferLike, tab: { id: s
   if (!tab.id) return false
   const payload: BrowserTabDragPayload = { tabId: tab.id, url: tab.url, title: tab.title }
   beginBrowserTabDrag()
-  dataTransfer.effectAllowed = 'copy'
+  // 标签条内要允许排序（move），拖到 Agent 输入框仍按 copy 处理。
+  dataTransfer.effectAllowed = 'copyMove'
   dataTransfer.setData(BROWSER_TAB_DRAG_MIME, JSON.stringify(payload))
   // text/plain 兜底：拖到本应用之外的落点时仍是一段可读的标题 + 地址。
   dataTransfer.setData('text/plain', tab.title ? `${tab.title}\n${tab.url}` : tab.url)
