@@ -70,6 +70,9 @@ const mainMessages = {
       copy: 'Copy',
       paste: 'Paste',
     },
+    scaleCapsule: {
+      zoom: 'Zoom',
+    },
     approval: {
       notification: {
         title: 'Approval needed',
@@ -223,6 +226,9 @@ const mainMessages = {
     browserPageMenu: {
       copy: '复制',
       paste: '粘贴',
+    },
+    scaleCapsule: {
+      zoom: '缩放',
     },
     approval: {
       notification: {

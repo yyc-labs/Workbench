@@ -20,7 +20,7 @@ export type PreviewMouseGestureMessage = {
  * 鼠标序列回传后，这里按 webview 的视口矩形还原成宿主坐标再派发回 `document`，
  * 让 `useMouseGestureNavigator` / `useSidebarGesture` 能继续识别。
  */
-export function dispatchPreviewMouseGesture(message: Partial<PreviewMouseGestureMessage> | null, bounds: DOMRect): void {
+export function dispatchPreviewMouseGesture(message: Partial<PreviewMouseGestureMessage> | null, bounds: DOMRect, zoomFactor = 1): void {
   if (
     !message ||
     message.type !== 'preview:mouse-gesture' ||
@@ -33,12 +33,15 @@ export function dispatchPreviewMouseGesture(message: Partial<PreviewMouseGesture
   )
     return
 
+  // 访客的 clientX/Y 是访客 CSS 像素；页面缩放后需先乘 zoomFactor 换算回宿主 CSS 像素，
+  // 否则右键手势（栏宽拖拽 / 悬浮面板拖动）会随缩放出现位置偏差。
+  const scale = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1
   const eventInit: MouseEventInit = {
     bubbles: true,
     cancelable: true,
     view: window,
-    clientX: bounds.left + message.clientX,
-    clientY: bounds.top + message.clientY,
+    clientX: bounds.left + message.clientX * scale,
+    clientY: bounds.top + message.clientY * scale,
     button: message.button,
     buttons: message.buttons,
     ctrlKey: Boolean(message.ctrlKey),

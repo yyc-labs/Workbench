@@ -34,7 +34,6 @@ import { readBrowserPanelViewport } from '../../lib/browserPanelViewport'
 import { beginBrowserTabDrag, endBrowserTabDrag, writeBrowserTabDrag } from '../../lib/browserTabDrag'
 import type { PreviewMouseGestureMessage } from '../../lib/previewMouseGesture'
 import { useAppStore } from '../../stores/appStore'
-import { showScaleChange, useScaleChangeNotice } from '../ScaleChangeCapsule'
 import { ContextCascader } from '../ui/ContextCascader'
 import { toast } from '../ui/toast'
 import { BrowserPanelAnnotationTray } from './BrowserPanelAnnotationTray'
@@ -255,11 +254,6 @@ export function BrowserPanel({
   const groupTabs = useMemo(() => tabs.filter((tab) => browserPanelTabGroup(tab) === group), [tabs, group])
   const activeState = activeTab ? viewStates[activeTab.id] : undefined
   const activeUrl = activeState?.url ?? activeTab?.url ?? ''
-  const activeZoom = activeState?.zoomFactor ?? 1
-  // 缩放变化时由全局胶囊统一提示；切换标签/首次挂载/导航恢复站点缩放不闪。
-  const scaleNotice = useScaleChangeNotice()
-  const zoomNoticeActive = scaleNotice?.payload.kind === 'zoom'
-  const lastZoomRef = useRef<{ tabId: string | null; url: string; zoom: number }>({ tabId: activeTabId, url: activeUrl, zoom: activeZoom })
   // 「AI 正在用的标签」：所属会话有进行中的运行（含排队/等待审批）。
   // 应用内面板/rail 不展示这种页面（展示会按面板尺寸挤变形），只给提示；独立卡片窗照常展示。
   const agentBusy = !detached && activeTab?.owner === 'agent' && Boolean(activeTab.threadId) && isAgentThreadBusy(runtimeSessions, activeTab.threadId as string)
@@ -344,14 +338,6 @@ export function BrowserPanel({
     if (addressFocused) return
     setAddressDraft(activeUrl)
   }, [activeUrl, addressFocused])
-
-  useEffect(() => {
-    const previous = lastZoomRef.current
-    lastZoomRef.current = { tabId: activeTabId, url: activeUrl, zoom: activeZoom }
-    if (previous.tabId !== activeTabId || previous.url !== activeUrl) return
-    if (Math.abs(previous.zoom - activeZoom) < 0.001) return
-    showScaleChange({ kind: 'zoom', factor: activeZoom })
-  }, [activeTabId, activeUrl, activeZoom])
 
   useEffect(() => {
     return () => {
@@ -615,7 +601,9 @@ export function BrowserPanel({
           return message.eventType === 'contextmenu'
         }
       }
-      const gesture = { ...message, type: 'preview:mouse-gesture' } as PreviewMouseGestureMessage
+      // 访客坐标随页面缩放缩小/放大，换算回宿主 CSS 像素后再算拖动增量。
+      const zoomFactor = state.browserPanelViewStates[tabId]?.zoomFactor ?? 1
+      const gesture = { ...message, type: 'preview:mouse-gesture', clientX: message.clientX * zoomFactor, clientY: message.clientY * zoomFactor } as PreviewMouseGestureMessage
       const step = stepBrowserPanelGuestDrag(guestDragRef.current, gesture, floatRectRef.current, readBrowserPanelViewport(), modeRef.current)
       guestDragRef.current = step.drag
       // 越过起拖阀值后把快照交给主进程接管：之后每条鼠标消息由主进程直接 setBounds，
@@ -1450,7 +1438,7 @@ export function BrowserPanel({
               <RotateCw className="h-3.5 w-3.5" />
             </button>
             <div className="browser-panel-address">
-              {loading && !zoomNoticeActive ? <Loader2 className="browser-panel-address-spinner h-3 w-3 animate-spin" aria-hidden="true" /> : null}
+              {loading ? <Loader2 className="browser-panel-address-spinner h-3 w-3 animate-spin" aria-hidden="true" /> : null}
               <input
                 type="text"
                 className="browser-panel-address-input"

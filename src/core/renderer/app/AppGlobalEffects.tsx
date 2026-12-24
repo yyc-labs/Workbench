@@ -696,7 +696,8 @@ function BrowserPanelGlobalListener() {
       .catch(() => undefined)
     const disposeGesture = window.electronAPI.onBrowserPanelGuestGesture(({ tabId, message }) => {
       if (consumeBrowserPanelGesture(tabId, message)) return
-      dispatchPreviewMouseGesture({ ...message, type: 'preview:mouse-gesture' } as PreviewMouseGestureMessage, getBrowserPanelGuestRect(tabId))
+      const zoomFactor = useAppStore.getState().browserPanelViewStates[tabId]?.zoomFactor ?? 1
+      dispatchPreviewMouseGesture({ ...message, type: 'preview:mouse-gesture' } as PreviewMouseGestureMessage, getBrowserPanelGuestRect(tabId), zoomFactor)
     })
     const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey }))
     // 顶层卡片窗开关：打开时收应用内面板让位，关闭时按原状态恢复。

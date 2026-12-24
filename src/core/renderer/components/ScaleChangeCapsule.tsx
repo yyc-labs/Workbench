@@ -67,8 +67,9 @@ export function ScaleChangeCapsule() {
   const isZoom = payload.kind === 'zoom'
   const label = payload.kind === 'zoom' ? `${t('common.scaleZoom')} ${Math.round(payload.factor * 100)}%` : [payload.editor != null ? `${t('common.scaleEditorFont')} ${payload.editor}px` : '', payload.preview != null ? `${t('common.scalePreviewFont')} ${payload.preview}px` : ''].filter(Boolean).join(' · ')
 
+  // 不挂 key：连续滚轮只更新胶囊里的文字，不重建节点、不重播入场动画。
   return createPortal(
-    <div key={notice.id} className="scale-change-capsule" role="status" aria-live="polite">
+    <div className="scale-change-capsule" role="status" aria-live="polite">
       {isZoom ? <ZoomIn className="scale-change-capsule-icon" aria-hidden="true" /> : <Type className="scale-change-capsule-icon" aria-hidden="true" />}
       <span>{label}</span>
     </div>,

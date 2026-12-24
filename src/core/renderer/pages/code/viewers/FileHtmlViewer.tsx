@@ -106,6 +106,7 @@ function HtmlPreviewGuest({
   relativePath,
   refreshKey,
   webviewRef,
+  zoomFactorRef,
   onGuestAttached,
   onNavigateStateChange,
   onDidNavigate,
@@ -117,6 +118,7 @@ function HtmlPreviewGuest({
   relativePath: string
   refreshKey: number
   webviewRef: MutableRefObject<PreviewWebviewElement | null>
+  zoomFactorRef: MutableRefObject<number>
   onGuestAttached: (webContentsId: number | null) => void
   onNavigateStateChange: (state: PreviewNavigateState) => void
   onDidNavigate: (url: string) => void
@@ -155,7 +157,7 @@ function HtmlPreviewGuest({
         return
       }
       if (messageEvent.channel !== 'preview:mouse-gesture') return
-      dispatchPreviewMouseGesture((messageEvent.args?.[0] as Parameters<typeof dispatchPreviewMouseGesture>[0]) ?? null, webview.getBoundingClientRect())
+      dispatchPreviewMouseGesture((messageEvent.args?.[0] as Parameters<typeof dispatchPreviewMouseGesture>[0]) ?? null, webview.getBoundingClientRect(), zoomFactorRef.current)
     }
 
     webviewRef.current = webview as PreviewWebviewElement
@@ -243,7 +245,7 @@ function HtmlPreviewGuest({
       webviewRef.current = null
       webview.remove()
     }
-  }, [onDidNavigate, onGuestAttached, onGuestReady, onNavigateStateChange, onStopped, onZoomStep, previewUrl, refreshKey, relativePath, webviewRef])
+  }, [onDidNavigate, onGuestAttached, onGuestReady, onNavigateStateChange, onStopped, onZoomStep, previewUrl, refreshKey, relativePath, webviewRef, zoomFactorRef])
 
   return <div ref={containerRef} className="code-file-viewer-html-guest" />
 }
@@ -542,6 +544,7 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
                 relativePath={relativePath}
                 refreshKey={refreshKey}
                 webviewRef={webviewRef}
+                zoomFactorRef={zoomFactorRef}
                 onGuestAttached={handleGuestAttached}
                 onNavigateStateChange={handleNavigateStateChange}
                 onDidNavigate={handleDidNavigate}

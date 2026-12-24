@@ -26,6 +26,7 @@ import { createBrowserAnnotationController } from './annotation-controller'
 import { buildBrowserPageContextMenuDismissScript, buildBrowserPageContextMenuShowScript } from './context-menu-script'
 import { clampRectToContent, isUsableRect, toViewBounds } from './geometry'
 import { GUEST_APP_REGION_NEUTRALIZE_CSS } from './guest-app-region'
+import { buildBrowserScaleCapsuleScript, resolveBrowserScaleCapsulePalette } from './scale-capsule-script'
 
 /**
  * 内置浏览器视图服务：全应用唯一的主人。
@@ -67,6 +68,8 @@ export interface BrowserPanelServiceOptions {
   approveDownload?: (input: DownloadApprovalInput) => Promise<boolean>
   /** 页内右键卡片的文案（主进程文案表，按当前语言取）。 */
   getContextMenuLabels?: () => { copy: string; paste: string }
+  /** 页内缩放胶囊的文案（主进程文案表，按当前语言取）。 */
+  getScaleCapsuleLabels?: () => { zoom: string }
 }
 
 interface ManagedTab {
@@ -488,6 +491,14 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     setWebContentsZoom(tab, zoomForUrl(url))
   }
 
+  /** WebContentsView 上的缩放胶囊：原生视图盖在宿主 DOM 之上，只能注入到访客页内显示。 */
+  function runScaleCapsuleScript(tab: ManagedTab, text: string): void {
+    const wc = tab.view?.webContents
+    if (!wc || wc.isDestroyed()) return
+    const palette = resolveBrowserScaleCapsulePalette(nativeTheme.shouldUseDarkColors)
+    void wc.executeJavaScript(buildBrowserScaleCapsuleScript(palette, text), true).catch(() => undefined)
+  }
+
   /** 按站点步进/复位缩放：同步内置浏览器同站点标签并落盘，返回新 factor 供 HTML 预览 webview 复用。 */
   function stepZoomForUrl(url: string, direction: BrowserZoomDirection, fallbackCurrent?: number): number {
     const key = browserZoomKey(url)
@@ -498,12 +509,15 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     if (Math.abs(next - BROWSER_ZOOM_DEFAULT) < 0.001) zoomBySite.delete(key)
     else zoomBySite.set(key, next)
     scheduleZoomPersist()
+    const zoomLabel = options.getScaleCapsuleLabels?.().zoom ?? 'Zoom'
+    const capsuleText = `${zoomLabel} ${Math.round(next * 100)}%`
     for (const entry of tabs.values()) {
       const entryWc = entry.view?.webContents
       if (!entryWc || entryWc.isDestroyed()) continue
       if (browserZoomKey(entryWc.getURL() || entry.record.url) !== key) continue
       setWebContentsZoom(entry, next)
       emitState(entry, { zoomFactor: next })
+      runScaleCapsuleScript(entry, capsuleText)
     }
     return next
   }
@@ -745,6 +759,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       // 中和访客页自带的 app-region:drag（如 ChatGPT 登录态的 PWA 标题栏），
       // 否则那段会变成宿主窗口拖拽区：点击被吞、双击最大化。user-origin 不受页面 CSP 限制。
       void wc.insertCSS(GUEST_APP_REGION_NEUTRALIZE_CSS, { cssOrigin: 'user' }).catch(() => undefined)
+      // 导航后重新安装页内缩放胶囊（不显示内容），避免文档切换后浮层丢失。
+      runScaleCapsuleScript(tab, '')
       applyZoomForUrl(tab, wc.getURL())
     })
 

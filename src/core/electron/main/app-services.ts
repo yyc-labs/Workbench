@@ -237,6 +237,9 @@ export function createAppServices(options: AppServicesOptions) {
       copy: translateMain(options.getLocale(), 'browserPageMenu.copy'),
       paste: translateMain(options.getLocale(), 'browserPageMenu.paste'),
     }),
+    getScaleCapsuleLabels: () => ({
+      zoom: translateMain(options.getLocale(), 'scaleCapsule.zoom'),
+    }),
     getProjectPath: (projectId) => {
       if (!projectId) return null
       return options.loadConfig().projects.find((item) => projectIdFromPath(item.path) === projectId)?.path ?? null
