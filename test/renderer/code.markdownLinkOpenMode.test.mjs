@@ -42,6 +42,7 @@ test('默认打开方式为 workspace，非法值归一化为默认', () => {
   assert.equal(MARKDOWN_LINK_OPEN_MODE_DEFAULT, 'workspace')
   assert.equal(readMarkdownLinkOpenMode(), 'workspace')
   assert.equal(normalizeMarkdownLinkOpenMode('content-area'), 'content-area')
+  assert.equal(normalizeMarkdownLinkOpenMode('workspace-replace-last'), 'workspace-replace-last')
   assert.equal(normalizeMarkdownLinkOpenMode('unknown'), 'workspace')
   assert.equal(normalizeMarkdownLinkOpenMode(null), 'workspace')
 })
@@ -51,6 +52,10 @@ test('保存 content-area 后全局读取保持记忆，恢复默认时清理存
   assert.equal(saveMarkdownLinkOpenMode('content-area'), 'content-area')
   assert.equal(readMarkdownLinkOpenMode(), 'content-area')
   assert.equal(window.localStorage.getItem('app:markdown-link-open-mode'), 'content-area')
+
+  assert.equal(saveMarkdownLinkOpenMode('workspace-replace-last'), 'workspace-replace-last')
+  assert.equal(readMarkdownLinkOpenMode(), 'workspace-replace-last')
+  assert.equal(window.localStorage.getItem('app:markdown-link-open-mode'), 'workspace-replace-last')
 
   assert.equal(saveMarkdownLinkOpenMode('workspace'), 'workspace')
   assert.equal(readMarkdownLinkOpenMode(), 'workspace')

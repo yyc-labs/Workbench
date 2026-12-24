@@ -24,7 +24,7 @@ cache/
 !src/core/electron/main/agent-history/cache/
 !src/core/electron/main/agent-history/cache/*.ts
 .workbuddy/
-
+.yworkbench/
 # Runtime output and temporary verification files
 logs/
 .tmp-*/

@@ -122,6 +122,8 @@ type CodeWorkspaceEditorPaneProps = {
   onOpenFile?: (relativePath: string) => void
   /** md 预览链接右键「在工作区打开」（由 Code 页注入）。 */
   onOpenFileInWorkspace?: (relativePath: string, rootRelativeFallback: string | null, line?: number) => void
+  /** md 预览链接右键「替换工作区最后一个面板」（由 Code 页注入）。 */
+  onOpenFileInWorkspaceReplaceLast?: (relativePath: string, rootRelativeFallback: string | null, line?: number) => void
   /** md 预览链接右键「内容区切换文件」：在主编辑区切到实时文件。 */
   onOpenFileInContentArea?: (relativePath: string, rootRelativeFallback: string | null, line?: number) => void
   /** 当前打开的是转录 md 时的渲染模式；null 表示不是转录文件，不显示切换按钮。 */
@@ -197,6 +199,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   onOpenTranscriptContentReference,
   onOpenFile,
   onOpenFileInWorkspace,
+  onOpenFileInWorkspaceReplaceLast,
   onOpenFileInContentArea,
   transcriptRenderMode = null,
   onToggleTranscriptRenderMode,
@@ -494,7 +497,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
             )}
             <div ref={previewScrollRef} className="code-editor-pane code-editor-pane--preview code-markdown-preview-scroll-root" style={{ '--markdown-preview-side-gap': `${markdownPreviewSideGap}px` } as CSSProperties} onScroll={onPreviewScroll}>
               {/* 字号偏好按比例整体缩放预览内容（代码块、表格、图表一起放大）。 */}
-              <MarkdownLinkMenuProvider onOpenInWorkspace={onOpenFileInWorkspace} onOpenInContentArea={onOpenFileInContentArea}>
+              <MarkdownLinkMenuProvider onOpenInWorkspace={onOpenFileInWorkspace} onOpenInWorkspaceReplaceLast={onOpenFileInWorkspaceReplaceLast} onOpenInContentArea={onOpenFileInContentArea}>
                 <article className="code-markdown-content code-markdown-content--viewport-scroll code-markdown-content--performance" style={{ zoom: markdownPreviewZoom(markdownPreviewFontSize) }}>
                   <MarkdownFrontmatterMetaCard parsedMarkdownDoc={parsedMarkdownDoc} isMdcFile={isMdcFile} />
                   <MarkdownPreviewSurface components={markdownComponents} content={markdownPreviewContent} previewRootRef={previewRootRef} />

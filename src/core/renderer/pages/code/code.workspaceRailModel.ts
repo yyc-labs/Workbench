@@ -119,6 +119,31 @@ export function buildPanelFromPaths(paths: readonly string[], id: string): CodeW
   return { id, kind: 'folder', relativePaths: normalized }
 }
 
+/** 把最后一个面板替换为指定面板（复用 id 与布局位置，不新增面板）；无面板时返回 null。 */
+export function replaceLastPanel(state: CodeWorkspaceRailState, panel: CodeWorkspacePanel): CodeWorkspaceRailState | null {
+  const last = state.panels[state.panels.length - 1]
+  if (!last) return null
+  const nextPanel = { ...panel, id: last.id }
+  if (JSON.stringify(last) === JSON.stringify(nextPanel)) return state
+  return { ...state, panels: state.panels.map((item) => (item.id === last.id ? nextPanel : item)) }
+}
+
+/** 把最后一个面板替换为单文件面板（复用 id 与布局位置，不新增面板）。 */
+export function replaceLastPanelWithFile(state: CodeWorkspaceRailState, relativePath: string): CodeWorkspaceRailState | null {
+  const last = state.panels[state.panels.length - 1]
+  if (!last) return null
+  const nextPanel = buildPanelFromPaths([relativePath], last.id)
+  if (!nextPanel) return null
+  return replaceLastPanel(state, nextPanel)
+}
+
+/** 把最后一个面板替换为只读快照面板（转录引用复用）。 */
+export function replaceLastPanelWithSnapshot(state: CodeWorkspaceRailState, snapshot: { transcriptId: string; referenceId: string; relativePath: string }): CodeWorkspaceRailState | null {
+  const last = state.panels[state.panels.length - 1]
+  if (!last) return null
+  return replaceLastPanel(state, { id: last.id, kind: 'snapshot', ...snapshot })
+}
+
 export function getLayoutMinWidth(node: WorkspaceLayoutNode | null): number {
   if (!node) return 0
   if (node.type === 'panel') return CODE_WORKSPACE_MIN_PANEL_SIZE
@@ -349,6 +374,71 @@ export function clampSplitRatioForContainer(ratio: number, firstMin: number, sec
   const minRatio = firstMin / containerSize
   const maxRatio = 1 - secondMin / containerSize
   return clamp(ratio, Math.max(0.05, minRatio), Math.min(0.95, maxRatio))
+}
+
+export const WORKSPACE_SPLIT_DIVIDER_SIZE = 5
+
+export type WorkspaceLeafGeometry = { panelId: string; rect: DropRectLike }
+export type WorkspaceDividerGeometry = {
+  splitId: string
+  direction: WorkspaceSplitDirection
+  /** split 容器矩形：拖拽分隔条时按这个矩形算比例。 */
+  frame: DropRectLike
+  /** 分隔条相对 frame 的位置。 */
+  divider: DropRectLike
+  firstNode: WorkspaceLayoutNode
+  secondNode: WorkspaceLayoutNode
+}
+export type WorkspaceLayoutGeometry = {
+  leaves: WorkspaceLeafGeometry[]
+  dividers: WorkspaceDividerGeometry[]
+}
+
+/**
+ * 把 2D 布局树摊平成绝对定位矩形。渲染时每个面板都是稳定 key 的同级元素，
+ * 拆分/追加面板只改变位置和分隔条，不会把既有面板组件整棵卸载重建（避免编辑器刷新）。
+ */
+export function computeWorkspaceLayoutGeometry(node: WorkspaceLayoutNode | null, container: DropRectLike): WorkspaceLayoutGeometry {
+  const leaves: WorkspaceLeafGeometry[] = []
+  const dividers: WorkspaceDividerGeometry[] = []
+  const walk = (current: WorkspaceLayoutNode, rect: DropRectLike) => {
+    if (current.type === 'panel') {
+      leaves.push({ panelId: current.id, rect })
+      return
+    }
+    const horizontal = current.direction === 'horizontal'
+    const containerSize = Math.max(0, (horizontal ? rect.width : rect.height) - WORKSPACE_SPLIT_DIVIDER_SIZE)
+    const firstMin = horizontal ? getLayoutMinWidth(current.first) : getLayoutMinHeight(current.first)
+    const secondMin = horizontal ? getLayoutMinWidth(current.second) : getLayoutMinHeight(current.second)
+    const ratio = clampSplitRatioForContainer(current.ratio, firstMin, secondMin, containerSize)
+    const firstSize = containerSize * ratio
+    const secondSize = Math.max(0, containerSize - firstSize)
+    if (horizontal) {
+      walk(current.first, { left: rect.left, top: rect.top, width: firstSize, height: rect.height })
+      dividers.push({
+        splitId: current.id,
+        direction: current.direction,
+        frame: rect,
+        divider: { left: firstSize, top: 0, width: WORKSPACE_SPLIT_DIVIDER_SIZE, height: rect.height },
+        firstNode: current.first,
+        secondNode: current.second,
+      })
+      walk(current.second, { left: rect.left + firstSize + WORKSPACE_SPLIT_DIVIDER_SIZE, top: rect.top, width: secondSize, height: rect.height })
+    } else {
+      walk(current.first, { left: rect.left, top: rect.top, width: rect.width, height: firstSize })
+      dividers.push({
+        splitId: current.id,
+        direction: current.direction,
+        frame: rect,
+        divider: { left: 0, top: firstSize, width: rect.width, height: WORKSPACE_SPLIT_DIVIDER_SIZE },
+        firstNode: current.first,
+        secondNode: current.second,
+      })
+      walk(current.second, { left: rect.left, top: rect.top + firstSize + WORKSPACE_SPLIT_DIVIDER_SIZE, width: rect.width, height: secondSize })
+    }
+  }
+  if (node) walk(node, container)
+  return { leaves, dividers }
 }
 
 function normalizePanelEntry(raw: unknown): CodeWorkspacePanel | null {

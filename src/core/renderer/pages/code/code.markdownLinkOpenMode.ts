@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 
 /** md 预览项目链接的全局打开方式（跨项目、跨重启记忆，与右键菜单的模式切换共用）。 */
-export type MarkdownLinkOpenMode = 'workspace' | 'content-area'
+export type MarkdownLinkOpenMode = 'workspace' | 'workspace-replace-last' | 'content-area'
 
 export const MARKDOWN_LINK_OPEN_MODE_DEFAULT: MarkdownLinkOpenMode = 'workspace'
 const STORAGE_KEY = 'app:markdown-link-open-mode'
 const CHANGE_EVENT = 'app:markdown-link-open-mode-changed'
 
 export function normalizeMarkdownLinkOpenMode(value: unknown): MarkdownLinkOpenMode {
+  if (value === 'workspace-replace-last') return 'workspace-replace-last'
   return value === 'content-area' ? 'content-area' : MARKDOWN_LINK_OPEN_MODE_DEFAULT
 }
 

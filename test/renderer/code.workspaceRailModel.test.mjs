@@ -19,9 +19,12 @@ const {
   movePanelInLayout,
   normalizeWorkspaceRailState,
   removePanelFromLayout,
+  replaceLastPanelWithFile,
+  replaceLastPanelWithSnapshot,
   resolveWorkspaceDropZone,
   setLayoutSplitRatio,
   appendPanelAtRoot,
+  computeWorkspaceLayoutGeometry,
   buildSelectionScopedTreeNodes,
   normalizeWorkspaceEntryPath,
 } = model
@@ -370,4 +373,77 @@ test('buildSelectionScopedTreeNodes 保留未加载子树的祖先并在无选�
   assert.equal(result[0].hasChildren, true)
   assert.deepEqual(buildSelectionScopedTreeNodes(selectedTree(), []), [])
   assert.deepEqual(buildSelectionScopedTreeNodes(selectedTree(), ['   ']), [])
+})
+
+test('replaceLastPanelWithFile 复用最后一个面板 id 与布局位置，不新增面板', () => {
+  assert.equal(replaceLastPanelWithFile(createEmptyWorkspaceRailState(), 'README.md'), null)
+
+  const first = panel('a')
+  const second = panel('b')
+  const state = appendPanelAtRoot(createRootPanelState(createEmptyWorkspaceRailState(), first), second, 800, 600)
+  assert.ok(state)
+  const next = replaceLastPanelWithFile(state, 'docs/guide.md')
+  assert.ok(next)
+  assert.equal(next.panels.length, 2)
+  assert.deepEqual(next.panels[0], first)
+  assert.deepEqual(next.panels[1], { id: second.id, kind: 'file', relativePath: 'docs/guide.md' })
+  assert.equal(next.layout, state.layout)
+  assert.equal(replaceLastPanelWithFile(next, 'docs/guide.md'), next)
+})
+
+test('replaceLastPanelWithSnapshot 替换转录只读快照面板并复用最后一个面板 id', () => {
+  const state = appendPanelAtRoot(createRootPanelState(createEmptyWorkspaceRailState(), panel('a')), panel('b'), 800, 600)
+  assert.ok(state)
+  const snapshot = { transcriptId: 't1', referenceId: 'r1', relativePath: 'docs/readme.md' }
+  const next = replaceLastPanelWithSnapshot(state, snapshot)
+  assert.ok(next)
+  assert.equal(next.panels.length, 2)
+  assert.deepEqual(next.panels[0], panel('a'))
+  assert.deepEqual(next.panels[1], { id: 'b', kind: 'snapshot', ...snapshot })
+  assert.equal(next.layout, state.layout)
+  assert.equal(replaceLastPanelWithSnapshot(next, snapshot), next)
+})
+
+test('computeWorkspaceLayoutGeometry 摊平嵌套拆分为稳定面板矩形与分隔条', () => {
+  const container = { left: 0, top: 0, width: 500, height: 300 }
+  const single = { type: 'panel', id: 'a' }
+  const before = computeWorkspaceLayoutGeometry(single, container)
+  assert.deepEqual(before.leaves, [{ panelId: 'a', rect: container }])
+  assert.equal(before.dividers.length, 0)
+
+  // 追加面板后原布局作为 first 被新 split 包裹：原有面板矩形仍完整覆盖容器，避免重建时闪烁。
+  const appended = appendPanelAtRoot(createRootPanelState(createEmptyWorkspaceRailState(), panel('a')), panel('b'), 500, 300)
+  assert.ok(appended)
+  const after = computeWorkspaceLayoutGeometry(appended.layout, container)
+  assert.deepEqual(
+    after.leaves.map((leaf) => leaf.panelId),
+    ['a', 'b'],
+  )
+  assert.equal(after.dividers.length, 1)
+  const first = after.leaves[0].rect
+  const divider = after.dividers[0].divider
+  const second = after.leaves[1].rect
+  assert.equal(first.width + divider.width + second.width, 500)
+  assert.equal(first.height, 300)
+  assert.equal(divider.width, 5)
+  assert.equal(first.left, 0)
+  assert.equal(divider.left, first.width)
+  assert.equal(second.left, first.width + 5)
+
+  // 在 first 内再做纵向拆分，分隔条与叶子均落在正确象限。
+  const split = {
+    type: 'split',
+    id: 'split-nested',
+    direction: 'vertical',
+    first: { type: 'panel', id: 'a' },
+    second: { type: 'panel', id: 'c' },
+    ratio: 0.5,
+  }
+  const nested = computeWorkspaceLayoutGeometry(split, container)
+  assert.deepEqual(
+    nested.leaves.map((leaf) => leaf.panelId),
+    ['a', 'c'],
+  )
+  assert.equal(nested.leaves[0].rect.height + nested.dividers[0].divider.height + nested.leaves[1].rect.height, 300)
+  assert.equal(nested.dividers[0].divider.left, 0)
 })

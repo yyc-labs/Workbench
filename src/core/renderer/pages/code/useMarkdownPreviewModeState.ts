@@ -32,6 +32,8 @@ type UseMarkdownPreviewModeStateOptions = {
   onProjectFileLinkClick: (relativePath: string, rootRelativeFallback?: string | null, line?: number) => void
   /** 全局打开方式为「在工作区打开」时的目标（非转录渲染）；省略时回退到 onProjectFileLinkClick。 */
   onProjectFileLinkInWorkspace?: (relativePath: string, rootRelativeFallback?: string | null, line?: number) => void
+  /** 全局打开方式为「替换工作区最后一个面板」时的目标；省略时回退到 onProjectFileLinkInWorkspace。 */
+  onProjectFileLinkInWorkspaceReplaceLast?: (relativePath: string, rootRelativeFallback?: string | null, line?: number) => void
   /** 转录 md 代码引用点击：打开引用抽屉；省略时不走转录同源链路。 */
   onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
   themeMode: 'system' | 'light' | 'dark'
@@ -60,7 +62,7 @@ function sliceMarkdownLines(markdown: string, startLine: number, endLine: number
     .trim()
 }
 
-export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, isNarrowViewport, projectId, projectPath, onProjectFileLinkClick, onProjectFileLinkInWorkspace, onOpenTranscriptReference, themeMode }: UseMarkdownPreviewModeStateOptions) {
+export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, isNarrowViewport, projectId, projectPath, onProjectFileLinkClick, onProjectFileLinkInWorkspace, onProjectFileLinkInWorkspaceReplaceLast, onOpenTranscriptReference, themeMode }: UseMarkdownPreviewModeStateOptions) {
   const [markdownPreviewMode, setMarkdownPreviewMode] = useState<MarkdownPreviewMode>('preview')
   const [linkOpenMode] = useMarkdownLinkOpenMode()
   const effectiveTheme = useEffectiveTheme()
@@ -162,9 +164,13 @@ export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, i
   transcriptInternalLinkClickRef.current = transcriptInternalLinkClick
   const dispatchProjectLinkClickRef = useRef(onProjectFileLinkClick)
   dispatchProjectLinkClickRef.current = (relativePath, rootRelativeFallback, line) => {
-    if (linkOpenMode === 'workspace') {
+    if (linkOpenMode === 'workspace' || linkOpenMode === 'workspace-replace-last') {
       if (transcriptRendered) {
         transcriptProjectLinkClick(relativePath, rootRelativeFallback, line)
+        return
+      }
+      if (linkOpenMode === 'workspace-replace-last' && onProjectFileLinkInWorkspaceReplaceLast) {
+        onProjectFileLinkInWorkspaceReplaceLast(relativePath, rootRelativeFallback, line)
         return
       }
       if (onProjectFileLinkInWorkspace) {

@@ -1,11 +1,11 @@
-import { type ReactNode, type PointerEvent as ReactPointerEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, type PointerEvent as ReactPointerEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
 import { CodeWorkspaceDropOverlay } from './CodeWorkspaceDropOverlay'
 import { CodeWorkspacePanelItem } from './CodeWorkspacePanelItem'
 import { CodeWorkspaceSnapshotPanelItem } from './CodeWorkspaceSnapshotPanelItem'
 import { CodeWorkspaceTerminalPanelItem } from './CodeWorkspaceTerminalPanelItem'
 import { useWorkspacePanelPointerDrag, type WorkingSetDropSubZone } from './code.workspaceRailDrag'
-import { CODE_WORKSPACE_MIN_PANEL_SIZE, type CodeWorkspaceRailState, clampSplitRatioForContainer, getLayoutMinHeight, getLayoutMinWidth, type WorkspaceDropZone, type WorkspaceLayoutNode } from './code.workspaceRailModel'
+import { CODE_WORKSPACE_MIN_PANEL_SIZE, type CodeWorkspaceRailState, clampSplitRatioForContainer, computeWorkspaceLayoutGeometry, type DropRectLike, getLayoutMinHeight, getLayoutMinWidth, type WorkspaceDropZone, type WorkspaceLayoutNode } from './code.workspaceRailModel'
 import type { TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
 import type { EmbeddedTerminalTarget } from './useCodeTreePathActions'
 
@@ -34,6 +34,7 @@ type CodeWorkspaceRailProps = {
   onRevealFolder: (relativePath: string) => void
   onOpenInCodePage: (relativePath: string, line?: number) => void
   onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
+  onOpenFileInWorkspaceReplaceLast?: (relativePath: string, line?: number) => void
   onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
 }
 
@@ -42,10 +43,15 @@ type WorkspaceSplitDividerProps = {
   direction: 'horizontal' | 'vertical'
   firstNode: WorkspaceLayoutNode
   secondNode: WorkspaceLayoutNode
+  style?: CSSProperties
   onSetRatio: (splitId: string, ratio: number) => void
 }
 
-function WorkspaceSplitDivider({ splitId, direction, firstNode, secondNode, onSetRatio }: WorkspaceSplitDividerProps) {
+function rectStyle(rect: DropRectLike): CSSProperties {
+  return { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+}
+
+function WorkspaceSplitDivider({ splitId, direction, firstNode, secondNode, style, onSetRatio }: WorkspaceSplitDividerProps) {
   const cleanupRef = useRef<(() => void) | null>(null)
 
   useEffect(
@@ -100,7 +106,7 @@ function WorkspaceSplitDivider({ splitId, direction, firstNode, secondNode, onSe
     window.addEventListener('keydown', handleKey)
   }
 
-  return <div className={`code-workspace-split-divider is-${direction}`} aria-hidden="true" onPointerDown={handlePointerDown} />
+  return <div className={`code-workspace-split-divider is-${direction}`} style={style} aria-hidden="true" onPointerDown={handlePointerDown} />
 }
 
 export function CodeWorkspaceRail({
@@ -125,6 +131,7 @@ export function CodeWorkspaceRail({
   onRevealFolder,
   onOpenInCodePage,
   onOpenFileInWorkspace,
+  onOpenFileInWorkspaceReplaceLast,
   onOpenTranscriptReference,
 }: CodeWorkspaceRailProps) {
   const { t } = useI18n()
@@ -187,81 +194,85 @@ export function CodeWorkspaceRail({
     [getMaxWorkspaceWidth, layoutMinWidth, onSetWorkspaceWidth, state.workspaceWidth],
   )
 
-  const renderLayoutNode = (node: WorkspaceLayoutNode): ReactNode => {
-    if (node.type === 'panel') {
-      const panel = panelById.get(node.id)
-      if (!panel) return null
-      if (panel.kind === 'terminal') {
-        return (
-          <div key={panel.id} className="code-workspace-leaf">
-            <CodeWorkspaceTerminalPanelItem panel={panel} projectId={projectId} projectPath={projectPath} isDragging={pointerDrag.draggingPanelId === panel.id} onStartDrag={pointerDrag.startPanelDrag} onClose={onRemovePanel} onSetProcessKey={handleSetTerminalProcessKey} occupiedKeys={occupiedTerminalKeys} />
-          </div>
-        )
-      }
-      if (panel.kind === 'snapshot') {
-        return (
-          <div key={panel.id} className="code-workspace-leaf">
-            <CodeWorkspaceSnapshotPanelItem
-              panel={panel}
-              projectId={projectId}
-              projectPath={projectPath}
-              isDragging={pointerDrag.draggingPanelId === panel.id}
-              onStartDrag={pointerDrag.startPanelDrag}
-              onClose={onRemovePanel}
-              onRevealFolder={onRevealFolder}
-              onOpenInCodePage={onOpenInCodePage}
-              onOpenFileInWorkspace={onOpenFileInWorkspace}
-              onOpenTranscriptReference={onOpenTranscriptReference}
-            />
-          </div>
-        )
-      }
-      return (
-        <div key={panel.id} className="code-workspace-leaf">
-          <CodeWorkspacePanelItem
-            panel={panel}
-            projectId={projectId}
-            projectPath={projectPath}
-            displayLabelByPath={displayLabelByPath}
-            transcriptDirDisplayMode={transcriptDirDisplayMode}
-            onToggleTranscriptDirDisplayMode={onToggleTranscriptDirDisplayMode}
-            isDragging={pointerDrag.draggingPanelId === panel.id}
-            onStartDrag={pointerDrag.startPanelDrag}
-            onClose={onRemovePanel}
-            onRevealFolder={onRevealFolder}
-            onOpenInCodePage={onOpenInCodePage}
-            onOpenFileInWorkspace={onOpenFileInWorkspace}
-            onOpenTranscriptReference={onOpenTranscriptReference}
-            openEmbeddedTerminal={openEmbeddedTerminal}
-            revealLine={panelRevealLines?.[panel.id] ?? null}
-          />
-        </div>
-      )
+  const areaElementRef = useRef<HTMLDivElement | null>(null)
+  const setAreaRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      areaElementRef.current = node
+      ;(panelAreaRef as { current: HTMLDivElement | null }).current = node
+    },
+    [panelAreaRef],
+  )
+  const [areaSize, setAreaSize] = useState<{ width: number; height: number } | null>(null)
+  useLayoutEffect(() => {
+    const element = areaElementRef.current
+    if (!element) return
+    const sync = () => {
+      const width = element.clientWidth
+      const height = element.clientHeight
+      setAreaSize((prev) => (prev && Math.abs(prev.width - width) < 0.5 && Math.abs(prev.height - height) < 0.5 ? prev : { width, height }))
     }
-    const firstMinWidth = getLayoutMinWidth(node.first)
-    const firstMinHeight = getLayoutMinHeight(node.first)
-    const secondMinWidth = getLayoutMinWidth(node.second)
-    const secondMinHeight = getLayoutMinHeight(node.second)
+    sync()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', sync)
+      return () => window.removeEventListener('resize', sync)
+    }
+    const observer = new ResizeObserver(sync)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  const geometry = useMemo(() => (state.layout && areaSize ? computeWorkspaceLayoutGeometry(state.layout, { left: 0, top: 0, width: areaSize.width, height: areaSize.height }) : null), [state.layout, areaSize])
+
+  const renderPanelContent = (panel: NonNullable<ReturnType<typeof panelById.get>>): ReactNode => {
+    if (panel.kind === 'terminal') {
+      return <CodeWorkspaceTerminalPanelItem panel={panel} projectId={projectId} projectPath={projectPath} isDragging={pointerDrag.draggingPanelId === panel.id} onStartDrag={pointerDrag.startPanelDrag} onClose={onRemovePanel} onSetProcessKey={handleSetTerminalProcessKey} occupiedKeys={occupiedTerminalKeys} />
+    }
+    if (panel.kind === 'snapshot') {
+      return <CodeWorkspaceSnapshotPanelItem panel={panel} projectId={projectId} projectPath={projectPath} isDragging={pointerDrag.draggingPanelId === panel.id} onStartDrag={pointerDrag.startPanelDrag} onClose={onRemovePanel} onOpenInCodePage={onOpenInCodePage} />
+    }
     return (
-      <div key={node.id} className={`code-workspace-split is-${node.direction}`}>
-        <div className="code-workspace-split-child" style={{ flex: `${node.ratio} 1 0%`, minWidth: firstMinWidth, minHeight: firstMinHeight }}>
-          {renderLayoutNode(node.first)}
-        </div>
-        <WorkspaceSplitDivider splitId={node.id} direction={node.direction} firstNode={node.first} secondNode={node.second} onSetRatio={onSetSplitRatio} />
-        <div className="code-workspace-split-child" style={{ flex: `${1 - node.ratio} 1 0%`, minWidth: secondMinWidth, minHeight: secondMinHeight }}>
-          {renderLayoutNode(node.second)}
-        </div>
-      </div>
+      <CodeWorkspacePanelItem
+        panel={panel}
+        projectId={projectId}
+        projectPath={projectPath}
+        displayLabelByPath={displayLabelByPath}
+        transcriptDirDisplayMode={transcriptDirDisplayMode}
+        onToggleTranscriptDirDisplayMode={onToggleTranscriptDirDisplayMode}
+        isDragging={pointerDrag.draggingPanelId === panel.id}
+        onStartDrag={pointerDrag.startPanelDrag}
+        onClose={onRemovePanel}
+        onRevealFolder={onRevealFolder}
+        onOpenInCodePage={onOpenInCodePage}
+        onOpenFileInWorkspace={onOpenFileInWorkspace}
+        onOpenFileInWorkspaceReplaceLast={onOpenFileInWorkspaceReplaceLast}
+        onOpenTranscriptReference={onOpenTranscriptReference}
+        openEmbeddedTerminal={openEmbeddedTerminal}
+        revealLine={panelRevealLines?.[panel.id] ?? null}
+      />
     )
   }
 
   return (
     <section className={`code-workspace-rail code-workspace-rail--${variant}${isResizingWidth ? ' is-resizing' : ''}`}>
       {variant === 'dock' ? <div className="code-workspace-rail-resize" aria-hidden="true" onPointerDown={handleStartWidthResize} onDoubleClick={onToggleCollapse} /> : null}
-      <div ref={panelAreaRef} className="code-workspace-rail-body">
-        {state.layout ? (
-          renderLayoutNode(state.layout)
-        ) : (
+      <div ref={setAreaRef} className="code-workspace-rail-body code-workspace-rail-body--geometry">
+        {geometry ? (
+          <>
+            {geometry.dividers.map((divider) => (
+              <div key={divider.splitId} className="code-workspace-split-frame" style={rectStyle(divider.frame)}>
+                <WorkspaceSplitDivider splitId={divider.splitId} direction={divider.direction} firstNode={divider.firstNode} secondNode={divider.secondNode} style={rectStyle(divider.divider)} onSetRatio={onSetSplitRatio} />
+              </div>
+            ))}
+            {geometry.leaves.map(({ panelId, rect }) => {
+              const panel = panelById.get(panelId)
+              if (!panel) return null
+              return (
+                <div key={panelId} className="code-workspace-leaf" style={rectStyle(rect)}>
+                  {renderPanelContent(panel)}
+                </div>
+              )
+            })}
+          </>
+        ) : state.layout ? null : (
           <div className="code-workspace-rail-empty">
             <p className="text-xs leading-relaxed text-[color:var(--color-muted-foreground)]">{t('codeWorkspace.workspaceEmptyHint')}</p>
           </div>

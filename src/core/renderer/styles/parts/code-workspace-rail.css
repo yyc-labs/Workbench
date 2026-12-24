@@ -36,6 +36,26 @@
   background: var(--color-card-solid);
 }
 
+/* 摊平后的几何布局：所有面板是稳定 key 的同级元素，拆分/追加不重建既有面板。 */
+.code-workspace-rail-body--geometry {
+  position: relative;
+  display: block;
+}
+
+.code-workspace-rail-body--geometry .code-workspace-leaf {
+  position: absolute;
+}
+
+.code-workspace-split-frame {
+  position: absolute;
+  pointer-events: none;
+}
+
+.code-workspace-split-frame .code-workspace-split-divider {
+  position: absolute;
+  pointer-events: auto;
+}
+
 .code-workspace-rail-empty {
   display: flex;
   flex: 1 1 auto;

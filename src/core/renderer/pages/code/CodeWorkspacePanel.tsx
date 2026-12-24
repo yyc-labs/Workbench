@@ -26,6 +26,7 @@ import { CodeWorkspaceRail } from './CodeWorkspaceRail'
 import { CodeWorkspaceSidebar } from './CodeWorkspaceSidebar'
 import { readContentSearchHistory, recordContentSearchHistory } from './code.contentSearchHistory'
 import { inferLanguageFromRelativePath, parentDirectory, pushRecentCodeFilePath, removeCodeFilePathFromDrawerState, toggleFavoriteCodeFilePath } from './code.helpers'
+import { readMarkdownLinkOpenMode } from './code.markdownLinkOpenMode'
 import { resolveMarkdownLinkTargetWithRootFallback } from './code.markdownLinkTarget'
 import { revealMarkdownPreviewSourceLine } from './code.markdownShared'
 import type { CodeWorkspaceNavigationState } from './code.navigation'
@@ -256,6 +257,7 @@ export function CodeWorkspacePanel({
     appendDroppedPathsAtRoot: appendWorkspacePathsAtRoot,
     mergeWorkspacePanelPaths,
     openFileInWorkspace: openWorkspaceFile,
+    replaceLastFileInWorkspace: replaceLastWorkspaceFile,
     openSnapshotInWorkspace,
     addTerminalPanel,
     setTerminalPanelProcessKey,
@@ -487,8 +489,8 @@ export function CodeWorkspacePanel({
       else handleTreeFilesDropOntoWorkingSet(paths)
     },
   })
-  const handleOpenMarkdownLinkInWorkspace = useCallback(
-    (relativePath: string, rootRelativeFallback: string | null, line?: number) => {
+  const openMarkdownLinkInWorkspace = useCallback(
+    (relativePath: string, rootRelativeFallback: string | null, line: number | undefined, placeFile: (targetPath: string) => boolean) => {
       const open = (targetPath: string) => {
         if (!hasWorkspacePanels) {
           const zone = getRailDropZone()
@@ -497,8 +499,7 @@ export function CodeWorkspacePanel({
             return
           }
         }
-        const opened = openWorkspaceFile(targetPath, line)
-        if (!opened) {
+        if (!placeFile(targetPath)) {
           toast.error(t('codeWorkspace.workspaceNotEnoughSpace'))
           return
         }
@@ -518,7 +519,12 @@ export function CodeWorkspacePanel({
         if (target.kind === 'file') open(target.relativePath)
       })
     },
-    [getRailDropZone, hasWorkspacePanels, isNarrowViewport, openWorkspaceFile, projectPath, setWorkspaceDrawerOpen, setWorkspaceRailWidth, t, workspaceRailState.workspaceWidth],
+    [getRailDropZone, hasWorkspacePanels, isNarrowViewport, projectPath, setWorkspaceDrawerOpen, setWorkspaceRailWidth, t, workspaceRailState.workspaceWidth],
+  )
+  const handleOpenMarkdownLinkInWorkspace = useCallback((relativePath: string, rootRelativeFallback: string | null, line?: number) => openMarkdownLinkInWorkspace(relativePath, rootRelativeFallback, line, (targetPath) => openWorkspaceFile(targetPath, line)), [openMarkdownLinkInWorkspace, openWorkspaceFile])
+  const handleOpenMarkdownLinkInWorkspaceReplaceLast = useCallback(
+    (relativePath: string, rootRelativeFallback: string | null, line?: number) => openMarkdownLinkInWorkspace(relativePath, rootRelativeFallback, line, (targetPath) => replaceLastWorkspaceFile(targetPath, line)),
+    [openMarkdownLinkInWorkspace, replaceLastWorkspaceFile],
   )
   const handleOpenWorkspacePanelLink = useCallback(
     (relativePath: string, line?: number) => {
@@ -526,7 +532,13 @@ export function CodeWorkspacePanel({
     },
     [handleOpenMarkdownLinkInWorkspace],
   )
-  /** 转录渲染模式下点击引用：在右栏工作区打开只读快照面板（不再打开实时文件/抽屉）。 */
+  const handleOpenWorkspacePanelLinkReplaceLast = useCallback(
+    (relativePath: string, line?: number) => {
+      handleOpenMarkdownLinkInWorkspaceReplaceLast(relativePath, null, line)
+    },
+    [handleOpenMarkdownLinkInWorkspaceReplaceLast],
+  )
+  /** 转录渲染模式下点击引用：在右栏工作区打开只读快照面板；「替换最后一个面板」模式下复用最后一个面板。 */
   const handleOpenTranscriptReferenceTarget = useCallback(
     (target: TranscriptContentDrawerTarget) => {
       if (target.view === 'reference' && target.relativePath) {
@@ -537,7 +549,7 @@ export function CodeWorkspacePanel({
             return
           }
         }
-        const opened = openSnapshotInWorkspace({ transcriptId: target.transcriptId, referenceId: target.referenceId, relativePath: target.relativePath })
+        const opened = openSnapshotInWorkspace({ transcriptId: target.transcriptId, referenceId: target.referenceId, relativePath: target.relativePath }, readMarkdownLinkOpenMode() === 'workspace-replace-last')
         if (!opened) {
           toast.error(t('codeWorkspace.workspaceNotEnoughSpace'))
           return
@@ -724,6 +736,7 @@ export function CodeWorkspacePanel({
     projectPath,
     onProjectFileLinkClick: handleMarkdownProjectFileLinkClick,
     onProjectFileLinkInWorkspace: (relativePath, rootRelativeFallback, line) => handleOpenMarkdownLinkInWorkspace(relativePath, rootRelativeFallback ?? null, line),
+    onProjectFileLinkInWorkspaceReplaceLast: (relativePath, rootRelativeFallback, line) => handleOpenMarkdownLinkInWorkspaceReplaceLast(relativePath, rootRelativeFallback ?? null, line),
     onOpenTranscriptReference: handleOpenTranscriptReferenceTarget,
     themeMode,
   })
@@ -1764,6 +1777,7 @@ export function CodeWorkspacePanel({
                 onOpenSmartEmptyFile={handleOpenSmartEmptyFile}
                 onOpenTranscriptContentReference={handleOpenTranscriptContentReference}
                 onOpenFileInWorkspace={transcriptRendered ? transcriptProjectLinkClick : handleOpenMarkdownLinkInWorkspace}
+                onOpenFileInWorkspaceReplaceLast={transcriptRendered ? transcriptProjectLinkClick : handleOpenMarkdownLinkInWorkspaceReplaceLast}
                 onOpenFileInContentArea={handleMarkdownProjectFileLinkClick}
                 transcriptRenderMode={transcriptRenderMode}
                 onToggleTranscriptRenderMode={toggleTranscriptRenderMode}
@@ -1814,6 +1828,7 @@ export function CodeWorkspacePanel({
                   onRevealFolder={handleRevealWorkspaceFile}
                   onOpenInCodePage={handleOpenWorkspaceFileInCodePage}
                   onOpenFileInWorkspace={handleOpenWorkspacePanelLink}
+                  onOpenFileInWorkspaceReplaceLast={handleOpenWorkspacePanelLinkReplaceLast}
                   onOpenTranscriptReference={handleOpenTranscriptReferenceTarget}
                 />
               ) : null}

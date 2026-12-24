@@ -1,9 +1,11 @@
-import { ArrowLeft, File as FileIcon, Folder, X } from 'lucide-react'
-import { type PointerEvent as ReactPointerEvent, useCallback, useRef, useState } from 'react'
+import { ArrowLeft, ChevronDown, File as FileIcon, Folder, X } from 'lucide-react'
+import { type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useMemo, useRef, useState } from 'react'
 import { FolderFilesPanel } from '../../components/project-files/FolderFilesPanel'
+import { ContextCascader, type ContextCascaderSection } from '../../components/ui/ContextCascader'
 import { Tooltip } from '../../components/ui/tooltip'
 import { useI18n } from '../../i18n'
 import { fileNameFromRelativePath } from '../../lib/projectPaths'
+import { writeProjectPathsToDataTransfer } from './code.treeDrag'
 import type { CodeWorkspacePanel } from './code.workspaceRailModel'
 import type { TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
 import type { EmbeddedTerminalTarget } from './useCodeTreePathActions'
@@ -25,6 +27,7 @@ type CodeWorkspacePanelItemProps = {
   onRevealFolder: (relativePath: string) => void
   onOpenInCodePage: (relativePath: string, line?: number) => void
   onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
+  onOpenFileInWorkspaceReplaceLast?: (relativePath: string, line?: number) => void
   onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
   openEmbeddedTerminal?: EmbeddedTerminalTarget
   revealLine?: { line: number; token: number } | null
@@ -47,6 +50,7 @@ export function CodeWorkspacePanelItem({
   onRevealFolder,
   onOpenInCodePage,
   onOpenFileInWorkspace,
+  onOpenFileInWorkspaceReplaceLast,
   onOpenTranscriptReference,
   openEmbeddedTerminal,
   revealLine = null,
@@ -76,21 +80,87 @@ export function CodeWorkspacePanelItem({
     setCurrentPath(nextPath)
   }, [])
 
+  // 历史只增不减：返回/回跳都不清除后续记录，只有关闭面板（组件卸载）时才清空。
+  // suppressHistoryRef 仅阻止把回跳目标重复压栈，避免 history 无限自循环。
   const handleBack = useCallback(async () => {
     if (history.length === 0) return
     const previous = history[history.length - 1]
     suppressHistoryRef.current = true
     const opened = await editorRef.current?.openFile(previous)
-    if (!opened) {
-      suppressHistoryRef.current = false
-      return
-    }
-    setHistory(history.slice(0, -1))
+    if (!opened) suppressHistoryRef.current = false
   }, [history])
 
+  /** 跳回历史栈中的某一项，历史保留不变。 */
+  const handleJumpToHistory = useCallback(
+    async (index: number) => {
+      const target = history[index]
+      if (!target) return
+      suppressHistoryRef.current = true
+      const opened = await editorRef.current?.openFile(target)
+      if (!opened) suppressHistoryRef.current = false
+    },
+    [history],
+  )
   const handleConfirmedClose = useCallback(() => {
     onClose(panel.id)
   }, [onClose, panel.id])
+  const handleRequestClose = useCallback(() => {
+    if (editorRef.current) editorRef.current.requestClose()
+    else handleConfirmedClose()
+  }, [handleConfirmedClose])
+
+  const [panelMenu, setPanelMenu] = useState<{ kind: 'history' | 'context'; x: number; y: number } | null>(null)
+  const handleOpenHistoryMenu = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    setPanelMenu({ kind: 'history', x: Math.max(8, rect.right - 240), y: rect.bottom + 6 })
+  }, [])
+  const handleHeaderContextMenu = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setPanelMenu({ kind: 'context', x: event.clientX, y: event.clientY })
+  }, [])
+  const closePanelMenu = useCallback(() => setPanelMenu(null), [])
+  const menuSections = useMemo<ContextCascaderSection[]>(() => {
+    if (!panelMenu) return []
+    if (panelMenu.kind === 'context') {
+      return [
+        {
+          id: 'panel-actions',
+          label: t('codeWorkspace.panelActionsTitle'),
+          items: [
+            {
+              id: 'close-panel',
+              label: t('codeWorkspace.closeWorkspacePanel'),
+              icon: <X className="h-3.5 w-3.5 shrink-0" />,
+              danger: true,
+              onSelect: handleRequestClose,
+            },
+          ],
+        },
+      ]
+    }
+    return [
+      {
+        id: 'panel-history',
+        label: t('codeWorkspace.panelHistoryTitle'),
+        items: history
+          .map((path, index) => ({ path, index }))
+          .reverse()
+          .map(({ path, index }) => ({
+            id: `history-${index}`,
+            label: displayLabelByPath?.get(path) ?? fileNameFromRelativePath(path),
+            description: path,
+            icon: <FileIcon path={path} className="h-3.5 w-3.5 shrink-0" />,
+            draggable: true,
+            onDragStart: (event) => {
+              if (writeProjectPathsToDataTransfer(event.dataTransfer, [path]) === 0) event.preventDefault()
+            },
+            onDragEnd: closePanelMenu,
+            onSelect: () => void handleJumpToHistory(index),
+          })),
+      },
+    ]
+  }, [closePanelMenu, displayLabelByPath, handleJumpToHistory, handleRequestClose, history, panelMenu, t])
 
   const displayTitle =
     panel.kind === 'file' ? (displayLabelByPath?.get(currentPath) ?? fileNameFromRelativePath(currentPath)) : panel.relativePaths.length === 1 ? fileNameFromRelativePath(stripTrailingSlash(panel.relativePaths[0])) : t('codeWorkspace.workspaceMultiSelectionTitle', { count: panel.relativePaths.length })
@@ -98,7 +168,7 @@ export function CodeWorkspacePanelItem({
 
   return (
     <div className={`code-workspace-panel-item${isDragging ? ' is-dragging' : ''}`} data-workspace-panel-id={panel.id} data-workspace-panel-kind={panel.kind}>
-      <header className="code-workspace-panel-header">
+      <header className="code-workspace-panel-header" onContextMenu={handleHeaderContextMenu}>
         {panel.kind === 'file' && history.length > 0 ? (
           <Tooltip content={t('localAgent.rail.back')} delayMs={80}>
             <button type="button" aria-label={t('localAgent.rail.back')} className="code-workspace-panel-icon-btn" onClick={() => void handleBack()}>
@@ -111,20 +181,20 @@ export function CodeWorkspacePanelItem({
           <span className="min-w-0 truncate">{displayTitle}</span>
           {panel.kind === 'file' && <WorkspaceFileSaveIndicator isDirty={saveState.isDirty} saveStatus={saveState.saveStatus} />}
         </div>
+        {panel.kind === 'file' && history.length > 0 ? (
+          <Tooltip content={t('codeWorkspace.panelHistoryButton')} delayMs={80}>
+            <button type="button" aria-label={t('codeWorkspace.panelHistoryButton')} className="code-workspace-panel-icon-btn" onClick={handleOpenHistoryMenu}>
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        ) : null}
         <Tooltip content={t('codeWorkspace.closeWorkspacePanel')} delayMs={80}>
-          <button
-            type="button"
-            aria-label={t('codeWorkspace.closeWorkspacePanel')}
-            className="code-workspace-panel-icon-btn"
-            onClick={() => {
-              if (editorRef.current) editorRef.current.requestClose()
-              else handleConfirmedClose()
-            }}
-          >
+          <button type="button" aria-label={t('codeWorkspace.closeWorkspacePanel')} className="code-workspace-panel-icon-btn" onClick={handleRequestClose}>
             <X className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
       </header>
+      {panelMenu ? <ContextCascader x={panelMenu.x} y={panelMenu.y} sections={menuSections} layout="grouped" onClose={closePanelMenu} /> : null}
 
       <div className="code-workspace-panel-content">
         {panel.kind === 'file' ? (
@@ -139,6 +209,7 @@ export function CodeWorkspacePanelItem({
             onConfirmedClose={handleConfirmedClose}
             onSaveStateChange={handleSaveStateChange}
             onOpenFileInWorkspace={onOpenFileInWorkspace}
+            onOpenFileInWorkspaceReplaceLast={onOpenFileInWorkspaceReplaceLast}
             onOpenInContentArea={onOpenInCodePage}
             onOpenTranscriptReference={onOpenTranscriptReference}
           />

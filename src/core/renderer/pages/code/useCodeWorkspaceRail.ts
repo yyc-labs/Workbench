@@ -1,6 +1,20 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { CODE_WORKSPACE_RAIL_PERSIST_DEBOUNCE_MS, readCodeWorkspaceRailState, writeCodeWorkspaceRailState } from './code.workspaceRail.storage'
-import { appendPanelAtRoot, buildPanelFromPaths, type CodeWorkspacePanel, type CodeWorkspaceRailState, createRootPanelState, insertPanelIntoLayout, mergePathsIntoPanel, movePanelInLayout, removePanelFromLayout, setLayoutSplitRatio, type WorkspaceDropZone } from './code.workspaceRailModel'
+import {
+  appendPanelAtRoot,
+  buildPanelFromPaths,
+  type CodeWorkspacePanel,
+  type CodeWorkspaceRailState,
+  createRootPanelState,
+  insertPanelIntoLayout,
+  mergePathsIntoPanel,
+  movePanelInLayout,
+  removePanelFromLayout,
+  replaceLastPanelWithFile,
+  replaceLastPanelWithSnapshot,
+  setLayoutSplitRatio,
+  type WorkspaceDropZone,
+} from './code.workspaceRailModel'
 
 type UseCodeWorkspaceRailOptions = {
   projectId: string
@@ -153,13 +167,33 @@ export function useCodeWorkspaceRail({ projectId, panelAreaRef }: UseCodeWorkspa
     [nextPanelId, placePanelAtRoot],
   )
 
-  /** 打开只读快照工作区面板：同一引用已打开则复用并展开，不重复建面板。 */
+  /** 用单文件替换最后一个工作区面板（复用 id 与布局位置）；无面板时新建第一个。 */
+  const replaceLastFileInWorkspace = useCallback(
+    (relativePath: string, line?: number): boolean => {
+      const prev = stateRef.current
+      if (!prev.layout || prev.panels.length === 0) return openFileInWorkspace(relativePath, line)
+      const next = replaceLastPanelWithFile(prev, relativePath)
+      if (!next) return false
+      commitExpanded(next)
+      markPanelRevealLine(next.panels[next.panels.length - 1].id, line)
+      return true
+    },
+    [commitExpanded, markPanelRevealLine, openFileInWorkspace],
+  )
+
+  /** 打开只读快照工作区面板：同一引用已打开则复用并展开；replaceLast 时替换最后一个面板而不新增。 */
   const openSnapshotInWorkspace = useCallback(
-    (snapshot: { transcriptId: string; referenceId: string; relativePath: string }, line?: number): boolean => {
+    (snapshot: { transcriptId: string; referenceId: string; relativePath: string }, replaceLast = false): boolean => {
       const existing = stateRef.current.panels.find((panel) => panel.kind === 'snapshot' && panel.transcriptId === snapshot.transcriptId && panel.referenceId === snapshot.referenceId)
       if (existing) {
         if (stateRef.current.collapsed) commitExpanded(stateRef.current)
-        markPanelRevealLine(existing.id, line)
+        return true
+      }
+      const prev = stateRef.current
+      if (replaceLast && prev.layout && prev.panels.length > 0) {
+        const next = replaceLastPanelWithSnapshot(prev, snapshot)
+        if (!next) return false
+        commitExpanded(next)
         return true
       }
       const panel: CodeWorkspacePanel = {
@@ -169,9 +203,9 @@ export function useCodeWorkspaceRail({ projectId, panelAreaRef }: UseCodeWorkspa
         referenceId: snapshot.referenceId,
         relativePath: snapshot.relativePath,
       }
-      return placePanelAtRoot(panel, line)
+      return placePanelAtRoot(panel)
     },
-    [commitExpanded, markPanelRevealLine, nextPanelId, placePanelAtRoot],
+    [commitExpanded, nextPanelId, placePanelAtRoot],
   )
 
   /** 新增一个终端面板（绑定 processKey；null 为空终端面板），按根布局追加规则放入 rail。 */
@@ -269,6 +303,7 @@ export function useCodeWorkspaceRail({ projectId, panelAreaRef }: UseCodeWorkspa
     appendDroppedPathsAtRoot,
     mergeWorkspacePanelPaths,
     openFileInWorkspace,
+    replaceLastFileInWorkspace,
     openSnapshotInWorkspace,
     addTerminalPanel,
     setTerminalPanelProcessKey,

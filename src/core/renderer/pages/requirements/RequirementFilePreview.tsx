@@ -53,6 +53,8 @@ type RequirementFilePreviewProps = {
   onOpenFile?: (relativePath: string, line?: number) => void
   /** md 链接右键「在工作区打开」（仅代码页工作区面板注入；不传则不改右键行为）。 */
   onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
+  /** md 链接右键「替换工作区最后一个面板」。 */
+  onOpenFileInWorkspaceReplaceLast?: (relativePath: string, line?: number) => void
   /** md 链接右键「内容区切换文件」。 */
   onOpenInContentArea?: (relativePath: string, rootRelativeFallback: string | null, line?: number) => void
   /** 只读快照内容：直接提供文本时跳过磁盘读取，其余查看逻辑与普通文件预览一致（工作区快照面板使用）。 */
@@ -68,7 +70,23 @@ type RequirementFilePreviewProps = {
  * 项目文件只读预览：与代码页共用同一套查看器（文本 Monaco、Markdown 预览/源码、图片、CSV、PDF、
  * DOCX、HTML、音视频、排除条目、场景），每种类型自带自己的工具栏按钮。
  */
-export function RequirementFilePreview({ projectId, projectPath, relativePath, excludedNodeKind = null, revealLine = null, onRevealFolder, onOpenInCodePage, onOpenFile, onOpenFileInWorkspace, onOpenInContentArea, onOpenTranscriptReference, contentOverride = null, previewFont = null, t }: RequirementFilePreviewProps) {
+export function RequirementFilePreview({
+  projectId,
+  projectPath,
+  relativePath,
+  excludedNodeKind = null,
+  revealLine = null,
+  onRevealFolder,
+  onOpenInCodePage,
+  onOpenFile,
+  onOpenFileInWorkspace,
+  onOpenFileInWorkspaceReplaceLast,
+  onOpenInContentArea,
+  onOpenTranscriptReference,
+  contentOverride = null,
+  previewFont = null,
+  t,
+}: RequirementFilePreviewProps) {
   const effectiveTheme = useEffectiveTheme()
   const monacoTheme = effectiveTheme === 'dark' ? 'vs-dark' : 'vs'
   const [state, setState] = useState<PreviewState>('loading')
@@ -242,14 +260,15 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
     ) : null
   const markdownArticleStyle = previewFont ? ({ fontSize: `${previewFont.markdownSize}px`, '--code-markdown-pre-font-size': `${Math.max(9, previewFont.markdownSize - 2)}px` } as CSSProperties) : snapshotReadOnly ? ({ zoom: markdownPreviewZoom(mdFontSize) } as CSSProperties) : undefined
   const handleOpenWorkspaceLink = useCallback(
-    (linkPath: string, rootRelativeFallback: string | null, line?: number) => {
-      if (!onOpenFileInWorkspace) return
+    (linkPath: string, rootRelativeFallback: string | null, line?: number, replaceLast = false) => {
+      const open = replaceLast ? onOpenFileInWorkspaceReplaceLast : onOpenFileInWorkspace
+      if (!open) return
       void resolveMarkdownLinkTargetWithRootFallback(projectPath, linkPath, rootRelativeFallback).then((target) => {
         if (target.kind !== 'file') return
-        onOpenFileInWorkspace(target.relativePath, line)
+        open(target.relativePath, line)
       })
     },
-    [onOpenFileInWorkspace, projectPath],
+    [onOpenFileInWorkspace, onOpenFileInWorkspaceReplaceLast, projectPath],
   )
   const [linkOpenMode] = useMarkdownLinkOpenMode()
   const transcriptActive = transcriptMarkdown.active
@@ -263,9 +282,17 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
   transcriptInternalLinkClickRef.current = transcriptInternalLinkClick
   const dispatchProjectLinkClickRef = useRef<(linkPath: string, rootRelativeFallback?: string | null, line?: number) => void>(() => {})
   dispatchProjectLinkClickRef.current = (linkPath, rootRelativeFallback, line) => {
-    if (linkOpenMode === 'workspace') {
+    if (linkOpenMode === 'workspace' || linkOpenMode === 'workspace-replace-last') {
       if (transcriptRendered) {
         transcriptProjectLinkClick(linkPath, rootRelativeFallback, line)
+        return
+      }
+      if (linkOpenMode === 'workspace' && onOpenFileInWorkspace) {
+        handleOpenWorkspaceLink(linkPath, rootRelativeFallback ?? null, line)
+        return
+      }
+      if (linkOpenMode === 'workspace-replace-last' && onOpenFileInWorkspaceReplaceLast) {
+        handleOpenWorkspaceLink(linkPath, rootRelativeFallback ?? null, line, true)
         return
       }
       if (onOpenFileInWorkspace) {
@@ -413,7 +440,11 @@ export function RequirementFilePreview({ projectId, projectPath, relativePath, e
         ) : (
           <div className="min-h-0 flex-1" {...fontScopeProps('markdown')}>
             <div ref={previewScrollRef} className="requirements-markdown-body requirements-markdown-body--roomy h-full min-h-0 overflow-y-auto" onContextMenu={(event) => handleReferenceFontContextMenu(event, 'md')}>
-              <MarkdownLinkMenuProvider onOpenInWorkspace={onOpenFileInWorkspace ? handleOpenWorkspaceLink : undefined} onOpenInContentArea={onOpenInContentArea}>
+              <MarkdownLinkMenuProvider
+                onOpenInWorkspace={onOpenFileInWorkspace ? (relativePath, rootRelativeFallback, line) => handleOpenWorkspaceLink(relativePath, rootRelativeFallback, line) : undefined}
+                onOpenInWorkspaceReplaceLast={transcriptRendered ? transcriptProjectLinkClick : onOpenFileInWorkspaceReplaceLast ? (relativePath, rootRelativeFallback, line) => handleOpenWorkspaceLink(relativePath, rootRelativeFallback, line, true) : undefined}
+                onOpenInContentArea={onOpenInContentArea}
+              >
                 <article className="code-markdown-content" style={markdownArticleStyle}>
                   <MarkdownFrontmatterMetaCard parsedMarkdownDoc={parsedMarkdownDoc} isMdcFile={/\.mdc$/i.test(relativePath)} />
                   <MarkdownPreviewSurface content={transcriptRendered ? transcriptMarkdownContent : (parsedMarkdownDoc?.markdownBody ?? file.content)} components={markdownComponents} forceRenderAllBlocks previewRootRef={previewScrollRef} />

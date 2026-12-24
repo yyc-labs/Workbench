@@ -1,5 +1,5 @@
 import { AlertCircle, Code2, ExternalLink, Eye, GitCompareArrows, LoaderCircle, LocateFixed, RefreshCw, TriangleAlert, X } from 'lucide-react'
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CodeSnapshotContentResult } from '../../../shared/codeSnapshot/types'
 import type { TranscriptReference } from '../../../shared/types'
 import { FileIcon } from '../../components/FileIcon'
@@ -32,6 +32,8 @@ type TranscriptReferencePanelProps = {
   className?: string
   onClose: () => void
   onOpenInCodeWorkspace: (payload: { relativePath: string; lineNumber: number; column: number }) => Promise<void> | void
+  /** 工作区快照面板复用时绑定头部拖拽把手。 */
+  onHeaderPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void
 }
 
 type PanelState = 'idle' | 'loading' | 'ready' | 'not-found' | 'error'
@@ -118,7 +120,7 @@ function ReferenceModeButton({ active, label, onClick, children }: ReferenceMode
  * 转录引用的「代码查看」面板：与转录正文并列的第三列，也可作为折叠轨浮层卡片内容。
  * 单行头部只放文件名/行号/快照来源与动作；md 引用默认渲染预览，可切回 Monaco 源码。
  */
-export function TranscriptReferencePanel({ projectId, projectPath, projectName, reference, variant = 'column', className, onClose, onOpenInCodeWorkspace }: TranscriptReferencePanelProps) {
+export function TranscriptReferencePanel({ projectId, projectPath, projectName, reference, variant = 'column', className, onClose, onOpenInCodeWorkspace, onHeaderPointerDown }: TranscriptReferencePanelProps) {
   const { t } = useI18n()
   const isCard = variant === 'card'
   const [status, setStatus] = useState<PanelState>(() => (reference ? 'loading' : 'idle'))
@@ -366,7 +368,9 @@ export function TranscriptReferencePanel({ projectId, projectPath, projectName, 
       <div className="flex shrink-0 flex-nowrap items-center gap-2 border-b border-[color:var(--color-border)] px-3.5 py-2">
         <FileIcon path={reference.relativePath} className="h-3.5 w-3.5 shrink-0" />
         <Tooltip content={filenameTooltip} side="bottom" align="start" className="min-w-0 shrink">
-          <span className="block truncate font-mono text-[13px] font-semibold text-[color:var(--color-foreground)]">{fileNameFromRelativePath(reference.relativePath)}</span>
+          <span className="block truncate font-mono text-[13px] font-semibold text-[color:var(--color-foreground)]" onPointerDown={onHeaderPointerDown}>
+            {fileNameFromRelativePath(reference.relativePath)}
+          </span>
         </Tooltip>
         <span className="shrink-0 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-background-sunken)] px-1.5 py-0.5 font-mono text-[10.5px] text-[color:var(--color-muted-foreground)]">{lineLabel}</span>
         <span
