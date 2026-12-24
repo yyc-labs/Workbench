@@ -14,13 +14,16 @@ export interface BrowserScaleCapsulePalette {
   shadow: string
 }
 
-function installBrowserScaleCapsule(config: { palette: BrowserScaleCapsulePalette; text?: string }): string {
+function installBrowserScaleCapsule(config: { palette: BrowserScaleCapsulePalette; text?: string; zoomFactor?: number }): string {
   const global = globalThis as unknown as {
     document?: Document
-    __wbScaleCapsuleOverlay?: { show: (text: string) => void; isConnected: () => boolean } | null
+    __wbScaleCapsuleOverlay?: { show: (text: string, zoomFactor?: number) => void; isConnected: () => boolean } | null
   }
   const doc = global.document
   if (!doc?.documentElement) return 'destroyed'
+
+  // 页面 zoom 会缩放整棵 DOM；给 host 设置反向 zoom 抵消，胶囊尺寸/顶距恒定。
+  const safeZoom = (zoomFactor?: number): number => (typeof zoomFactor === 'number' && Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1)
 
   let handle = global.__wbScaleCapsuleOverlay
   if (!handle?.isConnected()) {
@@ -28,6 +31,7 @@ function installBrowserScaleCapsule(config: { palette: BrowserScaleCapsulePalett
     host.setAttribute('data-wb-scale-capsule', 'true')
     // all: initial 必须写在最前，否则会把后面的定位与层级声明一并重置。
     host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;'
+    host.style.zoom = String(1 / safeZoom(config.zoomFactor))
     const shadow = host.attachShadow({ mode: 'open' })
     const { background, foreground, border, primary, shadow: shadowColor } = config.palette
     shadow.innerHTML = `<style>
@@ -78,7 +82,10 @@ function installBrowserScaleCapsule(config: { palette: BrowserScaleCapsulePalett
     }
     let timer: ReturnType<typeof setTimeout> | null = null
     handle = {
-      show(text: string) {
+      show(text: string, zoomFactor?: number) {
+        // 页面缩放变化时同步反向 zoom，保证胶囊不受页面缩放影响。
+        host.style.zoom = String(1 / safeZoom(zoomFactor))
+        if (!text) return
         // 只替换文字：连续缩放不重建节点、不重播入场动画。
         label.textContent = text
         if (timer !== null) clearTimeout(timer)
@@ -94,13 +101,13 @@ function installBrowserScaleCapsule(config: { palette: BrowserScaleCapsulePalett
     doc.documentElement.appendChild(host)
   }
 
-  if (config.text) handle.show(config.text)
+  handle.show(config.text ?? '', config.zoomFactor)
   return 'ready'
 }
 
 /** 返回一段可直接给 `webContents.executeJavaScript` 执行的脚本。 */
-export function buildBrowserScaleCapsuleScript(palette: BrowserScaleCapsulePalette, text = ''): string {
-  return `(${installBrowserScaleCapsule.toString()})(${JSON.stringify({ palette, text })})`
+export function buildBrowserScaleCapsuleScript(palette: BrowserScaleCapsulePalette, text = '', zoomFactor = 1): string {
+  return `(${installBrowserScaleCapsule.toString()})(${JSON.stringify({ palette, text, zoomFactor })})`
 }
 
 /** 与 renderer 主题 token 保持一致（浅色 / 深色）。 */

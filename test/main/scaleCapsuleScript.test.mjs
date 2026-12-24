@@ -24,4 +24,11 @@ test('buildBrowserScaleCapsuleScript 产出可执行的安装脚本并带上文�
   assert.match(script, /inset: 18px 0 auto 0;\s*margin: 0 auto/)
   assert.match(script, /z-index:2147483647/)
   assert.match(script, /showPopover/)
+  assert.match(script, /"zoomFactor":1\}/)
+})
+
+test('buildBrowserScaleCapsuleScript 传入页面缩放时写入反向 zoom 补偿', () => {
+  const script = buildBrowserScaleCapsuleScript(resolveBrowserScaleCapsulePalette(true), '缩放 125%', 1.25)
+  assert.match(script, /"zoomFactor":1\.25/)
+  assert.match(script, /host\.style\.zoom = String\(1 \/ safeZoom\(zoomFactor\)\)/)
 })
