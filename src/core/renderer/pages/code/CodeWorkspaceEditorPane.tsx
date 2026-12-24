@@ -13,8 +13,7 @@ import { ToolbarOverflowActions } from '../../components/ToolbarOverflowActions'
 import { useCtrlWheelFontSize } from '../../hooks/useCtrlWheelFontSize'
 import { useScrollableContentCapture } from '../../hooks/useScrollableContentCapture'
 import { useI18n } from '../../i18n'
-import { MARKDOWN_PREVIEW_FONT_SIZE_STEP, markdownPreviewZoom, normalizeMarkdownPreviewFontSize } from '../../lib/markdownPreviewFontSize'
-import { clampMonacoEditorFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
+import { markdownPreviewZoom } from '../../lib/markdownPreviewFontSize'
 import type { RunAction } from '../../lib/runActions/types'
 import { CodeMarkdownTocButton } from './CodeMarkdownTocButton'
 import { copyTextToClipboard } from './code.clipboard'
@@ -231,12 +230,11 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   // Ctrl+滚轮改字号：md 预览走预览字号偏好，Monaco 走编辑器字号偏好（split 两者同步）。
   useCtrlWheelFontSize(
     editorShellRef,
-    (direction) => {
-      const showPreview = isMarkdownFile && (effectiveMarkdownPreviewMode === 'preview' || effectiveMarkdownPreviewMode === 'split')
-      if (showPreview) setMarkdownPreviewFontSize(normalizeMarkdownPreviewFontSize(markdownPreviewFontSize + direction * MARKDOWN_PREVIEW_FONT_SIZE_STEP))
-      if (!isMarkdownFile || effectiveMarkdownPreviewMode !== 'preview') {
-        writeMonacoEditorFontSizePreference(clampMonacoEditorFontSize(readMonacoEditorFontSizePreference() + direction))
-      }
+    {
+      markdownPreview: isMarkdownFile && (effectiveMarkdownPreviewMode === 'preview' || effectiveMarkdownPreviewMode === 'split'),
+      monacoEditor: !isMarkdownFile || effectiveMarkdownPreviewMode !== 'preview',
+      markdownPreviewFontSize,
+      setMarkdownPreviewFontSize,
     },
     `${isMarkdownFile}:${effectiveMarkdownPreviewMode}`,
   )

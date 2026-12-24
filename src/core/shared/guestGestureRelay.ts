@@ -39,6 +39,15 @@ export interface GuestZoomRelayMessage {
 /** 宿主关心的应用内快捷键：浏览器面板 / 终端集合面板开合，以及面板全屏。 */
 const HOST_SHORTCUT_KEYS = new Set(['b', 'j', '`'])
 
+/** Ctrl/Cmd+滚轮（不含 Alt）是宿主与访客共用的字号/页面缩放手势。 */
+export function isCtrlWheelZoomEvent(event: WheelEvent): boolean {
+  return (event.ctrlKey || event.metaKey) && !event.altKey
+}
+
+export function ctrlWheelZoomDirection(event: WheelEvent): 'in' | 'out' {
+  return event.deltaY < 0 ? 'in' : 'out'
+}
+
 export interface GuestGestureRelay {
   sendMouse: (message: GuestMouseRelayMessage) => void
   sendShortcut: (message: GuestShortcutRelayMessage) => void
@@ -166,10 +175,10 @@ export function installGuestGestureRelay(relay: GuestGestureRelay): void {
     window.addEventListener(
       'wheel',
       (event) => {
-        if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+        if (!isCtrlWheelZoomEvent(event)) return
         event.preventDefault()
         event.stopPropagation()
-        sendZoom({ direction: event.deltaY < 0 ? 'in' : 'out' })
+        sendZoom({ direction: ctrlWheelZoomDirection(event) })
       },
       { passive: false, capture: true },
     )

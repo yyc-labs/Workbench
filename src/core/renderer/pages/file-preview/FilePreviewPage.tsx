@@ -18,8 +18,6 @@ import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useComponentGapFlush } from '../../hooks/useComponentGapFlush'
 import { useCtrlWheelFontSize } from '../../hooks/useCtrlWheelFontSize'
 import { useI18n } from '../../i18n'
-import { MARKDOWN_PREVIEW_FONT_SIZE_STEP, normalizeMarkdownPreviewFontSize } from '../../lib/markdownPreviewFontSize'
-import { clampMonacoEditorFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
 import { useAppStore } from '../../stores/appStore'
 import type { FilePreviewDisplayMode } from '../../stores/appStore.filePreviewSlice'
 import { copyTextToClipboard } from '../code/code.clipboard'
@@ -138,11 +136,11 @@ export function FilePreviewPage() {
   // Ctrl+滚轮改字号：md 预览走预览字号偏好，Monaco 走编辑器字号偏好（split 两者同步）。
   useCtrlWheelFontSize(
     contentAreaRef,
-    (direction) => {
-      const showPreview = active?.kind === 'markdown' && (mode === 'preview' || mode === 'split')
-      if (showPreview) setMarkdownPreviewFontSize(normalizeMarkdownPreviewFontSize(markdownPreviewFontSize + direction * MARKDOWN_PREVIEW_FONT_SIZE_STEP))
-      const hasMonaco = active?.kind === 'text' || active?.kind === 'csv' || active?.kind === 'html' || (active?.kind === 'markdown' && (mode === 'edit' || mode === 'source' || mode === 'split'))
-      if (hasMonaco) writeMonacoEditorFontSizePreference(clampMonacoEditorFontSize(readMonacoEditorFontSizePreference() + direction))
+    {
+      markdownPreview: active?.kind === 'markdown' && (mode === 'preview' || mode === 'split'),
+      monacoEditor: active?.kind === 'text' || active?.kind === 'csv' || active?.kind === 'html' || (active?.kind === 'markdown' && (mode === 'edit' || mode === 'source' || mode === 'split')),
+      markdownPreviewFontSize,
+      setMarkdownPreviewFontSize,
     },
     `${active?.kind ?? ''}:${mode}`,
   )
