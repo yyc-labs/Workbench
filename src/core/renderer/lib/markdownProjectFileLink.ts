@@ -228,9 +228,10 @@ export function parseProjectFileRefHref(href: string): { relativePath: string; l
  * 校验文本中的文件 token 是否真实存在于项目内（token → 项目相对引用目标）。
  * 转录页显示层预处理用；结果按 (projectPath, text) 缓存。
  */
-export function useVerifiedInlineFileLinks(projectPath: string, text: string): ReadonlyMap<string, MarkdownFileRefTarget> {
+export function useVerifiedInlineFileLinks(projectPath: string, text: string, options: InlineFileLinkOptions = {}): ReadonlyMap<string, MarkdownFileRefTarget> {
   const [resolved, setResolved] = useState<ReadonlyMap<string, MarkdownFileRefTarget>>(() => new Map())
-  const tokens = useMemo(() => extractInlineFileLinkTokens(text), [text])
+  const includeInlineCode = options.includeInlineCode === true
+  const tokens = useMemo(() => extractInlineFileLinkTokens(text, { includeInlineCode }), [text, includeInlineCode])
 
   useEffect(() => {
     if (!projectPath || tokens.length === 0) {

@@ -52,6 +52,8 @@ export type TranscriptReferenceClickTarget = {
   transcriptId: string
   referenceId: string
   transcriptTitle: string
+  /** 被引用文件的相对路径：工作区快照面板标题/图标用。 */
+  relativePath: string
   view: 'reference'
 }
 
@@ -71,7 +73,7 @@ export function resolveTranscriptReferenceClickTarget(input: { href: string; ses
   const references = input.session?.references ?? []
   const direct = references.find((item) => item.href === href || `${SPEC_SCHEME}${item.id}` === href) ?? (href.startsWith(SPEC_SCHEME) ? references.find((item) => item.id === href.slice(SPEC_SCHEME.length)) : undefined)
   if (direct) {
-    return { transcriptId: input.transcriptId, referenceId: direct.id, transcriptTitle, view: 'reference' }
+    return { transcriptId: input.transcriptId, referenceId: direct.id, transcriptTitle, relativePath: normalizeRelativePath(direct.relativePath), view: 'reference' }
   }
   if (!href.startsWith(INLINE_REF_SCHEME)) return null
   const suffix = href.slice(SPEC_SCHEME.length)
@@ -82,6 +84,7 @@ export function resolveTranscriptReferenceClickTarget(input: { href: string; ses
     transcriptId: input.transcriptId,
     referenceId: matched?.id ?? suffix,
     transcriptTitle,
+    relativePath: normalizeRelativePath(matched?.relativePath ?? parsed.relativePath),
     view: 'reference',
   }
 }

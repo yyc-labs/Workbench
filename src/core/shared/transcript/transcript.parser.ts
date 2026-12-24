@@ -615,17 +615,70 @@ function createMarkdownText(cleanedText: string, references: TranscriptReference
   return normalizeImplicitMarkdownBlocks(result)
 }
 
+type ReferenceCandidate = {
+  rawText: string
+  rawPath: string
+  label: string
+  lineNumber?: number
+  column?: number
+  startOffset: number
+  endOffset: number
+}
+
+const INLINE_CODE_SPAN_PATTERN = /`([^`\n]*)`/g
+
+function collectFencedRanges(text: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = []
+  let activeFence: { marker: string; length: number } | null = null
+  let fenceStartOffset = 0
+  let offset = 0
+  for (const line of text.split('\n')) {
+    const lineEnd = offset + line.length
+    const boundary = isMarkdownFenceBoundary(line, activeFence)
+    if (boundary) {
+      if (activeFence) {
+        ranges.push({ start: fenceStartOffset, end: lineEnd })
+        activeFence = null
+      } else {
+        activeFence = boundary
+        fenceStartOffset = offset
+      }
+    }
+    offset = lineEnd + 1
+  }
+  if (activeFence) ranges.push({ start: fenceStartOffset, end: text.length })
+  return ranges
+}
+
+function collectInlineCodeSpans(text: string, fencedRanges: ReadonlyArray<{ start: number; end: number }>): Array<{ start: number; end: number; content: string }> {
+  const spans: Array<{ start: number; end: number; content: string }> = []
+  for (const match of text.matchAll(INLINE_CODE_SPAN_PATTERN)) {
+    const start = match.index ?? 0
+    const end = start + match[0].length
+    if (fencedRanges.some((range) => start < range.end && end > range.start)) continue
+    spans.push({ start, end, content: match[1] ?? '' })
+  }
+  return spans
+}
+
+/**
+ * 行内代码里的引用：整段反引号内容恰好就是这个 token 时，把替换范围扩到整段反引号，
+ * 输出 `[token](href)` 时连反引号一起去掉（直接渲染成引用链接）；夹杂其他内容的
+ * 行内代码保持原样，不产生「代码段里嵌 Markdown 链接」的坏文本。
+ */
+function adoptInlineCodeCandidate(candidate: ReferenceCandidate, inlineCodeSpans: ReadonlyArray<{ start: number; end: number; content: string }>): ReferenceCandidate | null {
+  const span = inlineCodeSpans.find((item) => candidate.startOffset >= item.start && candidate.endOffset <= item.end)
+  if (!span) return candidate
+  const content = span.content.trim()
+  if (content !== candidate.rawText) return null
+  return { ...candidate, rawText: content, label: content, startOffset: span.start, endOffset: span.end }
+}
+
 function collectReferences(sessionId: string, cleanedText: string, projectPath: string, isProjectFilePath: (relativePath: string) => boolean): TranscriptReference[] {
   const lineStarts = buildLineStarts(cleanedText)
-  const candidates: Array<{
-    rawText: string
-    rawPath: string
-    label: string
-    lineNumber?: number
-    column?: number
-    startOffset: number
-    endOffset: number
-  }> = []
+  const fencedRanges = collectFencedRanges(cleanedText)
+  const inlineCodeSpans = collectInlineCodeSpans(cleanedText, fencedRanges)
+  const candidates: ReferenceCandidate[] = []
 
   const collectFromPattern = (pattern: RegExp, pathGroup: number) => {
     pattern.lastIndex = 0
@@ -732,44 +785,49 @@ function collectReferences(sessionId: string, cleanedText: string, projectPath: 
   const deduped: Array<Omit<TranscriptReference, 'refKey'>> = []
   const occupiedRanges: Array<{ start: number; end: number }> = []
 
-  for (const candidate of candidates.sort((a, b) => {
-    if (a.startOffset !== b.startOffset) {
-      return a.startOffset - b.startOffset
-    }
-    return b.endOffset - a.endOffset
-  })) {
-    if (occupiedRanges.some((range) => candidate.startOffset < range.end && candidate.endOffset > range.start)) {
+  const isInsideFence = (candidate: ReferenceCandidate) => fencedRanges.some((range) => candidate.startOffset < range.end && candidate.endOffset > range.start)
+  for (const candidate of candidates
+    .filter((item) => !isInsideFence(item))
+    .sort((a, b) => {
+      if (a.startOffset !== b.startOffset) {
+        return a.startOffset - b.startOffset
+      }
+      return b.endOffset - a.endOffset
+    })) {
+    const adopted = adoptInlineCodeCandidate(candidate, inlineCodeSpans)
+    if (!adopted) continue
+    if (occupiedRanges.some((range) => adopted.startOffset < range.end && adopted.endOffset > range.start)) {
       continue
     }
-    const resolvedRawPath = applyContextualRelativePathPrefix(cleanedText, lineStarts, candidate)
+    const resolvedRawPath = applyContextualRelativePathPrefix(cleanedText, lineStarts, adopted)
 
     let relativePath = resolveProjectRelativePath(projectPath, resolvedRawPath)
     if (!relativePath || !isProjectFilePath(relativePath)) {
-      relativePath = resolveProjectRelativePath(projectPath, candidate.rawPath)
+      relativePath = resolveProjectRelativePath(projectPath, adopted.rawPath)
     }
     if (!relativePath) continue
     if (!isProjectFilePath(relativePath)) continue
 
-    const startLine = findLineNumber(lineStarts, candidate.startOffset)
-    const endLine = findLineNumber(lineStarts, Math.max(candidate.startOffset, candidate.endOffset - 1))
+    const startLine = findLineNumber(lineStarts, adopted.startOffset)
+    const endLine = findLineNumber(lineStarts, Math.max(adopted.startOffset, adopted.endOffset - 1))
     const id = createReferenceId(sessionId, deduped.length)
     deduped.push({
       id,
       sessionId,
       relativePath,
-      lineNumber: candidate.lineNumber,
-      column: candidate.column,
-      label: candidate.label,
-      rawText: candidate.rawText,
+      lineNumber: adopted.lineNumber,
+      column: adopted.column,
+      label: adopted.label,
+      rawText: adopted.rawText,
       href: `transcript-ref://${id}`,
       messageRange: {
-        startOffset: candidate.startOffset,
-        endOffset: candidate.endOffset,
+        startOffset: adopted.startOffset,
+        endOffset: adopted.endOffset,
         startLine,
         endLine,
       },
     })
-    occupiedRanges.push({ start: candidate.startOffset, end: candidate.endOffset })
+    occupiedRanges.push({ start: adopted.startOffset, end: adopted.endOffset })
   }
 
   return withReferenceRefKeys(deduped)

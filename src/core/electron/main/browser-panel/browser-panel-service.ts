@@ -1,10 +1,23 @@
-import { existsSync, promises as fs } from 'node:fs'
+import { existsSync, promises as fs, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve as resolvePath, sep } from 'node:path'
 import { app, type BrowserWindow, nativeTheme, session, WebContentsView } from 'electron'
 import { BROWSER_DOWNLOAD_MAX_BYTES, BROWSER_DOWNLOAD_MAX_CONCURRENT, BROWSER_DOWNLOAD_RUN_BUDGET_BYTES, BROWSER_DOWNLOAD_THREAD_BUDGET_BYTES, type BrowserRuntimeViewport, DEFAULT_BROWSER_RUNTIME_VIEWPORT, normalizeBrowserRuntimeViewport } from '../../../shared/browserAgent/types'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import { type BrowserPanelGuestDragState, stepBrowserPanelGuestDrag } from '../../../shared/browserPanel/guestDrag'
-import type { BrowserPanelAgentActivityEvent, BrowserPanelDownloadEvent, BrowserPanelDownloadReason, BrowserPanelDownloadState, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabEvent, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewState } from '../../../shared/browserPanel/types'
+import type {
+  BrowserPanelAgentActivityEvent,
+  BrowserPanelDownloadEvent,
+  BrowserPanelDownloadReason,
+  BrowserPanelDownloadState,
+  BrowserPanelGuestRect,
+  BrowserPanelHost,
+  BrowserPanelTabEvent,
+  BrowserPanelTabMetaInput,
+  BrowserPanelTabRecord,
+  BrowserPanelViewState,
+  BrowserZoomDirection,
+} from '../../../shared/browserPanel/types'
+import { BROWSER_ZOOM_DEFAULT, browserZoomKey, clampBrowserZoom, stepBrowserZoom } from '../../../shared/browserPanel/zoom'
 import { APP_BROWSER_PARTITION } from '../../../shared/types'
 import type { BrowserRuntimeHost } from '../browser-runtime/host'
 import { presentationFitScale } from '../browser-runtime/viewport'
@@ -81,6 +94,8 @@ const VIEW_BORDER_RADIUS = 12
 const MAX_AGENT_TABS_PER_SCOPE = 20
 const DOWNLOAD_HISTORY_LIMIT = 30
 const DOWNLOAD_PROGRESS_INTERVAL_MS = 100
+const BROWSER_ZOOM_STORE_FILE = 'browser-zoom.json'
+const BROWSER_ZOOM_PERSIST_DELAY_MS = 200
 
 let agentTabSeq = 0
 let downloadSeq = 0
@@ -221,6 +236,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   const downloadItems = new Map<string, { item: Electron.DownloadItem; approved: boolean; paused: boolean }>()
   let disposed = false
   let sessionConfigured = false
+  /** 按站点（origin）记的页面缩放；主进程权威，卡片窗/面板/Agent 标签共用一份。 */
+  const zoomBySite = new Map<string, number>()
+  let zoomStoreLoaded = false
+  let zoomPersistTimer: ReturnType<typeof setTimeout> | null = null
 
   const background = (): string => (nativeTheme.shouldUseDarkColors ? '#09090b' : '#ffffff')
 
@@ -396,13 +415,124 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     }
   }
 
+  function zoomStorePath(): string {
+    return join(app.getPath('userData'), BROWSER_ZOOM_STORE_FILE)
+  }
+
+  function ensureZoomStoreLoaded(): void {
+    if (zoomStoreLoaded) return
+    zoomStoreLoaded = true
+    try {
+      const raw = JSON.parse(readFileSync(zoomStorePath(), 'utf8')) as unknown
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+      for (const [site, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) continue
+        if (Math.abs(value - BROWSER_ZOOM_DEFAULT) < 0.001) continue
+        zoomBySite.set(site, clampBrowserZoom(value))
+      }
+    } catch {
+      // 文件不存在或损坏：所有站点回到 100%。
+    }
+  }
+
+  function flushZoomStore(): void {
+    if (zoomPersistTimer) {
+      clearTimeout(zoomPersistTimer)
+      zoomPersistTimer = null
+    }
+    try {
+      ensureZoomStoreLoaded()
+      const file = zoomStorePath()
+      const temporary = `${file}.tmp`
+      writeFileSync(temporary, JSON.stringify(Object.fromEntries(zoomBySite), null, 2), 'utf8')
+      renameSync(temporary, file)
+    } catch {
+      // best-effort：写入失败不影响当前会话缩放。
+    }
+  }
+
+  function scheduleZoomPersist(): void {
+    if (zoomPersistTimer) clearTimeout(zoomPersistTimer)
+    zoomPersistTimer = setTimeout(() => {
+      zoomPersistTimer = null
+      flushZoomStore()
+    }, BROWSER_ZOOM_PERSIST_DELAY_MS)
+    zoomPersistTimer.unref?.()
+  }
+
+  function zoomForUrl(url: string): number {
+    ensureZoomStoreLoaded()
+    const key = browserZoomKey(url)
+    return (key ? zoomBySite.get(key) : undefined) ?? BROWSER_ZOOM_DEFAULT
+  }
+
+  function readWebContentsZoom(wc: Electron.WebContents): number {
+    try {
+      return wc.getZoomFactor()
+    } catch {
+      return BROWSER_ZOOM_DEFAULT
+    }
+  }
+
+  function setWebContentsZoom(tab: ManagedTab, factor: number): void {
+    const wc = tab.view?.webContents
+    if (!wc || wc.isDestroyed()) return
+    try {
+      if (Math.abs(readWebContentsZoom(wc) - factor) > 0.001) wc.setZoomFactor(factor)
+    } catch {
+      // 视图正在销毁：下一次导航事件会重新对齐。
+    }
+  }
+
+  function applyZoomForUrl(tab: ManagedTab, url: string): void {
+    setWebContentsZoom(tab, zoomForUrl(url))
+  }
+
+  /** 按站点步进/复位缩放：同步内置浏览器同站点标签并落盘，返回新 factor 供 HTML 预览 webview 复用。 */
+  function stepZoomForUrl(url: string, direction: BrowserZoomDirection, fallbackCurrent?: number): number {
+    const key = browserZoomKey(url)
+    if (!key) return BROWSER_ZOOM_DEFAULT
+    ensureZoomStoreLoaded()
+    const current = fallbackCurrent ?? zoomForUrl(url)
+    const next = direction === 'reset' ? BROWSER_ZOOM_DEFAULT : stepBrowserZoom(current, direction)
+    if (Math.abs(next - BROWSER_ZOOM_DEFAULT) < 0.001) zoomBySite.delete(key)
+    else zoomBySite.set(key, next)
+    scheduleZoomPersist()
+    for (const entry of tabs.values()) {
+      const entryWc = entry.view?.webContents
+      if (!entryWc || entryWc.isDestroyed()) continue
+      if (browserZoomKey(entryWc.getURL() || entry.record.url) !== key) continue
+      setWebContentsZoom(entry, next)
+      emitState(entry, { zoomFactor: next })
+    }
+    return next
+  }
+
+  /** 读取某个地址已记住的页面缩放，供 HTML 预览 webview 加载时套用。 */
+  function zoomFactorForUrl(url: string): number {
+    return zoomForUrl(url)
+  }
+
+  /** 用户 Ctrl/Cmd+滚轮或 Ctrl+0：只改当前标签所属站点，并同步该站点上已打开的所有标签。 */
+  function applyZoomStep(tabId: string, direction: BrowserZoomDirection): void {
+    const tab = tabs.get(tabId)
+    if (!tab?.view || tab.view.webContents.isDestroyed()) return
+    const wc = tab.view.webContents
+    const url = wc.getURL() || tab.record.url
+    if (!browserZoomKey(url)) return
+    stepZoomForUrl(url, direction, readWebContentsZoom(wc))
+  }
+
   function emitState(tab: ManagedTab, patch: Partial<BrowserPanelViewState> = {}): void {
     const record = tab.record
     const base: BrowserPanelViewState = { tabId: record.id, status: tab.status }
     if (record.url) base.url = record.url
     if (record.title) base.title = record.title
     const view = tab.view
-    if (view && !view.webContents.isDestroyed()) Object.assign(base, navState(view.webContents))
+    if (view && !view.webContents.isDestroyed()) {
+      Object.assign(base, navState(view.webContents))
+      base.zoomFactor = readWebContentsZoom(view.webContents)
+    }
     emit(IPC.BROWSER_PANEL_STATE, { ...base, ...patch } satisfies BrowserPanelViewState)
   }
 
@@ -615,6 +745,18 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       // 中和访客页自带的 app-region:drag（如 ChatGPT 登录态的 PWA 标题栏），
       // 否则那段会变成宿主窗口拖拽区：点击被吞、双击最大化。user-origin 不受页面 CSP 限制。
       void wc.insertCSS(GUEST_APP_REGION_NEUTRALIZE_CSS, { cssOrigin: 'user' }).catch(() => undefined)
+      applyZoomForUrl(tab, wc.getURL())
+    })
+
+    // 导航一开始就对目标站点套用记住的缩放：不等首帧，避免先按 100% 布局再跳一下。
+    wc.on('did-start-navigation', (details) => {
+      if (!details.isMainFrame || details.isSameDocument) return
+      applyZoomForUrl(tab, details.url)
+    })
+
+    // 原生 Ctrl/Cmd+滚轮缩放请求（覆盖主文档与跨域 iframe）。
+    wc.on('zoom-changed', (_event, zoomDirection) => {
+      applyZoomStep(id, zoomDirection === 'out' ? 'out' : 'in')
     })
 
     wc.setWindowOpenHandler(({ url }) => {
@@ -667,6 +809,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       contextMenuOpenTabs.delete(id)
       // 页面换了：标注浮层随旧文档一起销毁，标注模式必须同步结束。
       annotation.handleNavigated(id)
+      applyZoomForUrl(tab, url)
       emitState(tab)
       emitTabEvent({ type: 'tab-navigated', tabId: id, url, owner: tab.record.owner })
     })
@@ -677,6 +820,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     })
 
     wc.on('did-finish-load', () => {
+      applyZoomForUrl(tab, wc.getURL())
       emitTabEvent({ type: 'tab-navigated', tabId: id, url: wc.getURL(), owner: tab.record.owner })
     })
 
@@ -1163,6 +1307,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   function dispose(): void {
     if (disposed) return
     disposed = true
+    flushZoomStore()
     nativeTheme.removeListener('updated', onThemeUpdated)
     guestDrags.clear()
     eventListeners.clear()
@@ -1539,6 +1684,9 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     beginGuestDrag,
     endGuestDrag,
     stepGuestDrag,
+    applyZoomStep,
+    zoomFactorForUrl,
+    stepZoomForUrl,
     hideTab,
     hideForWindow,
     handleWindowClosing,

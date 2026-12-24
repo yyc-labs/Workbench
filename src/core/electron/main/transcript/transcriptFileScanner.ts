@@ -100,8 +100,6 @@ export async function scanProjectTranscriptFiles(projectId: string, projectPath:
       const title = parsed.title || FIRST_HEADING_PATTERN.exec(markdown)?.[1]?.trim() || slug
       const createdAt = existing?.createdAt || fileTimeMs
 
-      if (existing && existing.rawText === markdown && existing.title === title) continue
-
       const session = buildTranscriptSession(
         {
           projectId,
@@ -119,6 +117,8 @@ export async function scanProjectTranscriptFiles(projectId: string, projectPath:
           title,
         },
       )
+      // 解析规则升级后同一份源文本也会产出不同 markdownText：一并比对，让存量会话自动重建。
+      if (existing && existing.rawText === markdown && existing.title === title && existing.markdownText === session.markdownText) continue
 
       await repository.saveSession(session)
       try {

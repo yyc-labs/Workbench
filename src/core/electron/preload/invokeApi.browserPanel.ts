@@ -2,7 +2,7 @@ import { ipcRenderer } from 'electron'
 import type { BrowserPanelAnnotationLabels } from '../../shared/browserPanel/annotation'
 import type { BrowserPanelViewport } from '../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../shared/browserPanel/guestDrag'
-import type { BrowserPanelCardStateEvent, BrowserPanelDownloadEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord } from '../../shared/browserPanel/types'
+import type { BrowserPanelCardStateEvent, BrowserPanelDownloadEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserZoomDirection } from '../../shared/browserPanel/types'
 import { IPC } from '../main/ipc'
 
 export function createBrowserPanelInvokeApi() {
@@ -22,6 +22,8 @@ export function createBrowserPanelInvokeApi() {
       ipcRenderer.send(IPC.BROWSER_PANEL_GUEST_DRAG_END, { tabId })
     },
     closeBrowserPanelView: (tabId: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CLOSE, { tabId }) as Promise<boolean>,
+    /** HTML 预览 webview 复用内置浏览器按站点缩放：无 direction 时查询，带 direction 时步进并落盘。 */
+    browserPanelZoom: (url: string, direction?: BrowserZoomDirection) => ipcRenderer.invoke(IPC.BROWSER_PANEL_ZOOM, url, direction) as Promise<number>,
     openBrowserPanelCard: (options?: { pinned?: boolean; tabId?: string; chromeHeight?: number }) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_OPEN, options ?? {}) as Promise<boolean>,
     closeBrowserPanelCard: (options?: { restoreVisible?: boolean }) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_CLOSE, options ?? {}) as Promise<boolean>,
     getBrowserPanelCardState: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_STATE_QUERY) as Promise<BrowserPanelCardStateEvent>,

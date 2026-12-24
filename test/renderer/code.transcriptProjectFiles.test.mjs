@@ -62,7 +62,7 @@ test('resolveTranscriptReferenceClickTarget matches direct and inline references
     transcriptId: 'ts-file-auth',
     transcriptTitle: 'T',
   })
-  assert.deepEqual(direct, { transcriptId: 'ts-file-auth', referenceId: 'ts-file-auth-ref-0', transcriptTitle: 'T', view: 'reference' })
+  assert.deepEqual(direct, { transcriptId: 'ts-file-auth', referenceId: 'ts-file-auth-ref-0', transcriptTitle: 'T', relativePath: 'src/a.ts', view: 'reference' })
 
   const inlineMatched = resolveTranscriptReferenceClickTarget({
     href: `transcript-ref://inline/${encodeURIComponent('src/a.ts')}/12`,
@@ -70,7 +70,7 @@ test('resolveTranscriptReferenceClickTarget matches direct and inline references
     transcriptId: 'ts-file-auth',
     transcriptTitle: 'T',
   })
-  assert.deepEqual(inlineMatched, { transcriptId: 'ts-file-auth', referenceId: 'ts-file-auth-ref-0', transcriptTitle: 'T', view: 'reference' })
+  assert.deepEqual(inlineMatched, { transcriptId: 'ts-file-auth', referenceId: 'ts-file-auth-ref-0', transcriptTitle: 'T', relativePath: 'src/a.ts', view: 'reference' })
 
   const inlineFallback = resolveTranscriptReferenceClickTarget({
     href: `transcript-ref://inline/${encodeURIComponent('src/b.ts')}/7`,
@@ -79,6 +79,7 @@ test('resolveTranscriptReferenceClickTarget matches direct and inline references
     transcriptTitle: 'T',
   })
   assert.equal(inlineFallback.referenceId, `inline/${encodeURIComponent('src/b.ts')}/7`)
+  assert.equal(inlineFallback.relativePath, 'src/b.ts')
 })
 
 test('resolveTranscriptDrawerReference synthesizes inline reference with refKey', () => {

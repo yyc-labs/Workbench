@@ -895,6 +895,16 @@ export function createMarkdownComponents({
       const external = Boolean(link) && shouldOpenInSystemBrowser(link)
       const internalLabelText = internal ? anchorText : ''
       const internalDisplay = internal ? buildInternalTranscriptRefDisplay(link, internalLabelText) : null
+      const internalTarget = internal
+        ? (() => {
+            const parsedHref = parseProjectFileRefHref(link)
+            if (parsedHref) return { relativePath: parsedHref.relativePath, line: parsedHref.line ?? undefined }
+            const token = parseFileRefTextToken(anchorText)
+            return token ? { relativePath: token.path, line: token.line ?? undefined } : null
+          })()
+        : null
+      // 右键链接卡片目标：普通项目链接走 projectLink；转录引用胶囊回退到引用自身的 path:line。
+      const menuTarget = projectLink?.primary ? { relativePath: projectLink.primary, rootRelativeFallback: projectLink.rootRelativeFallback, line: linkRef?.line } : internalTarget ? { relativePath: internalTarget.relativePath, rootRelativeFallback: null, line: internalTarget.line } : null
       const isAnchorLink = link.startsWith('#')
       const isNetworkLink = /^https?:/i.test(link)
       // 全站 md 预览统一成转录引用同款胶囊卡片；锚点与「文字里只有图片」的链接保持原样。
@@ -967,15 +977,14 @@ export function createMarkdownComponents({
           onContextMenu={(event) => {
             props.onContextMenu?.(event)
             if (event.defaultPrevented) return
-            if (!projectLink?.primary || !linkMenu) return
+            if (!menuTarget?.relativePath || !linkMenu) return
             event.preventDefault()
-            event.stopPropagation()
             linkMenu.open({
               x: event.clientX,
               y: event.clientY,
-              relativePath: projectLink.primary,
-              rootRelativeFallback: projectLink.rootRelativeFallback,
-              line: linkRef?.line ?? undefined,
+              relativePath: menuTarget.relativePath,
+              rootRelativeFallback: menuTarget.rootRelativeFallback,
+              line: menuTarget.line ?? undefined,
             })
           }}
           onClick={(event) => {

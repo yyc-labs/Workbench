@@ -49,6 +49,8 @@ type WorkspaceFileEditorProps = {
   onSaveStateChange?: (state: WorkspaceFileSaveState) => void
   onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
   onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
+  /** md 链接右键「内容区切换文件」：在主代码编辑区打开实时文件。 */
+  onOpenInContentArea?: (relativePath: string, line?: number) => void
 }
 
 /**
@@ -57,7 +59,7 @@ type WorkspaceFileEditorProps = {
  * 主编辑区与多个面板即使打开同一文件也因 Monaco model namespace 隔离而互不串台。
  */
 export const WorkspaceFileEditor = forwardRef<WorkspaceFileEditorHandle, WorkspaceFileEditorProps>(function WorkspaceFileEditor(
-  { projectId, projectPath, instanceId, initialRelativePath, revealLine = null, onActiveFileChange, onConfirmedClose, onSaveStateChange, onOpenTranscriptReference, onOpenFileInWorkspace },
+  { projectId, projectPath, instanceId, initialRelativePath, revealLine = null, onActiveFileChange, onConfirmedClose, onSaveStateChange, onOpenTranscriptReference, onOpenFileInWorkspace, onOpenInContentArea },
   ref,
 ) {
   const { t } = useI18n()
@@ -105,6 +107,10 @@ export const WorkspaceFileEditor = forwardRef<WorkspaceFileEditorHandle, Workspa
     structuredPreview,
     structuredPreviewComponents,
     shouldHandleFindInPreview,
+    transcriptRenderMode,
+    toggleTranscriptRenderMode,
+    transcriptRendered,
+    transcriptProjectLinkClick,
   } = useMarkdownPreviewModeState({
     activeRelativePath,
     editorValue,
@@ -112,6 +118,7 @@ export const WorkspaceFileEditor = forwardRef<WorkspaceFileEditorHandle, Workspa
     projectId,
     projectPath,
     onProjectFileLinkClick: handleProjectFileLinkClick,
+    onProjectFileLinkInWorkspace: onOpenFileInWorkspace ? (relativePath, _rootRelativeFallback, line) => onOpenFileInWorkspace(relativePath, line) : undefined,
     onOpenTranscriptReference,
     themeMode: effectiveTheme,
   })
@@ -270,7 +277,10 @@ export const WorkspaceFileEditor = forwardRef<WorkspaceFileEditorHandle, Workspa
         onSetPreviewSearchQuery={setPreviewSearchQuery}
         onOpenSmartEmptyFile={NOOP}
         onOpenTranscriptContentReference={handleOpenTranscriptContentReference}
-        onOpenFileInWorkspace={handleOpenFileInWorkspace}
+        onOpenFileInWorkspace={transcriptRendered ? transcriptProjectLinkClick : handleOpenFileInWorkspace}
+        onOpenFileInContentArea={(relativePath, _rootRelativeFallback, line) => onOpenInContentArea?.(relativePath, line)}
+        transcriptRenderMode={transcriptRenderMode}
+        onToggleTranscriptRenderMode={toggleTranscriptRenderMode}
         onOpenFile={handleOpenFileInPane}
         onOpenFileAtLine={handleOpenFileAtLine}
         onRequestProjectContextMenu={NOOP}

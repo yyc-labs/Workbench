@@ -254,6 +254,11 @@ export function BrowserPanel({
   const groupTabs = useMemo(() => tabs.filter((tab) => browserPanelTabGroup(tab) === group), [tabs, group])
   const activeState = activeTab ? viewStates[activeTab.id] : undefined
   const activeUrl = activeState?.url ?? activeTab?.url ?? ''
+  const activeZoom = activeState?.zoomFactor ?? 1
+  // 缩放变化时工具栏短暂出百分比；切换标签/首次挂载/导航恢复站点缩放不闪。
+  const [zoomBadge, setZoomBadge] = useState<number | null>(null)
+  const zoomBadgeTimerRef = useRef<number | null>(null)
+  const lastZoomRef = useRef<{ tabId: string | null; url: string; zoom: number }>({ tabId: activeTabId, url: activeUrl, zoom: activeZoom })
   // 「AI 正在用的标签」：所属会话有进行中的运行（含排队/等待审批）。
   // 应用内面板/rail 不展示这种页面（展示会按面板尺寸挤变形），只给提示；独立卡片窗照常展示。
   const agentBusy = !detached && activeTab?.owner === 'agent' && Boolean(activeTab.threadId) && isAgentThreadBusy(runtimeSessions, activeTab.threadId as string)
@@ -340,7 +345,27 @@ export function BrowserPanel({
   }, [activeUrl, addressFocused])
 
   useEffect(() => {
+    const previous = lastZoomRef.current
+    lastZoomRef.current = { tabId: activeTabId, url: activeUrl, zoom: activeZoom }
+    if (previous.tabId !== activeTabId || previous.url !== activeUrl) {
+      setZoomBadge(null)
+      return
+    }
+    if (Math.abs(previous.zoom - activeZoom) < 0.001) return
+    setZoomBadge(activeZoom)
+    if (zoomBadgeTimerRef.current !== null) window.clearTimeout(zoomBadgeTimerRef.current)
+    zoomBadgeTimerRef.current = window.setTimeout(() => {
+      zoomBadgeTimerRef.current = null
+      setZoomBadge(null)
+    }, 1400)
+  }, [activeTabId, activeUrl, activeZoom])
+
+  useEffect(() => {
     return () => {
+      if (zoomBadgeTimerRef.current !== null) {
+        window.clearTimeout(zoomBadgeTimerRef.current)
+        zoomBadgeTimerRef.current = null
+      }
       if (dragRef.current) window.cancelAnimationFrame(dragRef.current.frameId)
       if (resizeRef.current) window.cancelAnimationFrame(resizeRef.current.frameId)
       if (dockResizeRef.current) window.cancelAnimationFrame(dockResizeRef.current.frameId)
@@ -1436,7 +1461,7 @@ export function BrowserPanel({
               <RotateCw className="h-3.5 w-3.5" />
             </button>
             <div className="browser-panel-address">
-              {loading ? <Loader2 className="browser-panel-address-spinner h-3 w-3 animate-spin" aria-hidden="true" /> : null}
+              {loading && zoomBadge === null ? <Loader2 className="browser-panel-address-spinner h-3 w-3 animate-spin" aria-hidden="true" /> : null}
               <input
                 type="text"
                 className="browser-panel-address-input"
@@ -1464,6 +1489,11 @@ export function BrowserPanel({
                   }
                 }}
               />
+              {zoomBadge !== null ? (
+                <span className="browser-panel-zoom-badge" role="status" aria-live="polite">
+                  {Math.round(zoomBadge * 100)}%
+                </span>
+              ) : null}
             </div>
             <BrowserPanelDownloads active={visible && !activeImmersive} />
           </div>

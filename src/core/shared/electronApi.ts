@@ -347,6 +347,8 @@ export interface BrowserPanelElectronApi {
   beginBrowserPanelGuestDrag: (input: { tabId: string; drag: import('./browserPanel/guestDrag').BrowserPanelGuestDragState; viewport: import('./browserPanel/geometry').BrowserPanelViewport; host: BrowserPanelHost }) => void
   endBrowserPanelGuestDrag: (tabId: string) => void
   closeBrowserPanelView: (tabId: string) => Promise<boolean>
+  /** HTML 预览 webview 复用内置浏览器按站点缩放：无 direction 时查询，带 direction 时步进并落盘。 */
+  browserPanelZoom: (url: string, direction?: import('./browserPanel/types').BrowserZoomDirection) => Promise<number>
   /**
    * 打开独立浏览器窗（与应用内面板共用同一批浏览器视图）。
    * 传 tabId + chromeHeight 时按该标签运行视口 1:1 定窗口大小（头部占 chromeHeight）。

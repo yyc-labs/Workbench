@@ -45,6 +45,8 @@ const TRANSCRIPT_REFERENCE_DEFAULT_WIDTH = 520
 const TRANSCRIPT_REFERENCE_CARD_WIDTH = 560
 // 浏览器面板停靠阈值与页面自身双栏布局一致（min-[1080px]）：更窄时放不下三列，面板退回悬浮。
 const BROWSER_PANEL_DOCK_VIEWPORT_QUERY = '(min-width: 1080px)'
+/** 反引号里整段就是一个路径的行内代码也转成内联引用（与 AI 对话正文同一套规则）。 */
+const INLINE_CODE_LINK_OPTIONS = { includeInlineCode: true }
 
 function filterPreferredShareHosts(hosts: TranscriptShareHost[]): TranscriptShareHost[] {
   const preferred = hosts.filter((item) => item.host.startsWith('192.'))
@@ -270,9 +272,10 @@ export function TranscriptPage() {
 
   const enableMarkdownSyntaxHighlight = useMemo(() => !shouldDisableMarkdownSyntaxHighlight(session?.markdownText ?? ''), [session?.markdownText])
   const displayMarkdownText = useMemo(() => normalizeTranscriptDisplayMarkdown(session?.markdownText ?? ''), [session?.markdownText])
-  const verifiedInlineFileLinks = useVerifiedInlineFileLinks(project?.path ?? '', displayMarkdownText)
+  const verifiedInlineFileLinks = useVerifiedInlineFileLinks(project?.path ?? '', displayMarkdownText, INLINE_CODE_LINK_OPTIONS)
   // 句中 `path:line` 纯文本（含摄取时被拍平的存量引用）转成可点内联引用；替换只发生在行内，行数不变，结构化切片仍对齐。
-  const previewMarkdownText = useMemo(() => inlineProjectFileLinkTokens(displayMarkdownText, verifiedInlineFileLinks), [displayMarkdownText, verifiedInlineFileLinks])
+  // 反引号里整段就是一个路径的也一并识别（与 AI 对话正文同一套 includeInlineCode 规则）。
+  const previewMarkdownText = useMemo(() => inlineProjectFileLinkTokens(displayMarkdownText, verifiedInlineFileLinks, INLINE_CODE_LINK_OPTIONS), [displayMarkdownText, verifiedInlineFileLinks])
   const isDirty = session ? editorValue !== session.rawText : false
   const saveButtonDisabled = !session || effectiveMode === 'preview' || !isDirty || isSavingTranscript
   const structuredPreviewMarkdown = structuredPreview?.markdown ?? ''

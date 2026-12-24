@@ -3,7 +3,8 @@ import { BrowserWindow, ipcMain, shell } from 'electron'
 import type { BrowserPanelAnnotationLabels } from '../../../shared/browserPanel/annotation'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../../shared/browserPanel/guestDrag'
-import type { BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelHost } from '../../../shared/browserPanel/types'
+import type { BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelGuestZoomMessage, BrowserPanelHost, BrowserZoomDirection } from '../../../shared/browserPanel/types'
+import { BROWSER_ZOOM_DEFAULT } from '../../../shared/browserPanel/zoom'
 import type { BrowserPanelService } from '../browser-panel/browser-panel-service'
 import { readPanelRect } from '../browser-panel/browser-panel-service'
 import { IPC } from '../ipc'
@@ -368,5 +369,21 @@ export function registerBrowserPanelIpcHandlers(deps: {
     const tabId = service.findTabIdByWebContents(event.sender.id)
     if (!tabId || !message || typeof message !== 'object') return
     broadcast(IPC.BROWSER_PANEL_GUEST_SHORTCUT, { tabId, message })
+  })
+
+  // 访客页 Ctrl/Cmd+0 复位缩放：只接受受管视图，由主进程改该站点缩放并落盘。
+  ipcMain.on(IPC.BROWSER_PANEL_GUEST_ZOOM, (event, message: BrowserPanelGuestZoomMessage) => {
+    const tabId = service.findTabIdByWebContents(event.sender.id)
+    if (!tabId || !message || typeof message !== 'object') return
+    if (message.direction !== 'in' && message.direction !== 'out' && message.direction !== 'reset') return
+    service.applyZoomStep(tabId, message.direction)
+  })
+
+  // HTML 预览 webview 与主进程共用同一份按站点缩放：无 direction 时只读，带 direction 时步进并落盘。
+  ipcMain.handle(IPC.BROWSER_PANEL_ZOOM, (_event, url: unknown, direction?: BrowserZoomDirection) => {
+    if (typeof url !== 'string' || !url) return BROWSER_ZOOM_DEFAULT
+    if (direction === undefined) return service.zoomFactorForUrl(url)
+    if (direction !== 'in' && direction !== 'out' && direction !== 'reset') return BROWSER_ZOOM_DEFAULT
+    return service.stepZoomForUrl(url, direction)
   })
 }

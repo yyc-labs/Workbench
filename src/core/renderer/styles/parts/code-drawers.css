@@ -173,7 +173,7 @@
   background-image: linear-gradient(100deg, transparent 32%, color-mix(in srgb, var(--color-primary) 24%, transparent) 50%, transparent 68%);
   background-repeat: no-repeat;
   background-size: 180% 100%;
-  animation: monaco-text-viewer-sweep 900ms ease-out 1;
+  animation: monaco-text-viewer-sweep 900ms ease-out 1 forwards;
 }
 
 [data-theme="dark"] .monaco-text-viewer-sweep-line {

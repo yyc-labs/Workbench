@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import type { TranscriptFileReference } from '../../../shared/types'
 import { MONO_FONT_STACK } from '../../lib/fonts'
 import { getMonacoOverflowWidgetsContainer, installMonacoFindWidgetHoverGuard, type MonacoThemeName, syncMonacoOverflowWidgetsTheme } from '../../lib/monacoEnvironment'
-import { monacoLineHeightForFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
+import { MONACO_EDITOR_FONT_SIZE_EVENT, monacoLineHeightForFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
 import { loadMonacoEditorModule } from '../../lib/monacoPreload'
 import type { RunAction } from '../../lib/runActions/types'
 import { ensureTextmateForLanguage, isTextmateLanguageInstalled, syncTextmateTheme } from '../../lib/textmate/textmate.monaco'
@@ -1042,6 +1042,13 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
     if (!editor) return
     editor.updateOptions({ fontSize, lineHeight: monacoLineHeightForFontSize(fontSize) })
   }, [fontSize])
+
+  // 同窗口其它区域（Ctrl+滚轮 / 右键菜单）改了字号偏好时同步热更新。
+  useEffect(() => {
+    const handleChange = () => setFontSize(readMonacoEditorFontSizePreference())
+    window.addEventListener(MONACO_EDITOR_FONT_SIZE_EVENT, handleChange)
+    return () => window.removeEventListener(MONACO_EDITOR_FONT_SIZE_EVENT, handleChange)
+  }, [])
 
   useEffect(() => {
     const monaco = monacoRef.current

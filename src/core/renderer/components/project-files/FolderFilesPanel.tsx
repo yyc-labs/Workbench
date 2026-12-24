@@ -59,7 +59,7 @@ type FolderFilesPanelProps = {
   onEditorSaveStateChange?: (state: WorkspaceFileSaveState) => void
   onPreviewContextMenuCapture?: (event: ReactMouseEvent<HTMLDivElement>) => void
   onRevealFolder: (relativePath: string) => void
-  onOpenInCodePage: (relativePath: string) => void
+  onOpenInCodePage: (relativePath: string, line?: number) => void
   onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
   onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
   /** 代码页工作区面板传入：右键「在内置终端中打开」/脚本运行落到页内终端面板（不传沿用全局浮层）。 */
@@ -561,6 +561,7 @@ export function FolderFilesPanel({
                 revealLine={revealLineRequest}
                 onSaveStateChange={handleEditorSaveStateChange}
                 onOpenFileInWorkspace={onOpenFileInWorkspace}
+                onOpenInContentArea={onOpenInCodePage}
                 onOpenTranscriptReference={onOpenTranscriptReference}
               />
             ) : (
@@ -576,6 +577,7 @@ export function FolderFilesPanel({
                 onOpenInCodePage={onOpenInCodePage}
                 onOpenFile={(relativePath, line) => openPreview(relativePath, null, line ?? null)}
                 onOpenFileInWorkspace={onOpenFileInWorkspace}
+                onOpenInContentArea={(relativePath, _rootRelativeFallback, line) => onOpenInCodePage(relativePath, line)}
                 onOpenTranscriptReference={onOpenTranscriptReference}
                 t={t}
               />

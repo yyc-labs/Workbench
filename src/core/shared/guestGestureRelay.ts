@@ -32,12 +32,20 @@ export interface GuestShortcutRelayMessage {
   altKey?: boolean
 }
 
+export interface GuestZoomRelayMessage {
+  direction: 'in' | 'out' | 'reset'
+}
+
 /** 宿主关心的应用内快捷键：浏览器面板 / 终端集合面板开合，以及面板全屏。 */
 const HOST_SHORTCUT_KEYS = new Set(['b', 'j', '`'])
 
 export interface GuestGestureRelay {
   sendMouse: (message: GuestMouseRelayMessage) => void
   sendShortcut: (message: GuestShortcutRelayMessage) => void
+  /** 页面缩放复位（Ctrl/Cmd+0）与可选缩放步进。 */
+  sendZoom?: (message: GuestZoomRelayMessage) => void
+  /** opt-in：webview 没有 webContents 的 zoom-changed 事件，需在访客页中继 Ctrl/Cmd+滚轮。 */
+  relayWheelZoom?: boolean
 }
 
 export function installGuestGestureRelay(relay: GuestGestureRelay): void {
@@ -139,4 +147,31 @@ export function installGuestGestureRelay(relay: GuestGestureRelay): void {
       altKey: event.altKey,
     })
   })
+
+  const sendZoom = relay.sendZoom
+  if (!sendZoom) return
+  // Ctrl/Cmd+0 复位页面缩放。
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (event.key !== '0' && event.code !== 'Digit0' && event.code !== 'Numpad0') return
+      event.preventDefault()
+      sendZoom({ direction: 'reset' })
+    },
+    true,
+  )
+  // 内置浏览器 WebContentsView 由主进程监听 zoom-changed；HTML 预览 webview 没有该事件，需在此中继滚轮。
+  if (relay.relayWheelZoom) {
+    window.addEventListener(
+      'wheel',
+      (event) => {
+        if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+        event.preventDefault()
+        event.stopPropagation()
+        sendZoom({ direction: event.deltaY < 0 ? 'in' : 'out' })
+      },
+      { passive: false, capture: true },
+    )
+  }
 }

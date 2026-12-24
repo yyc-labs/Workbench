@@ -2,6 +2,7 @@ import { type ReactNode, type PointerEvent as ReactPointerEvent, type RefObject,
 import { useI18n } from '../../i18n'
 import { CodeWorkspaceDropOverlay } from './CodeWorkspaceDropOverlay'
 import { CodeWorkspacePanelItem } from './CodeWorkspacePanelItem'
+import { CodeWorkspaceSnapshotPanelItem } from './CodeWorkspaceSnapshotPanelItem'
 import { CodeWorkspaceTerminalPanelItem } from './CodeWorkspaceTerminalPanelItem'
 import { useWorkspacePanelPointerDrag, type WorkingSetDropSubZone } from './code.workspaceRailDrag'
 import { CODE_WORKSPACE_MIN_PANEL_SIZE, type CodeWorkspaceRailState, clampSplitRatioForContainer, getLayoutMinHeight, getLayoutMinWidth, type WorkspaceDropZone, type WorkspaceLayoutNode } from './code.workspaceRailModel'
@@ -31,7 +32,7 @@ type CodeWorkspaceRailProps = {
   onToggleCollapse?: () => void
   getMaxWorkspaceWidth: (minWidth: number) => number
   onRevealFolder: (relativePath: string) => void
-  onOpenInCodePage: (relativePath: string) => void
+  onOpenInCodePage: (relativePath: string, line?: number) => void
   onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
   onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
 }
@@ -194,6 +195,24 @@ export function CodeWorkspaceRail({
         return (
           <div key={panel.id} className="code-workspace-leaf">
             <CodeWorkspaceTerminalPanelItem panel={panel} projectId={projectId} projectPath={projectPath} isDragging={pointerDrag.draggingPanelId === panel.id} onStartDrag={pointerDrag.startPanelDrag} onClose={onRemovePanel} onSetProcessKey={handleSetTerminalProcessKey} occupiedKeys={occupiedTerminalKeys} />
+          </div>
+        )
+      }
+      if (panel.kind === 'snapshot') {
+        return (
+          <div key={panel.id} className="code-workspace-leaf">
+            <CodeWorkspaceSnapshotPanelItem
+              panel={panel}
+              projectId={projectId}
+              projectPath={projectPath}
+              isDragging={pointerDrag.draggingPanelId === panel.id}
+              onStartDrag={pointerDrag.startPanelDrag}
+              onClose={onRemovePanel}
+              onRevealFolder={onRevealFolder}
+              onOpenInCodePage={onOpenInCodePage}
+              onOpenFileInWorkspace={onOpenFileInWorkspace}
+              onOpenTranscriptReference={onOpenTranscriptReference}
+            />
           </div>
         )
       }

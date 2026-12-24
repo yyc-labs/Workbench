@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { CODE_WORKSPACE_RAIL_PERSIST_DEBOUNCE_MS, readCodeWorkspaceRailState, writeCodeWorkspaceRailState } from './code.workspaceRail.storage'
-import { appendPanelAtRoot, buildPanelFromPaths, type CodeWorkspaceRailState, createRootPanelState, insertPanelIntoLayout, mergePathsIntoPanel, movePanelInLayout, removePanelFromLayout, setLayoutSplitRatio, type WorkspaceDropZone } from './code.workspaceRailModel'
+import { appendPanelAtRoot, buildPanelFromPaths, type CodeWorkspacePanel, type CodeWorkspaceRailState, createRootPanelState, insertPanelIntoLayout, mergePathsIntoPanel, movePanelInLayout, removePanelFromLayout, setLayoutSplitRatio, type WorkspaceDropZone } from './code.workspaceRailModel'
 
 type UseCodeWorkspaceRailOptions = {
   projectId: string
@@ -125,15 +125,12 @@ export function useCodeWorkspaceRail({ projectId, panelAreaRef }: UseCodeWorkspa
     [commit],
   )
 
-  const openFileInWorkspace = useCallback(
-    (relativePath: string, line?: number): boolean => {
-      const id = nextPanelId()
-      const panel = buildPanelFromPaths([relativePath], id)
-      if (!panel) return false
+  const placePanelAtRoot = useCallback(
+    (panel: CodeWorkspacePanel, line?: number | null): boolean => {
       const prev = stateRef.current
       if (!prev.layout) {
         commitExpanded(createRootPanelState(prev, panel))
-        markPanelRevealLine(id, line)
+        markPanelRevealLine(panel.id, line)
         return true
       }
       const rect = panelAreaRef.current?.getBoundingClientRect()
@@ -141,10 +138,40 @@ export function useCodeWorkspaceRail({ projectId, panelAreaRef }: UseCodeWorkspa
       const next = rect && rect.width > 0 ? appendPanelAtRoot(prev, panel, rect.width, rect.height) : appendPanelAtRoot(prev, panel, prev.workspaceWidth, window.innerHeight)
       if (!next) return false
       commitExpanded(next)
-      markPanelRevealLine(id, line)
+      markPanelRevealLine(panel.id, line)
       return true
     },
-    [commitExpanded, markPanelRevealLine, nextPanelId, panelAreaRef],
+    [commitExpanded, markPanelRevealLine, panelAreaRef],
+  )
+
+  const openFileInWorkspace = useCallback(
+    (relativePath: string, line?: number): boolean => {
+      const panel = buildPanelFromPaths([relativePath], nextPanelId())
+      if (!panel) return false
+      return placePanelAtRoot(panel, line)
+    },
+    [nextPanelId, placePanelAtRoot],
+  )
+
+  /** 打开只读快照工作区面板：同一引用已打开则复用并展开，不重复建面板。 */
+  const openSnapshotInWorkspace = useCallback(
+    (snapshot: { transcriptId: string; referenceId: string; relativePath: string }, line?: number): boolean => {
+      const existing = stateRef.current.panels.find((panel) => panel.kind === 'snapshot' && panel.transcriptId === snapshot.transcriptId && panel.referenceId === snapshot.referenceId)
+      if (existing) {
+        if (stateRef.current.collapsed) commitExpanded(stateRef.current)
+        markPanelRevealLine(existing.id, line)
+        return true
+      }
+      const panel: CodeWorkspacePanel = {
+        id: nextPanelId(),
+        kind: 'snapshot',
+        transcriptId: snapshot.transcriptId,
+        referenceId: snapshot.referenceId,
+        relativePath: snapshot.relativePath,
+      }
+      return placePanelAtRoot(panel, line)
+    },
+    [commitExpanded, markPanelRevealLine, nextPanelId, placePanelAtRoot],
   )
 
   /** 新增一个终端面板（绑定 processKey；null 为空终端面板），按根布局追加规则放入 rail。 */
@@ -242,6 +269,7 @@ export function useCodeWorkspaceRail({ projectId, panelAreaRef }: UseCodeWorkspa
     appendDroppedPathsAtRoot,
     mergeWorkspacePanelPaths,
     openFileInWorkspace,
+    openSnapshotInWorkspace,
     addTerminalPanel,
     setTerminalPanelProcessKey,
     movePanel,

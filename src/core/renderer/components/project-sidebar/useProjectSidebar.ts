@@ -34,6 +34,11 @@ export type UseProjectSidebarOptions = {
   getAvailableWidth?: () => number | null
   /** 只借拖宽能力、没有折叠态的抽屉：传 false 就不参与 Ctrl+右键开合手势。 */
   gestureToggle?: boolean
+  /**
+   * 折叠态持久化作用域（如 projectId）：传入后折叠态按该作用域独立存储；
+   * 该作用域还没有记录时回退旧的全局面板键作为初值。
+   */
+  collapsedScopeKey?: string
 }
 
 export type ProjectSidebarResizeTarget = {
@@ -64,21 +69,31 @@ function resizeDelta(side: 'left' | 'right', latestX: number, startX: number): n
   return side === 'right' ? -dx : dx
 }
 
-function readCollapsed(key: string): boolean {
+function readCollapsed(key: string, fallbackKey?: string): boolean {
   try {
-    return window.localStorage.getItem(key) === '1'
+    const raw = window.localStorage.getItem(key)
+    if (raw !== null) return raw === '1'
+    return fallbackKey ? window.localStorage.getItem(fallbackKey) === '1' : false
   } catch {
     return false
   }
 }
 
-function collapsedKeyFor(pane: ProjectSidebarPane): string {
+function baseCollapsedKeyFor(pane: ProjectSidebarPane): string {
   return LEGACY_KEYS[pane]?.collapsed ?? `app:project-sidebar-${pane}-collapsed`
 }
 
+export function projectSidebarCollapsedKey(pane: ProjectSidebarPane, scopeKey?: string): string {
+  const base = baseCollapsedKeyFor(pane)
+  const scope = scopeKey?.trim()
+  return scope ? `${base}:${scope}` : base
+}
+
 /** 同步读取折叠状态：首帧就要按它布局时用（如让页面头部伸进折叠轨），避免等 effect 回调再跳一下。 */
-export function readProjectSidebarCollapsed(pane: ProjectSidebarPane): boolean {
-  return readCollapsed(collapsedKeyFor(pane))
+export function readProjectSidebarCollapsed(pane: ProjectSidebarPane, scopeKey?: string): boolean {
+  const key = projectSidebarCollapsedKey(pane, scopeKey)
+  const baseKey = baseCollapsedKeyFor(pane)
+  return readCollapsed(key, key === baseKey ? undefined : baseKey)
 }
 
 function writeItem(key: string, value: string) {
@@ -90,9 +105,10 @@ function writeItem(key: string, value: string) {
 }
 
 export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSidebarController {
-  const { pane, side = 'left', defaultWidth, minWidth = 200, maxWidth = 560, minRestWidth = 360, getAvailableWidth, gestureToggle = true } = options
+  const { pane, side = 'left', defaultWidth, minWidth = 200, maxWidth = 560, minRestWidth = 360, getAvailableWidth, gestureToggle = true, collapsedScopeKey } = options
   const legacy = LEGACY_KEYS[pane]
-  const collapsedKey = collapsedKeyFor(pane)
+  const collapsedKey = projectSidebarCollapsedKey(pane, collapsedScopeKey)
+  const baseCollapsedKey = baseCollapsedKeyFor(pane)
   const widthKey = legacy?.width ?? `app:project-sidebar-${pane}-width`
 
   const availableWidth = useCallback((): number => {
@@ -111,7 +127,7 @@ export function useProjectSidebar(options: UseProjectSidebarOptions): ProjectSid
 
   const clampWidth = useCallback((width: number) => clampWidthFor(width, availableWidth()), [availableWidth, clampWidthFor])
 
-  const [collapsed, setCollapsedState] = useState<boolean>(() => readCollapsed(collapsedKey))
+  const [collapsed, setCollapsedState] = useState<boolean>(() => readCollapsed(collapsedKey, collapsedKey === baseCollapsedKey ? undefined : baseCollapsedKey))
   const [width, setWidth] = useState<number | null>(() => {
     try {
       const raw = window.localStorage.getItem(widthKey)

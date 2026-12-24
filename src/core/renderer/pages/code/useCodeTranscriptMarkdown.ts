@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { projectFileSessionId } from '../../../shared/transcript/transcript.projectFiles'
 import type { TranscriptSession } from '../../../shared/types'
 import { inlineProjectFileLinkTokens, useVerifiedInlineFileLinks } from '../../lib/markdownProjectFileLink'
@@ -20,6 +20,10 @@ type UseCodeTranscriptMarkdownOptions = {
 }
 
 const EMPTY_SUMMARIES: never[] = []
+const INLINE_CODE_LINK_OPTIONS = { includeInlineCode: true }
+
+/** transcript：按转录页同源逻辑渲染（引用胶囊/快照点击）；original：原始 Markdown 按普通 code 逻辑渲染。 */
+export type CodeTranscriptRenderMode = 'transcript' | 'original'
 
 /**
  * Code 区转录 md 同源预览链路：识别 `.yworkbench/transcripts/<slug>.md` 且存在对应转录会话时，
@@ -36,19 +40,31 @@ export function useCodeTranscriptMarkdown({ projectId, projectPath, relativePath
   const session = transcriptId ? sessions[transcriptId] : undefined
   const active = Boolean(transcriptId && onOpenTranscriptReference && (summary || session))
   const transcriptTitle = summary?.title?.trim() || session?.title?.trim() || slug || ''
+  const [renderMode, setRenderMode] = useState<CodeTranscriptRenderMode>('transcript')
 
-  const normalized = useMemo(() => {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件时回到默认的转录渲染
+  useEffect(() => {
+    setRenderMode('transcript')
+  }, [relativePath])
+
+  const baseMarkdown = useMemo(() => {
     if (!active) return ''
     let source = markdownSource
     if (stripFrontmatter) {
       const parsed = parseMarkdownDocument(source)
       if (parsed.hasFrontmatter) source = parsed.markdownBody
     }
-    return normalizeTranscriptDisplayMarkdown(source)
+    return source
   }, [active, markdownSource, stripFrontmatter])
+  const normalized = useMemo(() => normalizeTranscriptDisplayMarkdown(baseMarkdown), [baseMarkdown])
 
-  const verifiedInlineFileLinks = useVerifiedInlineFileLinks(projectPath, normalized)
-  const markdown = useMemo(() => (active ? inlineProjectFileLinkTokens(normalized, verifiedInlineFileLinks) : ''), [active, normalized, verifiedInlineFileLinks])
+  const transcriptRendered = active && renderMode === 'transcript'
+  const verifiedInlineFileLinks = useVerifiedInlineFileLinks(projectPath, normalized, INLINE_CODE_LINK_OPTIONS)
+  const transcriptMarkdown = useMemo(() => (active ? inlineProjectFileLinkTokens(normalized, verifiedInlineFileLinks, INLINE_CODE_LINK_OPTIONS) : ''), [active, normalized, verifiedInlineFileLinks])
+  const markdown = transcriptRendered ? transcriptMarkdown : baseMarkdown
+  const toggleRenderMode = useCallback(() => {
+    setRenderMode((previous) => (previous === 'transcript' ? 'original' : 'transcript'))
+  }, [])
 
   const openHref = useCallback(
     async (href: string) => {
@@ -102,8 +118,11 @@ export function useCodeTranscriptMarkdown({ projectId, projectPath, relativePath
 
   return {
     active,
+    transcriptRendered,
+    renderMode,
+    toggleRenderMode,
     markdown,
-    enableMarkdownSyntaxHighlight: active ? !shouldDisableMarkdownSyntaxHighlight(markdown) : true,
+    enableMarkdownSyntaxHighlight: !shouldDisableMarkdownSyntaxHighlight(markdown),
     onInternalLinkClick,
     onProjectFileLinkClick,
   }

@@ -19,6 +19,7 @@ if (browserTabId) {
   installGuestGestureRelay({
     sendMouse: (message) => ipcRenderer.send('browser-panel:guest-gesture', { type: 'browser-panel:mouse-gesture', ...message }),
     sendShortcut: (message) => ipcRenderer.send('browser-panel:guest-shortcut', { type: 'browser-panel:host-shortcut', ...message }),
+    sendZoom: (message) => ipcRenderer.send('browser-panel:guest-zoom', { type: 'browser-panel:guest-zoom', ...message }),
   })
   try {
     contextBridge.exposeInMainWorld('__wbBrowserTabId', browserTabId)
@@ -58,5 +59,7 @@ if (browserTabId) {
   installGuestGestureRelay({
     sendMouse: (message) => ipcRenderer.sendToHost('preview:mouse-gesture', { type: 'preview:mouse-gesture', ...message }),
     sendShortcut: (message) => ipcRenderer.sendToHost('preview:host-shortcut', { type: 'preview:host-shortcut', ...message }),
+    sendZoom: (message) => ipcRenderer.sendToHost('preview:host-zoom', message),
+    relayWheelZoom: true,
   })
 }

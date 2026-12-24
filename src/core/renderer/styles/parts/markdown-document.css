@@ -389,3 +389,202 @@
     padding: 28px 18px 40px;
   }
 }
+
+/* 元信息栏「复制内容」按钮：克制胶囊 + 按钮内扫光/波纹/勾线与文字切换动画。 */
+.file-preview-copy-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-card) 76%, var(--color-background-sunken));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 1px 2px color-mix(in srgb, var(--color-foreground) 5%, transparent);
+  color: var(--color-muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    box-shadow 180ms ease,
+    transform 140ms ease;
+}
+[data-theme="dark"] .file-preview-copy-button {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+}
+.file-preview-copy-button:hover {
+  border-color: color-mix(in srgb, var(--color-primary) 30%, var(--color-border));
+  background: color-mix(in srgb, var(--color-accent) 68%, var(--color-card));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.48),
+    0 2px 6px color-mix(in srgb, var(--color-foreground) 8%, transparent);
+  color: var(--color-foreground);
+}
+[data-theme="dark"] .file-preview-copy-button:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 2px 6px rgba(0, 0, 0, 0.24);
+}
+.file-preview-copy-button:hover .file-preview-copy-button__icon-copy {
+  transform: translate(0.5px, -0.5px) rotate(-4deg);
+}
+.file-preview-copy-button:active {
+  transform: scale(0.96);
+}
+.file-preview-copy-button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-primary) 50%, transparent);
+  outline-offset: 2px;
+}
+.file-preview-copy-button.is-copied {
+  animation: file-preview-copy-pop 380ms ease-out;
+  border-color: color-mix(in srgb, var(--color-success) 42%, var(--color-border));
+  background: var(--color-success-background);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-success) 14%, transparent);
+  color: var(--color-success);
+}
+.file-preview-copy-button__sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 20%, color-mix(in srgb, var(--color-success) 26%, transparent) 48%, transparent 76%);
+  animation: file-preview-copy-sheen 620ms ease-out both;
+}
+.file-preview-copy-button__ripple {
+  position: absolute;
+  top: 50%;
+  left: 17px;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-success) 32%, transparent);
+  pointer-events: none;
+  animation: file-preview-copy-ripple 520ms ease-out both;
+}
+.file-preview-copy-button__icon {
+  position: relative;
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.file-preview-copy-button__icon svg {
+  position: absolute;
+  inset: 0;
+  width: 12px;
+  height: 12px;
+  transition:
+    opacity 180ms ease,
+    transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.file-preview-copy-button__icon-copy {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+.file-preview-copy-button__icon-check {
+  opacity: 0;
+  transform: scale(0.4) rotate(-24deg);
+}
+.file-preview-copy-button.is-copied .file-preview-copy-button__icon-copy {
+  opacity: 0;
+  transform: scale(0.5) rotate(14deg);
+}
+.file-preview-copy-button.is-copied .file-preview-copy-button__icon-check {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+.file-preview-copy-button.is-copied .file-preview-copy-button__icon-check path {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: file-preview-copy-check-draw 320ms 80ms ease-out forwards;
+}
+/* 两层文案同格叠放，按钮宽度始终取两者较宽值，切换时不抖动。 */
+.file-preview-copy-button__label {
+  display: grid;
+  place-items: center start;
+}
+.file-preview-copy-button__label-idle,
+.file-preview-copy-button__label-copied {
+  grid-area: 1 / 1;
+  white-space: nowrap;
+  transition:
+    opacity 180ms ease,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.file-preview-copy-button__label-copied {
+  opacity: 0;
+  transform: translateY(60%);
+}
+.file-preview-copy-button.is-copied .file-preview-copy-button__label-idle {
+  opacity: 0;
+  transform: translateY(-60%);
+}
+.file-preview-copy-button.is-copied .file-preview-copy-button__label-copied {
+  opacity: 1;
+  transform: translateY(0);
+}
+@keyframes file-preview-copy-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.045);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes file-preview-copy-sheen {
+  from {
+    transform: translateX(-110%);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  to {
+    transform: translateX(110%);
+    opacity: 0;
+  }
+}
+@keyframes file-preview-copy-ripple {
+  from {
+    transform: scale(0.4);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(7);
+    opacity: 0;
+  }
+}
+@keyframes file-preview-copy-check-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .file-preview-copy-button,
+  .file-preview-copy-button__icon svg,
+  .file-preview-copy-button__label-idle,
+  .file-preview-copy-button__label-copied {
+    transition: none;
+  }
+  .file-preview-copy-button.is-copied,
+  .file-preview-copy-button__sheen,
+  .file-preview-copy-button__ripple,
+  .file-preview-copy-button.is-copied .file-preview-copy-button__icon-check path {
+    animation: none;
+  }
+  .file-preview-copy-button.is-copied .file-preview-copy-button__icon-check path {
+    stroke-dashoffset: 0;
+  }
+}

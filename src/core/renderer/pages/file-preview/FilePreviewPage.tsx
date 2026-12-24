@@ -1,5 +1,5 @@
 import type { Editor } from '@milkdown/core'
-import { ExternalLink, FileSearch, FileText, FolderOpen, History, Menu, RefreshCw, Save, Search, Trash2 } from 'lucide-react'
+import { Check, Copy, ExternalLink, FileSearch, FileText, FolderOpen, History, Menu, RefreshCw, Save, Search, Trash2 } from 'lucide-react'
 import { type MouseEvent, type PointerEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppHeaderPortal } from '../../app/AppHeaderSlots'
 import { AppRouteHeader } from '../../components/AppRouteHeader'
@@ -13,11 +13,16 @@ import { SidebarRailButton } from '../../components/project-sidebar/SidebarRailB
 import { PROJECT_SIDEBAR_RESIZE_LONG_PRESS_MS, useProjectSidebar } from '../../components/project-sidebar/useProjectSidebar'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
+import { toast } from '../../components/ui/toast'
 import { useBackToPreviousRoute } from '../../hooks/useBackToPreviousRoute'
 import { useComponentGapFlush } from '../../hooks/useComponentGapFlush'
+import { useCtrlWheelFontSize } from '../../hooks/useCtrlWheelFontSize'
 import { useI18n } from '../../i18n'
+import { MARKDOWN_PREVIEW_FONT_SIZE_STEP, normalizeMarkdownPreviewFontSize } from '../../lib/markdownPreviewFontSize'
+import { clampMonacoEditorFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
 import { useAppStore } from '../../stores/appStore'
 import type { FilePreviewDisplayMode } from '../../stores/appStore.filePreviewSlice'
+import { copyTextToClipboard } from '../code/code.clipboard'
 import { splitMarkdownFrontmatterRaw } from '../code/code.frontmatterParser'
 import { FileDocxViewer } from '../code/viewers/docx/FileDocxViewer'
 import { ToolbarPopover } from '../sessions/ToolbarPopover'
@@ -97,6 +102,15 @@ export function FilePreviewPage() {
   const discardingRef = useRef(false)
   const [query, setQuery] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [copyState, setCopyState] = useState<'idle' | 'copied'>('idle')
+  const [copyRun, setCopyRun] = useState(0)
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current)
+    },
+    [],
+  )
   // 折叠状态与宽度走 Code 页同一公共层：长按折叠按钮拖拽调宽，宽度按 pane 持久化。
   const {
     collapsed: sidebarCollapsed,
@@ -120,6 +134,30 @@ export function FilePreviewPage() {
   const [richEditorSession, setRichEditorSession] = useState<RichEditorSession | null>(null)
   const [markdownPreviewFontSize, setMarkdownPreviewFontSize] = useMarkdownPreviewFontSize()
   const [markdownPreviewSideGap, setMarkdownPreviewSideGap] = useMarkdownPreviewSideGap()
+  const contentAreaRef = useRef<HTMLElement | null>(null)
+  // Ctrl+滚轮改字号：md 预览走预览字号偏好，Monaco 走编辑器字号偏好（split 两者同步）。
+  useCtrlWheelFontSize(
+    contentAreaRef,
+    (direction) => {
+      const showPreview = active?.kind === 'markdown' && (mode === 'preview' || mode === 'split')
+      if (showPreview) setMarkdownPreviewFontSize(normalizeMarkdownPreviewFontSize(markdownPreviewFontSize + direction * MARKDOWN_PREVIEW_FONT_SIZE_STEP))
+      const hasMonaco = active?.kind === 'text' || active?.kind === 'csv' || active?.kind === 'html' || (active?.kind === 'markdown' && (mode === 'edit' || mode === 'source' || mode === 'split'))
+      if (hasMonaco) writeMonacoEditorFontSizePreference(clampMonacoEditorFontSize(readMonacoEditorFontSizePreference() + direction))
+    },
+    `${active?.kind ?? ''}:${mode}`,
+  )
+  const handleCopyContent = useCallback(async () => {
+    const copied = await copyTextToClipboard(value)
+    if (copied) {
+      if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current)
+      setCopyRun((run) => run + 1)
+      setCopyState('copied')
+      copyResetTimerRef.current = setTimeout(() => setCopyState('idle'), 1800)
+      toast.success(t('common.copied'))
+    } else {
+      toast.error(t('codeFileTree.copyFailed'))
+    }
+  }, [t, value])
 
   const canEdit = active?.content != null
   const isDirty = dirty || Boolean(active && active.content !== null && value !== active.content)
@@ -589,11 +627,27 @@ export function FilePreviewPage() {
             ) : null}
           </CollapsedSidebarRail>
         )}
-        <main className={isFlushLayout ? 'markdown-document-main surface-card project-flush-main' : 'markdown-document-main surface-card'}>
+        <main ref={contentAreaRef} className={isFlushLayout ? 'markdown-document-main surface-card project-flush-main' : 'markdown-document-main surface-card'}>
           {active ? (
             <div className="markdown-document-meta">
               <span className="truncate">{active.path}</span>
-              <span className={isDirty ? 'text-[color:var(--color-primary)]' : ''}>{isDirty ? t('filePreview.unsaved') : t('filePreview.saved')}</span>
+              <div className="flex shrink-0 items-center gap-3">
+                <span className={isDirty ? 'text-[color:var(--color-primary)]' : ''}>{isDirty ? t('filePreview.unsaved') : t('filePreview.saved')}</span>
+                {canEdit ? (
+                  <button type="button" className={`file-preview-copy-button${copyState === 'copied' ? ' is-copied' : ''}`} onClick={() => void handleCopyContent()} title={t('filePreview.copyContent')} aria-label={t('filePreview.copyContent')}>
+                    {copyState === 'copied' ? <span key={`sheen-${copyRun}`} className="file-preview-copy-button__sheen" aria-hidden="true" /> : null}
+                    {copyState === 'copied' ? <span key={`ripple-${copyRun}`} className="file-preview-copy-button__ripple" aria-hidden="true" /> : null}
+                    <span key={`icon-${copyRun}`} className="file-preview-copy-button__icon" aria-hidden="true">
+                      <Copy className="file-preview-copy-button__icon-copy" />
+                      <Check className="file-preview-copy-button__icon-check" />
+                    </span>
+                    <span className="file-preview-copy-button__label">
+                      <span className="file-preview-copy-button__label-idle">{t('filePreview.copyContent')}</span>
+                      <span className="file-preview-copy-button__label-copied">{t('common.copied')}</span>
+                    </span>
+                  </button>
+                ) : null}
+              </div>
             </div>
           ) : null}
           {compatibility?.level === 'normalized' ? <div className="markdown-document-note">{t('markdownDocument.normalizedNotice')}</div> : null}

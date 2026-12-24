@@ -1,9 +1,10 @@
-import { Copy, PanelRightOpen } from 'lucide-react'
+import { Check, Copy, FileText, PanelRightOpen } from 'lucide-react'
 import { createContext, type ReactNode, useCallback, useMemo, useState } from 'react'
 import { ContextCascader, type ContextCascaderSection } from '../../components/ui/ContextCascader'
 import { toast } from '../../components/ui/toast'
 import { useI18n } from '../../i18n'
 import { copyTextToClipboard } from './code.clipboard'
+import { useMarkdownLinkOpenMode } from './code.markdownLinkOpenMode'
 
 export type MarkdownProjectLinkMenuRequest = {
   x: number
@@ -21,45 +22,77 @@ export const MarkdownLinkMenuContext = createContext<MarkdownLinkMenuContextValu
 
 type MarkdownLinkMenuProviderProps = {
   onOpenInWorkspace?: (relativePath: string, rootRelativeFallback: string | null, line?: number) => void
+  /** 「内容区切换文件」：在主编辑内容区切到该文件的实时内容。 */
+  onOpenInContentArea?: (relativePath: string, rootRelativeFallback: string | null, line?: number) => void
   children: ReactNode
 }
 
-/** md 预览链接右键菜单：仅右键链接时提供「在工作区打开」与复制路径，左键语义不变。 */
-export function MarkdownLinkMenuProvider({ onOpenInWorkspace, children }: MarkdownLinkMenuProviderProps) {
+/** md 预览链接右键菜单：选择打开方式即保存为全局默认模式，之后左键点击链接按该模式执行。 */
+export function MarkdownLinkMenuProvider({ onOpenInWorkspace, onOpenInContentArea, children }: MarkdownLinkMenuProviderProps) {
   const { t } = useI18n()
+  const [mode, setMode] = useMarkdownLinkOpenMode()
   const [menu, setMenu] = useState<MarkdownProjectLinkMenuRequest | null>(null)
 
   const open = useCallback((request: MarkdownProjectLinkMenuRequest) => {
     setMenu(request)
   }, [])
-  const value = useMemo<MarkdownLinkMenuContextValue>(() => (onOpenInWorkspace ? { open } : null), [onOpenInWorkspace, open])
+  const hasActions = Boolean(onOpenInWorkspace || onOpenInContentArea)
+  const value = useMemo<MarkdownLinkMenuContextValue>(() => (hasActions ? { open } : null), [hasActions, open])
   const close = useCallback(() => setMenu(null), [])
 
   const sections = useMemo<ContextCascaderSection[]>(() => {
     if (!menu) return []
-    const items: ContextCascaderSection['items'] = []
+    const modeItems: ContextCascaderSection['items'] = []
     if (onOpenInWorkspace) {
-      items.push({
+      const isCurrent = mode === 'workspace'
+      modeItems.push({
         id: 'open-in-workspace',
         label: t('codeMarkdown.openInWorkspace'),
-        icon: <PanelRightOpen className="h-3.5 w-3.5" />,
-        onSelect: () => onOpenInWorkspace(menu.relativePath, menu.rootRelativeFallback, menu.line),
+        icon: isCurrent ? <Check className="h-3.5 w-3.5" /> : <PanelRightOpen className="h-3.5 w-3.5" />,
+        count: isCurrent ? t('codeMarkdown.currentLinkMode') : undefined,
+        onSelect: () => {
+          setMode('workspace')
+          onOpenInWorkspace(menu.relativePath, menu.rootRelativeFallback, menu.line)
+        },
       })
     }
-    items.push({
-      id: 'copy-link-path',
-      label: t('codeMarkdown.copyLinkPath'),
-      icon: <Copy className="h-3.5 w-3.5" />,
-      onSelect: () => {
-        const text = menu.line ? `${menu.relativePath}:${menu.line}` : menu.relativePath
-        void copyTextToClipboard(text).then((copied) => {
-          if (copied) toast.success(t('codeFileTree.copiedToClipboard'))
-          else toast.error(t('codeFileTree.copyFailed'))
-        })
-      },
+    if (onOpenInContentArea) {
+      const isCurrent = mode === 'content-area'
+      modeItems.push({
+        id: 'open-in-content-area',
+        label: t('codeMarkdown.openInContentArea'),
+        icon: isCurrent ? <Check className="h-3.5 w-3.5" /> : <FileText className="h-3.5 w-3.5" />,
+        count: isCurrent ? t('codeMarkdown.currentLinkMode') : undefined,
+        onSelect: () => {
+          setMode('content-area')
+          onOpenInContentArea(menu.relativePath, menu.rootRelativeFallback, menu.line)
+        },
+      })
+    }
+    const result: ContextCascaderSection[] = []
+    if (modeItems.length > 0) {
+      result.push({ id: 'link-open-mode', label: t('codeMarkdown.linkOpenMode'), items: modeItems })
+    }
+    result.push({
+      id: 'link',
+      label: t('codeMarkdown.linkActions'),
+      items: [
+        {
+          id: 'copy-link-path',
+          label: t('codeMarkdown.copyLinkPath'),
+          icon: <Copy className="h-3.5 w-3.5" />,
+          onSelect: () => {
+            const text = menu.line ? `${menu.relativePath}:${menu.line}` : menu.relativePath
+            void copyTextToClipboard(text).then((copied) => {
+              if (copied) toast.success(t('codeFileTree.copiedToClipboard'))
+              else toast.error(t('codeFileTree.copyFailed'))
+            })
+          },
+        },
+      ],
     })
-    return [{ id: 'link', label: t('codeMarkdown.linkActions'), items }]
-  }, [menu, onOpenInWorkspace, t])
+    return result
+  }, [menu, mode, onOpenInContentArea, onOpenInWorkspace, setMode, t])
 
   return (
     <MarkdownLinkMenuContext.Provider value={value}>

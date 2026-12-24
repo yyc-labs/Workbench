@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronUp, Code2, Columns2, Copy, Eye, FileText, RefreshCw, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Code2, Columns2, Copy, Eye, FileText, RefreshCw, RotateCcw, X } from 'lucide-react'
 import { type CSSProperties, createElement, memo, type Ref, type RefObject, useEffect, useRef, useState } from 'react'
 import type { Components } from 'react-markdown'
 import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism'
@@ -10,9 +10,11 @@ import { MarkdownPreviewSideGapControl, useMarkdownPreviewSideGap } from '../../
 import { ModalShell } from '../../components/ModalShell'
 import { StructuredPreviewLightbox } from '../../components/StructuredPreviewLightbox'
 import { ToolbarOverflowActions } from '../../components/ToolbarOverflowActions'
+import { useCtrlWheelFontSize } from '../../hooks/useCtrlWheelFontSize'
 import { useScrollableContentCapture } from '../../hooks/useScrollableContentCapture'
 import { useI18n } from '../../i18n'
-import { markdownPreviewZoom } from '../../lib/markdownPreviewFontSize'
+import { MARKDOWN_PREVIEW_FONT_SIZE_STEP, markdownPreviewZoom, normalizeMarkdownPreviewFontSize } from '../../lib/markdownPreviewFontSize'
+import { clampMonacoEditorFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
 import type { RunAction } from '../../lib/runActions/types'
 import { CodeMarkdownTocButton } from './CodeMarkdownTocButton'
 import { copyTextToClipboard } from './code.clipboard'
@@ -22,6 +24,7 @@ import { formatCodeLanguageLabel } from './code.markdown'
 import { MarkdownLinkMenuProvider } from './code.markdownLinkMenu'
 import type { MarkdownPreviewMode } from './code.workspace.types'
 import { EditorRunToolbar } from './EditorRunToolbar'
+import { MarkdownFrontmatterMetaCard } from './MarkdownFrontmatterMetaCard'
 import { MarkdownPreviewSurface } from './MarkdownPreviewSurface'
 import { MonacoCodeEditor, type MonacoCodeEditorHandle, type MonacoEditorScrollState } from './MonacoCodeEditor'
 import { FileDocxViewer } from './viewers/docx/FileDocxViewer'
@@ -35,7 +38,6 @@ import { FileUnsupportedViewer } from './viewers/FileUnsupportedViewer'
 import { resolveViewer } from './viewers/fileViewers'
 
 // mdc 文件的 Agent 规则元数据卡片已结构化展示这三个键。
-const RULE_FRONTMATTER_KEYS = new Set(['description', 'globs', 'alwaysapply'])
 
 type MarkdownStructuredPreviewState = {
   kind: 'table' | 'box-flow' | 'vertical-flow' | 'box-diagram' | 'mermaid' | 'architecture-diagram'
@@ -121,6 +123,11 @@ type CodeWorkspaceEditorPaneProps = {
   onOpenFile?: (relativePath: string) => void
   /** md 预览链接右键「在工作区打开」（由 Code 页注入）。 */
   onOpenFileInWorkspace?: (relativePath: string, rootRelativeFallback: string | null, line?: number) => void
+  /** md 预览链接右键「内容区切换文件」：在主编辑区切到实时文件。 */
+  onOpenFileInContentArea?: (relativePath: string, rootRelativeFallback: string | null, line?: number) => void
+  /** 当前打开的是转录 md 时的渲染模式；null 表示不是转录文件，不显示切换按钮。 */
+  transcriptRenderMode?: 'transcript' | 'original' | null
+  onToggleTranscriptRenderMode?: () => void
   /** Ctrl/Cmd+点击导入变量：打开目标文件并定位到符号行。 */
   onOpenFileAtLine?: (relativePath: string, lineNumber: number, column: number) => void
   onRequestProjectContextMenu?: (x: number, y: number) => void
@@ -191,6 +198,9 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   onOpenTranscriptContentReference,
   onOpenFile,
   onOpenFileInWorkspace,
+  onOpenFileInContentArea,
+  transcriptRenderMode = null,
+  onToggleTranscriptRenderMode,
   onOpenFileAtLine,
   onRequestProjectContextMenu,
   parsedMarkdownDoc,
@@ -214,13 +224,24 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   const { t } = useI18n()
   const structuredPreviewCapture = useScrollableContentCapture()
   const codePreviewCapture = useScrollableContentCapture()
+  const editorShellRef = useRef<HTMLDivElement | null>(null)
   const markdownToolbarRef = useRef<HTMLDivElement | null>(null)
   const [markdownPreviewFontSize, setMarkdownPreviewFontSize] = useMarkdownPreviewFontSize()
   const [markdownPreviewSideGap, setMarkdownPreviewSideGap] = useMarkdownPreviewSideGap()
+  // Ctrl+滚轮改字号：md 预览走预览字号偏好，Monaco 走编辑器字号偏好（split 两者同步）。
+  useCtrlWheelFontSize(
+    editorShellRef,
+    (direction) => {
+      const showPreview = isMarkdownFile && (effectiveMarkdownPreviewMode === 'preview' || effectiveMarkdownPreviewMode === 'split')
+      if (showPreview) setMarkdownPreviewFontSize(normalizeMarkdownPreviewFontSize(markdownPreviewFontSize + direction * MARKDOWN_PREVIEW_FONT_SIZE_STEP))
+      if (!isMarkdownFile || effectiveMarkdownPreviewMode !== 'preview') {
+        writeMonacoEditorFontSizePreference(clampMonacoEditorFontSize(readMonacoEditorFontSizePreference() + direction))
+      }
+    },
+    `${isMarkdownFile}:${effectiveMarkdownPreviewMode}`,
+  )
   const [markdownCopyStatus, setMarkdownCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle')
   const codePreviewLanguageLabel = codePreview ? formatCodeLanguageLabel(codePreview.language, t) : ''
-  // mdc 规则卡片已结构化展示 description/globs/alwaysApply，统一元数据列表不再重复这三个键。
-  const frontmatterMetaEntries = parsedMarkdownDoc ? (isMdcFile ? parsedMarkdownDoc.frontmatterEntries.filter((item) => !RULE_FRONTMATTER_KEYS.has(item.key.toLowerCase())) : parsedMarkdownDoc.frontmatterEntries) : []
 
   const structuredPreviewCaptureLabel = getContentCaptureLabel(structuredPreviewCapture.status, t)
   const codePreviewCaptureLabel = getContentCaptureLabel(codePreviewCapture.status, t)
@@ -271,7 +292,7 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
   const RegisteredViewer = resolveViewer(activeRelativePath)?.component ?? null
 
   return (
-    <div className="code-editor-shell relative">
+    <div ref={editorShellRef} className="code-editor-shell relative">
       {isReading && activeRelativePath && (
         <div className="pointer-events-none absolute right-3 top-2 z-20 flex items-center gap-1.5 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-background)]/85 px-2.5 py-1 text-[11px] text-[color:var(--color-muted-foreground)] backdrop-blur-sm">
           <RefreshCw className="h-3 w-3 animate-spin" />
@@ -339,6 +360,17 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
                     {t('codeWorkspace.split')}
                   </button>
                 </div>
+                {transcriptRenderMode && onToggleTranscriptRenderMode ? (
+                  <button
+                    type="button"
+                    className={`code-editor-preview-mode-btn ${transcriptRenderMode === 'original' ? 'is-active' : ''}`}
+                    onClick={onToggleTranscriptRenderMode}
+                    title={transcriptRenderMode === 'transcript' ? t('codeWorkspace.transcriptRestoreOriginal') : t('codeWorkspace.transcriptRenderTranscript')}
+                  >
+                    {transcriptRenderMode === 'transcript' ? <RotateCcw className="h-3.5 w-3.5" /> : <FileText className="h-3.5 w-3.5" />}
+                    {transcriptRenderMode === 'transcript' ? t('codeWorkspace.transcriptRestoreOriginal') : t('codeWorkspace.transcriptRenderTranscript')}
+                  </button>
+                ) : null}
                 <MarkdownPreviewFontSizeControl value={markdownPreviewFontSize} onChange={setMarkdownPreviewFontSize} />
                 <MarkdownPreviewSideGapControl value={markdownPreviewSideGap} onChange={setMarkdownPreviewSideGap} />
                 <CodeMarkdownTocButton parsedMarkdownDoc={parsedMarkdownDoc} previewMode={effectiveMarkdownPreviewMode} previewScrollRef={previewScrollRef} onRevealSourceLine={(lineNumber) => editorRef.current?.revealPosition(lineNumber)} />
@@ -464,48 +496,9 @@ export const CodeWorkspaceEditorPane = memo(function CodeWorkspaceEditorPane({
             )}
             <div ref={previewScrollRef} className="code-editor-pane code-editor-pane--preview code-markdown-preview-scroll-root" style={{ '--markdown-preview-side-gap': `${markdownPreviewSideGap}px` } as CSSProperties} onScroll={onPreviewScroll}>
               {/* 字号偏好按比例整体缩放预览内容（代码块、表格、图表一起放大）。 */}
-              <MarkdownLinkMenuProvider onOpenInWorkspace={onOpenFileInWorkspace}>
+              <MarkdownLinkMenuProvider onOpenInWorkspace={onOpenFileInWorkspace} onOpenInContentArea={onOpenFileInContentArea}>
                 <article className="code-markdown-content code-markdown-content--viewport-scroll code-markdown-content--performance" style={{ zoom: markdownPreviewZoom(markdownPreviewFontSize) }}>
-                  {isMdcFile && parsedMarkdownDoc?.ruleMetadata && (
-                    <section className="code-mdc-meta-card">
-                      <h3 className="code-mdc-meta-title">{t('codeWorkspace.agentRuleMetadata')}</h3>
-                      <div className="code-mdc-meta-grid">
-                        <div className="code-mdc-meta-row">
-                          <span className="code-mdc-meta-key">{t('codeWorkspace.metadataType')}</span>
-                          <span className="code-mdc-meta-value">
-                            <span className="code-mdc-meta-badge">{parsedMarkdownDoc.ruleMetadata.ruleType}</span>
-                          </span>
-                        </div>
-                        <div className="code-mdc-meta-row">
-                          <span className="code-mdc-meta-key">{t('codeWorkspace.metadataAlwaysApply')}</span>
-                          <span className="code-mdc-meta-value">
-                            <span className="code-mdc-meta-badge code-mdc-meta-badge--boolean">{parsedMarkdownDoc.ruleMetadata.alwaysApply ? 'true' : 'false'}</span>
-                          </span>
-                        </div>
-                        <div className="code-mdc-meta-row">
-                          <span className="code-mdc-meta-key">{t('codeWorkspace.metadataDescription')}</span>
-                          <span className="code-mdc-meta-value">{parsedMarkdownDoc.ruleMetadata.description?.trim() || t('codeWorkspace.metadataNotAvailable')}</span>
-                        </div>
-                        <div className="code-mdc-meta-row">
-                          <span className="code-mdc-meta-key">{t('codeWorkspace.metadataGlobs')}</span>
-                          <span className="code-mdc-meta-value code-mdc-meta-value--mono">{parsedMarkdownDoc.ruleMetadata.globs.length > 0 ? parsedMarkdownDoc.ruleMetadata.globs.join(', ') : t('codeWorkspace.metadataNotAvailable')}</span>
-                        </div>
-                      </div>
-                    </section>
-                  )}
-                  {frontmatterMetaEntries.length > 0 && (
-                    <section className="code-mdc-meta-card">
-                      <h3 className="code-mdc-meta-title">{t('codeWorkspace.documentMetadata')}</h3>
-                      <div className="code-mdc-meta-grid">
-                        {frontmatterMetaEntries.map((item) => (
-                          <div className="code-mdc-meta-row" key={item.key}>
-                            <span className="code-mdc-meta-key">{item.key}</span>
-                            <span className="code-mdc-meta-value code-mdc-meta-value--mono">{item.value || t('codeWorkspace.metadataNotAvailable')}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  )}
+                  <MarkdownFrontmatterMetaCard parsedMarkdownDoc={parsedMarkdownDoc} isMdcFile={isMdcFile} />
                   <MarkdownPreviewSurface components={markdownComponents} content={markdownPreviewContent} previewRootRef={previewRootRef} />
                 </article>
               </MarkdownLinkMenuProvider>

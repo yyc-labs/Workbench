@@ -275,6 +275,24 @@ test('terminal panels join 2D layout and refuse path merge', () => {
   assert.equal(appended.layout.second.id, 'term')
 })
 
+test('snapshot 面板可持久化归一化并拒绝缺字段条目', () => {
+  const normalized = normalizeWorkspaceRailState({
+    version: 1,
+    workspaceWidth: 360,
+    panels: [
+      { id: 's1', kind: 'snapshot', transcriptId: 'ts-file-a', referenceId: 'ts-file-a-ref-1', relativePath: 'src\\a.ts' },
+      { id: 'bad1', kind: 'snapshot', transcriptId: '', referenceId: 'r', relativePath: 'src/a.ts' },
+      { id: 'bad2', kind: 'snapshot', transcriptId: 't', referenceId: 'r', relativePath: 'src/dir/' },
+    ],
+    layout: {
+      type: 'panel',
+      id: 's1',
+    },
+  })
+  assert.deepEqual(normalized.panels, [{ id: 's1', kind: 'snapshot', transcriptId: 'ts-file-a', referenceId: 'ts-file-a-ref-1', relativePath: 'src/a.ts' }])
+  assert.equal(normalizeWorkspaceRailState({ panels: [{ id: 'bad1', kind: 'snapshot' }], layout: { type: 'panel', id: 'bad1' } }).layout, null)
+})
+
 function selectedTree() {
   const file = (name, parent) => ({ name, relativePath: parent ? `${parent}/${name}` : name, kind: 'file' })
   const dir = (name, parent, children, hasChildren = true) => ({ name, relativePath: parent ? `${parent}/${name}` : name, kind: 'directory', hasChildren, children })

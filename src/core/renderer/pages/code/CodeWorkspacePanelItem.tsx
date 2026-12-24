@@ -23,7 +23,7 @@ type CodeWorkspacePanelItemProps = {
   onStartDrag: (event: ReactPointerEvent<HTMLElement>, panelId: string) => void
   onClose: (panelId: string) => void
   onRevealFolder: (relativePath: string) => void
-  onOpenInCodePage: (relativePath: string) => void
+  onOpenInCodePage: (relativePath: string, line?: number) => void
   onOpenFileInWorkspace?: (relativePath: string, line?: number) => void
   onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
   openEmbeddedTerminal?: EmbeddedTerminalTarget
@@ -139,6 +139,7 @@ export function CodeWorkspacePanelItem({
             onConfirmedClose={handleConfirmedClose}
             onSaveStateChange={handleSaveStateChange}
             onOpenFileInWorkspace={onOpenFileInWorkspace}
+            onOpenInContentArea={onOpenInCodePage}
             onOpenTranscriptReference={onOpenTranscriptReference}
           />
         ) : (

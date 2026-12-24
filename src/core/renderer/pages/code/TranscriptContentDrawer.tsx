@@ -23,6 +23,8 @@ export type TranscriptContentDrawerTarget = {
   transcriptId: string
   referenceId: string
   transcriptTitle: string
+  /** 被引用文件相对路径（引用视图可选携带，供工作区快照面板复用）。 */
+  relativePath?: string
   /** transcript（默认）：查看转录正文并高亮引用；reference：直接展示引用的代码快照/实时回退。 */
   view?: 'transcript' | 'reference'
 }

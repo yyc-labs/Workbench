@@ -34,6 +34,8 @@ export interface BrowserPanelViewState {
   error?: string
   /** SPA 路由（pushState/锚点）变化：只更新地址，不写「最近访问」。 */
   inPage?: boolean
+  /** 当前页面缩放比例（1 = 100%）。 */
+  zoomFactor?: number
 }
 
 /** 主进程持有的标签记录（含归属，供 Agent 跨 scope 判定）。 */
@@ -76,6 +78,13 @@ export interface BrowserPanelGuestShortcutMessage {
   code?: string
   shiftKey?: boolean
   altKey?: boolean
+}
+
+export type BrowserZoomDirection = 'in' | 'out' | 'reset'
+
+export interface BrowserPanelGuestZoomMessage {
+  type: 'browser-panel:guest-zoom'
+  direction: BrowserZoomDirection
 }
 
 export interface BrowserPanelTabAddedEvent {

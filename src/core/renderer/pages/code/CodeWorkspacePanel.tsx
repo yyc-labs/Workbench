@@ -218,7 +218,7 @@ export function CodeWorkspacePanel({
     isResizing: isResizingTree,
     railWidth,
     startResize,
-  } = useProjectSidebar({ pane: 'code', gestureToggle: false, defaultWidth: CODE_TREE_DEFAULT_WIDTH, minWidth: CODE_TREE_MIN_WIDTH, maxWidth: CODE_TREE_MAX_WIDTH, minRestWidth: CODE_TREE_MIN_EDITOR_WIDTH })
+  } = useProjectSidebar({ pane: 'code', collapsedScopeKey: projectId, gestureToggle: false, defaultWidth: CODE_TREE_DEFAULT_WIDTH, minWidth: CODE_TREE_MIN_WIDTH, maxWidth: CODE_TREE_MAX_WIDTH, minRestWidth: CODE_TREE_MIN_EDITOR_WIDTH })
   // 折叠态文件树卡片的锚点（折叠轨上的触发按钮）：null = 卡片关闭。
   // 卡片靠它定位，因此侧栏展开/切页/窄视口等轨道按钮消失的场景必须回落 null（见下方同步 effect）。
   const [treeCardAnchor, setTreeCardAnchor] = useState<HTMLElement | null>(null)
@@ -240,9 +240,6 @@ export function CodeWorkspacePanel({
   const layoutGridRef = useRef<HTMLDivElement | null>(null)
   const workspacePanelAreaRef = useRef<HTMLDivElement>(null)
   const [transcriptContentDrawer, setTranscriptContentDrawer] = useState<TranscriptContentDrawerTarget | null>(null)
-  const handleOpenTranscriptReferenceTarget = useCallback((target: TranscriptContentDrawerTarget) => {
-    setTranscriptContentDrawer(target)
-  }, [])
   const [transcriptDefaultNameStyle, setTranscriptDefaultNameStyle] = useState(false)
   const handleToggleTranscriptDefaultNameStyle = useCallback(() => {
     setTranscriptDefaultNameStyle((previous) => !previous)
@@ -259,6 +256,7 @@ export function CodeWorkspacePanel({
     appendDroppedPathsAtRoot: appendWorkspacePathsAtRoot,
     mergeWorkspacePanelPaths,
     openFileInWorkspace: openWorkspaceFile,
+    openSnapshotInWorkspace,
     addTerminalPanel,
     setTerminalPanelProcessKey,
     movePanel: moveWorkspacePanel,
@@ -411,12 +409,11 @@ export function CodeWorkspacePanel({
   )
   const pageEmbeddedTerminalTarget = useMemo<EmbeddedTerminalTarget>(
     () => ({
-      openAt: (cwd) => createTerminalInPage(cwd),
       reveal: (processKey) => {
         openTerminalPanelWithKey(processKey)
       },
     }),
-    [createTerminalInPage, openTerminalPanelWithKey],
+    [openTerminalPanelWithKey],
   )
   // 右侧终端入口：已有绑定有效的终端面板 → 展开定位；否则复用空终端面板/新增面板绑定项目已有终端；项目无终端则新建。
   const handleOpenTerminalPanelEntry = useCallback(() => {
@@ -528,6 +525,35 @@ export function CodeWorkspacePanel({
       handleOpenMarkdownLinkInWorkspace(relativePath, null, line)
     },
     [handleOpenMarkdownLinkInWorkspace],
+  )
+  /** 转录渲染模式下点击引用：在右栏工作区打开只读快照面板（不再打开实时文件/抽屉）。 */
+  const handleOpenTranscriptReferenceTarget = useCallback(
+    (target: TranscriptContentDrawerTarget) => {
+      if (target.view === 'reference' && target.relativePath) {
+        if (!hasWorkspacePanels) {
+          const zone = getRailDropZone()
+          if (zone && !zone.allowed) {
+            toast.error(t('codeWorkspace.workspaceNotEnoughSpace'))
+            return
+          }
+        }
+        const opened = openSnapshotInWorkspace({ transcriptId: target.transcriptId, referenceId: target.referenceId, relativePath: target.relativePath })
+        if (!opened) {
+          toast.error(t('codeWorkspace.workspaceNotEnoughSpace'))
+          return
+        }
+        if (!hasWorkspacePanels && !isNarrowViewport) {
+          const zone = getRailDropZone()
+          if (zone?.allowed && zone.rect.width < workspaceRailState.workspaceWidth) {
+            setWorkspaceRailWidth(Math.max(CODE_WORKSPACE_MIN_PANEL_SIZE, Math.floor(zone.rect.width)))
+          }
+        }
+        if (isNarrowViewport) setWorkspaceDrawerOpen(true)
+        return
+      }
+      setTranscriptContentDrawer(target)
+    },
+    [getRailDropZone, hasWorkspacePanels, isNarrowViewport, openSnapshotInWorkspace, setWorkspaceDrawerOpen, setWorkspaceRailWidth, t, workspaceRailState.workspaceWidth],
   )
   const handleRevealWorkspaceFile = useCallback(
     (relativePath: string) => {
@@ -686,6 +712,10 @@ export function CodeWorkspacePanel({
     structuredPreview,
     structuredPreviewComponents,
     shouldHandleFindInPreview,
+    transcriptRenderMode,
+    toggleTranscriptRenderMode,
+    transcriptRendered,
+    transcriptProjectLinkClick,
   } = useMarkdownPreviewModeState({
     activeRelativePath,
     editorValue,
@@ -693,6 +723,7 @@ export function CodeWorkspacePanel({
     projectId,
     projectPath,
     onProjectFileLinkClick: handleMarkdownProjectFileLinkClick,
+    onProjectFileLinkInWorkspace: (relativePath, rootRelativeFallback, line) => handleOpenMarkdownLinkInWorkspace(relativePath, rootRelativeFallback ?? null, line),
     onOpenTranscriptReference: handleOpenTranscriptReferenceTarget,
     themeMode,
   })
@@ -832,11 +863,15 @@ export function CodeWorkspacePanel({
     treeStatus: tree.status === 'ready' || tree.autoLoadBlocked || (!isNarrowViewport && isLeftSidebarCollapsed) ? 'ready' : tree.status,
   })
   const handleOpenWorkspaceFileInCodePage = useCallback(
-    (relativePath: string) => {
-      void openFileWithTreeLocate(relativePath)
+    (relativePath: string, line?: number) => {
+      if (line && line > 0) {
+        void openContentSearchMatch(relativePath, line, 1)
+      } else {
+        void openFileWithTreeLocate(relativePath)
+      }
       if (isNarrowViewport) setWorkspaceDrawerOpen(false)
     },
-    [isNarrowViewport, openFileWithTreeLocate, setWorkspaceDrawerOpen],
+    [isNarrowViewport, openContentSearchMatch, openFileWithTreeLocate, setWorkspaceDrawerOpen],
   )
   const handleOpenReferenceInCodeWorkspace = useCallback(
     (payload: { relativePath: string; lineNumber: number; column: number }) => {
@@ -1728,7 +1763,10 @@ export function CodeWorkspacePanel({
                 onSetPreviewSearchQuery={setPreviewSearchQuery}
                 onOpenSmartEmptyFile={handleOpenSmartEmptyFile}
                 onOpenTranscriptContentReference={handleOpenTranscriptContentReference}
-                onOpenFileInWorkspace={handleOpenMarkdownLinkInWorkspace}
+                onOpenFileInWorkspace={transcriptRendered ? transcriptProjectLinkClick : handleOpenMarkdownLinkInWorkspace}
+                onOpenFileInContentArea={handleMarkdownProjectFileLinkClick}
+                transcriptRenderMode={transcriptRenderMode}
+                onToggleTranscriptRenderMode={toggleTranscriptRenderMode}
                 onOpenFile={openFileWithTreeLocate}
                 onOpenFileAtLine={openContentSearchMatch}
                 onRequestProjectContextMenu={onRequestProjectContextMenu}

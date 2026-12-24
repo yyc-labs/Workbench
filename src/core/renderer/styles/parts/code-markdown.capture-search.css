@@ -200,7 +200,7 @@ body.structured-capture-active .transcript-structured-preview-modal .code-markdo
   background-image: linear-gradient(100deg, transparent 32%, color-mix(in srgb, var(--color-primary) 18%, transparent) 50%, transparent 68%);
   background-repeat: no-repeat;
   background-size: 180% 100%;
-  animation: code-markdown-source-sweep-anim 900ms ease-out 1;
+  animation: code-markdown-source-sweep-anim 900ms ease-out 1 forwards;
 }
 
 [data-theme="dark"] .code-markdown-content .code-markdown-source-sweep {

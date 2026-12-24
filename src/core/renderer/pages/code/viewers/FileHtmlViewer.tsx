@@ -1,6 +1,8 @@
 import { Camera, CircleAlert, Code2, Crop, Eye, Globe, History, Loader2, Monitor, PanelRightOpen, RefreshCw, Smartphone, Square, X } from 'lucide-react'
 import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import type { BrowserZoomDirection } from '../../../../shared/browserPanel/types'
+import { BROWSER_ZOOM_DEFAULT } from '../../../../shared/browserPanel/zoom'
 import { dropdownSurfaceClassName, dropdownSurfaceStyle, useDropdownLayer } from '../../../components/ui/dropdown'
 import { toast } from '../../../components/ui/toast'
 import { Tooltip } from '../../../components/ui/tooltip'
@@ -40,6 +42,7 @@ type PreviewWebviewElement = HTMLElement & {
   getURL(): string
   getWebContentsId?(): number
   capturePage?(): Promise<PreviewCapturedImage>
+  setZoomFactor?(factor: number): void
 }
 
 type PreviewNavigateState = {
@@ -106,6 +109,8 @@ function HtmlPreviewGuest({
   onNavigateStateChange,
   onDidNavigate,
   onStopped,
+  onZoomStep,
+  onGuestReady,
 }: {
   previewUrl: string
   relativePath: string
@@ -115,6 +120,8 @@ function HtmlPreviewGuest({
   onNavigateStateChange: (state: PreviewNavigateState) => void
   onDidNavigate: (url: string) => void
   onStopped: () => void
+  onZoomStep: (direction: BrowserZoomDirection) => void
+  onGuestReady: () => void
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -139,6 +146,11 @@ function HtmlPreviewGuest({
       // （如 Ctrl+B 开合浏览器面板）在这里交回壳层。
       if (messageEvent.channel === 'preview:host-shortcut') {
         dispatchHostShortcut((messageEvent.args?.[0] as Parameters<typeof dispatchHostShortcut>[0]) ?? null)
+        return
+      }
+      if (messageEvent.channel === 'preview:host-zoom') {
+        const direction = (messageEvent.args?.[0] as { direction?: unknown } | undefined)?.direction
+        if (direction === 'in' || direction === 'out' || direction === 'reset') onZoomStep(direction)
         return
       }
       if (messageEvent.channel !== 'preview:mouse-gesture') return
@@ -187,6 +199,7 @@ function HtmlPreviewGuest({
     webview.addEventListener('did-attach', reportNavigateState)
     webview.addEventListener('did-navigate', handleDidNavigate)
     webview.addEventListener('did-navigate-in-page', reportNavigateState)
+    webview.addEventListener('dom-ready', onGuestReady)
     container.replaceChildren(webview)
 
     // Electron creates the guest before CSS layout settles. Keep its native
@@ -224,11 +237,12 @@ function HtmlPreviewGuest({
       webview.removeEventListener('did-attach', reportNavigateState)
       webview.removeEventListener('did-navigate', handleDidNavigate)
       webview.removeEventListener('did-navigate-in-page', reportNavigateState)
+      webview.removeEventListener('dom-ready', onGuestReady)
       onGuestAttached(null)
       webviewRef.current = null
       webview.remove()
     }
-  }, [onDidNavigate, onGuestAttached, onNavigateStateChange, onStopped, previewUrl, refreshKey, relativePath, webviewRef])
+  }, [onDidNavigate, onGuestAttached, onGuestReady, onNavigateStateChange, onStopped, onZoomStep, previewUrl, refreshKey, relativePath, webviewRef])
 
   return <div ref={containerRef} className="code-file-viewer-html-guest" />
 }
@@ -244,6 +258,16 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
   const [urlHistory, setUrlHistory] = useState<string[]>(() => readPreviewUrlHistory(projectPath))
   const webviewRef = useRef<PreviewWebviewElement | null>(null)
   const guestContentsIdRef = useRef<number | null>(null)
+  const [zoomFactor, setZoomFactor] = useState(BROWSER_ZOOM_DEFAULT)
+  const [zoomBadge, setZoomBadge] = useState<number | null>(null)
+  const zoomBadgeTimerRef = useRef<number | null>(null)
+  const zoomFactorRef = useRef(zoomFactor)
+  zoomFactorRef.current = zoomFactor
+  const guestReadyRef = useRef(false)
+  // 缩放步进走 ref 读当前地址，避免 navState.url 变化把 onZoomStep 换掉、
+  // 进而让 HtmlPreviewGuest 的 effect 重建 <webview>（旧访客在途 Mojo 消息被拒）。
+  const navUrlRef = useRef(navState.url || previewUrl)
+  navUrlRef.current = navState.url || previewUrl
   const [captureMenuOpen, setCaptureMenuOpen] = useState(false)
   const [isCapturing, setIsCapturing] = useState(false)
   const [capturePercent, setCapturePercent] = useState<number | null>(null)
@@ -263,6 +287,45 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
   const handleGuestAttached = useCallback((webContentsId: number | null) => {
     guestContentsIdRef.current = webContentsId
   }, [])
+  // dom-ready 后访客的 RenderWidget 已就绪，这时才把记住的缩放套上去。
+  const handleGuestReady = useCallback(() => {
+    guestReadyRef.current = true
+    try {
+      webviewRef.current?.setZoomFactor?.(zoomFactorRef.current)
+    } catch {
+      // guest 正在销毁：下次 dom-ready 会补套当前缩放。
+    }
+  }, [])
+  const applyPreviewZoom = useCallback((factor: number, showBadge: boolean) => {
+    const previous = zoomFactorRef.current
+    zoomFactorRef.current = factor
+    setZoomFactor(factor)
+    // 同一档位的连续滚轮不再重复写 webContents 缩放，避免反复触发访客 widget 重建。
+    if (guestReadyRef.current && Math.abs(previous - factor) >= 0.001) {
+      try {
+        webviewRef.current?.setZoomFactor?.(factor)
+      } catch {
+        // guest 尚未就绪或正在销毁：dom-ready 会补套 zoomFactorRef.current。
+      }
+    }
+    if (showBadge) {
+      setZoomBadge(factor)
+      if (zoomBadgeTimerRef.current !== null) window.clearTimeout(zoomBadgeTimerRef.current)
+      zoomBadgeTimerRef.current = window.setTimeout(() => {
+        zoomBadgeTimerRef.current = null
+        setZoomBadge(null)
+      }, 1200)
+    }
+  }, [])
+  const handleZoomStep = useCallback(
+    (direction: BrowserZoomDirection) => {
+      void window.electronAPI
+        .browserPanelZoom(navUrlRef.current, direction)
+        .then((factor) => applyPreviewZoom(factor, true))
+        .catch(() => undefined)
+    },
+    [applyPreviewZoom],
+  )
   const handleNavigateStateChange = useCallback((state: PreviewNavigateState) => setNavState(state), [])
   const handleDidNavigate = useCallback(
     (url: string) => {
@@ -280,8 +343,32 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
 
   // Guest is recreated on refresh / file switch; reset navigation state.
   useEffect(() => {
+    guestReadyRef.current = false
     setNavState({ url: previewUrl, canGoBack: false, canGoForward: false })
   }, [previewUrl, refreshKey])
+
+  // 与内置浏览器共用按站点缩放：加载或导航到新地址时套用已记住的缩放。
+  useEffect(() => {
+    if (mode !== 'render' || isPreviewStopped) return
+    const url = navState.url || previewUrl
+    let cancelled = false
+    void window.electronAPI
+      .browserPanelZoom(url)
+      .then((factor) => {
+        if (!cancelled) applyPreviewZoom(factor, false)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [applyPreviewZoom, isPreviewStopped, mode, navState.url, previewUrl, refreshKey])
+
+  useEffect(
+    () => () => {
+      if (zoomBadgeTimerRef.current !== null) window.clearTimeout(zoomBadgeTimerRef.current)
+    },
+    [],
+  )
 
   // Track local full-page capture progress (emitted by the main-process
   // preview capture service over the browser-screenshot progress channel).
@@ -379,6 +466,11 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
           {mode === 'render' && (
             <>
               <HtmlPreviewUrlPopover url={navState.url} history={urlHistory} onNavigate={navigateTo} onRemoveHistory={handleRemoveHistory} />
+              {zoomBadge !== null ? (
+                <span className="rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-popover)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)]" role="status" aria-live="polite">
+                  {Math.round(zoomBadge * 100)}%
+                </span>
+              ) : null}
               <Tooltip content={t('codeWorkspace.browserPanelOpenInPanel')} interactive={false}>
                 <button
                   type="button"
@@ -465,7 +557,18 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
                 <p className="code-file-viewer-unsupported-hint">{t('codeWorkspace.htmlPreviewStoppedHint')}</p>
               </div>
             ) : (
-              <HtmlPreviewGuest previewUrl={previewUrl} relativePath={relativePath} refreshKey={refreshKey} webviewRef={webviewRef} onGuestAttached={handleGuestAttached} onNavigateStateChange={handleNavigateStateChange} onDidNavigate={handleDidNavigate} onStopped={stopPreview} />
+              <HtmlPreviewGuest
+                previewUrl={previewUrl}
+                relativePath={relativePath}
+                refreshKey={refreshKey}
+                webviewRef={webviewRef}
+                onGuestAttached={handleGuestAttached}
+                onNavigateStateChange={handleNavigateStateChange}
+                onDidNavigate={handleDidNavigate}
+                onStopped={stopPreview}
+                onZoomStep={handleZoomStep}
+                onGuestReady={handleGuestReady}
+              />
             )}
           </div>
         </div>

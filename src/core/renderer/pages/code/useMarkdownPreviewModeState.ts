@@ -15,6 +15,7 @@ import {
   sanitizeMarkdownImageAlt,
   shouldDisableMarkdownSyntaxHighlight,
 } from './code.markdown'
+import { useMarkdownLinkOpenMode } from './code.markdownLinkOpenMode'
 import type { MarkdownPreviewMode } from './code.workspace.types'
 import { markMarkdownPreviewPerformance, measureMarkdownPreviewSync } from './markdownPreviewPerformance'
 import type { TranscriptContentDrawerTarget } from './TranscriptContentDrawer'
@@ -29,6 +30,8 @@ type UseMarkdownPreviewModeStateOptions = {
   projectId: string
   projectPath: string
   onProjectFileLinkClick: (relativePath: string, rootRelativeFallback?: string | null, line?: number) => void
+  /** 全局打开方式为「在工作区打开」时的目标（非转录渲染）；省略时回退到 onProjectFileLinkClick。 */
+  onProjectFileLinkInWorkspace?: (relativePath: string, rootRelativeFallback?: string | null, line?: number) => void
   /** 转录 md 代码引用点击：打开引用抽屉；省略时不走转录同源链路。 */
   onOpenTranscriptReference?: (target: TranscriptContentDrawerTarget) => void
   themeMode: 'system' | 'light' | 'dark'
@@ -57,8 +60,9 @@ function sliceMarkdownLines(markdown: string, startLine: number, endLine: number
     .trim()
 }
 
-export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, isNarrowViewport, projectId, projectPath, onProjectFileLinkClick, onOpenTranscriptReference, themeMode }: UseMarkdownPreviewModeStateOptions) {
+export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, isNarrowViewport, projectId, projectPath, onProjectFileLinkClick, onProjectFileLinkInWorkspace, onOpenTranscriptReference, themeMode }: UseMarkdownPreviewModeStateOptions) {
   const [markdownPreviewMode, setMarkdownPreviewMode] = useState<MarkdownPreviewMode>('preview')
+  const [linkOpenMode] = useMarkdownLinkOpenMode()
   const effectiveTheme = useEffectiveTheme()
   const [structuredPreview, setStructuredPreview] = useState<MarkdownStructuredPreviewState | null>(null)
   const [codePreview, setCodePreview] = useState<MarkdownCodePreviewState | null>(null)
@@ -137,6 +141,7 @@ export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, i
     onOpenTranscriptReference,
   })
   const transcriptActive = transcriptMarkdown.active
+  const transcriptRendered = transcriptMarkdown.transcriptRendered
   const transcriptMarkdownContent = transcriptMarkdown.markdown
   const transcriptInternalLinkClick = transcriptMarkdown.onInternalLinkClick
   const transcriptProjectLinkClick = transcriptMarkdown.onProjectFileLinkClick
@@ -149,27 +154,40 @@ export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, i
 
   const monacoTheme = useMemo(() => (effectiveTheme === 'dark' ? 'vs-dark' : resolveMonacoTheme(themeMode)), [effectiveTheme, themeMode])
 
-  // 树刷新/展开集合变化会让 onProjectFileLinkClick 换身份，进而重建整份 components：
+  // 树刷新/展开集合/转录 session 加载会让点击回调换身份，进而重建整份 components：
   // createMarkdownComponents 每次都返回新的标签组件，React 视为类型变更 → 整棵子树卸载重挂，
-  // 懒渲染块状态归零，预览闪一下。回调经 ref 间接调用，components 身份只跟随真正影响渲染的值。
-  const onProjectFileLinkClickRef = useRef(onProjectFileLinkClick)
-  onProjectFileLinkClickRef.current = onProjectFileLinkClick
+  // 懒渲染块状态归零、预览滚动位置重置到顶部。所有点击回调经 ref 间接调用，
+  // components 身份只跟随真正影响渲染的值；左键点击同时按全局记忆的打开方式分派。
+  const transcriptInternalLinkClickRef = useRef(transcriptInternalLinkClick)
+  transcriptInternalLinkClickRef.current = transcriptInternalLinkClick
+  const dispatchProjectLinkClickRef = useRef(onProjectFileLinkClick)
+  dispatchProjectLinkClickRef.current = (relativePath, rootRelativeFallback, line) => {
+    if (linkOpenMode === 'workspace') {
+      if (transcriptRendered) {
+        transcriptProjectLinkClick(relativePath, rootRelativeFallback, line)
+        return
+      }
+      if (onProjectFileLinkInWorkspace) {
+        onProjectFileLinkInWorkspace(relativePath, rootRelativeFallback, line)
+        return
+      }
+    }
+    onProjectFileLinkClick(relativePath, rootRelativeFallback, line)
+  }
 
   const markdownComponents = useMemo<Components>(
     () =>
       createMarkdownComponents({
-        activeRelativePath: transcriptActive ? null : activeRelativePath,
+        activeRelativePath: transcriptRendered ? null : activeRelativePath,
         enableMarkdownSyntaxHighlight: effectiveMarkdownSyntaxHighlight,
         lineOffset: parsedMarkdownPreviewDoc?.markdownBodyLineOffset ?? 0,
         onCodeBlockExpand: (payload) => {
           setCodePreview(payload)
         },
-        onInternalLinkClick: transcriptActive ? transcriptInternalLinkClick : undefined,
-        onProjectFileLinkClick: transcriptActive
-          ? transcriptProjectLinkClick
-          : (relativePath, rootRelativeFallback, line) => {
-              onProjectFileLinkClickRef.current(relativePath, rootRelativeFallback, line)
-            },
+        onInternalLinkClick: transcriptRendered ? (href) => transcriptInternalLinkClickRef.current(href) : undefined,
+        onProjectFileLinkClick: (relativePath, rootRelativeFallback, line) => {
+          dispatchProjectLinkClickRef.current(relativePath, rootRelativeFallback, line)
+        },
         onStructuredBlockClick: (payload) => {
           const markdownBodyLineOffset = parsedMarkdownPreviewDoc?.markdownBodyLineOffset ?? 0
           const bodyStartLine = Math.max(1, payload.startLine - markdownBodyLineOffset)
@@ -184,34 +202,29 @@ export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, i
         projectPath,
         themeMode: effectiveTheme,
       }),
-    [activeRelativePath, effectiveMarkdownSyntaxHighlight, effectiveTheme, parsedMarkdownPreviewDoc?.markdownBodyLineOffset, projectPath, renderedMarkdownPreviewContent, transcriptActive, transcriptInternalLinkClick, transcriptProjectLinkClick],
+    [activeRelativePath, effectiveMarkdownSyntaxHighlight, effectiveTheme, parsedMarkdownPreviewDoc?.markdownBodyLineOffset, projectPath, renderedMarkdownPreviewContent, transcriptRendered],
   )
 
   const structuredPreviewComponents = useMemo<Components>(
     () =>
       createMarkdownComponents({
-        activeRelativePath: transcriptActive ? null : activeRelativePath,
+        activeRelativePath: transcriptRendered ? null : activeRelativePath,
         enableMermaidInlineZoom: false,
         enableMarkdownSyntaxHighlight: effectiveMarkdownSyntaxHighlight,
-        onInternalLinkClick: transcriptActive
+        onInternalLinkClick: transcriptRendered
           ? (href) => {
               setStructuredPreview(null)
-              transcriptInternalLinkClick(href)
+              transcriptInternalLinkClickRef.current(href)
             }
           : undefined,
-        onProjectFileLinkClick: transcriptActive
-          ? (relativePath, rootRelativeFallback, line) => {
-              setStructuredPreview(null)
-              transcriptProjectLinkClick(relativePath, rootRelativeFallback, line)
-            }
-          : (relativePath, rootRelativeFallback, line) => {
-              setStructuredPreview(null)
-              onProjectFileLinkClickRef.current(relativePath, rootRelativeFallback, line)
-            },
+        onProjectFileLinkClick: (relativePath, rootRelativeFallback, line) => {
+          setStructuredPreview(null)
+          dispatchProjectLinkClickRef.current(relativePath, rootRelativeFallback, line)
+        },
         projectPath,
         themeMode: effectiveTheme,
       }),
-    [activeRelativePath, effectiveMarkdownSyntaxHighlight, effectiveTheme, projectPath, transcriptActive, transcriptInternalLinkClick, transcriptProjectLinkClick],
+    [activeRelativePath, effectiveMarkdownSyntaxHighlight, effectiveTheme, projectPath, transcriptRendered],
   )
 
   const handlePasteImage = useCallback(
@@ -279,5 +292,9 @@ export function useMarkdownPreviewModeState({ activeRelativePath, editorValue, i
     structuredPreview,
     structuredPreviewComponents,
     shouldHandleFindInPreview,
+    transcriptRenderMode: transcriptActive ? transcriptMarkdown.renderMode : null,
+    toggleTranscriptRenderMode: transcriptMarkdown.toggleRenderMode,
+    transcriptRendered,
+    transcriptProjectLinkClick,
   }
 }

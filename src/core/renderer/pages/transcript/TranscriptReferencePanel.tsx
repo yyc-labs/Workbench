@@ -4,16 +4,17 @@ import type { CodeSnapshotContentResult } from '../../../shared/codeSnapshot/typ
 import type { TranscriptReference } from '../../../shared/types'
 import { FileIcon } from '../../components/FileIcon'
 import { MonacoTextViewer, type MonacoTextViewerHandle } from '../../components/MonacoTextViewer'
-import { Tooltip } from '../../components/ui/tooltip'
 import { toast } from '../../components/ui/toast'
+import { Tooltip } from '../../components/ui/tooltip'
 import { useEffectiveTheme } from '../../hooks/useEffectiveTheme'
+import { useReferenceFontSize } from '../../hooks/useReferenceFontSize'
 import { useI18n } from '../../i18n'
 import { markdownPreviewZoom } from '../../lib/markdownPreviewFontSize'
 import { fileNameFromRelativePath } from '../../lib/projectPaths'
-import { normalizeReferenceFontSize, readReferenceFontSize, saveReferenceFontSize, stepReferenceFontSize, type ReferenceFontKind } from '../../lib/referenceFontSize'
+import { type ReferenceFontKind, stepReferenceFontSize } from '../../lib/referenceFontSize'
 import { useAppStore } from '../../stores/appStore'
-import { inferLanguageFromRelativePath } from '../code/code.helpers'
 import { parseMarkdownDocument } from '../code/code.frontmatterParser'
+import { inferLanguageFromRelativePath } from '../code/code.helpers'
 import { createMarkdownComponents, shouldDisableMarkdownSyntaxHighlight } from '../code/code.markdown'
 import { sweepMarkdownPreviewSourceLine } from '../code/code.markdownShared'
 import { MarkdownPreviewSurface } from '../code/MarkdownPreviewSurface'
@@ -111,20 +112,6 @@ function ReferenceModeButton({ active, label, onClick, children }: ReferenceMode
       {children}
     </button>
   )
-}
-
-/** 面板字号偏好：写入即持久化到 localStorage，所有转录共用；代码与 md 各一份。 */
-function useReferenceFontSize(kind: ReferenceFontKind): [number, (next: number) => void] {
-  const [value, setValue] = useState(() => readReferenceFontSize(kind))
-  const commit = useCallback(
-    (next: number) => {
-      const normalized = normalizeReferenceFontSize(kind, next)
-      setValue(normalized)
-      saveReferenceFontSize(kind, normalized)
-    },
-    [kind],
-  )
-  return [value, commit]
 }
 
 /**

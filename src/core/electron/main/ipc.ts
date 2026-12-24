@@ -112,6 +112,9 @@ export const IPC = {
   BROWSER_PANEL_DOWNLOAD_CANCEL: 'browser-panel:download-cancel',
   BROWSER_PANEL_GUEST_GESTURE: 'browser-panel:guest-gesture',
   BROWSER_PANEL_GUEST_SHORTCUT: 'browser-panel:guest-shortcut',
+  BROWSER_PANEL_GUEST_ZOOM: 'browser-panel:guest-zoom',
+  /** HTML 预览 webview 查询/步进按站点缩放（与内置浏览器共用同一份 store）。 */
+  BROWSER_PANEL_ZOOM: 'browser-panel:zoom',
   BROWSER_PANEL_GUEST_DRAG_BEGIN: 'browser-panel:guest-drag-begin',
   BROWSER_PANEL_GUEST_DRAG_END: 'browser-panel:guest-drag-end',
   BROWSER_PANEL_ANNOTATION_START: 'browser-panel:annotation-start',

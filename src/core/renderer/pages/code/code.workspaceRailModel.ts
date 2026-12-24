@@ -27,6 +27,8 @@ export type WorkspaceLayoutNode =
 export type CodeWorkspacePanel =
   | { id: string; kind: 'file'; relativePath: string }
   | { id: string; kind: 'folder'; relativePaths: string[] }
+  /** 只读代码快照面板：内容来自转录引用的快照，不落盘、不可编辑。 */
+  | { id: string; kind: 'snapshot'; transcriptId: string; referenceId: string; relativePath: string }
   /** 终端面板：绑定一个托管终端进程（processKey）；null = 未绑定/进程已结束，面板显示选择或新建入口。 */
   | { id: string; kind: 'terminal'; processKey: string | null }
 
@@ -98,7 +100,7 @@ export function normalizeDroppedPaths(paths: readonly string[]): string[] {
  */
 export function mergePathsIntoPanel(state: CodeWorkspaceRailState, panelId: string, paths: readonly string[]): CodeWorkspaceRailState | null {
   const panel = state.panels.find((item) => item.id === panelId)
-  if (!panel || panel.kind === 'terminal') return null
+  if (!panel || panel.kind === 'terminal' || panel.kind === 'snapshot') return null
   const existing = panel.kind === 'file' ? [panel.relativePath] : panel.relativePaths
   const merged = normalizeDroppedPaths([...existing, ...paths])
   if (merged.length === existing.length && merged.every((path, index) => path === existing[index])) return state
@@ -363,6 +365,13 @@ function normalizePanelEntry(raw: unknown): CodeWorkspacePanel | null {
     const relativePaths = normalizeDroppedPaths(record.relativePaths.filter((item): item is string => typeof item === 'string'))
     if (relativePaths.length === 0) return null
     return { id, kind: 'folder', relativePaths }
+  }
+  if (record.kind === 'snapshot') {
+    const transcriptId = typeof record.transcriptId === 'string' ? record.transcriptId.trim() : ''
+    const referenceId = typeof record.referenceId === 'string' ? record.referenceId.trim() : ''
+    const relativePath = typeof record.relativePath === 'string' ? normalizeDropPath(record.relativePath) : ''
+    if (!transcriptId || !referenceId || !relativePath || relativePath.endsWith('/')) return null
+    return { id, kind: 'snapshot', transcriptId, referenceId, relativePath }
   }
   if (record.kind === 'terminal') {
     const processKey = typeof record.processKey === 'string' ? record.processKey.trim() : ''
