@@ -72,6 +72,8 @@ export function registerBrowserPanelIpcHandlers(deps: {
 }): void {
   const service = deps.browserPanelService
 
+  const readViewMode = (value: unknown): 'webcontentsview' | 'webview' | undefined => (value === 'webview' || value === 'webcontentsview' ? value : undefined)
+
   ipcMain.handle(IPC.BROWSER_PANEL_ENSURE, (event, payload: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return null
     const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
@@ -81,15 +83,49 @@ export function registerBrowserPanelIpcHandlers(deps: {
     return service.ensureTab({
       tabId,
       url: readString(record.url),
+      viewMode: readViewMode(record.viewMode),
       meta: meta
         ? {
             owner: meta.owner === 'agent' ? 'agent' : 'user',
             projectId: readString(meta.projectId) || undefined,
             scopeId: readString(meta.scopeId) || undefined,
             threadId: readString(meta.threadId) || undefined,
+            viewMode: readViewMode(meta.viewMode),
           }
         : undefined,
     })
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_SET_VIEW_MODE, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return null
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const tabId = readString(record.tabId)
+    const viewMode = readViewMode(record.viewMode)
+    if (!tabId || !viewMode) return null
+    return service.setViewMode(tabId, viewMode)
+  })
+
+  // renderer 挂载 <webview> 前预登记归属：will-attach-webview 只放行已登记窗口与地址。
+  ipcMain.handle(IPC.BROWSER_PANEL_WEBVIEW_PREPARE, (event, payload: unknown) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return false
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const tabId = readString(record.tabId)
+    const url = readString(record.url)
+    if (!tabId || !url) return false
+    return service.prepareWebviewGuest(tabId, url, win)
+  })
+
+  // renderer 的 <webview> 就绪上报：只认受管 tabId 与 did-attach-webview 记录；
+  // guest 销毁由主进程 destroyed 事件清理，不接受渲染层传 null 清空归属（防止跨窗竞态）。
+  ipcMain.handle(IPC.BROWSER_PANEL_WEBVIEW_GUEST, (event, payload: unknown) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return false
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const tabId = readString(record.tabId)
+    const webContentsId = readNumber(record.webContentsId)
+    if (!tabId || webContentsId === null) return false
+    return service.registerWebviewGuest(tabId, webContentsId, win)
   })
 
   ipcMain.handle(IPC.BROWSER_PANEL_NAVIGATE, (event, payload: unknown) => {
@@ -98,7 +134,7 @@ export function registerBrowserPanelIpcHandlers(deps: {
     const tabId = readString(record.tabId)
     const url = readString(record.url)
     if (!tabId || !url) return false
-    service.navigate(tabId, url)
+    service.navigate(tabId, url, readViewMode(record.viewMode))
     return true
   })
 

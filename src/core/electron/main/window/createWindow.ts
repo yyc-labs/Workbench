@@ -2,7 +2,7 @@ import { BrowserWindow, clipboard, nativeTheme, type WebContents, type WebFrameM
 import { join } from 'path'
 import type { AppConfig } from '../../../shared/types'
 import { resolveAppResourcePath } from '../app-resource-path'
-import { IPC } from '../ipc'
+import { applyManagedWebviewAttach, consumeManagedWebviewGuest } from '../browser-panel/webview-guest-policy'
 import { bridgeWindowFullscreen } from './windowFullscreen'
 
 export type ThemeMode = AppConfig['theme']
@@ -106,27 +106,14 @@ export function createWindow(options: CreateWindowOptions): BrowserWindow {
 
   mainWindow.setMenuBarVisibility(false)
   mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    const src = typeof params.src === 'string' ? params.src : ''
-    // webview 现在只服务项目 HTML 预览（yyc-workbench://）；内置浏览器已迁到 WebContentsView，
-    // 不再允许 renderer 通过 webview 挂载任意 http(s) 站点。
-    const isAppPreview = src.startsWith('yyc-workbench://')
-    if (!isAppPreview) {
-      event.preventDefault()
-      return
-    }
-
-    // The guest preload only relays right-drag gesture and shortcut messages to
-    // its host. It does not expose Electron APIs to the loaded page.
-    webPreferences.preload = join(__dirname, '../preload/guestRelay.js')
-    webPreferences.contextIsolation = true
-    webPreferences.nodeIntegration = false
-    webPreferences.sandbox = true
+    applyManagedWebviewAttach(mainWindow.webContents, event, webPreferences, params)
   })
 
   // 预览访客聚焦时，Ctrl/Cmd+C 会被应用菜单的复制角色先吃掉，访客页面收不到、剪贴板为空。
   // 这里在宿主侧接管：读访客选区后由主进程写剪贴板（不依赖窗口焦点）。
   const previewGuests = new Set<WebContents>()
   mainWindow.webContents.on('did-attach-webview', (_event, guestContents) => {
+    consumeManagedWebviewGuest(mainWindow.webContents, guestContents)
     previewGuests.add(guestContents)
     guestContents.once('destroyed', () => previewGuests.delete(guestContents))
   })
@@ -169,12 +156,16 @@ export function createWindow(options: CreateWindowOptions): BrowserWindow {
   })
   // 内置浏览器面板的全屏：窗口进系统全屏，面板铺满窗口并保留自己的头部。
   bridgeWindowFullscreen(mainWindow)
+  // 只要主窗口显示过一次（无论来自 ready-to-show 还是托盘唤起），就不再由 ready-to-show 补 show。
+  let hasShown = false
+  mainWindow.on('show', () => {
+    hasShown = true
+  })
   mainWindow.on('ready-to-show', () => {
-    if (!showOnReady) return
+    if (!showOnReady || hasShown || mainWindow.isMinimized()) return
     // ready-to-show 在冷启动无交互时可能延迟到页面真正合成才触发，甚至二次触发。
-    // 窗口已经可见时再 show() 会把焦点从别的窗口（如独立浏览器卡片窗）抢回来，
-    // 导致卡片窗刚加载完就被主窗口盖住。只在首次（尚未显示）时 show。
-    if (mainWindow.isVisible()) return
+    // 延迟触发时再 show() 会把最小化的主窗口拽出来、或把焦点从独立浏览器卡片窗抢回来。
+    // 不能用 isVisible() 判断「已显示」：Windows 上最小化窗口的 isVisible() 为 false。
     mainWindow.show()
   })
   mainWindow.on('closed', onClosed)

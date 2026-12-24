@@ -2,7 +2,8 @@ import type { AgentNativeQueueItem, AgentRuntimeAgentInfo, AgentRuntimeBroadcast
 import type { AgentAuthResult, AgentPromptInput, AgentPromptResult, AgentSessionMeta, AgentSessionRef, AgentThreadSnapshot } from '../../shared/agentRuntime/types'
 import type { AiProviderPreset } from '../../shared/aiProviderPresets'
 import type { ApprovalEvent, ApprovalRequest } from '../../shared/approval/types'
-import type { BrowserPanelViewState } from '../../shared/browserPanel/types'
+import type { BrowserPanelViewMode, BrowserPanelViewState } from '../../shared/browserPanel/types'
+import type { BrowserPanelViewModeRules } from '../../shared/browserPanel/viewMode'
 import type { CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotReadFallback } from '../../shared/codeSnapshot/types'
 import type { ElectronApi } from '../../shared/electronApi'
 import type { LocalAgentCommandRule, LocalAgentCommandSuggestion } from '../../shared/localAgent/commandRules'
@@ -262,6 +263,10 @@ export interface AppState {
   browserPanelFavorites: string[]
   /** 地址栏搜索兜底引擎（百度 / 谷歌），header 上可切换，落 localStorage。 */
   browserPanelSearchEngine: BrowserSearchEngine
+  /** 按域名记住的视图引擎选择（覆盖内置 BOSS 名单），落 localStorage 并跨窗口同步。 */
+  browserPanelViewModeRules: BrowserPanelViewModeRules
+  /** 正在切换视图引擎的标签 id（切换中禁用再次点击，防止竞态）。 */
+  browserPanelSwitchingViewModeTabId: string | null
   /** 当前几何（全局一份，落 localStorage：形态 / 停靠宽度 / 悬浮宽高与位置）。 */
   browserPanelGeometry: BrowserPanelGeometry
   /** Code 页第三列槽位的视口矩形；不在 Code 页时为 null，面板退回悬浮。 */
@@ -349,6 +354,10 @@ export interface AppState {
   reorderBrowserPanelTab: (tabId: string, targetId: string, side: BrowserTabDropSide) => void
   /** 切换地址栏兜底搜索引擎（header 切换 + 跨窗口同步）。 */
   setBrowserPanelSearchEngine: (engine: BrowserSearchEngine) => void
+  /** 切换当前标签的视图引擎（会重载页面，并按域名记住选择）。 */
+  setBrowserPanelTabViewMode: (tabId: string, mode: BrowserPanelViewMode) => Promise<boolean>
+  /** 单独设置某域名的视图引擎规则（跨窗口同步）。 */
+  setBrowserPanelDomainViewMode: (hostname: string, mode: BrowserPanelViewMode) => void
   setBrowserPanelMode: (mode: BrowserPanelMode) => void
   setBrowserPanelDockWidth: (width: number) => void
   setBrowserPanelFloatRect: (rect: BrowserPanelRect) => void

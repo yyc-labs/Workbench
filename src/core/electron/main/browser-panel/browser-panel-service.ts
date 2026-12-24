@@ -1,6 +1,6 @@
 import { existsSync, promises as fs, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve as resolvePath, sep } from 'node:path'
-import { app, type BrowserWindow, nativeTheme, session, WebContentsView } from 'electron'
+import { app, type BrowserWindow, nativeTheme, session, WebContentsView, webContents } from 'electron'
 import { BROWSER_DOWNLOAD_MAX_BYTES, BROWSER_DOWNLOAD_MAX_CONCURRENT, BROWSER_DOWNLOAD_RUN_BUDGET_BYTES, BROWSER_DOWNLOAD_THREAD_BUDGET_BYTES, type BrowserRuntimeViewport, DEFAULT_BROWSER_RUNTIME_VIEWPORT, normalizeBrowserRuntimeViewport } from '../../../shared/browserAgent/types'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import { type BrowserPanelGuestDragState, stepBrowserPanelGuestDrag } from '../../../shared/browserPanel/guestDrag'
@@ -14,11 +14,14 @@ import type {
   BrowserPanelTabEvent,
   BrowserPanelTabMetaInput,
   BrowserPanelTabRecord,
+  BrowserPanelViewMode,
   BrowserPanelViewState,
+  BrowserPanelWebviewCommandEvent,
   BrowserZoomDirection,
 } from '../../../shared/browserPanel/types'
+import { browserPanelViewPartition, normalizeBrowserPanelViewMode, resolveBrowserPanelViewMode } from '../../../shared/browserPanel/viewMode'
 import { BROWSER_ZOOM_DEFAULT, browserZoomKey, clampBrowserZoom, stepBrowserZoom } from '../../../shared/browserPanel/zoom'
-import { APP_BROWSER_PARTITION } from '../../../shared/types'
+import { APP_BROWSER_CLEAN_PARTITION, APP_BROWSER_PARTITION } from '../../../shared/types'
 import type { BrowserRuntimeHost } from '../browser-runtime/host'
 import { presentationFitScale } from '../browser-runtime/viewport'
 import { IPC } from '../ipc'
@@ -28,6 +31,7 @@ import { buildBrowserPageContextMenuDismissScript, buildBrowserPageContextMenuSh
 import { clampRectToContent, isUsableRect, toViewBounds } from './geometry'
 import { GUEST_APP_REGION_NEUTRALIZE_CSS } from './guest-app-region'
 import { buildBrowserScaleCapsuleScript, resolveBrowserScaleCapsulePalette } from './scale-capsule-script'
+import { enqueueManagedWebviewMount } from './webview-guest-policy'
 
 /**
  * 内置浏览器视图服务：全应用唯一的主人。
@@ -75,7 +79,12 @@ export interface BrowserPanelServiceOptions {
 
 interface ManagedTab {
   record: BrowserPanelTabRecord
+  /** 用户标签的视图引擎；Agent 标签恒为 webcontentsview。 */
+  viewMode: BrowserPanelViewMode
+  /** WebContentsView 模式下的原生视图；webview 模式恒为 null（DOM 归 renderer 持有）。 */
   view: WebContentsView | null
+  /** webview 模式下的受管 guest 登记（由 did-attach-webview + renderer 上报双校验）。 */
+  webviewGuest?: { webContentsId: number; hostWindow: BrowserWindow | null }
   hostWindow: BrowserWindow | null
   host: BrowserPanelHost | null
   /** 用户标签当前占据可见性的宿主（面板 / 卡片窗）：别的宿主的隐藏消息不能把视图藏掉。 */
@@ -114,6 +123,21 @@ let downloadSeq = 0
 /** WebContentsView 的 webContents 在宿主销毁后可能变成 undefined，不能只判 view 非空。 */
 function isLiveView(view: WebContentsView | null | undefined): view is WebContentsView {
   return Boolean(view?.webContents && !view.webContents.isDestroyed())
+}
+
+/** 取标签当前的受管 WebContents（两种引擎共用同一套 hookWebContents 事件链）。 */
+function getTabWebContents(tab: ManagedTab): Electron.WebContents | null {
+  if (tab.viewMode === 'webview') {
+    const guest = tab.webviewGuest
+    if (!guest) return null
+    try {
+      const wc = webContents.fromId(guest.webContentsId)
+      return wc && !wc.isDestroyed() ? wc : null
+    } catch {
+      return null
+    }
+  }
+  return isLiveView(tab.view) ? tab.view.webContents : null
 }
 
 /** 面板地址栏只放行 http(s)/内置预览协议；Agent 额外允许项目内 file 页面。 */
@@ -240,6 +264,8 @@ function isInsideDir(dir: string, file: string): boolean {
 
 export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   const tabs = new Map<string, ManagedTab>()
+  /** did-attach-webview 关联出的受管 guest，等待 renderer 上报 webContentsId 做双校验登记。 */
+  const pendingWebviewGuests = new Map<Electron.WebContents, { tabId: string; hostWindow: BrowserWindow }>()
   const lastBoundsLogAt = new Map<string, number>()
   const guestDrags = new Map<string, GuestDragSession>()
   const eventListeners = new Set<(event: BrowserPanelTabEvent) => void>()
@@ -332,11 +358,14 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     sessionConfigured = true
     nativeTheme.on('updated', onThemeUpdated)
     try {
-      const target = session.fromPartition(APP_BROWSER_PARTITION)
-      // 面板 / Agent 浏览的都是不可信站点：敏感权限一律拒绝。
-      target.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-      installBrowserUserAgentPolicy(target)
-      target.on('will-download', (event, item, webContents) => handleWillDownload(event, item, webContents))
+      for (const partition of [APP_BROWSER_PARTITION, APP_BROWSER_CLEAN_PARTITION]) {
+        const target = session.fromPartition(partition)
+        // 面板 / Agent 浏览的都是不可信站点：敏感权限一律拒绝。
+        target.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+        // 干净分区只给反自动化站点用：不叠加 UA 头改写，保持 §4 对照实验的通过条件。
+        if (partition === APP_BROWSER_PARTITION) installBrowserUserAgentPolicy(target)
+        target.on('will-download', (event, item, webContents) => handleWillDownload(event, item, webContents))
+      }
     } catch {
       // 极端环境下 partition 不可用：不阻断面板自身浏览。
     }
@@ -364,9 +393,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   /** 网页标注：页面脚本 → 主进程校验 → 渲染层 store；标注列表不落主进程。 */
   const annotation = createBrowserAnnotationController({
     getWebContents: (tabId) => {
-      const view = tabs.get(tabId)?.view
-      if (!isLiveView(view)) return null
-      return view.webContents
+      const tab = tabs.get(tabId)
+      return tab ? getTabWebContents(tab) : null
     },
     getTabInfo: (tabId) => {
       const record = tabs.get(tabId)?.record
@@ -492,8 +520,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   function setWebContentsZoom(tab: ManagedTab, factor: number): void {
-    const wc = tab.view?.webContents
-    if (!wc || wc.isDestroyed()) return
+    const wc = getTabWebContents(tab)
+    if (!wc) return
     try {
       if (Math.abs(readWebContentsZoom(wc) - factor) > 0.001) wc.setZoomFactor(factor)
     } catch {
@@ -507,10 +535,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     runScaleCapsuleScript(tab, '', factor)
   }
 
-  /** WebContentsView 上的缩放胶囊：原生视图盖在宿主 DOM 之上，只能注入到访客页内显示。 */
+  /** 缩放胶囊：原生视图盖在宿主 DOM 之上，只能注入到访客页内显示。 */
   function runScaleCapsuleScript(tab: ManagedTab, text: string, zoomFactor = 1): void {
-    const wc = tab.view?.webContents
-    if (!wc || wc.isDestroyed()) return
+    const wc = getTabWebContents(tab)
+    if (!wc) return
     const palette = resolveBrowserScaleCapsulePalette(nativeTheme.shouldUseDarkColors)
     void wc.executeJavaScript(buildBrowserScaleCapsuleScript(palette, text, zoomFactor), true).catch(() => undefined)
   }
@@ -528,8 +556,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     const zoomLabel = options.getScaleCapsuleLabels?.().zoom ?? 'Zoom'
     const capsuleText = `${zoomLabel} ${Math.round(next * 100)}%`
     for (const entry of tabs.values()) {
-      const entryWc = entry.view?.webContents
-      if (!entryWc || entryWc.isDestroyed()) continue
+      const entryWc = getTabWebContents(entry)
+      if (!entryWc) continue
       if (browserZoomKey(entryWc.getURL() || entry.record.url) !== key) continue
       setWebContentsZoom(entry, next)
       emitState(entry, { zoomFactor: next })
@@ -546,8 +574,9 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   /** 用户 Ctrl/Cmd+滚轮或 Ctrl+0：只改当前标签所属站点，并同步该站点上已打开的所有标签。 */
   function applyZoomStep(tabId: string, direction: BrowserZoomDirection): void {
     const tab = tabs.get(tabId)
-    if (!tab || !isLiveView(tab.view)) return
-    const wc = tab.view.webContents
+    if (!tab) return
+    const wc = getTabWebContents(tab)
+    if (!wc) return
     const url = wc.getURL() || tab.record.url
     if (!browserZoomKey(url)) return
     stepZoomForUrl(url, direction, readWebContentsZoom(wc))
@@ -558,16 +587,17 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     const base: BrowserPanelViewState = { tabId: record.id, status: tab.status }
     if (record.url) base.url = record.url
     if (record.title) base.title = record.title
-    const view = tab.view
-    if (isLiveView(view)) {
-      Object.assign(base, navState(view.webContents))
-      base.zoomFactor = readWebContentsZoom(view.webContents)
+    const wc = getTabWebContents(tab)
+    if (wc) {
+      Object.assign(base, navState(wc))
+      base.zoomFactor = readWebContentsZoom(wc)
     }
     emit(IPC.BROWSER_PANEL_STATE, { ...base, ...patch } satisfies BrowserPanelViewState)
   }
 
   function setTabVisible(tab: ManagedTab, visible: boolean): void {
     tab.visible = visible
+    if (tab.viewMode === 'webview') return
     const view = tab.view
     if (!isLiveView(view)) return
     view.setVisible(visible)
@@ -588,6 +618,11 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   function hideForStatus(tab: ManagedTab): void {
     if (tab.record.owner === 'agent') {
       parkAgentView(tab)
+      return
+    }
+    if (tab.viewMode === 'webview') {
+      tab.visible = false
+      tab.activeHost = null
       return
     }
     const view = tab.view
@@ -614,11 +649,25 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     tab.presentation = undefined
   }
 
+  /** 主进程 → renderer：<webview> 模式标签的导航/刷新指令。 */
+  function sendWebviewCommand(tab: ManagedTab, command: Omit<BrowserPanelWebviewCommandEvent, 'tabId'>): boolean {
+    const win = tab.webviewGuest?.hostWindow
+    if (!win || win.isDestroyed()) return false
+    try {
+      win.webContents.send(IPC.BROWSER_PANEL_WEBVIEW_COMMAND, { tabId: tab.record.id, ...command } satisfies BrowserPanelWebviewCommandEvent)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   function detachView(tab: ManagedTab): void {
     const view = tab.view
-    if (!view) return
+    const guest = tab.webviewGuest
+    if (!view && !guest) return
     contextMenuOpenTabs.delete(tab.record.id)
     tab.view = null
+    tab.webviewGuest = undefined
     tab.visible = false
     tab.activeHost = null
     tab.presentation = undefined
@@ -628,8 +677,13 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     if (tab.record.owner === 'agent') options.runtimeHost?.detach(tab.record.id)
     const win = tab.hostWindow
     tab.hostWindow = null
+    if (guest) {
+      for (const [pendingGuest, entry] of pendingWebviewGuests) {
+        if (entry.tabId === tab.record.id) pendingWebviewGuests.delete(pendingGuest)
+      }
+    }
     try {
-      if (win && !win.isDestroyed()) win.contentView.removeChildView(view)
+      if (view && win && !win.isDestroyed()) win.contentView.removeChildView(view)
     } catch {
       // 窗口已销毁时 contentView 不可用。
     }
@@ -729,6 +783,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   function createView(tab: ManagedTab): WebContentsView | null {
+    if (tab.viewMode === 'webview') return null
     if (tab.record.owner === 'agent') return attachAgentView(tab)
     const win = options.getMainWindow()
     if (!win || win.isDestroyed()) return null
@@ -736,6 +791,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   function ensureViewOnHostWindow(tab: ManagedTab, win: BrowserWindow): WebContentsView | null {
+    if (tab.viewMode === 'webview') return null
     if (!isLiveView(tab.view)) return createView(tab)
     if (tab.record.owner === 'agent') return tab.view
     if (tab.hostWindow === win) return tab.view
@@ -881,13 +937,18 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       emitState(tab)
     })
 
+    const wcId = wc.id
     wc.on('destroyed', () => {
-      if (tab.view && tab.view.webContents === wc) {
-        tab.view = null
-        tab.hostWindow = null
-        tab.activeHost = null
-        tab.visible = false
-      }
+      const current = tabs.get(id)
+      if (!current || current !== tab) return
+      const wasView = current.view?.webContents === wc
+      const wasGuest = current.webviewGuest?.webContentsId === wcId
+      if (!wasView && !wasGuest) return
+      if (wasView) current.view = null
+      if (wasGuest) current.webviewGuest = undefined
+      current.hostWindow = null
+      current.activeHost = null
+      current.visible = false
     })
 
     wc.on('will-navigate', (event, url) => {
@@ -934,13 +995,16 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     void id
   }
 
-  function createTab(record: BrowserPanelTabRecord): ManagedTab {
+  function createTab(record: BrowserPanelTabRecord, viewMode?: BrowserPanelViewMode): ManagedTab {
     if (record.owner === 'agent' && !record.viewport) {
       const viewport = defaultViewport()
       record.viewport = { width: viewport.width, height: viewport.height }
     }
+    const mode: BrowserPanelViewMode = record.owner === 'agent' ? 'webcontentsview' : (normalizeBrowserPanelViewMode(viewMode ?? record.viewMode) ?? resolveBrowserPanelViewMode(record.url))
+    record.viewMode = record.owner === 'user' ? mode : undefined
     const tab: ManagedTab = {
       record,
+      viewMode: mode,
       view: null,
       hostWindow: null,
       host: null,
@@ -953,14 +1017,34 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     return tab
   }
 
-  function navigateTab(tab: ManagedTab, url: string): void {
+  /** 切换用户标签的视图引擎：销毁旧宿主，由 renderer 重建对应 DOM/WebContentsView。 */
+  function setViewModeInternal(tab: ManagedTab, mode: BrowserPanelViewMode): void {
+    if (tab.record.owner !== 'user') return
+    if (tab.viewMode === mode) return
+    detachView(tab)
+    tab.viewMode = mode
+    tab.record.viewMode = mode
+    tab.recentNavigations = []
+    tab.selfReloadRecovered = false
+    tab.status = 'loading'
+  }
+
+  function navigateTab(tab: ManagedTab, url: string, viewMode?: BrowserPanelViewMode): void {
     if (!isHostNavigablePanelUrl(url)) return
+    const requested = normalizeBrowserPanelViewMode(viewMode)
+    if (requested && tab.record.owner === 'user' && requested !== tab.viewMode) setViewModeInternal(tab, requested)
     tab.record.url = url
     tab.status = 'loading'
     tab.error = undefined
     tab.selfReloadRecovered = false
     tab.recentNavigations = []
     tab.lastActiveAt = Date.now()
+    if (tab.viewMode === 'webview') {
+      // guest DOM 归 renderer 持有：就绪时由 src 加载；已就绪时发 IPC 指令。
+      if (tab.webviewGuest) sendWebviewCommand(tab, { action: 'loadURL', url })
+      emitState(tab)
+      return
+    }
     if (tab.view && !isLiveView(tab.view)) detachView(tab)
     const view = isLiveView(tab.view) ? tab.view : createView(tab)
     if (!view) return
@@ -969,9 +1053,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     emitState(tab)
   }
 
-  function ensureTab(input: { tabId: string; url?: string; meta?: BrowserPanelTabMetaInput }): BrowserPanelTabRecord {
+  function ensureTab(input: { tabId: string; url?: string; meta?: BrowserPanelTabMetaInput; viewMode?: BrowserPanelViewMode }): BrowserPanelTabRecord {
     const existing = tabs.get(input.tabId)
     const url = typeof input.url === 'string' ? input.url.trim() : ''
+    const requested = normalizeBrowserPanelViewMode(input.viewMode ?? input.meta?.viewMode)
     if (existing) {
       if (input.meta) {
         const meta = normalizePanelTabMeta(input.meta)
@@ -980,12 +1065,15 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
         if (meta.scopeId) existing.record.scopeId = meta.scopeId
         if (meta.threadId) existing.record.threadId = meta.threadId
       }
+      const effectiveMode = existing.record.owner === 'agent' ? 'webcontentsview' : requested
+      if (effectiveMode && effectiveMode !== existing.viewMode && existing.record.owner === 'user') setViewModeInternal(existing, effectiveMode)
+      else if (existing.record.owner === 'agent' && existing.viewMode !== 'webcontentsview') setViewModeInternal(existing, 'webcontentsview')
       if (url && isHostNavigablePanelUrl(url) && url !== existing.record.url) navigateTab(existing, url)
-      else if (existing.view && !isLiveView(existing.view) && existing.record.url && !existing.selfReloadRecovered) {
+      else if (existing.viewMode === 'webcontentsview' && existing.view && !isLiveView(existing.view) && existing.record.url && !existing.selfReloadRecovered) {
         // 站点反自动化脚本调 window.close() 销毁了 webContents：一次性重建并按原地址加载。
         navigateTab(existing, existing.record.url)
         existing.selfReloadRecovered = true
-      } else if (!existing.view && existing.record.url) createView(existing)
+      } else if (existing.viewMode === 'webcontentsview' && !existing.view && existing.record.url) createView(existing)
       return existing.record
     }
     const meta = normalizePanelTabMeta(input.meta)
@@ -999,7 +1087,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       ...(meta.threadId ? { threadId: meta.threadId } : {}),
       documentEpoch: 0,
     }
-    const tab = createTab(record)
+    const tab = createTab(record, requested)
     if (record.url) navigateTab(tab, record.url)
     return record
   }
@@ -1047,12 +1135,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
       ...(owner === 'agent' && opener.record.viewport ? { viewport: { ...opener.record.viewport } } : {}),
       documentEpoch: 0,
     }
-    const tab = createTab(record)
+    const tab = createTab(record, opener.record.owner === 'user' ? resolveBrowserPanelViewMode(url) : undefined)
+    record.url = url
     const view = createView(tab)
-    if (view) {
-      record.url = url
-      void view.webContents.loadURL(url).catch(() => undefined)
-    }
+    if (view) void view.webContents.loadURL(url).catch(() => undefined)
     emit(IPC.BROWSER_PANEL_TAB_ADDED, { tab: record })
     return record
   }
@@ -1069,13 +1155,13 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     emit(IPC.BROWSER_PANEL_TAB_REMOVED, { tabId })
   }
 
-  function navigate(tabId: string, url: string): void {
+  function navigate(tabId: string, url: string, viewMode?: BrowserPanelViewMode): void {
     const tab = tabs.get(tabId)
     if (!tab) {
-      ensureTab({ tabId, url })
+      ensureTab({ tabId, url, viewMode })
       return
     }
-    navigateTab(tab, url)
+    navigateTab(tab, url, viewMode)
   }
 
   function reload(tabId: string): void {
@@ -1084,6 +1170,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     tab.status = 'loading'
     tab.error = undefined
     tab.recentNavigations = []
+    if (tab.viewMode === 'webview') {
+      sendWebviewCommand(tab, { action: 'reload' })
+      return
+    }
     // 死掉的 webContents 重建视图；活视图也走宿主 loadURL，
     // 因为部分站点自身的 reload / 反自动化跳转会让 webContents.reload() 被 ERR_ABORTED。
     if (tab.view && !isLiveView(tab.view)) detachView(tab)
@@ -1094,8 +1184,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   function goBack(tabId: string): void {
-    const wc = tabs.get(tabId)?.view?.webContents
-    if (!wc || wc.isDestroyed()) return
+    const tab = tabs.get(tabId)
+    if (!tab) return
+    const wc = getTabWebContents(tab)
+    if (!wc) return
     try {
       if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
     } catch {
@@ -1104,8 +1196,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   function goForward(tabId: string): void {
-    const wc = tabs.get(tabId)?.view?.webContents
-    if (!wc || wc.isDestroyed()) return
+    const tab = tabs.get(tabId)
+    if (!tab) return
+    const wc = getTabWebContents(tab)
+    if (!wc) return
     try {
       if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
     } catch {
@@ -1118,8 +1212,36 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     if (!tab) return
     tab.lastActiveAt = Date.now()
     // 后台标签（面板收起 / rail 未显示）不抢键盘焦点；可见时才把焦点交给视图。
-    const wc = tab.visible ? tab.view?.webContents : null
-    if (wc && !wc.isDestroyed()) wc.focus()
+    const wc = tab.visible ? getTabWebContents(tab) : null
+    if (wc) wc.focus()
+  }
+
+  /** webview 模式：CSS 尺寸驱动 guest，主进程只做宿主仲裁与可见性同步。 */
+  function setWebviewBounds(tab: ManagedTab, rect: BrowserPanelGuestRect, visible: boolean, host: BrowserPanelHost, targetWindow: BrowserWindow): void {
+    if (tab.status === 'error' || tab.status === 'crashed') {
+      tab.visible = false
+      tab.activeHost = null
+      return
+    }
+    if (!visible || !isUsableRect(rect)) {
+      if (tab.activeHost && tab.activeHost !== host) return
+      tab.activeHost = null
+      tab.host = host
+      setTabVisible(tab, false)
+      return
+    }
+    if (tab.activeHost === 'card' && host !== 'card') return
+    tab.activeHost = host
+    tab.host = host
+    if (!tab.webviewGuest) tab.hostWindow = targetWindow
+    // 同一窗口内的 WebContentsView 标签要让位，避免原生视图盖住 webview DOM。
+    for (const other of tabs.values()) {
+      if (other === tab || other.viewMode === 'webview' || !other.visible || other.hostWindow !== tab.hostWindow) continue
+      setTabVisible(other, false)
+    }
+    const wasVisible = tab.visible
+    setTabVisible(tab, true)
+    if (!wasVisible) emitState(tab)
   }
 
   function setBounds(tabId: string, rect: BrowserPanelGuestRect, visible: boolean, host: BrowserPanelHost, win: BrowserWindow | null): void {
@@ -1198,6 +1320,10 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
 
     // 用户标签：宿主仲裁 —— 同一时刻只认一个可见宿主（应用内面板 / 顶层卡片窗）。
     if (!targetWindow || targetWindow.isDestroyed()) return
+    if (tab.viewMode === 'webview') {
+      setWebviewBounds(tab, rect, visible, host, targetWindow)
+      return
+    }
     if (!visible || !isUsableRect(rect)) {
       // 别的宿主仍在展示：被压制的面板会持续出版隐藏，不能让它把卡片里正在显示的视图藏掉/搬走。
       if (tab.activeHost && tab.activeHost !== host) return
@@ -1640,13 +1766,81 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     return true
   }
 
+  /** 供 will-attach-webview 门禁查询：仅受管用户标签可挂 webview。 */
+  function isManagedWebviewTab(tabId: string): boolean {
+    const tab = tabs.get(tabId)
+    return Boolean(tab && tab.record.owner === 'user' && tab.viewMode === 'webview')
+  }
+
+  /** renderer 挂载 <webview> 前预登记：will-attach-webview 只放行已登记的归属。 */
+  function prepareWebviewGuest(tabId: string, url: string, win: BrowserWindow): boolean {
+    if (win.isDestroyed()) return false
+    if (!tabs.has(tabId)) ensureTab({ tabId, url, viewMode: 'webview', meta: { owner: 'user' } })
+    if (!isManagedWebviewTab(tabId)) return false
+    const managed = tabs.get(tabId)
+    if (managed?.record.url && managed.record.url !== url) return false
+    return enqueueManagedWebviewMount(win.webContents, tabId, url, browserPanelViewPartition(url))
+  }
+
+  /** did-attach-webview 关联出的受管 guest：等待 renderer 上报 webContentsId 完成登记。 */
+  function onManagedWebviewAttached(guest: Electron.WebContents, tabId: string, hostWindow: BrowserWindow): void {
+    if (!isManagedWebviewTab(tabId) || guest.isDestroyed()) return
+    pendingWebviewGuests.set(guest, { tabId, hostWindow })
+    guest.once('destroyed', () => pendingWebviewGuests.delete(guest))
+  }
+
+  /** renderer 上报 <webview> 就绪：tabId + webContentsId + did-attach-webview 三方校验。 */
+  function registerWebviewGuest(tabId: string, webContentsId: number, hostWindow: BrowserWindow): boolean {
+    const tab = tabs.get(tabId)
+    if (!tab || !isManagedWebviewTab(tabId)) return false
+    if (!Number.isInteger(webContentsId) || webContentsId <= 0 || hostWindow.isDestroyed()) return false
+    let guest: Electron.WebContents | undefined
+    try {
+      guest = webContents.fromId(webContentsId)
+    } catch {
+      return false
+    }
+    if (!guest || guest.isDestroyed()) return false
+    if (guest.id !== webContentsId) return false
+    const pending = pendingWebviewGuests.get(guest)
+    if (!pending || pending.tabId !== tabId) return false
+    for (const other of tabs.values()) {
+      if (other !== tab && other.webviewGuest?.webContentsId === webContentsId) return false
+    }
+    if (tab.webviewGuest?.webContentsId === webContentsId) {
+      tab.webviewGuest.hostWindow = hostWindow
+      tab.hostWindow = hostWindow
+      return true
+    }
+    tab.webviewGuest = { webContentsId, hostWindow }
+    tab.hostWindow = hostWindow
+    hookWebContents(tab, guest)
+    if (tab.activeHost && tab.status !== 'error' && tab.status !== 'crashed') setTabVisible(tab, true)
+    emitState(tab)
+    return true
+  }
+
+  function setViewMode(tabId: string, mode: BrowserPanelViewMode): BrowserPanelTabRecord | null {
+    const tab = tabs.get(tabId)
+    if (!tab || tab.record.owner !== 'user') return null
+    const normalized = normalizeBrowserPanelViewMode(mode)
+    if (!normalized) return null
+    if (tab.viewMode === normalized) return tab.record
+    setViewModeInternal(tab, normalized)
+    // 切回 WebContentsView 时旧视图已被 detachView 销毁；必须按原地址重建并加载，
+    // 否则后续 setBounds 创建的只是 about:blank，地址栏与页面都会看起来「丢了 URL」。
+    if (normalized === 'webcontentsview' && tab.record.url) navigateTab(tab, tab.record.url)
+    emit(IPC.BROWSER_PANEL_TAB_ADDED, { tab: tab.record })
+    return tab.record
+  }
+
   /** 卡片窗/宿主窗口被抬到前台：把该窗口上正在展示的网页视图重新聚焦，否则输入要先点一下窗口。 */
   function focusVisibleView(win: BrowserWindow): void {
     if (win.isDestroyed()) return
     for (const tab of tabs.values()) {
       if (!tab.visible || tab.hostWindow !== win) continue
-      const wc = tab.view?.webContents
-      if (!wc || wc.isDestroyed()) continue
+      const wc = getTabWebContents(tab)
+      if (!wc) continue
       try {
         wc.focus()
       } catch {
@@ -1661,9 +1855,8 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
   }
 
   function getWebContents(tabId: string): Electron.WebContents | null {
-    const view = tabs.get(tabId)?.view
-    if (!isLiveView(view)) return null
-    return view.webContents
+    const tab = tabs.get(tabId)
+    return tab ? getTabWebContents(tab) : null
   }
 
   function isTabVisible(tabId: string): boolean {
@@ -1678,8 +1871,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
 
   function findTabIdByWebContents(webContentsId: number): string | null {
     for (const tab of tabs.values()) {
-      const view = tab.view
-      if (isLiveView(view) && view.webContents.id === webContentsId) return tab.record.id
+      if (getTabWebContents(tab)?.id === webContentsId) return tab.record.id
     }
     return null
   }
@@ -1750,6 +1942,11 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     getHostWindow,
     findTabIdByWebContents,
     isManagedWebContents,
+    isManagedWebviewTab,
+    prepareWebviewGuest,
+    onManagedWebviewAttached,
+    registerWebviewGuest,
+    setViewMode,
     latestAgentTab,
     touch,
     startAnnotation: (tabId: string, labels: import('../../../shared/browserPanel/annotation').BrowserPanelAnnotationLabels) => annotation.start(tabId, labels),

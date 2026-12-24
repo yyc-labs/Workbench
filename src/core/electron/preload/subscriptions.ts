@@ -12,6 +12,7 @@ import type {
   BrowserPanelTabAddedEvent,
   BrowserPanelTabRemovedEvent,
   BrowserPanelViewState,
+  BrowserPanelWebviewCommandEvent,
 } from '../../shared/browserPanel/types'
 import type { WindowFullscreenStateEvent, WindowStateEvent } from '../../shared/electronApi'
 import type { LocalAgentOpenThreadRequest } from '../../shared/localAgent/types'
@@ -143,6 +144,8 @@ export function createSubscriptionApi() {
     onBrowserPanelGuestGesture: (cb: (data: { tabId: string; message: BrowserPanelGuestGestureMessage }) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_GUEST_GESTURE, cb),
 
     onBrowserPanelGuestShortcut: (cb: (data: { tabId: string; message: BrowserPanelGuestShortcutMessage }) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_GUEST_SHORTCUT, cb),
+
+    onBrowserPanelWebviewCommand: (cb: (data: BrowserPanelWebviewCommandEvent) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_WEBVIEW_COMMAND, cb),
 
     onBrowserPanelCardState: (cb: (data: BrowserPanelCardStateEvent) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_CARD_STATE, cb),
 

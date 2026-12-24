@@ -613,6 +613,18 @@
   background: var(--color-card-solid);
 }
 
+/* webview 模式：guest 铺满占位容器，圆角跟随面板卡片，深浅色都由页面自身主题决定。 */
+.browser-panel-guest-webview {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: inherit;
+  overflow: hidden;
+}
+
 .browser-panel-guest-overlay {
   position: absolute;
   inset: 0;
@@ -1177,6 +1189,12 @@
   background: color-mix(in srgb, var(--color-primary) 16%, transparent);
   color: var(--color-primary);
   cursor: crosshair;
+}
+
+/* webview 引擎激活态：只给当前标签的引擎一个克制的颜色提示。 */
+.browser-panel-view-mode-btn.is-webview {
+  background: color-mix(in srgb, var(--color-primary) 14%, transparent);
+  color: var(--color-primary);
 }
 
 .browser-panel-annotate-btn.is-annotating::after {

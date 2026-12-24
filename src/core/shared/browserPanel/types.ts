@@ -4,6 +4,9 @@ import type { BrowserPanelAnnotation } from './annotation'
 
 export type BrowserPanelTabOwner = 'user' | 'agent'
 
+/** 用户标签的视图引擎：默认 WebContentsView，反自动化站点可切到 <webview> guest。Agent 标签恒为 webcontentsview。 */
+export type BrowserPanelViewMode = 'webcontentsview' | 'webview'
+
 /** 宿主类型：全局面板 / Agent 右 rail / 系统级顶层卡片窗；同一时刻一个标签只有一个宿主可见。 */
 export type BrowserPanelHost = 'panel' | 'rail' | 'card'
 
@@ -48,6 +51,8 @@ export interface BrowserPanelTabRecord {
   /** Agent 标签的 scope（主 Agent=会话 id，子 Agent=独立 scope）。 */
   scopeId?: string
   threadId?: string
+  /** 视图引擎（仅 owner === 'user' 生效；缺省按域名规则解析，Agent 标签恒为 webcontentsview）。 */
+  viewMode?: BrowserPanelViewMode
   /** 文档纪元：主框架导航一次 +1，快照据此判断是否失效。 */
   documentEpoch: number
   /**
@@ -126,6 +131,20 @@ export interface BrowserPanelTabMetaInput {
   projectId?: string
   scopeId?: string
   threadId?: string
+  viewMode?: BrowserPanelViewMode
+}
+
+/** renderer 的 <webview> guest 就绪后向主进程上报，供主进程复用 hookWebContents。 */
+export interface BrowserPanelGuestReadyEvent {
+  tabId: string
+  webContentsId: number
+}
+
+/** 主进程 → renderer：<webview> 模式标签的导航/刷新指令（DOM 元素归 renderer 持有）。 */
+export interface BrowserPanelWebviewCommandEvent {
+  tabId: string
+  action: 'loadURL' | 'reload' | 'back' | 'forward'
+  url?: string
 }
 
 /** 面板 → Agent 服务的事件扇出（Tracker / 样式注入 / 等待条件都消费这一份）。 */

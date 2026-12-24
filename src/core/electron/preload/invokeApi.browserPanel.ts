@@ -2,13 +2,16 @@ import { ipcRenderer } from 'electron'
 import type { BrowserPanelAnnotationLabels } from '../../shared/browserPanel/annotation'
 import type { BrowserPanelViewport } from '../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../shared/browserPanel/guestDrag'
-import type { BrowserPanelCardStateEvent, BrowserPanelDownloadEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserZoomDirection } from '../../shared/browserPanel/types'
+import type { BrowserPanelCardStateEvent, BrowserPanelDownloadEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewMode, BrowserZoomDirection } from '../../shared/browserPanel/types'
 import { IPC } from '../main/ipc'
 
 export function createBrowserPanelInvokeApi() {
   return {
-    ensureBrowserPanelTab: (input: { tabId: string; url?: string; meta?: BrowserPanelTabMetaInput }) => ipcRenderer.invoke(IPC.BROWSER_PANEL_ENSURE, input) as Promise<BrowserPanelTabRecord | null>,
-    navigateBrowserPanel: (tabId: string, url: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_NAVIGATE, { tabId, url }) as Promise<boolean>,
+    ensureBrowserPanelTab: (input: { tabId: string; url?: string; meta?: BrowserPanelTabMetaInput; viewMode?: BrowserPanelViewMode }) => ipcRenderer.invoke(IPC.BROWSER_PANEL_ENSURE, input) as Promise<BrowserPanelTabRecord | null>,
+    setBrowserPanelViewMode: (tabId: string, viewMode: BrowserPanelViewMode) => ipcRenderer.invoke(IPC.BROWSER_PANEL_SET_VIEW_MODE, { tabId, viewMode }) as Promise<BrowserPanelTabRecord | null>,
+    prepareBrowserPanelWebview: (tabId: string, url: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_WEBVIEW_PREPARE, { tabId, url }) as Promise<boolean>,
+    reportBrowserPanelWebviewGuest: (tabId: string, webContentsId: number) => ipcRenderer.invoke(IPC.BROWSER_PANEL_WEBVIEW_GUEST, { tabId, webContentsId }) as Promise<boolean>,
+    navigateBrowserPanel: (tabId: string, url: string, viewMode?: BrowserPanelViewMode) => ipcRenderer.invoke(IPC.BROWSER_PANEL_NAVIGATE, { tabId, url, viewMode }) as Promise<boolean>,
     reloadBrowserPanel: (tabId: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_RELOAD, { tabId }) as Promise<boolean>,
     backBrowserPanel: (tabId: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_BACK, { tabId }) as Promise<boolean>,
     forwardBrowserPanel: (tabId: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_FORWARD, { tabId }) as Promise<boolean>,

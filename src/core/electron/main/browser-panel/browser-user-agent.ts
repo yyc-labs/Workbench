@@ -40,14 +40,12 @@ export function cleanElectronUserAgent(userAgent: string): string {
 /** 必须在第一个 BrowserWindow / Session 创建前调用。 */
 export function initializeBrowserProcessUserAgent(): BrowserUserAgentIdentity {
   if (identity) return identity
-  if (app.isReady()) {
-    throw new Error('Browser process user agent must be initialized before Electron readiness')
-  }
   const originalFallback = app.userAgentFallback
   const electronUserAgent = stripAppToken(originalFallback)
   const cleanUserAgent = cleanElectronUserAgent(electronUserAgent)
   // Native 模式：仅剥 App token，保留 Electron token（对齐 Orca 默认值）。
-  app.userAgentFallback = electronUserAgent
+  // 主进程打包可能生成多份模块实例；app ready 后再调用时只计算身份，不再改 fallback。
+  if (!app.isReady()) app.userAgentFallback = electronUserAgent
   identity = Object.freeze({ userAgent: electronUserAgent, electronUserAgent, cleanUserAgent })
   return identity
 }

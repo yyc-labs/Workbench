@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { BrowserWindow, type Rectangle, screen } from 'electron'
 import type { BrowserPanelCardStateEvent, BrowserPanelGuestRect } from '../../../shared/browserPanel/types'
 import { resolveAppResourcePath } from '../app-resource-path'
+import { applyManagedWebviewAttach, consumeManagedWebviewGuest } from '../browser-panel/webview-guest-policy'
 import { IPC } from '../ipc'
 import { getWindowBackgroundColor, type ThemeMode } from './createWindow'
 import { bridgeWindowFullscreen } from './windowFullscreen'
@@ -213,9 +214,17 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: false,
+        // 与用户标签的 <webview> 引擎共用同一套安全门禁（只允许 yyc-workbench:// 预览与受管 tab）。
+        webviewTag: true,
       },
     })
     win.setMenuBarVisibility(false)
+    win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+      applyManagedWebviewAttach(win.webContents, event, webPreferences, params)
+    })
+    win.webContents.on('did-attach-webview', (_event, guestContents) => {
+      consumeManagedWebviewGuest(win.webContents, guestContents)
+    })
     applyWindowMode(win)
     win.webContents.setZoomFactor(1)
     bridgeWindowFullscreen(win)

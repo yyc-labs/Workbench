@@ -7,7 +7,8 @@ import { installGuestGestureRelay } from '../../shared/guestGestureRelay'
  * sandbox 预加载只能用有限的改版 require，不能加载被构建拆分的共享 chunk，
  * 所以两种通道必须打进同一个入口文件，而不是各自再包一层薄壳。
  *
- * - WebContentsView（内置浏览器）：带 `--wb-browser-tab-id` 参数，鼠标/快捷键经主进程转交宿主；
+ * - WebContentsView 与受管 `<webview>`（内置浏览器）：带 `--wb-browser-tab-id` 参数，
+ *   鼠标/快捷键/标注等经主进程按 tabId 归属转交宿主；
  * - webview（HTML 预览）：无该参数，走 sendToHost 回传宿主 webview。
  * 不向页面暴露任何 Electron API。
  */

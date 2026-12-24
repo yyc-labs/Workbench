@@ -1,5 +1,7 @@
 import { BROWSER_PANEL_FLOAT_MIN_HEIGHT, BROWSER_PANEL_FLOAT_MIN_WIDTH, BROWSER_PANEL_HEADER_CARD_RESERVE, BROWSER_PANEL_VIEWPORT_PADDING, type BrowserPanelViewport, browserPanelFloatTopBound, clampBrowserPanelFloatRect } from '../../shared/browserPanel/geometry'
 import { BROWSER_PANEL_GUEST_DRAG_THRESHOLD, type BrowserPanelGuestDragState, type BrowserPanelGuestDragStep, type BrowserPanelGuestGestureInput, stepBrowserPanelGuestDrag } from '../../shared/browserPanel/guestDrag'
+import type { BrowserPanelViewMode } from '../../shared/browserPanel/types'
+import { type BrowserPanelViewModeRules, normalizeBrowserPanelViewMode, resolveBrowserPanelViewMode } from '../../shared/browserPanel/viewMode'
 import type { BrowserPanelToggleAccelerator } from '../../shared/types'
 
 export type { BrowserPanelGuestDragState, BrowserPanelGuestDragStep, BrowserPanelGuestGestureInput, BrowserPanelViewport }
@@ -31,6 +33,14 @@ export interface BrowserPanelTab {
   scopeId?: string
   /** Agent 标签所属会话：Agent 页按会话过滤标签、用户新建标签继承同一会话用。 */
   threadId?: string
+  /** 用户标签的视图引擎：缺省跟随域名规则，Agent 标签恒为 WebContentsView。 */
+  viewMode?: BrowserPanelViewMode
+}
+
+/** 标签当前生效的引擎：显式切换优先，其次域名规则（含内置 BOSS 名单）。 */
+export function browserPanelTabViewMode(tab: BrowserPanelTab, rules: BrowserPanelViewModeRules = {}): BrowserPanelViewMode {
+  if (tab.owner === 'agent') return 'webcontentsview'
+  return tab.viewMode ?? resolveBrowserPanelViewMode(tab.url, rules)
 }
 
 /** 面板分组：'user' 或项目 id（看该项目的 Agent 标签）。 */
@@ -108,6 +118,8 @@ export function createBrowserPanelTabId(): string {
 export interface NormalizeBrowserUrlOptions {
   /** 允许本地文件：最近访问 / 已恢复标签 / 地址栏显式输入本地路径时放行 file://。 */
   allowFile?: boolean
+  /** 域名引擎规则：新建标签时按地址解析初始 viewMode。 */
+  viewModeRules?: BrowserPanelViewModeRules
 }
 
 /** Windows 盘符 / UNC 绝对路径转 file URL；不是本地路径时返回 null。 */
@@ -168,14 +180,17 @@ export function browserTabLabel(tab: BrowserPanelTab): string {
 
 export function createBrowserPanelTab(url = '', meta: { owner?: BrowserPanelTabOwner; projectId?: string; scopeId?: string; threadId?: string } = {}, options: NormalizeBrowserUrlOptions = {}): BrowserPanelTab {
   const owner = meta.owner === 'agent' ? 'agent' : 'user'
+  const normalized = normalizeBrowserUrlInput(url, options)
+  const viewMode = owner === 'user' && normalized && resolveBrowserPanelViewMode(normalized, options.viewModeRules) === 'webview' ? 'webview' : undefined
   return {
     id: createBrowserPanelTabId(),
-    url: normalizeBrowserUrlInput(url, options),
+    url: normalized,
     title: '',
     owner,
     ...(owner === 'agent' && meta.projectId ? { projectId: meta.projectId } : {}),
     ...(owner === 'agent' && meta.scopeId ? { scopeId: meta.scopeId } : {}),
     ...(owner === 'agent' && meta.threadId ? { threadId: meta.threadId } : {}),
+    ...(viewMode ? { viewMode } : {}),
   }
 }
 
@@ -229,9 +244,10 @@ export function normalizeBrowserPanelTabs(value: unknown): BrowserPanelTab[] {
     const projectId = owner === 'agent' && typeof entry.projectId === 'string' && entry.projectId ? entry.projectId : undefined
     const scopeId = owner === 'agent' && typeof entry.scopeId === 'string' && entry.scopeId ? entry.scopeId : undefined
     const threadId = owner === 'agent' && typeof entry.threadId === 'string' && entry.threadId ? entry.threadId : undefined
+    const viewMode = owner === 'user' ? normalizeBrowserPanelViewMode(entry.viewMode) : undefined
     seen.add(id)
     if (owner === 'user') userCount += 1
-    tabs.push({ id, url, title, owner, ...(projectId ? { projectId } : {}), ...(scopeId ? { scopeId } : {}), ...(threadId ? { threadId } : {}) })
+    tabs.push({ id, url, title, owner, ...(projectId ? { projectId } : {}), ...(scopeId ? { scopeId } : {}), ...(threadId ? { threadId } : {}), ...(viewMode ? { viewMode } : {}) })
     if (tabs.length >= BROWSER_PANEL_MAX_TABS * 4) break
   }
   return tabs

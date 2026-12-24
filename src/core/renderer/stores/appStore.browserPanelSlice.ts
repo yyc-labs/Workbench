@@ -1,6 +1,7 @@
 import type { StateCreator } from 'zustand'
 import { BROWSER_PANEL_ANNOTATIONS_PER_TAB_MAX, type BrowserPanelAnnotation } from '../../shared/browserPanel/annotation'
-import type { BrowserPanelDownloadEvent, BrowserPanelViewState } from '../../shared/browserPanel/types'
+import type { BrowserPanelDownloadEvent, BrowserPanelViewMode, BrowserPanelViewState } from '../../shared/browserPanel/types'
+import { type BrowserPanelViewModeRules, browserPanelViewModeHostname, resolveBrowserPanelViewMode } from '../../shared/browserPanel/viewMode'
 import { isAgentThreadBusy } from '../lib/agentRuntimeState'
 import {
   BROWSER_PANEL_MAX_TABS,
@@ -10,6 +11,7 @@ import {
   type BrowserPanelRect,
   type BrowserPanelTab,
   browserPanelTabGroup,
+  browserPanelTabViewMode,
   clampBrowserPanelDockWidth,
   clampBrowserPanelFloatRect,
   createBrowserPanelTab,
@@ -28,9 +30,11 @@ import {
   readBrowserPanelHistory,
   readBrowserPanelSearchEngine,
   readBrowserPanelTabs,
+  readBrowserPanelViewModeRules,
   recordBrowserPanelHistory,
   removeBrowserPanelFavorite as removeFavorite,
   removeBrowserPanelHistoryEntry as removeHistoryEntry,
+  setBrowserPanelDomainViewMode,
   writeBrowserPanelActiveTabId,
   writeBrowserPanelGeometry,
   writeBrowserPanelGroup,
@@ -65,6 +69,10 @@ export type BrowserPanelActionsSlice = Pick<
   | 'reorderBrowserPanelTab'
   | 'browserPanelSearchEngine'
   | 'setBrowserPanelSearchEngine'
+  | 'browserPanelViewModeRules'
+  | 'browserPanelSwitchingViewModeTabId'
+  | 'setBrowserPanelTabViewMode'
+  | 'setBrowserPanelDomainViewMode'
   | 'browserPanelGeometry'
   | 'browserPanelDockRect'
   | 'browserPanelCanDock'
@@ -148,6 +156,15 @@ function initialBrowserPanelActiveTabId(tabs: readonly BrowserPanelTab[], group:
 
 const BROWSER_PANEL_DOWNLOADS_MAX = 30
 
+/** 跨域名导航时按域名规则重算引擎；同域名内跳转保留用户当前标签的选择。 */
+function resolveViewModeOnNavigate(previous: BrowserPanelTab, nextUrl: string, rules: BrowserPanelViewModeRules): BrowserPanelViewMode | undefined {
+  if (previous.owner === 'agent') return undefined
+  const previousHost = browserPanelViewModeHostname(previous.url)
+  const nextHost = browserPanelViewModeHostname(nextUrl)
+  if (previousHost && previousHost === nextHost) return previous.viewMode
+  return resolveBrowserPanelViewMode(nextUrl, rules) === 'webview' ? 'webview' : undefined
+}
+
 const initialTabs = initialBrowserPanelTabs()
 const initialGroup = initialBrowserPanelGroup(initialTabs)
 
@@ -193,6 +210,8 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
   browserPanelHistory: readBrowserPanelHistory(),
   browserPanelFavorites: readBrowserPanelFavorites(),
   browserPanelSearchEngine: readBrowserPanelSearchEngine(),
+  browserPanelViewModeRules: readBrowserPanelViewModeRules(),
+  browserPanelSwitchingViewModeTabId: null,
   browserPanelGeometry: readBrowserPanelGeometry(readBrowserPanelViewport()),
   browserPanelDockRect: null,
   browserPanelCanDock: false,
@@ -398,6 +417,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
       browserPanelHistory: readBrowserPanelHistory(),
       browserPanelFavorites: readBrowserPanelFavorites(),
       browserPanelSearchEngine: readBrowserPanelSearchEngine(),
+      browserPanelViewModeRules: readBrowserPanelViewModeRules(),
       browserPanelViewStates: nextViewStates,
       browserPanelFocusThreadId: null,
     })
@@ -413,13 +433,13 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
       get().openBrowserPanelTab(url, undefined, { allowFile: options.allowFile })
       return
     }
-    const { browserPanelTabs, browserPanelActiveTabId } = get()
+    const { browserPanelTabs, browserPanelActiveTabId, browserPanelViewModeRules } = get()
     const active = browserPanelTabs.find((tab) => tab.id === browserPanelActiveTabId)
     // 空白标签就地打开：项目胶囊里新建的空 Agent 标签也要承接最近访问（双向互通）。
     // 已有页面的 Agent 标签不抢，改开/复用用户标签，避免打断 Agent 正在看的页面。
     const target = active && (active.owner === 'user' || !active.url) ? active : browserPanelTabs.find((tab) => tab.owner === 'user')
     if (!target) {
-      const tab = createBrowserPanelTab(normalized, {}, { allowFile: options?.allowFile })
+      const tab = createBrowserPanelTab(normalized, {}, { allowFile: options?.allowFile, viewModeRules: browserPanelViewModeRules })
       const tabs = [...browserPanelTabs, tab]
       persistTabs(tabs, tab.id)
       writeBrowserPanelGroup('user')
@@ -427,7 +447,8 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
       return
     }
     const targetGroup = browserPanelTabGroup(target)
-    const tabs = browserPanelTabs.map((tab) => (tab.id === target.id ? { ...tab, url: normalized, title: '' } : tab))
+    const viewMode = resolveViewModeOnNavigate(target, normalized, browserPanelViewModeRules)
+    const tabs = browserPanelTabs.map((tab) => (tab.id === target.id ? { ...tab, url: normalized, title: '', viewMode } : tab))
     persistTabs(tabs, target.id)
     writeBrowserPanelGroup(targetGroup)
     set({ browserPanelVisible: true, browserPanelTabs: tabs, browserPanelActiveTabId: target.id, browserPanelHistory: history, browserPanelGroup: targetGroup })
@@ -435,7 +456,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
 
   openBrowserPanelTab: (url, meta, options) => {
     const current = get().browserPanelTabs
-    const tab = createBrowserPanelTab(url ?? '', meta, { allowFile: options?.allowFile })
+    const tab = createBrowserPanelTab(url ?? '', meta, { allowFile: options?.allowFile, viewModeRules: get().browserPanelViewModeRules })
     // 上限只挤掉最旧的用户标签：Agent 标签由 scope 自己管理，不能被用户新标签顶掉。
     let next = [...current, tab]
     if (next.filter((item) => item.owner === 'user').length > BROWSER_PANEL_MAX_TABS) {
@@ -518,13 +539,14 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
   },
 
   updateBrowserPanelTab: (tabId, patch, options) => {
-    const { browserPanelTabs, browserPanelActiveTabId, browserPanelHistory } = get()
+    const { browserPanelTabs, browserPanelActiveTabId, browserPanelHistory, browserPanelViewModeRules } = get()
     const current = browserPanelTabs.find((tab) => tab.id === tabId)
     if (!current) return
     const url = typeof patch.url === 'string' && patch.url.trim() ? patch.url.trim() : current.url
     const title = typeof patch.title === 'string' ? patch.title.slice(0, 240) : current.title
-    if (url === current.url && title === current.title) return
-    const tabs = browserPanelTabs.map((tab) => (tab.id === tabId ? { ...tab, url, title } : tab))
+    const viewMode = url !== current.url ? resolveViewModeOnNavigate(current, url, browserPanelViewModeRules) : current.viewMode
+    if (url === current.url && title === current.title && viewMode === current.viewMode) return
+    const tabs = browserPanelTabs.map((tab) => (tab.id === tabId ? { ...tab, url, title, viewMode } : tab))
     const shouldRecord = url !== current.url && options?.recordHistory !== false
     const history = shouldRecord ? recordBrowserPanelHistory(url) : browserPanelHistory
     persistTabs(tabs, browserPanelActiveTabId)
@@ -557,6 +579,52 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
     if (get().browserPanelSearchEngine === engine) return
     writeBrowserPanelSearchEngine(engine)
     set({ browserPanelSearchEngine: engine })
+  },
+
+  setBrowserPanelDomainViewMode: (hostname, mode) => {
+    const rules = setBrowserPanelDomainViewMode(hostname, mode)
+    set({ browserPanelViewModeRules: rules })
+    // 同域名的其它标签也按新规则生效（主进程在下次 ensure 时重建宿主）。
+    const { browserPanelTabs, browserPanelActiveTabId } = get()
+    const targetHost = browserPanelViewModeHostname(hostname)
+    const tabs = browserPanelTabs.map((tab) => {
+      if (tab.owner !== 'user' || !targetHost || browserPanelViewModeHostname(tab.url) !== targetHost) return tab
+      return { ...tab, viewMode: resolveBrowserPanelViewMode(tab.url, rules) === mode ? mode : undefined }
+    })
+    if (tabs.some((tab, index) => tab.viewMode !== browserPanelTabs[index].viewMode)) {
+      persistTabs(tabs, browserPanelActiveTabId)
+      set({ browserPanelTabs: tabs })
+    }
+  },
+
+  setBrowserPanelTabViewMode: async (tabId, mode) => {
+    const state = get()
+    if (state.browserPanelSwitchingViewModeTabId) return false
+    const tab = state.browserPanelTabs.find((item) => item.id === tabId)
+    if (!tab || tab.owner !== 'user') return false
+    const current = browserPanelTabViewMode(tab, state.browserPanelViewModeRules)
+    if (current === mode && tab.viewMode === mode) return true
+    const host = browserPanelViewModeHostname(tab.url)
+    const previousViewMode = tab.viewMode
+    const previousRules = state.browserPanelViewModeRules
+    set({ browserPanelSwitchingViewModeTabId: tabId })
+    try {
+      const result = await window.electronAPI.setBrowserPanelViewMode(tabId, mode)
+      if (!result) {
+        set({ browserPanelSwitchingViewModeTabId: null })
+        return false
+      }
+      const rules = host ? setBrowserPanelDomainViewMode(host, mode) : previousRules
+      const tabs = get().browserPanelTabs.map((item) => (item.id === tabId ? { ...item, viewMode: mode } : item))
+      persistTabs(tabs, get().browserPanelActiveTabId)
+      set({ browserPanelTabs: tabs, browserPanelViewModeRules: rules, browserPanelSwitchingViewModeTabId: null })
+      return true
+    } catch {
+      const tabs = get().browserPanelTabs.map((item) => (item.id === tabId ? { ...item, viewMode: previousViewMode } : item))
+      persistTabs(tabs, get().browserPanelActiveTabId)
+      set({ browserPanelTabs: tabs, browserPanelViewModeRules: previousRules, browserPanelSwitchingViewModeTabId: null })
+      return false
+    }
   },
 
   setBrowserPanelMode: (mode: BrowserPanelMode) => {
@@ -645,6 +713,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
   upsertBrowserPanelTabRecord: (record) => {
     const { browserPanelTabs } = get()
     const exists = browserPanelTabs.find((tab) => tab.id === record.id)
+    const viewMode = record.owner === 'user' && resolveBrowserPanelViewMode(record.url, get().browserPanelViewModeRules) === 'webview' ? ('webview' as const) : undefined
     const tab: BrowserPanelTab = {
       id: record.id,
       url: record.url,
@@ -653,6 +722,7 @@ export const createBrowserPanelSlice: StateCreator<AppState, [], [], BrowserPane
       ...(record.projectId ? { projectId: record.projectId } : {}),
       ...(record.scopeId ? { scopeId: record.scopeId } : {}),
       ...(record.threadId ? { threadId: record.threadId } : {}),
+      ...(viewMode ? { viewMode } : {}),
     }
     if (exists) {
       const same = exists.url === tab.url && exists.title === tab.title && exists.owner === tab.owner && exists.projectId === tab.projectId && exists.scopeId === tab.scopeId && exists.threadId === tab.threadId

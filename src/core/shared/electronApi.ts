@@ -12,7 +12,9 @@ import type {
   BrowserPanelTabMetaInput,
   BrowserPanelTabRecord,
   BrowserPanelTabRemovedEvent,
+  BrowserPanelViewMode,
   BrowserPanelViewState,
+  BrowserPanelWebviewCommandEvent,
 } from './browserPanel/types'
 import type { CalendarCheckResult, CalendarDay, DayInfo } from './calendar'
 import type { BackfillCodeSnapshotResult, CaptureCodeSnapshotRequest, CaptureCodeSnapshotResult, CodeSnapshotCompareResult, CodeSnapshotContentResult, CodeSnapshotExportResult, CodeSnapshotGcResult, CodeSnapshotReadFallback, CodeSnapshotSummary, ProjectSnapshotStats } from './codeSnapshot/types'
@@ -337,8 +339,14 @@ export interface AiConnectionElectronApi {
 }
 
 export interface BrowserPanelElectronApi {
-  ensureBrowserPanelTab: (input: { tabId: string; url?: string; meta?: BrowserPanelTabMetaInput }) => Promise<BrowserPanelTabRecord | null>
-  navigateBrowserPanel: (tabId: string, url: string) => Promise<boolean>
+  ensureBrowserPanelTab: (input: { tabId: string; url?: string; meta?: BrowserPanelTabMetaInput; viewMode?: BrowserPanelViewMode }) => Promise<BrowserPanelTabRecord | null>
+  /** 切换用户标签的视图引擎：销毁旧宿主，由 renderer 重建对应 <webview> 或 WebContentsView。 */
+  setBrowserPanelViewMode: (tabId: string, viewMode: BrowserPanelViewMode) => Promise<BrowserPanelTabRecord | null>
+  /** renderer 挂载 <webview> 前预登记归属；will-attach-webview 按窗口+地址消费登记。 */
+  prepareBrowserPanelWebview: (tabId: string, url: string) => Promise<boolean>
+  /** renderer 的 <webview> 就绪上报，主进程按 tabId + webContentsId 双校验归属。 */
+  reportBrowserPanelWebviewGuest: (tabId: string, webContentsId: number) => Promise<boolean>
+  navigateBrowserPanel: (tabId: string, url: string, viewMode?: BrowserPanelViewMode) => Promise<boolean>
   reloadBrowserPanel: (tabId: string) => Promise<boolean>
   backBrowserPanel: (tabId: string) => Promise<boolean>
   forwardBrowserPanel: (tabId: string) => Promise<boolean>
@@ -850,6 +858,8 @@ export interface SubscriptionElectronApi {
   onBrowserPanelAnnotation: ElectronApiSubscription<BrowserPanelAnnotationEvent>
   onBrowserPanelGuestGesture: ElectronApiSubscription<{ tabId: string; message: BrowserPanelGuestGestureMessage }>
   onBrowserPanelGuestShortcut: ElectronApiSubscription<{ tabId: string; message: BrowserPanelGuestShortcutMessage }>
+  /** 主进程向 <webview> 模式标签下发的导航/刷新指令。 */
+  onBrowserPanelWebviewCommand: ElectronApiSubscription<BrowserPanelWebviewCommandEvent>
   /** 顶层浏览器卡片窗开关状态（主窗口据此让位/恢复应用内面板）。 */
   onBrowserPanelCardState: ElectronApiSubscription<BrowserPanelCardStateEvent>
   /** 卡片窗移动/缩放后的矩形：renderer 收到后写 localStorage（主进程读不到）。 */

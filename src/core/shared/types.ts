@@ -645,6 +645,9 @@ export const APP_BROWSER_WEBVIEW_PARTITION = 'persist:app-browser'
 /** WebContentsView 版别名：值与旧常量相同，登录态延续。 */
 export const APP_BROWSER_PARTITION = APP_BROWSER_WEBVIEW_PARTITION
 
+/** 反自动化站点（BOSS 直聘等）的独立干净分区：沿用 §4 对照实验验证过的分区名。 */
+export const APP_BROWSER_CLEAN_PARTITION = 'persist:wb-webview-probe-strict'
+
 /** 内置浏览器 webview 的标记属性值：主进程 will-attach-webview 据此放行外网 URL。 */
 export const APP_BROWSER_WEBVIEW_MARKER = '1'
 

@@ -1,4 +1,5 @@
-import type { BrowserPanelGuestRect } from '../../shared/browserPanel/types'
+import type { BrowserPanelGuestRect, BrowserPanelViewMode } from '../../shared/browserPanel/types'
+import { type BrowserPanelViewModeRules, normalizeBrowserPanelViewModeHost, normalizeBrowserPanelViewModeRules } from '../../shared/browserPanel/viewMode'
 import { type BrowserPanelGeometry, type BrowserPanelTab, type BrowserPanelViewport, normalizeBrowserPanelGeometry, normalizeBrowserPanelTabs, normalizeBrowserUrlInput } from './browserPanelModel'
 import { type BrowserSearchEngine, DEFAULT_BROWSER_SEARCH_ENGINE, normalizeBrowserSearchEngine } from './browserPanelSearch'
 
@@ -18,6 +19,7 @@ const FAVICON_CACHE_STORAGE_KEY = 'yyc-workbench.browser-panel.favicon-cache'
 const GROUP_STORAGE_KEY = 'yyc-workbench.browser-panel.group'
 const EXPANDED_GROUPS_STORAGE_KEY = 'yyc-workbench.browser-panel.expanded-groups'
 const SEARCH_ENGINE_STORAGE_KEY = 'yyc-workbench.browser-panel.search-engine'
+export const VIEW_MODE_RULES_STORAGE_KEY = 'yyc-workbench.browser-panel.view-mode-rules'
 
 export const BROWSER_PANEL_HISTORY_LIMIT = 12
 export const BROWSER_PANEL_FAVORITES_LIMIT = 8
@@ -245,7 +247,26 @@ export function writeBrowserPanelSearchEngine(engine: BrowserSearchEngine): void
   }
 }
 
-const SYNC_STORAGE_KEYS = new Set([TABS_STORAGE_KEY, ACTIVE_TAB_STORAGE_KEY, GROUP_STORAGE_KEY, HISTORY_STORAGE_KEY, FAVORITES_STORAGE_KEY, FAVICON_CACHE_STORAGE_KEY, SEARCH_ENGINE_STORAGE_KEY])
+/** 按域名记住的视图引擎选择（覆盖内置 BOSS 名单），跨窗口同步。 */
+export function readBrowserPanelViewModeRules(): BrowserPanelViewModeRules {
+  return normalizeBrowserPanelViewModeRules(readJson(VIEW_MODE_RULES_STORAGE_KEY))
+}
+
+export function writeBrowserPanelViewModeRules(rules: BrowserPanelViewModeRules): BrowserPanelViewModeRules {
+  const normalized = normalizeBrowserPanelViewModeRules(rules)
+  writeJson(VIEW_MODE_RULES_STORAGE_KEY, normalized)
+  return normalized
+}
+
+export function setBrowserPanelDomainViewMode(rawHost: string, mode: BrowserPanelViewMode): BrowserPanelViewModeRules {
+  const host = normalizeBrowserPanelViewModeHost(rawHost)
+  if (!host) return readBrowserPanelViewModeRules()
+  const rules = readBrowserPanelViewModeRules()
+  rules[host] = mode
+  return writeBrowserPanelViewModeRules(rules)
+}
+
+const SYNC_STORAGE_KEYS = new Set([TABS_STORAGE_KEY, ACTIVE_TAB_STORAGE_KEY, GROUP_STORAGE_KEY, HISTORY_STORAGE_KEY, FAVORITES_STORAGE_KEY, FAVICON_CACHE_STORAGE_KEY, SEARCH_ENGINE_STORAGE_KEY, VIEW_MODE_RULES_STORAGE_KEY])
 
 const CARD_BOUNDS_STORAGE_KEY = 'yyc-workbench.browser-card.bounds'
 

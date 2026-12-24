@@ -40,6 +40,7 @@ import { approvalExpiresAt, discardSessionApprovals, hostApprovalId, permissionA
 import { createBrowserAgentService } from './browser-agent/browser-agent-service'
 import { createBrowserAiService, createDefaultBrowserAiRepository } from './browser-ai/browserAiService'
 import { createBrowserPanelService } from './browser-panel/browser-panel-service'
+import { registerManagedWebviewPolicy } from './browser-panel/webview-guest-policy'
 import { createBrowserRuntimeHost } from './browser-runtime/host'
 import { createBrowserRuntimeShutdown } from './browser-runtime/shutdown'
 import { createCalendarService, readBuiltinYearCalendar } from './calendar/calendar-service'
@@ -280,6 +281,10 @@ export function createAppServices(options: AppServicesOptions) {
       })
       return decision.approved
     },
+  })
+  registerManagedWebviewPolicy({
+    isManagedTab: (tabId) => browserPanelService.isManagedWebviewTab(tabId),
+    onGuestAttached: (guest, tabId, hostWindow) => browserPanelService.onManagedWebviewAttached(guest, tabId, hostWindow),
   })
   // 内置 Agent 浏览器：接管应用自身的 WebContentsView（CDP 桥），不再 spawn 外部 Edge。
   const browserAgentService = createBrowserAgentService({

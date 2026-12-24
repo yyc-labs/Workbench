@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Copy, Fullscreen, Globe, GripVertical, Highlighter, Loader2, LocateFixed, Maximize2, Minimize2, Minus, PanelRight, PictureInPicture2, Pin, PinOff, Plus, RotateCw, Square, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Copy, Fullscreen, Globe, GripVertical, Highlighter, Layers, Loader2, LocateFixed, Maximize2, Minimize2, Minus, PanelRight, PictureInPicture2, Pin, PinOff, Plus, RotateCw, Square, X } from 'lucide-react'
 import { type CSSProperties, Fragment, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { BrowserPanelAnnotation } from '../../../shared/browserPanel/annotation'
 import { BROWSER_PANEL_HEADER_HEIGHT } from '../../../shared/browserPanel/geometry'
@@ -19,6 +19,7 @@ import {
   type BrowserPanelTab,
   type BrowserTabDropSide,
   browserPanelTabGroup,
+  browserPanelTabViewMode,
   browserTabLabel,
   clampBrowserPanelDockWidth,
   clampBrowserPanelFloatRect,
@@ -223,6 +224,9 @@ export function BrowserPanel({
   const removeFavoriteLink = useAppStore((s) => s.removeBrowserPanelFavorite)
   const searchEngine = useAppStore((s) => s.browserPanelSearchEngine)
   const setSearchEngine = useAppStore((s) => s.setBrowserPanelSearchEngine)
+  const viewModeRules = useAppStore((s) => s.browserPanelViewModeRules)
+  const switchingViewModeTabId = useAppStore((s) => s.browserPanelSwitchingViewModeTabId)
+  const setTabViewMode = useAppStore((s) => s.setBrowserPanelTabViewMode)
   const group = useAppStore((s) => s.browserPanelGroup)
   const projects = useAppStore((s) => s.projects)
   const viewStates = useAppStore((s) => s.browserPanelViewStates)
@@ -247,12 +251,14 @@ export function BrowserPanel({
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const groupTabs = useMemo(() => tabs.filter((tab) => browserPanelTabGroup(tab) === group), [tabs, group])
   const activeState = activeTab ? viewStates[activeTab.id] : undefined
-  const activeUrl = activeState?.url ?? activeTab?.url ?? ''
+  // 视图重建瞬间 state.url 可能为空串，不能盖掉标签自身已记录的地址。
+  const activeUrl = activeState?.url || activeTab?.url || ''
   // 「AI 正在用的标签」：所属会话有进行中的运行（含排队/等待审批）。
   // 应用内面板/rail 不展示这种页面（展示会按面板尺寸挤变形），只给提示；独立卡片窗照常展示。
   const agentBusy = !detached && activeTab?.owner === 'agent' && Boolean(activeTab.threadId) && isAgentThreadBusy(runtimeSessions, activeTab.threadId as string)
   const busyTabViewport = agentBusy && activeTab ? (browserStatus?.tabs.find((tab) => tab.id === activeTab.id)?.viewport ?? null) : null
   const viewTabId = activeTab?.url && !agentBusy ? activeTab.id : null
+  const activeViewMode = activeTab ? browserPanelTabViewMode(activeTab, viewModeRules) : 'webcontentsview'
 
   const panelRef = useRef<HTMLDivElement | null>(null)
   const publishedTabRef = useRef<string | null>(null)
@@ -294,6 +300,8 @@ export function BrowserPanel({
   // 右键胶囊的关闭全部标签卡片：第一下只改文案，第二下才真正关闭。
   const [groupMenu, setGroupMenu] = useState<{ group: BrowserPanelGroup; label: string; x: number; y: number } | null>(null)
   const [groupMenuArmed, setGroupMenuArmed] = useState(false)
+  /** 标签右键菜单：提供「切换视图引擎」（仅用户标签）。 */
+  const [tabMenu, setTabMenu] = useState<{ tabId: string; x: number; y: number } | null>(null)
   /** 标注列表卡片的锚点：按钮矩形，卡片按它向下展开（避开原生视图）。 */
   const [annotationTray, setAnnotationTray] = useState<{ left: number; right: number; top: number; bottom: number } | null>(null)
   const dragRef = useRef<DragState | null>(null)
@@ -331,7 +339,10 @@ export function BrowserPanel({
   }, [visible])
 
   useEffect(() => {
-    if (!visible) setGroupMenu(null)
+    if (!visible) {
+      setGroupMenu(null)
+      setTabMenu(null)
+    }
   }, [visible])
 
   useEffect(() => {
@@ -371,14 +382,15 @@ export function BrowserPanel({
   }, [viewHost])
 
   // ── 视图生命周期：面板打开后为每个有地址的标签补齐视图（跨重启/窗口重建时按 URL 恢复） ──
-  const tabsKey = useMemo(() => tabs.map((tab) => `${tab.id}:${tab.url}`).join('|'), [tabs])
+  const tabsKey = useMemo(() => tabs.map((tab) => `${tab.id}:${tab.url}:${browserPanelTabViewMode(tab, viewModeRules)}`).join('|'), [tabs, viewModeRules])
   useEffect(() => {
     if (!visible) return
-    for (const tab of tabs) {
+    const rules = useAppStore.getState().browserPanelViewModeRules
+    for (const tab of useAppStore.getState().browserPanelTabs) {
       if (!tab.url) continue
-      void window.electronAPI.ensureBrowserPanelTab({ tabId: tab.id, url: tab.url, meta: { owner: tab.owner, projectId: tab.projectId, scopeId: tab.scopeId, threadId: tab.threadId } }).catch(() => undefined)
+      void window.electronAPI.ensureBrowserPanelTab({ tabId: tab.id, url: tab.url, viewMode: browserPanelTabViewMode(tab, rules), meta: { owner: tab.owner, projectId: tab.projectId, scopeId: tab.scopeId, threadId: tab.threadId } }).catch(() => undefined)
     }
-    // 依赖 tabsKey 而不是 tabs：视图运行态回填也会改 tabs 引用，但地址没变时不该重复 ensure。
+    // 依赖 tabsKey 而不是 tabs：视图运行态回填也会改 tabs 引用，但地址/引擎没变时不该重复 ensure。
   }, [visible, tabsKey])
 
   // 状态 / 新建 / 删除标签的事件回填在 AppGlobalEffects 里统一订阅（面板尚未打开也要收 Agent 标签）。
@@ -824,10 +836,24 @@ export function BrowserPanel({
       const tab = tabs.find((item) => item.id === tabId)
       if (!tab) return
       if (!tab.url) return
-      void window.electronAPI.navigateBrowserPanel(tabId, tab.url).catch(() => undefined)
+      void window.electronAPI.navigateBrowserPanel(tabId, tab.url, browserPanelTabViewMode(tab, viewModeRules)).catch(() => undefined)
       republishAfterRetry()
     },
-    [republishAfterRetry, tabs],
+    [republishAfterRetry, tabs, viewModeRules],
+  )
+
+  const handleToggleViewMode = useCallback(
+    (tabId: string) => {
+      const tab = tabs.find((item) => item.id === tabId)
+      if (!tab || tab.owner !== 'user' || !tab.url) return
+      const next = browserPanelTabViewMode(tab, viewModeRules) === 'webview' ? 'webcontentsview' : 'webview'
+      setTabMenu(null)
+      void setTabViewMode(tabId, next).then((ok) => {
+        if (ok) republishAfterRetry()
+        else toast.info(t('codeWorkspace.browserPanelSwitchViewModeFailed'))
+      })
+    },
+    [republishAfterRetry, setTabViewMode, tabs, t, viewModeRules],
   )
 
   const handleReload = useCallback(() => {
@@ -1211,6 +1237,13 @@ export function BrowserPanel({
         className={`browser-panel-tab group/tab${isActive ? ' is-active' : ''}${draggingTabId === tab.id ? ' is-dragging' : ''}${dropTarget?.tabId === tab.id && draggingTabId !== tab.id ? ` is-drop-${dropTarget.side}` : ''}`}
         data-browser-tab-id={tab.id}
         data-no-drag="true"
+        onContextMenu={(event) => {
+          if (tab.owner !== 'user' || !tab.url) return
+          event.preventDefault()
+          event.stopPropagation()
+          setGroupMenu(null)
+          setTabMenu({ tabId: tab.id, x: event.clientX, y: event.clientY })
+        }}
         onTransitionEnd={(event) => {
           if (event.propertyName === 'flex-basis' && relaxingTabs) finishRelax()
         }}
@@ -1590,6 +1623,19 @@ export function BrowserPanel({
             <button type="button" className="browser-panel-icon-btn" onClick={handleReload} disabled={!activeTab?.url} title={t('codeWorkspace.htmlRefresh')} aria-label={t('codeWorkspace.htmlRefresh')}>
               <RotateCw className="h-3.5 w-3.5" />
             </button>
+            {activeTab && activeTab.owner === 'user' && activeTab.url ? (
+              <button
+                type="button"
+                className={`browser-panel-icon-btn browser-panel-view-mode-btn${activeViewMode === 'webview' ? ' is-webview' : ''}`}
+                disabled={switchingViewModeTabId === activeTab.id}
+                onClick={() => handleToggleViewMode(activeTab.id)}
+                title={t('codeWorkspace.browserPanelSwitchViewModeTip', { mode: t(activeViewMode === 'webview' ? 'codeWorkspace.browserPanelViewModeWebview' : 'codeWorkspace.browserPanelViewModeWebContentsView') })}
+                aria-label={t('codeWorkspace.browserPanelSwitchViewMode')}
+                aria-pressed={activeViewMode === 'webview'}
+              >
+                <Layers className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
             <div className="browser-panel-address">
               {loading ? <Loader2 className="browser-panel-address-spinner h-3 w-3 animate-spin" aria-hidden="true" /> : null}
               <input
@@ -1649,7 +1695,7 @@ export function BrowserPanel({
               agentBusy && tab.id === activeTab?.id ? (
                 <BrowserPanelBusyState key={tab.id} viewport={busyTabViewport} onOpenExternal={() => openAgentTabInCard(tab.id)} />
               ) : (
-                <BrowserPanelGuest key={tab.id} tabId={tab.id} active={tab.id === activeTab?.id} viewState={viewStates[tab.id]} onRetry={handleRetry} />
+                <BrowserPanelGuest key={tab.id} tabId={tab.id} active={tab.id === activeTab?.id} visible={visible} viewMode={browserPanelTabViewMode(tab, viewModeRules)} url={tab.url} viewState={viewStates[tab.id]} onRetry={handleRetry} />
               )
             ) : (
               <div key={tab.id} className={`browser-panel-guest${tab.id === activeTab?.id ? ' is-active' : ' is-inactive'}`}>
@@ -1705,6 +1751,39 @@ export function BrowserPanel({
           ]}
         />
       ) : null}
+
+      {tabMenu
+        ? (() => {
+            const tab = tabs.find((item) => item.id === tabMenu.tabId)
+            if (!tab) return null
+            const mode = browserPanelTabViewMode(tab, viewModeRules)
+            return (
+              <ContextCascader
+                x={tabMenu.x}
+                y={tabMenu.y}
+                layout="grouped"
+                fitHeight
+                onClose={() => setTabMenu(null)}
+                sections={[
+                  {
+                    id: 'browser-panel-tab',
+                    label: browserTabLabel(tab) || t('codeWorkspace.browserPanelUntitledTab'),
+                    items: [
+                      {
+                        id: 'switch-view-mode',
+                        label: t('codeWorkspace.browserPanelSwitchViewMode'),
+                        icon: <Layers className="h-3.5 w-3.5" />,
+                        description: t('codeWorkspace.browserPanelSwitchViewModeHint'),
+                        disabled: switchingViewModeTabId === tab.id,
+                        onSelect: () => handleToggleViewMode(tab.id),
+                      },
+                    ],
+                  },
+                ]}
+              />
+            )
+          })()
+        : null}
     </div>
   )
 }
