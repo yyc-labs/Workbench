@@ -15,7 +15,8 @@ body.structured-capture-active .transcript-preview-zoom-viewport * {
 }
 
 body.structured-capture-active .app-tooltip-content,
-body.structured-capture-active .toast-viewport {
+body.structured-capture-active .toast-viewport,
+body.structured-capture-active .scale-change-capsule {
   display: none !important;
 }
 

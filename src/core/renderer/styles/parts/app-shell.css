@@ -1313,6 +1313,57 @@ body.gesture-active .modal-overlay-backdrop {
   margin-top: 1px;
 }
 
+/* 字号 / 页面缩放变化时在标题栏下方显示统一的大胶囊。 */
+.scale-change-capsule {
+  position: fixed;
+  top: calc(var(--window-titlebar-height) + 18px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10070;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 22px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-popover-solid);
+  color: var(--color-popover-foreground);
+  box-shadow: var(--shadow-popover);
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: scale-change-capsule-in 180ms var(--spring) both;
+}
+
+.scale-change-capsule-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--color-primary);
+}
+
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  .scale-change-capsule {
+    background: color-mix(in srgb, var(--color-popover) 94%, transparent);
+    backdrop-filter: saturate(150%) blur(18px);
+    -webkit-backdrop-filter: saturate(150%) blur(18px);
+  }
+}
+
+@keyframes scale-change-capsule-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
 .toast-item--info .toast-item-icon {
   color: var(--color-primary);
 }

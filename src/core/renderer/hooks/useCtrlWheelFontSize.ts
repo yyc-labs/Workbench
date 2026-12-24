@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useRef } from 'react'
 import { ctrlWheelZoomDirection, isCtrlWheelZoomEvent } from '../../shared/guestGestureRelay'
+import { showScaleChange } from '../components/ScaleChangeCapsule'
 import { MARKDOWN_PREVIEW_FONT_SIZE_STEP, normalizeMarkdownPreviewFontSize } from '../lib/markdownPreviewFontSize'
 import { clampMonacoEditorFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../lib/monacoFontPreference'
 
@@ -36,12 +37,17 @@ export function useCtrlWheelFontSize(targetRef: RefObject<HTMLElement | null>, o
       event.preventDefault()
       event.stopPropagation()
       const direction = ctrlWheelZoomDirection(event) === 'in' ? 1 : -1
+      let nextEditor: number | undefined
+      let nextPreview: number | undefined
       if (current.markdownPreview && current.markdownPreviewFontSize != null && current.setMarkdownPreviewFontSize) {
-        current.setMarkdownPreviewFontSize(normalizeMarkdownPreviewFontSize(current.markdownPreviewFontSize + direction * MARKDOWN_PREVIEW_FONT_SIZE_STEP))
+        nextPreview = normalizeMarkdownPreviewFontSize(current.markdownPreviewFontSize + direction * MARKDOWN_PREVIEW_FONT_SIZE_STEP)
+        current.setMarkdownPreviewFontSize(nextPreview)
       }
       if (current.monacoEditor) {
-        writeMonacoEditorFontSizePreference(clampMonacoEditorFontSize(readMonacoEditorFontSizePreference() + direction))
+        nextEditor = clampMonacoEditorFontSize(readMonacoEditorFontSizePreference() + direction)
+        writeMonacoEditorFontSizePreference(nextEditor)
       }
+      if (nextEditor != null || nextPreview != null) showScaleChange({ kind: 'font', editor: nextEditor, preview: nextPreview })
     }
     node.addEventListener('wheel', handleWheel, { passive: false, capture: true })
     return () => node.removeEventListener('wheel', handleWheel, { capture: true })

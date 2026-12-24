@@ -3,6 +3,7 @@ import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 
 import { createPortal } from 'react-dom'
 import type { BrowserZoomDirection } from '../../../../shared/browserPanel/types'
 import { BROWSER_ZOOM_DEFAULT } from '../../../../shared/browserPanel/zoom'
+import { showScaleChange } from '../../../components/ScaleChangeCapsule'
 import { dropdownSurfaceClassName, dropdownSurfaceStyle, useDropdownLayer } from '../../../components/ui/dropdown'
 import { toast } from '../../../components/ui/toast'
 import { Tooltip } from '../../../components/ui/tooltip'
@@ -259,8 +260,6 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
   const webviewRef = useRef<PreviewWebviewElement | null>(null)
   const guestContentsIdRef = useRef<number | null>(null)
   const [zoomFactor, setZoomFactor] = useState(BROWSER_ZOOM_DEFAULT)
-  const [zoomBadge, setZoomBadge] = useState<number | null>(null)
-  const zoomBadgeTimerRef = useRef<number | null>(null)
   const zoomFactorRef = useRef(zoomFactor)
   zoomFactorRef.current = zoomFactor
   const guestReadyRef = useRef(false)
@@ -308,14 +307,7 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
         // guest 尚未就绪或正在销毁：dom-ready 会补套 zoomFactorRef.current。
       }
     }
-    if (showBadge) {
-      setZoomBadge(factor)
-      if (zoomBadgeTimerRef.current !== null) window.clearTimeout(zoomBadgeTimerRef.current)
-      zoomBadgeTimerRef.current = window.setTimeout(() => {
-        zoomBadgeTimerRef.current = null
-        setZoomBadge(null)
-      }, 1200)
-    }
+    if (showBadge) showScaleChange({ kind: 'zoom', factor })
   }, [])
   const handleZoomStep = useCallback(
     (direction: BrowserZoomDirection) => {
@@ -362,13 +354,6 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
       cancelled = true
     }
   }, [applyPreviewZoom, isPreviewStopped, mode, navState.url, previewUrl, refreshKey])
-
-  useEffect(
-    () => () => {
-      if (zoomBadgeTimerRef.current !== null) window.clearTimeout(zoomBadgeTimerRef.current)
-    },
-    [],
-  )
 
   // Track local full-page capture progress (emitted by the main-process
   // preview capture service over the browser-screenshot progress channel).
@@ -466,11 +451,6 @@ export function FileHtmlViewer({ previewUrl, sourceHtml, projectPath, relativePa
           {mode === 'render' && (
             <>
               <HtmlPreviewUrlPopover url={navState.url} history={urlHistory} onNavigate={navigateTo} onRemoveHistory={handleRemoveHistory} />
-              {zoomBadge !== null ? (
-                <span className="rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-popover)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[color:var(--color-foreground)] shadow-[var(--shadow-popover)]" role="status" aria-live="polite">
-                  {Math.round(zoomBadge * 100)}%
-                </span>
-              ) : null}
               <Tooltip content={t('codeWorkspace.browserPanelOpenInPanel')} interactive={false}>
                 <button
                   type="button"

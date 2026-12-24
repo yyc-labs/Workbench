@@ -2,6 +2,7 @@ import { Type } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useI18n } from '../i18n'
 import { MARKDOWN_PREVIEW_FONT_SIZE_MAX, MARKDOWN_PREVIEW_FONT_SIZE_MIN, MARKDOWN_PREVIEW_FONT_SIZE_STEP, normalizeMarkdownPreviewFontSize, readMarkdownPreviewFontSize, saveMarkdownPreviewFontSize } from '../lib/markdownPreviewFontSize'
+import { showScaleChange } from './ScaleChangeCapsule'
 import { MarkdownPreviewNumberControl } from './MarkdownPreviewNumberControl'
 
 /**
@@ -14,6 +15,7 @@ export function useMarkdownPreviewFontSize(): [number, (fontSize: number) => voi
     const normalized = normalizeMarkdownPreviewFontSize(next)
     setFontSize(normalized)
     saveMarkdownPreviewFontSize(normalized)
+    showScaleChange({ kind: 'font', preview: normalized })
   }, [])
   return [fontSize, commit]
 }

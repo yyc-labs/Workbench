@@ -8,6 +8,7 @@ import { HistoryGestureStage } from '../components/HistoryGestureStage'
 import { ProjectDocLinksDialog } from '../components/ProjectDocLinksDialog'
 import { RecentProjectsDrawer, RecentProjectsMetaDialogHost } from '../components/RecentProjectsDrawer'
 import { DockerLaunchPromptDialog } from '../components/run-tasks/DockerLaunchPromptDialog'
+import { ScaleChangeCapsule } from '../components/ScaleChangeCapsule'
 import { ToastViewport, toast } from '../components/ui/toast'
 import { readEffectiveTheme } from '../hooks/useEffectiveTheme'
 import { navigateHomeWithStartupDefaultReset, useMouseGestureNavigator } from '../hooks/useMouseGestureNavigator'
@@ -982,6 +983,7 @@ export function AppGlobalEffects() {
       <RouteCatalogDialogHost />
       <GlobalTitleTooltipBridge />
       <ToastViewport />
+      <ScaleChangeCapsule />
     </>
   )
 }

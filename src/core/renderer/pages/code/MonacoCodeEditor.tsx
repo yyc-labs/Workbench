@@ -1,6 +1,8 @@
 import type { editor as MonacoEditor, Selection } from 'monaco-editor'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { TranscriptFileReference } from '../../../shared/types'
+import { showScaleChange } from '../../components/ScaleChangeCapsule'
+import { useCtrlWheelFontSize } from '../../hooks/useCtrlWheelFontSize'
 import { MONO_FONT_STACK } from '../../lib/fonts'
 import { getMonacoOverflowWidgetsContainer, installMonacoFindWidgetHoverGuard, type MonacoThemeName, syncMonacoOverflowWidgetsTheme } from '../../lib/monacoEnvironment'
 import { MONACO_EDITOR_FONT_SIZE_EVENT, monacoLineHeightForFontSize, readMonacoEditorFontSizePreference, writeMonacoEditorFontSizePreference } from '../../lib/monacoFontPreference'
@@ -268,6 +270,8 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null)
+  // Monaco 代码编辑器自带 Ctrl/Cmd+滚轮字号缩放；外层页面若已声明目标会被捕获阶段先拦下，不会重复步进。
+  useCtrlWheelFontSize(containerRef, { monacoEditor: true })
   const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null)
   const monacoRef = useRef<typeof import('monaco-editor') | null>(null)
   const modelRef = useRef<MonacoEditor.ITextModel | null>(null)
@@ -370,6 +374,7 @@ export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEdi
 
   const handleFontSizeChange = (nextFontSize: number) => {
     setFontSize(nextFontSize)
+    showScaleChange({ kind: 'font', editor: nextFontSize })
   }
 
   const runEditorContextMenuAction = (actionId: string) => {
