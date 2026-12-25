@@ -11,7 +11,7 @@
 
 它是一个围绕本地项目组织的桌面工作台：内置本地 Agent、AI Runtime、终端、Git、需求、会话记录与文档在同一界面中协作，让 AI 辅助开发拥有一个统一的工作上下文。配对后的手机（Workbench Remote）通过局域网接入同一台电脑：查看会话与项目文件、推进 Agent、响应审批——执行始终发生在电脑上。
 
-[架构文档](./docs/reference/architecture.md) · [手机端能力边界](./docs/reference/remote-mobile-boundary.md) · [Releases](https://github.com/yyc-labs/Workbench/releases) · [反馈 Issue](https://github.com/yyc-labs/Workbench/issues)
+[架构文档](./docs/reference/architecture.md) · [手机端能力边界](./docs/reference/remote-mobile-boundary.md) · [1.0.118 更新日志](./docs/development/release-notes-1.0.118.md) · [Releases](https://github.com/yyc-labs/Workbench/releases) · [反馈 Issue](https://github.com/yyc-labs/Workbench/issues)
 
 ---
 
@@ -89,6 +89,8 @@ Workbench 不是另一个 Cursor，也不是又一个 AI Agent 封装：
 
 ![AI Runtime](./docs/images/ai-runtime.png)
 
+**ACP 外部 Agent（实验性）** —— 通过统一的 Agent Runtime 连接 Qoder CN、CodeBuddy 等支持 Agent Client Protocol 的外部 Agent，也支持导入任意兼容 CLI（与 Zed `agent_servers` 同形），与内置本地 Agent 共用同一套会话与线程模型。在「设置 → Agent 与模型 → ACP Agent 登录」中按项目登录、管理自定义代理与并发数，关闭总开关即可释放全部 ACP 进程并保留会话历史。ACP 目前为实验性功能，插话、取消、审批、子会话与 Elicitation 等能力按各 Agent 的协议协商结果降级；配套 ACP 连接日志落盘与 HTML 日志查看器便于排查。
+
 **模型中枢** —— 统一 Provider 配置：AI 网关、Claude、Codex、本地 Agent 与 AI 提交共用一份模型参数（名称、协议、Base URL、API Key、模型），只填一次，保存时派发到各系统的底层配置；一个本地端点接入所有模型，提供 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 三种协议入口，在不同 Agent 工具之间切换模型无需改动工具配置。
 
 ![模型中枢](./docs/images/ai-gateway.png)
@@ -153,11 +155,11 @@ Agent 会话
 
 **共享链接库** —— 跨项目共享的文档链接组（网址或 SSH），凭据用系统安全存储加密；项目可以订阅链接组，在项目文档卡片里直接打开链接、复制账号密码。
 
-**集成开发工作区** —— 文件树、Monaco 编辑器（TextMate 语法）、Markdown 预览（GFM / Mermaid / KaTeX / 滚动同步 / 分栏），图片、视频、CSV、HTML、PDF、Word 直接预览。
+**集成开发工作区** —— 文件树、Monaco 编辑器（TextMate 语法）、Markdown 预览（GFM / Mermaid / KaTeX / 滚动同步 / 分栏），图片、视频、CSV、HTML、PDF、Word 直接预览。代码工作区侧栏支持拖拽排序与面板管理，可维护工作集、把项目终端接入侧栏、直接编辑并保存文件（未保存变更有提示），另有结构化预览灯箱；Ctrl/Cmd+滚轮调字号、浏览器按站点缩放时统一显示顶部提示胶囊。
 
 ![集成开发工作区](./docs/images/workspace.png)
 
-**终端与运行任务** —— 基于 node-pty 与 xterm.js 的交互式终端（Ctrl+J 呼出）。通过运行任务配置（`.yworkbench/run-tasks.json`）管理项目运行配置，自动识别启动脚本、一键启动；内置项目级终端集合，支持独立会话与多标签；开发服务统一管理，支持多项目并行。
+**终端与运行任务** —— 基于 node-pty 与 xterm.js 的交互式终端（Ctrl+J 呼出），支持终端主题选择与偏好持久化、终端能力自动协商与视口自适应。通过运行任务配置（`.yworkbench/run-tasks.json`）管理项目运行配置，自动识别启动脚本、一键启动；内置项目级终端集合，支持独立会话、多标签与停靠拖拽排序；开发服务统一管理，支持多项目并行。
 
 ![终端与运行任务](./docs/images/project-runner.png)
 
@@ -165,7 +167,7 @@ Agent 会话
 
 ![Git 与 AI Commit](./docs/images/ai-commit.png)
 
-**内置浏览器面板与浏览器 Agent** —— 代码页内嵌浏览器（WebContentsView，Ctrl+B 开关），可停靠在第三列或悬浮移动，F11 全屏、Shift+F11 只留页面；标签可拖拽，页面上可直接做选区标注并写下笔记，标注会随快照进入 Agent 上下文。Agent 通过一组浏览器工具操作同一个浏览器：页面索引快照、批量步骤、等待条件（元素 / 文本 / 活动 / 事件）、脚本求值（按风险分级）、CSS 注入与截图；操作用户自己打开的标签需要单独审批。Ctrl+Shift+S 仍可随时截取整页或指定元素。
+**内置浏览器面板与浏览器 Agent** —— 代码页内嵌浏览器（WebContentsView，Ctrl+B 开关），可停靠在第三列或悬浮移动，F11 全屏、Shift+F11 只留页面；新标签页卡片显示站点图标，支持自定义 User-Agent、按站点记忆缩放、视图模式与 guest 策略控制、下载管理与下载托盘；标签可拖拽，页面上可直接做选区标注并写下笔记，标注会随快照进入 Agent 上下文。顶层浏览器卡片窗口支持快捷键与手势中继（快捷键可在设置中配置）。Agent 通过一组浏览器工具操作同一个浏览器：页面索引快照、批量步骤、等待条件（元素 / 文本 / 活动 / 事件）、脚本求值（按风险分级）、CSS 注入与截图；操作用户自己打开的标签需要单独审批。Ctrl+Shift+S 仍可随时截取整页或指定元素。
 
 ![浏览器截图](./docs/gifs/browser-screenshot.gif) 
 
@@ -177,7 +179,7 @@ Agent 会话
 
 ### 桌面集成
 
-系统托盘面板 · 全局快捷键（首页 Ctrl+Alt+H（默认唤起窗口并复位默认标签，可在设置里改为仅恢复窗口）/ 主题切换 Ctrl+Alt+L / 会话捕获 Ctrl+Shift+K / 浏览器截图 Ctrl+Shift+S / Agent 会话总结 Ctrl+Shift+L / 顶层浏览器卡片 Ctrl+Alt+Win+Space（Ctrl+Alt+Win+P 在置顶与普通窗口间切换））· 应用内快捷键（终端面板 Ctrl+J / 浏览器面板 Ctrl+B / 路由目录 Ctrl+Shift+H）· 开机自启 · 多窗口 · 中英双语 · 深浅色主题 · 项目主题色自定义
+系统托盘面板 · 全局快捷键（首页 Ctrl+Alt+H（默认唤起窗口并复位默认标签，可在设置里改为仅恢复窗口）/ 主题切换 Ctrl+Alt+L / 会话捕获 Ctrl+Shift+K / 浏览器截图 Ctrl+Shift+S / Agent 会话总结 Ctrl+Shift+L / 顶层浏览器卡片 Ctrl+Alt+Win+Space（Ctrl+Alt+Win+P 在置顶与普通窗口间切换，卡片窗口快捷键可在设置里配置））· 应用内快捷键（终端面板 Ctrl+J / 浏览器面板 Ctrl+B / 路由目录 Ctrl+Shift+H）· 开机自启 · 多窗口 · 中英双语 · 深浅色主题 · 项目主题色自定义
 
 设置里还有两个排障入口：**进程与端口**只读列出监听 TCP 端口的进程、PID 与命令行；**Agent 日志工作台**汇总 AI Gateway 请求与 Hook 事件，可按来源、级别、路由过滤，查看结构化 JSON 与流程视图，并导出 Markdown。
 
@@ -249,6 +251,7 @@ graph TB
                 D2[Agent Hooks · AI Commit · Learning]
                 D3[Local Agent · Approval · Sessions]
                 D4[Remote Gateway · Browser Panel]
+                D5[Agent Runtime · ACP 实验性]
             end
             subgraph Infra [Infrastructure]
                 I1[模型中枢 / AI Gateway HTTP 服务]
@@ -256,6 +259,7 @@ graph TB
                 I3[runner · node-pty<br>WSL Bridge · tmux]
                 I4[浏览器运行时 WebContentsView<br>CDP · 快照 · 等待 · 标注]
                 I5[LAN 远程网关服务<br>配对 · 鉴权 · 作用域 · 审计]
+                I6[ACP 连接 · Browser MCP<br>Host Services]
             end
         end
     end
@@ -270,6 +274,7 @@ graph TB
 
     UI --> Bridge --> IPC --> Core
     Core --> Infra
+    D5 --> I6
     M1 -->|局域网 · 扫码配对| I5
     I5 --> Core
     UI -.共用.-> P1
@@ -281,8 +286,8 @@ graph TB
 
 - **Renderer**：React 页面与组件、应用状态、主题、编辑器与交互
 - **Preload**：隔离的 contextBridge，暴露最小化、类型安全的 API
-- **Main · Core Domains**：主进程按业务域拆分，入口层收敛为装配层；涵盖 Git、Runtime、Transcript、Hooks、Learning、AI Commit、本地 Agent、审批通道、会话聚合、远程网关、浏览器面板与浏览器 Agent
-- **Main · Infrastructure**：模型中枢、Hook Gateway、node-pty、WSL Bridge、tmux、浏览器运行时（WebContentsView + CDP）、LAN 远程网关
+- **Main · Core Domains**：主进程按业务域拆分，入口层收敛为装配层；涵盖 Git、Runtime、Transcript、Hooks、Learning、AI Commit、本地 Agent、审批通道、会话聚合、Agent Runtime（ACP 实验性）、远程网关、浏览器面板与浏览器 Agent
+- **Main · Infrastructure**：模型中枢、Hook Gateway、node-pty、WSL Bridge、tmux、浏览器运行时（WebContentsView + CDP）、LAN 远程网关、ACP 连接与 Browser MCP / Host Services
 - **Shared / packages**：跨层类型、配置模型、Runtime Profile 与 IPC 契约；`packages/` 下是桌面与手机共用的协议、对话呈现与文件预览
 - **手机端**：Capacitor + React，经局域网网关接入电脑，本地 SQLite 只做缓存
 
