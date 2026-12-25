@@ -103,6 +103,18 @@ export type RegisterIpcHandlersDependencies = {
   setBrowserCardStoredBounds: (bounds: import('../../../shared/browserPanel/types').BrowserPanelGuestRect | null) => void
   /** 卡片窗复位到鼠标所在显示器的默认居中位置。 */
   resetBrowserCardPosition: () => void
+  /** 卡片窗「只看网页」档上报（会话内记忆）。 */
+  setBrowserCardImmersive: (immersive: boolean) => void
+  /** 卡片窗当前会话显示档（全屏查看 / 只看网页）。 */
+  getBrowserCardViewState: () => { fullscreen: boolean; immersive: boolean }
+  /** 卡片窗最大化/还原（全屏时只切「退出全屏后是否最大化」，不离开全屏）。 */
+  toggleBrowserCardMaximize: () => boolean
+  /** 卡片窗逻辑最大化状态（全屏下反映退出全屏后的目标状态）。 */
+  isBrowserCardMaximized: () => boolean
+  /** 卡片窗全屏切换：非卡片窗返回 undefined，交由通用窗口全屏处理。 */
+  setBrowserCardFullscreen: (win: BrowserWindow, next: boolean) => boolean | undefined
+  /** 卡片窗显示状态持久化回灌（最大化 / 全屏 / 只看网页）。 */
+  setBrowserCardStoredDisplayState: (state: import('../../../shared/browserPanel/types').BrowserPanelCardDisplayState) => void
   shellPool: ShellPoolManager
   approvalService: ApprovalService
   /** 审批/提问的跳转：已开独立 Agents 窗口就送过去，否则导航主窗口。 */

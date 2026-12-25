@@ -5,7 +5,7 @@ import { BrowserPanel } from './components/browser-panel/BrowserPanel'
 import { useBrowserCardResetGesture } from './components/browser-panel/useBrowserCardResetGesture'
 import { useI18n } from './i18n'
 import { dispatchHostShortcut } from './lib/appHostShortcut'
-import { subscribeBrowserPanelStorage, writeBrowserCardBounds } from './lib/browserPanelStorage'
+import { subscribeBrowserPanelStorage, writeBrowserCardBounds, writeBrowserCardDisplayState } from './lib/browserPanelStorage'
 import { installWheelAxisScroll } from './lib/wheelAxisScroll'
 import { useAppStore } from './stores/appStore'
 
@@ -84,11 +84,13 @@ function BrowserCardEvents({ open, onCardState }: { open: boolean; onCardState: 
     })
     const disposeCard = window.electronAPI.onBrowserPanelCardState((event) => onCardState(event))
     // 访客页回传的应用级快捷键（例如全屏的 F11）：卡片窗不挂 AppGlobalEffects，要自己派人。
-    const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey }))
+    const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey, repeat: message.repeat }))
     // 窗口真实全屏状态（卡片窗的「全屏查看」就是本窗口进系统全屏）：只镜像到本窗 store。
     const disposeFullscreen = window.electronAPI.onWindowFullscreenState(({ isFullscreen }) => store().syncBrowserPanelFullscreen(isFullscreen))
     // 窗口移动/缩放后的矩形落 localStorage（主窗口销毁时这里仍能把位置记住）。
     const disposeCardBounds = window.electronAPI.onBrowserPanelCardBounds((bounds) => writeBrowserCardBounds(bounds))
+    // 卡片窗显示状态（最大化 / 全屏查看 / 只看网页）落 localStorage，重启后复用。
+    const disposeCardDisplay = window.electronAPI.onBrowserPanelCardDisplayState((state) => writeBrowserCardDisplayState(state))
     // 与应用内面板共享 localStorage：标签/分组/最近访问在另一个窗口改动后重新读入。
     const disposeStorage = subscribeBrowserPanelStorage(() => store().syncBrowserPanelStoreFromStorage())
     return () => {
@@ -102,6 +104,7 @@ function BrowserCardEvents({ open, onCardState }: { open: boolean; onCardState: 
       disposeShortcut()
       disposeFullscreen()
       disposeCardBounds()
+      disposeCardDisplay()
       disposeStorage()
     }
   }, [onCardState, open])
@@ -114,9 +117,16 @@ export function BrowserCardApp() {
   const [open, setOpen] = useState(false)
   const [pinned, setPinned] = useState(true)
   const [maximized, setMaximized] = useState(false)
+  const immersive = useAppStore((s) => s.browserPanelImmersive)
   const handleCardState = useCallback((event: BrowserPanelCardStateEvent) => {
     setOpen(event.open)
     setPinned(event.pinned)
+    if (!event.open) return
+    if (event.fullscreen === undefined && event.immersive === undefined) return
+    const state = useAppStore.getState()
+    // 主进程按会话记忆带上的显示档：先对齐全屏，再对齐「只看网页」（无头部是全屏的一层）。
+    state.syncBrowserPanelFullscreen(event.fullscreen === true)
+    state.setBrowserPanelImmersive(event.fullscreen === true && event.immersive === true)
   }, [])
   const closeCard = useCallback(() => {
     void window.electronAPI.closeBrowserPanelCard().catch(() => undefined)
@@ -125,9 +135,9 @@ export function BrowserCardApp() {
   const togglePinned = useCallback(() => {
     void window.electronAPI.setBrowserCardPinned(!pinned).catch(() => undefined)
   }, [pinned])
-  // 最大化同理：只表达意图，图标跟主进程推回的窗口真实状态走。
+  // 最大化同理：只表达意图，图标跟主进程推回的逻辑状态走（全屏下是退出全屏后的目标状态）。
   const toggleMaximized = useCallback(() => {
-    void window.electronAPI.toggleMaximizeWindow().catch(() => undefined)
+    void window.electronAPI.toggleBrowserCardMaximize().catch(() => undefined)
   }, [])
   useBrowserCardResetGesture(open)
 
@@ -140,11 +150,17 @@ export function BrowserCardApp() {
 
   useEffect(() => {
     void window.electronAPI
-      .isWindowMaximized()
+      .isBrowserCardMaximized()
       .then((next) => setMaximized(Boolean(next)))
       .catch(() => undefined)
     return window.electronAPI.onWindowState(({ isMaximized }) => setMaximized(Boolean(isMaximized)))
   }, [])
+
+  // 卡片窗开着时把「只看网页」档上报给主进程（会话内记忆，收起后按它恢复）。
+  useEffect(() => {
+    if (!open) return
+    void window.electronAPI.setBrowserCardImmersive(immersive).catch(() => undefined)
+  }, [open, immersive])
 
   return (
     <div className="browser-card-window">

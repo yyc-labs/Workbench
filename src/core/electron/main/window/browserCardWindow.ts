@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { BrowserWindow, type Rectangle, screen } from 'electron'
-import type { BrowserPanelCardStateEvent, BrowserPanelGuestRect } from '../../../shared/browserPanel/types'
+import type { BrowserPanelCardDisplayState, BrowserPanelCardStateEvent, BrowserPanelGuestRect } from '../../../shared/browserPanel/types'
 import { resolveAppResourcePath } from '../app-resource-path'
 import { applyManagedWebviewAttach, consumeManagedWebviewGuest } from '../browser-panel/webview-guest-policy'
 import { IPC } from '../ipc'
@@ -81,22 +81,48 @@ export interface BrowserCardWindowController {
   /** 复位到鼠标所在显示器的工作区中央；只挪位置，保留用户调过的窗口大小。 */
   resetPosition: () => void
   destroy: () => void
+  /** 渲染层上报「只看网页」档切换（同步落盘，重启后恢复）。 */
+  setImmersive: (immersive: boolean) => void
+  /** 当前会话显示档（渲染层重载后对齐状态）。 */
+  getSessionViewState: () => { fullscreen: boolean; immersive: boolean }
+  /** 卡片窗最大化/还原：全屏时只切「退出全屏后是否最大化」，不离开全屏。 */
+  toggleMaximized: () => boolean
+  /** 卡片窗逻辑最大化状态（全屏下反映退出全屏后的目标状态）。 */
+  isMaximized: () => boolean
+  /** 卡片窗全屏切换：退出全屏时在同一同步调用栈落地全屏里点过的最大化，避免尺寸跳变。 */
+  setFullscreen: (win: BrowserWindow, next: boolean) => boolean | undefined
   /** 渲染窗口从 localStorage 回灌的持久化矩形（仅在本会话还没移动过窗口时生效）。 */
   setStoredBounds: (bounds: BrowserPanelGuestRect | null) => void
   /** 渲染窗口从 localStorage 回灌的置顶档（仅在本会话还没切过档时生效）。 */
   setStoredPinned: (pinned: boolean) => void
+  /** 渲染窗口从 localStorage 回灌的卡片显示状态（最大化 / 全屏 / 只看网页）。 */
+  setStoredDisplayState: (state: BrowserPanelCardDisplayState) => void
 }
 
 export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): BrowserCardWindowController {
   let cardWindow: BrowserWindow | null = null
   let lastBounds: Rectangle | null = null
   let storedBounds: Rectangle | null = null
+  // 卡片窗收起/重启后要复用的显示状态：最大化、窗口全屏（全屏查看）与「只看网页」档。
+  // 主进程维护并广播给渲染层写 localStorage，重启时再由主窗口渲染层回灌。
+  let lastMaximized = false
+  let lastFullscreen = false
+  let lastImmersive = false
+  // 本会话一旦创建过卡片窗（或改过状态），运行时状态就以 live 为准，启动回灌不再覆盖。
+  let displayStateDirty = false
   // 本会话切过档就以 live 为准；回灌值只在窗口还没被用户接管时生效。
   let livePinned: boolean | null = null
   let storedPinned: boolean | null = null
   let persistTimer: ReturnType<typeof setTimeout> | null = null
   // 打开时先透明显示、等网页视图就位再揭开；revealTimer 是视图迟迟不来时的兜底。
   let revealTimer: ReturnType<typeof setTimeout> | null = null
+  // 会话记忆里带下来的全屏档：等 reveal() 揭开那一刻再进全屏，避免透明阶段被系统全屏过渡打乱。
+  let pendingFullscreenReveal = false
+  // 收起中：此时窗口自己发出的 unmaximize / leave-full-screen 事件不能改写会话记忆。
+  let hiding = false
+  // 退出全屏的同步过渡窗口：Windows 会先还原成进全屏前的矩形，期间发出的
+  // maximize / unmaximize / resize 不能改写逻辑最大化状态或把中间矩形写盘。
+  let exitingFullscreen = false
   // setOpacity(0) 在 Windows 上可能让窗口失去置顶/前台状态；揭开那一次要重新抬前。
   // IPC 每 700ms 的 bounds 自愈也会调 reveal，用这个标志保证“抬前”只做一次，避免反复抢焦点。
   let revealed = false
@@ -148,6 +174,16 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     deps.broadcast(IPC.BROWSER_PANEL_CARD_STATE, payload)
   }
 
+  /** 显示状态落盘的唯一出口：renderer 收到后写 localStorage（主进程读不到 localStorage）。 */
+  function broadcastDisplayState(): void {
+    displayStateDirty = true
+    deps.broadcast(IPC.BROWSER_PANEL_CARD_DISPLAY_STATE, {
+      maximized: lastMaximized,
+      fullscreen: lastFullscreen,
+      immersive: lastFullscreen && lastImmersive,
+    } satisfies BrowserPanelCardDisplayState)
+  }
+
   /** 位置/尺寸落 localStorage 的唯一出口：renderer 收到后写盘（主进程读不到 localStorage）。 */
   function broadcastBounds(win: BrowserWindow, rect?: Rectangle): void {
     if (win.isDestroyed()) return
@@ -166,7 +202,7 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
   function rememberBounds(win: BrowserWindow): void {
     // 系统全屏期间 getBounds() 是屏幕矩形：落盘会把「全屏后的尺寸」写成下次唤起的大小，
     // 退出全屏时窗口自己会回到原矩形，不必也不该在这里记。最大化、最小化同理。
-    if (win.isDestroyed() || !win.isVisible() || win.isFullScreen() || win.isMaximized() || win.isMinimized()) return
+    if (exitingFullscreen || win.isDestroyed() || !win.isVisible() || win.isFullScreen() || win.isMaximized() || win.isMinimized()) return
     lastBounds = win.getBounds()
     // 拖动/缩放会连发事件：合并成一次写盘，松手后再落。
     if (persistTimer !== null) clearTimeout(persistTimer)
@@ -185,6 +221,7 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
 
   function ensureWindow(): BrowserWindow {
     if (cardWindow && !cardWindow.isDestroyed()) return cardWindow
+    displayStateDirty = true
     const restored = lastBounds ?? storedBounds
     const bounds = restored ? clampBoundsToDisplays(restored) : defaultBounds()
     const { theme, shouldUseDarkColors } = deps.getTheme()
@@ -229,12 +266,41 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     win.webContents.setZoomFactor(1)
     bridgeWindowFullscreen(win)
     // 头部最大化按钮只认窗口事件：真实状态由主进程推回本窗口，renderer 不自己记。
+    // 全屏下 Electron 调 maximize()/unmaximize() 会直接退出全屏，所以全屏时「最大化」
+    // 只是逻辑状态（lastMaximized），退出全屏时才真正落到窗口上；推送也统一用逻辑状态。
     const sendMaximized = (isMaximized: boolean) => {
       if (win.isDestroyed()) return
       win.webContents.send(IPC.WINDOW_STATE, { isMaximized })
     }
-    win.on('maximize', () => sendMaximized(true))
-    win.on('unmaximize', () => sendMaximized(false))
+    win.on('maximize', () => {
+      if (exitingFullscreen) {
+        sendMaximized(lastMaximized)
+        return
+      }
+      const inFullscreen = win.isFullScreen()
+      if (!inFullscreen && !hiding && win.isVisible() && !lastMaximized) {
+        lastMaximized = true
+        broadcastDisplayState()
+      }
+      sendMaximized(inFullscreen ? lastMaximized : true)
+    })
+    win.on('unmaximize', () => {
+      if (exitingFullscreen) {
+        sendMaximized(lastMaximized)
+        return
+      }
+      const inFullscreen = win.isFullScreen()
+      if (!inFullscreen && !hiding && win.isVisible() && lastMaximized) {
+        lastMaximized = false
+        broadcastDisplayState()
+      }
+      sendMaximized(inFullscreen ? lastMaximized : false)
+    })
+    win.on('enter-full-screen', () => {
+      if (hiding || lastFullscreen) return
+      lastFullscreen = true
+      broadcastDisplayState()
+    })
     // 被别的窗口盖住后，用户直接点卡片窗（或任务栏/Alt+Tab）抬回前台时也要把焦点交回网页视图；
     // 快捷键路径的 reveal()/bringToFront() 之外，窗口自身获得焦点是另一条入口。
     win.on('focus', () => deps.onContentFocus(win))
@@ -249,13 +315,33 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     win.on('resize', () => rememberBounds(win))
     // 普通档拖完/缩完若伸进任务栏，松手即收回工作区（拖动过程中不打断，手感接近常规窗口）。
     const clampWhenUnpinned = () => {
-      if (resolvePinned()) return
+      if (exitingFullscreen || resolvePinned()) return
       clampWindowIntoWorkArea(win)
     }
     win.on('moved', clampWhenUnpinned)
     win.on('resized', clampWhenUnpinned)
     // 全屏（F11 查看）退出后恢复的是进全屏前的矩形，普通档同样要落回工作区。
-    win.on('leave-full-screen', clampWhenUnpinned)
+    // Electron 会按「进全屏前」的旧状态自动还原，但用户可能在全屏里点过最大化/还原，
+    // 所以退出全屏后按会话记忆的 lastMaximized 同步校正一次（不能推迟到 setImmediate，
+    // 否则会先露出非最大化窗口再放大，肉眼可见一次尺寸跳变）。
+    win.on('leave-full-screen', () => {
+      const restoreMaximized = lastMaximized
+      if (hiding) return
+      if (lastFullscreen || lastImmersive) {
+        lastFullscreen = false
+        lastImmersive = false
+        broadcastDisplayState()
+      }
+      if (!win.isDestroyed() && !win.isFullScreen() && restoreMaximized !== win.isMaximized()) {
+        if (restoreMaximized) win.maximize()
+        else win.unmaximize()
+      }
+      if (lastMaximized !== restoreMaximized) {
+        lastMaximized = restoreMaximized
+        broadcastDisplayState()
+      }
+      clampWhenUnpinned()
+    })
     win.on('closed', () => {
       if (persistTimer !== null) {
         clearTimeout(persistTimer)
@@ -291,12 +377,17 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
   }
 
   function show(options: BrowserCardWindowShowOptions = {}): void {
+    hiding = false
+    // 只在从隐藏状态重新唤起时套用上次的最大化记忆；窗口开着时尊重用户当前状态。
+    const wasOpen = Boolean(cardWindow && !cardWindow.isDestroyed() && cardWindow.isVisible())
     const win = ensureWindow()
     if (win.isMinimized()) win.restore()
     if (options.pinned !== undefined) livePinned = options.pinned
     // 每次唤起都按当前档位重放一遍：收起期间被快捷键切过档也不会停在旧形态。
     applyWindowMode(win)
-    if (Number.isFinite(options.width) && Number.isFinite(options.height) && (options.width ?? 0) > 0 && (options.height ?? 0) > 0 && !win.isMaximized()) {
+    const restoreMaximized = !wasOpen && lastMaximized
+    const restoreFullscreen = !wasOpen && lastFullscreen
+    if (!restoreMaximized && !restoreFullscreen && Number.isFinite(options.width) && Number.isFinite(options.height) && (options.width ?? 0) > 0 && (options.height ?? 0) > 0 && !win.isMaximized()) {
       resizeToContent(win, options.width as number, options.height as number)
     }
     // 先透明显示：给 renderer 一帧测量布局，但先不露出空窗口。网页视图真正可见后由
@@ -305,10 +396,19 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     revealed = false
     win.setOpacity(0)
     win.show()
+    if (!wasOpen) {
+      if (restoreMaximized) {
+        if (!win.isMaximized()) win.maximize()
+      } else if (win.isMaximized()) {
+        win.unmaximize()
+      }
+    }
+    pendingFullscreenReveal = restoreFullscreen
     // 不在透明阶段抢焦点：此时抢了也会被主窗口盖回，还会在揭开前造成一次层级抖动。
     // 统一等 reveal() 揭开窗口的那一刻再 applyWindowMode + moveTop + focus。
     // 主窗口收到后让位：把应用内面板收起来，浏览器视图由卡片窗接管。
-    broadcastState({ open: true, pinned: resolvePinned() })
+    const fullscreenNow = restoreFullscreen || win.isFullScreen()
+    broadcastState({ open: true, pinned: resolvePinned(), fullscreen: fullscreenNow, immersive: fullscreenNow && lastImmersive })
     revealTimer = setTimeout(() => {
       revealTimer = null
       reveal()
@@ -322,6 +422,10 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     }
     const win = cardWindow
     if (!win || win.isDestroyed() || !win.isVisible()) return
+    if (!revealed && pendingFullscreenReveal) {
+      pendingFullscreenReveal = false
+      if (!win.isFullScreen()) win.setFullScreen(true)
+    }
     try {
       win.setOpacity(1)
     } catch {
@@ -342,25 +446,36 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
       clearTimeout(revealTimer)
       revealTimer = null
     }
+    pendingFullscreenReveal = false
     revealed = false
     const win = cardWindow
     // Windows 上最小化窗口的 isVisible() 为 false：它仍是开着的（任务栏里还在），
     // 从任务栏缩略图点叉关闭最小化的卡片必须照常收起，不能误判成已隐藏直接跳过。
     if (!win || win.isDestroyed() || (!win.isVisible() && !win.isMinimized())) return
-    // 收起前先退出系统全屏：下次唤起应回到用户调好的卡片大小，而不是又铺满整屏。
+    hiding = true
+    // 收起前先退出系统全屏：下次唤起按记忆里的全屏档恢复，普通档回到用户调好的卡片大小。
     // 退出全屏会把 bounds 恢复成进入前的矩形，所以要在 setFullScreen 之后再读。
-    if (win.isFullScreen()) win.setFullScreen(false)
+    const wasFullscreen = win.isFullScreen()
+    const fullscreenTargetMaximized = wasFullscreen ? lastMaximized : null
+    if (wasFullscreen) win.setFullScreen(false)
     // 最大化同理：收起后回到用户调好的卡片大小，不把铺满屏幕的矩形写盘。
     // unmaximize 未必立刻生效，落盘用还原矩形（getNormalBounds）而不是当前矩形；
     // 最小化的窗口 getBounds() 是屏幕外坐标，同样只认还原矩形。
-    const wasMaximized = win.isMaximized()
+    // 全屏下的最大化只存在逻辑标记里，以 lastMaximized 为准。
+    const wasMaximized = fullscreenTargetMaximized ?? win.isMaximized()
     const wasMinimized = win.isMinimized()
-    if (wasMaximized) win.unmaximize()
-    lastBounds = wasMaximized || wasMinimized ? win.getNormalBounds() : win.getBounds()
+    lastFullscreen = wasFullscreen
+    lastMaximized = wasMaximized
+    if (!wasFullscreen) lastImmersive = false
+    // 退出全屏时 Electron 可能按进全屏前的旧状态异步还原最大化：这里统一还原成普通窗口再记矩形。
+    const actualMaximized = win.isMaximized()
+    if (actualMaximized) win.unmaximize()
+    lastBounds = wasMaximized || wasMinimized || actualMaximized ? win.getNormalBounds() : win.getBounds()
     // 收起前把最后位置写盘，避免收起后短时间内退出丢掉这一笔。
     flushBounds(win, lastBounds)
     win.hide()
     deps.onWindowHidden(win)
+    broadcastDisplayState()
     broadcastState({ open: false, pinned: resolvePinned(), ...(options.restoreVisible ? { restoreVisible: true } : {}) })
   }
 
@@ -378,6 +493,10 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     if (revealTimer !== null) {
       clearTimeout(revealTimer)
       revealTimer = null
+    }
+    if (pendingFullscreenReveal) {
+      pendingFullscreenReveal = false
+      if (!win.isFullScreen()) win.setFullScreen(true)
     }
     revealed = true
     try {
@@ -465,5 +584,75 @@ export function createBrowserCardWindowController(deps: BrowserCardWindowDeps): 
     if (win && !win.isDestroyed()) win.destroy()
   }
 
-  return { isOpen, show, reveal, close, toggle, isPinned, setPinned, togglePinned, resetPosition, destroy, setStoredBounds, setStoredPinned }
+  function setImmersive(immersive: boolean): void {
+    const win = cardWindow
+    // 只认窗口开着时渲染层的上报：收起后的清理回调不能盖掉上一次记住的档位。
+    if (!win || win.isDestroyed() || !win.isVisible()) return
+    if (lastImmersive === immersive) return
+    lastImmersive = immersive
+    broadcastDisplayState()
+  }
+
+  function setStoredDisplayState(state: BrowserPanelCardDisplayState): void {
+    // 本会话已接管（卡片窗创建过 / 状态改过）就不再用启动回灌覆盖。
+    if (displayStateDirty) return
+    lastMaximized = state.maximized === true
+    lastFullscreen = state.fullscreen === true
+    lastImmersive = state.fullscreen === true && state.immersive === true
+  }
+
+  function getSessionViewState(): { fullscreen: boolean; immersive: boolean } {
+    const win = cardWindow
+    return {
+      fullscreen: Boolean(win && !win.isDestroyed() && win.isFullScreen()),
+      immersive: lastImmersive,
+    }
+  }
+
+  function isMaximized(): boolean {
+    const win = cardWindow
+    if (!win || win.isDestroyed() || win.isFullScreen()) return lastMaximized
+    return win.isMaximized()
+  }
+
+  function toggleMaximized(): boolean {
+    const win = cardWindow
+    if (!win || win.isDestroyed()) return lastMaximized
+    if (win.isFullScreen()) {
+      // 全屏里 Electron 的 maximize()/unmaximize() 都会退出全屏：只翻逻辑标记并推回图标状态，
+      // 真正最大化等到退出全屏（leave-full-screen）时落地。
+      lastMaximized = !lastMaximized
+      win.webContents.send(IPC.WINDOW_STATE, { isMaximized: lastMaximized })
+      broadcastDisplayState()
+      return lastMaximized
+    }
+    const next = !win.isMaximized()
+    if (next) win.maximize()
+    else win.unmaximize()
+    lastMaximized = next
+    broadcastDisplayState()
+    return next
+  }
+
+  function setFullscreen(win: BrowserWindow, next: boolean): boolean | undefined {
+    if (!win || win.isDestroyed() || win !== cardWindow) return undefined
+    if (win.isFullScreen() === next) return win.isFullScreen()
+    if (next) {
+      win.setFullScreen(true)
+      return win.isFullScreen()
+    }
+    // Windows 上 setFullScreen(false) 会先把窗口还原成进全屏前的矩形（可能是非最大化），
+    // 紧接着在同一个同步调用栈里 maximize()，避免下一轮事件循环才补最大化造成「先小后大」跳变。
+    exitingFullscreen = true
+    try {
+      win.setFullScreen(false)
+      if (lastMaximized && !win.isMaximized()) win.maximize()
+      win.webContents.send(IPC.WINDOW_STATE, { isMaximized: lastMaximized })
+    } finally {
+      exitingFullscreen = false
+    }
+    return win.isFullScreen()
+  }
+
+  return { isOpen, show, reveal, close, toggle, isPinned, setPinned, togglePinned, resetPosition, destroy, setStoredBounds, setStoredPinned, setImmersive, getSessionViewState, toggleMaximized, isMaximized, setFullscreen, setStoredDisplayState }
 }

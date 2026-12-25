@@ -696,7 +696,18 @@ export const settingsMessages = {
       shortcuts: {
         kicker: 'Shortcut Management',
         title: 'Shortcuts & Right-Drag Gestures',
-        description: 'Review the app-defined shortcuts and right-drag gestures here. Only the quick transcript capture viewer behavior is configurable on this page; the rest are fixed interactions.',
+        description: 'Review the app-defined shortcuts and right-drag gestures here. Some shortcut behaviors are configurable on this page; the rest are fixed interactions.',
+        globalHomeTitle: 'Global Home Shortcut',
+        globalHomeDescription: 'Behavior of the system-wide Ctrl/Cmd+Alt+H shortcut (works even when the app is not focused). Changes apply immediately.',
+        globalHomeLabel: 'When pressed',
+        globalHomeOptions: {
+          home: 'Go to Home',
+          restoreWindow: 'Restore Window',
+        },
+        globalHomeOptionHints: {
+          home: 'Default. Reveals the main window, navigates to Home, and resets the Home tabs.',
+          restoreWindow: 'Only brings the main window back to the front and stays on the current page.',
+        },
         quickCaptureTitle: 'Quick Transcript Capture Shortcut',
         quickCaptureDescription: 'This setting only applies to transcript imports started from Ctrl/Cmd+Shift+K. It does not change external Hook/API imports.',
         quickCaptureShortcut: 'Shortcut',
@@ -782,8 +793,8 @@ export const settingsMessages = {
         },
         items: {
           globalHome: {
-            title: 'Return to Home',
-            description: 'Reveal the main window and navigate back to the Home page.',
+            title: 'Global Home Shortcut',
+            description: 'Reveals the main window and, in the default mode, navigates back to Home; configurable on this page to only restore the window.',
           },
           globalTheme: {
             title: 'Toggle Light/Dark Theme',
@@ -2077,7 +2088,18 @@ export const settingsMessages = {
       shortcuts: {
         kicker: '快捷键管理',
         title: '快捷键与右键手势',
-        description: '这里集中说明项目里已经实现的快捷键和右键拖拽手势。这个页面里只有快速转录导入后的查看器行为可配置，其余说明都是固定交互。',
+        description: '这里集中说明项目里已经实现的快捷键和右键拖拽手势。部分快捷键行为可在本页配置，其余说明都是固定交互。',
+        globalHomeTitle: '全局首页快捷键',
+        globalHomeDescription: '系统级快捷键 Ctrl/Cmd+Alt+H 的行为（应用不在前台时也生效），修改后立即生效。',
+        globalHomeLabel: '按下后',
+        globalHomeOptions: {
+          home: '回到首页',
+          restoreWindow: '恢复窗口',
+        },
+        globalHomeOptionHints: {
+          home: '默认。显示主窗口并把页面切回首页，同时复位首页的默认标签。',
+          restoreWindow: '只把主窗口恢复到前台，停留在当前页面，不改变路由。',
+        },
         quickCaptureTitle: '快速转录导入快捷键',
         quickCaptureDescription: '此设置仅影响通过 Ctrl/Cmd+Shift+K 发起的转录导入，不会影响外部 Hook/API 导入。',
         quickCaptureShortcut: '快捷键',
@@ -2163,8 +2185,8 @@ export const settingsMessages = {
         },
         items: {
           globalHome: {
-            title: '回到首页',
-            description: '显示主窗口并直接回到首页。',
+            title: '全局首页快捷键',
+            description: '显示主窗口并在默认档下回到首页；可在本页配置为仅恢复窗口。',
           },
           globalTheme: {
             title: '切换浅色/深色主题',

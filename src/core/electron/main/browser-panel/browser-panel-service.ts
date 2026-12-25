@@ -595,14 +595,45 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     emit(IPC.BROWSER_PANEL_STATE, { ...base, ...patch } satisfies BrowserPanelViewState)
   }
 
+  /** 访客视图当前是否握着键盘焦点。 */
+  function guestWebContentsFocused(tab: ManagedTab): boolean {
+    const wc = getTabWebContents(tab)
+    if (!wc) return false
+    try {
+      return wc.isFocused()
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * 隐藏握有焦点的访客视图后，把原生键盘焦点交还宿主窗口 renderer。
+   * 否则焦点留在不可见视图里，宿主的 keydown（含 Ctrl+B）全部收不到。
+   */
+  function focusHostWindowAfterGuestHide(win: BrowserWindow | null | undefined): void {
+    if (!win || win.isDestroyed()) return
+    try {
+      win.webContents.focus()
+    } catch {
+      // 窗口正在销毁：忽略。
+    }
+  }
+
   function setTabVisible(tab: ManagedTab, visible: boolean): void {
+    const wasVisible = tab.visible
+    const hadGuestFocus = !visible && wasVisible && guestWebContentsFocused(tab)
+    const hostWin = tab.hostWindow ?? tab.webviewGuest?.hostWindow ?? null
     tab.visible = visible
-    if (tab.viewMode === 'webview') return
+    if (tab.viewMode === 'webview') {
+      if (hadGuestFocus) focusHostWindowAfterGuestHide(hostWin)
+      return
+    }
     const view = tab.view
     if (!isLiveView(view)) return
     view.setVisible(visible)
     if (!visible) {
       dismissPageContextMenu(tab.record.id)
+      if (hadGuestFocus) focusHostWindowAfterGuestHide(hostWin)
       return
     }
     // 同一窗口同一时刻只显示一个受管视图（面板 / rail 的 active-host 仲裁落到这里）。
@@ -627,19 +658,25 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     }
     const view = tab.view
     if (!isLiveView(view)) return
+    const hadFocus = tab.visible && guestWebContentsFocused(tab)
+    const hostWin = tab.hostWindow ?? tab.webviewGuest?.hostWindow ?? null
     tab.visible = false
     tab.activeHost = null
     view.setVisible(false)
+    if (hadFocus) focusHostWindowAfterGuestHide(hostWin)
   }
 
   function parkAgentView(tab: ManagedTab): void {
     dismissPageContextMenu(tab.record.id)
+    const hadFocus = tab.visible && guestWebContentsFocused(tab)
+    const hostWin = tab.hostWindow ?? tab.webviewGuest?.hostWindow ?? null
     if (options.runtimeHost?.park(tab.record.id)) {
       tab.visible = false
       tab.host = null
       tab.hostWindow = null
       clearPresentationEmulation(tab)
       tab.presentation = undefined
+      if (hadFocus) focusHostWindowAfterGuestHide(hostWin)
       return
     }
     // 无宿主（降级）：只隐藏，不把视口改成 0。
@@ -647,6 +684,7 @@ export function createBrowserPanelService(options: BrowserPanelServiceOptions) {
     tab.visible = false
     clearPresentationEmulation(tab)
     tab.presentation = undefined
+    if (hadFocus) focusHostWindowAfterGuestHide(hostWin)
   }
 
   /** 主进程 → renderer：<webview> 模式标签的导航/刷新指令。 */

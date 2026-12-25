@@ -3,7 +3,7 @@ import { BrowserWindow, ipcMain, shell } from 'electron'
 import type { BrowserPanelAnnotationLabels } from '../../../shared/browserPanel/annotation'
 import type { BrowserPanelViewport } from '../../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../../shared/browserPanel/guestDrag'
-import type { BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelGuestZoomMessage, BrowserPanelHost, BrowserZoomDirection } from '../../../shared/browserPanel/types'
+import type { BrowserPanelCardDisplayState, BrowserPanelGuestGestureMessage, BrowserPanelGuestRect, BrowserPanelGuestShortcutMessage, BrowserPanelGuestZoomMessage, BrowserPanelHost, BrowserZoomDirection } from '../../../shared/browserPanel/types'
 import { BROWSER_ZOOM_DEFAULT } from '../../../shared/browserPanel/zoom'
 import { fetchBrowserFaviconDataUrl } from '../browser-panel/browser-favicon-service'
 import type { BrowserPanelService } from '../browser-panel/browser-panel-service'
@@ -69,6 +69,14 @@ export function registerBrowserPanelIpcHandlers(deps: {
   setBrowserCardStoredPinned: (pinned: boolean) => void
   setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => void
   resetBrowserCardPosition: () => void
+  setBrowserCardImmersive: (immersive: boolean) => void
+  getBrowserCardViewState: () => { fullscreen: boolean; immersive: boolean }
+  /** 卡片窗最大化/还原（全屏时只切「退出全屏后是否最大化」）。 */
+  toggleBrowserCardMaximize: () => boolean
+  /** 卡片窗逻辑最大化状态（全屏下反映退出全屏后的目标状态）。 */
+  isBrowserCardMaximized: () => boolean
+  /** 卡片窗显示状态持久化回灌（最大化 / 全屏 / 只看网页）。 */
+  setBrowserCardStoredDisplayState: (state: BrowserPanelCardDisplayState) => void
 }): void {
   const service = deps.browserPanelService
 
@@ -346,7 +354,27 @@ export function registerBrowserPanelIpcHandlers(deps: {
   // 渲染窗口重载后重新对齐卡片状态（HMR / 崩溃恢复时 store 是新的）。
   ipcMain.handle(IPC.BROWSER_PANEL_CARD_STATE_QUERY, (event) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return { open: false, pinned: true }
-    return { open: deps.isBrowserCardOpen(), pinned: deps.isBrowserCardPinned() }
+    const view = deps.getBrowserCardViewState()
+    return { open: deps.isBrowserCardOpen(), pinned: deps.isBrowserCardPinned(), fullscreen: view.fullscreen, immersive: view.immersive }
+  })
+
+  // 卡片窗「只看网页」档上报：主进程只在会话内记住，收起后下次唤起按记忆恢复。
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_SET_IMMERSIVE, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    deps.setBrowserCardImmersive((payload as Record<string, unknown> | null)?.immersive === true)
+    return true
+  })
+
+  // 卡片窗头部最大化/还原：全屏下不能真调 maximize()（Windows 会直接退出全屏），
+  // 由控制器只翻逻辑状态，退出全屏时再落地。
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_TOGGLE_MAXIMIZE, (event) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    return deps.toggleBrowserCardMaximize()
+  })
+
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_IS_MAXIMIZED, (event) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    return deps.isBrowserCardMaximized()
   })
 
   // 卡片窗置顶档切换：头部图钉与全局快捷键共用同一个入口，主进程改完广播回所有渲染窗口。
@@ -367,6 +395,18 @@ export function registerBrowserPanelIpcHandlers(deps: {
   ipcMain.handle(IPC.BROWSER_PANEL_CARD_SET_STORED_BOUNDS, (event, payload: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return false
     deps.setBrowserCardStoredBounds(readPanelRect(payload))
+    return true
+  })
+
+  // 卡片窗显示状态的持久化回灌（最大化 / 全屏查看 / 只看网页）：同样由 renderer 落盘。
+  ipcMain.handle(IPC.BROWSER_PANEL_CARD_SET_STORED_DISPLAY_STATE, (event, payload: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return false
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    deps.setBrowserCardStoredDisplayState({
+      maximized: record.maximized === true,
+      fullscreen: record.fullscreen === true,
+      immersive: record.fullscreen === true && record.immersive === true,
+    })
     return true
   })
 

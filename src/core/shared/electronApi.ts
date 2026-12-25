@@ -2,6 +2,7 @@ import type { AgentCapabilityActionRequest, AgentCapabilityActionResult, AgentCa
 import type {
   BrowserPanelAgentActivityEvent,
   BrowserPanelAnnotationEvent,
+  BrowserPanelCardDisplayState,
   BrowserPanelCardStateEvent,
   BrowserPanelDownloadEvent,
   BrowserPanelGuestGestureMessage,
@@ -372,8 +373,16 @@ export interface BrowserPanelElectronApi {
   setBrowserCardStoredPinned: (pinned: boolean) => Promise<boolean>
   /** 渲染窗口把 localStorage 里的卡片窗矩形回灌给主进程。 */
   setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => Promise<boolean>
+  /** 渲染窗口把 localStorage 里的卡片窗显示状态（最大化 / 全屏 / 只看网页）回灌给主进程。 */
+  setBrowserCardStoredDisplayState: (state: BrowserPanelCardDisplayState) => Promise<boolean>
   /** 卡片窗复位到鼠标所在显示器的默认居中位置（保留窗口大小）。 */
   resetBrowserCardPosition: () => Promise<boolean>
+  /** 上报卡片窗「只看网页」档切换（主进程会话内记忆，下次唤起恢复）。 */
+  setBrowserCardImmersive: (immersive: boolean) => Promise<boolean>
+  /** 卡片窗最大化/还原：全屏时只切「退出全屏后是否最大化」，不离开全屏。 */
+  toggleBrowserCardMaximize: () => Promise<boolean>
+  /** 卡片窗逻辑最大化状态（全屏下反映退出全屏后的目标状态）。 */
+  isBrowserCardMaximized: () => Promise<boolean>
   listBrowserPanelTabs: () => Promise<BrowserPanelTabRecord[]>
   /** 按站点 URL 获取 favicon data URL（主进程缓存；拿不到返回 null）。 */
   getBrowserPanelFavicon: (url: string) => Promise<string | null>
@@ -864,6 +873,8 @@ export interface SubscriptionElectronApi {
   onBrowserPanelCardState: ElectronApiSubscription<BrowserPanelCardStateEvent>
   /** 卡片窗移动/缩放后的矩形：renderer 收到后写 localStorage（主进程读不到）。 */
   onBrowserPanelCardBounds: ElectronApiSubscription<BrowserPanelGuestRect>
+  /** 卡片窗显示状态（最大化 / 全屏查看 / 只看网页）变化：renderer 收到后写 localStorage。 */
+  onBrowserPanelCardDisplayState: ElectronApiSubscription<BrowserPanelCardDisplayState>
   onApprovalEvent: ElectronApiSubscription<import('./approval/types').ApprovalEvent>
   onRemoteGatewayEvent: ElectronApiSubscription<RemoteGatewayEvent>
   onApprovalOpenThread: ElectronApiSubscription<import('./localAgent/types').LocalAgentOpenThreadRequest>

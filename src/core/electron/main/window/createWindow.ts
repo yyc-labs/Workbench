@@ -72,6 +72,8 @@ interface CreateWindowOptions {
   theme: ThemeMode
   shouldUseDarkColors: boolean
   showOnReady?: boolean
+  /** 启动时主窗口是否应恢复为最大化（上次退出时记住的状态）。 */
+  restoreMaximized?: boolean
   onToggleViewMode: () => void
   onFocusSearch: () => void
   onWindowStateChange: (isMaximized: boolean) => void
@@ -79,7 +81,7 @@ interface CreateWindowOptions {
 }
 
 export function createWindow(options: CreateWindowOptions): BrowserWindow {
-  const { theme, shouldUseDarkColors, showOnReady = true, onToggleViewMode, onFocusSearch, onWindowStateChange, onClosed } = options
+  const { theme, shouldUseDarkColors, showOnReady = true, restoreMaximized = false, onToggleViewMode, onFocusSearch, onWindowStateChange, onClosed } = options
 
   const windowIcon = resolveAppResourcePath('icon', 'Y.ico')
 
@@ -158,8 +160,13 @@ export function createWindow(options: CreateWindowOptions): BrowserWindow {
   bridgeWindowFullscreen(mainWindow)
   // 只要主窗口显示过一次（无论来自 ready-to-show 还是托盘唤起），就不再由 ready-to-show 补 show。
   let hasShown = false
+  // 上次退出时是最大化：等窗口第一次真正显示后再最大化（隐藏启动到托盘时不提前把窗口拉出来）。
+  let restoreMaximizedPending = restoreMaximized
   mainWindow.on('show', () => {
     hasShown = true
+    if (!restoreMaximizedPending) return
+    restoreMaximizedPending = false
+    if (!mainWindow.isMaximized()) mainWindow.maximize()
   })
   mainWindow.on('ready-to-show', () => {
     if (!showOnReady || hasShown || mainWindow.isMinimized()) return

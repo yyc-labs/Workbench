@@ -53,6 +53,7 @@ export const useAppStore = createWithEqualityFn<AppState>()((...args) => ({
     },
     shortcutPreferences: {
       quickTranscriptCaptureOpenViewer: false,
+      globalHomeShortcutBehavior: 'home',
     },
     docLinkTags: PROJECT_DOC_LINK_DEFAULT_TAG_OPTIONS.map((item) => ({ ...item })),
     aiRuntimeProfiles: defaultAiRuntimeProfiles(),

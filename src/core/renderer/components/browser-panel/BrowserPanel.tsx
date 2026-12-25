@@ -516,7 +516,12 @@ export function BrowserPanel({
   }, [viewTabId, schedulePublish])
 
   const hidden = !visible
+  // 打开前宿主里聚焦的元素：关闭时键盘焦点若在面板/网页里，要把它还回去。
+  const preOpenFocusRef = useRef<HTMLElement | null>(null)
+  const wasVisibleRef = useRef(false)
   useEffect(() => {
+    const wasVisible = wasVisibleRef.current
+    wasVisibleRef.current = visible
     if (hidden) {
       // 收起时顺手结束主进程拖动会话：拖到一半用快捷键关面板，后续鼠标消息不能再把视图放出来。
       if (guestDragMainRef.current && guestDragTabRef.current) void window.electronAPI.endBrowserPanelGuestDrag(guestDragTabRef.current)
@@ -524,8 +529,31 @@ export function BrowserPanel({
       guestDragTabRef.current = null
       const lastTabId = publishedTabRef.current
       publishedTabRef.current = viewTabId
+      // 再次打开要重新把焦点交给网页视图（即使还是同一个标签）。
+      focusedTabRef.current = null
+      const active = document.activeElement
+      const focusInPanelDom = active instanceof HTMLElement && Boolean(panelRef.current?.contains(active))
+      const focusInGuest = !document.hasFocus()
+      const focusLostToBody = !active || active === document.body || active === document.documentElement
+      const restoreTarget = wasVisible && preOpenFocusRef.current && (focusInPanelDom || focusInGuest || focusLostToBody) ? preOpenFocusRef.current : null
+      preOpenFocusRef.current = null
       // 收起立即隐藏原生视图，不等下一帧：帧被取消/节流时关闭按钮看起来会“没反应”。
-      if (lastTabId) void window.electronAPI.setBrowserPanelViewBounds({ tabId: lastTabId, rect: ZERO_RECT, visible: false, host: viewHost }).catch(() => undefined)
+      const hidePromise: Promise<unknown> = lastTabId ? window.electronAPI.setBrowserPanelViewBounds({ tabId: lastTabId, rect: ZERO_RECT, visible: false, host: viewHost }).catch(() => undefined) : Promise.resolve()
+      if (restoreTarget) {
+        const target = restoreTarget
+        // 等主进程把原生焦点交还宿主 webContents 后，再把光标落回打开前的元素。
+        void hidePromise.then(() => {
+          if (!target.isConnected) return
+          try {
+            target.focus({ preventScroll: true })
+          } catch {
+            target.focus()
+          }
+        })
+      }
+    } else if (!wasVisible) {
+      const active = document.activeElement
+      preOpenFocusRef.current = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null
     }
     schedulePublish()
     // activeFullscreen：进/出全屏时面板盒子从槽位/悬浮矩形变成整窗，立即重出一次 bounds，不等 ResizeObserver。
@@ -750,8 +778,8 @@ export function BrowserPanel({
       event.stopPropagation()
     }
     const onHostShortcut = (event: Event) => {
-      const detail = (event as CustomEvent<{ key?: string; shiftKey?: boolean; altKey?: boolean }>).detail
-      if (!detail?.key) return
+      const detail = (event as CustomEvent<{ key?: string; shiftKey?: boolean; altKey?: boolean; repeat?: boolean }>).detail
+      if (!detail?.key || detail.repeat) return
       // 访客只回传主键与 Shift/Alt（F11/Esc 都不带 Ctrl），所以不能像开合键那样补 ctrlKey。
       applyShortcut({ key: detail.key, shiftKey: Boolean(detail.shiftKey), altKey: Boolean(detail.altKey) })
     }
@@ -773,14 +801,16 @@ export function BrowserPanel({
 
   // 面板收起 / 切到卡片窗 / 本宿主被压制（rail 切走 tab、下架）时退出全屏（连同无头部态）。
   // 只收自己开的那一份：同窗口里另一份面板的全屏不受影响。
+  // 卡片窗的系统全屏由主进程在收起时统一退出并按会话记忆恢复，这里不再重复发退出请求，
+  // 避免快速开合时残留的退出请求把刚恢复的全屏又关掉。
   useEffect(() => {
     if (visible) return
     if (!fullscreenOwnerRef.current) return
     const state = useAppStore.getState()
     fullscreenOwnerRef.current = false
     if (state.browserPanelImmersive) state.setBrowserPanelImmersive(false)
-    if (state.browserPanelFullscreen) setFullscreen(false)
-  }, [setFullscreen, visible])
+    if (state.browserPanelFullscreen && !detached) setFullscreen(false)
+  }, [detached, setFullscreen, visible])
 
   // 宿主卸载（rail 切走 tab、卡片窗销毁、窗口关闭）时把窗口从全屏里放出来。
   useEffect(() => {
@@ -789,9 +819,9 @@ export function BrowserPanel({
       const state = useAppStore.getState()
       fullscreenOwnerRef.current = false
       if (state.browserPanelImmersive) state.setBrowserPanelImmersive(false)
-      if (state.browserPanelFullscreen) setFullscreen(false)
+      if (state.browserPanelFullscreen && !detached) setFullscreen(false)
     }
-  }, [setFullscreen])
+  }, [detached, setFullscreen])
 
   const submitAddress = useCallback(() => {
     // 地址栏也接受本地文件：file://、Windows 盘符路径与 UNC 路径都直接打开；

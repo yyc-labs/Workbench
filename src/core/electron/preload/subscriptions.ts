@@ -4,6 +4,7 @@ import type { LocalAgentBrowserStatus } from '../../shared/browserAgent/types'
 import type {
   BrowserPanelAgentActivityEvent,
   BrowserPanelAnnotationEvent,
+  BrowserPanelCardDisplayState,
   BrowserPanelCardStateEvent,
   BrowserPanelDownloadEvent,
   BrowserPanelGuestGestureMessage,
@@ -150,6 +151,8 @@ export function createSubscriptionApi() {
     onBrowserPanelCardState: (cb: (data: BrowserPanelCardStateEvent) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_CARD_STATE, cb),
 
     onBrowserPanelCardBounds: (cb: (data: BrowserPanelGuestRect) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_CARD_BOUNDS, cb),
+
+    onBrowserPanelCardDisplayState: (cb: (data: BrowserPanelCardDisplayState) => void) => subscribeIpcEvent(IPC.BROWSER_PANEL_CARD_DISPLAY_STATE, cb),
 
     onApprovalEvent: (cb: (data: ApprovalEvent) => void) => subscribeIpcEvent(IPC.APPROVAL_EVENT, cb),
 

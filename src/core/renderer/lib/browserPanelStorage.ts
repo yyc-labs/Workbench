@@ -1,4 +1,4 @@
-import type { BrowserPanelGuestRect, BrowserPanelViewMode } from '../../shared/browserPanel/types'
+import type { BrowserPanelCardDisplayState, BrowserPanelGuestRect, BrowserPanelViewMode } from '../../shared/browserPanel/types'
 import { type BrowserPanelViewModeRules, normalizeBrowserPanelViewModeHost, normalizeBrowserPanelViewModeRules } from '../../shared/browserPanel/viewMode'
 import { type BrowserPanelGeometry, type BrowserPanelTab, type BrowserPanelViewport, normalizeBrowserPanelGeometry, normalizeBrowserPanelTabs, normalizeBrowserUrlInput } from './browserPanelModel'
 import { type BrowserSearchEngine, DEFAULT_BROWSER_SEARCH_ENGINE, normalizeBrowserSearchEngine } from './browserPanelSearch'
@@ -306,6 +306,28 @@ export function readBrowserCardPinned(): boolean | null {
 
 export function writeBrowserCardPinned(pinned: boolean): void {
   writeJson(CARD_PINNED_STORAGE_KEY, pinned)
+}
+
+const CARD_DISPLAY_STATE_STORAGE_KEY = 'yyc-workbench.browser-card.display-state'
+
+/** 顶层卡片窗显示状态（最大化 / 全屏查看 / 只看网页）：跨重启复用，由主进程广播回来落盘。 */
+export function readBrowserCardDisplayState(): BrowserPanelCardDisplayState {
+  const raw = readJson(CARD_DISPLAY_STATE_STORAGE_KEY)
+  const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  const fullscreen = record.fullscreen === true
+  return {
+    maximized: record.maximized === true,
+    fullscreen,
+    immersive: fullscreen && record.immersive === true,
+  }
+}
+
+export function writeBrowserCardDisplayState(state: BrowserPanelCardDisplayState): void {
+  writeJson(CARD_DISPLAY_STATE_STORAGE_KEY, {
+    maximized: state.maximized === true,
+    fullscreen: state.fullscreen === true,
+    immersive: state.fullscreen === true && state.immersive === true,
+  })
 }
 
 /**

@@ -629,7 +629,13 @@ export interface ShortcutPreferencesConfig {
   floatingTerminalToggleAccelerator?: FloatingTerminalToggleAccelerator
   /** In-app accelerator that toggles the built-in browser panel on the code page; 'disabled' turns it off. */
   browserPanelToggleAccelerator?: BrowserPanelToggleAccelerator
+  /** Behavior of the global Ctrl/Cmd+Alt+H shortcut: navigate home (default) or only restore the main window. */
+  globalHomeShortcutBehavior?: GlobalHomeShortcutBehavior
 }
+
+export type GlobalHomeShortcutBehavior = 'home' | 'restore-window'
+
+export const GLOBAL_HOME_SHORTCUT_BEHAVIORS: readonly GlobalHomeShortcutBehavior[] = ['home', 'restore-window']
 
 export type FloatingTerminalToggleAccelerator = 'CommandOrControl+J' | 'CommandOrControl+Shift+J' | 'CommandOrControl+`' | 'disabled'
 
@@ -2000,6 +2006,8 @@ export interface AppConfig {
   launchOnLoginDisplayMode?: LaunchOnLoginDisplayMode
   /** Control whether closing the main window quits the app or hides it to tray. */
   closeWindowBehavior?: CloseWindowBehavior
+  /** 上次主窗口是否处于最大化：重启后按该状态打开。 */
+  mainWindowMaximized?: boolean
   /** Names of directories and files omitted from the Code workspace explorer. */
   codeFileExclusions?: ProjectFileExclusionsConfig
   /** 文件树自动加载上限（文件数）；超出后目录树需手动加载，同时作为树扫描截断下限。 */

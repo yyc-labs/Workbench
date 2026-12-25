@@ -30,6 +30,8 @@ export interface GuestShortcutRelayMessage {
   code?: string
   shiftKey?: boolean
   altKey?: boolean
+  /** 按住连发的重复按键：宿主据此忽略，避免全屏/面板被反复开关。 */
+  repeat?: boolean
 }
 
 export interface GuestZoomRelayMessage {
@@ -142,7 +144,7 @@ export function installGuestGestureRelay(relay: GuestGestureRelay): void {
   window.addEventListener('keydown', (event) => {
     if (event.defaultPrevented) return
     if (event.key === 'Escape') {
-      relay.sendShortcut({ key: 'escape' })
+      relay.sendShortcut({ key: 'escape', repeat: event.repeat })
       return
     }
     const isFullscreenKey = event.key === 'F11'
@@ -154,6 +156,7 @@ export function installGuestGestureRelay(relay: GuestGestureRelay): void {
       code: event.code,
       shiftKey: event.shiftKey,
       altKey: event.altKey,
+      repeat: event.repeat,
     })
   })
 

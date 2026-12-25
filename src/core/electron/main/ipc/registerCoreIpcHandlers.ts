@@ -339,7 +339,8 @@ export function registerCoreIpcHandlers(deps: RegisterIpcHandlersDependencies): 
   ipcMain.handle(IPC.WINDOW_FULLSCREEN_SET, (event, fullscreen: unknown) => {
     const currentWindow = resolveSenderWindow(event)
     if (!currentWindow) return false
-    return setWindowFullscreen(currentWindow, fullscreen === true)
+    const next = fullscreen === true
+    return deps.setBrowserCardFullscreen(currentWindow, next) ?? setWindowFullscreen(currentWindow, next)
   })
 
   ipcMain.handle(IPC.WINDOW_IS_FULLSCREEN, (event) => {

@@ -19,7 +19,7 @@ import { APP_HOST_SHORTCUT_EVENT, dispatchHostShortcut } from '../lib/appHostSho
 import { openBrowserInAgentRail } from '../lib/browserPanelEvents'
 import { consumeBrowserPanelGesture, getBrowserPanelGuestRect } from '../lib/browserPanelGuestBridge'
 import { matchesBrowserPanelAccelerator } from '../lib/browserPanelModel'
-import { readBrowserCardBounds, readBrowserCardPinned, subscribeBrowserPanelStorage, writeBrowserCardBounds, writeBrowserCardPinned } from '../lib/browserPanelStorage'
+import { readBrowserCardBounds, readBrowserCardDisplayState, readBrowserCardPinned, subscribeBrowserPanelStorage, writeBrowserCardBounds, writeBrowserCardDisplayState, writeBrowserCardPinned } from '../lib/browserPanelStorage'
 import { dispatchPreviewMouseGesture, type PreviewMouseGestureMessage } from '../lib/previewMouseGesture'
 import { preloadProjectPane } from '../lib/projectPagePreload'
 import { getProjectIdFromPath } from '../lib/routeProjectContext'
@@ -485,12 +485,15 @@ function GlobalRecentProjectsDrawerHost() {
 function GlobalHomeShortcutListener() {
   const location = useLocation()
   const navigate = useNavigate()
+  const behavior = useAppStore((s) => s.config.shortcutPreferences?.globalHomeShortcutBehavior ?? 'home')
 
   useEffect(() => {
     return window.electronAPI.onGlobalHomeShortcut(() => {
+      // 主进程已负责把主窗口恢复到前台；「恢复窗口」档只做这一步，不改当前页面。
+      if (behavior === 'restore-window') return
       navigateHomeWithStartupDefaultReset(navigate, location.pathname)
     })
-  }, [location.pathname, navigate])
+  }, [behavior, location.pathname, navigate])
 
   return null
 }
@@ -580,8 +583,8 @@ function TerminalCollectionShortcutListener() {
     // 访客面（HTML 预览 webview / PDF iframe / 内置浏览器面板自身的 webview）回传的组合键：
     // 键盘焦点不在宿主文档里，拿不到 keydown，只能由访客转发。
     const onHostShortcut = (event: Event) => {
-      const detail = (event as CustomEvent<{ key?: string; code?: string; shiftKey?: boolean }>).detail
-      if (!detail?.key) return
+      const detail = (event as CustomEvent<{ key?: string; code?: string; shiftKey?: boolean; repeat?: boolean }>).detail
+      if (!detail?.key || detail.repeat) return
       if (!matchesTerminalCollectionAccelerator(accelerator, { key: detail.key, code: detail.code, shiftKey: Boolean(detail.shiftKey) })) return
       void toggleTerminalCollection(contextProjectId)
     }
@@ -652,8 +655,8 @@ function BrowserPanelShortcutListener() {
   // 访客面回传的组合键：键盘焦点不在宿主文档里，拿不到 keydown，只能由访客转发。
   useEffect(() => {
     const onHostShortcut = (event: Event) => {
-      const detail = (event as CustomEvent<{ key?: string; shiftKey?: boolean; altKey?: boolean }>).detail
-      if (!detail?.key) return
+      const detail = (event as CustomEvent<{ key?: string; shiftKey?: boolean; altKey?: boolean; repeat?: boolean }>).detail
+      if (!detail?.key || detail.repeat) return
       // 访客只能确认按下了 Ctrl/Cmd，所以这里按“主修饰键已按下”参与匹配。
       if (!matchesBrowserPanelAccelerator(accelerator, { key: detail.key, ctrlKey: true, shiftKey: Boolean(detail.shiftKey), altKey: Boolean(detail.altKey) })) return
       openPanelOrAgentRail()
@@ -699,7 +702,7 @@ function BrowserPanelGlobalListener() {
       const zoomFactor = useAppStore.getState().browserPanelViewStates[tabId]?.zoomFactor ?? 1
       dispatchPreviewMouseGesture({ ...message, type: 'preview:mouse-gesture' } as PreviewMouseGestureMessage, getBrowserPanelGuestRect(tabId), zoomFactor)
     })
-    const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey }))
+    const disposeShortcut = window.electronAPI.onBrowserPanelGuestShortcut(({ message }) => dispatchHostShortcut({ key: message.key, code: message.code, shiftKey: message.shiftKey, altKey: message.altKey, repeat: message.repeat }))
     // 顶层卡片窗开关：打开时收应用内面板让位，关闭时按原状态恢复。
     // 置顶档由主进程权威，这里顺手落盘：卡片窗没开时用快捷键切档也能记住。
     const disposeCard = window.electronAPI.onBrowserPanelCardState((event) => {
@@ -716,7 +719,11 @@ function BrowserPanelGlobalListener() {
     if (storedCardBounds) void window.electronAPI.setBrowserCardStoredBounds(storedCardBounds).catch(() => undefined)
     const storedCardPinned = readBrowserCardPinned()
     if (storedCardPinned !== null) void window.electronAPI.setBrowserCardStoredPinned(storedCardPinned).catch(() => undefined)
+    // 卡片窗显示状态（最大化 / 全屏查看 / 只看网页）：同样启动回灌，之后随主进程广播落盘。
+    const storedCardDisplayState = readBrowserCardDisplayState()
+    void window.electronAPI.setBrowserCardStoredDisplayState(storedCardDisplayState).catch(() => undefined)
     const disposeCardBounds = window.electronAPI.onBrowserPanelCardBounds((bounds) => writeBrowserCardBounds(bounds))
+    const disposeCardDisplay = window.electronAPI.onBrowserPanelCardDisplayState((state) => writeBrowserCardDisplayState(state))
     // 渲染窗口重载（HMR / 崩溃恢复）后 store 是新的：重新对齐卡片状态，避免 Ctrl+B 把视图抢回来。
     void window.electronAPI
       .getBrowserPanelCardState()
@@ -737,6 +744,7 @@ function BrowserPanelGlobalListener() {
       disposeFullscreen()
       disposeStorage()
       disposeCardBounds()
+      disposeCardDisplay()
     }
   }, [])
 

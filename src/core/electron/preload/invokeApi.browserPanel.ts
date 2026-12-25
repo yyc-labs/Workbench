@@ -2,7 +2,7 @@ import { ipcRenderer } from 'electron'
 import type { BrowserPanelAnnotationLabels } from '../../shared/browserPanel/annotation'
 import type { BrowserPanelViewport } from '../../shared/browserPanel/geometry'
 import type { BrowserPanelGuestDragState } from '../../shared/browserPanel/guestDrag'
-import type { BrowserPanelCardStateEvent, BrowserPanelDownloadEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewMode, BrowserZoomDirection } from '../../shared/browserPanel/types'
+import type { BrowserPanelCardDisplayState, BrowserPanelCardStateEvent, BrowserPanelDownloadEvent, BrowserPanelGuestRect, BrowserPanelHost, BrowserPanelTabMetaInput, BrowserPanelTabRecord, BrowserPanelViewMode, BrowserZoomDirection } from '../../shared/browserPanel/types'
 import { IPC } from '../main/ipc'
 
 export function createBrowserPanelInvokeApi() {
@@ -36,8 +36,16 @@ export function createBrowserPanelInvokeApi() {
     setBrowserCardStoredPinned: (pinned: boolean) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_SET_STORED_PINNED, { pinned }) as Promise<boolean>,
     /** 渲染窗口把 localStorage 里的卡片窗矩形回灌给主进程（下次创建窗口时还原）。 */
     setBrowserCardStoredBounds: (bounds: BrowserPanelGuestRect | null) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_SET_STORED_BOUNDS, bounds) as Promise<boolean>,
+    /** 渲染窗口把 localStorage 里的卡片窗显示状态（最大化 / 全屏 / 只看网页）回灌给主进程。 */
+    setBrowserCardStoredDisplayState: (state: BrowserPanelCardDisplayState) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_SET_STORED_DISPLAY_STATE, state) as Promise<boolean>,
     /** 顶层卡片窗回到鼠标所在显示器的默认居中位置（保留窗口大小）。 */
     resetBrowserCardPosition: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_RESET_POSITION) as Promise<boolean>,
+    /** 上报卡片窗「只看网页」档切换（主进程会话内记忆，下次唤起恢复）。 */
+    setBrowserCardImmersive: (immersive: boolean) => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_SET_IMMERSIVE, { immersive }) as Promise<boolean>,
+    /** 卡片窗最大化/还原：全屏时只切「退出全屏后是否最大化」，不离开全屏。 */
+    toggleBrowserCardMaximize: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_TOGGLE_MAXIMIZE) as Promise<boolean>,
+    /** 卡片窗逻辑最大化状态（全屏下反映退出全屏后的目标状态）。 */
+    isBrowserCardMaximized: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_CARD_IS_MAXIMIZED) as Promise<boolean>,
     listBrowserPanelTabs: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_LIST_TABS) as Promise<BrowserPanelTabRecord[]>,
     getBrowserPanelFavicon: (url: string) => ipcRenderer.invoke(IPC.BROWSER_PANEL_FAVICON, url) as Promise<string | null>,
     listBrowserPanelDownloads: () => ipcRenderer.invoke(IPC.BROWSER_PANEL_DOWNLOADS_LIST) as Promise<BrowserPanelDownloadEvent[]>,

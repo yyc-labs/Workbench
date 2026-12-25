@@ -17,6 +17,17 @@ export interface BrowserPanelCardStateEvent {
   pinned: boolean
   /** 关闭卡片后直接在主窗口展开面板（应用内 Ctrl+B 的意图）。 */
   restoreVisible?: boolean
+  /** 本次唤起是否沿用会话内记住的窗口全屏（全屏查看 / 只看网页）。 */
+  fullscreen?: boolean
+  /** 是否处于「只看网页」档（仅 fullscreen 为 true 时有意义）。 */
+  immersive?: boolean
+}
+
+/** 卡片窗显示状态（最大化 / 全屏查看 / 只看网页）：主进程维护并广播给渲染层落盘，重启后复用。 */
+export interface BrowserPanelCardDisplayState {
+  maximized: boolean
+  fullscreen: boolean
+  immersive: boolean
 }
 
 export interface BrowserPanelGuestRect {
@@ -83,6 +94,7 @@ export interface BrowserPanelGuestShortcutMessage {
   code?: string
   shiftKey?: boolean
   altKey?: boolean
+  repeat?: boolean
 }
 
 export type BrowserZoomDirection = 'in' | 'out' | 'reset'

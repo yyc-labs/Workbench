@@ -145,6 +145,15 @@ export const IPC = {
   BROWSER_PANEL_CARD_RESET_POSITION: 'browser-panel:card-reset-position',
   BROWSER_PANEL_CARD_SET_PINNED: 'browser-panel:card-set-pinned',
   BROWSER_PANEL_CARD_SET_STORED_PINNED: 'browser-panel:card-set-stored-pinned',
+  /** 主进程 → 渲染层：卡片窗显示状态（最大化 / 全屏 / 只看网页）变化，供落盘。 */
+  BROWSER_PANEL_CARD_DISPLAY_STATE: 'browser-panel:card-display-state',
+  /** 渲染层 → 主进程：启动时把 localStorage 里的卡片窗显示状态回灌给主进程。 */
+  BROWSER_PANEL_CARD_SET_STORED_DISPLAY_STATE: 'browser-panel:card-set-stored-display-state',
+  /** 渲染层 → 主进程：上报卡片窗「只看网页」档（会话内记忆，下次唤起恢复）。 */
+  BROWSER_PANEL_CARD_SET_IMMERSIVE: 'browser-panel:card-set-immersive',
+  /** 卡片窗最大化/还原：全屏时只切「退出全屏后是否最大化」，不离开全屏。 */
+  BROWSER_PANEL_CARD_TOGGLE_MAXIMIZE: 'browser-panel:card-toggle-maximize',
+  BROWSER_PANEL_CARD_IS_MAXIMIZED: 'browser-panel:card-is-maximized',
   APPROVAL_EVENT: 'approval:event',
   APPROVAL_LIST: 'approval:list',
   APPROVAL_RESPOND: 'approval:respond',

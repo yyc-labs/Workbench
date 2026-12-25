@@ -1,6 +1,6 @@
-import { Keyboard, MousePointer2, PanelRight, TerminalSquare } from 'lucide-react'
+import { Home, Keyboard, MousePointer2, PanelRight, TerminalSquare } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { BROWSER_PANEL_TOGGLE_ACCELERATORS, type BrowserPanelToggleAccelerator, FLOATING_TERMINAL_TOGGLE_ACCELERATORS, type FloatingTerminalToggleAccelerator, type ShortcutPreferencesConfig } from '../../../shared/types'
+import { BROWSER_PANEL_TOGGLE_ACCELERATORS, type BrowserPanelToggleAccelerator, FLOATING_TERMINAL_TOGGLE_ACCELERATORS, type FloatingTerminalToggleAccelerator, GLOBAL_HOME_SHORTCUT_BEHAVIORS, type GlobalHomeShortcutBehavior, type ShortcutPreferencesConfig } from '../../../shared/types'
 import { Select, type SelectOption } from '../../components/ui/select'
 import { Slider } from '../../components/ui/slider'
 import { useI18n } from '../../i18n'
@@ -18,6 +18,11 @@ const BROWSER_PANEL_ACCELERATOR_OPTION_KEYS: Record<BrowserPanelToggleAccelerato
   'CommandOrControl+Shift+B': 'shiftB',
   'CommandOrControl+Alt+B': 'altB',
   disabled: 'disabled',
+}
+
+const GLOBAL_HOME_BEHAVIOR_OPTION_KEYS: Record<GlobalHomeShortcutBehavior, string> = {
+  home: 'home',
+  'restore-window': 'restoreWindow',
 }
 
 /** 演示条只画这么多格：再多也只是为了让人摸到「一格多远」，不需要复刻 60 格上限。 */
@@ -186,6 +191,7 @@ function GestureStepDistanceControl({ distance, busy, onCommit }: { distance: nu
 function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistoryStepDistance, onSaveGestureHistoryStepDistance }: SettingsShortcutsPanelProps) {
   const { t } = useI18n()
   const [openViewer, setOpenViewer] = useState(Boolean(shortcutPreferences?.quickTranscriptCaptureOpenViewer))
+  const [globalHomeBehavior, setGlobalHomeBehavior] = useState<GlobalHomeShortcutBehavior>(shortcutPreferences?.globalHomeShortcutBehavior ?? 'home')
   const [floatingTerminalAccelerator, setFloatingTerminalAccelerator] = useState<FloatingTerminalToggleAccelerator>(shortcutPreferences?.floatingTerminalToggleAccelerator ?? 'CommandOrControl+J')
   const [browserPanelAccelerator, setBrowserPanelAccelerator] = useState<BrowserPanelToggleAccelerator>(shortcutPreferences?.browserPanelToggleAccelerator ?? 'CommandOrControl+B')
   const [saving, setSaving] = useState(false)
@@ -519,9 +525,10 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
 
   useEffect(() => {
     setOpenViewer(Boolean(shortcutPreferences?.quickTranscriptCaptureOpenViewer))
+    setGlobalHomeBehavior(shortcutPreferences?.globalHomeShortcutBehavior ?? 'home')
     setFloatingTerminalAccelerator(shortcutPreferences?.floatingTerminalToggleAccelerator ?? 'CommandOrControl+J')
     setBrowserPanelAccelerator(shortcutPreferences?.browserPanelToggleAccelerator ?? 'CommandOrControl+B')
-  }, [shortcutPreferences?.quickTranscriptCaptureOpenViewer, shortcutPreferences?.floatingTerminalToggleAccelerator, shortcutPreferences?.browserPanelToggleAccelerator])
+  }, [shortcutPreferences?.quickTranscriptCaptureOpenViewer, shortcutPreferences?.globalHomeShortcutBehavior, shortcutPreferences?.floatingTerminalToggleAccelerator, shortcutPreferences?.browserPanelToggleAccelerator])
 
   const handleOpenViewerChange = async (enabled: boolean) => {
     const previous = openViewer
@@ -540,6 +547,30 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
       setSaving(false)
     }
   }
+
+  const handleGlobalHomeBehaviorChange = async (next: GlobalHomeShortcutBehavior) => {
+    const previous = globalHomeBehavior
+    setGlobalHomeBehavior(next)
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await onSave({
+        ...shortcutPreferences,
+        globalHomeShortcutBehavior: next,
+      })
+    } catch (error) {
+      setGlobalHomeBehavior(previous)
+      setSaveError(error instanceof Error ? error.message : t('settings.shortcuts.saveError'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const globalHomeBehaviorOptions: SelectOption[] = GLOBAL_HOME_SHORTCUT_BEHAVIORS.map((behavior) => ({
+    value: behavior,
+    label: t(`settings.shortcuts.globalHomeOptions.${GLOBAL_HOME_BEHAVIOR_OPTION_KEYS[behavior]}`),
+    description: t(`settings.shortcuts.globalHomeOptionHints.${GLOBAL_HOME_BEHAVIOR_OPTION_KEYS[behavior]}`),
+  }))
 
   const handleFloatingTerminalAcceleratorChange = async (next: FloatingTerminalToggleAccelerator) => {
     const previous = floatingTerminalAccelerator
@@ -595,6 +626,35 @@ function SettingsShortcutsPanel({ shortcutPreferences, onSave, gestureHistorySte
         <h2 className="text-[28px] font-semibold tracking-[-0.04em] text-[color:var(--color-foreground)]">{t('settings.shortcuts.title')}</h2>
         <p className="mt-2 text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.shortcuts.description')}</p>
       </div>
+
+      <section className="quiet-control rounded-[22px] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-5">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[color:var(--color-foreground)]">
+              <Home className="h-4 w-4" strokeWidth={1.8} />
+              {t('settings.shortcuts.globalHomeTitle')}
+            </div>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-[color:var(--color-muted-foreground)]">{t('settings.shortcuts.globalHomeDescription')}</p>
+            <div className="mt-4 flex items-center gap-2 text-xs text-[color:var(--color-muted-foreground)]">
+              <span>{t('settings.shortcuts.globalHomeLabel')}</span>
+              <Select
+                ariaLabel={t('settings.shortcuts.globalHomeLabel')}
+                value={globalHomeBehavior}
+                options={globalHomeBehaviorOptions}
+                disabled={saving}
+                onChange={(value) => void handleGlobalHomeBehaviorChange(value as GlobalHomeShortcutBehavior)}
+                triggerClassName="h-8 w-auto min-w-[180px] rounded-full px-3"
+                textSize={12}
+                minDropdownWidth={280}
+                contentClassName="rounded-[16px] p-1"
+                optionClassName="rounded-[12px] px-3 py-2"
+              />
+            </div>
+            <p className="mt-2 max-w-2xl text-xs leading-5 text-[color:var(--color-muted-foreground)]">{t(`settings.shortcuts.globalHomeOptionHints.${GLOBAL_HOME_BEHAVIOR_OPTION_KEYS[globalHomeBehavior]}`)}</p>
+          </div>
+        </div>
+        {saveError && <p className="mt-4 text-sm text-rose-600">{saveError}</p>}
+      </section>
 
       <section className="quiet-control rounded-[22px] p-5">
         <div className="flex flex-wrap items-start justify-between gap-5">

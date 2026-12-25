@@ -37,6 +37,7 @@ import type {
   CodexSettingsSnapshotMap,
   FloatingTerminalPanelState,
   FloatingTerminalToggleAccelerator,
+  GlobalHomeShortcutBehavior,
   LaunchOnLoginDisplayMode,
   PlaintextSecretMigrationInfo,
   PlaintextSecretMigrationResult,
@@ -47,7 +48,7 @@ import type {
   SecretRecoveryResult,
   ShortcutPreferencesConfig,
 } from '../../shared/types'
-import { AGENT_HOOK_NOTIFY_EVENTS, BROWSER_PANEL_TOGGLE_ACCELERATORS, FLOATING_TERMINAL_TOGGLE_ACCELERATORS } from '../../shared/types'
+import { AGENT_HOOK_NOTIFY_EVENTS, BROWSER_PANEL_TOGGLE_ACCELERATORS, FLOATING_TERMINAL_TOGGLE_ACCELERATORS, GLOBAL_HOME_SHORTCUT_BEHAVIORS } from '../../shared/types'
 import { migrateLegacyEnvironment } from './ai-environment/platform-detector'
 import { defaultAiGatewayConfig, normalizeAiGatewayConfig } from './ai-gateway/gateway-config'
 import { DEFAULT_BROWSER_AI_CONFIG, normalizeBrowserAiConfig } from './browser-ai/browserAiConfig'
@@ -134,6 +135,7 @@ const DEFAULT_SHORTCUT_PREFERENCES: ShortcutPreferencesConfig = {
   quickTranscriptCaptureOpenViewer: false,
   floatingTerminalToggleAccelerator: 'CommandOrControl+J',
   browserPanelToggleAccelerator: 'CommandOrControl+B',
+  globalHomeShortcutBehavior: 'home',
 }
 const DEFAULT_CODE_FILE_EXCLUSIONS: ProjectFileExclusionsConfig = {
   directories: ['.git', 'node_modules', 'dist', 'build', 'out', '.next', '.nuxt', '.turbo', '.cache', 'coverage', '.venv', 'venv', '__pycache__'],
@@ -183,6 +185,7 @@ const DEFAULT_CONFIG: AppConfig = {
   launchOnLogin: false,
   launchOnLoginDisplayMode: 'tray',
   closeWindowBehavior: 'quit',
+  mainWindowMaximized: false,
   codeFileExclusions: DEFAULT_CODE_FILE_EXCLUSIONS,
   codeTreeAutoLoadFileLimit: DEFAULT_CODE_TREE_AUTOLOAD_FILE_LIMIT,
   gitChangedFilesLimit: DEFAULT_GIT_CHANGED_FILES_LIMIT,
@@ -1155,6 +1158,7 @@ function normalizeShortcutPreferences(value: AppConfig['shortcutPreferences'] | 
     quickTranscriptCaptureOpenViewer: typeof raw.quickTranscriptCaptureOpenViewer === 'boolean' ? raw.quickTranscriptCaptureOpenViewer : DEFAULT_SHORTCUT_PREFERENCES.quickTranscriptCaptureOpenViewer,
     floatingTerminalToggleAccelerator: FLOATING_TERMINAL_TOGGLE_ACCELERATORS.includes(raw.floatingTerminalToggleAccelerator as FloatingTerminalToggleAccelerator) ? (raw.floatingTerminalToggleAccelerator as FloatingTerminalToggleAccelerator) : DEFAULT_SHORTCUT_PREFERENCES.floatingTerminalToggleAccelerator,
     browserPanelToggleAccelerator: BROWSER_PANEL_TOGGLE_ACCELERATORS.includes(raw.browserPanelToggleAccelerator as BrowserPanelToggleAccelerator) ? (raw.browserPanelToggleAccelerator as BrowserPanelToggleAccelerator) : DEFAULT_SHORTCUT_PREFERENCES.browserPanelToggleAccelerator,
+    globalHomeShortcutBehavior: GLOBAL_HOME_SHORTCUT_BEHAVIORS.includes(raw.globalHomeShortcutBehavior as GlobalHomeShortcutBehavior) ? (raw.globalHomeShortcutBehavior as GlobalHomeShortcutBehavior) : DEFAULT_SHORTCUT_PREFERENCES.globalHomeShortcutBehavior,
   }
 }
 
@@ -1335,6 +1339,7 @@ export function loadConfig(): AppConfig {
     cachedConfig.launchOnLogin = normalizeBooleanFlag(parsed.launchOnLogin, DEFAULT_CONFIG.launchOnLogin ?? false)
     cachedConfig.launchOnLoginDisplayMode = normalizeLaunchOnLoginDisplayMode(parsed.launchOnLoginDisplayMode)
     cachedConfig.closeWindowBehavior = normalizeCloseWindowBehavior(parsed.closeWindowBehavior)
+    cachedConfig.mainWindowMaximized = parsed.mainWindowMaximized === true
     cachedConfig.windowsPwshPath = normalizeSystemToolPath(parsed.windowsPwshPath)
     cachedConfig.systemToolPaths = { ...(cachedConfig.windowsPwshPath ? { pwsh: cachedConfig.windowsPwshPath } : {}), ...normalizeSystemToolPaths(parsed.systemToolPaths) }
     delete (cachedConfig as AppConfig & { codexSettingsSnapshot?: unknown }).codexSettingsSnapshot

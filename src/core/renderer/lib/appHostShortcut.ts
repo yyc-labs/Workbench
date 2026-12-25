@@ -6,6 +6,8 @@ export type HostShortcutMessage = {
   code?: string
   shiftKey?: boolean
   altKey?: boolean
+  /** 按住连发的重复按键：壳层据此忽略，避免面板/全屏被反复开关。 */
+  repeat?: boolean
 }
 
 /** 壳层监听的事件名（详情为 `HostShortcutMessage` 的键位部分）。 */
@@ -28,6 +30,7 @@ export function dispatchHostShortcut(message: Partial<HostShortcutMessage> | nul
         code: typeof message.code === 'string' ? message.code : undefined,
         shiftKey: Boolean(message.shiftKey),
         altKey: Boolean(message.altKey),
+        repeat: Boolean(message.repeat),
       },
     }),
   )

@@ -47,6 +47,7 @@ import { TranscriptCaptureController } from './transcript-capture-controller'
 import { type AppTrayController, createAppTray } from './tray'
 import { applyRendererV8HeapLimits } from './v8-heap-limits'
 import { pasteTextToActiveWindow, prewarmActiveWindowPaste } from './window/activeWindowPaste'
+import { stripDefaultToggleFullscreenMenuAccelerator } from './window/appMenu'
 import { createBrowserCardWindowController } from './window/browserCardWindow'
 import { APP_VIEW_WINDOW_TITLES, createAppViewWindow } from './window/createAppViewWindow'
 import { createBrowserScreenshotViewerWindow } from './window/createBrowserScreenshotViewerWindow'
@@ -291,6 +292,7 @@ function createMainWindow(): void {
     theme: config.theme,
     shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
     showOnReady: !(shouldUseTrayLifecycle && shouldStartHiddenToTray),
+    restoreMaximized: config.mainWindowMaximized === true,
     onToggleViewMode: () => {
       mainWindow?.webContents.send(IPC.CODE_TOGGLE_VIEW_MODE)
     },
@@ -299,6 +301,10 @@ function createMainWindow(): void {
     },
     onWindowStateChange: (isMaximized) => {
       mainWindow?.webContents.send(IPC.WINDOW_STATE, { isMaximized })
+      // 主窗口最大化状态不再只活在本次会话：落盘到配置，重启后复用。
+      if (loadConfig().mainWindowMaximized !== isMaximized) {
+        void updateConfig({ mainWindowMaximized: isMaximized }).catch(() => undefined)
+      }
     },
     onClosed: () => {
       const window = mainWindow
@@ -1056,6 +1062,9 @@ if (process.platform === 'win32') {
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return
 
+  // 默认应用菜单里的 F11「Toggle Full Screen」会和浏览器面板自己的 F11 全屏切换双重触发，先摘掉。
+  stripDefaultToggleFullscreenMenuAccelerator()
+
   // 只有隐藏到托盘时系统通知才有意义：开始菜单快捷方式决定 toast 是否能弹横幅。
   ensureWindowsNotificationShortcut()
 
@@ -1152,6 +1161,12 @@ app.whenReady().then(async () => {
               setBrowserCardStoredPinned: (pinned) => browserCardWindowController.setStoredPinned(pinned),
               setBrowserCardStoredBounds: (bounds) => browserCardWindowController.setStoredBounds(bounds),
               resetBrowserCardPosition: () => browserCardWindowController.resetPosition(),
+              setBrowserCardImmersive: (immersive) => browserCardWindowController.setImmersive(immersive),
+              getBrowserCardViewState: () => browserCardWindowController.getSessionViewState(),
+              toggleBrowserCardMaximize: () => browserCardWindowController.toggleMaximized(),
+              isBrowserCardMaximized: () => browserCardWindowController.isMaximized(),
+              setBrowserCardFullscreen: (win, next) => browserCardWindowController.setFullscreen(win, next),
+              setBrowserCardStoredDisplayState: (state) => browserCardWindowController.setStoredDisplayState(state),
               approvalService,
               shellPool,
               aiGatewayService,
